@@ -1006,7 +1006,7 @@ public sealed partial class BindingContext
 
 		var effects = inspection.Effects;
 		var verified = new Dictionary<IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>,
-			(VerifiedHeapCleanupPlan Plan, ScalarHirBuilder.Publication Publication, bool CoversAllReleases)>(ReferenceEqualityComparer.Instance);
+			(VerifiedHeapCleanupPlan Plan, ScalarHirBuilder.Publication Publication, MirBody Graph, IReadOnlySet<MirExitSite> ProjectedExits, bool CoversAllReleases)>(ReferenceEqualityComparer.Instance);
 		foreach (var declaration in candidates)
 		{
 			var plan = GetDirectHeapReturnPlan(declaration)!;
@@ -1022,7 +1022,7 @@ public sealed partial class BindingContext
 				&& CoversConditionalBackingExits(lowered.Body.ExitCleanup, projectedExits))
 			{
 				verified.Add(plan, (new VerifiedHeapCleanupPlan(projection, jumps.Releases, completions, boundaries),
-					publication, CoversOrdinaryBackingExits(lowered.Body.ExitCleanup, projectedExits)));
+					publication, lowered.Body, projectedExits.ToImmutableHashSet(), CoversOrdinaryBackingExits(lowered.Body.ExitCleanup, projectedExits)));
 			}
 		}
 
@@ -1041,9 +1041,17 @@ public sealed partial class BindingContext
 			if (verifiedPlan.CoversAllReleases
 				&& ProjectOrdinaryExecutionReturns(declaration, verifiedPlan.Publication, projection.Returns,
 					projection.DirectJumpReleases, projection.NormalScopeReleases) is { } executableReturns
-				&& executableReturns.Keys.All(projection.Returns.ContainsKey))
+				&& executableReturns.Keys.All(projection.Returns.ContainsKey)
+				&& ProjectOrdinaryIterators(declaration, verifiedPlan.Publication, verifiedPlan.Graph, verifiedPlan.ProjectedExits) is { } iterators)
 			{
-				projection = projection with { IsCompleteExactCleanup = true };
+				projection = projection with { IsCompleteExactCleanup = true, StructuralIterators = iterators };
+			}
+			else if (verifiedPlan.Publication.Body.Operations.OfType<HirForeach>().Any(loop => loop.RequiresIteratorCleanup))
+			{
+				// An admitted owning iterator requires a mapped value drop
+				// program on the actual execution container, not just its
+				// original binding. Never downgrade that proof to fallback.
+				continue;
 			}
 
 			result.Add(declaration, projection);
@@ -1521,15 +1529,22 @@ public sealed partial class BindingContext
 	private bool CanProjectConditionalAtomicExits(ScalarHirBuilder.Publication publication, MirBody graph,
 		FunctionDeclarationSyntax declaration, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> plan)
 	{
-		if (CoversConditionalBackingExits(graph.ExitCleanup, new HashSet<MirExitSite>()))
+		var requiresIteratorCleanup = publication.Body.Operations.OfType<HirForeach>().Any(loop => loop.RequiresIteratorCleanup);
+		if (!requiresIteratorCleanup && CoversConditionalBackingExits(graph.ExitCleanup, new HashSet<MirExitSite>()))
 			return true;
 
 		var projectedExits = new HashSet<MirExitSite>();
-		return ProjectVerifiedHeapReturns(publication, graph, plan, projectedExits) is not null
-			&& ProjectVerifiedDirectJumps(publication, graph, projectedExits: projectedExits) is not null
-			&& ProjectVerifiedScopeCompletions(publication, graph, projectedExits: projectedExits) is not null
-			&& ProjectVerifiedCleanupBoundaries(publication, graph, declaration, projectedExits: projectedExits) is not null
-			&& CoversConditionalBackingExits(graph.ExitCleanup, projectedExits);
+		if (ProjectVerifiedHeapReturns(publication, graph, plan, projectedExits) is not { } returns
+			|| ProjectVerifiedDirectJumps(publication, graph, projectedExits: projectedExits) is not { } jumps
+			|| ProjectVerifiedScopeCompletions(publication, graph, projectedExits: projectedExits) is not { } completions
+			|| ProjectVerifiedCleanupBoundaries(publication, graph, declaration, projectedExits: projectedExits) is null
+			|| !CoversConditionalBackingExits(graph.ExitCleanup, projectedExits))
+			return false;
+
+		return !requiresIteratorCleanup || CoversOrdinaryBackingExits(graph.ExitCleanup, projectedExits)
+			&& ProjectOrdinaryExecutionReturns(declaration, publication, returns, jumps.Releases, completions) is { } executableReturns
+			&& executableReturns.Keys.All(returns.ContainsKey)
+			&& ProjectOrdinaryIterators(declaration, publication, graph, projectedExits) is not null;
 	}
 
 	/// <summary>

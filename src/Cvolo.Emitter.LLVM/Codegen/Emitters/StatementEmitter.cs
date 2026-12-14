@@ -1526,7 +1526,7 @@ internal sealed class StatementEmitter(
 		}
 
 		var requiresDestruction = cleanup.TypeRequiresDestruction(enumeratorType);
-		if (Function.HasCompleteOrdinaryHeapCleanup
+		if ((Function.HasCompleteOrdinaryHeapCleanup || Function.HasCompleteExactHeapCleanup)
 			&& (Function.StructuralIterators?.GetValueOrDefault(fe) is not { } contract
 				|| !contract.MatchesSelection(fe) || !contract.Type.Equals(enumeratorType.Identity)
 				|| contract.RequiresDestruction != requiresDestruction))

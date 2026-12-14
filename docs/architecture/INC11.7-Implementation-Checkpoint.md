@@ -446,6 +446,12 @@ At `01b22fcea8234c98c1e986f05211b51d720dae48`, independent release and disjoint 
 
 Extend exact/partial backing proof regressions to a nested Option snapshot with an opaque local target, including missing target evidence, and add malformed storage checks and O0/O3 plus allocation-ID oracles. Actual HIR/MIR operation support, selected local target, provenance, cleanup and source projection checks remain mandatory; shape classification alone cannot authorize a release. Build and tests have not been run. The unresolved function-level compatibility fallback remains open.
 
+## S6 exact escaping bodies with closed owned iterators
+
+At `549e574af35a632e83e3ec76f7754b0ee246e6f1`, both speculative backing queries excluded every structural iterator with a value destruction obligation. Admit a scalar-field iterator with an exact selected destructor only on the full-transfer route. The actual local iterator invocations must pass the existing disjoint-receiver proof, and the iterator's destructor must belong to the closed safe non-retaining set with verified receiver-only external effects. No general ownership transport, opaque destructor trust or new native effect summary is introduced. Partial release inference remains excluded because its filtered value obligations do not contain the complete iterator destruction program.
+
+Require full backing release coverage and the existing hidden iterator exit/source mapping before publication, and repeat those checks for the actual execution container. Complete exact projections now carry the structural iterator contract into LLVM, where it is checked alongside the existing ordinary complete plans. Missing executable evidence cannot downgrade an admitted owned iterator to compatibility cleanup. Add a managed regression covering missing destructor and terminal-edge evidence, plus O0/O3 output and a physical allocation trace for exhaustion, continue, break, early return and empty iteration. The iterator destructor intentionally has only a private scalar read; its destruction is checked in MIR, not independently counted by the physical trace. Build, native tests and performance have not been run.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

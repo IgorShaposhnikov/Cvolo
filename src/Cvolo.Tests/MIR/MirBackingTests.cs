@@ -511,6 +511,48 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Exact escaping backing and hidden iterator destruction are
+	/// distinct obligations. The selected destructor evidence and
+	/// mapped terminal edge must both be present.
+	/// </summary>
+	[Fact]
+	public void ExactStructuralForeachUsesVerifiedIteratorLifetime()
+	{
+		var (ast, context) = AnalyzeProject("Memory/ExactStructuralForeachCleanup.cvl", prepareExecution: true, lowerExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var source = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Run");
+		Assert.True(context.HasInferredHeapReturnPlan(source));
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(source));
+		var loop = Assert.Single(input.Body.Operations.OfType<HirForeach>());
+		Assert.True(loop.RequiresIteratorCleanup);
+		var iterator = loop.Iterator!.Value;
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+		var missingDestructor = MirCallEffects.Analyze(context, context.GetPublishedFunctionDeclarations());
+		Assert.False(MirStructuralVerifier.IsValid(graph, missingDestructor));
+
+		var exits = graph.ExitCleanup.Keys.ToHashSet();
+		Assert.True(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, exits));
+		var terminal = Assert.Single(graph.ExitCleanup, pair => pair.Key.Target is null && pair.Value.Any(owner => owner.Local == iterator));
+		exits.Remove(terminal.Key);
+		Assert.False(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, exits));
+
+		var executable = Assert.Single(ast!.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
+			.OfType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(), declaration => declaration.Name == "Run");
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[executable];
+		Assert.True(plan.IsCompleteExactCleanup);
+		Assert.False(plan.IsCompleteOrdinaryCleanup);
+		var contract = Assert.Single(plan.StructuralIterators);
+		Assert.NotNull(contract.Key.ExecutionOrigin);
+		Assert.True(contract.Value.RequiresDestruction);
+		Assert.Equal(loop.Selection.Enumerator!.GetEnumerator.ReturnType, contract.Value.Type);
+		Assert.All(plan.Returns.Values, selection => Assert.Equal("selected", Assert.Single(selection.Backings).Name));
+		Assert.Contains(plan.Returns.Values, selection => selection.ReleasedBackings!.Select(owner => owner.Name).SequenceEqual(new[] { "iteration", "root" }));
+		Assert.Contains(plan.Returns.Values, selection => selection.ReleasedBackings!.Select(owner => owner.Name).SequenceEqual(new[] { "root" }));
+		Assert.All(plan.DirectJumpReleases.Values, owners => Assert.Equal("iteration", Assert.Single(owners).Name));
+	}
+
+	/// <summary>
 	/// Heap objects reserve backing storage before initializing fields.
 	/// Heap arrays use the evaluated count, publish uninitialized elements,
 	/// and both backing owners belong to reverse lexical exit cleanup.

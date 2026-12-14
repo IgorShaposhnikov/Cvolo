@@ -386,7 +386,8 @@ internal static class MirCleanupActivationVerifier
 
 				if (exactBackingTransfer)
 				{
-					var preservesBacking = VerifyBackingTransferCall(body, instruction, arrays.Origins, effects, backings.IsEmpty, isolatedBackings);
+					var preservesBacking = VerifyBackingTransferCall(body, instruction, arrays.Origins, effects, backings.IsEmpty, isolatedBackings,
+						allowOwnedIterator: privateReleaseCandidates is null);
 					var privateBoundary = privateReleaseCandidates is not null && effects is not null && instruction is MirInvoke call
 						&& effects.IsPrivateBackingBoundary(body, call, arrays.Origins, privateReleaseCandidates);
 					if ((!preservesBacking && !privateBoundary) || !VerifyBackingRetention(body, instruction, arrays.Origins, isolatedBackings))
@@ -956,7 +957,7 @@ internal static class MirCleanupActivationVerifier
 	/// The actual allocation selection remains a return-edge obligation.
 	/// </summary>
 	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, MirCallEffects? effects, bool noActiveBacking,
-		ImmutableHashSet<HirLocalId>? isolatedBackings)
+		ImmutableHashSet<HirLocalId>? isolatedBackings, bool allowOwnedIterator)
 	{
 		if (instruction is not (MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke
 			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
@@ -971,7 +972,7 @@ internal static class MirCleanupActivationVerifier
 
 		if (instruction is MirIteratorInvoke iteration)
 			return effects.ProvesBackingPreservingIterator(body, iteration, origins)
-				|| isolatedBackings is not null && effects.IsPrivateBackingBoundary(body, iteration, origins, isolatedBackings);
+				|| isolatedBackings is not null && effects.IsPrivateBackingBoundary(body, iteration, origins, isolatedBackings, allowOwnedIterator);
 
 		if (instruction is not MirInvoke call)
 			return false;

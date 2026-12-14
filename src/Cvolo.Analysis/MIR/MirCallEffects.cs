@@ -1254,14 +1254,16 @@ internal sealed class MirCallEffects
 	/// selected local definition is still required; ordinary invalidation
 	/// and the full transfer verifier retain their existing contracts.
 	/// </summary>
-	internal bool IsPrivateBackingBoundary(MirBody caller, MirIteratorInvoke iteration, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> candidates)
+	internal bool IsPrivateBackingBoundary(MirBody caller, MirIteratorInvoke iteration, MirReferenceOrigins origins,
+		ImmutableHashSet<HirLocalId> candidates, bool allowOwnedIterator = false)
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision) || origins.ExposedStorage.Overlaps(candidates)
 			|| origins.Resolve(caller, iteration.Receiver) is not { Count: 1 } roots || roots.Overlaps(candidates))
 			return false;
 
 		var local = caller.Locals[roots.Single().Ordinal];
-		if (local.IsParameter || local.IsHeapAllocated || !IsScalarFieldValue(caller, local.Type))
+		if (local.IsParameter || local.IsHeapAllocated
+			|| !IsScalarFieldValue(caller, local.Type) && (local.Id != iteration.Iterator || !HasVerifiedIteratorDestructor(local.Type)))
 			return false;
 
 		var signature = iteration.Phase switch
@@ -1274,8 +1276,21 @@ internal sealed class MirCallEffects
 		return signature is not null && signature.Parameters.Length == 1
 			&& signature.ReturnType.Equals(iteration.Type)
 			&& (iteration.Phase == MirIteratorPhase.GetEnumerator
-				? IsScalarFieldValue(caller, iteration.Type) : ScalarPrimitiveFacts.IsScalar(iteration.Type))
+				? IsScalarFieldValue(caller, iteration.Type) || HasVerifiedIteratorDestructor(iteration.Type)
+				: ScalarPrimitiveFacts.IsScalar(iteration.Type))
 			&& HasLocalOpaqueTarget(signature, hasReceiver: true);
+
+		// The iterator's own scalar fields cannot carry a caller backing.
+		// Its destruction is a separate call boundary: require the exact
+		// closed safe definition, not just an owned return type.
+		bool HasVerifiedIteratorDestructor(TypeIdentity type)
+		{
+			return allowOwnedIterator
+				&& caller.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: { } destructor } shape
+				&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
+				&& _nonRetaining.Contains(destructor)
+				&& DestructorPreservesExternalFacts(caller, new MirDropStep(MirDropStepKind.InvokeDestructor, type, -1, Callable: destructor));
+		}
 	}
 
 	/// <summary>

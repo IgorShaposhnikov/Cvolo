@@ -157,7 +157,7 @@ internal sealed class MirLowerer
 		if (source.AllowsUnsafe || source.ConstructorOwner is not null || source.DestructorOwner is not null || source.NativeExport is not null
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
 			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
-			|| !SupportsBackingInferenceCleanup(source)
+			|| !SupportsBackingInferenceCleanup(source, allowOwnedIterators: true)
 			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
 		{
 			failure = "Provisional HIR failed the backing inference contract.";
@@ -294,13 +294,16 @@ internal sealed class MirLowerer
 	}
 
 	/// <summary>
-	/// Both exact transfer and independent release queries admit the same
-	/// detached owner transport. Reference-bearing snapshots and owning
-	/// iterators still need a separately verified contract.
+	/// Exact transfer may additionally admit an independently checked
+	/// scalar-field iterator owner. Partial release projections do not
+	/// yet carry its complete value destruction program.
 	/// </summary>
-	private static bool SupportsBackingInferenceCleanup(HirBody source)
+	private static bool SupportsBackingInferenceCleanup(HirBody source, bool allowOwnedIterators = false)
 	{
-		return !source.Operations.Any(operation => operation is HirForeach { RequiresIteratorCleanup: true }
+		return !source.Operations.Any(operation => operation is HirForeach { RequiresIteratorCleanup: true } loop
+			&& (!allowOwnedIterators || loop.Iterator is not { } iterator
+				|| source.StorageShapes.GetValueOrDefault(source.Locals[iterator.Ordinal].Type) is not HirStructShape { Destructor: not null } shape
+				|| !shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
 			|| operation is HirDefer defer && defer.Captures.Any(capture =>
 				!ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type)
 				&& (source.Locals[capture.Ordinal].IsHeapAllocated
