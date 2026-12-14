@@ -80,6 +80,22 @@ internal sealed class PreparedCallableRevisions
 	}
 
 	/// <summary>
+	/// Finds the exact scheduled identity of a declaration selected before
+	/// executable source expansion. Linkage names and equal ABI shapes
+	/// cannot substitute a different callable.
+	/// </summary>
+	internal bool TryGetScheduledCallableIdentity(FunctionSymbol symbol, out TypeIdentity identity)
+	{
+		identity = null!;
+		var matches = _selectedByIdentity.Where(group => group.Any(candidate => ReferenceEquals(candidate, symbol))).Take(2).ToArray();
+		if (matches.Length != 1 || matches[0].Count() != 1)
+			return false;
+
+		identity = matches[0].Key;
+		return true;
+	}
+
+	/// <summary>
 	/// Captures the definition's physical attribute policy from its
 	/// exact callable identity, rather than a linkage-name lookup.
 	/// </summary>

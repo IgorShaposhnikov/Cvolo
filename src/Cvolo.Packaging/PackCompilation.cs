@@ -365,7 +365,8 @@ internal static class PackCompilation
 				string.Join(Environment.NewLine, FormatDiagnostics(binder.Diagnostics.Diagnostics)));
 		}
 
-		var abiContracts = ComputeAbiContracts(binder.Context, asts.Where(projectUnits.Contains));
+		var publicCallables = CapturePublicCallableRequests(binder.Context, asts.Where(projectUnits.Contains));
+		var abiContracts = requireVerifiedModule ? null : ComputeAbiContracts(binder.Context, publicCallables, null);
 
 		// 5. Shared post-binding executable expansion preserves export membership.
 		asts = binder.LowerExecutableSources(asts, projectUnits);
@@ -401,7 +402,11 @@ internal static class PackCompilation
 		{
 			executable = binder.PrepareEmission(asts, packageGlobalDefinitions);
 			if (requireVerifiedModule)
+			{
 				verified = executable.GetVerifiedModule();
+				verified.ValidateForLink();
+				abiContracts = ComputeAbiContracts(binder.Context, publicCallables, verified);
+			}
 		}
 		catch (InvalidOperationException ex)
 		{
@@ -424,15 +429,21 @@ internal static class PackCompilation
 		var emitContext = binder.Context.FileContexts.TryGetValue(packagedProjectUnits[0], out var projectContext)
 			? projectContext
 			: firstContext!;
+		// Capture archive metadata from the admitted revision before
+		// starting physical emission. A missing strict receipt is a
+		// preparation failure, never a request for legacy layout inference.
+		var certificates = ComputeDefaultabilityCertificates(binder.Context, packagedProjectUnits);
+		var structLayouts = ComputeStructLayouts(binder.Context, packagedProjectUnits, verified);
+		verified?.ValidateForLink();
+
 		var ir = verified is null ? emitter.Emit(executable, emitContext) : emitter.Emit(verified, emitContext);
+		verified?.ValidateForLink();
 
 		// 8. Materialize the scratch workspace.
 		var workspace = Directory.CreateTempSubdirectory("cvolopack-").FullName;
 		var llPath = Path.Combine(workspace, "module.ll");
 		File.WriteAllText(llPath, ir, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
-		var certificates = ComputeDefaultabilityCertificates(binder.Context, packagedProjectUnits);
-		var structLayouts = ComputeStructLayouts(binder.Context, packagedProjectUnits);
 
 		return new PackCompileResult(
 			ir,
@@ -443,8 +454,8 @@ internal static class PackCompilation
 			certificates,
 			structLayouts,
 			callableDefaults,
-			binder.Context.NativeTargetDisplay,
-			binder.Context.NativePointerBytes,
+			verified?.Target.Triple ?? binder.Context.NativeTargetDisplay,
+			verified?.Target.PointerBytes ?? binder.Context.NativePointerBytes,
 			abiContracts,
 			verified?.DeferredSdkContracts,
 			verified is null ? null : verified.PackageDependencies,
@@ -452,14 +463,14 @@ internal static class PackCompilation
 	}
 
 	/// <summary>
-	/// Captures the concrete public callable transport before declaration nodes are cloned.
-	/// Source-backed generic declarations do not have a single executable signature.
+	/// Captures public callable keys and exact bound declarations before
+	/// source expansion. Source-backed generics have no single ABI slice.
 	/// </summary>
-	private static IReadOnlyDictionary<string, string> ComputeAbiContracts(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
+	private static IReadOnlyDictionary<string, FunctionSymbol> CapturePublicCallableRequests(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
 	{
 		var units = projectUnits.ToArray();
 		var sourceBackedContractNames = PackageTemplateSource.CollectPublicContractNames(units);
-		var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
+		var result = new SortedDictionary<string, FunctionSymbol>(StringComparer.Ordinal);
 		foreach (var unit in units)
 		{
 			var ns = unit.NamespaceDeclaration;
@@ -474,16 +485,40 @@ internal static class PackCompilation
 				if (!context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol))
 					throw new PackageException("ANALYSIS", $"Missing bound public callable '{key}'.");
 
-				var kind = symbol.IsNativeAbi || symbol.IsExported ? AbiSignatureKind.Native : AbiSignatureKind.Internal;
-				if (!context.AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(), kind, symbol.CallingConvention, symbol.IsVariadic, out var plan)
-					|| !plan.TryGetExternalContract(out var contract))
-				{
-					throw new PackageException("ANALYSIS", $"Public callable '{key}' has no serializable ABI contract.");
-				}
-
-				if (!result.TryAdd(key, contract))
+				if (!result.TryAdd(key, symbol))
 					throw new PackageException("ANALYSIS", $"Duplicate public ABI contract for '{key}'.");
 			}
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// Strict publication serializes the admitted body ABI. Until cutover,
+	/// the coherent legacy route retains its existing bound-plan lookup.
+	/// </summary>
+	private static IReadOnlyDictionary<string, string> ComputeAbiContracts(BindingContext context, IReadOnlyDictionary<string, FunctionSymbol> requests, VerifiedModule? verified)
+	{
+		var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
+		foreach (var (key, symbol) in requests)
+		{
+			AbiSignaturePlan plan;
+			if (verified is not null)
+			{
+				if (!verified.TryGetPublicationAbi(symbol, out plan))
+					throw new PackageException("ANALYSIS", $"Public callable '{key}' has no admitted local ABI receipt.");
+			}
+			else
+			{
+				var kind = symbol.IsNativeAbi || symbol.IsExported ? AbiSignatureKind.Native : AbiSignatureKind.Internal;
+				if (!context.AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(), kind, symbol.CallingConvention, symbol.IsVariadic, out plan))
+					throw new PackageException("ANALYSIS", $"Public callable '{key}' has no serializable ABI contract.");
+			}
+
+			if (!plan.TryGetExternalContract(out var contract))
+				throw new PackageException("ANALYSIS", $"Public callable '{key}' has no serializable ABI contract.");
+
+			result.Add(key, contract);
 		}
 
 		return result;
@@ -532,7 +567,7 @@ internal static class PackCompilation
 	/// come from the one <see cref="TypeLayoutService"/> used by semantic analysis and emission,
 	/// including plans imported from dependencies, so the package never re-derives an ABI.
 	/// </summary>
-	private static Dictionary<string, StructLayoutPlan> ComputeStructLayouts(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
+	private static Dictionary<string, StructLayoutPlan> ComputeStructLayouts(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits, VerifiedModule? verified)
 	{
 		var result = new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
 		foreach (var unit in projectUnits)
@@ -547,7 +582,17 @@ internal static class PackCompilation
 				var mangled = context.GetMangledName(decl.Name, ns?.Name);
 				if (context.StructTypes.TryGetValue(mangled, out var symbol))
 				{
-					result[mangled] = context.LayoutService.GetStructPlan(symbol);
+					if (verified is null)
+					{
+						result[mangled] = context.LayoutService.GetStructPlan(symbol);
+					}
+					else
+					{
+						if (!verified.PhysicalContracts.TryGetStructPlan(symbol, out var plan))
+							throw new PackageException("ANALYSIS", $"Package struct '{mangled}' has no admitted layout receipt.");
+
+						result[mangled] = plan;
+					}
 				}
 			}
 		}

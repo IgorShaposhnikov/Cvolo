@@ -1354,6 +1354,37 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Package publication selects the actual verified callable ABI and
+	/// structure receipt rather than reconstructing either from source.
+	/// </summary>
+	[Fact]
+	public void VerifiedPackagePublicationUsesAdmittedPhysicalContracts()
+	{
+		using var generator = new CodeGenerator("verified-publication", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/VerifiedImportedProducer.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		module.ValidateForLink();
+
+		var declarations = executable.Context.DeclaredFunctionSymbols.Values
+			.Distinct<Cvolo.Analysis.Symbols.FunctionSymbol>(ReferenceEqualityComparer.Instance).ToArray();
+		Assert.Equal(3, declarations.Length);
+		foreach (var declaration in declarations)
+		{
+			Assert.True(executable.TryGetScheduledCallableIdentity(declaration, out var identity));
+			Assert.True(module.TryGetPublicationAbi(declaration, out var abi));
+			Assert.Same(module.Plan.ByCallable[identity].Abi, abi);
+			Assert.True(abi.TryGetExternalContract(out _));
+		}
+
+		foreach (var structure in executable.Context.StructTypes.Values.Where(type => type.Name is "Pair" or "Envelope"))
+		{
+			Assert.True(executable.TryGetPreparedStructPlan(structure, out var expected));
+			Assert.True(module.PhysicalContracts.TryGetStructPlan(structure, out var actual));
+			Assert.Same(expected, actual);
+		}
+	}
+
+	/// <summary>
 	/// A selected compiled dependency is not replaceable by an equal API
 	/// or a different implementation with the same package version.
 	/// </summary>

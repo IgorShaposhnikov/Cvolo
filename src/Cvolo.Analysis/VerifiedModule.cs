@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.MIR;
 
@@ -81,6 +82,24 @@ public sealed class VerifiedModule
 	internal void ValidatePackageAuthorizations(IEnumerable<PackageArtifactAuthorization> authorizations)
 	{
 		_preparation.ValidatePackageAuthorizations(authorizations);
+	}
+
+	/// <summary>
+	/// Package publication consumes the same concrete local transport
+	/// that will be realized by LLVM. A public source declaration alone,
+	/// an imported callable or an equal signature is not sufficient.
+	/// The caller must validate the module revision before publication.
+	/// </summary>
+	internal bool TryGetPublicationAbi(FunctionSymbol declaration, out AbiSignaturePlan abi)
+	{
+		abi = null!;
+		if (!_preparation.TryGetScheduledCallableIdentity(declaration, out var identity)
+			|| !Boundaries.LocalDefinitions.TryGetValue(identity, out var local)
+			|| !ReferenceEquals(local.Body.Abi.Target, Target))
+			return false;
+
+		abi = local.Body.Abi;
+		return true;
 	}
 
 	/// <summary>

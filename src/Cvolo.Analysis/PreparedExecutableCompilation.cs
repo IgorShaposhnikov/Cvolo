@@ -199,6 +199,15 @@ public sealed class PreparedExecutableCompilation
 	}
 
 	/// <summary>
+	/// Maps a pre-expansion public declaration to its frozen callable
+	/// identity without asking the live binder to resolve it again.
+	/// </summary>
+	internal bool TryGetScheduledCallableIdentity(FunctionSymbol symbol, out TypeIdentity identity)
+	{
+		return _callableRevisions.TryGetScheduledCallableIdentity(symbol, out identity);
+	}
+
+	/// <summary>
 	/// Reads the exact definition policy without consulting the current
 	/// callable registry or re-inferring alias evidence in LLVM.
 	/// </summary>
