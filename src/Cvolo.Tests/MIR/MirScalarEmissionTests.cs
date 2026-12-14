@@ -696,7 +696,7 @@ public sealed class MirScalarEmissionTests
 	/// <summary>
 	/// A package may omit unused SDK declarations without pretending
 	/// they are archive-authorized imports or verified local bodies.
-	/// A demanded SDK callable or storage interface remains a blocker.
+	/// Demanded scalar interfaces retain a separate final-link obligation.
 	/// </summary>
 	[Theory]
 	[InlineData("return 0;", true)]
@@ -732,20 +732,79 @@ public sealed class MirScalarEmissionTests
 		var compilation = binder.PrepareEmission(units, new HashSet<string>());
 		Assert.Contains(compilation.Signatures, signature => signature.IsExternalDeclaration && signature.EmissionName.Contains("Compute", StringComparison.Ordinal));
 		Assert.Contains(compilation.Globals, global => !global.DefinesStorage && global.QualifiedName.Contains("Shared", StringComparison.Ordinal));
-		if (!unused)
+		var module = compilation.GetVerifiedModule();
+		Assert.Equal(unused ? 0 : 1, module.DeferredSdkContracts.Count);
+		if (unused)
 		{
-			var original = generator.Module.PrintToString();
-			Assert.Throws<InvalidOperationException>(() => compilation.GetVerifiedModule());
-			Assert.Equal(original, generator.Module.PrintToString());
-			return;
+			Assert.DoesNotContain(compilation.VerifiedDemand.Signatures, signature => signature.IsExternalDeclaration);
+			Assert.Empty(compilation.VerifiedDemand.Globals);
+		}
+		else
+		{
+			Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], []));
+			using var finalGenerator = new CodeGenerator("verified-sdk-provider", new TargetLayout());
+			var finalBinder = new Binder();
+			finalBinder.Context.ConfigureTarget(TargetContext.Create(native.Target, TargetLayout.ResolvePointerBits(native.DataLayout) / 8, native.DataLayout));
+			var providerFile = new CompilationContext(sdkFile.Source, sdkFile.FilePath) { Origin = SourceOrigin.SystemSdk };
+			var mainFile = new CompilationContext("int main() { return 0; }", "main.cvl");
+			var provider = Assert.IsType<CompilationUnitSyntax>(parser.Parse(providerFile));
+			var main = Assert.IsType<CompilationUnitSyntax>(parser.Parse(mainFile));
+			finalBinder.Context.FileContexts.Add(provider, providerFile);
+			finalBinder.Context.FileContexts.Add(main, mainFile);
+			var finalUnits = finalBinder.PrepareExecutableSources([provider, main], parser, false);
+			finalBinder.BindAndValidateImports(finalUnits);
+			Assert.False(finalBinder.Diagnostics.HasErrors, string.Join(Environment.NewLine, finalBinder.Diagnostics.Diagnostics));
+			finalUnits = finalBinder.LowerExecutableSources(finalUnits);
+			var finalModule = finalBinder.PrepareEmission(finalUnits).GetVerifiedModule();
+			// Exercise the persisted target envelope, not just the
+			// producer's in-memory requirement dictionary.
+			var target = new PackageApiTargetLayout
+			{
+				Target = module.Target.Triple,
+				PointerBytes = module.Target.PointerBytes,
+				LayoutRevision = Cvolo.Core.Layout.LayoutCompatibility.CurrentRevision,
+				AbiRevision = Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision,
+				DeferredSdkContracts = module.DeferredSdkContracts
+			};
+			var persisted = PackageApiTargetLayout.FromProducer([], target);
+			var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(persisted);
+			var restored = Assert.IsType<PackageApiTargetLayout>(System.Text.Json.JsonSerializer.Deserialize<PackageApiTargetLayout>(bytes));
+			restored.Resolve([], target.Target, target.PointerBytes);
+			var requirements = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(restored.DeferredSdkContracts);
+			finalModule.ValidateSdkContracts(requirements);
+			var requirement = Assert.Single(requirements);
+			Assert.Equal(Assert.Single(module.DeferredSdkContracts), requirement);
+
+			var malformed = new PackageApiTargetLayout
+			{
+				Target = target.Target,
+				PointerBytes = target.PointerBytes,
+				LayoutRevision = target.LayoutRevision,
+				AbiRevision = target.AbiRevision,
+				DeferredSdkContracts = new Dictionary<string, string> { ["sdk-interface-v0:invalid"] = requirement.Value }
+			};
+			Assert.Throws<PackageException>(() => malformed.Resolve([], target.Target, target.PointerBytes));
+			Assert.Throws<InvalidOperationException>(() => finalModule.ValidateSdkContracts(
+				new Dictionary<string, string> { [requirement.Key] = requirement.Value + "different" }));
+			Assert.Throws<InvalidOperationException>(() => finalModule.ValidateSdkContracts(
+				new Dictionary<string, string> { [requirement.Key + "missing"] = requirement.Value }));
 		}
 
-		var module = compilation.GetVerifiedModule();
-		Assert.DoesNotContain(compilation.VerifiedDemand.Signatures, signature => signature.IsExternalDeclaration);
-		Assert.Empty(compilation.VerifiedDemand.Globals);
 		var ir = generator.Emit(module, projectFile);
-		Assert.DoesNotContain("DeferredApi.Compute", ir);
-		Assert.DoesNotContain("DeferredApi.Shared", ir);
+		if (unused)
+		{
+			Assert.DoesNotContain("DeferredApi.Compute", ir);
+			Assert.DoesNotContain("DeferredApi.Shared", ir);
+		}
+		else if (body.Contains("Compute", StringComparison.Ordinal))
+		{
+			Assert.Contains("mir_imported_call", ir);
+			Assert.Contains("DeferredApi.Compute", ir);
+		}
+		else
+		{
+			Assert.Contains("DeferredApi.Shared", ir);
+		}
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 
 		sdkFile.Origin = SourceOrigin.Package;
@@ -999,9 +1058,14 @@ public sealed class MirScalarEmissionTests
 			Assert.Equal(2, module.Boundaries.ImportedCallables.Count);
 			Assert.Contains(module.Boundaries.ImportedCallables.Values, receipt => receipt.Abi.Return.SemanticType is Cvolo.Analysis.Symbols.Structs.StructTypeSymbol);
 			var input = Assert.IsType<PackageImplementationInput>(artifact.GetImplementationInput());
-			Assert.All(module.Boundaries.ImportedCallables.Values, receipt => Assert.Equal(input, receipt.Authorization.Input));
+			Assert.All(module.Boundaries.ImportedCallables.Values, receipt => Assert.Equal(input, receipt.Authorization!.Input));
 			module.ValidatePackageImplementations([input]);
 			var link = VerifiedLinkPlan.Create(module, [artifact], []);
+			var sdkContracts = artifact.ApiMetadata.GetDeferredSdkContracts(input.TargetTriple, input.PointerBytes);
+			if (verifyProducer)
+				Assert.Empty(Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(sdkContracts));
+			else
+				Assert.Null(sdkContracts);
 			Assert.Equal(artifact.BitcodePath, Assert.Single(link.GetVerifiedBitcodePaths()));
 			Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], []));
 			Assert.Throws<PackageException>(() => VerifiedLinkPlan.Create(module, [artifact with { ApiMetadata = new PackageApiMetadata() }], []));

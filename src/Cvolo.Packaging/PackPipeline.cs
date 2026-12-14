@@ -146,6 +146,7 @@ public sealed class PackPipeline
 					ProducerPlans = compile.StructLayouts,
 					AbiRevision = Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision,
 					AbiContracts = compile.AbiContracts,
+					DeferredSdkContracts = compile.DeferredSdkContracts,
 				})
 				.ToArray();
 			var layoutMetadata = PackageApiMetadata

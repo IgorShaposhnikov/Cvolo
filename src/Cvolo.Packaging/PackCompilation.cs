@@ -29,7 +29,8 @@ public sealed class PackCompileResult : IDisposable
 		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = null,
 		string? layoutTarget = null,
 		int? layoutPointerBytes = null,
-		IReadOnlyDictionary<string, string>? abiContracts = null)
+		IReadOnlyDictionary<string, string>? abiContracts = null,
+		IReadOnlyDictionary<string, string>? deferredSdkContracts = null)
 	{
 		LlIr = llIr;
 		LlFilePath = llFilePath;
@@ -42,6 +43,7 @@ public sealed class PackCompileResult : IDisposable
 		LayoutTarget = layoutTarget ?? "host";
 		LayoutPointerBytes = layoutPointerBytes ?? IntPtr.Size;
 		AbiContracts = abiContracts ?? new Dictionary<string, string>(StringComparer.Ordinal);
+		DeferredSdkContracts = deferredSdkContracts;
 	}
 
 	/// <summary>The emitted LLVM IR as text.</summary>
@@ -83,6 +85,12 @@ public sealed class PackCompileResult : IDisposable
 	/// Durable ABI descriptors for concrete public callables produced by this target compilation.
 	/// </summary>
 	public IReadOnlyDictionary<string, string> AbiContracts { get; }
+
+	/// <summary>
+	/// Exact deferred SDK interfaces of a verified producer. Null denotes
+	/// a transitional producer without this strict requirement inventory.
+	/// </summary>
+	internal IReadOnlyDictionary<string, string>? DeferredSdkContracts { get; }
 
 	/// <summary>The scratch workspace directory (cleaned up on Dispose).</summary>
 	public string WorkingDirectory { get; }
@@ -427,7 +435,8 @@ internal static class PackCompilation
 			callableDefaults,
 			binder.Context.NativeTargetDisplay,
 			binder.Context.NativePointerBytes,
-			abiContracts);
+			abiContracts,
+			verified?.DeferredSdkContracts);
 	}
 
 	/// <summary>

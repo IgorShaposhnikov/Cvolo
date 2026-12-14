@@ -38,7 +38,7 @@ internal sealed class MirScalarModulePlan
 
 	internal sealed record Body(string Name, MirBody Graph, AbiSignaturePlan Abi, MirDebugBody Debug);
 	internal sealed record NativeTarget(string Name, AbiSignaturePlan Abi);
-	internal sealed record ImportedTarget(PreparedFunctionSignature Declaration, AbiSignaturePlan Abi, PackageArtifactAuthorization Authorization);
+	internal sealed record ImportedTarget(PreparedFunctionSignature Declaration, AbiSignaturePlan Abi, PackageArtifactAuthorization? Authorization, SdkInterfaceReceipt? Sdk = null);
 
 	internal ImmutableArray<Body> Bodies { get; }
 	internal ImmutableDictionary<TypeIdentity, TypeSymbol> Types { get; }
@@ -54,7 +54,7 @@ internal sealed class MirScalarModulePlan
 	{
 		if (compilation.Coverage.Gaps.Any(gap => !SupportsParityBoundary(gap)) || (compilation.Functions.IsEmpty && !compilation.HasDefinitionFilter)
 			|| compilation.HasUnauthorizedExternalUnits
-			|| compilation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport)
+			|| compilation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport && !SdkInterfaceReceipt.TryCaptureStorage(compilation, global, true, out _))
 			|| compilation.PhysicalContracts.HasUnavailableContracts
 			|| compilation.Coverage.Proofs.Length != compilation.Dependencies.Nodes.Length
 			|| compilation.VerifiedDemand.Signatures.Any(signature => signature.Declaration is not (ExternDeclarationSyntax or ExternBlockFunctionSyntax)
@@ -253,7 +253,7 @@ internal sealed class MirScalarModulePlan
 			foreach (var edge in node.Dependencies)
 			{
 				if (edge.Kind == PreparedDependencyKind.GlobalStorage && (edge.Resolution == PreparedDependencyResolution.GlobalDefinition
-					|| edge.Resolution == PreparedDependencyResolution.GlobalDeclaration && compilation.VerifiedDemand.Globals.Any(global => global.SupportsForeignTransport && global.Storage == edge.Storage)))
+					|| edge.Resolution == PreparedDependencyResolution.GlobalDeclaration && compilation.VerifiedDemand.Globals.Any(global => (global.SupportsForeignTransport || SdkInterfaceReceipt.TryCaptureStorage(compilation, global, true, out _)) && global.Storage == edge.Storage)))
 					continue;
 
 				if (edge.Kind == PreparedDependencyKind.IndirectCall && edge.Resolution == PreparedDependencyResolution.Indirect)
@@ -457,14 +457,30 @@ internal sealed class MirScalarModulePlan
 
 		foreach (var signature in compilation.VerifiedDemand.Signatures.Where(signature => signature.IsExternalDeclaration))
 		{
-			if (signature.CallableIdentity is not { } identity || signature.Declaration is not FunctionDeclarationSyntax { HasBody: false }
-				|| !compilation.TryGetPreparedCallableAbi(identity, out var abi) || abi.Kind != AbiSignatureKind.Internal
+			if (signature.CallableIdentity is not { } identity || !compilation.TryGetPreparedCallableAbi(identity, out var abi) || abi.Kind != AbiSignatureKind.Internal
 				|| !ReferenceEquals(abi.Target, compilation.Target) || abi.IsVariadic || abi.HasSRet || abi.HasHiddenContext
-				|| !compilation.TryGetImportedCallableAuthorization(signature, abi, out var authorization)
-				|| !SupportsValue(abi.Return, authorization, allowVoid: true)
-				|| abi.Parameters.Any(parameter => !SupportsValue(parameter, authorization))
-				|| !names.Add(signature.EmissionName) || !result.TryAdd(identity, new ImportedTarget(signature, abi, authorization)))
+				|| !names.Add(signature.EmissionName))
 				throw new InvalidOperationException("Imported callable has no unique authorized detached interface.");
+
+			ImportedTarget target;
+			if (SdkInterfaceReceipt.TryCaptureCallable(compilation, signature, abi, true, out var sdk))
+			{
+				target = new ImportedTarget(signature, abi, null, sdk);
+			}
+			else if (signature.Declaration is FunctionDeclarationSyntax { HasBody: false }
+				&& compilation.TryGetImportedCallableAuthorization(signature, abi, out var authorization)
+				&& SupportsValue(abi.Return, authorization, allowVoid: true)
+				&& abi.Parameters.All(parameter => SupportsValue(parameter, authorization)))
+			{
+				target = new ImportedTarget(signature, abi, authorization);
+			}
+			else
+			{
+				throw new InvalidOperationException("Imported callable has no authorized package or SDK interface.");
+			}
+
+			if (!result.TryAdd(identity, target))
+				throw new InvalidOperationException("Imported callable appears more than once.");
 		}
 
 		return result.ToImmutable();
@@ -533,7 +549,7 @@ internal sealed class MirScalarModulePlan
 			PreparedModuleGapKind.ExternalBoundary => gap.Dependency is { Kind: PreparedDependencyKind.NativeCall or PreparedDependencyKind.FunctionAddress or PreparedDependencyKind.Call,
 				Resolution: PreparedDependencyResolution.ExternalDeclaration },
 			PreparedModuleGapKind.IndirectBoundary => gap.Dependency is { Kind: PreparedDependencyKind.IndirectCall, Resolution: PreparedDependencyResolution.Indirect },
-			PreparedModuleGapKind.ExternalStorage => gap.Dependency is { Kind: PreparedDependencyKind.GlobalStorage, Resolution: PreparedDependencyResolution.GlobalDeclaration, Storage.IsForeign: true },
+			PreparedModuleGapKind.ExternalStorage => gap.Dependency is { Kind: PreparedDependencyKind.GlobalStorage, Resolution: PreparedDependencyResolution.GlobalDeclaration },
 			_ => false
 		};
 	}

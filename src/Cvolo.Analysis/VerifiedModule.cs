@@ -58,7 +58,7 @@ public sealed class VerifiedModule
 			|| preparation.PhysicalContracts.HasUnavailableDeclarationContracts)
 			throw new InvalidOperationException("Executable verification has unavailable physical contracts.");
 
-		if (preparation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport))
+		if (preparation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport && !SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out _)))
 			throw new InvalidOperationException("Executable verification cannot yet authorize external storage.");
 
 		var proofs = preparation.Coverage.Proofs.ToImmutableDictionary(proof => proof.Graph,
@@ -77,7 +77,7 @@ public sealed class VerifiedModule
 		foreach (var global in preparation.VerifiedDemand.Globals)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
-			if (global.SupportsForeignTransport)
+			if (global.SupportsForeignTransport || SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out _))
 				continue;
 
 			if (global.BoundInitializer is not { } initializer || initializer.Storage != global.Storage
@@ -110,6 +110,42 @@ public sealed class VerifiedModule
 		preparation.ValidateForEmission();
 		cancellationToken.ThrowIfCancellationRequested();
 		return new VerifiedModule(preparation, plan, boundaries);
+	}
+
+	/// <summary>
+	/// Deferred SDK requirements carry only interface compatibility.
+	/// They do not confer implementation-specific effects on a producer.
+	/// </summary>
+	internal IReadOnlyDictionary<string, string> DeferredSdkContracts => Boundaries.DeferredSdkContracts;
+
+	/// <summary>
+	/// A final application must supply each retained SDK interface from
+	/// its actual verified, externally linked local definition.
+	/// </summary>
+	internal void ValidateSdkContracts(IReadOnlyDictionary<string, string> requirements)
+	{
+		if (requirements.Count == 0)
+			return;
+
+		var preparation = ValidateForLink();
+		var providers = new Dictionary<string, string>(StringComparer.Ordinal);
+		foreach (var local in Boundaries.LocalDefinitions.Values)
+		{
+			if (local.ExternalLinkage && SdkInterfaceReceipt.TryCaptureCallable(preparation, local.Declaration, local.Body.Abi, false, out var receipt))
+				providers.Add(receipt.Key, receipt.Contract);
+		}
+
+		foreach (var global in preparation.VerifiedDemand.Globals)
+		{
+			if (SdkInterfaceReceipt.TryCaptureStorage(preparation, global, false, out var receipt))
+				providers.Add(receipt.Key, receipt.Contract);
+		}
+
+		foreach (var (key, contract) in requirements)
+		{
+			if (!providers.TryGetValue(key, out var actual) || !string.Equals(contract, actual, StringComparison.Ordinal))
+				throw new InvalidOperationException($"Final SDK implementation does not satisfy '{key}'.");
+		}
 	}
 
 	/// <summary>

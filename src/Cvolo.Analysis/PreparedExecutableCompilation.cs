@@ -312,6 +312,23 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	internal bool HasDeferredLocalDefinitions => Functions.Any(function => !Context.HasLocalEffectImplementation(function.Unit));
 
+	/// <summary>
+	/// SDK provenance is distinct from an archive producer. Deferred
+	/// requirements and final local providers must use the same origin.
+	/// </summary>
+	internal bool TryGetSdkOrigin(CompilationUnitSyntax? unit, bool deferred, out SourceOrigin origin)
+	{
+		origin = default;
+		if (unit is null || deferred != _sdkContexts.ContainsKey(unit)
+			|| !Context.FileContexts.TryGetValue(unit, out var file)
+			|| !_sourceOrigins.TryGetValue(file, out origin)
+			|| origin is not (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk)
+			|| _imports.HasProducerOwnership(file) || _imports.HasProducerOwnership(unit.Context))
+			return false;
+
+		return deferred || Context.HasLocalEffectImplementation(unit);
+	}
+
 	internal bool TryGetImportedCallableAuthorization(PreparedFunctionSignature signature, AbiSignaturePlan abi, out PackageArtifactAuthorization authorization)
 	{
 		authorization = null!;

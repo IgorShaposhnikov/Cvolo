@@ -129,11 +129,13 @@ internal sealed class VerifiedLinkPlan
 {
 	private readonly VerifiedModule _module;
 	private readonly PreparedLinkInputs _inputs;
+	private readonly ImmutableArray<ResolvedPackageArtifacts> _artifacts;
 
-	private VerifiedLinkPlan(VerifiedModule module, PreparedLinkInputs inputs)
+	private VerifiedLinkPlan(VerifiedModule module, PreparedLinkInputs inputs, ImmutableArray<ResolvedPackageArtifacts> artifacts)
 	{
 		_module = module;
 		_inputs = inputs;
+		_artifacts = artifacts;
 	}
 
 	internal TargetContext Target => _inputs.Target;
@@ -147,12 +149,36 @@ internal sealed class VerifiedLinkPlan
 		IEnumerable<NativeLinkInput> nativeBindings)
 	{
 		var preparation = module.ValidateForLink();
-		return new VerifiedLinkPlan(module, PreparedLinkInputs.Create(preparation, artifacts, nativeBindings));
+		var selected = artifacts.ToImmutableArray();
+		var inputs = PreparedLinkInputs.Create(preparation, selected, nativeBindings);
+		var result = new VerifiedLinkPlan(module, inputs, selected);
+		result.ValidateSdkClosure();
+		return result;
+	}
+
+	/// <summary>
+	/// Resolve producer SDK requirements against actual local providers.
+	/// Legacy artifacts without an inventory retain only their existing
+	/// conservative external-interface contract, not SDK proof authority.
+	/// </summary>
+	private void ValidateSdkClosure()
+	{
+		if (_module.DeferredSdkContracts.Count != 0)
+			throw new InvalidOperationException("Final executable has unresolved deferred SDK requirements.");
+
+		foreach (var artifact in _artifacts)
+		{
+			if (artifact.GetImplementationInput() is { } input
+				&& artifact.ApiMetadata.GetDeferredSdkContracts(input.TargetTriple, input.PointerBytes) is { } requirements)
+				_module.ValidateSdkContracts(requirements);
+		}
 	}
 
 	internal string[] GetVerifiedBitcodePaths()
 	{
 		_module.ValidateForLink();
-		return _inputs.GetVerifiedBitcodePaths();
+		var paths = _inputs.GetVerifiedBitcodePaths();
+		ValidateSdkClosure();
+		return paths;
 	}
 }

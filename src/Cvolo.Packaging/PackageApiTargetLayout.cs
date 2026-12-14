@@ -35,6 +35,13 @@ public sealed class PackageApiTargetLayout
 	public IReadOnlyDictionary<string, string> AbiContracts { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
 	/// <summary>
+	/// Versioned SDK interface requirements for the selected bitcode.
+	/// Null preserves the distinction from a transitional producer.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public IReadOnlyDictionary<string, string>? DeferredSdkContracts { get; init; }
+
+	/// <summary>
 	/// Producer-side plans. Never persisted; the projected DTOs above are.
 	/// </summary>
 	[JsonIgnore]
@@ -50,6 +57,7 @@ public sealed class PackageApiTargetLayout
 			throw Invalid($"layout revision {source.LayoutRevision?.ToString() ?? "missing"} is not the producer revision");
 
 		source.ValidateAbiContracts(units);
+		source.ValidateSdkContracts();
 
 		var result = new List<PackageStructLayout>();
 		foreach (var unit in units)
@@ -76,6 +84,7 @@ public sealed class PackageApiTargetLayout
 			StructLayouts = result,
 			AbiRevision = source.AbiRevision,
 			AbiContracts = source.AbiContracts,
+			DeferredSdkContracts = source.DeferredSdkContracts,
 		};
 	}
 
@@ -113,6 +122,7 @@ public sealed class PackageApiTargetLayout
 		}
 
 		ValidateAbiContracts(units);
+		ValidateSdkContracts();
 
 		var structs = new Dictionary<string, (PackageApiStruct Type, string? Namespace)>(StringComparer.Ordinal);
 		foreach (var unit in units)
@@ -203,6 +213,22 @@ public sealed class PackageApiTargetLayout
 		{
 			if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(contract) || !contract.StartsWith("abi-signature:", StringComparison.Ordinal))
 				throw Invalid("invalid callable ABI contract descriptor");
+		}
+	}
+
+	/// <summary>
+	/// Reject malformed or unsupported requirement descriptors before
+	/// publication. A final link compares their full canonical values.
+	/// </summary>
+	private void ValidateSdkContracts()
+	{
+		if (DeferredSdkContracts is null)
+			return;
+
+		foreach (var (key, contract) in DeferredSdkContracts)
+		{
+			if (!Cvolo.Analysis.SdkInterfaceReceipt.IsDescriptor(key, contract))
+				throw Invalid("invalid deferred SDK interface descriptor");
 		}
 	}
 
