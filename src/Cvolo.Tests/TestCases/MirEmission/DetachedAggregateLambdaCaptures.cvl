@@ -1,0 +1,44 @@
+/// <summary>
+/// Feature: Detached nested Copy values retain the selected lambda
+/// capture identity, snapshot representation and readonly borrow.
+/// </summary>
+delegate int UnaryInt(int value);
+
+struct Pair
+{
+	int X;
+	int Y;
+}
+
+struct Payload
+{
+	Pair Inner;
+	int Tag;
+}
+
+int Snapshot()
+{
+	var Payload payload = Payload { Inner: Pair { X: 2, Y: 3 }, Tag: 4 };
+	UnaryInt operation = (value) => value + payload.Inner.X + payload.Inner.Y + payload.Tag;
+	payload.Inner.X = 20;
+	return operation(1);
+}
+
+int MovedCopy()
+{
+	Payload payload = Payload { Inner: Pair { X: 4, Y: 5 }, Tag: 6 };
+	UnaryInt operation = move (value) => value + payload.Inner.X + payload.Inner.Y + payload.Tag;
+	return operation(1);
+}
+
+int Borrowed()
+{
+	Payload payload = Payload { Inner: Pair { X: 6, Y: 7 }, Tag: 8 };
+	UnaryInt operation = ref (value) => value + payload.Inner.X + payload.Inner.Y + payload.Tag;
+	return operation(1);
+}
+
+int main()
+{
+	return Snapshot() == 10 && MovedCopy() == 16 && Borrowed() == 22 ? 0 : 1;
+}

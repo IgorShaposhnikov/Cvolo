@@ -494,6 +494,8 @@ public sealed class MirScalarEmissionTests
 	[InlineData("Delegates/BoundMethodHir.cvl", "-O3", "mir_context_word")]
 	[InlineData("Delegates/BoundLambdaBodies.cvl", "-O0", "mir_lambda_environment")]
 	[InlineData("Delegates/BoundLambdaBodies.cvl", "-O3", "mir_lambda_environment")]
+	[InlineData("MirEmission/DetachedAggregateLambdaCaptures.cvl", "-O0", "mir_capture_init")]
+	[InlineData("MirEmission/DetachedAggregateLambdaCaptures.cvl", "-O3", "mir_capture_init")]
 	[InlineData("Delegates/BoundNativeDelegate.cvl", "-O0", "mir_native_call")]
 	[InlineData("Delegates/BoundNativeDelegate.cvl", "-O3", "mir_native_call")]
 	[InlineData("MirEmission/StaticAndAggregateDelegateTransport.cvl", "-O0", "mir_delegate_call")]
@@ -1381,6 +1383,41 @@ public sealed class MirScalarEmissionTests
 			Assert.True(executable.TryGetPreparedStructPlan(structure, out var expected));
 			Assert.True(module.PhysicalContracts.TryGetStructPlan(structure, out var actual));
 			Assert.Same(expected, actual);
+		}
+	}
+
+	/// <summary>
+	/// The strict route retains the exact generated aggregate capture
+	/// environments, including value snapshots and readonly borrowing.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleExecutesDetachedAggregateLambdaCaptures(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-aggregate-captures", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/DetachedAggregateLambdaCaptures.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var captures = module.Plan.Bodies.Where(body => !body.Graph.CaptureSlots.IsEmpty).ToArray();
+		Assert.Equal(3, captures.Length);
+		Assert.All(captures, body =>
+		{
+			var slot = Assert.Single(body.Graph.CaptureSlots);
+			Assert.True(module.Plan.Structures.ContainsKey(slot.Type));
+		});
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_lambda_environment", ir);
+		Assert.Contains("mir_capture_reference", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-aggregate-captures-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
 		}
 	}
 

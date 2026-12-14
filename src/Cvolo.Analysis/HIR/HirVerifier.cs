@@ -93,7 +93,7 @@ internal static class HirVerifier
 			if (capture)
 			{
 				var slot = body.CaptureSlots[captureIndex];
-				if (slot.Local != local.Id || local.IsMutable || !slot.Type.Equals(local.Type) || !IsScalar(slot.Type)
+				if (slot.Local != local.Id || local.IsMutable || !slot.Type.Equals(local.Type) || !HirCopyableCallValue.SupportsDetachedStorage(slot.Type, body.StorageShapes)
 					|| slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move or LambdaCaptureMode.Ref))
 					return false;
 			}
@@ -618,7 +618,8 @@ internal static class HirVerifier
 					{
 						var slot = implementation.CaptureSlots[captureIndex];
 						var captured = Operand(lambda.Captures[captureIndex]);
-						if (captured is null || captureIndex > 0 && lambda.Captures[captureIndex - 1].Ordinal >= captured.Id.Ordinal)
+						if (captured is null || !HirCopyableCallValue.SupportsDetachedStorage(slot.Type, body.StorageShapes)
+							|| captureIndex > 0 && lambda.Captures[captureIndex - 1].Ordinal >= captured.Id.Ordinal)
 							return false;
 
 						if (slot.Mode == LambdaCaptureMode.Ref)

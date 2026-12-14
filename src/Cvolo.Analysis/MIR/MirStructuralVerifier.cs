@@ -1124,7 +1124,7 @@ internal static class MirStructuralVerifier
 			if (isCapture)
 			{
 				var slot = body.CaptureSlots[captureIndex];
-				if (slot.Local != local.Id || local.IsMutable || !slot.Type.Equals(local.Type) || !ScalarPrimitiveFacts.IsScalar(slot.Type)
+				if (slot.Local != local.Id || local.IsMutable || !slot.Type.Equals(local.Type) || !HirCopyableCallValue.SupportsDetachedStorage(slot.Type, body.StorageShapes)
 					|| slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move or LambdaCaptureMode.Ref))
 					return false;
 			}
@@ -2960,7 +2960,8 @@ internal static class MirStructuralVerifier
 				{
 					var id = lambda.Captures[index];
 					var slot = child.CaptureSlots[index];
-					if (Value(id, use) is not { } captured || previous is { } earlier && !Before(earlier, id))
+					if (Value(id, use) is not { } captured || !HirCopyableCallValue.SupportsDetachedStorage(slot.Type, body.StorageShapes)
+					|| previous is { } earlier && !Before(earlier, id))
 						return false;
 
 					if (slot.Mode == LambdaCaptureMode.Ref)

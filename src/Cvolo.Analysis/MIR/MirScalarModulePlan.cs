@@ -115,7 +115,8 @@ internal sealed class MirScalarModulePlan
 			var captured = new HashSet<TypeIdentity>();
 			if (graph.DestructorOwner is { } destructorOwner && !IsSupportedOwner(graph, destructorOwner)
 				|| !SupportsForeignBooleanUses(graph)
-				|| graph.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type))
+				|| graph.CaptureSlots.Any(slot => !HirCopyableCallValue.SupportsDetachedStorage(slot.Type, graph.StorageShapes)
+					|| !CaptureType(graph, slot.Type, captured))
 				|| graph.GlobalStorage.Values.Any(global => global.IsForeign && !compilation.VerifiedDemand.Globals.Any(declaration => declaration.SupportsForeignTransport && declaration.Storage == global)
 					|| !SupportsStaticType(graph, global.Type) && !(global.IsForeign && nativeObjectTypes.Contains(global.Type))
 					|| !CaptureType(graph, global.Type, captured))
