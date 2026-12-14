@@ -7,6 +7,7 @@ using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
@@ -73,7 +74,7 @@ internal sealed class MirScalarModulePlan
 
 			foreach (var block in graph.Blocks)
 			{
-				if (!SupportsTerminator(block.Terminator)
+				if (!SupportsTerminator(graph, block.Terminator)
 					|| MirControlFlow.Successors(block.Terminator).Any(edge => !edge.CleanupOperations.IsEmpty || edge.CleanupBoundary is not null)
 					|| MirControlFlow.Successors(block.Terminator).Select(edge => edge.Target).Distinct().Count() != MirControlFlow.Successors(block.Terminator).Count())
 					throw new InvalidOperationException($"Unsupported scalar MIR terminator: {block.Terminator.GetType().Name}.");
@@ -120,25 +121,49 @@ internal sealed class MirScalarModulePlan
 
 			if (!ScalarPrimitiveFacts.IsScalar(identity))
 			{
-				if (graph.StorageShapes.GetValueOrDefault(identity) is not HirStructShape { Destructor: null } shape
-					|| !HirCopyableCallValue.Supports(identity, graph.StorageShapes, includeEnums: false)
-					|| symbol is not StructTypeSymbol structure || receipt.Structure is not { } layout
-					|| shape.IsSequentialLayout != structure.IsSequentialLayout
-					|| shape.Fields.Length != structure.StorageFields.Count || shape.Fields.Length != layout.Fields.Count)
+				if (!HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes))
 					return false;
 
-				for (var ordinal = 0; ordinal < shape.Fields.Length; ordinal++)
+				switch (graph.StorageShapes.GetValueOrDefault(identity))
 				{
-					var field = shape.Fields[ordinal];
-					var physical = layout.Fields[ordinal];
-					var selected = structure.StorageFields[ordinal];
-					if (physical.DeclarationIndex != ordinal || physical.Name != field.Name
-						|| selected.Name != field.Name || !selected.Type.Identity.Equals(field.Type)
-						|| !CaptureType(graph, field.Type, captured))
+					case HirEnumShape enumeration when symbol is EnumTypeSymbol enumSymbol:
+						if (!enumSymbol.StorageType.Identity.Equals(enumeration.Storage)
+							|| enumSymbol.IsFlags != enumeration.IsFlags
+							|| enumSymbol.HasExplicitStorageType != enumeration.HasExplicitStorageType
+							|| !Enumerable.SequenceEqual(enumeration.Values, enumSymbol.Variants.Select(variant => variant.Value)))
+							return false;
+
+						break;
+
+					case HirArrayShape array when symbol is ArrayTypeSymbol arraySymbol:
+						if (array.Extent != arraySymbol.Size || !array.Element.Equals(arraySymbol.ElementType.Identity)
+							|| !CaptureType(graph, array.Element, captured))
+							return false;
+
+						break;
+
+					case HirStructShape { Destructor: null } shape when symbol is StructTypeSymbol structure && receipt.Structure is { } layout:
+						if (shape.IsSequentialLayout != structure.IsSequentialLayout
+							|| shape.Fields.Length != structure.StorageFields.Count || shape.Fields.Length != layout.Fields.Count)
+							return false;
+
+						for (var ordinal = 0; ordinal < shape.Fields.Length; ordinal++)
+						{
+							var field = shape.Fields[ordinal];
+							var physical = layout.Fields[ordinal];
+							var selected = structure.StorageFields[ordinal];
+							if (physical.DeclarationIndex != ordinal || physical.Name != field.Name
+								|| selected.Name != field.Name || !selected.Type.Identity.Equals(field.Type)
+								|| !CaptureType(graph, field.Type, captured))
+								return false;
+						}
+
+						structures[identity] = layout;
+						break;
+
+					default:
 						return false;
 				}
-
-				structures[identity] = layout;
 			}
 
 			types[identity] = symbol;
@@ -148,18 +173,20 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
-	/// Finite scalar and detached inline-struct physical vocabulary.
-	/// Checked numeric guards are explicit terminators; array, tagged,
-	/// owner and reference operations remain outside this consumer.
+	/// Finite detached value vocabulary. Checked numeric and index guards
+	/// are explicit terminators; tagged, owner and reference operations
+	/// remain outside this consumer.
 	/// </summary>
 	private static bool SupportsInstruction(MirInstruction instruction)
 	{
 		return instruction switch
 		{
 			MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant or MirBlockParameter
-				or MirLocalAddress or MirFieldAddress or MirStructValue or MirRead or MirStorageBegin or MirInitialize or MirStore or MirIntegerConvert => true,
+				or MirLocalAddress or MirFieldAddress or MirIndexAddress or MirStructValue or MirArrayValue
+				or MirEnumConstant or MirEnumBinary or MirEnumTest or MirRead or MirStorageBegin or MirInitialize or MirStore or MirIntegerConvert => true,
+			MirEnumUnary unary => unary.Kind is EnumUnaryKind.FlagsComplement or EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum,
 			MirDefaultConstant constant => ScalarPrimitiveFacts.IsScalar(constant.Type),
-			MirFormDefault formation => ScalarPrimitiveFacts.IsScalar(formation.Type),
+			MirFormDefault => true,
 			MirFloatingConvert conversion => conversion.Kind is BinaryNumericConversionKind.IntegerToFloating or BinaryNumericConversionKind.FloatToDouble,
 			MirScalarUnary unary => unary.Selection.Kind is ScalarUnaryKind.Plus or ScalarUnaryKind.Negate
 				or ScalarUnaryKind.BitwiseNot or ScalarUnaryKind.LogicalNot or ScalarUnaryKind.IntegerCast or ScalarUnaryKind.NumericCast,
@@ -177,12 +204,18 @@ internal sealed class MirScalarModulePlan
 		};
 	}
 
-	private static bool SupportsTerminator(MirTerminator terminator)
+	/// <summary>
+	/// LLVM switch requires distinct physical case values. Until ordered
+	/// alias dispatch is represented, reject such a graph before emission.
+	/// </summary>
+	private static bool SupportsTerminator(MirBody graph, MirTerminator terminator)
 	{
 		return terminator switch
 		{
-			MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch
-				or MirTrap { Kind: MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange } => true,
+			MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirBoundsBranch or MirArrayIterationBranch
+				or MirTrap { Kind: MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange or MirTrapKind.Bounds or MirTrapKind.UnmatchedEnum } => true,
+			MirSwitch dispatch => graph.StorageShapes.GetValueOrDefault(dispatch.Owner) is HirEnumShape enumeration
+				&& dispatch.Cases.Select(arm => enumeration.Values[arm.VariantOrdinal]).Distinct().Count() == dispatch.Cases.Length,
 			MirReturn returned => returned.CleanupOperations.IsEmpty && returned.TransferredBackings.IsEmpty,
 			_ => false
 		};

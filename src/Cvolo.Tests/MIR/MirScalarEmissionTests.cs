@@ -114,11 +114,44 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Detached fixed arrays use checked local storage; enum values cross the internal ABI.
+	/// Independently specified results cover wide flags, switch dispatch,
+	/// dynamic indexing and the array induction edge.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/DetachedEnumArrayTransport.cvl", "-O0")]
+	[InlineData("MirEmission/DetachedEnumArrayTransport.cvl", "-O3")]
+	public void ScalarMirModuleRealizesEnumAndArrayTransport(string fixture, string optimization)
+	{
+		var mir = Emit(fixture, true);
+		Assert.Contains("switch i8", mir);
+		Assert.Contains("getelementptr", mir);
+		Assert.Contains("icmp ult", mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-array-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Empty(result.StdOut);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Numeric domain failures must terminate in the native process,
 	/// not execute an invalid divide or return a manufactured value.
 	/// Short-circuit success is covered by the normal control fixture.
 	/// </summary>
 	[Theory]
+	[InlineData("MirEmission/DetachedArrayBoundsTrap.cvl", "-O0")]
+	[InlineData("MirEmission/DetachedArrayBoundsTrap.cvl", "-O3")]
 	[InlineData("MirEmission/ScalarDivisionTrap.cvl", "-O0")]
 	[InlineData("MirEmission/ScalarDivisionTrap.cvl", "-O3")]
 	[InlineData("MirEmission/ScalarShiftTrap.cvl", "-O0")]

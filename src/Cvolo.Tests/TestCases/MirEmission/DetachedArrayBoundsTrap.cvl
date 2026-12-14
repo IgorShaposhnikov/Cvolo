@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: A runtime-selected detached array index outside its extent
+/// traps before the element address is formed.
+/// </summary>
+int Read(int index)
+{
+	int[3] values = { 10, 20, 30 };
+	return values[index];
+}
+
+int main()
+{
+	return Read(-1);
+}

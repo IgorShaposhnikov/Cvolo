@@ -11,7 +11,7 @@ using LLVMSharp.Interop;
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 
 /// <summary>
-/// Realizes admitted scalar and detached inline-struct MIR operations. No source
+/// Realizes admitted scalar and detached aggregate MIR operations. No source
 /// expression, local name, overload lookup or AST control-flow lowering
 /// is used. All branches, operands and phi incoming values are taken
 /// from the exact strict graph.
@@ -107,6 +107,14 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						places.Add(new MirPlaceId(block.Id, ordinal), projection);
 						break;
 
+					case MirIndexAddress index:
+						var array = (MirPlaceInstruction)graph.Blocks[index.Receiver.Block.Ordinal].Instructions[index.Receiver.Ordinal];
+						var subscript = IndexNormalizer.ToI32AfterBoundsCheck(Builder, Value(index.Index));
+						var element = Builder.BuildGEP2(Lower(array.Type), places[index.Receiver],
+							[LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), subscript], "mir_element");
+						places.Add(new MirPlaceId(block.Id, ordinal), element);
+						break;
+
 					case MirInitialize initialize:
 						Builder.BuildStore(Value(initialize.Value), locals[initialize.Local]);
 						break;
@@ -142,6 +150,23 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 				case MirFloatCastBranch guard:
 					Builder.BuildCondBr(EmitFloatingGuard(graph, guard, Value(guard.Operand)), blocks[guard.Valid.Target], blocks[guard.Invalid.Target]);
+					break;
+
+				case MirBoundsBranch bounds:
+					Builder.BuildCondBr(InBounds(Value(bounds.Index), bounds.Extent), blocks[bounds.Valid.Target], blocks[bounds.Invalid.Target]);
+					break;
+
+				case MirArrayIterationBranch iteration:
+					Builder.BuildCondBr(InBounds(Value(iteration.Index), iteration.Extent), blocks[iteration.InRange.Target], blocks[iteration.Exhausted.Target]);
+					break;
+
+				case MirSwitch dispatch:
+					var selection = Builder.BuildSwitch(Value(dispatch.Subject), blocks[dispatch.Otherwise.Target], (uint)dispatch.Cases.Length);
+					foreach (var arm in dispatch.Cases)
+					{
+						selection.AddCase(EnumConstant(dispatch.Owner, arm.VariantOrdinal), blocks[arm.Edge.Target]);
+					}
+
 					break;
 
 				case MirReturn { Value: { } result }:
@@ -190,6 +215,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirFormDefault formation => LLVMValueRef.CreateConstNull(Lower(formation.Type)),
 				MirRead read => Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read"),
 				MirStructValue structure => EmitStruct(structure),
+				MirArrayValue array => EmitArray(array),
+				MirEnumConstant enumeration => EnumConstant(enumeration.Type, enumeration.VariantOrdinal),
+				MirEnumUnary unary => EmitEnumUnary(unary, Value(unary.Operand)),
+				MirEnumBinary binary => EmitEnumBinary(binary, Value(binary.Left), Value(binary.Right)),
+				MirEnumTest test => EmitEnumTest(test),
 				MirIntegerConvert convert => ConvertInteger(Value(convert.Operand), convert.SourceType, convert.Type),
 				MirFloatingConvert convert => ConvertNumeric(Value(convert.Operand), convert.SourceType, convert.Type),
 				MirScalarUnary unary => EmitUnary(unary, Value(unary.Operand)),
@@ -215,6 +245,46 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			}
 
 			return value;
+		}
+
+		/// <summary>
+		/// Array elements are already evaluated in source order. Insertion
+		/// does not repeat a replication operand or an index expression.
+		/// </summary>
+		LLVMValueRef EmitArray(MirArrayValue array)
+		{
+			var value = LLVMValueRef.CreateConstNull(Lower(array.Type));
+			for (var index = 0; index < array.Elements.Length; index++)
+			{
+				value = Builder.BuildInsertValue(value, Value(array.Elements[index]), (uint)index, "mir_array_value");
+			}
+
+			return value;
+		}
+
+		LLVMValueRef EnumConstant(TypeIdentity type, int ordinal)
+		{
+			var shape = (HirEnumShape)graph.StorageShapes[type];
+			return LLVMValueRef.CreateConstInt(Lower(type), unchecked((ulong)shape.Values[ordinal]));
+		}
+
+		LLVMValueRef EmitEnumTest(MirEnumTest test)
+		{
+			var operand = (MirValueInstruction)graph.Blocks[test.Operand.Block.Ordinal].Instructions[test.Operand.Ordinal];
+			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, Value(test.Operand), EnumConstant(operand.Type, test.VariantOrdinal));
+		}
+
+		LLVMValueRef EmitEnumUnary(MirEnumUnary unary, LLVMValueRef operand)
+		{
+			var source = graph.StorageShapes.GetValueOrDefault(unary.SourceType) is HirEnumShape enumeration
+				? enumeration.Storage : unary.SourceType;
+
+			return unary.Kind switch
+			{
+				EnumUnaryKind.FlagsComplement => Builder.BuildAnd(Builder.BuildNot(operand), LLVMValueRef.CreateConstInt(operand.TypeOf, unchecked((ulong)unary.Mask))),
+				EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum => ConvertInteger(operand, source, unary.Type),
+				_ => throw new InvalidOperationException("Unsupported MIR enum conversion.")
+			};
 		}
 
 		LLVMValueRef EmitCall(MirInvoke call)
@@ -357,6 +427,36 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			BuiltinBinaryOperatorKind.ShiftRightLogical => Builder.BuildLShr(left, right),
 			_ => throw new InvalidOperationException("Unsupported scalar MIR binary operation.")
 		};
+	}
+
+	/// <summary>
+	/// Retains the existing ordered enum comparison contract and the
+	/// verified flags operator selection, without re-resolving a type.
+	/// </summary>
+	private LLVMValueRef EmitEnumBinary(MirEnumBinary binary, LLVMValueRef left, LLVMValueRef right)
+	{
+		return binary.Builtin switch
+		{
+			BuiltinBinaryOperatorKind.EnumComparison => Builder.BuildICmp(Comparison(binary.Operator, false), left, right),
+			BuiltinBinaryOperatorKind.FlagsBitwise => binary.Operator switch
+			{
+				"&" => Builder.BuildAnd(left, right),
+				"|" => Builder.BuildOr(left, right),
+				"^" => Builder.BuildXor(left, right),
+				_ => throw new InvalidOperationException("Unsupported MIR flags operator.")
+			},
+			_ => throw new InvalidOperationException("Unsupported MIR enum binary operation.")
+		};
+	}
+
+	/// <summary>
+	/// The strict graph captures a normalized int index. An unsigned
+	/// comparison rejects both negative values and values at or above
+	/// the logical extent before an element address can be formed.
+	/// </summary>
+	private LLVMValueRef InBounds(LLVMValueRef index, int extent)
+	{
+		return Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, LLVMValueRef.CreateConstInt(index.TypeOf, (ulong)extent));
 	}
 
 	private static LLVMIntPredicate Comparison(string operation, bool unsigned)
