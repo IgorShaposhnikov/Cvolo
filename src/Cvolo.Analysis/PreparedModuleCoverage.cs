@@ -23,7 +23,8 @@ internal enum PreparedModuleGapKind
 	DependencyInventoryMismatch,
 	RootInventoryMismatch,
 	StaticInventoryMismatch,
-	DependencyResolutionMismatch
+	DependencyResolutionMismatch,
+	UnreachableGraph
 }
 
 /// <summary>
@@ -68,6 +69,40 @@ internal sealed class PreparedModuleCoverage
 			.ToLookup(signature => signature.EmissionName, signature => signature.CallableIdentity, StringComparer.Ordinal);
 
 		var resolver = new PreparedDependencyResolver(dependencies.Roots, signatures, globals);
+		var staticRequests = PreparedDependencyGraph.CaptureStaticRequests(globals, inspection);
+		var reachable = new HashSet<MirBody>(ReferenceEqualityComparer.Instance);
+		var pending = new Queue<MirBody>();
+		foreach (var root in dependencies.Roots)
+		{
+			if (root.Graph is { } graph)
+				Enqueue(graph);
+		}
+
+		foreach (var request in staticRequests)
+		{
+			if (resolver.Resolve(request).Body is { } graph)
+				Enqueue(graph);
+		}
+
+		// Compute demand from the actual issued graph operands, not from
+		// the supplied resolution list. An extra issued graph is not a
+		// module member merely because its own body verifies.
+		while (pending.TryDequeue(out var graph))
+		{
+			if (inspection.FindCheckedSource(graph) is null)
+				continue;
+
+			foreach (var request in PreparedDependencyGraph.CaptureRequests(graph))
+			{
+				if (resolver.Resolve(request).Body is { } body)
+					Enqueue(body);
+			}
+		}
+
+		var matchesTarget = ReferenceEquals(inspection.Target, target) && target.IsLayoutSupported;
+		if (!matchesTarget)
+			gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.WrongTarget, null));
+
 		if (definitions.Length != dependencies.Roots.Length
 			|| definitions.Where((definition, index) => !ReferenceEquals(definition, dependencies.Roots[index].Definition)).Any())
 			gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.RootInventoryMismatch, null));
@@ -93,16 +128,19 @@ internal sealed class PreparedModuleCoverage
 			var graph = node.Graph;
 			var identity = graph.Signature.Callable;
 			var source = inspection.FindCheckedSource(graph);
+			if (!reachable.Contains(graph))
+				gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.UnreachableGraph, identity, graph));
+
 			if (source is null || !ReferenceEquals(source.Revision, graph.SourceRevision)
 				|| !ReferenceEquals(source.Signature, graph.Signature))
 			{
 				gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.UnissuedGraph, identity, graph));
 			}
-			else if (graph.NativeIntegerBits != target.PointerBytes * 8)
+			else if (!matchesTarget || graph.NativeIntegerBits != target.PointerBytes * 8)
 			{
 				gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.WrongTarget, identity, graph));
 			}
-			else
+			else if (reachable.Contains(graph))
 			{
 				checkedGraphs.Add(graph);
 			}
@@ -125,13 +163,19 @@ internal sealed class PreparedModuleCoverage
 			}
 		}
 
-		InspectRequests(PreparedDependencyGraph.CaptureStaticRequests(globals, inspection), dependencies.StaticRelocations, PreparedModuleGapKind.StaticInventoryMismatch, null);
+		InspectRequests(staticRequests, dependencies.StaticRelocations, PreparedModuleGapKind.StaticInventoryMismatch, null);
 		foreach (var edge in dependencies.StaticRelocations)
 		{
 			InspectEdge(edge, null);
 		}
 
 		return new PreparedModuleCoverage(checkedGraphs.ToImmutable(), gaps.ToImmutable());
+
+		void Enqueue(MirBody graph)
+		{
+			if (reachable.Add(graph))
+				pending.Enqueue(graph);
+		}
 
 		void InspectRequests(ImmutableArray<PreparedDependency> requests, ImmutableArray<PreparedDependency> edges, PreparedModuleGapKind mismatch, MirBody? owner)
 		{

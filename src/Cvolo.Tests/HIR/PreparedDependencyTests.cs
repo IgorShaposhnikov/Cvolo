@@ -218,6 +218,26 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 
 		var original = Inspect(dependencies.Roots, dependencies.StaticRelocations);
 		Assert.All(forwarders, forwarder => Assert.Contains(original.CheckedGraphs, graph => ReferenceEquals(graph, forwarder.Body)));
+		Assert.DoesNotContain(original.Gaps, gap => gap.Kind == PreparedModuleGapKind.UnreachableGraph);
+
+		var otherTarget = Cvolo.Analysis.Layout.TargetContext.Create(context.Target.Triple, context.Target.PointerBytes,
+			context.Target.DataLayout, context.Target.SupportsNativeAggregateAbi);
+		var wrongTarget = PreparedModuleCoverage.Inspect(dependencies, definitions, signatures, globals, inspection, otherTarget);
+		Assert.Empty(wrongTarget.CheckedGraphs);
+		Assert.Contains(wrongTarget.Gaps, gap => gap.Kind == PreparedModuleGapKind.WrongTarget);
+
+		if (filtered)
+		{
+			var orphanSource = Assert.IsType<HirBody>(second.BoundInitializer!.ForwardingBody);
+			var orphan = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(inspection.Lower(orphanSource).Result).Body;
+			var resolver = new PreparedDependencyResolver(dependencies.Roots, signatures, globals);
+			var node = new PreparedDependencyNode(orphan, PreparedDependencyGraph.CaptureRequests(orphan).Select(resolver.Resolve).ToImmutableArray());
+			var altered = new PreparedDependencyGraph(dependencies.Roots, dependencies.Nodes.Add(node), dependencies.StaticRelocations);
+			var coverage = PreparedModuleCoverage.Inspect(altered, definitions, signatures, globals, inspection, context.Target);
+			Assert.Contains(coverage.Gaps, gap => gap.Kind == PreparedModuleGapKind.UnreachableGraph && ReferenceEquals(gap.Owner, orphan));
+			Assert.DoesNotContain(coverage.CheckedGraphs, graph => ReferenceEquals(graph, orphan));
+		}
+
 		Assert.DoesNotContain(original.Gaps, gap => gap.Kind is PreparedModuleGapKind.RootInventoryMismatch
 			or PreparedModuleGapKind.StaticInventoryMismatch or PreparedModuleGapKind.DependencyResolutionMismatch);
 

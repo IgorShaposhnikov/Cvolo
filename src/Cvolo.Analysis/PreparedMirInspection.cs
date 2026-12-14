@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -17,6 +18,11 @@ internal sealed class PreparedMirInspection(BindingContext context)
 	private MirCallEffects? _effects;
 	private readonly Dictionary<HirBody, InspectedMirBody> _bodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<MirBody, HirBody> _sources = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// The exact target of this preparation, not merely its integer width.
+	/// </summary>
+	internal TargetContext Target { get; } = context.Target;
 
 	internal MirCallEffects Effects => _effects ??= MirCallEffects.Analyze(context);
 

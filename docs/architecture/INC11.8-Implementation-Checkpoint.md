@@ -132,6 +132,12 @@ At `98b2419dc13d1f89683f2047caf642300363037a`, the represented static relocation
 
 The current physical LLVM static thunk is still emitted by the legacy global adapter (including its existing sharing by linkage name). This is represented semantic demand, not native consumer parity, verified-only emission, or proof that physical thunk sharing is safe for every ABI. Build/tests not run.
 
+## M5 exact target and reachable graph admission
+
+At `2ebb3e8dd4b7975408336045f58d2ffbd8dd68c4`, issued graph identity and pointer width were checked, but the target object and actual root reachability were not independent admission conditions. Retain the preparation's exact immutable target. A different target object, unsupported layout or wrong integer width is not a checked graph for this module. Recompute reachability from the root schedule and static requests using only issued graph operands and the shared resolver, not the supplied edge receipts. Reject an extra issued graph outside the demand closure and exclude it from checked coverage. Test a same-width replacement target and a genuinely issued but filtered-out static forwarder; neither may enter checked graph coverage.
+
+This still describes the represented closure, not complete module admission, immutable layout/ABI proof, or an executable capability. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.
