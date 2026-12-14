@@ -33,8 +33,10 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 		}).ToImmutableArray();
 
 		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, context.PrepareGlobalStorage());
-		var root = Assert.Single(dependencies.Roots, candidate => candidate.Definition.Body.Name == caller);
-		var target = Assert.Single(dependencies.Roots, candidate => candidate.Definition.Body.Name == callee);
+		var root = Assert.Single(dependencies.Roots, candidate => candidate.Definition.Body.Name == caller
+			&& Path.GetFileName(candidate.Definition.Unit.Context.FilePath) == Path.GetFileName(file));
+		var target = Assert.Single(dependencies.Roots, candidate => candidate.Definition.Body.Name == callee
+			&& Path.GetFileName(candidate.Definition.Unit.Context.FilePath) == Path.GetFileName(file));
 		var node = Assert.Single(dependencies.Nodes, candidate => ReferenceEquals(candidate.Graph, root.Graph));
 		var edge = Assert.Single(node.Dependencies, candidate => candidate.Kind == PreparedDependencyKind.Call
 			&& candidate.Target.Equals(target.Definition.CallableIdentity));
@@ -62,10 +64,33 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 			Assert.False((edge with { Receiver = null }).MatchesLocalSignature(edge.Body.Signature));
 		}
 
-		var alteredNode = node with { Dependencies = node.Dependencies.Select(candidate => ReferenceEquals(candidate, edge) ? changed : candidate).ToImmutableArray() };
-		var altered = new PreparedDependencyGraph(dependencies.Roots,
-			dependencies.Nodes.Select(candidate => ReferenceEquals(candidate, node) ? alteredNode : candidate).ToImmutableArray(), dependencies.StaticRelocations);
-		var coverage = PreparedModuleCoverage.Inspect(altered, signatures, inspection, context.Target);
+		var coverage = Inspect(node.Dependencies.Select(candidate => ReferenceEquals(candidate, edge) ? changed : candidate).ToImmutableArray());
 		Assert.Contains(coverage.Gaps, gap => gap.Kind == PreparedModuleGapKind.CallableMismatch && ReferenceEquals(gap.Dependency, changed));
+		AssertInventoryMismatch(coverage);
+
+		var original = PreparedModuleCoverage.Inspect(dependencies, signatures, inspection, context.Target);
+		Assert.DoesNotContain(original.Gaps, gap => gap.Kind == PreparedModuleGapKind.DependencyInventoryMismatch);
+
+		// An omitted request, duplicated request or stripped signature
+		// cannot become successful merely because all other edges exist.
+		AssertInventoryMismatch(Inspect(node.Dependencies.Remove(edge)));
+		AssertInventoryMismatch(Inspect(node.Dependencies.Add(edge)));
+		var stripped = edge with { Signature = null, Receiver = null };
+		AssertInventoryMismatch(Inspect(node.Dependencies.Select(candidate => ReferenceEquals(candidate, edge) ? stripped : candidate).ToImmutableArray()));
+		var forgedStorage = edge with { Resolution = PreparedDependencyResolution.GlobalDefinition, Body = null };
+		AssertInventoryMismatch(Inspect(node.Dependencies.Select(candidate => ReferenceEquals(candidate, edge) ? forgedStorage : candidate).ToImmutableArray()));
+
+		PreparedModuleCoverage Inspect(ImmutableArray<PreparedDependency> edges)
+		{
+			var alteredNode = node with { Dependencies = edges };
+			var altered = new PreparedDependencyGraph(dependencies.Roots,
+				dependencies.Nodes.Select(candidate => ReferenceEquals(candidate, node) ? alteredNode : candidate).ToImmutableArray(), dependencies.StaticRelocations);
+			return PreparedModuleCoverage.Inspect(altered, signatures, inspection, context.Target);
+		}
+
+		void AssertInventoryMismatch(PreparedModuleCoverage inspected)
+		{
+			Assert.Contains(inspected.Gaps, gap => gap.Kind == PreparedModuleGapKind.DependencyInventoryMismatch && ReferenceEquals(gap.Owner, node.Graph));
+		}
 	}
 }

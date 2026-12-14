@@ -108,6 +108,12 @@ At `ffb2a906c77333decbd59f00e6f80f37703ff138`, embedded generated MIR and the se
 
 Inspect the actual represented module closure against these receipts: scheduled root identity/signature/body, graph origin and target width, conflicting graph identities and resolved edge membership. Preserve external callable, external storage and indirect dispatch obligations separately from missing or mismatched graphs. Attach this internal coverage inventory to the prepared product; it is not a VerifiedBody or VerifiedModule capability and does not switch production emission. Extend recursive and generated-body regressions to require shared exact graph objects, and inject absent and copied graphs to verify that the represented closure reports the gaps. Full source/operation coverage, complete policy and artifact proofs, final module admission and legacy retirement remain open. Build, tests and performance have not been run.
 
+## M5 local callable contracts and exact represented dependency inventory
+
+At `badb4d640305a9630069e09e186eb40880ba54b3`, local callable resolution compares selected transport to the actual local HIR/MIR, preserving the receiver separately for invocation edges. It still inspected only the supplied dependency list. Extract the existing represented request enumeration from resolution and share it with final coverage inspection. An issued graph must have the exact sequence of requests, including frozen signature/receiver/storage identity, generated body identity and admissible resolution kind. Missing, duplicated, substituted or stripped requests become explicit inventory gaps. Indirect invocations retain their selected signature but remain indirect boundaries.
+
+The three managed source rows exercise free calls with defaults and readonly/mutable sibling receivers. Invalid injections cover changed transport, missing and duplicated edges, stripped selections and a callable falsely resolved as global storage. Identity-only static relocations are not yet independently enumerated from a final static product, external/indirect implementations remain unverified, and no new production capability is claimed. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

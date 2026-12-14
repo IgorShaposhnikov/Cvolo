@@ -50,6 +50,34 @@ internal sealed record PreparedDependency(PreparedDependencyKind Kind, TypeIdent
 {
 	internal HirSignature? Signature { get; init; }
 	internal HirReceiver? Receiver { get; init; }
+	internal HirGlobalStorage? Storage { get; init; }
+
+	/// <summary>
+	/// A resolved receipt must still describe the exact request retained
+	/// by the originating graph. A resolution cannot convert a callable
+	/// request into a satisfied storage or indirect dependency.
+	/// </summary>
+	internal bool MatchesRequest(PreparedDependency request)
+	{
+		if (Kind != request.Kind || !Target.Equals(request.Target)
+			|| !ReferenceEquals(Signature, request.Signature) || !ReferenceEquals(Receiver, request.Receiver)
+			|| !ReferenceEquals(Storage, request.Storage))
+			return false;
+
+		if (Kind == PreparedDependencyKind.GeneratedBody)
+			return Resolution == PreparedDependencyResolution.LocalMir && ReferenceEquals(Body, request.Body);
+
+		if (Kind == PreparedDependencyKind.IndirectCall)
+			return Resolution == PreparedDependencyResolution.Indirect && Body is null;
+
+		if (Kind == PreparedDependencyKind.GlobalStorage)
+			return Body is null && Resolution is (PreparedDependencyResolution.GlobalDefinition or PreparedDependencyResolution.GlobalDeclaration
+				or PreparedDependencyResolution.Missing or PreparedDependencyResolution.Ambiguous or PreparedDependencyResolution.StorageMismatch);
+
+		return Resolution is not (PreparedDependencyResolution.GlobalDefinition or PreparedDependencyResolution.GlobalDeclaration
+			or PreparedDependencyResolution.StorageMismatch or PreparedDependencyResolution.Indirect)
+			&& (Resolution == PreparedDependencyResolution.LocalMir || Body is null);
+	}
 
 	/// <summary>
 	/// Checks the complete selected transport against the local definition.
@@ -118,6 +146,107 @@ internal sealed class PreparedDependencyGraph
 	internal ImmutableArray<PreparedDependencyRoot> Roots { get; }
 	internal ImmutableArray<PreparedDependencyNode> Nodes { get; }
 	internal ImmutableArray<PreparedDependency> StaticRelocations { get; }
+
+	/// <summary>
+	/// Enumerates the represented requests directly from a graph, without
+	/// consulting a mutable registry or resolving any new overloads.
+	/// Both closure construction and completeness inspection consume this
+	/// sequence; generated bodies retain their exact graph identities.
+	/// </summary>
+	internal static ImmutableArray<PreparedDependency> CaptureRequests(MirBody graph)
+	{
+		var dependencies = ImmutableArray.CreateBuilder<PreparedDependency>();
+		foreach (var instruction in graph.Blocks.SelectMany(block => block.Instructions))
+		{
+			switch (instruction)
+			{
+				case MirInvoke call:
+					AddCallable(PreparedDependencyKind.Call, call.Selection.Signature, call.Selection.Receiver);
+					break;
+				case MirNativeInvoke call:
+					AddCallable(PreparedDependencyKind.NativeCall, call.Selection.Signature, call.Selection.Receiver);
+					break;
+				case MirOptionalInvoke call:
+					AddCallable(PreparedDependencyKind.Call, call.Signature);
+					break;
+				case MirIteratorInvoke call:
+					AddCallable(PreparedDependencyKind.Iterator, call.Phase switch
+					{
+						MirIteratorPhase.GetEnumerator => call.Selection.GetEnumerator,
+						MirIteratorPhase.MoveNext => call.Selection.MoveNext,
+						MirIteratorPhase.Current => call.Selection.Current,
+						_ => throw new InvalidOperationException("Unknown verified iterator phase.")
+					});
+					break;
+				case MirConstruct construct:
+					AddCallable(PreparedDependencyKind.Constructor, construct.Selection.Signature, construct.Selection.Receiver);
+					break;
+				case MirConstructInto construct:
+					AddCallable(PreparedDependencyKind.Constructor, construct.Selection.Signature, construct.Selection.Receiver);
+					break;
+				case MirBeginConstructorReplacement replacement:
+					AddCallable(PreparedDependencyKind.Constructor, replacement.Selection.Signature, replacement.Selection.Receiver);
+					if (replacement.Destructor is { } destructor)
+						dependencies.Add(new PreparedDependency(PreparedDependencyKind.Destructor, destructor, PreparedDependencyResolution.Missing));
+					break;
+				case MirNativeFunctionAddress address:
+					AddCallable(PreparedDependencyKind.FunctionAddress, address.Target);
+					break;
+				case MirFunctionDelegate formation:
+					AddCallable(PreparedDependencyKind.DelegateTarget, formation.Target);
+					AddGenerated(formation.Thunk);
+					break;
+				case MirBoundMethodDelegate formation:
+					AddCallable(PreparedDependencyKind.DelegateTarget, formation.Target);
+					AddGenerated(formation.Thunk);
+					break;
+				case MirLambda formation:
+					AddGenerated(formation.Implementation);
+					break;
+				case MirDelegateInvoke call:
+					dependencies.Add(new PreparedDependency(PreparedDependencyKind.IndirectCall,
+						call.Selection.Signature.Callable, PreparedDependencyResolution.Indirect)
+					{
+						Signature = call.Selection.Signature
+					});
+					break;
+			}
+		}
+
+		// The frozen storage contracts and destruction recipes are
+		// conservative demand: they may contain a dormant alternative.
+		foreach (var global in graph.GlobalStorage.Values)
+		{
+			dependencies.Add(new PreparedDependency(PreparedDependencyKind.GlobalStorage, global.Identity, PreparedDependencyResolution.Missing)
+			{
+				Storage = global
+			});
+		}
+
+		foreach (var step in graph.DropRecipes.Values.SelectMany(recipe => recipe))
+		{
+			if (step.Kind == MirDropStepKind.InvokeDestructor && step.Callable is { } destructor)
+				dependencies.Add(new PreparedDependency(PreparedDependencyKind.Destructor, destructor, PreparedDependencyResolution.Missing));
+		}
+
+
+		return dependencies.ToImmutable();
+
+		void AddCallable(PreparedDependencyKind kind, HirSignature signature, HirReceiver? receiver = null)
+		{
+			dependencies.Add(new PreparedDependency(kind, signature.Callable, PreparedDependencyResolution.Missing)
+			{
+				Signature = signature,
+				Receiver = receiver
+			});
+		}
+
+		void AddGenerated(MirBody generated)
+		{
+			dependencies.Add(new PreparedDependency(PreparedDependencyKind.GeneratedBody,
+				generated.Signature.Callable, PreparedDependencyResolution.LocalMir, generated));
+		}
+	}
 }
 
 public sealed partial class BindingContext
@@ -166,101 +295,43 @@ public sealed partial class BindingContext
 		foreach (var global in globals)
 		{
 			if (global.DefinesStorage && global.BoundInitializer?.Callable is { } callable)
-				relocations.Add(ResolveCallable(PreparedDependencyKind.StaticRelocation, callable));
+				relocations.Add(ResolveCallable(new PreparedDependency(PreparedDependencyKind.StaticRelocation, callable, PreparedDependencyResolution.Missing)));
 		}
 
 		while (pending.TryDequeue(out var graph))
 		{
 			var dependencies = ImmutableArray.CreateBuilder<PreparedDependency>();
-			foreach (var instruction in graph.Blocks.SelectMany(block => block.Instructions))
+			foreach (var request in PreparedDependencyGraph.CaptureRequests(graph))
 			{
-				switch (instruction)
+				if (request.Kind == PreparedDependencyKind.GeneratedBody)
 				{
-					case MirInvoke call:
-						AddCallable(PreparedDependencyKind.Call, call.Selection.Signature, call.Selection.Receiver);
-						break;
-					case MirNativeInvoke call:
-						AddCallable(PreparedDependencyKind.NativeCall, call.Selection.Signature, call.Selection.Receiver);
-						break;
-					case MirOptionalInvoke call:
-						AddCallable(PreparedDependencyKind.Call, call.Signature);
-						break;
-					case MirIteratorInvoke call:
-						AddCallable(PreparedDependencyKind.Iterator, call.Phase switch
-						{
-							MirIteratorPhase.GetEnumerator => call.Selection.GetEnumerator,
-							MirIteratorPhase.MoveNext => call.Selection.MoveNext,
-							MirIteratorPhase.Current => call.Selection.Current,
-							_ => throw new InvalidOperationException("Unknown verified iterator phase.")
-						});
-						break;
-					case MirConstruct construct:
-						AddCallable(PreparedDependencyKind.Constructor, construct.Selection.Signature, construct.Selection.Receiver);
-						break;
-					case MirConstructInto construct:
-						AddCallable(PreparedDependencyKind.Constructor, construct.Selection.Signature, construct.Selection.Receiver);
-						break;
-					case MirBeginConstructorReplacement replacement:
-						AddCallable(PreparedDependencyKind.Constructor, replacement.Selection.Signature, replacement.Selection.Receiver);
-						if (replacement.Destructor is { } destructor)
-							dependencies.Add(ResolveCallable(PreparedDependencyKind.Destructor, destructor));
-						break;
-					case MirNativeFunctionAddress address:
-						AddCallable(PreparedDependencyKind.FunctionAddress, address.Target);
-						break;
-					case MirFunctionDelegate formation:
-						AddCallable(PreparedDependencyKind.DelegateTarget, formation.Target);
-						AddGenerated(formation.Thunk);
-						break;
-					case MirBoundMethodDelegate formation:
-						AddCallable(PreparedDependencyKind.DelegateTarget, formation.Target);
-						AddGenerated(formation.Thunk);
-						break;
-					case MirLambda formation:
-						AddGenerated(formation.Implementation);
-						break;
-					case MirDelegateInvoke call:
-						dependencies.Add(new PreparedDependency(PreparedDependencyKind.IndirectCall,
-							call.Selection.Signature.Callable, PreparedDependencyResolution.Indirect));
-						break;
+					Enqueue(request.Body!);
+					dependencies.Add(request);
+				}
+				else if (request.Kind == PreparedDependencyKind.IndirectCall)
+				{
+					dependencies.Add(request);
+				}
+				else if (request.Storage is { } global)
+				{
+					var candidates = storage[global.Identity].ToArray();
+					var resolution = candidates.Length switch
+					{
+						0 => PreparedDependencyResolution.Missing,
+						> 1 => PreparedDependencyResolution.Ambiguous,
+						_ when candidates[0].Storage != global => PreparedDependencyResolution.StorageMismatch,
+						_ when candidates[0].DefinesStorage => PreparedDependencyResolution.GlobalDefinition,
+						_ => PreparedDependencyResolution.GlobalDeclaration
+					};
+					dependencies.Add(request with { Resolution = resolution });
+				}
+				else
+				{
+					dependencies.Add(ResolveCallable(request));
 				}
 			}
 
-			// The frozen storage contracts and destruction recipes are
-			// conservative demand: they may contain a dormant alternative.
-			foreach (var global in graph.GlobalStorage.Values)
-			{
-				var candidates = storage[global.Identity].ToArray();
-				var resolution = candidates.Length switch
-				{
-					0 => PreparedDependencyResolution.Missing,
-					> 1 => PreparedDependencyResolution.Ambiguous,
-					_ when candidates[0].Storage != global => PreparedDependencyResolution.StorageMismatch,
-					_ when candidates[0].DefinesStorage => PreparedDependencyResolution.GlobalDefinition,
-					_ => PreparedDependencyResolution.GlobalDeclaration
-				};
-				dependencies.Add(new PreparedDependency(PreparedDependencyKind.GlobalStorage, global.Identity, resolution));
-			}
-
-			foreach (var step in graph.DropRecipes.Values.SelectMany(recipe => recipe))
-			{
-				if (step.Kind == MirDropStepKind.InvokeDestructor && step.Callable is { } destructor)
-					dependencies.Add(ResolveCallable(PreparedDependencyKind.Destructor, destructor));
-			}
-
 			nodes.Add(new PreparedDependencyNode(graph, dependencies.ToImmutable()));
-
-			void AddCallable(PreparedDependencyKind kind, HirSignature signature, HirReceiver? receiver = null)
-			{
-				dependencies.Add(ResolveCallable(kind, signature.Callable, signature, receiver));
-			}
-
-			void AddGenerated(MirBody generated)
-			{
-				Enqueue(generated);
-				dependencies.Add(new PreparedDependency(PreparedDependencyKind.GeneratedBody,
-					generated.Signature.Callable, PreparedDependencyResolution.LocalMir, generated));
-			}
 		}
 
 		return new PreparedDependencyGraph(roots, nodes.ToImmutable(), relocations.ToImmutable());
@@ -271,15 +342,10 @@ public sealed partial class BindingContext
 				pending.Enqueue(graph);
 		}
 
-		PreparedDependency ResolveCallable(PreparedDependencyKind kind, TypeIdentity identity, HirSignature? signature = null, HirReceiver? receiver = null)
+		PreparedDependency ResolveCallable(PreparedDependency edge)
 		{
-			var edge = new PreparedDependency(kind, identity, PreparedDependencyResolution.Missing)
-			{
-				Signature = signature,
-				Receiver = receiver
-			};
-			var candidates = local[identity].ToArray();
-			var declaredExternally = external.Contains(identity);
+			var candidates = local[edge.Target].ToArray();
+			var declaredExternally = external.Contains(edge.Target);
 			if (candidates.Length > 1 || candidates.Length != 0 && declaredExternally)
 				return edge with { Resolution = PreparedDependencyResolution.Ambiguous };
 
