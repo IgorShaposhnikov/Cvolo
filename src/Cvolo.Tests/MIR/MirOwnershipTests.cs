@@ -2756,11 +2756,13 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	/// An opaque producer with the same result shape remains unproved.
 	/// </summary>
 	[Theory]
-	[InlineData("Parent", true, 2)]
-	[InlineData("OpaqueParent", false, 1)]
-	public void DestructorChildAuthorityChecksFreshFactoryResults(string name, bool expected, int count)
+	[InlineData("IndependentDestructorFactories", "Parent", true, 2)]
+	[InlineData("IndependentDestructorFactories", "OpaqueParent", false, 1)]
+	[InlineData("IndependentDestructorFactoryHelpers", "Parent", true, 2)]
+	[InlineData("IndependentDestructorFactoryHelpers", "OpaqueParent", false, 1)]
+	public void DestructorChildAuthorityChecksFreshFactoryResults(string fixture, string name, bool expected, int count)
 	{
-		var (_, context) = AnalyzeProject("OwnershipMovePaths/IndependentDestructorFactories.cvl");
+		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{fixture}.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var owner = context.StructTypes.Values.Single(type => type.Name == name);
 		var symbol = context.Destructors[owner.Identity];

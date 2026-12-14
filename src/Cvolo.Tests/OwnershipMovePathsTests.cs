@@ -233,11 +233,12 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	/// result drops at scope exit before the remaining receiver children.
 	/// </summary>
 	[Theory]
-	[InlineData("-O0")]
-	[InlineData("-O3")]
-	public void IndependentDestructorFactoryResultsPreserveCleanupOrder(string optimization)
+	[InlineData("IndependentDestructorFactories", "-O0")]
+	[InlineData("IndependentDestructorFactories", "-O3")]
+	[InlineData("IndependentDestructorFactoryHelpers", "-O0")]
+	[InlineData("IndependentDestructorFactoryHelpers", "-O3")]
+	public void IndependentDestructorFactoryResultsPreserveCleanupOrder(string name, string optimization)
 	{
-		const string name = "IndependentDestructorFactories";
 		var file = $"{Category}/{name}.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
