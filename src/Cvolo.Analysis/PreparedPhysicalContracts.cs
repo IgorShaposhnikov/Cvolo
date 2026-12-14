@@ -90,6 +90,16 @@ internal sealed class PreparedPhysicalContracts
 			demand.UnionWith(identity.EnumerateTypes());
 		}
 
+		if (graphs.Any(graph => graph.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is MirFormatSink)))
+		{
+			var formatters = types.SelectMany(group => group).OfType<StructTypeSymbol>().Where(type => type.IsCanonicalFormatter).ToArray();
+			if (formatters.Length == 1)
+			{
+				Formatter = formatters[0].Identity;
+				demand.Add(formatters[0].Identity);
+			}
+		}
+
 		demand.UnionWith(globals.Select(global => global.Type.Identity));
 		demand.Remove(TypeSymbol.Void.Identity);
 		Storage = demand.ToImmutableDictionary(identity => identity,
@@ -107,6 +117,7 @@ internal sealed class PreparedPhysicalContracts
 	}
 
 	internal TargetContext Target { get; }
+	internal TypeIdentity? Formatter { get; }
 	internal ImmutableDictionary<TypeIdentity, PreparedStorageReceipt> Storage { get; }
 	internal ImmutableDictionary<MirBody, AbiSignaturePlan?> GeneratedAbi { get; }
 	internal ImmutableDictionary<MirBody, AbiSignaturePlan?> ConstructorAbi { get; }

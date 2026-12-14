@@ -487,7 +487,42 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
-	/// A valid but unsupported inline assembly root prevents all MIR module
+	/// The remaining physical leaf operations consume the actual typed
+	/// MIR operands, including compiler-generated hidden arguments.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/IntrinsicTransport.cvl", "-O0", "llvm.fshl")]
+	[InlineData("MirEmission/IntrinsicTransport.cvl", "-O3", "llvm.fshl")]
+	[InlineData("Asm/BoundInlineAsm.cvl", "-O0", "asm sideeffect")]
+	[InlineData("Asm/BoundInlineAsm.cvl", "-O3", "asm sideeffect")]
+	[InlineData("MirEmission/TypeDescriptorAndStringViews.cvl", "-O0", "mir_type_name")]
+	[InlineData("MirEmission/TypeDescriptorAndStringViews.cvl", "-O3", "mir_type_name")]
+	[InlineData("MirEmission/TypeDescriptorAndStringViews.cvl", "-O0", "mir_string_view")]
+	[InlineData("MirEmission/TypeDescriptorAndStringViews.cvl", "-O3", "mir_string_view")]
+	[InlineData("FormattingContracts/BoundMemberFormatting.cvl", "-O0", "fmt_sink_write_val")]
+	[InlineData("FormattingContracts/BoundMemberFormatting.cvl", "-O3", "fmt_sink_write_val")]
+	public void ScalarMirModuleRealizesPhysicalLeafOperations(string fixture, string optimization, string opcode)
+	{
+		var mir = Emit(fixture, true);
+		Assert.Contains(opcode, mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-leaf-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A valid but unsupported aggregate global prevents all MIR module
 	/// emission. Neither a supported root nor a source fallback may
 	/// mutate LLVM before the whole-module admission completes.
 	/// </summary>
@@ -495,7 +530,7 @@ public sealed class MirScalarEmissionTests
 	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
 	{
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
-		var (executable, file) = Prepare("Asm/BoundInlineAsm.cvl", generator);
+		var (executable, file) = Prepare("Globals/Folding/TypedStaticPlan.cvl", generator);
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
 		Assert.Equal(original, generator.Module.PrintToString());
@@ -537,6 +572,34 @@ public sealed class MirScalarEmissionTests
 			}
 
 			Assert.Equal(5, units.Count);
+		}
+
+		if (fixture is "MirEmission/IntrinsicTransport.cvl" or "MirEmission/TypeDescriptorAndStringViews.cvl" or "FormattingContracts/BoundMemberFormatting.cvl")
+		{
+			var project = CompilationProject.Load(TestCases.PathOf(fixture));
+			var baseFiles = fixture switch
+			{
+				"MirEmission/IntrinsicTransport.cvl" => new[] { "IntrinsicAttribute.cvl" },
+				"MirEmission/TypeDescriptorAndStringViews.cvl" => new[] { "Type.cvl" },
+				"FormattingContracts/BoundMemberFormatting.cvl" => new[] { "Formatting.cvl" },
+				_ => Array.Empty<string>()
+			};
+			foreach (var path in project.BaseSourceFiles.Where(path => baseFiles.Contains(Path.GetFileName(path), StringComparer.Ordinal)))
+			{
+				var source = new CompilationContext(File.ReadAllText(path), path) { Origin = SourceOrigin.BaseSdk };
+				var declaration = Assert.IsType<CompilationUnitSyntax>(parser.Parse(source));
+				binder.Context.FileContexts.Add(declaration, source);
+				binder.Context.BaseSourcePaths.Add(Path.GetFullPath(path));
+				units.Add(declaration);
+			}
+
+			foreach (var path in project.SystemSourceFiles.Where(path => fixture == "FormattingContracts/BoundMemberFormatting.cvl" && Path.GetFileName(path) == "Console.cvl"))
+			{
+				var source = new CompilationContext(File.ReadAllText(path), path);
+				var declaration = Assert.IsType<CompilationUnitSyntax>(parser.Parse(source));
+				binder.Context.FileContexts.Add(declaration, source);
+				units.Add(declaration);
+			}
 		}
 
 		var prepared = binder.PrepareExecutableSources(units, parser, false);

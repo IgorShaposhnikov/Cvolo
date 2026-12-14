@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
@@ -20,7 +21,7 @@ namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 /// is used. All branches, operands and phi incoming values are taken
 /// from the exact strict graph.
 /// </summary>
-internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModulePlan plan, Action emitTrap)
+internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModulePlan plan, Action emitTrap, CallEmitter calls)
 {
 	private LLVMBuilderRef Builder => codegen.Builder;
 	private readonly NativeAbiAggregateLowering _nativeAggregates = new(codegen, type => codegen.Types.Lower(type));
@@ -50,6 +51,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 	internal void Emit()
 	{
+		if (plan.Formatter is { } formatter)
+			calls.Formatting.UsePreparedFormatter(formatter);
+
 		foreach (var target in plan.NativeTargets.Values)
 		{
 			if (!codegen.NativeAbiFunctionPlans.TryGetValue(target.Name, out var physical)
@@ -91,6 +95,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var places = new Dictionary<MirPlaceId, LLVMValueRef>();
 		var locals = new Dictionary<HirLocalId, LLVMValueRef>();
 		var taggedScratch = new Dictionary<TypeIdentity, LLVMValueRef>();
+		var formatSinks = new Dictionary<MirFormatSinkId, LLVMValueRef>();
+		var formatValues = new Dictionary<TypeIdentity, LLVMValueRef>();
 		var ownerStates = new Dictionary<HirLocalId, LLVMValueRef>();
 		var placeStates = new Dictionary<MirPlaceId, LLVMValueRef>();
 		var valueStates = new Dictionary<MirValueId, LLVMValueRef>();
@@ -241,6 +247,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			{
 				switch (block.Instructions[ordinal])
 				{
+					case MirFormatPart part:
+						if (!formatValues.ContainsKey(part.Selection.Type))
+							formatValues.Add(part.Selection.Type, Builder.BuildAlloca(Lower(part.Selection.Type), "mir_format_value"));
+
+						break;
+
 					case MirConstructionAddress destination:
 						constructionSlots.Add(new MirPlaceId(block.Id, ordinal), Builder.BuildAlloca(Lower(destination.Type), "mir_construction"));
 						break;
@@ -354,7 +366,26 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					case MirBlockParameter or MirFinallyActivate or MirBeginReplacement or MirBeginConstructorReplacement:
 						break;
 
+					case MirFormatSink sink:
+						var formatterAddress = sink.Receiver is { } receiverId
+							? graph.StorageShapes[graph.Locals[receiverId.Ordinal].Type] is HirReferenceShape
+								? Builder.BuildLoad2(pointer, locals[receiverId], "mir_formatter_ref") : locals[receiverId]
+							: calls.Formatting.CreateConsoleFormatter();
+						formatSinks.Add(new MirFormatSinkId(block.Id, ordinal), formatterAddress);
+						break;
+
+					case MirFormatText text:
+						calls.Formatting.EmitSinkWrite(formatSinks[text.Sink], text.Text);
+						break;
+
+					case MirFormatPart part:
+						EmitFormatPart(part);
+						break;
+
 					case MirStorageBegin begin:
+						if (graph.StorageShapes.GetValueOrDefault(graph.Locals[begin.Local.Ordinal].Type) is HirFormatterShape)
+							Builder.BuildStore(LLVMValueRef.CreateConstNull(Lower(graph.Locals[begin.Local.Ordinal].Type)), locals[begin.Local]);
+
 						if (ownerStates.TryGetValue(begin.Local, out var stateSlot))
 							Builder.BuildStore(LLVMValueRef.CreateConstNull(StateType(graph.Locals[begin.Local.Ordinal].Type)), stateSlot);
 
@@ -1297,6 +1328,72 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			return Value(((MirIndexAddress)instruction).Index);
 		}
 
+		/// <summary>
+		/// Formatting leaves already carry their chosen operation. The
+		/// enclosing MIR owns tag branches and exact evaluation order.
+		/// </summary>
+		void EmitFormatPart(MirFormatPart part)
+		{
+			var sink = formatSinks[part.Sink];
+			var value = Value(part.Value);
+			switch (part.Selection)
+			{
+				case HirStringFormatting:
+					calls.Formatting.EmitStringWrite(sink, value);
+					break;
+
+				case HirPrimitiveFormatting primitive:
+					var storage = formatValues[primitive.Type];
+					Builder.BuildStore(value, storage);
+					calls.Formatting.EmitPrimitive(plan.Types[primitive.Type], sink, storage);
+					break;
+
+				case HirMemberFormatting member:
+					var receiver = formatValues[member.Type];
+					Builder.BuildStore(value, receiver);
+					var target = plan.ByCallable[member.Target.Callable];
+					var arguments = member.Kind == FormattingOperationKind.IFormattable ? new[] { receiver, sink } : new[] { receiver };
+					var result = Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], arguments,
+						member.Kind == FormattingOperationKind.IStringable ? "mir_format_string" : "");
+					if (member.Kind == FormattingOperationKind.IStringable)
+						calls.Formatting.EmitStringWrite(sink, result);
+
+					break;
+
+				default:
+					throw new InvalidOperationException("Composite formatting must be lowered to MIR branches.");
+			}
+		}
+
+		LLVMValueRef EmitStringView(MirStringView view)
+		{
+			var address = places[view.Storage];
+			if (view.Kind == CallArgumentConversionKind.ArrayToString)
+				return address;
+
+			var storage = (MirPlaceInstruction)graph.Blocks[view.Storage.Block.Ordinal].Instructions[view.Storage.Ordinal];
+			return Builder.BuildExtractValue(Builder.BuildLoad2(Lower(storage.Type), address), 0, "mir_string_view");
+		}
+
+		LLVMValueRef EmitTypeDescriptor(MirTypeDescriptor descriptor)
+		{
+			var layout = plan.Structures[descriptor.Type];
+			var value = LLVMValueRef.CreateConstNull(Lower(descriptor.Type));
+			value = Builder.BuildInsertValue(value, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, descriptor.NameId),
+				(uint)layout.Fields[0].PhysicalIndex, "mir_type_id");
+			return Builder.BuildInsertValue(value, Builder.BuildGlobalStringPtr(descriptor.Name, "mir_type_name"),
+				(uint)layout.Fields[1].PhysicalIndex, "mir_type_name_value");
+		}
+
+		LLVMValueRef EmitAssembly(MirInlineAsm assembly)
+		{
+			var outputs = assembly.Operands.Where(operand => operand.Output is not null).Select(operand => (operand.Name, operand.Constraint)).ToArray();
+			var inputs = assembly.Operands.Where(operand => operand.Input is not null).ToArray();
+			return ExpressionEmitter.EmitSelectedAssembly(Builder, assembly.Template, assembly.Options, outputs,
+				inputs.Select(operand => (operand.Name, operand.Constraint)).ToArray(), assembly.Clobbers, Lower(assembly.Type),
+				inputs.Select(operand => Value(operand.Input!.Value)).ToArray());
+		}
+
 		LLVMValueRef EmitIterator(MirIteratorInvoke iterator)
 		{
 			var target = iterator.Phase switch
@@ -1356,6 +1453,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirRawBinary raw => EmitRawBinary(raw),
 				MirRawUnionValue raw => EmitRawUnion(raw),
 				MirStringConstant literal => Builder.BuildGlobalStringPtr(literal.Value, "mir_string"),
+				MirStringView view => EmitStringView(view),
+				MirTypeDescriptor descriptor => EmitTypeDescriptor(descriptor),
+				MirIntrinsic intrinsic => calls.EmitSelectedIntrinsic(intrinsic.Selection.Intrinsic!.Operation, Lower(intrinsic.Type), intrinsic.Arguments.Select(Value).ToList()),
+				MirInlineAsm assembly => EmitAssembly(assembly),
 				MirStringComparison comparison => Builder.BuildICmp(Comparison(comparison.Operator, false), Value(comparison.Left), Value(comparison.Right)),
 				MirConstruct construct => EmitConstruct(construct),
 				MirOptionalInvoke optional => EmitOptional(optional),

@@ -23,7 +23,7 @@ internal sealed class MirScalarModulePlan
 {
 	private MirScalarModulePlan(ImmutableArray<Body> bodies, ImmutableDictionary<TypeIdentity, TypeSymbol> types,
 		ImmutableDictionary<TypeIdentity, StructLayoutPlan> structures, ImmutableDictionary<TypeIdentity, NativeTarget> nativeTargets,
-		ImmutableDictionary<TypeIdentity, AbiSignaturePlan> delegateAbi, ImmutableDictionary<string, Body> staticForwarders)
+		ImmutableDictionary<TypeIdentity, AbiSignaturePlan> delegateAbi, ImmutableDictionary<string, Body> staticForwarders, TypeSymbol? formatter)
 	{
 		Bodies = bodies;
 		Types = types;
@@ -31,6 +31,7 @@ internal sealed class MirScalarModulePlan
 		NativeTargets = nativeTargets;
 		DelegateAbi = delegateAbi;
 		StaticForwarders = staticForwarders;
+		Formatter = formatter;
 		ByCallable = bodies.ToImmutableDictionary(body => body.Graph.Signature.Callable);
 	}
 
@@ -44,6 +45,7 @@ internal sealed class MirScalarModulePlan
 	internal ImmutableDictionary<TypeIdentity, NativeTarget> NativeTargets { get; }
 	internal ImmutableDictionary<TypeIdentity, AbiSignaturePlan> DelegateAbi { get; }
 	internal ImmutableDictionary<string, Body> StaticForwarders { get; }
+	internal TypeSymbol? Formatter { get; }
 
 	internal static MirScalarModulePlan Create(PreparedExecutableCompilation compilation)
 	{
@@ -191,8 +193,18 @@ internal sealed class MirScalarModulePlan
 			staticForwarders.Add(global.QualifiedName, selected);
 		}
 
+		TypeSymbol? formatter = null;
+		if (compilation.Dependencies.Nodes.Any(node => node.Graph.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is MirFormatSink)))
+		{
+			if (compilation.PhysicalContracts.Formatter is not { } identity
+				|| compilation.PhysicalContracts.Storage.GetValueOrDefault(identity) is not { Symbol: StructTypeSymbol { IsCanonicalFormatter: true } selected, Layout: not null })
+				throw new InvalidOperationException("MIR formatting has no unique prepared sink carrier.");
+
+			formatter = selected;
+		}
+
 		var result = new MirScalarModulePlan(bodies.ToImmutable(), types.ToImmutable(), structures.ToImmutable(), nativeTargets.ToImmutable(),
-			delegateAbi.ToImmutable(), staticForwarders.ToImmutable());
+			delegateAbi.ToImmutable(), staticForwarders.ToImmutable(), formatter);
 		foreach (var node in compilation.Dependencies.Nodes)
 		{
 			foreach (var instruction in node.Graph.Blocks.SelectMany(block => block.Instructions))
@@ -248,14 +260,20 @@ internal sealed class MirScalarModulePlan
 			if (!ScalarPrimitiveFacts.IsScalar(identity) && !identity.Equals(TypeSymbol.String.Identity))
 			{
 				var shapeContract = graph.StorageShapes.GetValueOrDefault(identity);
+				var typeDescriptor = shapeContract is HirStructShape { Destructor: null } descriptor && descriptor.Fields.Length == 2
+					&& descriptor.Fields[0].Name == "id" && descriptor.Fields[0].Type.Equals(TypeSymbol.UInt.Identity)
+					&& descriptor.Fields[1].Name == "name" && descriptor.Fields[1].Type.Equals(TypeSymbol.String.Identity);
 				var optionalDelegate = shapeContract is HirOptionShape { IsNpo: false } optional
 					&& graph.StorageShapes.GetValueOrDefault(optional.Payload) is HirDelegateShape { NativeAbi: null };
-				if (!optionalDelegate && shapeContract is not (HirReferenceShape or HirSliceShape or HirRawPointerShape or HirRawUnionShape or HirDelegateShape or HirOptionShape { IsNpo: true })
+				if (!optionalDelegate && !typeDescriptor && shapeContract is not (HirFormatterShape or HirReferenceShape or HirSliceShape or HirRawPointerShape or HirRawUnionShape or HirDelegateShape or HirOptionShape { IsNpo: true })
 					&& !HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes) && !IsSupportedOwner(graph, identity))
 					return false;
 
 				switch (shapeContract)
 				{
+					case HirFormatterShape when symbol is StructTypeSymbol { IsCanonicalFormatter: true }:
+						break;
+
 					case HirDelegateShape callable when symbol is DelegateTypeSymbol delegateSymbol:
 						if (delegateSymbol.IsNative != (callable.NativeAbi is not null)
 							|| !delegateSymbol.ReturnType.Identity.Equals(callable.ReturnType)
@@ -297,7 +315,8 @@ internal sealed class MirScalarModulePlan
 
 					case HirReferenceShape reference when symbol is PointerTypeSymbol pointer:
 						if (pointer.IsMutable != reference.IsMutable || !pointer.ReferencedType.Identity.Equals(reference.Referent)
-							|| !HirCopyableCallValue.SupportsDetachedStorage(reference.Referent, graph.StorageShapes) && !(graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirArrayShape && IsSupportedOwner(graph, reference.Referent))
+							|| graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirFormatterShape
+							&& !HirCopyableCallValue.SupportsDetachedStorage(reference.Referent, graph.StorageShapes) && !(graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirArrayShape && IsSupportedOwner(graph, reference.Referent))
 							|| !CaptureType(graph, reference.Referent, captured))
 							return false;
 
@@ -420,7 +439,8 @@ internal sealed class MirScalarModulePlan
 				or MirLocalAddress or MirGlobalAddress or MirFieldAddress or MirIndexAddress or MirStructValue or MirArrayValue
 				or MirDereferenceAddress or MirQualifyReference or MirRebindReference
 				or MirRawNull or MirRawAddress or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
-				or MirRawUnionAddress or MirRawUnionValue or MirStringConstant or MirStringComparison
+				or MirRawUnionAddress or MirRawUnionValue or MirStringConstant or MirStringComparison or MirStringView
+				or MirTypeDescriptor or MirIntrinsic or MirInlineAsm or MirFormatSink or MirFormatText or MirFormatPart
 				or MirNativeInvoke or MirConstructionAddress or MirConstruct or MirOptionalInvoke
 				or MirFunctionDelegate or MirBoundMethodDelegate or MirLambda or MirNativeFunctionAddress or MirDelegateInvoke
 				or MirSliceView or MirSliceLength or MirSliceAddress

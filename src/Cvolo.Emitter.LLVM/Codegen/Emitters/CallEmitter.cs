@@ -46,6 +46,7 @@ internal sealed class CallEmitter(
 	private BindingContext BindingContext => codegen.BindingContext ?? throw new InvalidOperationException("Call emission requires an active binding context.");
 	private readonly NativeAbiAggregateLowering _nativeAggregates = new(codegen, lowerFfiType);
 	private readonly FormattingEmitter _formatting = new(codegen, aggregates, getFunction, emitExpression, expressionTypes);
+	internal FormattingEmitter Formatting => _formatting;
 
 	/// <summary>
 	/// Emits a call expression using the currently active function frame.
@@ -802,7 +803,15 @@ internal sealed class CallEmitter(
 			}
 		}
 
-		var baseName = func.IntrinsicName!;
+		return EmitSelectedIntrinsic(func.IntrinsicName!, codegen.Types.Lower(func.ReturnType), args);
+	}
+
+	/// <summary>
+	/// Emits the selected intrinsic from already typed physical operands.
+	/// Neither call adapter resolves source types in this operation.
+	/// </summary>
+	internal LLVMValueRef EmitSelectedIntrinsic(string baseName, LLVMTypeRef retTy, List<LLVMValueRef> args)
+	{
 		var injected = new List<LLVMValueRef>();
 		switch (baseName)
 		{
@@ -859,7 +868,6 @@ internal sealed class CallEmitter(
 		}
 
 		var emittedArgs = args.Concat(injected).ToArray();
-		var retTy = codegen.Types.Lower(func.ReturnType);
 		var callee = GetOrDeclareIntrinsic(targetName, emittedArgs, retTy);
 		var funcType = codegen.FunctionTypes[targetName];
 		var callName = retTy.Kind == LLVMTypeKind.LLVMVoidTypeKind ? "" : "intrinsic_call";

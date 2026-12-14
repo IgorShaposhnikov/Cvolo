@@ -44,7 +44,18 @@ internal sealed class FormattingEmitter(
 	private BindingContext BindingContext => codegen.BindingContext
 		?? throw new InvalidOperationException("Formatting emission requires an active binding context.");
 
-	private TypeSymbol FormatterType => BindingContext.StructTypes.Values.SingleOrDefault(type => type.IsCanonicalFormatter)
+	private TypeSymbol? _preparedFormatter;
+
+	/// <summary>
+	/// Selects the exact prepared formatter carrier for MIR physical
+	/// operations, rather than consulting the source registry.
+	/// </summary>
+	internal void UsePreparedFormatter(TypeSymbol formatter)
+	{
+		_preparedFormatter = formatter;
+	}
+
+	private TypeSymbol FormatterType => _preparedFormatter ?? BindingContext.StructTypes.Values.SingleOrDefault(type => type.IsCanonicalFormatter)
 		?? throw new InvalidOperationException("The canonical Formatter type is not available during emission.");
 
 	/// <summary>
@@ -143,7 +154,7 @@ internal sealed class FormattingEmitter(
 	/// <summary>
 	/// Allocates a formatter bound to the module's console sink and returns its address.
 	/// </summary>
-	private LLVMValueRef CreateConsoleFormatter()
+	internal LLVMValueRef CreateConsoleFormatter()
 	{
 		var formatterStruct = codegen.Types.Lower(FormatterType);
 		var formatter = Builder.BuildAlloca(formatterStruct, "console_formatter");
@@ -255,7 +266,7 @@ internal sealed class FormattingEmitter(
 				EmitComposite(operation, formatterPtr, valueAddress);
 				break;
 			default:
-				EmitPrimitive(operation, formatterPtr, valueAddress);
+				EmitPrimitive(operation.ValueType, formatterPtr, valueAddress);
 				break;
 		}
 	}
@@ -267,12 +278,14 @@ internal sealed class FormattingEmitter(
 		return Builder.BuildCall2(functionType, callee, arguments, resultName);
 	}
 
-	private void EmitPrimitive(ResolvedFormattingOperation operation, LLVMValueRef formatterPtr, LLVMValueRef valueAddress)
+	/// <summary>
+	/// Formats one already selected primitive from physical storage.
+	/// </summary>
+	internal void EmitPrimitive(TypeSymbol valueType, LLVMValueRef formatterPtr, LLVMValueRef valueAddress)
 	{
-		var valueType = operation.ValueType;
 		if (valueType.Name == "float" || valueType.Name == "double")
 		{
-			EmitFloat(operation, formatterPtr, valueAddress);
+			EmitFloat(valueType, formatterPtr, valueAddress);
 			return;
 		}
 
@@ -296,7 +309,7 @@ internal sealed class FormattingEmitter(
 			return;
 		}
 
-		EmitInteger(operation, formatterPtr, valueAddress, value);
+		EmitInteger(valueType, formatterPtr, value);
 	}
 
 	/// <summary>
@@ -304,10 +317,10 @@ internal sealed class FormattingEmitter(
 	/// writes it to the sink. The digit width is derived from the lowered integer type, so
 	/// <c>nint</c>/<c>nuint</c> are formatted at the target pointer width rather than a hardcoded size.
 	/// </summary>
-	private void EmitInteger(ResolvedFormattingOperation operation, LLVMValueRef formatterPtr, LLVMValueRef valueAddress, LLVMValueRef value)
+	private void EmitInteger(TypeSymbol valueType, LLVMValueRef formatterPtr, LLVMValueRef value)
 	{
 		var loweredType = value.TypeOf;
-		var signed = TypeSymbol.IsSignedIntegerType(operation.ValueType);
+		var signed = TypeSymbol.IsSignedIntegerType(valueType);
 		var zero = LLVMValueRef.CreateConstInt(loweredType, 0);
 		var ten = LLVMValueRef.CreateConstInt(loweredType, 10);
 		var digitZeroI8 = LLVMValueRef.CreateConstInt(Int8Ty, '0');
@@ -378,9 +391,9 @@ internal sealed class FormattingEmitter(
 	/// translated NaN/Inf spelled "nan"/"inf"/"-inf") using pure LLVM IR — no C vararg promotion is
 	/// ever part of the language contract.
 	/// </summary>
-	private void EmitFloat(ResolvedFormattingOperation operation, LLVMValueRef formatterPtr, LLVMValueRef valueAddress)
+	private void EmitFloat(TypeSymbol valueType, LLVMValueRef formatterPtr, LLVMValueRef valueAddress)
 	{
-		var isSingle = operation.ValueType.Name == "float";
+		var isSingle = valueType.Name == "float";
 		var floatTy = isSingle ? LLVMTypeRef.Float : LLVMTypeRef.Double;
 		var intTy = isSingle ? Int32Ty : Int64Ty;
 		var value = Builder.BuildLoad2(floatTy, valueAddress, "fmt_float");
@@ -580,7 +593,7 @@ internal sealed class FormattingEmitter(
 	/// Computes a native string's length with a NUL scan and forwards it to the sink. This keeps
 	/// string formatting free of libc dependencies (Base-safe).
 	/// </summary>
-	private void EmitStringWrite(LLVMValueRef formatterPtr, LLVMValueRef text)
+	internal void EmitStringWrite(LLVMValueRef formatterPtr, LLVMValueRef text)
 	{
 		var positionSlot = Builder.BuildAlloca(I8PtrTy, "fmt_str_pos");
 		var lengthSlot = Builder.BuildAlloca(Int64Ty, "fmt_str_len");
@@ -741,7 +754,7 @@ internal sealed class FormattingEmitter(
 		Builder.PositionAtEnd(mergeBlock);
 	}
 
-	private void EmitSinkWrite(LLVMValueRef formatterPtr, string text)
+	internal void EmitSinkWrite(LLVMValueRef formatterPtr, string text)
 	{
 		var bytes = Builder.BuildGlobalStringPtr(text, "fmt_lit");
 		EmitSinkWrite(formatterPtr, bytes, LLVMValueRef.CreateConstInt(Int64Ty, (ulong)text.Length));

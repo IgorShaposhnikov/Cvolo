@@ -216,6 +216,9 @@ internal sealed class PreparedDependencyGraph
 				case MirNativeInvoke call:
 					AddCallable(PreparedDependencyKind.NativeCall, call.Selection.Signature, call.Selection.Receiver);
 					break;
+				case MirFormatPart { Selection: HirMemberFormatting member }:
+					AddCallable(PreparedDependencyKind.Call, member.Target);
+					break;
 				case MirOptionalInvoke call:
 					AddCallable(PreparedDependencyKind.Call, call.Signature);
 					break;

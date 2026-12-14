@@ -232,7 +232,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		_declarations.DeclareRuntimeSupport();
 		_declarations.DeclareAggregateTypes();
 		_declarations.DeclarePreparedSignatures(signatures);
-		var mirEmitter = scalarMir is null ? null : new MirScalarBodyEmitter(_codegen, scalarMir, EmitEnumSwitchTrapDefault);
+		var mirEmitter = scalarMir is null ? null : new MirScalarBodyEmitter(_codegen, scalarMir, EmitEnumSwitchTrapDefault, _calls);
 		mirEmitter?.DeclareGenerated();
 		_globalEmitter.EmitGlobals(globals, mirEmitter is null ? null : mirEmitter.StaticDelegate);
 
