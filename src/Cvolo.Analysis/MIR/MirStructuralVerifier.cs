@@ -533,8 +533,7 @@ internal static class MirStructuralVerifier
 						break;
 
 					case MirDereferenceAddress:
-					case MirFieldAddress field when ScalarPrimitiveFacts.IsScalar(field.Type)
-						&& Instruction(field.Receiver) is MirDereferenceAddress:
+					case MirFieldAddress when FindLoanBase(new MirPlaceId(block.Id, ordinal)) is not null:
 						// These address formations do not publish a handle.
 						// Actual place consumers repeat the evaluated address
 						// dependency in MirOperandUses.Values.
@@ -943,26 +942,43 @@ internal static class MirStructuralVerifier
 			return body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal];
 		}
 
-		// A scalar field reborrow retains the evaluated parent reference.
-		// Its downstream consumers must be checked just like those of a
-		// direct reborrow; other projections remain outside this relation.
-		MirValueId? LoanSource(MirPlaceId place)
+		/// <summary>
+		/// Finds the evaluated reference through a chain of detached
+		/// inline fields. Reference-bearing and owning intermediate
+		/// values, indexed projections and raw addresses are barriers.
+		/// The graph's field contracts have already been checked.
+		/// </summary>
+		MirValueId? FindLoanBase(MirPlaceId place)
 		{
 			var instruction = Instruction(place);
-			if (instruction is MirFieldAddress field && ScalarPrimitiveFacts.IsScalar(field.Type))
+			while (instruction is MirFieldAddress field)
+			{
+				if (!ScalarPrimitiveFacts.IsScalar(field.Type)
+					&& (body.StorageShapes.GetValueOrDefault(field.Type) is not HirStructShape
+						|| !HirCopyableCallValue.SupportsDetachedStorage(field.Type, body.StorageShapes)))
+					return null;
+
 				instruction = Instruction(field.Receiver);
+			}
 
 			return instruction is MirDereferenceAddress dereference ? dereference.Reference : null;
 		}
 
-		// Only a scalar leaf of a direct dereference or its immediate
-		// field may be observed or written without publishing the loan.
-		// Reference-bearing payloads and other projections stay blocked.
+		// Reborrowing a scalar leaf retains the evaluated parent loan.
+		// Every downstream use participates in the same relation.
+		MirValueId? LoanSource(MirPlaceId place)
+		{
+			if (Instruction(place) is MirDereferenceAddress dereference)
+				return dereference.Reference;
+
+			return Instruction(place) is MirPlaceInstruction leaf && ScalarPrimitiveFacts.IsScalar(leaf.Type)
+				? FindLoanBase(place) : null;
+		}
+
 		bool IsScalarLoanAccess(MirPlaceId place)
 		{
 			return Instruction(place) is MirPlaceInstruction payload && ScalarPrimitiveFacts.IsScalar(payload.Type)
-				&& (payload is MirDereferenceAddress
-					|| payload is MirFieldAddress field && Instruction(field.Receiver) is MirDereferenceAddress);
+				&& FindLoanBase(place) is not null;
 		}
 
 		bool IsDirectHeapLoan(MirBorrow borrow)
@@ -972,8 +988,8 @@ internal static class MirStructuralVerifier
 				&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)
 				&& Instruction(borrow.Place) is MirPlaceInstruction place
 				&& (direct.Projections.IsEmpty
-					? body.StorageShapes.GetValueOrDefault(place.Type) is HirStructShape { Destructor: null } structure
-						&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
+					? body.StorageShapes.GetValueOrDefault(place.Type) is HirStructShape
+						&& HirCopyableCallValue.SupportsDetachedStorage(place.Type, body.StorageShapes)
 					: ScalarPrimitiveFacts.IsScalar(place.Type));
 		}
 

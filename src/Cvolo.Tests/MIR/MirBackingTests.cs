@@ -16,6 +16,8 @@ public sealed class MirBackingTests : CompilerTestBase
 	[Theory]
 	[InlineData("PrivateDescriptorLoanCleanup", "Confined", "unrelated,independent")]
 	[InlineData("PrivateDescriptorLoanCleanup", "Mixed", "unrelated")]
+	[InlineData("PrivateNestedFieldReborrowCleanup", "Confined", "unrelated,independent")]
+	[InlineData("PrivateNestedFieldReborrowCleanup", "Mixed", "unrelated")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "Confined", "unrelated,independent")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "Mixed", "unrelated")]
 	[InlineData("PrivateScalarDescriptorStoreCleanup", "Confined", "unrelated,independent")]
