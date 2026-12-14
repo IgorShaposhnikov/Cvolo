@@ -22,11 +22,13 @@ public sealed class VerifiedModule
 {
 	private readonly PreparedExecutableCompilation _preparation;
 	private readonly MirScalarModulePlan _plan;
+	private readonly VerifiedPackageInputs _packageInputs;
+	private readonly VerifiedPublicationContracts _publication;
 	private readonly ImmutableDictionary<string, string> _sdkProviders;
 
 	private VerifiedModule(PreparedExecutableCompilation preparation, MirScalarModulePlan plan, VerifiedModuleBoundaries boundaries,
 		ImmutableDictionary<string, string> sdkProviders, bool checkedFfiBounds, ImmutableDictionary<MirBody, ImmutableArray<int>> checkedEntries,
-		ImmutableArray<PackageImplementationInput> packageDependencies)
+		VerifiedPackageInputs packageInputs, VerifiedPublicationContracts publication)
 	{
 		_preparation = preparation;
 		_plan = plan;
@@ -36,7 +38,8 @@ public sealed class VerifiedModule
 		_sdkProviders = sdkProviders;
 		CheckedFfiBounds = checkedFfiBounds;
 		CheckedFfiEntries = checkedEntries;
-		PackageDependencies = packageDependencies;
+		_packageInputs = packageInputs;
+		_publication = publication;
 		NativeLibraries = preparation.NativeLibraries;
 	}
 
@@ -64,7 +67,7 @@ public sealed class VerifiedModule
 	/// and the local compiler-owned runtime requirements of this module.
 	/// Imported runtime requirements are checked separately at final link.
 	/// </summary>
-	internal ImmutableArray<PackageImplementationInput> PackageDependencies { get; }
+	internal ImmutableArray<PackageImplementationInput> PackageDependencies => _packageInputs.Implementations;
 	internal ImmutableArray<NativeLibraryInfo> NativeLibraries { get; }
 	internal bool RequiresHostedRuntime => !Boundaries.Runtime.IsEmpty || Boundaries.Console is not null;
 
@@ -74,7 +77,7 @@ public sealed class VerifiedModule
 	/// </summary>
 	public void ValidatePackageImplementations(IEnumerable<PackageImplementationInput> implementations)
 	{
-		_preparation.ValidatePackageImplementations(implementations);
+		_packageInputs.ValidateImplementations(implementations);
 	}
 
 	/// <summary>
@@ -83,7 +86,7 @@ public sealed class VerifiedModule
 	/// </summary>
 	internal void ValidatePackageAuthorizations(IEnumerable<PackageArtifactAuthorization> authorizations)
 	{
-		_preparation.ValidatePackageAuthorizations(authorizations);
+		_packageInputs.ValidateAuthorizations(authorizations);
 	}
 
 	/// <summary>
@@ -94,14 +97,7 @@ public sealed class VerifiedModule
 	/// </summary>
 	internal bool TryGetPublicationAbi(FunctionSymbol declaration, out AbiSignaturePlan abi)
 	{
-		abi = null!;
-		if (!_preparation.TryGetScheduledCallableIdentity(declaration, out var identity)
-			|| !Boundaries.LocalDefinitions.TryGetValue(identity, out var local)
-			|| !ReferenceEquals(local.Body.Abi.Target, Target))
-			return false;
-
-		abi = local.Body.Abi;
-		return true;
+		return _publication.TryGetAbi(declaration, out abi);
 	}
 
 	/// <summary>
@@ -111,12 +107,12 @@ public sealed class VerifiedModule
 	/// </summary>
 	internal bool TryGetPublicationDefaultArgument(FunctionSymbol declaration, int index, out BoundDefaultArgument? argument)
 	{
-		return _preparation.TryGetPublicationDefaultArgument(declaration, index, out argument);
+		return _publication.TryGetDefaultArgument(declaration, index, out argument);
 	}
 
 	internal bool TryGetPublicationDefaultability(TypeSymbol type, out (DefaultabilityState State, string? Reason) fact)
 	{
-		return _preparation.TryGetPublicationDefaultability(type, out fact);
+		return _publication.TryGetDefaultability(type, out fact);
 	}
 
 	/// <summary>
@@ -186,15 +182,16 @@ public sealed class VerifiedModule
 				throw new InvalidOperationException("Executable verification has effect evidence for a different implementation closure.");
 		}
 
-		var packageDependencies = preparation.CaptureVerifiedPackageClosure();
+		var packageInputs = preparation.CaptureVerifiedPackageInputs();
 		var boundaries = VerifiedModuleBoundaries.Verify(preparation, plan, cancellationToken);
 		var sdkProviders = CaptureSdkProviders(preparation, boundaries, cancellationToken);
 		var checkedEntries = CaptureCheckedFfiEntries(boundaries, checkedFfiBounds, cancellationToken);
+		var publication = preparation.CaptureVerifiedPublication(boundaries);
 
 		// Guard the transitional live inputs again before publication.
 		preparation.ValidateForEmission();
 		cancellationToken.ThrowIfCancellationRequested();
-		return new VerifiedModule(preparation, plan, boundaries, sdkProviders, checkedFfiBounds, checkedEntries, packageDependencies);
+		return new VerifiedModule(preparation, plan, boundaries, sdkProviders, checkedFfiBounds, checkedEntries, packageInputs, publication);
 	}
 
 	/// <summary>
@@ -253,7 +250,7 @@ public sealed class VerifiedModule
 		if (RequiresHostedRuntime)
 			throw new InvalidOperationException("Verified freestanding emission requires an allocation-free and console-free compiler runtime contract.");
 
-		_preparation.ValidateFreestandingPackages();
+		_packageInputs.ValidateFreestanding();
 	}
 
 	/// <summary>
@@ -309,8 +306,6 @@ public sealed class VerifiedModule
 	internal void ValidateForLink()
 	{
 		_preparation.ValidateForEmission();
-		_preparation.ValidatePackageImplementations(PackageDependencies);
-		_preparation.CaptureVerifiedPackageClosure();
 		if (_preparation.HasUnauthorizedExternalUnits)
 			throw new InvalidOperationException("Verified module has a changed imported interface.");
 

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
@@ -1567,6 +1568,118 @@ public sealed class MirScalarEmissionTests
 
 		declaration.Parameters[0].Type = Cvolo.Analysis.Symbols.Base.TypeSymbol.Long;
 		Assert.Throws<InvalidOperationException>(() => module.ValidateForLink());
+	}
+
+	/// <summary>
+	/// The package adapter publishes all requested semantic metadata from
+	/// one admitted revision. Missing defaults, unscheduled types and
+	/// foreign declaration objects must fail the whole publication.
+	/// </summary>
+	[Theory]
+	[InlineData("valid")]
+	[InlineData("missing-default")]
+	[InlineData("unknown-defaultability")]
+	[InlineData("foreign-callable")]
+	[InlineData("stale-module")]
+	public void VerifiedPackagePublicationRequiresExactCompleteReceipts(string scenario)
+	{
+		using var generator = new CodeGenerator("verified-package-publication", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/VerifiedPublicationDefaults.cvl", generator, packagePublication: true);
+		var module = executable.GetVerifiedModule();
+		var declaration = Assert.Single(executable.Context.DeclaredFunctionSymbols.Values
+			.Distinct<Cvolo.Analysis.Symbols.FunctionSymbol>(ReferenceEqualityComparer.Instance));
+		var structure = Assert.Single(executable.Context.StructTypes.Values.Where(type => type.Name.EndsWith("Pair", StringComparison.Ordinal)));
+		var callables = new Dictionary<string, Cvolo.Analysis.Symbols.FunctionSymbol> { ["Advance"] = declaration };
+		var defaults = new Dictionary<string, (Cvolo.Analysis.Symbols.FunctionSymbol Declaration, int Index)> { ["value"] = (declaration, 1) };
+		var structures = ImmutableDictionary<string, Cvolo.Analysis.Symbols.Structs.StructTypeSymbol>.Empty.Add("Pair", structure);
+		var defaultability = ImmutableDictionary<string, Cvolo.Analysis.Symbols.Base.TypeSymbol>.Empty.Add("Pair", structure);
+
+		using var otherGenerator = new CodeGenerator("foreign-publication", new TargetLayout());
+		if (scenario == "foreign-callable")
+		{
+			var (other, _) = Prepare("MirEmission/VerifiedPublicationDefaults.cvl", otherGenerator, packagePublication: true);
+			callables["Advance"] = Assert.Single(other.Context.DeclaredFunctionSymbols.Values
+				.Distinct<Cvolo.Analysis.Symbols.FunctionSymbol>(ReferenceEqualityComparer.Instance));
+		}
+		else if (scenario == "missing-default")
+		{
+			defaults["value"] = (declaration, 0);
+		}
+		else if (scenario == "unknown-defaultability")
+		{
+			defaultability = defaultability.Add("unknown", Cvolo.Analysis.Symbols.Base.TypeSymbol.Int);
+		}
+		else if (scenario == "stale-module")
+		{
+			declaration.Parameters[0].Type = Cvolo.Analysis.Symbols.Base.TypeSymbol.Long;
+		}
+
+		var types = new PackageTypePublicationRequests(structures, defaultability);
+		if (scenario == "stale-module")
+		{
+			Assert.Throws<InvalidOperationException>(() => VerifiedPackagePublication.Capture(module, callables, defaults, types));
+			return;
+		}
+
+		if (scenario != "valid")
+		{
+			Assert.Throws<PackageException>(() => VerifiedPackagePublication.Capture(module, callables, defaults, types));
+			return;
+		}
+
+		var publication = VerifiedPackagePublication.Capture(module, callables, defaults, types);
+		Assert.True(module.TryGetPublicationAbi(declaration, out var abi));
+		Assert.True(abi.TryGetExternalContract(out var contract));
+		Assert.Equal(contract, publication.AbiContracts["Advance"]);
+		Assert.Equal("42", publication.CallableDefaults["value"].Value);
+		Assert.True(module.PhysicalContracts.TryGetStructPlan(structure, out var layout));
+		Assert.Same(layout, publication.StructLayouts["Pair"]);
+		Assert.Equal(PackageApiDefaultability.Eligible, publication.DefaultabilityCertificates["Pair"].State);
+	}
+
+	/// <summary>
+	/// The immutable package closure rejects a substituted authorization
+	/// or implementation even if both carry the same package version.
+	/// Unknown producer runtime demand cannot authorize freestanding use.
+	/// </summary>
+	[Theory]
+	[InlineData("valid")]
+	[InlineData("substituted-input")]
+	[InlineData("substituted-authorization")]
+	[InlineData("unknown-runtime")]
+	[InlineData("mismatched-capture")]
+	public void VerifiedPackageInputsRequireExactArchiveSelection(string scenario)
+	{
+		var input = new PackageImplementationInput("Producer", "1.0.0", new string('a', 64), new string('b', 64),
+			TargetTriple.HostTriple(), IntPtr.Size);
+		var changed = input with { BitcodeFingerprint = new string('c', 64) };
+		PackageArtifactAuthorization Receipt(PackageImplementationInput implementation, bool? runtime)
+		{
+			return new PackageArtifactAuthorization(implementation, "api", new Dictionary<string, string>(), [],
+				new Dictionary<string, PackageStructInterface>(), new Dictionary<string, string>(), [], runtime);
+		}
+
+		var receipt = Receipt(scenario == "mismatched-capture" ? changed : input, scenario == "unknown-runtime" ? null : false);
+		var implementations = ImmutableDictionary.Create<string, PackageImplementationInput>(StringComparer.OrdinalIgnoreCase).Add(input.PackageId, input);
+		var authorizations = ImmutableDictionary.Create<string, PackageArtifactAuthorization>(StringComparer.OrdinalIgnoreCase).Add(input.PackageId, receipt);
+		if (scenario == "mismatched-capture")
+		{
+			Assert.Throws<InvalidOperationException>(() => VerifiedPackageInputs.Capture(implementations, authorizations));
+			return;
+		}
+
+		var closure = VerifiedPackageInputs.Capture(implementations, authorizations);
+		Assert.Equal(input, Assert.Single(closure.Implementations));
+		closure.ValidateImplementations([input]);
+		closure.ValidateAuthorizations([receipt]);
+		if (scenario == "substituted-input")
+			Assert.Throws<InvalidOperationException>(() => closure.ValidateImplementations([changed]));
+		else if (scenario == "substituted-authorization")
+			Assert.Throws<InvalidOperationException>(() => closure.ValidateAuthorizations([Receipt(input, false)]));
+		else if (scenario == "unknown-runtime")
+			Assert.Throws<InvalidOperationException>(() => closure.ValidateFreestanding());
+		else
+			closure.ValidateFreestanding();
 	}
 
 	/// <summary>

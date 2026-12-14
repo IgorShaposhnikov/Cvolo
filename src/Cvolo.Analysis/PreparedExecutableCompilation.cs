@@ -232,6 +232,16 @@ public sealed class PreparedExecutableCompilation
 		return _callableRevisions.TryGetDeclaredDefault(symbol, index, out argument);
 	}
 
+	/// <summary>
+	/// Only final admission may combine captured declaration facts with
+	/// the exact local body inventory. The resulting publication product
+	/// does not retain the semantic preparation.
+	/// </summary>
+	internal VerifiedPublicationContracts CaptureVerifiedPublication(VerifiedModuleBoundaries boundaries)
+	{
+		return _callableRevisions.CapturePublication(boundaries, Target, _publicationDefaults);
+	}
+
 	private static (DefaultabilityState State, string? Reason) CapturePublicationDefault(BindingContext context, TypeSymbol type)
 	{
 		var plan = context.Defaultability.GetDefaultPlan(type, GeneralFormationContext.Instance, SafetyTier.Safe, isImportedType: null);
@@ -379,6 +389,15 @@ public sealed class PreparedExecutableCompilation
 	internal ImmutableArray<PackageImplementationInput> CaptureVerifiedPackageClosure()
 	{
 		return _imports.CaptureVerifiedClosure();
+	}
+
+	/// <summary>
+	/// Publish the verified implementation and authorization inventory
+	/// independently of the live binding context and source registrations.
+	/// </summary>
+	internal VerifiedPackageInputs CaptureVerifiedPackageInputs()
+	{
+		return _imports.CaptureVerifiedInputs();
 	}
 
 	internal void ValidateFreestandingPackages()

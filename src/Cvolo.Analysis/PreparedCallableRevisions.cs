@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
@@ -104,6 +105,34 @@ internal sealed class PreparedCallableRevisions
 	{
 		argument = null;
 		return _callables.TryGetValue(symbol, out var revision) && revision.TryGetDeclaredDefault(index, out argument);
+	}
+
+	/// <summary>
+	/// Detach publication facts from the preparation. An ABI belongs to
+	/// a declaration only if its identity is unique in both directions
+	/// and the final module contains the corresponding local definition.
+	/// Ordinary defaults also belong to unscheduled generic declarations.
+	/// </summary>
+	internal VerifiedPublicationContracts CapturePublication(VerifiedModuleBoundaries boundaries, TargetContext target,
+		ImmutableDictionary<TypeSymbol, (DefaultabilityState State, string? Reason)> defaultability)
+	{
+		var abis = ImmutableDictionary.CreateBuilder<FunctionSymbol, AbiSignaturePlan>(ReferenceEqualityComparer.Instance);
+		var selections = _selectedByIdentity.SelectMany(group => group.Select(symbol => (Symbol: symbol, Identity: group.Key)))
+			.ToLookup(selection => selection.Symbol, (IEqualityComparer<FunctionSymbol>)ReferenceEqualityComparer.Instance);
+		foreach (var group in selections)
+		{
+			var candidates = group.Take(2).ToArray();
+			if (candidates.Length != 1 || _selectedByIdentity[candidates[0].Identity].Count() != 1
+				|| !boundaries.LocalDefinitions.TryGetValue(candidates[0].Identity, out var local)
+				|| !ReferenceEquals(local.Body.Abi.Target, target))
+				continue;
+
+			abis.Add(group.Key, local.Body.Abi);
+		}
+
+		var defaults = _callables.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.DeclaredDefaults,
+			(IEqualityComparer<FunctionSymbol>)ReferenceEqualityComparer.Instance);
+		return new VerifiedPublicationContracts(abis.ToImmutable(), defaults, defaultability);
 	}
 
 	/// <summary>
@@ -255,6 +284,8 @@ internal sealed class PreparedCallableRevisions
 		}
 
 		internal AbiSignaturePlan? Abi => _abi;
+		internal ImmutableArray<BoundDefaultArgument?> DeclaredDefaults => _parameters.Skip(_declaredParameterStart)
+			.Select(parameter => parameter.DefaultArgument).ToImmutableArray();
 
 		internal bool TryGetDeclaredDefault(int index, out BoundDefaultArgument? argument)
 		{
