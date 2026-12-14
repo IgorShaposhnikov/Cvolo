@@ -209,7 +209,17 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		var effectiveStrictOption = strictOption || project.StrictOption;
 		try
 		{
+			foreach (var implementation in packageArtifacts.Select(artifact => artifact.GetImplementationInput()).OfType<PackageImplementationInput>())
+			{
+				binder.Context.RegisterPackageImplementation(implementation);
+			}
+
 			asts = binder.PrepareExecutableSources(asts, parser, effectiveStrictOption);
+		}
+		catch (PackageException ex)
+		{
+			reporter.ReportSynthetic(ex.Code, "error", ex.Message, path);
+			return 1;
 		}
 		catch (InvalidOperationException ex)
 		{
@@ -482,11 +492,17 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		string[] packageBitcodeInputs;
 		try
 		{
+			executable.ValidatePackageImplementations(packageArtifacts.Select(artifact => artifact.GetImplementationInput()).OfType<PackageImplementationInput>());
 			packageBitcodeInputs = packageArtifacts.Select(artifact => artifact.GetVerifiedBitcodePath()).OfType<string>().ToArray();
 		}
 		catch (PackageException ex)
 		{
 			reporter.ReportSynthetic(ex.Code, "error", ex.Message, path);
+			return 1;
+		}
+		catch (InvalidOperationException ex)
+		{
+			reporter.ReportSynthetic(null, "error", ex.Message, path);
 			return 1;
 		}
 

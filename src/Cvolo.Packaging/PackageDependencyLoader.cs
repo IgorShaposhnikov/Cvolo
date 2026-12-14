@@ -1,4 +1,5 @@
 using System.Text;
+using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Core.Packages;
@@ -29,6 +30,22 @@ public sealed record ResolvedPackageArtifacts(
 	/// not of an arbitrary file already present in the extraction cache.
 	/// </summary>
 	public string? BitcodeFingerprint { get; internal init; }
+
+	/// <summary>
+	/// Identifies the selected host implementation independently of its
+	/// extraction path. API-only and source-backed inputs have no bitcode receipt.
+	/// </summary>
+	public PackageImplementationInput? GetImplementationInput()
+	{
+		if (BitcodePath is null)
+			return null;
+
+		if (string.IsNullOrEmpty(ArtifactFingerprint) || string.IsNullOrEmpty(BitcodeFingerprint))
+			throw new PackageException(PackageDiagnosticIds.ExtractedArtifactMismatch,
+				$"Package '{PackageId}@{Version}' has no verified implementation identity.", BitcodePath);
+
+		return new PackageImplementationInput(PackageId, Version, ArtifactFingerprint, BitcodeFingerprint, TargetTriple.HostTriple(), IntPtr.Size);
+	}
 
 	/// <summary>
 	/// SHA-256 of the selected Sector 2 range in the verified archive.

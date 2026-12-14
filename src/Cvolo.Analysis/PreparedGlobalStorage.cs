@@ -3,6 +3,7 @@ using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
@@ -21,6 +22,9 @@ public sealed class PreparedGlobalStorage
 	private readonly CompilationUnitSyntax? _declaringUnit;
 	private readonly HirGlobalInitializer? _boundInitializer;
 	private readonly Visibility _visibility;
+	private readonly string? _library;
+	private readonly string? _callingConvention;
+	private readonly (string? Windows, string? Linux, string? Mac) _libraryPaths;
 
 	internal PreparedGlobalStorage(GlobalVariableDeclarationSyntax declaration, VariableSymbol symbol, HirGlobalStorage storage, bool definesStorage, bool externalLinkage)
 	{
@@ -30,6 +34,9 @@ public sealed class PreparedGlobalStorage
 		_boundInitializer = symbol.BoundStaticInitializer;
 		Storage = storage;
 		_visibility = symbol.Visibility;
+		_library = symbol.LibraryName;
+		_callingConvention = symbol.CallingConvention;
+		_libraryPaths = (symbol.WinPath, symbol.LinuxPath, symbol.MacPath);
 		QualifiedName = symbol.QualifiedGlobalName;
 		ShortName = symbol.Name;
 		NativeName = symbol.IsForeign ? symbol.ImportName ?? symbol.Name : QualifiedName;
@@ -56,6 +63,19 @@ public sealed class PreparedGlobalStorage
 	internal HirGlobalInitializer? BoundInitializer => _boundInitializer;
 
 	/// <summary>
+	/// The foreign declaration is an interface, not a local definition.
+	/// The physical consumer currently supports scalar non-boolean and
+	/// raw-pointer objects without a separate storage adaptation.
+	/// </summary>
+	internal bool SupportsForeignTransport => IsForeign && !DefinesStorage && ExternalLinkage && !IsConstant
+		&& BoundInitializer is null && Storage.IsForeign && Storage.Type.Equals(Type.Identity)
+		&& Storage.ForeignLinkage is { IsByteBoolean: false } linkage
+		&& !string.IsNullOrEmpty(_library) && linkage.Library == _library && linkage.Symbol == NativeName
+		&& linkage.CallingConvention == (_callingConvention ?? "C")
+		&& (Cvolo.Analysis.Semantics.ScalarPrimitiveFacts.IsScalar(Type.Identity) && !Type.Identity.Equals(TypeSymbol.Bool.Identity)
+			|| Type is RawPointerTypeSymbol);
+
+	/// <summary>
 	/// External declarations have no initializer demand in this module.
 	/// A defined zero initializer remains distinct from an absent plan.
 	/// </summary>
@@ -72,6 +92,8 @@ public sealed class PreparedGlobalStorage
 			&& ReferenceEquals(_boundInitializer, symbol.BoundStaticInitializer)
 			&& ReferenceEquals(Type, symbol.Type) && _visibility == symbol.Visibility
 			&& QualifiedName == symbol.QualifiedGlobalName && IsForeign == symbol.IsForeign
+			&& Storage.IsMutable == symbol.IsMutable && _library == symbol.LibraryName && _callingConvention == symbol.CallingConvention
+			&& _libraryPaths == (symbol.WinPath, symbol.LinuxPath, symbol.MacPath)
 			&& IsConstant == (!symbol.IsForeign && !symbol.IsMutable)
 			&& NativeName == (symbol.IsForeign ? symbol.ImportName ?? symbol.Name : symbol.QualifiedGlobalName);
 	}

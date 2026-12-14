@@ -49,7 +49,7 @@ internal sealed class MirScalarModulePlan
 	internal static MirScalarModulePlan Create(PreparedExecutableCompilation compilation)
 	{
 		if (compilation.Coverage.Gaps.Any(gap => !SupportsParityBoundary(gap)) || compilation.Functions.IsEmpty
-			|| compilation.Globals.Any(global => global.IsForeign || !global.DefinesStorage)
+			|| compilation.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport)
 			|| compilation.PhysicalContracts.HasUnavailableContracts
 			|| compilation.Coverage.Proofs.Length != compilation.Dependencies.Nodes.Length
 			|| compilation.Signatures.Any(signature => signature.ExportAlias is not null || signature.ForceExternalDefinition
@@ -109,7 +109,8 @@ internal sealed class MirScalarModulePlan
 			if (graph.DestructorOwner is { } destructorOwner && !IsSupportedOwner(graph, destructorOwner)
 				|| graph.NativeExport is not null
 				|| graph.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type))
-				|| graph.GlobalStorage.Values.Any(global => global.IsForeign || !SupportsStaticType(graph, global.Type)
+				|| graph.GlobalStorage.Values.Any(global => global.IsForeign && !compilation.Globals.Any(declaration => declaration.SupportsForeignTransport && declaration.Storage == global)
+					|| !SupportsStaticType(graph, global.Type)
 					|| !CaptureType(graph, global.Type, captured))
 				|| graph.Locals.Any(local => !CaptureType(graph, local.Type, captured))
 				|| !CaptureType(graph, graph.Signature.ReturnType, captured)
@@ -237,7 +238,8 @@ internal sealed class MirScalarModulePlan
 
 			foreach (var edge in node.Dependencies)
 			{
-				if (edge.Kind == PreparedDependencyKind.GlobalStorage && edge.Resolution == PreparedDependencyResolution.GlobalDefinition)
+				if (edge.Kind == PreparedDependencyKind.GlobalStorage && (edge.Resolution == PreparedDependencyResolution.GlobalDefinition
+					|| edge.Resolution == PreparedDependencyResolution.GlobalDeclaration && compilation.Globals.Any(global => global.SupportsForeignTransport && global.Storage == edge.Storage)))
 					continue;
 
 				if (edge.Kind == PreparedDependencyKind.IndirectCall && edge.Resolution == PreparedDependencyResolution.Indirect)
@@ -445,6 +447,7 @@ internal sealed class MirScalarModulePlan
 			PreparedModuleGapKind.ExternalBoundary => gap.Dependency is { Kind: PreparedDependencyKind.NativeCall or PreparedDependencyKind.FunctionAddress,
 				Resolution: PreparedDependencyResolution.ExternalDeclaration },
 			PreparedModuleGapKind.IndirectBoundary => gap.Dependency is { Kind: PreparedDependencyKind.IndirectCall, Resolution: PreparedDependencyResolution.Indirect },
+			PreparedModuleGapKind.ExternalStorage => gap.Dependency is { Kind: PreparedDependencyKind.GlobalStorage, Resolution: PreparedDependencyResolution.GlobalDeclaration, Storage.IsForeign: true },
 			_ => false
 		};
 	}

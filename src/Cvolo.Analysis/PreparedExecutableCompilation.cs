@@ -25,6 +25,7 @@ public sealed class PreparedExecutableCompilation
 	private readonly ImmutableArray<CompilationContext> _unitContexts;
 	private readonly ImmutableHashSet<string>? _definedGlobalNames;
 	private readonly PreparedCallableRevisions _callableRevisions;
+	private readonly BindingContext.PreparedImportContracts _imports;
 	private readonly ILookup<(TypeIdentity Return, AbiSignatureKind Kind), AbiSignaturePlan> _abiPlans;
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
@@ -53,6 +54,7 @@ public sealed class PreparedExecutableCompilation
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
 		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
+		_imports = context.CapturePreparedImports();
 		_generatedDeclarations = context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(context.MonomorphizedExtensionDecls).ToImmutableArray();
 	}
 
@@ -269,6 +271,15 @@ public sealed class PreparedExecutableCompilation
 	internal bool HasExternalUnits => !_externalUnits.IsEmpty;
 
 	/// <summary>
+	/// Final linker selection must retain the same implementation bytes
+	/// that were selected before semantic binding. This is not an effect proof.
+	/// </summary>
+	public void ValidatePackageImplementations(IEnumerable<PackageImplementationInput> implementations)
+	{
+		_imports.ValidateImplementations(implementations);
+	}
+
+	/// <summary>
 	/// Rejects a product whose registered source containers were replaced
 	/// or whose context has acquired errors. This does not constitute
 	/// general mutation tracking of the legacy context.
@@ -277,7 +288,7 @@ public sealed class PreparedExecutableCompilation
 	{
 		if (Context.Diagnostics.HasErrors || !ReferenceEquals(Target, Context.Target)
 			|| Units.Where((unit, index) => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(unit), _unitContexts[index])).Any()
-			|| !_externalUnits.SetEquals(Context.ExternalPackageUnits)
+			|| !_externalUnits.SetEquals(Context.ExternalPackageUnits) || !_imports.MatchesCurrent(Context)
 			|| Globals.Length != Context.GlobalVariables.Count
 			|| Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any()
 			|| !Enumerable.SequenceEqual<SyntaxNode>(_generatedDeclarations, Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)

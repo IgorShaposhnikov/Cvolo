@@ -42,14 +42,14 @@ public sealed class VerifiedModule
 		if (!preparation.Target.IsLayoutSupported || preparation.HasExternalUnits)
 			throw new InvalidOperationException("Executable verification requires a supported target and validated import boundaries.");
 
-		if (preparation.Coverage.Gaps.Any(gap => gap.Kind is not (PreparedModuleGapKind.ExternalBoundary or PreparedModuleGapKind.IndirectBoundary)))
+		if (preparation.Coverage.Gaps.Any(gap => gap.Kind is not (PreparedModuleGapKind.ExternalBoundary or PreparedModuleGapKind.IndirectBoundary or PreparedModuleGapKind.ExternalStorage)))
 			throw new InvalidOperationException("Executable verification has unresolved local module obligations.");
 
 		if (!ReferenceEquals(preparation.PhysicalContracts.Target, preparation.Target) || preparation.PhysicalContracts.HasUnavailableContracts
 			|| preparation.PhysicalContracts.HasUnavailableDeclarationContracts)
 			throw new InvalidOperationException("Executable verification has unavailable physical contracts.");
 
-		if (preparation.Globals.Any(global => global.IsForeign || !global.DefinesStorage))
+		if (preparation.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport))
 			throw new InvalidOperationException("Executable verification cannot yet authorize external storage.");
 
 		var proofs = preparation.Coverage.Proofs.ToImmutableDictionary(proof => proof.Graph,
@@ -68,6 +68,9 @@ public sealed class VerifiedModule
 		foreach (var global in preparation.Globals)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
+			if (global.SupportsForeignTransport)
+				continue;
+
 			if (global.BoundInitializer is not { } initializer || initializer.Storage != global.Storage
 				|| !initializer.MatchesStorage(global.Type, preparation.Target.PointerBytes * 8))
 				throw new InvalidOperationException("Executable verification requires the exact static initializer contract.");

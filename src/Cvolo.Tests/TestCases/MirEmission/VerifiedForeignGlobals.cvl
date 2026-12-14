@@ -1,0 +1,38 @@
+/// <summary>
+/// Feature: Verified foreign scalar and raw-pointer objects preserve
+/// external linkage and read/write the independently compiled C storage.
+/// </summary>
+[LibraryImport("native", win: "native.lib", linux: "./libnative.so", mac: "./libnative.dylib")]
+extern "C"
+{
+	[ImportName("native_version")]
+	global int Version;
+
+	[ImportName("native_counter")]
+	global var int Counter;
+
+	[ImportName("native_pointer")]
+	global int* NativePointer;
+
+	void native_bump_version();
+}
+
+[UnsafeBody]
+int main()
+{
+	if (Version != 7)
+		return 1;
+
+	native_bump_version();
+	if (Version != 8)
+		return 2;
+
+	if (*NativePointer != 10)
+		return 3;
+
+	Counter = 21;
+	if (*NativePointer != 21)
+		return 4;
+
+	return 0;
+}

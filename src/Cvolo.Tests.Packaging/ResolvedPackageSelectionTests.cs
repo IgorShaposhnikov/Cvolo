@@ -20,6 +20,14 @@ public sealed class ResolvedPackageSelectionTests
 		Assert.Same(first, Assert.Single(ResolvedPackageSelection.Select([first, second])));
 	}
 
+	[Fact]
+	public void SameArchiveWithDifferentImplementationModeIsRejected()
+	{
+		var first = Artifact("Physics", "1.0.0", "abc", "first.bc");
+		var second = first with { BitcodePath = null, UsesSourceFallback = true };
+		Assert.Throws<InvalidOperationException>(() => ResolvedPackageSelection.Select([first, second]));
+	}
+
 	[Theory]
 	[InlineData("1.0.1", "abc")]
 	[InlineData("1.0.0", "def")]

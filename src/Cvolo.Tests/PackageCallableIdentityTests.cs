@@ -40,6 +40,48 @@ public sealed class PackageCallableIdentityTests
 	}
 
 	/// <summary>
+	/// A captured package input is not replaceable by another bitcode
+	/// digest with the same producer identity and metadata.
+	/// </summary>
+	[Fact]
+	public void PreparedImportsRejectChangedImplementation()
+	{
+		var context = new BindingContext();
+		var input = new PackageImplementationInput("Physics", "1.0.0", "archive", "implementation", context.Target.Triple, context.Target.PointerBytes);
+		context.RegisterPackageImplementation(input);
+		var snapshot = context.CapturePreparedImports();
+		snapshot.ValidateImplementations([input]);
+		Assert.Throws<InvalidOperationException>(() => context.RegisterPackageImplementation(input with { TargetTriple = "different-target" }));
+		Assert.Throws<InvalidOperationException>(() => snapshot.ValidateImplementations([input, input]));
+		Assert.Throws<InvalidOperationException>(() => snapshot.ValidateImplementations([input with { BitcodeFingerprint = "other" }]));
+		Assert.Throws<InvalidOperationException>(() => snapshot.ValidateImplementations([]));
+		Assert.Throws<InvalidOperationException>(() => context.RegisterPackageImplementation(input with { BitcodeFingerprint = "other" }));
+		Assert.True(snapshot.MatchesCurrent(context));
+		context.RegisterPackageImplementation(input with { PackageId = "Graphics" });
+		Assert.False(snapshot.MatchesCurrent(context));
+	}
+
+	/// <summary>
+	/// Metadata registration owns an immutable copy, and changes to the
+	/// public unit ownership map cannot reuse a preparation's provenance.
+	/// </summary>
+	[Fact]
+	public void PreparedImportsCaptureUnitOwnershipAndAbiMetadata()
+	{
+		var context = new BindingContext();
+		var unit = new CompilationContext("", "package.cvl");
+		context.RegisterPackageUnit(unit, "Physics", "1.0.0", "archive");
+		var contracts = new Dictionary<string, string> { ["call"] = "abi" };
+		context.RegisterImportedAbiContracts(unit, contracts);
+		var snapshot = context.CapturePreparedImports();
+		contracts["call"] = "substituted";
+		Assert.Equal("abi", snapshot.AbiContracts[unit]["call"]);
+		Assert.True(snapshot.MatchesCurrent(context));
+		context.UnitPackageIds[unit] = "Graphics";
+		Assert.False(snapshot.MatchesCurrent(context));
+	}
+
+	/// <summary>
 	/// Parses identical valid source into separate units and binds each to its own verified
 	/// producer identity, rather than deriving a package from its namespace or file name.
 	/// </summary>

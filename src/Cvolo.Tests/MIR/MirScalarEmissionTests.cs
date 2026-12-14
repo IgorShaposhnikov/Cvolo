@@ -636,6 +636,60 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// The verified native storage interface reads and writes the actual
+	/// C implementation at both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleExecutesForeignStorage(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-foreign-storage", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/VerifiedForeignGlobals.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Equal(3, module.Boundaries.ForeignGlobals.Count);
+		Assert.All(module.Boundaries.ForeignGlobals.Values, receipt =>
+		{
+			Assert.False(receipt.Declaration.DefinesStorage);
+			Assert.NotNull(receipt.Physical.Layout);
+		});
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("@native_counter = external global i32", ir);
+		Assert.Contains("@native_pointer = external global ptr", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-foreign-");
+		try
+		{
+			var result = Execute(ir, directory.FullName, "verified-foreign", optimization,
+				TestCases.PathOf("MirEmission/Fixtures/verified_globals.c"));
+			Assert.Equal(0, result.ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Changing the library provenance invalidates the exact foreign
+	/// declaration before the native module changes.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsChangedForeignLibrary()
+	{
+		using var generator = new CodeGenerator("verified-foreign-stale", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/VerifiedForeignGlobals.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var global = executable.Context.GlobalVariables.First(entry => entry.Symbol.IsForeign).Symbol;
+		global.LibraryName = "different";
+
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
 	/// A cancelled verification cannot publish a capability; cancellation
 	/// at consumption also leaves the destination module unchanged.
 	/// </summary>
@@ -826,7 +880,7 @@ public sealed class MirScalarEmissionTests
 	/// artifacts outside the immutable fixture tree and bound both
 	/// linker and binary execution using the shared timeout helper.
 	/// </summary>
-	private static ProcessResult Execute(string ir, string directory, string name, string optimization)
+	private static ProcessResult Execute(string ir, string directory, string name, string optimization, string? nativeSource = null)
 	{
 		var source = Path.Combine(directory, name + ".ll");
 		var binary = Path.Combine(directory, name + (OperatingSystem.IsWindows() ? ".exe" : string.Empty));
@@ -834,7 +888,8 @@ public sealed class MirScalarEmissionTests
 		var clang = NativeToolchain.FindClang();
 		Assert.NotNull(clang);
 		var start = CreateProcess(clang, directory);
-		foreach (var argument in new[] { optimization, source, "-o", binary })
+		foreach (var argument in nativeSource is null ? new[] { optimization, source, "-o", binary }
+			: new[] { optimization, source, nativeSource, "-o", binary })
 		{
 			start.ArgumentList.Add(argument);
 		}

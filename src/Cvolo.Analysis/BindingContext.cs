@@ -51,7 +51,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	public void RegisterImportedAbiContracts(CompilationContext unit, IReadOnlyDictionary<string, string> contracts)
 	{
-		_importedAbiContracts.Add(unit, contracts);
+		_importedAbiContracts.Add(unit, contracts.ToImmutableDictionary(StringComparer.Ordinal));
 	}
 
 	/// <summary>

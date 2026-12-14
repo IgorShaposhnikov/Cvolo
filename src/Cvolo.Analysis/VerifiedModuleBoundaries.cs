@@ -17,21 +17,25 @@ namespace Cvolo.Analysis;
 internal sealed class VerifiedModuleBoundaries
 {
 	private VerifiedModuleBoundaries(ImmutableDictionary<TypeIdentity, External> externalDeclarations,
-		ImmutableArray<Dispatch> dispatches, ImmutableDictionary<string, AbiSignaturePlan> runtime, External? console)
+		ImmutableArray<Dispatch> dispatches, ImmutableDictionary<string, AbiSignaturePlan> runtime, External? console,
+		ImmutableDictionary<TypeIdentity, ForeignStorage> foreignGlobals)
 	{
 		ExternalDeclarations = externalDeclarations;
 		Dispatches = dispatches;
 		Runtime = runtime;
 		Console = console;
+		ForeignGlobals = foreignGlobals;
 	}
 
 	internal sealed record External(PreparedFunctionSignature Declaration, AbiSignaturePlan Abi);
+	internal sealed record ForeignStorage(PreparedGlobalStorage Declaration, PreparedStorageReceipt Physical);
 	internal sealed record Dispatch(MirBody Graph, MirValueId Instruction, MirDelegateInvoke Operation, AbiSignaturePlan Abi);
 
 	internal ImmutableDictionary<TypeIdentity, External> ExternalDeclarations { get; }
 	internal ImmutableArray<Dispatch> Dispatches { get; }
 	internal ImmutableDictionary<string, AbiSignaturePlan> Runtime { get; }
 	internal External? Console { get; }
+	internal ImmutableDictionary<TypeIdentity, ForeignStorage> ForeignGlobals { get; }
 
 	/// <summary>
 	/// Resolve every represented boundary against its exact issued operation
@@ -71,6 +75,24 @@ internal sealed class VerifiedModuleBoundaries
 		{
 			if (group.Skip(1).Any())
 				throw new InvalidOperationException("Multiple native declarations share a linkage name without a single declaration receipt.");
+		}
+
+		var foreignGlobals = ImmutableDictionary.CreateBuilder<TypeIdentity, ForeignStorage>();
+		var linkageNames = preparation.Signatures.Select(signature => signature.SelectedSymbol?.ImportName ?? signature.EmissionName)
+			.Concat(plan.Bodies.Select(body => body.Name)).Concat(runtime.Keys).ToHashSet(StringComparer.Ordinal);
+		foreach (var global in preparation.Globals)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (!linkageNames.Add(global.NativeName))
+				throw new InvalidOperationException("Global storage conflicts with another module linkage name.");
+
+			if (!global.IsForeign)
+				continue;
+
+			if (!global.SupportsForeignTransport || !preparation.PhysicalContracts.TryGetStorage(global.Type.Identity, out var physical)
+				|| !ReferenceEquals(physical.Symbol, global.Type) || physical.Layout is null
+				|| !foreignGlobals.TryAdd(global.Storage.Identity, new ForeignStorage(global, physical)))
+				throw new InvalidOperationException("Foreign global has no unique prepared storage interface.");
 		}
 
 		External? console = null;
@@ -163,6 +185,8 @@ internal sealed class VerifiedModuleBoundaries
 			{
 				PreparedModuleGapKind.ExternalBoundary => gap.Dependency is { } edge
 					&& external.ContainsKey(edge.Target) && plan.NativeTargets.ContainsKey(edge.Target),
+				PreparedModuleGapKind.ExternalStorage => gap.Dependency is { Kind: PreparedDependencyKind.GlobalStorage, Resolution: PreparedDependencyResolution.GlobalDeclaration } edge
+					&& foreignGlobals.TryGetValue(edge.Target, out var storage) && edge.Storage == storage.Declaration.Storage,
 				PreparedModuleGapKind.IndirectBoundary => gap.Dependency is { } edge
 					&& dispatches.Any(dispatch => ReferenceEquals(dispatch.Graph, gap.Owner) && ReferenceEquals(dispatch.Operation.Selection.Signature, edge.Signature)),
 				_ => false
@@ -172,7 +196,7 @@ internal sealed class VerifiedModuleBoundaries
 				throw new InvalidOperationException($"Executable verification has unresolved module obligation: {gap.Kind}.");
 		}
 
-		return new VerifiedModuleBoundaries(external.ToImmutable(), dispatches.ToImmutable(), runtime, console);
+		return new VerifiedModuleBoundaries(external.ToImmutable(), dispatches.ToImmutable(), runtime, console, foreignGlobals.ToImmutable());
 	}
 
 	/// <summary>

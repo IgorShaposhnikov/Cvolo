@@ -27,6 +27,12 @@ public static class ResolvedPackageSelection
 			{
 				throw new InvalidOperationException($"Resolved package '{artifact.PackageId}@{artifact.Version}' has conflicting artifact contents. Rebuild or reinstall the selected package.");
 			}
+			if (existing.UsesSourceFallback != artifact.UsesSourceFallback
+				|| (existing.BitcodePath is null) != (artifact.BitcodePath is null)
+				|| !string.Equals(existing.BitcodeFingerprint, artifact.BitcodeFingerprint, StringComparison.OrdinalIgnoreCase)
+				|| (existing.NativeObjectPath is null) != (artifact.NativeObjectPath is null)
+				|| !string.Equals(existing.NativeObjectFingerprint, artifact.NativeObjectFingerprint, StringComparison.OrdinalIgnoreCase))
+				throw new InvalidOperationException($"Resolved package '{artifact.PackageId}@{artifact.Version}' has conflicting implementation slices.");
 		}
 
 		return selected.Values.ToList();

@@ -266,6 +266,9 @@ internal static class PackCompilation
 			var projectReferenceArtifacts = ProjectReferenceArtifactLoader.Load(manifest.ProjectPath, configuration);
 			foreach (var artifact in ResolvedPackageSelection.Select(projectReferenceArtifacts))
 			{
+				if (artifact.GetImplementationInput() is { } implementation)
+					binder.Context.RegisterPackageImplementation(implementation);
+
 				foreach (var (typeName, cert) in artifact.ApiMetadata.GetDefaultabilityCertificates())
 				{
 					binder.Context.ImportedDefaultCertificates[typeName] = new ImportedDefaultCertificate(cert.State, cert.Reason, cert.Fingerprint);
