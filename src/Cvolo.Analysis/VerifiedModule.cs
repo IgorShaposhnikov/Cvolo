@@ -126,6 +126,19 @@ public sealed class VerifiedModule
 	}
 
 	/// <summary>
+	/// The current freestanding subset cannot acquire hidden hosted
+	/// allocation or console providers. Explicit native interfaces remain
+	/// separate from compiler-owned runtime demand. Future provider
+	/// selection belongs to the versioned runtime contract.
+	/// </summary>
+	internal void ValidateFreestanding()
+	{
+		ValidateForLink();
+		if (!Boundaries.Runtime.IsEmpty || Boundaries.Console is not null)
+			throw new InvalidOperationException("Verified freestanding emission requires an allocation-free and console-free compiler runtime contract.");
+	}
+
+	/// <summary>
 	/// Deferred SDK requirements carry only interface compatibility.
 	/// They do not confer implementation-specific effects on a producer.
 	/// </summary>

@@ -259,10 +259,18 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			executable = binder.PrepareEmission(asts);
 			if (RequireVerifiedModule && !emitLowered)
 			{
-				if (checkedFfiBounds || project.IsFreestanding)
-					throw new InvalidOperationException("Verified emission has no admitted contract for the requested FFI bounds or freestanding policy.");
+				if (checkedFfiBounds)
+					throw new InvalidOperationException("Verified emission has no admitted contract for the requested FFI bounds policy.");
 
 				verified = executable.GetVerifiedModule();
+				if (project.IsFreestanding)
+				{
+					verified.ValidateFreestanding();
+					// The current archive interface does not publish a complete
+					// runtime dependency inventory for compiled producers.
+					if (packageArtifacts.Any(artifact => artifact.BitcodePath is not null))
+						throw new InvalidOperationException("Verified freestanding emission cannot yet authorize compiled package runtime dependencies.");
+				}
 			}
 		}
 		catch (InvalidOperationException ex)

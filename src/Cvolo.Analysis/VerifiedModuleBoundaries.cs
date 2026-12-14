@@ -60,7 +60,7 @@ internal sealed class VerifiedModuleBoundaries
 		var external = ImmutableDictionary.CreateBuilder<TypeIdentity, External>();
 		var dispatches = ImmutableArray.CreateBuilder<Dispatch>();
 		var localDefinitions = ImmutableDictionary.CreateBuilder<TypeIdentity, LocalDefinition>();
-		var runtime = CaptureRuntime(preparation);
+		var runtime = CaptureRuntime(preparation, plan);
 		foreach (var signature in preparation.VerifiedDemand.Signatures)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
@@ -268,21 +268,26 @@ internal sealed class VerifiedModuleBoundaries
 	}
 
 	/// <summary>
-	/// Capture the existing compiler runtime ABI before LLVM starts.
-	/// The current allocation transport uses i64 sizes; a narrower
-	/// target cannot silently inherit that allocation contract.
+	/// Capture the current compiler-owned allocation transport only when
+	/// retained MIR requires heap backing or dynamic defer registrations.
+	/// Explicit native calls are authorized separately. This is not the
+	/// future versioned allocator hook ABI.
 	/// </summary>
-	private static ImmutableDictionary<string, AbiSignaturePlan> CaptureRuntime(PreparedExecutableCompilation preparation)
+	private static ImmutableDictionary<string, AbiSignaturePlan> CaptureRuntime(PreparedExecutableCompilation preparation, MirScalarModulePlan plan)
 	{
+		var requiresAllocation = plan.Bodies.Any(body => body.Graph.CleanupActions.Any(action => action.IsStacked)
+			|| body.Graph.Blocks.Any(block => block.Instructions.Any(instruction => instruction is MirHeapReserve)));
+		if (!requiresAllocation)
+			return ImmutableDictionary<string, AbiSignaturePlan>.Empty.WithComparers(StringComparer.Ordinal);
+
+		// The existing physical allocator adapter transports i64 sizes.
+		// Do not authorize it on a narrower target by guessing a new ABI.
 		if (preparation.Target.PointerBytes != 8)
-			throw new InvalidOperationException("Verified runtime transport currently requires a 64-bit target.");
+			throw new InvalidOperationException("Verified allocation runtime transport currently requires a 64-bit target.");
 
 		var result = ImmutableDictionary.CreateBuilder<string, AbiSignaturePlan>(StringComparer.Ordinal);
 		Add("malloc", TypeSymbol.String, [TypeSymbol.ULong]);
 		Add("free", TypeSymbol.Void, [TypeSymbol.String]);
-		Add("puts", TypeSymbol.Int, [TypeSymbol.String]);
-		Add("exit", TypeSymbol.Void, [TypeSymbol.Int]);
-		Add("memset", TypeSymbol.String, [TypeSymbol.String, TypeSymbol.Int, TypeSymbol.ULong]);
 		return result.ToImmutable();
 
 		void Add(string name, TypeSymbol returnType, TypeSymbol[] parameters)

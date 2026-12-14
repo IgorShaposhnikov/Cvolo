@@ -612,8 +612,7 @@ public sealed class MirScalarEmissionTests
 		var module = executable.GetVerifiedModule();
 		Assert.Equal(external, !module.Boundaries.ExternalDeclarations.IsEmpty);
 		Assert.Equal(dispatch, !module.Boundaries.Dispatches.IsEmpty);
-		Assert.Contains("malloc", module.Boundaries.Runtime.Keys);
-		Assert.Contains("free", module.Boundaries.Runtime.Keys);
+		Assert.Empty(module.Boundaries.Runtime);
 		Assert.Equal(fixture.Contains("BoundMemberFormatting", StringComparison.Ordinal), module.Boundaries.Console is not null);
 		Assert.All(module.Boundaries.Dispatches, receipt =>
 		{
@@ -641,6 +640,74 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Only retained compiler-owned allocation operations introduce the
+	/// hosted runtime transport. Ordinary calls and static cleanup do not.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/ScalarControlFlow.cvl", "-O0", false)]
+	[InlineData("MirEmission/ScalarControlFlow.cvl", "-O3", false)]
+	[InlineData("Memory/BoundHeapBody.cvl", "-O0", true)]
+	[InlineData("Memory/BoundHeapBody.cvl", "-O3", true)]
+	[InlineData("MirEmission/StackedOwnerSnapshots.cvl", "-O0", true)]
+	[InlineData("MirEmission/StackedOwnerSnapshots.cvl", "-O3", true)]
+	public void VerifiedModuleRetainsOnlyDemandedRuntime(string fixture, string optimization, bool allocation)
+	{
+		using var generator = new CodeGenerator("verified-runtime-demand", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+
+		if (allocation)
+		{
+			Assert.Equal(2, module.Boundaries.Runtime.Count);
+			Assert.Contains("malloc", module.Boundaries.Runtime.Keys);
+			Assert.Contains("free", module.Boundaries.Runtime.Keys);
+			Assert.Throws<InvalidOperationException>(() => module.ValidateFreestanding());
+		}
+		else
+		{
+			Assert.Empty(module.Boundaries.Runtime);
+			module.ValidateFreestanding();
+		}
+
+		var ir = generator.Emit(module, file);
+		Assert.Equal(allocation, ir.Contains("@malloc(", StringComparison.Ordinal));
+		Assert.Equal(allocation, ir.Contains("@free(", StringComparison.Ordinal));
+		Assert.DoesNotContain("@memset(", ir);
+		Assert.DoesNotContain("@puts(", ir);
+		Assert.DoesNotContain("@exit(", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-runtime-demand-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// The 64-bit allocation ABI is not a prerequisite for a scalar-only
+	/// 32-bit module. This is a compile-only target transport test.
+	/// </summary>
+	[Fact]
+	public void VerifiedScalarModuleDoesNotRequire64BitAllocationAbi()
+	{
+		using var generator = new CodeGenerator("verified-i686-runtime-free", new TargetLayout(), targetTriple: "i686-pc-linux-gnu");
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+
+		Assert.Equal(4, module.Target.PointerBytes);
+		Assert.Empty(module.Boundaries.Runtime);
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_prologue", ir);
+		Assert.DoesNotContain("@malloc(", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+	}
+
+	/// <summary>
 	/// The real CLI orchestration requests the same admission in check
 	/// and compile modes. A strict rejection must never emit a legacy body.
 	/// </summary>
@@ -648,6 +715,23 @@ public sealed class MirScalarEmissionTests
 	[InlineData("MirEmission/ScalarControlFlow.cvl", true)]
 	[InlineData("MirEmission/ForeignNestedBooleanStorage.cvl", false)]
 	public void VerifiedDriverUsesSameAdmissionForCheckAndCompile(string fixture, bool accepted)
+	{
+		AssertDriverAdmission(fixture, accepted, false);
+	}
+
+	/// <summary>
+	/// Freestanding check and compile accept only the currently admitted
+	/// compiler runtime demand and never install a hosted fallback.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/ScalarControlFlow.cvl", true)]
+	[InlineData("Memory/BoundHeapBody.cvl", false)]
+	public void VerifiedFreestandingDriverUsesSameAdmissionForCheckAndCompile(string fixture, bool accepted)
+	{
+		AssertDriverAdmission(fixture, accepted, true);
+	}
+
+	private static void AssertDriverAdmission(string fixture, bool accepted, bool freestanding)
 	{
 		var directory = Directory.CreateTempSubdirectory("cvolo-verified-driver-");
 		try
@@ -658,14 +742,23 @@ public sealed class MirScalarEmissionTests
 			{
 				RequireVerifiedModule = true
 			};
-			var check = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true);
-			var compile = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0");
+			var check = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true, freestanding: freestanding);
+			var compile = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0", freestanding: freestanding);
 			Assert.Equal(accepted, check == 0);
 			Assert.Equal(accepted, compile == 0);
 			var files = Directory.GetFiles(directory.FullName, "*.ll", SearchOption.AllDirectories);
 			if (accepted)
 			{
 				Assert.Contains(files, file => File.ReadAllText(file).Contains("mir_prologue", StringComparison.Ordinal));
+				if (freestanding)
+				{
+					Assert.All(files, file =>
+					{
+						var ir = File.ReadAllText(file);
+						Assert.DoesNotContain("@malloc(", ir);
+						Assert.DoesNotContain("@free(", ir);
+					});
+				}
 			}
 			else
 			{
