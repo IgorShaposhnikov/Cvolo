@@ -1804,7 +1804,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (declaration.Initializer is HeapAllocationExpressionSyntax { Expression: StructInitializationExpressionSyntax initializer }
 			&& symbol.Type is StructTypeSymbol structure && (CaptureOptionPayload(structure) || CaptureOwnedLocal(structure))
 			&& _shapes.GetValueOrDefault(structure.Identity) is HirStructShape shape
-			&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
+			&& shape.SupportsHeapFormation(_shapes))
 		{
 			operand = BindValue(initializer);
 			if (operand is not HirStructValue || !operand.Type.Equals(structure.Identity))

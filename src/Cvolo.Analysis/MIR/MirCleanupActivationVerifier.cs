@@ -909,9 +909,10 @@ internal static class MirCleanupActivationVerifier
 				return IsIndependentOwner(take.Source);
 
 			case MirHeapInitializeField field:
-				// Heap objects admitted by the transfer contract contain
-				// scalar payloads, not independently retained descriptors.
-				return !CarriesOrigin(field.Value);
+				// Heap formation admits complete detached fields, not
+				// independent owned values or retained descriptors.
+				var fieldValue = (MirValueInstruction)body.Blocks[field.Value.Block.Ordinal].Instructions[field.Value.Ordinal];
+				return HirCopyableCallValue.SupportsDetachedStorage(fieldValue.Type, body.StorageShapes) && !CarriesOrigin(field.Value);
 
 			case MirLambda lambda:
 				return MirCallEffects.HasScalarSnapshotCaptures(lambda)

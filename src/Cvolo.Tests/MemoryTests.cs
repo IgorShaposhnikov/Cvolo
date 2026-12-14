@@ -257,6 +257,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "10\nalloc 1\nalloc 2\n90\nfree 2\n11\nalloc 3\n80\nfree 3\n20\nalloc 4\nalloc 5\n70\nfree 5\n21\nalloc 6\nalloc 7\n30\n60\nfree 7\n31\nalloc 8\nalloc 9\n40\n41\n50\nfree 9\n42")]
 	[InlineData("DetachedSnapshotHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n11\nalloc 3\nalloc 4\n20\n30\n91\nfree 4\n31")]
 	[InlineData("NestedDetachedSnapshotHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n11\nalloc 3\nalloc 4\n20\n30\n91\nfree 4\n31")]
+	[InlineData("NestedHeapScalarCleanup", "alloc 1\nalloc 2\n10\nfree 2\n11\nalloc 3\nalloc 4\n20\n30\nfree 4\n31")]
 	[InlineData("ExactStructuralForeachCleanup", "alloc 1\nalloc 2\nalloc 3\n61\nfree 3\nalloc 4\n62\nfree 4\nalloc 5\n63\nfree 5\n90\nfree 2\n12\nalloc 6\nalloc 7\nalloc 8\n61\nfree 8\nalloc 9\n62\nfree 9\n90\nfree 7\n11\nalloc 10\nalloc 11\nalloc 12\n61\nfree 12\nalloc 13\n62\nfree 13\n90\nfree 11\n12\nalloc 14\nalloc 15\n90\nfree 15\n12")]
 	[InlineData("PartialStructuralForeachCleanup", "alloc 1\nalloc 2\n12\nalloc 3\n61\nfree 3\nalloc 4\n62\nfree 4\nalloc 5\n63\nfree 5\n90\nfree 2\n13\nalloc 6\nalloc 7\n12\nalloc 8\n61\nfree 8\nalloc 9\n62\nfree 9\n90\nfree 7\n13\nalloc 10\nalloc 11\n12\nalloc 12\n61\nfree 12\nalloc 13\n62\nfree 13\n90\nfree 11\n13\nalloc 14\nalloc 15\n12\n90\nfree 15\n13")]
 	[InlineData("ExternalOpaqueHeapCleanup", "alloc 1\nalloc 2\n20\n90\nfree 2\n10\nalloc 3\n20\n80\nfree 3\n21\nalloc 4\nalloc 5\n21\n70\nfree 5\n30\nalloc 6\nalloc 7\n40\n21\n60\nfree 7\n41")]
@@ -640,6 +641,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("DetachedSnapshotHeapCleanup", "Partial", false)]
 	[InlineData("NestedDetachedSnapshotHeapCleanup", "Exact", true)]
 	[InlineData("NestedDetachedSnapshotHeapCleanup", "Partial", false)]
+	[InlineData("NestedHeapScalarCleanup", "Exact", true)]
+	[InlineData("NestedHeapScalarCleanup", "Partial", false)]
 	public void OpaqueDetachedSnapshotsPreserveIndependentBacking(string fixture, string name, bool exact)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution: true);
@@ -2723,6 +2726,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("DetachedSnapshotHeapCleanup", "-O3", "10\n90\n11\n20\n30\n91\n31")]
 	[InlineData("NestedDetachedSnapshotHeapCleanup", "-O0", "10\n90\n11\n20\n30\n91\n31")]
 	[InlineData("NestedDetachedSnapshotHeapCleanup", "-O3", "10\n90\n11\n20\n30\n91\n31")]
+	[InlineData("NestedHeapScalarCleanup", "-O0", "10\n11\n20\n30\n31")]
+	[InlineData("NestedHeapScalarCleanup", "-O3", "10\n11\n20\n30\n31")]
 	[InlineData("ExactStructuralForeachCleanup", "-O0", "61\n62\n63\n90\n12\n61\n62\n90\n11\n61\n62\n90\n12\n90\n12")]
 	[InlineData("ExactStructuralForeachCleanup", "-O3", "61\n62\n63\n90\n12\n61\n62\n90\n11\n61\n62\n90\n12\n90\n12")]
 	[InlineData("PartialStructuralForeachCleanup", "-O0", "12\n61\n62\n63\n90\n13\n12\n61\n62\n90\n13\n12\n61\n62\n90\n13\n12\n90\n13")]

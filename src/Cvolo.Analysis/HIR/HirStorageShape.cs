@@ -24,6 +24,19 @@ internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStora
 	/// Retains the source requirement that native object fields follow declaration order.
 	/// </summary>
 	internal bool IsSequentialLayout { get; init; }
+
+	/// <summary>
+	/// Heap formation may stage complete detached fields before publication.
+	/// A scalar-field custom destructor retains its existing leaf contract;
+	/// nested resources or reference-bearing fields need a different
+	/// partial-formation and backing-lifetime proof.
+	/// </summary>
+	internal bool SupportsHeapFormation(IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return !Fields.IsDefault && (Destructor is null
+			? HirCopyableCallValue.SupportsDetachedStorage(Type, shapes)
+			: Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)));
+	}
 }
 internal sealed record HirArrayShape(TypeIdentity Type, TypeIdentity Element, int Extent) : HirStorageShape(Type);
 

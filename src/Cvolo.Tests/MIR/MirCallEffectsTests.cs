@@ -35,6 +35,7 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.True(HirCopyableCallValue.SupportsDetachedStorage(type, shapes));
 		Assert.False(HirCopyableCallValue.Supports(type, shapes));
 		Assert.True(MirCallEffects.IsDetachedResult(type, shapes));
+		Assert.True(outer.SupportsHeapFormation(shapes));
 
 		var invalid = mutation switch
 		{
@@ -49,6 +50,8 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 
 		Assert.False(HirCopyableCallValue.SupportsDetachedStorage(type, invalid));
 		Assert.False(MirCallEffects.IsDetachedResult(type, invalid));
+		if (mutation != 3)
+			Assert.False(outer.SupportsHeapFormation(invalid));
 	}
 
 	/// <summary>

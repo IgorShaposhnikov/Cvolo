@@ -1400,7 +1400,7 @@ internal static class HirVerifier
 						if (!heapOwner.Type.Equals(allocation.AllocatedType) || operand is not HirStructValue
 							|| !operand.Type.Equals(heapOwner.Type)
 							|| body.StorageShapes.GetValueOrDefault(heapOwner.Type) is not HirStructShape heapStructure
-							|| !heapStructure.Fields.All(field => IsScalar(field.Type)))
+							|| !heapStructure.SupportsHeapFormation(body.StorageShapes))
 							return false;
 					}
 					else if (allocation.Kind != HirHeapKind.Array || !operand.Type.Equals(TypeSymbol.Int.Identity)

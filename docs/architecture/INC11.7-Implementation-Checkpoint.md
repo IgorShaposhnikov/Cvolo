@@ -488,6 +488,12 @@ At `71e81f31aadbad2f8212fc6ddb0403b9e08d7680`, the early destructor HIR publicat
 
 Add managed positive/opaque producer cases and O0/O3 expected order for both normal and early exits, explicit/implicit discard and local cleanup. No new language permission or general owning-result effect summary. Build and tests not run.
 
+## S6 detached nested heap fields and scalar computations
+
+At `05dba00a0c4d6a551c9781405381015671d3af63`, object reservation, HIR formation and the independent release query were limited to immediate scalar fields. Share a frozen heap formation predicate for complete recursively detached non-owning structs, using the existing cycle-safe detached-storage contract. The prior custom-destructor scalar-field contract remains unchanged. Nested owners, raw pointers and references are excluded; field initialization independently checks detached transport and no backing origin. This does not admit partial construction of nested resources. Admit the already checked floating and character scalar operations, and detached default/enum results in the existing transfer-query vocabulary without weakening operand, guard or activation checks.
+
+Add exact-transfer and partial opaque-loan rows, including nested heap formation, a checked floating-to-integer conversion and character comparisons, with independent physical allocation-ID and O0/O3 trace expectations. Extend malformed nested storage regressions to the shared heap predicate. General unresolved boundaries and the function-level compatibility flag remain open. Build/tests not run.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
