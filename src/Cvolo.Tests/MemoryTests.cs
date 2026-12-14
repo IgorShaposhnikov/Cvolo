@@ -19,6 +19,7 @@ public sealed class MemoryTests : CompilerTestBase
 {
 	[Theory]
 	[InlineData("HeapRaii", "100")]
+	[InlineData("VerifiedVoidHeapCleanup", "20\n10\n20\n30\n10\n40\n50\n50\n60")]
 	[InlineData("HeapFormationEventOrder", "42\n2\n2\n42")]
 	[InlineData("BorrowMutable", "100")]
 	[InlineData("MoveReassign", "20")]
@@ -211,6 +212,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("BoundHeapLoops", "alloc 1\nfree 1\nalloc 2\nfree 2\nalloc 3\nfree 3\nalloc 4\nfree 4\nalloc 5\nfree 5\nalloc 6\nfree 6\nalloc 7\nfree 7\nalloc 8\nfree 8\nalloc 9\nfree 9\nalloc 10\nfree 10")]
 	[InlineData("BoundHeapBody", "alloc 1\nalloc 2\nfree 2\nfree 1")]
 	[InlineData("BoundHeapDestructor", "alloc 1\n42\nfree 1\n42")]
+	[InlineData("VerifiedVoidHeapCleanup", "alloc 1\nalloc 2\n20\nfree 2\n10\nfree 1\nalloc 3\nalloc 4\n20\nfree 4\n30\n10\nfree 3\nalloc 5\n40\nfree 5\nalloc 6\n50\nfree 6\nalloc 7\n50\nfree 7\nalloc 8\n60\nfree 8")]
 	[InlineData("HeapFormationEventOrder", "alloc 1\n42\n2\nalloc 2\n2\nfree 2\n42\nfree 1")]
 	[InlineData("DirectHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\n90\nfree 3\nfree 2\n10\nalloc 4\nalloc 5\nalloc 6\n90\nfree 6\nfree 4\n20")]
 	[InlineData("InferredTryHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n70\nfree 4\nalloc 5\n80\nfree 5\n90\nfree 3\nfree 2\n10\nalloc 6\nalloc 7\nalloc 8\nalloc 9\n70\nfree 9\nalloc 10\n80\nfree 10\n90\nfree 8\nfree 6\n20")]

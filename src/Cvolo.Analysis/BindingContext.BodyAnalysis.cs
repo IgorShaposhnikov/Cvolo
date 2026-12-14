@@ -1019,13 +1019,18 @@ public sealed partial class BindingContext
 			var projectedExits = new HashSet<MirExitSite>();
 			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects, dispositions) is MirLoweredBody lowered
 				&& MatchesVerifiedBackingDispositions(publication, lowered.Body, dispositions)
-				&& ProjectVerifiedHeapReturns(publication, lowered.Body, projectedExits: projectedExits, requireExactSelection: false) is { } returns
 				&& ProjectVerifiedDirectJumps(publication, lowered.Body, projectedExits: projectedExits) is { } jumps
 				&& ProjectVerifiedScopeCompletions(publication, lowered.Body, projectedExits: projectedExits) is { } completions
+				&& ProjectOrdinaryFallthrough(publication, lowered.Body, completions, projectedExits) is { } fallthrough
+				&& ProjectVerifiedHeapReturns(publication, lowered.Body, projectedExits: projectedExits, requireExactSelection: false,
+					implicitTerminal: fallthrough.Terminal) is { } returns
 				&& ProjectVerifiedCleanupBoundaries(publication, lowered.Body, declaration, projectedExits: projectedExits) is { } boundaries
 				&& CoversOrdinaryBackingExits(lowered.Body.ExitCleanup, projectedExits))
 			{
-				result.Add(declaration, new VerifiedHeapCleanupPlan(returns, jumps.Releases, completions, boundaries));
+				result.Add(declaration, new VerifiedHeapCleanupPlan(returns, jumps.Releases, fallthrough.Completions, boundaries)
+				{
+					HasVerifiedVoidFallthrough = publication.Body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity) ? fallthrough.Terminal.HasValue : null
+				});
 			}
 		}
 
@@ -1056,21 +1061,76 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// The ordinary source adapter is limited to explicit scalar returns
-	/// and lexical heap owners with unique storage names. Generated
-	/// action/error routes and implicit terminals retain the old path
-	/// until their executable identity mapping is complete.
+	/// The ordinary source adapter admits scalar and void returns and
+	/// lexical heap owners with unique storage names. Generated action
+	/// and error routes retain the old path until their executable
+	/// identity mapping is complete.
 	/// </summary>
 	private static bool CanProjectOrdinaryHeapCleanup(ScalarHirBuilder.Publication publication)
 	{
 		var body = publication.Body;
 		return publication.HasUniqueCleanupNames && !publication.HeapOwners.IsEmpty
-			&& ScalarPrimitiveFacts.IsScalar(body.Signature.ReturnType)
+			&& (ScalarPrimitiveFacts.IsScalar(body.Signature.ReturnType) || body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
 			&& !body.AllowsUnsafe && body.ConstructorOwner is null && body.DestructorOwner is null
 			&& body.NativeExport is null && body.LambdaOrigin is null && body.ForwardingThunk is null
 			&& !body.Operations.Any(operation => operation is HirDefer or HirTryStep or HirForeach)
 			&& body.Operations.OfType<HirReturn>().All(returned => !returned.HasExactBackingSelection
 				&& returned.TransferredBackings.IsEmpty && publication.HeapReturnSites.ContainsKey(returned.Id));
+	}
+
+	/// <summary>
+	/// A source-less void terminal represents normal completion of the
+	/// root block, not another source return. Map its ordered releases
+	/// to that block's existing lexical cleanup; parameter cleanup stays
+	/// in the function epilogue. Absence of a terminal is distinct from
+	/// a checked terminal with no heap obligations.
+	/// </summary>
+	private static (MirBlockId? Terminal, IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> Completions)? ProjectOrdinaryFallthrough(
+		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> completions,
+		HashSet<MirExitSite> projectedExits)
+	{
+		var terminals = graph.Blocks.Where(block => block.Terminator is MirReturn { SourceReturn: null }).ToArray();
+		if (terminals.Length == 0)
+			return (null, completions);
+
+		if (terminals.Length != 1 || !graph.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
+			return null;
+
+		var block = terminals[0];
+		var returned = (MirReturn)block.Terminator;
+		if (block.Scope != graph.RootScope || returned.Origin != publication.Body.Root.Origin
+			|| returned.Value is not null || returned.HasExactBackingSelection || !returned.TransferredBackings.IsEmpty
+			|| returned.ExitedScopes.Length != 1 || returned.ExitedScopes[0] != graph.RootScope)
+			return null;
+
+		var root = graph.Scopes.Single(scope => scope.Id == graph.RootScope);
+		var owners = new List<VariableDeclarationSyntax>();
+		foreach (var local in root.OwnedCleanup.Where(local => graph.Locals[local.Ordinal].IsHeapAllocated))
+		{
+			if (!publication.HeapOwners.TryGetValue(local, out var declaration))
+				return null;
+
+			owners.Add(declaration);
+		}
+
+		var released = ProjectBackingReleases(publication, graph, returned.CleanupOperations);
+		if (released is null || !owners.SequenceEqual(released, ReferenceEqualityComparer.Instance))
+			return null;
+
+		var identities = owners.Select(owner => owner.CleanupOrigin ?? owner).ToImmutableArray();
+		if (identities.Distinct(ReferenceEqualityComparer.Instance).Count() != identities.Length)
+			return null;
+
+		var result = completions.ToImmutableDictionary(ReferenceEqualityComparer.Instance).ToBuilder();
+		var completion = new VerifiedHeapScopeCompletion(identities, identities);
+		foreach (var identity in identities)
+		{
+			if (!result.TryAdd(identity, completion))
+				return null;
+		}
+
+		projectedExits.Add(new MirExitSite(block.Id, null));
+		return (block.Id, result.ToImmutable());
 	}
 
 	/// <summary>
@@ -1718,7 +1778,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	private static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? ProjectVerifiedHeapReturns(
 		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? source = null,
-		HashSet<MirExitSite>? projectedExits = null, bool requireExactSelection = true)
+		HashSet<MirExitSite>? projectedExits = null, bool requireExactSelection = true, MirBlockId? implicitTerminal = null)
 	{
 		// The existing source flag can express absent versus published.
 		// Acquired but unpublished values still need a different physical
@@ -1731,7 +1791,7 @@ public sealed partial class BindingContext
 		var replays = new Dictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>?>(ReferenceEqualityComparer.Instance);
 		foreach (var block in graph.Blocks)
 		{
-			if (block.Terminator is not MirReturn returned)
+			if (block.Terminator is not MirReturn returned || block.Id == implicitTerminal)
 				continue;
 
 			if (returned.HasExactBackingSelection != requireExactSelection
@@ -1795,7 +1855,7 @@ public sealed partial class BindingContext
 				return null;
 		}
 
-		if (arms.Count == 0 || source is not null && arms.Count != source.Count
+		if (arms.Count == 0 && implicitTerminal is null || source is not null && arms.Count != source.Count
 			|| arms.Values.Sum(alternatives => alternatives.Count) != publication.HeapReturnSites.Count)
 			return null;
 
@@ -1830,7 +1890,7 @@ public sealed partial class BindingContext
 			});
 		}
 
-		foreach (var block in graph.Blocks.Where(block => block.Terminator is MirReturn))
+		foreach (var block in graph.Blocks.Where(block => block.Terminator is MirReturn && block.Id != implicitTerminal))
 		{
 			projectedExits?.Add(new MirExitSite(block.Id, null));
 		}

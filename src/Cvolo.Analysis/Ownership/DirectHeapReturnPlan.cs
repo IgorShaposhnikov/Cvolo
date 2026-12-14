@@ -102,6 +102,13 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 	IReadOnlyDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary> RoutedReleases)
 {
 	/// <summary>
+	/// For a verified ordinary void body, indicates whether its root
+	/// scope has a reachable implicit terminal. Null denotes plans
+	/// without an implicit-void completion contract.
+	/// </summary>
+	public bool? HasVerifiedVoidFallthrough { get; init; }
+
+	/// <summary>
 	/// A release-only projection for an otherwise unresolved callable.
 	/// Returns is empty in this mode; no transfer is claimed for any
 	/// of the remaining heap owners.

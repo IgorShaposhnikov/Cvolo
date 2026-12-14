@@ -317,6 +317,57 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Explicit returns and normal root completion are independent
+	/// checked programs, including a root with no heap obligations.
+	/// </summary>
+	[Theory]
+	[InlineData("Complete", true, 1, "root", "nested,root")]
+	[InlineData("OnlyImplicit", true, 0, "resource", "")]
+	[InlineData("OnlyExplicit", false, 2, "", "resource")]
+	[InlineData("NestedOnly", true, 0, "", "")]
+	public void VoidHeapCleanupDistinguishesImplicitTerminal(string function, bool fallsThrough, int explicitCount, string rootOwners, string returnOwners)
+	{
+		var (_, context) = AnalyzeProject("Memory/VerifiedVoidHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors);
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, MirCallEffects.Analyze(context))).Body;
+		var terminals = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(explicitCount, terminals.Count(block => ((MirReturn)block.Terminator).SourceReturn is not null));
+		Assert.Equal(fallsThrough ? 1 : 0, terminals.Count(block => ((MirReturn)block.Terminator).SourceReturn is null));
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[declaration];
+		Assert.Equal((bool?)fallsThrough, plan.HasVerifiedVoidFallthrough);
+		Assert.Equal(explicitCount, plan.Returns.Count);
+		Assert.All(plan.Returns.Values, selection =>
+		{
+			Assert.Empty(selection.Backings);
+			Assert.Equal(returnOwners, string.Join(",", selection.ReleasedBackings!.Select(owner => owner.Name)));
+		});
+
+		if (fallsThrough)
+		{
+			var terminal = Assert.Single(terminals, block => ((MirReturn)block.Terminator).SourceReturn is null);
+			var operations = ((MirReturn)terminal.Terminator).CleanupOperations;
+			var releases = operations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).ToArray();
+			Assert.Equal(rootOwners.Length == 0 ? 0 : 1, releases.Length);
+			if (rootOwners.Length != 0)
+			{
+				var root = Assert.Single(plan.NormalScopeReleases, pair => pair.Key.Name == rootOwners);
+				Assert.Same(root.Key, Assert.Single(root.Value.ReleasedBackings));
+			}
+			else
+			{
+				Assert.Single(plan.NormalScopeReleases);
+			}
+		}
+		else
+		{
+			Assert.Empty(plan.NormalScopeReleases);
+		}
+	}
+
+	/// <summary>
 	/// Heap objects reserve backing storage before initializing fields.
 	/// Heap arrays use the evaluated count, publish uninitialized elements,
 	/// and both backing owners belong to reverse lexical exit cleanup.
