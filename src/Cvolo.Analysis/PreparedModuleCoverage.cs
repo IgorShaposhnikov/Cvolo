@@ -120,6 +120,9 @@ internal sealed class PreparedModuleCoverage
 				PreparedDependencyResolution.LocalMir when edge.Body is not { } body || !nodes.Contains(body)
 					|| !body.Signature.Callable.Equals(edge.Target) || inspection.FindCheckedSource(body) is null
 					=> PreparedModuleGapKind.MissingDependencyGraph,
+				PreparedDependencyResolution.LocalMir when !edge.MatchesLocalSignature(edge.Body!.Signature)
+					=> PreparedModuleGapKind.CallableMismatch,
+				PreparedDependencyResolution.CallableMismatch => PreparedModuleGapKind.CallableMismatch,
 				PreparedDependencyResolution.LocalMir or PreparedDependencyResolution.GlobalDefinition => null,
 				PreparedDependencyResolution.ExternalDeclaration => PreparedModuleGapKind.ExternalBoundary,
 				PreparedDependencyResolution.Indirect => PreparedModuleGapKind.IndirectBoundary,

@@ -46,7 +46,42 @@ internal enum PreparedDependencyKind
 /// reconstructed signature or a separately lowered equivalent graph.
 /// </summary>
 internal sealed record PreparedDependency(PreparedDependencyKind Kind, TypeIdentity Target,
-	PreparedDependencyResolution Resolution, MirBody? Body = null);
+	PreparedDependencyResolution Resolution, MirBody? Body = null)
+{
+	internal HirSignature? Signature { get; init; }
+	internal HirReceiver? Receiver { get; init; }
+
+	/// <summary>
+	/// Checks the complete selected transport against the local definition.
+	/// Invocation signatures exclude the synthetic receiver; formation,
+	/// optional and iterator signatures include it. Source origin and
+	/// display spelling are not part of the callee's transport contract.
+	/// Identity-only cleanup and relocation edges retain their explicit
+	/// narrower evidence.
+	/// </summary>
+	internal bool MatchesLocalSignature(HirSignature target)
+	{
+		if (!Target.Equals(target.Callable))
+			return false;
+
+		if (Signature is not { } selected)
+			return Receiver is null;
+
+		if (!selected.Callable.Equals(Target) || !selected.ReturnType.Equals(target.ReturnType)
+			|| !Equals(selected.ReturnArrayState, target.ReturnArrayState))
+			return false;
+
+		var receiverCount = Receiver is null ? 0 : 1;
+		if (target.Parameters.Length != selected.Parameters.Length + receiverCount)
+			return false;
+
+		if (Receiver is { } receiver && (!target.Parameters[0].Type.Equals(receiver.ParameterType)
+			|| target.Parameters[0].PassingMode != receiver.PassingMode))
+			return false;
+
+		return Enumerable.SequenceEqual(target.Parameters.Skip(receiverCount), selected.Parameters);
+	}
+}
 
 internal sealed record PreparedDependencyRoot(PreparedFunctionBody Definition, HirBody? Hir, MirLoweringResult? Mir)
 {
@@ -142,10 +177,10 @@ public sealed partial class BindingContext
 				switch (instruction)
 				{
 					case MirInvoke call:
-						AddCallable(PreparedDependencyKind.Call, call.Selection.Signature);
+						AddCallable(PreparedDependencyKind.Call, call.Selection.Signature, call.Selection.Receiver);
 						break;
 					case MirNativeInvoke call:
-						AddCallable(PreparedDependencyKind.NativeCall, call.Selection.Signature);
+						AddCallable(PreparedDependencyKind.NativeCall, call.Selection.Signature, call.Selection.Receiver);
 						break;
 					case MirOptionalInvoke call:
 						AddCallable(PreparedDependencyKind.Call, call.Signature);
@@ -160,13 +195,13 @@ public sealed partial class BindingContext
 						});
 						break;
 					case MirConstruct construct:
-						AddCallable(PreparedDependencyKind.Constructor, construct.Selection.Signature);
+						AddCallable(PreparedDependencyKind.Constructor, construct.Selection.Signature, construct.Selection.Receiver);
 						break;
 					case MirConstructInto construct:
-						AddCallable(PreparedDependencyKind.Constructor, construct.Selection.Signature);
+						AddCallable(PreparedDependencyKind.Constructor, construct.Selection.Signature, construct.Selection.Receiver);
 						break;
 					case MirBeginConstructorReplacement replacement:
-						AddCallable(PreparedDependencyKind.Constructor, replacement.Selection.Signature);
+						AddCallable(PreparedDependencyKind.Constructor, replacement.Selection.Signature, replacement.Selection.Receiver);
 						if (replacement.Destructor is { } destructor)
 							dependencies.Add(ResolveCallable(PreparedDependencyKind.Destructor, destructor));
 						break;
@@ -215,9 +250,9 @@ public sealed partial class BindingContext
 
 			nodes.Add(new PreparedDependencyNode(graph, dependencies.ToImmutable()));
 
-			void AddCallable(PreparedDependencyKind kind, HirSignature signature)
+			void AddCallable(PreparedDependencyKind kind, HirSignature signature, HirReceiver? receiver = null)
 			{
-				dependencies.Add(ResolveCallable(kind, signature.Callable));
+				dependencies.Add(ResolveCallable(kind, signature.Callable, signature, receiver));
 			}
 
 			void AddGenerated(MirBody generated)
@@ -236,27 +271,35 @@ public sealed partial class BindingContext
 				pending.Enqueue(graph);
 		}
 
-		PreparedDependency ResolveCallable(PreparedDependencyKind kind, TypeIdentity identity)
+		PreparedDependency ResolveCallable(PreparedDependencyKind kind, TypeIdentity identity, HirSignature? signature = null, HirReceiver? receiver = null)
 		{
+			var edge = new PreparedDependency(kind, identity, PreparedDependencyResolution.Missing)
+			{
+				Signature = signature,
+				Receiver = receiver
+			};
 			var candidates = local[identity].ToArray();
 			var declaredExternally = external.Contains(identity);
 			if (candidates.Length > 1 || candidates.Length != 0 && declaredExternally)
-				return new PreparedDependency(kind, identity, PreparedDependencyResolution.Ambiguous);
+				return edge with { Resolution = PreparedDependencyResolution.Ambiguous };
 
 			if (candidates.Length == 1)
 			{
-				if (candidates[0].HasCallableMismatch)
-					return new PreparedDependency(kind, identity, PreparedDependencyResolution.CallableMismatch);
+				if (candidates[0].HasCallableMismatch
+					|| candidates[0].Hir is { } hir && !edge.MatchesLocalSignature(hir.Signature))
+					return edge with { Resolution = PreparedDependencyResolution.CallableMismatch };
 
 				if (candidates[0].Graph is not { } graph)
-					return new PreparedDependency(kind, identity, PreparedDependencyResolution.LocalUnavailable);
+					return edge with { Resolution = PreparedDependencyResolution.LocalUnavailable };
+
+				if (!edge.MatchesLocalSignature(graph.Signature))
+					return edge with { Resolution = PreparedDependencyResolution.CallableMismatch };
 
 				Enqueue(graph);
-				return new PreparedDependency(kind, identity, PreparedDependencyResolution.LocalMir, graph);
+				return edge with { Resolution = PreparedDependencyResolution.LocalMir, Body = graph };
 			}
 
-			return new PreparedDependency(kind, identity, declaredExternally
-				? PreparedDependencyResolution.ExternalDeclaration : PreparedDependencyResolution.Missing);
+			return declaredExternally ? edge with { Resolution = PreparedDependencyResolution.ExternalDeclaration } : edge;
 		}
 	}
 }

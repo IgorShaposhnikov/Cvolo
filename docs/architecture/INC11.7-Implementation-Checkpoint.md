@@ -476,6 +476,12 @@ Baseline `bf52686bb6edef4869e58b0acfad26e77795b9e5`: expression validation binds
 
 Share the exact checked discard/initializer selection with the physical adapter; capture the whole literal in HIR and use existing MIR DiscardOwner and canonical bound cleanup. Allow its independent leaf destructor in receiver-preservation proof only when the exact local implementation closes under the existing finite leaf contract. No new ownership consumption from existing places, owning aggregate family, manual disposal, or arbitrary factory-call effect is authorized. The direct call factory family still needs a checked owning producer available at the destructor-authority phase, which currently precedes ordinary ownership publication. Add positive/opaque managed cases, malformed missing cleanup rejection, and O0/O3 expected traces for ordinary discard and both normal destructor exits. Build/tests not run.
 
+## INC 11.8 selected local dependency transport
+
+At `2706d35fc3b0cf9db0dceee03cb91456606d6c99`, the prepared dependency closure linked represented calls by callable identity alone. Preserve the frozen selected signature and the separately represented receiver on invocation edges. Compare return type, ownership-array transport, ordered parameter contracts and receiver type/capability with the actual local HIR and strict MIR. Full signatures on optional calls, iterator members, delegate targets and native addresses retain their existing receiver slot. A mismatch remains an explicit closure gap, including when coverage is handed an otherwise issued graph with a changed edge receipt. Identity-only destructor, relocation and generated graph edges are not promoted to full transport evidence. External and indirect targets remain unresolved acceptance boundaries.
+
+The new managed theory exercises an omitted default and readonly/mutable sibling receivers, and injects mismatched return, parameter and receiver contracts as well as a forged local receipt. No source acceptance, ABI lowering or final VerifiedModule claim changes. Build and tests have not been run.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
