@@ -56,6 +56,43 @@ public sealed class CompilerHarnessTests
 		}
 	}
 
+	/// <summary>
+	/// Executable preparation retains original HIR and graph identities
+	/// and rejects a changed external membership before emission.
+	/// </summary>
+	[Fact]
+	public void ExecutableInventoryRetainsExactBodyProducts()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("int Calculate(int value) { return value + 1; } int main() { return Calculate(1); }", "inventory.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var lowered = binder.LowerExecutableSources(prepared);
+		var executable = binder.PrepareEmission(lowered);
+
+		var declaration = Assert.Single(binder.Context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var entry = Assert.Single(executable.Bodies, body => ReferenceEquals(body.Declaration, declaration));
+		Assert.True(entry.Selected);
+		Assert.Equal(PreparedBodyKind.Source, entry.Kind);
+		Assert.Same(prepared[0], entry.SourceUnit);
+		Assert.Same(lowered[0], entry.ExecutionUnit);
+		var hir = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(entry.Hir).Body;
+		var mir = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(entry.Mir).Body;
+		Assert.Same(hir.Revision, mir.SourceRevision);
+		Assert.True(entry.MatchesCurrentPublication(binder.Context));
+
+		var inspection = new PreparedMirInspection(binder.Context);
+		Assert.Same(inspection.Lower(hir), inspection.Lower(hir));
+		executable.ValidateForEmission();
+
+		binder.Context.ExternalPackageUnits.Add(lowered[0]);
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
 	[Fact]
 	public void ProcessResultPreservesExitCodeAndOutput()
 	{

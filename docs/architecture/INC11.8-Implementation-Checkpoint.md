@@ -48,6 +48,12 @@ At `95bff30f8f487509076162e9102a2a035475ae6e`, CLI check returned before post-bi
 
 The product is **not VerifiedModule**: mutable legacy context, unsupported source bodies, partial cleanup, generated-body demand verification, and raw isolated emitter entry remain temporary migration liabilities. The new stage does not claim full semantic parity, immutable proof revision checks or retirement of blanket suppression. The existing target and LLVM verifier checks are unchanged. Added unit-membership/foreign/stale-container tests and check/build parity regressions. Build and tests have not been run.
 
+## M5 exact body inspection in the managed preparation
+
+At `d99bbb315ff7ad974d355be645837e32a4c332ea`, the shared executable product retained only projected heap cleanup. Capture the original declaration/unit identities already visited by source HIR finalization and inspect them alongside registered materialized bodies and nested lambda occurrences. Keep unavailable HIR, missing publications, excluded/dependent bodies, specialization state and strict MIR failure distinguishable. Record the exact pre/post-binding unit pairing and package external membership. One preparation-local strict MIR inspection per frozen HIR object supplies both the heap-plan adapter and body inventory; the final verifier and backing receipts remain the existing authority. Partial private-release queries remain separate and cannot turn into a complete graph.
+
+The prepared product rejects changed external membership, generated declaration sequence, specialization state or replaced HIR publication before emission. This is a bounded stale-product check, not a complete dependency fingerprint or final VerifiedModule. Global initializer demand, backend-generated wrappers not in the registry, exact transitive demand and source-emitter retirement remain open. Existing AST emission is deliberately not switched based on this inspection. The regression checks original declaration identity, lowered container identity, exact HIR/MIR revision, single inspection reuse and rejection after membership mutation. Build, tests and performance have not been run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

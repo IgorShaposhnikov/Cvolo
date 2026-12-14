@@ -17,6 +17,7 @@ public sealed class Binder
 	private readonly BindingContext _context;
 	private bool _importsValidated;
 	private CompilationUnitSyntax[]? _loweredUnits;
+	private CompilationUnitSyntax[]? _sourceUnits;
 
 	public Binder()
 		: this(new QuerySnapshot(new QueryInputs()))
@@ -118,6 +119,7 @@ public sealed class Binder
 			lowered.Add(expanded);
 		}
 
+		_sourceUnits = units.ToArray();
 		_loweredUnits = lowered.ToArray();
 		return lowered;
 	}
@@ -131,19 +133,21 @@ public sealed class Binder
 	/// </summary>
 	public PreparedExecutableCompilation PrepareEmission(IReadOnlyList<CompilationUnitSyntax> units)
 	{
-		if (!_importsValidated || _context.Diagnostics.HasErrors || _loweredUnits is null
+		if (!_importsValidated || _context.Diagnostics.HasErrors || _loweredUnits is null || _sourceUnits is null
 			|| !units.SequenceEqual(_loweredUnits, ReferenceEqualityComparer.Instance)
 			|| units.Any(unit => !_context.FileContexts.ContainsKey(unit)))
 			throw new InvalidOperationException("Emission requires the successfully bound, lowered units of this compilation.");
 
-		var plans = _context.PrepareVerifiedHeapCleanupPlans();
+		var inspection = new PreparedMirInspection(_context);
+		var plans = _context.PrepareVerifiedHeapCleanupPlans(inspection);
 		foreach (var declaration in _context.DirectHeapReturnPlans.Keys)
 		{
 			if (!plans.TryGetValue(declaration, out var plan) || plan.PartialTerminalReleases is not null)
 				throw new InvalidOperationException($"Heap return selection for '{declaration.Name}' is missing its verified MIR projection.");
 		}
 
-		return new PreparedExecutableCompilation(units, _context, plans);
+		var inventory = _context.InspectExecutableBodies(_sourceUnits, _loweredUnits, inspection);
+		return new PreparedExecutableCompilation(units, _context, plans, inventory);
 	}
 
 	/// <summary>
@@ -176,6 +180,7 @@ public sealed class Binder
 		ArgumentNullException.ThrowIfNull(observer);
 		_importsValidated = false;
 		_loweredUnits = null;
+		_sourceUnits = null;
 		// Seal target inputs before any pass can publish a target-sensitive fact.
 		BodyEnvironmentInputs.Prepare(_context, units);
 
