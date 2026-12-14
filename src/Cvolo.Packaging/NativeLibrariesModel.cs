@@ -362,12 +362,7 @@ public static class NativeLibrarySelector
 			return new NativeLibrarySelection(NativeLibraryMatchKind.Selected, winner.Group, winner.Declaration);
 		}
 
-		NativeLibrariesGroup? conflictGroup = null;
-		for (var i = 1; i < maximal.Count; i++)
-		{
-			conflictGroup = maximal[i].Group;
-			break;
-		}
+		var conflictGroup = maximal.Count > 1 ? maximal[1].Group : null;
 
 		return new NativeLibrarySelection(NativeLibraryMatchKind.Ambiguous, maximal[0].Group, maximal[0].Declaration, conflictGroup);
 	}

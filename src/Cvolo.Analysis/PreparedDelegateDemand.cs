@@ -45,7 +45,7 @@ public sealed class PreparedLambda
 	internal bool Matches(LambdaBindingInfo binding)
 	{
 		return ReferenceEquals(_binding, binding)
-			&& _sources.SequenceEqual(binding.CaptureSources, ReferenceEqualityComparer.Instance)
+			&& Enumerable.SequenceEqual<LambdaCaptureSource>(_sources, binding.CaptureSources, ReferenceEqualityComparer.Instance)
 			&& ReferenceEquals(ReturnType, binding.Delegate.ReturnType)
 			&& Parameters.Select(parameter => parameter.Type).SequenceEqual(binding.ParameterTypes, ReferenceEqualityComparer.Instance)
 			&& Parameters.Select(parameter => parameter.Type).SequenceEqual(binding.Delegate.Parameters.Select(parameter => parameter.Type), ReferenceEqualityComparer.Instance);
