@@ -1543,6 +1543,12 @@ internal sealed class MirCallEffects
 				|| !fresh.Type.Equals(body.Locals[initializer.Local.Ordinal].Type)))
 			return false;
 
+		var independentDiscards = allowIndependentResources && allowChildDestructor && childEffects is not null
+			? body.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>())
+				.Where(discard => Instruction(body, discard.Value) is MirStructValue fresh
+					&& childEffects.PreservesReceiverAtLeafDrop(body, fresh.Type)).ToArray()
+			: [];
+
 		foreach (var block in body.Blocks)
 		{
 			if (block.Terminator is not (MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirReturn or MirTrap))
@@ -1556,6 +1562,14 @@ internal sealed class MirCallEffects
 						|| instruction is MirInitialize initialize && independentOwners.Contains(initialize.Local)
 						|| instruction is MirStructValue localValue && independentInitializers.Any(initializer =>
 							ReferenceEquals(Instruction(body, initializer.Value), localValue)))
+						continue;
+
+					// The discarded SSA value is an independent fresh owner.
+					// Structural verification checks its single consumption,
+					// and elaboration binds the drop to that exact value.
+					if (instruction is MirDiscardOwner discard && independentDiscards.Any(candidate => ReferenceEquals(candidate, discard))
+						|| instruction is MirStructValue temporary && independentDiscards.Any(candidate =>
+							ReferenceEquals(Instruction(body, candidate.Value), temporary)))
 						continue;
 
 					// Structural verification groups the four operations

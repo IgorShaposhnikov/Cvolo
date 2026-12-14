@@ -714,8 +714,9 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	}
 
 	/// <summary>
-	/// Discharges a direct callable temporary at the end of its expression.
-	/// Array ABI state is carried separately from the payload and never
+	/// Discharges a direct callable result or checked fresh resource
+	/// temporary at the end of its expression. Array ABI state is carried
+	/// separately from the payload and never
 	/// replaced with an all-live assumption.
 	/// </summary>
 	public void EmitDiscardedCallOwner(LLVMValueRef value, TypeSymbol type)

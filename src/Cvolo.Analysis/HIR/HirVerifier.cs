@@ -1500,7 +1500,7 @@ internal static class HirVerifier
 
 				case HirDiscard discard:
 					if (Operand(discard.Value) is not { } discardedValue
-						|| !IsDiscardableResult(body, discardedValue))
+						|| !IsDiscardableResult(body, discardedValue) && !IsFreshResourceDiscard(body, discardedValue))
 						return false;
 
 					break;
@@ -1800,6 +1800,18 @@ internal static class HirVerifier
 
 		return type.Equals(TypeSymbol.String.Identity) || type.Equals(TypeSymbol.Void.Identity)
 			|| HirCopyableCallValue.Supports(type, body.StorageShapes) || IsReferenceReturnStorage(body, type);
+	}
+
+	/// <summary>
+	/// Explicit discard can consume a fresh whole resource without
+	/// reading or moving from an existing place. Its scalar fields carry
+	/// no independent ownership or reference provenance.
+	/// </summary>
+	private static bool IsFreshResourceDiscard(HirBody body, HirValue value)
+	{
+		return value is HirStructValue
+			&& body.StorageShapes.GetValueOrDefault(value.Type) is HirStructShape { Destructor: not null } shape
+			&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
 	}
 
 	/// <summary>

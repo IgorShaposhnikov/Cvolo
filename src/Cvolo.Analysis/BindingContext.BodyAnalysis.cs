@@ -147,6 +147,25 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Identifies an explicitly discarded fresh scalar-field resource.
+	/// Only a checked complete initializer creates this temporary
+	/// obligation; discarding an existing place never grants a move.
+	/// </summary>
+	public StructTypeSymbol? GetDiscardedResourceLiteral(BinaryExpressionSyntax assignment)
+	{
+		if (assignment is not { Operator: "=", Left: IdentifierExpressionSyntax { Name: "_" }, Right: StructInitializationExpressionSyntax literal }
+			|| !ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) || !selected.IsSuccess
+			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment || selected.LeftType is not null
+			|| !ResolvedOwnedInitializers.TryGetValue(literal, out var initializer)
+			|| selected.RightType is not { } type || !type.Identity.Equals(initializer.Type.Identity)
+			|| !Destructors.ContainsKey(type.Identity)
+			|| !initializer.Type.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type.Identity)))
+			return null;
+
+		return initializer.Type;
+	}
+
+	/// <summary>
 	/// Returns the shared normal-exit child projections selected by verified
 	/// MIR for the exact destructor publication. Logical ordinals remain
 	/// independent of the target's physical field layout.

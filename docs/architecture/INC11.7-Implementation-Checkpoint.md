@@ -470,6 +470,12 @@ At `b05f937b484a149d0a13765290cd8cfa5b05492d`, the receiver-preservation predica
 
 Add a native O0/O3 trace for nested completion and early return, and managed positive/negative cases for known versus opaque leaf destruction and omitted effect evidence. Expected P02 trace places local drops before receiver children; this is a proposed oracle, not an executed baseline or native result. D01a-R3 remains open for manual disposal, reentry and remaining ownership families. No build/tests run.
 
+## D01a-R3/R4 explicit resource literal discard
+
+Baseline `bf52686bb6edef4869e58b0acfad26e77795b9e5`: expression validation binds explicit discard and a complete resource initializer, but the LLVM expression-statement adapter only discharges direct call/optional-chain results. A fresh scalar-field resource literal at `_ = ...` otherwise reaches ordinary expression evaluation without destruction. P02 / INC 11.7 §34 requires temporary cleanup at the full-expression boundary. This is a source-inspected defect; the old zero-drop trace has not been reproduced natively.
+
+Share the exact checked discard/initializer selection with the physical adapter; capture the whole literal in HIR and use existing MIR DiscardOwner and canonical bound cleanup. Allow its independent leaf destructor in receiver-preservation proof only when the exact local implementation closes under the existing finite leaf contract. No new ownership consumption from existing places, owning aggregate family, manual disposal, or arbitrary factory-call effect is authorized. The direct call factory family still needs a checked owning producer available at the destructor-authority phase, which currently precedes ordinary ownership publication. Add positive/opaque managed cases, malformed missing cleanup rejection, and O0/O3 expected traces for ordinary discard and both normal destructor exits. Build/tests not run.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

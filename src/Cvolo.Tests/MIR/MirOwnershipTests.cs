@@ -2698,6 +2698,59 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A discarded fresh value has its own bound cleanup program, not
+	/// a receiver or local projection. Missing leaf evidence must not
+	/// authorize the automatic receiver epilogue.
+	/// </summary>
+	[Theory]
+	[InlineData("Parent", true, 2)]
+	[InlineData("OpaqueParent", false, 1)]
+	public void DestructorChildAuthorityChecksIndependentTemporaryDrops(string name, bool expected, int count)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/IndependentDestructorTemporaries.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var owner = context.StructTypes.Values.Single(type => type.Name == name);
+		var symbol = context.Destructors[owner.Identity];
+		var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate =>
+			ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+		Assert.Equal(expected, effects.HasDestructorChildAuthority(input.Body));
+		Assert.Equal(expected, context.GetDestructorChildPlan(symbol) is not null);
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+
+		var discards = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>()).ToArray();
+		Assert.Equal(count, discards.Length);
+		foreach (var discard in discards)
+		{
+			var fresh = Assert.IsType<MirStructValue>(graph.Blocks[discard.Value.Block.Ordinal].Instructions[discard.Value.Ordinal]);
+			var call = Assert.Single(discard.Operations, operation => operation.Step.Kind == MirDropStepKind.InvokeDestructor);
+			Assert.Equal(fresh.Type, call.Step.Type);
+			Assert.Equal(discard.Value, call.Value);
+			Assert.Null(call.Local);
+			Assert.Null(call.Receiver);
+		}
+
+		Assert.All(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned =>
+			Assert.Equal(expected ? 2 : 0, returned.CleanupOperations.Count(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild)));
+		var changed = graph with
+		{
+			Blocks = graph.Blocks.Select(block => block with
+			{
+				Instructions = block.Instructions.Select(instruction => ReferenceEquals(instruction, discards[0])
+					? discards[0] with { Operations = [] } : instruction).ToImmutableArray()
+			}).ToImmutableArray()
+		};
+		Assert.False(MirStructuralVerifier.IsValid(changed, effects));
+		if (expected)
+		{
+			var missing = MirCallEffects.Analyze(context, context.GetPublishedFunctionDeclarations());
+			Assert.False(MirStructuralVerifier.IsValid(graph, missing));
+		}
+	}
+
+	/// <summary>
 	/// Whole-live child containers are discharged in the destructor,
 	/// not again in the caller. Nested shapes must match the actual
 	/// definition, including array extent and tagged variant order.

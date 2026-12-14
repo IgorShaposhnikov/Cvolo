@@ -2688,6 +2688,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirOperationId? BindDiscard(BinaryExpressionSyntax syntax, SyntaxNode statement)
 	{
+		if (context.GetDiscardedResourceLiteral(syntax) is { } resource)
+		{
+			if (!CaptureOwnedLocal(resource, allowBeforeOwnership: _destructorOwner is not null)
+				|| BindOwnedInitializer((StructInitializationExpressionSyntax)syntax.Right, resource.Identity) is not { } fresh)
+				return null;
+
+			return Add(new HirDiscard(NextId(), Origin(statement), fresh.Id)).Id;
+		}
+
 		if (!context.ResolvedBinaryExpressions.TryGetValue(syntax, out var selected) || !selected.IsSuccess
 			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment || selected.LeftType is not null
 			|| selected.RightType is not { } type || BindValue(syntax.Right) is not { } value
