@@ -50,6 +50,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var values = new Dictionary<MirValueId, LLVMValueRef>();
 		var places = new Dictionary<MirPlaceId, LLVMValueRef>();
 		var locals = new Dictionary<HirLocalId, LLVMValueRef>();
+		var taggedScratch = new Dictionary<TypeIdentity, LLVMValueRef>();
 
 		Builder.PositionAtEnd(prologue);
 		foreach (var local in graph.Locals)
@@ -64,6 +65,26 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			locals.Add(local.Id, address);
 			if (local.IsParameter)
 				Builder.BuildStore(function.GetParam((uint)local.Id.Ordinal), address);
+		}
+
+		// Payloads are byte carriers with a target-selected alignment. A
+		// reusable slot per concrete tagged type suffices for immediate
+		// stores/loads: no address of this scratch escapes to source MIR.
+		foreach (var instruction in graph.Blocks.SelectMany(block => block.Instructions))
+		{
+			var type = instruction switch
+			{
+				MirTaggedValue tagged => tagged.Type,
+				MirResultValue result => result.Type,
+				MirResultPayload result => ValueType(result.Result),
+				MirOptionPayload option => ValueType(option.Option),
+				MirPatternPayload pattern => ValueType(pattern.Subject),
+				MirEnumUnary { Kind: EnumUnaryKind.CheckedIntegerToEnum } unary => unary.Type,
+				_ => null
+			};
+			if (type is not null && graph.StorageShapes.GetValueOrDefault(type) is (HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape)
+				&& !taggedScratch.ContainsKey(type))
+				taggedScratch.Add(type, Builder.BuildAlloca(Lower(type), "mir_tagged_scratch"));
 		}
 
 		Builder.BuildBr(blocks[graph.Entry]);
@@ -116,6 +137,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						var projection = Builder.BuildGEP2(Lower(receiver.Type), places[field.Receiver],
 							[LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physical)], "mir_field");
 						places.Add(new MirPlaceId(block.Id, ordinal), projection);
+						break;
+
+					case MirPayloadAddress payload:
+						var container = (MirPlaceInstruction)graph.Blocks[payload.Receiver.Block.Ordinal].Instructions[payload.Receiver.Ordinal];
+						var payloadAddress = codegen.GetUnionPayloadPointer(Lower(container.Type), places[payload.Receiver], "mir_payload_address");
+						places.Add(new MirPlaceId(block.Id, ordinal), payloadAddress);
 						break;
 
 					case MirIndexAddress index:
@@ -183,11 +210,24 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					Builder.BuildCondBr(SliceInBounds(sliceIteration.Index, sliceIteration.Length), blocks[sliceIteration.InRange.Target], blocks[sliceIteration.Exhausted.Target]);
 					break;
 
+				case MirOptionBranch optional:
+					var optionShape = (HirOptionShape)graph.StorageShapes[ValueType(optional.Option)];
+					Builder.BuildCondBr(TestVariant(optional.Option, optionShape.SomeOrdinal), blocks[optional.Some.Target], blocks[optional.None.Target]);
+					break;
+
+				case MirResultBranch resultBranch:
+					var resultShape = (HirResultShape)graph.StorageShapes[ValueType(resultBranch.Result)];
+					Builder.BuildCondBr(TestVariant(resultBranch.Result, resultShape.Ok.Ordinal), blocks[resultBranch.Ok.Target], blocks[resultBranch.Err.Target]);
+					break;
+
 				case MirSwitch dispatch:
-					var selection = Builder.BuildSwitch(Value(dispatch.Subject), blocks[dispatch.Otherwise.Target], (uint)dispatch.Cases.Length);
+					var isEnum = graph.StorageShapes[dispatch.Owner] is HirEnumShape;
+					var discriminator = isEnum ? Value(dispatch.Subject) : Tag(dispatch.Subject);
+					var selection = Builder.BuildSwitch(discriminator, blocks[dispatch.Otherwise.Target], (uint)dispatch.Cases.Length);
 					foreach (var arm in dispatch.Cases)
 					{
-						selection.AddCase(EnumConstant(dispatch.Owner, arm.VariantOrdinal), blocks[arm.Edge.Target]);
+						var constant = isEnum ? EnumConstant(dispatch.Owner, arm.VariantOrdinal) : TagConstant(arm.VariantOrdinal);
+						selection.AddCase(constant, blocks[arm.Edge.Target]);
 					}
 
 					break;
@@ -235,13 +275,21 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirFloatingConstant constant => FloatingBits(constant.Type, constant.Bits),
 				MirCharacterConstant constant => LLVMValueRef.CreateConstInt(Lower(constant.Type), constant.Value),
 				MirDefaultConstant constant => EmitDefault(constant),
-				MirFormDefault formation => LLVMValueRef.CreateConstNull(Lower(formation.Type)),
+				MirFormDefault formation => FormDefault(formation.Type),
 				MirRead read => Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read"),
 				MirBorrow borrow => places[borrow.Place],
 				MirQualifyReference qualification => Value(qualification.Operand),
 				MirSliceView view => EmitSliceView(view),
 				MirSliceLength length => Builder.BuildExtractValue(Value(length.Slice), 1, "mir_slice_length"),
 				MirStructValue structure => EmitStruct(structure),
+				MirTaggedValue tagged => FormTagged(tagged.Type, TagConstant(tagged.VariantOrdinal), tagged.Payload is { } payload ? Value(payload) : null),
+				MirResultValue result => FormTagged(result.Type, TagConstant(result.VariantOrdinal), result.Payload is { } payload ? Value(payload) : null),
+				MirResultPayload result => ReadPayload(result.Result, result.Type),
+				MirOptionPayload option => ReadPayload(option.Option, option.Type),
+				MirVariantTest test => TestVariant(test.Operand, test.VariantOrdinal),
+				MirPatternPayload pattern => ReadPayload(pattern.Subject, pattern.Type),
+				MirValueField field => Builder.BuildExtractValue(Value(field.Receiver),
+					(uint)plan.Structures[ValueType(field.Receiver)].Fields[field.FieldOrdinal].PhysicalIndex, "mir_value_field"),
 				MirArrayValue array => EmitArray(array),
 				MirEnumConstant enumeration => EnumConstant(enumeration.Type, enumeration.VariantOrdinal),
 				MirEnumUnary unary => EmitEnumUnary(unary, Value(unary.Operand)),
@@ -253,6 +301,123 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirScalarBinary binary => EmitBinary(binary, Value(binary.Left), Value(binary.Right)),
 				MirInvoke call => EmitCall(call),
 				_ => throw new InvalidOperationException("Unsupported scalar MIR value escaped module admission.")
+			};
+		}
+
+		TypeIdentity ValueType(MirValueId id)
+		{
+			return ((MirValueInstruction)graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal]).Type;
+		}
+
+		/// <summary>
+		/// The selected logical tag is encoded in the existing physical
+		/// slot. NPO instead transports the reference itself or null.
+		/// </summary>
+		LLVMValueRef FormTagged(TypeIdentity type, LLVMValueRef tag, LLVMValueRef? payload)
+		{
+			var layout = Lower(type);
+			if (graph.StorageShapes[type] is HirOptionShape { IsNpo: true })
+				return payload ?? LLVMValueRef.CreateConstNull(layout);
+
+			var address = taggedScratch[type];
+			Builder.BuildStore(LLVMValueRef.CreateConstNull(layout), address);
+			if (payload is { } active)
+				Builder.BuildStore(active, codegen.GetUnionPayloadPointer(layout, address, "mir_tagged_payload"));
+
+			Builder.BuildStore(tag, codegen.GetUnionTagPointer(layout, address, "mir_tagged_tag"));
+			return Builder.BuildLoad2(layout, address, "mir_tagged_value");
+		}
+
+		/// <summary>
+		/// A referenced tagged subject observes its original discriminator,
+		/// not a copied payload. An NPO tag is derived from pointer absence.
+		/// </summary>
+		LLVMValueRef Tag(MirValueId subject)
+		{
+			var type = ValueType(subject);
+			var value = Value(subject);
+			if (graph.StorageShapes[type] is HirReferenceShape reference)
+				return Builder.BuildLoad2(LLVMTypeRef.Int8, codegen.GetUnionTagPointer(Lower(reference.Referent), value, "mir_tag_address"), "mir_tag");
+
+			if (graph.StorageShapes[type] is HirOptionShape { IsNpo: true } option)
+			{
+				var present = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, value, LLVMValueRef.CreateConstNull(value.TypeOf));
+				return Builder.BuildSelect(present, TagConstant(option.SomeOrdinal), TagConstant(option.NoneOrdinal), "mir_npo_tag");
+			}
+
+			return Builder.BuildExtractValue(value, 1, "mir_tag");
+		}
+
+		LLVMValueRef TestVariant(MirValueId subject, int ordinal)
+		{
+			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, Tag(subject), TagConstant(ordinal), "mir_variant_test");
+		}
+
+		/// <summary>
+		/// MIR has already established the exact active alternative. A
+		/// borrowed pattern returns the original payload address; a value
+		/// pattern loads through naturally aligned temporary storage.
+		/// </summary>
+		LLVMValueRef ReadPayload(MirValueId subject, TypeIdentity type)
+		{
+			var owner = ValueType(subject);
+			var value = Value(subject);
+			if (graph.StorageShapes[owner] is HirReferenceShape reference)
+				return codegen.GetUnionPayloadPointer(Lower(reference.Referent), value, "mir_borrowed_payload");
+
+			if (graph.StorageShapes[owner] is HirOptionShape { IsNpo: true })
+				return value;
+
+			var layout = Lower(owner);
+			var address = taggedScratch[owner];
+			Builder.BuildStore(value, address);
+			return Builder.BuildLoad2(Lower(type), codegen.GetUnionPayloadPointer(layout, address, "mir_active_payload"), "mir_payload_value");
+		}
+
+		/// <summary>
+		/// Recursive default formation seeds the logical None alternative
+		/// even inside a struct or array. Zero is sufficient only when no
+		/// nested nonzero default tag is required.
+		/// </summary>
+		LLVMValueRef FormDefault(TypeIdentity type)
+		{
+			var value = LLVMValueRef.CreateConstNull(Lower(type));
+			switch (graph.StorageShapes.GetValueOrDefault(type))
+			{
+				case HirOptionShape { IsNpo: false } option when option.NoneOrdinal != 0:
+					return Builder.BuildInsertValue(value, TagConstant(option.NoneOrdinal), 1, "mir_default_none");
+
+				case HirStructShape structure:
+					for (var ordinal = 0; ordinal < structure.Fields.Length; ordinal++)
+					{
+						var field = structure.Fields[ordinal];
+						if (NeedsDefaultTag(field.Type))
+							value = Builder.BuildInsertValue(value, FormDefault(field.Type), (uint)plan.Structures[type].Fields[ordinal].PhysicalIndex, "mir_default_field");
+					}
+
+					break;
+
+				case HirArrayShape array when NeedsDefaultTag(array.Element):
+					var element = FormDefault(array.Element);
+					for (var ordinal = 0; ordinal < array.Extent; ordinal++)
+					{
+						value = Builder.BuildInsertValue(value, element, (uint)ordinal, "mir_default_element");
+					}
+
+					break;
+			}
+
+			return value;
+		}
+
+		bool NeedsDefaultTag(TypeIdentity type)
+		{
+			return graph.StorageShapes.GetValueOrDefault(type) switch
+			{
+				HirOptionShape { IsNpo: false } option => option.NoneOrdinal != 0,
+				HirStructShape structure => structure.Fields.Any(field => NeedsDefaultTag(field.Type)),
+				HirArrayShape array => NeedsDefaultTag(array.Element),
+				_ => false
 			};
 		}
 
@@ -343,8 +508,31 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			{
 				EnumUnaryKind.FlagsComplement => Builder.BuildAnd(Builder.BuildNot(operand), LLVMValueRef.CreateConstInt(operand.TypeOf, unchecked((ulong)unary.Mask))),
 				EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum => ConvertInteger(operand, source, unary.Type),
+				EnumUnaryKind.CheckedIntegerToEnum => EmitCheckedEnum(unary, operand),
 				_ => throw new InvalidOperationException("Unsupported MIR enum conversion.")
 			};
+		}
+
+		/// <summary>
+		/// Retains the existing checked enum contract: normalize to the
+		/// selected storage width and match the declared representation.
+		/// Select the tag and payload without inserting non-MIR CFG edges.
+		/// </summary>
+		LLVMValueRef EmitCheckedEnum(MirEnumUnary unary, LLVMValueRef operand)
+		{
+			var shape = (HirEnumShape)graph.StorageShapes[unary.Enum];
+			var option = (HirOptionShape)graph.StorageShapes[unary.Type];
+			var normalized = ConvertInteger(operand, unary.SourceType, unary.Enum);
+			var valid = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 0);
+			foreach (var variant in shape.Values)
+			{
+				var constant = LLVMValueRef.CreateConstInt(normalized.TypeOf, unchecked((ulong)variant));
+				valid = Builder.BuildOr(valid, Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, normalized, constant));
+			}
+
+			var tag = Builder.BuildSelect(valid, TagConstant(option.SomeOrdinal), TagConstant(option.NoneOrdinal), "mir_enum_cast_tag");
+			var payload = Builder.BuildSelect(valid, normalized, LLVMValueRef.CreateConstNull(normalized.TypeOf), "mir_enum_cast_payload");
+			return FormTagged(unary.Type, tag, payload);
 		}
 
 		LLVMValueRef EmitCall(MirInvoke call)
@@ -353,6 +541,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			return Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], call.Arguments.Select(Value).ToArray(),
 				call.Type.Equals(TypeSymbol.Void.Identity) ? "" : "mir_call");
 		}
+	}
+
+	private static LLVMValueRef TagConstant(int ordinal)
+	{
+		return LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)ordinal);
 	}
 
 	/// <summary>

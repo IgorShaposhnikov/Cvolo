@@ -122,7 +122,7 @@ internal sealed class MirScalarModulePlan
 			if (!ScalarPrimitiveFacts.IsScalar(identity))
 			{
 				var shapeContract = graph.StorageShapes.GetValueOrDefault(identity);
-				if (shapeContract is not (HirReferenceShape or HirSliceShape)
+				if (shapeContract is not (HirReferenceShape or HirSliceShape or HirOptionShape { IsNpo: true })
 					&& !HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes))
 					return false;
 
@@ -140,6 +140,40 @@ internal sealed class MirScalarModulePlan
 						if (!sliceSymbol.ElementType.Identity.Equals(slice.Element) || !ScalarPrimitiveFacts.IsScalar(slice.Element)
 							|| !CaptureType(graph, slice.Element, captured))
 							return false;
+
+						break;
+
+					case HirOptionShape option when symbol is UnionTypeSymbol optionSymbol:
+						if (!optionSymbol.IsCanonicalOption || optionSymbol.IsUnsafe || optionSymbol.Fields.Count != 2
+							|| optionSymbol.IsNpoEligible != option.IsNpo
+							|| receipt.Union?.Representation != (option.IsNpo ? UnionRepresentation.NullPointer : UnionRepresentation.Tagged)
+							|| !optionSymbol.Fields[option.SomeOrdinal].Type.Identity.Equals(option.Payload)
+							|| !optionSymbol.Fields[option.NoneOrdinal].IsVoidVariant
+							|| !CaptureType(graph, option.Payload, captured))
+							return false;
+
+						break;
+
+					case HirResultShape resultShape when symbol is UnionTypeSymbol resultSymbol:
+						if (receipt.Union?.Representation != UnionRepresentation.Tagged || HirResultShape.Capture(resultSymbol) != resultShape
+							|| !CaptureType(graph, resultShape.Ok.Payload, captured) || !CaptureType(graph, resultShape.Err.Payload, captured))
+							return false;
+
+						break;
+
+					case HirUnionShape union when symbol is UnionTypeSymbol unionSymbol:
+						if (receipt.Union?.Representation != UnionRepresentation.Tagged || union.Variants.Length != unionSymbol.Fields.Count
+							|| union.Variants.Length > 256)
+							return false;
+
+						for (var ordinal = 0; ordinal < union.Variants.Length; ordinal++)
+						{
+							var variant = union.Variants[ordinal];
+							var actual = unionSymbol.Fields[ordinal];
+							if (actual.Name != variant.Name || !actual.Type.Identity.Equals(variant.Type)
+								|| !CaptureType(graph, variant.Type, captured))
+								return false;
+						}
 
 						break;
 
@@ -190,9 +224,9 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
-	/// Finite detached values and proven non-owning references and slices.
-	/// Tagged storage, backing ownership and cleanup remain outside
-	/// this consumer; conflict guards need their own physical realization.
+	/// Finite detached values, tagged storage and proven non-owning
+	/// references and slices. Backing ownership, cleanup and conflict
+	/// guards remain outside this consumer.
 	/// </summary>
 	private static bool SupportsInstruction(MirInstruction instruction)
 	{
@@ -202,9 +236,11 @@ internal sealed class MirScalarModulePlan
 				or MirLocalAddress or MirFieldAddress or MirIndexAddress or MirStructValue or MirArrayValue
 				or MirDereferenceAddress or MirQualifyReference or MirRebindReference
 				or MirSliceView or MirSliceLength or MirSliceAddress
+				or MirTaggedValue or MirResultValue or MirResultPayload or MirOptionPayload
+				or MirVariantTest or MirPatternPayload or MirPayloadAddress or MirValueField
 				or MirEnumConstant or MirEnumBinary or MirEnumTest or MirRead or MirStorageBegin or MirInitialize or MirStore or MirIntegerConvert => true,
 			MirBorrow borrow => borrow.ConflictingLoans.IsEmpty,
-			MirEnumUnary unary => unary.Kind is EnumUnaryKind.FlagsComplement or EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum,
+			MirEnumUnary unary => unary.Kind is EnumUnaryKind.FlagsComplement or EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum or EnumUnaryKind.CheckedIntegerToEnum,
 			MirDefaultConstant constant => ScalarPrimitiveFacts.IsScalar(constant.Type),
 			MirFormDefault => true,
 			MirFloatingConvert conversion => conversion.Kind is BinaryNumericConversionKind.IntegerToFloating or BinaryNumericConversionKind.FloatToDouble,
@@ -233,10 +269,14 @@ internal sealed class MirScalarModulePlan
 		return terminator switch
 		{
 			MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirBoundsBranch or MirArrayIterationBranch
-				or MirSliceBoundsBranch or MirSliceIterationBranch
+				or MirSliceBoundsBranch or MirSliceIterationBranch or MirOptionBranch or MirResultBranch
 				or MirTrap { Kind: MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange or MirTrapKind.Bounds or MirTrapKind.UnmatchedEnum } => true,
-			MirSwitch dispatch => graph.StorageShapes.GetValueOrDefault(dispatch.Owner) is HirEnumShape enumeration
-				&& dispatch.Cases.Select(arm => enumeration.Values[arm.VariantOrdinal]).Distinct().Count() == dispatch.Cases.Length,
+			MirSwitch dispatch => graph.StorageShapes.GetValueOrDefault(dispatch.Owner) switch
+			{
+				HirEnumShape enumeration => dispatch.Cases.Select(arm => enumeration.Values[arm.VariantOrdinal]).Distinct().Count() == dispatch.Cases.Length,
+				HirOptionShape or HirResultShape or HirUnionShape => true,
+				_ => false
+			},
 			MirReturn returned => returned.CleanupOperations.IsEmpty && returned.TransferredBackings.IsEmpty,
 			_ => false
 		};

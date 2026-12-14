@@ -5,6 +5,7 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
 using Cvolo.Syntax.Antlr;
+using Cvolo.Projects;
 using Cvolo.Tests.Shared;
 using LLVMSharp.Interop;
 
@@ -177,6 +178,45 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// The existing semantic fixtures independently check tagged values,
+	/// lazy fallback, active payload promotion and Result error branches.
+	/// Both native routes consume actual SDK declarations.
+	/// </summary>
+	[Theory]
+	[InlineData("Unions/BoundUnionDispatch.cvl", "-O0")]
+	[InlineData("Unions/BoundUnionDispatch.cvl", "-O3")]
+	[InlineData("Unions/BoundReferenceSwitch.cvl", "-O0")]
+	[InlineData("Unions/BoundReferenceSwitch.cvl", "-O3")]
+	[InlineData("Coalesce/BoundFallback/BoundFallback.cvl", "-O0")]
+	[InlineData("Coalesce/BoundFallback/BoundFallback.cvl", "-O3")]
+	[InlineData("Coalesce/BoundNpoFallback/BoundNpoFallback.cvl", "-O0")]
+	[InlineData("Coalesce/BoundNpoFallback/BoundNpoFallback.cvl", "-O3")]
+	[InlineData("TryCatch/BoundResultBody.cvl", "-O0")]
+	[InlineData("TryCatch/BoundResultBody.cvl", "-O3")]
+	[InlineData("MirEmission/TaggedEnumAndDefaults.cvl", "-O0")]
+	[InlineData("MirEmission/TaggedEnumAndDefaults.cvl", "-O3")]
+	public void ScalarMirModuleRealizesTaggedValues(string fixture, string optimization)
+	{
+		var mir = Emit(fixture, true, includeTaggedBase: true);
+		Assert.Contains(fixture.Contains("BoundNpoFallback", StringComparison.Ordinal) ? "mir_npo_tag" : "mir_tag", mir);
+		var legacy = Emit(fixture, false, includeTaggedBase: true);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-tagged-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Empty(result.StdOut);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Numeric domain and bounds failures must terminate in the native process,
 	/// not execute an invalid divide or return a manufactured value.
 	/// Short-circuit success is covered by the normal control fixture.
@@ -234,16 +274,16 @@ public sealed class MirScalarEmissionTests
 	/// Each route has its own binding snapshot and module. Bind with
 	/// the exact LLVM target instead of using a synthetic host profile.
 	/// </summary>
-	private static string Emit(string fixture, bool mir)
+	private static string Emit(string fixture, bool mir, bool includeTaggedBase = false)
 	{
 		using var generator = new CodeGenerator("scalar-parity", new TargetLayout());
-		var (executable, file) = Prepare(fixture, generator);
+		var (executable, file) = Prepare(fixture, generator, includeTaggedBase);
 		var ir = mir ? generator.EmitScalarMirForParity(executable, file) : generator.Emit(executable, file);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 		return ir;
 	}
 
-	private static (PreparedExecutableCompilation Executable, CompilationContext File) Prepare(string fixture, CodeGenerator generator)
+	private static (PreparedExecutableCompilation Executable, CompilationContext File) Prepare(string fixture, CodeGenerator generator, bool includeTaggedBase = false)
 	{
 		var parser = new AntlrSyntaxParser();
 		var binder = new Binder();
@@ -252,7 +292,23 @@ public sealed class MirScalarEmissionTests
 		var file = new CompilationContext(TestCases.ReadText(fixture), TestCases.PathOf(fixture));
 		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
 		binder.Context.FileContexts.Add(unit, file);
-		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		var units = new List<CompilationUnitSyntax> { unit };
+		if (includeTaggedBase)
+		{
+			var project = CompilationProject.Load(TestCases.PathOf(fixture));
+			foreach (var path in project.BaseSourceFiles.Where(path => Path.GetFileName(path) is "Option.cvl" or "Result.cvl" or "ResultAttribute.cvl" or "ErrorAttribute.cvl"))
+			{
+				var source = new CompilationContext(File.ReadAllText(path), path) { Origin = SourceOrigin.BaseSdk };
+				var declaration = Assert.IsType<CompilationUnitSyntax>(parser.Parse(source));
+				binder.Context.FileContexts.Add(declaration, source);
+				binder.Context.BaseSourcePaths.Add(Path.GetFullPath(path));
+				units.Add(declaration);
+			}
+
+			Assert.Equal(5, units.Count);
+		}
+
+		var prepared = binder.PrepareExecutableSources(units, parser, false);
 		binder.BindAndValidateImports(prepared);
 		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
 		return (binder.PrepareEmission(binder.LowerExecutableSources(prepared)), file);
