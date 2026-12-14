@@ -515,7 +515,7 @@ public sealed class CompilerHarnessTests
 					_ => body
 				};
 			}).ToImmutableArray();
-		var observed = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, incomplete, executable.Globals);
+		var observed = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, incomplete, executable.Globals, new PreparedMirInspection(binder.Context));
 		var unavailable = Assert.Single(observed.Roots, root => ReferenceEquals(root.Definition, leaf.Definition));
 		Assert.Null(unavailable.Graph);
 		Assert.Equal(leaf.Hir!.Signature.Callable, unavailable.Definition.CallableIdentity);
@@ -567,7 +567,7 @@ public sealed class CompilerHarnessTests
 			return entry with { Mir = missing ? null : new Cvolo.Analysis.MIR.MirLoweredBody(copy) };
 		}).ToImmutableArray();
 
-		var dependencies = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, entries, executable.Globals);
+		var dependencies = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, entries, executable.Globals, inspection);
 		var coverage = PreparedModuleCoverage.Inspect(dependencies, executable.Functions, executable.Signatures, executable.Globals, inspection, executable.Target);
 		Assert.Single(coverage.CheckedGraphs);
 		var expected = missing ? PreparedModuleGapKind.MissingBody : PreparedModuleGapKind.UnissuedGraph;

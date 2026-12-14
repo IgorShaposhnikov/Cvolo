@@ -125,7 +125,7 @@ internal sealed class PreparedModuleCoverage
 			}
 		}
 
-		InspectRequests(PreparedDependencyGraph.CaptureStaticRequests(globals), dependencies.StaticRelocations, PreparedModuleGapKind.StaticInventoryMismatch, null);
+		InspectRequests(PreparedDependencyGraph.CaptureStaticRequests(globals, inspection), dependencies.StaticRelocations, PreparedModuleGapKind.StaticInventoryMismatch, null);
 		foreach (var edge in dependencies.StaticRelocations)
 		{
 			InspectEdge(edge, null);

@@ -44,6 +44,15 @@ internal sealed class PreparedMirInspection(BindingContext context)
 	}
 
 	/// <summary>
+	/// Reads an already inspected graph without making a new executable
+	/// demand or lowering a different revision during coverage checks.
+	/// </summary>
+	internal MirBody? FindCheckedGraph(HirBody body)
+	{
+		return (_bodies.GetValueOrDefault(body)?.Result as MirLoweredBody)?.Body;
+	}
+
+	/// <summary>
 	/// Only the exact graph returned by the strict producer in this
 	/// preparation has a source receipt. Record copies and equal
 	/// revision labels cannot manufacture one.

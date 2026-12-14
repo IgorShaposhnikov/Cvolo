@@ -407,6 +407,7 @@ public sealed partial class BindingContext
 		};
 
 		TypeIdentity? callable = null;
+		HirBody? forwardingBody = null;
 		if (plan is StaticFunctionInitializer relocation)
 		{
 			if (declaration.Initializer is not { } expression || !ResolvedFunctionConversions.TryGetValue(expression, out var selected)
@@ -414,10 +415,15 @@ public sealed partial class BindingContext
 				return;
 
 			callable = GetSelectedCallableIdentity(selected);
+			if (symbol.Type is DelegateTypeSymbol delegateType)
+				forwardingBody = new ScalarHirBuilder(this, file.FilePath).BuildStaticForwardingThunk(expression, delegateType, selected);
 		}
 
 		var origin = new HirOrigin(file.FilePath, declaration.Initializer?.Span ?? declaration.Span);
-		var initializer = new HirGlobalInitializer(storage, origin, kind, plan, callable);
+		var initializer = new HirGlobalInitializer(storage, origin, kind, plan, callable)
+		{
+			ForwardingBody = forwardingBody
+		};
 		if (initializer.MatchesStorage(symbol.Type, Target.PointerBytes * 8))
 			symbol.BoundStaticInitializer = initializer;
 	}

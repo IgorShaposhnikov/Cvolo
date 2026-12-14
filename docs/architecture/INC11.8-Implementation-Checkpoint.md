@@ -126,6 +126,12 @@ At `dd9e56e34e408a1db5e0df410e458800409aec6b`, the coverage checker could valida
 
 Extend managed regressions with two static slots selecting one overload, filtered definitions, missing/duplicated relocation receipts, a falsely external local target and an absent root. The static thunk's executable body, complete ABI/effect closure and artifact trust remain separate obligations; no final VerifiedModule capability is published. Build/tests not run.
 
+## M5 static delegate forwarding body demand
+
+At `98b2419dc13d1f89683f2047caf642300363037a`, the represented static relocation retained the selected target but not the generated executable body. Capture the context-free HIR forwarder at ordinary static initializer publication, using the existing selected forwarding-body producer rather than a second overload lookup or a new semantic operation. Keep unsupported forwarding transport explicitly unavailable. For defined storage, lower the exact frozen body through the preparation-local strict producer and add its own static forwarder obligation alongside the relocation target. Declaration-only globals do not demand local generated bodies. Coverage reads existing receipts without issuing another body or allocating a new identity; missing or copied forwarder graphs remain gaps. Add managed checks for both static slots, definition filtering, exact graph and selected call identity, removed and forged generated receipts.
+
+The current physical LLVM static thunk is still emitted by the legacy global adapter (including its existing sharing by linkage name). This is represented semantic demand, not native consumer parity, verified-only emission, or proof that physical thunk sharing is safe for every ABI. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

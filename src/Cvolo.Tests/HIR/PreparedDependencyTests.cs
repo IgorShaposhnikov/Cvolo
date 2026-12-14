@@ -34,7 +34,7 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 		}).ToImmutableArray();
 
 		var globals = context.PrepareGlobalStorage();
-		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, globals);
+		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, globals, inspection);
 		var root = Assert.Single(dependencies.Roots, candidate => candidate.Definition.Body.Name == caller
 			&& Path.GetFileName(candidate.Definition.Unit.Context.FilePath) == Path.GetFileName(file));
 		var target = Assert.Single(dependencies.Roots, candidate => candidate.Definition.Body.Name == callee
@@ -119,7 +119,7 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 		}).ToImmutableArray();
 
 		var globals = context.PrepareGlobalStorage();
-		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, globals);
+		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, globals, inspection);
 		var constructors = dependencies.Roots.Where(root => root.Definition.Source is ConstructorDeclarationSyntax
 			&& Path.GetFileName(root.Definition.Unit.Context.FilePath) == Path.GetFileName(file)).ToArray();
 		Assert.NotEmpty(constructors);
@@ -172,10 +172,11 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 			return new PreparedBodyEntry(definition.Source, PreparedBodyKind.Source, definition.Unit, definition.Unit, null, true, hir, mir);
 		}).ToImmutableArray();
 
-		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, globals);
+		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, globals, inspection);
 		var first = Assert.Single(globals, global => global.QualifiedName == "First");
 		var second = Assert.Single(globals, global => global.QualifiedName == "Second");
-		var relocation = Assert.Single(dependencies.StaticRelocations, edge => ReferenceEquals(edge.StaticInitializer, first.BoundInitializer));
+		var relocation = Assert.Single(dependencies.StaticRelocations, edge => edge.Kind == PreparedDependencyKind.StaticRelocation
+			&& ReferenceEquals(edge.StaticInitializer, first.BoundInitializer));
 		Assert.Equal(PreparedDependencyResolution.LocalMir, relocation.Resolution);
 		Assert.NotNull(relocation.Body);
 		if (filtered)
@@ -184,12 +185,39 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 		}
 		else
 		{
-			var other = Assert.Single(dependencies.StaticRelocations, edge => ReferenceEquals(edge.StaticInitializer, second.BoundInitializer));
+			var other = Assert.Single(dependencies.StaticRelocations, edge => edge.Kind == PreparedDependencyKind.StaticRelocation
+				&& ReferenceEquals(edge.StaticInitializer, second.BoundInitializer));
 			Assert.Same(relocation.Body, other.Body);
 			Assert.NotSame(relocation.StaticInitializer, other.StaticInitializer);
 		}
 
+		var forwarders = dependencies.StaticRelocations.Where(edge => edge.Kind == PreparedDependencyKind.StaticForwarder).ToArray();
+		Assert.Equal(filtered ? 1 : 2, forwarders.Length);
+		foreach (var forwarder in forwarders)
+		{
+			Assert.Equal(PreparedDependencyResolution.LocalMir, forwarder.Resolution);
+			var source = Assert.IsType<HirBody>(forwarder.StaticInitializer!.ForwardingBody);
+			var graph = Assert.IsType<Cvolo.Analysis.MIR.MirBody>(forwarder.Body);
+			Assert.Same(source, inspection.FindCheckedSource(graph));
+			Assert.Same(graph, inspection.FindCheckedGraph(source));
+			Assert.Equal(relocation.Target, source.ForwardingThunk!.Target.Callable);
+			Assert.Null(source.ForwardingThunk.ContextReceiver);
+			var node = Assert.Single(dependencies.Nodes, candidate => ReferenceEquals(candidate.Graph, graph));
+			var call = Assert.Single(node.Dependencies, edge => edge.Kind == PreparedDependencyKind.Call);
+			Assert.Equal(relocation.Target, call.Target);
+			Assert.Same(relocation.Body, call.Body);
+		}
+
+		var missingForwarder = Inspect(dependencies.Roots, dependencies.StaticRelocations.Remove(forwarders[0]));
+		Assert.Contains(missingForwarder.Gaps, gap => gap.Kind == PreparedModuleGapKind.StaticInventoryMismatch);
+		var forgedForwarder = forwarders[0] with { Body = forwarders[0].Body! with { } };
+		var alteredForwarder = Inspect(dependencies.Roots, dependencies.StaticRelocations.Select(edge =>
+			ReferenceEquals(edge, forwarders[0]) ? forgedForwarder : edge).ToImmutableArray());
+		Assert.Contains(alteredForwarder.Gaps, gap => gap.Kind == PreparedModuleGapKind.DependencyResolutionMismatch);
+		Assert.Contains(alteredForwarder.Gaps, gap => gap.Kind == PreparedModuleGapKind.MissingDependencyGraph);
+
 		var original = Inspect(dependencies.Roots, dependencies.StaticRelocations);
+		Assert.All(forwarders, forwarder => Assert.Contains(original.CheckedGraphs, graph => ReferenceEquals(graph, forwarder.Body)));
 		Assert.DoesNotContain(original.Gaps, gap => gap.Kind is PreparedModuleGapKind.RootInventoryMismatch
 			or PreparedModuleGapKind.StaticInventoryMismatch or PreparedModuleGapKind.DependencyResolutionMismatch);
 

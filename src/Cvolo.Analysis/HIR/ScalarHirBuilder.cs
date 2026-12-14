@@ -554,6 +554,25 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
+	/// Captures a static delegate's context-free forwarder from the same
+	/// selected function conversion as ordinary delegate formation.
+	/// Unsupported transport leaves the generated body unavailable.
+	/// </summary>
+	internal HirBody? BuildStaticForwardingThunk(ExpressionSyntax expression, DelegateTypeSymbol type, FunctionSymbol target)
+	{
+		if (type.IsNative || target.DeclaredParameterStart != 0 || target.IsVariadic || target.IsExtern
+			|| target.IsNativeAbi || target.IsUnsafeBody || target.RequiresNoAliasPrecondition
+			|| target.IntrinsicName is not null || target.SafetyTier != SafetyTier.Safe
+			|| !CaptureDelegate(type) || _shapes[type.Identity] is not HirDelegateShape { NativeAbi: null } shape
+			|| !target.ReturnType.Identity.Equals(shape.ReturnType)
+			|| !target.DeclaredParameters.Select(parameter => parameter.Type.Identity).SequenceEqual(shape.Parameters)
+			|| target.DeclaredParameters.Any(parameter => parameter.HasDefault))
+			return null;
+
+		return BuildForwardingThunk(expression, type.Identity, target);
+	}
+
+	/// <summary>
 	/// Materializes the selected forwarding call as an independent generated
 	/// body. The hidden context is a logical slot, never a source argument
 	/// or a physical pointer type invented by HIR.

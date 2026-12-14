@@ -22,6 +22,13 @@ internal sealed record HirGlobalInitializer(HirGlobalStorage Storage, HirOrigin 
 	HirGlobalInitializerKind Kind, StaticInitializerPlan Plan, TypeIdentity? Callable)
 {
 	/// <summary>
+	/// The selected context-free forwarding implementation, when the
+	/// current typed producer supports it. A relocation alone is not
+	/// evidence that its generated executable body exists.
+	/// </summary>
+	internal HirBody? ForwardingBody { get; init; }
+
+	/// <summary>
 	/// Checks representation compatibility against the registered semantic
 	/// storage shape at publication. No source lookup or constant evaluation
 	/// is performed. Zero storage was authorized by the formation producer.
@@ -37,10 +44,13 @@ internal sealed record HirGlobalInitializer(HirGlobalStorage Storage, HirOrigin 
 		if (Plan is StaticFunctionInitializer relocation)
 		{
 			return Kind == HirGlobalInitializerKind.ExplicitValue && Callable is { IsDependent: false }
-				&& type is DelegateTypeSymbol { IsNative: false } && relocation.DelegateType.Equals(type.Identity);
+				&& type is DelegateTypeSymbol { IsNative: false } && relocation.DelegateType.Equals(type.Identity)
+				&& (ForwardingBody is null || ForwardingBody.ForwardingThunk is { ContextReceiver: null } thunk
+					&& thunk.DelegateType.Equals(type.Identity) && thunk.Target.Callable.Equals(Callable)
+					&& ForwardingBody.NativeIntegerBits == nativeBits && HirVerifier.IsValid(ForwardingBody));
 		}
 
-		return Callable is null && MatchesPlan(type, Plan, nativeBits);
+		return Callable is null && ForwardingBody is null && MatchesPlan(type, Plan, nativeBits);
 	}
 
 	private static bool MatchesPlan(TypeSymbol type, StaticInitializerPlan plan, int nativeBits)

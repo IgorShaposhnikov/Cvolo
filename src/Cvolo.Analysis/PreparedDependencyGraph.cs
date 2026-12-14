@@ -37,6 +37,7 @@ internal enum PreparedDependencyKind
 	GeneratedBody,
 	GlobalStorage,
 	StaticRelocation,
+	StaticForwarder,
 	IndirectCall
 }
 
@@ -168,7 +169,7 @@ internal sealed class PreparedDependencyGraph
 	/// only to its callable. Two storage slots may select the same target.
 	/// Imported declarations contribute no initializer demand.
 	/// </summary>
-	internal static ImmutableArray<PreparedDependency> CaptureStaticRequests(ImmutableArray<PreparedGlobalStorage> globals)
+	internal static ImmutableArray<PreparedDependency> CaptureStaticRequests(ImmutableArray<PreparedGlobalStorage> globals, PreparedMirInspection inspection)
 	{
 		var result = ImmutableArray.CreateBuilder<PreparedDependency>();
 		foreach (var global in globals)
@@ -178,6 +179,15 @@ internal sealed class PreparedDependencyGraph
 				result.Add(new PreparedDependency(PreparedDependencyKind.StaticRelocation, callable, PreparedDependencyResolution.Missing)
 				{
 					StaticInitializer = initializer
+				});
+
+				var source = initializer.ForwardingBody;
+				var graph = source is null ? null : inspection.FindCheckedGraph(source);
+				result.Add(new PreparedDependency(PreparedDependencyKind.StaticForwarder, source?.Signature.Callable ?? callable,
+					graph is null ? PreparedDependencyResolution.LocalUnavailable : PreparedDependencyResolution.LocalMir, graph)
+				{
+					StaticInitializer = initializer,
+					Signature = source?.Signature
 				});
 			}
 		}
@@ -298,7 +308,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal PreparedDependencyGraph InspectExecutableDependencies(ImmutableArray<PreparedFunctionBody> definitions,
 		ImmutableArray<PreparedFunctionSignature> signatures, ImmutableArray<PreparedBodyEntry> inventory,
-		ImmutableArray<PreparedGlobalStorage> globals)
+		ImmutableArray<PreparedGlobalStorage> globals, PreparedMirInspection inspection)
 	{
 		var entries = inventory.ToDictionary(entry => entry.Declaration, ReferenceEqualityComparer.Instance);
 		var roots = definitions.Select(definition =>
@@ -318,7 +328,19 @@ public sealed partial class BindingContext
 				Enqueue(graph);
 		}
 
-		var relocations = PreparedDependencyGraph.CaptureStaticRequests(globals).Select(resolver.Resolve).ToImmutableArray();
+		foreach (var global in globals)
+		{
+			if (global.DefinesStorage && global.BoundInitializer?.ForwardingBody is { } forwarder)
+				inspection.Lower(forwarder);
+		}
+
+		var relocations = PreparedDependencyGraph.CaptureStaticRequests(globals, inspection).Select(resolver.Resolve).ToImmutableArray();
+		foreach (var relocation in relocations)
+		{
+			if (relocation.Body is { } graph)
+				Enqueue(graph);
+		}
+
 		while (pending.TryDequeue(out var graph))
 		{
 			var dependencies = ImmutableArray.CreateBuilder<PreparedDependency>();
@@ -372,7 +394,7 @@ internal sealed class PreparedDependencyResolver
 
 	internal PreparedDependency Resolve(PreparedDependency request)
 	{
-		if (request.Kind is PreparedDependencyKind.GeneratedBody or PreparedDependencyKind.IndirectCall)
+		if (request.Kind is PreparedDependencyKind.GeneratedBody or PreparedDependencyKind.IndirectCall or PreparedDependencyKind.StaticForwarder)
 			return request;
 
 		if (request.Kind == PreparedDependencyKind.GlobalStorage)
