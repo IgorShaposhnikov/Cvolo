@@ -254,6 +254,35 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Direct partial-array transport preserves the caller and callee
+	/// state domain, with an independent exact destructor trace.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarMirModuleTransfersPartialArrayOwners(string optimization)
+	{
+		const string fixture = "MirEmission/PartialArrayOwnerTransport.cvl";
+		var mir = Emit(fixture, true);
+		Assert.Contains("owner_state", mir);
+		Assert.Contains("mir_drop_array_check", mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-owner-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Numeric domain and bounds failures must terminate in the native process,
 	/// not execute an invalid divide or return a manufactured value.
 	/// Short-circuit success is covered by the normal control fixture.

@@ -39,7 +39,8 @@ internal sealed class MirScalarModulePlan
 	internal static MirScalarModulePlan Create(PreparedExecutableCompilation compilation)
 	{
 		if (!compilation.Coverage.Gaps.IsEmpty || compilation.Functions.IsEmpty
-			|| !compilation.Globals.IsEmpty || !compilation.Dependencies.StaticRelocations.IsEmpty
+			|| compilation.Globals.Any(global => global.IsForeign || !global.DefinesStorage || !ScalarPrimitiveFacts.IsScalar(global.Type.Identity))
+			|| !compilation.Dependencies.StaticRelocations.IsEmpty
 			|| compilation.PhysicalContracts.HasUnavailableContracts
 			|| compilation.Coverage.Proofs.Length != compilation.Functions.Length
 			|| compilation.Signatures.Any(signature => signature.IsExternalDeclaration || signature.ForceExternalDefinition
@@ -60,22 +61,23 @@ internal sealed class MirScalarModulePlan
 				throw new InvalidOperationException("Scalar MIR root has no exact strict proof.");
 
 			var captured = new HashSet<TypeIdentity>();
-			if (graph.Receiver is not null || graph.ConstructorOwner is not null || graph.DestructorOwner is not null
+			if (graph.Receiver is not null && graph.DestructorOwner is null || graph.ConstructorOwner is not null
+				|| graph.DestructorOwner is { } destructorOwner && !IsLeafOwner(graph, destructorOwner)
 				|| graph.NativeExport is not null || graph.LambdaOrigin is not null || graph.ForwardingThunk is not null
 				|| graph.HasDelegation || graph.AllowsUnsafe || !graph.CaptureSlots.IsEmpty
-				|| graph.CleanupActions.Any(action => action.IsStacked) || !graph.GlobalStorage.IsEmpty
-				|| graph.Scopes.Any(scope => scope.IsUnsafe || scope.OwnedCleanup.Any(local => !graph.Locals[local.Ordinal].IsHeapAllocated))
+				|| graph.CleanupActions.Any(action => action.IsStacked)
+				|| graph.GlobalStorage.Values.Any(global => global.IsForeign || !ScalarPrimitiveFacts.IsScalar(global.Type))
+				|| graph.Scopes.Any(scope => scope.IsUnsafe)
 				|| graph.Locals.Any(local => !CaptureType(graph, local.Type, captured))
 				|| !CaptureType(graph, graph.Signature.ReturnType, captured)
 				|| graph.Signature.Parameters.Any(parameter => parameter.PassingMode is not (HirPassingMode.Value or HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
-					|| parameter.ArrayState is not null || !CaptureType(graph, parameter.Type, captured))
-				|| graph.Signature.ReturnArrayState is not null)
+					|| !CaptureType(graph, parameter.Type, captured)))
 				throw new InvalidOperationException($"Unsupported scalar MIR body: {root.Definition.EmissionName}.");
 
 			foreach (var block in graph.Blocks)
 			{
 				if (!SupportsTerminator(graph, block.Terminator)
-					|| MirControlFlow.Successors(block.Terminator).Any(edge => !SupportsBackingCleanup(graph, edge.CleanupOperations))
+					|| MirControlFlow.Successors(block.Terminator).Any(edge => !SupportsCleanup(graph, edge.CleanupOperations))
 					|| MirControlFlow.Successors(block.Terminator).Select(edge => edge.Target).Distinct().Count() != MirControlFlow.Successors(block.Terminator).Count())
 					throw new InvalidOperationException($"Unsupported scalar MIR terminator: {block.Terminator.GetType().Name}.");
 
@@ -84,7 +86,7 @@ internal sealed class MirScalarModulePlan
 					if (instruction is MirValueInstruction value && !CaptureType(graph, value.Type, captured)
 						|| instruction is MirPlaceInstruction place && !CaptureType(graph, place.Type, captured)
 						|| instruction is MirHeapReserve reserve && !CaptureType(graph, reserve.AllocatedType, captured)
-						|| !SupportsInstruction(instruction))
+						|| !SupportsInstruction(graph, instruction))
 						throw new InvalidOperationException($"Unsupported scalar MIR instruction: {instruction.GetType().Name}.");
 				}
 			}
@@ -92,7 +94,9 @@ internal sealed class MirScalarModulePlan
 			var signature = graph.Signature;
 			if (!compilation.TryGetPreparedAbi(types[signature.ReturnType], signature.Parameters.Select(parameter => types[parameter.Type]).ToArray(),
 					AbiSignatureKind.Internal, null, false, out var abi)
-				|| abi.HasHiddenContext || abi.PhysicalParameterCount != signature.Parameters.Length)
+				|| abi.HasHiddenContext || abi.PhysicalParameterCount != signature.Parameters.Length
+				|| !Equals(abi.Return.OwnershipState, signature.ReturnArrayState)
+				|| !Enumerable.SequenceEqual(abi.Parameters.Select(parameter => parameter.OwnershipState), signature.Parameters.Select(parameter => parameter.ArrayState)))
 				throw new InvalidOperationException("Scalar MIR body has no prepared direct ABI.");
 
 			bodies.Add(new Body(root.Definition.EmissionName, graph, abi));
@@ -103,7 +107,10 @@ internal sealed class MirScalarModulePlan
 		{
 			foreach (var edge in node.Dependencies)
 			{
-				if (edge.Kind != PreparedDependencyKind.Call || edge.Resolution != PreparedDependencyResolution.LocalMir
+				if (edge.Kind == PreparedDependencyKind.GlobalStorage && edge.Resolution == PreparedDependencyResolution.GlobalDefinition)
+					continue;
+
+				if (edge.Kind is not (PreparedDependencyKind.Call or PreparedDependencyKind.Destructor) || edge.Resolution != PreparedDependencyResolution.LocalMir
 					|| !result.ByCallable.TryGetValue(edge.Target, out var target) || !ReferenceEquals(target.Graph, edge.Body))
 					throw new InvalidOperationException("Scalar MIR dependency does not select an admitted local body.");
 			}
@@ -124,14 +131,14 @@ internal sealed class MirScalarModulePlan
 			{
 				var shapeContract = graph.StorageShapes.GetValueOrDefault(identity);
 				if (shapeContract is not (HirReferenceShape or HirSliceShape or HirOptionShape { IsNpo: true })
-					&& !HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes))
+					&& !HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes) && !IsSupportedOwner(graph, identity))
 					return false;
 
 				switch (shapeContract)
 				{
 					case HirReferenceShape reference when symbol is PointerTypeSymbol pointer:
 						if (pointer.IsMutable != reference.IsMutable || !pointer.ReferencedType.Identity.Equals(reference.Referent)
-							|| !HirCopyableCallValue.SupportsDetachedStorage(reference.Referent, graph.StorageShapes)
+							|| !HirCopyableCallValue.SupportsDetachedStorage(reference.Referent, graph.StorageShapes) && !IsLeafOwner(graph, reference.Referent)
 							|| !CaptureType(graph, reference.Referent, captured))
 							return false;
 
@@ -194,7 +201,7 @@ internal sealed class MirScalarModulePlan
 
 						break;
 
-					case HirStructShape { Destructor: null } shape when symbol is StructTypeSymbol structure && receipt.Structure is { } layout:
+					case HirStructShape shape when symbol is StructTypeSymbol structure && receipt.Structure is { } layout:
 						if (shape.IsSequentialLayout != structure.IsSequentialLayout
 							|| shape.Fields.Length != structure.StorageFields.Count || shape.Fields.Length != layout.Fields.Count)
 							return false;
@@ -226,27 +233,36 @@ internal sealed class MirScalarModulePlan
 
 	/// <summary>
 	/// Finite detached values, tagged storage and proven non-owning
-	/// references and slices. Non-owning heap backing and non-stacked
-	/// cleanup actions are admitted; owning payloads remain excluded.
+	/// references and slices. Whole leaf resources and direct fixed arrays
+	/// of leaf resources use their existing logical ownership contracts.
 	/// </summary>
-	private static bool SupportsInstruction(MirInstruction instruction)
+	private static bool SupportsInstruction(MirBody graph, MirInstruction instruction)
 	{
 		return instruction switch
 		{
 			MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant or MirBlockParameter
-				or MirLocalAddress or MirFieldAddress or MirIndexAddress or MirStructValue or MirArrayValue
+				or MirLocalAddress or MirGlobalAddress or MirFieldAddress or MirIndexAddress or MirStructValue or MirArrayValue
 				or MirDereferenceAddress or MirQualifyReference or MirRebindReference
 				or MirSliceView or MirSliceLength or MirSliceAddress
 				or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
 				or MirFinallyActivate or MirDeferCaptureAddress or MirCleanupValue
 				or MirTaggedValue or MirResultValue or MirResultPayload or MirOptionPayload
 				or MirVariantTest or MirPatternPayload or MirPayloadAddress or MirValueField
-				or MirEnumConstant or MirEnumBinary or MirEnumTest or MirRead or MirStorageBegin or MirInitialize or MirStore or MirIntegerConvert => true,
+				or MirEnumConstant or MirEnumBinary or MirEnumTest or MirStorageBegin or MirInitialize or MirIntegerConvert => true,
+			MirRead read => !MirTypeContracts.IsOwned(read.Type, graph.StorageShapes),
+			MirStore store => SupportsDestination(graph, store.Place),
+			MirStageMove move => SupportsOwnerPlace(graph, move.Source),
+			MirIsLive => true,
+			MirBeginReplacement begin => SupportsOwnerPlace(graph, begin.Destination),
+			MirDestroyOld destroy => SupportsOwnerPlace(graph, destroy.Destination) && SupportsCleanup(graph, destroy.Operations),
+			MirInstallReplacement install => SupportsOwnerPlace(graph, install.Destination),
+			MirPublishReplacement publish => SupportsOwnerPlace(graph, publish.Destination),
+			MirDiscardOwner discard => SupportsCleanup(graph, discard.Operations),
 			MirDeferRegister register => register.Snapshots.All(snapshot => snapshot.Destination is null && snapshot.FieldStateCount == 0),
 			MirBorrow borrow => borrow.ConflictingLoans.IsEmpty,
 			MirEnumUnary unary => unary.Kind is EnumUnaryKind.FlagsComplement or EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum or EnumUnaryKind.CheckedIntegerToEnum,
 			MirDefaultConstant constant => ScalarPrimitiveFacts.IsScalar(constant.Type),
-			MirFormDefault => true,
+			MirFormDefault formation => !MirTypeContracts.IsOwned(formation.Type, graph.StorageShapes),
 			MirFloatingConvert conversion => conversion.Kind is BinaryNumericConversionKind.IntegerToFloating or BinaryNumericConversionKind.FloatToDouble,
 			MirScalarUnary unary => unary.Selection.Kind is ScalarUnaryKind.Plus or ScalarUnaryKind.Negate
 				or ScalarUnaryKind.BitwiseNot or ScalarUnaryKind.LogicalNot or ScalarUnaryKind.IntegerCast or ScalarUnaryKind.NumericCast,
@@ -265,27 +281,77 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
-	/// Only the canonical backing-only triples are executable here. The
-	/// proof supplies their exact order and the corresponding local owner.
-	/// Do not accept any owning-payload destruction as a backing release.
+	/// The admitted ownership domain is deliberately finite: a whole
+	/// resource with a scalar payload, or a direct array of such leaves.
+	/// No partial nested struct or tagged ownership crosses this gate.
 	/// </summary>
-	private static bool SupportsBackingCleanup(MirBody graph, ImmutableArray<MirBoundCleanupStep> operations)
+	private static bool IsLeafOwner(MirBody graph, TypeIdentity type)
 	{
-		if (operations.Length % 3 != 0)
-			return false;
+		return graph.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } structure
+			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+	}
 
-		for (var index = 0; index < operations.Length; index += 3)
+	private static bool IsSupportedOwner(MirBody graph, TypeIdentity type)
+	{
+		return IsLeafOwner(graph, type) || graph.StorageShapes.GetValueOrDefault(type) is HirArrayShape array
+			&& IsLeafOwner(graph, array.Element);
+	}
+
+	private static bool SupportsDestination(MirBody graph, MirPlaceId id)
+	{
+		var place = (MirPlaceInstruction)graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal];
+		return !MirTypeContracts.IsOwned(place.Type, graph.StorageShapes) || SupportsOwnerPlace(graph, id);
+	}
+
+	private static bool SupportsOwnerPlace(MirBody graph, MirPlaceId id)
+	{
+		return graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] switch
 		{
-			var guard = operations[index];
-			var release = operations[index + 1];
-			var discharge = operations[index + 2];
-			if (guard.Step.Kind != MirDropStepKind.GuardBacking || guard.Step.Parent != -1
-				|| release.Step.Kind != MirDropStepKind.ReleaseBacking || release.Step.Parent != index
-				|| discharge.Step.Kind != MirDropStepKind.DischargeBacking || discharge.Step.Parent != index
-				|| guard.Local is not { } local || !graph.Locals[local.Ordinal].IsHeapAllocated
-				|| release.Local != local || discharge.Local != local
-				|| guard.Reservation is null || release.Reservation != guard.Reservation || discharge.Reservation != guard.Reservation)
+			MirLocalAddress local => IsSupportedOwner(graph, local.Type),
+			MirIndexAddress index => IsLeafOwner(graph, index.Type)
+				&& graph.Blocks[index.Receiver.Block.Ordinal].Instructions[index.Receiver.Ordinal] is MirLocalAddress,
+			_ => false
+		};
+	}
+
+	/// <summary>
+	/// Strict verification establishes the canonical order. Admit only
+	/// complete backing triples and the existing leaf/array drop recipes.
+	/// </summary>
+	private static bool SupportsCleanup(MirBody graph, ImmutableArray<MirBoundCleanupStep> operations)
+	{
+		for (var index = 0; index < operations.Length;)
+		{
+			var root = operations[index];
+			if (root.Step.Kind == MirDropStepKind.GuardBacking)
+			{
+				if (index + 2 >= operations.Length || root.Local is not { } local
+					|| !graph.Locals[local.Ordinal].IsHeapAllocated
+					|| operations[index + 1].Step.Kind != MirDropStepKind.ReleaseBacking
+					|| operations[index + 2].Step.Kind != MirDropStepKind.DischargeBacking)
+					return false;
+
+				index += 3;
+				continue;
+			}
+
+			if (!IsSupportedOwner(graph, root.Step.Type) || root.Step.Parent != -1
+				|| root.Receiver is not null || root.Local is null && root.Place is null && root.Value is null
+				|| root.Place is { } place && !SupportsOwnerPlace(graph, place)
+				|| !graph.DropRecipes.TryGetValue(root.Step.Type, out var recipe)
+				|| index + recipe.Length > operations.Length)
 				return false;
+
+			for (var ordinal = 0; ordinal < recipe.Length; ordinal++)
+			{
+				var step = recipe[ordinal];
+				var actual = operations[index + ordinal];
+				if (actual.Step != (step with { Parent = step.Parent < 0 ? -1 : index + step.Parent })
+					|| actual.Local != root.Local || actual.Place != root.Place || actual.Value != root.Value)
+					return false;
+			}
+
+			index += recipe.Length;
 		}
 
 		return true;
@@ -301,15 +367,15 @@ internal sealed class MirScalarModulePlan
 		{
 			MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirBoundsBranch or MirArrayIterationBranch
 				or MirSliceBoundsBranch or MirSliceIterationBranch or MirOptionBranch or MirResultBranch
-				or MirEnterCleanup or MirResumeCleanup or MirDeferPending
-				or MirTrap { Kind: MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange or MirTrapKind.Bounds or MirTrapKind.UnmatchedEnum } => true,
+				or MirEnterCleanup or MirResumeCleanup or MirDeferPending or MirLiveBranch
+				or MirTrap { Kind: MirTrapKind.UnavailableOwner or MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange or MirTrapKind.Bounds or MirTrapKind.UnmatchedEnum } => true,
 			MirSwitch dispatch => graph.StorageShapes.GetValueOrDefault(dispatch.Owner) switch
 			{
 				HirEnumShape enumeration => dispatch.Cases.Select(arm => enumeration.Values[arm.VariantOrdinal]).Distinct().Count() == dispatch.Cases.Length,
 				HirOptionShape or HirResultShape or HirUnionShape => true,
 				_ => false
 			},
-			MirReturn returned => SupportsBackingCleanup(graph, returned.CleanupOperations) && returned.TransferredBackings.IsEmpty,
+			MirReturn returned => SupportsCleanup(graph, returned.CleanupOperations) && returned.TransferredBackings.IsEmpty,
 			_ => false
 		};
 	}
