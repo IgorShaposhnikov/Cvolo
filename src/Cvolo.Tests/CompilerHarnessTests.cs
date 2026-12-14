@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using Cvolo.Analysis;
 using Cvolo.Core.AST.Base;
@@ -184,6 +185,11 @@ public sealed class CompilerHarnessTests
 		Assert.Equal(!package, other.DefinesStorage);
 		Assert.Equal(package, other.ExternalLinkage);
 		Assert.Equal(package, other.Initializer is null);
+		var main = Assert.Single(executable.Dependencies.Roots, root => root.Definition.Body.Name == "main");
+		var node = Assert.Single(executable.Dependencies.Nodes, item => ReferenceEquals(item.Graph, main.Graph));
+		var storage = Assert.Single(node.Dependencies, edge => edge.Kind == PreparedDependencyKind.GlobalStorage);
+		Assert.Equal(answer.Storage.Identity, storage.Target);
+		Assert.Equal(PreparedDependencyResolution.GlobalDefinition, storage.Resolution);
 		executable.ValidateDefinitionFilter(demand);
 		Assert.Throws<InvalidOperationException>(() => executable.ValidateDefinitionFilter(package ? null : new HashSet<string>()));
 		executable.ValidateForEmission();
@@ -308,10 +314,80 @@ public sealed class CompilerHarnessTests
 		Assert.NotSame(forwarding.Owner.Revision, forwarding.Body.Revision);
 		var mir = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(forwarding.Result);
 		Assert.Same(forwarding.Body.Revision, mir.Body.SourceRevision);
+		var main = Assert.Single(executable.Dependencies.Roots, root => root.Definition.Body.Name == "main");
+		var node = Assert.Single(executable.Dependencies.Nodes, item => ReferenceEquals(item.Graph, main.Graph));
+		var generated = node.Dependencies.Where(edge => edge.Kind == PreparedDependencyKind.GeneratedBody).ToArray();
+		Assert.Equal(2, generated.Length);
+		Assert.All(generated, edge => Assert.Contains(executable.Dependencies.Nodes, item => ReferenceEquals(item.Graph, edge.Body)));
+		Assert.Contains(node.Dependencies, edge => edge.Resolution == PreparedDependencyResolution.Indirect);
 		executable.ValidateForEmission();
 
 		binder.Context.ResolvedFunctionConversions.Remove(group.Key);
 		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
+	/// <summary>
+	/// The represented closure follows the actual prepared definitions,
+	/// including a recursive edge, and retains the exact target MIR.
+	/// Removing a callee graph cannot turn it into an external proof.
+	/// </summary>
+	[Fact]
+	public void ExecutableDependenciesRetainExactRecursiveTargets()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			int Leaf(int value)
+			{
+				return value + 1;
+			}
+
+			int Recur(int value)
+			{
+				if (value == 0)
+				{
+					return Leaf(value);
+				}
+
+				return Recur(value - 1);
+			}
+
+			int main()
+			{
+				return Recur(2) - 1;
+			}
+			""", "dependency-inventory.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var lowered = binder.LowerExecutableSources(prepared);
+		var executable = binder.PrepareEmission(lowered);
+
+		var dependencies = executable.Dependencies;
+		Assert.Equal(3, dependencies.Roots.Length);
+		Assert.Equal(3, dependencies.Nodes.Length);
+		var leaf = Assert.Single(dependencies.Roots, root => root.Definition.Body.Name == "Leaf");
+		var recur = Assert.Single(dependencies.Roots, root => root.Definition.Body.Name == "Recur");
+		var main = Assert.Single(dependencies.Roots, root => root.Definition.Body.Name == "main");
+		Assert.All(dependencies.Roots, root => Assert.NotNull(root.Graph));
+		var entry = Assert.Single(dependencies.Nodes, node => ReferenceEquals(node.Graph, main.Graph));
+		var call = Assert.Single(entry.Dependencies);
+		Assert.Equal(PreparedDependencyResolution.LocalMir, call.Resolution);
+		Assert.Same(recur.Graph, call.Body);
+		var recursive = Assert.Single(dependencies.Nodes, node => ReferenceEquals(node.Graph, recur.Graph));
+		Assert.Equal(2, recursive.Dependencies.Length);
+		Assert.Contains(recursive.Dependencies, edge => ReferenceEquals(edge.Body, recur.Graph));
+		Assert.Contains(recursive.Dependencies, edge => ReferenceEquals(edge.Body, leaf.Graph));
+
+		var incomplete = executable.Bodies.Select(body => ReferenceEquals(body.Declaration, leaf.Definition.Source)
+			? body with { Mir = null } : body).ToImmutableArray();
+		var observed = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, incomplete, executable.Globals);
+		Assert.Null(Assert.Single(observed.Roots, root => ReferenceEquals(root.Definition, leaf.Definition)).Graph);
+		var unresolved = Assert.Single(observed.Nodes, node => ReferenceEquals(node.Graph, recur.Graph));
+		Assert.Equal(PreparedDependencyResolution.LocalUnavailable,
+			Assert.Single(unresolved.Dependencies, edge => edge.Target.Equals(leaf.Hir!.Signature.Callable)).Resolution);
 	}
 
 	[Fact]

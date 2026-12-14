@@ -78,6 +78,12 @@ At `d52292d18a96e69a29c6a969a3ac926236dbce76`, lambda emission still rescanned i
 
 Walk represented HIR forwarding bodies from the selected body inventory, retaining the exact owner operation, independent HIR object and strict MIR result through the shared inspection cache. This is not complete delegate demand closure: registry snapshots may include nonemitted expressions; a conversion with no represented HIR does not gain a verified body. Physical closure allocation, receiver transport, thunk emission, static relocations and source adapter execution remain unchanged. The new tests cover exact capture selection, forwarding body revision, stale conversion selection and local/global name shadowing at O0/O3. Build, tests and performance have not been run.
 
+## M5 represented executable dependency graph
+
+At `6b23653c7b142603ee0347c8c62f66687c630968`, managed preparation held body and signature inventories independently. Build a dependency inventory from the actual prepared top-level definition sequence, preserving roots with missing or unavailable MIR. Traverse exact graph objects (including embedded lambda and forwarding bodies) and resolve represented direct/native/optional/iterator/constructor calls, delegate targets, function addresses and destructor recipes by semantic callable identity. Recursive edges reuse the existing graph, not a fresh lowering. Static relocations use the selected callable from the bound initializer; global dependencies compare exact frozen storage contracts, including foreign linkage. Missing, ambiguous, unavailable local, external declaration, indirect and storage-mismatch outcomes remain distinct. Storage contracts and drop recipes are conservative demand, not a claim that every alternative executes.
+
+The new regressions exercise a recursive dependency chain, unavailable callee, static storage identity and embedded generated graph identity. This remains an inspection product: signature availability does not verify imported implementations, indirect target flow is not resolved, bodies without HIR and backend-generated static thunks still need exact demand representation, and no complete type/layout/ABI/effect-policy revision fingerprint is established. No production capability or new fallback is introduced. Build, tests and performance have not been run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

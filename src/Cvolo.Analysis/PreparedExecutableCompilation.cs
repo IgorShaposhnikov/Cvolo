@@ -23,7 +23,7 @@ public sealed class PreparedExecutableCompilation
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
-		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames, ImmutableArray<PreparedFunctionBody> functions, ImmutableArray<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates)
+		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames, ImmutableArray<PreparedFunctionBody> functions, ImmutableArray<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, PreparedDependencyGraph dependencies)
 	{
 		Units = units.ToImmutableArray();
 		Context = context;
@@ -33,6 +33,7 @@ public sealed class PreparedExecutableCompilation
 		Functions = functions;
 		Signatures = signatures;
 		Delegates = delegates;
+		Dependencies = dependencies;
 		Target = context.Target;
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
@@ -78,6 +79,12 @@ public sealed class PreparedExecutableCompilation
 	/// MIR inspection of represented forwarding bodies.
 	/// </summary>
 	public PreparedDelegateDemand Delegates { get; }
+
+	/// <summary>
+	/// Represented dependency inventory with exact MIR references and
+	/// explicit unresolved edges. Not the final executable proof.
+	/// </summary>
+	internal PreparedDependencyGraph Dependencies { get; }
 
 	/// <summary>
 	/// The package definition filter is part of the prepared demand.

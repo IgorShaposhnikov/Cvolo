@@ -22,12 +22,13 @@ public sealed class PreparedGlobalStorage
 	private readonly HirGlobalInitializer? _boundInitializer;
 	private readonly Visibility _visibility;
 
-	internal PreparedGlobalStorage(GlobalVariableDeclarationSyntax declaration, VariableSymbol symbol, bool definesStorage, bool externalLinkage)
+	internal PreparedGlobalStorage(GlobalVariableDeclarationSyntax declaration, VariableSymbol symbol, HirGlobalStorage storage, bool definesStorage, bool externalLinkage)
 	{
 		_declaration = declaration;
 		_symbol = symbol;
 		_declaringUnit = symbol.DeclaringUnit;
 		_boundInitializer = symbol.BoundStaticInitializer;
+		Storage = storage;
 		_visibility = symbol.Visibility;
 		QualifiedName = symbol.QualifiedGlobalName;
 		ShortName = symbol.Name;
@@ -47,6 +48,12 @@ public sealed class PreparedGlobalStorage
 	public bool IsConstant { get; }
 	public bool DefinesStorage { get; }
 	public bool ExternalLinkage { get; }
+
+	/// <summary>
+	/// Exact semantic storage identity, including imported object linkage.
+	/// </summary>
+	internal HirGlobalStorage Storage { get; }
+	internal HirGlobalInitializer? BoundInitializer => _boundInitializer;
 
 	/// <summary>
 	/// External declarations have no initializer demand in this module.
@@ -102,6 +109,8 @@ public sealed partial class BindingContext
 			var execution = source is null ? null : units.GetValueOrDefault(source, source);
 			var imported = source is not null && ExternalPackageUnits.Contains(source)
 				|| execution is not null && ExternalPackageUnits.Contains(execution);
+			var storage = GetHirGlobalStorage(symbol)
+				?? throw new InvalidOperationException($"Global '{symbol.QualifiedGlobalName}' has no registered storage identity.");
 			var definesStorage = !symbol.IsForeign && !imported
 				&& (definedGlobalNames is null || definedGlobalNames.Contains(symbol.QualifiedGlobalName));
 
@@ -109,14 +118,14 @@ public sealed partial class BindingContext
 			{
 				var initializer = symbol.BoundStaticInitializer;
 				if (initializer is null || !initializer.MatchesStorage(symbol.Type, Target.PointerBytes * 8)
-					|| initializer.Storage != GetHirGlobalStorage(symbol))
+					|| initializer.Storage != storage)
 					throw new InvalidOperationException($"Global '{symbol.QualifiedGlobalName}' has no matching bound static initializer.");
 			}
 
 			var sdk = execution is not null && FileContexts.TryGetValue(execution, out var file)
 				&& file.Origin is SourceOrigin.BaseSdk or SourceOrigin.SystemSdk;
 			var externalLinkage = !definesStorage || sdk || definedGlobalNames is not null && symbol.Visibility == Visibility.Public;
-			result.Add(new PreparedGlobalStorage(declaration, symbol, definesStorage, externalLinkage));
+			result.Add(new PreparedGlobalStorage(declaration, symbol, storage, definesStorage, externalLinkage));
 		}
 
 		return result.ToImmutable();

@@ -153,7 +153,8 @@ public sealed class Binder
 		var functions = _context.PrepareFunctionBodies(units);
 		var signatures = _context.PrepareFunctionSignatures(units);
 		var delegates = _context.PrepareDelegateDemand(inventory, inspection);
-		return new PreparedExecutableCompilation(units, _context, plans, inventory, globals, definedGlobalNames, functions, signatures, delegates);
+		var dependencies = _context.InspectExecutableDependencies(functions, signatures, inventory, globals);
+		return new PreparedExecutableCompilation(units, _context, plans, inventory, globals, definedGlobalNames, functions, signatures, delegates, dependencies);
 	}
 
 	/// <summary>
