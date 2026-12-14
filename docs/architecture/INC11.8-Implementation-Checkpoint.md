@@ -96,6 +96,12 @@ At `a670255927d0aaeface99ae05c67bad2ed7b21e5`, selected callable identities were
 
 Add eight mutation cases covering parameter type, safety tier, definition noalias evidence, declaration identity, linkage registry, direct call target, convention and explicit noalias; a separate regression mutates the storage layout policy without replacing the type. No source permission, imported artifact trust or physical ABI behavior is expanded. This remains a bounded mutable-context guard, not a complete type universe, effect-policy or package implementation fingerprint. Storage and ABI rechecks add work at the transition boundary; measured performance is outstanding. Build and tests have not been run.
 
+## M5 verified package extraction and linker input receipts
+
+At `e9bd76b719e3ee9b1fd01657f99e2869835c0449`, both package and project-reference loaders verified the archive but reused any existing extracted implementation path without comparing its bytes. Share a single slice extraction routine that hashes the selected validated archive range, publishes missing files atomically and verifies both existing and concurrent winning files. Sector 2 and Sector 3 mismatches report CVLP3033 without overwriting the shared extraction cache. The selected Sector 3 receipt survives with the resolved artifact and CLI rechecks its actual link input before invoking the linker. Source fallback and API-only imports retain their existing no-bitcode disposition; Pack's project-reference path uses the same verified extraction routine but does not link those implementations into the producer module.
+
+Add package regressions for equal-length replacement of both sectors, missing or replaced post-selection bitcode and absent receipts, and extend the existing developer project-reference integration test to reject a changed extraction after its normal executable oracle. This binds bytes at extraction and pre-link checks, not an OS-level immutable file handle across the external linker process. It does not establish imported effect trust, a producer dependency fingerprint, or final VerifiedModule acceptance. Build, native execution and performance have not been run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

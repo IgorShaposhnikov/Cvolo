@@ -477,6 +477,19 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			PrintNativeLibrariesSelectedForBuild(linkInputs, nativeLibraryUsages, nativeTargetLabel);
 		}
 
+		// The linker must consume the same archive-derived implementation
+		// selected when the package API entered the semantic universe.
+		string[] packageBitcodeInputs;
+		try
+		{
+			packageBitcodeInputs = packageArtifacts.Select(artifact => artifact.GetVerifiedBitcodePath()).OfType<string>().ToArray();
+		}
+		catch (PackageException ex)
+		{
+			reporter.ReportSynthetic(ex.Code, "error", ex.Message, path);
+			return 1;
+		}
+
 		var linkResult = strategy.Execute(
 			llPath,
 			project,
@@ -487,7 +500,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			linkInputs,
 			targetOs,
 			nativeTargetLabel,
-			packageArtifacts.Where(a => a.BitcodePath is not null).Select(a => a.BitcodePath!),
+			packageBitcodeInputs,
 			new DebugLinkOptions(debug, targetLayout.ResolveTriple(targetOs), targetOs));
 
 		if (linkResult != 0)

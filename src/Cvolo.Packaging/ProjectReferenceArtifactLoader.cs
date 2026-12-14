@@ -85,14 +85,14 @@ public static class ProjectReferenceArtifactLoader
 			var sourceFiles = ExtractSourceFiles(archive, manifest.PackageId, manifest.Version, packageDirectory);
 
 			var bitcodePath = Path.Combine(packageDirectory, manifest.OutputName + ".bc");
-			ExtractSlice(archive, sectorIndex: 2, slice.Sector3, bitcodePath);
+			var bitcodeFingerprint = VerifiedPackageSlice.Extract(archive, sectorIndex: 2, slice.Sector3, bitcodePath, manifest.PackageId, manifest.Version, "Sector 3 bitcode");
 
 			string? objectPath = null;
 			if (slice.Sector2.Length > 0 && archive.Sectors.Count >= 2)
 			{
 				var extension = OperatingSystem.IsWindows() ? ".obj" : ".o";
 				objectPath = Path.Combine(packageDirectory, manifest.OutputName + extension);
-				ExtractSlice(archive, sectorIndex: 1, slice.Sector2, objectPath);
+				VerifiedPackageSlice.Extract(archive, sectorIndex: 1, slice.Sector2, objectPath, manifest.PackageId, manifest.Version, "Sector 2 native object");
 			}
 
 			return new ResolvedPackageArtifacts(
@@ -107,7 +107,10 @@ public static class ProjectReferenceArtifactLoader
 				UsesSourceFallback: false,
 				sourceFiles,
 				structLayouts,
-				projectKey);
+				projectKey)
+			{
+				BitcodeFingerprint = bitcodeFingerprint
+			};
 		}
 		catch (CvlFormatException ex)
 		{
@@ -115,34 +118,6 @@ public static class ProjectReferenceArtifactLoader
 				ex.Code,
 				$"ProjectReference artifact '{artifactPath}' failed archive verification.",
 				ex.Detail);
-		}
-	}
-
-	private static void ExtractSlice(CvlArchive archive, int sectorIndex, CvlSectorRange range, string outputPath)
-	{
-		if (File.Exists(outputPath))
-			return;
-
-		var length = checked((int)range.Length);
-		var absoluteOffset = checked(archive.Sectors[sectorIndex].Offset + range.Offset);
-		var bytes = archive.GetRawSlice(absoluteOffset, length);
-		var temporaryPath = outputPath + ".tmp_" + Guid.NewGuid().ToString("N");
-		try
-		{
-			File.WriteAllBytes(temporaryPath, bytes.ToArray());
-			try
-			{
-				File.Move(temporaryPath, outputPath);
-			}
-			catch (IOException) when (File.Exists(outputPath))
-			{
-				// Another build published the same immutable artifact first.
-			}
-		}
-		finally
-		{
-			if (File.Exists(temporaryPath))
-				File.Delete(temporaryPath);
 		}
 	}
 

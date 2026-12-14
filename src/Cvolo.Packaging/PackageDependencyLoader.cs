@@ -22,7 +22,27 @@ public sealed record ResolvedPackageArtifacts(
 	bool UsesSourceFallback,
 	IReadOnlyList<PackageSourceFile>? SourceFiles = null,
 	IReadOnlyDictionary<string, StructLayoutPlan>? StructLayouts = null,
-	string? ArtifactFingerprint = null);
+	string? ArtifactFingerprint = null)
+{
+	/// <summary>
+	/// SHA-256 of the selected Sector 3 range in the verified archive,
+	/// not of an arbitrary file already present in the extraction cache.
+	/// </summary>
+	public string? BitcodeFingerprint { get; internal init; }
+
+	/// <summary>
+	/// Rechecks the actual linker input at the consumer boundary.
+	/// Source-backed and declaration-only imports have no bitcode input.
+	/// </summary>
+	public string? GetVerifiedBitcodePath()
+	{
+		if (BitcodePath is null)
+			return null;
+
+		VerifiedPackageSlice.Validate(BitcodePath, BitcodeFingerprint, PackageId, Version, "Sector 3 bitcode");
+		return BitcodePath;
+	}
+}
 
 public sealed record PackageSourceFile(
 	string PackageId,
@@ -137,18 +157,21 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			var sourceFiles = ExtractSourceFiles(archive, packageId, locked.Resolved, packageDirectory);
 
 			var bitcodePath = Path.Combine(packageDirectory, packageId + ".bc");
-			ExtractSlice(archive, sectorIndex: 2, slice.Sector3, bitcodePath, packageId, locked.Resolved, "Sector 3 bitcode");
+			var bitcodeFingerprint = VerifiedPackageSlice.Extract(archive, sectorIndex: 2, slice.Sector3, bitcodePath, packageId, locked.Resolved, "Sector 3 bitcode");
 
 			string? objectPath = null;
 			if (slice.Sector2.Length > 0 && archive.Sectors.Count >= 2)
 			{
 				var objectExtension = OperatingSystem.IsWindows() ? ".obj" : ".o";
 				objectPath = Path.Combine(packageDirectory, packageId + objectExtension);
-				ExtractSlice(archive, sectorIndex: 1, slice.Sector2, objectPath, packageId, locked.Resolved, "Sector 2 native object");
+				VerifiedPackageSlice.Extract(archive, sectorIndex: 1, slice.Sector2, objectPath, packageId, locked.Resolved, "Sector 2 native object");
 			}
 
 			return new ResolvedPackageArtifacts(
-				packageId, locked.Resolved, objectPath, bitcodePath, apiMetadata, apiMetadata.NativeLibraries, templateUnits, [], UsesSourceFallback: false, sourceFiles, structLayouts, Convert.ToHexStringLower(archive.MerkleRootHash));
+				packageId, locked.Resolved, objectPath, bitcodePath, apiMetadata, apiMetadata.NativeLibraries, templateUnits, [], UsesSourceFallback: false, sourceFiles, structLayouts, Convert.ToHexStringLower(archive.MerkleRootHash))
+			{
+				BitcodeFingerprint = bitcodeFingerprint
+			};
 		}
 		catch (CvlFormatException ex)
 		{
@@ -235,65 +258,6 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			catch (IOException) when (File.Exists(outputPath))
 			{
 				return;
-			}
-		}
-		finally
-		{
-			if (File.Exists(temporaryPath))
-				File.Delete(temporaryPath);
-		}
-	}
-
-	private static void ExtractSlice(
-		CvlArchive archive,
-		int sectorIndex,
-		CvlSectorRange range,
-		string outputPath,
-		string packageId,
-		string version,
-		string artifactName)
-	{
-		int length;
-		try
-		{
-			length = checked((int)range.Length);
-		}
-		catch (OverflowException ex)
-		{
-			throw new PackageException(
-				PackageDiagnosticIds.ArtifactRangeTooLarge,
-				$"{artifactName} for '{packageId}@{version}' is too large to extract.",
-				$"Slice length is {range.Length} bytes; maximum supported length is {int.MaxValue}. {ex.Message}");
-		}
-
-		ulong absoluteOffset;
-		try
-		{
-			absoluteOffset = checked(archive.Sectors[sectorIndex].Offset + range.Offset);
-		}
-		catch (OverflowException ex)
-		{
-			throw new PackageException(
-				PackageDiagnosticIds.ArtifactRangeTooLarge,
-				$"{artifactName} for '{packageId}@{version}' has an invalid offset.",
-				ex.Message);
-		}
-
-		if (File.Exists(outputPath))
-			return;
-
-		var bytes = archive.GetRawSlice(absoluteOffset, length);
-		var temporaryPath = outputPath + ".tmp_" + Guid.NewGuid().ToString("N");
-		try
-		{
-			File.WriteAllBytes(temporaryPath, bytes.ToArray());
-			try
-			{
-				File.Move(temporaryPath, outputPath);
-			}
-			catch (IOException) when (File.Exists(outputPath))
-			{
-				// Another build published the exact content-addressed artifact first. Reuse it.
 			}
 		}
 		finally

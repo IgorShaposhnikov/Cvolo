@@ -127,6 +127,71 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		Assert.Equal(firstBitcodeBytes, secondBitcodeBytes);
 	}
 
+	/// <summary>
+	/// A verified archive cannot authorize an unrelated existing slice
+	/// in the deterministic extraction cache, even at the same length.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void Load_RejectsReplacedExtractedImplementation(bool bitcode)
+	{
+		var project = CreateProject("replaced-artifact", [new PackageReference("Foo", "1.0.0")]);
+		var source = CreateArchive("Foo", "1.0.0", [0x10]);
+		var cache = new PackageCache(Path.Combine(_root, "cache-replaced"));
+		var installer = new PackageInstaller(cache);
+		installer.InstallFromFile(source);
+		var lockFile = WriteLock(project, "Foo", "1.0.0", LocalFeed.ComputeHash(source));
+		var loader = new PackageDependencyLoader(cache, installer);
+		var artifact = Assert.Single(loader.Load(project, lockFile));
+		Assert.Equal(artifact.BitcodePath, artifact.GetVerifiedBitcodePath());
+		var path = bitcode ? artifact.BitcodePath! : artifact.NativeObjectPath!;
+		File.WriteAllBytes(path, [0xFF]);
+
+		var exception = Assert.Throws<PackageException>(() => loader.Load(project, lockFile));
+		Assert.Equal(PackageDiagnosticIds.ExtractedArtifactMismatch, exception.Code);
+		Assert.Equal(new byte[] { 0xFF }, File.ReadAllBytes(path));
+	}
+
+	/// <summary>
+	/// Link input verification rejects replacement, removal or a path
+	/// without an archive-derived receipt after package selection.
+	/// </summary>
+	[Theory]
+	[InlineData(0)]
+	[InlineData(1)]
+	[InlineData(2)]
+	public void SelectedBitcode_RejectsChangedLinkInput(int mutation)
+	{
+		var project = CreateProject("changed-link-input", [new PackageReference("Foo", "1.0.0")]);
+		var source = CreateArchive("Foo", "1.0.0", []);
+		var cache = new PackageCache(Path.Combine(_root, "cache-link-input"));
+		var installer = new PackageInstaller(cache);
+		installer.InstallFromFile(source);
+		var lockFile = WriteLock(project, "Foo", "1.0.0", LocalFeed.ComputeHash(source));
+		var artifact = Assert.Single(new PackageDependencyLoader(cache, installer).Load(project, lockFile));
+		Assert.NotNull(artifact.BitcodeFingerprint);
+		Assert.Equal(artifact.BitcodePath, artifact.GetVerifiedBitcodePath());
+
+		var path = artifact.BitcodePath!;
+		switch (mutation)
+		{
+			case 0:
+				File.WriteAllBytes(path, [0xFF]);
+				break;
+			case 1:
+				File.Delete(path);
+				break;
+			case 2:
+				artifact = new ResolvedPackageArtifacts(artifact.PackageId, artifact.Version, null, path,
+					artifact.ApiMetadata, artifact.NativeLibraries, artifact.TemplateUnits, artifact.SourceFallbackUnits, false);
+				break;
+		}
+
+		var exception = Assert.Throws<PackageException>(() => artifact.GetVerifiedBitcodePath());
+		Assert.Equal(PackageDiagnosticIds.ExtractedArtifactMismatch, exception.Code);
+	}
+
 	[Fact]
 	public void Load_BitcodePackage_ExtractsVerifiedSourceFiles()
 	{
@@ -274,6 +339,8 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		var artifact = Assert.Single(new PackageDependencyLoader(cache, new PackageInstaller(cache)).Load(project, lockFile));
 
 		Assert.True(artifact.UsesSourceFallback);
+		Assert.Null(artifact.BitcodeFingerprint);
+		Assert.Null(artifact.GetVerifiedBitcodePath());
 		Assert.Null(artifact.BitcodePath);
 		Assert.Null(artifact.NativeObjectPath);
 		Assert.Empty(artifact.TemplateUnits);
