@@ -161,6 +161,12 @@ internal sealed class CodegenContext
 		if (PreparedCompilation is { } preparation && preparation.TryGetPreparedAbi(returnType, parameters, kind, callingConvention, isVariadic, out plan))
 			return true;
 
+		if (IsVerifiedEmission)
+		{
+			plan = null!;
+			return false;
+		}
+
 		var binding = BindingContext ?? throw new InvalidOperationException("ABI emission requires semantic binding.");
 		return binding.AbiPlans.TryGetSignature(returnType, parameters, kind, callingConvention, isVariadic, out plan);
 	}

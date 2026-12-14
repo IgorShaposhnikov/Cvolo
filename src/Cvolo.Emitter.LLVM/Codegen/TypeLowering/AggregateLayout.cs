@@ -118,8 +118,8 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedLayout(type, out var prepared))
 			return prepared;
 
-		if (verifiedProvider?.Invoke() == true && type is (StructTypeSymbol or UnionTypeSymbol))
-			throw new InvalidOperationException($"Verified module has no aggregate layout receipt for '{type.Name}'.");
+		if (verifiedProvider?.Invoke() == true)
+			throw new InvalidOperationException($"Verified module has no storage layout receipt for '{type.Name}'.");
 
 		if (!Service.TryGetLayout(type, out var layout))
 		{

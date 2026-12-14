@@ -2,6 +2,9 @@ using System.Text;
 using System.Security.Cryptography;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Core.Packages;
 using Cvolo.Core.AST.Base;
@@ -62,7 +65,30 @@ public sealed record ResolvedPackageArtifacts(
 				&& !function.IsAssociated && !function.HasUnsafeBody && !function.HasExplicitNoAlias
 				&& function.Parameters.All(parameter => parameter.Default is null && !parameter.HasExplicitNoAlias))
 			.Select(function => BindingContext.CallableAbiContractKey(unit.Namespace, function.Name, function.Parameters.Select(parameter => parameter.Type))));
-		return new PackageArtifactAuthorization(input, Convert.ToHexStringLower(SHA256.HashData(api.Serialize())), contracts, plainCallableKeys);
+		var layouts = api.ResolveStructLayouts(triple, IntPtr.Size);
+		var structures = new Dictionary<string, PackageStructInterface>(StringComparer.Ordinal);
+		foreach (var unit in api.Units)
+		{
+			foreach (var structure in unit.Structs)
+			{
+				if (structure.GenericParameters.Count != 0 || structure.EmbeddedType is not null
+					|| structure.Attributes.Any(attribute => attribute != "SequentialLayout")
+					|| structure.Fields.Any(field => TypeSymbol.FromName(field.Type) is not { } type || !ScalarPrimitiveFacts.IsScalar(type.Identity)))
+					continue;
+
+				var name = string.IsNullOrEmpty(unit.Namespace) ? structure.Name : unit.Namespace + "." + structure.Name;
+				if (!layouts.TryGetValue(name, out var layout))
+					continue;
+
+				var certificate = structure.Defaultability is { } value
+					? new ImportedDefaultCertificate(value.State, value.Reason, value.Fingerprint) : null;
+				structures.Add(name, new PackageStructInterface(
+					PackageApiMetadata.ComputeStructFingerprint(structure.Name, structure.EmbeddedType, structure.Fields, structure.Attributes),
+					layout.Fingerprint, layout.CanonicalIdentity, certificate));
+			}
+		}
+
+		return new PackageArtifactAuthorization(input, Convert.ToHexStringLower(SHA256.HashData(api.Serialize())), contracts, plainCallableKeys, structures);
 	}
 
 	/// <summary>

@@ -1,5 +1,6 @@
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -237,7 +238,8 @@ internal sealed class DeclarationEmitter(
 	/// declarations, aliases and constructor initialization receipts.
 	/// The backend no longer selects top-level signature demand.
 	/// </summary>
-	public void DeclarePreparedSignatures(IReadOnlyList<PreparedFunctionSignature> signatures, VerifiedModuleBoundaries? boundaries = null)
+	public void DeclarePreparedSignatures(IReadOnlyList<PreparedFunctionSignature> signatures, VerifiedModuleBoundaries? boundaries = null,
+		MirScalarModulePlan? verifiedPlan = null)
 	{
 		foreach (var signature in signatures)
 		{
@@ -265,7 +267,8 @@ internal sealed class DeclarationEmitter(
 					}
 					else
 					{
-						DeclareFunction(function, signature.EmissionName, signature.IsExternalDeclaration, signature.ForceExternalDefinition, signature.SelectedSymbol);
+						DeclareFunction(function, signature.EmissionName, signature.IsExternalDeclaration, signature.ForceExternalDefinition,
+							signature.SelectedSymbol, GetLocalAbi(signature));
 					}
 					break;
 
@@ -282,6 +285,19 @@ internal sealed class DeclarationEmitter(
 			{
 				CreateExportAlias(alias, target, functionType);
 			}
+		}
+
+		// Local definitions consume the transport of their verified graph.
+		AbiSignaturePlan? GetLocalAbi(PreparedFunctionSignature signature)
+		{
+			if (boundaries is null)
+				return null;
+
+			if (signature.CallableIdentity is not { } identity || verifiedPlan is null
+				|| !verifiedPlan.ByCallable.TryGetValue(identity, out var body) || body.Name != signature.EmissionName)
+				throw new InvalidOperationException("Verified local declaration has no exact body transport.");
+
+			return body.Abi;
 		}
 
 		// Consume the exact declaration receipt instead of resolving source types again.
@@ -418,7 +434,7 @@ internal sealed class DeclarationEmitter(
 	/// semantic signature metadata required by later function and call emission.
 	/// </summary>
 	private void DeclareFunction(FunctionDeclarationSyntax declaration, string emitName, bool isExternalDeclaration = false, bool forceExternalDefinition = false,
-		FunctionSymbol? selectedSymbol = null)
+		FunctionSymbol? selectedSymbol = null, AbiSignaturePlan? verifiedAbi = null)
 	{
 		if (codegen.Globals.ContainsKey(emitName))
 			return;
@@ -426,17 +442,26 @@ internal sealed class DeclarationEmitter(
 		// Generated free functions are registered by declaration identity
 		// in the specialization table, not the ordinary global scope.
 		var declaredSymbol = selectedSymbol ?? (emitName == "main" ? null : BindingContext.Globals.Lookup(emitName) as FunctionSymbol);
-		var returnTypeSymbol = selectedSymbol?.ReturnType ?? (declaredSymbol is { IsExported: true } exportedSymbol
+		var returnTypeSymbol = verifiedAbi?.Return.SemanticType ?? selectedSymbol?.ReturnType ?? (declaredSymbol is { IsExported: true } exportedSymbol
 			? exportedSymbol.ReturnType
 			: BindingContext.ResolveType(declaration.ReturnType)!);
 		var isExported = declaredSymbol is FunctionSymbol { IsExported: true };
 		var isNativeAbi = declaredSymbol is FunctionSymbol { IsNativeAbi: true };
-		var isNativeBoundary = isExported || isNativeAbi;
+		var isNativeBoundary = verifiedAbi is null ? isExported || isNativeAbi : verifiedAbi.Kind == AbiSignatureKind.Native;
 		codegen.FunctionReturnTypes[emitName] = returnTypeSymbol;
 
 		List<TypeSymbol> parameterSymbols;
 		NativeAbiFunctionPlan? nativePlan = null;
-		if (isNativeBoundary && declaredSymbol is FunctionSymbol nativeBoundarySymbol)
+		if (verifiedAbi is not null)
+		{
+			parameterSymbols = verifiedAbi.Parameters.Select(parameter => parameter.SemanticType).ToList();
+			if (isNativeBoundary)
+			{
+				nativePlan = _nativeAggregates.Build(verifiedAbi);
+				codegen.NativeAbiFunctionPlans[emitName] = nativePlan;
+			}
+		}
+		else if (isNativeBoundary && declaredSymbol is FunctionSymbol nativeBoundarySymbol)
 		{
 			parameterSymbols = nativeBoundarySymbol.Parameters.Select(parameter => parameter.Type).ToList();
 			nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, nativeBoundarySymbol.CallingConvention, nativeBoundarySymbol.IsVariadic);
@@ -452,9 +477,13 @@ internal sealed class DeclarationEmitter(
 		}
 
 		codegen.FunctionParameterTypes[emitName] = parameterSymbols;
-		var functionType = nativePlan is null
-			? InternalAbiLowering.Build(codegen, returnTypeSymbol, parameterSymbols)
-			: nativePlan.CreateFunctionType();
+		LLVMTypeRef functionType;
+		if (nativePlan is not null)
+			functionType = nativePlan.CreateFunctionType();
+		else if (verifiedAbi is not null)
+			functionType = InternalAbiLowering.Build(codegen, verifiedAbi);
+		else
+			functionType = InternalAbiLowering.Build(codegen, returnTypeSymbol, parameterSymbols);
 		var llvmFunction = codegen.Module.AddFunction(emitName, functionType);
 
 		if (emitName != "main" && (isExternalDeclaration || !declaration.HasBody))

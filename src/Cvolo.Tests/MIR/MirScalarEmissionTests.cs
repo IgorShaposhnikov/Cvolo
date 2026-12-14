@@ -575,6 +575,7 @@ public sealed class MirScalarEmissionTests
 	[Theory]
 	[InlineData("MirEmission/UnrepresentedAggregateGlobal.cvl")]
 	[InlineData("MirEmission/ConflictingRuntimeDeclaration.cvl")]
+	[InlineData("MirEmission/ForeignNestedBooleanStorage.cvl")]
 	public void VerifiedModuleRejectsOpenOrUnsupportedDemand(string fixture)
 	{
 		using var generator = new CodeGenerator("verified-rejection", new TargetLayout());
@@ -649,7 +650,7 @@ public sealed class MirScalarEmissionTests
 		using var generator = new CodeGenerator("verified-foreign-storage", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/VerifiedForeignGlobals.cvl", generator);
 		var module = executable.GetVerifiedModule();
-		Assert.Equal(4, module.Boundaries.ForeignGlobals.Count);
+		Assert.Equal(7, module.Boundaries.ForeignGlobals.Count);
 		Assert.All(module.Boundaries.ForeignGlobals.Values, receipt =>
 		{
 			Assert.False(receipt.Declaration.DefinesStorage);
@@ -659,6 +660,9 @@ public sealed class MirScalarEmissionTests
 		var ir = generator.Emit(module, file);
 		Assert.Contains("@native_counter = external global i32", ir);
 		Assert.Contains("@native_flag = external global i8", ir);
+		Assert.Contains("@native_pair = external global", ir);
+		Assert.Contains("@native_values = external global [2 x i32]", ir);
+		Assert.Contains("@native_number = external global", ir);
 		Assert.Contains("mir_foreign_bool_read", ir);
 		Assert.Contains("mir_foreign_bool_store", ir);
 		Assert.Contains("@native_pointer = external global ptr", ir);
@@ -695,13 +699,13 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
-	/// A stripped package is consumed through its archive-issued scalar
+	/// A stripped package is consumed through its archive-issued detached
 	/// interface, linked to its real producer bitcode, never a local body.
 	/// </summary>
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]
-	public void VerifiedModuleExecutesImportedScalar(string optimization)
+	public void VerifiedModuleExecutesImportedDetachedValues(string optimization)
 	{
 		var directory = Directory.CreateTempSubdirectory("cvolo-verified-package-");
 		try
@@ -761,9 +765,10 @@ public sealed class MirScalarEmissionTests
 			using var generator = new CodeGenerator("verified-package", new TargetLayout());
 			var (executable, file) = Prepare("MirEmission/VerifiedImportedScalar.cvl", generator, imported: artifact);
 			var module = executable.GetVerifiedModule();
-			var imported = Assert.Single(module.Boundaries.ImportedCallables.Values);
+			Assert.Equal(2, module.Boundaries.ImportedCallables.Count);
+			Assert.Contains(module.Boundaries.ImportedCallables.Values, receipt => receipt.Abi.Return.SemanticType is Cvolo.Analysis.Symbols.Structs.StructTypeSymbol);
 			var input = Assert.IsType<PackageImplementationInput>(artifact.GetImplementationInput());
-			Assert.Equal(input, imported.Authorization.Input);
+			Assert.All(module.Boundaries.ImportedCallables.Values, receipt => Assert.Equal(input, receipt.Authorization.Input));
 			module.ValidatePackageImplementations([input]);
 			Assert.Throws<InvalidOperationException>(() => module.ValidatePackageImplementations([input with { BitcodeFingerprint = "replacement" }]));
 			Assert.Throws<PackageException>(() => (artifact with { ApiMetadata = new PackageApiMetadata() }).RegisterImplementation(executable.Context));
@@ -778,6 +783,12 @@ public sealed class MirScalarEmissionTests
 			Assert.Contains("mir_imported_call", ir);
 			generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 			Assert.Equal(0, Execute(ir, directory.FullName, "verified-package", optimization, artifact.GetVerifiedBitcodePath()).ExitCode);
+
+			var emitted = generator.Module.PrintToString();
+			var structure = Assert.Single(executable.Context.StructTypes.Values, type => type.Name == "ScalarApi.Pair");
+			structure.StorageFields[0].Visibility = Visibility.Private;
+			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+			Assert.Equal(emitted, generator.Module.PrintToString());
 		}
 		finally
 		{
@@ -968,12 +979,28 @@ public sealed class MirScalarEmissionTests
 
 		if (imported is not null)
 		{
+			foreach (var (name, certificate) in imported.ApiMetadata.GetDefaultabilityCertificates())
+			{
+				binder.Context.ImportedDefaultCertificates.Add(name,
+					new Cvolo.Analysis.Passes.Validation.ImportedDefaultCertificate(certificate.State, certificate.Reason, certificate.Fingerprint));
+			}
+
+			if (imported.StructLayouts is { } layouts)
+			{
+				foreach (var layout in layouts.Values)
+				{
+					binder.Context.LayoutService.RegisterImportedPlan(layout,
+						new Cvolo.Analysis.Symbols.Base.PackageModuleKey(imported.PackageId, imported.Version));
+				}
+			}
+
 			foreach (var api in imported.ApiMetadata.CreateCompilationUnits(imported.PackageId, imported.Version))
 			{
 				units.Add(api);
 				binder.Context.FileContexts.Add(api, api.Context);
 				binder.Context.ExternalPackageUnits.Add(api);
-				binder.Context.RegisterPackageUnit(api.Context, imported.PackageId, imported.Version, imported.ArtifactFingerprint);
+				binder.Context.RegisterPackageUnit(api.Context, imported.PackageId, imported.Version, imported.ArtifactFingerprint,
+					requiresProducerLayout: imported.StructLayouts is { Count: > 0 });
 				var contracts = imported.ApiMetadata.GetAbiContracts(binder.Context.NativeTargetDisplay, binder.Context.NativePointerBytes);
 				Assert.NotNull(contracts);
 				binder.Context.RegisterImportedAbiContracts(api.Context, contracts);

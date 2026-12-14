@@ -251,7 +251,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		// dedicated emitters. Function definitions are still orchestrated below.
 		_declarations.DeclareRuntimeSupport(boundaries?.Runtime);
 		_declarations.DeclareAggregateTypes(boundaries is null ? null : preparation!.PhysicalContracts);
-		_declarations.DeclarePreparedSignatures(signatures, boundaries);
+		_declarations.DeclarePreparedSignatures(signatures, boundaries, scalarMir);
 		var mirEmitter = scalarMir is null ? null : new MirScalarBodyEmitter(_codegen, scalarMir, EmitEnumSwitchTrapDefault, _calls);
 		mirEmitter?.DeclareGenerated();
 		_globalEmitter.EmitGlobals(globals, mirEmitter is null ? null : mirEmitter.StaticDelegate);

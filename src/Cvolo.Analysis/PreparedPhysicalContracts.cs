@@ -5,6 +5,7 @@ using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Core.Layout;
 
 namespace Cvolo.Analysis;
@@ -17,14 +18,37 @@ namespace Cvolo.Analysis;
 /// </summary>
 internal sealed class PreparedPhysicalContracts
 {
-	internal PreparedPhysicalContracts(BindingContext context, ImmutableArray<MirBody> graphs, ImmutableArray<PreparedGlobalStorage> globals)
+	internal PreparedPhysicalContracts(BindingContext context, ImmutableArray<MirBody> graphs, ImmutableArray<PreparedGlobalStorage> globals,
+		IEnumerable<AbiSignaturePlan>? callableAbi = null)
 	{
 		Target = context.Target;
 		var types = context.CapturePreparedPhysicalTypes();
 		Structures = CaptureStructures(context);
 		Unions = CaptureUnions(context);
-		DeclarationStorage = Structures.Cast<TypeSymbol>().Concat(Unions).Select(type => type.Identity).Distinct()
-			.ToImmutableDictionary(identity => identity, identity => CaptureStorage(context, identity, FindType(types, identity)));
+		var declarationDemand = new HashSet<TypeIdentity>();
+		foreach (var type in Structures.Cast<TypeSymbol>().Concat(Unions))
+		{
+			AddStorageClosure(type, declarationDemand);
+		}
+
+		foreach (var abi in callableAbi ?? [])
+		{
+			AddStorageClosure(abi.Return.SemanticType, declarationDemand);
+			foreach (var parameter in abi.Parameters)
+			{
+				AddStorageClosure(parameter.SemanticType, declarationDemand);
+			}
+		}
+
+		// Runtime signatures use these canonical storage types even
+		// in modules with no corresponding source-level call.
+		foreach (var type in new[] { TypeSymbol.String, TypeSymbol.Int, TypeSymbol.ULong })
+		{
+			AddStorageClosure(type, declarationDemand);
+		}
+
+		DeclarationStorage = declarationDemand.ToImmutableDictionary(identity => identity,
+			identity => CaptureStorage(context, identity, FindType(types, identity)));
 		var demand = new HashSet<TypeIdentity>();
 		foreach (var graph in graphs)
 		{
@@ -104,7 +128,10 @@ internal sealed class PreparedPhysicalContracts
 			}
 		}
 
-		demand.UnionWith(globals.Select(global => global.Type.Identity));
+		foreach (var global in globals)
+		{
+			AddStorageClosure(global.Type, demand);
+		}
 		demand.Remove(TypeSymbol.Void.Identity);
 		Storage = demand.ToImmutableDictionary(identity => identity,
 			identity => CaptureStorage(context, identity, FindType(types, identity)));
@@ -137,6 +164,43 @@ internal sealed class PreparedPhysicalContracts
 	internal bool TryGetStorage(TypeIdentity identity, out PreparedStorageReceipt receipt)
 	{
 		return Storage.TryGetValue(identity, out receipt!) || DeclarationStorage.TryGetValue(identity, out receipt!);
+	}
+
+	/// <summary>
+	/// Include every physically embedded field even if no graph uses
+	/// the declaration. Opaque pointer referents do not occupy storage.
+	/// </summary>
+	private static void AddStorageClosure(TypeSymbol type, HashSet<TypeIdentity> demand)
+	{
+		if (type.Identity.Equals(TypeSymbol.Void.Identity) || !demand.Add(type.Identity))
+			return;
+
+		switch (type)
+		{
+			case StructTypeSymbol { IsCanonicalFormatter: false } structure:
+				foreach (var field in structure.StorageFields)
+				{
+					AddStorageClosure(field.Type, demand);
+				}
+
+				break;
+
+			case UnionTypeSymbol { IsNpoEligible: false } union:
+				foreach (var field in union.Fields.Where(field => !field.IsVoidVariant))
+				{
+					AddStorageClosure(field.Type, demand);
+				}
+
+				break;
+
+			case ArrayTypeSymbol array:
+				AddStorageClosure(array.ElementType, demand);
+				break;
+
+			case EnumTypeSymbol enumeration:
+				AddStorageClosure(enumeration.StorageType, demand);
+				break;
+		}
 	}
 
 	private static ImmutableArray<StructTypeSymbol> CaptureStructures(BindingContext context)

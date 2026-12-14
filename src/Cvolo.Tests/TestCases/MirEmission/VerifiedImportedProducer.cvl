@@ -3,6 +3,18 @@
 /// </summary>
 namespace ScalarApi;
 
+[SequentialLayout]
+public struct Pair
+{
+	public int X;
+	public int Y;
+}
+
+public Pair AdvancePair(Pair value)
+{
+	return Pair { X: value.X + 1, Y: value.Y + 2 };
+}
+
 public int Advance(int value)
 {
 	return value + 7;

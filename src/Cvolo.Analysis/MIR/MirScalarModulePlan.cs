@@ -69,6 +69,7 @@ internal sealed class MirScalarModulePlan
 		var structures = ImmutableDictionary.CreateBuilder<TypeIdentity, StructLayoutPlan>();
 		var nativeTargets = ImmutableDictionary.CreateBuilder<TypeIdentity, NativeTarget>();
 		var importedTargets = CaptureImportedTargets(compilation);
+		var nativeObjectTypes = compilation.Globals.SelectMany(global => global.ForeignObjectTypes()).ToHashSet();
 		var capturing = new HashSet<TypeIdentity>();
 		var delegateAbi = ImmutableDictionary.CreateBuilder<TypeIdentity, AbiSignaturePlan>();
 		foreach (var instruction in compilation.Dependencies.Nodes.SelectMany(node => node.Graph.Blocks).SelectMany(block => block.Instructions))
@@ -116,7 +117,7 @@ internal sealed class MirScalarModulePlan
 				|| graph.NativeExport is not null || !SupportsForeignBooleanUses(graph)
 				|| graph.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type))
 				|| graph.GlobalStorage.Values.Any(global => global.IsForeign && !compilation.Globals.Any(declaration => declaration.SupportsForeignTransport && declaration.Storage == global)
-					|| !SupportsStaticType(graph, global.Type)
+					|| !SupportsStaticType(graph, global.Type) && !(global.IsForeign && nativeObjectTypes.Contains(global.Type))
 					|| !CaptureType(graph, global.Type, captured))
 				|| graph.Locals.Any(local => !CaptureType(graph, local.Type, captured))
 				|| !CaptureType(graph, graph.Signature.ReturnType, captured)
@@ -188,7 +189,8 @@ internal sealed class MirScalarModulePlan
 				continue;
 
 			var graph = compilation.Dependencies.Nodes.Select(node => node.Graph)
-				.FirstOrDefault(candidate => SupportsStaticType(candidate, identity));
+				.FirstOrDefault(candidate => SupportsStaticType(candidate, identity)
+					|| global.IsForeign && nativeObjectTypes.Contains(identity) && candidate.StorageShapes.ContainsKey(identity));
 			if (graph is null || !CaptureType(graph, identity, new HashSet<TypeIdentity>()))
 				throw new InvalidOperationException("Aggregate global has no admitted concrete storage shape.");
 		}
@@ -288,7 +290,7 @@ internal sealed class MirScalarModulePlan
 					&& descriptor.Fields[1].Name == "name" && descriptor.Fields[1].Type.Equals(TypeSymbol.String.Identity);
 				var optionalDelegate = shapeContract is HirOptionShape { IsNpo: false } optional
 					&& graph.StorageShapes.GetValueOrDefault(optional.Payload) is HirDelegateShape { NativeAbi: null };
-				if (!optionalDelegate && !typeDescriptor && shapeContract is not (HirFormatterShape or HirReferenceShape or HirSliceShape or HirRawPointerShape or HirRawUnionShape or HirDelegateShape or HirOptionShape { IsNpo: true })
+				if (!optionalDelegate && !typeDescriptor && !nativeObjectTypes.Contains(identity) && shapeContract is not (HirFormatterShape or HirReferenceShape or HirSliceShape or HirRawPointerShape or HirRawUnionShape or HirDelegateShape or HirOptionShape { IsNpo: true })
 					&& !HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes) && !IsSupportedOwner(graph, identity))
 					return false;
 
@@ -434,7 +436,7 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
-	/// Imported scalar interfaces have no local body receipt. Admit only
+	/// Imported detached interfaces have no local body receipt. Admit only
 	/// direct by-value calls with the archive's exact persisted ABI and
 	/// the existing conservative call-effect contract.
 	/// </summary>
@@ -451,18 +453,23 @@ internal sealed class MirScalarModulePlan
 			if (signature.CallableIdentity is not { } identity || signature.Declaration is not FunctionDeclarationSyntax { HasBody: false }
 				|| !compilation.TryGetPreparedCallableAbi(identity, out var abi) || abi.Kind != AbiSignatureKind.Internal
 				|| !ReferenceEquals(abi.Target, compilation.Target) || abi.IsVariadic || abi.HasSRet || abi.HasHiddenContext
-				|| abi.Return.OwnershipState is not null || !IsScalarOrVoid(abi.Return.SemanticType.Identity)
-				|| abi.Parameters.Any(parameter => parameter.OwnershipState is not null || !ScalarPrimitiveFacts.IsScalar(parameter.SemanticType.Identity))
 				|| !compilation.TryGetImportedCallableAuthorization(signature, abi, out var authorization)
+				|| !SupportsValue(abi.Return, authorization, allowVoid: true)
+				|| abi.Parameters.Any(parameter => !SupportsValue(parameter, authorization))
 				|| !names.Add(signature.EmissionName) || !result.TryAdd(identity, new ImportedTarget(signature, abi, authorization)))
-				throw new InvalidOperationException("Imported callable has no unique authorized scalar interface.");
+				throw new InvalidOperationException("Imported callable has no unique authorized detached interface.");
 		}
 
 		return result.ToImmutable();
 
-		static bool IsScalarOrVoid(TypeIdentity type)
+		bool SupportsValue(AbiValuePlan value, PackageArtifactAuthorization authorization, bool allowVoid = false)
 		{
-			return type.Equals(TypeSymbol.Void.Identity) || ScalarPrimitiveFacts.IsScalar(type);
+			if (value.OwnershipState is not null || value.PassingMode != AbiPassingMode.Direct)
+				return false;
+
+			var type = value.SemanticType;
+			return ScalarPrimitiveFacts.IsScalar(type.Identity) || allowVoid && type.Identity.Equals(TypeSymbol.Void.Identity)
+				|| type is StructTypeSymbol structure && authorization.MatchesStruct(structure, compilation.PhysicalContracts);
 		}
 	}
 
@@ -471,7 +478,9 @@ internal sealed class MirScalarModulePlan
 		return edge.Receiver is null && edge.Signature is { } signature
 			&& signature.Callable.Equals(edge.Target) && signature.ReturnType.Equals(imported.Abi.Return.SemanticType.Identity)
 			&& signature.ReturnArrayState is null
-			&& signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && parameter.ArrayState is null)
+			&& signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && parameter.ArrayState is null
+				&& HirCopyableCallValue.SupportsDetachedStorage(parameter.Type, graph.StorageShapes))
+			&& (signature.ReturnType.Equals(TypeSymbol.Void.Identity) || HirCopyableCallValue.SupportsDetachedStorage(signature.ReturnType, graph.StorageShapes))
 			&& Enumerable.SequenceEqual(signature.Parameters.Select(parameter => parameter.Type), imported.Abi.Parameters.Select(parameter => parameter.SemanticType.Identity))
 			&& graph.Blocks.SelectMany(block => block.Instructions).OfType<MirInvoke>()
 				.Any(call => ReferenceEquals(call.Selection.Signature, signature) && call.Receiver is null && call.Selection.Receiver is null);

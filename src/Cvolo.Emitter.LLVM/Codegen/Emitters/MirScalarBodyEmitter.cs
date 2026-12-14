@@ -1736,7 +1736,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			if (plan.ImportedTargets.TryGetValue(callable, out var imported))
 			{
 				if (receiver is not null)
-					throw new InvalidOperationException("Imported scalar call has an unexpected receiver.");
+					throw new InvalidOperationException("Imported detached call has an unexpected receiver.");
 
 				var name = imported.Declaration.EmissionName;
 				return Builder.BuildCall2(codegen.FunctionTypes[name], codegen.Globals[name], operands.Select(Value).ToArray(),

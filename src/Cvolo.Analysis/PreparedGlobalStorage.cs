@@ -4,6 +4,8 @@ using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
@@ -64,16 +66,92 @@ public sealed class PreparedGlobalStorage
 
 	/// <summary>
 	/// The foreign declaration is an interface, not a local definition.
-	/// The physical consumer supports scalar and raw-pointer objects.
-	/// Foreign boolean bytes require a dedicated load/store adapter.
+	/// The physical consumer supports native object representations that
+	/// agree with ordinary MIR storage. A top-level foreign boolean uses
+	/// its dedicated byte load/store adapter.
 	/// </summary>
 	internal bool SupportsForeignTransport => IsForeign && !DefinesStorage && ExternalLinkage && !IsConstant
 		&& BoundInitializer is null && Storage.IsForeign && Storage.Type.Equals(Type.Identity)
 		&& Storage.ForeignLinkage is { } linkage && linkage.IsByteBoolean == Type.Identity.Equals(TypeSymbol.Bool.Identity)
 		&& !string.IsNullOrEmpty(_library) && linkage.Library == _library && linkage.Symbol == NativeName
 		&& linkage.CallingConvention == (_callingConvention ?? "C")
-		&& (Cvolo.Analysis.Semantics.ScalarPrimitiveFacts.IsScalar(Type.Identity)
-			|| Type is RawPointerTypeSymbol);
+		&& NativeAbiRepresentability.IsNativeAbiRepresentable(Type, NativeAbiPosition.ForeignGlobalStorage)
+		&& !NativeAbiSemanticSafety.ContainsResourceBearingValue(Type)
+		&& SupportsNativeObject(Type, true);
+
+	/// <summary>
+	/// By-value nested boolean storage is not interchangeable with MIR
+	/// boolean values. Preserve the existing native layout restriction
+	/// instead of using an unchecked aggregate or pointer conversion.
+	/// </summary>
+	private static bool SupportsNativeObject(TypeSymbol type, bool root = false)
+	{
+		if (type.Identity.Equals(TypeSymbol.Bool.Identity))
+			return root;
+
+		if (Cvolo.Analysis.Semantics.ScalarPrimitiveFacts.IsScalar(type.Identity))
+			return true;
+
+		return type switch
+		{
+			RawPointerTypeSymbol => true,
+			DelegateTypeSymbol { IsNative: true } => true,
+			EnumTypeSymbol { HasExplicitStorageType: true } enumeration => SupportsNativeObject(enumeration.StorageType),
+			ArrayTypeSymbol { Size: > 0 } array => SupportsNativeObject(array.ElementType),
+			StructTypeSymbol { IsSequentialLayout: true, HasDestructor: false, IsLayoutComplete: true } structure
+				=> structure.StorageFields.All(field => SupportsNativeObject(field.Type)),
+			UnionTypeSymbol { IsUnsafe: true, IsLayoutComplete: true } union
+				=> union.Fields.All(field => !field.IsVoidVariant && SupportsNativeObject(field.Type)),
+			_ => false
+		};
+	}
+
+	/// <summary>
+	/// The exact by-value storage closure of this foreign declaration.
+	/// Pointer pointees and callable signatures are not embedded fields.
+	/// </summary>
+	internal IEnumerable<TypeIdentity> ForeignObjectTypes()
+	{
+		if (!SupportsForeignTransport)
+			yield break;
+
+		var pending = new Stack<TypeSymbol>();
+		var seen = new HashSet<TypeIdentity>();
+		pending.Push(Type);
+		while (pending.TryPop(out var type))
+		{
+			if (!seen.Add(type.Identity))
+				continue;
+
+			yield return type.Identity;
+			switch (type)
+			{
+				case StructTypeSymbol structure:
+					foreach (var field in structure.StorageFields)
+					{
+						pending.Push(field.Type);
+					}
+
+					break;
+
+				case UnionTypeSymbol union:
+					foreach (var field in union.Fields)
+					{
+						pending.Push(field.Type);
+					}
+
+					break;
+
+				case ArrayTypeSymbol array:
+					pending.Push(array.ElementType);
+					break;
+
+				case EnumTypeSymbol enumeration:
+					pending.Push(enumeration.StorageType);
+					break;
+			}
+		}
+	}
 
 	/// <summary>
 	/// External declarations have no initializer demand in this module.

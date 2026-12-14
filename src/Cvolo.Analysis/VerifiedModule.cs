@@ -114,6 +114,9 @@ public sealed class VerifiedModule
 
 		_preparation.ValidateDefinitionFilter(definedGlobalNames);
 		_preparation.ValidateForEmission();
+		if (_preparation.HasUnauthorizedExternalUnits)
+			throw new InvalidOperationException("Verified module has a changed imported interface.");
+
 		cancellationToken.ThrowIfCancellationRequested();
 		return _preparation;
 	}

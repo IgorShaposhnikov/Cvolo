@@ -2,6 +2,19 @@
 /// Feature: Verified foreign scalar and raw-pointer objects preserve
 /// external linkage and read/write the independently compiled C storage.
 /// </summary>
+[SequentialLayout]
+struct NativePair
+{
+	int X;
+	int Y;
+}
+
+unsafe union NativeNumber
+{
+	long Integer;
+	double Real;
+}
+
 [LibraryImport("native", win: "native.lib", linux: "./libnative.so", mac: "./libnative.dylib")]
 extern "C"
 {
@@ -17,8 +30,18 @@ extern "C"
 	[ImportName("native_flag")]
 	global var bool Flag;
 
+	[ImportName("native_pair")]
+	global var NativePair PairSlot;
+
+	[ImportName("native_values")]
+	global int[2] ValuesSlot;
+
+	[ImportName("native_number")]
+	global NativeNumber NumberSlot;
+
 	void native_bump_version();
 	bool native_read_flag();
+	int native_read_pair_x();
 }
 
 [UnsafeBody]
@@ -48,6 +71,16 @@ int main()
 	Flag = true;
 	if (!native_read_flag())
 		return 7;
+
+	if (PairSlot.X != 30 || PairSlot.Y != 12)
+		return 8;
+
+	PairSlot.X = 20;
+	if (PairSlot.X != 20 || native_read_pair_x() != 20 || ValuesSlot[1] != 12)
+		return 9;
+
+	if (NumberSlot.Integer != (long)37)
+		return 10;
 
 	return 0;
 }

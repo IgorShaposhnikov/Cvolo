@@ -43,8 +43,8 @@ public sealed class PreparedExecutableCompilation
 		Dependencies = dependencies;
 		Coverage = coverage;
 		Target = context.Target;
-		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals);
 		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
+		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals, _callableRevisions.EnumerateAbiPlans());
 		_abiPlans = _callableRevisions.EnumerateAbiPlans()
 			.Concat(PhysicalContracts.NativeAbi.Values.OfType<AbiSignaturePlan>())
 			.Concat(PhysicalContracts.GeneratedAbi.Values.OfType<AbiSignaturePlan>())
@@ -270,7 +270,7 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	internal bool HasExternalUnits => !_externalUnits.IsEmpty;
 
-	internal bool HasUnauthorizedExternalUnits => _externalUnits.Any(unit => !_imports.AuthorizesPlainUnit(unit));
+	internal bool HasUnauthorizedExternalUnits => _externalUnits.Any(unit => !_imports.AuthorizesPlainUnit(unit, PhysicalContracts));
 
 	internal bool TryGetImportedCallableAuthorization(PreparedFunctionSignature signature, AbiSignaturePlan abi, out PackageArtifactAuthorization authorization)
 	{

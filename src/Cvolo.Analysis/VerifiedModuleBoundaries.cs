@@ -59,6 +59,11 @@ internal sealed class VerifiedModuleBoundaries
 					|| plan.Bodies.Any(body => body.Name == signature.EmissionName)))
 					throw new InvalidOperationException("Imported callable requires validated artifact authorization.");
 
+				if (!signature.IsExternalDeclaration && (signature.CallableIdentity is not { } localIdentity
+					|| !plan.ByCallable.TryGetValue(localIdentity, out var local) || local.Name != signature.EmissionName
+					|| runtime.ContainsKey(local.Name)))
+					throw new InvalidOperationException("Local declaration has no exact verified body transport.");
+
 				continue;
 			}
 

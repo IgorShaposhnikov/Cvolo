@@ -1,6 +1,10 @@
 using System.Collections.Immutable;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 
@@ -18,13 +22,38 @@ public sealed record PackageImplementationInput(string PackageId, string Version
 /// Archive-reader-issued interface receipt. No implementation-specific
 /// effect guarantees are carried across the package boundary.
 /// </summary>
-internal sealed class PackageArtifactAuthorization(PackageImplementationInput input, string apiFingerprint, IReadOnlyDictionary<string, string> abiContracts, IEnumerable<string> plainCallableKeys)
+internal sealed class PackageArtifactAuthorization(PackageImplementationInput input, string apiFingerprint, IReadOnlyDictionary<string, string> abiContracts, IEnumerable<string> plainCallableKeys,
+	IReadOnlyDictionary<string, PackageStructInterface> structures)
 {
 	internal PackageImplementationInput Input { get; } = input;
 	internal string ApiFingerprint { get; } = apiFingerprint;
 	internal ImmutableDictionary<string, string> AbiContracts { get; } = abiContracts.ToImmutableDictionary(StringComparer.Ordinal);
 	internal ImmutableHashSet<string> PlainCallableKeys { get; } = plainCallableKeys.ToImmutableHashSet(StringComparer.Ordinal);
+	internal ImmutableDictionary<string, PackageStructInterface> Structures { get; } = structures.ToImmutableDictionary(StringComparer.Ordinal);
+
+	/// <summary>
+	/// Exact nominal producer identity and physical layout are required,
+	/// not merely equal aggregate size and alignment in the ABI descriptor.
+	/// </summary>
+	internal bool MatchesStruct(StructTypeSymbol type, PreparedPhysicalContracts physical)
+	{
+		return type.Identity.DeclarationKey is { Kind: NominalDeclarationKind.Struct } key
+			&& key.Module == new PackageModuleKey(Input.PackageId, Input.Version)
+			&& Structures.TryGetValue(key.QualifiedName, out var contract)
+			&& type.IsLayoutComplete && !type.HasDestructor && type.EmbeddedType is null
+			&& type.StorageFields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type.Identity))
+			&& physical.TryGetStorage(type.Identity, out var receipt) && ReferenceEquals(receipt.Symbol, type)
+			&& receipt.Structure is { } layout && layout.Fingerprint == contract.LayoutFingerprint
+			&& layout.CanonicalIdentity == contract.CanonicalLayoutIdentity;
+	}
 }
+
+/// <summary>
+/// The currently admitted plain struct interface, including the
+/// producer defaultability certificate and complete layout identity.
+/// </summary>
+internal sealed record PackageStructInterface(string ShapeFingerprint, string LayoutFingerprint,
+	string? CanonicalLayoutIdentity, ImportedDefaultCertificate? Defaultability);
 
 public sealed partial class BindingContext
 {
@@ -83,6 +112,7 @@ public sealed partial class BindingContext
 		private readonly ImmutableHashSet<CompilationContext> _layoutUnits;
 		private readonly ImmutableDictionary<string, PackageImplementationInput> _implementations;
 		private readonly ImmutableDictionary<string, PackageArtifactAuthorization> _authorizations;
+		private readonly ImmutableDictionary<string, ImportedDefaultCertificate> _defaultCertificates;
 
 		internal PreparedImportContracts(BindingContext context)
 		{
@@ -93,6 +123,7 @@ public sealed partial class BindingContext
 			AbiContracts = context._importedAbiContracts.ToImmutableDictionary(ReferenceEqualityComparer.Instance);
 			_implementations = context._packageImplementations.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase);
 			_authorizations = context._packageAuthorizations.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase);
+			_defaultCertificates = context.ImportedDefaultCertificates.ToImmutableDictionary(StringComparer.Ordinal);
 			foreach (var input in _implementations.Values)
 			{
 				if (_selected.TryGetValue(input.PackageId, out var producer)
@@ -134,17 +165,59 @@ public sealed partial class BindingContext
 		}
 
 		/// <summary>
-		/// Until all imported declaration families have an exact interface
-		/// receipt, only plain function API units enter strict admission.
+		/// Only interface families with an exact archive-backed receipt may
+		/// enter strict admission, including detached scalar-field structs.
 		/// </summary>
-		internal bool AuthorizesPlainUnit(CompilationUnitSyntax unit)
+		internal bool AuthorizesPlainUnit(CompilationUnitSyntax unit, PreparedPhysicalContracts physical)
 		{
 			if (!TryGetAuthorization(unit, out var authorization))
 				return false;
 
 			var members = unit.NamespaceDeclaration?.Members ?? unit.Members;
-			return members.All(member => member is FunctionDeclarationSyntax declaration && IsPlainCallable(declaration)
-				&& authorization.PlainCallableKeys.Contains(CallableAbiContractKey(unit.NamespaceDeclaration?.Name, declaration)));
+			return members.All(member => member switch
+			{
+				FunctionDeclarationSyntax declaration => IsPlainCallable(declaration)
+					&& authorization.PlainCallableKeys.Contains(CallableAbiContractKey(unit.NamespaceDeclaration?.Name, declaration)),
+				StructDeclarationSyntax declaration => MatchesStructDeclaration(unit, declaration, authorization, physical),
+				_ => false
+			});
+		}
+
+		private bool MatchesStructDeclaration(CompilationUnitSyntax unit, StructDeclarationSyntax declaration,
+			PackageArtifactAuthorization authorization, PreparedPhysicalContracts physical)
+		{
+			if (declaration.GenericParameters.Count != 0 || declaration.EmbeddedType is not null || declaration.IsBuiltin
+				|| declaration.Visibility != Visibility.Public
+				|| declaration.Attributes.Any(attribute => attribute.Arguments.Count != 0 || attribute.Name != "SequentialLayout"))
+				return false;
+
+			var ns = unit.NamespaceDeclaration?.Name;
+			var name = string.IsNullOrEmpty(ns) ? declaration.Name : ns + "." + declaration.Name;
+			if (!authorization.Structures.TryGetValue(name, out var contract)
+				|| contract.ShapeFingerprint != DefaultabilityFingerprint.Struct(declaration.Name, declaration.EmbeddedType,
+					declaration.Fields.Select(field => (field.Type, field.Name, field.Visibility.ToString())),
+					declaration.Attributes.Select(attribute => attribute.Name))
+				|| contract.Defaultability != _defaultCertificates.GetValueOrDefault(name))
+				return false;
+
+			var module = new PackageModuleKey(authorization.Input.PackageId, authorization.Input.Version);
+			var matches = physical.Structures.Where(type => type.Identity.DeclarationKey is { } key
+				&& key.Module == module && key.QualifiedName == name).Take(2).ToArray();
+			if (matches.Length != 1 || !authorization.MatchesStruct(matches[0], physical)
+				|| matches[0].StorageFields.Count != declaration.Fields.Count
+				|| matches[0].IsSequentialLayout != declaration.Attributes.Any(attribute => attribute.Name == "SequentialLayout"))
+				return false;
+
+			for (var index = 0; index < declaration.Fields.Count; index++)
+			{
+				var field = declaration.Fields[index];
+				var selected = matches[0].StorageFields[index];
+				if (selected.Name != field.Name || selected.Visibility != field.Visibility
+					|| !ReferenceEquals(TypeSymbol.FromName(field.Type), selected.Type))
+					return false;
+			}
+
+			return true;
 		}
 
 		private static bool IsPlainCallable(FunctionDeclarationSyntax declaration)
@@ -178,7 +251,7 @@ public sealed partial class BindingContext
 			return Matches(_producers, context._packageProducers) && Matches(_selected, context._selectedProducers)
 				&& Matches(_ownership, context.UnitPackageIds) && _layoutUnits.SetEquals(context._unitsRequiringProducerLayouts)
 				&& Matches(AbiContracts, context._importedAbiContracts) && Matches(_implementations, context._packageImplementations)
-				&& Matches(_authorizations, context._packageAuthorizations);
+				&& Matches(_authorizations, context._packageAuthorizations) && Matches(_defaultCertificates, context.ImportedDefaultCertificates);
 		}
 
 		private static bool Matches<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> expected, IReadOnlyDictionary<TKey, TValue> current) where TKey : notnull
