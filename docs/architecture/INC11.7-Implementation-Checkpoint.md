@@ -422,6 +422,12 @@ At `4f265abab260b351d95a58472a79758308e96af1`, ordinary projections excluded all
 
 The new two-row regression checks the actual lowered array and slice callable, normal iteration scope, break/continue and two terminal release sets. The native trace and allocation-ID oracle covers 20 acquisitions over exhaustion, early return and break. Three compatibility selector cases ensure a complete ordinary plan cannot silently authorize another heap release. Build, native execution and CI remain unrun; structural iterator mapping, non-atomic formation, escaping-body proof and full VerifiedModule cutover remain open.
 
+## S6 structural iterator lifetime projection
+
+At `98d1989a91e58c12e3161c558296a2a7708ff786`, complete ordinary backing plans excluded structural foreach. Retain the exact bound loop occurrence across post-binding reconstruction and capture the hidden iterator's selected HIR local. Admit its independently verified scope only when destruction is represented by MoveNext false, a mapped direct jump or a mapped terminal. Validate the selected callable stamps, type identity and destruction requirement at actual LLVM emission. Existing iterator storage and guarded common-exit cleanup are reused; no extra allocation or separate destructor engine is added. A routed cleanup that would discharge an unmapped hidden owner remains outside this projection. The check does not replace general value-owner LLVM emission with MIR.
+
+The regression checks missing terminal coverage and the exact executable loop contract. Native and allocation-ID oracles cover exhaustion, early return, break and an empty sequence, with 11 heap acquisitions and four hidden iterator destructions. Build, tests and CI are outstanding.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

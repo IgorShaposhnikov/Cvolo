@@ -133,6 +133,12 @@ internal sealed class FunctionCodegenContext
 	internal bool HasCompleteOrdinaryHeapCleanup { get; set; }
 
 	/// <summary>
+	/// The verified hidden storage contract for each structural loop
+	/// in a complete ordinary source plan.
+	/// </summary>
+	internal IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>? StructuralIterators { get; set; }
+
+	/// <summary>
 	/// Selects historical cleanup candidates only for source exits
 	/// without a verified projection. Complete ordinary plans authorize
 	/// no additional heap release here; unresolved escape behavior stays

@@ -58,6 +58,12 @@ public sealed class ForEachStatementSyntax(
 	public string? CurrentFunctionName { get; set; }
 	public string? EnumeratorTypeName { get; set; }
 
+	/// <summary>
+	/// Exact bound occurrence retained when post-binding lowering
+	/// rebuilds a structural iteration container.
+	/// </summary>
+	public ForEachStatementSyntax? ExecutionOrigin { get; init; }
+
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
 		yield return Collection;

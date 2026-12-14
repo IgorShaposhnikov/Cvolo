@@ -451,6 +451,41 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The structural iterator's independently checked lifetime is
+	/// retained on the actual post-binding loop. Removing a mapped
+	/// terminal edge cannot authorize hidden-owner cleanup.
+	/// </summary>
+	[Fact]
+	public void OrdinaryStructuralForeachUsesVerifiedIteratorLifetime()
+	{
+		var (ast, context) = AnalyzeProject("Memory/VerifiedStructuralForeachCleanup.cvl", prepareExecution: true, lowerExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var source = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Run");
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(source));
+		var loop = Assert.Single(input.Body.Operations.OfType<HirForeach>());
+		Assert.True(loop.RequiresIteratorCleanup);
+		var iterator = loop.Iterator!.Value;
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, MirCallEffects.Analyze(context))).Body;
+		var exits = graph.ExitCleanup.Keys.ToHashSet();
+		Assert.True(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, exits));
+		var terminal = Assert.Single(graph.ExitCleanup, pair => pair.Key.Target is null && pair.Value.Any(owner => owner.Local == iterator));
+		exits.Remove(terminal.Key);
+		Assert.False(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, exits));
+
+		var executable = Assert.Single(ast!.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
+			.OfType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(), declaration => declaration.Name == "Run");
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[executable];
+		Assert.True(plan.IsCompleteOrdinaryCleanup);
+		var contract = Assert.Single(plan.StructuralIterators);
+		Assert.NotNull(contract.Key.ExecutionOrigin);
+		Assert.True(contract.Value.RequiresDestruction);
+		Assert.True(contract.Value.MatchesSelection(contract.Key));
+		Assert.Equal(loop.Selection.Enumerator!.GetEnumerator.ReturnType, contract.Value.Type);
+		Assert.Contains(plan.Returns.Values, selection => selection.ReleasedBackings!.Select(owner => owner.Name).SequenceEqual(new[] { "iteration", "root" }));
+		Assert.All(plan.DirectJumpReleases.Values, owners => Assert.Equal("iteration", Assert.Single(owners).Name));
+	}
+
+	/// <summary>
 	/// Heap objects reserve backing storage before initializing fields.
 	/// Heap arrays use the evaluated count, publish uninitialized elements,
 	/// and both backing owners belong to reverse lexical exit cleanup.

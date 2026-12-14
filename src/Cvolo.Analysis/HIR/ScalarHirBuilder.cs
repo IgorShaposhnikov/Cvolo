@@ -52,6 +52,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Dictionary<HirLocalId, VariableDeclarationSyntax> _cleanupDeclarations = [];
 	private readonly Dictionary<HirOperationId, HeapReturnSite> _heapReturnSites = [];
 	private readonly Dictionary<HirOperationId, SyntaxNode> _heapJumpSites = [];
+	private readonly Dictionary<HirOperationId, ForEachStatementSyntax> _structuralIteratorSites = [];
 	private readonly Dictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)> _heapErrorSites = [];
 
 	/// <summary>
@@ -81,6 +82,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		internal ImmutableDictionary<BinaryExpressionSyntax, HirOperationId> DestructorReplacements { get; init; }
 			= ImmutableDictionary<BinaryExpressionSyntax, HirOperationId>.Empty;
 		internal ImmutableDictionary<HirOperationId, SyntaxNode> HeapJumpSites { get; init; } = ImmutableDictionary<HirOperationId, SyntaxNode>.Empty;
+		internal ImmutableDictionary<HirOperationId, ForEachStatementSyntax> StructuralIteratorSites { get; init; }
+			= ImmutableDictionary<HirOperationId, ForEachStatementSyntax>.Empty;
 		internal ImmutableDictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)> HeapErrorSites { get; init; }
 			= ImmutableDictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)>.Empty;
 
@@ -114,6 +117,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			HeapReturnSites = _heapReturnSites.ToImmutableDictionary(),
 			DestructorReplacements = _destructorReplacements.ToImmutableDictionary(ReferenceEqualityComparer.Instance),
 			HeapJumpSites = _heapJumpSites.ToImmutableDictionary(),
+			StructuralIteratorSites = _structuralIteratorSites.ToImmutableDictionary(),
 			HeapErrorSites = _heapErrorSites.ToImmutableDictionary()
 		};
 	}
@@ -2464,11 +2468,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				|| BindTarget(syntax.Body, syntax.Label, true) is not { } body)
 				return null;
 
-			return Add(new HirForeach(NextId(), Origin(syntax), loopScope, plan, collection.Id, item.Id, body)
+			var operation = Add(new HirForeach(NextId(), Origin(syntax), loopScope, plan, collection.Id, item.Id, body)
 			{
 				Iterator = iterator,
 				RequiresIteratorCleanup = requiresCleanup
-			}).Id;
+			});
+			if (iterator.HasValue)
+				_structuralIteratorSites.Add(operation.Id, syntax);
+
+			return operation.Id;
 		}
 		finally
 		{

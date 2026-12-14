@@ -1045,11 +1045,13 @@ public sealed partial class BindingContext
 					implicitTerminal: fallthrough.Terminal) is { } returns
 				&& ProjectVerifiedCleanupBoundaries(publication, graph, declaration, projectedExits: projectedExits) is { } boundaries
 				&& CoversOrdinaryBackingExits(graph.ExitCleanup, projectedExits)
+				&& ProjectOrdinaryIterators(declaration, publication, graph, projectedExits) is { } iterators
 				&& ProjectOrdinaryExecutionReturns(declaration, publication, returns, jumps.Releases, fallthrough.Completions) is { } executableReturns)
 			{
 				result.Add(declaration, new VerifiedHeapCleanupPlan(executableReturns, jumps.Releases, fallthrough.Completions, boundaries)
 				{
 					IsCompleteOrdinaryCleanup = true,
+					StructuralIterators = iterators,
 					HasVerifiedVoidFallthrough = publication.Body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity) ? fallthrough.Terminal.HasValue : null
 				});
 			}
@@ -1086,7 +1088,7 @@ public sealed partial class BindingContext
 	/// lexical heap owners with unique storage names. Action and error
 	/// routes additionally require the exact lowered execution container.
 	/// Indexed foreach retains its source iteration declarations; structural
-	/// iterators still need a separate hidden-owner cleanup mapping.
+	/// iteration additionally maps its checked hidden iterator lifetime.
 	/// </summary>
 	private static bool CanProjectOrdinaryHeapCleanup(ScalarHirBuilder.Publication publication)
 	{
@@ -1095,9 +1097,106 @@ public sealed partial class BindingContext
 			&& (ScalarPrimitiveFacts.IsScalar(body.Signature.ReturnType) || body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
 			&& !body.AllowsUnsafe && body.ConstructorOwner is null && body.DestructorOwner is null
 			&& body.NativeExport is null && body.LambdaOrigin is null && body.ForwardingThunk is null
-			&& !body.Operations.Any(operation => operation is HirForeach { Selection.Enumerator: not null } or HirBlock { IsUnsafe: true })
+			&& !body.Operations.Any(operation => operation is HirBlock { IsUnsafe: true })
 			&& body.Operations.OfType<HirReturn>().All(returned => !returned.HasExactBackingSelection
 				&& returned.TransferredBackings.IsEmpty && publication.HeapReturnSites.ContainsKey(returned.Id));
+	}
+
+	/// <summary>
+	/// Relates structural loops to their bound occurrence and verified
+	/// hidden iterator lifetime. Exhaustion and local break share the
+	/// existing guarded common exit; outward jumps and returns clean
+	/// the iterator in lexical order. Other hidden-owner routes remain
+	/// outside the ordinary source adapter.
+	/// </summary>
+	private static IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>? ProjectOrdinaryIterators(
+		FunctionDeclarationSyntax declaration, ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlySet<MirExitSite> projectedExits)
+	{
+		var expected = new Dictionary<ForEachStatementSyntax, VerifiedStructuralIterator>(ReferenceEqualityComparer.Instance);
+		foreach (var loop in publication.Body.Operations.OfType<HirForeach>().Where(loop => loop.Selection.Enumerator is not null))
+		{
+			if (!publication.StructuralIteratorSites.TryGetValue(loop.Id, out var source)
+				|| loop.Iterator is not { } local || loop.Selection.Enumerator is not { } selection
+				|| !MatchesOrdinaryIteratorExits(graph, loop, local, projectedExits))
+				return null;
+
+			var contract = new VerifiedStructuralIterator(selection.GetEnumerator.ReturnType, loop.RequiresIteratorCleanup,
+				source.GetEnumeratorFunctionName, source.MoveNextFunctionName, source.CurrentFunctionName);
+			if (contract.GetEnumerator is null || contract.MoveNext is null || contract.Current is null
+				|| !expected.TryAdd(source, contract))
+				return null;
+		}
+
+		var result = ImmutableDictionary.CreateBuilder<ForEachStatementSyntax, VerifiedStructuralIterator>(ReferenceEqualityComparer.Instance);
+		var covered = new HashSet<ForEachStatementSyntax>(ReferenceEqualityComparer.Instance);
+		var pending = new Stack<SyntaxNode>();
+		pending.Push(declaration.Body);
+		while (pending.TryPop(out var node))
+		{
+			if (node is LambdaExpressionSyntax)
+				continue;
+
+			if (node is ForEachStatementSyntax { EnumeratorTypeName: not null } loop)
+			{
+				var source = loop.ExecutionOrigin ?? loop;
+				if (!expected.TryGetValue(source, out var contract) || !contract.MatchesSelection(loop)
+					|| !covered.Add(source) || !result.TryAdd(loop, contract))
+					return null;
+			}
+
+			foreach (var child in node.GetChildren())
+			{
+				pending.Push(child);
+			}
+		}
+
+		return covered.Count == expected.Count ? result.ToImmutable() : null;
+	}
+
+	/// <summary>
+	/// Owned iterator destruction occurs on MoveNext false and mapped
+	/// direct jumps or terminal exits. A nonowning iterator has no
+	/// destruction obligation. The graph has already passed verification.
+	/// </summary>
+	internal static bool MatchesOrdinaryIteratorExits(MirBody graph, HirForeach loop, HirLocalId local, IReadOnlySet<MirExitSite> projectedExits)
+	{
+		var scope = graph.Scopes.Single(item => item.Id == loop.LoopScope);
+		if (loop.RequiresIteratorCleanup ? !scope.OwnedCleanup.SequenceEqual(new[] { local }) : !scope.OwnedCleanup.IsEmpty)
+			return false;
+
+		var exhaustion = 0;
+		foreach (var (site, obligations) in graph.ExitCleanup)
+		{
+			var owners = obligations.Where(owner => owner.Local == local).ToArray();
+			if (owners.Length == 0)
+				continue;
+
+			if (!loop.RequiresIteratorCleanup || owners.Length != 1 || !owners[0].DestroysValue || owners[0].ReleasesBacking)
+				return false;
+
+			var block = graph.Blocks[site.Source.Ordinal];
+			if (block.Terminator is MirBranch branch && site.Target == branch.WhenFalse.Target
+				&& branch.WhenFalse.ExitedScopes.Contains(loop.LoopScope)
+				&& graph.Blocks[branch.Condition.Block.Ordinal].Instructions[branch.Condition.Ordinal] is MirIteratorInvoke
+					{ Phase: MirIteratorPhase.MoveNext } invoke && invoke.Iterator == local)
+			{
+				exhaustion++;
+				continue;
+			}
+
+			if (!projectedExits.Contains(site))
+				return false;
+
+			if (block.Terminator is MirReturn returned && returned.ExitedScopes.Contains(loop.LoopScope))
+				continue;
+
+			if (block.Terminator is MirGoto { SourceJump: not null } jump && jump.Edge.ExitedScopes.Contains(loop.LoopScope))
+				continue;
+
+			return false;
+		}
+
+		return exhaustion == (loop.RequiresIteratorCleanup ? 1 : 0);
 	}
 
 	/// <summary>

@@ -109,6 +109,13 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 	public bool IsCompleteOrdinaryCleanup { get; init; }
 
 	/// <summary>
+	/// Checked hidden iterator storage at the exact executable loop sites.
+	/// Ordinary source cleanup must agree with these selected contracts.
+	/// </summary>
+	public IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator> StructuralIterators { get; init; }
+		= new Dictionary<ForEachStatementSyntax, VerifiedStructuralIterator>(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// For a verified ordinary void body, indicates whether its root
 	/// scope has a reachable implicit terminal. Null denotes plans
 	/// without an implicit-void completion contract.
@@ -146,6 +153,24 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 	/// Intermediate cleanup boundaries have separate obligations.
 	/// </summary>
 	public IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? PartialDirectJumpUnresolved { get; init; }
+}
+
+/// <summary>
+/// Selected structural iterator lifetime and callable identities for
+/// the bounded ordinary source adapter. No additional heap backing
+/// is inferred for the hidden iterator value.
+/// </summary>
+public sealed record VerifiedStructuralIterator(TypeIdentity Type, bool RequiresDestruction,
+	string? GetEnumerator, string? MoveNext, string? Current)
+{
+	/// <summary>
+	/// Checks the selected callable stamps preserved by executable lowering.
+	/// </summary>
+	public bool MatchesSelection(ForEachStatementSyntax loop)
+	{
+		return GetEnumerator == loop.GetEnumeratorFunctionName && MoveNext == loop.MoveNextFunctionName
+			&& Current == loop.CurrentFunctionName;
+	}
 }
 
 /// <summary>

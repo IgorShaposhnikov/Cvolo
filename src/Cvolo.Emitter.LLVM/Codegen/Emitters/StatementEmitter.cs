@@ -1525,6 +1525,13 @@ internal sealed class StatementEmitter(
 			return;
 		}
 
+		var requiresDestruction = cleanup.TypeRequiresDestruction(enumeratorType);
+		if (Function.HasCompleteOrdinaryHeapCleanup
+			&& (Function.StructuralIterators?.GetValueOrDefault(fe) is not { } contract
+				|| !contract.MatchesSelection(fe) || !contract.Type.Equals(enumeratorType.Identity)
+				|| contract.RequiresDestruction != requiresDestruction))
+			throw new InvalidOperationException("Structural iterator does not match its verified cleanup contract.");
+
 		var enumeratorLlvmType = codegen.Types.Lower(enumeratorType);
 
 		var getEnumeratorName = fe.GetEnumeratorFunctionName;
@@ -1546,7 +1553,7 @@ internal sealed class StatementEmitter(
 		// Register the hidden owner in the same lexical cleanup domain as
 		// source locals, so returns and jumps past this loop discharge it.
 		var iteratorScope = new List<string>();
-		if (cleanup.TypeRequiresDestruction(enumeratorType))
+		if (requiresDestruction)
 		{
 			var iteratorName = $"<foreach.iterator.{Function.Locals.Count}>";
 			Function.Locals.Add(iteratorName, enumeratorAlloca);
