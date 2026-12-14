@@ -452,6 +452,75 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// The direct array ABI remains one bit per complete element even
+	/// when an extracted element has its own recursive field state.
+	/// The native trace distinguishes old-slot cleanup, partial transfer
+	/// and reverse array / forward struct destruction order.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleTransfersCompositeArrayElements(string optimization)
+	{
+		const string fixture = "MirEmission/CompositeArrayOwnerTransport.cvl";
+		using var generator = new CodeGenerator("verified-composite-array", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+		var forward = Assert.Single(module.Plan.Bodies, body => body.Graph.Signature.ReturnArrayState is not null
+			&& body.Graph.Signature.Parameters.Any(parameter => parameter.ArrayState is not null));
+		Assert.Equal(3, forward.Abi.Return.OwnershipState!.Extent);
+		Assert.Equal(forward.Abi.Return.OwnershipState, Assert.Single(forward.Abi.Parameters).OwnershipState);
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_moved_whole_element", ir);
+		Assert.Contains("mir_owner_slot", ir);
+		Assert.Contains("mir_drop_array_check", ir);
+		Assert.Contains("mir_drop_field", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-composite-array-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+			Assert.Equal(0, Execute(Emit(fixture, false), directory.FullName, "source", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Mixed detached metadata and opaque tagged fields use the same
+	/// declaration-order state on both paths. A tagged array payload
+	/// and a custom destructor child array retain whole-live cleanup.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/MixedCompositeOwnerTransport.cvl", "-O0", "mir_field_state")]
+	[InlineData("MirEmission/MixedCompositeOwnerTransport.cvl", "-O3", "mir_field_state")]
+	[InlineData("MirEmission/WholeTaggedArrayPayload.cvl", "-O0", "mir_drop_array_check")]
+	[InlineData("MirEmission/WholeTaggedArrayPayload.cvl", "-O3", "mir_drop_array_check")]
+	[InlineData("MirEmission/WholeDestructorArrayChild.cvl", "-O0", "mir_drop_array_check")]
+	[InlineData("MirEmission/WholeDestructorArrayChild.cvl", "-O3", "mir_drop_array_check")]
+	public void VerifiedModuleRealizesMixedAndNestedWholeOwners(string fixture, string optimization, string operation)
+	{
+		using var generator = new CodeGenerator("verified-nested-whole-owner", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator);
+		var ir = generator.Emit(executable.GetVerifiedModule(), file);
+		Assert.Contains(operation, ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-nested-whole-owner-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+			Assert.Equal(0, Execute(Emit(fixture, false), directory.FullName, "source", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// P02 requires the parent destructor followed by the remaining
 	/// verified children in declaration order, exactly once.
 	/// </summary>

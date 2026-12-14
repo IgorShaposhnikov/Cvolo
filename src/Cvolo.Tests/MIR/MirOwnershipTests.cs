@@ -1207,6 +1207,121 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The mixed finite struct plan is identical before and after HIR
+	/// freezing. Detached metadata does not occupy a lifetime bit;
+	/// the tagged value is one opaque child, not one bit per variant.
+	/// </summary>
+	[Fact]
+	public void MixedOwnerPlanRetainsExactBindingAndFrozenSlots()
+	{
+		var (_, context) = AnalyzeProject("MirEmission/MixedCompositeOwnerTransport.cvl", true);
+		var (_, graph) = Lower(context, "main");
+		var owner = Assert.Single(context.StructTypes.Values, type => type.Name == "Envelope");
+		var plan = OwnershipStructStatePlan.Create(owner.Identity, graph.StorageShapes);
+		Assert.Equal(new[] { 1, 2 }, plan.Select(slot => slot.FieldOrdinal));
+		Assert.All(plan, slot => Assert.Equal(-1, slot.Parent));
+		Assert.Equal(2, OwnershipStructStatePlan.GetFieldStateCount(owner, context));
+		Assert.Equal(new[] { "owner.Selected", "owner.Extra" }, OwnershipStructStatePlan.GetFieldStatePaths(owner, context, "owner"));
+		Assert.IsType<HirUnionShape>(graph.StorageShapes[plan[0].Type]);
+	}
+
+	/// <summary>
+	/// An exhaustive array payload can erase its own direct ABI mask.
+	/// Test sparse defaults against explicit concrete slot enumeration,
+	/// including malformed abstract states and very large extents.
+	/// </summary>
+	[Theory]
+	[InlineData(1)]
+	[InlineData(2)]
+	[InlineData(4)]
+	public void CompleteArrayPayloadRequiresEveryLogicalSlot(int extent)
+	{
+		foreach (var baseline in Enum.GetValues<MirArrayStateFlow.Availability>())
+		{
+			for (var bits = 0; bits < (1 << extent); bits++)
+			{
+				var mask = MirArrayStateFlow.Mask.Unknown with { Default = baseline };
+				var expected = true;
+				for (var slot = 0; slot < extent; slot++)
+				{
+					var available = (bits & (1 << slot)) != 0;
+					mask = mask.Set(slot, available ? MirArrayStateFlow.Availability.Live : MirArrayStateFlow.Availability.Unavailable);
+					expected &= available;
+				}
+
+				Assert.Equal(expected, MirArrayStateFlow.IsFullyLive(mask, extent));
+				Assert.False(MirArrayStateFlow.IsFullyLive(mask with { RootConditionallyMoved = true }, extent));
+			}
+		}
+
+		Assert.False(MirArrayStateFlow.IsFullyLive(MirArrayStateFlow.Mask.Unknown, extent));
+		Assert.False(MirArrayStateFlow.IsFullyLive(MirArrayStateFlow.Mask.Live.Set(extent, MirArrayStateFlow.Availability.Unavailable), extent));
+		Assert.True(MirArrayStateFlow.IsFullyLive(MirArrayStateFlow.Mask.Live, int.MaxValue));
+	}
+
+	/// <summary>
+	/// The actual aggregate formation transfer must reject a partial
+	/// independent child before a one-bit outer slot hides its state.
+	/// Exercise the same typed instruction for complete, unavailable,
+	/// unknown and conditionally transferred alternatives.
+	/// </summary>
+	[Theory]
+	[InlineData("complete", true)]
+	[InlineData("hole", false)]
+	[InlineData("unknown", false)]
+	[InlineData("moved", false)]
+	public void ArrayElementFormationRequiresCompleteCompositeState(string scenario, bool expected)
+	{
+		var (_, context) = AnalyzeProject("MirEmission/CompositeArrayOwnerTransport.cvl", true);
+		var (_, graph) = Lower(context, "Make");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirArrayValue>().Any());
+		var formation = Assert.Single(block.Instructions.OfType<MirArrayValue>());
+		var ordinal = block.Instructions.IndexOf(formation);
+		var mask = scenario switch
+		{
+			"complete" => MirArrayStateFlow.Mask.Live,
+			"hole" => MirArrayStateFlow.Mask.Live.Set(0, MirArrayStateFlow.Availability.Unavailable),
+			"moved" => MirArrayStateFlow.Mask.Live with { RootConditionallyMoved = true },
+			_ => MirArrayStateFlow.Mask.Unknown
+		};
+		var values = formation.Elements.ToImmutableDictionary(value => value, _ => MirArrayStateFlow.Mask.Live)
+			.SetItem(formation.Elements[1], mask);
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		var state = MirArrayStateFlow.Snapshot.Empty with { Values = values };
+		Assert.Equal(expected, flow.Apply(block, ordinal, formation.Elements, ref state, true));
+		if (expected)
+		{
+			var formed = state.Values[new MirValueId(block.Id, ordinal)];
+			Assert.True(MirArrayStateFlow.IsFullyLive(formed, formation.Elements.Length));
+			Assert.All(formation.Elements, operand => Assert.False(state.Values.ContainsKey(operand)));
+		}
+	}
+
+	/// <summary>
+	/// An active union array payload does not have a separate partial
+	/// array ABI. Even when its outer union is live, a missing inner
+	/// slot must reject formation rather than invent an all-live array.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void TaggedArrayPayloadRejectsLostInnerState(bool complete)
+	{
+		var (_, context) = AnalyzeProject("MirEmission/WholeTaggedArrayPayload.cvl", true);
+		var (_, graph) = Lower(context, "main");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirTaggedValue>()
+			.Any(tagged => tagged.Payload is { } payload && Value(graph, payload) is MirArrayValue));
+		var tagged = Assert.Single(block.Instructions.OfType<MirTaggedValue>(), candidate =>
+			candidate.Payload is { } payload && Value(graph, payload) is MirArrayValue);
+		var value = tagged.Payload!.Value;
+		var mask = complete ? MirArrayStateFlow.Mask.Live
+			: MirArrayStateFlow.Mask.Live.Set(0, MirArrayStateFlow.Availability.Unavailable);
+		var state = MirArrayStateFlow.Snapshot.Empty with { Values = MirArrayStateFlow.Snapshot.Empty.Values.Add(value, mask) };
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		Assert.Equal(complete, flow.Apply(block, block.Instructions.IndexOf(tagged), [value], ref state, true));
+	}
+
+	/// <summary>
 	/// A second move from the old root cannot consume a different
 	/// resource identity after the whole owner has been transferred.
 	/// </summary>

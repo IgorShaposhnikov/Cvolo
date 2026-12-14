@@ -234,7 +234,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		foreach (var field in structure.Fields)
 		{
-			if (!IsScalar(field.Type) && !CaptureOwnedStorage(field.Type, allowBeforeOwnership: true))
+			if (!CaptureOwnerMember(field.Type, allowBeforeOwnership: true))
 				return false;
 		}
 
@@ -270,13 +270,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			var destructor = context.Destructors.GetValueOrDefault(type.Identity);
 			if (structure.HasDestructor && destructor is null
-				|| destructor is not null && structure.Fields.Any(field => !IsScalar(field.Type))
+				|| destructor is not null && structure.Fields.Any(field => OwnershipTypeFacts.NeedsDestruction(field.Type, context))
 					&& !context.HasAutomaticDestructorChildren(destructor))
 				return false;
 
 			foreach (var field in structure.Fields)
 			{
-				if (field.IsCycleCut || !IsScalar(field.Type) && !CaptureOwnedStorage(field.Type, allowBeforeOwnership))
+				if (field.IsCycleCut || !CaptureOwnerMember(field.Type, allowBeforeOwnership))
 					return false;
 			}
 
@@ -292,6 +292,19 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			_activeShapes.Remove(type.Identity);
 		}
+	}
+
+	/// <summary>
+	/// Detached fields contribute no owner state. The same frozen
+	/// detached-storage predicate is used by final physical admission;
+	/// pointer-bearing non-owning fields are not implicitly detached.
+	/// </summary>
+	private bool CaptureOwnerMember(TypeSymbol type, bool allowBeforeOwnership)
+	{
+		if (OwnershipTypeFacts.NeedsDestruction(type, context))
+			return CaptureOwnedStorage(type, allowBeforeOwnership);
+
+		return CaptureOptionPayload(type) && HirCopyableCallValue.SupportsDetachedStorage(type.Identity, _shapes);
 	}
 
 	/// <summary>
@@ -2651,7 +2664,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var elements = ImmutableArray.CreateBuilder<HirOperationId>();
 		foreach (var expression in syntax.Elements)
 		{
-			if (BindValue(expression) is not { } value || !value.Type.Equals(shape.Element))
+			if (BindAggregateOperand(expression, shape.Element) is not { } value)
 				return null;
 
 			elements.Add(value.Id);
@@ -3619,14 +3632,27 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		for (var index = 0; index < syntax.Initializers.Count; index++)
 		{
 			var ordinal = selected.Ordinals[index];
-			if (ordinal < 0 || ordinal >= shape.Fields.Length || BindValue(syntax.Initializers[index].Expression) is not { } value
-				|| !value.Type.Equals(shape.Fields[ordinal].Type))
+			if (ordinal < 0 || ordinal >= shape.Fields.Length
+				|| BindAggregateOperand(syntax.Initializers[index].Expression, shape.Fields[ordinal].Type) is not { } value)
 				return null;
 
 			fields.Add(new HirFieldInitializer(ordinal, value.Id));
 		}
 
 		return Add(new HirStructValue(NextId(), Origin(syntax), type, fields.ToImmutable()));
+	}
+
+	/// <summary>
+	/// Inline array literals use the exact field or variant type already
+	/// selected by binding. The ordinary operand evaluation order remains
+	/// unchanged and no array state is inferred from payload bytes.
+	/// </summary>
+	private HirValue? BindAggregateOperand(ExpressionSyntax expression, TypeIdentity type)
+	{
+		var value = expression is ArrayInitializationExpressionSyntax array
+			&& _shapes.GetValueOrDefault(type) is HirArrayShape shape
+			? BindArrayInitializer(array, shape) : BindValue(expression);
+		return value is not null && value.Type.Equals(type) ? value : null;
 	}
 
 	/// <summary>
@@ -4047,7 +4073,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			if (variant.Payload.Equals(TypeSymbol.Void.Identity) && initializer.Expression is VoidLiteralExpressionSyntax)
 				return Add(new HirResultValue(NextId(), Origin(syntax), result.Type, selected.Ordinal, null));
 
-			if (BindValue(initializer.Expression) is not { } resultPayload || !resultPayload.Type.Equals(variant.Payload))
+			if (BindAggregateOperand(initializer.Expression, variant.Payload) is not { } resultPayload)
 				return null;
 
 			return Add(new HirResultValue(NextId(), Origin(syntax), result.Type, selected.Ordinal, resultPayload.Id));
@@ -4063,7 +4089,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return initializer.Expression is VoidLiteralExpressionSyntax
 					? Add(new HirUnionValue(NextId(), Origin(syntax), union.Type, selected.Ordinal, null)) : null;
 
-			if (BindValue(initializer.Expression) is not { } unionPayload || !unionPayload.Type.Equals(variant.Type))
+			if (BindAggregateOperand(initializer.Expression, variant.Type) is not { } unionPayload)
 				return null;
 
 			return Add(new HirUnionValue(NextId(), Origin(syntax), union.Type, selected.Ordinal, unionPayload.Id));
@@ -4079,7 +4105,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		var payload = shape.IsNpo && initializer.Expression is BorrowExpressionSyntax borrow
-			? BindBorrow(borrow, shape.Payload) : BindValue(initializer.Expression);
+			? BindBorrow(borrow, shape.Payload) : BindAggregateOperand(initializer.Expression, shape.Payload);
 		if (payload is null || !payload.Type.Equals(shape.Payload))
 			return null;
 

@@ -948,7 +948,7 @@ internal static class HirVerifier
 					{
 						if (field.FieldOrdinal < 0 || field.FieldOrdinal >= shape.Fields.Length || !initialized.Add(field.FieldOrdinal)
 							|| Operand(field.Value) is not { } fieldValue || !fieldValue.Type.Equals(shape.Fields[field.FieldOrdinal].Type)
-							|| IsOwned(body, fieldValue.Type) && fieldValue is not (HirStructValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue)
+							|| IsOwned(body, fieldValue.Type) && fieldValue is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue)
 							|| field.Value.Ordinal <= previous)
 							return false;
 

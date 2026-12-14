@@ -230,6 +230,10 @@ At `412093a9319728e96a04e2b2c336411be6d9673d`, verified publication still delega
 
 The INC 11.7 successor preserves the existing field-state mask during verified LLVM local moves, nested formation, phi transport and cleanup suspension. A whole-value boundary without a struct field-state ABI must not promote a tracked partial struct to full availability. Native expected-order and managed boundary regressions are added; no new public layout or partial struct ABI. This closes a specific physical mismatch, not all composite ownership or full operation admission. Build/tests not run.
 
+### Recursive composite owner transport
+
+The INC 11.7 successor uses matching symbol/HIR field inventories for mixed finite structures and complete-element array admission. LLVM distinguishes a direct array element's single availability bit from recursive local field state, and realizes complete nested array cleanup under existing whole-live destructor/variant authority. Mask-erasing boundaries reject partial or unknown child states. The compiler-private direct array ABI and public/native object layout are unchanged. Independent nested array fields, conditional nested/ref/delegate/package transports, full operation inventory and production retirement remain blocked. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

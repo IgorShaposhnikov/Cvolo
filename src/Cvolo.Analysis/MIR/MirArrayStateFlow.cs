@@ -276,9 +276,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		// The existing callable and whole-element/tagged transport does
 		// not carry independent struct field masks. Do not silently promote
 		// a partially available struct at any of these boundaries.
-		if (validate && instruction is (MirInvoke or MirOptionalInvoke or MirDelegateInvoke or MirNativeInvoke
-			or MirConstruct or MirConstructInto or MirArrayValue or MirTaggedValue or MirResultValue)
-			&& consumed.Any(operand => !CanTransportWholeStruct(operand, values)))
+		if (validate && !VerifyWholePayloadBoundary(instruction, consumed, values))
 			return false;
 
 		switch (instruction)
@@ -345,6 +343,10 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 					values = values.SetItem(id, staged);
 				}
+				else if (IsWholeOwner(move.Type))
+				{
+					values = values.SetItem(id, Mask.Live);
+				}
 
 				for (var index = field.Slot; index < field.End; index++)
 				{
@@ -384,11 +386,16 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				else
 				{
 					if (validate && (mask.RootMayBeMoved || !move.RuntimeSelected
-						&& source.Index is { } fixedSlot && mask.At(fixedSlot) == Availability.Unavailable))
+						&& source.Index is { } fixedSlot && (mask.At(fixedSlot) == Availability.Unavailable
+							|| (HasFieldState(move.Type) || IsArray(move.Type)) && mask.At(fixedSlot) != Availability.Live)))
 						return false;
 
 					var updated = source.Index is { } slot ? mask.Set(slot, Availability.Unavailable) : mask.WeakSet(Availability.Unavailable);
 					locals = locals.SetItem(source.Local, updated);
+					// Every stored element entered through a complete-value
+					// boundary. A successful extraction recovers full child state.
+					if (TracksState(move.Type))
+						values = values.SetItem(id, Mask.Live);
 				}
 
 				break;
@@ -570,6 +577,17 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 			}
 
+			case MirConstructInto construct when DirectArray(construct.Destination) is { Whole: false } destination:
+			{
+				var mask = locals.GetValueOrDefault(destination.Local, Mask.Unknown);
+				if (validate && mask.RootMayBeMoved)
+					return false;
+
+				locals = locals.SetItem(destination.Local, destination.Index is { } slot
+					? mask.Set(slot, Availability.Live) : mask.WeakSet(Availability.Live));
+				break;
+			}
+
 			case MirInstallReplacement install when DirectArray(install.Destination) is { } destination:
 			{
 				if (destination.Whole)
@@ -647,7 +665,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				values = values.SetItem(id, Mask.Live);
 				break;
 
-			case MirValueInstruction value when HasFieldState(value.Type)
+			case MirValueInstruction value when (HasFieldState(value.Type) || IsArray(value.Type))
 				&& value is (MirInvoke or MirOptionalInvoke or MirConstruct or MirOptionPayload or MirResultPayload):
 				// These boundaries carry only a complete struct value, not a
 				// field mask. Their producer must satisfy the same contract.
@@ -1039,12 +1057,72 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	/// </summary>
 	internal bool CanTransportWholeStruct(MirValueId value, IReadOnlyDictionary<MirValueId, Mask> values)
 	{
-		if (Instruction(value) is not MirValueInstruction instruction || !HasFieldState(instruction.Type))
+		if (Instruction(value) is not MirValueInstruction instruction)
+			return false;
+
+		if (body.StorageShapes.GetValueOrDefault(instruction.Type) is not HirStructShape { Destructor: null }
+			|| !MirTypeContracts.IsOwned(instruction.Type, body.StorageShapes))
 			return true;
+
+		if (!HasFieldState(instruction.Type))
+			return false;
 
 		var mask = values.GetValueOrDefault(value, Mask.Unknown);
 		return !mask.RootMayBeMoved && Enumerable.Range(0, _fieldPlans[instruction.Type].Length)
 			.All(slot => mask.At(slot) == Availability.Live);
+	}
+
+	/// <summary>
+	/// A boundary carrying only a complete payload must prove every
+	/// independently transported child live. Direct array parameters
+	/// and returns keep their own ABI mask and do not use this erasure.
+	/// </summary>
+	internal bool CanTransportCompletePayload(MirValueId value, IReadOnlyDictionary<MirValueId, Mask> values)
+	{
+		if (!CanTransportWholeStruct(value, values))
+			return false;
+
+		if (Instruction(value) is not MirValueInstruction instruction || !IsArray(instruction.Type))
+			return true;
+
+		var array = (HirArrayShape)body.StorageShapes[instruction.Type];
+		var mask = values.GetValueOrDefault(value, Mask.Unknown);
+		return !mask.RootMayBeMoved && IsFullyLive(mask, array.Extent);
+	}
+
+	/// <summary>
+	/// Check the sparse mask without walking an arbitrarily large extent.
+	/// Out-of-domain entries cannot stand in for an unrepresented slot.
+	/// </summary>
+	internal static bool IsFullyLive(Mask mask, int extent)
+	{
+		if (extent <= 0 || mask.RootMayBeMoved
+			|| mask.Slots.Any(pair => pair.Key < 0 || pair.Key >= extent || pair.Value != Availability.Live))
+			return false;
+
+		return mask.Default == Availability.Live || mask.Slots.Count == extent;
+	}
+
+	private bool VerifyWholePayloadBoundary(MirInstruction instruction, IReadOnlyList<MirValueId> consumed,
+		IReadOnlyDictionary<MirValueId, Mask> values)
+	{
+		// An opaque destructor, array element or tagged payload cannot
+		// contain a hidden partial owner. The existing independent field
+		// transport of a destructor-free struct remains separate.
+		if (instruction is MirArrayValue or MirTaggedValue or MirResultValue
+			|| instruction is MirStructValue structure && body.StorageShapes.GetValueOrDefault(structure.Type) is HirStructShape { Destructor: not null })
+			return consumed.All(operand => CanTransportCompletePayload(operand, values));
+
+		if (instruction is MirBeginReplacement begin && DirectArray(begin.Destination) is { Whole: false })
+			return CanTransportCompletePayload(begin.Staged, values);
+
+		if (instruction is MirInstallReplacement install && DirectArray(install.Destination) is { Whole: false })
+			return CanTransportCompletePayload(install.Staged, values);
+
+		if (instruction is MirInvoke or MirOptionalInvoke or MirDelegateInvoke or MirNativeInvoke or MirConstruct or MirConstructInto)
+			return consumed.All(operand => CanTransportWholeStruct(operand, values));
+
+		return true;
 	}
 
 	private bool HasFieldState(TypeIdentity type)

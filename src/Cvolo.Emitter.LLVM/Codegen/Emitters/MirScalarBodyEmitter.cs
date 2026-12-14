@@ -508,8 +508,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 					case MirConstructInto construct:
 						EmitInternalCall(construct.Selection.Signature.Callable, places[construct.Destination], construct.Arguments);
-						Builder.BuildStore(FullState(((MirPlaceInstruction)graph.Blocks[construct.Destination.Block.Ordinal].Instructions[construct.Destination.Ordinal]).Type),
-							placeStates[construct.Destination]);
+						var constructedType = ((MirPlaceInstruction)graph.Blocks[construct.Destination.Block.Ordinal].Instructions[construct.Destination.Ordinal]).Type;
+						Builder.BuildStore(IsWholeElementPlace(construct.Destination) ? Live() : FullState(constructedType), placeStates[construct.Destination]);
 						break;
 
 					case MirRawDereference raw:
@@ -543,7 +543,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						var fieldPlace = new MirPlaceId(block.Id, ordinal);
 						places.Add(fieldPlace, projection);
 						if (IsOwner(field.Type) && graph.StorageShapes[receiver.Type] is HirStructShape { Destructor: null }
-							&& placeStates.TryGetValue(field.Receiver, out var receiverState))
+							&& !IsWholeElementPlace(field.Receiver) && placeStates.TryGetValue(field.Receiver, out var receiverState))
 							placeStates.Add(fieldPlace, FieldState(receiver.Type, receiverState, field.FieldOrdinal));
 
 						break;
@@ -561,8 +561,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 							[LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), subscript], "mir_element");
 						var indexedPlace = new MirPlaceId(block.Id, ordinal);
 						places.Add(indexedPlace, element);
-						if (IsOwner(index.Type))
-							placeStates.Add(indexedPlace, SlotState(array.Type, placeStates[index.Receiver], subscript));
+						if (IsOwner(index.Type) && array is MirLocalAddress && placeStates.TryGetValue(index.Receiver, out var arrayState))
+							placeStates.Add(indexedPlace, SlotState(array.Type, arrayState, subscript));
 
 						break;
 
@@ -576,6 +576,21 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					case MirStageMove move:
 						var sourceState = placeStates[move.Source];
 						var sourceAddress = places[move.Source];
+						if (IsWholeElementPlace(move.Source))
+						{
+							// The direct array ABI stores one bit per complete
+							// element, not the child's recursive state type.
+							// The verified selection grants whole-live authority.
+							var name = CarriesIndependentState(move.Type) ? "mir_moved_whole_element"
+								: capturedMoves.Contains(id) ? "mir_defer_moved_payload" : "mir_moved_payload";
+							values.Add(id, Builder.BuildLoad2(Lower(move.Type), sourceAddress, name));
+							if (CarriesIndependentState(move.Type) || capturedMoves.Contains(id))
+								valueStates.Add(id, FullState(move.Type));
+
+							Builder.BuildStore(LLVMValueRef.CreateConstNull(LLVMTypeRef.Int1), sourceState);
+							break;
+						}
+
 						if (ArrayState(move.Type) is { } movedArray)
 						{
 							valueStates.Add(id, Builder.BuildLoad2(StateType(move.Type), sourceState, "mir_moved_state"));
@@ -610,7 +625,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 					case MirInstallReplacement install:
 						Builder.BuildStore(Value(install.Staged), places[install.Destination]);
-						Builder.BuildStore(TransferredState(install.Staged), placeStates[install.Destination]);
+						Builder.BuildStore(IsWholeElementPlace(install.Destination) ? Live() : TransferredState(install.Staged), placeStates[install.Destination]);
 						break;
 
 					case MirPublishReplacement:
@@ -654,7 +669,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 									valueStates.Add(id, Builder.BuildLoad2(StateType(value.Type), stagedStates[cleanup.Invocation]));
 									break;
 
-								case MirArrayValue:
+								case MirArrayValue or MirOptionPayload or MirResultPayload:
 									valueStates.Add(id, FullArrayState(value.Type));
 									break;
 
@@ -1113,6 +1128,17 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			return valueStates.TryGetValue(value, out var state) ? state : FullState(type);
 		}
 
+		/// <summary>
+		/// State at an immediate direct array element is always the
+		/// element-availability bit, even for a recursively owned type.
+		/// Nested projections do not inherit a fabricated child mask.
+		/// </summary>
+		bool IsWholeElementPlace(MirPlaceId place)
+		{
+			return graph.Blocks[place.Block.Ordinal].Instructions[place.Ordinal] is MirIndexAddress index
+				&& graph.Blocks[index.Receiver.Block.Ordinal].Instructions[index.Receiver.Ordinal] is MirLocalAddress;
+		}
+
 		LLVMValueRef SlotState(TypeIdentity array, LLVMValueRef state, LLVMValueRef index)
 		{
 			return Builder.BuildGEP2(StateType(array), state, [zero, index], "mir_owner_slot");
@@ -1179,7 +1205,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					(address, state) = discardedOwners[root.Step.Type];
 				}
 
-				DropOwner(root.Step.Type, address, state);
+				if (root.Place is { } selected && IsWholeElementPlace(selected))
+					GuardOwner(state, () => DropWhole(root.Step.Type, address));
+				else
+					DropOwner(root.Step.Type, address, state);
+
 				index += graph.DropRecipes[root.Step.Type].Length;
 			}
 		}
@@ -1234,6 +1264,14 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		void DropWhole(TypeIdentity type, LLVMValueRef address)
 		{
 			var recipe = graph.DropRecipes[type];
+			if (ArrayState(type) is { } array)
+			{
+				// The enclosing owner already proved this complete array
+				// live. No independent state ABI is present in its payload.
+				DropArraySlots(array, address, null);
+				return;
+			}
+
 			var tagged = graph.StorageShapes[type] is HirOptionShape or HirResultShape or HirUnionShape;
 			var tag = tagged ? Builder.BuildLoad2(LLVMTypeRef.Int8, codegen.GetUnionTagPointer(Lower(type), address, "mir_drop_tag_address")) : default;
 			foreach (var step in recipe.Where(step => step.Parent == 0))
@@ -1330,6 +1368,16 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		/// </summary>
 		void DropArray(OwnershipArrayStatePlan array, LLVMValueRef address, LLVMValueRef state)
 		{
+			DropArraySlots(array, address, state);
+		}
+
+		/// <summary>
+		/// One reverse logical loop realizes both the direct array mask
+		/// and a complete nested payload. A null mask is permitted only
+		/// by the whole-owner recipe, never by an unknown direct array.
+		/// </summary>
+		void DropArraySlots(OwnershipArrayStatePlan array, LLVMValueRef address, LLVMValueRef? state)
+		{
 			var entry = Builder.InsertBlock;
 			var check = function.AppendBasicBlock("mir_drop_array_check");
 			var body = function.AppendBasicBlock("mir_drop_array_slot");
@@ -1342,7 +1390,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.PositionAtEnd(body);
 			var index = Builder.BuildSub(remaining, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1));
 			var element = Builder.BuildGEP2(Lower(array.Type), address, [zero, index], "mir_drop_element");
-			GuardOwner(SlotState(array.Type, state, index), () => DropWhole(array.Element, element));
+			if (state is { } mask)
+				GuardOwner(SlotState(array.Type, mask, index), () => DropWhole(array.Element, element));
+			else
+				DropWhole(array.Element, element);
 			var repeat = Builder.InsertBlock;
 			Builder.BuildBr(check);
 			remaining.AddIncoming([index], [repeat], 1);
