@@ -464,6 +464,12 @@ Specification revision `fa8d6ebf76078abfeb946721a6f313bf090f6f2e`, implementatio
 
 Capture registry membership and exact selected symbols, include even unscheduled destructor symbols in callable-policy checks, and snapshot the automatic-child/empty compatibility decision, ordered child projections and receiver storage query key. Reject changed inputs at the managed emission boundary before LLVM can select a different destructor. Five managed mutation cases preserve the admitted two-child epilogue before tampering; no legacy permissions or native trace expectations are changed. This remains a transitional stale-product guard, not a complete proof of manual child destruction, callback reentry, abnormal exits or immutable VerifiedModule closure. R1–R4 remain evidence-open; build and tests not run.
 
+## D01a-R3 independent local destructor obligations
+
+At `b05f937b484a149d0a13765290cd8cfa5b05492d`, the receiver-preservation predicate excluded every owning local and lexical cleanup edge. The destructor HIR capture also precedes ordinary ownership analysis. Admit only fresh stack-local scalar-field resource literals with distinct owner type and unique cleanup names in this early capture. Reuse the exact selected leaf-drop proof already used for child replacement; no recursive local-owner admission in that proof. The ordinary structural activation and single-consumption checks establish the independent local lifetime; receiver authority additionally requires each local's actual checked destructor, one fresh initializer, and only independent local cleanup on lexical/terminal edges. Receiver projections still run after those local drops. No borrowing/moving the independent resource, general owning calls, new destructor permissions, or recursive cleanup proof is introduced.
+
+Add a native O0/O3 trace for nested completion and early return, and managed positive/negative cases for known versus opaque leaf destruction and omitted effect evidence. Expected P02 trace places local drops before receiver children; this is a proposed oracle, not an executed baseline or native result. D01a-R3 remains open for manual disposal, reentry and remaining ownership families. No build/tests run.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

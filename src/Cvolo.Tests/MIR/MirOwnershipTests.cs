@@ -2645,6 +2645,59 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Independent fresh owners have lexical cleanup before the common
+	/// receiver epilogue. An opaque local drop cannot establish child
+	/// authority even though the local has the same scalar-field shape.
+	/// </summary>
+	[Theory]
+	[InlineData("Parent", true)]
+	[InlineData("OpaqueParent", false)]
+	public void DestructorChildAuthorityChecksIndependentLocalDrops(string name, bool expected)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/IndependentDestructorLocals.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var owner = context.StructTypes.Values.Single(type => type.Name == name);
+		var symbol = context.Destructors[owner.Identity];
+		var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate =>
+			ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(new HirConcreteBody(body), effects)).Body;
+		Assert.Equal(expected, effects.HasDestructorChildAuthority(body));
+		Assert.Equal(expected, context.GetDestructorChildPlan(symbol) is not null);
+		Assert.False(MirCallEffects.PreservesDestructorChildren(body));
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		var localOwners = graph.Locals.Where(local => !local.IsParameter && MirTypeContracts.IsOwned(local.Type, graph.StorageShapes))
+			.Select(local => local.Id).ToHashSet();
+		Assert.Equal(expected ? 2 : 1, localOwners.Count);
+		var returns = graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>().ToArray();
+		Assert.Equal(expected ? 2 : 1, returns.Length);
+		foreach (var returned in returns)
+		{
+			var operations = returned.CleanupOperations;
+			var locals = operations.Where(operation => operation.Step.Kind == MirDropStepKind.InvokeDestructor
+				&& operation.Local is { } local && localOwners.Contains(local)).ToArray();
+			Assert.NotEmpty(locals);
+			var children = operations.Where(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild).ToArray();
+			Assert.Equal(expected ? 2 : 0, children.Length);
+			if (expected)
+			{
+				Assert.All(locals, operation => Assert.True(operations.IndexOf(operation) < operations.IndexOf(children[0])));
+				Assert.All(children, operation => Assert.Equal(graph.Receiver, operation.Receiver));
+			}
+		}
+
+		if (expected)
+		{
+			Assert.False(MirStructuralVerifier.IsValid(graph));
+			Assert.Contains(graph.ExitCleanup.Values, owners => owners.Count(owner => localOwners.Contains(owner.Local)) == 2);
+			Assert.Contains(graph.ExitCleanup.Values, owners => owners.Count(owner => localOwners.Contains(owner.Local)) == 1);
+			var missingLeaf = MirCallEffects.Analyze(context, context.GetPublishedFunctionDeclarations());
+			Assert.False(MirStructuralVerifier.IsValid(graph, missingLeaf));
+		}
+	}
+
+	/// <summary>
 	/// Whole-live child containers are discharged in the destructor,
 	/// not again in the caller. Nested shapes must match the actual
 	/// definition, including array extent and tagged variant order.

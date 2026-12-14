@@ -193,6 +193,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Fresh local owners are destroyed before the remaining receiver
+	/// children on both early return and fallthrough.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void IndependentDestructorLocalsDropBeforeReceiverChildren(string optimization)
+	{
+		const string name = "IndependentDestructorLocals";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n210\n99\n110\n1\n2\n20\n220\n120\n3\n4", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Constructor replacement stages both arguments in source order,
 	/// destroys the selected old owner once, then initializes its storage.
 	/// Fixed and dynamic array slots retain their final cleanup obligations.

@@ -102,7 +102,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private Publication? Freeze(HirBody body)
 	{
-		if (!HirVerifier.IsValid(body, inferBackingTransfers))
+		if (body.DestructorOwner is not null && _cleanupDeclarations.Count != 0 && !_hasUniqueCleanupNames
+			|| !HirVerifier.IsValid(body, inferBackingTransfers))
 		{
 			CaptureFailure ??= "Frozen HIR failed structural verification.";
 			return null;
@@ -1509,6 +1510,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 				if (OwnershipTypeFacts.NeedsDestruction(symbol.Type, context))
 				{
+					// The destructor is bound before the ordinary ownership
+					// pass. Admit only a fresh, independent scalar-field leaf;
+					// no consuming source or receiver ownership is inferred.
+					if (!ownershipReady && _destructorOwner is { } owner)
+					{
+						if (symbol.Type.Identity.Equals(owner)
+							|| declaration.Initializer is not StructInitializationExpressionSyntax fresh
+							|| !CaptureOwnedLocal(symbol.Type, allowBeforeOwnership: true)
+							|| _shapes.GetValueOrDefault(symbol.Type.Identity) is not HirStructShape { Destructor: not null } leaf
+							|| !leaf.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
+							|| BindOwnedInitializer(fresh, symbol.Type.Identity) is not { } initial
+							|| !AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var independent))
+							return null;
+
+						return Add(new HirDeclaration(NextId(), Origin(statement), independent.Id, initial.Id)).Id;
+					}
+
 					if (!CaptureOwnedStorage(symbol.Type))
 						return null;
 
