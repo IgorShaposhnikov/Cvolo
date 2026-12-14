@@ -1,0 +1,82 @@
+/// <summary>
+/// Feature: Indexed foreach iteration cleanup preserves the outer
+/// heap owner across continue, break and exhaustion, and releases both
+/// owners on early return. Array and slice lowering share the program.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Array(int mode)
+{
+	var Resource root = heap Resource { Id: 90 };
+	int[3] values = { 1, 2, 3 };
+	foreach (val item in values)
+	{
+		var Resource iteration = heap Resource { Id: 60 + item };
+		if (item == 1)
+		{
+			continue;
+		}
+
+		if (mode == 1)
+		{
+			return 11;
+		}
+
+		if (mode == 2)
+		{
+			break;
+		}
+	}
+
+	return 12;
+}
+
+int Slice(int[] values, int mode)
+{
+	var Resource root = heap Resource { Id: 91 };
+	foreach (val item in values)
+	{
+		var Resource iteration = heap Resource { Id: 70 + item };
+		if (item == 1)
+		{
+			continue;
+		}
+
+		if (mode == 1)
+		{
+			return 21;
+		}
+
+		if (mode == 2)
+		{
+			break;
+		}
+	}
+
+	return 22;
+}
+
+int main()
+{
+	int[3] values = { 1, 2, 3 };
+	Console.WriteLine(Array(0));
+	Console.WriteLine(Array(1));
+	Console.WriteLine(Array(2));
+	Console.WriteLine(Slice(values, 0));
+	Console.WriteLine(Slice(values, 1));
+	Console.WriteLine(Slice(values, 2));
+	return 0;
+}

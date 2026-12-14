@@ -126,13 +126,22 @@ internal sealed class FunctionCodegenContext
 	public bool OwnershipTransferFunction { get; set; }
 
 	/// <summary>
-	/// Selects the historical cleanup candidates only for source exits
-	/// without a verified projection. Preserve existing unresolved escape
-	/// behavior here, outside the physical destruction emitter.
+	/// A complete ordinary plan already accounts for every backing release
+	/// on the verified executable graph. Compatibility edges cannot add
+	/// heap obligations to this program.
+	/// </summary>
+	internal bool HasCompleteOrdinaryHeapCleanup { get; set; }
+
+	/// <summary>
+	/// Selects historical cleanup candidates only for source exits
+	/// without a verified projection. Complete ordinary plans authorize
+	/// no additional heap release here; unresolved escape behavior stays
+	/// unchanged for the unsupported compatibility path.
 	/// </summary>
 	public IEnumerable<string> SelectCompatibilityCleanupOwners(IEnumerable<string> candidates)
 	{
-		return OwnershipTransferFunction ? candidates.Where(name => !HeapAllocatedVars.Contains(name)) : candidates;
+		return OwnershipTransferFunction || HasCompleteOrdinaryHeapCleanup
+			? candidates.Where(name => !HeapAllocatedVars.Contains(name)) : candidates;
 	}
 
 	/// <summary>

@@ -1022,24 +1022,34 @@ public sealed partial class BindingContext
 		// Ordinary scalar returns cannot carry a backing to the caller.
 		// The same verified projection supplies their release complement,
 		// without inventing an exact backing-transfer claim in HIR.
+		var ordinaryGraphs = new Dictionary<FunctionDeclarationSyntax, MirBody?>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, source) in ordinaryCandidates)
 		{
 			var publication = _hirBodies[source];
-			var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+			if (!ordinaryGraphs.TryGetValue(source, out var graph))
+			{
+				var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+				graph = MirLowerer.Lower(new HirConcreteBody(publication.Body), effects, dispositions) is MirLoweredBody lowered
+					&& MatchesVerifiedBackingDispositions(publication, lowered.Body, dispositions) ? lowered.Body : null;
+				ordinaryGraphs.Add(source, graph);
+			}
+
+			if (graph is null)
+				continue;
+
 			var projectedExits = new HashSet<MirExitSite>();
-			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects, dispositions) is MirLoweredBody lowered
-				&& MatchesVerifiedBackingDispositions(publication, lowered.Body, dispositions)
-				&& ProjectVerifiedDirectJumps(publication, lowered.Body, projectedExits: projectedExits) is { } jumps
-				&& ProjectVerifiedScopeCompletions(publication, lowered.Body, projectedExits: projectedExits) is { } completions
-				&& ProjectOrdinaryFallthrough(publication, lowered.Body, completions, projectedExits) is { } fallthrough
-				&& ProjectVerifiedHeapReturns(publication, lowered.Body, projectedExits: projectedExits, requireExactSelection: false,
+			if (ProjectVerifiedDirectJumps(publication, graph, projectedExits: projectedExits) is { } jumps
+				&& ProjectVerifiedScopeCompletions(publication, graph, projectedExits: projectedExits) is { } completions
+				&& ProjectOrdinaryFallthrough(publication, graph, completions, projectedExits) is { } fallthrough
+				&& ProjectVerifiedHeapReturns(publication, graph, projectedExits: projectedExits, requireExactSelection: false,
 					implicitTerminal: fallthrough.Terminal) is { } returns
-				&& ProjectVerifiedCleanupBoundaries(publication, lowered.Body, declaration, projectedExits: projectedExits) is { } boundaries
-				&& CoversOrdinaryBackingExits(lowered.Body.ExitCleanup, projectedExits)
-				&& ProjectOrdinaryExecutionReturns(declaration, publication, returns, jumps.Releases) is { } executableReturns)
+				&& ProjectVerifiedCleanupBoundaries(publication, graph, declaration, projectedExits: projectedExits) is { } boundaries
+				&& CoversOrdinaryBackingExits(graph.ExitCleanup, projectedExits)
+				&& ProjectOrdinaryExecutionReturns(declaration, publication, returns, jumps.Releases, fallthrough.Completions) is { } executableReturns)
 			{
 				result.Add(declaration, new VerifiedHeapCleanupPlan(executableReturns, jumps.Releases, fallthrough.Completions, boundaries)
 				{
+					IsCompleteOrdinaryCleanup = true,
 					HasVerifiedVoidFallthrough = publication.Body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity) ? fallthrough.Terminal.HasValue : null
 				});
 			}
@@ -1075,6 +1085,8 @@ public sealed partial class BindingContext
 	/// The ordinary source adapter admits scalar and void returns and
 	/// lexical heap owners with unique storage names. Action and error
 	/// routes additionally require the exact lowered execution container.
+	/// Indexed foreach retains its source iteration declarations; structural
+	/// iterators still need a separate hidden-owner cleanup mapping.
 	/// </summary>
 	private static bool CanProjectOrdinaryHeapCleanup(ScalarHirBuilder.Publication publication)
 	{
@@ -1083,7 +1095,7 @@ public sealed partial class BindingContext
 			&& (ScalarPrimitiveFacts.IsScalar(body.Signature.ReturnType) || body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
 			&& !body.AllowsUnsafe && body.ConstructorOwner is null && body.DestructorOwner is null
 			&& body.NativeExport is null && body.LambdaOrigin is null && body.ForwardingThunk is null
-			&& !body.Operations.Any(operation => operation is HirForeach or HirBlock { IsUnsafe: true })
+			&& !body.Operations.Any(operation => operation is HirForeach { Selection.Enumerator: not null } or HirBlock { IsUnsafe: true })
 			&& body.Operations.OfType<HirReturn>().All(returned => !returned.HasExactBackingSelection
 				&& returned.TransferredBackings.IsEmpty && publication.HeapReturnSites.ContainsKey(returned.Id));
 	}
@@ -1097,7 +1109,8 @@ public sealed partial class BindingContext
 	private static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? ProjectOrdinaryExecutionReturns(
 		FunctionDeclarationSyntax declaration, ScalarHirBuilder.Publication publication,
 		IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> returns,
-		IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> jumps)
+		IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> jumps,
+		IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> completions)
 	{
 		var sourceReturns = new Dictionary<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
 		foreach (var (returned, selection) in returns)
@@ -1114,6 +1127,7 @@ public sealed partial class BindingContext
 		var coveredReturns = new HashSet<ReturnStatementSyntax>(ReferenceEqualityComparer.Instance);
 		var coveredOwners = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
 		var coveredJumps = new HashSet<SyntaxNode>(ReferenceEqualityComparer.Instance);
+		var coveredCompletions = new HashSet<VerifiedHeapScopeCompletion>(ReferenceEqualityComparer.Instance);
 		while (pending.TryPop(out var node))
 		{
 			if (node is LambdaExpressionSyntax)
@@ -1146,6 +1160,18 @@ public sealed partial class BindingContext
 			if (jumps.ContainsKey(node))
 				coveredJumps.Add(node);
 
+			// The emitter discharges these declarations as one lexical
+			// group. A rewritten container must not split or reorder it.
+			var declarations = node switch
+			{
+				BlockStatementSyntax block => block.Statements.OfType<VariableDeclarationSyntax>(),
+				ForStatementSyntax loop => new[] { loop.Initializer }.AsEnumerable(),
+				SwitchCaseSyntax branch => branch.Body.OfType<VariableDeclarationSyntax>(),
+				_ => null
+			};
+			if (declarations is not null && !CoverOrdinaryScope(declarations, completions, coveredCompletions))
+				return null;
+
 			foreach (var child in node.GetChildren())
 			{
 				pending.Push(child);
@@ -1153,10 +1179,34 @@ public sealed partial class BindingContext
 		}
 
 		if (coveredReturns.Count != sourceReturns.Count || coveredJumps.Count != jumps.Count
-			|| !expectedOwners.SetEquals(coveredOwners))
+			|| !expectedOwners.SetEquals(coveredOwners) || completions.Values.Any(completion => !coveredCompletions.Contains(completion)))
 			return null;
 
 		return result.ToImmutable();
+	}
+
+	/// <summary>
+	/// Matches the normal completion program to the declarations that
+	/// actually share a source cleanup scope, including generated copies.
+	/// An empty or already routed scope creates no new backing authority.
+	/// </summary>
+	internal static bool CoverOrdinaryScope(IEnumerable<VariableDeclarationSyntax> declarations,
+		IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> completions,
+		HashSet<VerifiedHeapScopeCompletion> covered)
+	{
+		var identities = declarations
+			.Where(declaration => declaration.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax)
+			.Reverse().Select(declaration => declaration.CleanupOrigin ?? declaration).ToArray();
+		var completion = identities.Select(identity => completions.GetValueOrDefault(identity)).FirstOrDefault(plan => plan is not null);
+		if (completion is null)
+			return true;
+
+		if (!identities.SequenceEqual(completion.Owners, ReferenceEqualityComparer.Instance)
+			|| identities.Any(identity => !ReferenceEquals(completions.GetValueOrDefault(identity), completion)))
+			return false;
+
+		covered.Add(completion);
+		return true;
 	}
 
 	/// <summary>

@@ -102,6 +102,13 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 	IReadOnlyDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary> RoutedReleases)
 {
 	/// <summary>
+	/// Every physical heap release has an executable projection. An
+	/// unprojected compatibility edge may clean ordinary value owners
+	/// but cannot independently select another heap release.
+	/// </summary>
+	public bool IsCompleteOrdinaryCleanup { get; init; }
+
+	/// <summary>
 	/// For a verified ordinary void body, indicates whether its root
 	/// scope has a reachable implicit terminal. Null denotes plans
 	/// without an implicit-void completion contract.

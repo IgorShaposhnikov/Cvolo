@@ -416,6 +416,41 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Indexed foreach retains exact source owner and jump identities
+	/// through the real post-binding expansion, including the iteration
+	/// scope's normal completion and both explicit jump edges.
+	/// </summary>
+	[Theory]
+	[InlineData("Array", true)]
+	[InlineData("Slice", false)]
+	public void OrdinaryIndexedForeachUsesCompleteCleanup(string function, bool fixedArray)
+	{
+		var (ast, context) = AnalyzeProject("Memory/VerifiedIndexedForeachCleanup.cvl", prepareExecution: true, lowerExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var source = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(source));
+		var loop = Assert.Single(input.Body.Operations.OfType<HirForeach>());
+		Assert.Equal(fixedArray, loop.Selection.Extent.HasValue);
+		Assert.Null(loop.Selection.Enumerator);
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, MirCallEffects.Analyze(context))).Body;
+		var executable = Assert.Single(ast!.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
+			.OfType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(), declaration => declaration.Name == function);
+		Assert.NotSame(source, executable);
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[executable];
+		Assert.True(plan.IsCompleteOrdinaryCleanup);
+		Assert.Equal(2, plan.Returns.Count);
+		Assert.Contains(plan.Returns.Values, selection => selection.ReleasedBackings!.Select(owner => owner.Name).SequenceEqual(new[] { "iteration", "root" }));
+		Assert.Contains(plan.Returns.Values, selection => selection.ReleasedBackings!.Select(owner => owner.Name).SequenceEqual(new[] { "root" }));
+		Assert.All(plan.Returns.Values, selection => Assert.Empty(selection.Backings));
+		Assert.Equal(2, plan.DirectJumpReleases.Count);
+		Assert.All(plan.DirectJumpReleases.Values, releases => Assert.Equal("iteration", Assert.Single(releases).Name));
+		var completion = Assert.Single(plan.NormalScopeReleases).Value;
+		Assert.Equal("iteration", Assert.Single(completion.ReleasedBackings).Name);
+		Assert.Contains(graph.ExitCleanup, pair => pair.Value.Any(owner => owner.ReleasesBacking && loop.Body.OwnedCleanup.Contains(owner.Local)));
+	}
+
+	/// <summary>
 	/// Heap objects reserve backing storage before initializing fields.
 	/// Heap arrays use the evaluated count, publish uninitialized elements,
 	/// and both backing owners belong to reverse lexical exit cleanup.
