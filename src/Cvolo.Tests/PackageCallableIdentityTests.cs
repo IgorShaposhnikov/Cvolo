@@ -62,6 +62,33 @@ public sealed class PackageCallableIdentityTests
 	}
 
 	/// <summary>
+	/// Equivalent registrations in independent sessions share an
+	/// environment key. A substituted implementation or changed
+	/// authorization cannot inherit that key merely by preserving ABI.
+	/// </summary>
+	[Fact]
+	public void BodyEnvironmentIncludesExactPackageImplementation()
+	{
+		var first = new BindingContext();
+		var second = new BindingContext();
+		var substituted = new BindingContext();
+		var input = new PackageImplementationInput("Physics", "1.0.0", "archive", "bitcode", first.Target.Triple, first.Target.PointerBytes);
+		first.RegisterPackageImplementation(input);
+		second.RegisterPackageImplementation(input);
+		substituted.RegisterPackageImplementation(input with { BitcodeFingerprint = "other" });
+
+		var baseline = first.CaptureRegisteredBodyEnvironment();
+		Assert.Equal(baseline, second.CaptureRegisteredBodyEnvironment());
+		Assert.NotEqual(baseline, substituted.CaptureRegisteredBodyEnvironment());
+		var abi = new Dictionary<string, string>();
+		var structures = new Dictionary<string, PackageStructInterface>();
+		first.RegisterAuthorizedPackage(new PackageArtifactAuthorization(input, "api-one", abi, [], structures));
+		second.RegisterAuthorizedPackage(new PackageArtifactAuthorization(input, "api-two", abi, [], structures));
+		Assert.NotEqual(baseline, first.CaptureRegisteredBodyEnvironment());
+		Assert.NotEqual(first.CaptureRegisteredBodyEnvironment(), second.CaptureRegisteredBodyEnvironment());
+	}
+
+	/// <summary>
 	/// Metadata registration owns an immutable copy, and changes to the
 	/// public unit ownership map cannot reuse a preparation's provenance.
 	/// </summary>

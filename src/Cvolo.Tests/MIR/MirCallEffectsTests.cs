@@ -3,6 +3,9 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Tests.Core;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.Diagnostics;
+using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Tests.MIR;
 
@@ -308,6 +311,68 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		context.RegisterPackageUnit(producer.Context, "Effect.Producer", "1.0.0", "artifact-fingerprint");
 		context.ExternalPackageUnits.Add(producer);
 		Assert.False(MirCallEffects.Analyze(context).PreservesLocalFacts(graph, call));
+	}
+
+	/// <summary>
+	/// Package producer binding may see the exact SDK source without
+	/// compiling its definition. Such a body cannot supply an effect
+	/// summary even before the external emission schedule is created.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void DeferredSdkSourceDoesNotSupplyLocalEffects(bool deferred)
+	{
+		var binder = new Binder();
+		var parser = new AntlrSyntaxParser();
+		var sdkFile = new CompilationContext("int Leaf(int value) { return value + 1; }", "sdk.cvl") { Origin = SourceOrigin.SystemSdk };
+		var file = new CompilationContext("int Calculate(int value) { return Leaf(value); }", "project.cvl");
+		var sdk = Assert.IsType<CompilationUnitSyntax>(parser.Parse(sdkFile));
+		var project = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(sdk, sdkFile);
+		binder.Context.FileContexts.Add(project, file);
+		var definitions = new HashSet<CompilationUnitSyntax> { project };
+		var units = binder.PrepareExecutableSources([sdk, project], parser, false, definitions);
+		if (deferred)
+			binder.ConfigurePackageDefinitionScope(units, definitions);
+
+		binder.BindAndValidateImports(units);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		Assert.Empty(binder.Context.ExternalPackageUnits);
+		var graph = Lower(binder.Context, "Calculate");
+		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()));
+		var effects = MirCallEffects.Analyze(binder.Context);
+		Assert.Equal(!deferred, effects.PreservesLocalFacts(graph, call));
+		Assert.Throws<InvalidOperationException>(() => binder.ConfigurePackageDefinitionScope(units, definitions));
+
+		var source = Assert.Single(binder.Context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Leaf").Value.DeclaringUnit!;
+		Assert.Equal(deferred, binder.Context.IsDeferredImplementation(source));
+	}
+
+	/// <summary>
+	/// Effect subjects must be part of the actual admitted closure, not
+	/// simply a selected symbol with the same name and transport.
+	/// </summary>
+	[Fact]
+	public void EffectClosureRejectsMissingOrReplacedImplementation()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundArtifactEffects");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+		var caller = Lower(context, "Calculate");
+		var leaf = Lower(context, "ArtifactLeaf");
+		var identity = leaf.Signature.Callable;
+		var definitions = new Dictionary<Cvolo.Analysis.Symbols.Base.TypeIdentity, MirBody>
+		{
+			[caller.Signature.Callable] = caller,
+			[identity] = leaf
+		};
+
+		Assert.True(effects.MatchesImplementationClosure([caller.Signature.Callable], definitions));
+		definitions.Remove(identity);
+		Assert.False(effects.MatchesImplementationClosure([caller.Signature.Callable], definitions));
+		definitions.Add(identity, leaf with { SourceRevision = new HirBodyRevision() });
+		Assert.False(effects.MatchesImplementationClosure([caller.Signature.Callable], definitions));
 	}
 
 	/// <summary>

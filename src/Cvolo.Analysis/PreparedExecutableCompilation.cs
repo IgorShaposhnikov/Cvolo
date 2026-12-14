@@ -62,7 +62,7 @@ public sealed class PreparedExecutableCompilation
 		_sourceOrigins = context.FileContexts.Values.Distinct<CompilationContext>(ReferenceEqualityComparer.Instance)
 			.ToImmutableDictionary(file => file, file => file.Origin, (IEqualityComparer<CompilationContext>)ReferenceEqualityComparer.Instance);
 		_sdkContexts = _externalUnits.Where(unit => _definedGlobalNames is not null && context.FileContexts.TryGetValue(unit, out var file)
-			&& file.Origin is (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk) && !_imports.HasProducerOwnership(file)
+			&& file.Origin is (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk) && context.IsDeferredImplementation(unit) && !_imports.HasProducerOwnership(file)
 			&& !_imports.HasProducerOwnership(unit.Context))
 			.ToImmutableDictionary(unit => unit, unit => context.FileContexts[unit], (IEqualityComparer<CompilationUnitSyntax>)ReferenceEqualityComparer.Instance);
 		VerifiedDemand = PreparedEmissionDemand.Capture(this, _sdkContexts.Keys);
@@ -305,6 +305,12 @@ public sealed class PreparedExecutableCompilation
 	internal bool HasExternalUnits => !_externalUnits.IsEmpty;
 
 	internal bool HasUnauthorizedExternalUnits => _externalUnits.Any(unit => !_sdkContexts.ContainsKey(unit) && !_imports.AuthorizesPlainUnit(unit, PhysicalContracts));
+
+	/// <summary>
+	/// A source body excluded before binding cannot be reintroduced as
+	/// a verified local definition by changing only the emission filter.
+	/// </summary>
+	internal bool HasDeferredLocalDefinitions => Functions.Any(function => !Context.HasLocalEffectImplementation(function.Unit));
 
 	internal bool TryGetImportedCallableAuthorization(PreparedFunctionSignature signature, AbiSignaturePlan abi, out PackageArtifactAuthorization authorization)
 	{

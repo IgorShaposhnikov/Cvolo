@@ -322,6 +322,9 @@ internal static class PackCompilation
 		if (sdkResolution is not null)
 			binder.Context.BaseSourcePaths.UnionWith(sdkResolution.BaseSources.Select(Path.GetFullPath));
 
+		// Definition authority must agree with the later package emission
+		// schedule before flow, ownership or NoAlias inference runs.
+		binder.ConfigurePackageDefinitionScope(asts, projectUnits);
 		binder.BindAndValidateImports(asts);
 
 		// Capture callable defaults before AST-cloning lowering passes replace declaration nodes;

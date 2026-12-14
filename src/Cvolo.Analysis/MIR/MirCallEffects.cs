@@ -311,6 +311,50 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// Validates the local implementation subjects that this evidence
+	/// environment could use for the admitted module. Follow their own
+	/// dependency closure as well as the final graphs: equal callable
+	/// identities with a different source revision never suffice.
+	/// Unknown targets remain opaque; this does not create a summary.
+	/// </summary>
+	internal bool MatchesImplementationClosure(IEnumerable<TypeIdentity> demand, IReadOnlyDictionary<TypeIdentity, MirBody> definitions)
+	{
+		var seen = new HashSet<TypeIdentity>();
+		var pending = new Queue<TypeIdentity>(demand);
+		while (pending.TryDequeue(out var identity))
+		{
+			if (!seen.Add(identity))
+				continue;
+
+			if (!MatchesSubject(_candidates.GetValueOrDefault(identity))
+				|| !MatchesSubject(_childDestructors.GetValueOrDefault(identity))
+				|| !MatchesSubject(_consoleWrites.GetValueOrDefault(identity)))
+				return false;
+		}
+
+		return true;
+
+		bool MatchesSubject(MirBody? subject)
+		{
+			if (subject is null)
+				return true;
+
+			if (!definitions.TryGetValue(subject.Signature.Callable, out var actual)
+				|| !ReferenceEquals(subject.SourceRevision, actual.SourceRevision)
+				|| !ReferenceEquals(subject.Signature, actual.Signature))
+				return false;
+
+			foreach (var dependency in PreparedDependencyGraph.CaptureRequests(subject))
+			{
+				if (dependency.Kind != PreparedDependencyKind.GlobalStorage)
+					pending.Enqueue(dependency.Target);
+			}
+
+			return true;
+		}
+	}
+
+	/// <summary>
 	/// Evidence belongs to the exact immutable checked publication, not
 	/// a reconstructed body with the same signature or revision label.
 	/// </summary>

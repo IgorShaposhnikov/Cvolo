@@ -48,7 +48,7 @@ public sealed class VerifiedModule
 		cancellationToken.ThrowIfCancellationRequested();
 		preparation.ValidateForEmission();
 
-		if (!preparation.Target.IsLayoutSupported || preparation.HasUnauthorizedExternalUnits)
+		if (!preparation.Target.IsLayoutSupported || preparation.HasUnauthorizedExternalUnits || preparation.HasDeferredLocalDefinitions)
 			throw new InvalidOperationException("Executable verification requires a supported target and validated import boundaries.");
 
 		if (preparation.Coverage.Gaps.Any(gap => gap.Kind is not (PreparedModuleGapKind.ExternalBoundary or PreparedModuleGapKind.IndirectBoundary or PreparedModuleGapKind.ExternalStorage)))
@@ -89,6 +89,20 @@ public sealed class VerifiedModule
 		if (plan.Bodies.Length != proofs.Count || plan.Bodies.Any(body => !proofs.ContainsKey(body.Graph)
 			|| !ReferenceEquals(body.Abi.Target, preparation.Target)))
 			throw new InvalidOperationException("Executable verification transport differs from the proof inventory.");
+
+		// Stronger-than-baseline evidence must still identify the local
+		// implementation subjects selected by this executable module.
+		// A deferred or imported body cannot be substituted by ABI alone.
+		var definitions = plan.ByCallable.ToDictionary(pair => pair.Key, pair => pair.Value.Graph);
+		var effectDemand = preparation.Dependencies.Nodes.SelectMany(node => node.Dependencies)
+			.Where(edge => edge.Kind != PreparedDependencyKind.GlobalStorage).Select(edge => edge.Target)
+			.Concat(definitions.Keys).Distinct().ToArray();
+		foreach (var effects in proofs.Values.Select(proof => proof.Effects).OfType<MirCallEffects>().Distinct())
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (!effects.MatchesImplementationClosure(effectDemand, definitions))
+				throw new InvalidOperationException("Executable verification has effect evidence for a different implementation closure.");
+		}
 
 		var boundaries = VerifiedModuleBoundaries.Verify(preparation, plan, cancellationToken);
 

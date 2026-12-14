@@ -451,6 +451,12 @@ public sealed partial class BindingContext
 			ProjectPackage = _projectPackageModule,
 			LegacyVisibility,
 			StrictOption,
+			// An unchanged API does not imply an unchanged implementation.
+			// Keep the selected slice and archive-issued interface identity in
+			// the same environment that governs body and flow query reuse.
+			Implementations = _packageImplementations.Values.OrderBy(input => input.PackageId, StringComparer.OrdinalIgnoreCase).ToArray(),
+			AuthorizedInterfaces = _packageAuthorizations.Values.OrderBy(receipt => receipt.Input.PackageId, StringComparer.OrdinalIgnoreCase)
+				.Select(receipt => new { receipt.Input, receipt.ApiFingerprint }).ToArray(),
 			Defaultability = ImportedDefaultCertificates.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 			Layouts = LayoutService.CaptureImportedPlans(),
 			Abi = _importedAbiContracts.OrderBy(pair => pair.Key.FilePath, StringComparer.Ordinal)

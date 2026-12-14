@@ -720,6 +720,7 @@ public sealed class MirScalarEmissionTests
 		binder.Context.FileContexts.Add(project, projectFile);
 		var projectUnits = new HashSet<CompilationUnitSyntax> { project };
 		var units = binder.PrepareExecutableSources([sdk, project], parser, false, projectUnits);
+		binder.ConfigurePackageDefinitionScope(units, projectUnits);
 		binder.BindAndValidateImports(units);
 		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
 		units = binder.LowerExecutableSources(units, projectUnits);
