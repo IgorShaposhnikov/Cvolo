@@ -1256,6 +1256,26 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Verified emission rejects a changed resource contract even when
+	/// the structure's physical field map and size have not changed.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsChangedDestructorContractBeforeEmission()
+	{
+		using var generator = new CodeGenerator("verified-destructor-revision", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/DetachedStructTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var structure = executable.Context.StructTypes.Values.Single(type => type.Name == "Packet");
+
+		structure.HasDestructor = true;
+
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
 	/// The exact package storage definition demand belongs to the
 	/// issued capability, not to a later emitter configuration.
 	/// </summary>

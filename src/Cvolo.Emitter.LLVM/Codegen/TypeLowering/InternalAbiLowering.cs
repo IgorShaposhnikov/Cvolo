@@ -27,7 +27,7 @@ internal static class InternalAbiLowering
 	/// </summary>
 	public static LLVMTypeRef Build(CodegenContext codegen, AbiSignaturePlan plan)
 	{
-		if (!ReferenceEquals(codegen.BindingContext?.Target, plan.Target)
+		if (!ReferenceEquals(codegen.SemanticTarget, plan.Target)
 			|| plan.Kind is not (AbiSignatureKind.Internal or AbiSignatureKind.SafeDelegateThunk))
 			throw new InvalidOperationException("Internal ABI receipt does not match the emission target or transport kind.");
 

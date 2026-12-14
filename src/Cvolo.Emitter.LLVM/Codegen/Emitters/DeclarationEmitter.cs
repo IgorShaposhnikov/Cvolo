@@ -618,7 +618,7 @@ internal sealed class DeclarationEmitter(
 	private void CreateExportAlias(string exportName, LLVMValueRef target, LLVMTypeRef functionType)
 	{
 		var alias = codegen.Module.AddAlias2(functionType, 0, target, exportName);
-		if (BindingContext.Target.IsWindows)
+		if (codegen.SemanticTarget.IsWindows)
 		{
 			alias.DLLStorageClass = LLVMDLLStorageClass.LLVMDLLExportStorageClass;
 		}

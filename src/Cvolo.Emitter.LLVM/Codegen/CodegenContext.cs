@@ -1,5 +1,6 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Core.AST.Declarations;
@@ -149,6 +150,14 @@ internal sealed class CodegenContext
 	/// the mutable layout service used by the source adapter.
 	/// </summary>
 	internal bool IsVerifiedEmission { get; set; }
+
+	/// <summary>
+	/// Strict transport is bound to the prepared target, not a source
+	/// context installed for the legacy emitter.
+	/// </summary>
+	internal TargetContext SemanticTarget => IsVerifiedEmission
+		? PreparedCompilation?.Target ?? throw new InvalidOperationException("Verified emission has no prepared target.")
+		: BindingContext?.Target ?? throw new InvalidOperationException("Emission has no bound target.");
 
 	/// <summary>
 	/// Physical signature realization shares the prepared transport

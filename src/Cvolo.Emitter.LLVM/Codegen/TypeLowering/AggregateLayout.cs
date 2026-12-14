@@ -97,6 +97,12 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	/// </summary>
 	public int GetFieldIndex(UnionTypeSymbol type, string name)
 	{
+		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedUnionVariantOrdinal(type, name, out var ordinal))
+			return ordinal;
+
+		if (verifiedProvider?.Invoke() == true)
+			throw new InvalidOperationException($"Verified module has no variant receipt for '{type.Name}.{name}'.");
+
 		for (var index = 0; index < type.Fields.Count; index++)
 		{
 			if (type.Fields[index].Name == name)

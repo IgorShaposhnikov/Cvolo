@@ -202,6 +202,17 @@ public sealed class PreparedExecutableCompilation
 	}
 
 	/// <summary>
+	/// Resolves a union variant against the prepared declaration order.
+	/// </summary>
+	internal bool TryGetPreparedUnionVariantOrdinal(UnionTypeSymbol type, string name, out int ordinal)
+	{
+		ordinal = -1;
+		return PhysicalContracts.TryGetStorage(type.Identity, out var receipt) && ReferenceEquals(receipt.Symbol, type)
+			&& receipt.Union is not null && PhysicalContracts.TypeRevisions.TryGetValue(type.Identity, out var revision)
+			&& revision.TryGetUnionVariantOrdinal(name, out ordinal);
+	}
+
+	/// <summary>
 	/// Reads a previously captured physical transport for exact semantic
 	/// types, target, ABI family, convention and variadic policy. Sharing
 	/// a transport never establishes callable or generated-body identity.

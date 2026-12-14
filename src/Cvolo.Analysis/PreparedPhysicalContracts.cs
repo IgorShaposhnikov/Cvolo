@@ -450,6 +450,28 @@ internal sealed class PreparedPhysicalTypeRevision
 
 	internal ImmutableArray<StructFieldSymbol> StructFields { get; }
 
+	/// <summary>
+	/// Resolves a union discriminator from the captured logical order.
+	/// The active variant is independent of the physical payload layout.
+	/// </summary>
+	internal bool TryGetUnionVariantOrdinal(string name, out int ordinal)
+	{
+		ordinal = -1;
+		if (_symbol is not UnionTypeSymbol)
+			return false;
+
+		for (var index = 0; index < _fields.Length; index++)
+		{
+			if (_fields[index].Name == name)
+			{
+				ordinal = index;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	internal static PreparedPhysicalTypeRevision Capture(TypeSymbol symbol)
 	{
 		return new PreparedPhysicalTypeRevision(symbol);

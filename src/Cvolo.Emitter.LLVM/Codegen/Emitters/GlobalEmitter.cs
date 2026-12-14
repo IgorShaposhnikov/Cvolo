@@ -42,7 +42,13 @@ internal sealed class GlobalEmitter
 	/// </summary>
 	public void EmitGlobals(IReadOnlyList<PreparedGlobalStorage>? storage = null, Func<PreparedGlobalStorage, LLVMValueRef>? staticDelegate = null)
 	{
-		storage ??= BindingContext.PrepareGlobalStorage(_definedGlobalNames);
+		if (storage is null)
+		{
+			if (_codegen.IsVerifiedEmission)
+				throw new InvalidOperationException("Verified emission has no global storage schedule.");
+
+			storage = BindingContext.PrepareGlobalStorage(_definedGlobalNames);
+		}
 		foreach (var selected in storage)
 		{
 			var qualifiedName = selected.QualifiedName;
@@ -55,6 +61,14 @@ internal sealed class GlobalEmitter
 			var llvmType = selected.IsForeign && selected.Type.Equals(TypeSymbol.Bool)
 				? LLVMTypeRef.Int8
 				: _codegen.Types.Lower(selected.Type);
+			if (_codegen.IsVerifiedEmission)
+			{
+				if (_codegen.PreparedCompilation is not { } preparation || !preparation.TryGetPreparedLayout(selected.Type, out var layout))
+					throw new InvalidOperationException($"Verified global '{qualifiedName}' has no physical storage receipt.");
+
+				AbiStorageVerifier.Verify(_codegen, qualifiedName, llvmType, layout.Size, layout.Alignment);
+			}
+
 			var global = _codegen.Module.AddGlobal(llvmType, selected.NativeName);
 
 			global.IsGlobalConstant = selected.IsConstant;
@@ -67,12 +81,21 @@ internal sealed class GlobalEmitter
 				if (selected.Initializer is not { } plan)
 					throw new InvalidOperationException($"Global '{qualifiedName}' reached emission without a static initializer plan.");
 
-				AbiSignaturePlan? forwardingAbi = null;
-				if (_codegen.PreparedCompilation is { } preparation && preparation.TryGetStaticForwarderAbi(selected, out var abi))
-					forwardingAbi = abi;
+				if (plan is StaticFunctionInitializer && staticDelegate is not null)
+				{
+					global.Initializer = staticDelegate(selected);
+				}
+				else
+				{
+					if (_codegen.IsVerifiedEmission && plan is StaticFunctionInitializer)
+						throw new InvalidOperationException($"Verified global '{qualifiedName}' has no static relocation consumer.");
 
-				global.Initializer = plan is StaticFunctionInitializer && staticDelegate is not null
-					? staticDelegate(selected) : EncodeInitializer(selected.Type, plan, llvmType, forwardingAbi);
+					AbiSignaturePlan? forwardingAbi = null;
+					if (_codegen.PreparedCompilation is { } prepared && prepared.TryGetStaticForwarderAbi(selected, out var abi))
+						forwardingAbi = abi;
+
+					global.Initializer = EncodeInitializer(selected.Type, plan, llvmType, forwardingAbi);
+				}
 			}
 
 			_codegen.GlobalVariables[qualifiedName] = global;
