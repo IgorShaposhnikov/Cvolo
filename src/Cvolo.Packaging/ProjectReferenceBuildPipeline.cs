@@ -4,6 +4,8 @@ namespace Cvolo.Packaging;
 /// Materializes package-ready ProjectReference libraries in dependency-first order and reuses
 /// clean .cvlib artifacts. Projects without package identity keep the historical source-merge
 /// behavior so adopting independent project artifacts remains backward compatible.
+/// When the root requires verified emission, every rebuilt referenced artifact
+/// must use the same strict producer and its distinct project build key.
 /// </summary>
 public static class ProjectReferenceBuildPipeline
 {
@@ -12,7 +14,8 @@ public static class ProjectReferenceBuildPipeline
 		ProjectBuildPlan plan,
 		string buildKey,
 		string configuration = BuildOutputLayout.DefaultConfiguration,
-		bool verbose = false)
+		bool verbose = false,
+		bool requireVerifiedModule = false)
 	{
 		ArgumentNullException.ThrowIfNull(graph);
 		ArgumentNullException.ThrowIfNull(plan);
@@ -71,6 +74,7 @@ public static class ProjectReferenceBuildPipeline
 					emitLowered: false,
 					verbose,
 					configuration,
+					requireVerifiedModule,
 					out var result))
 				{
 					throw new InvalidOperationException($"ProjectReference '{node.ProjectPath}' could not be built as a .cvlib artifact.");

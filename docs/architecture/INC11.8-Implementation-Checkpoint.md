@@ -294,3 +294,7 @@ At `06c5404d4d38f63c4169105f72f1a7e35cc1db9a`, `CompilerDriver` already supporte
 ## Explicit verified package compilation
 
 At `9e31ac5c082c4c04a0a8bb1b4d8ecef30392e203`, `PackPipeline.Execute` and `PackCompilation.Compile` already propagated a per-slice `RequireVerifiedModule` requirement, but it was internal to `PackOptions`. The strict option is now wired through `cvolo pack --verified` and the developer `.cvlib` path of `cvolo build --verified`. Each target must independently pass strict admission before publication; the existing default producer remains unchanged until complete M5 cutover. No new artifact trust or portability claim is made. Package, linking and consumer end-to-end tests still require execution.
+
+## ProjectReference verified propagation
+
+At `a7687e572893d4f2d83d6dba1723df3539d8d1f3`, an opt-in strict root build could still call `ProjectReferenceBuildPipeline.Prepare`, which rebuilt package-ready referenced libraries through the default legacy `LibraryBuildPipeline` overload. The root's strict mode is now propagated to every rebuilt referenced artifact. Its build key already contains `verified=true/false`, so ordinary and strict ProjectReference caches cannot stand in for each other's recorded build mode. Source-merged references still participate in root admission. This is prerequisite plumbing for M5, not proof that every reference package or legacy producer is retired.

@@ -108,7 +108,8 @@ internal sealed class BuildCommand : Command
 						buildPlan,
 						graphBuild.BuildKey,
 						graphBuild.Configuration,
-						parseResult.GetValue(verboseOption));
+						parseResult.GetValue(verboseOption),
+						verifiedVal);
 					useProjectReferenceArtifacts = projectReferences.UseArtifacts;
 					if (parseResult.GetValue(verboseOption) && projectReferences.UseArtifacts)
 						Console.WriteLine($"{AnsiConsoleStyle.Header("ProjectReference artifacts:")} {AnsiConsoleStyle.Value(projectReferences.BuiltProjects.ToString())} built, {AnsiConsoleStyle.Value(projectReferences.ReusedProjects.ToString())} reused.\n");
