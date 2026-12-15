@@ -570,12 +570,92 @@ public sealed class CompilerHarnessTests
 		}).ToImmutableArray();
 
 		var dependencies = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, entries, executable.Globals, inspection);
-		var coverage = PreparedModuleCoverage.Inspect(dependencies, executable.Functions, executable.Signatures, executable.Globals, inspection, executable.Target);
+		var coverage = PreparedModuleCoverage.Inspect(dependencies, executable.Functions, executable.Signatures, entries, executable.Globals, inspection, executable.Target);
 		Assert.Single(coverage.CheckedGraphs);
 		var expected = missing ? PreparedModuleGapKind.MissingBody : PreparedModuleGapKind.UnissuedGraph;
 		Assert.Contains(coverage.Gaps, gap => gap.Kind == expected && ReferenceEquals(gap.Definition, leaf));
 		var dependency = missing ? PreparedModuleGapKind.UnresolvedDependency : PreparedModuleGapKind.MissingDependencyGraph;
 		Assert.Contains(coverage.Gaps, gap => gap.Kind == dependency && Equals(gap.Target, leaf.CallableIdentity));
+	}
+
+	/// <summary>
+	/// A strict producer may inspect another immutable HIR object with
+	/// the same callable and signature. Its successful graph does not
+	/// replace the exact source publication selected for this module.
+	/// </summary>
+	[Theory]
+	[InlineData("copy")]
+	[InlineData("missing")]
+	[InlineData("omitted-root")]
+	public void ExecutableCoverageRequiresExactSelectedRootPublication(string fault)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("int Leaf() { return 1; } int main() { return Leaf() - 1; }", "module-root-publication.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		Assert.Empty(executable.Coverage.Gaps);
+
+		var inspection = new PreparedMirInspection(binder.Context);
+		var inventory = executable.Bodies.Select(entry => entry.Hir is Cvolo.Analysis.HIR.HirConcreteBody concrete
+			? entry with { Mir = inspection.Lower(concrete.Body).Result } : entry).ToImmutableArray();
+		var original = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, inventory, executable.Globals, inspection);
+		var baseline = PreparedModuleCoverage.Inspect(original, executable.Functions, executable.Signatures, inventory, executable.Globals, inspection, executable.Target);
+		Assert.Empty(baseline.Gaps);
+		Assert.Equal(2, baseline.CheckedGraphs.Length);
+
+		var leaf = Assert.Single(original.Roots, root => root.Definition.Body.Name == "Leaf");
+		var source = leaf.Hir!;
+		var graph = leaf.Graph!;
+		PreparedDependencyGraph changed;
+		Cvolo.Analysis.MIR.MirBody? replacement = null;
+		if (fault == "omitted-root")
+		{
+			changed = new PreparedDependencyGraph(original.Roots.Remove(leaf), original.Nodes, original.StaticRelocations);
+		}
+		else
+		{
+			var entries = inventory.Select(entry =>
+			{
+				if (!ReferenceEquals(entry.Declaration, leaf.Definition.Source))
+					return entry;
+
+				if (fault == "missing")
+					return entry with { Mir = null };
+
+				var copy = source with { };
+				var lowered = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(inspection.Lower(copy).Result);
+				Assert.Same(source.Signature, copy.Signature);
+				Assert.Same(source.Revision, copy.Revision);
+				Assert.NotSame(graph, lowered.Body);
+				Assert.Same(copy, inspection.FindCheckedSource(lowered.Body));
+				replacement = lowered.Body;
+				return entry with { Hir = new Cvolo.Analysis.HIR.HirConcreteBody(copy), Mir = lowered };
+			}).ToImmutableArray();
+			changed = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, entries, executable.Globals, inspection);
+		}
+
+		var coverage = PreparedModuleCoverage.Inspect(changed, executable.Functions, executable.Signatures, inventory, executable.Globals, inspection, executable.Target);
+		if (fault == "omitted-root")
+		{
+			Assert.Contains(coverage.Gaps, gap => gap.Kind == PreparedModuleGapKind.RootInventoryMismatch);
+		}
+		else
+		{
+			Assert.Contains(coverage.Gaps, gap => gap.Kind == PreparedModuleGapKind.RootPublicationMismatch && ReferenceEquals(gap.Definition, leaf.Definition));
+			Assert.Contains(coverage.Gaps, gap => gap.Kind == PreparedModuleGapKind.UnissuedGraph && ReferenceEquals(gap.Owner, graph));
+			Assert.DoesNotContain(coverage.CheckedGraphs, checkedGraph => ReferenceEquals(checkedGraph, graph));
+		}
+
+		if (replacement is not null)
+		{
+			Assert.Contains(coverage.Gaps, gap => gap.Kind == PreparedModuleGapKind.UnreachableGraph && ReferenceEquals(gap.Owner, replacement));
+			Assert.DoesNotContain(coverage.CheckedGraphs, checkedGraph => ReferenceEquals(checkedGraph, replacement));
+		}
 	}
 
 	/// <summary>

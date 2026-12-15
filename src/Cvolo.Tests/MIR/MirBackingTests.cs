@@ -837,7 +837,7 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("unpublished")]
 	public void PartialIteratorCleanupRejectsInvalidValueObligations(string fault)
 	{
-		var (_, context) = AnalyzeProject("Memory/PartialStructuralForeachCleanup.cvl");
+		var (_, context) = AnalyzeProject("Memory/PartialStructuralForeachCleanup.cvl", prepareExecution: true, lowerExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Run");
 		var callable = context.DeclaredFunctionSymbols[declaration];

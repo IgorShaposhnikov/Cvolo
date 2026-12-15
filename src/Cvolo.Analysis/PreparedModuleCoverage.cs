@@ -22,6 +22,7 @@ internal enum PreparedModuleGapKind
 	ExternalStorage,
 	DependencyInventoryMismatch,
 	RootInventoryMismatch,
+	RootPublicationMismatch,
 	StaticInventoryMismatch,
 	DependencyResolutionMismatch,
 	UnreachableGraph,
@@ -62,7 +63,7 @@ internal sealed class PreparedModuleCoverage
 	/// </summary>
 	internal static PreparedModuleCoverage Inspect(PreparedDependencyGraph dependencies,
 		ImmutableArray<PreparedFunctionBody> definitions, ImmutableArray<PreparedFunctionSignature> signatures,
-		ImmutableArray<PreparedGlobalStorage> globals, PreparedMirInspection inspection, TargetContext target)
+		ImmutableArray<PreparedBodyEntry> inventory, ImmutableArray<PreparedGlobalStorage> globals, PreparedMirInspection inspection, TargetContext target)
 	{
 		var proofs = ImmutableArray.CreateBuilder<PreparedMirProof>();
 		var gaps = ImmutableArray.CreateBuilder<PreparedModuleGap>();
@@ -71,11 +72,15 @@ internal sealed class PreparedModuleCoverage
 		var signatureIdentities = signatures.Where(signature => !signature.IsExternalDeclaration && signature.CallableIdentity is not null)
 			.ToLookup(signature => signature.EmissionName, signature => signature.CallableIdentity, StringComparer.Ordinal);
 
-		var resolver = new PreparedDependencyResolver(dependencies.Roots, signatures, globals);
+		// A closure is a consumer of the selected source publications,
+		// not their authority. Independently reconstruct its root
+		// requests before computing reachable graphs and resolutions.
+		var expectedRoots = PreparedDependencyGraph.CaptureRoots(definitions, inventory);
+		var resolver = new PreparedDependencyResolver(expectedRoots, signatures, globals);
 		var staticRequests = PreparedDependencyGraph.CaptureStaticRequests(globals, inspection);
 		var reachable = new HashSet<MirBody>(ReferenceEqualityComparer.Instance);
 		var pending = new Queue<MirBody>();
-		foreach (var root in dependencies.Roots)
+		foreach (var root in expectedRoots)
 		{
 			if (root.Graph is { } graph)
 				Enqueue(graph);
@@ -106,11 +111,24 @@ internal sealed class PreparedModuleCoverage
 		if (!matchesTarget)
 			gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.WrongTarget, null));
 
-		if (definitions.Length != dependencies.Roots.Length
-			|| definitions.Where((definition, index) => !ReferenceEquals(definition, dependencies.Roots[index].Definition)).Any())
+		if (expectedRoots.Length != dependencies.Roots.Length
+			|| expectedRoots.Where((root, index) => !ReferenceEquals(root.Definition, dependencies.Roots[index].Definition)).Any())
+		{
 			gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.RootInventoryMismatch, null));
+		}
+		else
+		{
+			for (var index = 0; index < expectedRoots.Length; index++)
+			{
+				var expected = expectedRoots[index];
+				var actual = dependencies.Roots[index];
+				if (!ReferenceEquals(expected.Hir, actual.Hir) || !ReferenceEquals(expected.Mir, actual.Mir))
+					gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.RootPublicationMismatch, expected.Definition.CallableIdentity,
+						actual.Graph, Definition: expected.Definition));
+			}
+		}
 
-		foreach (var root in dependencies.Roots)
+		foreach (var root in expectedRoots)
 		{
 			var identity = root.Definition.CallableIdentity;
 			if (identity is null)

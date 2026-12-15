@@ -165,6 +165,23 @@ internal sealed class PreparedDependencyGraph
 	internal ImmutableArray<PreparedDependency> StaticRelocations { get; }
 
 	/// <summary>
+	/// Reconstructs the root requests from the selected source
+	/// publication inventory. The closure must not make a different
+	/// HIR or MIR object a member merely because its callable matches.
+	/// </summary>
+	internal static ImmutableArray<PreparedDependencyRoot> CaptureRoots(ImmutableArray<PreparedFunctionBody> definitions,
+		ImmutableArray<PreparedBodyEntry> inventory)
+	{
+		var entries = inventory.ToDictionary(entry => entry.Declaration, ReferenceEqualityComparer.Instance);
+		return definitions.Select(definition =>
+		{
+			var entry = entries.GetValueOrDefault(definition.Source);
+			return new PreparedDependencyRoot(definition, (entry?.Hir as HirConcreteBody)?.Body,
+				entry is { Selected: true } ? entry.Mir : null);
+		}).ToImmutableArray();
+	}
+
+	/// <summary>
 	/// A defined static relocation belongs to its exact initializer, not
 	/// only to its callable. Two storage slots may select the same target.
 	/// Imported declarations contribute no initializer demand.
@@ -313,13 +330,7 @@ public sealed partial class BindingContext
 		ImmutableArray<PreparedFunctionSignature> signatures, ImmutableArray<PreparedBodyEntry> inventory,
 		ImmutableArray<PreparedGlobalStorage> globals, PreparedMirInspection inspection)
 	{
-		var entries = inventory.ToDictionary(entry => entry.Declaration, ReferenceEqualityComparer.Instance);
-		var roots = definitions.Select(definition =>
-		{
-			var entry = entries.GetValueOrDefault(definition.Source);
-			return new PreparedDependencyRoot(definition, (entry?.Hir as HirConcreteBody)?.Body,
-				entry is { Selected: true } ? entry.Mir : null);
-		}).ToImmutableArray();
+		var roots = PreparedDependencyGraph.CaptureRoots(definitions, inventory);
 
 		var resolver = new PreparedDependencyResolver(roots, signatures, globals);
 		var visited = new HashSet<MirBody>(ReferenceEqualityComparer.Instance);
