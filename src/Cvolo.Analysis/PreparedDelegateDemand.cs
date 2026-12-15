@@ -92,7 +92,12 @@ public sealed class PreparedDelegateDemand
 		Groups = context.ResolvedFunctionConversions.ToImmutableDictionary(pair => pair.Key,
 			pair => new PreparedFunctionGroup(pair.Key, pair.Value), (IEqualityComparer<ExpressionSyntax>)ReferenceEqualityComparer.Instance);
 		ForwardingBodies = forwardingBodies;
+		Calls = context.ResolvedDelegateCalls.ToImmutableDictionary(ReferenceEqualityComparer.Instance);
+		Targets = context.ResolvedDelegateTargets.ToImmutableDictionary(ReferenceEqualityComparer.Instance);
 	}
+
+	internal ImmutableDictionary<CallExpressionSyntax, DelegateTypeSymbol> Calls { get; }
+	internal ImmutableDictionary<CallExpressionSyntax, string> Targets { get; }
 
 	public ImmutableDictionary<LambdaExpressionSyntax, PreparedLambda> Lambdas { get; }
 	public ImmutableDictionary<ExpressionSyntax, PreparedFunctionGroup> Groups { get; }
@@ -106,6 +111,9 @@ public sealed class PreparedDelegateDemand
 	internal bool MatchesCurrent(BindingContext context)
 	{
 		return Lambdas.Count == context.ResolvedLambdas.Count && Groups.Count == context.ResolvedFunctionConversions.Count
+			&& Calls.Count == context.ResolvedDelegateCalls.Count && Targets.Count == context.ResolvedDelegateTargets.Count
+			&& Calls.All(pair => ReferenceEquals(pair.Value, context.ResolvedDelegateCalls.GetValueOrDefault(pair.Key)))
+			&& Targets.All(pair => context.ResolvedDelegateTargets.TryGetValue(pair.Key, out var target) && pair.Value == target)
 			&& Lambdas.All(pair => context.ResolvedLambdas.TryGetValue(pair.Key, out var binding) && pair.Value.Matches(binding))
 			&& Groups.All(pair => context.ResolvedFunctionConversions.TryGetValue(pair.Key, out var target) && pair.Value.Matches(target));
 	}

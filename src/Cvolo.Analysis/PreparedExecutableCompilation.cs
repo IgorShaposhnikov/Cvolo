@@ -62,10 +62,11 @@ public sealed class PreparedExecutableCompilation
 					(IEqualityComparer<TypeSymbol>)ReferenceEqualityComparer.Instance);
 		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
 		_imports = context.CapturePreparedImports();
+		SourceSnapshot = new PreparedExecutableSourceSnapshot(context, Units, functions, signatures, globals, dependencies);
 		_sourceOrigins = context.FileContexts.Values.Distinct<CompilationContext>(ReferenceEqualityComparer.Instance)
 			.ToImmutableDictionary(file => file, file => file.Origin, (IEqualityComparer<CompilationContext>)ReferenceEqualityComparer.Instance);
 		_sdkContexts = _externalUnits.Where(unit => _definedGlobalNames is not null && context.FileContexts.TryGetValue(unit, out var file)
-			&& file.Origin is (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk) && context.IsDeferredImplementation(unit) && !_imports.HasProducerOwnership(file)
+			&& file.Origin is (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk) && SourceSnapshot.IsDeferred(unit) && !_imports.HasProducerOwnership(file)
 			&& !_imports.HasProducerOwnership(unit.Context))
 			.ToImmutableDictionary(unit => unit, unit => context.FileContexts[unit], (IEqualityComparer<CompilationUnitSyntax>)ReferenceEqualityComparer.Instance);
 		VerifiedDemand = PreparedEmissionDemand.Capture(this, _sdkContexts.Keys);
@@ -94,6 +95,12 @@ public sealed class PreparedExecutableCompilation
 	/// deferred to the application from archive-backed package interfaces.
 	/// </summary>
 	internal PreparedEmissionDemand VerifiedDemand { get; }
+
+	/// <summary>
+	/// Exact source registrations, definition scope and debug source facts.
+	/// Native admission must not reread the current file map.
+	/// </summary>
+	internal PreparedExecutableSourceSnapshot SourceSnapshot { get; }
 
 	/// <summary>
 	/// The native-library requirements selected during binding. Final
@@ -346,7 +353,7 @@ public sealed class PreparedExecutableCompilation
 	/// A source body excluded before binding cannot be reintroduced as
 	/// a verified local definition by changing only the emission filter.
 	/// </summary>
-	internal bool HasDeferredLocalDefinitions => Functions.Any(function => !Context.HasLocalEffectImplementation(function.Unit));
+	internal bool HasDeferredLocalDefinitions => Functions.Any(function => !SourceSnapshot.HasLocalImplementation(function.Unit));
 
 	/// <summary>
 	/// SDK provenance is distinct from an archive producer. Deferred
@@ -356,13 +363,13 @@ public sealed class PreparedExecutableCompilation
 	{
 		origin = default;
 		if (unit is null || deferred != _sdkContexts.ContainsKey(unit)
-			|| !Context.FileContexts.TryGetValue(unit, out var file)
+			|| !SourceSnapshot.TryGetFile(unit, out var file)
 			|| !_sourceOrigins.TryGetValue(file, out origin)
 			|| origin is not (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk)
 			|| _imports.HasProducerOwnership(file) || _imports.HasProducerOwnership(unit.Context))
 			return false;
 
-		return deferred || Context.HasLocalEffectImplementation(unit);
+		return deferred || SourceSnapshot.HasLocalImplementation(unit);
 	}
 
 	internal bool TryGetImportedCallableAuthorization(PreparedFunctionSignature signature, AbiSignaturePlan abi, out PackageArtifactAuthorization authorization)
@@ -424,7 +431,7 @@ public sealed class PreparedExecutableCompilation
 		if (Context.Diagnostics.HasErrors || !ReferenceEquals(Target, Context.Target)
 			|| !Enumerable.SequenceEqual<NativeLibraryInfo>(NativeLibraries, Context.NativeLibraries.Values)
 			|| Units.Where((unit, index) => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(unit), _unitContexts[index])).Any()
-			|| !_externalUnits.SetEquals(Context.ExternalPackageUnits) || !_imports.MatchesCurrent(Context)
+			|| !_externalUnits.SetEquals(Context.ExternalPackageUnits) || !_imports.MatchesCurrent(Context) || !SourceSnapshot.MatchesCurrent(Context)
 			|| _sourceOrigins.Any(pair => pair.Key.Origin != pair.Value)
 			|| _sdkContexts.Any(pair => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(pair.Key), pair.Value))
 			|| Globals.Length != Context.GlobalVariables.Count

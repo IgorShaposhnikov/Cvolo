@@ -18,6 +18,12 @@ internal sealed record MirDebugBody(string DisplayName, MirDebugLocation Declara
 	ImmutableDictionary<HirOrigin, MirDebugLocation> Locations);
 
 /// <summary>
+/// Exact declaration coordinates captured before physical admission.
+/// Generated bodies have no separate source declaration.
+/// </summary>
+internal sealed record MirDebugDeclaration(string DisplayName, HirOrigin Origin);
+
+/// <summary>
 /// Captures coordinates from the prepared compilation's source revision,
 /// never from the filesystem or the emitter's mutable current unit.
 /// Ambiguous paths and invalid spans have no source attribution.
@@ -48,11 +54,10 @@ internal sealed class MirDebugSources
 	/// Freeze only the origins used by this graph. Generated thunks
 	/// retain their own scope and never borrow another body's location.
 	/// </summary>
-	internal MirDebugBody Capture(MirBody graph, PreparedFunctionBody? definition)
+	internal MirDebugBody Capture(MirBody graph, MirDebugDeclaration? definition)
 	{
 		var root = graph.Scopes.Single(scope => scope.Id == graph.RootScope).Origin;
-		var declaration = definition is null ? graph.LambdaOrigin ?? root
-			: new HirOrigin(definition.Unit.Context.FilePath, definition.Body.NameSpan);
+		var declaration = definition?.Origin ?? graph.LambdaOrigin ?? root;
 		if (!TryResolve(declaration, out var position))
 			position = new MirDebugLocation(declaration.FilePath, 0, 0);
 
@@ -66,7 +71,7 @@ internal sealed class MirDebugSources
 				locations.Add(origin, location);
 		}
 
-		return new MirDebugBody(definition?.Body.Name ?? graph.Signature.DisplayName, position, locations.ToImmutable());
+		return new MirDebugBody(definition?.DisplayName ?? graph.Signature.DisplayName, position, locations.ToImmutable());
 	}
 
 	/// <summary>

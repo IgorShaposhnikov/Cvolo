@@ -74,7 +74,6 @@ internal sealed class MirScalarModulePlan
 		var types = ImmutableDictionary.CreateBuilder<TypeIdentity, TypeSymbol>();
 		types.Add(TypeSymbol.Void.Identity, TypeSymbol.Void);
 		var bodies = ImmutableArray.CreateBuilder<Body>();
-		var debugSources = new MirDebugSources(compilation.Units.Select(unit => compilation.Context.FileContexts[unit]));
 		var structures = ImmutableDictionary.CreateBuilder<TypeIdentity, StructLayoutPlan>();
 		var nativeTargets = ImmutableDictionary.CreateBuilder<TypeIdentity, NativeTarget>();
 		var importedTargets = CaptureImportedTargets(compilation);
@@ -195,7 +194,7 @@ internal sealed class MirScalarModulePlan
 					&& declaration.EmissionName == name && declaration.ExportAlias == export.LinkageName)))
 				throw new InvalidOperationException("Native export has no exact verified declaration and ABI.");
 
-			var debug = debugSources.Capture(graph, root?.Definition);
+			var debug = compilation.SourceSnapshot.CaptureDebug(graph);
 			bodies.Add(new Body(name, graph, abi, debug) { WholeLiveReplacements = wholeLiveReplacements });
 		}
 
@@ -231,12 +230,13 @@ internal sealed class MirScalarModulePlan
 			var relocation = compilation.Dependencies.StaticRelocations.Single(edge => edge.Kind == PreparedDependencyKind.StaticRelocation && ReferenceEquals(edge.StaticInitializer, initializer));
 			var forwarder = compilation.Dependencies.StaticRelocations.Single(edge => edge.Kind == PreparedDependencyKind.StaticForwarder && ReferenceEquals(edge.StaticInitializer, initializer));
 			var selected = bodies.Single(body => ReferenceEquals(body.Graph, forwarder.Body));
-			if (global.Type is not DelegateTypeSymbol { IsNative: false } symbol || relocation.Resolution != PreparedDependencyResolution.LocalMir
+			if (global.Type is not DelegateTypeSymbol symbol || !compilation.PhysicalContracts.TryGetTypeRevision(symbol, out var revision)
+				|| revision.IsNativeDelegate || relocation.Resolution != PreparedDependencyResolution.LocalMir
 				|| !bodies.Any(body => ReferenceEquals(body.Graph, relocation.Body)) || forwarder.Resolution != PreparedDependencyResolution.LocalMir
 				|| selected.Graph.ForwardingThunk is not { ContextReceiver: null } thunk || !thunk.DelegateType.Equals(symbol.Identity)
 				|| !thunk.Target.Callable.Equals(relocation.Target)
-				|| !selected.Abi.Return.SemanticType.Identity.Equals(symbol.ReturnType.Identity)
-				|| !Enumerable.SequenceEqual(selected.Abi.Parameters.Select(parameter => parameter.SemanticType.Identity), symbol.Parameters.Select(parameter => parameter.Type.Identity)))
+				|| !selected.Abi.Return.SemanticType.Identity.Equals(revision.DelegateReturn)
+				|| !Enumerable.SequenceEqual(selected.Abi.Parameters.Select(parameter => parameter.SemanticType.Identity), revision.DelegateParameters))
 				throw new InvalidOperationException("MIR static delegate lacks its exact relocation and forwarding graph.");
 
 			staticForwarders.Add(global.QualifiedName, selected);
@@ -246,7 +246,8 @@ internal sealed class MirScalarModulePlan
 		if (compilation.Dependencies.Nodes.Any(node => node.Graph.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is MirFormatSink)))
 		{
 			if (compilation.PhysicalContracts.Formatter is not { } identity
-				|| compilation.PhysicalContracts.Storage.GetValueOrDefault(identity) is not { Symbol: StructTypeSymbol { IsCanonicalFormatter: true } selected, Layout: not null })
+				|| compilation.PhysicalContracts.Storage.GetValueOrDefault(identity) is not { Symbol: StructTypeSymbol selected, Layout: not null }
+				|| !compilation.PhysicalContracts.TryGetTypeRevision(selected, out var revision) || !revision.IsFormatter)
 				throw new InvalidOperationException("MIR formatting has no unique prepared sink carrier.");
 
 			formatter = selected;
@@ -309,12 +310,16 @@ internal sealed class MirScalarModulePlan
 				return false;
 
 			if (!compilation.PhysicalContracts.Storage.TryGetValue(identity, out var receipt)
-				|| receipt.Symbol is not { } symbol || receipt.Layout is null)
+				|| receipt.Symbol is not { } symbol || receipt.Layout is null
+				|| !compilation.PhysicalContracts.TryGetTypeRevision(symbol, out var revision))
 				return false;
 
 			if (!ScalarPrimitiveFacts.IsScalar(identity) && !identity.Equals(TypeSymbol.String.Identity))
 			{
 				var shapeContract = graph.StorageShapes.GetValueOrDefault(identity);
+				if (!revision.MatchesShape(shapeContract))
+					return false;
+
 				var typeDescriptor = shapeContract is HirStructShape { Destructor: null } descriptor && descriptor.Fields.Length == 2
 					&& descriptor.Fields[0].Name == "id" && descriptor.Fields[0].Type.Equals(TypeSymbol.UInt.Identity)
 					&& descriptor.Fields[1].Name == "name" && descriptor.Fields[1].Type.Equals(TypeSymbol.String.Identity);
@@ -328,14 +333,11 @@ internal sealed class MirScalarModulePlan
 
 				switch (shapeContract)
 				{
-					case HirFormatterShape when symbol is StructTypeSymbol { IsCanonicalFormatter: true }:
+					case HirFormatterShape:
 						break;
 
-					case HirDelegateShape callable when symbol is DelegateTypeSymbol delegateSymbol:
-						if (delegateSymbol.IsNative != (callable.NativeAbi is not null)
-							|| !delegateSymbol.ReturnType.Identity.Equals(callable.ReturnType)
-							|| !Enumerable.SequenceEqual(delegateSymbol.Parameters.Select(parameter => parameter.Type.Identity), callable.Parameters)
-							|| !CaptureType(graph, callable.ReturnType, captured)
+					case HirDelegateShape callable:
+						if (!CaptureType(graph, callable.ReturnType, captured)
 							|| callable.Parameters.Any(parameter => !CaptureType(graph, parameter, captured)))
 							return false;
 
@@ -350,105 +352,73 @@ internal sealed class MirScalarModulePlan
 						delegateAbi[identity] = transport;
 						break;
 
-					case HirRawPointerShape raw when symbol is RawPointerTypeSymbol rawPointer:
-						if (!rawPointer.ElementType.Identity.Equals(raw.Element) || !CaptureType(graph, raw.Element, captured))
+					case HirRawPointerShape raw:
+						if (!CaptureType(graph, raw.Element, captured))
 							return false;
 
 						break;
 
-					case HirRawUnionShape rawUnion when symbol is UnionTypeSymbol rawSymbol:
-						if (!rawSymbol.IsUnsafe || receipt.Union?.Representation != UnionRepresentation.Raw || rawSymbol.Fields.Count != rawUnion.Fields.Length)
+					case HirRawUnionShape rawUnion:
+						if (receipt.Union?.Representation != UnionRepresentation.Raw
+							|| rawUnion.Fields.Any(field => !CaptureType(graph, field.Type, captured)))
 							return false;
-
-						for (var ordinal = 0; ordinal < rawUnion.Fields.Length; ordinal++)
-						{
-							var field = rawUnion.Fields[ordinal];
-							if (rawSymbol.Fields[ordinal].Name != field.Name || !rawSymbol.Fields[ordinal].Type.Identity.Equals(field.Type)
-								|| !CaptureType(graph, field.Type, captured))
-								return false;
-						}
 
 						break;
 
-					case HirReferenceShape reference when symbol is PointerTypeSymbol pointer:
-						if (pointer.IsMutable != reference.IsMutable || !pointer.ReferencedType.Identity.Equals(reference.Referent)
-							|| graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirFormatterShape
-							&& !HirCopyableCallValue.SupportsDetachedStorage(reference.Referent, graph.StorageShapes) && !(graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirArrayShape && IsSupportedOwner(graph, reference.Referent))
+					case HirReferenceShape reference:
+						if (graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirFormatterShape
+							&& !HirCopyableCallValue.SupportsDetachedStorage(reference.Referent, graph.StorageShapes)
+							&& !(graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirArrayShape && IsSupportedOwner(graph, reference.Referent))
 							|| !CaptureType(graph, reference.Referent, captured))
 							return false;
 
 						break;
 
-					case HirSliceShape slice when symbol is SliceTypeSymbol sliceSymbol:
-						if (!sliceSymbol.ElementType.Identity.Equals(slice.Element) || !ScalarPrimitiveFacts.IsScalar(slice.Element)
-							|| !CaptureType(graph, slice.Element, captured))
+					case HirSliceShape slice:
+						if (!ScalarPrimitiveFacts.IsScalar(slice.Element) || !CaptureType(graph, slice.Element, captured))
 							return false;
 
 						break;
 
-					case HirOptionShape option when symbol is UnionTypeSymbol optionSymbol:
-						if (!optionSymbol.IsCanonicalOption || optionSymbol.IsUnsafe || optionSymbol.Fields.Count != 2
-							|| optionSymbol.IsNpoEligible != option.IsNpo
-							|| receipt.Union?.Representation != (option.IsNpo ? UnionRepresentation.NullPointer : UnionRepresentation.Tagged)
-							|| !optionSymbol.Fields[option.SomeOrdinal].Type.Identity.Equals(option.Payload)
-							|| !optionSymbol.Fields[option.NoneOrdinal].IsVoidVariant
+					case HirOptionShape option:
+						if (receipt.Union?.Representation != (option.IsNpo ? UnionRepresentation.NullPointer : UnionRepresentation.Tagged)
 							|| !CaptureType(graph, option.Payload, captured))
 							return false;
 
 						break;
 
-					case HirResultShape resultShape when symbol is UnionTypeSymbol resultSymbol:
-						if (receipt.Union?.Representation != UnionRepresentation.Tagged || HirResultShape.Capture(resultSymbol) != resultShape
+					case HirResultShape resultShape:
+						if (receipt.Union?.Representation != UnionRepresentation.Tagged
 							|| !CaptureType(graph, resultShape.Ok.Payload, captured) || !CaptureType(graph, resultShape.Err.Payload, captured))
 							return false;
 
 						break;
 
-					case HirUnionShape union when symbol is UnionTypeSymbol unionSymbol:
-						if (receipt.Union?.Representation != UnionRepresentation.Tagged || union.Variants.Length != unionSymbol.Fields.Count
-							|| union.Variants.Length > 256)
-							return false;
-
-						for (var ordinal = 0; ordinal < union.Variants.Length; ordinal++)
-						{
-							var variant = union.Variants[ordinal];
-							var actual = unionSymbol.Fields[ordinal];
-							if (actual.Name != variant.Name || !actual.Type.Identity.Equals(variant.Type)
-								|| !CaptureType(graph, variant.Type, captured))
-								return false;
-						}
-
-						break;
-
-					case HirEnumShape enumeration when symbol is EnumTypeSymbol enumSymbol:
-						if (!enumSymbol.StorageType.Identity.Equals(enumeration.Storage)
-							|| enumSymbol.IsFlags != enumeration.IsFlags
-							|| enumSymbol.HasExplicitStorageType != enumeration.HasExplicitStorageType
-							|| !Enumerable.SequenceEqual(enumeration.Values, enumSymbol.Variants.Select(variant => variant.Value)))
+					case HirUnionShape union:
+						if (receipt.Union?.Representation != UnionRepresentation.Tagged || union.Variants.Length > 256
+							|| union.Variants.Any(variant => !CaptureType(graph, variant.Type, captured)))
 							return false;
 
 						break;
 
-					case HirArrayShape array when symbol is ArrayTypeSymbol arraySymbol:
-						if (array.Extent != arraySymbol.Size || !array.Element.Equals(arraySymbol.ElementType.Identity)
-							|| !CaptureType(graph, array.Element, captured))
+					case HirEnumShape:
+						break;
+
+					case HirArrayShape array:
+						if (!CaptureType(graph, array.Element, captured))
 							return false;
 
 						break;
 
-					case HirStructShape shape when symbol is StructTypeSymbol structure && receipt.Structure is { } layout:
-						if (shape.IsSequentialLayout != structure.IsSequentialLayout
-							|| shape.Fields.Length != structure.StorageFields.Count || shape.Fields.Length != layout.Fields.Count)
+					case HirStructShape shape when receipt.Structure is { } layout:
+						if (shape.Fields.Length != layout.Fields.Count)
 							return false;
 
 						for (var ordinal = 0; ordinal < shape.Fields.Length; ordinal++)
 						{
 							var field = shape.Fields[ordinal];
 							var physical = layout.Fields[ordinal];
-							var selected = structure.StorageFields[ordinal];
-							if (physical.DeclarationIndex != ordinal || physical.Name != field.Name
-								|| selected.Name != field.Name || !selected.Type.Identity.Equals(field.Type)
-								|| !CaptureType(graph, field.Type, captured))
+							if (physical.DeclarationIndex != ordinal || physical.Name != field.Name || !CaptureType(graph, field.Type, captured))
 								return false;
 						}
 

@@ -20,6 +20,7 @@ namespace Cvolo.Analysis;
 internal sealed class PreparedPhysicalContracts
 {
 	private readonly ILookup<(TypeIdentity Return, AbiSignatureKind Kind), AbiSignaturePlan> _abiPlans;
+	private readonly ImmutableDictionary<TypeSymbol, PreparedPhysicalTypeRevision> _semanticRevisions;
 
 	internal PreparedPhysicalContracts(BindingContext context, ImmutableArray<MirBody> graphs, ImmutableArray<PreparedGlobalStorage> globals,
 		IEnumerable<AbiSignaturePlan>? callableAbi = null)
@@ -154,9 +155,10 @@ internal sealed class PreparedPhysicalContracts
 			identity => CaptureStorage(context, identity, FindType(types, identity)));
 		// Layout queries do not include all semantic facts used by transport.
 		// Keep those facts separately, including declaration-only types.
-		TypeRevisions = Storage.Values.Concat(DeclarationStorage.Values)
-			.Where(receipt => receipt.Symbol is not null).DistinctBy(receipt => receipt.Identity)
-			.ToImmutableDictionary(receipt => receipt.Identity, receipt => PreparedPhysicalTypeRevision.Capture(receipt.Symbol!));
+		var roots = Storage.Values.Concat(DeclarationStorage.Values)
+			.Where(receipt => receipt.Symbol is not null).DistinctBy(receipt => receipt.Identity).ToArray();
+		_semanticRevisions = CaptureSemanticRevisions(roots.Select(receipt => receipt.Symbol!));
+		TypeRevisions = roots.ToImmutableDictionary(receipt => receipt.Identity, receipt => _semanticRevisions[receipt.Symbol!]);
 		NativeAbi = native.ToImmutableDictionary(identity => identity, identity => CaptureNativeAbi(context, identity, types));
 		SafeDelegateAbi = graphs.SelectMany(graph => graph.StorageShapes.Values.OfType<HirDelegateShape>())
 			.Where(shape => shape.NativeAbi is null).Select(shape => shape.Type).Distinct()
@@ -189,6 +191,43 @@ internal sealed class PreparedPhysicalContracts
 	internal ImmutableArray<UnionTypeSymbol> Unions { get; }
 	internal ImmutableDictionary<TypeIdentity, PreparedStorageReceipt> DeclarationStorage { get; }
 	internal ImmutableDictionary<TypeIdentity, PreparedPhysicalTypeRevision> TypeRevisions { get; }
+
+	/// <summary>
+	/// Retain logical referents and callable component types without
+	/// introducing additional physical layout or executable demand.
+	/// Recursive type references are visited once by exact symbol identity.
+	/// </summary>
+	private static ImmutableDictionary<TypeSymbol, PreparedPhysicalTypeRevision> CaptureSemanticRevisions(IEnumerable<TypeSymbol> roots)
+	{
+		var result = ImmutableDictionary.CreateBuilder<TypeSymbol, PreparedPhysicalTypeRevision>(ReferenceEqualityComparer.Instance);
+		var pending = new Stack<TypeSymbol>(roots);
+		while (pending.TryPop(out var type))
+		{
+			if (result.ContainsKey(type))
+				continue;
+
+			var revision = PreparedPhysicalTypeRevision.Capture(type);
+			result.Add(type, revision);
+			if (type.Identity.IsDependent)
+				continue;
+
+			foreach (var related in revision.RelatedTypes)
+			{
+				pending.Push(related);
+			}
+		}
+
+		return result.ToImmutable();
+	}
+
+	/// <summary>
+	/// Read the frozen logical contract for the exact selected symbol.
+	/// A structurally equal replacement is not a receipt for that symbol.
+	/// </summary>
+	internal bool TryGetTypeRevision(TypeSymbol type, out PreparedPhysicalTypeRevision revision)
+	{
+		return _semanticRevisions.TryGetValue(type, out revision!);
+	}
 
 	/// <summary>
 	/// Declaration-only aggregates still need concrete transport even
@@ -390,10 +429,12 @@ internal sealed class PreparedPhysicalContracts
 			if (!ReferenceEquals(type, receipt.Symbol))
 				return false;
 
-			if (type is not null && (receipt.Query != context.LayoutService.CaptureStorageQuery(type)
-				|| !TypeRevisions[identity].Matches(type)))
+			if (type is not null && receipt.Query != context.LayoutService.CaptureStorageQuery(type))
 				return false;
 		}
+
+		if (_semanticRevisions.Any(pair => !pair.Value.Matches(pair.Key)))
+			return false;
 
 		var runtime = CaptureReservedRuntime(context);
 		foreach (var (name, expected) in ReservedRuntimeAbi)
@@ -605,96 +646,6 @@ internal sealed class PreparedPhysicalContracts
 /// </summary>
 internal sealed record PreparedStorageReceipt(TypeIdentity Identity, TypeSymbol? Symbol, TypeLayoutService.StorageQueryKey? Query,
 	TypeLayout? Layout, StructLayoutPlan? Structure, UnionLayoutPlan? Union);
-
-/// <summary>
-/// Captures declaration facts which can change without changing a physical
-/// layout query, such as enum values and resource obligations. Field names
-/// and types are frozen in logical order for the physical consumer.
-/// </summary>
-internal sealed class PreparedPhysicalTypeRevision
-{
-	private readonly TypeSymbol _symbol;
-	private readonly (bool First, bool Second, bool Third) _flags;
-	private readonly ImmutableArray<(string Name, TypeSymbol Type, Visibility Visibility, bool Special)> _fields;
-	private readonly ImmutableArray<EnumVariantSymbol> _variants;
-
-	private PreparedPhysicalTypeRevision(TypeSymbol symbol)
-	{
-		_symbol = symbol;
-		_flags = Flags(symbol);
-		_fields = Fields(symbol);
-		_variants = symbol is EnumTypeSymbol enumeration ? enumeration.Variants.ToImmutableArray() : [];
-		StructFields = symbol is StructTypeSymbol structure ? structure.StorageFields.ToImmutableArray() : [];
-	}
-
-	internal ImmutableArray<StructFieldSymbol> StructFields { get; }
-
-	/// <summary>
-	/// Resolves a union discriminator from the captured logical order.
-	/// The active variant is independent of the physical payload layout.
-	/// </summary>
-	internal bool TryGetUnionVariantOrdinal(string name, out int ordinal)
-	{
-		ordinal = -1;
-		if (_symbol is not UnionTypeSymbol)
-			return false;
-
-		for (var index = 0; index < _fields.Length; index++)
-		{
-			if (_fields[index].Name == name)
-			{
-				ordinal = index;
-				return true;
-			}
-		}
-
-		return false;
-	}
-
-	internal static PreparedPhysicalTypeRevision Capture(TypeSymbol symbol)
-	{
-		return new PreparedPhysicalTypeRevision(symbol);
-	}
-
-	internal bool Matches(TypeSymbol symbol)
-	{
-		if (!ReferenceEquals(_symbol, symbol) || _flags != Flags(symbol))
-			return false;
-
-		var fields = Fields(symbol);
-		if (fields.Length != _fields.Length)
-			return false;
-
-		for (var index = 0; index < fields.Length; index++)
-		{
-			if (fields[index] != _fields[index] || !ReferenceEquals(fields[index].Type, _fields[index].Type))
-				return false;
-		}
-
-		return symbol is not EnumTypeSymbol enumeration || Enumerable.SequenceEqual(_variants, enumeration.Variants);
-	}
-
-	private static (bool, bool, bool) Flags(TypeSymbol symbol)
-	{
-		return symbol switch
-		{
-			StructTypeSymbol structure => (structure.HasDestructor, structure.IsSequentialLayout, structure.IsLayoutComplete),
-			UnionTypeSymbol union => (union.IsUnsafe, union.IsCanonicalOption, union.IsLayoutComplete),
-			EnumTypeSymbol enumeration => (enumeration.IsFlags, enumeration.IsNonExhaustive, enumeration.HasExplicitStorageType),
-			_ => default
-		};
-	}
-
-	private static ImmutableArray<(string Name, TypeSymbol Type, Visibility Visibility, bool Special)> Fields(TypeSymbol symbol)
-	{
-		return symbol switch
-		{
-			StructTypeSymbol structure => structure.StorageFields.Select(field => (field.Name, field.Type, field.Visibility, field.IsCycleCut)).ToImmutableArray(),
-			UnionTypeSymbol union => union.Fields.Select(field => (field.Name, field.Type, field.Visibility, field.IsVoidVariant)).ToImmutableArray(),
-			_ => []
-		};
-	}
-}
 
 public sealed partial class BindingContext
 {

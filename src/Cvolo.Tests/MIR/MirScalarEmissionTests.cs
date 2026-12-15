@@ -3,6 +3,10 @@ using System.Diagnostics;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
@@ -2233,6 +2237,179 @@ public sealed class MirScalarEmissionTests
 		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
 		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Logical type facts must remain stable independently of the
+	/// object size, including declaration-only policy and field origin.
+	/// </summary>
+	[Theory]
+	[InlineData("strict-mutability")]
+	[InlineData("must-use")]
+	[InlineData("visibility")]
+	[InlineData("field-origin")]
+	public void VerifiedModuleRejectsChangedLogicalStructPolicy(string mutation)
+	{
+		using var generator = new CodeGenerator("verified-logical-struct", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/DetachedStructTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var structure = executable.Context.StructTypes.Values.Single(type => type.Name == "Packet");
+
+		switch (mutation)
+		{
+			case "strict-mutability":
+				structure.IsStrictMutability = !structure.IsStrictMutability;
+				break;
+
+			case "must-use":
+				structure.IsMustUse = !structure.IsMustUse;
+				break;
+
+			case "visibility":
+				structure.Visibility = structure.Visibility == Visibility.Public ? Visibility.Internal : Visibility.Public;
+				break;
+
+			case "field-origin":
+				var field = structure.StorageFields[0];
+				field.Origin = (OriginKind)((int)field.Origin + 1);
+				break;
+
+			default:
+				throw new ArgumentOutOfRangeException(nameof(mutation));
+		}
+
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// A safe delegate occupies the same two words after a signature
+	/// change. Its frozen invocation contract must not change with it.
+	/// </summary>
+	[Theory]
+	[InlineData("return")]
+	[InlineData("parameter")]
+	[InlineData("noalias")]
+	public void VerifiedModuleRejectsChangedDelegateSignature(string mutation)
+	{
+		using var generator = new CodeGenerator("verified-logical-delegate", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/StaticAndAggregateDelegateTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var callable = module.Plan.Types.Values.OfType<DelegateTypeSymbol>().First(type => !type.IsNative && type.Parameters.Count > 0);
+		Assert.True(module.PhysicalContracts.TryGetTypeRevision(callable, out var revision));
+		var before = revision.DelegateParameters;
+		var result = revision.DelegateReturn;
+
+		switch (mutation)
+		{
+			case "return":
+				callable.CompleteSignature(callable.ReturnType == TypeSymbol.Int ? TypeSymbol.UInt : TypeSymbol.Int, callable.Parameters);
+				break;
+
+			case "parameter":
+				var parameter = callable.Parameters[0];
+				var replacement = new ParameterSymbol(parameter.Name, parameter.Type == TypeSymbol.Int ? TypeSymbol.UInt : TypeSymbol.Int);
+				callable.CompleteSignature(callable.ReturnType, [replacement, .. callable.Parameters.Skip(1)]);
+				break;
+
+			case "noalias":
+				callable.Parameters[0].IsNoAlias = !callable.Parameters[0].IsNoAlias;
+				break;
+
+			default:
+				throw new ArgumentOutOfRangeException(nameof(mutation));
+		}
+
+		Assert.Equal(result, revision.DelegateReturn);
+		Assert.Equal(before.ToArray(), revision.DelegateParameters.ToArray());
+		Assert.False(revision.Matches(callable));
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// A changed invocation selection or target expression cannot reuse
+	/// an issued module even when the delegate ABI has not changed.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void VerifiedModuleRejectsChangedDelegateInvocationBinding(bool target)
+	{
+		using var generator = new CodeGenerator("verified-delegate-binding", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/StaticAndAggregateDelegateTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		Assert.NotEmpty(executable.Context.ResolvedDelegateCalls);
+		if (target)
+		{
+			var call = executable.Context.ResolvedDelegateCalls.Keys.First();
+			executable.Context.ResolvedDelegateTargets[call] = "$changed_target";
+		}
+		else
+		{
+			executable.Context.ResolvedDelegateCalls.Clear();
+		}
+
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// A registered source or template cannot be added to an existing
+	/// executable snapshot. Its debug source map remains independent
+	/// of later registrations.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void VerifiedModuleRejectsChangedSourceScope(bool template)
+	{
+		using var generator = new CodeGenerator("verified-source-scope", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var source = new CompilationContext("", "unregistered-source.cvl");
+		var unit = new CompilationUnitSyntax(default, source, [], null, []);
+		if (template)
+		{
+			executable.Context.PackageTemplateUnits.Add(unit);
+		}
+		else
+		{
+			executable.Context.FileContexts.Add(unit, source);
+		}
+
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Equal physical delegate storage does not allow a different
+	/// logical signature to replace an already captured shape.
+	/// </summary>
+	[Fact]
+	public void PreparedTypeRevisionMatchesFrozenLogicalDelegateShape()
+	{
+		var callable = new DelegateTypeSymbol("Callback", TypeSymbol.Int, [new ParameterSymbol("value", TypeSymbol.Int)], [], [], false, null);
+		var revision = PreparedPhysicalTypeRevision.Capture(callable);
+		var original = new HirDelegateShape(callable.Identity, TypeSymbol.Int.Identity, [TypeSymbol.Int.Identity]);
+		var changed = original with { ReturnType = TypeSymbol.UInt.Identity };
+
+		Assert.True(revision.MatchesShape(original));
+		Assert.False(revision.MatchesShape(changed));
+
+		callable.CompleteSignature(TypeSymbol.UInt, callable.Parameters);
+
+		Assert.True(revision.MatchesShape(original));
+		Assert.False(revision.MatchesShape(changed));
+		Assert.False(revision.Matches(callable));
 	}
 
 	/// <summary>
