@@ -53,6 +53,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("DirectHeapReturnCleanup", "-O3")]
 	[InlineData("AliasHeapReturnCleanup", "-O0")]
 	[InlineData("AliasHeapReturnCleanup", "-O3")]
+	[InlineData("ProjectedHeapReturnCleanup", "-O0")]
+	[InlineData("ProjectedHeapReturnCleanup", "-O3")]
 	public void DirectHeapReturnDischargesUnrelatedOwners(string name, string optimization)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -64,6 +66,99 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Normal block exit and returning branches release exactly their
+	/// active unrelated allocations; a tagged absent result retains none.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void LexicalHeapReturnReleasesUnrelatedOwners(string optimization)
+	{
+		const string name = "LexicalHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("70\n90\n80\n10\n70\n80\n20\n60\n0", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Each evaluated reference retains its actual backing after rebind;
+	/// the unrelated resource is released on every return.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ReboundHeapReturnReleasesUnrelatedOwners(string optimization)
+	{
+		const string name = "ReboundHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n20\n90\n10\n90\n20\n90\n20\n90\n10\n90\n20\n90\n10\n90\n20\n90\n10", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// A conflicting join with an intervening descriptor declaration
+	/// cannot use the bounded predecessor split. Never transfer both owners.
+	/// </summary>
+	[Fact]
+	public void ConflictingRebindDoesNotProduceExactTransfer()
+	{
+		var (_, context) = AnalyzeProject("Memory/ReboundHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "NonAdjacent");
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+	}
+
+	/// <summary>
+	/// Equal whole backing sets with different per-field origins do not
+	/// authorize a later field-specific replacement after the join.
+	/// </summary>
+	[Fact]
+	public void ProjectedStoreAfterConflictingComponentJoinRequiresEvidence()
+	{
+		var (_, context) = AnalyzeProject("Memory/ProjectedDescriptorHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "DifferentFields");
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+	}
+
+	/// <summary>
+	/// A changed backedge or a changed early exit is not an inductive
+	/// exact backing proof, even if another path restores the entry fact.
+	/// </summary>
+	[Theory]
+	[InlineData("ChangedBackedge")]
+	[InlineData("ChangedBreak")]
+	[InlineData("ChangedContinue")]
+	public void LoopWithNonInvariantBackingHasNoExactPlan(string functionName)
+	{
+		var (_, context) = AnalyzeProject("Memory/LoopInvariantHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+	}
+
+	/// <summary>
+	/// A named continue cannot transfer a changed backing fact to an
+	/// outer header, and a backing-changing increment is not scalar control.
+	/// </summary>
+	[Theory]
+	[InlineData("ChangedNamedContinue")]
+	[InlineData("ChangedIncrement")]
+	public void ForWithNonInvariantBackingHasNoExactPlan(string functionName)
+	{
+		var (_, context) = AnalyzeProject("Memory/ForInvariantHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+	}
+
+	/// <summary>
 	/// The selection is bound to the actual declaration and return
 	/// syntax. The source compatibility plan does not authorize
 	/// arbitrary aliases or callback-mediated escapes.
@@ -71,6 +166,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[Theory]
 	[InlineData("DirectHeapReturnCleanup")]
 	[InlineData("AliasHeapReturnCleanup")]
+	[InlineData("ProjectedHeapReturnCleanup")]
 	public void DirectHeapReturnSelectsExactAllocationPerEdge(string name)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{name}.cvl");
@@ -91,6 +187,33 @@ public sealed class MemoryTests : CompilerTestBase
 	[Theory]
 	[InlineData("DirectHeapReturnCleanup", "Choose", 2)]
 	[InlineData("AliasHeapReturnCleanup", "Choose", 2)]
+	[InlineData("ProjectedHeapReturnCleanup", "Choose", 2)]
+	[InlineData("ProjectedHeapReturnCleanup", "ChooseAlias", 2)]
+	[InlineData("LexicalHeapReturnCleanup", "Choose", 2)]
+	[InlineData("LexicalHeapReturnCleanup", "Absent", 1)]
+	[InlineData("DefaultHeapReturnCleanup", "Build", 2)]
+	[InlineData("DefaultHeapReturnCleanup", "Absent", 1)]
+	[InlineData("ReboundHeapReturnCleanup", "Choose", 2)]
+	[InlineData("ReboundHeapReturnCleanup", "Join", 1)]
+	[InlineData("ReboundHeapReturnCleanup", "Snapshot", 1)]
+	[InlineData("ReboundHeapReturnCleanup", "Ambiguous", 1)]
+	[InlineData("ReboundHeapReturnCleanup", "AmbiguousWithElse", 1)]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "Replace", 1)]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "Snapshot", 1)]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "Join", 1)]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "Select", 1)]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "SelectNullable", 1)]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "ClearNullable", 1)]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "ReplaceBoth", 1)]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "RetainSibling", 1)]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "Snapshot", 1)]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "Select", 1)]
+	[InlineData("LoopInvariantHeapReturnCleanup", "Run", 1)]
+	[InlineData("LoopInvariantHeapReturnCleanup", "RunDescriptor", 1)]
+	[InlineData("LoopInvariantHeapReturnCleanup", "ReturnInside", 2)]
+	[InlineData("ForInvariantHeapReturnCleanup", "Run", 1)]
+	[InlineData("ForInvariantHeapReturnCleanup", "ReturnInitializer", 2)]
+	[InlineData("ForInvariantHeapReturnCleanup", "Nested", 1)]
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]
@@ -135,6 +258,24 @@ public sealed class MemoryTests : CompilerTestBase
 				Assert.Contains(nodes, candidate => ReferenceEquals(candidate, owner));
 			}
 
+			if (functionName is "Ambiguous" or "AmbiguousWithElse")
+			{
+				Assert.True(owners.SplitPredecessor);
+				Assert.Equal("second", Assert.Single(owners.Backings).Name);
+				Assert.Equal("first", Assert.Single(owners.ElseBackings!).Name);
+			}
+
+			if (name == "MutableDescriptorHeapReturnCleanup" && functionName is "Select" or "SelectNullable")
+			{
+				Assert.True(owners.SplitPredecessor);
+				Assert.Equal("second", Assert.Single(owners.Backings).Name);
+				Assert.NotNull(owners.ElseBackings);
+				if (functionName == "SelectNullable")
+					Assert.Empty(owners.ElseBackings!);
+				else
+					Assert.Equal("first", Assert.Single(owners.ElseBackings!).Name);
+			}
+
 			if (functionName is "BuildDistinct" or "BuildMaybe" || name == "ConditionalDistinctHeapReturnCleanup")
 			{
 				Assert.Single(owners.Backings);
@@ -144,7 +285,7 @@ public sealed class MemoryTests : CompilerTestBase
 		}
 
 		if (functionName is "BuildOptional" or "BuildNullable" or "BuildAbsent" or "Absent" or "BuildLocalNullable" or "BuildLocalAbsent"
-			|| name == "NullableHeapReturnCleanup")
+			|| name is "NullableHeapReturnCleanup" or "DefaultHeapReturnCleanup" || functionName == "ClearNullable")
 			Assert.Single(plan.Values, owners => owners.Backings.Count == 0 && owners.ElseBackings is null);
 
 		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
@@ -172,6 +313,16 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O3", "90\n10\n90\n0")]
+	[InlineData("DefaultHeapReturnCleanup", "-O0", "90\n10\n90\n0\n70\n0")]
+	[InlineData("DefaultHeapReturnCleanup", "-O3", "90\n10\n90\n0\n70\n0")]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "-O0", "90\n20\n90\n10\n90\n20\n90\n20\n90\n20\n90\n10\n90\n20\n90\n0\n90\n0")]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "-O3", "90\n20\n90\n10\n90\n20\n90\n20\n90\n20\n90\n10\n90\n20\n90\n0\n90\n0")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "-O0", "90\n40\n90\n30\n90\n20\n90\n30\n90\n20")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "-O3", "90\n40\n90\n30\n90\n20\n90\n30\n90\n20")]
+	[InlineData("LoopInvariantHeapReturnCleanup", "-O0", "90\n10\n70\n70\n70\n90\n10\n80\n80\n90\n10\n60\n60\n10\n60\n20\n10")]
+	[InlineData("LoopInvariantHeapReturnCleanup", "-O3", "90\n10\n70\n70\n70\n90\n10\n80\n80\n90\n10\n60\n60\n10\n60\n20\n10")]
+	[InlineData("ForInvariantHeapReturnCleanup", "-O0", "80\n90\n10\n70\n70\n70\n80\n90\n10\n60\n60\n10\n60\n20\n40\n50\n70\n40\n50\n70\n80\n90\n10")]
+	[InlineData("ForInvariantHeapReturnCleanup", "-O3", "80\n90\n10\n70\n70\n70\n80\n90\n10\n60\n60\n10\n60\n20\n40\n50\n70\n40\n50\n70\n80\n90\n10")]
 	public void TaggedHeapReturnDischargesUnrelatedOwners(string name, string optimization, string expected)
 	{
 		var file = $"Memory/{name}.cvl";

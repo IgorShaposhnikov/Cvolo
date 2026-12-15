@@ -165,6 +165,423 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A reference to a field and a copied readonly alias retain the
+	/// whole original allocation across distinct return edges.
+	/// </summary>
+	[Theory]
+	[InlineData("Choose", false)]
+	[InlineData("ChooseAlias", true)]
+	public void ProjectedReturnTransfersExactAllocation(string function, bool alias)
+	{
+		var (hir, graph) = Lower("Memory/ProjectedHeapReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var returns = hir.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(owners.Take(2).Select(owner => owner.Local), returns.Select(returned => Assert.Single(returned.TransferredBackings)));
+
+		foreach (var block in graph.Blocks.Where(candidate => candidate.Terminator is MirReturn))
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var reservation = Assert.Single(returned.TransferredBackings);
+			var selected = Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]);
+			var value = Instruction(graph, returned.Value!.Value);
+			if (alias)
+			{
+				Assert.IsType<MirRead>(value);
+			}
+			else
+			{
+				var borrow = Assert.IsType<MirBorrow>(value);
+				var place = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, borrow.Place));
+				Assert.Equal(selected.Local, place.Local);
+				Assert.Equal(MirProjectionKind.Field, Assert.Single(place.Projections).Kind);
+			}
+
+			Assert.Equal(owners.Reverse().Where(owner => owner.Local != selected.Local).Select(owner => (HirLocalId?)owner.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+			var wrong = graph.Blocks.SelectMany(candidate => candidate.Instructions.Select((instruction, ordinal) => (candidate, instruction, ordinal)))
+				.Single(item => item.instruction is MirHeapReserve reserve && reserve.Local == owners[2].Local);
+			var invalid = returned with { TransferredBackings = [new MirPlaceId(wrong.candidate.Id, wrong.ordinal)] };
+			var omitted = returned with { TransferredBackings = [] };
+			foreach (var fault in new[] { invalid, omitted })
+			{
+				var changed = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = fault }) };
+				Assert.False(MirStructuralVerifier.IsValid(changed));
+			}
+		}
+	}
+
+	/// <summary>
+	/// The selected reservation can belong to a nested active scope.
+	/// Ended and sibling-scope allocations cannot be substituted.
+	/// </summary>
+	[Fact]
+	public void LexicalHeapReturnTransfersOnlyActiveReservation()
+	{
+		var (hir, graph) = Lower("Memory/LexicalHeapReturnCleanup.cvl", "Choose");
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(5, owners.Length);
+		var second = owners[0];
+		var rootResource = owners[1];
+		var temporary = owners[2];
+		var first = owners[3];
+		var branchResource = owners[4];
+		Assert.DoesNotContain(first.Local, hir.Root.OwnedCleanup);
+		Assert.Contains(second.Local, hir.Root.OwnedCleanup);
+		var returns = hir.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(new[] { first.Local, second.Local }, returns.Select(returned => Assert.Single(returned.TransferredBackings)));
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(2, exits.Length);
+		foreach (var block in exits)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var reservation = Assert.Single(returned.TransferredBackings);
+			var selected = Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]);
+			var released = returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)
+				.Select(step => step.Local).ToArray();
+			var expected = selected.Local == first.Local
+				? new HirLocalId?[] { branchResource.Local, rootResource.Local, second.Local }
+				: new HirLocalId?[] { rootResource.Local };
+			Assert.Equal(expected, released);
+			Assert.DoesNotContain((HirLocalId?)temporary.Local, released);
+
+			var other = Assert.Single(exits, candidate => candidate.Id != block.Id);
+			var wrong = returned with { TransferredBackings = Assert.IsType<MirReturn>(other.Terminator).TransferredBackings };
+			var missing = returned with { TransferredBackings = [] };
+			foreach (var fault in new[] { wrong, missing })
+			{
+				var changed = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = fault }) };
+				Assert.False(MirStructuralVerifier.IsValid(changed));
+			}
+		}
+	}
+
+	/// <summary>
+	/// A nonnullable tagged result with no active reference has an
+	/// empty backing transfer and releases its local reservation.
+	/// </summary>
+	[Fact]
+	public void AbsentTaggedReturnReleasesAllBackings()
+	{
+		var (hir, graph) = Lower("Memory/LexicalHeapReturnCleanup.cvl", "Absent");
+		Assert.Empty(Assert.Single(hir.Operations.OfType<HirReturn>()).TransferredBackings);
+		var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.Empty(returned.TransferredBackings);
+		Assert.Single(returned.CleanupOperations, step => step.Step.Kind == MirDropStepKind.ReleaseBacking);
+	}
+
+	/// <summary>
+	/// A selected default formation of a nullable reference carries no
+	/// backing. Copying the formed descriptor cannot create an obligation.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", false)]
+	[InlineData("Absent", true)]
+	public void DefaultNullableReturnRetainsNoBacking(string function, bool local)
+	{
+		var (hir, graph) = Lower("Memory/DefaultHeapReturnCleanup.cvl", function);
+		Assert.Single(hir.Operations.OfType<HirFormDefault>());
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(local ? 1 : 2, owners.Length);
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(local ? 1 : 2, exits.Length);
+		var absent = Assert.Single(exits, block => Assert.IsType<MirReturn>(block.Terminator).TransferredBackings.IsEmpty);
+		var returned = Assert.IsType<MirReturn>(absent.Terminator);
+		var value = Instruction(graph, returned.Value!.Value);
+		if (local)
+			Assert.IsType<MirRead>(value);
+		else
+			Assert.IsType<MirFormDefault>(value);
+
+		Assert.Equal(owners.Reverse().Select(owner => (HirLocalId?)owner.Local),
+			returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+		if (!local)
+		{
+			var some = Assert.Single(exits, block => block.Id != absent.Id);
+			var selected = Assert.Single(Assert.IsType<MirReturn>(some.Terminator).TransferredBackings);
+			var wrong = returned with { TransferredBackings = [selected] };
+			var changed = graph with { Blocks = graph.Blocks.SetItem(absent.Id.Ordinal, absent with { Terminator = wrong }) };
+			Assert.False(MirStructuralVerifier.IsValid(changed));
+		}
+	}
+
+	/// <summary>
+	/// Rebound reference slots transfer the evaluated owner on each
+	/// return. A join with equal origins remains precise and a copied
+	/// descriptor retains the original allocation across a rebind.
+	/// </summary>
+	[Theory]
+	[InlineData("Choose", 2, 1)]
+	[InlineData("Join", 1, 1)]
+	[InlineData("Snapshot", 1, 0)]
+	[InlineData("Ambiguous", 2, 1)]
+	[InlineData("AmbiguousWithElse", 2, 1)]
+	public void ReboundHeapReturnUsesEvaluatedBacking(string function, int exitCount, int firstOwner)
+	{
+		var (hir, graph) = Lower("Memory/ReboundHeapReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var expected = exitCount == 2 ? new[] { owners[firstOwner].Local, owners[0].Local } : new[] { owners[firstOwner].Local };
+		Assert.Equal(expected, hir.Operations.OfType<HirReturn>().Select(returned => Assert.Single(returned.TransferredBackings)));
+		Assert.NotEmpty(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirRebindReference>());
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(exitCount, exits.Length);
+		foreach (var block in exits)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			Assert.IsType<MirRead>(Instruction(graph, returned.Value!.Value));
+			var reservation = Assert.Single(returned.TransferredBackings);
+			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]);
+			Assert.Equal(owners.Reverse().Where(candidate => candidate.Local != owner.Local).Select(candidate => (HirLocalId?)candidate.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+			var wrong = graph.Blocks.SelectMany(candidate => candidate.Instructions.Select((instruction, ordinal) => (candidate, instruction, ordinal)))
+				.Single(item => item.instruction is MirHeapReserve reserve && reserve.Local == owners.Single(candidate => candidate.Local != owner.Local && candidate.Local != owners[2].Local).Local);
+			var substituted = returned with { TransferredBackings = [new MirPlaceId(wrong.candidate.Id, wrong.ordinal)] };
+			var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = substituted }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+		}
+	}
+
+	/// <summary>
+	/// Whole descriptor stores replace the previous backing set. Copies
+	/// preserve their captured values, including across subsequent stores.
+	/// An absent nullable alternative must not retain either allocation.
+	/// </summary>
+	[Theory]
+	[InlineData("Replace", 1, 1, false)]
+	[InlineData("Snapshot", 1, 0, false)]
+	[InlineData("Join", 1, 1, false)]
+	[InlineData("Select", 2, 1, false)]
+	[InlineData("SelectNullable", 2, 1, true)]
+	[InlineData("ClearNullable", 1, -1, true)]
+	public void MutableDescriptorReturnsTransferEvaluatedBacking(string function, int exitCount, int firstOwner, bool nullable)
+	{
+		var (hir, graph) = Lower("Memory/MutableDescriptorHeapReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		Assert.NotEmpty(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStore>());
+		var expected = firstOwner < 0 ? new[] { Array.Empty<HirLocalId>() }
+			: exitCount == 1 ? new[] { new[] { owners[firstOwner].Local } }
+			: new[] { new[] { owners[firstOwner].Local }, nullable ? Array.Empty<HirLocalId>() : new[] { owners[0].Local } };
+		var returns = hir.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(exitCount, returns.Length);
+		for (var index = 0; index < returns.Length; index++)
+		{
+			Assert.Equal(expected[index], returns[index].TransferredBackings);
+		}
+
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(exitCount, exits.Length);
+		foreach (var block in exits)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			Assert.IsType<MirRead>(Instruction(graph, returned.Value!.Value));
+			var selected = returned.TransferredBackings.Select(reservation =>
+				Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local).ToArray();
+			Assert.Equal(owners.Reverse().Where(owner => !selected.Contains(owner.Local)).Select(owner => (HirLocalId?)owner.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+			var wrong = graph.Blocks.SelectMany(candidate => candidate.Instructions.Select((instruction, ordinal) => (candidate, instruction, ordinal)))
+				.First(item => item.instruction is MirHeapReserve reserve && reserve.Local != owners[2].Local && !selected.Contains(reserve.Local));
+			var substituted = returned with { TransferredBackings = [new MirPlaceId(wrong.candidate.Id, wrong.ordinal)] };
+			var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = substituted }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+
+			if (!selected.Any())
+				continue;
+
+			var missing = returned with { TransferredBackings = [] };
+			invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = missing }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+		}
+	}
+
+	/// <summary>
+	/// A direct nested aggregate store changes only its field dependency.
+	/// Sibling aliases and previously copied values retain their origins.
+	/// </summary>
+	[Theory]
+	[InlineData("ReplaceBoth", 1, 1)]
+	[InlineData("RetainSibling", 1, 2)]
+	[InlineData("Snapshot", 1, 1)]
+	[InlineData("Select", 2, 2)]
+	public void ProjectedDescriptorStoresPreserveSiblingBackings(string function, int exits, int count)
+	{
+		var (hir, graph) = Lower("Memory/ProjectedDescriptorHeapReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var stores = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStore>().ToArray();
+		Assert.NotEmpty(stores);
+		Assert.All(stores, store => Assert.NotEmpty(Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, store.Place)).Projections));
+		var returns = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(exits, returns.Length);
+		foreach (var block in returns)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var selected = returned.TransferredBackings.Select(reservation =>
+				Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local).ToArray();
+			var expected = function == "Select" && selected.Length == 1 || function == "Snapshot"
+				? new[] { owners[0].Local }
+				: count == 1 ? new[] { owners[1].Local } : new[] { owners[0].Local, owners[1].Local };
+			Assert.Equal(expected, selected);
+			Assert.Equal(owners.Reverse().Where(owner => !selected.Contains(owner.Local)).Select(owner => (HirLocalId?)owner.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+			var missing = returned with { TransferredBackings = returned.TransferredBackings.RemoveAt(0) };
+			var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = missing }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+		}
+
+		if (function == "Select")
+			Assert.Equal(new[] { 1, 2 }, returns.Select(block => Assert.IsType<MirReturn>(block.Terminator).TransferredBackings.Length).Order());
+	}
+
+	/// <summary>
+	/// The loop-local allocation is released on normal backedges and
+	/// explicit jumps, but the invariant outer backing survives the loop.
+	/// </summary>
+	[Theory]
+	[InlineData("Run", false)]
+	[InlineData("RunDescriptor", true)]
+	public void LoopInvariantReturnReleasesEachIteration(string function, bool descriptor)
+	{
+		var (hir, graph) = Lower("Memory/LoopInvariantHeapReturnCleanup.cvl", function);
+		var loop = Assert.Single(hir.Operations.OfType<HirWhile>());
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(4, owners.Length);
+		Assert.Equal(owners[0].Local, Assert.Single(Assert.Single(hir.Operations.OfType<HirReturn>()).TransferredBackings));
+		var iteration = owners[3].Local;
+		Assert.Contains(iteration, loop.Body.OwnedCleanup);
+		var exits = graph.ExitCleanup.Where(pair => pair.Value.Any(step => step.Local == iteration)).ToArray();
+		Assert.Equal(descriptor ? 1 : 3, exits.Length);
+		Assert.All(exits, exit =>
+		{
+			Assert.NotNull(exit.Key.Target);
+			Assert.True(Assert.Single(exit.Value, step => step.Local == iteration).ReleasesBacking);
+			Assert.DoesNotContain(exit.Value, step => step.Local == owners[0].Local);
+		});
+
+		var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.Equal(new[] { owners[2].Local, owners[1].Local }, returned.CleanupOperations
+			.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local!.Value));
+		var selected = Assert.Single(returned.TransferredBackings);
+		Assert.Equal(owners[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]).Local);
+	}
+
+	/// <summary>
+	/// A return inside a repeated lexical region transfers only its
+	/// current published allocation, never an earlier iteration.
+	/// </summary>
+	[Fact]
+	public void LoopLocalReturnTransfersCurrentActivation()
+	{
+		var (hir, graph) = Lower("Memory/LoopInvariantHeapReturnCleanup.cvl", "ReturnInside");
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var returns = hir.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(new[] { owners[1].Local, owners[0].Local }, returns.Select(ret => Assert.Single(ret.TransferredBackings)));
+		var loop = Assert.Single(hir.Operations.OfType<HirWhile>());
+		Assert.Contains(owners[1].Local, loop.Body.OwnedCleanup);
+		Assert.Contains(graph.ExitCleanup, pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == owners[1].Local && step.ReleasesBacking));
+		Assert.All(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned =>
+		{
+			var selected = Assert.Single(returned.TransferredBackings);
+			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]).Local;
+			Assert.DoesNotContain(returned.CleanupOperations, step => step.Local == owner && step.Step.Kind == MirDropStepKind.ReleaseBacking);
+		});
+	}
+
+	/// <summary>
+	/// The for initializer outlives each body activation. A continue
+	/// releases the iteration owner, whereas exhaustion and break also
+	/// discharge the initializer, leaving the selected outer backing.
+	/// </summary>
+	[Fact]
+	public void ForReturnSeparatesInitializerAndIterationBackings()
+	{
+		var (hir, graph) = Lower("Memory/ForInvariantHeapReturnCleanup.cvl", "Run");
+		var loop = Assert.Single(hir.Operations.OfType<HirFor>());
+		var initializer = Assert.IsType<HirHeapDeclaration>(hir.GetOperation(loop.Initializer)).Local;
+		var iteration = Assert.Single(loop.Body.OwnedCleanup);
+		var outer = Assert.Single(hir.Operations.OfType<HirReturn>()).TransferredBackings.Single();
+		Assert.NotEqual(outer, initializer);
+		Assert.NotEqual(outer, iteration);
+		var header = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+		var condition = Assert.IsType<MirBranch>(header.Terminator);
+		var exhausted = Assert.Single(graph.ExitCleanup[new MirExitSite(header.Id, condition.WhenFalse.Target)]);
+		Assert.Equal(initializer, exhausted.Local);
+		Assert.True(exhausted.ReleasesBacking);
+
+		foreach (var jump in hir.Operations.OfType<HirJump>())
+		{
+			var source = Assert.Single(graph.Blocks, block => block.Terminator is MirGoto transfer && transfer.Origin == jump.Origin);
+			var edge = Assert.IsType<MirGoto>(source.Terminator).Edge;
+			var obligations = graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)];
+			var expected = jump.IsContinue ? new[] { iteration } : new[] { iteration, initializer };
+			Assert.Equal(expected, obligations.Select(step => step.Local));
+			Assert.All(obligations, step => Assert.True(step.ReleasesBacking));
+		}
+
+		var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		var selected = Assert.Single(returned.TransferredBackings);
+		Assert.Equal(outer, Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]).Local);
+		Assert.DoesNotContain(returned.CleanupOperations, step => step.Local == initializer || step.Local == iteration);
+	}
+
+	/// <summary>
+	/// Returning an initializer's reference transfers the one live
+	/// reservation. The exhaustion edge still releases that reservation.
+	/// </summary>
+	[Fact]
+	public void ForInitializerReturnTransfersItsActiveBacking()
+	{
+		var (hir, graph) = Lower("Memory/ForInvariantHeapReturnCleanup.cvl", "ReturnInitializer");
+		var loop = Assert.Single(hir.Operations.OfType<HirFor>());
+		var initializer = Assert.IsType<HirHeapDeclaration>(hir.GetOperation(loop.Initializer)).Local;
+		var returns = hir.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(2, returns.Length);
+		Assert.Equal(initializer, Assert.Single(returns[0].TransferredBackings));
+		Assert.NotEqual(initializer, Assert.Single(returns[1].TransferredBackings));
+		var header = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+		var condition = Assert.IsType<MirBranch>(header.Terminator);
+		Assert.Contains(graph.ExitCleanup[new MirExitSite(header.Id, condition.WhenFalse.Target)], step => step.Local == initializer && step.ReleasesBacking);
+
+		foreach (var returned in graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>())
+		{
+			Assert.DoesNotContain(returned.CleanupOperations, step => step.Local == initializer);
+		}
+	}
+
+	/// <summary>
+	/// A named jump releases the inner initializer and body before
+	/// reaching the outer target. Only an outer break ends its initializer.
+	/// </summary>
+	[Fact]
+	public void NamedForJumpsDischargeCrossedActivations()
+	{
+		var (hir, graph) = Lower("Memory/ForInvariantHeapReturnCleanup.cvl", "Nested");
+		var outer = Assert.Single(hir.Operations.OfType<HirFor>(), loop => loop.Body.Statements.Any(statement => hir.GetOperation(statement) is HirFor));
+		var inner = Assert.Single(hir.Operations.OfType<HirFor>(), loop => loop != outer);
+		var outerInitializer = Assert.IsType<HirHeapDeclaration>(hir.GetOperation(outer.Initializer)).Local;
+		var innerInitializer = Assert.IsType<HirHeapDeclaration>(hir.GetOperation(inner.Initializer)).Local;
+		var outerIteration = Assert.Single(outer.Body.OwnedCleanup);
+		var innerIteration = Assert.Single(inner.Body.OwnedCleanup);
+		foreach (var jump in hir.Operations.OfType<HirJump>())
+		{
+			Assert.Equal(outer.Body.Id, jump.Target);
+			var source = Assert.Single(graph.Blocks, block => block.Terminator is MirGoto transfer && transfer.Origin == jump.Origin);
+			var edge = Assert.IsType<MirGoto>(source.Terminator).Edge;
+			var obligations = graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)];
+			var expected = jump.IsContinue
+				? new[] { innerIteration, innerInitializer, outerIteration }
+				: new[] { innerIteration, innerInitializer, outerIteration, outerInitializer };
+			Assert.Equal(expected, obligations.Select(step => step.Local));
+			Assert.All(obligations, step => Assert.True(step.ReleasesBacking));
+		}
+	}
+
+	/// <summary>
 	/// A returned aggregate transfers the exact distinct dependencies
 	/// of its fields or selected variant, not every possible payload.
 	/// </summary>

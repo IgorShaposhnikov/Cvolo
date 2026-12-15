@@ -68,11 +68,20 @@ internal sealed class StatementEmitter(
 		Function.LexicalBlocks.Push(blockVars);
 		try
 		{
-			foreach (var stmt in block.Statements)
+			for (var index = 0; index < block.Statements.Count; index++)
 			{
+				var stmt = block.Statements[index];
 				// A terminated path does not activate subsequent storage.
 				if (Builder.InsertBlock.Terminator.Handle != IntPtr.Zero)
 					break;
+
+				if (stmt is IfStatementSyntax branch && index + 1 < block.Statements.Count
+					&& block.Statements[index + 1] is ReturnStatementSyntax returned
+					&& Function.DirectHeapReturnPlan?.GetValueOrDefault(returned) is { SplitPredecessor: true } selection)
+				{
+					EmitSplitBackingReturn(branch, returned, selection);
+					break;
+				}
 
 				if (stmt is VariableDeclarationSyntax v)
 					blockVars.Add(v.Name);
@@ -488,6 +497,9 @@ internal sealed class StatementEmitter(
 		if (Function.DirectHeapReturnPlan is { } heapReturns && !heapReturns.TryGetValue(ret, out selection))
 			throw new InvalidOperationException("Return edge is missing its checked backing transfer plan.");
 
+		if (selection is { SplitPredecessor: true })
+			throw new InvalidOperationException("A checked backing return must execute on its original predecessors.");
+
 		if (selection?.ElseBackings is { } otherwise)
 		{
 			if (ret.Expression is not TernaryExpressionSyntax conditional)
@@ -507,6 +519,32 @@ internal sealed class StatementEmitter(
 		}
 
 		EmitReturnValue(ret, ret.Expression, selection?.Backings);
+	}
+
+	/// <summary>
+	/// Executes the original branch once and returns from the selected
+	/// predecessor. Its checked arms contain no independent cleanup.
+	/// </summary>
+	private void EmitSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection selection)
+	{
+		if (returned.Expression is not IdentifierExpressionSyntax expression || selection.ElseBackings is not { } otherwise)
+			throw new InvalidOperationException("Invalid predecessor backing selection.");
+
+		var condition = emitExpression(branch.Condition);
+		var function = Builder.InsertBlock.Parent;
+		var thenBlock = function.AppendBasicBlock("backing_predecessor_then");
+		var elseBlock = function.AppendBasicBlock("backing_predecessor_else");
+		Builder.BuildCondBr(condition, thenBlock, elseBlock);
+
+		Builder.PositionAtEnd(thenBlock);
+		EmitStatement(branch.ThenStatement);
+		EmitReturnValue(returned, expression, selection.Backings);
+
+		Builder.PositionAtEnd(elseBlock);
+		if (branch.ElseClause is { } alternative)
+			EmitStatement(alternative.Body);
+
+		EmitReturnValue(returned, expression, otherwise);
 	}
 
 	/// <summary>

@@ -1,0 +1,131 @@
+/// <summary>
+/// Feature: Exact heap backing survives invariant for-loop edges.
+/// An initializer has a distinct activation from iteration-local
+/// owners, including across named jumps and early return.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound ref Point Run(int limit)
+{
+	var Point first = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	var i = 0;
+	for (var Resource initializer = heap Resource { Id: 80 }; i < limit; i = i + 1)
+	{
+		var Resource iteration = heap Resource { Id: 70 };
+		if (i == 0)
+		{
+			continue;
+		}
+
+		if (i == 2)
+		{
+			break;
+		}
+	}
+
+	return ref first;
+}
+
+unbound ref Point ReturnInitializer(int limit, bool early)
+{
+	var Point fallback = heap Point { X: 10 };
+	var i = 0;
+	for (var Point selected = heap Point { X: 20 }; i < limit; i = i + 1)
+	{
+		var Resource iteration = heap Resource { Id: 60 };
+		if (early)
+		{
+			return ref selected;
+		}
+	}
+
+	return ref fallback;
+}
+
+unbound ref Point Nested()
+{
+	var Point first = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	var i = 0;
+	outer: for (var Resource outerInitializer = heap Resource { Id: 80 }; i < 3; i = i + 1)
+	{
+		var Resource outerIteration = heap Resource { Id: 70 };
+		var j = 0;
+		for (var Resource innerInitializer = heap Resource { Id: 50 }; j < 1; j = j + 1)
+		{
+			var Resource innerIteration = heap Resource { Id: 40 };
+			if (i == 0)
+			{
+				continue outer;
+			}
+
+			break outer;
+		}
+	}
+
+	return ref first;
+}
+
+unbound refvar Point ChangedNamedContinue(bool run)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	refvar cursor = refvar first;
+	outer: while (run)
+	{
+		for (var i = 0; i < 1; i = i + 1)
+		{
+			cursor = refvar second;
+			continue outer;
+		}
+	}
+
+	return cursor;
+}
+
+unbound refvar Point ChangedIncrement(bool run)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	refvar cursor = refvar first;
+	for (var i = 0; run; cursor = refvar second)
+	{
+		i = i + 1;
+	}
+
+	return cursor;
+}
+
+int main()
+{
+	ref zero = Run(0);
+	Console.WriteLine(zero.X);
+	ref repeated = Run(5);
+	Console.WriteLine(repeated.X);
+	ref exhausted = ReturnInitializer(2, false);
+	Console.WriteLine(exhausted.X);
+	ref early = ReturnInitializer(2, true);
+	Console.WriteLine(early.X);
+	ref nested = Nested();
+	Console.WriteLine(nested.X);
+	return 0;
+}

@@ -1,0 +1,151 @@
+/// <summary>
+/// Feature: Whole local descriptor assignment replaces the actual
+/// backing dependencies. Copies keep their earlier dependencies,
+/// and a nullable None result transfers no allocation.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Holder
+{
+	ref Point Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound Holder Replace()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Holder descriptor = Holder { Value: firstAlias };
+	descriptor = Holder { Value: secondAlias };
+	return descriptor;
+}
+
+unbound Holder Snapshot()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Holder descriptor = Holder { Value: firstAlias };
+	Holder copied = descriptor;
+	descriptor = Holder { Value: secondAlias };
+	return copied;
+}
+
+unbound Holder Join(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Holder descriptor = Holder { Value: firstAlias };
+	if (choose)
+	{
+		descriptor = Holder { Value: secondAlias };
+	}
+	else
+	{
+		descriptor = Holder { Value: secondAlias };
+	}
+
+	return descriptor;
+}
+
+unbound Holder Select(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Holder descriptor = Holder { Value: firstAlias };
+	if (choose)
+	{
+		descriptor = Holder { Value: secondAlias };
+	}
+
+	return descriptor;
+}
+
+unbound Option<ref Point> SelectNullable(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref secondAlias = ref second;
+	var Option<ref Point> descriptor = Option<ref Point> { None: void };
+	if (choose)
+	{
+		descriptor = Option<ref Point> { Some: secondAlias };
+	}
+
+	return descriptor;
+}
+
+unbound Option<ref Point> ClearNullable()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	var Option<ref Point> descriptor = Option<ref Point> { Some: firstAlias };
+	descriptor = default(Option<ref Point>);
+	return descriptor;
+}
+
+int main()
+{
+	var replaced = Replace();
+	Console.WriteLine(replaced.Value.X);
+	var copied = Snapshot();
+	Console.WriteLine(copied.Value.X);
+	var joinedTrue = Join(true);
+	Console.WriteLine(joinedTrue.Value.X);
+	var joinedFalse = Join(false);
+	Console.WriteLine(joinedFalse.Value.X);
+	var selectedTrue = Select(true);
+	Console.WriteLine(selectedTrue.Value.X);
+	var selectedFalse = Select(false);
+	Console.WriteLine(selectedFalse.Value.X);
+	var some = SelectNullable(true);
+	if (some is Some value)
+	{
+		Console.WriteLine(value.X);
+	}
+
+	var none = SelectNullable(false);
+	if (none is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	var cleared = ClearNullable();
+	if (cleared is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	return 0;
+}

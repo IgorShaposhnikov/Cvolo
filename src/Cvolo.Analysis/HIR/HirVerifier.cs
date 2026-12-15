@@ -2278,26 +2278,42 @@ internal static class HirVerifier
 		var selected = backings.ToHashSet();
 		if (selected.Count != backings.Length || selected.Any(backing =>
 			!ReferenceEquals(backing.Revision, body.Revision) || backing.Ordinal < 0 || backing.Ordinal >= body.Locals.Length
-			|| !body.Root.OwnedCleanup.Contains(backing) || !body.Locals[backing.Ordinal].IsHeapAllocated
+			|| !body.Locals[backing.Ordinal].IsHeapAllocated
 			|| body.StorageShapes.GetValueOrDefault(body.Locals[backing.Ordinal].Type) is not HirStructShape { Destructor: null }))
 			return false;
 
 		var retained = new HashSet<HirLocalId>();
-		return Collect(value, retained) && selected.SetEquals(retained);
+		var requiresFlow = false;
+		if (!Collect(value, retained))
+			return false;
+
+		// HIR checks lexical identities and statically formed dependencies.
+		// An evaluated mutable slot needs the existing MIR activation
+		// proof of complete, unexpired and exact returned origins.
+		return requiresFlow ? retained.IsSubsetOf(selected) : selected.SetEquals(retained);
 
 		bool Collect(HirValue current, HashSet<HirLocalId> dependencies)
 		{
-			// Follow only earlier immutable descriptor initializations.
-			// Copying a descriptor retains the backing, not its own slot.
+			// Follow earlier immutable descriptor initializations.
+			// Mutable reference slots are evaluated by MIR dataflow;
+			// copying their value must not retain the descriptor storage.
 			while (current is HirLocalReference alias)
 			{
 				if (!ReferenceEquals(alias.Local.Revision, body.Revision) || alias.Local.Ordinal < 0 || alias.Local.Ordinal >= body.Locals.Length)
 					return false;
 
 				var local = body.Locals[alias.Local.Ordinal];
-				if (local.IsParameter || local.IsMutable || local.IsHeapAllocated || IsOwned(body, local.Type)
-					|| !local.Type.Equals(alias.Type) || body.StorageShapes.GetValueOrDefault(alias.Type) is HirReferenceShape { IsMutable: true })
+				if (local.IsParameter || local.IsHeapAllocated || IsOwned(body, local.Type) || !local.Type.Equals(alias.Type))
 					return false;
+
+				if (local.IsMutable)
+				{
+					if (body.StorageShapes.GetValueOrDefault(alias.Type) is not (HirReferenceShape or HirStructShape or HirOptionShape or HirResultShape or HirUnionShape))
+						return false;
+
+					requiresFlow = true;
+					return true;
+				}
 
 				var declarations = body.Operations.OfType<HirDeclaration>().Where(declaration => declaration.Local == alias.Local).Take(2).ToArray();
 				if (declarations.Length != 1 || declarations[0].Id.Ordinal >= alias.Id.Ordinal
@@ -2311,11 +2327,23 @@ internal static class HirVerifier
 
 			if (body.StorageShapes.GetValueOrDefault(current.Type) is HirReferenceShape reference)
 			{
-				if (current is not HirBorrow borrow || body.GetOperation(borrow.Place) is not HirLocalPlace place
-					|| !selected.Contains(place.Local) || !reference.Referent.Equals(place.Type))
+				if (current is not HirBorrow borrow || body.GetOperation(borrow.Place) is not HirPlace place
+					|| !reference.Referent.Equals(place.Type))
 					return false;
 
-				dependencies.Add(place.Local);
+				while (place is HirFieldPlace field)
+				{
+					if (body.GetOperation(field.Receiver) is not HirPlace receiver
+						|| body.StorageShapes.GetValueOrDefault(receiver.Type) is not HirStructShape { Destructor: null })
+						return false;
+
+					place = receiver;
+				}
+
+				if (place is not HirLocalPlace root || !selected.Contains(root.Local))
+					return false;
+
+				dependencies.Add(root.Local);
 				return true;
 			}
 
@@ -2323,6 +2351,7 @@ internal static class HirVerifier
 			{
 				HirStructValue structure => structure.Fields.All(field => CollectOperand(field.Value, dependencies)),
 				HirOptionValue option => option.Payload is null || CollectOperand(option.Payload.Value, dependencies),
+				HirFormDefault formation => body.StorageShapes.GetValueOrDefault(formation.Type) is HirOptionShape { IsNpo: true },
 				HirResultValue result => result.Payload is null || CollectOperand(result.Payload.Value, dependencies),
 				HirUnionValue union => union.Payload is null || CollectOperand(union.Payload.Value, dependencies),
 				HirConditional conditional => CollectConditional(conditional, dependencies),
@@ -2350,7 +2379,7 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
-	/// Nullable returns are restricted to direct formation or an immutable
+	/// Nullable returns are restricted to direct formation or a local
 	/// descriptor in ordinary definitions. Each return, including None, is independently
 	/// checked against its exact backing set in the operation verifier.
 	/// </summary>
@@ -2364,7 +2393,7 @@ internal static class HirVerifier
 			&& body.Operations.OfType<HirReturn>().All(returned => returned.Value is { } value
 				&& ReferenceEquals(value.Revision, body.Revision)
 				&& value.Ordinal >= 0 && value.Ordinal < body.Operations.Length
-				&& body.Operations[value.Ordinal] is HirOptionValue or HirLocalReference or HirConditional);
+				&& body.Operations[value.Ordinal] is HirOptionValue or HirFormDefault or HirLocalReference or HirConditional);
 	}
 
 	private static bool MatchesReferenceReturn(HirBody body, HirValue value)
@@ -3143,7 +3172,7 @@ internal static class HirVerifier
 				HirHeapDeclaration allocation => Visit(allocation.Operand),
 				HirDeclaration declaration => (body.StorageShapes.GetValueOrDefault(body.Locals[declaration.Local.Ordinal].Type) is not HirRawPointerShape || unsafeDepth > 0)
 					&& (declaration.Initializer is null || Visit(declaration.Initializer.Value)),
-				HirReturn { Value: { } value } => Visit(value),
+				HirReturn { Value: { } value } returned => returned.TransferredBackings.All(visible.Contains) && Visit(value),
 				HirExpressionStatement statement => Visit(statement.Value),
 				HirDiscard discard => Visit(discard.Value),
 				HirConsoleFormat formatting => Visit(formatting.Value),

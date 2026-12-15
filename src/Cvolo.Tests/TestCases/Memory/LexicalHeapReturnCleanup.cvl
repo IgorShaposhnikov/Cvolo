@@ -1,0 +1,68 @@
+/// <summary>
+/// Feature: Returning a reference from a nested lexical scope transfers
+/// its active allocation. Normal block exits and absent tagged returns
+/// release unrelated backing owners in lexical order.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct SingleReference
+{
+	ref Point Value;
+}
+
+unbound ref Point Choose(bool chooseFirst)
+{
+	var Point second = heap Point { X: 20 };
+	var Resource rootResource = heap Resource { Id: 80 };
+	{
+		var Resource temporary = heap Resource { Id: 70 };
+	}
+
+	if (chooseFirst)
+	{
+		var Point first = heap Point { X: 10 };
+		var Resource branchResource = heap Resource { Id: 90 };
+		return ref first;
+	}
+
+	return ref second;
+}
+
+unbound Option<SingleReference> Absent()
+{
+	var Resource unrelated = heap Resource { Id: 60 };
+	return Option<SingleReference> { None: void };
+}
+
+int main()
+{
+	ref first = Choose(true);
+	Console.WriteLine(first.X);
+	ref second = Choose(false);
+	Console.WriteLine(second.X);
+	var absent = Absent();
+	if (absent is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	return 0;
+}

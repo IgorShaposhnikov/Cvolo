@@ -744,7 +744,7 @@ internal static class MirStructuralVerifier
 						&& (returned.Value is { } result
 							? Value(result, block.Instructions.Length) is { } value && value.Type.Equals(body.Signature.ReturnType)
 								&& (body.StorageShapes.GetValueOrDefault(value.Type) is not HirOptionShape { IsNpo: true }
-									|| value is MirTaggedValue or MirBlockParameter || IsImmutableDescriptorRead(value))
+									|| value is MirTaggedValue or MirFormDefault or MirBlockParameter || IsLocalDescriptorRead(value))
 								&& returned.TransferredBackings.All(backing => VerifyBackingReturn(backing, value))
 							: returned.TransferredBackings.IsEmpty && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
 
@@ -755,39 +755,41 @@ internal static class MirStructuralVerifier
 			// A descriptor read does not transfer its own lexical storage.
 			// Activation analysis still checks the evaluated contents against
 			// the exact backing set, independently of this structural gate.
-			bool IsImmutableDescriptorRead(MirValueInstruction value)
+			bool IsLocalDescriptorRead(MirValueInstruction value)
 			{
 				return body.StorageShapes.GetValueOrDefault(value.Type) is HirStructShape or HirOptionShape or HirResultShape or HirUnionShape
 					&& value is MirRead read && Place(read.Place, block.Instructions.Length) is MirLocalAddress slot
-					&& GetLocal(slot.Local) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false }
-					&& slot.Type.Equals(value.Type);
+					&& GetLocal(slot.Local) is { IsParameter: false, IsHeapAllocated: false }
+					&& slot.Type.Equals(value.Type) && !IsOwned(slot.Type);
 			}
 
 			bool VerifyBackingReturn(MirPlaceId selected, MirValueInstruction resultValue)
 			{
 				var use = block.Instructions.Length;
 				if (Allocation(selected, use) is not { Kind: HirHeapKind.Object } reservation
-					|| !root.OwnedCleanup.Contains(reservation.Local) || IsOwned(reservation.Type))
+					|| !scopePath.Any(scope => scopes[scope].OwnedCleanup.Contains(reservation.Local)) || IsOwned(reservation.Type))
 					return false;
 
 				// Composite formation is checked by the typed operands and
 				// the complete evaluated origin set in activation analysis.
-				if (resultValue is MirStructValue or MirTaggedValue or MirResultValue || IsImmutableDescriptorRead(resultValue)
+				if (resultValue is MirStructValue or MirTaggedValue or MirResultValue || IsLocalDescriptorRead(resultValue)
 					|| resultValue is MirBlockParameter && body.StorageShapes.GetValueOrDefault(resultValue.Type) is HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
 					return !IsOwned(resultValue.Type);
 
-				if (body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirReferenceShape reference
-					|| !reference.Referent.Equals(reservation.Type))
+				if (body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirReferenceShape reference)
 					return false;
 
-				// For descriptor reads, the activation verifier must prove
-				// the evaluated value has the exact complete backing origin.
+				// The referent may be a field of the allocation. Resolve
+				// its logical root; the activation verifier independently
+				// requires the exact complete origin for descriptor reads.
 				return resultValue switch
 				{
-					MirBorrow borrow => Place(borrow.Place, use) is MirLocalAddress address
-						&& address.Local == reservation.Local && address.Type.Equals(reservation.Type),
-					MirRead read when !reference.IsMutable => Place(read.Place, use) is MirLocalAddress slot
-						&& GetLocal(slot.Local) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false }
+					MirBorrow borrow => Place(borrow.Place, use) is { } referent && reference.Referent.Equals(referent.Type)
+						&& MirDirectPlace.Resolve(body, borrow.Place) is { } direct
+						&& direct.Local == reservation.Local && direct.RootType.Equals(reservation.Type)
+						&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field),
+					MirRead read => Place(read.Place, use) is MirLocalAddress slot
+						&& GetLocal(slot.Local) is { IsParameter: false, IsHeapAllocated: false }
 						&& slot.Type.Equals(resultValue.Type),
 					_ => false
 				};

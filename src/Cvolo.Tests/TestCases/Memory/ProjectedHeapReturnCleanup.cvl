@@ -1,0 +1,62 @@
+/// <summary>
+/// Feature: A reference to a heap object's scalar field retains the
+/// allocation of the enclosing object, not the reference descriptor.
+/// Unrelated owners are cleaned on both direct and readonly alias exits.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound ref int Choose(bool firstSelected)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	if (firstSelected)
+	{
+		return ref first.X;
+	}
+
+	return ref second.X;
+}
+
+unbound ref int ChooseAlias(bool firstSelected)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first.X;
+	ref secondAlias = ref second.X;
+	ref copied = secondAlias;
+	if (firstSelected)
+	{
+		return firstAlias;
+	}
+
+	return copied;
+}
+
+int main()
+{
+	ref first = Choose(true);
+	Console.WriteLine(first + 0);
+	ref second = ChooseAlias(false);
+	Console.WriteLine(second + 0);
+	return 0;
+}

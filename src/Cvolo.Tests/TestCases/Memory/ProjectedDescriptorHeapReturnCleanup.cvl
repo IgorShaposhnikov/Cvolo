@@ -1,0 +1,130 @@
+/// <summary>
+/// Feature: A direct aggregate field replacement updates only the
+/// selected logical component. Other fields and earlier copies retain
+/// their actual backing, independently of the descriptor's storage.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Holder
+{
+	ref Point Value;
+}
+
+struct Pair
+{
+	Holder Left;
+	Holder Right;
+}
+
+struct Outer
+{
+	Pair Items;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound Outer ReplaceBoth()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Outer descriptor = Outer { Items: Pair { Left: Holder { Value: firstAlias }, Right: Holder { Value: firstAlias } } };
+	descriptor.Items.Left = Holder { Value: secondAlias };
+	descriptor.Items.Right = Holder { Value: secondAlias };
+	return descriptor;
+}
+
+unbound Outer RetainSibling()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Outer descriptor = Outer { Items: Pair { Left: Holder { Value: firstAlias }, Right: Holder { Value: firstAlias } } };
+	descriptor.Items.Left = Holder { Value: secondAlias };
+	return descriptor;
+}
+
+unbound Outer Snapshot()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Outer descriptor = Outer { Items: Pair { Left: Holder { Value: firstAlias }, Right: Holder { Value: firstAlias } } };
+	Outer copied = descriptor;
+	descriptor.Items.Left = Holder { Value: secondAlias };
+	return copied;
+}
+
+unbound Outer Select(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Outer descriptor = Outer { Items: Pair { Left: Holder { Value: firstAlias }, Right: Holder { Value: firstAlias } } };
+	if (choose)
+	{
+		descriptor.Items.Left = Holder { Value: secondAlias };
+	}
+
+	return descriptor;
+}
+
+unbound Outer DifferentFields(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Outer descriptor = Outer { Items: Pair { Left: Holder { Value: firstAlias }, Right: Holder { Value: firstAlias } } };
+	if (choose)
+	{
+		descriptor.Items.Left = Holder { Value: secondAlias };
+	}
+	else
+	{
+		descriptor.Items.Right = Holder { Value: secondAlias };
+	}
+
+	descriptor.Items.Left = Holder { Value: secondAlias };
+	return descriptor;
+}
+
+int main()
+{
+	var replaced = ReplaceBoth();
+	Console.WriteLine(replaced.Items.Left.Value.X + replaced.Items.Right.Value.X);
+	var retained = RetainSibling();
+	Console.WriteLine(retained.Items.Left.Value.X + retained.Items.Right.Value.X);
+	var copied = Snapshot();
+	Console.WriteLine(copied.Items.Left.Value.X + copied.Items.Right.Value.X);
+	var selected = Select(true);
+	Console.WriteLine(selected.Items.Left.Value.X + selected.Items.Right.Value.X);
+	var other = Select(false);
+	Console.WriteLine(other.Items.Left.Value.X + other.Items.Right.Value.X);
+	return 0;
+}
