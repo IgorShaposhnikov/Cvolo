@@ -78,6 +78,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		}
 
 		AnalyzeBlock(context.GetExecutableBody(func.Body), scope);
+		context.DirectHeapReturnPlans.Remove(func);
+		if (DirectHeapReturnPlan.TryBind(context, func) is { } heapReturns)
+			context.DirectHeapReturnPlans.Add(func, heapReturns);
 	}
 
 	private void AnalyzeBlock(BlockStatementSyntax? block, SymbolTable scope)

@@ -550,6 +550,12 @@ internal sealed record MirTrap(HirOrigin Origin, MirTrapKind Kind) : MirTerminat
 
 internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableArray<HirRegionId> ExitedScopes) : MirTerminator(Origin)
 {
+	/// <summary>
+	/// The distinct published reservations whose release obligations are
+	/// transferred by this return, rather than discharged locally.
+	/// </summary>
+	internal ImmutableArray<MirPlaceId> TransferredBackings { get; init; } = [];
+
 	internal ImmutableArray<MirBoundCleanupStep> CleanupOperations { get; init; } = [];
 }
 
@@ -565,7 +571,15 @@ internal readonly record struct MirExitSite(MirBlockId Source, MirBlockId? Targe
 /// must test its actual state before destroying any payload. Heap
 /// backing additionally requires the selected allocation release.
 /// </summary>
-internal sealed record MirLocalCleanup(HirLocalId Local, bool ReleasesBacking);
+internal sealed record MirLocalCleanup(HirLocalId Local, bool ReleasesBacking)
+{
+	/// <summary>
+	/// A reserved but unpublished heap object has acquired backing
+	/// without a live whole value. Only publication enables its recipe.
+	/// Stack owners continue to use the ordinary availability guard.
+	/// </summary>
+	internal bool DestroysValue { get; init; } = true;
+}
 
 internal sealed record MirBlock(MirBlockId Id, HirRegionId Scope, ImmutableArray<MirInstruction> Instructions, MirTerminator Terminator);
 

@@ -134,7 +134,9 @@ internal sealed class MirCleanupElaboration(MirBody body)
 		{
 			var local = body.Locals[obligation.Local.Ordinal];
 			var scope = _owners[local.Id];
-			AppendRecipe(operations, local.Type, scope, local.Origin, local: local.Id);
+			if (obligation.DestroysValue)
+				AppendRecipe(operations, local.Type, scope, local.Origin, local: local.Id);
+
 			if (obligation.ReleasesBacking)
 			{
 				var reservation = _reservations[local.Id];

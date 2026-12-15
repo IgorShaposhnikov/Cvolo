@@ -77,8 +77,9 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 		if (Components is not null)
 			return Composite(Components.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.EndStorage(ended, stackEnded)), IsComplete);
 
-		// Heap ownership escape still lacks a verified transfer contract.
-		// Ending its lexical slot loses precision, not proof of release.
+		// An actual backing release expires a reference just as ending
+		// stack storage does. A lexical slot ending without a proved
+		// release only removes the corresponding local identity.
 		return new MirOriginFact(Roots.Except(ended), false, MayBeExpired || Roots.Overlaps(stackEnded));
 	}
 
@@ -412,14 +413,15 @@ internal sealed record MirReferenceOrigins(
 
 	/// <summary>
 	/// A normal return must not carry a known dependency on ended or
-	/// exiting stack storage. Reference parameters read from their slots
-	/// remain unknown caller origins; by-value parameter storage is local.
+	/// exiting local storage or backing without an explicit transfer.
+	/// Reference parameters read from their slots remain unknown caller
+	/// origins; by-value parameter storage is local.
 	/// This rejects known contradictions, not unproved external lifetimes.
 	/// </summary>
-	internal bool CanReturn(MirValueId value, ImmutableHashSet<HirLocalId> exitingStack)
+	internal bool CanReturn(MirValueId value, ImmutableHashSet<HirLocalId> exitingStorage)
 	{
 		var fact = Get(Values, value);
-		return !fact.MayBeExpired && !fact.Roots.Overlaps(exitingStack);
+		return !fact.MayBeExpired && !fact.Roots.Overlaps(exitingStorage);
 	}
 
 	internal bool HasExpiredUse(IEnumerable<MirValueId> values)

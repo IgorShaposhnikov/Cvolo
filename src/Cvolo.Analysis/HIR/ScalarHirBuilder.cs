@@ -33,6 +33,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly HashSet<DeferSite> _boundDefers = new(ReferenceEqualityComparer.Instance);
 	private int _regionCount;
 	private TypeIdentity? _referenceReturn;
+	private IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? _directHeapReturns;
 	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
 		(aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty).ToBuilder();
 	private readonly HashSet<TypeIdentity> _activeShapes = [];
@@ -58,6 +59,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	internal Publication? Build(FunctionDeclarationSyntax declaration, FunctionSymbol callable, bool isConstructor = false, CallExpressionSyntax? delegation = null, bool isDestructor = false)
 	{
 		var receiverCount = callable.IsInstanceExtension || isConstructor ? 1 : 0;
+		_directHeapReturns = ownershipReady ? context.GetDirectHeapReturnPlan(declaration) : null;
 		if (!isConstructor && CaptureReferenceReturnStorage(callable.ReturnType))
 		{
 			_referenceReturn = callable.ReturnType.Identity;
@@ -774,7 +776,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			foreach (var field in structure.Fields)
 			{
 				if (field.IsCycleCut || !(nativeFields ? CaptureNativeObjectStorage(field.Type)
-					: CaptureRawPointer(field.Type) || CaptureOptionPayload(field.Type)))
+					: CaptureRawPointer(field.Type) || CaptureOptionPayload(field.Type)
+						|| _directHeapReturns is not null && field.Type is PointerTypeSymbol { IsMutable: false } && CaptureReference(field.Type)))
 					return false;
 
 				fields.Add(new HirStorageField(field.Name, field.Type.Identity));
@@ -1508,7 +1511,19 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (ret.Expression is not null && value is null)
 					return null;
 
-				return Add(new HirReturn(NextId(), Origin(ret), value?.Id)).Id;
+				var transferredBackings = ImmutableArray.CreateBuilder<HirLocalId>();
+				if (_directHeapReturns?.TryGetValue(ret, out var selectedOwners) == true)
+				{
+					foreach (var owner in selectedOwners)
+					{
+						if (FindLocal(owner.Name) is not { IsHeapAllocated: true } local || local.Origin != Origin(owner))
+							return null;
+
+						transferredBackings.Add(local.Id);
+					}
+				}
+
+				return Add(new HirReturn(NextId(), Origin(ret), value?.Id) { TransferredBackings = transferredBackings.ToImmutable() }).Id;
 			}
 
 			case ExpressionStatementSyntax { Expression: UnaryExpressionSyntax unary }:
@@ -1552,8 +1567,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Keeps heap backing ownership distinct from nominal value ownership.
-	/// The initial finite seam admits scalar-field objects and scalar arrays;
-	/// resource-containing heap values and ownership transfer are separate.
+	/// Scalar-field objects may have a selected whole-value destructor.
+	/// Their backing is acquired before formation; publication makes the
+	/// value live. Nested owning fields require separate partial-formation
+	/// obligations and are not admitted by this path.
 	/// </summary>
 	private HirOperationId? BindHeapDeclaration(VariableDeclarationSyntax declaration, VariableSymbol symbol)
 	{
@@ -1561,8 +1578,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		HirHeapKind kind;
 		TypeIdentity allocated;
 		if (declaration.Initializer is HeapAllocationExpressionSyntax { Expression: StructInitializationExpressionSyntax initializer }
-			&& symbol.Type is StructTypeSymbol structure && CaptureOptionPayload(structure)
-			&& _shapes.GetValueOrDefault(structure.Identity) is HirStructShape { Destructor: null } shape
+			&& symbol.Type is StructTypeSymbol structure && (CaptureOptionPayload(structure) || CaptureOwnedLocal(structure))
+			&& _shapes.GetValueOrDefault(structure.Identity) is HirStructShape shape
 			&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
 		{
 			operand = BindValue(initializer);
@@ -3163,10 +3180,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var fields = ImmutableArray.CreateBuilder<HirFieldInitializer>();
 		for (var index = 0; index < initializers.Count; index++)
 		{
-			if (BindValue(initializers[index].Expression) is not { } value)
+			var ordinal = fact.FieldOrdinals[index];
+			var expression = initializers[index].Expression;
+			var value = _directHeapReturns is not null && expression is BorrowExpressionSyntax borrow
+				&& _shapes.GetValueOrDefault(fact.Type) is HirStructShape shape
+				? BindBorrow(borrow, shape.Fields[ordinal].Type) : BindValue(expression);
+			if (value is null)
 				return null;
 
-			fields.Add(new HirFieldInitializer(fact.FieldOrdinals[index], value.Id));
+			fields.Add(new HirFieldInitializer(ordinal, value.Id));
 		}
 
 		return Add(new HirStructValue(NextId(), Origin(syntax), fact.Type, fields.ToImmutable()));

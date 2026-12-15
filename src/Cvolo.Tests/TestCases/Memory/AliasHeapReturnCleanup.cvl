@@ -1,0 +1,48 @@
+/// <summary>
+/// Feature: An immutable alias return transfers only its selected heap
+/// backing. Unrelated allocations are destroyed on either return edge.
+/// </summary>
+using System;
+
+struct Point
+{
+    int X;
+}
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+unbound ref Point Choose(bool firstSelected)
+{
+    var Point first = heap Point { X: 10 };
+    var Point second = heap Point { X: 20 };
+    var Resource unrelated = heap Resource { Id: 90 };
+    ref firstAlias = ref first;
+    ref secondAlias = ref second;
+
+    if (firstSelected)
+    {
+        return firstAlias;
+    }
+
+    return secondAlias;
+}
+
+int main()
+{
+    ref first = Choose(true);
+    Console.WriteLine(first.X);
+    ref second = Choose(false);
+    Console.WriteLine(second.X);
+    return 0;
+}

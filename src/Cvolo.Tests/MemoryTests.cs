@@ -40,6 +40,80 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// The two return edges select different backing owners. Every
+	/// unrelated heap object is destroyed on both paths.
+	/// </summary>
+	[Theory]
+	[InlineData("DirectHeapReturnCleanup", "-O0")]
+	[InlineData("DirectHeapReturnCleanup", "-O3")]
+	[InlineData("AliasHeapReturnCleanup", "-O0")]
+	[InlineData("AliasHeapReturnCleanup", "-O3")]
+	public void DirectHeapReturnDischargesUnrelatedOwners(string name, string optimization)
+	{
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n10\n90\n20", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// The selection is bound to the actual declaration and return
+	/// syntax. The source compatibility plan does not authorize
+	/// arbitrary aliases or callback-mediated escapes.
+	/// </summary>
+	[Theory]
+	[InlineData("DirectHeapReturnCleanup")]
+	[InlineData("AliasHeapReturnCleanup")]
+	public void DirectHeapReturnSelectsExactAllocationPerEdge(string name)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{name}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Choose");
+		var plan = context.GetDirectHeapReturnPlan(function);
+		Assert.NotNull(plan);
+		Assert.Equal(2, plan!.Count);
+		Assert.Equal(new[] { "first", "second" }, plan.Values.SelectMany(owners => owners).Select(owner => owner.Name).Order().ToArray());
+	}
+
+	/// <summary>
+	/// Forming a reference-bearing aggregate transfers all distinct
+	/// selected backing objects and frees an unrelated resource.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void AggregateHeapReturnDischargesUnrelatedOwners(string optimization)
+	{
+		const string name = "AggregateHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n30", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Heap resource destruction happens once on ordinary scope exit.
+	/// The object's fields remain accessible until that invocation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void HeapDestructorExecutesBeforeBackingRelease(string optimization)
+	{
+		const string name = "BoundHeapDestructor";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("42\n42", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("MoveFail", "Use of moved variable 'r1'")]
 	[InlineData("BorrowFail", "Cannot borrow 'p' because an incompatible borrow is already active")]

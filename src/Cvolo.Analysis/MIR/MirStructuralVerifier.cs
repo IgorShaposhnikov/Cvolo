@@ -739,12 +739,44 @@ internal static class MirStructuralVerifier
 
 				case MirReturn returned:
 					return !returned.ExitedScopes.IsDefault && returned.ExitedScopes.SequenceEqual(scopePath)
+						&& !returned.TransferredBackings.IsDefault
+						&& returned.TransferredBackings.Distinct().Count() == returned.TransferredBackings.Length
 						&& (returned.Value is { } result
 							? Value(result, block.Instructions.Length) is { } value && value.Type.Equals(body.Signature.ReturnType)
-							: body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
+								&& returned.TransferredBackings.All(backing => VerifyBackingReturn(backing, value))
+							: returned.TransferredBackings.IsEmpty && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
 
 				default:
 					return false;
+			}
+
+			bool VerifyBackingReturn(MirPlaceId selected, MirValueInstruction resultValue)
+			{
+				var use = block.Instructions.Length;
+				if (Allocation(selected, use) is not { Kind: HirHeapKind.Object } reservation
+					|| !root.OwnedCleanup.Contains(reservation.Local) || IsOwned(reservation.Type))
+					return false;
+
+				// Composite formation is checked by the typed operands and
+				// the complete evaluated origin set in activation analysis.
+				if (resultValue is MirStructValue or MirTaggedValue or MirResultValue)
+					return !IsOwned(resultValue.Type);
+
+				if (body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirReferenceShape reference
+					|| !reference.Referent.Equals(reservation.Type))
+					return false;
+
+				// For descriptor reads, the activation verifier must prove
+				// the evaluated value has the exact complete backing origin.
+				return resultValue switch
+				{
+					MirBorrow borrow => Place(borrow.Place, use) is MirLocalAddress address
+						&& address.Local == reservation.Local && address.Type.Equals(reservation.Type),
+					MirRead read when !reference.IsMutable => Place(read.Place, use) is MirLocalAddress slot
+						&& GetLocal(slot.Local) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false }
+						&& slot.Type.Equals(resultValue.Type),
+					_ => false
+				};
 			}
 
 			bool VerifyGuard(MirEdge valid, MirEdge invalid, MirTrapKind kind)
@@ -928,7 +960,7 @@ internal static class MirStructuralVerifier
 				return reserve.Kind switch
 				{
 					HirHeapKind.Object => reserve.Count is null && reserve.Type.Equals(reserve.AllocatedType)
-						&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape { Destructor: null } structure
+						&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape structure
 						&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)),
 					HirHeapKind.Array => reserve.Count is { } count && Value(count, use) is { } operand
 						&& operand.Type.Equals(TypeSymbol.Int.Identity)

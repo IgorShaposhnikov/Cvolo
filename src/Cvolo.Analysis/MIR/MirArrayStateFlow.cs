@@ -268,6 +268,12 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				exposed = exposed.Remove(begin.Local);
 				break;
 
+			case MirHeapPublish publish when Instruction(publish.Allocation) is MirHeapReserve reservation && IsWholeOwner(reservation.Type):
+				// The allocation alone is not a live destructible value.
+				// Publication follows all checked scalar field stores.
+				locals = locals.SetItem(reservation.Local, Mask.Live);
+				break;
+
 			case MirArrayValue array when IsArray(array.Type):
 				values = values.SetItem(id, Mask.Live);
 				break;
@@ -722,13 +728,16 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		}
 
 		var ended = edge.ExitedScopes.SelectMany(scope => _declaredStorage[scope]).ToImmutableHashSet();
+		var expired = ended.Where(local => !body.Locals[local.Ordinal].IsHeapAllocated)
+			.Concat(obligations.Where(obligation => obligation.ReleasesBacking).Select(obligation => obligation.Local))
+			.ToImmutableHashSet();
 		return new Snapshot(locals, values)
 		{
 			PendingCaptures = state.PendingCaptures,
 			Exposed = exposed,
 			Suspended = state.Suspended,
 			Origins = (hasEffect ? state.Origins.InvalidateExposedStorage() : state.Origins)
-				.Follow(edge, ended, ended.Where(local => !body.Locals[local.Ordinal].IsHeapAllocated).ToImmutableHashSet())
+				.Follow(edge, ended, expired)
 		};
 	}
 

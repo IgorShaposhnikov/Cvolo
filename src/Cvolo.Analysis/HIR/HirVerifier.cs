@@ -154,10 +154,12 @@ internal static class HirVerifier
 							|| !sinkCall.Arguments.Contains(id)))
 					return null;
 
-				// Heap backing is unique in this finite seam. Only access to
-				// scalar fields or slice elements/length is represented.
+				// Heap backing remains a unique allocation obligation. A
+				// checked borrow of an object creates a reference, not a
+				// second owner. Its lifetime is verified by the MIR flow.
 				if (used is HirLocalPlace heapPlace && Local(heapPlace.Local) is { IsHeapAllocated: true }
 					&& operation is not HirFieldPlace
+					&& !(operation is HirBorrow && body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirStructShape { Destructor: null })
 					|| used is HirLocalReference heapValue && Local(heapValue.Local) is { IsHeapAllocated: true }
 					&& operation is not (HirSliceIndexPlace or HirSliceLength))
 					return null;
@@ -170,7 +172,7 @@ internal static class HirVerifier
 					return null;
 
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
-					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
+					&& operation is not (HirDeclaration or HirHeapDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
 						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore { TagAwareCleanup: true }
 						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirCatchDiscard or HirTryStep))
 					return null;
@@ -1340,7 +1342,7 @@ internal static class HirVerifier
 					{
 						if (!heapOwner.Type.Equals(allocation.AllocatedType) || operand is not HirStructValue
 							|| !operand.Type.Equals(heapOwner.Type)
-							|| body.StorageShapes.GetValueOrDefault(heapOwner.Type) is not HirStructShape { Destructor: null } heapStructure
+							|| body.StorageShapes.GetValueOrDefault(heapOwner.Type) is not HirStructShape heapStructure
 							|| !heapStructure.Fields.All(field => IsScalar(field.Type)))
 							return false;
 					}
@@ -1385,14 +1387,18 @@ internal static class HirVerifier
 				}
 
 				case HirReturn ret:
+					if (ret.TransferredBackings.IsDefault)
+						return false;
+
 					if (ret.Value is { } returned)
 					{
 						if (Operand(returned) is not { } result || !result.Type.Equals(body.Signature.ReturnType)
-							|| body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
+							|| !ret.TransferredBackings.IsEmpty && !MatchesBackingReturn(body, result, ret.TransferredBackings)
+							|| ret.TransferredBackings.IsEmpty && body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
 								&& !MatchesReferenceReturn(body, result))
 							return false;
 					}
-					else if (!body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
+					else if (!ret.TransferredBackings.IsEmpty || !body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
 					{
 						return false;
 					}
@@ -1629,7 +1635,7 @@ internal static class HirVerifier
 							? Equals(body.DestructorOwner, type)
 							: !Equals(body.DestructorOwner, type) && HasOwner(type)))
 					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
-					&& structure.Fields.All(field => body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
+					&& structure.Fields.All(field => body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape { IsMutable: true } && Visit(field.Type)),
 				HirArrayShape array => array.Extent > 0 && type.MatchesArray(array.Element, array.Extent)
 					&& body.StorageShapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
 				HirSliceShape slice => type.MatchesSlice(slice.Element) && IsScalar(slice.Element),
@@ -2264,6 +2270,64 @@ internal static class HirVerifier
 	/// enclosing unsafe capability in lexical verification. More general
 	/// reference provenance remains a separate safety and MIR obligation.
 	/// </summary>
+	private static bool MatchesBackingReturn(HirBody body, HirValue value, ImmutableArray<HirLocalId> backings)
+	{
+		var selected = backings.ToHashSet();
+		if (selected.Count != backings.Length || selected.Any(backing =>
+			!ReferenceEquals(backing.Revision, body.Revision) || backing.Ordinal < 0 || backing.Ordinal >= body.Locals.Length
+			|| !body.Root.OwnedCleanup.Contains(backing) || !body.Locals[backing.Ordinal].IsHeapAllocated
+			|| body.StorageShapes.GetValueOrDefault(body.Locals[backing.Ordinal].Type) is not HirStructShape { Destructor: null }))
+			return false;
+
+		var retained = new HashSet<HirLocalId>();
+		return Collect(value) && selected.SetEquals(retained);
+
+		bool Collect(HirValue current)
+		{
+			if (body.StorageShapes.GetValueOrDefault(current.Type) is HirReferenceShape reference)
+			{
+				// Follow only earlier immutable descriptor initializations.
+				while (current is HirLocalReference alias)
+				{
+					var local = body.Locals[alias.Local.Ordinal];
+					if (reference.IsMutable || local.IsParameter || local.IsMutable || local.IsHeapAllocated
+						|| !local.Type.Equals(alias.Type))
+						return false;
+
+					var declarations = body.Operations.OfType<HirDeclaration>().Where(declaration => declaration.Local == alias.Local).Take(2).ToArray();
+					if (declarations.Length != 1 || declarations[0].Id.Ordinal >= alias.Id.Ordinal
+						|| declarations[0].Initializer is not { } initializer || initializer.Ordinal >= declarations[0].Id.Ordinal
+						|| body.GetOperation(initializer) is not HirValue initialValue || !initialValue.Type.Equals(alias.Type))
+						return false;
+
+					current = initialValue;
+				}
+
+				if (current is not HirBorrow borrow || body.GetOperation(borrow.Place) is not HirLocalPlace place
+					|| !selected.Contains(place.Local) || !reference.Referent.Equals(place.Type))
+					return false;
+
+				retained.Add(place.Local);
+				return true;
+			}
+
+			return current switch
+			{
+				HirStructValue structure => structure.Fields.All(field => CollectOperand(field.Value)),
+				HirOptionValue option => option.Payload is null || CollectOperand(option.Payload.Value),
+				HirResultValue result => result.Payload is null || CollectOperand(result.Payload.Value),
+				HirUnionValue union => union.Payload is null || CollectOperand(union.Payload.Value),
+				HirInteger or HirBoolean => true,
+				_ => false
+			};
+		}
+
+		bool CollectOperand(HirOperationId operand)
+		{
+			return body.GetOperation(operand) is HirValue child && Collect(child);
+		}
+	}
+
 	private static bool MatchesReferenceReturn(HirBody body, HirValue value)
 	{
 		if (value is HirLocalReference reference)

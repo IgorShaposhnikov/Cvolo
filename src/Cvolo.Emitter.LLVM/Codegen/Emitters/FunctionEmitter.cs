@@ -64,6 +64,10 @@ internal sealed class FunctionEmitter(
 		Builder.PositionAtEnd(entry);
 
 		setFunction(CreateFunctionContext(mangledName, selectedSymbol));
+		Function.DirectHeapReturnPlan = BindingContext.GetDirectHeapReturnPlan(function);
+		if (Function.DirectHeapReturnPlan is not null)
+			Function.OwnershipTransferFunction = false;
+
 		BeginDebugScope(function, mangledName, llvmFunction);
 		SeedVisibleGlobals();
 
