@@ -1,0 +1,86 @@
+/// <summary>
+/// Feature: Whole private descriptor replacement defines a new value.
+/// Earlier copies keep their original backing dependencies; an opaque
+/// use of the replacement does not expose the overwritten version.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Descriptor
+{
+	ref Point Value;
+	int Code;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveReadOnly(ref Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+unbound refvar Point Confined()
+{
+	var Point selected = heap Point { X: 10 };
+	var Point independent = heap Point { X: 20 };
+	var Point second = heap Point { X: 25 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref independentLoan = ref independent;
+	ref secondLoan = ref second;
+	var Descriptor descriptor = Descriptor { Value: independentLoan, Code: 7 };
+	Descriptor copied = descriptor;
+	descriptor = Descriptor { Value: secondLoan, Code: 0 };
+	unrelated.Id = unrelated.Id + copied.Value.X + copied.Code + descriptor.Value.X;
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Mixed()
+{
+	var Point selected = heap Point { X: 30 };
+	var Point independent = heap Point { X: 35 };
+	var Point exposed = heap Point { X: 40 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	ref independentLoan = ref independent;
+	ref exposedLoan = ref exposed;
+	var Descriptor descriptor = Descriptor { Value: independentLoan, Code: 9 };
+	unrelated.Id = unrelated.Id + descriptor.Value.X + descriptor.Code;
+	descriptor = Descriptor { Value: exposedLoan, Code: 0 };
+	unrelated.Id = unrelated.Id + descriptor.Value.X;
+	ref Point view = descriptor.Value;
+	ObserveReadOnly(ref view);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar confined = Confined();
+	Console.WriteLine(confined.X);
+	refvar mixed = Mixed();
+	Console.WriteLine(mixed.X);
+	return 0;
+}

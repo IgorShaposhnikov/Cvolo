@@ -1,0 +1,85 @@
+/// <summary>
+/// Feature: Closed descriptors preserve independent reference components
+/// through formation, whole-value copies and direct field extraction.
+/// An opaque call through one field does not expose its confined sibling.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Descriptor
+{
+	ref Point First;
+	ref Point Second;
+	int Code;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveReadOnly(ref Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+unbound refvar Point Confined()
+{
+	var Point selected = heap Point { X: 10 };
+	var Point independent = heap Point { X: 20 };
+	var Point second = heap Point { X: 25 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref independentLoan = ref independent;
+	ref secondLoan = ref second;
+	Descriptor descriptor = Descriptor { First: independentLoan, Second: secondLoan, Code: 7 };
+	Descriptor copied = descriptor;
+	unrelated.Id = unrelated.Id + copied.First.X + copied.Second.X + copied.Code;
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Mixed()
+{
+	var Point selected = heap Point { X: 30 };
+	var Point independent = heap Point { X: 35 };
+	var Point exposed = heap Point { X: 40 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	ref independentLoan = ref independent;
+	ref exposedLoan = ref exposed;
+	Descriptor descriptor = Descriptor { First: independentLoan, Second: exposedLoan, Code: 9 };
+	Descriptor copied = descriptor;
+	unrelated.Id = unrelated.Id + copied.First.X + copied.Second.X + copied.Code;
+	ref Point view = copied.Second;
+	ObserveReadOnly(ref view);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar confined = Confined();
+	Console.WriteLine(confined.X);
+	refvar mixed = Mixed();
+	Console.WriteLine(mixed.X);
+	return 0;
+}

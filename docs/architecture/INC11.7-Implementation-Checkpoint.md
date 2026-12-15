@@ -174,6 +174,94 @@ Add stage-specific diagnostic evidence without changing the admission predicate:
 
 [CI run 49117796871, compiler shard 8](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49117796871/job/151091967557) locates the Mixed failure in frozen HIR structural verification (888 passed, one failed, zero skipped). The reference-field initializer check uses `Use(load.Place)` and `Use(field.Receiver)` even though the earlier HirLoad and HirFieldPlace cases already account for those evaluation edges. `Use` increments the corresponding operand counts; the final exactly-once operation-use check therefore rejects this valid body. Inspect the already verified operations through GetOperation instead, without introducing additional use edges. The initializer type and admitted direct local field shape, earlier operand checks, lexical verification and exactly-once invariant remain unchanged. The existing independent HIR/MIR test and all original native and physical release expectations are retained. Successful execution is still required; further MIR rejection remains possible.
 
+## S6 nested single-reference descriptor transport
+
+[CI #1001](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49118589779) at `ca524c40e3fc2d8e6b7713a90ab17509f0825e7b` completed successfully in all fourteen jobs, including all eight compiler shards, Base and Observability. This establishes the preceding reference-field initializer and HIR operand-accounting regressions.
+
+Under 11.7 §§27, 29.1–29.3 and 41.4, the same complete-use relation can transport a nested, non-owning structure when every level has only scalar siblings and the chain terminates in exactly one reference leaf. Resolve direct logical field paths through the existing MirDirectPlace; all non-field projections, writes, captures, unsupported shapes and cycles remain outside the closed-slot proof. Ordinary origin and activation verification remain mandatory. No new HIR permissions, multi-component transport or cleanup authority is introduced.
+
+The separate PrivateNestedDescriptorLoanCleanup fixture adds nested formation, whole-value copy, inner descriptor extraction and nested scalar field observation, contrasting confined use against an opaque call. The independent expected terminal releases are unrelated,independent and unrelated respectively; native O0/O3 and physical traces preserve the independently specified resource IDs and retained allocations. The flat descriptor expectations are unchanged. New evidence awaits CI; this does not establish arbitrary nested aggregates or discharge the remaining per-owner dispositions.
+
+## S6 component-sensitive descriptor transport
+
+[CI #1002](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49120309844) at `b013061595a6f71c981ca66a92a9e0920e715d42` succeeded in all fourteen jobs. This verifies the nested single-reference fixture and preceding regressions.
+
+Under 11.7 §§27, 29.1–29.3 and 41.4, refine the existing complete-use relation from a value node to a value plus logical reference-leaf identity. The leaf ordinal indexes a type-specific ordered list of field paths, not an address or name. Formation prefixes the selected field; a direct projected read removes its path; whole copies and ordinary same-scope joins preserve corresponding paths. Whole-value opaque consumers block every leaf; downstream opaque use of one extracted field blocks that field's incoming relation, not unrelated sibling components. The same reverse exclusion, forward reachability and mixed-input checks apply to the refined relation. Unknown shapes, more than 64 reference leaves, recursive by-value paths, unsupported writes/address exposure, cleanup transport and captures remain conservative barriers. Ordinary origin and activation verification still determine release.
+
+PrivateMultiDescriptorLoanCleanup adds independent terminal cleanup expectations (unrelated,second,independent for Confined; unrelated,independent for Mixed), both source projection and provisional graph checks, O0/O3 native traces and exact physical allocation identities. In Mixed the exposed second component must remain retained while the first is released. Existing flat and nested expectations are unchanged. CI verification is pending. This is not general aggregate mutation, tagged transport, or complete per-owner disposition evidence.
+
+## S6 closed descriptor scalar sibling stores
+
+At `d7642c648a72093339792cfaa1823c371134df65`, [CI #1003](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49123030478) had thirteen successful jobs and compiler shard 1/8 still running at inspection. Component-sensitive descriptor transport is not yet fully verified.
+
+Under 11.7 §§25.3, 29.1 and 41.4, a direct scalar store into a closed descriptor's logical field cannot replace its reference components. The complete-use slot scan now preserves the existing reference writer relation for this exact scalar sibling store. The ordinary MIR type/capability verifier, origin transfer and activation verification remain authoritative. Reference-bearing stores, indirect destinations, index projections and address escape remain barriers. No new source permission, general aggregate mutation or ownership update is introduced.
+
+PrivateScalarDescriptorStoreCleanup adds a nested scalar write and a top-level scalar write before descriptor extraction in both the confined and opaque cases. Independent terminal release identities remain unrelated,independent and unrelated respectively. New native oracles are 10,120,11 and 40,30,132,31; physical free identities remain identical to the nested-descriptor fixture. Existing test expectations are unchanged. Verification is pending. General reference-bearing field replacement, tagged transport and complete per-owner dispositions remain open.
+
+## S6 whole private descriptor replacement
+
+Under 11.7 §§25.3, 29.1 and 41.4, extend the existing direct slot reaching-write relation to whole non-owning descriptor stores. The destination must be a direct private local and its exact closed descriptor type must match the stored value. Reuse the same block-local and CFG writer selection, component transport, mixed-input rejection and ordinary origin/activation verification. Earlier copies continue to refer to their evaluated value. Projected reference replacement and indirect stores remain barriers.
+
+PrivateDescriptorReplacementCleanup checks a copied earlier version after replacement and a confined earlier version followed by an opaque use of the replacement. Independent expected terminal releases are unrelated,second,independent and unrelated,independent respectively, with separate graph, publication, O0/O3 and physical identity oracles. No existing expectations or source permissions are changed. CI #1003 was cancelled with thirteen successful jobs; at preparation CI #1004 remained in progress. This successor is unverified.
+
+## S6 projected descriptor replacement
+
+[CI #1004](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49123714445) at `ac0f633780d3f6d07f5663dc74bf26674fd40b71` succeeded in all fourteen jobs. This establishes the preceding multi-reference and scalar sibling store tests. Whole descriptor replacement `198f4bb736efeea0d0516e674870eeef84cead2d` was published under CI #1005.
+
+Under 11.7 §§25.3, 29.1 and 41.4, refine the existing reaching-write index from slot to slot plus logical reference leaf. Direct whole or projected non-owning descriptor stores define only the mapped leaves; each projected read uses its matching preceding writer or CFG may-set, preserving the earlier value and unrelated sibling. The same conservative all-writer fallback applies per leaf, and unsupported address consumers invalidate the entire private slot. No new ownership flow domain, indirect update or reference-field rebind permission is introduced. Origin and activation verification remain mandatory.
+
+PrivateProjectedDescriptorStoreCleanup uses the same backing in two descriptor fields, then replaces only one with a distinct backing. A saved copy and the untouched sibling must continue to observe the first backing, and an opaque use of the replacement must not block the confined sibling's release. Independent terminal release sets remain unrelated,second,independent and unrelated,independent. New exact native traces are 10,162,11 and 40,30,199,31; physical release identities remain those of the whole replacement fixture. All prior oracles are unchanged. This successor is unverified; arbitrary projected reference rebinds, tagged transport, captures and complete per-owner dispositions remain open.
+
+## S6 nullable-reference option transport
+
+Under 11.7 §§25.4, 29.1–29.3 and 41.4, extend the existing complete-use relation to the established NPO Option<ref T> shape. Its logical Some payload is the sole possible reference component. Verified Some formation prefixes the actual variant ordinal; checked option payload and by-value pattern extraction remove it. Verified tag tests are observations rather than publication. Whole value transport uses the same slot/reaching-write and component relation; None does not introduce a loan. Reference-based pattern extraction, other tagged shapes, opaque effects, unsupported address consumers and cleanup transitions remain conservative. Ordinary origin, variant, activation and backing checks remain mandatory; no new source or ABI contract.
+
+PrivateNullableLoanCleanup adds positive confined and opaque extraction cases. Independent expected release sets are unrelated,independent and unrelated respectively, with O0/O3 and exact physical allocation identities. Existing cases are unchanged. This successor is prepared on top of the projected descriptor replacement commit, which has not yet been published or verified. CI #1005 remains in progress at preparation. General union/Result, reference-based pattern transport, and complete per-owner dispositions remain open.
+
+## S6 nullable pattern verification gate correction
+
+[CI #1007](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49129276583) at `5f2be8c53f8c49838b4f3eb4b7d99b0ef36562a8` completed with twelve successful jobs and two failing compiler shards (1/8 and 8/8). All seven failures are the new PrivateNullableLoanCleanup cases: both independent MIR checks reject provisional verification, both publication checks lack a verified plan, O0/O3 omit unrelated destruction, and the physical test finds no free call. Build and other jobs succeeded. The last fully successful baseline is `5cd8a19277ee30a71571cbbb84209fe75dfecf7e` (CI #1006).
+
+The provisional private-release instruction gate rejects MirVariantTest and MirPatternPayload before the ordinary VerifyBlock check and complete-use relation can run. LowerIf/InitializePattern actually emit those operations. Admit only by-value nullable-reference Option observations in private-release mode, with bounded operand lookup. The later structural verifier still checks matched predecessor, tag and exact payload type; the ordinary origin, complete-use and activation checks remain required. Reference-based patterns, other tagged shapes and exact-transfer inference remain outside this change. Existing seven oracles are unchanged, including the opaque negative case. The gate correction requires a new CI run; any additional failure must be investigated rather than assuming the gate is the sole cause.
+
+Prepared union, Result and aggregate Option successors are not published. Replay them onto the corrected, tested baseline only after the regression is resolved. No FROZEN claim.
+
+## S6 closed union value transport
+
+[CI #1005](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49125269157) at `198f4bb736efeea0d0516e674870eeef84cead2d` completed successfully in all fourteen jobs. The projected descriptor successor `5cd8a19277ee30a71571cbbb84209fe75dfecf7e` is now published with CI #1006. Nullable-reference option transport is prepared but not yet in the branch.
+
+Under 11.7 §§25.4, 29.1–29.3 and 41.4, extend the existing reference-path schema to closed ordinary union values containing reference-bearing copyable payloads and scalar/void alternatives. Paths start with the actual logical variant ordinal. Formation transports only the selected payload; discriminant tests and by-value switch dispatch do not publish the loan. Verified by-value pattern extraction selects the matching variant path. Unsupported payloads, owning shapes, reference-based pattern extraction and writes through tagged payload addresses remain barriers. The existing structural verifier checks tag and pattern identity; ordinary origin and activation verification still determine release. No physical layout, ABI or source permission changes.
+
+PrivateUnionLoanCleanup contrasts a confined extracted reference field with an opaque call through the extracted field. The independent release sets are unrelated,independent and unrelated respectively, with graph/publication checks and O0/O3 and physical traces. The new successor is unverified and prepared atop the nullable-reference option commit. General Result transport, tagged payload mutation, reference-based promotion and remaining per-owner dispositions are not closed.
+
+### Replay after nullable verification correction
+
+The union transport changes are replayed on `e44caa583e290079fb4929cba2ec3b29d91023a8`, preserving its private-release instruction gate correction. CI #1008 has thirteen successful jobs including compiler shard 8/8 (previous independent MIR failures); shard 1/8 is still running at preparation. The same gate now permits verified by-value non-owning union subjects, not reference-based subjects. The complete-use analysis still rejects unsupported component shapes, and structural/activation checks remain unchanged. No existing test expectations are changed. This replay is unverified.
+
+## S6 canonical Result value transport
+
+Under 11.7 §§25.4, 29.1–29.3 and 41.4, include closed non-owning canonical Result shapes in the existing component path relation. Use the declared Ok and Err ordinals, not their physical discriminator or assumed ordering. Formation connects only the supplied variant payload; verified Result branches and variant tests are observations; by-value extraction selects the checked component. Origin-free scalar or enum alternatives do not introduce reference paths. Unsupported shapes, indirect payload access, owning Result transport and cleanup continuation edges remain conservative barriers. Ordinary structural, origin and activation verification remain mandatory.
+
+PrivateResultLoanCleanup checks copied Ok payload extraction followed by either a confined scalar observation or an opaque call. The independent graph/publication release expectations are unrelated,independent and unrelated, with O0/O3 and exact physical release identities. This tests Ok transport with an enum Err alternative; reference-bearing Err, alternative joins and actual Result branch extraction need additional evidence. This successor is prepared atop the unpublished union and option commits. CI #1006 was still in progress at preparation. No existing expectations were changed.
+
+### Replay after nullable verification correction
+
+[CI #1008](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49131106894) at `e44caa583e290079fb4929cba2ec3b29d91023a8` completed successfully in all fourteen jobs, including all seven nullable-reference transport oracles. Union replay `7c12a3f2822f3d87719efa6336094f0015a44845` is now published.
+
+The Result successor is replayed on that union revision. Extend the private-release gate to verified by-value non-owning canonical Result observations, including MirResultPayload. The existing scalar/enum ResultPayload exception for exact-transfer inference is unchanged. The full structural verifier and activation/retention checks remain authoritative. No test expectations were changed. The replay is unverified; its new ResultPayload gate admission needs dedicated evidence beyond the existing Ok pattern tests.
+
+## S6 ordinary aggregate Option transport
+
+[CI #1006](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49127032454) at `5cd8a19277ee30a71571cbbb84209fe75dfecf7e` completed successfully in all fourteen jobs. The nullable-reference successor `5f2be8c53f8c49838b4f3eb4b7d99b0ef36562a8` is now published. The union and Result successors remain prepared.
+
+Under 11.7 §§25.4, 29.1–29.3 and 41.4, use the same logical Some ordinal and recursive reference paths for ordinary Option payloads as for NPO. Closed aggregate payloads participate in the existing slot and value transport; replacing a private Option slot does not change previously evaluated copies. Struct field extraction from a verified detached value selects the actual logical field; origin-free scalar observations are not publication. Indirect access, owning or unsupported shapes and opaque effects remain conservative barriers. No new layout, ABI or tag authority is introduced.
+
+PrivateAggregateOptionLoanCleanup forms Some with a reference-bearing Holder, copies the Option, overwrites the original with None and extracts the saved payload. Independent release expectations are unrelated,independent for Confined and unrelated for Mixed, with graph/publication and native O0/O3 and physical oracles. The new successor is unverified and prepared atop the Result commit. Conditional variant joins, actual detached field extraction, reference-based promotion and remaining per-owner dispositions require further evidence. Existing oracles are unchanged.
+
+### Replay after nullable verification correction
+
+Replay the aggregate Option successor on the corrected Result revision `09c7447c228e542b94212384c75f897d0057bfed`. The partial-release gate accepts checked by-value non-owning Option subjects, and accepts detached MirValueField only when its receiver is an ordinary MirOptionPayload of non-owning struct type, as required by the existing structural verifier. The gate is not a proof of confinement; unsupported component paths, opaque calls and retention are still independently checked. Exact-transfer admission and all test expectations remain unchanged. This prepared replay has not been built or tested.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

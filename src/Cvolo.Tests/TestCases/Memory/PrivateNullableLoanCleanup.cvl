@@ -1,0 +1,79 @@
+/// <summary>
+/// Feature: Nullable reference descriptors preserve the original
+/// backing through Some formation, copies and checked pattern extraction.
+/// An opaque call through the extracted reference prevents release.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveReadOnly(ref Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+unbound refvar Point Confined()
+{
+	var Point selected = heap Point { X: 10 };
+	var Point independent = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref independentLoan = ref independent;
+	Option<ref Point> descriptor = Option<ref Point> { Some: independentLoan };
+	Option<ref Point> copied = descriptor;
+	if (copied is Some value)
+	{
+		unrelated.Id = unrelated.Id + value.X;
+	}
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Mixed()
+{
+	var Point selected = heap Point { X: 30 };
+	var Point exposed = heap Point { X: 40 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	ref exposedLoan = ref exposed;
+	Option<ref Point> descriptor = Option<ref Point> { Some: exposedLoan };
+	Option<ref Point> copied = descriptor;
+	if (copied is Some value)
+	{
+		unrelated.Id = unrelated.Id + value.X;
+		ObserveReadOnly(ref value);
+	}
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar confined = Confined();
+	Console.WriteLine(confined.X);
+	refvar mixed = Mixed();
+	Console.WriteLine(mixed.X);
+	return 0;
+}

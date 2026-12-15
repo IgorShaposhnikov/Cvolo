@@ -1,0 +1,87 @@
+/// <summary>
+/// Feature: Ordinary aggregate Option values preserve the copied Some
+/// payload after the original slot is replaced by None. A confined
+/// extracted reference permits release, while opaque use prevents it.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Holder
+{
+	ref Point Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveReadOnly(ref Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+unbound refvar Point Confined()
+{
+	var Point selected = heap Point { X: 10 };
+	var Point independent = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref independentLoan = ref independent;
+	var Option<Holder> descriptor = Option<Holder> { Some: Holder { Value: independentLoan } };
+	Option<Holder> copied = descriptor;
+	descriptor = Option<Holder> { None: void };
+	if (copied is Some value)
+	{
+		unrelated.Id = unrelated.Id + value.Value.X;
+	}
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Mixed()
+{
+	var Point selected = heap Point { X: 30 };
+	var Point exposed = heap Point { X: 40 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	ref exposedLoan = ref exposed;
+	var Option<Holder> descriptor = Option<Holder> { Some: Holder { Value: exposedLoan } };
+	Option<Holder> copied = descriptor;
+	descriptor = Option<Holder> { None: void };
+	if (copied is Some value)
+	{
+		unrelated.Id = unrelated.Id + value.Value.X;
+		ref Point view = value.Value;
+		ObserveReadOnly(ref view);
+	}
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar confined = Confined();
+	Console.WriteLine(confined.X);
+	refvar mixed = Mixed();
+	Console.WriteLine(mixed.X);
+	return 0;
+}
