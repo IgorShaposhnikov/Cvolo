@@ -838,16 +838,17 @@ internal sealed class MirCallEffects
 	/// <summary>
 	/// A selected closed safe call may read or write scalar payloads
 	/// through its parameters, but cannot replace, publish or consume a
-	/// reference descriptor or its backing. A scalar result carries no
-	/// returned retention. This is not a purity proof; callers must
+	/// reference descriptor or its backing. Scalar results and closed
+	/// Result values with scalar or enum payloads carry no returned
+	/// retention. This is not a purity proof; callers must
 	/// independently establish actual argument provenance.
 	/// </summary>
 	internal bool ProvesBackingPreservingCall(HirCallSelection selection)
 	{
 		return selection.Kind == CallableKind.Free && selection.ReceiverParameterCount == 0
-			&& (selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
-				|| ScalarPrimitiveFacts.IsScalar(selection.Signature.ReturnType))
 			&& _nonRetaining.Contains(selection.Signature.Callable)
+			&& _candidates.TryGetValue(selection.Signature.Callable, out var target)
+			&& SupportsReturn(target, selection.Signature.ReturnType)
 			&& Matches(_candidates, selection, hasReceiver: false);
 	}
 

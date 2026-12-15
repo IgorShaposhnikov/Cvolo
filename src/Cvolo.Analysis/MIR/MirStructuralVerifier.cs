@@ -214,14 +214,18 @@ internal static class MirStructuralVerifier
 				return false;
 		}
 
-		if (inferredTransfers is not null && (elaborated || body.AllowsUnsafe || !body.CleanupActions.IsEmpty
+		if (inferredTransfers is not null && (elaborated || body.AllowsUnsafe
 			|| body.Scopes.Any(scope => scope.IsUnsafe)
 			|| body.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is not
 				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
-					or MirLocalAddress or MirFieldAddress or MirDereferenceAddress or MirBorrow or MirQualifyReference
+					or MirLocalAddress or MirFieldAddress or MirIndexAddress or MirDereferenceAddress or MirBorrow or MirQualifyReference
+					or MirDeferRegister or MirDeferCaptureAddress or MirCleanupValue or MirFinallyActivate
+					or MirStageMove or MirTakeDeferOwner
 					or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
 					or MirIntegerConstant or MirBooleanConstant or MirEnumConstant or MirScalarUnary or MirScalarBinary or MirIntegerConvert
-					or MirStructValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke))
+					or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirEnumTest)
+				&& !(instruction is MirResultPayload payload && (ScalarPrimitiveFacts.IsScalar(payload.Type)
+					|| body.StorageShapes.GetValueOrDefault(payload.Type) is HirEnumShape)))
 			|| body.Blocks.Select(block => block.Terminator).OfType<MirReturn>().Any(returned =>
 				!returned.HasExactBackingSelection || !returned.TransferredBackings.IsEmpty || returned.Value is null)))
 			return false;
@@ -756,7 +760,7 @@ internal static class MirStructuralVerifier
 						&& (returned.Value is { } result
 							? Value(result, block.Instructions.Length) is { } value && value.Type.Equals(body.Signature.ReturnType)
 								&& (body.StorageShapes.GetValueOrDefault(value.Type) is not HirOptionShape { IsNpo: true }
-									|| value is MirTaggedValue or MirFormDefault or MirBlockParameter || IsLocalDescriptorRead(value))
+									|| value is MirTaggedValue or MirFormDefault or MirBlockParameter or MirCleanupValue || IsLocalDescriptorRead(value))
 								&& returned.TransferredBackings.All(backing => VerifyBackingReturn(backing, value))
 							: !returned.HasExactBackingSelection && returned.TransferredBackings.IsEmpty && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
 
@@ -781,6 +785,14 @@ internal static class MirStructuralVerifier
 				if (Allocation(selected, use) is not { Kind: HirHeapKind.Object } reservation
 					|| !scopePath.Any(scope => scopes[scope].OwnedCleanup.Contains(reservation.Local)) || IsOwned(reservation.Type))
 					return false;
+
+				// Cleanup continuations preserve the already evaluated return
+				// operand. Dynamic drains also carry it through typed block
+				// parameters. The routing and activation verifiers check the
+				// actual invocation, type and restored exact origin set.
+				if (resultValue is MirCleanupValue || resultValue is MirBlockParameter
+					&& body.StorageShapes.GetValueOrDefault(resultValue.Type) is HirReferenceShape)
+					return !IsOwned(resultValue.Type);
 
 				// Composite formation is checked by the typed operands and
 				// the complete evaluated origin set in activation analysis.

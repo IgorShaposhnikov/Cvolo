@@ -571,6 +571,24 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Ordinary lexical defer can retain a staged return without giving
+	/// an opaque deferred invocation permission to retain backing.
+	/// </summary>
+	[Fact]
+	public void MirInfersHeapReturnThroughLexicalDefer()
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredDeferHeapReturnCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		Assert.Equal("selected", Assert.Single(Assert.Single(plan).Value.Backings).Name);
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		Assert.False(context.HasInferredHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
 	/// The production LLVM adapter consumes an independent projection of
 	/// the verified graph, not the source plan instance. Both original
 	/// and rebuilt callable containers retain the exact syntax identities.
@@ -606,9 +624,17 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredTaggedHeapReturnCleanup", "Build")]
 	[InlineData("InferredTaggedHeapReturnCleanup", "BuildScalar")]
 	[InlineData("InferredResultHeapReturnCleanup", "Build")]
-	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
+	[InlineData("InferredDeferHeapReturnCleanup", "Build", true)]
+	[InlineData("InferredTargetedDeferHeapReturnCleanup", "Counted", true)]
+	[InlineData("InferredTargetedDeferHeapReturnCleanup", "Stacked", true)]
+	[InlineData("InferredTryHeapReturnCleanup", "Build", true)]
+	[InlineData("InferredOwnerDeferHeapReturnCleanup", "Build", true)]
+	[InlineData("InferredAggregateDeferHeapReturnCleanup", "Array", true)]
+	[InlineData("InferredAggregateDeferHeapReturnCleanup", "Nested", true)]
+	[InlineData("InferredAggregateDeferHeapReturnCleanup", "Tagged", true)]
+	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function, bool prepareExecution = false)
 	{
-		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == function);
 		var source = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(original));
@@ -819,6 +845,16 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredTaggedHeapReturnCleanup", "-O3", "90\n10\n90\n0\n70\n7")]
 	[InlineData("InferredResultHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0")]
 	[InlineData("InferredResultHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0")]
+	[InlineData("InferredTryHeapReturnCleanup", "-O0", "70\n80\n90\n10\n70\n80\n90\n20")]
+	[InlineData("InferredTryHeapReturnCleanup", "-O3", "70\n80\n90\n10\n70\n80\n90\n20")]
+	[InlineData("InferredOwnerDeferHeapReturnCleanup", "-O0", "90\n10\n12\n2\n11\n1\n90\n10")]
+	[InlineData("InferredOwnerDeferHeapReturnCleanup", "-O3", "90\n10\n12\n2\n11\n1\n90\n10")]
+	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O0", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
+	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O3", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
+	[InlineData("InferredDeferHeapReturnCleanup", "-O0", "80\n70\n90\n10")]
+	[InlineData("InferredDeferHeapReturnCleanup", "-O3", "80\n70\n90\n10")]
+	[InlineData("InferredTargetedDeferHeapReturnCleanup", "-O0", "90\n10\n60\n60\n90\n10\n90\n20\n71\n80\n70\n90\n20")]
+	[InlineData("InferredTargetedDeferHeapReturnCleanup", "-O3", "90\n10\n60\n60\n90\n10\n90\n20\n71\n80\n70\n90\n20")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

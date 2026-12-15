@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Dataflow;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.MIR;
@@ -613,6 +614,27 @@ internal static class MirCleanupActivationVerifier
 			case MirInstallReplacement install:
 				return IsConfinedStore(install.Destination, install.Staged);
 
+			case MirDeferRegister registration:
+				// Each independent resource is transferred to a distinct action
+				// slot. Routing and owner activation verify the matching take
+				// and drop; a reference-bearing snapshot is not admitted here.
+				return registration.Captures.All(capture => ScalarPrimitiveFacts.IsScalar(body.Locals[capture.Ordinal].Type)
+					|| IsIndependentOwner(capture) && registration.Snapshots.Any(snapshot => snapshot.Local == capture && snapshot.Destination.HasValue))
+					&& registration.Snapshots.All(snapshot => snapshot.Destination is { } destination
+						? IsIndependentOwner(snapshot.Local) && IsIndependentOwner(destination) && !CarriesOrigin(snapshot.Value)
+						: ScalarPrimitiveFacts.IsScalar(body.Locals[snapshot.Local.Ordinal].Type));
+
+			case MirStageMove move:
+				// Partial moves may leave holes in a captured resource tree.
+				// The ordinary slot/field solver proves availability and
+				// transports the remaining state; this check only excludes
+				// moves that could consume an escaping heap reservation.
+				return !move.RuntimeSelected && MirDirectPlace.Resolve(body, move.Source) is { HasDynamicIndex: false } source
+					&& IsIndependentOwner(source.Local) && HirDeferOwnerCapture.SupportsTransport(move.Type, body.StorageShapes);
+
+			case MirTakeDeferOwner take:
+				return IsIndependentOwner(take.Source);
+
 			case MirHeapInitializeField field:
 				// Heap objects admitted by the transfer contract contain
 				// scalar payloads, not independently retained descriptors.
@@ -624,6 +646,12 @@ internal static class MirCleanupActivationVerifier
 
 			default:
 				return true;
+		}
+
+		bool IsIndependentOwner(HirLocalId local)
+		{
+			var storage = body.Locals[local.Ordinal];
+			return !storage.IsHeapAllocated && HirDeferOwnerCapture.SupportsTransport(storage.Type, body.StorageShapes);
 		}
 
 		bool CarriesOrigin(MirValueId value)
@@ -647,7 +675,8 @@ internal static class MirCleanupActivationVerifier
 	/// <summary>
 	/// An exact backing-transfer body cannot rely on an opaque call
 	/// to keep its allocations private. The bounded source contract
-	/// permits only closed scalar/borrowed void or scalar invocations, with actual
+	/// permits only closed scalar/borrowed invocations returning void,
+	/// scalars or non-retaining scalar/enum Result values, with actual
 	/// complete live heap origins for borrowed arguments.
 	/// </summary>
 	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins,

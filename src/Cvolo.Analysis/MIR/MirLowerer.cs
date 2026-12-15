@@ -130,17 +130,39 @@ internal sealed class MirLowerer
 	/// Infers finite reference and descriptor transfers from an unpublished typed body.
 	/// No source selection is supplied. The converged reservations become
 	/// ordinary checked HIR claims only after a second, strict lowering.
-	/// While and for loops use the ordinary fixed point. Cleanup actions
-	/// and calls without closed definition evidence remain excluded.
+	/// While and for loops use the ordinary fixed point. Scalar defer captures
+	/// use the existing cleanup continuations, including counted and stacked
+	/// drains and checked scalar Result exits through finally. Independent
+	/// resource snapshots, including logical array and field state and
+	/// active tagged payloads, may move through the existing defer stack.
+	/// Reference-bearing captures and opaque calls remain excluded.
 	/// </summary>
 	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source, MirCallEffects? effects = null)
 	{
+		return InferBackingTransfers(source, out _, effects);
+	}
+
+	/// <summary>
+	/// Reports the failing verification boundary without publishing a
+	/// provisional graph or a partial backing selection.
+	/// </summary>
+	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source, out string? failure, MirCallEffects? effects = null)
+	{
+		failure = null;
 		if (source.AllowsUnsafe || source.Receiver is not null || source.NativeExport is not null
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
-			|| source.Operations.Any(operation => operation is HirForeach or HirDefer or HirTry)
 			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
+			|| source.Operations.Any(operation => operation is HirForeach
+				|| operation is HirDefer defer && defer.Captures.Any(capture =>
+					!ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type)
+					&& (source.Locals[capture.Ordinal].IsHeapAllocated
+						|| !defer.OwnerCaptures.Any(transfer => transfer.Source == capture)
+						|| !HirDeferOwnerCapture.SupportsTransport(source.Locals[capture.Ordinal].Type, source.StorageShapes))))
 			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
+		{
+			failure = "Provisional HIR failed the backing inference contract.";
 			return null;
+		}
 
 		try
 		{
@@ -148,7 +170,10 @@ internal sealed class MirLowerer
 			var selected = new Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>();
 			var callerEffects = effects?.ForBackingInferenceCaller(source);
 			if (!MirStructuralVerifier.TryVerifySymbolic(graph, out _, effects: callerEffects, inferredTransfers: selected))
+			{
+				failure = "Provisional MIR failed symbolic backing verification.";
 				return null;
+			}
 
 			var returns = new Dictionary<HirOperationId, ImmutableArray<HirLocalId>>();
 			foreach (var block in graph.Blocks.Where(block => block.Terminator is MirReturn))
@@ -157,12 +182,18 @@ internal sealed class MirLowerer
 				if (returned.SourceReturn is not { } site || !selected.TryGetValue(block.Id, out var reservations)
 					|| !returns.TryAdd(site, reservations.Select(reservation =>
 						((MirHeapReserve)graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local).ToImmutableArray()))
+				{
+					failure = "An inferred terminal backing set has no unique source return.";
 					return null;
+				}
 			}
 
 			var sourceReturns = source.Operations.OfType<HirReturn>().ToArray();
 			if (returns.Count != sourceReturns.Length || sourceReturns.Any(returned => !returns.ContainsKey(returned.Id)))
+			{
+				failure = "Not every source return has a verified terminal backing set.";
 				return null;
+			}
 
 			var checkedSource = source with
 			{
@@ -170,10 +201,16 @@ internal sealed class MirLowerer
 					? returned with { TransferredBackings = returns[returned.Id] } : operation).ToImmutableArray()
 			};
 			var checkedEffects = effects?.ForBackingInferenceCaller(checkedSource);
-			return Lower(new HirConcreteBody(checkedSource), checkedEffects) is MirLoweredBody lowered ? (checkedSource, lowered.Body) : null;
+			var result = Lower(new HirConcreteBody(checkedSource), checkedEffects);
+			if (result is MirLoweredBody lowered)
+				return (checkedSource, lowered.Body);
+
+			failure = result is MirUnavailableBody unavailable ? unavailable.Reason : "Strict backing lowering failed.";
+			return null;
 		}
-		catch (UnsupportedOperation)
+		catch (UnsupportedOperation error)
 		{
+			failure = error.Message;
 			return null;
 		}
 	}

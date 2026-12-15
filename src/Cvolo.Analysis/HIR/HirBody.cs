@@ -656,7 +656,9 @@ internal sealed record HirDeferOwnerCapture(HirLocalId Source, HirLocalId Destin
 	/// Admits ownership transport that is already represented by whole
 	/// value moves or the direct-array element-state plan. Tagged values
 	/// retain their selected discriminator; their resource payloads have
-	/// no independently movable fields.
+	/// no independently movable fields. Every admitted shape consists of
+	/// scalar/enum data and finite resource leaves, so its transported
+	/// value cannot retain an independently allocated reference backing.
 	/// </summary>
 	internal static bool SupportsTransport(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{

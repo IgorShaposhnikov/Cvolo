@@ -350,6 +350,266 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Both checked outcomes discharge the success-region backing before
+	/// finally completes. A return from the error handler preserves its
+	/// staged backing while the normal path returns a different owner.
+	/// </summary>
+	[Fact]
+	public void CheckedTryPreservesDistinctHeapReturnsThroughFinally()
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredTryHeapReturnCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Build");
+		Assert.True(context.HasInferredHeapReturnPlan(declaration));
+		var source = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var lowered = MirLowerer.Lower(source, effects);
+		Assert.True(lowered is MirLoweredBody, lowered is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
+		var graph = Assert.IsType<MirLoweredBody>(lowered).Body;
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		var attempt = Assert.Single(source.Body.Operations.OfType<HirTry>());
+		var finallyRegion = Assert.IsType<HirRegion>(attempt.Finally);
+		var action = Assert.Single(graph.CleanupActions);
+		Assert.Null(action.Registration);
+		Assert.Equal(finallyRegion.Id, action.Scope);
+		Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var owners = source.Body.Root.Statements.Select(source.Body.GetOperation).OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var local = Assert.Single(attempt.Body.OwnedCleanup);
+		var final = Assert.Single(finallyRegion.OwnedCleanup);
+		var returns = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(2, returns.Length);
+		var staged = Assert.Single(returns, block => Instruction(graph, ((MirReturn)block.Terminator).Value!.Value) is MirCleanupValue);
+		foreach (var block in returns)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			Assert.True(returned.HasExactBackingSelection);
+			if (block == staged)
+			{
+				var resumed = Assert.IsType<MirCleanupValue>(Instruction(graph, returned.Value!.Value));
+				Assert.Equal(action.Scope, Assert.IsType<MirEnterCleanup>(graph.Blocks[resumed.Invocation.Ordinal].Terminator).Action);
+			}
+
+			var backing = Assert.Single(returned.TransferredBackings);
+			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[backing.Block.Ordinal].Instructions[backing.Ordinal]).Local;
+			Assert.Equal(owners[block == staged ? 1 : 0].Local, owner);
+			Assert.Equal(owners.Reverse().Where(item => item.Local != owner).Select(item => (HirLocalId?)item.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+		}
+
+		Assert.Contains(graph.ExitCleanup, pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == local && step.ReleasesBacking));
+		Assert.Contains(graph.ExitCleanup, pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == final && step.ReleasesBacking));
+		var missing = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(candidate => candidate.Name != "Check"));
+		Assert.False(MirStructuralVerifier.IsValid(graph, missing));
+		var forged = ((MirReturn)returns[0].Terminator) with { TransferredBackings = ((MirReturn)returns[1].Terminator).TransferredBackings };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(returns[0].Id.Ordinal, returns[0] with { Terminator = forged }) }, effects));
+	}
+
+	/// <summary>
+	/// Staged reference origins survive both lexical defer continuations.
+	/// Action-local backing is released on its own exit, not transferred
+	/// with the return or cleaned again in the callable epilogue.
+	/// </summary>
+	[Fact]
+	public void LexicalDeferPreservesStagedHeapReturn()
+	{
+		var (hir, graph) = Lower("Memory/InferredDeferHeapReturnCleanup.cvl", "Build", prepareExecution: true);
+		var defers = hir.Operations.OfType<HirDefer>().ToArray();
+		Assert.Equal(2, defers.Length);
+		Assert.Equal(2, graph.CleanupActions.Length);
+		var returnedBlock = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(returnedBlock.Terminator);
+		Assert.True(returned.HasExactBackingSelection);
+		var resumed = Assert.IsType<MirCleanupValue>(Instruction(graph, returned.Value!.Value));
+		var last = Assert.IsType<MirEnterCleanup>(graph.Blocks[resumed.Invocation.Ordinal].Terminator);
+		Assert.Equal(defers[0].Action.Id, last.Action);
+		var earlier = Assert.IsType<MirCleanupValue>(Instruction(graph, last.Staged!.Value));
+		var first = Assert.IsType<MirEnterCleanup>(graph.Blocks[earlier.Invocation.Ordinal].Terminator);
+		Assert.Equal(defers[1].Action.Id, first.Action);
+		Assert.IsType<MirRead>(Instruction(graph, first.Staged!.Value));
+
+		var selected = Assert.Single(returned.TransferredBackings);
+		var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]);
+		var owners = hir.Root.Statements.Select(hir.GetOperation).OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(2, owners.Length);
+		Assert.Equal(owners[0].Local, owner.Local);
+		Assert.Equal(owners[1].Local, Assert.Single(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
+		foreach (var defer in defers)
+		{
+			var local = Assert.Single(defer.Action.OwnedCleanup);
+			Assert.Single(graph.ExitCleanup.Where(pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == local && step.ReleasesBacking)));
+		}
+
+		var omitted = returned with { TransferredBackings = [] };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(returnedBlock.Id.Ordinal, returnedBlock with { Terminator = omitted }) }));
+	}
+
+	/// <summary>
+	/// Distinguishes failed provisional HIR capture, symbolic inference
+	/// and strict lowering before checking the published transfer plan.
+	/// </summary>
+	[Theory]
+	[InlineData("Memory/InferredDeferHeapReturnCleanup.cvl", "Build")]
+	[InlineData("Memory/InferredTargetedDeferHeapReturnCleanup.cvl", "Counted")]
+	[InlineData("Memory/InferredTargetedDeferHeapReturnCleanup.cvl", "Stacked")]
+	public void DeferBackingInferencePassesEachVerificationBoundary(string fixture, string function)
+	{
+		var (_, context) = AnalyzeProject(fixture, prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
+		var provisional = builder.Build(declaration, callable);
+		Assert.True(provisional is not null, $"Provisional HIR capture failed for {function}.");
+		var inferred = MirLowerer.InferBackingTransfers(provisional!.Body, out var failure);
+		Assert.True(inferred.HasValue, failure);
+		Assert.True(context.HasInferredHeapReturnPlan(declaration), $"Verified backing inference was not published for {function}.");
+	}
+
+	/// <summary>
+	/// Counted and stacked targeted actions drain before the callable
+	/// return, transporting the same staged reference through each pop.
+	/// Their heap allocations belong to the action activation, not the
+	/// returned descriptor or the outer function's cleanup list.
+	/// </summary>
+	[Theory]
+	[InlineData("Counted", false, 1)]
+	[InlineData("Stacked", true, 2)]
+	public void TargetedDeferDrainPreservesStagedHeapReturn(string function, bool stacked, int actionCount)
+	{
+		var (hir, graph) = Lower("Memory/InferredTargetedDeferHeapReturnCleanup.cvl", function, prepareExecution: true);
+		var owners = hir.Root.Statements.Select(hir.GetOperation).OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(2, owners.Length);
+		var defers = hir.Operations.OfType<HirDefer>().ToArray();
+		Assert.Equal(actionCount, defers.Length);
+		Assert.All(defers, defer => Assert.True(defer.IsTargeted));
+		Assert.Equal(actionCount, graph.CleanupActions.Length);
+		Assert.All(graph.CleanupActions, action =>
+		{
+			Assert.Equal(stacked, action.IsStacked);
+			Assert.Equal(!stacked, action.IsCounted);
+		});
+
+		var terminal = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(terminal.Terminator);
+		Assert.True(returned.HasExactBackingSelection);
+		var value = returned.Value!.Value;
+		Assert.IsType<MirBlockParameter>(Instruction(graph, value));
+		var drain = Assert.Single(graph.Blocks, block => block.Terminator is MirDeferPending or MirDeferDispatch);
+		var empty = stacked ? Assert.IsType<MirDeferDispatch>(drain.Terminator).Empty
+			: Assert.IsType<MirDeferPending>(drain.Terminator).Empty;
+		Assert.Equal(value.Block, empty.Target);
+		Assert.IsType<MirBlockParameter>(Instruction(graph, Assert.Single(empty.Arguments)));
+		Assert.Equal(actionCount, graph.Blocks.SelectMany(block => block.Instructions).OfType<MirCleanupValue>().Count());
+
+		var selected = Assert.Single(returned.TransferredBackings);
+		Assert.Equal(owners[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]).Local);
+		Assert.Equal(owners[1].Local, Assert.Single(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
+		foreach (var defer in defers)
+		{
+			var local = Assert.Single(defer.Action.OwnedCleanup);
+			Assert.Single(graph.ExitCleanup.Where(pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == local && step.ReleasesBacking)));
+		}
+
+		var omitted = returned with { TransferredBackings = [] };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(terminal.Id.Ordinal, terminal with { Terminator = omitted }) }));
+	}
+
+	/// <summary>
+	/// Independent whole-resource snapshots enter the defer stack without
+	/// transferring the callable's selected heap backing. Every pop takes
+	/// its own owner into a distinct local and discharges it on action exit.
+	/// </summary>
+	[Fact]
+	public void TargetedOwnerCapturePreservesHeapReturn()
+	{
+		var (hir, graph) = Lower("Memory/InferredOwnerDeferHeapReturnCleanup.cvl", "Build", prepareExecution: true);
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var capture = Assert.Single(defer.OwnerCaptures);
+		Assert.NotEqual(capture.Source, capture.Destination);
+		Assert.Contains(capture.Destination, defer.Action.OwnedCleanup);
+		var register = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDeferRegister>()));
+		Assert.Equal(2, register.Snapshots.Length);
+		var snapshot = Assert.Single(register.Snapshots, item => item.Destination.HasValue);
+		Assert.Equal(capture.Source, snapshot.Local);
+		Assert.Equal(capture.Destination, snapshot.Destination);
+		Assert.IsType<MirStageMove>(Instruction(graph, snapshot.Value));
+		Assert.IsType<MirRead>(Instruction(graph, Assert.Single(register.Snapshots, item => !item.Destination.HasValue).Value));
+		var action = Assert.Single(graph.CleanupActions);
+		Assert.True(action.IsStacked);
+		var entry = graph.Blocks[action.Entry.Ordinal];
+		Assert.Equal(capture.Destination, Assert.IsType<MirStorageBegin>(entry.Instructions[0]).Local);
+		Assert.Equal(capture.Source, Assert.IsType<MirTakeDeferOwner>(entry.Instructions[1]).Source);
+		Assert.Equal(capture.Destination, Assert.IsType<MirInitialize>(entry.Instructions[2]).Local);
+		Assert.Contains(graph.ExitCleanup, pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == capture.Destination));
+
+		var owners = hir.Root.Statements.Select(hir.GetOperation).OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(2, owners.Length);
+		var returned = Assert.IsType<MirReturn>(Assert.Single(graph.Blocks, block => block.Terminator is MirReturn).Terminator);
+		Assert.True(returned.HasExactBackingSelection);
+		var backing = Assert.Single(returned.TransferredBackings);
+		Assert.Equal(owners[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[backing.Block.Ordinal].Instructions[backing.Ordinal]).Local);
+		Assert.Equal(owners[1].Local, Assert.Single(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
+		Assert.DoesNotContain(returned.CleanupOperations, step => step.Local == capture.Destination || step.Local == capture.Source);
+
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(register));
+		var forged = register with { Snapshots = register.Snapshots.SetItem(register.Snapshots.IndexOf(snapshot), snapshot with { Destination = null }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(register), forged) }) }));
+	}
+
+	/// <summary>
+	/// Owner transport retains the existing array/field/variant state
+	/// contract even when the callable returns a separate heap allocation.
+	/// A malformed snapshot must not acquire transfer authority.
+	/// </summary>
+	[Theory]
+	[InlineData("Array", 1, 3, 0)]
+	[InlineData("Nested", 1, 0, 4)]
+	[InlineData("Tagged", 6, 0, 0)]
+	public void AggregateDeferCapturesPreserveIndependentHeapReturn(string function, int captureCount, int extent, int fields)
+	{
+		var (hir, graph) = Lower("Memory/InferredAggregateDeferHeapReturnCleanup.cvl", function, prepareExecution: true);
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		Assert.Equal(captureCount, defer.OwnerCaptures.Length);
+		var register = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDeferRegister>()));
+		Assert.Equal(captureCount, register.Snapshots.Length);
+		var action = Assert.Single(graph.CleanupActions);
+		Assert.True(action.IsStacked);
+		var entry = graph.Blocks[action.Entry.Ordinal];
+		foreach (var capture in defer.OwnerCaptures)
+		{
+			var snapshot = Assert.Single(register.Snapshots, candidate => candidate.Local == capture.Source);
+			Assert.Equal(capture.Destination, snapshot.Destination);
+			var move = Assert.IsType<MirStageMove>(Instruction(graph, snapshot.Value));
+			Assert.Equal(extent, move.ArrayState?.Extent ?? 0);
+			Assert.Equal(fields, snapshot.FieldStateCount);
+			var take = Assert.Single(entry.Instructions.OfType<MirTakeDeferOwner>(), candidate => candidate.Source == capture.Source);
+			Assert.Equal(move.Type, take.Type);
+			Assert.Equal(fields, take.FieldStateCount);
+			if (function == "Tagged")
+				Assert.Contains(graph.DropRecipes[move.Type], step => step.Kind == MirDropStepKind.SelectActiveVariant);
+		}
+
+		var allocations = hir.Root.Statements.Select(hir.GetOperation).OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(2, allocations.Length);
+		var returned = Assert.IsType<MirReturn>(Assert.Single(graph.Blocks, block => block.Terminator is MirReturn).Terminator);
+		Assert.True(returned.HasExactBackingSelection);
+		var selected = Assert.Single(returned.TransferredBackings);
+		Assert.Equal(allocations[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]).Local);
+		Assert.Equal(allocations[1].Local, Assert.Single(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
+		var registrationBlock = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(register));
+		var first = register.Snapshots[0];
+		var forged = register with { Snapshots = register.Snapshots.SetItem(0, first with { FieldStateCount = fields + 1 }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(registrationBlock.Id.Ordinal, registrationBlock with
+		{
+			Instructions = registrationBlock.Instructions.SetItem(registrationBlock.Instructions.IndexOf(register), forged)
+		}) }));
+	}
+
+	/// <summary>
 	/// Pure descriptor copies after a conflicting rebind execute on
 	/// the original predecessor, with separate lexical identities.
 	/// Neither alternative may transfer the other reservation.
@@ -1288,9 +1548,9 @@ public sealed class MirBackingTests : CompilerTestBase
 		}
 	}
 
-	private (HirBody Hir, MirBody Mir) Lower(string file, string function)
+	private (HirBody Hir, MirBody Mir) Lower(string file, string function, bool prepareExecution = false)
 	{
-		var (_, context) = AnalyzeProject(file);
+		var (_, context) = AnalyzeProject(file, prepareExecution);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
 		var published = context.GetHirBodyResult(declaration);

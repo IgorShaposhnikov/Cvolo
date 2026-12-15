@@ -397,6 +397,10 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		var branch = Assert.IsType<MirResultBranch>(block.Terminator);
 		var call = Assert.IsType<MirInvoke>(block.Instructions[^1]);
 		Assert.Equal(new MirValueId(block.Id, block.Instructions.Length - 1), branch.Result);
+		Assert.True(effects.ProvesBackingPreservingCall(graph, call));
+		Assert.False(effects.ProvesNonRetainingLoanCall(graph, call));
+		var missing = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(candidate => candidate.Name != "Update"));
+		Assert.False(missing.ProvesBackingPreservingCall(graph, call));
 		var outcomes = Assert.IsType<MirResultWriteEffects>(effects.ResultWrites(graph, call));
 		Assert.True(outcomes.Ok.SetEquals(new[] { 0, 1 }));
 		Assert.True(outcomes.Err.SetEquals(new[] { 0, 2 }));

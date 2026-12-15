@@ -536,7 +536,8 @@ public sealed partial class BindingContext
 			var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs,
 				ownershipReady: true, inferBackingTransfers: true, splitConditionalReturns: splitConditionalReturns,
 				splitPredecessorReturns: splitPredecessorReturns);
-			if (builder.Build(declaration, callable) is not { } provisional)
+			if (builder.Build(declaration, callable) is not { } provisional
+				|| !provisional.Body.Locals.Any(local => local.IsHeapAllocated))
 				return null;
 
 			if (provisional.Body.Operations.OfType<HirCall>().Any())

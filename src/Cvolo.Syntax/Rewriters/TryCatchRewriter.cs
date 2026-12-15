@@ -123,11 +123,20 @@ public sealed class TryCatchRewriter(
 	private static bool CanDeferToBinding(FunctionDeclarationSyntax function)
 	{
 		if (!function.HasBody || function.GenericParameters.Count != 0
-			|| !IsClosedScalar(function.ReturnType)
 			|| function.Parameters.Any(parameter => !IsClosedScalar(parameter.Type)))
 			return false;
 
 		var nodes = Descendants(function.Body).ToArray();
+		// Preserve the checked control-flow seam for unbound reference
+		// factories as well. Binding and MIR must still establish the
+		// concrete return type, call effects and exact backing selection.
+		var heapReferenceReturn = function.Modifier == SafetyTier.Unbound
+			&& (function.ReturnType.StartsWith("ref ", StringComparison.Ordinal)
+				|| function.ReturnType.StartsWith("refvar ", StringComparison.Ordinal))
+			&& nodes.Any(node => node is HeapAllocationExpressionSyntax);
+		if (!IsClosedScalar(function.ReturnType) && !heapReferenceReturn)
+			return false;
+
 		var attempts = nodes.OfType<TryStatementSyntax>().ToArray();
 		// Targeted defer registrations retain their lexical owner in the
 		// shared registry. A checked error exits only the try body, not

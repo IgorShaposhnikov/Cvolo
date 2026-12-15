@@ -1,0 +1,60 @@
+/// <summary>
+/// Feature: A staged heap reference survives lexical scalar defer snapshots.
+/// Each deferred allocation and unrelated callable owner is released once.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound ref Point Build(long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref selectedAlias = ref selected;
+	var digit = 70;
+	defer
+	{
+		var Resource outerResource = heap Resource { Id: digit };
+	}
+
+	digit = 80;
+	defer
+	{
+		var Resource innerResource = heap Resource { Id: digit };
+	}
+
+	digit = 99;
+	return selectedAlias;
+}
+
+unbound ref Point Opaque(long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	ref selectedAlias = ref selected;
+	defer Console.WriteLine(7);
+	return selectedAlias;
+}
+
+int main()
+{
+	long marker = 0;
+	ref selected = Build(marker);
+	Console.WriteLine(selected.X);
+	return 0;
+}
