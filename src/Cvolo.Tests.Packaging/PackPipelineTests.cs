@@ -72,8 +72,8 @@ public sealed class PackPipelineTests : IDisposable
 	/// with unverified implementation bytes can be written.
 	/// </summary>
 	[Theory]
-	[InlineData("MirEmission/ScalarControlFlow.cvl", true)]
-	[InlineData("MirEmission/ForeignNestedBooleanStorage.cvl", false)]
+	[InlineData("VerifiedPackage/ScalarControlFlow.cvl", true)]
+	[InlineData("VerifiedPackage/ForeignNestedBooleanStorage.cvl", false)]
 	public void PackVerifiedSelectionNeverFallsBackToLegacy(string fixture, bool accepted)
 	{
 		if (accepted)
