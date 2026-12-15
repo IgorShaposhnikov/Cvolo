@@ -86,6 +86,12 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredResultHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\n90\nfree 3\n80\nfree 2\n10\nalloc 4\nalloc 5\nalloc 6\n90\nfree 6\n80\nfree 5\nfree 4\n0")]
 	[InlineData("PartialOpaqueCallbackHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n20\nalloc 3\nalloc 4\n20\n80\nfree 4\n30\nalloc 5\nalloc 6\n30\n39\n70\nfree 6\n40")]
 	[InlineData("IndependentHeapReleaseCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n90\nfree 3\n11\nalloc 4\nalloc 5\nalloc 6\n10\n90\nfree 6\n20\nalloc 7\nalloc 8\nalloc 9\n61\nfree 9\nalloc 10\n62\nfree 10\nalloc 11\n63\nfree 11\n91\nfree 8\n30\nalloc 12\nalloc 13\n40\nalloc 14\n71\nfree 14\nalloc 15\n72\nfree 15\nalloc 16\n73\nfree 16\n92\nfree 13\n41\nalloc 17\nalloc 18\n40\nalloc 19\n71\nfree 19\nalloc 20\n72\nfree 20\n92\nfree 18\n41\nalloc 21\nalloc 22\n50\nalloc 23\n81\nfree 23\nalloc 24\n82\nfree 24\n93\nfree 22\n50")]
+	[InlineData("PartialOpaqueReceiverHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n10\nalloc 3\nalloc 4\n20\n80\nfree 4\n21\nalloc 5\nalloc 6\n30\n31\n70\nfree 6\n30")]
+	[InlineData("PartialOpaqueLambdaHeapCleanup", "alloc 1\nalloc 2\n9\n90\nfree 2\n10\nalloc 3\nalloc 4\n19\n80\nfree 4\n20\nalloc 5\nalloc 6\n29\n70\nfree 6\n30\nalloc 7\nalloc 8\n39\n60\nfree 8\n40")]
+	[InlineData("IsolatedOpaqueHeapReturnCleanup", "10\nalloc 1\nalloc 2\n90\nfree 2\n11\nalloc 3\n80\nfree 3\n20\nalloc 4\nalloc 5\n70\nfree 5\n21\nalloc 6\nalloc 7\n30\n60\nfree 7\n31\nalloc 8\nalloc 9\n40\n41\n50\nfree 9\n42")]
+	[InlineData("ExternalOpaqueHeapCleanup", "alloc 1\nalloc 2\n20\n90\nfree 2\n10\nalloc 3\n20\n80\nfree 3\n21\nalloc 4\nalloc 5\n21\n70\nfree 5\n30\nalloc 6\nalloc 7\n40\n21\n60\nfree 7\n41")]
+	[InlineData("PrivateBackingAccessCleanup", "alloc 1\nalloc 2\nalloc 3\n10\nfree 3\n90\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n20\n60\n71\nfree 6\n21\nalloc 7\nalloc 8\nalloc 9\n30\n90\nfree 9\nfree 8\n31\nalloc 10\nalloc 11\nalloc 12\n40\n50\n60\nfree 12\n41\nalloc 13\nalloc 14\n60\n82\nfree 14\n61\nalloc 15\nalloc 16\nalloc 17\n70\n91\n100\nfree 17\n71")]
+	[InlineData("ScalarReferenceLocalCleanup", "alloc 1\nalloc 2\n10\n81\nfree 2\n11")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -243,7 +249,17 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, missing));
 
 		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
-		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		Assert.True(context.HasInferredHeapReturnPlan(opaque));
+		var opaqueSelection = Assert.Single(context.PrepareVerifiedHeapCleanupPlans()[opaque].Returns).Value;
+		Assert.Equal("selected", Assert.Single(opaqueSelection.Backings).Name);
+		Assert.Empty(opaqueSelection.ReleasedBackings!);
+
+		var opaqueSource = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(opaque));
+		var opaqueGraph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(opaqueSource, effects)).Body;
+		Assert.Single(opaqueGraph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirDelegateInvoke>());
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(opaqueGraph, effects));
+		var missingOpaque = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "Observe"));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(opaqueGraph, missingOpaque));
 	}
 
 	/// <summary>
@@ -273,10 +289,14 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
 		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
 
-		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
-		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
-		var borrowed = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Borrowed");
-		Assert.Null(context.GetDirectHeapReturnPlan(borrowed));
+		foreach (var name in new[] { "Opaque", "Borrowed" })
+		{
+			var isolated = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+			Assert.True(context.HasInferredHeapReturnPlan(isolated));
+			var isolatedSelection = Assert.Single(context.PrepareVerifiedHeapCleanupPlans()[isolated].Returns).Value;
+			Assert.Equal("selected", Assert.Single(isolatedSelection.Backings).Name);
+			Assert.Empty(isolatedSelection.ReleasedBackings!);
+		}
 	}
 
 	/// <summary>
@@ -327,14 +347,16 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// An opaque scalar invocation before acquisition does not receive
-	/// local backing. The same invocation with an active reservation or
-	/// a borrowed argument must still require non-retention evidence.
+	/// An opaque scalar invocation cannot reach private heap backing
+	/// before acquisition or through an exact local scalar-only boundary.
+	/// Missing target evidence and actual heap exposure remain barriers.
 	/// </summary>
 	[Theory]
-	[InlineData("Before")]
-	[InlineData("AfterCompletedScope")]
-	public void OpaqueScalarInvocationWithoutActiveBackingAllowsExactTransfer(string functionName)
+	[InlineData("Before", 1)]
+	[InlineData("AfterCompletedScope", 1)]
+	[InlineData("WithActiveBacking", 1)]
+	[InlineData("WithScalarStackExposure", 2)]
+	public void IsolatedOpaqueScalarInvocationAllowsExactTransfer(string functionName, int expectedCalls)
 	{
 		var (_, context) = AnalyzeProject("Memory/IsolatedOpaqueHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
@@ -351,11 +373,23 @@ public sealed class MemoryTests : CompilerTestBase
 		var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
 		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
 		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects)).Body;
-		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirInvoke>());
-		Assert.False(effects.ProvesBackingPreservingCall(graph, call));
+		var calls = graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirInvoke>().ToArray();
+		Assert.Equal(expectedCalls, calls.Length);
+		Assert.All(calls, call =>
+		{
+			Assert.False(effects.ProvesBackingPreservingCall(graph, call));
+			Assert.Null(effects.WrittenParameters(graph, call));
+		});
 		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
 		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
-		foreach (var name in new[] { "WithActiveBacking", "WithBorrowedArgument", "WithExposedStorage" })
+
+		if (functionName is "WithActiveBacking" or "WithScalarStackExposure")
+		{
+			var missing = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "Observe"));
+			Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, missing));
+		}
+
+		foreach (var name in new[] { "WithPreviouslyExposedBacking", "WithBorrowedArgument", "WithExposedStorage" })
 		{
 			var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
 			Assert.Null(context.GetDirectHeapReturnPlan(opaque));
@@ -643,6 +677,91 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Opaque local receiver and bound-method targets authorize only
+	/// independent releases, not a complete returned-backing selection.
+	/// </summary>
+	[Theory]
+	[InlineData("ReadOnly")]
+	[InlineData("Mutable")]
+	[InlineData("Bound")]
+	public void PrivateHeapReleasesUseSelectedOpaqueReceivers(string name)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueReceiverHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
+	}
+
+	/// <summary>
+	/// A checked scalar closure context isolated from every heap backing
+	/// permits a complete transfer plan even if its effects remain opaque.
+	/// </summary>
+	[Theory]
+	[InlineData("NoCapture")]
+	[InlineData("Snapshot")]
+	[InlineData("MovedScalar")]
+	[InlineData("Borrowed")]
+	public void IsolatedOpaqueLambdaContextsUseExactBackingCleanup(string name)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueLambdaHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Null(plan.PartialTerminalReleases);
+		var selection = Assert.Single(plan.Returns).Value;
+		Assert.Equal("selected", Assert.Single(selection.Backings).Name);
+		Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
+
+		var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects)).Body;
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+	}
+
+	/// <summary>
+	/// Incoming references do not identify their precise alias target,
+	/// but complete external backing evidence must reach the production
+	/// cleanup projection. A transported local loan still blocks a full plan.
+	/// </summary>
+	[Theory]
+	[InlineData("Local", "selected", true)]
+	[InlineData("Incoming", "", true)]
+	[InlineData("Receiver", "selected", true)]
+	[InlineData("Mixed", "", false)]
+	public void ExternalOpaqueLoansPreserveLocalBackingDispositions(string name, string selected, bool exact)
+	{
+		var (_, context) = AnalyzeProject("Memory/ExternalOpaqueHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Equal(exact, context.HasInferredHeapReturnPlan(function));
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		if (exact)
+		{
+			Assert.Null(plan.PartialTerminalReleases);
+			var selection = Assert.Single(plan.Returns).Value;
+			Assert.Equal(selected, string.Join(",", selection.Backings.Select(owner => owner.Name)));
+			Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
+		}
+		else
+		{
+			Assert.Null(context.GetDirectHeapReturnPlan(function));
+			Assert.Empty(plan.Returns);
+			var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+			Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
+		}
+	}
+
+	/// <summary>
 	/// A may-origin join must not suppress independent terminal releases
 	/// or manufacture a complete backing selection.
 	/// </summary>
@@ -661,13 +780,13 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Structural iteration can use an actual closed receiver definition
-	/// without selecting releases for an opaque iterator implementation.
+	/// Structural iteration uses either closed receiver effects or a
+	/// selected detached iterator's isolation from every heap backing.
 	/// </summary>
 	[Theory]
 	[InlineData("Exact", true, "root", 2)]
 	[InlineData("Partial", false, "iteration,root;root", 1)]
-	[InlineData("Opaque", false, "root", 0)]
+	[InlineData("Opaque", true, "root", 0)]
 	public void HeapReleasesUseSelectedStructuralIteratorEffects(string name, bool exact, string expectedReturns, int expectedJumps)
 	{
 		var (_, context) = AnalyzeProject("Memory/IndependentHeapReleaseCleanup.cvl", prepareExecution: true);
@@ -721,14 +840,17 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Direct scalar access preserves confinement, while a field loan
-	/// or a receiver is excluded from the independent release selection.
-	/// Unused slices carry a separate backing release obligation.
+	/// Direct scalar access, non-retaining receivers and confined field
+	/// loans preserve backing isolation. Any opaque loan of the same
+	/// owner disqualifies it without suppressing independent releases.
 	/// </summary>
 	[Theory]
 	[InlineData("Accessed", "unused,independent")]
 	[InlineData("Borrowed", "independent")]
-	[InlineData("Receiver", "independent")]
+	[InlineData("Receiver", "independent,exposed")]
+	[InlineData("OpaqueReceiver", "independent")]
+	[InlineData("ConfinedLoan", "independent")]
+	[InlineData("ConfinedAndOpaque", "independent")]
 	public void PrivateHeapReleasesDistinguishAccessFromExposure(string name, string expected)
 	{
 		var (_, context) = AnalyzeProject("Memory/PrivateBackingAccessCleanup.cvl");
@@ -740,6 +862,23 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Empty(plan.Returns);
 		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
 		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
+	/// A selected scalar local read in a closed helper does not expose
+	/// the unrelated heap owner passed to it through a confined field loan.
+	/// </summary>
+	[Fact]
+	public void ScalarReferenceLocalReadPreservesIndependentHeapRelease()
+	{
+		var (_, context) = AnalyzeProject("Memory/ScalarReferenceLocalCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Acquire");
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal("independent", Assert.Single(Assert.Single(returns).Value).Name);
 	}
 
 	/// <summary>
@@ -1865,8 +2004,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueProtectedHeapCleanup", "-O3", "10\n80\n70\n60\n90\n11\n10\n80\n70\n60\n90\n11\n20\n71\n81\n91\n21\n20\n81\n91\n21\n30\n72\n31\n30\n73\n72\n31\n30\n73\n72\n31")]
 	[InlineData("DisjointOpaqueHeapCleanup", "-O0", "10\n90\n11")]
 	[InlineData("DisjointOpaqueHeapCleanup", "-O3", "10\n90\n11")]
-	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O0", "10\n90\n11\n80\n20\n70\n21")]
-	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O3", "10\n90\n11\n80\n20\n70\n21")]
+	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O0", "10\n90\n11\n80\n20\n70\n21\n30\n60\n31\n40\n41\n50\n42")]
+	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O3", "10\n90\n11\n80\n20\n70\n21\n30\n60\n31\n40\n41\n50\n42")]
 	[InlineData("TerminalHeapReleaseOrder", "-O0", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("TerminalHeapReleaseOrder", "-O3", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("GenericHeapReturnCleanup", "-O0", "90\n10\n80\n20")]
@@ -1897,8 +2036,16 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueCallbackHeapCleanup", "-O3", "10\n90\n20\n20\n80\n30\n30\n39\n70\n40")]
 	[InlineData("IndependentHeapReleaseCleanup", "-O0", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41\n50\n81\n82\n93\n50")]
 	[InlineData("IndependentHeapReleaseCleanup", "-O3", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41\n50\n81\n82\n93\n50")]
-	[InlineData("PrivateBackingAccessCleanup", "-O0", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
-	[InlineData("PrivateBackingAccessCleanup", "-O3", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
+	[InlineData("PartialOpaqueReceiverHeapCleanup", "-O0", "10\n90\n10\n20\n80\n21\n30\n31\n70\n30")]
+	[InlineData("PartialOpaqueReceiverHeapCleanup", "-O3", "10\n90\n10\n20\n80\n21\n30\n31\n70\n30")]
+	[InlineData("PartialOpaqueLambdaHeapCleanup", "-O0", "9\n90\n10\n19\n80\n20\n29\n70\n30\n39\n60\n40")]
+	[InlineData("PartialOpaqueLambdaHeapCleanup", "-O3", "9\n90\n10\n19\n80\n20\n29\n70\n30\n39\n60\n40")]
+	[InlineData("ExternalOpaqueHeapCleanup", "-O0", "20\n90\n10\n20\n80\n21\n21\n70\n30\n40\n21\n60\n41")]
+	[InlineData("ExternalOpaqueHeapCleanup", "-O3", "20\n90\n10\n20\n80\n21\n21\n70\n30\n40\n21\n60\n41")]
+	[InlineData("ScalarReferenceLocalCleanup", "-O0", "10\n81\n11")]
+	[InlineData("ScalarReferenceLocalCleanup", "-O3", "10\n81\n11")]
+	[InlineData("PrivateBackingAccessCleanup", "-O0", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31\n40\n50\n60\n41\n60\n82\n61\n70\n91\n100\n71")]
+	[InlineData("PrivateBackingAccessCleanup", "-O3", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31\n40\n50\n60\n41\n60\n82\n61\n70\n91\n100\n71")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

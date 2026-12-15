@@ -23,6 +23,14 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 	internal bool HasCompleteBackingOrigins { get; init; } = IsComplete;
 
 	/// <summary>
+	/// A reference can originate outside the callable without identifying
+	/// its exact alias target. Unknown, expired and mixed local/external
+	/// alternatives cannot establish the absence of local dependencies.
+	/// </summary>
+	internal bool IsExternalBacking => HasCompleteBackingOrigins && !IsComplete && !MayBeExpired
+		&& Roots.IsEmpty && RequiredRoots.IsEmpty;
+
+	/// <summary>
 	/// Dependencies retained on every represented alternative, rather
 	/// than the union of possible dependencies. Exact backing transfer
 	/// requires both sets to agree with the selected allocation set.
@@ -277,7 +285,12 @@ internal sealed record MirReferenceOrigins(
 		return (this with { Values = values }).EndStorage(ended, stackEnded);
 	}
 
-	internal MirReferenceOrigins Apply(MirBody body, MirBlock block, int ordinal)
+	/// <summary>
+	/// Records evaluated origins. The release-only verifier may omit
+	/// publication at a specific borrow whose entire use set is proved
+	/// confined to non-retaining calls. Its value provenance is unchanged.
+	/// </summary>
+	internal MirReferenceOrigins Apply(MirBody body, MirBlock block, int ordinal, bool exposeBorrow = true)
 	{
 		var instruction = block.Instructions[ordinal];
 		var id = new MirValueId(block.Id, ordinal);
@@ -360,7 +373,7 @@ internal sealed record MirReferenceOrigins(
 				var state = this with { Values = Set(Values, id, fact) };
 				return instruction switch
 				{
-					MirBorrow borrow => state.Expose(body, borrow.Place),
+					MirBorrow borrow when exposeBorrow => state.Expose(body, borrow.Place),
 					MirSliceView view => state.Expose(body, view.Array),
 					_ => state
 				};
@@ -589,6 +602,15 @@ internal sealed record MirReferenceOrigins(
 	{
 		var fact = Origin(body, place);
 		return fact.IsComplete && !fact.MayBeExpired ? fact.Roots : null;
+	}
+
+	/// <summary>
+	/// Checks only callable-local backing isolation, not alias completeness
+	/// or the lifetime of the external storage.
+	/// </summary>
+	internal bool HasExternalBacking(MirBody body, MirPlaceId place)
+	{
+		return Origin(body, place).IsExternalBacking;
 	}
 
 	/// <summary>

@@ -1258,7 +1258,8 @@ internal static class ScalarBodyBindingQueries
 
 		private static bool HasOtherOutput(BindingContext context, SyntaxNode node)
 		{
-			if (context.BuiltinBindings.ContainsKey(node))
+			if (context.BuiltinBindings.ContainsKey(node)
+				|| context.ResolvedValueConversions.GetValueOrDefault(node) is { Dereference: true })
 				return true;
 
 			if (node is ExpressionSyntax expression && (context.ResolvedLayoutConstants.ContainsKey(expression)
@@ -1312,6 +1313,10 @@ internal static class ScalarBodyBindingQueries
 					context.DeclaredFunctionSymbols.Count, context.StructTypes.Count, context.UnionTypes.Count, context.EnumTypes.Count,
 					context.DelegateTypes.Count, context.InterfaceTypes.Count, context.ProtocolTypes.Count,
 					context.ResolvedDynamicMoves.Count, context.ResolvedAssignments.Count, context.ResolvedReferenceRebinds.Count,
+					// The current replay format does not serialize selected
+					// reference reads at value boundaries. Do not cache a
+					// body whose ordinary binding publishes one.
+					context.ResolvedValueConversions.Values.Count(conversion => conversion.Dereference),
 					context.ResolvedDeclarationMoves.Count, context.MonomorphizedFunctionDecls.Count, context.MonomorphizedExtensionDecls.Count,
 					context.MonomorphizedExtensionExtendedTypes.Count, context.ConstructorDelegationTargets.Count,
 					context.NativeLibraryUsages.Sum(pair => pair.Value.Count), context.ReportedAliasCycles.Count,

@@ -36,7 +36,7 @@ internal static class MirCleanupActivationVerifier
 	internal static bool TryAnalyze(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes,
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false, MirControlFlow? flow = null,
 		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null,
-		ImmutableHashSet<HirLocalId>? privateReleaseCandidates = null)
+		ImmutableHashSet<HirLocalId>? privateReleaseCandidates = null, ImmutableHashSet<MirValueId>? confinedCallLoans = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		flow ??= MirControlFlow.Create(body);
@@ -52,7 +52,7 @@ internal static class MirCleanupActivationVerifier
 		var worklist = new FlowWorklist<MirFlowPosition, State>(Join);
 		var transitions = new Dictionary<MirFlowPosition, List<MirFlowTransition>>();
 		var visited = new HashSet<MirBlockId>();
-		var arrayFlow = new MirArrayStateFlow(body, scopes, elaborated, effects);
+		var arrayFlow = new MirArrayStateFlow(body, scopes, elaborated, effects, privateReleaseCandidates is null ? null : confinedCallLoans);
 		if (!Enqueue(new MirFlowPosition(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, parameters, ImmutableHashSet<HirRegionId>.Empty, arrayFlow.Entry(),
 			ImmutableDictionary<HirLocalId, Backing>.Empty))
 			return false;
@@ -274,6 +274,16 @@ internal static class MirCleanupActivationVerifier
 		var slotLiveness = MirReferenceSlotLiveness.Analyze(body, transitions);
 		var capturedRoots = MirCapturedLoanVerifier.CapturedRoots(body);
 		var exactBackingTransfer = body.Blocks.Any(block => block.Terminator is MirReturn { HasExactBackingSelection: true } or MirReturn { TransferredBackings.IsEmpty: false });
+
+		// A complete plan may use the same isolation proof as a partial
+		// release, but it must protect every heap backing in the body.
+		// The exact return selection and activation checks remain separate.
+		var isolatedBackings = privateReleaseCandidates;
+		if (isolatedBackings is null && exactBackingTransfer && !body.AllowsUnsafe && body.Scopes.All(scope => !scope.IsUnsafe))
+		{
+			isolatedBackings = body.Locals.Where(local => local.IsHeapAllocated).Select(local => local.Id).ToImmutableHashSet();
+		}
+
 		foreach (var (position, state) in worklist.States)
 		{
 			var block = body.Blocks[position.Block.Ordinal];
@@ -295,15 +305,10 @@ internal static class MirCleanupActivationVerifier
 
 				if (exactBackingTransfer)
 				{
-					var preservesBacking = VerifyBackingTransferCall(body, instruction, arrays.Origins, effects, backings.IsEmpty);
-					var privateBoundary = privateReleaseCandidates is not null && effects is not null && (instruction switch
-					{
-						MirInvoke call => effects.IsPrivateBackingBoundary(body, call, arrays.Origins, privateReleaseCandidates),
-						MirDelegateInvoke callback => effects.IsPrivateBackingBoundary(body, callback, arrays.Origins, privateReleaseCandidates),
-						MirIteratorInvoke iteration => effects.IsPrivateBackingBoundary(body, iteration, arrays.Origins, privateReleaseCandidates),
-						_ => false
-					});
-					if ((!preservesBacking && !privateBoundary) || !VerifyBackingRetention(body, instruction, arrays.Origins))
+					var preservesBacking = VerifyBackingTransferCall(body, instruction, arrays.Origins, effects, backings.IsEmpty, isolatedBackings);
+					var privateBoundary = privateReleaseCandidates is not null && effects is not null && instruction is MirInvoke call
+						&& effects.IsPrivateBackingBoundary(body, call, arrays.Origins, privateReleaseCandidates);
+					if ((!preservesBacking && !privateBoundary) || !VerifyBackingRetention(body, instruction, arrays.Origins, isolatedBackings))
 						return false;
 				}
 
@@ -647,7 +652,7 @@ internal static class MirCleanupActivationVerifier
 	/// origin or an external referent cannot establish that confinement.
 	/// Raw address formation and opaque captures have no retention proof.
 	/// </summary>
-	private static bool VerifyBackingRetention(MirBody body, MirInstruction instruction, MirReferenceOrigins origins)
+	private static bool VerifyBackingRetention(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId>? isolatedBackings)
 	{
 		switch (instruction)
 		{
@@ -687,7 +692,8 @@ internal static class MirCleanupActivationVerifier
 				return !CarriesOrigin(field.Value);
 
 			case MirLambda lambda:
-				return MirCallEffects.HasScalarSnapshotCaptures(lambda);
+				return MirCallEffects.HasScalarSnapshotCaptures(lambda)
+					|| isolatedBackings is not null && MirCallEffects.PrivateCaptureRoots(body, lambda, origins, isolatedBackings) is not null;
 
 			case MirBoundMethodDelegate method:
 				return MirCallEffects.HasExactBackingReceiver(body, method, origins);
@@ -726,11 +732,14 @@ internal static class MirCleanupActivationVerifier
 	/// <summary>
 	/// An exact backing-transfer body cannot rely on an opaque call
 	/// to keep its active allocations private. An isolated scalar call
-	/// before acquisition or a verified disjoint scalar stack loan
-	/// cannot reach a heap backing. All other calls require evidence.
+	/// before acquisition, or a verified local call receiving only
+	/// scalar snapshots and disjoint scalar stack loans, cannot reach
+	/// a heap backing. Selected callbacks and iterators can use the same
+	/// isolation proof if it covers every relevant backing.
 	/// The actual allocation selection remains a return-edge obligation.
 	/// </summary>
-	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, MirCallEffects? effects, bool noActiveBacking)
+	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, MirCallEffects? effects, bool noActiveBacking,
+		ImmutableHashSet<HirLocalId>? isolatedBackings)
 	{
 		if (instruction is not (MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke
 			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
@@ -740,10 +749,12 @@ internal static class MirCleanupActivationVerifier
 			return false;
 
 		if (instruction is MirDelegateInvoke callback)
-			return effects.ProvesBackingPreservingCall(body, callback, origins);
+			return effects.ProvesBackingPreservingCall(body, callback, origins)
+				|| isolatedBackings is not null && effects.IsPrivateBackingBoundary(body, callback, origins, isolatedBackings);
 
 		if (instruction is MirIteratorInvoke iteration)
-			return effects.ProvesBackingPreservingIterator(body, iteration, origins);
+			return effects.ProvesBackingPreservingIterator(body, iteration, origins)
+				|| isolatedBackings is not null && effects.IsPrivateBackingBoundary(body, iteration, origins, isolatedBackings);
 
 		if (instruction is not MirInvoke call)
 			return false;
@@ -756,11 +767,13 @@ internal static class MirCleanupActivationVerifier
 
 		if (!effects.ProvesBackingPreservingCall(body, call))
 			return noActiveBacking && effects.IsIsolatedScalarInvocation(body, call, origins)
-				|| effects.IsDisjointScalarLoanInvocation(body, call, origins);
+				|| effects.IsDisjointScalarInvocation(body, call, origins);
 
-		// A receiver is a place, not the first declared argument. Its
-		// evaluated local root must be known independently of the callee.
-		if (call.Receiver is { } receiver && origins.Resolve(body, receiver) is not { Count: 1 })
+		// A receiver is a place, not the first declared argument. The
+		// closed callee proof still requires a known local root or complete
+		// evidence that the receiver does not carry a local backing.
+		if (call.Receiver is { } receiver && origins.Resolve(body, receiver) is not { Count: 1 }
+			&& !origins.HasExternalBacking(body, receiver))
 			return false;
 
 		for (var index = 0; index < call.Arguments.Length; index++)

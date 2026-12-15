@@ -1,7 +1,7 @@
 /// <summary>
 /// Feature: Closed scalar closure snapshots and readonly bound receivers
-/// support exact heap-return backing cleanup. Unknown callback effects
-/// and borrowed closure captures remain outside this proof.
+/// support exact heap-return backing cleanup. Selected scalar closure
+/// contexts can alternatively establish isolation from all heap backing.
 /// </summary>
 using System;
 

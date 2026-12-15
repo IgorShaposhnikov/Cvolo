@@ -1,7 +1,7 @@
 /// <summary>
-/// Feature: Direct scalar field access does not expose backing storage.
-/// Independent objects and unused heap slices retain their own release
-/// obligations even when another owner is passed to an opaque call.
+/// Feature: Direct scalar field access and checked non-retaining
+/// receiver or field-loan calls do not publish backing storage.
+/// Other uses of the same loan or owner retain the exposure barrier.
 /// </summary>
 using System;
 
@@ -20,6 +20,16 @@ extension Point
 	int Read(ref this)
 	{
 		return X;
+	}
+
+	void SetX(refvar this, int value)
+	{
+		X = value;
+	}
+
+	void ObserveOpaque(ref this)
+	{
+		Console.WriteLine(X);
 	}
 }
 
@@ -40,6 +50,16 @@ void Observe(refvar Point item)
 void ObserveField(ref int item)
 {
 	Console.WriteLine(item);
+}
+
+int ReadField(ref int item)
+{
+	return item;
+}
+
+void UpdateField(refvar int item)
+{
+	item = item + 1;
 }
 
 unbound refvar Point Accessed(int count)
@@ -71,10 +91,46 @@ unbound refvar Point Receiver()
 	var Point selected = heap Point { X: 30 };
 	var Point exposed = heap Point { X: 40 };
 	var Resource independent = heap Resource { Id: 50 };
+	exposed.SetX(40);
 	refvar retained = refvar selected;
 	Observe(refvar retained);
 	val value = exposed.Read();
 	independent.Id = independent.Id + value;
+	return retained;
+}
+
+unbound refvar Point OpaqueReceiver()
+{
+	var Point selected = heap Point { X: 40 };
+	var Point exposed = heap Point { X: 50 };
+	var Resource independent = heap Resource { Id: 60 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	exposed.ObserveOpaque();
+	return retained;
+}
+
+unbound refvar Point ConfinedLoan()
+{
+	var Point selected = heap Point { X: 60 };
+	var Resource independent = heap Resource { Id: 80 };
+	UpdateField(refvar independent.Id);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	val value = ReadField(ref independent.Id);
+	independent.Id = value + 1;
+	return retained;
+}
+
+unbound refvar Point ConfinedAndOpaque()
+{
+	var Point selected = heap Point { X: 70 };
+	var Resource exposed = heap Resource { Id: 90 };
+	var Resource independent = heap Resource { Id: 100 };
+	UpdateField(refvar exposed.Id);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ObserveField(ref exposed.Id);
 	return retained;
 }
 
@@ -86,5 +142,11 @@ int main()
 	Console.WriteLine(borrowed.X);
 	refvar receiver = Receiver();
 	Console.WriteLine(receiver.X);
+	refvar opaque = OpaqueReceiver();
+	Console.WriteLine(opaque.X);
+	refvar confined = ConfinedLoan();
+	Console.WriteLine(confined.X);
+	refvar mixed = ConfinedAndOpaque();
+	Console.WriteLine(mixed.X);
 	return 0;
 }

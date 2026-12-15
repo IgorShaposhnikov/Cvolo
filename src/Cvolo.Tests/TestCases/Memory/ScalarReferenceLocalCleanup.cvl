@@ -1,0 +1,60 @@
+/// <summary>
+/// Feature: Typed scalar locals read a borrowed referent, including a
+/// selected numeric conversion, without retaining its backing storage.
+/// A confined field loan therefore preserves independent heap cleanup.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+int ReadLocal(ref int item)
+{
+	int copy = item;
+	return copy;
+}
+
+long ReadWide(ref int item)
+{
+	long copy = item;
+	return copy;
+}
+
+unbound refvar Point Acquire()
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource independent = heap Resource { Id: 80 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	val value = ReadLocal(ref independent.Id);
+	independent.Id = value + 1;
+	return retained;
+}
+
+int main()
+{
+	refvar retained = Acquire();
+	Console.WriteLine(retained.X);
+	return 0;
+}

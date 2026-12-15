@@ -912,17 +912,16 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// An opaque ordinary call can reach scalar stack slots without
-	/// reaching an acquired heap backing. Require its exact local
-	/// implementation signature and the evaluated loan roots, not just
-	/// the declared readonly or mutable capability. All other exposed
-	/// storage remains a barrier. This is not a non-retention summary.
+	/// An opaque local invocation can receive scalar snapshots, exact
+	/// scalar stack loans or references to detached external scalar
+	/// payloads without reaching an acquired local heap backing.
+	/// Every other exposed storage remains a barrier. This establishes
+	/// backing isolation, not a non-retention or may-write summary.
 	/// </summary>
-	internal bool IsDisjointScalarLoanInvocation(MirBody caller, MirInvoke call, MirReferenceOrigins origins)
+	internal bool IsDisjointScalarInvocation(MirBody caller, MirInvoke call, MirReferenceOrigins origins)
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision) || caller.AllowsUnsafe || caller.Scopes.Any(scope => scope.IsUnsafe)
-			|| caller.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || !ScalarPrimitiveFacts.IsScalar(parameter.Type))
-			|| call.Receiver is not null || call.Selection.Kind != CallableKind.Free
+			|| caller.Signature.Parameters.Any(parameter => !IsScalarSnapshot(parameter) && !IsScalarReferenceParameter(caller, parameter))
 			|| call.Selection.IsNative || call.Selection.IsDelegate || call.Selection.IsVariadic || call.Selection.Intrinsic is not null
 			|| !(ScalarPrimitiveFacts.IsScalar(call.Type) || call.Type.Equals(TypeSymbol.Void.Identity))
 			|| origins.ExposedStorage.Any(local => !IsPrivateScalar(local)))
@@ -931,25 +930,27 @@ internal sealed class MirCallEffects
 		if (!HasLocalOpaqueTarget(call))
 			return false;
 
+		if (call.Receiver is { } receiver && (!IsScalarBackingReceiver(caller, call.Selection, receiver) || !origins.HasExternalBacking(caller, receiver)))
+			return false;
+
 		var signature = call.Selection.Signature;
-		var hasLoan = false;
 		for (var index = 0; index < signature.Parameters.Length; index++)
 		{
 			var parameter = signature.Parameters[index];
-			if (parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			if (IsScalarSnapshot(parameter))
 				continue;
 
-			if (parameter.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
-				|| caller.StorageShapes.GetValueOrDefault(parameter.Type) is not HirReferenceShape reference
-				|| !ScalarPrimitiveFacts.IsScalar(reference.Referent)
-				|| !origins.Values.TryGetValue(call.Arguments[index], out var fact) || !IsExactLocalLoan(fact)
-				|| !IsPrivateScalar(fact.Roots.Single()) || !origins.ExposedStorage.Contains(fact.Roots.Single()))
+			if (!IsScalarReferenceParameter(caller, parameter) || !origins.Values.TryGetValue(call.Arguments[index], out var fact))
 				return false;
 
-			hasLoan = true;
+			if (fact.IsExternalBacking)
+				continue;
+
+			if (!IsExactLocalLoan(fact) || !IsPrivateScalar(fact.Roots.Single()) || !origins.ExposedStorage.Contains(fact.Roots.Single()))
+				return false;
 		}
 
-		return hasLoan;
+		return true;
 
 		bool IsPrivateScalar(HirLocalId id)
 		{
@@ -959,18 +960,38 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// Scalar snapshots and references to scalar or detached scalar-field
+	/// payloads cannot transport a reference-bearing aggregate.
+	/// </summary>
+	private static bool IsScalarSnapshot(HirParameter parameter)
+	{
+		return parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type);
+	}
+
+	private static bool IsScalarReferenceParameter(MirBody caller, HirParameter parameter)
+	{
+		return parameter.PassingMode is HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference
+			&& caller.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
+			&& (ScalarPrimitiveFacts.IsScalar(reference.Referent) || IsScalarFieldValue(caller, reference.Referent));
+	}
+
+	/// <summary>
 	/// A release-only proof admits an opaque local call with scalar
-	/// snapshots or exact loans of other scalar payloads. It grants no
-	/// disposition for those exposed roots. The private candidates must
-	/// independently exclude backing exposure in the checked graph.
+	/// snapshots or loans disjoint from the private candidates. External
+	/// backing evidence accounts for local dependencies without granting
+	/// alias completeness. Every actual published address is a barrier.
 	/// </summary>
 	internal bool IsPrivateBackingBoundary(MirBody caller, MirInvoke call, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> candidates)
 	{
-		if (!_sources.ContainsKey(caller.SourceRevision) || call.Receiver is not null
-			|| call.Selection.Kind != CallableKind.Free || call.Selection.IsNative || call.Selection.IsDelegate
+		if (!_sources.ContainsKey(caller.SourceRevision) || call.Selection.IsNative || call.Selection.IsDelegate
 			|| call.Selection.IsVariadic || call.Selection.Intrinsic is not null
 			|| !(ScalarPrimitiveFacts.IsScalar(call.Type) || call.Type.Equals(TypeSymbol.Void.Identity))
 			|| origins.ExposedStorage.Overlaps(candidates) || !HasLocalOpaqueTarget(call))
+			return false;
+
+		if (call.Receiver is { } receiver && (!IsScalarBackingReceiver(caller, call.Selection, receiver)
+			|| !origins.HasExternalBacking(caller, receiver)
+				&& (origins.Resolve(caller, receiver) is not { Count: 1 } roots || roots.Overlaps(candidates))))
 			return false;
 
 		for (var index = 0; index < call.Arguments.Length; index++)
@@ -980,8 +1001,13 @@ internal sealed class MirCallEffects
 				continue;
 
 			if (!IsSupportedParameter(caller, parameter)
-				|| !origins.Values.TryGetValue(call.Arguments[index], out var fact) || !IsExactLocalLoan(fact)
-				|| fact.Roots.Overlaps(candidates))
+				|| !origins.Values.TryGetValue(call.Arguments[index], out var fact))
+				return false;
+
+			if (fact.IsExternalBacking && IsScalarReferenceParameter(caller, parameter))
+				continue;
+
+			if (!IsExactLocalLoan(fact) || fact.Roots.Overlaps(candidates))
 				return false;
 		}
 
@@ -994,37 +1020,97 @@ internal sealed class MirCallEffects
 	/// </summary>
 	private bool HasLocalOpaqueTarget(MirInvoke call)
 	{
-		var signature = call.Selection.Signature;
-		return call.Arguments.Length == signature.Parameters.Length && HasLocalOpaqueTarget(signature, hasReceiver: false);
-	}
+		var selection = call.Selection;
+		var hasReceiver = call.Receiver.HasValue;
+		if (call.Arguments.Length != selection.Signature.Parameters.Length
+			|| selection.Kind != (hasReceiver ? CallableKind.InstanceExtension : CallableKind.Free)
+			|| selection.ReceiverParameterCount != (hasReceiver ? 1 : 0)
+			|| (selection.Receiver is not null) != hasReceiver)
+			return false;
 
-	private bool HasLocalOpaqueTarget(HirSignature signature, bool hasReceiver)
-	{
-		var targets = _sources.Values.Where(source => source.Signature.Callable.Equals(signature.Callable)).Take(2).ToArray();
-		return targets.Length == 1 && targets[0] is { AllowsUnsafe: false, NativeExport: null } target
-			&& target.Receiver.HasValue == hasReceiver && target.DestructorOwner is null && target.ConstructorOwner is null
-			&& !target.Operations.OfType<HirBlock>().Any(block => block.IsUnsafe)
-			&& target.Signature.ReturnType.Equals(signature.ReturnType)
-			&& Equals(target.Signature.ReturnArrayState, signature.ReturnArrayState)
-			&& target.Signature.Parameters.SequenceEqual(signature.Parameters);
+		return HasLocalOpaqueTarget(selection.Signature, hasReceiver, selection.Receiver);
 	}
 
 	/// <summary>
-	/// A selected free-function callback with a null context can have
-	/// opaque effects without receiving any private allocation. This
-	/// grants no non-retention summary and no exact transfer selection.
+	/// The selected method signature omits the synthetic receiver slot.
+	/// Iterator selections already carry that slot in their signature.
+	/// Match both against the actual published definition.
+	/// </summary>
+	private bool HasLocalOpaqueTarget(HirSignature signature, bool hasReceiver, HirReceiver? receiver = null)
+	{
+		var targets = _sources.Values.Where(source => source.Signature.Callable.Equals(signature.Callable)).Take(2).ToArray();
+		if (targets.Length != 1 || targets[0] is not { AllowsUnsafe: false, NativeExport: null } target
+			|| target.Receiver.HasValue != hasReceiver || target.DestructorOwner is not null || target.ConstructorOwner is not null
+			|| target.Operations.OfType<HirBlock>().Any(block => block.IsUnsafe)
+			|| !target.Signature.ReturnType.Equals(signature.ReturnType)
+			|| !Equals(target.Signature.ReturnArrayState, signature.ReturnArrayState))
+			return false;
+
+		if (receiver is null)
+			return target.Signature.Parameters.SequenceEqual(signature.Parameters);
+
+		if (target.Signature.Parameters.IsEmpty)
+			return false;
+
+		var parameter = target.Signature.Parameters[0];
+		return parameter.Type.Equals(receiver.ParameterType) && parameter.PassingMode == receiver.PassingMode
+			&& target.Signature.Parameters.Skip(1).SequenceEqual(signature.Parameters);
+	}
+
+	/// <summary>
+	/// Only scalar-field receiver payloads enter this boundary. The
+	/// evaluated receiver is a place, not a materialized reference value.
+	/// Validate its type and capability against the selected parameter;
+	/// the caller need not have a storage shape for that reference type.
+	/// The actual origin is checked separately at invocation.
+	/// </summary>
+	private static bool IsScalarBackingReceiver(MirBody caller, HirCallSelection selection, MirPlaceId place)
+	{
+		return selection.Receiver is { PassingMode: HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference } receiver
+			&& Instruction(caller, place) is MirPlaceInstruction payload
+			&& receiver.ParameterType.MatchesReference(payload.Type, receiver.PassingMode == HirPassingMode.MutableReference)
+			&& (receiver.PassingMode != HirPassingMode.MutableReference || payload.IsWritable)
+			&& IsScalarFieldValue(caller, payload.Type);
+	}
+
+	/// <summary>
+	/// A selected local callback can have opaque effects without
+	/// receiving any private allocation. The evaluated descriptor and
+	/// its context must agree; no general non-retention summary or exact
+	/// transfer selection is granted.
 	/// </summary>
 	internal bool IsPrivateBackingBoundary(MirBody caller, MirDelegateInvoke callback, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> candidates)
 	{
-		return _sources.ContainsKey(caller.SourceRevision) && !origins.ExposedStorage.Overlaps(candidates)
-			&& ResolveCallback(caller, callback) is { Formation: MirFunctionDelegate function } resolved
-			&& !origins.ExposedStorage.Contains(resolved.Slot)
-			&& callback.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
-			&& (ScalarPrimitiveFacts.IsScalar(callback.Type) || callback.Type.Equals(TypeSymbol.Void.Identity))
-			&& ForwardedCall(function) is { Receiver: null } target
-			&& target.Selection.Kind == CallableKind.Free && !target.Selection.IsNative && !target.Selection.IsDelegate
-			&& !target.Selection.IsVariadic && target.Selection.Intrinsic is null
-			&& HasLocalOpaqueTarget(target);
+		if (!_sources.ContainsKey(caller.SourceRevision) || origins.ExposedStorage.Overlaps(candidates)
+			|| ResolveCallback(caller, callback) is not { } resolved || origins.ExposedStorage.Contains(resolved.Slot)
+			|| callback.Selection.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || !ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			|| !(ScalarPrimitiveFacts.IsScalar(callback.Type) || callback.Type.Equals(TypeSymbol.Void.Identity)))
+			return false;
+
+		if (resolved.Formation is MirLambda lambda)
+		{
+			return PrivateCaptureRoots(caller, lambda, origins, candidates) is { } roots
+				&& MatchesCaptureContext(caller, callback, lambda, origins)
+				&& origins.Values.TryGetValue(callback.Callable, out var context) && context.IsComplete
+				&& context.HasCompleteBackingOrigins && !context.MayBeExpired
+				&& context.Roots.SetEquals(roots) && context.RequiredRoots.SetEquals(roots);
+		}
+
+		if (ForwardedCall(resolved.Formation) is not { } target || target.Selection.IsNative || target.Selection.IsDelegate
+			|| target.Selection.IsVariadic || target.Selection.Intrinsic is not null || !HasLocalOpaqueTarget(target))
+			return false;
+
+		if (resolved.Formation is MirFunctionDelegate)
+			return target.Receiver is null;
+
+		if (resolved.Formation is not MirBoundMethodDelegate method || target.Receiver is null
+			|| Instruction(caller, method.Receiver) is not MirBorrow borrow
+			|| !IsScalarBackingReceiver(caller, target.Selection, borrow.Place) || !HasExactBackingReceiver(caller, method, origins)
+			|| !origins.Values.TryGetValue(callback.Callable, out var retained) || !IsExactLocalLoan(retained)
+			|| !retained.Roots.SetEquals(origins.Values[method.Receiver].Roots))
+			return false;
+
+		return !retained.Roots.Overlaps(candidates);
 	}
 
 	/// <summary>
@@ -1101,6 +1187,55 @@ internal sealed class MirCallEffects
 
 		return resolved.Formation is MirFunctionDelegate && target.Receiver is null
 			&& ProvesBackingPreservingSelection(target.Selection, hasReceiver: false);
+	}
+
+	/// <summary>
+	/// Computes the complete local dependency set of a checked scalar
+	/// closure for release-only verification. Snapshot fields carry no
+	/// origin; readonly captures must be exact loans of scalar stack
+	/// locals, disjoint from the independently selected allocations.
+	/// The child is checked without granting it an effect summary.
+	/// </summary>
+	internal static ImmutableHashSet<HirLocalId>? PrivateCaptureRoots(MirBody caller, MirLambda lambda, MirReferenceOrigins origins,
+		ImmutableHashSet<HirLocalId> candidates)
+	{
+		var child = lambda.Implementation;
+		var slots = child.CaptureSlots;
+		if (lambda.Captures.IsDefault || slots.IsDefault || slots.Length != lambda.Captures.Length
+			|| child.LambdaOrigin != lambda.Origin || child.AllowsUnsafe || child.NativeExport is not null
+			|| child.Scopes.Any(scope => scope.IsUnsafe) || !MirStructuralVerifier.IsValid(child))
+			return null;
+
+		var roots = ImmutableHashSet.CreateBuilder<HirLocalId>();
+		for (var index = 0; index < slots.Length; index++)
+		{
+			var slot = slots[index];
+			var capture = lambda.Captures[index];
+			if (!ScalarPrimitiveFacts.IsScalar(slot.Type))
+				return null;
+
+			if (slot.Mode is LambdaCaptureMode.Default or LambdaCaptureMode.Move)
+			{
+				if (Instruction(caller, capture) is not MirRead read || !read.Type.Equals(slot.Type)
+					|| Instruction(caller, read.Place) is not MirLocalAddress)
+					return null;
+
+				continue;
+			}
+
+			if (slot.Mode != LambdaCaptureMode.Ref || Instruction(caller, capture) is not MirBorrow { IsMutable: false } borrow
+				|| !borrow.Type.MatchesReference(slot.Type, false)
+				|| MirDirectPlace.Resolve(caller, borrow.Place) is not { Projections.IsEmpty: true } direct
+				|| !direct.RootType.Equals(slot.Type)
+				|| caller.Locals[direct.Local.Ordinal] is not { IsHeapAllocated: false, IsParameter: false }
+				|| !origins.Values.TryGetValue(capture, out var fact) || !IsExactLocalLoan(fact)
+				|| !fact.Roots.Contains(direct.Local) || candidates.Contains(direct.Local))
+				return null;
+
+			roots.Add(direct.Local);
+		}
+
+		return roots.ToImmutable();
 	}
 
 	/// <summary>

@@ -2484,6 +2484,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	[InlineData("BoundDestructorChildAuthority", "Calculate", 1)]
 	[InlineData("NonEmptyDestructorChildCleanup", "Scope", 2)]
 	[InlineData("ClosedDestructorChildCleanup", "Scope", 2)]
+	[InlineData("DestructorTrapChildCleanup", "Scope", 1)]
 	public void VerifiedDestructorEpilogueDischargesExactChildren(string fixture, string caller, int returnCount)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{fixture}.cvl");
@@ -2539,6 +2540,38 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.DoesNotContain(recipe, step => step.Kind is MirDropStepKind.RequiresChildAuthority or MirDropStepKind.SelectField);
 		var exit = Assert.Single(proved.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
 		Assert.Equal(2, exit.CleanupOperations.Count(operation => operation.Step.Kind == MirDropStepKind.ChildDischargedByDestructor));
+	}
+
+	/// <summary>
+	/// Fatal arithmetic edges in an admitted user destructor do not
+	/// enter its normal child epilogue. Verify the actual guarded graph,
+	/// not just the absence of buffered output from a trapped process.
+	/// </summary>
+	[Fact]
+	public void DestructorTrapDoesNotScheduleChildCleanup()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/DestructorTrapChildCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var owner = context.StructTypes.Values.Single(type => type.Name == "Parent");
+		var symbol = context.Destructors[owner.Identity];
+		var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate => ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var definition = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(definition, effects));
+		Assert.True(effects.HasDestructorChildAuthority(input.Body));
+
+		var guards = definition.Blocks.Where(block => block.Terminator is MirIntegerBranch).ToArray();
+		Assert.NotEmpty(guards);
+		var traps = definition.Blocks.Where(block => block.Terminator is MirTrap).ToArray();
+		Assert.NotEmpty(traps);
+		foreach (var trap in traps)
+		{
+			Assert.Empty(MirControlFlow.Successors(trap.Terminator));
+			Assert.DoesNotContain(definition.ExitCleanup, pair => pair.Key.Source == trap.Id);
+			Assert.Contains(guards, guard => MirControlFlow.Successors(guard.Terminator).Any(edge => edge.Target == trap.Id));
+			Assert.Empty(trap.Instructions);
+		}
 	}
 
 	/// <summary>

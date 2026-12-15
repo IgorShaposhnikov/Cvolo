@@ -1,0 +1,83 @@
+/// <summary>
+/// Feature: Opaque selected receiver calls and readonly bound callbacks
+/// preserve independent heap release obligations without proving transfer
+/// of the receiver's backing.
+/// </summary>
+using System;
+
+delegate int Getter();
+
+struct Point
+{
+	int X;
+}
+
+extension Point
+{
+	void Observe(ref this)
+	{
+		Console.WriteLine(X);
+	}
+
+	void Update(refvar this, int value)
+	{
+		Console.WriteLine(X);
+		X = value;
+	}
+
+	int ReadOpaque(ref this)
+	{
+		Console.WriteLine(X);
+		return X + 1;
+	}
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound ref Point ReadOnly()
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	selected.Observe();
+	return ref selected;
+}
+
+unbound ref Point Mutable()
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	selected.Update(21);
+	return ref selected;
+}
+
+unbound ref Point Bound()
+{
+	var Point selected = heap Point { X: 30 };
+	var Resource unrelated = heap Resource { Id: 70 };
+	Getter operation = selected.ReadOpaque;
+	val value = operation();
+	Console.WriteLine(value);
+	return ref selected;
+}
+
+int main()
+{
+	ref first = ReadOnly();
+	Console.WriteLine(first.X);
+	ref second = Mutable();
+	Console.WriteLine(second.X);
+	ref third = Bound();
+	Console.WriteLine(third.X);
+	return 0;
+}
