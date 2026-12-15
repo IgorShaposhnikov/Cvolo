@@ -310,3 +310,7 @@ At `1ee6c6ca11d763a9dc46121dc85e27447277473f`, `ProjectBuildPlan` fingerprinted 
 ## Direct compiler ProjectReference strict admission
 
 At `090976c687184074568b19c9e726a22f1aca6739`, the strict project-reference cache check protected `ProjectReferenceBuildPipeline.Prepare`, but a direct `ICompilerDriver.Compile(..., useProjectReferencePackages: true, requireVerifiedModule: true)` could load the artifact through `ProjectUniverseLoader` without calling that pipeline. Threaded an explicit `RequireVerifiedProjectReferences` requirement to `ProjectReferenceArtifactLoader.Load` and reused the exact archive/target/closure validation before making the archive a semantic input. The existing root diagnostic transport remains unchanged. The substitution regression verifies rejection in both the project build pipeline and the direct universe-loader route.
+
+## Same-archive strict ProjectReference admission
+
+At `0d2646cf51bc3ef9625142aa448d9b42d77a6585`, the direct ProjectReference artifact loader separately reopened the `.cvlib` after checking verified closure metadata, creating a check/use gap. Its strict validation now runs on the same `CvlArchive` instance that supplies bitcode, native objects and imported API metadata. The cache-hit pipeline keeps its independent archive check; the direct compile/load path no longer rereads a different file between publication admission and materialization. Existing compatibility behavior is unchanged.

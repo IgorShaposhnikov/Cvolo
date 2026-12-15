@@ -110,6 +110,17 @@ public static class ProjectReferenceBuildPipeline
 	internal static void ValidateVerifiedArtifact(string path, ProjectManifest manifest)
 	{
 		using var archive = CvlArchiveReader.Read(path, allowUnsigned: true);
+		ValidateVerifiedArtifact(archive, path, manifest);
+	}
+
+	/// <summary>
+	/// Validate the exact already opened archive that will supply the
+	/// compiled implementation. The loader must not reopen a path after
+	/// checking its closure, allowing another file to replace the input
+	/// between admission and materialization.
+	/// </summary>
+	internal static void ValidateVerifiedArtifact(CvlArchive archive, string path, ProjectManifest manifest)
+	{
 		var metadata = PackageMetadata.Read(archive);
 		var triple = TargetTriple.HostTriple();
 		var api = PackageApiMetadata.Read(archive);

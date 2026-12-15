@@ -43,24 +43,23 @@ public static class ProjectReferenceArtifactLoader
 					$"ProjectReference artifact '{artifactPath}' is missing. Build the referenced project first.",
 					artifactPath);
 
-			// The direct compiler entry may bypass ProjectReferenceBuildPipeline.
-			// Recheck the actual archive before it becomes a semantic input.
-			if (requireVerifiedModule)
-				ProjectReferenceBuildPipeline.ValidateVerifiedArtifact(artifactPath, manifest);
-
-			artifacts.Add(LoadArtifact(manifest, artifactPath, extractionRoot));
+			artifacts.Add(LoadArtifact(manifest, artifactPath, extractionRoot, requireVerifiedModule));
 		}
 
 		return artifacts;
 	}
 
-	private static ResolvedPackageArtifacts LoadArtifact(ProjectManifest manifest, string artifactPath, string extractionRoot)
+	private static ResolvedPackageArtifacts LoadArtifact(ProjectManifest manifest, string artifactPath, string extractionRoot,
+		bool requireVerifiedModule)
 	{
 		try
 		{
 			// Normal developer library builds are intentionally unsigned. Structural and Merkle
 			// verification still run here; only the all-zero signature block is permitted.
 			using var archive = CvlArchiveReader.Read(artifactPath, allowUnsigned: true);
+			if (requireVerifiedModule)
+				ProjectReferenceBuildPipeline.ValidateVerifiedArtifact(archive, artifactPath, manifest);
+
 			var triple = TargetTriple.HostTriple();
 			var slice = archive.Manifest.Slices.SingleOrDefault(entry =>
 				string.Equals(entry.Triple, triple, StringComparison.Ordinal));
