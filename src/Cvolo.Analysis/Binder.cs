@@ -67,7 +67,8 @@ public sealed class Binder
 			{
 				rewritten = (CompilationUnitSyntax)new OptionalSyntaxRewriter(strictOption, Diagnostics, file).Rewrite(rewritten);
 				_context.FileContexts[rewritten] = file;
-				_context.FileContexts.Remove(unit);
+				if (!ReferenceEquals(rewritten, unit))
+					_context.FileContexts.Remove(unit);
 			}
 
 			if (trackedUnits?.Remove(unit) == true)
@@ -107,8 +108,10 @@ public sealed class Binder
 			var expanded = (CompilationUnitSyntax)rewriter.Rewrite(unit);
 			if (_context.FileContexts.TryGetValue(unit, out var file))
 			{
+				// Bound declarations, specialization origins and HIR continue to
+				// refer to the checked source unit. Keep its exact registration
+				// alongside the compatibility execution view.
 				_context.FileContexts[expanded] = file;
-				_context.FileContexts.Remove(unit);
 			}
 
 			if (trackedUnits?.Remove(unit) == true)

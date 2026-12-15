@@ -76,6 +76,9 @@ public sealed class CompilerHarnessTests
 		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
 		var lowered = binder.LowerExecutableSources(prepared);
 		var executable = binder.PrepareEmission(lowered);
+		Assert.Same(file, binder.Context.FileContexts[prepared[0]]);
+		Assert.Same(file, binder.Context.FileContexts[lowered[0]]);
+		Assert.Single(executable.Units);
 
 		var declaration = Assert.Single(binder.Context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
 		var entry = Assert.Single(executable.Bodies, body => ReferenceEquals(body.Declaration, declaration));

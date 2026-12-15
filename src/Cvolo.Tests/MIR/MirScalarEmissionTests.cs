@@ -2258,6 +2258,8 @@ public sealed class MirScalarEmissionTests
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <AssemblyName>Consumer</AssemblyName>
+    <PackageId>Consumer</PackageId>
+    <Version>1.0.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="ScalarApi" Version="1.0.0" />
@@ -2731,11 +2733,21 @@ public sealed class MirScalarEmissionTests
 		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
 		binder.Context.FileContexts.Add(unit, file);
 		var units = new List<CompilationUnitSyntax> { unit };
-		if (includeTaggedBase)
+		// Once a test loads any builtin from Base, bind the complete required
+		// builtin manifest just as the real compiler does. Ordinary templates
+		// and formatting implementations remain fixture-specific.
+		var needsFormatting = fixture is "FormattingContracts/BoundMemberFormatting.cvl" or "MirEmission/DestructorChildReplacement.cvl";
+		var needsTagged = includeTaggedBase || fixture == "Provenance/BoundReturnedOrigins.cvl";
+		if (needsTagged || needsFormatting || fixture is "MirEmission/IntrinsicTransport.cvl" or "MirEmission/TypeDescriptorAndStringViews.cvl")
 		{
 			var project = CompilationProject.Load(TestCases.PathOf(fixture));
-			foreach (var path in project.BaseSourceFiles.Where(path => Path.GetFileName(path) is "Option.cvl" or "Result.cvl" or "ResultAttribute.cvl" or "ErrorAttribute.cvl"))
+			foreach (var path in project.BaseSourceFiles)
 			{
+				var name = Path.GetFileName(path);
+				var isManifest = name.EndsWith("Attribute.cvl", StringComparison.Ordinal) || name is "CompileTime.cvl" or "Type.cvl";
+				if (!isManifest && !(needsTagged && name is ("Option.cvl" or "Result.cvl")) && !(needsFormatting && name == "Formatting.cvl"))
+					continue;
+
 				var source = new CompilationContext(File.ReadAllText(path), path) { Origin = SourceOrigin.BaseSdk };
 				var declaration = Assert.IsType<CompilationUnitSyntax>(parser.Parse(source));
 				binder.Context.FileContexts.Add(declaration, source);
@@ -2743,34 +2755,15 @@ public sealed class MirScalarEmissionTests
 				units.Add(declaration);
 			}
 
-			Assert.Equal(5, units.Count);
-		}
-
-		if (fixture is "MirEmission/IntrinsicTransport.cvl" or "MirEmission/TypeDescriptorAndStringViews.cvl" or "FormattingContracts/BoundMemberFormatting.cvl" or "MirEmission/DestructorChildReplacement.cvl")
-		{
-			var project = CompilationProject.Load(TestCases.PathOf(fixture));
-			var baseFiles = fixture switch
+			if (needsFormatting)
 			{
-				"MirEmission/IntrinsicTransport.cvl" => new[] { "IntrinsicAttribute.cvl" },
-				"MirEmission/TypeDescriptorAndStringViews.cvl" => new[] { "Type.cvl" },
-				"FormattingContracts/BoundMemberFormatting.cvl" or "MirEmission/DestructorChildReplacement.cvl" => new[] { "Formatting.cvl" },
-				_ => Array.Empty<string>()
-			};
-			foreach (var path in project.BaseSourceFiles.Where(path => baseFiles.Contains(Path.GetFileName(path), StringComparer.Ordinal)))
-			{
-				var source = new CompilationContext(File.ReadAllText(path), path) { Origin = SourceOrigin.BaseSdk };
-				var declaration = Assert.IsType<CompilationUnitSyntax>(parser.Parse(source));
-				binder.Context.FileContexts.Add(declaration, source);
-				binder.Context.BaseSourcePaths.Add(Path.GetFullPath(path));
-				units.Add(declaration);
-			}
-
-			foreach (var path in project.SystemSourceFiles.Where(path => (fixture is "FormattingContracts/BoundMemberFormatting.cvl" or "MirEmission/DestructorChildReplacement.cvl") && Path.GetFileName(path) == "Console.cvl"))
-			{
-				var source = new CompilationContext(File.ReadAllText(path), path);
-				var declaration = Assert.IsType<CompilationUnitSyntax>(parser.Parse(source));
-				binder.Context.FileContexts.Add(declaration, source);
-				units.Add(declaration);
+				foreach (var path in project.SystemSourceFiles.Where(path => Path.GetFileName(path) == "Console.cvl"))
+				{
+					var source = new CompilationContext(File.ReadAllText(path), path) { Origin = SourceOrigin.SystemSdk };
+					var declaration = Assert.IsType<CompilationUnitSyntax>(parser.Parse(source));
+					binder.Context.FileContexts.Add(declaration, source);
+					units.Add(declaration);
+				}
 			}
 		}
 

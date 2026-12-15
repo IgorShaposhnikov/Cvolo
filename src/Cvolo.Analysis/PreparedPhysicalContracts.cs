@@ -157,7 +157,7 @@ internal sealed class PreparedPhysicalContracts
 		// Keep those facts separately, including declaration-only types.
 		var roots = Storage.Values.Concat(DeclarationStorage.Values)
 			.Where(receipt => receipt.Symbol is not null).DistinctBy(receipt => receipt.Identity).ToArray();
-		_semanticRevisions = CaptureSemanticRevisions(roots.Select(receipt => receipt.Symbol!));
+		_semanticRevisions = CaptureSemanticRevisions(roots.SelectMany(receipt => types[receipt.Identity]));
 		TypeRevisions = roots.ToImmutableDictionary(receipt => receipt.Identity, receipt => _semanticRevisions[receipt.Symbol!]);
 		NativeAbi = native.ToImmutableDictionary(identity => identity, identity => CaptureNativeAbi(context, identity, types));
 		SafeDelegateAbi = graphs.SelectMany(graph => graph.StorageShapes.Values.OfType<HirDelegateShape>())
@@ -259,7 +259,7 @@ internal sealed class PreparedPhysicalContracts
 	{
 		layout = default;
 		if (!TryGetStorage(type.Identity, out var receipt)
-			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Layout is not { } concrete)
+			|| !SameStorageType(receipt.Symbol, type) || receipt.Layout is not { } concrete)
 			return false;
 
 		layout = concrete;
@@ -335,9 +335,10 @@ internal sealed class PreparedPhysicalContracts
 		var convention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
 		foreach (var candidate in _abiPlans[(returnType.Identity, kind)])
 		{
-			if (!ReferenceEquals(candidate.Target, Target) || !ReferenceEquals(candidate.Return.SemanticType, returnType)
+			if (!ReferenceEquals(candidate.Target, Target) || !SameStorageType(candidate.Return.SemanticType, returnType)
 				|| !string.Equals(candidate.CallingConvention, convention, StringComparison.Ordinal) || candidate.IsVariadic != isVariadic
-				|| !Enumerable.SequenceEqual<TypeSymbol>(candidate.Parameters.Select(parameter => parameter.SemanticType), parameters, ReferenceEqualityComparer.Instance))
+				|| candidate.Parameters.Count != parameters.Count
+				|| candidate.Parameters.Where((parameter, index) => !SameStorageType(parameter.SemanticType, parameters[index])).Any())
 				continue;
 
 			if (plan is not null && !plan.IsCompatibleWith(candidate))
@@ -426,7 +427,7 @@ internal sealed class PreparedPhysicalContracts
 		foreach (var (identity, receipt) in Storage.Concat(DeclarationStorage))
 		{
 			var type = FindType(types, identity);
-			if (!ReferenceEquals(type, receipt.Symbol))
+			if (!SameStorageType(type, receipt.Symbol))
 				return false;
 
 			if (type is not null && receipt.Query != context.LayoutService.CaptureStorageQuery(type))
@@ -575,8 +576,38 @@ internal sealed class PreparedPhysicalContracts
 
 	private static TypeSymbol? FindType(ILookup<TypeIdentity, TypeSymbol> types, TypeIdentity identity)
 	{
-		var candidates = types[identity].Take(2).ToArray();
-		return candidates.Length == 1 ? candidates[0] : null;
+		var candidates = types[identity].ToArray();
+		if (candidates.Length == 0)
+			return null;
+
+		var selected = candidates[0];
+		return candidates.All(candidate => SameStorageType(selected, candidate)) ? selected : null;
+	}
+
+	/// <summary>
+	/// Compound descriptors can be constructed independently by binding
+	/// and inference. They denote the same storage only when every
+	/// wrapper policy agrees and the terminal nominal symbol is exact.
+	/// Never equate independent nominal declarations or infer a layout.
+	/// </summary>
+	private static bool SameStorageType(TypeSymbol? first, TypeSymbol? second)
+	{
+		if (ReferenceEquals(first, second))
+			return true;
+
+		if (first is null || second is null || !first.Identity.Equals(second.Identity)
+			|| first.Visibility != second.Visibility || first.IsDeclaredError != second.IsDeclaredError
+			|| first.OpenApplication is not null || second.OpenApplication is not null)
+			return false;
+
+		return (first, second) switch
+		{
+			(ArrayTypeSymbol left, ArrayTypeSymbol right) => left.Size == right.Size && SameStorageType(left.ElementType, right.ElementType),
+			(SliceTypeSymbol left, SliceTypeSymbol right) => SameStorageType(left.ElementType, right.ElementType),
+			(PointerTypeSymbol left, PointerTypeSymbol right) => left.IsMutable == right.IsMutable && SameStorageType(left.ReferencedType, right.ReferencedType),
+			(RawPointerTypeSymbol left, RawPointerTypeSymbol right) => SameStorageType(left.ElementType, right.ElementType),
+			_ => false
+		};
 	}
 
 	private static PreparedStorageReceipt CaptureStorage(BindingContext context, TypeIdentity identity, TypeSymbol? type)
@@ -652,7 +683,8 @@ public sealed partial class BindingContext
 	/// <summary>
 	/// Indexes existing canonical type registrations by semantic identity
 	/// without resolving a source name or materializing a new type.
-	/// Distinct registrations for the same identity remain ambiguous.
+	/// Distinct nominal registrations remain ambiguous; storage matching
+	/// separately checks equivalent compound descriptors.
 	/// </summary>
 	internal ILookup<TypeIdentity, TypeSymbol> CapturePreparedPhysicalTypes()
 	{
