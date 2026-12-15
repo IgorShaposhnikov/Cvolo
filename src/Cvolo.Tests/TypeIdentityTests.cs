@@ -25,6 +25,15 @@ public sealed class TypeIdentityTests
 		Assert.Equal(2, new HashSet<TypeSymbol> { first, second }.Count);
 	}
 
+	[Fact]
+	public void NominalDelegateDeclarationsWithIdenticalNamesRemainDistinct()
+	{
+		var first = new DelegateTypeSymbol("Handler", TypeSymbol.Void, [], [], [], isNative: false, callingConvention: null);
+		var second = new DelegateTypeSymbol("Handler", TypeSymbol.Void, [], [], [], isNative: false, callingConvention: null);
+		Assert.NotEqual<TypeSymbol>(first, second);
+		Assert.Equal(2, new HashSet<TypeSymbol> { first, second }.Count);
+	}
+
 	/// <summary>
 	/// Before the 0.0.21 identity migration, LLVM aggregate lookup could select storage
 	/// by display name or fall back to i32. A distinct declaration with the same name
@@ -176,6 +185,23 @@ public sealed class TypeIdentityTests
 		Assert.Same(new ArrayTypeSymbol(first, 2).Identity, new ArrayTypeSymbol(first, 2).Identity);
 		Assert.Throws<InvalidOperationException>(() => TypeIdentity.Constructed(first.Identity, [second]));
 		Assert.Throws<InvalidOperationException>(() => first.Identity.Universe!.Intern(second.Identity));
+	}
+
+	[Fact]
+	public void ConstructedTypeIdentityDependsOnDefinitionAndOrderedArguments()
+	{
+		var definition = BindPackageType("Container", "1.0.0", "same-hash", "container.cvl");
+
+		var a = TypeIdentity.Constructed(definition.Identity, [TypeSymbol.Int]);
+		var b = TypeIdentity.Constructed(definition.Identity, [TypeSymbol.Int]);
+		var c = TypeIdentity.Constructed(definition.Identity, [TypeSymbol.Long]);
+		var d = TypeIdentity.Constructed(definition.Identity, [TypeSymbol.Int, TypeSymbol.Long]);
+		var e = TypeIdentity.Constructed(definition.Identity, [TypeSymbol.Long, TypeSymbol.Int]);
+
+		Assert.Same(a, b);
+		Assert.NotSame(a, c);
+		Assert.NotSame(d, e);
+		Assert.NotEqual(definition.Identity, a);
 	}
 
 	/// <summary>
@@ -453,4 +479,142 @@ public sealed class TypeIdentityTests
 		Assert.Equal(Cvolo.Core.AST.Base.Visibility.Public, nominal.Visibility);
 	}
 
+	/// <summary>
+	/// Same-named delegate declarations in different namespaces are distinct nominal
+	/// declarations. Signature shape is not identity.
+	/// </summary>
+	[Fact]
+	public void NominalDelegateIdentityAcrossNamespacesRemainsDistinct()
+	{
+		var parser = new AntlrSyntaxParser();
+		var aSource = new CompilationContext("""
+			namespace A;
+			public delegate int Handler(int value);
+			""", "A.cvl");
+		var bSource = new CompilationContext("""
+			namespace B;
+			public delegate int Handler(int value);
+			""", "B.cvl");
+		var aUnit = parser.Parse(aSource)!;
+		var bUnit = parser.Parse(bSource)!;
+		Assert.False(parser.Diagnostics.HasErrors, string.Join(Environment.NewLine, parser.Diagnostics.Diagnostics));
+
+		var binder = new Binder();
+		binder.Context.FileContexts.Add(aUnit, aSource);
+		binder.Context.FileContexts.Add(bUnit, bSource);
+		binder.Bind([aUnit, bUnit]);
+		Assert.False(binder.Context.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Context.Diagnostics.Diagnostics));
+
+		var a = binder.Context.DelegateTypes["A.Handler"];
+		var b = binder.Context.DelegateTypes["B.Handler"];
+		Assert.NotEqual<TypeSymbol>(a, b);
+		Assert.NotEqual(a.Identity, b.Identity);
+		Assert.NotSame(a, b);
+		Assert.Equal("A.Handler", a.Name);
+		Assert.Equal("B.Handler", b.Name);
+	}
+
+	/// <summary>
+	/// Imported delegate identity is stable across source-stripped/API-style
+	/// reconstruction snapshots for the same producer declaration, and distinct
+	/// from a different producer module.
+	/// </summary>
+	[Fact]
+	public void ImportedDelegateIdentityIsStableAcrossSnapshots()
+	{
+		var first = BindPackageDelegate("Physics", "1.0.0", "first-hash", "first.cvl");
+		var same = BindPackageDelegate("PHYSICS", "1.0.0", "replacement-hash", "reconstructed.cvl");
+		var different = BindPackageDelegate("Graphics", "1.0.0", "first-hash", "first.cvl");
+		var version = BindPackageDelegate("Physics", "2.0.0", "first-hash", "first.cvl");
+
+		Assert.NotEqual(first.Identity, same.Identity);
+		Assert.Equal(first.Identity.DeclarationKey, same.Identity.DeclarationKey);
+		Assert.NotEqual(first.Identity.DeclarationKey, different.Identity.DeclarationKey);
+		Assert.NotEqual(first.Identity.DeclarationKey, version.Identity.DeclarationKey);
+		Assert.True(new PointerTypeSymbol(first, false).Identity.TryGetExternalKey(out var firstKey));
+		Assert.True(new PointerTypeSymbol(same, false).Identity.TryGetExternalKey(out var sameKey));
+		Assert.True(new PointerTypeSymbol(different, false).Identity.TryGetExternalKey(out var otherKey));
+		Assert.Equal(firstKey, sameKey);
+		Assert.NotEqual(firstKey, otherKey);
+	}
+
+	/// <summary>
+	/// Open/dependent constructed identities remain distinct by ordered arguments and
+	/// cannot produce a concrete layout until closed.
+	/// </summary>
+	[Fact]
+	public void OpenConstructedTypeIdentityIsDependentAndLayoutFree()
+	{
+		var definition = BindPackageType("Container", "1.0.0", "same-hash", "container.cvl");
+		var t = new TypeParameterSymbol("T", TypeIdentity.Parameter(definition.Identity, 0));
+		var u = new TypeParameterSymbol("U", TypeIdentity.Parameter(definition.Identity, 1));
+
+		var openTU = TypeIdentity.Constructed(definition.Identity, [t, u]);
+		var openUT = TypeIdentity.Constructed(definition.Identity, [u, t]);
+		var openTU2 = TypeIdentity.Constructed(definition.Identity, [t, u]);
+		var closed = TypeIdentity.Constructed(definition.Identity, [TypeSymbol.Int, TypeSymbol.Long]);
+
+		Assert.Same(openTU, openTU2);
+		Assert.NotSame(openTU, openUT);
+		Assert.NotSame(openTU, closed);
+		Assert.True(openTU.IsDependent);
+		Assert.True(openUT.IsDependent);
+		Assert.False(closed.IsDependent);
+
+		var service = new Cvolo.Analysis.Layout.TypeLayoutService(8);
+		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Dependent, service.QueryLayout(t).Status);
+		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Dependent, service.QueryLayout(u).Status);
+	}
+
+	/// <summary>
+	/// Compound interning is order-deterministic for equivalent semantic keys:
+	/// different construction order produces equal external keys and stable handles
+	/// within each universe, without relying on transient IDs.
+	/// </summary>
+	[Fact]
+	public void InterningOrderIsDeterministicForEquivalentKeys()
+	{
+		var firstUniverse = BindPackageType("Determinism", "1.0.0", "a", "a.cvl");
+		var secondUniverse = BindPackageType("Determinism", "1.0.0", "a", "b.cvl");
+
+		var a1 = TypeIdentity.Array(firstUniverse, 4);
+		var b1 = TypeIdentity.Slice(firstUniverse);
+		var c1 = TypeIdentity.Constructed(firstUniverse.Identity, [TypeSymbol.Int, TypeSymbol.Long]);
+		var a1b = TypeIdentity.Array(firstUniverse, 4);
+		var c1b = TypeIdentity.Constructed(firstUniverse.Identity, [TypeSymbol.Int, TypeSymbol.Long]);
+
+		var c2 = TypeIdentity.Constructed(secondUniverse.Identity, [TypeSymbol.Int, TypeSymbol.Long]);
+		var b2 = TypeIdentity.Slice(secondUniverse);
+		var a2 = TypeIdentity.Array(secondUniverse, 4);
+
+		Assert.Same(a1, a1b);
+		Assert.Same(c1, c1b);
+		Assert.True(a1.TryGetExternalKey(out var a1Key));
+		Assert.True(a2.TryGetExternalKey(out var a2Key));
+		Assert.True(c1.TryGetExternalKey(out var c1Key));
+		Assert.True(c2.TryGetExternalKey(out var c2Key));
+		Assert.Equal(a1Key, a2Key);
+		Assert.Equal(c1Key, c2Key);
+		Assert.NotEqual(a1Key, c1Key);
+		Assert.NotSame(a1, b1);
+		Assert.NotSame(a2, b2);
+	}
+
+	private static DelegateTypeSymbol BindPackageDelegate(string packageId, string version, string fingerprint, string path)
+	{
+		var source = new CompilationContext("""
+			namespace Shared;
+
+			public delegate int Handler(int value);
+			""", path);
+		var parser = new AntlrSyntaxParser();
+		var unit = parser.Parse(source)!;
+		Assert.False(parser.Diagnostics.HasErrors);
+		var binder = new Binder();
+		binder.Context.FileContexts.Add(unit, source);
+		binder.Context.RegisterPackageUnit(source, packageId, version, fingerprint, requiresProducerLayout: false);
+		binder.Bind([unit]);
+		Assert.False(binder.Context.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Context.Diagnostics.Diagnostics));
+		return binder.Context.DelegateTypes["Shared.Handler"];
+	}
 }

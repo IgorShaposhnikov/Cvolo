@@ -379,6 +379,18 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal(4, Service().TryGetFieldOffset(outer, ["Nested", "B"]));
 	}
 
+	/// <summary>A real zero offset is a valid result, while an unknown member path is unavailable.</summary>
+	[Fact]
+	public void Field_Offset_Zero_Is_Distinct_From_Unknown()
+	{
+		var type = Struct("Pair", ("First", TypeSymbol.Int), ("Second", TypeSymbol.Long));
+		var service = Service();
+
+		Assert.Equal(0L, service.TryGetFieldOffset(type, ["First"]));
+		Assert.Null(service.TryGetFieldOffset(type, ["Missing"]));
+		Assert.Null(service.TryGetFieldOffset(type, ["First", "Nested"]));
+	}
+
 	/// <summary>Stable alignment sorting is adopted only on a strict size win.</summary>
 	[Fact]
 	public void Optimization_Reorders_Only_When_A_Smaller_Object_Results()
@@ -972,5 +984,42 @@ public sealed class TypeLayoutServiceTests
 		Assert.Null(next.TryGetFieldOffset(outer, ["Child", "Missing"]));
 		Assert.Equal<long?>(8L, first.TryGetFieldOffset(oldType, ["Child", "Value"]));
 		GC.KeepAlive(firstQueries);
+	}
+
+	/// <summary>
+	/// Pointer-like values follow the active target pointer width, not host width.
+	/// This covers safe references, raw pointers, slices/views, and delegate carriers.
+	/// </summary>
+	[Theory]
+	[InlineData(4, "i686-pc-linux-gnu")]
+	[InlineData(8, "x86_64-pc-linux-gnu")]
+	public void PointerWidthChangesLayoutForReferencesDelegatesAndSlices(int pointerBytes, string triple)
+	{
+		var service = Service(pointerBytes, triple);
+		var reference = new PointerTypeSymbol(TypeSymbol.Int, isMutable: false);
+		var refvar = new PointerTypeSymbol(TypeSymbol.Int, isMutable: true);
+		var raw = new RawPointerTypeSymbol(TypeSymbol.Int);
+		var slice = new SliceTypeSymbol(TypeSymbol.Int);
+		var safeDelegate = new DelegateTypeSymbol("Handler", TypeSymbol.Void, [], [], [], isNative: false, callingConvention: null);
+		var nativeDelegate = new DelegateTypeSymbol("Fn", TypeSymbol.Void, [], [], [], isNative: true, callingConvention: "C");
+
+		Assert.Equal(new TypeLayout(pointerBytes, pointerBytes), service.GetLayout(reference));
+		Assert.Equal(new TypeLayout(pointerBytes, pointerBytes), service.GetLayout(refvar));
+		Assert.Equal(new TypeLayout(pointerBytes, pointerBytes), service.GetLayout(raw));
+		Assert.Equal(new TypeLayout(pointerBytes * 2, pointerBytes), service.GetLayout(slice));
+		Assert.Equal(new TypeLayout(pointerBytes * 2, pointerBytes), service.GetLayout(safeDelegate));
+		Assert.Equal(new TypeLayout(pointerBytes, pointerBytes), service.GetLayout(nativeDelegate));
+	}
+
+	/// <summary>
+	/// Unsupported targets are reported explicitly; no fallback/native-aggregate guess.
+	/// </summary>
+	[Fact]
+	public void UnsupportedTargetIsRejectedWithoutFallback()
+	{
+		var target = TargetContext.Create("mystery-unknown-none", 8);
+		Assert.False(target.SupportsNativeAggregateAbi);
+		Assert.Equal(NativeAggregateAbiFamily.Unsupported, target.NativeAggregateFamily);
+		Assert.False(target.IsLayoutSupported);
 	}
 }

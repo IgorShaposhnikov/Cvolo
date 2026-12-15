@@ -701,7 +701,7 @@ public sealed class TypeLayoutService
 					new LayoutField(field.Name, field.Type.Name, index, CaptureShape(field.Type, active)));
 
 				return new StructShape(structType.Name, TargetDisplay, PointerSize, structType.IsLayoutComplete,
-					structType.IsCanonicalFormatter || structType.IsSequentialLayout, structType.RequiresProducerLayout,
+					structType.IsSequentialLayout, structType.RequiresProducerLayout,
 					structType.Identity.DeclarationKey, imported, new LayoutFields(fields));
 			}
 

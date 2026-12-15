@@ -100,9 +100,7 @@ internal sealed class DeclarationEmitter(
 		{
 			if (!codegen.LlvmStructTypes.ContainsKey(structType.Identity))
 			{
-				codegen.LlvmStructTypes[structType.Identity] = structType.IsCanonicalFormatter
-					? codegen.Types.Lower(structType)
-					: codegen.LLVMContext.CreateNamedStruct(structType.Name);
+				codegen.LlvmStructTypes[structType.Identity] = codegen.LLVMContext.CreateNamedStruct(structType.Name);
 			}
 		}
 
@@ -116,14 +114,11 @@ internal sealed class DeclarationEmitter(
 
 		foreach (var structType in structSchedule)
 		{
-			// The opaque SDK carrier is already materialized from its storage fields.
-			// Literal LLVM structs cannot be completed a second time.
-			if (structType.IsCanonicalFormatter)
-				continue;
-
 			var llvmStruct = codegen.LlvmStructTypes[structType.Identity];
 			// The LLVM body uses authoritative physical order; every field GEP resolves its
 			// index through the same plan, so semantic access stays source-order independent.
+			// The compiler-owned formatter carrier participates in the same path through its
+			// sequential storage fields rather than an independent literal representation.
 			var fieldTypes = codegen.AggregateLayout.GetPhysicalFields(structType)
 				.Select(f => codegen.Types.Lower(f.Type)).ToArray();
 			llvmStruct.StructSetBody(fieldTypes, false);

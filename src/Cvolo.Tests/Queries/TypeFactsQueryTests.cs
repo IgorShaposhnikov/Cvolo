@@ -901,4 +901,41 @@ public sealed class TypeFactsQueryTests
 		GC.KeepAlive(original);
 	}
 
+	/// <summary>
+	/// Safe delegates are non-null values: plain/array/containing-struct defaults are
+	/// rejected, while canonical Option None remains the approved optional form.
+	/// Native delegate defaults remain unsafe-only.
+	/// </summary>
+	[Fact]
+	public void DefaultabilityDelegateMatrix()
+	{
+		var safe = new DelegateTypeSymbol("Handler", TypeSymbol.Int, [new ParameterSymbol("value", TypeSymbol.Int)], [], [], isNative: false, callingConvention: null);
+		var native = new DelegateTypeSymbol("Fn", TypeSymbol.Int, [new ParameterSymbol("value", TypeSymbol.Int)], [], [], isNative: true, callingConvention: "C");
+		var analyzer = new DefaultabilityAnalyzer();
+
+		var plain = analyzer.GetDefaultPlan(safe, GeneralFormationContext.Instance, SafetyTier.Safe);
+		Assert.False(plain.IsEligible);
+		Assert.Equal(DefaultabilityState.Ineligible, plain.State);
+		Assert.Contains("non-null", plain.Reason!, StringComparison.OrdinalIgnoreCase);
+
+		var option = new UnionTypeSymbol("Option<Handler>", [new UnionFieldSymbol("None", TypeSymbol.Void, true), new UnionFieldSymbol("Some", safe, false)]);
+		option.IsCanonicalOption = true;
+		var optional = analyzer.GetDefaultPlan(option, GeneralFormationContext.Instance, SafetyTier.Safe);
+		Assert.True(optional.IsEligible);
+
+		var array = new Cvolo.Analysis.Symbols.Collections.ArrayTypeSymbol(safe, 2);
+		var arrayPlan = analyzer.GetDefaultPlan(array, GeneralFormationContext.Instance, SafetyTier.Safe);
+		Assert.False(arrayPlan.IsEligible);
+		Assert.Contains("not defaultable", arrayPlan.Reason!, StringComparison.OrdinalIgnoreCase);
+
+		var holder = new StructTypeSymbol("Holder", [new StructFieldSymbol("Callback", safe)]);
+		var holderPlan = analyzer.GetDefaultPlan(holder, GeneralFormationContext.Instance, SafetyTier.Safe);
+		Assert.False(holderPlan.IsEligible);
+		Assert.Contains("field 'Callback'", holderPlan.Reason!, StringComparison.OrdinalIgnoreCase);
+
+		var nativeSafe = analyzer.GetDefaultPlan(native, GeneralFormationContext.Instance, SafetyTier.Safe);
+		Assert.False(nativeSafe.IsEligible);
+		var nativeUnsafe = analyzer.GetDefaultPlan(native, GeneralFormationContext.Instance, SafetyTier.Unsafe);
+		Assert.True(nativeUnsafe.IsEligible);
+	}
 }

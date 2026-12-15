@@ -47,14 +47,19 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.DoesNotContain(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 		var formatter = Assert.Single(context.StructTypes.Values, type => type.IsCanonicalFormatter);
 		var service = new TypeLayoutService(TargetContext.Create(triple, pointerBytes));
-		var lowering = new Cvolo.Emitter.LLVM.Codegen.TypeLowering.LlvmTypeLowering(new Dictionary<TypeIdentity, LLVMSharp.Interop.LLVMTypeRef>(), pointerBytes * 8);
+		var llvmContext = LLVMSharp.Interop.LLVMContextRef.Global;
+		var llvmFormatter = llvmContext.CreateNamedStruct("Formatter");
+		var lowering = new Cvolo.Emitter.LLVM.Codegen.TypeLowering.LlvmTypeLowering(
+			new Dictionary<TypeIdentity, LLVMSharp.Interop.LLVMTypeRef> { [formatter.Identity] = llvmFormatter }, pointerBytes * 8);
+		var plan = service.GetStructPlan(formatter);
+		llvmFormatter.StructSetBody(plan.PhysicalFields
+			.Select(field => lowering.Lower(formatter.StorageFields[field.DeclarationIndex].Type)).ToArray(), false);
 
 		Assert.Equal(new TypeLayout(2 * pointerBytes, pointerBytes), service.GetLayout(formatter));
 		var physical = lowering.Lower(formatter);
 		Assert.Equal(LLVMSharp.Interop.LLVMTypeKind.LLVMStructTypeKind, physical.Kind);
 		Assert.Equal(2u, physical.StructElementTypesCount);
 		Assert.Empty(formatter.Fields);
-		var plan = service.GetStructPlan(formatter);
 		Assert.Equal(2, plan.PhysicalFields.Count);
 		Assert.Equal(0L, plan.PhysicalFields[0].Offset);
 		Assert.Equal((long)pointerBytes, plan.PhysicalFields[1].Offset);

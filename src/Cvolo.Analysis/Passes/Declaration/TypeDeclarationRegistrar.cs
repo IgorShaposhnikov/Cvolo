@@ -361,13 +361,14 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		// Publish the identity before any field is resolved so self-referential and
 		// cross-unit forward field types resolve to this exact instance, which
 		// CompleteStruct later populates in place.
+		var isCanonicalFormatter = !isGenericTemplate && mangledName == "Formatter" && IsBaseSdkDeclaration(unit);
 		var symbol = new StructTypeSymbol(mangledName, [], identity: context.RegisterNominalIdentity(structDecl, NominalDeclarationKind.Struct, mangledName))
 		{
 			RequiresProducerLayout = !isGenericTemplate && context.RequiresProducerLayout(unit),
-			IsCanonicalFormatter = !isGenericTemplate && mangledName == "Formatter" && IsBaseSdkDeclaration(unit),
+			IsCanonicalFormatter = isCanonicalFormatter,
 			IsDeclaredError = HasErrorAttribute(structDecl.Attributes),
 			IsStrictMutability = appliedAttrs.Contains("StrictMutability"),
-			IsSequentialLayout = appliedAttrs.Contains("SequentialLayout"),
+			IsSequentialLayout = appliedAttrs.Contains("SequentialLayout") || isCanonicalFormatter,
 			Visibility = structDecl.Visibility,
 			IsMustUse = isMustUse,
 			MustUseMessage = mustUseMsg

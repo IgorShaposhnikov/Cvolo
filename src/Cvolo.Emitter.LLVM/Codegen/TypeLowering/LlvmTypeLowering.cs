@@ -47,12 +47,6 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 	private LLVMTypeRef _delegateWordType = default;
 
 	/// <summary>
-	/// Cached Formatter storage type: <c>{ void* sinkContext, void (*sinkWrite)(void*, i8*, i64) }</c>.
-	/// The compiler owns this representation; source code never observes the fields.
-	/// </summary>
-	private LLVMTypeRef _formatterType = default;
-
-	/// <summary>
 	/// The verified route uses the selected representation, not a new
 	/// eligibility decision over the mutable union declaration.
 	/// </summary>
@@ -121,31 +115,6 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 		// Declared aggregates are resolved through the module's named-type registry.
 		if (t is StructTypeSymbol || t is UnionTypeSymbol)
 		{
-			// The compiler-owned sink carrier uses the same hidden storage fields
-			// as managed layout. Their order is fixed by the sequential layout policy.
-			if (t is StructTypeSymbol { IsCanonicalFormatter: true } formatter)
-			{
-				if (_formatterType.Handle == 0)
-				{
-					IReadOnlyList<StructFieldSymbol> fields;
-					if (verifiedPhysical?.Invoke() is { } physical)
-					{
-						if (!physical.TryGetStructFields(formatter, out var captured))
-							throw new InvalidOperationException("Verified Formatter has no physical field receipt.");
-
-						fields = captured;
-					}
-					else
-					{
-						fields = formatter.StorageFields;
-					}
-
-					_formatterType = LLVMTypeRef.CreateStruct(fields.Select(field => Lower(field.Type)).ToArray(), false);
-				}
-
-				return _formatterType;
-			}
-
 			if (!_llvmStructTypes.TryGetValue(t.Identity, out var typeRef))
 			{
 				throw new InvalidOperationException($"No declared LLVM aggregate representation for '{t.Name}'.");
