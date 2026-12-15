@@ -3659,6 +3659,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var value = expression is ArrayInitializationExpressionSyntax array
 			&& _shapes.GetValueOrDefault(type) is HirArrayShape shape
 			? BindArrayInitializer(array, shape) : BindValue(expression);
+		if (value is not null)
+			value = ApplyBoundaryConversion(expression, value);
+
 		return value is not null && value.Type.Equals(type) ? value : null;
 	}
 
@@ -3729,10 +3732,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			var value = (_directHeapReturns is not null || inferBackingTransfers) && expression is BorrowExpressionSyntax borrow
 				&& _shapes.GetValueOrDefault(fact.Type) is HirStructShape shape
 				? BindBorrow(borrow, shape.Fields[ordinal].Type) : BindValue(expression);
-			if (value is null)
+			if (value is null || ApplyBoundaryConversion(expression, value) is not { } converted)
 				return null;
 
-			fields.Add(new HirFieldInitializer(ordinal, value.Id));
+			fields.Add(new HirFieldInitializer(ordinal, converted.Id));
 		}
 
 		return Add(new HirStructValue(NextId(), Origin(syntax), fact.Type, fields.ToImmutable()));

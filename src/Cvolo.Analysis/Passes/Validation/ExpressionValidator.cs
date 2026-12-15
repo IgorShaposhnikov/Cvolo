@@ -2725,11 +2725,20 @@ internal sealed class ExpressionValidator(
 			var initType = field.Type is DelegateTypeSymbol || init.Expression is DefaultExpressionSyntax ? null : GetType(init.Expression, scope);
 			var selectedType = init.Expression is DefaultExpressionSyntax writtenDefault
 				? context.ResolvedDefaultPlans.GetValueOrDefault(writtenDefault)?.Type : initType;
+			context.ResolvedValueConversions.Remove(init.Expression);
+			if (initType is not null && NumericConversionSemantics.IsImplicitConversionAllowed(field.Type, initType, init.Expression, context)
+				&& NumericConversionSemantics.DescribeAcceptedConversion(initType, field.Type) is { } conversion)
+			{
+				context.ResolvedValueConversions[init.Expression] = conversion;
+				selectedType = field.Type;
+			}
+
 			if (selectedType is null || !field.Type.Equals(selectedType))
 				exact = false;
 
 			selectedOrdinals.Add(structType.Fields.IndexOf(field));
-			if (initType is not null && !TypesAssignable(field.Type, initType) && !IsValidNullFieldValue(field.Type, initType))
+			if (initType is not null && !TypesAssignable(field.Type, initType) && !IsValidNullFieldValue(field.Type, initType)
+				&& !NumericConversionSemantics.IsImplicitConversionAllowed(field.Type, initType, init.Expression, context))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				if (_validation.UnsafeDepth > 0 && initType.Equals(TypeSymbol.Null))
@@ -4124,6 +4133,14 @@ internal sealed class ExpressionValidator(
 			var initType = field.Type is DelegateTypeSymbol || init.Expression is DefaultExpressionSyntax ? null : GetType(init.Expression, scope);
 			var selectedType = init.Expression is DefaultExpressionSyntax writtenDefault
 				? context.ResolvedDefaultPlans.GetValueOrDefault(writtenDefault)?.Type : initType;
+			context.ResolvedValueConversions.Remove(init.Expression);
+			if (initType is not null && NumericConversionSemantics.IsImplicitConversionAllowed(field.Type, initType, init.Expression, context)
+				&& NumericConversionSemantics.DescribeAcceptedConversion(initType, field.Type) is { } conversion)
+			{
+				context.ResolvedValueConversions[init.Expression] = conversion;
+				selectedType = field.Type;
+			}
+
 			if (selectedType is null || !field.Type.Equals(selectedType))
 				exact = false;
 

@@ -153,6 +153,12 @@ internal sealed class AggregateEmitter(
 		else
 		{
 			var value = emitExpression(expression);
+			if (BindingContext.ResolvedValueConversions.TryGetValue(expression, out var conversion))
+			{
+				value = coercion.CoerceIntegerWidth(value, conversion.SourceType, conversion.TargetType);
+				value = coercion.CoerceFloatWidth(value, conversion.SourceType, conversion.TargetType);
+			}
+
 			Builder.BuildStore(value, destination);
 		}
 	}
