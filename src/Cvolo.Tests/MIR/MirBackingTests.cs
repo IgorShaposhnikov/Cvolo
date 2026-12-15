@@ -917,6 +917,66 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Final backing receipts bind the entire executable guard-release-
+	/// discharge program. An independently valid reservation cannot be
+	/// attached to altered physical cleanup instructions.
+	/// </summary>
+	[Theory]
+	[InlineData("wrong-local")]
+	[InlineData("wrong-parent")]
+	[InlineData("wrong-discharge")]
+	[InlineData("wrong-guard-local")]
+	[InlineData("wrong-reservation")]
+	[InlineData("extra-value")]
+	[InlineData("changed-scope")]
+	public void FinalBackingReceiptsRejectPhysicalCleanupMutation(string fault)
+	{
+		var (_, graph) = Lower("Memory/BoundHeapBody.cvl", "Calculate");
+		var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+		Assert.True(MirStructuralVerifier.IsValid(graph, null, dispositions));
+		Assert.True(MirBackingReceipts.Matches(graph, dispositions));
+
+		var block = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(block.Terminator);
+		var operations = returned.CleanupOperations;
+		var releases = operations.Select((step, index) => (step, index))
+			.Where(entry => entry.step.Step.Kind == MirDropStepKind.ReleaseBacking).ToArray();
+		Assert.Equal(2, releases.Length);
+		var selected = releases[0];
+		var alternate = releases[1];
+		var guardIndex = selected.step.Step.Parent;
+		var dischargeIndex = selected.index + 1;
+		var altered = fault switch
+		{
+			"wrong-local" => operations.SetItem(selected.index, selected.step with { Local = alternate.step.Local }),
+			"wrong-parent" => operations.SetItem(selected.index, selected.step with
+			{
+				Step = selected.step.Step with { Parent = -1 }
+			}),
+			"wrong-discharge" => operations.SetItem(dischargeIndex, operations[dischargeIndex] with
+			{
+				Step = operations[dischargeIndex].Step with { Parent = dischargeIndex }
+			}),
+			"wrong-guard-local" => operations.SetItem(guardIndex, operations[guardIndex] with { Local = alternate.step.Local }),
+			"wrong-reservation" => operations.SetItem(selected.index, selected.step with { Reservation = alternate.step.Reservation }),
+			"extra-value" => operations.SetItem(selected.index, selected.step with
+			{
+				Value = new MirValueId(selected.step.Reservation!.Value.Block, selected.step.Reservation.Value.Ordinal)
+			}),
+			"changed-scope" => operations.SetItem(selected.index, selected.step with { Scope = new HirRegionId(new HirBodyRevision(), 0) }),
+			_ => operations
+		};
+		var changed = graph with
+		{
+			Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with
+			{
+				Terminator = returned with { CleanupOperations = altered }
+			})
+		};
+		Assert.False(MirBackingReceipts.Matches(changed, dispositions));
+	}
+
+	/// <summary>
 	/// The physical allocation triple must retain the exact owner,
 	/// reservation, guard index, lexical scope and origin. The symbolic
 	/// verifier is separate from transport admission; a mutated triple

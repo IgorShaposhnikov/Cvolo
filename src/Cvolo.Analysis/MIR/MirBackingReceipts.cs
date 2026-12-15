@@ -52,14 +52,52 @@ internal static class MirBackingReceipts
 			{
 				var owner = releases[index];
 				var obligation = obligations[index];
+				var release = operationsWithBacking[index];
 				if (owner.Local != obligation.Local || owner.ConditionalBacking != obligation.ConditionalBacking
 					|| owner.ConditionalValue != obligation.ConditionalValue || owner.MayBeUnpublished != obligation.MayBeUnpublished
-					|| owner.Reservation != operationsWithBacking[index].Reservation)
+					|| owner.Reservation != release.Reservation || release.Local != owner.Local
+					|| release.Step.Type != graph.Locals[owner.Local.Ordinal].Type
+					|| !MatchesPhysicalBackingTriple(operations, release, owner))
 					return false;
 			}
 
 			return true;
 		}
+	}
+
+	/// <summary>
+	/// The receipt does not authorize a physical release merely because
+	/// the release step names the selected reservation. Require the
+	/// complete enclosing guard and discharge to identify that same
+	/// owner and reservation on one lexical source exit.
+	/// </summary>
+	private static bool MatchesPhysicalBackingTriple(ImmutableArray<MirBoundCleanupStep> operations,
+		MirBoundCleanupStep release, MirBackingDisposition owner)
+	{
+		var guardIndex = release.Step.Parent;
+		if (guardIndex < 0 || guardIndex + 2 >= operations.Length
+			|| operations[guardIndex + 1] != release
+			|| release.Step.Kind != MirDropStepKind.ReleaseBacking
+			|| release.Step.Slot is not null || release.Step.Callable is not null
+			|| release.Place is not null || release.Value is not null || release.Receiver is not null)
+			return false;
+
+		var guard = operations[guardIndex];
+		var discharge = operations[guardIndex + 2];
+		if (guard.Step.Kind != MirDropStepKind.GuardBacking || guard.Step.Parent != -1
+			|| discharge.Step.Kind != MirDropStepKind.DischargeBacking || discharge.Step.Parent != guardIndex)
+			return false;
+
+		foreach (var step in new[] { guard, discharge })
+		{
+			if (step.Local != owner.Local || step.Reservation != owner.Reservation
+				|| step.Step.Type != release.Step.Type || step.Scope != release.Scope || step.Origin != release.Origin
+				|| step.Step.Slot is not null || step.Step.Callable is not null
+				|| step.Place is not null || step.Value is not null || step.Receiver is not null)
+				return false;
+		}
+
+		return true;
 	}
 
 	/// <summary>
