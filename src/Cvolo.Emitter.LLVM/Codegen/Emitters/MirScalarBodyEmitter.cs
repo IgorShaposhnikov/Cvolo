@@ -887,7 +887,15 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						Builder.BuildRetVoid();
 					break;
 
-				case MirTrap:
+				case MirTrap trap:
+					// Checked indexing and loan violations use the runtime panic exit
+					// status, unlike arithmetic and unreachable-enum traps.
+					if (trap.Kind is MirTrapKind.Bounds or MirTrapKind.UnavailableOwner or MirTrapKind.IndexConflict)
+					{
+						Builder.BuildCall2(codegen.FunctionTypes["exit"], codegen.Globals["exit"], [LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)], "");
+					}
+
+					// Retain a fatal terminator even if the runtime exit unexpectedly returns.
 					emitTrap();
 					break;
 
