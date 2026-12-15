@@ -438,10 +438,34 @@ internal sealed record MirEdge(MirBlockId Target, ImmutableArray<HirRegionId> Ex
 {
 	internal ImmutableArray<MirValueId> Arguments { get; init; } = [];
 	internal ImmutableArray<MirBoundCleanupStep> CleanupOperations { get; init; } = [];
+
+	/// <summary>
+	/// Identifies a direct normal completion of one lexical activation
+	/// for the source backend adapter. Cleanup still belongs to this edge.
+	/// </summary>
+	internal HirRegionId? CompletedScope { get; init; }
+
+	/// <summary>
+	/// Explicit transfer boundary before entering the next cleanup group.
+	/// The edge program remains the sole source of release obligations.
+	/// </summary>
+	internal MirCleanupBoundary? CleanupBoundary { get; init; }
 }
 
+/// <summary>
+/// Revision-local identity of the entry into one explicit exit action.
+/// </summary>
+internal sealed record MirCleanupBoundary(HirOperationId Transfer, int Ordinal);
+
 internal abstract record MirTerminator(HirOrigin Origin);
-internal sealed record MirGoto(HirOrigin Origin, MirEdge Edge) : MirTerminator(Origin);
+internal sealed record MirGoto(HirOrigin Origin, MirEdge Edge) : MirTerminator(Origin)
+{
+	/// <summary>
+	/// Source jump identity of the final transfer edge. Earlier cleanup
+	/// boundaries are recorded on their own edges.
+	/// </summary>
+	internal HirOperationId? SourceJump { get; init; }
+}
 internal sealed record MirBranch(HirOrigin Origin, MirValueId Condition, MirEdge WhenTrue, MirEdge WhenFalse) : MirTerminator(Origin);
 /// <summary>
 /// Inspects the logical Result tag once. Both successors retain the

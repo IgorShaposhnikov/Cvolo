@@ -288,10 +288,11 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	}
 
 	/// <summary>
-	/// Emits cleanup for the selected variables in a function frame, respecting the frame's
-	/// moved/disposed/heap ownership state.
+	/// Emits physical cleanup for the explicitly selected variables in a
+	/// function frame. Selection belongs to the caller; this method only
+	/// guards the actual destruction and backing release by runtime state.
 	/// </summary>
-	public void EmitScopeCleanup(FunctionCodegenContext function, IEnumerable<string> variableNames, bool skipHeapFree = false)
+	public void EmitScopeCleanup(FunctionCodegenContext function, IEnumerable<string> variableNames)
 	{
 		// Destruction follows lexical ownership order: the most recently
 		// registered local is destroyed first, including on early exits.
@@ -301,12 +302,6 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 			// for one return must not suppress it on a sibling return.
 			var hasFlag = function.LiveFlags.ContainsKey(name);
 			if (!hasFlag && function.DisposedVars.Contains(name))
-			{
-				continue;
-			}
-
-			var isHeap = function.HeapAllocatedVars.Contains(name);
-			if (isHeap && skipHeapFree)
 			{
 				continue;
 			}
@@ -327,7 +322,7 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 
 			EmitGuardedByLiveFlag(hasFlag ? function : null, name, () =>
 			{
-				EmitScopeDestruction(function, name, ptrAlloc, type, isHeap, skipHeapFree);
+				EmitScopeDestruction(function, name, ptrAlloc, type, function.HeapAllocatedVars.Contains(name));
 				if (hasFlag)
 				{
 					SetLiveFlag(function, name, false);
@@ -338,14 +333,18 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		}
 	}
 
-	private void EmitScopeDestruction(FunctionCodegenContext function, string name, LLVMValueRef ptrAlloc, TypeSymbol type, bool isHeap, bool skipHeapFree)
+	/// <summary>
+	/// Destroys the selected live value and releases its backing, when
+	/// present. A transferred owner must not be selected by the caller.
+	/// </summary>
+	private void EmitScopeDestruction(FunctionCodegenContext function, string name, LLVMValueRef ptrAlloc, TypeSymbol type, bool isHeap)
 	{
 		// Call the type's destructor only for owned structs. A struct without its own
 		// destructor still drops resource-owning fields transitively.
 		if (type is StructTypeSymbol structType)
 		{
 			LLVMValueRef thisPtr;
-			if (function.HeapAllocatedVars.Contains(name))
+			if (isHeap)
 			{
 				thisPtr = Builder.BuildLoad2(LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0), ptrAlloc, "this_ptr");
 			}
@@ -379,9 +378,9 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 			EmitArrayDestructorLoop(ptrAlloc, arrayType, name, function);
 		}
 
-		// Heap storage is released after value destruction unless the caller requested the
-		// existing ownership-transfer cleanup behavior.
-		if (function.HeapAllocatedVars.Contains(name) && !skipHeapFree)
+		// Selection of a heap owner authorizes both value destruction and
+		// release of its backing in that order.
+		if (isHeap)
 		{
 			LLVMValueRef actualHeapPtr;
 			if (type is SliceTypeSymbol sliceType)

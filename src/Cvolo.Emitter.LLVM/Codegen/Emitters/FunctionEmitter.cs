@@ -64,7 +64,11 @@ internal sealed class FunctionEmitter(
 		Builder.PositionAtEnd(entry);
 
 		setFunction(CreateFunctionContext(mangledName, selectedSymbol));
-		Function.DirectHeapReturnPlan = codegen.VerifiedHeapReturnPlans.GetValueOrDefault(function);
+		var verifiedHeapCleanup = codegen.VerifiedHeapCleanupPlans.GetValueOrDefault(function);
+		Function.DirectHeapReturnPlan = verifiedHeapCleanup?.Returns;
+		Function.DirectHeapJumpReleases = verifiedHeapCleanup?.DirectJumpReleases;
+		Function.NormalHeapScopeReleases = verifiedHeapCleanup?.NormalScopeReleases;
+		Function.RoutedHeapReleases = verifiedHeapCleanup?.RoutedReleases;
 		if (Function.DirectHeapReturnPlan is null && BindingContext.GetDirectHeapReturnPlan(function) is not null)
 			throw new InvalidOperationException("Heap return selection is missing its verified MIR projection.");
 
@@ -120,10 +124,7 @@ internal sealed class FunctionEmitter(
 		{
 			if (function.ReturnType == "void")
 			{
-				cleanup.EmitScopeCleanup(
-					Function,
-					[.. Function.Locals.Keys],
-					skipHeapFree: Function.OwnershipTransferFunction);
+				cleanup.EmitScopeCleanup(Function, Function.SelectCompatibilityCleanupOwners(Function.Locals.Keys));
 				if (Function.DestructorEpilogue is { } target)
 					Builder.BuildBr(target);
 				else

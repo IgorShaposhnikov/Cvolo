@@ -475,6 +475,13 @@ public sealed class MirBackingTests : CompilerTestBase
 
 		Assert.Contains(graph.ExitCleanup, pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == local && step.ReleasesBacking));
 		Assert.Contains(graph.ExitCleanup, pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == final && step.ReleasesBacking));
+		var resume = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
+		Assert.True(resume.Routes.Length >= 2);
+		Assert.All(resume.Routes, route =>
+		{
+			Assert.Equal(finallyRegion.Id, route.Continuation.CompletedScope);
+			Assert.Equal(final, Assert.Single(route.Continuation.CleanupOperations, step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Local);
+		});
 		var missing = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(candidate => candidate.Name != "Check"));
 		Assert.False(MirStructuralVerifier.IsValid(graph, missing));
 		var forged = ((MirReturn)returns[0].Terminator) with { TransferredBackings = ((MirReturn)returns[1].Terminator).TransferredBackings };

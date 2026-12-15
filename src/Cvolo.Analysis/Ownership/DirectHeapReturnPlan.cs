@@ -20,6 +20,17 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 	IReadOnlyList<VariableDeclarationSyntax>? ElseBackings = null)
 {
 	/// <summary>
+	/// Backing releases on the verified terminal edge in cleanup order.
+	/// Null denotes a historical selection without elaborated MIR evidence.
+	/// </summary>
+	public IReadOnlyList<VariableDeclarationSyntax>? ReleasedBackings { get; init; }
+
+	/// <summary>
+	/// The independent release obligations of the false terminal alternative.
+	/// </summary>
+	public IReadOnlyList<VariableDeclarationSyntax>? ElseReleasedBackings { get; init; }
+
+	/// <summary>
 	/// The return follows a branch containing only checked reference-slot
 	/// rebindings or whole descriptor stores, optionally followed by pure
 	/// reference copies or selected projected stores. Lower it on the original predecessors.
@@ -70,6 +81,32 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 		return null;
 	}
 }
+
+/// <summary>
+/// Readonly compatibility projection for one verified callable. Direct
+/// jumps, normal scope completion and intermediate cleanup boundaries
+/// each use their own edge obligations.
+/// </summary>
+public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> Returns,
+	IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> DirectJumpReleases,
+	IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> NormalScopeReleases,
+	IReadOnlyDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary> RoutedReleases);
+
+/// <summary>
+/// Exact ordered local cleanup of one intermediate edge, including
+/// stack owners accompanying a verified heap release.
+/// </summary>
+public sealed record VerifiedHeapCleanupBoundary(IReadOnlyList<VariableDeclarationSyntax> Owners,
+	IReadOnlyList<VariableDeclarationSyntax> ReleasedBackings);
+
+/// <summary>
+/// One normal lexical completion, keyed by its exact heap declaration
+/// identities in cleanup order. Shared cleanup copies retain the original
+/// declaration identity, never a name or source span.
+/// Only ReleasedBackings authorizes destruction of backing storage.
+/// </summary>
+public sealed record VerifiedHeapScopeCompletion(IReadOnlyList<VariableDeclarationSyntax> Owners,
+	IReadOnlyList<VariableDeclarationSyntax> ReleasedBackings);
 
 /// <summary>
 /// Historical AST proof retained as an independent migration oracle for

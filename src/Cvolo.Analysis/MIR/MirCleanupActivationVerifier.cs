@@ -637,8 +637,13 @@ internal static class MirCleanupActivationVerifier
 				// scalar payloads, not independently retained descriptors.
 				return !CarriesOrigin(field.Value);
 
-			case MirRawAddress or MirRawCast or MirRawDereference or MirRawIndex
-				or MirInlineAsm or MirLambda or MirBoundMethodDelegate:
+			case MirLambda lambda:
+				return MirCallEffects.HasScalarSnapshotCaptures(lambda);
+
+			case MirBoundMethodDelegate method:
+				return MirCallEffects.HasExactBackingReceiver(body, method, origins);
+
+			case MirRawAddress or MirRawCast or MirRawDereference or MirRawIndex or MirInlineAsm:
 				return false;
 
 			default:
@@ -681,7 +686,13 @@ internal static class MirCleanupActivationVerifier
 			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
 			return true;
 
-		if (instruction is not MirInvoke call || effects is null)
+		if (effects is null)
+			return false;
+
+		if (instruction is MirDelegateInvoke callback)
+			return effects.ProvesBackingPreservingCall(body, callback, origins);
+
+		if (instruction is not MirInvoke call)
 			return false;
 
 		// The existing SDK proof checks the complete wrapper, selected

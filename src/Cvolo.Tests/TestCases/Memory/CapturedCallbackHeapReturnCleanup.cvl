@@ -1,0 +1,111 @@
+/// <summary>
+/// Feature: Closed scalar closure snapshots and readonly bound receivers
+/// support exact heap-return backing cleanup. Unknown callback effects
+/// and borrowed closure captures remain outside this proof.
+/// </summary>
+using System;
+
+delegate int Transform(int value);
+delegate int Getter();
+
+struct Point
+{
+	int X;
+}
+
+extension Point
+{
+	int Read(ref this)
+	{
+		return X;
+	}
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Observe(int value)
+{
+	Console.WriteLine(value);
+	return value + 1;
+}
+
+unbound ref Point NoCapture()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	Transform operation = (value) => value + 1;
+	selected.X = operation(9);
+	return ref selected;
+}
+
+unbound ref Point Snapshot()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	var offset = 5;
+	Transform operation = (value) => value + offset;
+	offset = 100;
+	selected.X = operation(15);
+	return ref selected;
+}
+
+unbound ref Point MovedScalar()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 70 };
+	int offset = 10;
+	Transform operation = move (value) => value + offset;
+	selected.X = operation(20);
+	return ref selected;
+}
+
+unbound ref Point BoundReceiver()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 60 };
+	var Point receiver = heap Point { X: 40 };
+	Getter operation = receiver.Read;
+	selected.X = operation();
+	return ref selected;
+}
+
+unbound ref Point Opaque()
+{
+	var Point selected = heap Point { X: 0 };
+	Transform operation = (value) => Observe(value);
+	selected.X = operation(9);
+	return ref selected;
+}
+
+unbound ref Point Borrowed()
+{
+	var Point selected = heap Point { X: 0 };
+	int offset = 5;
+	Transform operation = ref (value) => value + offset;
+	selected.X = operation(9);
+	return ref selected;
+}
+
+int main()
+{
+	ref first = NoCapture();
+	Console.WriteLine(first.X);
+	ref second = Snapshot();
+	Console.WriteLine(second.X);
+	ref third = MovedScalar();
+	Console.WriteLine(third.X);
+	ref fourth = BoundReceiver();
+	Console.WriteLine(fourth.X);
+	return 0;
+}

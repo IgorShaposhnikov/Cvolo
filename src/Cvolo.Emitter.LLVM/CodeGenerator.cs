@@ -177,7 +177,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 		_codegen.BindingContext = bindingContext;
 		_codegen.CompilationContext = context;
-		_codegen.VerifiedHeapReturnPlans = bindingContext.PrepareVerifiedHeapReturnPlans();
+		_codegen.VerifiedHeapCleanupPlans = bindingContext.PrepareVerifiedHeapCleanupPlans();
 
 		// Preserve the existing declaration order while delegating module-level work to
 		// dedicated emitters. Function definitions are still orchestrated below.

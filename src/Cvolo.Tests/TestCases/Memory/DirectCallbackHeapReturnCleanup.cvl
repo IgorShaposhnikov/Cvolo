@@ -1,0 +1,61 @@
+/// <summary>
+/// Feature: A directly invoked local free-function delegate can prove
+/// non-retention for a heap return. An opaque target of the same delegate
+/// type must not authorize an exact backing transfer.
+/// </summary>
+using System;
+
+delegate int Transform(int value);
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Increment(int value)
+{
+	return value + 1;
+}
+
+int Observe(int value)
+{
+	Console.WriteLine(value);
+	return value + 1;
+}
+
+unbound ref Point Build()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	Transform operation = Increment;
+	selected.X = operation(9);
+	return ref selected;
+}
+
+unbound ref Point Opaque()
+{
+	var Point selected = heap Point { X: 0 };
+	Transform operation = Observe;
+	selected.X = operation(9);
+	return ref selected;
+}
+
+int main()
+{
+	ref result = Build();
+	Console.WriteLine(result.X);
+	return 0;
+}

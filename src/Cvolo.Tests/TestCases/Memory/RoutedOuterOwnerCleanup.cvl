@@ -1,0 +1,91 @@
+/// <summary>
+/// Feature: Intermediate routed cleanup releases nested backing before
+/// entering the next outer action. The final return or loop transfer
+/// discharges only the owners still active after that action.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound ref Point Build(bool early, long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource root = heap Resource { Id: 90 };
+	ref selectedAlias = ref selected;
+	defer
+	{
+		var Resource outerAction = heap Resource { Id: 60 };
+	}
+
+	{
+		var Resource nested = heap Resource { Id: 70 };
+		defer
+		{
+			var Resource innerAction = heap Resource { Id: 80 };
+		}
+
+		if (early)
+		{
+			return selectedAlias;
+		}
+	}
+
+	return selectedAlias;
+}
+
+unbound ref Point Run(long marker)
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource root = heap Resource { Id: 90 };
+	ref selectedAlias = ref selected;
+	var i = 0;
+	while (i < 2)
+	{
+		var Resource iteration = heap Resource { Id: 60 };
+		defer
+		{
+			var Resource action = heap Resource { Id: 50 };
+		}
+
+		{
+			var Resource nested = heap Resource { Id: 40 };
+			i = i + 1;
+			if (i == 1)
+			{
+				continue;
+			}
+
+			break;
+		}
+	}
+
+	return selectedAlias;
+}
+
+int main()
+{
+	long marker = 0;
+	ref first = Build(true, marker);
+	Console.WriteLine(first.X);
+	ref second = Build(false, marker);
+	Console.WriteLine(second.X);
+	ref loop = Run(marker);
+	Console.WriteLine(loop.X);
+	return 0;
+}

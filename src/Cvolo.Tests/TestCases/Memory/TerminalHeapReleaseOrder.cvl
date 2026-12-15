@@ -1,0 +1,48 @@
+/// <summary>
+/// Feature: Terminal cleanup releases only the selected live backing
+/// obligations in reverse lexical order, interleaved with stack owner
+/// destruction. A sibling return does not replay an exited inner scope.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound ref Point Build(bool early)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource first = heap Resource { Id: 90 };
+	Resource localOwner = Resource { Id: 80 };
+	var Resource last = heap Resource { Id: 70 };
+	if (early)
+	{
+		var Resource nested = heap Resource { Id: 60 };
+		return ref selected;
+	}
+
+	return ref selected;
+}
+
+int main()
+{
+	ref first = Build(true);
+	Console.WriteLine(first.X);
+	ref second = Build(false);
+	Console.WriteLine(second.X);
+	return 0;
+}

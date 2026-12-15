@@ -224,7 +224,10 @@ internal static class MirStructuralVerifier
 					or MirStageMove or MirTakeDeferOwner
 					or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
 					or MirIntegerConstant or MirBooleanConstant or MirEnumConstant or MirScalarUnary or MirScalarBinary or MirIntegerConvert
-					or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirEnumTest)
+					or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirEnumTest
+					// Formation and invocation are still checked by VerifyBlock
+					// and the activation verifier's retention/effect contracts.
+					or MirFunctionDelegate or MirLambda or MirBoundMethodDelegate or MirDelegateInvoke)
 				&& !(instruction is MirResultPayload payload && (ScalarPrimitiveFacts.IsScalar(payload.Type)
 					|| body.StorageShapes.GetValueOrDefault(payload.Type) is HirEnumShape)))
 			|| body.Blocks.Select(block => block.Terminator).OfType<MirReturn>().Any(returned =>
@@ -835,6 +838,17 @@ internal static class MirStructuralVerifier
 
 				var expected = MirScopeTransitions.Between(scopes, block.Scope, body.Blocks[edge.Target.Ordinal].Scope, edge.Target);
 				if (!edge.ExitedScopes.SequenceEqual(expected.ExitedScopes) || !edge.EnteredScopes.SequenceEqual(expected.EnteredScopes))
+					return false;
+
+				if (edge.CompletedScope is { } completed && (completed != block.Scope || edge.ExitedScopes.Length != 1
+					|| edge.ExitedScopes[0] != completed || !scopes[completed].OwnedCleanup.Any(local => body.Locals[local.Ordinal].IsHeapAllocated)
+					|| !(block.Terminator is MirGoto { SourceJump: null } or MirBranch
+						|| block.Terminator is MirResumeCleanup resume && resume.Action == completed)))
+					return false;
+
+				if (edge.CleanupBoundary is { } boundary && (!ReferenceEquals(boundary.Transfer.Revision, body.SourceRevision)
+					|| boundary.Transfer.Ordinal < 0 || boundary.Ordinal < 0 || edge.CompletedScope is not null
+					|| block.Terminator is not (MirGoto { SourceJump: null } or MirEnterCleanup)))
 					return false;
 
 				var parameters = body.Blocks[edge.Target.Ordinal].Instructions.TakeWhile(instruction => instruction is MirBlockParameter)

@@ -1,6 +1,7 @@
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Emitter.LLVM.Codegen.ControlFlow;
@@ -88,10 +89,21 @@ internal sealed class FunctionCodegenContext
 	/// </summary>
 	public int UnsafeDepth { get; set; }
 	/// <summary>
-	/// Indicates that the current function transfers ownership to its caller and therefore needs
-	/// the corresponding cleanup behavior on exits.
+	/// Indicates that the source compatibility adapter cannot yet prove
+	/// an exact backing disposition. This is not a transfer receipt and
+	/// must not affect the physical cleanup of explicitly selected owners.
 	/// </summary>
 	public bool OwnershipTransferFunction { get; set; }
+
+	/// <summary>
+	/// Selects the historical cleanup candidates only for source exits
+	/// without a verified projection. Preserve existing unresolved escape
+	/// behavior here, outside the physical destruction emitter.
+	/// </summary>
+	public IEnumerable<string> SelectCompatibilityCleanupOwners(IEnumerable<string> candidates)
+	{
+		return OwnershipTransferFunction ? candidates.Where(name => !HeapAllocatedVars.Contains(name)) : candidates;
+	}
 
 	/// <summary>
 	/// Shared normal exit for an admitted destructor's remaining children.
@@ -104,6 +116,23 @@ internal sealed class FunctionCodegenContext
 	/// the bounded direct heap return compatibility path.
 	/// </summary>
 	public IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? DirectHeapReturnPlan { get; set; }
+
+	/// <summary>
+	/// Ordered backing releases of direct verified source jumps. Missing
+	/// sites still use the explicitly bounded compatibility route.
+	/// </summary>
+	public IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? DirectHeapJumpReleases { get; set; }
+
+	/// <summary>
+	/// Checked normal completions indexed by exact owner declarations.
+	/// </summary>
+	public IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion>? NormalHeapScopeReleases { get; set; }
+
+	/// <summary>
+	/// Verified intermediate release programs indexed by source splice.
+	/// </summary>
+	public IReadOnlyDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary>? RoutedHeapReleases { get; set; }
+
 	/// <summary>Hidden native ABI sret destination for the current function, when present.</summary>
 	public LLVMValueRef? NativeSRetPointer { get; set; }
 	/// <summary>Resolved native ABI signature plan for the current function, when it crosses a native boundary.</summary>

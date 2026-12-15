@@ -305,8 +305,12 @@ internal sealed class DelegateEmitter(
 		receiverPointer = default;
 		if (Function.Locals.TryGetValue(receiverName, out var localPointer))
 		{
-			receiverPointer = localPointer;
 			receiverType = Function.VariableTypes[receiverName];
+			// A heap object local stores the allocation pointer, not the
+			// receiver itself. Capture the backing address at formation.
+			receiverPointer = Function.HeapAllocatedVars.Contains(receiverName) && receiverType is StructTypeSymbol
+				? Builder.BuildLoad2(LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0), localPointer, "heap_receiver_ctx")
+				: localPointer;
 			return true;
 		}
 

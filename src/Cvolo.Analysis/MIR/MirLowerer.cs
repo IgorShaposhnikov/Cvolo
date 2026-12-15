@@ -455,7 +455,7 @@ internal sealed class MirLowerer
 
 		MirValueId? value = returned.Value is { } operand ? LowerValue(operand) : null;
 		var actions = _exitFrames.AsEnumerable().Reverse().SelectMany(frame => frame.Actions.AsEnumerable().Reverse());
-		value = RouteThroughCleanups(actions, returned.Origin, value, value.HasValue ? _source.Signature.ReturnType : null);
+		value = RouteThroughCleanups(actions, returned.Origin, value, value.HasValue ? _source.Signature.ReturnType : null, returned.Id);
 		if (_builder.Current is not null)
 		{
 			var transferredBackings = ImmutableArray.CreateBuilder<MirPlaceId>(returned.TransferredBackings.Length);
@@ -547,7 +547,7 @@ internal sealed class MirLowerer
 	/// the action, if any. The shared body is lowered on first invocation
 	/// so a nonreturning action never manufactures a normal continuation.
 	/// </summary>
-	private MirValueId? RouteThroughCleanups(IEnumerable<CleanupAction> actions, HirOrigin origin, MirValueId? staged, TypeIdentity? type)
+	private MirValueId? RouteThroughCleanups(IEnumerable<CleanupAction> actions, HirOrigin origin, MirValueId? staged, TypeIdentity? type, HirOperationId? transfer = null)
 	{
 		if (staged.HasValue != (type is not null))
 			throw new InvalidOperationException("Cleanup continuation requires an exact staged type.");
@@ -555,25 +555,27 @@ internal sealed class MirLowerer
 		var ordered = actions.ToArray();
 		var stacks = ordered.Where(action => action.Plan.IsStacked).ToLookup(action => action.Owner);
 		var drained = new HashSet<HirRegionId>();
+		var ordinal = 0;
 		foreach (var action in ordered)
 		{
 			if (action.Plan.IsStacked)
 			{
 				if (drained.Add(action.Owner))
-					staged = DrainStackedActions(action.Owner, stacks[action.Owner], origin, staged, type);
+					staged = DrainStackedActions(action.Owner, stacks[action.Owner], origin, staged, type, NextBoundary());
 
 				continue;
 			}
 
 			if (action.Plan.IsCounted)
 			{
-				staged = DrainCountedAction(action, origin, staged, type);
+				staged = DrainCountedAction(action, origin, staged, type, NextBoundary());
 				continue;
 			}
 
 			PrepareCleanup(action);
 			var invocation = _builder.Current ?? throw new InvalidOperationException("Cleanup invocation requires an open block.");
-			_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, _builder.Edge(action.Plan.Entry), staged));
+			var entry = _builder.Edge(action.Plan.Entry) with { CleanupBoundary = NextBoundary() };
+			_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, entry, staged));
 			if (action.Resume is null)
 				return null;
 
@@ -585,6 +587,11 @@ internal sealed class MirLowerer
 		}
 
 		return staged;
+
+		MirCleanupBoundary? NextBoundary()
+		{
+			return transfer is { } site ? new MirCleanupBoundary(site, ordinal++) : null;
+		}
 	}
 
 	/// <summary>
@@ -592,13 +599,13 @@ internal sealed class MirLowerer
 	/// every invocation. No return expression or action registration is
 	/// evaluated again. The empty edge alone completes the drain.
 	/// </summary>
-	private MirValueId? DrainCountedAction(CleanupAction action, HirOrigin origin, MirValueId? staged, TypeIdentity? type)
+	private MirValueId? DrainCountedAction(CleanupAction action, HirOrigin origin, MirValueId? staged, TypeIdentity? type, MirCleanupBoundary? boundary)
 	{
 		PrepareCleanup(action);
 		var check = _builder.CreateBlock(action.Owner);
 		var invoke = _builder.CreateBlock(action.Owner);
 		var done = _builder.CreateBlock(action.Owner);
-		Goto(origin, check, staged);
+		Goto(origin, check, staged, boundary: boundary);
 
 		_builder.SelectBlock(check);
 		MirValueId? parameter = type is null ? null : _builder.AppendValue(new MirBlockParameter(origin, type));
@@ -627,7 +634,7 @@ internal sealed class MirLowerer
 	/// invocation returns to the same dispatch with the staged value;
 	/// only the empty stack permits the owner exit to continue.
 	/// </summary>
-	private MirValueId? DrainStackedActions(HirRegionId owner, IEnumerable<CleanupAction> actions, HirOrigin origin, MirValueId? staged, TypeIdentity? type)
+	private MirValueId? DrainStackedActions(HirRegionId owner, IEnumerable<CleanupAction> actions, HirOrigin origin, MirValueId? staged, TypeIdentity? type, MirCleanupBoundary? boundary)
 	{
 		var check = _builder.CreateBlock(owner);
 		var done = _builder.CreateBlock(owner);
@@ -636,7 +643,7 @@ internal sealed class MirLowerer
 		{
 			PrepareCleanup(action);
 		}
-		Goto(origin, check, staged);
+		Goto(origin, check, staged, boundary: boundary);
 
 		_builder.SelectBlock(check);
 		MirValueId? parameter = type is null ? null : _builder.AppendValue(new MirBlockParameter(origin, type));
@@ -719,7 +726,8 @@ internal sealed class MirLowerer
 		if (action.Resume is not { } resume)
 			return;
 		_builder.SelectBlock(resume);
-		var routes = action.Routes.Select(route => new MirCleanupRoute(route.Invocation, _builder.Edge(route.Continuation))).ToImmutableArray();
+		var routes = action.Routes.Select(route => new MirCleanupRoute(route.Invocation,
+			MarkNormalCompletion(_builder.Edge(route.Continuation), action.Region))).ToImmutableArray();
 		_builder.Terminate(new MirResumeCleanup(action.Plan.Origin, action.Plan.Scope, routes));
 		if (previous is { } continuation)
 			_builder.SelectBlock(continuation);
@@ -752,7 +760,7 @@ internal sealed class MirLowerer
 			BindPattern();
 			LowerRegion(conditional.Then);
 			if (_builder.Current is not null)
-				_builder.Terminate(new MirGoto(conditional.Origin, _builder.Edge(join)));
+				Goto(conditional.Origin, join, completedScope: conditional.Then);
 
 			_builder.SelectBlock(join);
 			return;
@@ -778,13 +786,13 @@ internal sealed class MirLowerer
 		if (thenExit is { } thenBlock)
 		{
 			_builder.SelectBlock(thenBlock);
-			_builder.Terminate(new MirGoto(conditional.Origin, _builder.Edge(continuation)));
+			Goto(conditional.Origin, continuation, completedScope: conditional.Then);
 		}
 
 		if (elseExit is { } elseBlock)
 		{
 			_builder.SelectBlock(elseBlock);
-			_builder.Terminate(new MirGoto(conditional.Origin, _builder.Edge(continuation)));
+			Goto(conditional.Origin, continuation, completedScope: alternative);
 		}
 
 		_builder.SelectBlock(continuation);
@@ -851,7 +859,7 @@ internal sealed class MirLowerer
 
 			LowerRegion(arm.Body);
 			if (_builder.Current is not null)
-				Goto(arm.Origin, BreakDestination(target));
+				Goto(arm.Origin, BreakDestination(target), completedScope: arm.Body);
 		}
 
 		_jumpTargets.Remove(dispatch.Exit);
@@ -1307,7 +1315,7 @@ internal sealed class MirLowerer
 			_jumpTargets.Remove(block.Body.Id);
 
 		if (_builder.Current is not null)
-			Goto(block.Origin, BreakDestination(target));
+			Goto(block.Origin, BreakDestination(target), completedScope: block.Body);
 
 		if (target.Break is { } continuation)
 			_builder.SelectBlock(continuation);
@@ -1337,7 +1345,7 @@ internal sealed class MirLowerer
 		LowerRegion(loop.Body);
 		_jumpTargets.Remove(loop.Body.Id);
 		if (_builder.Current is not null)
-			Goto(loop.Origin, test);
+			Goto(loop.Origin, test, completedScope: loop.Body);
 
 		if (target.Break is { } continuation)
 			_builder.SelectBlock(continuation);
@@ -1359,7 +1367,8 @@ internal sealed class MirLowerer
 		};
 		var cleanup = local.IsHeapAllocated || IsOwned(local.Type)
 			? ImmutableArray.Create(local.Id) : ImmutableArray<HirLocalId>.Empty;
-		_builder.AddScope(new HirRegion(loop.InitializerScope, loop.Origin, []) { OwnedCleanup = cleanup }, scope);
+		var initializerRegion = new HirRegion(loop.InitializerScope, loop.Origin, []) { OwnedCleanup = cleanup };
+		_builder.AddScope(initializerRegion, scope);
 		_builder.AddScope(loop.Body, loop.InitializerScope);
 		var initialization = _builder.CreateBlock(loop.InitializerScope);
 		var test = _builder.CreateBlock(loop.InitializerScope);
@@ -1383,7 +1392,8 @@ internal sealed class MirLowerer
 		else
 		{
 			var condition = LowerValue(loop.Condition);
-			_builder.Terminate(new MirBranch(loop.Origin, condition, _builder.Edge(body), _builder.Edge(BreakDestination(target))));
+			var exhausted = MarkNormalCompletion(_builder.Edge(BreakDestination(target)), initializerRegion);
+			_builder.Terminate(new MirBranch(loop.Origin, condition, _builder.Edge(body), exhausted));
 		}
 
 		_jumpTargets.Add(loop.Body.Id, target);
@@ -1391,7 +1401,7 @@ internal sealed class MirLowerer
 		LowerRegion(loop.Body);
 		_jumpTargets.Remove(loop.Body.Id);
 		if (_builder.Current is not null)
-			Goto(loop.Origin, ContinueDestination(target));
+			Goto(loop.Origin, ContinueDestination(target), completedScope: loop.Body);
 
 		if (target.Continue is { } increment)
 		{
@@ -1600,7 +1610,7 @@ internal sealed class MirLowerer
 		LowerRegion(loop.Body);
 		_jumpTargets.Remove(loop.Body.Id);
 		if (_builder.Current is not null)
-			Goto(loop.Origin, ContinueDestination(target));
+			Goto(loop.Origin, ContinueDestination(target), completedScope: loop.Body);
 	}
 
 	private void LowerJump(HirJump jump)
@@ -1609,12 +1619,15 @@ internal sealed class MirLowerer
 			|| jump.IsContinue && target.ContinueScope is null)
 			throw Unsupported(jump);
 
-		var actions = _exitFrames.Skip(target.FrameDepth).Reverse().SelectMany(frame => frame.Actions.AsEnumerable().Reverse());
-		RouteThroughCleanups(actions, jump.Origin, null, null);
+		var actions = _exitFrames.Skip(target.FrameDepth).Reverse().SelectMany(frame => frame.Actions.AsEnumerable().Reverse()).ToArray();
+		RouteThroughCleanups(actions, jump.Origin, null, null, jump.Id);
 		if (_builder.Current is not null)
 		{
 			var destination = jump.IsContinue ? ContinueDestination(target) : BreakDestination(target);
-			Goto(jump.Origin, destination);
+			_builder.Terminate(new MirGoto(jump.Origin, _builder.Edge(destination))
+			{
+				SourceJump = jump.Id
+			});
 		}
 	}
 
@@ -1834,7 +1847,7 @@ internal sealed class MirLowerer
 		Goto(attempt.Origin, entry);
 		_builder.SelectBlock(entry);
 		LowerRegion(attempt.Body, new TryFrame(dispatch));
-		RecordExit();
+		RecordExit(attempt.Body);
 
 		foreach (var errorType in attempt.ErrorAlternatives)
 		{
@@ -1885,7 +1898,7 @@ internal sealed class MirLowerer
 			}
 
 			LowerRegion(handler.Body);
-			RecordExit();
+			RecordExit(handler.Body);
 		}
 
 		_exitFrames.RemoveAt(_exitFrames.Count - 1);
@@ -1917,20 +1930,51 @@ internal sealed class MirLowerer
 
 		_builder.SelectBlock(join);
 
-		void RecordExit()
+		void RecordExit(HirRegion? region = null)
 		{
-			if (_builder.Current is { } block)
-				exits.Add(block);
+			if (_builder.Current is not { } block)
+				return;
+
+			// The compatibility source executes the success/handler block
+			// cleanup before entering dispatch or finally. Retain that exact
+			// lexical completion even when the control scope also exits.
+			if (region is not null && _builder.CurrentScope == region.Id
+				&& region.OwnedCleanup.Any(local => _source.Locals[local.Ordinal].IsHeapAllocated))
+			{
+				var continuation = _builder.CreateBlock(control);
+				Goto(region.Origin, continuation, completedScope: region);
+				_builder.SelectBlock(continuation);
+				block = continuation;
+			}
+
+			exits.Add(block);
 		}
 	}
 
-	private void Goto(HirOrigin origin, MirBlockId target, MirValueId? value = null)
+	private void Goto(HirOrigin origin, MirBlockId target, MirValueId? value = null, HirRegion? completedScope = null, MirCleanupBoundary? boundary = null)
 	{
 		var edge = _builder.Edge(target);
 		if (value is { } argument)
 			edge = edge with { Arguments = [argument] };
 
-		_builder.Terminate(new MirGoto(origin, edge));
+		if (completedScope is not null)
+			edge = MarkNormalCompletion(edge, completedScope);
+
+		_builder.Terminate(new MirGoto(origin, edge with { CleanupBoundary = boundary }));
+	}
+
+	/// <summary>
+	/// A source block completion may consume only the backing obligations
+	/// of its own activation. Multi-scope or routed exits need their own
+	/// mapping and cannot be treated as this direct completion.
+	/// </summary>
+	private MirEdge MarkNormalCompletion(MirEdge edge, HirRegion scope)
+	{
+		if (edge.ExitedScopes.Length == 1 && edge.ExitedScopes[0] == scope.Id
+			&& scope.OwnedCleanup.Any(local => _source.Locals[local.Ordinal].IsHeapAllocated))
+			return edge with { CompletedScope = scope.Id };
+
+		return edge;
 	}
 
 	/// <summary>
