@@ -3,6 +3,7 @@ using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Analysis.Symbols.Collections;
@@ -705,8 +706,16 @@ public sealed partial class BindingContext
 			TypeSymbol.Short, TypeSymbol.UShort, TypeSymbol.Byte, TypeSymbol.SByte, TypeSymbol.NInt,
 			TypeSymbol.NUInt, TypeSymbol.Float, TypeSymbol.Double, TypeSymbol.Bool, TypeSymbol.String, TypeSymbol.Char
 		];
+		// Standalone externs and extension methods are registered in the
+		// candidate tables even when no body or call expression selects them.
+		// Their prepared declaration ABI still demands their exact types.
 		var callableTypes = DeclaredFunctionSymbols.Values.Concat(MonomorphizedFunctions.Values)
+			.Concat(OverloadedFunctions.Values.SelectMany(candidates => candidates))
+			.Concat(AssociatedFunctions.Values.SelectMany(candidates => candidates))
 			.Concat(ResolvedCalls.Values).Concat(Destructors.Values)
+			.Concat(ResolvedFunctionConversions.Values)
+			.Concat(ResolvedNativeFunctionAddresses.Values.Select(address => address.Function))
+			.Distinct<FunctionSymbol>(ReferenceEqualityComparer.Instance)
 			.SelectMany(symbol => symbol.Parameters.Select(parameter => parameter.Type).Prepend(symbol.ReturnType));
 		var roots = primitives.Concat(StructTypes.Values).Concat(UnionTypes.Values).Concat(EnumTypes.Values)
 			.Concat(DelegateTypes.Values).Concat(_constructedTypes.Values).Concat(_compoundSymbols.Values)
