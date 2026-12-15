@@ -813,6 +813,9 @@ internal sealed class MirScalarModulePlan
 					|| local.Ordinal < 0 || local.Ordinal >= graph.Locals.Length
 					|| graph.Locals[local.Ordinal] is not { IsHeapAllocated: true } owner || owner.Id != local
 					|| root.Step.Parent != -1 || root.Step.Type != owner.Type
+					|| root.Step.Slot is not null || root.Step.Callable is not null
+					|| !Equals(root.Origin, owner.Origin)
+					|| graph.Scopes.Count(scope => scope.Id == root.Scope && scope.OwnedCleanup.Contains(local)) != 1
 					|| root.Place is not null || root.Value is not null || root.Receiver is not null
 					|| root.Reservation is not { } reservation
 					|| !ReferenceEquals(reservation.Block.Revision, graph.Revision)
@@ -827,6 +830,7 @@ internal sealed class MirScalarModulePlan
 					var step = operations[index + offset];
 					if (step.Step.Kind != (offset == 1 ? MirDropStepKind.ReleaseBacking : MirDropStepKind.DischargeBacking)
 						|| step.Step.Parent != index || step.Step.Type != root.Step.Type
+						|| step.Step.Slot is not null || step.Step.Callable is not null
 						|| step.Scope != root.Scope || step.Origin != root.Origin
 						|| step.Local != local || step.Reservation != reservation
 						|| step.Place is not null || step.Value is not null || step.Receiver is not null)

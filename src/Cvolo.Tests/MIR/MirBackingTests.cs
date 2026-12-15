@@ -933,6 +933,10 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("value")]
 	[InlineData("missing-discharge")]
 	[InlineData("wrong-kind")]
+	[InlineData("guard-slot")]
+	[InlineData("release-callable")]
+	[InlineData("all-scopes")]
+	[InlineData("all-origins")]
 	public void ScalarCleanupAdmissionRejectsSubstitutedHeapTriples(string fault)
 	{
 		var (_, graph) = Lower("Memory/BoundHeapBody.cvl", "Calculate");
@@ -964,6 +968,18 @@ public sealed class MirBackingTests : CompilerTestBase
 			{
 				Step = original[guardIndex].Step with { Kind = MirDropStepKind.ReleaseBacking }
 			}),
+			"guard-slot" => original.SetItem(guardIndex, original[guardIndex] with
+			{
+				Step = original[guardIndex].Step with { Slot = 0 }
+			}),
+			"release-callable" => original.SetItem(selected.index, selected.step with
+			{
+				Step = selected.step.Step with { Callable = TypeSymbol.Int.Identity }
+			}),
+			"all-scopes" => original.Select((operation, ordinal) => ordinal is >= 0 && ordinal <= 2
+				? operation with { Scope = new HirRegionId(new HirBodyRevision(), 0) } : operation).ToImmutableArray(),
+			"all-origins" => original.Select((operation, ordinal) => ordinal is >= 0 && ordinal <= 2
+				? operation with { Origin = operation.Origin with { FilePath = "other.cvl" } } : operation).ToImmutableArray(),
 			_ => original
 		};
 		Assert.False(MirScalarModulePlan.SupportsCleanup(graph, changed));
