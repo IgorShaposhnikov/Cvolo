@@ -298,3 +298,7 @@ At `9e31ac5c082c4c04a0a8bb1b4d8ecef30392e203`, `PackPipeline.Execute` and `PackC
 ## ProjectReference verified propagation
 
 At `a7687e572893d4f2d83d6dba1723df3539d8d1f3`, an opt-in strict root build could still call `ProjectReferenceBuildPipeline.Prepare`, which rebuilt package-ready referenced libraries through the default legacy `LibraryBuildPipeline` overload. The root's strict mode is now propagated to every rebuilt referenced artifact. Its build key already contains `verified=true/false`, so ordinary and strict ProjectReference caches cannot stand in for each other's recorded build mode. Source-merged references still participate in root admission. This is prerequisite plumbing for M5, not proof that every reference package or legacy producer is retired.
+
+## ProjectReference strict cache regression
+
+At `8b8091deaa97ca9a0c3e7e418fab408623fbecea`, the strict requirement is propagated through the referenced package build graph. Regression scenarios now exercise legacy-to-verified artifact invalidation, verified cache reuse, and rejection of an unsupported physical ABI before recording project publication state. These tests require clang and are not substitutes for the complete M6 package/consumer matrix.

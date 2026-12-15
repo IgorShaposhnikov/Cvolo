@@ -12,6 +12,73 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 
 	public ProjectReferenceIntegrationTests() => Directory.CreateDirectory(_root);
 
+	/// <summary>
+	/// A successful compatibility artifact is not a verified publication.
+	/// Changing the root's required compilation route must rebuild every
+	/// referenced package once with the same strict producer and retain
+	/// the distinct cache identity on a subsequent build.
+	/// </summary>
+	[Fact]
+	public void ProjectReference_VerifiedBuildReplacesLegacyCachedArtifact()
+	{
+		RequireClang();
+
+		var libraryProject = CreatePackageReadyLibrary("VerifiedReference", "VerifiedProjectReference/Library.cvl");
+		var appDirectory = Path.Combine(_root, "VerifiedReferenceApp");
+		Directory.CreateDirectory(appDirectory);
+		WriteProject(Path.Combine(appDirectory, "App.cvlproj"), "App", libraryProject);
+		File.WriteAllText(Path.Combine(appDirectory, "Main.cvl"), "int main() { return 0; }");
+
+		const string legacyKey = "build-v2|configuration=Debug|verified=False|project-reference-test";
+		const string verifiedKey = "build-v2|configuration=Debug|verified=True|project-reference-test";
+		var graph = ProjectBuildGraph.Load(appDirectory);
+		var legacy = ProjectReferenceBuildPipeline.Prepare(graph, ProjectBuildPlan.Create(graph, legacyKey), legacyKey);
+		Assert.True(legacy.UseArtifacts);
+		Assert.Equal(1, legacy.BuiltProjects);
+
+		var verifiedGraph = ProjectBuildGraph.Load(appDirectory);
+		var verifiedPlan = ProjectBuildPlan.Create(verifiedGraph, verifiedKey);
+		Assert.True(verifiedPlan.Nodes.Single(node => node.Project.ProjectPath == libraryProject).RequiresBuild);
+		var verified = ProjectReferenceBuildPipeline.Prepare(verifiedGraph, verifiedPlan, verifiedKey,
+			requireVerifiedModule: true);
+		Assert.True(verified.UseArtifacts);
+		Assert.Equal(1, verified.BuiltProjects);
+		Assert.Equal(0, verified.ReusedProjects);
+		Assert.Single(verified.ArtifactPaths);
+		Assert.True(File.Exists(verified.ArtifactPaths[0]));
+
+		var repeatedGraph = ProjectBuildGraph.Load(appDirectory);
+		var repeated = ProjectReferenceBuildPipeline.Prepare(repeatedGraph,
+			ProjectBuildPlan.Create(repeatedGraph, verifiedKey), verifiedKey, requireVerifiedModule: true);
+		Assert.Equal(0, repeated.BuiltProjects);
+		Assert.Equal(1, repeated.ReusedProjects);
+	}
+
+	/// <summary>
+	/// A strict ProjectReference cannot reuse a previously published
+	/// compatibility package when the referenced source contains an
+	/// unsupported physical ABI. The failure must leave no new verified
+	/// publication state for the referenced project.
+	/// </summary>
+	[Fact]
+	public void ProjectReference_VerifiedBuildRejectsUnsupportedLegacyArtifact()
+	{
+		RequireClang();
+
+		var libraryProject = CreatePackageReadyLibrary("UnsupportedReference", "VerifiedPackage/ForeignNestedBooleanStorage.cvl");
+		var appDirectory = Path.Combine(_root, "UnsupportedReferenceApp");
+		Directory.CreateDirectory(appDirectory);
+		WriteProject(Path.Combine(appDirectory, "App.cvlproj"), "App", libraryProject);
+		File.WriteAllText(Path.Combine(appDirectory, "Main.cvl"), "int main() { return 0; }");
+
+		var graph = ProjectBuildGraph.Load(appDirectory);
+		const string verifiedKey = "build-v2|configuration=Debug|verified=True|unsupported-reference";
+		var plan = ProjectBuildPlan.Create(graph, verifiedKey);
+		Assert.Throws<PackageException>(() => ProjectReferenceBuildPipeline.Prepare(graph, plan, verifiedKey,
+			requireVerifiedModule: true));
+		Assert.False(File.Exists(ProjectBuildPlan.GetStatePath(Path.GetDirectoryName(libraryProject)!)));
+	}
+
 	[Fact]
 	public void CompilationProject_DirectoryInput_LoadsDirectProjectReferenceSources()
 	{

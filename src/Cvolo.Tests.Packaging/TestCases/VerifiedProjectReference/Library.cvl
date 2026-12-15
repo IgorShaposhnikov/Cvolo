@@ -1,0 +1,10 @@
+/// <summary>
+/// Feature: A referenced library exposes a simple verified callable whose
+/// physical implementation must be independently admitted for .cvlib.
+/// </summary>
+namespace VerifiedReference;
+
+public int AddOne(int value)
+{
+    return value + 1;
+}
