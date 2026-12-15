@@ -32,11 +32,14 @@ internal sealed class MirCallEffects
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _writes;
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _accesses;
 	private readonly ImmutableDictionary<TypeIdentity, MirResultWriteEffects> _results;
+	private readonly ImmutableDictionary<TypeIdentity, MirBody> _returnBodies;
+	private readonly ImmutableDictionary<TypeIdentity, MirOriginFact> _returnOrigins;
 
 	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableDictionary<TypeIdentity, MirBody> childDestructors,
 		ImmutableDictionary<TypeIdentity, MirBody> consoleWrites, ImmutableDictionary<HirBodyRevision, HirBody> sources,
 		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes, ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> accesses,
-		ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results, ImmutableHashSet<TypeIdentity> nonRetaining)
+		ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results, ImmutableHashSet<TypeIdentity> nonRetaining,
+		ImmutableDictionary<TypeIdentity, MirBody> returnBodies, ImmutableDictionary<TypeIdentity, MirOriginFact> returnOrigins)
 	{
 		_candidates = candidates;
 		_nonRetaining = nonRetaining;
@@ -46,6 +49,8 @@ internal sealed class MirCallEffects
 		_writes = writes;
 		_accesses = accesses;
 		_results = results;
+		_returnBodies = returnBodies;
+		_returnOrigins = returnOrigins;
 	}
 
 	/// <summary>
@@ -57,6 +62,8 @@ internal sealed class MirCallEffects
 	internal static MirCallEffects Analyze(BindingContext context, IEnumerable<FunctionDeclarationSyntax>? declarations = null)
 	{
 		var candidates = new Dictionary<TypeIdentity, MirBody>();
+		var returnCandidates = new Dictionary<TypeIdentity, MirBody>();
+		var ambiguousReturns = new HashSet<TypeIdentity>();
 		var childDestructors = new Dictionary<TypeIdentity, MirBody>();
 		var destructorSources = new List<HirBody>();
 		var consoleWrites = new Dictionary<TypeIdentity, MirBody>();
@@ -114,6 +121,10 @@ internal sealed class MirCallEffects
 				{
 					ambiguousConsole.Add(graph.Signature.Callable);
 				}
+
+				if (symbol.SafetyTier == SafetyTier.Safe && MirReferenceOrigins.CarriesOrigin(graph, graph.Signature.ReturnType)
+					&& !returnCandidates.TryAdd(graph.Signature.Callable, graph))
+					ambiguousReturns.Add(graph.Signature.Callable);
 
 				if (IsCandidate(graph))
 				{
@@ -233,6 +244,45 @@ internal sealed class MirCallEffects
 				results.Add(identity, result);
 		}
 
+		// Returned dependencies are separate from the non-retaining
+		// scalar family. Only closed, independently verified local bodies
+		// can publish these internal facts. Recursive interprocedural
+		// components without an established summary remain opaque.
+		foreach (var identity in ambiguousReturns)
+		{
+			returnCandidates.Remove(identity);
+		}
+
+		var returnOrigins = new Dictionary<TypeIdentity, MirOriginFact>();
+		do
+		{
+			changed = false;
+			foreach (var (identity, graph) in returnCandidates)
+			{
+				if (returnOrigins.ContainsKey(identity) || MirReturnedOrigins.Analyze(graph, IsReadOnlyCall, ReturnAtCall) is not { } fact)
+					continue;
+
+				returnOrigins.Add(identity, fact);
+				changed = true;
+			}
+		}
+		while (changed);
+
+		var returnBodies = returnCandidates.Where(pair => returnOrigins.ContainsKey(pair.Key)).ToImmutableDictionary();
+
+		bool IsReadOnlyCall(MirInvoke call)
+		{
+			var target = call.Selection.Signature.Callable;
+			return returnOrigins.ContainsKey(target) && Matches(returnCandidates, call)
+				|| nonRetaining.Contains(target) && Matches(candidates, call) && writes[target].IsEmpty;
+		}
+
+		MirOriginFact? ReturnAtCall(MirBody caller, MirInvoke call, MirReferenceOrigins origins)
+		{
+			return Matches(returnCandidates, call) && returnOrigins.TryGetValue(call.Selection.Signature.Callable, out var fact)
+				? MirReturnedOrigins.Instantiate(caller, call, origins, fact) : null;
+		}
+
 		// Resolve nested destructor obligations from the leaves outward.
 		// Only the actual epilogue must be closed: the definition's own
 		// unused receiver recipe can still contain its pending obligation.
@@ -269,7 +319,8 @@ internal sealed class MirCallEffects
 		{
 			return new MirCallEffects(candidates.ToImmutableDictionary(), childDestructors.ToImmutableDictionary(),
 				consoleWrites.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary(),
-				accesses.ToImmutableDictionary(), results.ToImmutable(), nonRetaining.ToImmutableHashSet());
+				accesses.ToImmutableDictionary(), results.ToImmutable(), nonRetaining.ToImmutableHashSet(),
+				returnBodies, returnOrigins.ToImmutableDictionary());
 		}
 	}
 
@@ -328,7 +379,8 @@ internal sealed class MirCallEffects
 
 			if (!MatchesSubject(_candidates.GetValueOrDefault(identity))
 				|| !MatchesSubject(_childDestructors.GetValueOrDefault(identity))
-				|| !MatchesSubject(_consoleWrites.GetValueOrDefault(identity)))
+				|| !MatchesSubject(_consoleWrites.GetValueOrDefault(identity))
+				|| !MatchesSubject(_returnBodies.GetValueOrDefault(identity)))
 				return false;
 		}
 
@@ -372,7 +424,7 @@ internal sealed class MirCallEffects
 	internal MirCallEffects ForBackingInferenceCaller(HirBody caller)
 	{
 		return new MirCallEffects(_candidates, _childDestructors, _consoleWrites, _sources.SetItem(caller.Revision, caller),
-			_writes, _accesses, _results, _nonRetaining);
+			_writes, _accesses, _results, _nonRetaining, _returnBodies, _returnOrigins);
 	}
 
 	/// <summary>
@@ -419,7 +471,7 @@ internal sealed class MirCallEffects
 	internal bool PreservesLocalFacts(MirBody caller, MirDelegateInvoke callback, MirReferenceOrigins origins)
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision)
-			|| ResolveCallback(caller, callback) is not { } resolved || origins.ExposedStorage.Contains(resolved.Slot))
+			|| ResolveCallback(caller, callback) is not { } resolved || origins.ExposedStorage.Overlaps(resolved.Slots))
 			return false;
 
 		if (resolved.Formation is MirLambda lambda)
@@ -494,7 +546,105 @@ internal sealed class MirCallEffects
 	/// handles and joined definitions deliberately remain unknown.
 	/// The caller's flow must additionally exclude descriptor exposure.
 	/// </summary>
-	private static (HirLocalId Slot, MirValueInstruction Formation)? ResolveCallback(MirBody body, MirDelegateInvoke callback)
+	private static (ImmutableHashSet<HirLocalId> Slots, MirValueInstruction Formation)? ResolveCallback(MirBody body, MirDelegateInvoke callback)
+	{
+		if (ResolveSameBlockCallback(body, callback) is { } local)
+			return (ImmutableHashSet.Create(local.Slot), local.Formation);
+
+		return ResolveFreeFunctionCopy(body, callback);
+	}
+
+	/// <summary>
+	/// Free-function delegates carry no captured context. Follow their
+	/// actual immutable descriptor copies across dominating definitions,
+	/// checking every source slot for exposure at the flow consumer.
+	/// A repeated cross-block storage activation, ambiguous initializer
+	/// or mutable slot cannot authorize a target.
+	/// </summary>
+	private static (ImmutableHashSet<HirLocalId> Slots, MirValueInstruction Formation)? ResolveFreeFunctionCopy(MirBody body, MirDelegateInvoke callback)
+	{
+		if (body.AllowsUnsafe || body.Scopes.Any(scope => scope.IsUnsafe)
+			|| callback.NativeAbi is not null || callback.Selection.IsNative || !callback.Selection.IsDelegate
+			|| callback.Selection.DelegateGlobal is not null
+			|| body.StorageShapes.GetValueOrDefault(callback.Selection.Signature.Callable) is not HirDelegateShape { NativeAbi: null } shape
+			|| !MirTypeContracts.MatchesDelegateSignature(shape, callback.Selection.Signature)
+			|| MirControlFlow.Create(body) is not { } flow)
+			return null;
+
+		var invocationBlock = body.Blocks.SingleOrDefault(block => block.Instructions.Any(instruction => ReferenceEquals(instruction, callback)));
+		if (invocationBlock is null)
+			return null;
+
+		var use = new MirValueId(invocationBlock.Id, invocationBlock.Instructions.IndexOf(callback));
+		var operand = callback.Callable;
+		var slots = ImmutableHashSet.CreateBuilder<HirLocalId>();
+		while (Before(operand, use))
+		{
+			if (Instruction(body, operand) is MirFunctionDelegate formation && formation.Type.Equals(shape.Type)
+				&& MirTypeContracts.MatchesDelegateSignature(shape, formation.Target))
+				return (slots.ToImmutable(), formation);
+
+			if (Instruction(body, operand) is not MirRead read || !read.Type.Equals(shape.Type)
+				|| Instruction(body, read.Place) is not MirLocalAddress address || !address.Type.Equals(shape.Type)
+				|| body.Locals[address.Local.Ordinal] is not { IsParameter: false, IsMutable: false, IsHeapAllocated: false }
+				|| !slots.Add(address.Local))
+				return null;
+
+			var activations = body.Blocks.SelectMany(block => block.Instructions.Select((instruction, ordinal) => (block.Id, ordinal, instruction)))
+				.Where(entry => entry.instruction is MirStorageBegin begin && begin.Local == address.Local).ToArray();
+			var initializers = body.Blocks.SelectMany(block => block.Instructions.Select((instruction, ordinal) => (block.Id, ordinal, instruction)))
+				.Where(entry => entry.instruction is MirInitialize initialize && initialize.Local == address.Local).ToArray();
+			if (activations.Length != 1 || initializers.Length != 1)
+				return null;
+
+			var activation = new MirValueId(activations[0].Id, activations[0].ordinal);
+			var initialization = new MirValueId(initializers[0].Id, initializers[0].ordinal);
+			var addressPosition = new MirValueId(read.Place.Block, read.Place.Ordinal);
+			var initializer = (MirInitialize)initializers[0].instruction;
+			if (!Before(activation, initialization) || !Before(initialization, addressPosition) || !Before(addressPosition, operand)
+				|| !Before(initializer.Value, initialization) || CanReactivate(activation.Block))
+				return null;
+
+			operand = initializer.Value;
+			use = initialization;
+		}
+
+		return null;
+
+		bool Before(MirValueId definition, MirValueId consumer)
+		{
+			return ReferenceEquals(definition.Block.Revision, body.Revision) && ReferenceEquals(consumer.Block.Revision, body.Revision)
+				&& (definition.Block == consumer.Block ? definition.Ordinal < consumer.Ordinal : flow.Dominates(definition.Block, consumer.Block));
+		}
+
+		bool CanReactivate(MirBlockId activation)
+		{
+			var pending = new Queue<MirBlockId>(MirControlFlow.Successors(body.Blocks[activation.Ordinal].Terminator).Select(edge => edge.Target));
+			var seen = new HashSet<MirBlockId>();
+			while (pending.TryDequeue(out var next))
+			{
+				if (next == activation)
+					return true;
+
+				if (!seen.Add(next))
+					continue;
+
+				foreach (var edge in MirControlFlow.Successors(body.Blocks[next.Ordinal].Terminator))
+				{
+					pending.Enqueue(edge.Target);
+				}
+			}
+
+			return false;
+		}
+	}
+
+	/// <summary>
+	/// Captured callback contexts retain the original same-block proof.
+	/// It does not infer their environment identity across copies or
+	/// repeated activations from a nominal delegate signature.
+	/// </summary>
+	private static (HirLocalId Slot, MirValueInstruction Formation)? ResolveSameBlockCallback(MirBody body, MirDelegateInvoke callback)
 	{
 		if (body.AllowsUnsafe || body.Scopes.Any(scope => scope.IsUnsafe)
 			|| callback.NativeAbi is not null || callback.Selection.IsNative || !callback.Selection.IsDelegate
@@ -588,8 +738,26 @@ internal sealed class MirCallEffects
 	/// </summary>
 	internal ImmutableHashSet<int>? WrittenParameters(MirBody caller, MirInvoke call)
 	{
-		return _sources.ContainsKey(caller.SourceRevision) && Matches(_candidates, call)
-			? _writes[call.Selection.Signature.Callable] : null;
+		if (!_sources.ContainsKey(caller.SourceRevision))
+			return null;
+
+		if (Matches(_candidates, call))
+			return _writes[call.Selection.Signature.Callable];
+
+		return Matches(_returnBodies, call) ? ImmutableHashSet<int>.Empty : null;
+	}
+
+	/// <summary>
+	/// Instantiates the result's verified dependencies using the actual
+	/// evaluated receiver and arguments, before any caller-side effect
+	/// invalidation. This is neither an escape permission nor a
+	/// backing-preservation/non-retention guarantee.
+	/// </summary>
+	internal MirOriginFact? ReturnOrigin(MirBody caller, MirInvoke call, MirReferenceOrigins origins)
+	{
+		return _sources.ContainsKey(caller.SourceRevision) && Matches(_returnBodies, call)
+			&& _returnOrigins.TryGetValue(call.Selection.Signature.Callable, out var fact)
+			? MirReturnedOrigins.Instantiate(caller, call, origins, fact) : null;
 	}
 
 	/// <summary>
@@ -1342,7 +1510,7 @@ internal sealed class MirCallEffects
 	internal bool IsPrivateBackingBoundary(MirBody caller, MirDelegateInvoke callback, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> candidates)
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision) || origins.ExposedStorage.Overlaps(candidates)
-			|| ResolveCallback(caller, callback) is not { } resolved || origins.ExposedStorage.Contains(resolved.Slot)
+			|| ResolveCallback(caller, callback) is not { } resolved || origins.ExposedStorage.Overlaps(resolved.Slots)
 			|| callback.Selection.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || !ScalarPrimitiveFacts.IsScalar(parameter.Type))
 			|| !(ScalarPrimitiveFacts.IsScalar(callback.Type) || callback.Type.Equals(TypeSymbol.Void.Identity)))
 			return false;
@@ -1426,7 +1594,7 @@ internal sealed class MirCallEffects
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision)
 			|| ResolveCallback(caller, callback) is not { } resolved
-			|| origins.ExposedStorage.Contains(resolved.Slot)
+			|| origins.ExposedStorage.Overlaps(resolved.Slots)
 			|| !callback.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type)))
 			return false;
 

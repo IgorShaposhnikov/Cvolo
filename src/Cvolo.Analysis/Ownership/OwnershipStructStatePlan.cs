@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Analysis.Ownership;
@@ -9,11 +10,24 @@ namespace Cvolo.Analysis.Ownership;
 /// <summary>
 /// Selects the logical field-state domain of a finite resource struct tree.
 /// Declaration order and parent identity are independent of physical layout.
-/// A custom destructor remains an opaque whole-resource leaf.
+/// Tagged values and custom destructors retain whole-value responsibility.
+/// Complete owning array fields retain one abstract obligation; their
+/// independent partial element access still requires a separate contract.
 /// </summary>
 public static class OwnershipStructStatePlan
 {
 	internal readonly record struct FieldSlot(int Parent, int FieldOrdinal, TypeIdentity Type);
+
+	private enum ShapeKind
+	{
+		Detached,
+		Structure,
+		Destructor,
+		Tagged,
+		Array
+	}
+
+	private sealed record Shape<T>(ShapeKind Kind, T[] Children);
 
 	/// <summary>
 	/// Returns the mask extent admitted by binding and the legacy LLVM adapter.
@@ -21,10 +35,54 @@ public static class OwnershipStructStatePlan
 	/// </summary>
 	public static int GetFieldStateCount(TypeSymbol type, BindingContext context)
 	{
+		return Create(type, context).Length;
+	}
+
+	/// <summary>
+	/// Projects exactly the selected state slots onto the transitional
+	/// emitter's local-name paths. The emitter must not invent a second
+	/// field inventory for mixed structs and whole tagged children.
+	/// </summary>
+	public static ImmutableArray<string> GetFieldStatePaths(TypeSymbol type, BindingContext context, string root)
+	{
+		var plan = Create(type, context);
+		var paths = ImmutableArray.CreateBuilder<string>(plan.Length);
+		var types = new List<TypeSymbol>(plan.Length);
+		foreach (var slot in plan)
+		{
+			var parent = slot.Parent < 0 ? type : types[slot.Parent];
+			var field = ((StructTypeSymbol)parent).Fields[slot.FieldOrdinal];
+			var prefix = slot.Parent < 0 ? root : paths[slot.Parent];
+			paths.Add($"{prefix}.{field.Name}");
+			types.Add(field.Type);
+		}
+
+		return paths.ToImmutable();
+	}
+
+	private static ImmutableArray<FieldSlot> Create(TypeSymbol type, BindingContext context)
+	{
 		return Create(type, candidate => candidate.Identity, candidate =>
-			candidate is StructTypeSymbol structure
-				? (context.Destructors.ContainsKey(structure.Identity), structure.Fields.Select(field => field.Type).ToArray())
-				: null).Length;
+		{
+			if (ScalarPrimitiveFacts.IsScalar(candidate.Identity) || candidate.Equals(TypeSymbol.Void))
+				return new Shape<TypeSymbol>(ShapeKind.Detached, []);
+
+			if (candidate.Identity.IsDependent || candidate.OpenApplication is not null)
+				return null;
+
+			return candidate switch
+			{
+				EnumTypeSymbol => new Shape<TypeSymbol>(ShapeKind.Detached, []),
+				StructTypeSymbol structure when structure.IsLayoutComplete && structure.ProjectOpenFields is null
+					&& structure.EmbeddedType is null && !structure.IsCanonicalFormatter && structure.Fields.All(field => !field.IsCycleCut)
+					=> new Shape<TypeSymbol>(context.Destructors.ContainsKey(structure.Identity) ? ShapeKind.Destructor : ShapeKind.Structure,
+						structure.Fields.Select(field => field.Type).ToArray()),
+				UnionTypeSymbol { IsUnsafe: false, IsNpoEligible: false, IsLayoutComplete: true } union when union.ProjectOpenFields is null
+					=> new Shape<TypeSymbol>(ShapeKind.Tagged, union.Fields.Select(field => field.Type).ToArray()),
+				ArrayTypeSymbol { Size: > 0 } array => new Shape<TypeSymbol>(ShapeKind.Array, [array.ElementType]),
+				_ => null
+			};
+		});
 	}
 
 	/// <summary>
@@ -34,68 +92,100 @@ public static class OwnershipStructStatePlan
 	internal static ImmutableArray<FieldSlot> Create(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
 		return Create(type, candidate => candidate, candidate =>
-			shapes.GetValueOrDefault(candidate) is HirStructShape structure
-				? (structure.Destructor is not null, structure.Fields.Select(field => field.Type).ToArray())
-				: null);
+		{
+			if (ScalarPrimitiveFacts.IsScalar(candidate) || candidate.Equals(TypeSymbol.Void.Identity))
+				return new Shape<TypeIdentity>(ShapeKind.Detached, []);
+
+			if (candidate.IsDependent)
+				return null;
+
+			return shapes.GetValueOrDefault(candidate) switch
+			{
+				HirEnumShape => new Shape<TypeIdentity>(ShapeKind.Detached, []),
+				HirStructShape structure when !structure.Fields.IsDefault
+					=> new Shape<TypeIdentity>(structure.Destructor is null ? ShapeKind.Structure : ShapeKind.Destructor,
+						structure.Fields.Select(field => field.Type).ToArray()),
+				HirOptionShape { IsNpo: false } option => new Shape<TypeIdentity>(ShapeKind.Tagged, [option.Payload]),
+				HirResultShape result => new Shape<TypeIdentity>(ShapeKind.Tagged, [result.Ok.Payload, result.Err.Payload]),
+				HirUnionShape union when !union.Variants.IsDefaultOrEmpty
+					=> new Shape<TypeIdentity>(ShapeKind.Tagged, union.Variants.Select(field => field.Type).ToArray()),
+				HirArrayShape { Extent: > 0 } array => new Shape<TypeIdentity>(ShapeKind.Array, [array.Element]),
+				_ => null
+			};
+		});
 	}
 
 	/// <summary>
-	/// Visits each owning field in declaration preorder. Unsupported leaves
-	/// and recursive value shapes reject the entire plan, not a subset of it.
+	/// First classify complete payload shapes, then expand only independent
+	/// struct fields. A whole tagged or destructor child contributes one
+	/// slot, regardless of its internal active variant or child recipe.
+	/// Neither a recursive shape nor an unknown leaf can authorize a plan.
 	/// </summary>
-	private static ImmutableArray<FieldSlot> Create<T>(T root, Func<T, TypeIdentity> identity,
-		Func<T, (bool HasDestructor, T[] Fields)?> describe)
+	private static ImmutableArray<FieldSlot> Create<T>(T root, Func<T, TypeIdentity> identity, Func<T, Shape<T>?> describe)
 	{
-		var slots = ImmutableArray.CreateBuilder<FieldSlot>();
+		var facts = new Dictionary<TypeIdentity, (Shape<T> Shape, bool Owned)>();
 		var active = new HashSet<TypeIdentity>();
-		return Visit(root, -1, -1) == true ? slots.ToImmutable() : [];
+		if (Classify(root) != true || facts[identity(root)].Shape.Kind != ShapeKind.Structure)
+			return [];
 
-		bool? Visit(T candidate, int parent, int fieldOrdinal)
+		var slots = ImmutableArray.CreateBuilder<FieldSlot>();
+		return Append(root, -1, -1) ? slots.ToImmutable() : [];
+
+		bool? Classify(T candidate)
 		{
 			var type = identity(candidate);
-			if (ScalarPrimitiveFacts.IsScalar(type))
-				return false;
+			if (facts.TryGetValue(type, out var existing))
+				return existing.Owned;
 
 			if (describe(candidate) is not { } shape || !active.Add(type))
 				return null;
 
 			try
 			{
-				if (shape.HasDestructor)
+				var owned = shape.Kind == ShapeKind.Destructor;
+				foreach (var child in shape.Children)
 				{
-					if (!shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(identity(field))))
+					if (Classify(child) is not { } childOwned)
 						return null;
 
-					if (fieldOrdinal >= 0)
-						slots.Add(new FieldSlot(parent, fieldOrdinal, type));
-
-					return true;
+					owned |= childOwned;
 				}
 
-				var offset = slots.Count;
-				if (fieldOrdinal >= 0)
-					slots.Add(new FieldSlot(parent, fieldOrdinal, type));
-
-				var childParent = fieldOrdinal < 0 ? -1 : offset;
-				var owned = false;
-				for (var index = 0; index < shape.Fields.Length; index++)
-				{
-					var child = Visit(shape.Fields[index], childParent, index);
-					if (child is null)
-						return null;
-
-					owned |= child.Value;
-				}
-
-				if (!owned && fieldOrdinal >= 0)
-					slots.RemoveAt(offset);
-
+				facts.Add(type, (shape, owned));
 				return owned;
 			}
 			finally
 			{
 				active.Remove(type);
 			}
+		}
+
+		bool Append(T candidate, int parent, int fieldOrdinal)
+		{
+			var type = identity(candidate);
+			var (shape, owned) = facts[type];
+			if (!owned)
+				return true;
+
+			// An array field is a complete payload in this domain. Its
+			// independent mask is checked at the formation boundary.
+			var slot = parent;
+			if (fieldOrdinal >= 0)
+			{
+				slot = slots.Count;
+				slots.Add(new FieldSlot(parent, fieldOrdinal, type));
+			}
+
+			if (shape.Kind != ShapeKind.Structure)
+				return true;
+
+			for (var ordinal = 0; ordinal < shape.Children.Length; ordinal++)
+			{
+				if (!Append(shape.Children[ordinal], slot, ordinal))
+					return false;
+			}
+
+			return true;
 		}
 	}
 }

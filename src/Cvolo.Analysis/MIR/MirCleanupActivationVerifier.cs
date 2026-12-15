@@ -237,7 +237,7 @@ internal static class MirCleanupActivationVerifier
 						return false;
 
 					if (!Follow(position, pendingCheck.Empty, position.ActiveInvocation, active, owners, storage,
-						registrations.Remove(pendingCheck.Action), arrays, backings))
+						registrations.Remove(pendingCheck.Action), arrayFlow.ClearPendingCaptures([pendingCheck.Action], arrays), backings))
 						return false;
 					break;
 
@@ -412,6 +412,9 @@ internal static class MirCleanupActivationVerifier
 
 			if (block.Terminator is MirReturn returned)
 			{
+				if (returned.Value is { } result && !arrayFlow.CanTransportWholeStruct(result, arrays.Values))
+					return false;
+
 				var requiresExact = exactBackingTransfer
 					|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is HirOptionShape { IsNpo: true };
 				if (!RecordReturnExit(block, returned, arrays.Origins, requiresExact, checksLifetime, ref storage, ref backings))
@@ -988,7 +991,12 @@ internal static class MirCleanupActivationVerifier
 		if (effects.ProvesScalarConsoleCall(body, call))
 			return true;
 
-		if (!effects.ProvesBackingPreservingCall(body, call))
+		// A verified local reference-returning definition may retain
+		// dependencies only in its actual result. Keep this proof distinct
+		// from the scalar non-retention contract and still validate every
+		// evaluated input and the exact return-edge backing selection.
+		if (!effects.ProvesBackingPreservingCall(body, call)
+			&& effects.ReturnOrigin(body, call, origins) is not { HasCompleteBackingOrigins: true, MayBeExpired: false })
 			return noActiveBacking && effects.IsIsolatedScalarInvocation(body, call, origins)
 				|| effects.IsDisjointScalarInvocation(body, call, origins);
 

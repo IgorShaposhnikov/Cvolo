@@ -782,6 +782,19 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		if (type is not StructTypeSymbol structure || BindingContext.Destructors.ContainsKey(structure.Identity))
 			yield break;
 
+		var selected = OwnershipStructStatePlan.GetFieldStatePaths(type, BindingContext, path);
+		if (!selected.IsEmpty)
+		{
+			foreach (var child in selected)
+			{
+				yield return child;
+			}
+
+			yield break;
+		}
+
+		// Preserve the transitional cleanup behavior for types without a
+		// complete field-state contract.
 		foreach (var field in structure.Fields)
 		{
 			if (field.Type is not StructTypeSymbol || !TypeRequiresDestruction(field.Type))
@@ -922,7 +935,17 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 			{
 				EmitGuardedByLiveFlag(function, child, () => CopyLiveStructFields(function, child, nested, from, to));
 			}
+			else if (TypeRequiresDestruction(field.Type) && function.LiveFlags.ContainsKey(child))
+			{
+				// Opaque whole tagged children have a single field flag.
+				EmitGuardedByLiveFlag(function, child, () => CopyField());
+			}
 			else
+			{
+				CopyField();
+			}
+
+			void CopyField()
 			{
 				Builder.BuildStore(Builder.BuildLoad2(codegen.Types.Lower(field.Type), from, "struct_move_field"), to);
 			}
@@ -1004,7 +1027,9 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 				return;
 
 			case ArrayTypeSymbol arrayType:
-				EmitArrayDestructorLoop(valuePtr, arrayType, name, function);
+				// A nested whole array field must not inherit an unrelated
+				// direct array's flags through its enclosing cleanup label.
+				EmitArrayDestructorLoop(valuePtr, arrayType, path ?? name, function);
 				return;
 		}
 	}

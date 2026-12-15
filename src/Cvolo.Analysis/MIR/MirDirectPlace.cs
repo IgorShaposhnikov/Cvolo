@@ -15,7 +15,14 @@ internal enum MirProjectionKind
 /// A selected logical field or array element. Dynamic indices retain
 /// the evaluated operand, not the source variable or an address offset.
 /// </summary>
-internal readonly record struct MirLogicalProjection(MirProjectionKind Kind, int Ordinal, TypeIdentity Type, MirValueId? Index = null);
+internal readonly record struct MirLogicalProjection(MirProjectionKind Kind, int Ordinal, TypeIdentity Type, MirValueId? Index = null)
+{
+	/// <summary>
+	/// The verified fixed-array domain of a dynamic projection. An absent
+	/// extent describes an unknown domain and cannot narrow an origin set.
+	/// </summary>
+	internal int? Extent { get; init; }
+}
 
 internal enum MirLogicalRelation
 {
@@ -68,7 +75,7 @@ internal sealed record MirDirectPlace(MirGraphRevision Revision, HirLocalId Loca
 					if (operand is MirIntegerConstant literal && literal.Value < (ulong)index.Extent)
 						projections.Add(new MirLogicalProjection(MirProjectionKind.FixedIndex, (int)literal.Value, index.Type));
 					else
-						projections.Add(new MirLogicalProjection(MirProjectionKind.DynamicIndex, -1, index.Type, index.Index));
+						projections.Add(new MirLogicalProjection(MirProjectionKind.DynamicIndex, -1, index.Type, index.Index) { Extent = index.Extent });
 
 					place = index.Receiver;
 					break;

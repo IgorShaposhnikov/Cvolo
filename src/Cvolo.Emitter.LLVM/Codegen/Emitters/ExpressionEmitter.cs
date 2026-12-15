@@ -1583,16 +1583,18 @@ internal sealed class ExpressionEmitter(
 			}
 		}
 
-		// Safe-union destinations are destroyed through the tag-aware path, which is itself
-		// runtime-conditional (the tag is reset to None whenever the payload is moved out), so it is
-		// always emitted regardless of the statically-bound plan.
+		// An active tag is meaningful only while its containing value
+		// is available. A tracked tagged field uses its own field flag
+		// just like a directly owned tagged local; an old tag may survive
+		// in the payload bytes after its ownership was transferred.
 		if (destinationType is UnionTypeSymbol unionDestination && cleanup.UnionNeedsTagCheckedCleanup(unionDestination))
 		{
-			if (operation.DestinationMovePath is { Depth: 0 } unionPath && Function.LiveFlags.ContainsKey(unionPath.Root))
+			if (operation.DestinationMovePath is { } unionPath && unionPath.ToFieldPathString() is { } path
+				&& Function.LiveFlags.ContainsKey(path))
 			{
-				cleanup.EmitGuardedByLiveFlag(Function, unionPath.Root,
+				cleanup.EmitGuardedByLiveFlag(Function, path,
 					() => cleanup.EmitUnionTagCheckedCleanup(name, destinationPtr, unionDestination));
-				cleanup.SetLiveFlag(Function, unionPath.Root, true);
+				cleanup.RestoreFieldOwnership(Function, path);
 			}
 			else
 			{

@@ -1,0 +1,41 @@
+/// <summary>
+/// Feature: Immutable copies of a selected safe free-function delegate
+/// retain the actual target across dominating control-flow definitions.
+/// </summary>
+delegate int UnaryInt(int value);
+
+int Increment(int value)
+{
+	return value + 1;
+}
+
+int Copied(int value)
+{
+	UnaryInt original = Increment;
+	UnaryInt copy = original;
+	return copy(value);
+}
+
+int AcrossBranch(int value)
+{
+	UnaryInt original = Increment;
+	UnaryInt copy = original;
+	var int input = value;
+	if (value > 0)
+	{
+		input = value + 1;
+	}
+
+	return copy(input);
+}
+
+int Opaque(UnaryInt callback, int value)
+{
+	return callback(value);
+}
+
+int main()
+{
+	UnaryInt operation = Increment;
+	return Copied(3) + AcrossBranch(4) + AcrossBranch(0) + Opaque(operation, 6) - 18;
+}

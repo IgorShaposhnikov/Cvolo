@@ -1,0 +1,55 @@
+/// <summary>
+/// Feature: Approved parameter-origin reference returns retain their
+/// selected dependencies through forwarding and nullable formation.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+ref Point First(ref Point left, ref Point right)
+{
+	return left;
+}
+
+ref Point Forward(ref Point left, ref Point right)
+{
+	return First(left, right);
+}
+
+Option<ref Point> Maybe(ref Point source, bool present)
+{
+	if (present)
+	{
+		return Option<ref Point> { Some: source };
+	}
+
+	return Option<ref Point> { None: void };
+}
+
+int ReadForwarded()
+{
+	var Point left(X: 3);
+	var Point right(X: 7);
+	ref Point selected = Forward(ref left, ref right);
+	return selected.X;
+}
+
+int ReadOptional(bool present)
+{
+	var Point point(X: 11);
+	var selected = Maybe(ref point, present);
+	if (selected is Some value)
+	{
+		return value.X;
+	}
+
+	return 0;
+}
+
+int main()
+{
+	return ReadForwarded() + ReadOptional(true) + ReadOptional(false) - 14;
+}

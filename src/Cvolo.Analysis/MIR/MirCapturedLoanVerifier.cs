@@ -23,7 +23,9 @@ internal static class MirCapturedLoanVerifier
 		// a still-live slot containing that prior result is not exempt.
 		var result = new MirValueId(position.Block, ordinal);
 		var facts = liveValues.Where(value => value != result).Select(value => origins.Values.GetValueOrDefault(value))
-			.Concat(liveSlots.Select(slot => origins.Locals.GetValueOrDefault(slot)));
+			.Concat(liveSlots.Select(slot => origins.Locals.GetValueOrDefault(slot)))
+			.Concat(origins.PendingCaptures.Values)
+			.Concat(origins.Suspended.Values);
 		foreach (var fact in facts)
 		{
 			if (fact is null || !fact.Roots.Contains(current.Local))

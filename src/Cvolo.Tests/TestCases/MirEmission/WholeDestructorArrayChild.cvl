@@ -1,0 +1,55 @@
+/// <summary>
+/// Feature: A verified user destructor retains whole-live nested
+/// array and tagged child cleanup on normal return.
+/// </summary>
+global var int trace = 0;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+union Choice
+{
+	Resource Item;
+	int Code;
+}
+
+struct Parent
+{
+	int Id;
+	Resource[2] Items;
+	Choice Selected;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+void Consume(Parent value)
+{
+}
+
+int main()
+{
+	Parent parent = Parent
+	{
+		Id: 9,
+		Items: { Resource { Id: 1 }, Resource { Id: 2 } },
+		Selected: Choice { Item: Resource { Id: 3 } }
+	};
+	Consume(parent);
+	return trace == 9213 ? 0 : 1;
+}

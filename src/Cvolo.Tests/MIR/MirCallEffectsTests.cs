@@ -447,8 +447,13 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.True(flow.Apply(block, block.Instructions.IndexOf(call), [], ref state, true));
 		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[roots[1]].At(0));
 		Assert.Equal(complete ? MirArrayStateFlow.Availability.Live : MirArrayStateFlow.Availability.Unknown, state.Locals[roots[0]].At(0));
-		Assert.False(state.Origins.Locals.ContainsKey(roots[1]));
-		Assert.Equal(complete, state.Origins.Locals.ContainsKey(roots[0]));
+		// A may write loses exact content evidence, not the possibility
+		// that the original descriptor remains. A definite overwrite
+		// would require a stronger contract than WrittenParameters.
+		Assert.False(state.Origins.Locals[roots[1]].IsComplete);
+		Assert.Contains(roots[1], state.Origins.Locals[roots[1]].Roots);
+		Assert.Equal(complete, state.Origins.Locals[roots[0]].IsComplete);
+		Assert.Contains(roots[0], state.Origins.Locals[roots[0]].Roots);
 		Assert.True(state.Origins.Values[call.Arguments[1]].Equivalent(second));
 	}
 
@@ -652,10 +657,15 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.Equal(MirArrayStateFlow.Availability.Live, ok.Locals[roots[2]].At(0));
 		Assert.Equal(MirArrayStateFlow.Availability.Live, err.Locals[roots[1]].At(0));
 		Assert.Equal(MirArrayStateFlow.Availability.Unknown, err.Locals[roots[2]].At(0));
-		Assert.Equal(roots[2], Assert.Single(ok.Origins.Locals.Keys));
-		Assert.Equal(roots[1], Assert.Single(err.Origins.Locals.Keys));
+		Assert.True(ok.Origins.Locals[roots[2]].IsComplete);
+		Assert.True(err.Origins.Locals[roots[1]].IsComplete);
+		Assert.False(ok.Origins.Locals[roots[0]].IsComplete);
+		Assert.False(err.Origins.Locals[roots[0]].IsComplete);
+		Assert.False(ok.Origins.Locals[roots[1]].IsComplete);
+		Assert.False(err.Origins.Locals[roots[2]].IsComplete);
 		Assert.True(joined.Equivalent(ok.Join(err)));
-		Assert.False(joined.Origins.Locals.ContainsKey(roots[0]));
+		Assert.False(joined.Origins.Locals[roots[0]].IsComplete);
+		Assert.Contains(roots[0], joined.Origins.Locals[roots[0]].Roots);
 		Assert.False(joined.Origins.Locals[roots[1]].IsComplete);
 		Assert.False(joined.Origins.Locals[roots[2]].IsComplete);
 		Assert.Contains(roots[1], joined.Origins.Locals[roots[1]].Roots);
@@ -722,6 +732,204 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.Equal(MirArrayStateFlow.Availability.Live, proved.Follow(edge, initial, obligations).Locals[local].At(0));
 		Assert.Equal(MirArrayStateFlow.Availability.Unknown, opaque.Follow(edge, initial, obligations).Locals[local].At(0));
 		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+	}
+
+	/// <summary>
+	/// Existing approved reference returns are summarized from their
+	/// actual normal exits. One selected parameter is a must dependency;
+	/// two possible parameters are not a singleton or a new loan site.
+	/// </summary>
+	[Theory]
+	[InlineData("Provenance/ParamOriginReturn.cvl", "ChooseFirst", false)]
+	[InlineData("Provenance/ReassignedRefParamReturn.cvl", "ChooseMax", true)]
+	public void ReturnedReferenceUsesActualArgumentOrigins(string fixture, string target, bool either)
+	{
+		var (_, context) = AnalyzeProject(fixture);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+		var body = Lower(context, "main");
+		var block = Assert.Single(body.Blocks, candidate => candidate.Instructions.OfType<MirInvoke>()
+			.Any(call => call.Selection.Signature.Callable.Equals(Lower(context, target).Signature.Callable)));
+		var selected = Lower(context, target);
+		var call = Assert.Single(block.Instructions.OfType<MirInvoke>(), candidate => candidate.Selection.Signature.Callable.Equals(selected.Signature.Callable));
+		var ordinal = block.Instructions.IndexOf(call);
+		var flow = new MirArrayStateFlow(body, body.Scopes.ToDictionary(scope => scope.Id), effects: effects);
+		var state = flow.Entry();
+		for (var index = 0; index < ordinal; index++)
+		{
+			Assert.True(flow.Apply(block, index, [], ref state, true));
+		}
+
+		var first = Assert.Single(state.Origins.Values[call.Arguments[0]].Roots);
+		var second = Assert.Single(state.Origins.Values[call.Arguments[1]].Roots);
+		Assert.NotEqual(first, second);
+		var origin = Assert.IsType<MirOriginFact>(effects.ReturnOrigin(body, call, state.Origins));
+		Assert.True(origin.IsComplete);
+		Assert.True(origin.HasCompleteBackingOrigins);
+		Assert.True(origin.Roots.SetEquals(either ? new[] { first, second } : [first]));
+		Assert.True(origin.RequiredRoots.SetEquals(either ? Array.Empty<HirLocalId>() : [first]));
+		Assert.Empty(origin.LoanSites);
+		Assert.True(effects.PreservesLocalFacts(body, call));
+		Assert.False(effects.ProvesBackingPreservingCall(body, call));
+		Assert.False(effects.ProvesNonRetainingLoanCall(body, call));
+
+		var missing = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != target));
+		Assert.Null(missing.ReturnOrigin(body, call, state.Origins));
+		Assert.False(missing.PreservesLocalFacts(body, call));
+
+		var id = new MirValueId(block.Id, ordinal);
+		Assert.True(flow.Apply(block, ordinal, [], ref state, true));
+		Assert.True(state.Origins.Values[id].Equivalent(origin));
+		Assert.False(state.Origins.CanReturn(id, ImmutableHashSet.Create(first, second)));
+		Assert.True(state.Origins.ExposedStorage.IsSupersetOf(origin.Roots));
+	}
+
+	/// <summary>
+	/// Compose a known forwarding call before substituting the actual
+	/// arguments. Result evidence is bound to the real implementation
+	/// closure, not only the outer selected signature.
+	/// </summary>
+	[Fact]
+	public void ReturnOriginClosureRequiresEveryForwardedImplementation()
+	{
+		var (_, context) = AnalyzeProject("Provenance/BoundReturnedOrigins.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var body = Lower(context, "ReadForwarded");
+		var forward = Lower(context, "Forward");
+		var leaf = Lower(context, "First");
+		var block = Assert.Single(body.Blocks, candidate => candidate.Instructions.OfType<MirInvoke>().Any());
+		var call = Assert.Single(block.Instructions.OfType<MirInvoke>());
+		Assert.Equal(forward.Signature.Callable, call.Selection.Signature.Callable);
+		var root = body.Locals.First(local => !local.IsParameter).Id;
+		var other = body.Locals.First(local => local.Id != root && local.Type.Equals(body.Locals[root.Ordinal].Type)).Id;
+		var origins = MirReferenceOrigins.Empty with
+		{
+			Values = MirReferenceOrigins.Empty.Values.Add(call.Arguments[0], new MirOriginFact(ImmutableHashSet.Create(root)))
+				.Add(call.Arguments[1], new MirOriginFact(ImmutableHashSet.Create(other)))
+		};
+		var effects = MirCallEffects.Analyze(context);
+		var fact = Assert.IsType<MirOriginFact>(effects.ReturnOrigin(body, call, origins));
+		Assert.Equal(root, Assert.Single(fact.Roots));
+		Assert.Equal(root, Assert.Single(fact.RequiredRoots));
+		var incomplete = origins with { Values = origins.Values.SetItem(call.Arguments[0], MirOriginFact.Unknown) };
+		Assert.False(Assert.IsType<MirOriginFact>(effects.ReturnOrigin(body, call, incomplete)).HasCompleteBackingOrigins);
+		var expired = origins with
+		{
+			Values = origins.Values.SetItem(call.Arguments[0], origins.Values[call.Arguments[0]] with { MayBeExpired = true })
+		};
+		Assert.True(Assert.IsType<MirOriginFact>(effects.ReturnOrigin(body, call, expired)).MayBeExpired);
+
+		var definitions = new Dictionary<Cvolo.Analysis.Symbols.Base.TypeIdentity, MirBody>
+		{
+			[body.Signature.Callable] = body,
+			[forward.Signature.Callable] = forward,
+			[leaf.Signature.Callable] = leaf
+		};
+		Assert.True(effects.MatchesImplementationClosure([forward.Signature.Callable], definitions));
+		definitions.Remove(leaf.Signature.Callable);
+		Assert.False(effects.MatchesImplementationClosure([forward.Signature.Callable], definitions));
+		definitions.Add(leaf.Signature.Callable, leaf with { SourceRevision = new HirBodyRevision() });
+		Assert.False(effects.MatchesImplementationClosure([forward.Signature.Callable], definitions));
+
+		var missingLeaf = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "First"));
+		Assert.Null(missingLeaf.ReturnOrigin(body, call, origins));
+	}
+
+	/// <summary>
+	/// Returned nullable alternatives preserve the selected payload's
+	/// may dependencies without treating the absent alternative as an
+	/// unknown backing or an unconditional owner transfer.
+	/// </summary>
+	[Fact]
+	public void NullableReturnOriginRetainsPayloadCoverage()
+	{
+		var (_, context) = AnalyzeProject("Provenance/BoundReturnedOrigins.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var body = Lower(context, "ReadOptional");
+		var callee = Lower(context, "Maybe");
+		var call = Assert.Single(body.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()),
+			candidate => candidate.Selection.Signature.Callable.Equals(callee.Signature.Callable));
+		var shape = Assert.IsType<HirOptionShape>(body.StorageShapes[call.Type]);
+		var root = body.Locals.First(local => !local.IsParameter).Id;
+		var origins = MirReferenceOrigins.Empty with
+		{
+			Values = MirReferenceOrigins.Empty.Values.Add(call.Arguments[0], new MirOriginFact(ImmutableHashSet.Create(root)))
+		};
+		var effects = MirCallEffects.Analyze(context);
+		var fact = Assert.IsType<MirOriginFact>(effects.ReturnOrigin(body, call, origins));
+		Assert.True(fact.HasCompleteBackingOrigins);
+		Assert.Equal(root, Assert.Single(fact.Roots));
+		Assert.Empty(fact.RequiredRoots);
+		var payload = fact.Select(shape.SomeOrdinal);
+		Assert.True(payload.HasCompleteBackingOrigins);
+		Assert.Equal(root, Assert.Single(payload.Roots));
+		Assert.Empty(payload.RequiredRoots);
+		Assert.False(effects.ProvesBackingPreservingCall(body, call));
+	}
+
+	/// <summary>
+	/// The actual copied function delegate can be resolved across
+	/// dominating blocks. Exposing either the original or copied
+	/// descriptor blocks the proof. A parameter remains opaque.
+	/// </summary>
+	[Theory]
+	[InlineData("Copied", true)]
+	[InlineData("AcrossBranch", true)]
+	[InlineData("Opaque", false)]
+	public void ImmutableCallbackCopiesRequireEveryUnexposedSlot(string function, bool expected)
+	{
+		var (_, context) = AnalyzeProject("Delegates/BoundCopiedCallbackEffects.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var body = Lower(context, function);
+		var callback = Assert.Single(body.Blocks.SelectMany(block => block.Instructions.OfType<MirDelegateInvoke>()));
+		var effects = MirCallEffects.Analyze(context);
+		var origins = MirReferenceOrigins.Empty;
+		Assert.Equal(expected, effects.PreservesLocalFacts(body, callback, origins));
+		Assert.Equal(expected, effects.ProvesBackingPreservingCall(body, callback, origins));
+		if (!expected)
+			return;
+
+		var slots = body.Locals.Where(local => body.StorageShapes.GetValueOrDefault(local.Type) is HirDelegateShape).Select(local => local.Id).ToArray();
+		Assert.Equal(2, slots.Length);
+		foreach (var slot in slots)
+		{
+			var exposed = origins with { ExposedStorage = ImmutableHashSet.Create(slot) };
+			Assert.False(effects.PreservesLocalFacts(body, callback, exposed));
+			Assert.False(effects.ProvesBackingPreservingCall(body, callback, exposed));
+		}
+
+		var missingTarget = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "Increment"));
+		Assert.False(missingTarget.PreservesLocalFacts(body, callback, origins));
+	}
+
+	/// <summary>
+	/// Parameter substitution does not identify a formal callee root
+	/// with a caller-local identity. The result retains per-component
+	/// coverage, must intersections and actual argument expiration.
+	/// </summary>
+	[Fact]
+	public void CompositeReturnSubstitutionPreservesMayAndMustDependencies()
+	{
+		var (_, context) = AnalyzeProject("Provenance/ParamOriginReturn.cvl");
+		var callee = Lower(context, "ChooseFirst");
+		var caller = Lower(context, "main");
+		var formal = callee.Locals.Where(local => local.IsParameter).Select(local => local.Id).ToArray();
+		var actual = caller.Locals.Take(2).Select(local => local.Id).ToArray();
+		var first = new MirOriginFact(ImmutableHashSet.Create(formal[0]));
+		var second = new MirOriginFact(ImmutableHashSet.Create(formal[1]));
+		var composite = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, first.Join(second)).Add(1, first));
+		var substituted = composite.SubstituteParameters(root => root == formal[0]
+			? new MirOriginFact(ImmutableHashSet.Create(actual[0]))
+			: new MirOriginFact(ImmutableHashSet.Create(actual[1]), false, true));
+		Assert.True(substituted.Roots.SetEquals(actual));
+		Assert.Equal(actual[0], Assert.Single(substituted.RequiredRoots));
+		Assert.False(substituted.IsComplete);
+		Assert.True(substituted.MayBeExpired);
+		Assert.True(substituted.Select(0).MayBeExpired);
+		Assert.Empty(substituted.Select(0).RequiredRoots);
+		Assert.False(substituted.Select(1).MayBeExpired);
+		Assert.Equal(actual[0], Assert.Single(substituted.Select(1).RequiredRoots));
+		Assert.Empty(substituted.LoanSites);
 	}
 
 	private static MirBody Lower(BindingContext context, string name)
