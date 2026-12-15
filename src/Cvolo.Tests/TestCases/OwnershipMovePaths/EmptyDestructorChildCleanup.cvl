@@ -1,0 +1,59 @@
+/// <summary>
+/// Feature: P02 automatic child destruction after a checked empty
+/// user destructor; live children drop once in declaration order.
+/// </summary>
+using System;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct Parent
+{
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+	}
+}
+
+void Consume(Parent value)
+{
+}
+
+void Scope()
+{
+	Parent owner = Parent { First = Child { Id = 1 }, Second = Child { Id = 2 } };
+}
+
+void Replace()
+{
+	var Parent owner = Parent { First = Child { Id = 3 }, Second = Child { Id = 4 } };
+	owner = Parent { First = Child { Id = 5 }, Second = Child { Id = 6 } };
+	Console.WriteLine(11);
+}
+
+int main()
+{
+	Scope();
+	Console.WriteLine(10);
+	Replace();
+	Console.WriteLine(12);
+	Parent owner = Parent { First = Child { Id = 7 }, Second = Child { Id = 8 } };
+	Consume(owner);
+	Console.WriteLine(13);
+	return 0;
+}

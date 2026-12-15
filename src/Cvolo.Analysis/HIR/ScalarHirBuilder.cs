@@ -136,7 +136,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// A destructor may inspect its existing resource through the receiver
 	/// without admitting the resource as a copyable value. Initially only
-	/// scalar field storage is represented; nested cleanup is not inferred.
+	/// scalar fields and finite owned child structs are represented; child
+	/// cleanup authority must still be proved from the checked body.
 	/// </summary>
 	private bool CaptureDestructorReceiver(FunctionSymbol callable)
 	{
@@ -147,8 +148,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| !structure.IsLayoutComplete || structure.RequiresProducerLayout
 			|| structure.ProjectOpenFields is not null || structure.EmbeddedType is not null || structure.IsCanonicalFormatter
 			|| context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
-			|| structure.Fields.Any(field => field.IsCycleCut || !IsScalar(field.Type)))
+			|| structure.Fields.Any(field => field.IsCycleCut))
 			return false;
+
+		foreach (var field in structure.Fields)
+		{
+			if (!IsScalar(field.Type) && !CaptureOwnedLocal(field.Type, allowBeforeOwnership: true))
+				return false;
+		}
 
 		_shapes[structure.Identity] = new HirStructShape(structure.Identity,
 			[.. structure.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))])
@@ -161,16 +168,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Captures finite whole-resource storage. A struct with its own
-	/// destructor has only scalar fields; a destructor-free struct may
-	/// recursively own other finite resource structs.
+	/// Captures finite whole-resource storage. A custom destructor may
+	/// own nested fields only when its checked local definition retains
+	/// automatic child cleanup responsibility.
 	/// </summary>
-	private bool CaptureOwnedLocal(TypeSymbol type)
+	private bool CaptureOwnedLocal(TypeSymbol type, bool allowBeforeOwnership = false)
 	{
 		if (_shapes.TryGetValue(type.Identity, out var existing))
-			return ownershipReady && existing is HirStructShape && IsOwnedStorage(type.Identity);
+			return (ownershipReady || allowBeforeOwnership) && existing is HirStructShape && IsOwnedStorage(type.Identity);
 
-		if (!ownershipReady || type is not StructTypeSymbol { IsLayoutComplete: true } structure
+		if ((!ownershipReady && !allowBeforeOwnership) || type is not StructTypeSymbol { IsLayoutComplete: true } structure
 			|| structure.Identity.IsDependent || !(structure.Identity.IsNominalDeclaration || structure.Identity.ConstructedArity > 0)
 			|| structure.RequiresProducerLayout || structure.ProjectOpenFields is not null
 			|| structure.EmbeddedType is not null || structure.IsCanonicalFormatter
@@ -182,12 +189,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			var destructor = context.Destructors.GetValueOrDefault(type.Identity);
 			if (structure.HasDestructor && destructor is null
-				|| destructor is not null && structure.Fields.Any(field => !IsScalar(field.Type)))
+				|| destructor is not null && structure.Fields.Any(field => !IsScalar(field.Type))
+					&& !context.HasAutomaticDestructorChildren(destructor))
 				return false;
 
 			foreach (var field in structure.Fields)
 			{
-				if (field.IsCycleCut || !IsScalar(field.Type) && !CaptureOwnedLocal(field.Type))
+				if (field.IsCycleCut || !IsScalar(field.Type) && !CaptureOwnedLocal(field.Type, allowBeforeOwnership))
 					return false;
 			}
 

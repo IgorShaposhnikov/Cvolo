@@ -868,7 +868,41 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	}
 
 	/// <summary>
-	/// Drops every resource-owning field of a struct that has no destructor of its own.
+	/// Emits the selected normal-exit obligations of a whole live
+	/// receiver. The checked empty-body compatibility path may lack a
+	/// finite MIR shape; only that path uses the legacy field walk.
+	/// </summary>
+	public void EmitDestructorChildren(LLVMValueRef receiver, StructTypeSymbol owner, IReadOnlyList<(int Ordinal, TypeIdentity Type)>? children)
+	{
+		const string name = "destructor_children";
+		if (children is null)
+		{
+			EmitNestedFieldDestruction(receiver, owner, name, name, null);
+			return;
+		}
+
+		var layout = codegen.Types.Lower(owner);
+		var previous = -1;
+		foreach (var (ordinal, type) in children)
+		{
+			if (ordinal <= previous || ordinal >= owner.Fields.Count || !owner.Fields[ordinal].Type.Identity.Equals(type))
+				throw new InvalidOperationException("Destructor child projection differs from the selected MIR plan.");
+
+			var field = owner.Fields[ordinal];
+			var physicalIndex = codegen.AggregateLayout.GetFieldIndex(owner, field.Name);
+			var fieldPtr = Builder.BuildGEP2(layout, receiver, new LLVMValueRef[]
+			{
+				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
+				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)physicalIndex)
+			}, $"{name}_f_{field.Name}");
+			EmitElementDestructor(fieldPtr, field.Type, name);
+			previous = ordinal;
+		}
+	}
+
+	/// <summary>
+	/// Drops resource-owning fields in logical declaration order.
+	/// A custom destructor calls this only from an admitted epilogue.
 	/// </summary>
 	private void EmitNestedFieldDestruction(LLVMValueRef valuePtr, StructTypeSymbol structType, string name, string path, FunctionCodegenContext? function)
 	{

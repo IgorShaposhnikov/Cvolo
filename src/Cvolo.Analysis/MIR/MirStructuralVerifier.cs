@@ -33,7 +33,7 @@ internal static class MirStructuralVerifier
 			&& expected.Count == body.ExitCleanup.Count
 			&& expected.All(pair => body.ExitCleanup.TryGetValue(pair.Key, out var actual)
 				&& !actual.IsDefault && pair.Value.SequenceEqual(actual))
-			&& new MirCleanupElaboration(body).IsValid();
+			&& new MirCleanupElaboration(body, effects).IsValid();
 	}
 
 	/// <summary>
@@ -221,7 +221,7 @@ internal static class MirStructuralVerifier
 		var cleanup = MirCleanupRouting.Create(body, flow, scopes);
 		return cleanup is not null && body.Blocks.All(VerifyBlock) && VerifyForwardingBody()
 			&& VerifyReplacementSources(body, flow)
-			&& (!elaborated || MirDropRecipes.Matches(body))
+			&& (!elaborated || MirDropRecipes.Matches(body, effects))
 			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects);
 
 		bool VerifyForwardingBody()

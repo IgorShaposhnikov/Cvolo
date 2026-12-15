@@ -14,7 +14,7 @@ namespace Cvolo.Analysis.MIR;
 internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes, bool elaborated = false, MirCallEffects? effects = null)
 {
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableArray<MirDropStep>> _recipes =
-		elaborated ? body.DropRecipes : MirDropRecipes.Create(body);
+		elaborated ? body.DropRecipes : MirDropRecipes.Create(body, effects);
 	private readonly Dictionary<TypeIdentity, ImmutableArray<OwnershipStructStatePlan.FieldSlot>> _fieldPlans = body.StorageShapes
 		.Where(pair => pair.Value is HirStructShape).ToDictionary(pair => pair.Key,
 			pair => OwnershipStructStatePlan.Create(pair.Key, body.StorageShapes));
@@ -880,7 +880,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	{
 		return step.Kind switch
 		{
-			MirDropStepKind.ReleaseBacking or MirDropStepKind.RequiresChildAuthority => true,
+			MirDropStepKind.ReleaseBacking or MirDropStepKind.RequiresChildAuthority or MirDropStepKind.ChildDischargedByDestructor => true,
 			MirDropStepKind.InvokeDestructor => effects?.DestructorPreservesExternalFacts(body, step) != true,
 			_ => false
 		};

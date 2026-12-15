@@ -185,13 +185,18 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Preserves the declaration binding when post-binding lowering rewrites a callable
-	/// body. Both nodes denote the same declaration in this compilation.
+	/// Preserves declaration binding and exact backing transfers when post-binding
+	/// lowering rebuilds a callable container. The foreach adapter retains the
+	/// original allocation declarations and return statements in an admitted
+	/// heap-return body, so the checked plan is shared without rebinding.
 	/// </summary>
 	public void TransferLoweredCallableBinding(FunctionDeclarationSyntax original, FunctionDeclarationSyntax lowered)
 	{
 		if (_declaredExtensionSymbols.TryGetValue(original, out var extension))
 			_declaredExtensionSymbols.Add(lowered, extension);
+
+		if (DirectHeapReturnPlans.TryGetValue(original, out var backings))
+			DirectHeapReturnPlans.Add(lowered, backings);
 	}
 
 	/// <summary>

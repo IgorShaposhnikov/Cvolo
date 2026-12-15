@@ -1,3 +1,7 @@
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Statements;
+using Cvolo.Syntax.Rewriters;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
@@ -76,6 +80,80 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.NotNull(plan);
 		Assert.Equal(2, plan!.Count);
 		Assert.Equal(new[] { "first", "second" }, plan.Values.SelectMany(owners => owners).Select(owner => owner.Name).Order().ToArray());
+	}
+
+	/// <summary>
+	/// The production foreach adapter rebuilds callable containers even without
+	/// a foreach loop. The actual return edges and acquired owner declarations
+	/// must retain their exact checked plan, including an empty transfer on None.
+	/// </summary>
+	[Theory]
+	[InlineData("DirectHeapReturnCleanup", "Choose", 2)]
+	[InlineData("AliasHeapReturnCleanup", "Choose", 2)]
+	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]
+	public void PostBindingLoweringPreservesBackingTransferPlan(string name, string functionName, int returnCount)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{name}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		var plan = context.GetDirectHeapReturnPlan(original);
+		Assert.NotNull(plan);
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		Assert.NotSame(original, lowered);
+		Assert.Same(plan, context.GetDirectHeapReturnPlan(lowered));
+
+		var nodes = Descendants(lowered.Body).ToArray();
+		var returns = nodes.OfType<ReturnStatementSyntax>().ToArray();
+		Assert.Equal(returnCount, returns.Length);
+		Assert.Equal(returnCount, plan!.Count);
+		foreach (var returned in returns)
+		{
+			Assert.True(plan.TryGetValue(returned, out var owners));
+			Assert.NotNull(owners);
+			foreach (var owner in owners!)
+			{
+				Assert.Contains(nodes, candidate => ReferenceEquals(candidate, owner));
+			}
+		}
+
+		if (functionName == "BuildOptional")
+			Assert.Single(plan.Values, owners => owners.Count == 0);
+
+		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
+		{
+			yield return node;
+			foreach (var child in node.GetChildren())
+			{
+				foreach (var descendant in Descendants(child))
+				{
+					yield return descendant;
+				}
+			}
+		}
+	}
+
+	/// <summary>
+	/// A tagged aggregate transfers only its active backing references.
+	/// None retains no backing obligation, and unrelated owners on both
+	/// branches are destroyed in reverse acquisition order.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TaggedHeapReturnDischargesUnrelatedOwners(string optimization)
+	{
+		const string name = "TaggedHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n80\n10\n90\n80\n0", output.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>

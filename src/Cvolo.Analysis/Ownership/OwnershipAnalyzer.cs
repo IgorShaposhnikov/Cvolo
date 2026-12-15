@@ -996,6 +996,13 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				var path = byValue ? ResolveMovePath(argument) : null;
 				if (path is not null && OwnsDestructibleValue(path, scope))
 				{
+					if (HasDestructorAncestor(argument, scope))
+					{
+						Report(argument, $"Cannot move '{path}' out of an aggregate with a user-defined destructor.",
+							DiagnosticIds.PartialMoveFromDestructorAggregate);
+						continue;
+					}
+
 					RecordWholeOwnerMove(argument, path, scope);
 					RecordOwnedProjectionMove(argument, path, scope);
 					MarkMoved(path);
@@ -1458,12 +1465,25 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	}
 
 	/// <summary>
-	/// True when any container along the l-value chain is a struct with a user-defined destructor,
-	/// which forbids moving an owned field out (the destructor's obligation could not be
-	/// discharged).
+	/// True when a strict ancestor of the underlying owner has a user-defined
+	/// destructor. Borrowed projections must retain the enclosing ownership
+	/// boundary even when the written expression starts at a child reference.
+	/// Whole-owner transfer does not cross that owner's own boundary.
 	/// </summary>
 	private bool HasDestructorAncestor(ExpressionSyntax expr, SymbolTable scope)
 	{
+		if (ResolveMovePath(expr) is { } path)
+		{
+			var ancestor = new MovePath(path.Root);
+			foreach (var step in path.Steps)
+			{
+				if (ResolvePathType(ancestor, scope) is { } type && OwnershipTypeFacts.HasUserDestructor(type, context))
+					return true;
+
+				ancestor = ancestor.Append(step);
+			}
+		}
+
 		switch (expr)
 		{
 			case MemberAccessExpressionSyntax m:

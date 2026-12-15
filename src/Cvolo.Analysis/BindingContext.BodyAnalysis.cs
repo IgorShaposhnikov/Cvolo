@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -62,6 +63,9 @@ public sealed partial class BindingContext
 	private readonly Dictionary<SyntaxNode, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
+	private readonly HashSet<FunctionSymbol> _checkedDestructorChildren = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<FunctionSymbol, (DestructorDeclarationSyntax Declaration, HirBody Body, ImmutableArray<(int Ordinal, TypeIdentity Type)> Fields)>
+		_destructorChildPlans = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<OperatorDeclarationSyntax, FunctionSymbol> _declaredOperatorSymbols = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
@@ -100,6 +104,62 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Declaration-time upper bound for the P02 epilogue. Only an
+	/// actual local empty source definition is eligible. The depth check
+	/// runs before body validation, so this is not yet cleanup authority.
+	/// </summary>
+	internal bool IsEmptyLocalDestructor(FunctionSymbol callable)
+	{
+		return !callable.IsExtern && !callable.IsNativeAbi && HasLocalEffectImplementation(callable.DeclaringUnit)
+			&& _declaredDestructorSymbols.Any(pair => ReferenceEquals(pair.Value, callable)
+				&& !pair.Key.IsBuiltin && !pair.Key.IsDeclarationOnly && pair.Key.Body.Statements.Count == 0);
+	}
+
+	/// <summary>
+	/// The checked local body cannot consume, replace, expose or manually
+	/// destroy a child. Its normal epilogue owns all remaining live children
+	/// of the whole live receiver. Unproved bodies retain legacy behavior.
+	/// </summary>
+	public bool HasAutomaticDestructorChildren(FunctionSymbol callable)
+	{
+		return !Diagnostics.HasErrors && HasCheckedDestructorChildren(callable);
+	}
+
+	/// <summary>
+	/// Identifies the checked empty-body compatibility path for the
+	/// emitter when a finite MIR receiver shape is not available.
+	/// </summary>
+	public bool IsEmptyLocalDestructorForEmission(FunctionSymbol callable)
+	{
+		return HasAutomaticDestructorChildren(callable) && IsEmptyLocalDestructor(callable);
+	}
+
+	/// <summary>
+	/// Returns the shared normal-exit child projections selected by verified
+	/// MIR for the exact destructor publication. Logical ordinals remain
+	/// independent of the target's physical field layout.
+	/// </summary>
+	public IReadOnlyList<(int Ordinal, TypeIdentity Type)>? GetDestructorChildPlan(FunctionSymbol callable)
+	{
+		if (!HasAutomaticDestructorChildren(callable) || !_destructorChildPlans.TryGetValue(callable, out var plan)
+			|| !ReferenceEquals(GetHirBody(plan.Declaration), plan.Body))
+			return null;
+
+		return plan.Fields;
+	}
+
+	/// <summary>
+	/// Exact checked identities also drive the second cleanup-depth check;
+	/// reporting a depth error cannot erase the other admitted obligations.
+	/// </summary>
+	internal bool HasCheckedDestructorChildren(FunctionSymbol callable)
+	{
+		return _checkedDestructorChildren.Contains(callable);
+	}
+
+	internal bool HasNonEmptyDestructorChildAuthority => _checkedDestructorChildren.Any(callable => !IsEmptyLocalDestructor(callable));
+
+	/// <summary>
 	/// Publishes the checked destructor body under its original declaration.
 	/// The registered lifecycle symbol, not a spelling such as ~T, identifies it.
 	/// </summary>
@@ -110,11 +170,50 @@ public sealed partial class BindingContext
 			|| !ReferenceEquals(callable.DeclaringUnit, CurrentUnit))
 			return;
 
+		// Retain the exact checked identity even when its owning receiver
+		// shape is not yet representable in the HIR migration seam.
+		_checkedDestructorChildren.Remove(callable);
+		_destructorChildPlans.Remove(callable);
+		if (IsEmptyLocalDestructor(callable) && GetExecutableBody(wrapper.Body).Statements.Count == 0)
+			_checkedDestructorChildren.Add(callable);
+
 		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath);
 		if (builder.Build(wrapper, callable, isDestructor: true) is not { } publication)
 			return;
 
 		RegisterHirPublication(declaration, publication);
+	}
+
+	/// <summary>
+	/// Complete child authority after all source callees have been checked.
+	/// Declaration order must not affect the destructor's epilogue proof.
+	/// Empty definitions outside the finite HIR seam retain their prior
+	/// source compatibility path.
+	/// </summary>
+	internal void CompleteDestructorChildAuthority()
+	{
+		if (Diagnostics.HasErrors)
+			return;
+
+		var pending = GetPublishedDestructorDeclarations().Where(declaration =>
+			FindDeclaredDestructor(declaration) is not null
+			&& GetHirBody(declaration) is { DestructorOwner: { } owner } body
+			&& body.StorageShapes.GetValueOrDefault(owner) is HirStructShape shape
+			&& shape.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, body.StorageShapes))).ToArray();
+		if (pending.Length == 0)
+			return;
+
+		var effects = MirCallEffects.Analyze(this);
+		foreach (var declaration in pending)
+		{
+			var symbol = FindDeclaredDestructor(declaration)!;
+			var body = GetHirBody(declaration)!;
+			if (effects.GetDestructorChildPlan(body) is not { } plan)
+				continue;
+
+			_destructorChildPlans[symbol] = (declaration, body, plan);
+			_checkedDestructorChildren.Add(symbol);
+		}
 	}
 
 	/// <summary>

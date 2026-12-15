@@ -94,6 +94,22 @@ internal sealed class FunctionEmitter(
 			BindFallbackParameters(llvmFunction, function);
 		}
 
+		StructTypeSymbol? destructorOwner = null;
+		IReadOnlyList<(int Ordinal, TypeIdentity Type)>? destructorChildren = null;
+		if (functionSymbol is not null && BindingContext.HasAutomaticDestructorChildren(functionSymbol)
+			&& functionSymbol.Parameters.Count == 1
+			&& functionSymbol.Parameters[0].Type is PointerTypeSymbol { ReferencedType: StructTypeSymbol owner })
+		{
+			destructorOwner = owner;
+			destructorChildren = BindingContext.GetDestructorChildPlan(functionSymbol);
+			// Only the checked empty-source compatibility path may lack
+			// a representable MIR child plan.
+			if (destructorChildren is null && !BindingContext.IsEmptyLocalDestructorForEmission(functionSymbol))
+				throw new InvalidOperationException("Missing verified destructor child cleanup plan.");
+
+			Function.DestructorEpilogue = llvmFunction.AppendBasicBlock("destructor_children");
+		}
+
 		EmitDelegatingConstructorCall(mangledName);
 		emitBlock(function.Body);
 
@@ -105,7 +121,10 @@ internal sealed class FunctionEmitter(
 					Function,
 					[.. Function.Locals.Keys],
 					skipHeapFree: Function.OwnershipTransferFunction);
-				Builder.BuildRetVoid();
+				if (Function.DestructorEpilogue is { } target)
+					Builder.BuildBr(target);
+				else
+					Builder.BuildRetVoid();
 			}
 			else
 			{
@@ -114,6 +133,15 @@ internal sealed class FunctionEmitter(
 				// an empty, unreachable merge after all arms have returned.
 				Builder.BuildUnreachable();
 			}
+		}
+
+		// The definition owns the P02 epilogue. Every normal exit reaches
+		// it after lexical cleanup; traps and nonreturning paths do not.
+		if (Function.DestructorEpilogue is { } epilogue && destructorOwner is not null)
+		{
+			Builder.PositionAtEnd(epilogue);
+			cleanup.EmitDestructorChildren(llvmFunction.GetParam(0), destructorOwner, destructorChildren);
+			Builder.BuildRetVoid();
 		}
 
 		Function.UnsafeDepth = 0;

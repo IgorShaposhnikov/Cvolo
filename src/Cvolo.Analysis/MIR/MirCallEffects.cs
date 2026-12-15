@@ -1,11 +1,13 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Dataflow;
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.MIR;
 
@@ -22,16 +24,21 @@ internal sealed class MirCallEffects
 	private const int ReadOnlyCapture = -2;
 
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _candidates;
+	private readonly ImmutableDictionary<TypeIdentity, MirBody> _childDestructors;
+	private readonly ImmutableDictionary<TypeIdentity, MirBody> _consoleWrites;
 	private readonly ImmutableDictionary<HirBodyRevision, HirBody> _sources;
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _writes;
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _accesses;
 	private readonly ImmutableDictionary<TypeIdentity, MirResultWriteEffects> _results;
 
-	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableDictionary<HirBodyRevision, HirBody> sources,
+	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableDictionary<TypeIdentity, MirBody> childDestructors,
+		ImmutableDictionary<TypeIdentity, MirBody> consoleWrites, ImmutableDictionary<HirBodyRevision, HirBody> sources,
 		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes, ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> accesses,
 		ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results)
 	{
 		_candidates = candidates;
+		_childDestructors = childDestructors;
+		_consoleWrites = consoleWrites;
 		_sources = sources;
 		_writes = writes;
 		_accesses = accesses;
@@ -47,7 +54,12 @@ internal sealed class MirCallEffects
 	internal static MirCallEffects Analyze(BindingContext context, IEnumerable<FunctionDeclarationSyntax>? declarations = null)
 	{
 		var candidates = new Dictionary<TypeIdentity, MirBody>();
+		var childDestructors = new Dictionary<TypeIdentity, MirBody>();
+		var destructorSources = new List<HirBody>();
+		var consoleWrites = new Dictionary<TypeIdentity, MirBody>();
 		var ambiguous = new HashSet<TypeIdentity>();
+		var ambiguousChildren = new HashSet<TypeIdentity>();
+		var ambiguousConsole = new HashSet<TypeIdentity>();
 		var sources = ImmutableDictionary.CreateBuilder<HirBodyRevision, HirBody>();
 		if (!context.Diagnostics.HasErrors)
 		{
@@ -69,11 +81,27 @@ internal sealed class MirCallEffects
 					continue;
 
 				sources[input.Body.Revision] = input.Body;
-				if (MirLowerer.Lower(input) is not MirLoweredBody lowered || !IsCandidate(lowered.Body))
+				if (MirLowerer.Lower(input) is not MirLoweredBody lowered)
 					continue;
 
 				var graph = lowered.Body;
-				if (!candidates.TryAdd(graph.Signature.Callable, graph))
+				// Receiver preservation and external-memory purity are
+				// separate. First collect actual checked implementations.
+				if (declaration is DestructorDeclarationSyntax { IsBuiltin: false, IsDeclarationOnly: false }
+					&& graph.DestructorOwner is { } owner
+					&& graph.StorageShapes.GetValueOrDefault(owner) is HirStructShape shape
+					&& shape.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, graph.StorageShapes)))
+				{
+					destructorSources.Add(input.Body);
+				}
+
+				if (declaration is FunctionDeclarationSyntax consoleDeclaration && IsRuntimeConsoleWrite(context, consoleDeclaration, symbol, graph)
+					&& !consoleWrites.TryAdd(graph.Signature.Callable, graph))
+				{
+					ambiguousConsole.Add(graph.Signature.Callable);
+				}
+
+				if (IsCandidate(graph) && !candidates.TryAdd(graph.Signature.Callable, graph))
 					ambiguous.Add(graph.Signature.Callable);
 			}
 		}
@@ -81,6 +109,11 @@ internal sealed class MirCallEffects
 		foreach (var identity in ambiguous)
 		{
 			candidates.Remove(identity);
+		}
+
+		foreach (var identity in ambiguousConsole)
+		{
+			consoleWrites.Remove(identity);
 		}
 
 		// Greatest closed subset of the locally verified candidates.
@@ -143,8 +176,30 @@ internal sealed class MirCallEffects
 				results.Add(identity, result);
 		}
 
-		return new MirCallEffects(candidates.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary(),
-			accesses.ToImmutableDictionary(), results.ToImmutable());
+		var definitions = CreateEvidence();
+		foreach (var source in destructorSources)
+		{
+			if (MirLowerer.Lower(new HirConcreteBody(source), definitions) is not MirLoweredBody lowered
+				|| !PreservesDestructorChildren(lowered.Body, definitions))
+				continue;
+
+			if (!childDestructors.TryAdd(source.Signature.Callable, lowered.Body))
+				ambiguousChildren.Add(source.Signature.Callable);
+		}
+
+		foreach (var identity in ambiguousChildren)
+		{
+			childDestructors.Remove(identity);
+		}
+
+		return childDestructors.Count == 0 ? definitions : CreateEvidence();
+
+		MirCallEffects CreateEvidence()
+		{
+			return new MirCallEffects(candidates.ToImmutableDictionary(), childDestructors.ToImmutableDictionary(),
+				consoleWrites.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary(),
+				accesses.ToImmutableDictionary(), results.ToImmutable());
+		}
 	}
 
 	/// <summary>
@@ -512,6 +567,156 @@ internal sealed class MirCallEffects
 		return _writes[callable].All(ordinal => ordinal == 0);
 	}
 
+	/// <summary>
+	/// Proves that the checked user body leaves the receiver's child owners
+	/// available on every normal exit. The scalar effect vocabulary excludes
+	/// owner consumption, raw access and reference publication. Primitive
+	/// console formatting is admitted without granting external purity.
+	/// A direct runtime wrapper additionally requires the checked definition
+	/// and the compiler's existing console runtime boundary.
+	/// </summary>
+	internal static bool PreservesDestructorChildren(HirBody source, MirCallEffects? effects = null)
+	{
+		return source.DestructorOwner is not null
+			&& MirLowerer.Lower(new HirConcreteBody(source), effects) is MirLoweredBody lowered
+			&& PreservesDestructorChildren(lowered.Body, effects);
+	}
+
+	/// <summary>
+	/// Identifies the scalar SDK wrapper of the compiler's existing console
+	/// runtime sink. Check the actual complete verified body, not the spelling
+	/// of a call at the use site. Only the fixed int format and the exact
+	/// selected SDK CRT declaration are supported. There is no arbitrary FFI
+	/// purity, noalias, or retention summary here.
+	/// </summary>
+	private static bool IsRuntimeConsoleWrite(BindingContext context, FunctionDeclarationSyntax declaration, FunctionSymbol symbol, MirBody graph)
+	{
+		if (symbol.DeclaringUnit is not { } unit || unit.Context.Origin != SourceOrigin.SystemSdk
+			|| unit.NamespaceDeclaration?.Name != "System.Console" || declaration.Name is not ("Write" or "WriteLine")
+			|| symbol.IsUnsafeBody || symbol.SafetyTier != SafetyTier.Safe || symbol.IsVariadic
+			|| graph.Receiver is not null || graph.AllowsUnsafe || graph.NativeExport is not null
+			|| graph.Signature.Parameters.Length != 1 || graph.Locals.Length != 1
+			|| graph.Signature.Parameters[0] is not { PassingMode: HirPassingMode.Value, Default: null } parameter
+			|| !parameter.Type.Equals(TypeSymbol.Int.Identity) || !graph.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+			|| !graph.GlobalStorage.IsEmpty || !graph.CleanupActions.IsEmpty || !graph.ExitCleanup.IsEmpty
+			|| graph.Blocks.Length != 1 || graph.Blocks[0].Terminator is not MirReturn { Value: null }
+			|| context.Globals.Lookup("printf") is not FunctionSymbol { IsExtern: true, IsVariadic: true, LibraryName: null,
+				ImportName: null, CallingConvention: "C" } runtime || !ReferenceEquals(runtime.DeclaringUnit, unit))
+			return false;
+
+		// The same CRT symbol is used by the compiler-generated console
+		// sink. A competing source export/import is not that runtime binding.
+		if (context.DeclaredFunctionSymbols.Values.Any(candidate => candidate.IsExported && candidate.ExposeName == "printf")
+			|| context.ResolvedCalls.Values.Any(candidate => !ReferenceEquals(candidate, runtime)
+				&& candidate.IsExtern && (candidate.ImportName ?? candidate.Name) == "printf"))
+			return false;
+
+		var instructions = graph.Blocks[0].Instructions;
+		if (instructions.Length != 4 || instructions.Any(instruction => instruction is not (MirStringConstant or MirLocalAddress or MirRead or MirNativeInvoke))
+			|| instructions.OfType<MirNativeInvoke>().SingleOrDefault() is not { } call
+			|| !call.Selection.Signature.Callable.Equals(context.GetSelectedCallableIdentity(runtime))
+			|| !call.Type.Equals(TypeSymbol.Void.Identity) || !call.Selection.IsVariadic || call.Arguments.Length != 2
+			|| Instruction(graph, call.Arguments[0]) is not MirStringConstant format
+			|| format.Value != (declaration.Name == "WriteLine" ? "%d\n" : "%d")
+			|| Instruction(graph, call.Arguments[1]) is not MirRead read || !read.Type.Equals(TypeSymbol.Int.Identity)
+			|| Instruction(graph, read.Place) is not MirLocalAddress address || address.Local != graph.Locals[0].Id)
+			return false;
+
+		return true;
+	}
+
+	/// <summary>
+	/// A verified console wrapper receives only a scalar snapshot, never
+	/// the pending resource or a callback. The call still invalidates
+	/// ordinary external facts through the normal opaque-effect path.
+	/// </summary>
+	private bool PreservesReceiverAtConsoleCall(MirBody body, MirInvoke call)
+	{
+		return _sources.ContainsKey(body.SourceRevision) && Matches(_consoleWrites, call);
+	}
+
+	/// <summary>
+	/// Checks authority against the exact published source revision.
+	/// </summary>
+	internal bool HasDestructorChildAuthority(HirBody body)
+	{
+		return AppliesTo(body) && _childDestructors.TryGetValue(body.Signature.Callable, out var definition)
+			&& ReferenceEquals(definition.SourceRevision, body.Revision);
+	}
+
+	/// <summary>
+	/// Exports only the common, verified receiver-child projections on
+	/// normal exits. LLVM's shared epilogue can consume this finite plan
+	/// without selecting child ownership again. A varying exit plan would
+	/// require an edge-specific lowering contract instead.
+	/// </summary>
+	internal ImmutableArray<(int Ordinal, TypeIdentity Type)>? GetDestructorChildPlan(HirBody body)
+	{
+		if (!HasDestructorChildAuthority(body))
+			return null;
+
+		var definition = _childDestructors[body.Signature.Callable];
+		var returns = definition.Blocks.Select(block => block.Terminator).OfType<MirReturn>().ToArray();
+		if (returns.Length == 0)
+			return null;
+
+		var selected = Select(returns[0]);
+		if (selected.IsEmpty || returns.Skip(1).Any(returned => !Select(returned).SequenceEqual(selected)))
+			return null;
+
+		return selected;
+
+		static ImmutableArray<(int Ordinal, TypeIdentity Type)> Select(MirReturn returned)
+		{
+			return returned.CleanupOperations.Where(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild)
+				.Select(operation => (operation.Step.Slot!.Value, operation.Step.Type)).ToImmutableArray();
+		}
+	}
+
+	/// <summary>
+	/// Rechecks the actual user operations independently of the generated
+	/// return epilogue. This predicate never grants external-effect purity.
+	/// </summary>
+	internal static bool PreservesDestructorChildren(MirBody body, MirCallEffects? effects = null)
+	{
+		return body.DestructorOwner is { } owner
+			&& body.StorageShapes.GetValueOrDefault(owner) is HirStructShape structure
+			&& Equals(structure.Destructor, body.Signature.Callable)
+			&& structure.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, body.StorageShapes))
+			&& IsCandidate(body, allowChildDestructor: true, childEffects: effects);
+	}
+
+	/// <summary>
+	/// A caller may discharge its child obligation through the selected
+	/// definition only with evidence from this binding universe. The
+	/// independently verified epilogue executes inside the definition.
+	/// Matching the complete finite receiver shape prevents substitution
+	/// of a different child layout or destructor under the same type.
+	/// </summary>
+	internal bool DestructorDischargesChildren(MirBody caller, TypeIdentity owner, TypeIdentity callable)
+	{
+		if (!_sources.ContainsKey(caller.SourceRevision)
+			|| !_childDestructors.TryGetValue(callable, out var target)
+			|| !Equals(target.DestructorOwner, owner))
+			return false;
+
+		var matched = new HashSet<TypeIdentity>();
+		return MatchesShape(owner);
+
+		bool MatchesShape(TypeIdentity type)
+		{
+			if (ScalarPrimitiveFacts.IsScalar(type) || !matched.Add(type))
+				return true;
+
+			return caller.StorageShapes.GetValueOrDefault(type) is HirStructShape actual
+				&& target.StorageShapes.GetValueOrDefault(type) is HirStructShape expected
+				&& Equals(actual.Destructor, expected.Destructor)
+				&& actual.IsSequentialLayout == expected.IsSequentialLayout
+				&& actual.Fields.SequenceEqual(expected.Fields)
+				&& actual.Fields.All(field => MatchesShape(field.Type));
+		}
+	}
+
 	private static bool HasScalarDestructorShape(MirBody body, TypeIdentity type)
 	{
 		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape structure
@@ -559,13 +764,13 @@ internal sealed class MirCallEffects
 	/// parameters may access scalar contents or scalar fields. A selected
 	/// destructor is admitted only for its scalar-field receiver.
 	/// </summary>
-	private static bool IsCandidate(MirBody body, bool allowLambda = false)
+	private static bool IsCandidate(MirBody body, bool allowLambda = false, bool allowChildDestructor = false, MirCallEffects? childEffects = null)
 	{
 		if (body.AllowsUnsafe || body.NativeExport is not null
 			|| body.ConstructorOwner is not null || body.LambdaOrigin is not null && !allowLambda
 			|| body.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type)
 				|| slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move or LambdaCaptureMode.Ref))
-			|| body.DestructorOwner is { } destructor && !HasScalarDestructorShape(body, destructor)
+			|| body.DestructorOwner is { } destructor && !allowChildDestructor && !HasScalarDestructorShape(body, destructor)
 			|| body.ForwardingThunk is not null || !body.CleanupActions.IsEmpty || !body.ExitCleanup.IsEmpty
 			|| body.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
 			|| body.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type)
@@ -583,6 +788,19 @@ internal sealed class MirCallEffects
 
 			foreach (var instruction in block.Instructions)
 			{
+				if (allowChildDestructor)
+				{
+					if (instruction is MirInvoke call && childEffects?.PreservesReceiverAtConsoleCall(body, call) == true)
+						continue;
+
+					if (instruction is MirInvoke or MirDelegateInvoke or MirIntrinsic or MirFunctionDelegate)
+						return false;
+
+					if (instruction is MirFormatSink { Receiver: null, Context: FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine }
+						or MirFormatPart { Selection: HirPrimitiveFormatting } or MirFormatText)
+						continue;
+				}
+
 				if (!IsLocalOperation(body, instruction))
 					return false;
 			}

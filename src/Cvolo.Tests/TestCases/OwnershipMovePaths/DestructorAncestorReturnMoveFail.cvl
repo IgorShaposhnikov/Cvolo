@@ -1,0 +1,48 @@
+/// <summary>
+/// Feature: Returning a child must not transfer ownership across the enclosing custom destructor.
+/// Rejected: CVL4215, partial move from an aggregate with a user-defined destructor.
+/// </summary>
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+	}
+}
+
+struct Inner
+{
+	Resource Item;
+}
+
+struct Parent
+{
+	Inner Nested;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+	}
+}
+
+void Consume(Resource value)
+{
+}
+
+Resource Extract()
+{
+	var Parent parent = Parent { Nested: Inner { Item: Resource { Id: 1 } } };
+	return parent.Nested.Item;
+}
+
+int main()
+{
+	Resource value = Extract();
+	return 0;
+}
