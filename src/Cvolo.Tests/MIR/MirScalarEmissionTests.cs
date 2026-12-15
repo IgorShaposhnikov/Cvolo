@@ -1135,6 +1135,71 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Operation-family coverage reports each unsupported physical
+	/// operation with its own block and ordinal. It must not silently
+	/// collapse multiple gaps into a first-error diagnostic or mistake
+	/// a verified graph for permission to emit an unsupported operation.
+	/// </summary>
+	[Fact]
+	public void PhysicalOperationCoverageReportsAllUnsupportedOperations()
+	{
+		using var generator = new CodeGenerator("operation-inventory", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/BorrowedWholeOwnerReplacement.cvl", generator);
+		var selected = executable.GetVerifiedModule().Plan.Bodies.First(body =>
+			body.Graph.Locals.Any(local => MirTypeContracts.IsOwned(local.Type, body.Graph.StorageShapes)));
+		var graph = selected.Graph;
+		Assert.Empty(MirScalarModulePlan.InspectOperationCoverage(graph));
+		var owner = graph.Locals.First(local => MirTypeContracts.IsOwned(local.Type, graph.StorageShapes));
+		var block = graph.Blocks.First(candidate => candidate.Instructions.Length > 0);
+		var first = new MirRead(block.Instructions[0].Origin, owner.Type, new MirPlaceId(block.Id, 0));
+		var second = new MirRead(block.Instructions[0].Origin, owner.Type, new MirPlaceId(block.Id, 0));
+		var changed = graph with
+		{
+			Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Instructions = block.Instructions.Add(first).Add(second) })
+		};
+		var gaps = MirScalarModulePlan.InspectOperationCoverage(changed);
+		Assert.Equal(2, gaps.Length);
+		Assert.Equal(new[] { block.Instructions.Length, block.Instructions.Length + 1 },
+			gaps.Select(gap => gap.Ordinal!.Value));
+		Assert.All(gaps, gap =>
+		{
+			Assert.Equal(block.Id, gap.Block);
+			Assert.Equal(nameof(MirRead), gap.Operation);
+		});
+	}
+
+	/// <summary>
+	/// An unsupported physical return program is a separate exit gap.
+	/// Positive graph coverage remains unchanged and each malformed
+	/// cleanup cannot be admitted as a legal terminator.
+	/// </summary>
+	[Fact]
+	public void PhysicalOperationCoverageReportsUnsupportedExit()
+	{
+		using var generator = new CodeGenerator("exit-inventory", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/BorrowedWholeOwnerReplacement.cvl", generator);
+		var graph = executable.GetVerifiedModule().Plan.Bodies[0].Graph;
+		Assert.Empty(MirScalarModulePlan.InspectOperationCoverage(graph));
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirReturn);
+		var returned = (MirReturn)block.Terminator;
+		var local = graph.Locals[0];
+		var forged = new MirBoundCleanupStep(new MirDropStep(MirDropStepKind.GuardBacking, local.Type, -1),
+			graph.RootScope, local.Origin, Local: local.Id);
+		var changed = graph with
+		{
+			Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with
+			{
+				Terminator = returned with { CleanupOperations = [forged] }
+			})
+		};
+		var gaps = MirScalarModulePlan.InspectOperationCoverage(changed);
+		var gap = Assert.Single(gaps);
+		Assert.Equal(block.Id, gap.Block);
+		Assert.Null(gap.Ordinal);
+		Assert.Equal(nameof(MirReturn), gap.Operation);
+	}
+
+	/// <summary>
 	/// Strict admission publishes one exact managed capability and the
 	/// native consumer executes its graph schedule at both levels.
 	/// </summary>

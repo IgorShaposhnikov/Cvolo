@@ -19,6 +19,19 @@ namespace Cvolo.Analysis.MIR;
 /// parity can represent unresolved external and indirect boundaries.
 /// VerifiedModule additionally requires closed verification evidence.
 /// </summary>
+/// <summary>
+/// A concrete MIR operation or exit not covered by the current native
+/// operation-family transport. This is migration evidence, not an
+/// executable authorization or a substitute for structural verification.
+/// </summary>
+internal readonly record struct MirPhysicalOperationGap(MirBlockId Block, int? Ordinal, string Operation)
+{
+	internal override string ToString()
+	{
+		return Ordinal is { } ordinal ? $"{Operation}@{Block.Ordinal}:{ordinal}" : $"{Operation}@{Block.Ordinal}:exit";
+	}
+}
+
 internal sealed class MirScalarModulePlan
 {
 	private MirScalarModulePlan(ImmutableArray<Body> bodies, ImmutableDictionary<TypeIdentity, TypeSymbol> types,
@@ -136,21 +149,19 @@ internal sealed class MirScalarModulePlan
 
 			var wholeLiveReplacements = CaptureWholeLiveReplacements(graph);
 			var control = MirPhysicalControlPlan.Capture(graph);
+			var missingOperations = InspectOperationCoverage(graph, wholeLiveReplacements);
+			if (!missingOperations.IsEmpty)
+				throw new InvalidOperationException($"Unsupported scalar MIR operations in {name}: {string.Join(", ", missingOperations)}.");
+
 			foreach (var block in graph.Blocks)
 			{
-				if (!SupportsTerminator(graph, block.Terminator)
-					|| MirControlFlow.Successors(block.Terminator).Any(edge => !SupportsCleanup(graph, edge.CleanupOperations)))
-					throw new InvalidOperationException($"Unsupported scalar MIR terminator: {block.Terminator.GetType().Name}.");
-
 				foreach (var instruction in block.Instructions)
 				{
 					if (instruction is MirValueInstruction value && !CaptureType(graph, value.Type, captured)
 						|| instruction is MirPlaceInstruction place && !CaptureType(graph, place.Type, captured)
 						|| instruction is MirHeapReserve reserve && (!CaptureType(graph, reserve.AllocatedType, captured)
-							|| MirTypeContracts.IsOwned(reserve.Type, graph.StorageShapes) && !IsLeafOwner(graph, reserve.Type))
-						|| !SupportsInstruction(graph, instruction, wholeLiveReplacements)
-						|| !SupportsValueStateTransport(graph, instruction))
-						throw new InvalidOperationException($"Unsupported scalar MIR instruction: {instruction.GetType().Name}.");
+							|| MirTypeContracts.IsOwned(reserve.Type, graph.StorageShapes) && !IsLeafOwner(graph, reserve.Type)))
+						throw new InvalidOperationException($"Unsupported scalar MIR storage transport: {instruction.GetType().Name}.");
 				}
 			}
 
@@ -532,6 +543,39 @@ internal sealed class MirScalarModulePlan
 		return ScalarPrimitiveFacts.IsScalar(type)
 			|| graph.StorageShapes.GetValueOrDefault(type) is HirRawPointerShape or HirDelegateShape
 			|| HirCopyableCallValue.SupportsDetachedStorage(type, graph.StorageShapes);
+	}
+
+	/// <summary>
+	/// Records all unsupported physical operation families in one exact
+	/// graph rather than stopping at the first instruction. The caller
+	/// must still verify its source, target, types, layout, dependencies
+	/// and backing receipts before granting executable admission.
+	/// </summary>
+	internal static ImmutableArray<MirPhysicalOperationGap> InspectOperationCoverage(MirBody graph)
+	{
+		return InspectOperationCoverage(graph, CaptureWholeLiveReplacements(graph));
+	}
+
+	private static ImmutableArray<MirPhysicalOperationGap> InspectOperationCoverage(MirBody graph,
+		ImmutableDictionary<MirInstruction, MirPlaceId> wholeLiveReplacements)
+	{
+		var gaps = ImmutableArray.CreateBuilder<MirPhysicalOperationGap>();
+		foreach (var block in graph.Blocks)
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				var instruction = block.Instructions[ordinal];
+				if (!SupportsInstruction(graph, instruction, wholeLiveReplacements)
+					|| !SupportsValueStateTransport(graph, instruction))
+					gaps.Add(new MirPhysicalOperationGap(block.Id, ordinal, instruction.GetType().Name));
+			}
+
+			if (!SupportsTerminator(graph, block.Terminator)
+				|| MirControlFlow.Successors(block.Terminator).Any(edge => !SupportsCleanup(graph, edge.CleanupOperations)))
+				gaps.Add(new MirPhysicalOperationGap(block.Id, null, block.Terminator.GetType().Name));
+		}
+
+		return gaps.ToImmutable();
 	}
 
 	/// <summary>
