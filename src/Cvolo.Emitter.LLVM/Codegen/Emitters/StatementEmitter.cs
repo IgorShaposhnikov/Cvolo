@@ -1535,7 +1535,7 @@ internal sealed class StatementEmitter(
 
 		var requiresDestruction = cleanup.TypeRequiresDestruction(enumeratorType);
 		if ((Function.HasCompleteOrdinaryHeapCleanup || Function.HasCompleteExactHeapCleanup || Function.StructuralIterators is { Count: > 0 })
-			&& (Function.StructuralIterators?.GetValueOrDefault(fe) is not { } contract
+			&& (Function.StructuralIterators?.GetValueOrDefault(fe.ExecutionOrigin ?? fe) is not { } contract
 				|| !contract.MatchesSelection(fe) || !contract.Type.Equals(enumeratorType.Identity)
 				|| contract.RequiresDestruction != requiresDestruction))
 			throw new InvalidOperationException("Structural iterator does not match its verified cleanup contract.");

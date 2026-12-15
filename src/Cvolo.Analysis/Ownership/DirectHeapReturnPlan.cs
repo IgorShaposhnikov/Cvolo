@@ -123,8 +123,9 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 	public bool IsCompletePartialCleanup { get; init; }
 
 	/// <summary>
-	/// Checked hidden iterator storage at the exact executable loop sites.
-	/// Ordinary source cleanup must agree with these selected contracts.
+	/// Checked hidden iterator storage keyed by the exact bound loop origin.
+	/// Each executable container must independently map its loop occurrences
+	/// to these contracts before sharing the projection.
 	/// </summary>
 	public IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator> StructuralIterators { get; init; }
 		= new Dictionary<ForEachStatementSyntax, VerifiedStructuralIterator>(ReferenceEqualityComparer.Instance);

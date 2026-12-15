@@ -1065,7 +1065,7 @@ public sealed partial class BindingContext
 		// Post-binding lowering preserves the original plan and syntax
 		// identities under the new callable container. Share only completed
 		// projections whose independent execution-site checks succeeded.
-		var completeWithoutIterators = new Dictionary<VerifiedHeapCleanupPlan, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
+		var completedExact = new Dictionary<VerifiedHeapCleanupPlan, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, plan) in DirectHeapReturnPlans)
 		{
 			if (!verified.TryGetValue(plan, out var verifiedPlan))
@@ -1082,16 +1082,15 @@ public sealed partial class BindingContext
 				&& executableReturns.Keys.All(projection.Returns.ContainsKey)
 				&& ProjectOrdinaryIterators(declaration, verifiedPlan.Publication, verifiedPlan.Graph, verifiedPlan.ProjectedExits) is { } iterators)
 			{
-				if (iterators.Count == 0 && completeWithoutIterators.TryGetValue(projection, out var shared))
+				if (completedExact.TryGetValue(projection, out var shared)
+					&& SameCleanupMap(shared.StructuralIterators, iterators, (left, right) => left == right))
 				{
 					projection = shared;
 				}
 				else
 				{
 					var complete = projection with { IsCompleteExactCleanup = true, StructuralIterators = iterators };
-					if (iterators.Count == 0)
-						completeWithoutIterators.Add(projection, complete);
-
+					completedExact.TryAdd(projection, complete);
 					projection = complete;
 				}
 			}
@@ -1146,19 +1145,77 @@ public sealed partial class BindingContext
 
 		// Recheck the exact provisional input at the emitter boundary.
 		// No complete HIR/MIR publication is inferred from this subset.
+		var completedPartial = new Dictionary<ScalarHirBuilder.Publication, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, input) in _privateReleaseInputs)
 		{
 			if (result.ContainsKey(declaration) || GetDirectHeapReturnPlan(declaration) is not null)
 				continue;
 
-			// Projection belongs to the actual executable container. A
-			// shared HIR input cannot authorize another container's
-			// return, jump or declaration identities by cache reuse.
-			if (ProjectPrivateBackingReleases(input, effects, declaration) is { } partial)
-				result.Add(declaration, partial);
+			// Verify each container independently before sharing its immutable
+			// projection. Rebuilt terminal or action identities must retain
+			// their own checked program.
+			if (ProjectPrivateBackingReleases(input, effects, declaration) is not { } partial)
+				continue;
+
+			if (completedPartial.TryGetValue(input, out var shared) && SamePartialCleanup(shared, partial))
+				partial = shared;
+			else if (partial.IsCompletePartialCleanup)
+				completedPartial.TryAdd(input, partial);
+
+			result.Add(declaration, partial);
 		}
 
 		return result;
+	}
+
+	/// <summary>
+	/// Shares a complete partial projection only when all executable
+	/// identities and ordered release and unresolved programs agree.
+	/// The provisional input identity alone does not authorize reuse.
+	/// </summary>
+	private static bool SamePartialCleanup(VerifiedHeapCleanupPlan left, VerifiedHeapCleanupPlan right)
+	{
+		return left.IsCompletePartialCleanup && right.IsCompletePartialCleanup
+			&& left.Returns.Count == 0 && right.Returns.Count == 0
+			&& SameCleanupMap(left.DirectJumpReleases, right.DirectJumpReleases, SameCleanupSequence)
+			&& SameCleanupMap(left.NormalScopeReleases, right.NormalScopeReleases, (first, second) =>
+				SameCleanupSequence(first.Owners, second.Owners)
+				&& SameCleanupSequence(first.ReleasedBackings, second.ReleasedBackings)
+				&& SameCleanupSequence(first.UnresolvedBackings, second.UnresolvedBackings))
+			&& SameCleanupMap(left.RoutedReleases, right.RoutedReleases, (first, second) =>
+				SameCleanupSequence(first.Owners, second.Owners)
+				&& SameCleanupSequence(first.ReleasedBackings, second.ReleasedBackings)
+				&& SameCleanupSequence(first.UnresolvedBackings, second.UnresolvedBackings))
+			&& SameCleanupMap(left.StructuralIterators, right.StructuralIterators, (first, second) => first == second)
+			&& SameCleanupMap(left.PartialTerminalReleases, right.PartialTerminalReleases, SameCleanupSequence)
+			&& SameCleanupMap(left.PartialTerminalUnresolved, right.PartialTerminalUnresolved, SameCleanupSequence)
+			&& left.PartialSplitConditionalReturns is { } leftSplits
+			&& right.PartialSplitConditionalReturns is { } rightSplits
+			&& leftSplits.SetEquals(rightSplits)
+			&& SameCleanupMap(left.PartialSplitPredecessorReturns, right.PartialSplitPredecessorReturns, SameCleanupSequence)
+			&& SameCleanupMap(left.PartialDirectJumpUnresolved, right.PartialDirectJumpUnresolved, SameCleanupSequence);
+	}
+
+	/// <summary>
+	/// Compares the projected edge keys and their checked programs.
+	/// A missing map is distinct from a checked empty map.
+	/// </summary>
+	private static bool SameCleanupMap<TKey, TValue>(IReadOnlyDictionary<TKey, TValue>? left, IReadOnlyDictionary<TKey, TValue>? right, Func<TValue, TValue, bool> equals)
+		where TKey : notnull
+	{
+		if (ReferenceEquals(left, right))
+			return true;
+
+		return left is not null && right is not null && left.Count == right.Count
+			&& left.All(pair => right.TryGetValue(pair.Key, out var value) && equals(pair.Value, value));
+	}
+
+	/// <summary>
+	/// Cleanup order and exact source identities are part of the program.
+	/// </summary>
+	private static bool SameCleanupSequence<T>(IReadOnlyList<T> left, IReadOnlyList<T> right) where T : SyntaxNode
+	{
+		return Enumerable.SequenceEqual(left, right, ReferenceEqualityComparer.Instance);
 	}
 
 	/// <summary>
@@ -1219,7 +1276,7 @@ public sealed partial class BindingContext
 			{
 				var source = loop.ExecutionOrigin ?? loop;
 				if (!expected.TryGetValue(source, out var contract) || !contract.MatchesSelection(loop)
-					|| !covered.Add(source) || !result.TryAdd(loop, contract))
+					|| !covered.Add(source) || !result.TryAdd(source, contract))
 					return null;
 			}
 
