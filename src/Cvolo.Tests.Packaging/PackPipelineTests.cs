@@ -65,6 +65,46 @@ public sealed class PackPipelineTests : IDisposable
 		Verbose = false
 	};
 
+	/// <summary>
+	/// The strict package producer must publish its own admitted physical
+	/// implementation, not a compatibility body from the same source.
+	/// A known unsupported aggregate interface must fail before an archive
+	/// with unverified implementation bytes can be written.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/ScalarControlFlow.cvl", true)]
+	[InlineData("MirEmission/ForeignNestedBooleanStorage.cvl", false)]
+	public void PackVerifiedSelectionNeverFallsBackToLegacy(string fixture, bool accepted)
+	{
+		if (accepted)
+			RequireClang();
+
+		var projectDir = CreateProject(Fixture("verified-" + Path.GetFileNameWithoutExtension(fixture)));
+		File.Copy(TestCases.PathOf(fixture), Path.Combine(projectDir, "Main.cvl"));
+		var outputPath = Fixture(Path.Combine("out", "verified-" + Path.GetFileNameWithoutExtension(fixture) + ".cvlib"));
+		var options = new PackOptions
+		{
+			Targets = [TargetTriple.HostTriple()],
+			OutputPath = outputPath,
+			NoSign = true,
+			RequireVerifiedModule = true
+		};
+
+		if (accepted)
+		{
+			var result = PackPipeline.Execute(projectDir, options);
+			Assert.True(File.Exists(result.OutputPath));
+			using var archive = CvlArchiveReader.Read(result.OutputPath, verifySignature: false);
+			Assert.Single(archive.Manifest.Slices);
+		}
+		else
+		{
+			var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
+			Assert.Equal("ANALYSIS", error.Code);
+			Assert.False(File.Exists(outputPath));
+		}
+	}
+
 	[Fact]
 	public void Pack_ExecutableProject_WritesValidArchiveToDefaultBinPath()
 	{
