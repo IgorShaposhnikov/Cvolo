@@ -116,6 +116,13 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 	public bool IsCompleteExactCleanup { get; init; }
 
 	/// <summary>
+	/// Every checked partial release and unresolved disposition has an
+	/// executable projection. This is coverage, not proof that unresolved
+	/// backings transfer or that the complete MIR body can be emitted.
+	/// </summary>
+	public bool IsCompletePartialCleanup { get; init; }
+
+	/// <summary>
 	/// Checked hidden iterator storage at the exact executable loop sites.
 	/// Ordinary source cleanup must agree with these selected contracts.
 	/// </summary>

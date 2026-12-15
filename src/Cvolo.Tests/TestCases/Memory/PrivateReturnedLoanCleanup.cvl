@@ -1,0 +1,118 @@
+/// <summary>
+/// Feature: A verified parameter-origin return is a confined loan
+/// transport only when every actual downstream use stays confined.
+/// An opaque consumer leaves that owner unresolved without preventing
+/// the independently proved destruction of an unrelated allocation.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+ref Point Forward(ref Point item)
+{
+	return item;
+}
+
+ref Point Choose(ref Point first, ref Point second, bool chooseFirst)
+{
+	if (chooseFirst)
+	{
+		return first;
+	}
+
+	return second;
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveReadOnly(ref Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+unbound refvar Point Confined()
+{
+	var Point selected = heap Point { X: 10 };
+	var Point independent = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref Point view = Forward(ref independent);
+	unrelated.Id = unrelated.Id + view.X;
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Mixed()
+{
+	var Point selected = heap Point { X: 30 };
+	var Point exposed = heap Point { X: 40 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	ref Point view = Forward(ref exposed);
+	unrelated.Id = unrelated.Id + view.X;
+	ObserveReadOnly(ref view);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point ConfinedAlternatives(bool chooseFirst)
+{
+	var Point selected = heap Point { X: 50 };
+	var Point independent = heap Point { X: 60 };
+	var Point second = heap Point { X: 70 };
+	var Resource unrelated = heap Resource { Id: 100 };
+	ref Point view = Choose(ref independent, ref second, chooseFirst);
+	unrelated.Id = unrelated.Id + view.X;
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point MixedAlternatives(bool chooseFirst)
+{
+	var Point selected = heap Point { X: 80 };
+	var Point exposed = heap Point { X: 90 };
+	var Point second = heap Point { X: 100 };
+	var Resource unrelated = heap Resource { Id: 110 };
+	ref Point view = Choose(ref exposed, ref second, chooseFirst);
+	unrelated.Id = unrelated.Id + view.X;
+	ObserveReadOnly(ref view);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar confined = Confined();
+	Console.WriteLine(confined.X);
+	refvar mixed = Mixed();
+	Console.WriteLine(mixed.X);
+	refvar first = ConfinedAlternatives(true);
+	Console.WriteLine(first.X);
+	refvar second = ConfinedAlternatives(false);
+	Console.WriteLine(second.X);
+	refvar alternatives = MixedAlternatives(false);
+	Console.WriteLine(alternatives.X);
+	return 0;
+}

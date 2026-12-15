@@ -179,17 +179,18 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	/// branch that returns before the second replacement.
 	/// </summary>
 	[Theory]
-	[InlineData("-O0")]
-	[InlineData("-O3")]
-	public void DestructorChildReplacementDropsOldAndInstalledOwnersOnce(string optimization)
+	[InlineData("DestructorChildReplacement", "-O0", "10\n1\n2\n99\n11\n22\n20\n3\n11\n4")]
+	[InlineData("DestructorChildReplacement", "-O3", "10\n1\n2\n99\n11\n22\n20\n3\n11\n4")]
+	[InlineData("DestructorFactoryChildReplacement", "-O0", "10\n1\n11\n2\n99\n12\n22\n20\n3\n11\n4")]
+	[InlineData("DestructorFactoryChildReplacement", "-O3", "10\n1\n11\n2\n99\n12\n22\n20\n3\n11\n4")]
+	public void DestructorChildReplacementDropsOldAndInstalledOwnersOnce(string name, string optimization, string expected)
 	{
-		const string name = "DestructorChildReplacement";
 		var file = $"{Category}/{name}.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, output) = ExecuteBinary(name, Category);
 		Assert.Equal(0, runCode);
-		Assert.Equal("10\n1\n2\n99\n11\n22\n20\n3\n11\n4", output.Replace("\r\n", "\n").Trim());
+		Assert.Equal(expected, output.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>
@@ -237,6 +238,8 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("IndependentDestructorFactories", "-O3")]
 	[InlineData("IndependentDestructorFactoryHelpers", "-O0")]
 	[InlineData("IndependentDestructorFactoryHelpers", "-O3")]
+	[InlineData("IndependentDestructorFactoryChains", "-O0")]
+	[InlineData("IndependentDestructorFactoryChains", "-O3")]
 	public void IndependentDestructorFactoryResultsPreserveCleanupOrder(string name, string optimization)
 	{
 		var file = $"{Category}/{name}.cvl";

@@ -67,6 +67,7 @@ internal sealed class FunctionEmitter(
 		var verifiedHeapCleanup = codegen.VerifiedHeapCleanupPlans.GetValueOrDefault(function);
 		Function.HasCompleteOrdinaryHeapCleanup = verifiedHeapCleanup?.IsCompleteOrdinaryCleanup == true;
 		Function.HasCompleteExactHeapCleanup = verifiedHeapCleanup?.IsCompleteExactCleanup == true;
+		Function.HasCompletePartialHeapCleanup = verifiedHeapCleanup?.IsCompletePartialCleanup == true;
 		Function.StructuralIterators = verifiedHeapCleanup?.StructuralIterators;
 		Function.PartialHeapReturnReleases = verifiedHeapCleanup?.PartialTerminalReleases;
 		Function.PartialHeapReturnUnresolved = verifiedHeapCleanup?.PartialTerminalUnresolved;
@@ -80,7 +81,7 @@ internal sealed class FunctionEmitter(
 		if (Function.DirectHeapReturnPlan is null && BindingContext.GetDirectHeapReturnPlan(function) is not null)
 			throw new InvalidOperationException("Heap return selection is missing its verified MIR projection.");
 
-		if (Function.DirectHeapReturnPlan is not null)
+		if (Function.DirectHeapReturnPlan is not null || Function.HasCompletePartialHeapCleanup)
 			Function.OwnershipTransferFunction = false;
 
 		BeginDebugScope(function, mangledName, llvmFunction);

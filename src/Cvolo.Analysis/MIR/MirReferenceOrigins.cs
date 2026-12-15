@@ -563,7 +563,7 @@ internal sealed record MirReferenceOrigins(
 				{
 					MirBorrow borrow when exposeBorrow => state.Expose(body, borrow.Place),
 					MirSliceView view => state.Expose(body, view.Array),
-					MirInvoke when returnedOrigin is not null => state with { ExposedStorage = state.ExposedStorage.Union(fact.Roots) },
+					MirInvoke when returnedOrigin is not null && exposeBorrow => state with { ExposedStorage = state.ExposedStorage.Union(fact.Roots) },
 					_ => state
 				};
 			}

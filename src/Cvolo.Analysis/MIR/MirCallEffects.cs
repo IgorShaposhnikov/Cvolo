@@ -761,6 +761,32 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// The existing closed return proof has no externally published
+	/// retention. For a direct reference result, expose its finite
+	/// formal dependencies to the release-only complete-use graph.
+	/// Receiver and composite result mappings require a separate proof;
+	/// an incomplete formal set cannot authorize loan confinement.
+	/// </summary>
+	internal ImmutableHashSet<int>? ReturnedReferenceParameters(MirBody caller, MirInvoke call)
+	{
+		if (!_sources.ContainsKey(caller.SourceRevision) || call.Receiver is not null
+			|| call.Selection.ReceiverParameterCount != 0 || !Matches(_returnBodies, call)
+			|| caller.StorageShapes.GetValueOrDefault(call.Type) is not HirReferenceShape
+			|| !_returnOrigins.TryGetValue(call.Selection.Signature.Callable, out var fact)
+			|| !fact.IsComplete || !fact.HasCompleteBackingOrigins || fact.MayBeExpired || fact.Roots.IsEmpty)
+			return null;
+
+		var target = _returnBodies[call.Selection.Signature.Callable];
+		if (fact.Roots.Any(root => !ReferenceEquals(root.Revision, target.SourceRevision)
+			|| root.Ordinal < 0 || root.Ordinal >= call.Arguments.Length
+			|| target.Signature.Parameters[root.Ordinal].PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
+			|| caller.StorageShapes.GetValueOrDefault(call.Selection.Signature.Parameters[root.Ordinal].Type) is not HirReferenceShape))
+			return null;
+
+		return fact.Roots.Select(root => root.Ordinal).ToImmutableHashSet();
+	}
+
+	/// <summary>
 	/// Returns precise ordinary outcome alternatives only when both
 	/// canonical Result variants have independently verified coverage.
 	/// The ordinary may-write summary still includes all reachable effects,
@@ -1018,9 +1044,9 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// Old-child destruction must have an actual local definition with
-	/// the same leaf shape and closed effects. A signature or a nominal
-	/// destructor identity alone does not exclude reentry or retention.
+	/// Old-child destruction and fresh RHS production must have actual
+	/// local definitions with matching leaf shape and closed effects.
+	/// Nominal identity alone excludes neither reentry nor retention.
 	/// </summary>
 	private bool PreservesReceiverAtChildReplacement(MirBody body, MirBeginReplacement replacement)
 	{
@@ -1029,12 +1055,12 @@ internal sealed class MirCallEffects
 			|| replacement.PreviousState != DestinationOwnershipState.WholeLive
 			|| replacement.Cleanup != DestinationCleanupPlan.WholeLive
 			|| Instruction(body, replacement.Destination) is not MirFieldAddress field
-			|| Instruction(body, replacement.Staged) is not MirStructValue fresh || !fresh.Type.Equals(field.Type)
+			|| Instruction(body, replacement.Staged) is not MirValueInstruction fresh || !fresh.Type.Equals(field.Type)
 			|| body.StorageShapes.GetValueOrDefault(field.Type) is not HirStructShape actual
 			|| !Equals(actual.Destructor, replacement.Destructor))
 			return false;
 
-		return PreservesReceiverAtLeafDrop(body, field.Type);
+		return PreservesReceiverAtIndependentValue(body, fresh);
 	}
 
 	/// <summary>
@@ -1075,11 +1101,67 @@ internal sealed class MirCallEffects
 		if (value is MirStructValue)
 			return true;
 
-		if (value is not MirInvoke { Receiver: null } call
+		return value is MirInvoke call && ProvesFreshFactory(body, call);
+	}
+
+	/// <summary>
+	/// Validates every selected owning-result producer before admitting
+	/// the outer call. A returned factory result is still one staged
+	/// owner; it is not a scalar non-retention summary. Reject recursive
+	/// producer cycles conservatively and reuse completed definitions
+	/// within this proof, without recursive CLR stack growth.
+	/// </summary>
+	private bool ProvesFreshFactory(MirBody caller, MirInvoke call)
+	{
+		var active = new HashSet<TypeIdentity>();
+		var proved = new HashSet<TypeIdentity>();
+		var pending = new Stack<(MirBody Caller, MirInvoke Call, bool Complete)>();
+		pending.Push((caller, call, false));
+		while (pending.TryPop(out var request))
+		{
+			var identity = request.Call.Selection.Signature.Callable;
+			if (request.Complete)
+			{
+				active.Remove(identity);
+				proved.Add(identity);
+				continue;
+			}
+
+			// Validate every invocation's signature and storage contract,
+			// including calls to a definition already visited in this proof.
+			if (ResolveFreshFactory(request.Caller, request.Call) is not { } source)
+				return false;
+
+			if (proved.Contains(identity))
+				continue;
+
+			if (!active.Add(identity)
+				|| MirLowerer.Lower(new HirConcreteBody(source)) is not MirLoweredBody lowered
+				|| !TryCollectFreshFactoryCalls(lowered.Body, request.Call.Type, out var dependencies))
+				return false;
+
+			pending.Push((request.Caller, request.Call, true));
+			foreach (var dependency in dependencies)
+			{
+				pending.Push((lowered.Body, dependency, false));
+			}
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Resolves one exact local source subject with the same scalar-only
+	/// calling contract and complete resource shape as the staged result.
+	/// No receiver, reference argument, native or indirect trust is used.
+	/// </summary>
+	private HirBody? ResolveFreshFactory(MirBody body, MirInvoke call)
+	{
+		if (!_sources.ContainsKey(body.SourceRevision) || call.Receiver is not null
 			|| call.Selection is not { Kind: CallableKind.Free, IsNative: false, IsDelegate: false, IsVariadic: false, Intrinsic: null, Receiver: null }
 			|| !IsLocalOperation(body, call)
 			|| !call.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type)))
-			return false;
+			return null;
 
 		var sources = _sources.Values.Where(source => source.Signature.Callable.Equals(call.Selection.Signature.Callable)).Take(2).ToArray();
 		if (sources.Length != 1 || sources[0] is not { Receiver: null, DestructorOwner: null, ConstructorOwner: null } source
@@ -1089,41 +1171,77 @@ internal sealed class MirCallEffects
 			|| body.StorageShapes.GetValueOrDefault(call.Type) is not HirStructShape actual
 			|| source.StorageShapes.GetValueOrDefault(call.Type) is not HirStructShape expected
 			|| !Equals(actual.Destructor, expected.Destructor) || actual.IsSequentialLayout != expected.IsSequentialLayout
-			|| !actual.Fields.SequenceEqual(expected.Fields)
-			|| MirLowerer.Lower(new HirConcreteBody(source)) is not MirLoweredBody lowered)
-			return false;
+			|| !actual.Fields.SequenceEqual(expected.Fields))
+			return null;
 
-		var producer = lowered.Body;
+		return source;
+	}
+
+	/// <summary>
+	/// The producer may compute private scalar values and forward an
+	/// exact fresh resource on each normal return. It cannot retain an
+	/// owning local, discard another owner, read global storage or route
+	/// cleanup. The separately verified owning-result call dependencies
+	/// are collected only from actual directly returned SSA values.
+	/// </summary>
+	private bool TryCollectFreshFactoryCalls(MirBody producer, TypeIdentity type, out List<MirInvoke> dependencies)
+	{
+		dependencies = [];
 		if (!producer.GlobalStorage.IsEmpty || !producer.CleanupActions.IsEmpty || !producer.ExitCleanup.IsEmpty
 			|| producer.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
 			|| producer.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type)))
 			return false;
 
-		var returns = producer.Blocks.Select(block => block.Terminator).OfType<MirReturn>().ToArray();
-		if (returns.Length == 0 || returns.Any(returned => returned.Value is not { } result
-			|| Instruction(producer, result) is not MirStructValue fresh || !fresh.Type.Equals(call.Type)))
+		var returnedValues = new HashSet<MirInstruction>(ReferenceEqualityComparer.Instance);
+		foreach (var returned in producer.Blocks.Select(block => block.Terminator).OfType<MirReturn>())
+		{
+			if (returned.Value is not { } result || Instruction(producer, result) is not MirValueInstruction fresh
+				|| fresh is not (MirStructValue or MirInvoke) || !fresh.Type.Equals(type))
+				return false;
+
+			returnedValues.Add(fresh);
+		}
+
+		if (returnedValues.Count == 0)
 			return false;
 
-		// Only private scalar computation and directly returned fresh
-		// literals are admitted. Scalar helper calls must be proved by
-		// the independently closed safe dependency graph. Their arguments
-		// cannot carry receiver authority, and no owning helper result is
-		// admitted by this scalar-call rule.
-		return producer.Blocks.All(block =>
-			block.Terminator is MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirReturn or MirTrap
-			&& block.Instructions.All(instruction => instruction switch
+		foreach (var block in producer.Blocks)
+		{
+			if (block.Terminator is not (MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirReturn or MirTrap))
+				return false;
+
+			foreach (var instruction in block.Instructions)
 			{
-				MirStructValue fresh => returns.Any(returned => ReferenceEquals(Instruction(producer, returned.Value!.Value), fresh)),
-				MirInvoke helper => helper.Receiver is null && helper.Selection.Kind == CallableKind.Free
-					&& (ScalarPrimitiveFacts.IsScalar(helper.Type) || helper.Type.Equals(TypeSymbol.Void.Identity))
-					&& helper.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
-					&& IsLocalOperation(producer, helper) && ProvesBackingPreservingCall(producer, helper),
-				MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant
-					or MirDefaultConstant or MirFormDefault or MirBlockParameter or MirIntegerConvert or MirFloatingConvert
-					or MirScalarUnary or MirScalarBinary or MirStorageBegin or MirInitialize or MirLocalAddress or MirRead or MirStore
-					=> IsLocalOperation(producer, instruction),
-				_ => false
-			}));
+				switch (instruction)
+				{
+					case MirStructValue fresh when returnedValues.Contains(fresh):
+						break;
+
+					case MirInvoke dependency when returnedValues.Contains(dependency):
+						dependencies.Add(dependency);
+						break;
+
+					case MirInvoke helper when helper.Receiver is null && helper.Selection.Kind == CallableKind.Free
+						&& (ScalarPrimitiveFacts.IsScalar(helper.Type) || helper.Type.Equals(TypeSymbol.Void.Identity))
+						&& helper.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+						&& IsLocalOperation(producer, helper) && ProvesBackingPreservingCall(producer, helper):
+						break;
+
+					case MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant
+						or MirDefaultConstant or MirFormDefault or MirBlockParameter or MirIntegerConvert or MirFloatingConvert
+						or MirScalarUnary or MirScalarBinary or MirStorageBegin or MirInitialize or MirLocalAddress or MirRead or MirStore:
+						if (!IsLocalOperation(producer, instruction))
+							return false;
+
+						break;
+
+					default:
+						return false;
+				}
+			}
+		}
+
+		return true;
 	}
 
 	/// <summary>
@@ -1418,8 +1536,7 @@ internal sealed class MirCallEffects
 			return false;
 
 		if (call.Receiver is { } receiver && (!IsScalarBackingReceiver(caller, call.Selection, receiver)
-			|| !origins.HasExternalBacking(caller, receiver)
-				&& (origins.Resolve(caller, receiver) is not { Count: 1 } roots || roots.Overlaps(candidates))))
+			|| !IsDisjointScalarBacking(origins.AddressOrigin(caller, receiver), candidates)))
 			return false;
 
 		for (var index = 0; index < call.Arguments.Length; index++)
@@ -1432,7 +1549,7 @@ internal sealed class MirCallEffects
 				|| !origins.Values.TryGetValue(call.Arguments[index], out var fact))
 				return false;
 
-			if (fact.IsExternalBacking && IsScalarReferenceParameter(caller, parameter))
+			if (IsScalarReferenceParameter(caller, parameter) && IsDisjointScalarBacking(fact, candidates))
 				continue;
 
 			if (!IsExactLocalLoan(fact) || fact.Roots.Overlaps(candidates))
@@ -1440,6 +1557,18 @@ internal sealed class MirCallEffects
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// A detached scalar referent can only expose its complete may set
+	/// of local backings, or an independently proved external backing.
+	/// Isolation of an unrelated allocation does not require a singleton.
+	/// This grants no preservation, exact transfer or alias attribute.
+	/// </summary>
+	internal static bool IsDisjointScalarBacking(MirOriginFact fact, ImmutableHashSet<HirLocalId> candidates)
+	{
+		return fact.IsExternalBacking || fact.IsComplete && fact.HasCompleteBackingOrigins && !fact.MayBeExpired
+			&& !fact.Roots.IsEmpty && !fact.Roots.Overlaps(candidates);
 	}
 
 	/// <summary>
@@ -1872,7 +2001,7 @@ internal sealed class MirCallEffects
 					// into one transaction and verifies single consumption
 					// of the staged owner. No other owner mutation is admitted.
 					if (instruction is MirBeginReplacement
-						|| instruction is MirStructValue fresh && replacements.Any(replacement => ReferenceEquals(Instruction(body, replacement.Staged), fresh))
+						|| instruction is MirValueInstruction staged && replacements.Any(replacement => ReferenceEquals(Instruction(body, replacement.Staged), staged))
 						|| instruction is MirDestroyOld destroy && replacements.Any(replacement => replacement.Destination == destroy.Destination)
 						|| instruction is MirInstallReplacement install && replacements.Any(replacement => replacement.Destination == install.Destination && replacement.Staged == install.Staged)
 						|| instruction is MirPublishReplacement publish && replacements.Any(replacement => replacement.Destination == publish.Destination))

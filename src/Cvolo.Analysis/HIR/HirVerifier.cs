@@ -1021,7 +1021,8 @@ internal static class HirVerifier
 						&& body.GetOperation(parent.Reference) is HirLoad reference
 						&& body.GetOperation(reference.Place) is HirLocalPlace receiverSlot && receiverSlot.Local == body.Receiver)
 					{
-						if (ownedReplacement.RuntimeSelected || ownedSource is not HirStructValue
+						if (ownedReplacement.RuntimeSelected || ownedSource is not (HirStructValue or HirCall
+							{ Selection: { Kind: CallableKind.Free, IsNative: false, IsDelegate: false, IsVariadic: false, Intrinsic: null, Receiver: null } })
 							|| ownedReplacement.PreviousState != DestinationOwnershipState.WholeLive
 							|| ownedReplacement.Cleanup != DestinationCleanupPlan.WholeLive
 							|| child.Type.Equals(destroying)

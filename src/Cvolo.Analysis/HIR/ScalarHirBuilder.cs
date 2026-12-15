@@ -134,8 +134,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 
 		// A leaf factory may publish its fresh result before the ownership
-		// pass. Only direct, complete literal returns are captured in this
-		// mode; existing-place consumption remains ownership-dependent.
+		// pass. Only direct fresh literal or selected factory returns are
+		// captured here; existing-place consumption remains ownership-dependent.
 		if (!ownershipReady && !isConstructor && !isDestructor && receiverCount == 0
 			&& callable.CallableKind == CallableKind.Free && callable.SafetyTier == SafetyTier.Safe
 			&& !callable.IsExtern && !callable.IsNativeAbi && !callable.IsExported && !callable.IsUnsafeBody
@@ -1755,7 +1755,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return Add(new HirIf(NextId(), Origin(ret), condition.Id, thenRegion, elseRegion)).Id;
 				}
 
-				if (_earlyFreshReturn is not null && ret.Expression is not StructInitializationExpressionSyntax)
+				if (_earlyFreshReturn is not null && ret.Expression is not (StructInitializationExpressionSyntax or CallExpressionSyntax))
 					return null;
 
 				var value = ret.Expression switch
@@ -2863,8 +2863,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Captures a direct child replacement from ordinary checked field
-	/// and initializer selections. No consuming source or indirect
+	/// Captures a direct child replacement from ordinary checked field,
+	/// initializer or independently verified factory selections. No consuming source or indirect
 	/// receiver is admitted. MIR must prove that the complete transaction
 	/// preserves all remaining receiver obligations before publication
 	/// of a legacy emission plan.
@@ -2877,9 +2877,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| syntax.Left is not (IdentifierExpressionSyntax or MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax { Name: "this" } })
 			|| _shapes.GetValueOrDefault(type) is not HirStructShape { Destructor: { } destructor } leaf
 			|| !leaf.Fields.All(member => ScalarPrimitiveFacts.IsScalar(member.Type))
-			|| syntax.Right is not StructInitializationExpressionSyntax fresh
-			|| BindPlace(syntax.Left) is not HirFieldPlace { IsWritable: true } place
-			|| BindOwnedInitializer(fresh, type) is not { } value)
+			|| BindPlace(syntax.Left) is not HirFieldPlace { IsWritable: true } place)
+			return null;
+
+		var value = syntax.Right switch
+		{
+			StructInitializationExpressionSyntax fresh => (HirValue?)BindOwnedInitializer(fresh, type),
+			CallExpressionSyntax call => BindCall(call),
+			_ => null
+		};
+		if (value is null || !value.Type.Equals(type))
 			return null;
 
 		var replacement = Add(new HirOwnedReplace(NextId(), Origin(syntax), place.Id, value.Id,
@@ -4632,6 +4639,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				: IsCallReturnStorage(selected.ReturnType, selection is { IsNative: true })
 					|| _destructorOwner is { } owner && !owner.Equals(selected.ReturnType.Identity)
 						&& selection is { IsNative: false, IsDelegate: false, Receiver: null }
+						&& CaptureScalarResource(selected.ReturnType)
+					|| _earlyFreshReturn is { } freshReturn && freshReturn.Equals(selected.ReturnType.Identity)
+						&& selection is { Kind: CallableKind.Free, IsNative: false, IsDelegate: false, IsVariadic: false, Intrinsic: null, Receiver: null }
 						&& CaptureScalarResource(selected.ReturnType))
 			|| context.GetEffectiveCallArguments(call).Count != selection?.Arguments.Length)
 			return null;

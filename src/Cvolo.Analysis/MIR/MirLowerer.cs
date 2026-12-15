@@ -277,6 +277,12 @@ internal sealed class MirLowerer
 				return null;
 			}
 
+			if (!MirBackingReceipts.MatchesPrivate(graph, releases, checkedDispositions))
+			{
+				failure = "Private backing receipts do not match the checked exit program.";
+				return null;
+			}
+
 			if (!checkedDispositions.Values.Any(owners => !owners.IsEmpty))
 			{
 				failure = "Verified private backing graph has no active exiting backing.";

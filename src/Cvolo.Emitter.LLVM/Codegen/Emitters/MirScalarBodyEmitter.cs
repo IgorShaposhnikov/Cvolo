@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
+using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Formatting;
@@ -213,11 +214,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					break;
 				}
 			}
+
 			if (captureIndex >= 0)
 			{
 				var environment = EnvironmentType(graph);
 				var field = Builder.BuildGEP2(environment, function.GetParam(0),
-					[zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)captureIndex)], "mir_capture_field");
+					new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)captureIndex) }, "mir_capture_field");
 				var captureAddress = graph.CaptureSlots[captureIndex].Mode == LambdaCaptureMode.Ref
 					? Builder.BuildLoad2(pointer, field, "mir_capture_reference") : field;
 				locals.Add(local.Id, captureAddress);
@@ -489,7 +491,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						var reservation = (MirHeapReserve)graph.Blocks[fieldInit.Allocation.Block.Ordinal].Instructions[fieldInit.Allocation.Ordinal];
 						var physicalIndex = plan.Structures[reservation.Type].Fields[fieldInit.FieldOrdinal].PhysicalIndex;
 						var fieldAddress = Builder.BuildGEP2(Lower(reservation.Type), places[fieldInit.Allocation],
-							[zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physicalIndex)], "mir_heap_field");
+							new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physicalIndex) }, "mir_heap_field");
 						Builder.BuildStore(Value(fieldInit.Value), fieldAddress);
 						break;
 
@@ -509,7 +511,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					case MirConstructInto construct:
 						EmitInternalCall(construct.Selection.Signature.Callable, places[construct.Destination], construct.Arguments);
 						var constructedType = ((MirPlaceInstruction)graph.Blocks[construct.Destination.Block.Ordinal].Instructions[construct.Destination.Ordinal]).Type;
-						Builder.BuildStore(IsWholeElementPlace(construct.Destination) ? Live() : FullState(constructedType), placeStates[construct.Destination]);
+						if (!selected.WholeLiveReplacements.ContainsKey(construct))
+							Builder.BuildStore(IsWholeElementPlace(construct.Destination) ? Live() : FullState(constructedType), placeStates[construct.Destination]);
 						break;
 
 					case MirRawDereference raw:
@@ -517,7 +520,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						break;
 
 					case MirRawIndex rawIndex:
-						places.Add(new MirPlaceId(block.Id, ordinal), Builder.BuildGEP2(Lower(rawIndex.Type), Value(rawIndex.Pointer), [Value(rawIndex.Index)], "mir_raw_index"));
+						places.Add(new MirPlaceId(block.Id, ordinal), Builder.BuildGEP2(Lower(rawIndex.Type), Value(rawIndex.Pointer), new LLVMValueRef[] { Value(rawIndex.Index) }, "mir_raw_index"));
 						break;
 
 					case MirRawUnionAddress rawUnion:
@@ -531,7 +534,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					case MirSliceAddress sliceAddress:
 						var data = Builder.BuildExtractValue(Value(sliceAddress.Slice), 0, "mir_slice_data");
 						var checkedIndex = IndexNormalizer.ToI32AfterBoundsCheck(Builder, Value(sliceAddress.Index));
-						var sliceElement = Builder.BuildGEP2(Lower(sliceAddress.Type), data, [checkedIndex], "mir_slice_element");
+						var sliceElement = Builder.BuildGEP2(Lower(sliceAddress.Type), data, new LLVMValueRef[] { checkedIndex }, "mir_slice_element");
 						places.Add(new MirPlaceId(block.Id, ordinal), sliceElement);
 						break;
 
@@ -539,7 +542,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						var receiver = (MirPlaceInstruction)graph.Blocks[field.Receiver.Block.Ordinal].Instructions[field.Receiver.Ordinal];
 						var physical = plan.Structures[receiver.Type].Fields[field.FieldOrdinal].PhysicalIndex;
 						var projection = Builder.BuildGEP2(Lower(receiver.Type), places[field.Receiver],
-							[LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physical)], "mir_field");
+							new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physical) }, "mir_field");
 						var fieldPlace = new MirPlaceId(block.Id, ordinal);
 						places.Add(fieldPlace, projection);
 						if (IsOwner(field.Type) && graph.StorageShapes[receiver.Type] is HirStructShape { Destructor: null }
@@ -558,7 +561,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						var array = (MirPlaceInstruction)graph.Blocks[index.Receiver.Block.Ordinal].Instructions[index.Receiver.Ordinal];
 						var subscript = IndexNormalizer.ToI32AfterBoundsCheck(Builder, Value(index.Index));
 						var element = Builder.BuildGEP2(Lower(array.Type), places[index.Receiver],
-							[LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), subscript], "mir_element");
+							new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), subscript }, "mir_element");
 						var indexedPlace = new MirPlaceId(block.Id, ordinal);
 						places.Add(indexedPlace, element);
 						if (IsOwner(index.Type) && array is MirLocalAddress && placeStates.TryGetValue(index.Receiver, out var arrayState))
@@ -620,12 +623,24 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						break;
 
 					case MirDestroyOld destroy:
-						EmitCleanup(destroy.Operations);
+						// Whole-live borrowed storage is already authorized by the
+						// exact transaction. Its original owner's state is not copied
+						// into an invented state slot for this address.
+						if (selected.WholeLiveReplacements.TryGetValue(destroy, out var wholeLivePlace))
+						{
+							var destination = (MirPlaceInstruction)graph.Blocks[wholeLivePlace.Block.Ordinal].Instructions[wholeLivePlace.Ordinal];
+							DropWhole(destination.Type, places[wholeLivePlace]);
+						}
+						else
+						{
+							EmitCleanup(destroy.Operations);
+						}
 						break;
 
 					case MirInstallReplacement install:
 						Builder.BuildStore(Value(install.Staged), places[install.Destination]);
-						Builder.BuildStore(IsWholeElementPlace(install.Destination) ? Live() : TransferredState(install.Staged), placeStates[install.Destination]);
+						if (!selected.WholeLiveReplacements.ContainsKey(install))
+							Builder.BuildStore(IsWholeElementPlace(install.Destination) ? Live() : TransferredState(install.Staged), placeStates[install.Destination]);
 						break;
 
 					case MirPublishReplacement:
@@ -970,7 +985,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				throw new InvalidOperationException("MIR allocation has an unsupported physical size parameter.");
 			}
 
-			return Builder.BuildCall2(codegen.FunctionTypes["malloc"], codegen.Globals["malloc"], [size], name);
+			return Builder.BuildCall2(codegen.FunctionTypes["malloc"], codegen.Globals["malloc"], new LLVMValueRef[] { size }, name);
 		}
 
 		/// <summary>
@@ -1054,13 +1069,13 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		LLVMValueRef FieldState(TypeIdentity owner, LLVMValueRef state, int ordinal)
 		{
 			return Builder.BuildGEP2(StateType(owner), state,
-				[zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)FieldStateIndex(owner, ordinal))], "mir_field_state");
+				new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)FieldStateIndex(owner, ordinal)) }, "mir_field_state");
 		}
 
 		LLVMValueRef FieldPayload(TypeIdentity owner, LLVMValueRef address, int ordinal)
 		{
 			return Builder.BuildGEP2(Lower(owner), address,
-				[zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)plan.Structures[owner].Fields[ordinal].PhysicalIndex)], "mir_drop_field");
+				new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)plan.Structures[owner].Fields[ordinal].PhysicalIndex) }, "mir_drop_field");
 		}
 
 		LLVMValueRef Live()
@@ -1141,7 +1156,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 		LLVMValueRef SlotState(TypeIdentity array, LLVMValueRef state, LLVMValueRef index)
 		{
-			return Builder.BuildGEP2(StateType(array), state, [zero, index], "mir_owner_slot");
+			return Builder.BuildGEP2(StateType(array), state, new LLVMValueRef[] { zero, index }, "mir_owner_slot");
 		}
 
 		/// <summary>
@@ -1223,7 +1238,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var done = function.AppendBasicBlock("mir_backing_discharged");
 			Builder.BuildCondBr(acquired, release, done);
 			Builder.PositionAtEnd(release);
-			Builder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], [address], "");
+			Builder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], new LLVMValueRef[] { address }, "");
 			Builder.BuildStore(nullPointer, slot);
 			Builder.BuildBr(done);
 			Builder.PositionAtEnd(done);
@@ -1314,7 +1329,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		void InvokeDestructor(TypeIdentity destructor, LLVMValueRef address)
 		{
 			var target = plan.ByCallable[destructor];
-			Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], [address], "");
+			Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], new LLVMValueRef[] { address }, "");
 		}
 
 		/// <summary>
@@ -1357,8 +1372,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.BuildCondBr(available, copy, next);
 
 			Builder.PositionAtEnd(copy);
-			var original = Builder.BuildGEP2(type, source, [zero, index], "mir_move_source_slot");
-			var destination = Builder.BuildGEP2(type, target, [zero, index], "mir_move_destination_slot");
+			var original = Builder.BuildGEP2(type, source, new LLVMValueRef[] { zero, index }, "mir_move_source_slot");
+			var destination = Builder.BuildGEP2(type, target, new LLVMValueRef[] { zero, index }, "mir_move_destination_slot");
 			Builder.BuildStore(Builder.BuildLoad2(Lower(array.Element), original), destination);
 			Builder.BuildBr(next);
 
@@ -1399,7 +1414,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.BuildCondBr(Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, remaining, zero), body, done);
 			Builder.PositionAtEnd(body);
 			var index = Builder.BuildSub(remaining, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1));
-			var element = Builder.BuildGEP2(Lower(array.Type), address, [zero, index], "mir_drop_element");
+			var element = Builder.BuildGEP2(Lower(array.Type), address, new LLVMValueRef[] { zero, index }, "mir_drop_element");
 			if (state is { } mask)
 				GuardOwner(SlotState(array.Type, mask, index), () => DropWhole(array.Element, element));
 			else
@@ -1440,7 +1455,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 		LLVMValueRef NodeField(LLVMTypeRef type, LLVMValueRef node, uint ordinal)
 		{
-			return Builder.BuildGEP2(type, node, [zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, ordinal)], "mir_defer_field");
+			return Builder.BuildGEP2(type, node, new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, ordinal) }, "mir_defer_field");
 		}
 
 		void PushDefer(MirDeferRegister register)
@@ -1485,7 +1500,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					Builder.BuildStore(Builder.BuildLoad2(StateType(storage), NodeField(type, node, ordinal++)), snapshotStates[key]);
 			}
 
-			Builder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], [node], "");
+			Builder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], new LLVMValueRef[] { node }, "");
 		}
 
 		/// <summary>
@@ -2010,9 +2025,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var element = ((HirRawPointerShape)graph.StorageShapes[binary.PointerType]).Element;
 			return binary.Builtin switch
 			{
-				BuiltinBinaryOperatorKind.RawPointerAdd => Builder.BuildGEP2(Lower(element), left, [right], "mir_raw_add"),
-				BuiltinBinaryOperatorKind.RawPointerAddReversed => Builder.BuildGEP2(Lower(element), right, [left], "mir_raw_add"),
-				BuiltinBinaryOperatorKind.RawPointerSubtract => Builder.BuildGEP2(Lower(element), left, [Builder.BuildNeg(right)], "mir_raw_sub"),
+				BuiltinBinaryOperatorKind.RawPointerAdd => Builder.BuildGEP2(Lower(element), left, new LLVMValueRef[] { right }, "mir_raw_add"),
+				BuiltinBinaryOperatorKind.RawPointerAddReversed => Builder.BuildGEP2(Lower(element), right, new LLVMValueRef[] { left }, "mir_raw_add"),
+				BuiltinBinaryOperatorKind.RawPointerSubtract => Builder.BuildGEP2(Lower(element), left, new LLVMValueRef[] { Builder.BuildNeg(right) }, "mir_raw_sub"),
 				_ => throw new InvalidOperationException("Unknown verified pointer operation.")
 			};
 		}
@@ -2058,7 +2073,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				for (var index = 0; index < lambda.Captures.Length; index++)
 				{
 					var field = Builder.BuildGEP2(environment, context,
-						[zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)index)], "mir_capture_init");
+						new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)index) }, "mir_capture_init");
 					Builder.BuildStore(Value(lambda.Captures[index]), field);
 				}
 			}

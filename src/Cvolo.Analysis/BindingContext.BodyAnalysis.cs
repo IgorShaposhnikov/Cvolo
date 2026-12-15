@@ -310,9 +310,14 @@ public sealed partial class BindingContext
 			var replacement = (HirOwnedReplace)body.GetOperation(id);
 			var field = (HirFieldPlace)body.GetOperation(replacement.Place);
 			var shape = (HirStructShape)body.StorageShapes[field.Owner];
-			var selected = ResolvedOwnedInitializers[(StructInitializationExpressionSyntax)syntax.Right];
+			var type = syntax.Right switch
+			{
+				StructInitializationExpressionSyntax literal => ResolvedOwnedInitializers[literal].Type,
+				CallExpressionSyntax call => ResolvedCalls[call].ReturnType,
+				_ => throw new InvalidOperationException("Unsupported verified destructor replacement source.")
+			};
 			var path = new MovePath("this").Append(ProjectionStep.Field(shape.Fields[field.FieldOrdinal].Name));
-			ResolvedAssignments[syntax] = new ResolvedAssignmentOperation(syntax.Left, selected.Type, path, null,
+			ResolvedAssignments[syntax] = new ResolvedAssignmentOperation(syntax.Left, type, path, null,
 				replacement.PreviousState, replacement.Cleanup, ReplacementKind.Ordinary,
 				SourceOwnershipAction.Copy, null, MovePathRelation.None);
 		}
@@ -1128,29 +1133,16 @@ public sealed partial class BindingContext
 
 		// Recheck the exact provisional input at the emitter boundary.
 		// No complete HIR/MIR publication is inferred from this subset.
-		var privatePlans = new Dictionary<ScalarHirBuilder.Publication, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, input) in _privateReleaseInputs)
 		{
 			if (result.ContainsKey(declaration) || GetDirectHeapReturnPlan(declaration) is not null)
 				continue;
 
-			// Iterator contracts are keyed by the actual loop syntax in
-			// each executable container, not by the shared HIR publication.
-			var hasIterators = input.Body.Operations.OfType<HirForeach>().Any(loop => loop.RequiresIteratorCleanup);
-			if (hasIterators || !privatePlans.TryGetValue(input, out var partial))
-			{
-				// A changed evidence set cannot authorize a release. Unlike
-				// a full published transfer plan, this speculative subset
-				// may remain unavailable on the compatibility path.
-				if (ProjectPrivateBackingReleases(input, effects, declaration) is not { } projection)
-					continue;
-
-				partial = projection;
-				if (!hasIterators)
-					privatePlans.Add(input, partial);
-			}
-
-			result.Add(declaration, partial);
+			// Projection belongs to the actual executable container. A
+			// shared HIR input cannot authorize another container's
+			// return, jump or declaration identities by cache reuse.
+			if (ProjectPrivateBackingReleases(input, effects, declaration) is { } partial)
+				result.Add(declaration, partial);
 		}
 
 		return result;
@@ -1602,20 +1594,8 @@ public sealed partial class BindingContext
 		if (!ReferenceEquals(graph.SourceRevision, input.Body.Revision))
 			return null;
 
-		foreach (var (site, owners) in dispositions)
-		{
-			if (!releases.TryGetValue(site, out var obligations)
-				|| owners.Any(owner => owner.Kind is not (MirBackingDispositionKind.Release or MirBackingDispositionKind.Unresolved))
-				|| owners.Select(owner => owner.Local).Distinct().Count() != owners.Length
-				|| !owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).Select(owner => owner.Local)
-					.SequenceEqual(obligations.Where(owner => owner.ReleasesBacking).Select(owner => owner.Local))
-				|| owners.Any(owner => !input.HeapOwners.ContainsKey(owner.Local)
-					|| graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal] is not MirHeapReserve reservation
-					|| reservation.Local != owner.Local))
-				return null;
-		}
-
-		if (dispositions.Count != releases.Count)
+		if (!MirBackingReceipts.MatchesPrivate(graph, releases, dispositions)
+			|| dispositions.Values.SelectMany(owners => owners).Any(owner => !input.HeapOwners.ContainsKey(owner.Local)))
 			return null;
 
 		var projectedExits = new HashSet<MirExitSite>();
@@ -1627,12 +1607,14 @@ public sealed partial class BindingContext
 			|| ProjectVerifiedCleanupBoundaries(input, graph, declaration, releases, dispositions, projectedExits) is not { } boundaries)
 			return null;
 
+		var executableTerminals = ProjectPartialExecutionTerminals(declaration, input, terminals.Releases, terminals.Unresolved,
+			terminals.SplitReturns, terminals.PredecessorReturns, jumps.Releases, completions);
+
 		IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>? iterators = null;
 		if (input.Body.Operations.OfType<HirForeach>().Any(loop => loop.RequiresIteratorCleanup))
 		{
 			var exhaustion = new HashSet<MirExitSite>();
-			if (ProjectOrdinaryExecutionReturns(declaration, input, terminals.Releases, jumps.Releases, completions) is not { } executableReturns
-				|| executableReturns.Keys.Any(returned => !terminals.Releases.ContainsKey(returned) || !terminals.Unresolved.ContainsKey(returned))
+			if (executableTerminals is null
 				|| ProjectOrdinaryIterators(declaration, input, graph, projectedExits, releases, exhaustion) is not { } contracts
 				|| exhaustion.Any(site => !dispositions.TryGetValue(site, out var active) || !active.IsEmpty))
 				return null;
@@ -1647,13 +1629,66 @@ public sealed partial class BindingContext
 		return new VerifiedHeapCleanupPlan(ImmutableDictionary<ReturnStatementSyntax, HeapReturnSelection>.Empty,
 			jumps.Releases, completions, boundaries)
 		{
+			IsCompletePartialCleanup = executableTerminals.HasValue,
 			StructuralIterators = iterators ?? ImmutableDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>.Empty,
-			PartialTerminalReleases = terminals.Releases,
-			PartialTerminalUnresolved = terminals.Unresolved,
-			PartialSplitConditionalReturns = terminals.SplitReturns,
-			PartialSplitPredecessorReturns = terminals.PredecessorReturns,
+			PartialTerminalReleases = executableTerminals?.Releases ?? terminals.Releases,
+			PartialTerminalUnresolved = executableTerminals?.Unresolved ?? terminals.Unresolved,
+			PartialSplitConditionalReturns = executableTerminals?.SplitReturns ?? terminals.SplitReturns,
+			PartialSplitPredecessorReturns = executableTerminals?.PredecessorReturns ?? terminals.PredecessorReturns,
 			PartialDirectJumpUnresolved = jumps.Unresolved
 		};
+	}
+
+	/// <summary>
+	/// Both halves of a partial terminal must map to the same actual
+	/// execution return. Unresolved is a positive disposition record,
+	/// not the complement of the release names. Split predecessor
+	/// replay still requires the original executable statement identities.
+	/// </summary>
+	private static (IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>> Releases,
+		IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>> Unresolved,
+		IReadOnlySet<ReturnStatementSyntax> SplitReturns,
+		IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>> PredecessorReturns)? ProjectPartialExecutionTerminals(
+		FunctionDeclarationSyntax declaration, ScalarHirBuilder.Publication input,
+		IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>> releases,
+		IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>> unresolved,
+		IReadOnlySet<ReturnStatementSyntax> splitReturns,
+		IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>> predecessorReturns,
+		IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> jumps,
+		IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> completions)
+	{
+		if (ProjectOrdinaryExecutionReturns(declaration, input, releases, jumps, completions) is not { } actualReleases
+			|| ProjectOrdinaryExecutionReturns(declaration, input, unresolved, jumps, completions) is not { } actualUnresolved
+			|| !actualReleases.Keys.ToHashSet(ReferenceEqualityComparer.Instance).SetEquals(actualUnresolved.Keys))
+			return null;
+
+		var splits = ImmutableHashSet.CreateBuilder<ReturnStatementSyntax>(ReferenceEqualityComparer.Instance);
+		var predecessors = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>>(ReferenceEqualityComparer.Instance);
+		foreach (var returned in actualReleases.Keys)
+		{
+			var origin = returned.CleanupOrigin ?? returned;
+			var original = releases.Keys.SingleOrDefault(candidate => ReferenceEquals(candidate.CleanupOrigin ?? candidate, origin));
+			if (original is null)
+				return null;
+
+			if (splitReturns.Contains(original))
+			{
+				if (returned.Expression is not TernaryExpressionSyntax)
+					return null;
+
+				splits.Add(returned);
+			}
+
+			if (predecessorReturns.TryGetValue(original, out var suffix))
+			{
+				if (!ReferenceEquals(returned, original))
+					return null;
+
+				predecessors.Add(returned, suffix);
+			}
+		}
+
+		return (actualReleases, actualUnresolved, splits.ToImmutable(), predecessors.ToImmutable());
 	}
 
 	/// <summary>

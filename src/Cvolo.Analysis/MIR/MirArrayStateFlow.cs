@@ -271,7 +271,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		var origins = state.Origins;
 		var id = new MirValueId(block.Id, ordinal);
 		var instruction = block.Instructions[ordinal];
-		var confinedBorrow = instruction is MirBorrow && confinedCallLoans?.Contains(id) == true;
+		var confinedOrigin = instruction is (MirBorrow or MirInvoke) && confinedCallLoans?.Contains(id) == true;
 
 		// The existing callable and whole-element/tagged transport does
 		// not carry independent struct field masks. Do not silently promote
@@ -285,7 +285,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			// Only the release-only query supplies independently checked
 			// SSA loan sites. Preserve the ordinary origin value and apply
 			// all subsequent argument-relative effects as usual.
-			case MirBorrow when confinedBorrow:
+			case MirBorrow when confinedOrigin:
 				break;
 
 			case MirStorageBegin begin when TracksState(body.Locals[begin.Local.Ordinal].Type):
@@ -688,7 +688,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		}
 
 		var returnedOrigin = instruction is MirInvoke returningCall ? effects?.ReturnOrigin(body, returningCall, origins) : null;
-		if (returnedOrigin is not null)
+		if (returnedOrigin is not null && !confinedOrigin)
 		{
 			// A selected receiver may become reachable through the
 			// returned handle without an explicit caller borrow. Formation
@@ -755,7 +755,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			PendingCaptures = pending,
 			Exposed = exposed,
 			Suspended = suspended,
-			Origins = origins.Apply(body, block, ordinal, exposeBorrow: !confinedBorrow, returnedOrigin: returnedOrigin)
+			Origins = origins.Apply(body, block, ordinal, exposeBorrow: !confinedOrigin, returnedOrigin: returnedOrigin)
 		};
 		return true;
 

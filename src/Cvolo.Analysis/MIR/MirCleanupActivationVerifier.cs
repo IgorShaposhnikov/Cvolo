@@ -84,10 +84,10 @@ internal static class MirCleanupActivationVerifier
 		var trackedStorage = scopes.Values.SelectMany(scope => scope.OwnedCleanup).ToImmutableHashSet();
 		// Only heap declarations with no addressed or captured use can
 		// currently have mixed storage or reservation activation. The source
-		// cleanup adapter has no conditional formation contract yet; private
-		// queries stay exact.
+		// cleanup adapter requires atomic publication; private queries check
+		// this at each converged selected exit.
 		var conditionalOwners = new HashSet<HirLocalId>();
-		if (privateReleaseCandidates is null && !body.AllowsUnsafe && scopes.Values.All(scope => !scope.IsUnsafe))
+		if (!body.AllowsUnsafe && scopes.Values.All(scope => !scope.IsUnsafe))
 		{
 			conditionalOwners.UnionWith(body.Locals.Where(local => local.IsHeapAllocated).Select(local => local.Id));
 			foreach (var instruction in body.Blocks.SelectMany(block => block.Instructions))
@@ -693,12 +693,20 @@ internal static class MirCleanupActivationVerifier
 
 					storage = storage.End(local);
 					var heap = body.Locals[local.Ordinal].IsHeapAllocated;
+					// Partial source cleanup can guard only an atomically published backing.
+					// Reject a selected reserved prefix after convergence, never while
+					// propagating an incomplete predecessor state.
+					if (record && heap && privateReleaseCandidates?.Contains(local) == true
+						&& (terminalBackings ?? backings).TryGetValue(local, out var selectedBacking)
+						&& (!selectedBacking.MayBePublished || selectedBacking.MayBeUnpublished))
+						return false;
+
 					if (ownerDispositions is not null && heap && (terminalBackings ?? backings).TryGetValue(local, out var active))
 					{
 						MirBackingDispositionKind kind;
 						if (privateReleaseCandidates is not null)
 						{
-							kind = privateReleaseCandidates.Contains(local) && active.Published
+							kind = privateReleaseCandidates.Contains(local)
 								? MirBackingDispositionKind.Release : MirBackingDispositionKind.Unresolved;
 						}
 						else if (transferred?.Contains(local) == true)
