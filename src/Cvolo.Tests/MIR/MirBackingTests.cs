@@ -315,6 +315,41 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// An explicit Result error retains no successful payload backing.
+	/// Each return must release the exact complement in lexical order.
+	/// The verifier rejects borrowing a reservation from the other outcome.
+	/// </summary>
+	[Fact]
+	public void ResultOutcomesDischargeExactHeapBackings()
+	{
+		var (hir, graph) = Lower("Memory/InferredResultHeapReturnCleanup.cvl", "Build");
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(2, exits.Length);
+		var err = Assert.Single(exits, block => Assert.IsType<MirReturn>(block.Terminator).TransferredBackings.IsEmpty);
+		var ok = Assert.Single(exits, block => !Assert.IsType<MirReturn>(block.Terminator).TransferredBackings.IsEmpty);
+		var error = Assert.IsType<MirReturn>(err.Terminator);
+		var success = Assert.IsType<MirReturn>(ok.Terminator);
+		Assert.True(error.HasExactBackingSelection);
+		Assert.True(success.HasExactBackingSelection);
+		var shape = Assert.IsType<HirResultShape>(hir.StorageShapes[hir.Signature.ReturnType]);
+		Assert.Equal(shape.Err.Ordinal, Assert.IsType<MirResultValue>(Instruction(graph, error.Value!.Value)).VariantOrdinal);
+		Assert.Equal(shape.Ok.Ordinal, Assert.IsType<MirResultValue>(Instruction(graph, success.Value!.Value)).VariantOrdinal);
+		var selected = Assert.Single(success.TransferredBackings);
+		Assert.Equal(owners[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]).Local);
+		Assert.Equal(owners.Reverse().Select(owner => (HirLocalId?)owner.Local),
+			error.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+		Assert.Equal(owners.Skip(1).Reverse().Select(owner => (HirLocalId?)owner.Local),
+			success.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+		var forged = error with { TransferredBackings = [selected] };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(err.Id.Ordinal, err with { Terminator = forged }) }));
+		var missing = success with { TransferredBackings = [] };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(ok.Id.Ordinal, ok with { Terminator = missing }) }));
+	}
+
+	/// <summary>
 	/// Pure descriptor copies after a conflicting rebind execute on
 	/// the original predecessor, with separate lexical identities.
 	/// Neither alternative may transfer the other reservation.

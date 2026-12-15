@@ -1,0 +1,117 @@
+/// <summary>
+/// Feature: MIR infers predecessor-specific backing transfers after
+/// reference copies and projected descriptor stores without a source proof.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Holder
+{
+	ref Point Value;
+}
+
+struct Pair
+{
+	Holder Left;
+	Holder Right;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound refvar Point Select(bool choose, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar cursor = refvar first;
+	if (choose)
+	{
+		cursor = refvar second;
+	}
+
+	return cursor;
+}
+
+unbound refvar Point Copy(bool choose, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar cursor = refvar first;
+	if (choose)
+	{
+		cursor = refvar second;
+	}
+
+	refvar copied = cursor;
+	refvar snapshot = copied;
+	return snapshot;
+}
+
+unbound Pair Project(bool choose, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Pair descriptor = Pair { Left: Holder { Value: firstAlias }, Right: Holder { Value: firstAlias } };
+	if (choose)
+	{
+		descriptor.Left = Holder { Value: secondAlias };
+	}
+	else
+	{
+		descriptor.Right = Holder { Value: secondAlias };
+	}
+
+	descriptor.Left = Holder { Value: secondAlias };
+	return descriptor;
+}
+
+unbound refvar Point Opaque(bool choose, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	refvar cursor = refvar first;
+	if (choose)
+	{
+		cursor = refvar second;
+	}
+
+	Console.WriteLine(choose);
+	return cursor;
+}
+
+int main()
+{
+	long marker = 0;
+	refvar selected = Select(true, marker);
+	Console.WriteLine(selected.X);
+	refvar other = Select(false, marker);
+	Console.WriteLine(other.X);
+	refvar copied = Copy(true, marker);
+	Console.WriteLine(copied.X);
+	refvar snapshot = Copy(false, marker);
+	Console.WriteLine(snapshot.X);
+	var pair = Project(true, marker);
+	Console.WriteLine(pair.Left.Value.X + pair.Right.Value.X);
+	var both = Project(false, marker);
+	Console.WriteLine(both.Left.Value.X + both.Right.Value.X);
+	return 0;
+}

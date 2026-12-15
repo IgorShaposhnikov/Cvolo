@@ -63,6 +63,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("CallbackHeapReturnCleanup", "-O3")]
 	[InlineData("ComputedHeapReturnCleanup", "-O0")]
 	[InlineData("ComputedHeapReturnCleanup", "-O3")]
+	[InlineData("InferredHeapReturnCleanup", "-O0")]
+	[InlineData("InferredHeapReturnCleanup", "-O3")]
 	public void DirectHeapReturnDischargesUnrelatedOwners(string name, string optimization)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -234,6 +236,435 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The source adapter excludes non-int/bool parameters. The typed
+	/// MIR inference has no such scalar syntax restriction, but must
+	/// resolve exact predecessor origins independently and still reject
+	/// an opaque call.
+	/// </summary>
+	[Fact]
+	public void MirInfersDirectHeapReturnWithoutSourceSelection()
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Choose");
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		Assert.Equal(2, plan.Count);
+		Assert.Equal(new[] { "first", "second" }, plan.Values.Select(selection => Assert.Single(selection.Backings).Name).Order().ToArray());
+		var body = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function)).Body;
+		Assert.True(Cvolo.Analysis.HIR.HirVerifier.IsValid(body));
+		Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(new Cvolo.Analysis.HIR.HirConcreteBody(body)));
+		var joined = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Ambiguous");
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, joined,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		Assert.True(context.HasInferredHeapReturnPlan(joined));
+		var joinedPlan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(joined));
+		var selection = Assert.Single(joinedPlan).Value;
+		Assert.True(selection.SplitPredecessor);
+		Assert.Empty(selection.PredecessorStatements);
+		Assert.Equal("second", Assert.Single(selection.Backings).Name);
+		Assert.NotNull(selection.ElseBackings);
+		Assert.Equal("first", Assert.Single(selection.ElseBackings!).Name);
+
+		var rejected = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(rejected));
+		Assert.False(context.HasInferredHeapReturnPlan(rejected));
+	}
+
+	/// <summary>
+	/// Component origins and an absent nullable payload independently
+	/// determine the inferred backing set without the source adapter.
+	/// </summary>
+	[Theory]
+	[InlineData("BuildPair", "first,second")]
+	[InlineData("BuildNullable", "first;")]
+	[InlineData("BuildAbsent", "")]
+	public void MirInfersDescriptorHeapReturnsWithoutSourceSelection(string functionName, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredDescriptorHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		var selections = plan.OrderBy(pair => pair.Key.Span.Start).Select(pair => string.Join(",", pair.Value.Backings.Select(owner => owner.Name)));
+		Assert.Equal(expected, string.Join(";", selections));
+		var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source));
+	}
+
+	/// <summary>
+	/// Inferred composite and empty transfers release independent owners
+	/// through the actual LLVM pipeline at both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void InferredDescriptorHeapReturnReleasesUnrelatedOwners(string optimization)
+	{
+		const string name = "InferredDescriptorHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n30\n90\n10\n90\n0\n90\n0", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Independent inference uses converged loop facts and actual closed
+	/// implementations, rather than replaying the source transfer proof.
+	/// </summary>
+	[Theory]
+	[InlineData("Choose", "first;second", true)]
+	[InlineData("Run", "first", false)]
+	[InlineData("RunFor", "second", false)]
+	public void MirInfersHeapReturnsThroughLoopsAndClosedCalls(string functionName, string expected, bool needsEffects)
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredLoopHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		var selections = plan.OrderBy(pair => pair.Key.Span.Start).Select(pair => string.Join(",", pair.Value.Backings.Select(owner => owner.Name)));
+		Assert.Equal(expected, string.Join(";", selections));
+
+		var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects));
+		if (needsEffects)
+		{
+			Assert.IsType<Cvolo.Analysis.MIR.MirUnavailableBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source));
+			var missing = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(candidate => candidate.Name != "Update"));
+			Assert.IsType<Cvolo.Analysis.MIR.MirUnavailableBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, missing));
+		}
+
+		foreach (var name in new[] { "AmbiguousLoop", "Opaque" })
+		{
+			var rejected = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+			Assert.Null(context.GetDirectHeapReturnPlan(rejected));
+		}
+	}
+
+	/// <summary>
+	/// Actual LLVM exits release iteration-local owners and preserve the
+	/// inferred result backing at both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void InferredLoopHeapReturnReleasesUnrelatedOwners(string optimization)
+	{
+		const string name = "InferredLoopHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n10\n90\n20\n90\n10\n70\n70\n90\n10\n80\n80\n90\n20", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Independent MIR inference precedes source transfer analysis.
+	/// Both conditional and finite predecessor replay use verified MIR.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundHeapReturn", "Choose", true)]
+	[InlineData("BoundHeapReturn", "ChooseAlias", true)]
+	[InlineData("BoundAggregateHeapReturn", "BuildPair", true)]
+	[InlineData("BoundAggregateHeapReturn", "BuildAbsent", true)]
+	[InlineData("LoopRecoveredHeapReturnCleanup", "Run", true)]
+	[InlineData("CalledHeapReturnCleanup", "Choose", true)]
+	[InlineData("ReboundHeapReturnCleanup", "Ambiguous", true)]
+	[InlineData("ReboundHeapReturnCleanup", "NonAdjacent", true)]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "DifferentFields", true)]
+	[InlineData("ConditionalDistinctHeapReturnCleanup", "Build", true)]
+	[InlineData("BoundAggregateHeapReturn", "BuildDistinct", true)]
+	[InlineData("BoundAggregateHeapReturn", "BuildMaybe", true)]
+	public void MirInferencePrecedesSourceTransferFallback(string fixture, string functionName, bool inferred)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		var source = Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context));
+		Assert.NotNull(source);
+		var selected = context.GetDirectHeapReturnPlan(function);
+		Assert.NotNull(selected);
+		Assert.Equal(inferred, context.HasInferredHeapReturnPlan(function));
+		Assert.Equal(source!.Count, selected!.Count);
+		foreach (var (returned, claim) in source)
+		{
+			var actual = selected[returned];
+			Assert.Equal(claim.Backings.ToArray(), actual.Backings.ToArray());
+			Assert.Equal(claim.ElseBackings?.ToArray(), actual.ElseBackings?.ToArray());
+			Assert.Equal(claim.SplitPredecessor, actual.SplitPredecessor);
+		}
+	}
+
+	/// <summary>
+	/// Unequal conditional origins must be inferred independently for
+	/// both terminal arms, even when source selection is unavailable.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", "first", "second")]
+	[InlineData("BuildMaybe", "first", "")]
+	public void MirInfersConditionalHeapReturnsWithoutSourceSelection(string functionName, string thenBacking, string elseBacking)
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredConditionalHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		var selection = Assert.Single(plan).Value;
+		Assert.False(selection.SplitPredecessor);
+		Assert.Equal(thenBacking, string.Join(",", selection.Backings.Select(owner => owner.Name)));
+		Assert.NotNull(selection.ElseBackings);
+		Assert.Equal(elseBacking, string.Join(",", selection.ElseBackings!.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
+	/// The replay adapter preserves the written suffix identities while
+	/// MIR independently selects the backing for each predecessor.
+	/// </summary>
+	[Theory]
+	[InlineData("Select", "second", "first", 0)]
+	[InlineData("Copy", "second", "first", 2)]
+	[InlineData("Project", "first,second", "second", 0)]
+	public void MirInfersPredecessorReturnsWithoutSourceSelection(string functionName, string thenBacking, string elseBacking, int copies)
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredPredecessorHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		var selection = Assert.Single(plan).Value;
+		Assert.True(selection.SplitPredecessor);
+		Assert.Equal(copies, selection.PredecessorCopies);
+		Assert.Equal(functionName == "Project" ? 1 : copies, selection.PredecessorStatements.Count);
+		Assert.Equal(thenBacking, string.Join(",", selection.Backings.Select(owner => owner.Name)));
+		Assert.NotNull(selection.ElseBackings);
+		Assert.Equal(elseBacking, string.Join(",", selection.ElseBackings!.Select(owner => owner.Name)));
+
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
+	/// Migration gate for every ordinary function admitted by the old
+	/// transfer analyzer in the existing positive fixture corpus. Check
+	/// actual declaration identities and both terminal sets, not only
+	/// the presence of a compatibility plan. A common backing set may
+	/// use either a single exit or two equivalent terminal alternatives.
+	/// </summary>
+	[Theory]
+	[InlineData("AggregateHeapReturnCleanup")]
+	[InlineData("AliasHeapReturnCleanup")]
+	[InlineData("BoundAggregateHeapReturn")]
+	[InlineData("BoundHeapReturn")]
+	[InlineData("CallbackHeapReturnCleanup")]
+	[InlineData("CalledHeapReturnCleanup")]
+	[InlineData("ComputedHeapReturnCleanup")]
+	[InlineData("ConditionalDistinctHeapReturnCleanup")]
+	[InlineData("ConditionalHeapReturnCleanup")]
+	[InlineData("DefaultHeapReturnCleanup")]
+	[InlineData("DirectHeapReturnCleanup")]
+	[InlineData("EmptyHeapReturnCleanup")]
+	[InlineData("ForInvariantHeapReturnCleanup")]
+	[InlineData("LexicalHeapReturnCleanup")]
+	[InlineData("LocalAggregateHeapReturnCleanup")]
+	[InlineData("LoopInvariantHeapReturnCleanup")]
+	[InlineData("LoopRecoveredHeapReturnCleanup")]
+	[InlineData("MutableDescriptorHeapReturnCleanup")]
+	[InlineData("MutatedHeapReturnCleanup")]
+	[InlineData("NullableHeapReturnCleanup")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup")]
+	[InlineData("ProjectedHeapReturnCleanup")]
+	[InlineData("ReboundHeapReturnCleanup")]
+	[InlineData("TaggedHeapReturnCleanup")]
+	public void LegacyHeapTransferFixtureHasIndependentMirSelection(string fixture)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		Cvolo.Analysis.MIR.MirCallEffects? effects = null;
+		var admitted = 0;
+		var gaps = new List<string>();
+		foreach (var function in context.DeclaredFunctionSymbols.Keys)
+		{
+			var source = Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+				() => effects ??= Cvolo.Analysis.MIR.MirCallEffects.Analyze(context));
+			if (source is null)
+				continue;
+
+			admitted++;
+			var selected = context.GetDirectHeapReturnPlan(function);
+			if (!context.HasInferredHeapReturnPlan(function) || selected is null)
+			{
+				gaps.Add(function.Name);
+				continue;
+			}
+
+			Assert.Equal(source.Count, selected.Count);
+			foreach (var (returned, claim) in source)
+			{
+				var actual = selected[returned];
+				Assert.Equal(claim.Backings.ToArray(), actual.Backings.ToArray());
+				Assert.Equal((claim.ElseBackings ?? claim.Backings).ToArray(), (actual.ElseBackings ?? actual.Backings).ToArray());
+			}
+		}
+
+		Assert.True(admitted > 0, $"No compatibility selection was exercised in {fixture}.");
+		Assert.True(gaps.Count == 0, $"AST-only transfer selections in {fixture}: {string.Join(", ", gaps)}");
+	}
+
+	/// <summary>
+	/// A tagged non-owning result carries only its active payload's
+	/// backing. Scalar aggregates carry none, but still require
+	/// independent non-retention checks before releasing owners.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", "selected;")]
+	[InlineData("BuildScalar", "")]
+	public void MirInfersTaggedAndIndependentHeapReturns(string functionName, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredTaggedHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		Assert.Equal(expected, string.Join(";", plan.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Backings.Select(owner => owner.Name)))));
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
+	/// A canonical Result has an independent plan for both explicit outcomes.
+	/// An unknown call still prevents exact backing selection.
+	/// </summary>
+	[Fact]
+	public void MirInfersResultHeapReturnsWithoutSourceSelection()
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredResultHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		Assert.Equal(2, plan.Count);
+		Assert.Equal(";selected", string.Join(";", plan.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Backings.Select(owner => owner.Name)))));
+		Assert.All(plan.Values, selection => Assert.Null(selection.ElseBackings));
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		Assert.False(context.HasInferredHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
+	/// The production LLVM adapter consumes an independent projection of
+	/// the verified graph, not the source plan instance. Both original
+	/// and rebuilt callable containers retain the exact syntax identities.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundHeapReturn", "Choose")]
+	[InlineData("BoundHeapReturn", "ChooseAlias")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "RetainSibling")]
+	[InlineData("LexicalHeapReturnCleanup", "Absent")]
+	[InlineData("CalledHeapReturnCleanup", "Choose")]
+	[InlineData("ReboundHeapReturnCleanup", "Ambiguous")]
+	[InlineData("ReboundHeapReturnCleanup", "AmbiguousWithElse")]
+	[InlineData("ReboundHeapReturnCleanup", "NonAdjacent")]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "SelectNullable")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "DifferentFields")]
+	[InlineData("BoundAggregateHeapReturn", "BuildDistinct")]
+	[InlineData("BoundAggregateHeapReturn", "BuildMaybe")]
+	[InlineData("ConditionalHeapReturnCleanup", "Build")]
+	[InlineData("ConditionalDistinctHeapReturnCleanup", "Build")]
+	[InlineData("InferredHeapReturnCleanup", "Choose")]
+	[InlineData("InferredHeapReturnCleanup", "Ambiguous")]
+	[InlineData("InferredDescriptorHeapReturnCleanup", "BuildPair")]
+	[InlineData("InferredDescriptorHeapReturnCleanup", "BuildNullable")]
+	[InlineData("InferredDescriptorHeapReturnCleanup", "BuildAbsent")]
+	[InlineData("InferredLoopHeapReturnCleanup", "Choose")]
+	[InlineData("InferredLoopHeapReturnCleanup", "Run")]
+	[InlineData("InferredLoopHeapReturnCleanup", "RunFor")]
+	[InlineData("InferredConditionalHeapReturnCleanup", "Build")]
+	[InlineData("InferredConditionalHeapReturnCleanup", "BuildMaybe")]
+	[InlineData("InferredPredecessorHeapReturnCleanup", "Select")]
+	[InlineData("InferredPredecessorHeapReturnCleanup", "Copy")]
+	[InlineData("InferredPredecessorHeapReturnCleanup", "Project")]
+	[InlineData("InferredTaggedHeapReturnCleanup", "Build")]
+	[InlineData("InferredTaggedHeapReturnCleanup", "BuildScalar")]
+	[InlineData("InferredResultHeapReturnCleanup", "Build")]
+	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == function);
+		var source = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(original));
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapReturnPlans();
+		var verified = plans[lowered];
+		Assert.Same(verified, plans[original]);
+		Assert.NotSame(source, verified);
+		Assert.Equal(source.Count, verified.Count);
+		foreach (var (returned, selection) in source)
+		{
+			var actual = verified[returned];
+			Assert.NotSame(selection, actual);
+			Assert.Equal(selection.Backings.ToArray(), actual.Backings.ToArray());
+			Assert.NotSame(selection.Backings, actual.Backings);
+			Assert.Equal(selection.SplitPredecessor, actual.SplitPredecessor);
+			Assert.Equal(selection.PredecessorStatements.ToArray(), actual.PredecessorStatements.ToArray());
+			if (selection.ElseBackings is null)
+			{
+				Assert.Null(actual.ElseBackings);
+			}
+			else
+			{
+				Assert.NotNull(actual.ElseBackings);
+				Assert.NotSame(selection.ElseBackings, actual.ElseBackings);
+				Assert.Equal(selection.ElseBackings.ToArray(), actual.ElseBackings!.ToArray());
+			}
+		}
+	}
+
+	/// <summary>
+	/// A changed terminal owner selection cannot be projected for LLVM even
+	/// when the original body has a valid independent MIR publication.
+	/// </summary>
+	[Fact]
+	public void VerifiedHeapReturnProjectionRejectsChangedTerminalSelection()
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Ambiguous");
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		Assert.True(context.PrepareVerifiedHeapReturnPlans().ContainsKey(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		var (returned, selection) = Assert.Single(plan);
+		Assert.NotNull(selection.ElseBackings);
+		context.DirectHeapReturnPlans[function] = new Dictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>(ReferenceEqualityComparer.Instance)
+		{
+			[returned] = selection with { Backings = selection.ElseBackings!, ElseBackings = selection.Backings }
+		};
+
+		Assert.False(context.PrepareVerifiedHeapReturnPlans().ContainsKey(function));
+	}
+
+	/// <summary>
 	/// The production foreach adapter rebuilds callable containers even without
 	/// a foreach loop. The actual return edges and acquired owner declarations
 	/// must retain their exact checked plan, including an empty transfer on None.
@@ -384,10 +815,18 @@ public sealed class MemoryTests : CompilerTestBase
 	[Theory]
 	[InlineData("TaggedHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0")]
 	[InlineData("TaggedHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0")]
+	[InlineData("InferredTaggedHeapReturnCleanup", "-O0", "90\n10\n90\n0\n70\n7")]
+	[InlineData("InferredTaggedHeapReturnCleanup", "-O3", "90\n10\n90\n0\n70\n7")]
+	[InlineData("InferredResultHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0")]
+	[InlineData("InferredResultHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O3", "90\n10\n90\n0")]
+	[InlineData("InferredConditionalHeapReturnCleanup", "-O0", "90\n10\n90\n20\n90\n10\n90\n0")]
+	[InlineData("InferredConditionalHeapReturnCleanup", "-O3", "90\n10\n90\n20\n90\n10\n90\n0")]
+	[InlineData("InferredPredecessorHeapReturnCleanup", "-O0", "90\n20\n90\n10\n90\n20\n90\n10\n90\n30\n90\n40")]
+	[InlineData("InferredPredecessorHeapReturnCleanup", "-O3", "90\n20\n90\n10\n90\n20\n90\n10\n90\n30\n90\n40")]
 	[InlineData("DefaultHeapReturnCleanup", "-O0", "90\n10\n90\n0\n70\n0")]
 	[InlineData("DefaultHeapReturnCleanup", "-O3", "90\n10\n90\n0\n70\n0")]
 	[InlineData("MutableDescriptorHeapReturnCleanup", "-O0", "90\n20\n90\n10\n90\n20\n90\n20\n90\n20\n90\n10\n90\n20\n90\n0\n90\n0")]

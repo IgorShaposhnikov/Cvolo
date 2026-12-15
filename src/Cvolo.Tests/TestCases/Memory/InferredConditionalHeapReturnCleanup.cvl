@@ -1,0 +1,71 @@
+/// <summary>
+/// Feature: Conditional returns infer distinct terminal backing sets
+/// without the source compatibility analyzer's scalar parameter subset.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound Option<ref Point> Build(bool choose, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	return choose ? Option<ref Point> { Some: firstAlias } : Option<ref Point> { Some: secondAlias };
+}
+
+unbound Option<ref Point> BuildMaybe(bool choose, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	return choose ? Option<ref Point> { Some: firstAlias } : Option<ref Point> { None: void };
+}
+
+int main()
+{
+	long marker = 0;
+	var left = Build(true, marker);
+	if (left is Some first)
+	{
+		Console.WriteLine(first.X);
+	}
+
+	var right = Build(false, marker);
+	if (right is Some second)
+	{
+		Console.WriteLine(second.X);
+	}
+
+	var some = BuildMaybe(true, marker);
+	if (some is Some value)
+	{
+		Console.WriteLine(value.X);
+	}
+
+	var none = BuildMaybe(false, marker);
+	if (none is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	return 0;
+}

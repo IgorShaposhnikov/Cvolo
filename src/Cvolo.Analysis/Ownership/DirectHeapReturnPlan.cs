@@ -72,8 +72,9 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 }
 
 /// <summary>
-/// A bounded compatibility proof for direct unbound heap returns before
-/// escaping backing is represented by HIR/MIR. Fresh objects in lexical
+/// Historical AST proof retained as an independent migration oracle for
+/// direct unbound heap returns, not as a production selection authority.
+/// Fresh objects in lexical
 /// blocks, checked scalar initialization, exact reference slot rebindings,
 /// scalar condition parameters and direct aggregate descriptor stores are admitted.
 /// Direct field borrows retain the enclosing allocation, not a field-sized

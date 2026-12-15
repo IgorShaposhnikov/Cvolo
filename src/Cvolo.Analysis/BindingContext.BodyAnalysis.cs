@@ -3,8 +3,10 @@ using System.Text.Json;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
@@ -425,12 +427,59 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Selects transfers for ordinary source definitions from independently
+	/// verified MIR. Each attempt uses the declaring unit; neither speculative
+	/// bodies nor failed selections are published. The historical AST proof
+	/// remains a regression oracle, not an alternate production authority.
+	/// </summary>
+	internal void CompleteHeapReturnPlans(IEnumerable<FunctionDeclarationSyntax> candidates)
+	{
+		if (Diagnostics.HasErrors)
+			return;
+
+		var previousUnit = CurrentUnit;
+		var previousNamespace = CurrentNamespace;
+		try
+		{
+			foreach (var declaration in candidates)
+			{
+				if (!DeclaredFunctionSymbols.TryGetValue(declaration, out var callable)
+					|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit))
+					continue;
+
+				CurrentUnit = unit;
+				CurrentNamespace = unit.NamespaceDeclaration?.Name;
+				DirectHeapReturnPlans.Remove(declaration);
+				if (GetBodyBindingObservation(declaration) is { HasNewErrors: false })
+				{
+					TryPublishInferredHeapReturn(declaration, callable, null);
+				}
+			}
+		}
+		finally
+		{
+			CurrentUnit = previousUnit;
+			CurrentNamespace = previousNamespace;
+		}
+	}
+
+	/// <summary>
 	/// Publishes only a fully represented body and its exact invocation index.
 	/// The specialization identity is already canonical, including any selected
 	/// constraint evidence incorporated by the generic kernel.
 	/// </summary>
 	private void PublishHirBody(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null, bool ownershipReady = false, bool isDestructor = false)
 	{
+		// Ordinary source functions have already attempted inference at
+		// the end of ownership analysis. Retain the generated-body seam
+		// for non-specialized callable adapters that lack that source slot.
+		if (ownershipReady && specialization is null && !isDestructor
+			&& !DeclaredFunctionSymbols.ContainsKey(declaration)
+			&& callable.SafetyTier == SafetyTier.Unbound && callable.CallableKind == CallableKind.Free
+			&& callable.ReturnType is (PointerTypeSymbol or StructTypeSymbol or UnionTypeSymbol)
+			&& TryPublishInferredHeapReturn(declaration, callable, aggregateInputs))
+			return;
+
 		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady);
 		if (builder.Build(declaration, callable, isDestructor: isDestructor) is not { } publication
 			|| ownershipReady && !publication.Body.StorageShapes.Values.Any(shape => shape is HirStructShape { Destructor: not null })
@@ -449,6 +498,75 @@ public sealed partial class BindingContext
 		}
 
 		RegisterHirPublication(declaration, publication);
+	}
+
+	/// <summary>
+	/// A failed speculative inference never changes the published body
+	/// or the compatibility plan. On success the legacy emitter adapter
+	/// is populated from the verified MIR reservations, not an AST proof.
+	/// </summary>
+	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs)
+	{
+		MirCallEffects? effects = null;
+		var attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: false);
+		var hasConditional = ContainsConditionalReturn(declaration.Body);
+		if (attempt is null && hasConditional)
+			attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: false);
+
+		if (attempt is null && ContainsBranch(declaration.Body))
+		{
+			attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: true);
+			if (attempt is null && hasConditional)
+				attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: true);
+		}
+
+		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan)
+			return false;
+
+		// Replace the compatibility selection only after the inferred
+		// graph has passed strict verification and every return maps to
+		// its original syntax. A failed attempt leaves the old plan intact.
+		DirectHeapReturnPlans[declaration] = plan;
+		RemoveHirPublication(declaration);
+		RegisterHirPublication(declaration, verified.Publication);
+		return true;
+
+		(ScalarHirBuilder.Publication Publication, MirBody Graph)? TryInfer(bool splitConditionalReturns, bool splitPredecessorReturns)
+		{
+			var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs,
+				ownershipReady: true, inferBackingTransfers: true, splitConditionalReturns: splitConditionalReturns,
+				splitPredecessorReturns: splitPredecessorReturns);
+			if (builder.Build(declaration, callable) is not { } provisional)
+				return null;
+
+			if (provisional.Body.Operations.OfType<HirCall>().Any())
+				effects ??= MirCallEffects.Analyze(this);
+
+			if (MirLowerer.InferBackingTransfers(provisional.Body, effects) is not { } inferred)
+				return null;
+
+			return (provisional with { Body = inferred.Source, HasInferredHeapReturns = true }, inferred.Graph);
+		}
+
+		static bool ContainsConditionalReturn(SyntaxNode? node)
+		{
+			return node is ReturnStatementSyntax { Expression: TernaryExpressionSyntax }
+				|| node is not null && node.GetChildren().Any(ContainsConditionalReturn);
+		}
+
+		static bool ContainsBranch(SyntaxNode? node)
+		{
+			return node is IfStatementSyntax || node is not null && node.GetChildren().Any(ContainsBranch);
+		}
+	}
+
+	/// <summary>
+	/// Reports the origin of the current checked publication, rather than
+	/// whether a compatibility selection happens to exist for its syntax.
+	/// </summary>
+	internal bool HasInferredHeapReturnPlan(FunctionDeclarationSyntax declaration)
+	{
+		return _hirBodies.GetValueOrDefault(declaration)?.HasInferredHeapReturns == true;
 	}
 
 	/// <summary>
@@ -533,7 +651,7 @@ public sealed partial class BindingContext
 					continue;
 
 				var captured = ResolvedCapturedIndexLoans.Count != 0 && ContainsCapturedLoan(declaration.Body);
-				if (_hirBodies.ContainsKey(declaration) && !captured)
+				if (_hirBodies.ContainsKey(declaration) && (!captured || HasInferredHeapReturnPlan(declaration)))
 					continue;
 
 				CurrentUnit = unit;
@@ -673,6 +791,147 @@ public sealed partial class BindingContext
 					new HirOrigin(readyFile.FilePath, declaration.Span), HirUnavailableBodyKind.Unrepresented, []);
 			}
 		}
+	}
+
+	/// <summary>
+	/// Projects independently checked MIR return dispositions to the
+	/// exact declaration identities still consumed by LLVM. Terminal
+	/// alternatives retain their original branch identities. A missing or
+	/// invalid projection cannot authorize the selected transfer in LLVM.
+	/// The result is local to this emission, not a reusable body cache.
+	/// </summary>
+	public IReadOnlyDictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>> PrepareVerifiedHeapReturnPlans()
+	{
+		var result = new Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>>(ReferenceEqualityComparer.Instance);
+		var candidates = GetPublishedFunctionDeclarations().Where(declaration =>
+			GetDirectHeapReturnPlan(declaration) is not null).ToArray();
+		if (Diagnostics.HasErrors || candidates.Length == 0)
+			return result;
+
+		var effects = MirCallEffects.Analyze(this);
+		var verified = new Dictionary<IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>>(ReferenceEqualityComparer.Instance);
+		foreach (var declaration in candidates)
+		{
+			var plan = GetDirectHeapReturnPlan(declaration)!;
+			var publication = _hirBodies[declaration];
+			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects) is MirLoweredBody lowered
+				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan) is { } projection)
+				verified.Add(plan, projection);
+		}
+
+		// Post-binding lowering preserves the original plan and syntax
+		// identities under the new callable container.
+		foreach (var (declaration, plan) in DirectHeapReturnPlans)
+		{
+			if (verified.TryGetValue(plan, out var projection))
+				result.Add(declaration, projection);
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// The fully verified graph supplies the selected reservations.
+	/// Source maps only recover exact syntax identities; no name, span
+	/// or return order is used to reconstruct a semantic disposition.
+	/// </summary>
+	private static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? ProjectVerifiedHeapReturns(
+		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? source = null)
+	{
+		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
+			return null;
+
+		var arms = new Dictionary<ReturnStatementSyntax, Dictionary<ScalarHirBuilder.HeapReturnArm, IReadOnlyList<VariableDeclarationSyntax>>>(ReferenceEqualityComparer.Instance);
+		var replays = new Dictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>?>(ReferenceEqualityComparer.Instance);
+		foreach (var returned in graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>())
+		{
+			if (!returned.HasExactBackingSelection || returned.SourceReturn is not { } site
+				|| !publication.HeapReturnSites.TryGetValue(site, out var identity))
+				return null;
+
+			if (replays.TryGetValue(identity.Syntax, out var replay))
+			{
+				if ((replay is null) != (identity.PredecessorStatements is null)
+					|| replay is not null && !replay.SequenceEqual(identity.PredecessorStatements!, ReferenceEqualityComparer.Instance))
+					return null;
+			}
+			else
+			{
+				replays.Add(identity.Syntax, identity.PredecessorStatements);
+			}
+
+			var owners = new List<VariableDeclarationSyntax>();
+			foreach (var reservation in returned.TransferredBackings)
+			{
+				if (graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal] is not MirHeapReserve owner
+					|| !publication.HeapOwners.TryGetValue(owner.Local, out var declaration))
+					return null;
+
+				owners.Add(declaration);
+			}
+
+			if (source is not null)
+			{
+				if (!source.TryGetValue(identity.Syntax, out var claim))
+					return null;
+
+				var expected = identity.Arm switch
+				{
+					ScalarHirBuilder.HeapReturnArm.Single when claim.ElseBackings is null => claim.Backings,
+					ScalarHirBuilder.HeapReturnArm.Then when claim.ElseBackings is not null => claim.Backings,
+					ScalarHirBuilder.HeapReturnArm.Else => claim.ElseBackings,
+					_ => null
+				};
+				if (expected is null || !owners.SequenceEqual(expected, ReferenceEqualityComparer.Instance)
+					|| claim.SplitPredecessor != (identity.PredecessorStatements is not null)
+					|| claim.SplitPredecessor && !claim.PredecessorStatements.SequenceEqual(identity.PredecessorStatements!, ReferenceEqualityComparer.Instance))
+					return null;
+			}
+
+			if (!arms.TryGetValue(identity.Syntax, out var alternatives))
+			{
+				alternatives = [];
+				arms.Add(identity.Syntax, alternatives);
+			}
+
+			if (!alternatives.TryAdd(identity.Arm, owners.AsReadOnly()))
+				return null;
+		}
+
+		if (arms.Count == 0 || source is not null && arms.Count != source.Count
+			|| arms.Values.Sum(alternatives => alternatives.Count) != publication.HeapReturnSites.Count)
+			return null;
+
+		var result = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
+		foreach (var (syntax, alternatives) in arms)
+		{
+			var claim = source?.GetValueOrDefault(syntax);
+			var replay = replays[syntax];
+			if (alternatives.Count == 1 && alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Single, out var single))
+			{
+				if (claim?.ElseBackings is not null || replay is not null)
+					return null;
+
+				result.Add(syntax, new HeapReturnSelection(single));
+				continue;
+			}
+
+			if (alternatives.Count != 2 || !alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Then, out var then)
+				|| !alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Else, out var otherwise)
+				|| replay is null && syntax.Expression is not TernaryExpressionSyntax
+				|| replay is not null && syntax.Expression is not IdentifierExpressionSyntax)
+				return null;
+
+			// The replay shape is carried by the HIR source identities.
+			// Only the verified reservations determine either owner set.
+			result.Add(syntax, new HeapReturnSelection(then, otherwise)
+			{
+				SplitPredecessor = replay is not null,
+				PredecessorStatements = replay ?? []
+			});
+		}
+
+		return result.ToImmutable();
 	}
 
 	/// <summary>

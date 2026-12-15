@@ -488,9 +488,10 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Bounded source compatibility plans identify the exact allocation
-	/// declaration transferred by each admitted direct heap return.
-	/// Missing plans do not authorize changing the legacy escape behavior.
+	/// Verified MIR selections identify the exact allocation declaration
+	/// transferred by each admitted direct heap return. LLVM must reverify
+	/// the published body before using its selection. Missing plans do not
+	/// authorize changing the legacy escape behavior of unrepresented forms.
 	/// </summary>
 	internal Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>> DirectHeapReturnPlans { get; } = new(ReferenceEqualityComparer.Instance);
 

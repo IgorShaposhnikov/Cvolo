@@ -1,0 +1,85 @@
+/// <summary>
+/// Feature: MIR infers active tagged backing and independent aggregate
+/// returns without a source transfer selection.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Holder
+{
+	ref Point Value;
+}
+
+union Selection
+{
+	Holder Found;
+	void Missing;
+}
+
+struct Number
+{
+	int Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound Selection Build(bool choose, long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref selectedAlias = ref selected;
+	if (choose)
+	{
+		return Selection { Found: Holder { Value: selectedAlias } };
+	}
+
+	return Selection { Missing: void };
+}
+
+unbound Number BuildScalar(long marker)
+{
+	var Resource unrelated = heap Resource { Id: 70 };
+	return Number { Value: 7 };
+}
+
+unbound Number Opaque(long marker)
+{
+	var Resource unrelated = heap Resource { Id: 70 };
+	Console.WriteLine(unrelated.Id);
+	return Number { Value: 7 };
+}
+
+int main()
+{
+	long marker = 0;
+	var some = Build(true, marker);
+	if (some is Found value)
+	{
+		Console.WriteLine(value.Value.X);
+	}
+
+	var none = Build(false, marker);
+	if (none is Missing)
+	{
+		Console.WriteLine(0);
+	}
+
+	var number = BuildScalar(marker);
+	Console.WriteLine(number.Value);
+	return 0;
+}
