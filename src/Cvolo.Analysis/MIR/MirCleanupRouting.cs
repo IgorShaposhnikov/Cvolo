@@ -14,12 +14,33 @@ internal sealed class MirCleanupRouting
 {
 	private readonly Dictionary<MirBlockId, (MirBlockId Invocation, TypeIdentity Type, HirOrigin Origin)> _continuationValues;
 	private readonly Dictionary<HirRegionId, MirDeferRegister> _registrations;
+	private readonly Dictionary<HirRegionId, (MirBlockId Block, int Ordinal)> _detachedActivations;
 
 	private MirCleanupRouting(Dictionary<MirBlockId, (MirBlockId Invocation, TypeIdentity Type, HirOrigin Origin)> continuationValues,
-		Dictionary<HirRegionId, MirDeferRegister> registrations)
+		Dictionary<HirRegionId, MirDeferRegister> registrations, Dictionary<HirRegionId, (MirBlockId Block, int Ordinal)> detachedActivations)
 	{
 		_continuationValues = continuationValues;
 		_registrations = registrations;
+		_detachedActivations = detachedActivations;
+	}
+
+	/// <summary>
+	/// For a detached action, outer storage must already exist at its
+	/// actual registration or finally activation. This is a lexical
+	/// availability check, not a synthetic executable predecessor.
+	/// </summary>
+	internal bool TryGetDetachedActivation(ImmutableArray<HirRegionId> scopePath, HirRegionId declaration,
+		out (MirBlockId Block, int Ordinal) activation)
+	{
+		var declarationIndex = scopePath.IndexOf(declaration);
+		for (var index = 0; index < declarationIndex; index++)
+		{
+			if (_detachedActivations.TryGetValue(scopePath[index], out activation))
+				return true;
+		}
+
+		activation = default;
+		return false;
 	}
 
 	internal bool IsContinuationValue(MirBlockId block, int ordinal, MirCleanupValue value)
@@ -173,7 +194,7 @@ internal sealed class MirCleanupRouting
 					break;
 
 				case MirResumeCleanup resume:
-					if (!actions.ContainsKey(resume.Action) || resume.Action != block.Scope || resume.Routes.IsDefaultOrEmpty
+					if (!actions.ContainsKey(resume.Action) || resume.Action != block.Scope || resume.Routes.IsDefault
 						|| !resumes.TryAdd(resume.Action, (block.Id, resume)))
 						return null;
 
@@ -207,7 +228,7 @@ internal sealed class MirCleanupRouting
 			}
 		}
 
-		if (resumes.Count != actions.Count || registrations.Count != actions.Values.Count(action => action.Registration.HasValue)
+		if (registrations.Count != actions.Values.Count(action => action.Registration.HasValue)
 			|| finallyActivations.Count != actions.Values.Count(action => action.Registration is null))
 			return null;
 
@@ -256,7 +277,61 @@ internal sealed class MirCleanupRouting
 		var continuations = new HashSet<MirBlockId>();
 		foreach (var action in actions.Values)
 		{
-			var (resumeBlock, resume) = resumes[action.Scope];
+			var entries = invocations.Where(pair => pair.Value.Action == action.Scope).ToArray();
+			if (entries.Length == 0)
+			{
+				if (flow.IsReachable(action.Entry) || flow.Predecessors(action.Entry).Count != 0
+					|| resumes.TryGetValue(action.Scope, out var dormant) && !dormant.Resume.Routes.IsEmpty)
+					return null;
+
+				continue;
+			}
+
+			// Every edge leaving an action scope was checked above. Without
+			// a resume, an invocation can only remain in the action or abort;
+			// neither outcome may manufacture a continuation.
+			if (!resumes.TryGetValue(action.Scope, out var completion))
+			{
+				foreach (var (invocation, enter) in entries)
+				{
+					if (!routed.Add(invocation)
+						|| !action.IsCounted && !action.IsStacked && registrations.TryGetValue(action.Scope, out var registration) && !flow.Dominates(registration.Block, invocation)
+						|| finallyActivations.TryGetValue(action.Scope, out var activation) && !flow.Dominates(activation, invocation))
+						return null;
+
+					if (!action.IsCounted && !action.IsStacked)
+						continue;
+
+					if (flow.Predecessors(invocation) is not { Count: 1 } incoming)
+						return null;
+
+					var check = body.Blocks[incoming[0].Ordinal];
+					var empty = check.Terminator switch
+					{
+						MirDeferPending pending when action.IsCounted && pending.Action == action.Scope && pending.Pending.Target == invocation => pending.Empty,
+						MirDeferDispatch dispatch when action.IsStacked && dispatch.Arms.Any(arm => arm.Action == action.Scope && arm.Edge.Target == invocation) => dispatch.Empty,
+						_ => null
+					};
+					if (empty is null)
+						return null;
+
+					if (enter.Staged is { } staged)
+					{
+						if (staged != new MirValueId(check.Id, 0) || check.Instructions.Length != 1
+							|| check.Instructions[0] is not MirBlockParameter || !empty.Arguments.SequenceEqual(new[] { staged }))
+							return null;
+					}
+					else if (!check.Instructions.IsEmpty || !empty.Arguments.IsEmpty)
+						return null;
+				}
+
+				continue;
+			}
+
+			var (resumeBlock, resume) = completion;
+			if (resume.Routes.IsEmpty)
+				return null;
+
 			foreach (var route in resume.Routes)
 			{
 				var target = route.Continuation.Target;
@@ -324,7 +399,24 @@ internal sealed class MirCleanupRouting
 		if (routed.Count != invocations.Count)
 			return null;
 
-		return new MirCleanupRouting(continuationValues, registrations.ToDictionary(pair => pair.Key, pair => pair.Value.Register));
+		var detachedActivations = new Dictionary<HirRegionId, (MirBlockId Block, int Ordinal)>();
+		foreach (var action in actions.Values)
+		{
+			if (flow.IsReachable(action.Entry) || flow.Predecessors(action.Entry).Count != 0)
+				continue;
+
+			if (registrations.TryGetValue(action.Scope, out var registration))
+			{
+				var ordinal = body.Blocks[registration.Block.Ordinal].Instructions.IndexOf(registration.Register);
+				detachedActivations.Add(action.Scope, (registration.Block, ordinal));
+			}
+			else if (finallyActivations.TryGetValue(action.Scope, out var activation))
+			{
+				detachedActivations.Add(action.Scope, (activation, 0));
+			}
+		}
+
+		return new MirCleanupRouting(continuationValues, registrations.ToDictionary(pair => pair.Key, pair => pair.Value.Register), detachedActivations);
 
 		bool IsBlock(MirBlockId id)
 		{

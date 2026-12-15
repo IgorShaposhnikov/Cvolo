@@ -86,6 +86,24 @@ public sealed class DeferTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A loop initializer inside a defer is action-local. Only the
+	/// external offset is captured at registration, before it changes.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DeferForInitializerIsNotCaptured(string optimization)
+	{
+		const string name = "BoundLocalForDefer";
+		var file = $"Defer/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("7\n8\n9", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The actual captured values survive their child scopes and are
 	/// consumed in reverse registration order, not reverse site order.
 	/// </summary>

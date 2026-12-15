@@ -32,8 +32,9 @@ internal sealed record MirDropStep(MirDropStepKind Kind, TypeIdentity Type, int 
 /// Elaborates the frozen shape contracts without querying semantic symbols.
 /// Availability guards precede projection/tag access, and pending destruction
 /// brackets actual selected calls. A custom destructor with owned children
-/// retains an explicit D01a authority obligation; this is not permission to
-/// add an extra child drop to the current executable path.
+/// retains a D01a authority obligation for each owned direct child, tied
+/// to the selected invocation and declaration ordinal. The obligation
+/// is not proof of a completed child drop or permission to emit one.
 /// </summary>
 internal static class MirDropRecipes
 {
@@ -64,9 +65,14 @@ internal static class MirDropRecipes
 				case HirStructShape structure:
 					if (structure.Destructor is { } destructor)
 					{
-						Add(MirDropStepKind.InvokeDestructor, type, guard, steps, callable: destructor);
-						if (structure.Fields.Any(field => Owned(field.Type)))
-							Add(MirDropStepKind.RequiresChildAuthority, type, guard, steps);
+						var invocation = Add(MirDropStepKind.InvokeDestructor, type, guard, steps, callable: destructor);
+						for (var index = 0; index < structure.Fields.Length; index++)
+						{
+							var field = structure.Fields[index];
+							if (Owned(field.Type))
+								Add(MirDropStepKind.RequiresChildAuthority, field.Type, invocation, steps, slot: index, callable: destructor);
+						}
+
 						break;
 					}
 

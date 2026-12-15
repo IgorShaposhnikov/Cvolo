@@ -442,12 +442,19 @@ public sealed class MirScalarControlTests : CompilerTestBase
 	[InlineData("Direct", 1, 0)]
 	[InlineData("BothBranches", 2, 0)]
 	[InlineData("LoopExit", 1, 1)]
+	[InlineData("DeadDefer", 1, 0)]
+	[InlineData("LabeledReturn", 1, 0)]
+	[InlineData("LabeledBreak", 1, 0)]
+	[InlineData("SwitchReturn", 2, 0)]
+	[InlineData("SwitchBreak", 2, 0)]
 	public void UnreachableSuffixDoesNotManufactureStorage(string name, int returns, int calls)
 	{
 		var (hir, graph) = Lower("DefiniteAssignment/BoundUnreachableSuffix.cvl", name);
 		Assert.Equal(name == "LoopExit" ? 1 : 0, hir.Locals.Count(local => !local.IsParameter));
 		Assert.Equal(returns, graph.Blocks.Count(block => block.Terminator is MirReturn));
 		Assert.Equal(calls, graph.Blocks.SelectMany(block => block.Instructions).OfType<MirInvoke>().Count());
+		Assert.Empty(hir.Operations.OfType<HirDefer>());
+		Assert.Empty(graph.CleanupActions);
 		Assert.Equal(hir.Operations.OfType<HirDeclaration>().Count(),
 			graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStorageBegin>().Count());
 	}

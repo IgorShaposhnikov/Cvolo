@@ -1,0 +1,40 @@
+/// <summary>
+/// Feature: A selected custom destructor has distinct authority
+/// obligations for its two resource-bearing fields.
+/// </summary>
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		val observed = Id;
+	}
+}
+
+struct Parent
+{
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+	}
+}
+
+void Calculate()
+{
+	Parent owner = Parent { First = Child { Id = 1 }, Second = Child { Id = 2 } };
+}
+
+int main()
+{
+	Calculate();
+	return 0;
+}

@@ -3,6 +3,7 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.MIR;
@@ -1349,7 +1350,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.Equal(source.Type, Assert.IsType<MirBlockParameter>(graph.Blocks[successEdge.Target.Ordinal].Instructions[0]).Type);
 
 		var invalid = failure with { Instructions = failure.Instructions.SetItem(failure.Instructions.IndexOf(discarded),
-			new MirIntegerConstant(discarded.Origin, Cvolo.Analysis.Symbols.Base.TypeSymbol.Int.Identity, 0)) };
+			new MirIntegerConstant(discarded.Origin, TypeSymbol.Int.Identity, 0)) };
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(failure.Id.Ordinal, invalid) }));
 	}
 
@@ -1821,6 +1822,252 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.Equal(catcher.Type, value.Type);
 		Assert.Contains(hir.Root.Id, result.ExitedScopes);
 		Assert.Contains(graph.ExitCleanup[new MirExitSite(returned.Id, null)], action => action.Local == declaration.Local);
+	}
+
+	/// <summary>
+	/// Direct paths preserve the selected field and parent identities,
+	/// independently of the physical layout and address-producing operation.
+	/// </summary>
+	[Fact]
+	public void DirectPlaceRelationsUseLogicalFieldPaths()
+	{
+		var (_, graph) = Lower("BoundOwnedReplacement", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var move = Assert.Single(block.Instructions.OfType<MirStageMove>());
+		var replacement = Assert.Single(block.Instructions.OfType<MirBeginReplacement>(), item => item.Cleanup == DestinationCleanupPlan.WholeLive);
+		var source = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, move.Source));
+		var destination = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, replacement.Destination));
+		var address = Assert.IsType<MirFieldAddress>(Place(graph, move.Source));
+		var parent = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, address.Receiver));
+
+		Assert.Equal(source.Local, destination.Local);
+		Assert.Equal(MirProjectionKind.Field, Assert.Single(source.Projections).Kind);
+		Assert.Equal(address.FieldOrdinal, Assert.Single(source.Projections).Ordinal);
+		Assert.Equal(MirLogicalRelation.Disjoint, source.Relate(destination));
+		Assert.Equal(MirLogicalRelation.Identical, source.Relate(source));
+		Assert.Equal(MirLogicalRelation.Contains, parent.Relate(source));
+		Assert.Equal(MirLogicalRelation.ContainedBy, source.Relate(parent));
+		Assert.Equal(MirLogicalRelation.Unknown, source.Relate(source with { Revision = new MirGraphRevision() }));
+		Assert.Null(MirDirectPlace.Resolve(graph, new MirPlaceId(new MirBlockId(new MirGraphRevision(), move.Source.Block.Ordinal), move.Source.Ordinal)));
+	}
+
+	/// <summary>
+	/// Fixed indices compare by logical slot while an uncertain index
+	/// retains its actual evaluated operand, even after the source is written.
+	/// </summary>
+	[Theory]
+	[InlineData("Calculate", "Unknown")]
+	[InlineData("KnownDistinct", "Disjoint")]
+	[InlineData("ReadOnly", "Identical")]
+	public void DirectPlaceRelationsRetainCapturedIndices(string name, string relation)
+	{
+		var expected = Enum.Parse<MirLogicalRelation>(relation);
+		var (_, graph) = Lower("CapturedIndexLoans", name);
+		var borrows = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirBorrow>()
+			.Where(borrow => borrow.CapturesIndex).ToArray();
+		Assert.Equal(2, borrows.Length);
+		var first = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, borrows[0].Place));
+		var second = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, borrows[1].Place));
+		Assert.Equal(expected, first.Relate(second));
+
+		if (expected == MirLogicalRelation.Unknown)
+		{
+			var firstProjection = Assert.Single(first.Projections);
+			var secondProjection = Assert.Single(second.Projections);
+			Assert.Equal(MirProjectionKind.DynamicIndex, firstProjection.Kind);
+			Assert.Equal(MirProjectionKind.DynamicIndex, secondProjection.Kind);
+			Assert.Equal(Assert.IsType<MirIndexAddress>(Place(graph, borrows[0].Place)).Index, firstProjection.Index);
+			Assert.Equal(Assert.IsType<MirIndexAddress>(Place(graph, borrows[1].Place)).Index, secondProjection.Index);
+			Assert.NotEqual(firstProjection.Index, secondProjection.Index);
+		}
+	}
+
+	/// <summary>
+	/// Sparse weak updates agree with independent enumeration of all
+	/// possible selected indices, without losing unaffected must facts.
+	/// </summary>
+	[Fact]
+	public void WeakArrayUpdatesMatchFiniteConcreteAlternatives()
+	{
+		var states = Enum.GetValues<MirArrayStateFlow.Availability>();
+		foreach (var first in states)
+		{
+			foreach (var second in states)
+			{
+				foreach (var installed in states)
+				{
+					var mask = MirArrayStateFlow.Mask.Unknown.Set(0, first).Set(1, second);
+					var weak = mask.WeakSet(installed);
+					var alternatives = new[] { mask.Set(0, installed), mask.Set(1, installed) };
+					for (var slot = 0; slot < 2; slot++)
+					{
+						var possible = alternatives.Select(alternative => alternative.At(slot)).Distinct().ToArray();
+						Assert.Equal(possible.Length == 1 ? possible[0] : MirArrayStateFlow.Availability.Unknown, weak.At(slot));
+					}
+				}
+			}
+		}
+
+		Assert.True(MirArrayStateFlow.Mask.Live.WeakSet(MirArrayStateFlow.Availability.Live).Equivalent(MirArrayStateFlow.Mask.Live));
+		Assert.True(MirArrayStateFlow.Mask.Moved.WeakSet(MirArrayStateFlow.Availability.Live).RootMoved);
+	}
+
+	/// <summary>
+	/// A consumed tagged owner cannot be inspected using its old temporary
+	/// identity, even when the tag operation is independently well typed.
+	/// </summary>
+	[Fact]
+	public void RejectsTagUseAfterOwnerInstallation()
+	{
+		var (_, graph) = Lower("BoundOwnedTagged", "CalculateUnion");
+		var block = Assert.Single(graph.Blocks);
+		var initial = Assert.Single(block.Instructions.OfType<MirInitialize>());
+		var value = Assert.IsType<MirTaggedValue>(Value(graph, initial.Value));
+		var test = new MirVariantTest(value.Origin, initial.Value, value.VariantOrdinal);
+		var altered = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Instructions = block.Instructions.Add(test) }) };
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
+		Assert.False(MirCleanupActivationVerifier.TryAnalyze(altered, scopes, out _));
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(altered, out _));
+	}
+
+	/// <summary>
+	/// A whole struct or destructor-bearing owner moved on one incoming
+	/// path cannot be consumed again as a definitely available root.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundOwnedTransfer", 0)]
+	[InlineData("BoundNestedOwnerStateTransfer", 0)]
+	[InlineData("BoundNestedOwnerStateTransfer", 1)]
+	public void RejectsConditionallyMovedRoot(string file, int moveIndex)
+	{
+		var (_, graph) = Lower(file, "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var move = block.Instructions.OfType<MirStageMove>().ElementAt(moveIndex);
+		var place = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, move.Source));
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		var initial = MirArrayStateFlow.Snapshot.Empty;
+		var conditional = MirArrayStateFlow.Mask.Moved.Join(MirArrayStateFlow.Mask.Live);
+		Assert.True(conditional.RootMayBeMoved);
+		Assert.False(conditional.RootMoved);
+		var state = initial with { Locals = initial.Locals.Add(place.Local, conditional) };
+		Assert.False(flow.Apply(block, block.Instructions.IndexOf(move), [], ref state, true));
+	}
+
+	/// <summary>
+	/// A known live tagged payload cannot be discarded by forging a
+	/// no-cleanup replacement. The existing valid tag-aware transaction
+	/// remains unchanged, including transitions to empty variants.
+	/// </summary>
+	[Theory]
+	[InlineData("CalculateUnion")]
+	[InlineData("CalculateOption")]
+	[InlineData("CalculateResult")]
+	public void RejectsMissingActivePayloadCleanup(string name)
+	{
+		var (_, graph) = Lower("BoundOwnedTagged", name);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirBeginReplacement>().Any());
+		var begin = block.Instructions.OfType<MirBeginReplacement>().First();
+		var altered = begin with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(begin), altered) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }, out _));
+	}
+
+	/// <summary>
+	/// A fixed-slot installation without cleanup is valid only when the
+	/// old slot is not proved live. A dynamic slot cannot omit cleanup
+	/// when all possible destinations are live.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundConditionalOwnedArray", true)]
+	[InlineData("BoundConditionalOwnedArray", false)]
+	[InlineData("BoundDynamicOwnedArray", true)]
+	[InlineData("BoundDynamicOwnedArray", false)]
+	public void ArrayReplacementChecksKnownOldSlot(string file, bool live)
+	{
+		var (_, graph) = Lower(file, "Calculate");
+		var block = graph.Blocks.First(candidate => candidate.Instructions.OfType<MirBeginReplacement>().Any());
+		var begin = block.Instructions.OfType<MirBeginReplacement>().First();
+		var place = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, begin.Destination));
+		var altered = begin with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+		var ordinal = block.Instructions.IndexOf(begin);
+		block = block with { Instructions = block.Instructions.SetItem(ordinal, altered) };
+		graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) };
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		var initial = MirArrayStateFlow.Snapshot.Empty;
+		var state = initial with { Locals = initial.Locals.Add(place.Local, live ? MirArrayStateFlow.Mask.Live : MirArrayStateFlow.Mask.Unavailable) };
+		Assert.Equal(!live, flow.Apply(block, ordinal, [], ref state, true));
+	}
+
+	/// <summary>
+	/// A user destructor with multiple owned fields retains distinct
+	/// unresolved child responsibilities, rather than pretending its
+	/// invocation discharged every child or adding duplicate drops.
+	/// </summary>
+	[Fact]
+	public void CustomDestructorRetainsExactChildAuthorityObligations()
+	{
+		var (_, graph) = Lower("BoundDestructorChildAuthority", "Calculate");
+		var outer = Assert.Single(graph.Locals).Type;
+		var shape = Assert.IsType<HirStructShape>(graph.StorageShapes[outer]);
+		var destructor = shape.Destructor;
+		Assert.NotNull(destructor);
+		var recipes = graph.DropRecipes;
+		var recipe = recipes[outer];
+		var call = Assert.Single(recipe, step => step.Kind == MirDropStepKind.InvokeDestructor);
+		Assert.Equal(outer, call.Type);
+		Assert.Equal(destructor, call.Callable);
+		var children = recipe.Where(step => step.Kind == MirDropStepKind.RequiresChildAuthority).ToArray();
+		Assert.Equal(new int?[] { 0, 1 }, children.Select(step => step.Slot));
+		Assert.Equal(shape.Fields.Select(field => field.Type), children.Select(step => step.Type));
+		Assert.All(children, child =>
+		{
+			Assert.Equal(recipe.IndexOf(call), child.Parent);
+			Assert.Equal(destructor, child.Callable);
+		});
+		Assert.DoesNotContain(recipe, step => step.Kind == MirDropStepKind.SelectField);
+
+		Assert.True(MirDropRecipes.Matches(graph));
+		var missing = recipe.RemoveAt(recipe.IndexOf(children[0]));
+		Assert.False(MirDropRecipes.Matches(graph with { DropRecipes = recipes.SetItem(outer, missing) }));
+		var substituted = recipe.SetItem(recipe.IndexOf(children[0]), children[0] with { Slot = children[1].Slot });
+		Assert.False(MirDropRecipes.Matches(graph with { DropRecipes = recipes.SetItem(outer, substituted) }));
+	}
+
+	/// <summary>
+	/// The activation analysis itself refuses an incomplete or reordered
+	/// transaction without relying on the earlier structural verifier.
+	/// </summary>
+	[Theory]
+	[InlineData("publish-before-install")]
+	[InlineData("missing-publish")]
+	[InlineData("duplicate-destroy")]
+	[InlineData("ordinary-access")]
+	[InlineData("wrong-target")]
+	public void ActivationRejectsInvalidReplacementPhase(string fault)
+	{
+		var (_, graph) = Lower("BoundOwnedTransfer", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var begin = Assert.Single(block.Instructions.OfType<MirBeginReplacement>());
+		var index = block.Instructions.IndexOf(begin);
+		var destroy = Assert.IsType<MirDestroyOld>(block.Instructions[index + 1]);
+		var install = Assert.IsType<MirInstallReplacement>(block.Instructions[index + 2]);
+		var publish = Assert.IsType<MirPublishReplacement>(block.Instructions[index + 3]);
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
+
+		var instructions = fault switch
+		{
+			"publish-before-install" => block.Instructions.SetItem(index + 2, publish).SetItem(index + 3, install),
+			"missing-publish" => block.Instructions.SetItem(index + 3, new MirIntegerConstant(publish.Origin, TypeSymbol.Int.Identity, 0)),
+			"duplicate-destroy" => block.Instructions.SetItem(index + 2, destroy),
+			"ordinary-access" => block.Instructions.SetItem(index + 2, new MirRead(begin.Origin, TypeSymbol.Int.Identity, begin.Destination)),
+			"wrong-target" => block.Instructions.SetItem(index + 3, publish with { Destination = new MirPlaceId(block.Id, index) }),
+			_ => throw new ArgumentOutOfRangeException(nameof(fault))
+		};
+		graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Instructions = instructions }) };
+		Assert.False(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)

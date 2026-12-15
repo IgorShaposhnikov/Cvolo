@@ -570,8 +570,9 @@ internal sealed record HirCatchRegion(HirCatchPattern Pattern, HirLocalId? Bindi
 /// <summary>
 /// Structured Result dispatch, not exception unwinding. The body stops on
 /// the first checked Err; catches run in source order and an unmatched value
-/// exits the try. Finally is a cleanup region on every exit, to be elaborated
-/// by MIR using the same cleanup machinery as defer.
+/// exits the try. ErrorAlternatives names only errors that can reach
+/// dispatch after the success region's exit actions. Finally is a cleanup
+/// region on every exit, elaborated using the same machinery as defer.
 /// </summary>
 /// <summary>
 /// The control scope encloses the success region, dispatch, handlers and

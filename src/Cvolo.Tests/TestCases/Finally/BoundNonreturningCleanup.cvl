@@ -1,0 +1,450 @@
+/// <summary>
+/// Feature: Nonreturning cleanup retains the actual loop and staged
+/// invocation without a normal continuation. Empty targeted drains return.
+/// </summary>
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+global var int trace = 0;
+
+void Record()
+{
+	trace = 1;
+}
+
+Result<int, Failure> Read(int input)
+{
+	if (input < 0)
+	{
+		return Result<int, Failure> { Err: Failure.Failed };
+	}
+
+	return Result<int, Failure> { Ok: input };
+}
+
+int EndlessDefer()
+{
+	defer
+	{
+		while (true)
+		{
+			Record();
+		}
+	}
+
+	return 7;
+}
+
+void EndlessFinally(int input)
+{
+	try
+	{
+		_ = Read(input);
+	}
+	catch (Failure)
+	{
+		Record();
+	}
+	finally
+	{
+		while (true)
+		{
+			Record();
+		}
+	}
+}
+
+int ConditionalEndlessDefer(bool enabled)
+{
+	outer:
+	{
+		if (enabled)
+		{
+			defer outer
+			{
+				while (true)
+				{
+					Record();
+				}
+			}
+		}
+
+		return 9;
+	}
+}
+
+void RecordDigit(int digit)
+{
+	trace = digit;
+}
+
+void DormantBehindEndlessDefer()
+{
+	defer
+	{
+		int digit = 3;
+		RecordDigit(digit);
+	}
+
+	defer
+	{
+		while (true)
+		{
+			Record();
+		}
+	}
+
+	return;
+}
+
+void DormantInEndlessLoop()
+{
+	defer
+	{
+		int digit = 4;
+		RecordDigit(digit);
+	}
+
+	while (true)
+	{
+		Record();
+	}
+}
+
+void DormantFinally(int input)
+{
+	var int digit = 4;
+	try
+	{
+		_ = Read(input);
+		while (true)
+		{
+			Record();
+		}
+	}
+	catch (Failure)
+	{
+		while (true)
+		{
+			Record();
+		}
+	}
+	finally
+	{
+		RecordDigit(digit);
+	}
+}
+
+void BlockedCheckedError(int input)
+{
+	try
+	{
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		_ = Read(input);
+	}
+	catch (Failure)
+	{
+		RecordDigit(9);
+	}
+}
+
+void EarlierCheckedError(int input)
+{
+	try
+	{
+		_ = Read(input);
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		_ = Read(input);
+	}
+	catch (Failure)
+	{
+		RecordDigit(3);
+	}
+}
+
+void EndlessFinallyWithSuffix(int input)
+{
+	try
+	{
+		_ = Read(input);
+	}
+	catch (Failure)
+	{
+		RecordDigit(3);
+	}
+	finally
+	{
+		while (true)
+		{
+			Record();
+		}
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void EndlessBlockExit()
+{
+	{
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		RecordDigit(1);
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void EndlessConditionalExit(bool enabled)
+{
+	if (enabled)
+	{
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+	}
+	else
+	{
+		while (true)
+		{
+			Record();
+		}
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void EndlessForCleanup()
+{
+	{
+		defer
+		{
+			for (var int index = 0; true; index++)
+			{
+				RecordDigit(index);
+			}
+		}
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void BlockedLabeledBreak()
+{
+	outer:
+	{
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		break outer;
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void BlockedLoopBreak()
+{
+	while (true)
+	{
+		{
+			defer
+			{
+				while (true)
+				{
+					Record();
+				}
+			}
+
+			break;
+		}
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void BlockedForBreak()
+{
+	for (var int index = 0; true; index++)
+	{
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		break;
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void BlockedSwitchBreak(Failure failure)
+{
+	switch (failure)
+	{
+		case Failed:
+			defer
+			{
+				while (true)
+				{
+					Record();
+				}
+			}
+
+			break;
+		default:
+			while (true)
+			{
+				Record();
+			}
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void DirectTargetedBreak()
+{
+	outer:
+	{
+		defer outer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		break outer;
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void EarlierLoopBreak(bool stop)
+{
+	while (true)
+	{
+		if (stop)
+		{
+			break;
+		}
+
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		break;
+	}
+
+	RecordDigit(3);
+}
+
+void BlockedContinue(bool run)
+{
+	while (run)
+	{
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		continue;
+	}
+
+	RecordDigit(3);
+}
+
+void CountedContinue(bool run, bool enabled)
+{
+	iteration: while (run)
+	{
+		if (enabled)
+		{
+			defer iteration
+			{
+				while (true)
+				{
+					Record();
+				}
+			}
+		}
+
+		continue iteration;
+	}
+
+	RecordDigit(3);
+}
+
+void StackedNonreturningExit(bool enabled)
+{
+	outer:
+	{
+		defer RecordDigit(1);
+		if (enabled)
+		{
+			defer outer
+			{
+				while (true)
+				{
+					Record();
+				}
+			}
+		}
+	}
+
+	RecordDigit(3);
+}
+
+int main()
+{
+	return 0;
+}

@@ -1,0 +1,170 @@
+using Cvolo.Analysis.HIR;
+
+namespace Cvolo.Analysis.MIR;
+
+/// <summary>
+/// Evaluated value uses in the closed MIR operation set. Address operands
+/// retain their evaluated pointer, reference and index dependencies until
+/// the address is used. Lexical storage and transitive handle retention
+/// are separate flow domains, not guessed from SSA value liveness.
+/// </summary>
+internal static class MirOperandUses
+{
+	internal static IEnumerable<MirValueId> Values(MirBody body, MirInstruction instruction)
+	{
+		return instruction switch
+		{
+			MirDeferRegister register => register.Snapshots.Select(snapshot => snapshot.Value),
+			MirEnumUnary unary => [unary.Operand],
+			MirEnumBinary binary => [binary.Left, binary.Right],
+			MirEnumTest test => [test.Operand],
+			MirResultValue { Payload: { } payload } => [payload],
+			MirResultPayload payload => [payload.Result],
+			MirStringView view => AddressDependencies(body, view.Storage),
+			MirStringComparison comparison => [comparison.Left, comparison.Right],
+			MirRawAddress address => AddressDependencies(body, address.Place),
+			MirRawCast cast => [cast.Operand],
+			MirRawBinary binary => [binary.Left, binary.Right],
+			MirRawDereference dereference => [dereference.Pointer],
+			MirRawIndex index => [index.Pointer, index.Index],
+			MirRawUnionAddress address => AddressDependencies(body, address.Receiver),
+			MirRawUnionValue value => [value.Value],
+			MirNativeInvoke invoke => invoke.Arguments,
+			MirBoundMethodDelegate method => [method.Receiver],
+			MirLambda lambda => lambda.Captures,
+			MirDelegateInvoke invoke => invoke.Arguments.Prepend(invoke.Callable),
+			MirIntrinsic intrinsic => intrinsic.Arguments,
+			MirFormatPart part => [part.Value],
+			MirInlineAsm assembly => assembly.Operands.Where(operand => operand.Input.HasValue).Select(operand => operand.Input!.Value),
+			MirIntegerConvert convert => [convert.Operand],
+			MirFloatingConvert convert => [convert.Operand],
+			MirScalarUnary unary => [unary.Operand],
+			MirScalarBinary binary => [binary.Left, binary.Right],
+			MirOptionPayload payload => [payload.Option],
+			MirVariantTest test => [test.Operand],
+			MirPatternPayload pattern => [pattern.Subject],
+			MirValueField field => [field.Receiver],
+			MirOptionalInvoke invoke => invoke.Arguments.Prepend(invoke.Receiver),
+			MirIteratorInvoke invoke => AddressDependencies(body, invoke.Receiver),
+			MirInvoke invoke => invoke.Receiver is { } receiver ? invoke.Arguments.Concat(AddressDependencies(body, receiver)) : invoke.Arguments,
+			MirConstruct construct => construct.Arguments.Concat(AddressDependencies(body, construct.Destination)),
+			MirBeginConstructorReplacement begin => begin.Arguments.Concat(AddressDependencies(body, begin.Destination)),
+			MirConstructInto construct => construct.Arguments.Concat(AddressDependencies(body, construct.Destination)),
+			MirBorrow borrow => AddressDependencies(body, borrow.Place).Concat(borrow.ConflictingLoans),
+			MirQualifyReference qualify => [qualify.Operand],
+			MirDereferenceAddress dereference => [dereference.Reference],
+			MirRebindReference rebind => AddressDependencies(body, rebind.Slot).Append(rebind.Value),
+			MirFieldAddress field => AddressDependencies(body, field.Receiver),
+			MirPayloadAddress payload => AddressDependencies(body, payload.Receiver),
+			MirIndexAddress index => AddressDependencies(body, index.Receiver).Append(index.Index),
+			MirStructValue structure => structure.Fields.Select(field => field.Value),
+			MirArrayValue array => array.Elements,
+			MirTaggedValue { Payload: { } payload } => [payload],
+			MirStageMove move => AddressDependencies(body, move.Source),
+			MirIsLive query => AddressDependencies(body, query.Array).Append(query.Index),
+			MirBeginReplacement begin => AddressDependencies(body, begin.Destination).Append(begin.Staged),
+			MirDestroyOld destroy => AddressDependencies(body, destroy.Destination),
+			MirInstallReplacement install => AddressDependencies(body, install.Destination).Append(install.Staged),
+			MirPublishReplacement publish => AddressDependencies(body, publish.Destination),
+			MirDiscardOwner discard => [discard.Value],
+			MirSliceView slice => AddressDependencies(body, slice.Array),
+			MirSliceLength length => [length.Slice],
+			MirSliceAddress slice => [slice.Slice, slice.Index, slice.Length],
+			MirHeapReserve { Count: { } count } => [count],
+			MirHeapInitializeField field => AddressDependencies(body, field.Allocation).Append(field.Value),
+			MirHeapPublish publish => AddressDependencies(body, publish.Allocation),
+			MirRead read => AddressDependencies(body, read.Place),
+			MirInitialize initialize => [initialize.Value],
+			MirStore store => AddressDependencies(body, store.Place).Append(store.Value),
+			MirFinallyActivate or MirTakeDeferOwner or MirIntegerConstant or MirBooleanConstant or MirFloatingConstant
+				or MirBlockParameter or MirCleanupValue or MirEnumConstant or MirResultValue or MirTypeDescriptor
+				or MirStringConstant or MirRawNull or MirFunctionDelegate or MirNativeFunctionAddress or MirFormatSink
+				or MirFormatText or MirCharacterConstant or MirDefaultConstant or MirFormDefault or MirConstructionAddress
+				or MirLocalAddress or MirDeferCaptureAddress or MirGlobalAddress or MirTaggedValue or MirHeapReserve
+				or MirStorageBegin => [],
+			_ => throw new InvalidOperationException("Unclassified MIR value uses.")
+		};
+	}
+
+	/// <summary>
+	/// Values evaluated by the terminator itself. Edge arguments belong to
+	/// individual feasible edges; a cleanup resume does not reuse the
+	/// suspended ordinary value from its invocation.
+	/// </summary>
+	internal static IEnumerable<MirValueId> Values(MirBody body, MirTerminator terminator)
+	{
+		return terminator switch
+		{
+			MirBranch branch => [branch.Condition],
+			MirResultBranch result => [result.Result],
+			MirEnterCleanup { Staged: { } staged } => [staged],
+			MirBoundsBranch bounds => [bounds.Index],
+			MirLiveBranch live => AddressDependencies(body, live.Place),
+			MirIndexConflictBranch conflict => AddressDependencies(body, conflict.Place).Concat(conflict.ConflictingLoans),
+			MirIntegerBranch integer => [integer.Left, integer.Right],
+			MirFloatCastBranch cast => [cast.Operand],
+			MirSliceBoundsBranch bounds => [bounds.Slice, bounds.Index, bounds.Length],
+			MirSliceIterationBranch iteration => [iteration.Slice, iteration.Index, iteration.Length],
+			MirArrayIterationBranch iteration => AddressDependencies(body, iteration.Array).Append(iteration.Index),
+			MirSwitch dispatch => [dispatch.Subject],
+			MirOptionBranch option => [option.Option],
+			MirReturn { Value: { } value } => [value],
+			MirGoto or MirEnterCleanup or MirDeferPending or MirDeferDispatch or MirResumeCleanup or MirTrap or MirReturn => [],
+			_ => throw new InvalidOperationException("Unclassified MIR terminator uses.")
+		};
+	}
+
+	/// <summary>
+	/// A computed address can retain its original evaluated reference or
+	/// index after another expression is evaluated. A reservation count is
+	/// only used when allocating, not each time its result is addressed.
+	/// </summary>
+	private static IEnumerable<MirValueId> AddressDependencies(MirBody body, MirPlaceId place)
+	{
+		var instruction = body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal];
+		return instruction switch
+		{
+			MirDereferenceAddress dereference => [dereference.Reference],
+			MirRawDereference dereference => [dereference.Pointer],
+			MirRawIndex index => [index.Pointer, index.Index],
+			MirSliceAddress slice => [slice.Slice, slice.Index, slice.Length],
+			MirIndexAddress index => AddressDependencies(body, index.Receiver).Append(index.Index),
+			MirFieldAddress field => AddressDependencies(body, field.Receiver),
+			MirRawUnionAddress field => AddressDependencies(body, field.Receiver),
+			MirPayloadAddress payload => AddressDependencies(body, payload.Receiver),
+			MirLocalAddress or MirDeferCaptureAddress or MirGlobalAddress or MirConstructionAddress or MirHeapReserve => [],
+			_ => throw new InvalidOperationException("Unclassified MIR address dependencies.")
+		};
+	}
+
+	/// <summary>
+	/// Every owning input of these operations transfers exactly once.
+	/// Scalar operands pass through unchanged; branch discriminators and
+	/// replacement preparation merely inspect the still-live temporary.
+	/// </summary>
+	internal static IEnumerable<MirValueId> Consumed(MirInstruction instruction)
+	{
+		return instruction switch
+		{
+			MirDeferRegister register => register.Snapshots.Select(snapshot => snapshot.Value),
+			MirInitialize initialize => [initialize.Value],
+			MirInstallReplacement install => [install.Staged],
+			MirConstruct construct => construct.Arguments,
+			MirConstructInto construct => construct.Arguments,
+			MirDiscardOwner discard => [discard.Value],
+			MirStructValue structure => structure.Fields.Select(field => field.Value),
+			MirArrayValue array => array.Elements,
+			MirTaggedValue { Payload: { } payload } => [payload],
+			MirResultValue { Payload: { } payload } => [payload],
+			MirResultPayload payload => [payload.Result],
+			MirOptionPayload payload => [payload.Option],
+			MirInvoke invoke => invoke.Arguments,
+			MirDelegateInvoke invoke => invoke.Arguments,
+			MirNativeInvoke invoke => invoke.Arguments,
+			MirOptionalInvoke invoke => invoke.Arguments,
+			MirIntrinsic intrinsic => intrinsic.Arguments,
+			_ => []
+		};
+	}
+
+}

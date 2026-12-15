@@ -835,6 +835,201 @@ public sealed class MirCleanupTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// A proven endless cleanup has no normal resume or staged-value
+	/// reload. A conditional registration still has its empty drain edge.
+	/// </summary>
+	[Theory]
+	[InlineData("EndlessDefer", false)]
+	[InlineData("EndlessFinally", false)]
+	[InlineData("ConditionalEndlessDefer", true)]
+	public void NonreturningCleanupHasNoResume(string name, bool conditional)
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", name);
+		var action = Assert.Single(graph.CleanupActions);
+		var loop = Assert.Single(hir.Operations.OfType<HirWhile>());
+		var invokes = graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>().ToArray();
+		Assert.NotEmpty(invokes);
+		Assert.All(invokes, invocation => Assert.Equal(action.Scope, invocation.Action));
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
+		Assert.Empty(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirCleanupValue>());
+		Assert.DoesNotContain(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+		Assert.Equal(conditional ? 1 : 0, graph.Blocks.Count(block => block.Terminator is MirReturn));
+		Assert.Equal(conditional, action.IsCounted);
+	}
+
+	/// <summary>
+	/// Registration is executable even when its action has no reachable
+	/// invocation. Structural checking retains its local storage without
+	/// adding a cleanup edge or a fictitious callable return.
+	/// </summary>
+	[Theory]
+	[InlineData("DormantBehindEndlessDefer", 2, 1)]
+	[InlineData("DormantInEndlessLoop", 1, 0)]
+	public void UninvokedCleanupRemainsDetached(string name, int actions, int invocations)
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", name);
+		Assert.Equal(actions, hir.Operations.OfType<HirDefer>().Count());
+		Assert.Equal(actions, graph.CleanupActions.Length);
+		var entries = graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>().ToArray();
+		Assert.Equal(invocations, entries.Length);
+		var dormant = Assert.Single(graph.CleanupActions, action => entries.All(entry => entry.Action != action.Scope));
+		var flow = Assert.IsType<MirControlFlow>(MirControlFlow.Create(graph));
+		Assert.False(flow.IsReachable(dormant.Entry));
+		Assert.Empty(flow.Predecessors(dormant.Entry));
+		var resume = Assert.Single(graph.Blocks, block => block.Terminator is MirResumeCleanup completion && completion.Action == dormant.Scope);
+		Assert.Empty(Assert.IsType<MirResumeCleanup>(resume.Terminator).Routes);
+		Assert.False(flow.IsReachable(resume.Id));
+		Assert.Equal(actions, graph.Blocks.SelectMany(block => block.Instructions).OfType<MirDeferRegister>().Count());
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+
+		var entryBlock = graph.Blocks[graph.Entry.Ordinal];
+		var invalid = entryBlock with { Terminator = new MirGoto(entryBlock.Terminator.Origin, new MirEdge(dormant.Entry, [], [])) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(entryBlock.Id.Ordinal, invalid) }));
+	}
+
+	/// <summary>
+	/// A detached finally may name storage visible at its activation,
+	/// without manufacturing a CFG predecessor or a cleanup obligation.
+	/// </summary>
+	[Fact]
+	public void DetachedFinallyRetainsLexicalStorage()
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", "DormantFinally");
+		var action = Assert.Single(graph.CleanupActions);
+		var declaration = Assert.Single(hir.Operations.OfType<HirDeclaration>());
+		var flow = Assert.IsType<MirControlFlow>(MirControlFlow.Create(graph));
+		var activation = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirFinallyActivate>().Any());
+		var storage = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirStorageBegin>().Any(begin => begin.Local == declaration.Local));
+		var use = Assert.Single(graph.Blocks, block => block.Scope == action.Scope && block.Instructions.OfType<MirLocalAddress>().Any(address => address.Local == declaration.Local));
+		Assert.True(flow.Dominates(storage.Id, activation.Id));
+		Assert.False(flow.Dominates(storage.Id, use.Id));
+		Assert.False(flow.IsReachable(use.Id));
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>());
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+	}
+
+	/// <summary>
+	/// A checked failure blocked by a nonreturning exit action still
+	/// evaluates its call and Err payload but never enters its handler.
+	/// An earlier failure of the same nominal type retains its handler.
+	/// </summary>
+	[Theory]
+	[InlineData("BlockedCheckedError", 1, 0)]
+	[InlineData("EarlierCheckedError", 2, 1)]
+	public void CheckedDispatchRequiresCompletingExitActions(string name, int steps, int handlers)
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", name);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		Assert.Equal(steps, hir.Operations.OfType<HirTryStep>().Count());
+		Assert.Equal(handlers, attempt.Catches.Length);
+		Assert.Equal(handlers, attempt.ErrorAlternatives.Length);
+		var action = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var checkedBranches = graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>().ToArray();
+		Assert.Equal(steps, checkedBranches.Length);
+		var last = checkedBranches[^1];
+		var failure = graph.Blocks[last.Err.Target.Ordinal];
+		Assert.Single(failure.Instructions.OfType<MirResultPayload>());
+		Assert.Equal(action.Action.Id, Assert.IsType<MirEnterCleanup>(failure.Terminator).Action);
+		Assert.DoesNotContain(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>(),
+			resume => resume.Action == action.Action.Id);
+		Assert.Equal(handlers, graph.Blocks.Count(block => block.Terminator is MirReturn));
+		Assert.Equal(handlers, graph.Blocks.Count(block => block.Scope == attempt.ControlScope
+			&& block.Instructions.FirstOrDefault() is MirBlockParameter));
+	}
+
+	/// <summary>
+	/// A nonreturning finally prevents the normal try exit, even when
+	/// every success or handler body would otherwise complete normally.
+	/// </summary>
+	[Fact]
+	public void NonreturningFinallyOmitsFollowingStorage()
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", "EndlessFinallyWithSuffix");
+		Assert.Single(hir.Operations.OfType<HirTry>());
+		Assert.Empty(hir.Operations.OfType<HirDeclaration>());
+		Assert.Empty(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStorageBegin>());
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
+	}
+
+	/// <summary>
+	/// Ordinary fallthrough executes registered cleanup before leaving
+	/// a block. A nonreturning action prevents storage after that block
+	/// or after a conditional whose two arms cannot complete.
+	/// </summary>
+	[Theory]
+	[InlineData("EndlessBlockExit", 0)]
+	[InlineData("EndlessConditionalExit", 0)]
+	[InlineData("EndlessForCleanup", 1)]
+	[InlineData("BlockedLabeledBreak", 0)]
+	[InlineData("BlockedLoopBreak", 0)]
+	[InlineData("BlockedForBreak", 1)]
+	[InlineData("BlockedSwitchBreak", 0)]
+	[InlineData("DirectTargetedBreak", 0)]
+	public void NonreturningScopeExitOmitsFollowingStorage(string name, int locals)
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", name);
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		Assert.Single(graph.CleanupActions);
+		Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>(), enter => enter.Action == defer.Action.Id);
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.Equal(locals, hir.Locals.Count(local => !local.IsParameter));
+		Assert.Equal(locals, graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStorageBegin>().Count());
+	}
+
+	/// <summary>
+	/// A break before registration keeps its real continuation; a later
+	/// break or continue with a proven nonreturning cleanup cannot resume.
+	/// </summary>
+	[Theory]
+	[InlineData("EarlierLoopBreak")]
+	[InlineData("BlockedContinue")]
+	public void NonreturningJumpPreservesOtherExits(string name)
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", name);
+		var action = Assert.Single(graph.CleanupActions);
+		Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>(), enter => enter.Action == action.Scope);
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
+		Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.Single(hir.Operations.OfType<HirWhile>(), loop => loop.Body.Id != Assert.IsType<HirWhile>(
+			hir.GetOperation(Assert.Single(hir.Operations.OfType<HirDefer>()).Action.Statements[0])).Body.Id);
+	}
+
+	/// <summary>
+	/// A variable targeted activation still has an empty drain path.
+	/// Each nonreturning action has no resume, independently of other
+	/// actions in the same ordered stack.
+	/// </summary>
+	[Theory]
+	[InlineData("CountedContinue", false)]
+	[InlineData("StackedNonreturningExit", true)]
+	public void DynamicNonreturningCleanupRetainsEmptyDrain(string name, bool stacked)
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", name);
+		var endless = Assert.Single(hir.Operations.OfType<HirDefer>(), defer => defer.Action.Statements
+			.Any(id => hir.GetOperation(id) is HirWhile));
+		var action = Assert.Single(graph.CleanupActions, candidate => candidate.Scope == endless.Action.Id);
+		Assert.Equal(stacked, action.IsStacked);
+		Assert.Equal(!stacked, action.IsCounted);
+		Assert.DoesNotContain(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>(), resume => resume.Action == action.Scope);
+		Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		if (stacked)
+		{
+			var dispatch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirDeferDispatch>());
+			Assert.Equal(2, dispatch.Arms.Length);
+			Assert.Contains(dispatch.Arms, arm => arm.Action == action.Scope);
+			Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
+		}
+		else
+		{
+			var pending = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirDeferPending>());
+			Assert.Equal(action.Scope, pending.Action);
+			Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

@@ -109,7 +109,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		var root = BindRegion(declaration.Body, NewRegion(), nested: false, prefix: initializer);
-		if (root is null || _boundDefers.Count != _deferActions.Count)
+		if (root is null)
 			return null;
 
 		var signature = Signature(callable);
@@ -617,7 +617,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				? BindRegion(block, NewRegion(), nested: false) : null;
 		}
 
-		if (root is null || _boundDefers.Count != _deferActions.Count)
+		if (root is null)
 			return null;
 
 		var signature = new HirSignature(context.GetLambdaIdentity(lambda), "lambda", binding.ReturnType.Identity, parameters.ToImmutable());
@@ -1042,7 +1042,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				pending.Push(child);
 		}
 
-		return registrations.SetEquals(_deferActions.Keys);
+		// A source registration after a definite transfer may have no
+		// executable exit copy. Require an origin for every collected copy;
+		// BindDefer separately requires a copy for each reachable registration.
+		return _deferActions.Keys.All(registrations.Contains);
 	}
 
 	/// <summary>
@@ -1227,23 +1230,35 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Executable regions omit the already validated source suffix after
 	/// a definite transfer. Do not manufacture storage or registrations
-	/// for a scope path that cannot execute. A breakable block may complete
-	/// through its own target, so its terminal jump is not sufficient.
+	/// for a scope path that cannot execute. A labeled block or dispatch
+	/// completes through a break only when a bound jump targets its exit.
 	/// </summary>
 	private bool LeavesRegion(HirOperation operation)
 	{
 		return operation switch
 		{
 			HirReturn or HirJump => true,
-			HirBlock { IsBreakTarget: false } block => EndsInTransfer(block.Body),
+			HirWhile loop => HirControlCompletion.IsEndless(loop.Condition, loop.Body, _operations),
+			HirFor loop => HirControlCompletion.IsEndless(loop.Condition, loop.Body, _operations),
+			HirBlock block => EndsInTransfer(block.Body)
+				&& (!block.IsBreakTarget || !HirControlCompletion.HasCompletingBreak(block.Body.Id, [block.Body], _operations)),
 			HirIf { Else: { } alternative } branch => EndsInTransfer(branch.Then) && EndsInTransfer(alternative),
+			HirSwitch dispatch => (dispatch.TrapUnmatched || dispatch.Arms.Any(arm => arm.VariantOrdinal is null))
+				&& dispatch.Arms.All(arm => EndsInTransfer(arm.Body))
+				&& !HirControlCompletion.HasCompletingBreak(dispatch.Exit, dispatch.Arms.Select(arm => arm.Body), _operations),
+			HirTry attempt => attempt.Finally is { } cleanup && HirControlCompletion.CannotCompleteCleanup(cleanup, _operations)
+				|| EndsInTransfer(attempt.Body) && attempt.Catches.All(handler => EndsInTransfer(handler.Body))
+				&& attempt.ErrorAlternatives.All(error => attempt.Catches.Any(handler => handler.Pattern.VariantOrdinal is null
+					&& (handler.Pattern.Error is null || handler.Pattern.Error.Equals(error)))),
 			_ => false
 		};
 
 		bool EndsInTransfer(HirRegion region)
 		{
-			return !region.Statements.IsEmpty && LeavesRegion(_operations[region.Statements[^1].Ordinal]);
+			return HirControlCompletion.HasNonreturningFallthrough(region, _operations)
+				|| !region.Statements.IsEmpty && LeavesRegion(_operations[region.Statements[^1].Ordinal]);
 		}
+
 	}
 
 	private HirRegion? BindTarget(SyntaxNode statement, string? label, bool isLoop)
@@ -1926,13 +1941,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			_scopes.Pop();
 		}
 
-		// Preserve the selected nominal dispatch contract. A dead step
-		// introducing the only occurrence of an error alternative still
-		// requires unreachable-handler projection before it can be omitted.
+		// The checked branch remains executable even when its Err cannot
+		// leave the success scope. Only errors that can finish their exit
+		// actions need a dispatch destination.
 		var reachableErrors = statements.Select(id => _operations[id.Ordinal]).OfType<HirTryStep>()
-			.Where(step => step.Selection.Disposition != HirResultDisposition.Raw)
-			.Select(step => step.Selection.Shape.Err.Payload).Distinct();
-		if (!reachableErrors.SequenceEqual(plan.ErrorAlternatives))
+			.Where(step => step.Selection.Disposition != HirResultDisposition.Raw
+				&& !step.ErrorDefers.Any(id => HirControlCompletion.CannotCompleteCleanup(((HirDefer)_operations[id.Ordinal]).Action, _operations)))
+			.Select(step => step.Selection.Shape.Err.Payload).Distinct().ToImmutableArray();
+		if (reachableErrors.Any(error => !plan.ErrorAlternatives.Contains(error)))
 			return null;
 
 		var ownedCleanup = statements.Select(id => _operations[id.Ordinal]).Select(operation => operation switch
@@ -1951,6 +1967,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			if (pattern.Origin != Origin(clause) || pattern.Binding != clause.BindingName
 				|| pattern.Error is { } error && !plan.ErrorAlternatives.Contains(error))
 				return null;
+
+			if (reachableErrors.IsEmpty || pattern.Error is { } selectedError && !reachableErrors.Contains(selectedError))
+				continue;
 
 			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 			try
@@ -1982,7 +2001,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (syntax.FinallyBody is not null && cleanup is null)
 			return null;
 
-		return Add(new HirTry(NextId(), Origin(syntax), controlScope, body, catches.ToImmutable(), cleanup, plan.ErrorAlternatives)).Id;
+		return Add(new HirTry(NextId(), Origin(syntax), controlScope, body, catches.ToImmutable(), cleanup, reachableErrors)).Id;
 	}
 
 	/// <summary>

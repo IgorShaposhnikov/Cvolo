@@ -1141,7 +1141,8 @@ internal static class HirVerifier
 							|| !step.Selection.ErrorCleanup.SequenceEqual(expected.Select(defer => defer.Action.Origin)))
 							return false;
 
-						if (step.Selection.Disposition != HirResultDisposition.Raw && !errors.Contains(step.Selection.Shape.Err.Payload))
+						if (step.Selection.Disposition != HirResultDisposition.Raw && !errors.Contains(step.Selection.Shape.Err.Payload)
+							&& !expected.Any(defer => HirControlCompletion.CannotCompleteCleanup(defer.Action, body.Operations)))
 							errors.Add(step.Selection.Shape.Err.Payload);
 					}
 
