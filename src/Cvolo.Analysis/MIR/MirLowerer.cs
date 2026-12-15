@@ -150,7 +150,7 @@ internal sealed class MirLowerer
 	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source, out string? failure, MirCallEffects? effects = null)
 	{
 		failure = null;
-		if (source.AllowsUnsafe || source.Receiver is not null || source.NativeExport is not null
+		if (source.AllowsUnsafe || source.ConstructorOwner is not null || source.DestructorOwner is not null || source.NativeExport is not null
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
 			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
 			|| !SupportsBackingInferenceCleanup(source)

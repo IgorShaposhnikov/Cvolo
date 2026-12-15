@@ -1,0 +1,70 @@
+/// <summary>
+/// Feature: Selected ordinary extension callables use the same exact
+/// and independent heap cleanup as free functions. An incoming receiver
+/// is borrowed caller storage, not a local backing obligation.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+extension Point
+{
+	unbound ref Point Exact(ref this)
+	{
+		var Point selected = heap Point { X: X + 1 };
+		var Resource unrelated = heap Resource { Id: 90 };
+		return ref selected;
+	}
+
+	unbound refvar Point Partial(refvar this)
+	{
+		X = X + 1;
+		var Point selected = heap Point { X: X + 10 };
+		var Resource unrelated = heap Resource { Id: 80 };
+		refvar retained = refvar selected;
+		Observe(refvar retained);
+		return retained;
+	}
+
+	unbound ref Point .Associated(int value)
+	{
+		var Point selected = heap Point { X: value };
+		var Resource unrelated = heap Resource { Id: 70 };
+		return ref selected;
+	}
+}
+
+int main()
+{
+	var Point receiver = Point { X: 10 };
+	ref first = receiver.Exact();
+	Console.WriteLine(first.X);
+	refvar second = receiver.Partial();
+	Console.WriteLine(second.X);
+	Console.WriteLine(receiver.X);
+	ref third = Point.Associated(50);
+	Console.WriteLine(third.X);
+	return 0;
+}

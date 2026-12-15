@@ -1049,9 +1049,19 @@ internal sealed class ExpressionEmitter(
 			{
 				if (Function.Locals.TryGetValue(ctorId.Name, out var ptr))
 				{
-					calls.EmitConstructorReplacement(ctorCall, ptr,
-						() => EmitOwnershipPreStoreCleanup(bin, ptr, expressionTypes.Resolve(bin.Left), ctorId.Name));
-					return ptr;
+					// A reference local stores an evaluated address, not the
+					// referent's constructor destination. Capture it before
+					// evaluating any arguments of the replacement.
+					var destination = ptr;
+					if (Function.VariableTypes[ctorId.Name] is PointerTypeSymbol reference
+						&& reference.ReferencedType.Equals(rTy))
+					{
+						destination = Builder.BuildLoad2(LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0), ptr, "ctor_target_ptr");
+					}
+
+					calls.EmitConstructorReplacement(ctorCall, destination,
+						() => EmitOwnershipPreStoreCleanup(bin, destination, expressionTypes.Resolve(bin.Left), ctorId.Name));
+					return destination;
 				}
 				else if (values.ResolveGlobalKey(ctorId.Name) is { } ctorGlobalKey && codegen.GlobalVariables.TryGetValue(ctorGlobalKey, out var ctorGlobalPtr))
 				{

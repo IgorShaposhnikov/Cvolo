@@ -1704,6 +1704,83 @@ public sealed class MirBackingTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// Exercise typed reference joins on the existing provisional heap
+	/// graph without assuming a new source-level reference expression.
+	/// Both incoming argument chains must reach only confined uses.
+	/// Returning the joined loan excludes its original backing instead.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void PrivateBackingReleaseFollowsOrdinaryReferenceJoin(bool escapes)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateScalarLoanAccessCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Confined");
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
+		var source = builder.Build(declaration, callable);
+		Assert.True(source is not null, builder.CaptureFailure);
+		var effects = MirCallEffects.Analyze(context);
+		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects);
+		Assert.True(verified.HasValue);
+		var graph = verified.Value.Graph;
+		var allocations = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirHeapReserve>().ToArray();
+		Assert.Equal(3, allocations.Length);
+		var independent = allocations[1].Local;
+		var unrelated = allocations[2].Local;
+		var root = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.Select((instruction, ordinal) => (block.Id, instruction, ordinal))),
+			item => item.instruction is MirBorrow borrow && MirDirectPlace.Resolve(graph, borrow.Place)?.Local == independent);
+		var loan = Assert.IsType<MirBorrow>(root.instruction);
+		var input = new MirValueId(root.Id, root.ordinal);
+		var reference = Assert.IsType<HirReferenceShape>(graph.StorageShapes[loan.Type]);
+		Assert.True(reference.IsMutable);
+		Assert.Equal(graph.Signature.ReturnType, loan.Type);
+		var terminal = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(terminal.Terminator);
+		Assert.Equal(new[] { unrelated, independent }, verified.Value.Releases[new MirExitSite(terminal.Id, null)].Select(step => step.Local));
+		var origin = returned.Origin;
+		var left = new MirBlockId(graph.Revision, graph.Blocks.Length);
+		var right = new MirBlockId(graph.Revision, graph.Blocks.Length + 1);
+		var join = new MirBlockId(graph.Revision, graph.Blocks.Length + 2);
+		var rightInput = new MirValueId(right, 0);
+		var joined = new MirValueId(join, 0);
+		var condition = new MirValueId(terminal.Id, terminal.Instructions.Length);
+		var branch = terminal with
+		{
+			Instructions = terminal.Instructions.Add(new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)),
+			Terminator = new MirBranch(origin, condition, new MirEdge(left, [], []), Edge(right, input))
+		};
+		ImmutableArray<MirBlock> continuations =
+		[
+			new MirBlock(left, terminal.Scope, [], new MirGoto(origin, Edge(join, input))),
+			new MirBlock(right, terminal.Scope, [new MirBlockParameter(origin, loan.Type)], new MirGoto(origin, Edge(join, rightInput))),
+			new MirBlock(join, terminal.Scope,
+			[
+				new MirBlockParameter(origin, loan.Type),
+				new MirDereferenceAddress(origin, reference.Referent, true, joined),
+				new MirFieldAddress(origin, TypeSymbol.Int.Identity, true, new MirPlaceId(join, 1), 0),
+				new MirRead(origin, TypeSymbol.Int.Identity, new MirPlaceId(join, 2))
+			], escapes ? returned with { Value = joined } : returned)
+		];
+		graph = graph with
+		{
+			Blocks = graph.Blocks.SetItem(terminal.Id.Ordinal, branch).AddRange(continuations)
+		};
+		Assert.True(MirStructuralVerifier.TryVerifyPrivateBackingReleases(graph, effects.ForBackingInferenceCaller(source.Body), out var releases));
+		var expected = escapes ? new[] { unrelated } : new[] { unrelated, independent };
+		Assert.Equal(expected, releases[new MirExitSite(join, null)].Select(step => step.Local));
+
+		static MirEdge Edge(MirBlockId target, MirValueId value)
+		{
+			return new MirEdge(target, [], []) { Arguments = [value] };
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string function, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution);

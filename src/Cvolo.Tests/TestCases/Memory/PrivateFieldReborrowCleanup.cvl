@@ -1,0 +1,76 @@
+/// <summary>
+/// Feature: A scalar field reborrow through a stored whole-object loan
+/// preserves the backing dependency. An opaque use of the field loan
+/// prevents independent release of the original heap object.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int ReadField(ref int value)
+{
+	return value;
+}
+
+void ObserveField(ref int value)
+{
+	Console.WriteLine(value);
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound refvar Point Confined()
+{
+	var Point selected = heap Point { X: 10 };
+	var Point independent = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref wholeLoan = ref independent;
+	ref fieldLoan = ref wholeLoan.X;
+	unrelated.Id = unrelated.Id + ReadField(ref fieldLoan);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Mixed()
+{
+	var Point selected = heap Point { X: 30 };
+	var Point exposed = heap Point { X: 40 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	ref wholeLoan = ref exposed;
+	ref fieldLoan = ref wholeLoan.X;
+	unrelated.Id = unrelated.Id + ReadField(ref fieldLoan);
+	ObserveField(ref fieldLoan);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar confined = Confined();
+	Console.WriteLine(confined.X);
+	refvar mixed = Mixed();
+	Console.WriteLine(mixed.X);
+	return 0;
+}

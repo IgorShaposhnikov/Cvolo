@@ -266,7 +266,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 						var symbol = bindingContext.FindDeclaredExtensionSymbol(method);
 						if (symbol is not null && emittedFunctionNames.Add(symbol.Name))
 						{
-							_functions.EmitBody(method, symbol.Name);
+							_functions.EmitBody(method, symbol.Name, symbol);
 						}
 					}
 
@@ -360,7 +360,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 				if (decl is FunctionDeclarationSyntax func)
 				{
-					_functions.EmitBody(func, emitName);
+					_functions.EmitBody(func, emitName, symbol);
 				}
 				else if (decl is ConstructorDeclarationSyntax ctor)
 				{

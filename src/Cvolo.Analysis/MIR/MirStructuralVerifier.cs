@@ -51,9 +51,11 @@ internal static class MirStructuralVerifier
 	/// Queries a strict subset of lexical and terminal release obligations. This
 	/// cannot certify a complete graph or publish a transfer selection.
 	/// Scalar-field allocations may be accessed directly without exposing
-	/// a reference to their backing. An evaluated scalar field loan used
-	/// exclusively by checked non-retaining calls can also remain private.
-	/// Unused scalar heap arrays are also independent allocations.
+	/// a reference to their backing. An evaluated scalar field or whole
+	/// non-owning scalar-field object loan used exclusively by checked
+	/// non-retaining calls can also remain private.
+	/// Scalar heap arrays with confined descriptor and element uses are
+	/// also independent allocations.
 	/// Counted and stacked actions use the same activation equations;
 	/// registrations may carry scalar snapshots or independent owners
 	/// with the same checked transport as exact backing inference.
@@ -62,7 +64,7 @@ internal static class MirStructuralVerifier
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases)
 	{
 		releases = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
-		if (body.AllowsUnsafe || body.Receiver is not null || body.NativeExport is not null
+		if (body.AllowsUnsafe || body.ConstructorOwner is not null || body.DestructorOwner is not null || body.NativeExport is not null
 			|| !body.CaptureSlots.IsEmpty
 			|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not (HirReferenceShape or HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
 			|| MirTypeContracts.IsOwned(body.Signature.ReturnType, body.StorageShapes)
@@ -101,13 +103,13 @@ internal static class MirStructuralVerifier
 
 	/// <summary>
 	/// Collects release candidates only after the graph's operand and
-	/// control-flow contracts have been verified. A confined field loan
+	/// control-flow contracts have been verified. A confined call loan
 	/// does not publish the address, but the ordinary alias facts remain.
 	/// </summary>
 	private static ImmutableHashSet<HirLocalId> PrivateReleaseCandidates(MirBody body, MirCallEffects effects, ImmutableHashSet<MirValueId> confinedLoans)
 	{
 		var instructions = body.Blocks.SelectMany(block => block.Instructions).ToArray();
-		var addressed = instructions.OfType<MirLocalAddress>().Select(address => address.Local).ToHashSet();
+		var privateArrays = PrivateScalarArrayBackings(body);
 		var exposed = new HashSet<HirLocalId>();
 		foreach (var block in body.Blocks)
 		{
@@ -131,46 +133,498 @@ internal static class MirStructuralVerifier
 		{
 			HirHeapKind.Object => body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape shape
 				&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)),
-			HirHeapKind.Array => !addressed.Contains(reserve.Local)
-				&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirSliceShape slice && ScalarPrimitiveFacts.IsScalar(slice.Element),
+			HirHeapKind.Array => privateArrays.Contains(reserve.Local),
 			_ => false
 		})).Select(reserve => reserve.Local).ToImmutableHashSet();
 	}
 
 	/// <summary>
-	/// Recognizes only direct scalar field loans whose complete SSA use
-	/// set consists of arguments to selected non-retaining free calls.
-	/// Storing, returning, forwarding, reborrowing or capturing the
-	/// evaluated handle invalidates this narrow proof.
+	/// A scalar heap slice remains private when its descriptor slot is
+	/// only read and every evaluated descriptor is confined to length,
+	/// checked indexing and scalar iteration. Passing, storing or borrowing
+	/// the descriptor or an element is not a scalar observation. The complete
+	/// use set is checked over the verified graph, including edge arguments.
+	/// This proves neither a returned backing nor permission to free a view.
 	/// </summary>
-	private static ImmutableHashSet<MirValueId> FindConfinedCallLoans(MirBody body, MirCallEffects effects)
+	private static ImmutableHashSet<HirLocalId> PrivateScalarArrayBackings(MirBody body)
 	{
-		var arguments = new HashSet<MirValueId>();
-		var otherUses = new HashSet<MirValueId>();
+		var candidates = body.Blocks.SelectMany(block => block.Instructions).OfType<MirHeapReserve>()
+			.Where(reserve => reserve.Kind == HirHeapKind.Array
+				&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirSliceShape slice
+				&& ScalarPrimitiveFacts.IsScalar(slice.Element)).Select(reserve => reserve.Local).ToImmutableHashSet();
+		if (candidates.IsEmpty)
+			return candidates;
+
+		var addresses = new Dictionary<MirPlaceId, HirLocalId>();
+		var descriptors = new Dictionary<MirValueId, HirLocalId>();
+		var excluded = new HashSet<HirLocalId>();
+		foreach (var block in body.Blocks)
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				if (block.Instructions[ordinal] is MirLocalAddress address && candidates.Contains(address.Local))
+					addresses.Add(new MirPlaceId(block.Id, ordinal), address.Local);
+			}
+		}
+
+		foreach (var block in body.Blocks)
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				var instruction = block.Instructions[ordinal];
+				if (instruction is MirRead read && addresses.TryGetValue(read.Place, out var owner))
+					descriptors.Add(new MirValueId(block.Id, ordinal), owner);
+				else
+					ExcludeSlots(MirOperandUses.Places(instruction));
+
+				// These operations name local slots directly, rather than
+				// through a place operand. Only reserve/publish may form
+				// the backing descriptor in this release-only subset.
+				switch (instruction)
+				{
+					case MirInitialize initialize:
+						excluded.Add(initialize.Local);
+						break;
+
+					case MirDeferCaptureAddress capture:
+						excluded.Add(capture.Local);
+						break;
+
+					case MirDeferRegister registration:
+						excluded.UnionWith(registration.Captures);
+						foreach (var snapshot in registration.Snapshots)
+						{
+							excluded.Add(snapshot.Local);
+							if (snapshot.Destination is { } destination)
+								excluded.Add(destination);
+						}
+						break;
+				}
+			}
+
+			ExcludeSlots(MirOperandUses.Places(block.Terminator));
+		}
+
 		foreach (var block in body.Blocks)
 		{
 			foreach (var instruction in block.Instructions)
 			{
-				if (instruction is MirInvoke { Receiver: null } call && effects.ProvesBackingPreservingCall(body, call))
-					arguments.UnionWith(call.Arguments);
-				else
-					otherUses.UnionWith(MirOperandUses.Values(body, instruction));
+				foreach (var operand in MirOperandUses.Values(body, instruction))
+				{
+					if (descriptors.TryGetValue(operand, out var owner) && !IsScalarAccess(instruction, operand))
+						excluded.Add(owner);
+				}
 			}
 
-			otherUses.UnionWith(MirOperandUses.Values(body, block.Terminator));
+			foreach (var operand in MirOperandUses.Values(body, block.Terminator))
+			{
+				if (!descriptors.TryGetValue(operand, out var owner))
+					continue;
+
+				var allowed = block.Terminator switch
+				{
+					MirSliceBoundsBranch bounds => bounds.Slice == operand,
+					MirSliceIterationBranch iteration => iteration.Slice == operand,
+					_ => false
+				};
+				if (!allowed)
+					excluded.Add(owner);
+			}
+
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
 			{
-				otherUses.UnionWith(edge.Arguments);
+				foreach (var argument in edge.Arguments)
+				{
+					if (descriptors.TryGetValue(argument, out var owner))
+						excluded.Add(owner);
+				}
 			}
 		}
 
-		arguments.ExceptWith(otherUses);
-		return arguments.Where(value => body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is MirBorrow { CapturesIndex: false } borrow
-			&& MirDirectPlace.Resolve(body, borrow.Place) is { Projections.IsEmpty: false } direct
-			&& body.Locals[direct.Local.Ordinal].IsHeapAllocated
-			&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)
-			&& body.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal] is MirPlaceInstruction place
-			&& ScalarPrimitiveFacts.IsScalar(place.Type)).ToImmutableHashSet();
+		return candidates.Except(excluded);
+
+		void ExcludeSlots(IEnumerable<MirPlaceId> places)
+		{
+			foreach (var place in places)
+			{
+				if (addresses.TryGetValue(place, out var owner))
+					excluded.Add(owner);
+			}
+		}
+
+		bool IsScalarAccess(MirInstruction instruction, MirValueId descriptor)
+		{
+			return instruction switch
+			{
+				MirSliceLength length => length.Slice == descriptor,
+				MirSliceAddress address => address.Slice == descriptor && ScalarPrimitiveFacts.IsScalar(address.Type),
+				MirRead read => IsScalarElement(read.Place, descriptor),
+				MirStore store => store.Value != descriptor && IsScalarElement(store.Place, descriptor),
+				_ => false
+			};
+		}
+
+		bool IsScalarElement(MirPlaceId place, MirValueId descriptor)
+		{
+			return body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal] is MirSliceAddress address
+				&& address.Slice == descriptor && ScalarPrimitiveFacts.IsScalar(address.Type);
+		}
+	}
+
+	/// <summary>
+	/// A loan is confined when every evaluated use is a checked non-retaining
+	/// call, a scalar payload access or a closed transport to such a use.
+	/// A private reference
+	/// slot may have one static initializer, direct rebinds and direct reads.
+	/// A preceding direct write selects the local slot version. Ordinary
+	/// CFG predecessors supply all possible incoming writes; invocation-
+	/// sensitive cleanup paths retain the conservative all-writer relation.
+	/// Ordinary same-scope reference block arguments share the same
+	/// complete-use relation. Captures, aggregate transport and cleanup
+	/// continuation arguments remain barriers. Ordinary origin and
+	/// activation checks still apply.
+	/// </summary>
+	private static ImmutableHashSet<MirValueId> FindConfinedCallLoans(MirBody body, MirCallEffects effects, MirControlFlow flow)
+	{
+		var slots = body.Locals.Where(local => !local.IsParameter && !local.IsHeapAllocated
+			&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
+			.Select(local => local.Id).ToHashSet();
+		var initializers = body.Blocks.SelectMany(block => block.Instructions).OfType<MirInitialize>().ToLookup(initialize => initialize.Local);
+		slots.RemoveWhere(slot => initializers[slot].Count() != 1);
+
+		var reads = new Dictionary<HirLocalId, List<MirValueId>>();
+		var localSources = new Dictionary<MirValueId, MirValueId>();
+		var lastWrites = new Dictionary<(MirBlockId Block, HirLocalId Slot), MirValueId>();
+		var storageBegins = new HashSet<(MirBlockId Block, HirLocalId Slot)>();
+		var storageScopes = body.Blocks.SelectMany(block => block.Instructions.OfType<MirStorageBegin>()
+			.Select(begin => (begin.Local, block.Scope))).ToLookup(begin => begin.Local, begin => begin.Scope);
+		foreach (var slot in slots)
+		{
+			reads.Add(slot, []);
+		}
+
+		foreach (var block in body.Blocks)
+		{
+			// A block-local write dominates its following reads of the
+			// same private slot. Record exit writes for predecessor queries.
+			var writes = new Dictionary<HirLocalId, MirValueId>();
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				var instruction = block.Instructions[ordinal];
+				if (instruction is MirRead read && Slot(read.Place) is { } slot && reads.TryGetValue(slot, out var uses))
+				{
+					var loaded = new MirValueId(block.Id, ordinal);
+					uses.Add(loaded);
+					if (writes.TryGetValue(slot, out var written))
+						localSources.Add(loaded, written);
+				}
+				else if (instruction is not MirRebindReference rebind || Slot(rebind.Slot) is not { } destinationSlot
+					|| !slots.Contains(destinationSlot))
+					ExcludeSlots(MirOperandUses.Places(instruction));
+
+				switch (instruction)
+				{
+					case MirStorageBegin begin:
+						writes.Remove(begin.Local);
+						if (slots.Contains(begin.Local))
+							storageBegins.Add((block.Id, begin.Local));
+						break;
+
+					case MirInitialize initialize when slots.Contains(initialize.Local):
+						writes[initialize.Local] = initialize.Value;
+						break;
+
+					case MirRebindReference binding when Slot(binding.Slot) is { } rebound && slots.Contains(rebound):
+						writes[rebound] = binding.Value;
+						break;
+
+					case MirDeferCaptureAddress capture:
+						slots.Remove(capture.Local);
+						break;
+
+					case MirDeferRegister registration:
+						slots.ExceptWith(registration.Captures);
+						foreach (var snapshot in registration.Snapshots)
+						{
+							slots.Remove(snapshot.Local);
+							if (snapshot.Destination is { } destination)
+								slots.Remove(destination);
+						}
+						break;
+				}
+			}
+
+			ExcludeSlots(MirOperandUses.Places(block.Terminator));
+			foreach (var (slot, written) in writes)
+			{
+				lastWrites.Add((block.Id, slot), written);
+			}
+		}
+
+		// Missing evidence retains every static writer. A read before a
+		// local write may still have an exact incoming set on the CFG.
+		var incomingSources = new Dictionary<MirValueId, HashSet<MirValueId>>();
+		if (body.CleanupActions.IsEmpty)
+		{
+			foreach (var slot in slots)
+			{
+				if (storageScopes[slot].Count() != 1)
+					continue;
+
+				var scope = storageScopes[slot].Single();
+				foreach (var loaded in reads[slot])
+				{
+					if (!localSources.ContainsKey(loaded) && !BeginsBeforeRead(loaded, slot)
+						&& FindIncomingWrites(loaded.Block, slot, scope) is { Count: > 0 } sources)
+						incomingSources.Add(loaded, sources);
+				}
+			}
+		}
+
+		// Either every incoming edge of a parameter participates in the
+		// relation or none do. A mixed scope/cleanup join must not hide an
+		// unproved input from the downstream reborrow check.
+		var blockedJoins = body.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator))
+			.Where(edge => !edge.ExitedScopes.IsEmpty || !edge.EnteredScopes.IsEmpty || edge.CleanupBoundary is not null)
+			.Select(edge => edge.Target).ToHashSet();
+		var transports = new List<(MirValueId Source, MirValueId Target)>();
+		var blocked = new HashSet<MirValueId>();
+		var confinedUses = new HashSet<MirValueId>();
+		var roots = new HashSet<MirValueId>();
+		foreach (var block in body.Blocks)
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				var instruction = block.Instructions[ordinal];
+				var id = new MirValueId(block.Id, ordinal);
+				switch (instruction)
+				{
+					case MirInvoke call when effects.ProvesBackingPreservingCall(body, call):
+						// The selected closed summary covers both declared
+						// arguments and the evaluated receiver place.
+						confinedUses.UnionWith(MirOperandUses.Values(body, call));
+						break;
+
+					case MirInitialize initialize when slots.Contains(initialize.Local):
+						AddSlotTransport(initialize.Local, initialize.Value);
+						break;
+
+					case MirRebindReference rebind when Slot(rebind.Slot) is { } slot && slots.Contains(slot):
+						AddSlotTransport(slot, rebind.Value);
+						break;
+
+					case MirQualifyReference qualify:
+						transports.Add((qualify.Operand, id));
+						break;
+
+					case MirBorrow { CapturesIndex: false, ConflictingLoans.IsEmpty: true } borrow
+						when LoanSource(borrow.Place) is { } source:
+						transports.Add((source, id));
+						break;
+
+					case MirDereferenceAddress:
+					case MirFieldAddress field when ScalarPrimitiveFacts.IsScalar(field.Type)
+						&& Instruction(field.Receiver) is MirDereferenceAddress:
+						// These address formations do not publish a handle.
+						// Actual place consumers repeat the evaluated address
+						// dependency in MirOperandUses.Values.
+						break;
+
+					case MirRead read when IsScalarLoanAccess(read.Place):
+						confinedUses.UnionWith(MirOperandUses.Values(body, instruction));
+						break;
+
+					case MirStore store when IsScalarLoanAccess(store.Place)
+						&& body.Blocks[store.Value.Block.Ordinal].Instructions[store.Value.Ordinal] is MirValueInstruction value
+						&& ScalarPrimitiveFacts.IsScalar(value.Type):
+						confinedUses.UnionWith(MirOperandUses.Values(body, instruction));
+						break;
+
+					default:
+						blocked.UnionWith(MirOperandUses.Values(body, instruction));
+						if (instruction is MirBorrow { CapturesIndex: false } root && IsDirectHeapLoan(root))
+							roots.Add(id);
+						break;
+				}
+			}
+
+			blocked.UnionWith(MirOperandUses.Values(body, block.Terminator));
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				for (var index = 0; index < edge.Arguments.Length; index++)
+				{
+					var argument = edge.Arguments[index];
+					if (body.CleanupActions.IsEmpty && !blockedJoins.Contains(edge.Target)
+						&& body.Blocks[edge.Target.Ordinal].Instructions[index] is MirBlockParameter parameter
+						&& body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape)
+					{
+						transports.Add((argument, new MirValueId(edge.Target, index)));
+					}
+					else
+					{
+						blocked.Add(argument);
+					}
+				}
+			}
+		}
+
+		// Propagate any disallowed downstream use back to every possible
+		// input. The finite worklist also handles cycles in the use relation.
+		var predecessors = transports.ToLookup(edge => edge.Target, edge => edge.Source);
+		var unsafeUses = Reach(blocked, predecessors);
+		var reachesConfinedUse = Reach(confinedUses, predecessors);
+		roots.IntersectWith(reachesConfinedUse);
+		roots.ExceptWith(unsafeUses);
+		var successors = transports.ToLookup(edge => edge.Source, edge => edge.Target);
+		var confined = Reach(roots, successors);
+
+		// A read may also receive a value from an unproved writer.
+		// Do not suppress exposure at a shared downstream reborrow.
+		var mixed = Reach(transports.Select(edge => edge.Source).Where(source => !confined.Contains(source)), successors);
+		return confined.Where(value => !mixed.Contains(value)
+			&& body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is MirBorrow).ToImmutableHashSet();
+
+		void AddSlotTransport(HirLocalId slot, MirValueId written)
+		{
+			foreach (var loaded in reads[slot])
+			{
+				if (localSources.TryGetValue(loaded, out var source))
+				{
+					if (source == written)
+						transports.Add((written, loaded));
+				}
+				else if (!incomingSources.TryGetValue(loaded, out var incoming) || incoming.Contains(written))
+				{
+					transports.Add((written, loaded));
+				}
+			}
+		}
+
+		// An initialization in a previous activation is not a definition
+		// of a read following the current storage begin.
+		bool BeginsBeforeRead(MirValueId read, HirLocalId slot)
+		{
+			return body.Blocks[read.Block.Ordinal].Instructions.Take(read.Ordinal)
+				.OfType<MirStorageBegin>().Any(begin => begin.Local == slot);
+		}
+
+		// Search backwards through the existing verified CFG, stopping at
+		// the last direct writer on each path. Repeated nodes need not be
+		// expanded twice: this is a finite may-set of static value sites,
+		// not a claim about a particular dynamic loop iteration.
+		HashSet<MirValueId>? FindIncomingWrites(MirBlockId target, HirLocalId slot, HirRegionId scope)
+		{
+			var result = new HashSet<MirValueId>();
+			var visited = new HashSet<MirBlockId>();
+			var pending = new Queue<MirBlockId>();
+			if (!AddPredecessors(target))
+				return null;
+
+			while (pending.TryDequeue(out var current))
+			{
+				if (!visited.Add(current))
+					continue;
+
+				if (lastWrites.TryGetValue((current, slot), out var written))
+				{
+					result.Add(written);
+					continue;
+				}
+
+				if (storageBegins.Contains((current, slot)) || !AddPredecessors(current))
+					return null;
+			}
+
+			return result;
+
+			bool AddPredecessors(MirBlockId block)
+			{
+				var predecessors = flow.Predecessors(block);
+				if (!flow.IsReachable(block) || predecessors.Count == 0)
+					return false;
+
+				foreach (var predecessor in predecessors)
+				{
+					var edges = MirControlFlow.Successors(body.Blocks[predecessor.Ordinal].Terminator)
+						.Where(edge => edge.Target == block);
+					if (edges.Any(edge => edge.ExitedScopes.Contains(scope)))
+						return false;
+
+					pending.Enqueue(predecessor);
+				}
+
+				return true;
+			}
+		}
+
+		HirLocalId? Slot(MirPlaceId place)
+		{
+			return Instruction(place) is MirLocalAddress address ? address.Local : null;
+		}
+
+		void ExcludeSlots(IEnumerable<MirPlaceId> places)
+		{
+			foreach (var place in places)
+			{
+				if (Slot(place) is { } slot)
+					slots.Remove(slot);
+			}
+		}
+
+		MirInstruction Instruction(MirPlaceId place)
+		{
+			return body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal];
+		}
+
+		// A scalar field reborrow retains the evaluated parent reference.
+		// Its downstream consumers must be checked just like those of a
+		// direct reborrow; other projections remain outside this relation.
+		MirValueId? LoanSource(MirPlaceId place)
+		{
+			var instruction = Instruction(place);
+			if (instruction is MirFieldAddress field && ScalarPrimitiveFacts.IsScalar(field.Type))
+				instruction = Instruction(field.Receiver);
+
+			return instruction is MirDereferenceAddress dereference ? dereference.Reference : null;
+		}
+
+		// Only a scalar leaf of a direct dereference or its immediate
+		// field may be observed or written without publishing the loan.
+		// Reference-bearing payloads and other projections stay blocked.
+		bool IsScalarLoanAccess(MirPlaceId place)
+		{
+			return Instruction(place) is MirPlaceInstruction payload && ScalarPrimitiveFacts.IsScalar(payload.Type)
+				&& (payload is MirDereferenceAddress
+					|| payload is MirFieldAddress field && Instruction(field.Receiver) is MirDereferenceAddress);
+		}
+
+		bool IsDirectHeapLoan(MirBorrow borrow)
+		{
+			return MirDirectPlace.Resolve(body, borrow.Place) is { } direct
+				&& body.Locals[direct.Local.Ordinal].IsHeapAllocated
+				&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)
+				&& Instruction(borrow.Place) is MirPlaceInstruction place
+				&& (direct.Projections.IsEmpty
+					? body.StorageShapes.GetValueOrDefault(place.Type) is HirStructShape { Destructor: null } structure
+						&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
+					: ScalarPrimitiveFacts.IsScalar(place.Type));
+		}
+
+		static HashSet<MirValueId> Reach(IEnumerable<MirValueId> seeds, ILookup<MirValueId, MirValueId> edges)
+		{
+			var visited = seeds.ToHashSet();
+			var pending = new Queue<MirValueId>(visited);
+			while (pending.TryDequeue(out var current))
+			{
+				foreach (var next in edges[current])
+				{
+					if (visited.Add(next))
+						pending.Enqueue(next);
+				}
+			}
+
+			return visited;
+		}
 	}
 
 	/// <summary>
@@ -229,6 +683,21 @@ internal static class MirStructuralVerifier
 
 		if (body.Receiver is { } receiver && (body.Signature.Parameters.IsEmpty
 			|| receiver != body.Locals[0].Id || body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape))
+			return false;
+
+		// An incoming instance receiver predates every local reservation.
+		// Admit only an immutable descriptor of a scalar-field, non-owning
+		// struct. The ordinary reference-origin entry fact then accounts for
+		// its external backing; call/store retention checks remain mandatory.
+		// Check the same boundary on the final exact graph, not only inference.
+		if (body.Receiver is not null
+			&& (privateRelease || inferredTransfers is not null
+				|| body.Blocks.Any(block => block.Terminator is MirReturn { HasExactBackingSelection: true }))
+			&& (body.ConstructorOwner is not null || body.DestructorOwner is not null
+				|| body.Locals[0] is not { IsParameter: true, IsMutable: false, IsHeapAllocated: false }
+				|| body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape incoming
+				|| body.StorageShapes.GetValueOrDefault(incoming.Referent) is not HirStructShape { Destructor: null } receiverShape
+				|| !receiverShape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))))
 			return false;
 
 		if (body.ConstructorOwner is { } constructor && (body.Receiver is null || body.DestructorOwner is not null
@@ -396,7 +865,7 @@ internal static class MirStructuralVerifier
 			return false;
 
 		var strict = PrivateReleaseCandidates(body, effects, ImmutableHashSet<MirValueId>.Empty);
-		var confinedLoans = FindConfinedCallLoans(body, effects);
+		var confinedLoans = FindConfinedCallLoans(body, effects, flow);
 		if (!confinedLoans.IsEmpty)
 		{
 			var expanded = PrivateReleaseCandidates(body, effects, confinedLoans);
@@ -1498,7 +1967,14 @@ internal static class MirStructuralVerifier
 			bool VerifyConstructorReplacement(MirBeginConstructorReplacement begin, int use)
 			{
 				if (Place(begin.Destination, use) is not { IsWritable: true } destination || !IsOwned(destination.Type)
-					|| !OwnedSource(destination, use, false) || !SupportsConstruction(destination.Type)
+					|| !(OwnedSource(destination, use, false)
+						|| destination is MirDereferenceAddress
+							&& begin.PreviousState == DestinationOwnershipState.WholeLive && begin.Cleanup == DestinationCleanupPlan.WholeLive
+							&& body.StorageShapes.GetValueOrDefault(destination.Type) is HirStructShape { Destructor: not null } leaf
+							&& leaf.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
+							&& begin.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value
+								&& ScalarPrimitiveFacts.IsScalar(parameter.Type)))
+					|| !SupportsConstruction(destination.Type)
 					|| !VerifyConstructorSelection(begin.Selection, destination.Type)
 					|| !VerifyArguments(begin.Selection, begin.Arguments, use, begin.Destination)
 					|| !VerifyCleanupPlan(begin.Destination, destination, begin.PreviousState, begin.Cleanup, begin.Destructor)

@@ -1,0 +1,66 @@
+/// <summary>
+/// Feature: Concrete extension heap returns use the registered callable
+/// and owner identity for each specialization. Caller storage is not
+/// freed, and each unrelated local backing is released exactly once.
+/// </summary>
+using System;
+
+struct Point<T>
+{
+	T Value;
+}
+
+struct Box<T>
+{
+	T Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Marker(int value)
+{
+	return value;
+}
+
+extension Box<T>
+{
+	unbound ref Point<T> Build(ref this, int marker)
+	{
+		var Point<T> selected = heap Point<T> { Value: Value };
+		var Resource unrelated = heap Resource { Id: Marker(marker) };
+		return ref selected;
+	}
+
+	unbound ref Point<T> .Create(T value, int marker)
+	{
+		var Point<T> selected = heap Point<T> { Value: value };
+		var Resource unrelated = heap Resource { Id: Marker(marker) };
+		return ref selected;
+	}
+}
+
+int main()
+{
+	var Box<int> first = Box<int> { Value: 10 };
+	var Box<long> second = Box<long> { Value: 20L };
+	ref a = first.Build(90);
+	Console.WriteLine(a.Value);
+	ref b = second.Build(80);
+	Console.WriteLine(b.Value);
+	ref c = Box<int>.Create(30, 70);
+	Console.WriteLine(c.Value);
+	ref d = Box<long>.Create(40L, 60);
+	Console.WriteLine(d.Value);
+	return 0;
+}

@@ -92,6 +92,14 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExternalOpaqueHeapCleanup", "alloc 1\nalloc 2\n20\n90\nfree 2\n10\nalloc 3\n20\n80\nfree 3\n21\nalloc 4\nalloc 5\n21\n70\nfree 5\n30\nalloc 6\nalloc 7\n40\n21\n60\nfree 7\n41")]
 	[InlineData("PrivateBackingAccessCleanup", "alloc 1\nalloc 2\nalloc 3\n10\nfree 3\n90\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n20\n60\n71\nfree 6\n21\nalloc 7\nalloc 8\nalloc 9\n30\n90\nfree 9\nfree 8\n31\nalloc 10\nalloc 11\nalloc 12\n40\n50\n60\nfree 12\n41\nalloc 13\nalloc 14\n60\n82\nfree 14\n61\nalloc 15\nalloc 16\nalloc 17\n70\n91\n100\nfree 17\n71")]
 	[InlineData("ScalarReferenceLocalCleanup", "alloc 1\nalloc 2\n10\n81\nfree 2\n11")]
+	[InlineData("ExtensionHeapReturnCleanup", "alloc 1\nalloc 2\n90\nfree 2\n11\nalloc 3\nalloc 4\n21\n80\nfree 4\n22\n11\nalloc 5\nalloc 6\n70\nfree 6\n50")]
+	[InlineData("GenericExtensionHeapReturnCleanup", "alloc 1\nalloc 2\n90\nfree 2\n10\nalloc 3\nalloc 4\n80\nfree 4\n20\nalloc 5\nalloc 6\n70\nfree 6\n30\nalloc 7\nalloc 8\n60\nfree 8\n40")]
+	[InlineData("PrivateScalarArrayCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\nalloc 5\n40\n10\n63\n90\nfree 5\nfree 4\nfree 2\n11\nalloc 6\nalloc 7\nalloc 8\nalloc 9\nfree 9\n91\nfree 8\n20\nalloc 10\nalloc 11\nalloc 12\nalloc 13\nfree 13\n91\nfree 12\n30")]
+	[InlineData("PrivateWholeObjectLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n111\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n61\n30\n141\nfree 8\nfree 6\nfree 5\n31\nalloc 9\nalloc 10\nalloc 11\nalloc 12\n91\n70\n100\nfree 12\nfree 10\n71")]
+	[InlineData("PrivateReboundLoanCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n90\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n10\n90\nfree 8\nfree 7\nfree 6\n11\nalloc 9\nalloc 10\nalloc 11\nalloc 12\nalloc 13\n60\n40\n100\nfree 13\nfree 12\nfree 10\n41\nalloc 14\nalloc 15\nalloc 16\nalloc 17\nalloc 18\n130\n110\n150\nfree 18\nfree 17\nfree 15\n111\nalloc 19\nalloc 20\nalloc 21\nalloc 22\nalloc 23\n171\n160\n200\nfree 23\nfree 22\n161")]
+	[InlineData("PrivateScalarLoanAccessCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n111\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n41\n30\n81\nfree 6\n31")]
+	[InlineData("PrivateReceiverLoanCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n120\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n51\n40\n161\nfree 8\nfree 7\n41")]
+	[InlineData("PrivateFieldReborrowCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -327,6 +335,41 @@ public sealed class MemoryTests : CompilerTestBase
 			Assert.Equal("selected", Assert.Single(selection.Backings).Name);
 			Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
 		}
+	}
+
+	/// <summary>
+	/// Generated instance and associated bodies retain their exact selected
+	/// symbol, revision and independent backing plan. The ordinary closed
+	/// Marker call requires caller evidence again at the emission boundary.
+	/// </summary>
+	[Fact]
+	public void GenericExtensionHeapReturnUsesConcreteVerifiedPlans()
+	{
+		var (_, context) = AnalyzeProject("Memory/GenericExtensionHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var declarations = context.MonomorphizedExtensionDecls.OfType<FunctionDeclarationSyntax>()
+			.Where(declaration => context.GetGeneratedFunctionSymbol(declaration).SafetyTier == Cvolo.Core.AST.Base.SafetyTier.Unbound).ToArray();
+		Assert.Equal(4, declarations.Length);
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		foreach (var declaration in declarations)
+		{
+			var symbol = context.GetGeneratedFunctionSymbol(declaration);
+			Assert.True(context.HasInferredHeapReturnPlan(declaration));
+			var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(declaration));
+			Assert.Equal(context.GetSelectedCallableIdentity(symbol), source.Body.Signature.Callable);
+			Assert.Equal(symbol.IsInstanceExtension, source.Body.Receiver.HasValue);
+			Assert.True(effects.AppliesTo(source.Body));
+			var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects)).Body;
+			Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+			Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+			var selection = Assert.Single(plans[declaration].Returns).Value;
+			Assert.Equal("selected", Assert.Single(selection.Backings).Name);
+			Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
+		}
+
+		Assert.Equal(4, declarations.Select(declaration => context.GetSelectedCallableIdentity(context.GetGeneratedFunctionSymbol(declaration))).Distinct().Count());
+		Assert.Equal(4, declarations.Select(declaration => context.GetHirBody(declaration)!.Revision).Distinct().Count());
 	}
 
 	/// <summary>
@@ -859,6 +902,179 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Null(context.GetDirectHeapReturnPlan(function));
 		Assert.False(context.HasInferredHeapReturnPlan(function));
 		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
+	/// Whole-object loans must have the same complete checked use set as
+	/// scalar field loans. A private single-initializer reference slot can
+	/// forward the loan, but an opaque use disqualifies the entire chain.
+	/// </summary>
+	[Theory]
+	[InlineData("Direct", "unrelated,independent")]
+	[InlineData("Mixed", "unrelated,stored,independent")]
+	[InlineData("StoredOpaque", "unrelated,independent")]
+	public void PrivateWholeObjectLoansRequireConfinedUses(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateWholeObjectLoanCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
+	/// A private slot with direct rebinds may transport confined loans
+	/// across backedges. Ordinary predecessor paths select the reaching
+	/// writes without admitting either branch's opaque reference use.
+	/// </summary>
+	[Theory]
+	[InlineData("Confined", "unrelated,second,first")]
+	[InlineData("Opaque", "unrelated,independent,first")]
+	[InlineData("CrossBlockOpaque", "unrelated,independent,first")]
+	[InlineData("BranchOpaque", "unrelated,independent")]
+	public void PrivateReboundLoansRequireAllUsesConfined(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateReboundLoanCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
+	/// Scalar payload access through an exact loan must not publish the
+	/// backing. A later opaque use of the same loan excludes that owner.
+	/// </summary>
+	[Theory]
+	[InlineData("Confined", "unrelated,independent")]
+	[InlineData("Mixed", "independent")]
+	public void PrivateScalarLoanAccessRequiresConfinedUses(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateScalarLoanAccessCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
+	/// A closed instance call must account for the actual receiver loan
+	/// and the declared argument loans. An opaque receiver use remains
+	/// a barrier even when other uses of the same slot are checked.
+	/// </summary>
+	[Theory]
+	[InlineData("Confined", "unrelated,source,independent")]
+	[InlineData("Mixed", "unrelated,independent")]
+	public void PrivateReceiverLoansRequireConfinedUses(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateReceiverLoanCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
+	/// A scalar field reborrow inherits its parent's backing dependency.
+	/// A checked use permits independent release; an opaque use of the
+	/// projected reference must exclude the original owner.
+	/// </summary>
+	[Theory]
+	[InlineData("Confined", "unrelated,independent")]
+	[InlineData("Mixed", "unrelated")]
+	public void PrivateFieldReborrowsRequireConfinedUses(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateFieldReborrowCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
+	/// An ordinary extension uses the actual selected callable and
+	/// receiver slot. Exact transfer and partial release must both keep
+	/// caller storage outside the local allocation obligations.
+	/// </summary>
+	[Theory]
+	[InlineData("Exact", true)]
+	[InlineData("Partial", false)]
+	[InlineData("Associated", true)]
+	public void ExtensionHeapReturnUsesVerifiedLocalBackingPlans(string name, bool exact)
+	{
+		var (units, context) = AnalyzeProject("Memory/ExtensionHeapReturnCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(units.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
+			.OfType<ExtensionDeclarationSyntax>().SelectMany(extension => extension.Methods), method => method.Name.TrimStart('.') == name);
+		var symbol = context.FindDeclaredExtensionSymbol(declaration);
+		Assert.NotNull(symbol);
+		Assert.Equal(SafetyTier.Unbound, symbol.SafetyTier);
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var selected = plans.Where(pair => pair.Key.Name.TrimStart('.') == name
+			&& context.FindDeclaredExtensionSymbol(pair.Key) is not null).ToArray();
+		Assert.NotEmpty(selected);
+		var plan = selected[0].Value;
+		Assert.All(selected, pair => Assert.Same(plan, pair.Value));
+		if (exact)
+		{
+			Assert.Null(plan.PartialTerminalReleases);
+			var returned = Assert.Single(plan.Returns).Value;
+			Assert.Equal("selected", Assert.Single(returned.Backings).Name);
+			Assert.Equal("unrelated", Assert.Single(returned.ReleasedBackings!).Name);
+		}
+		else
+		{
+			Assert.Empty(plan.Returns);
+			var releases = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+			Assert.Equal("unrelated", Assert.Single(Assert.Single(releases).Value).Name);
+		}
+	}
+
+	/// <summary>
+	/// Only privately used scalar arrays have release evidence. The
+	/// opaque element loan and uncertain returned owner stay unselected.
+	/// A call-free body must not lose its independent release projection.
+	/// </summary>
+	[Theory]
+	[InlineData("Opaque", "unrelated,unused,accessed")]
+	[InlineData("Joined", "values,unrelated")]
+	public void PrivateHeapArraysRequireConfinedDescriptorUses(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateScalarArrayCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(original));
+		Assert.False(context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[original];
+		Assert.Same(plan, plans[lowered]);
 		Assert.Empty(plan.Returns);
 		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
 		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
@@ -2044,8 +2260,24 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExternalOpaqueHeapCleanup", "-O3", "20\n90\n10\n20\n80\n21\n21\n70\n30\n40\n21\n60\n41")]
 	[InlineData("ScalarReferenceLocalCleanup", "-O0", "10\n81\n11")]
 	[InlineData("ScalarReferenceLocalCleanup", "-O3", "10\n81\n11")]
+	[InlineData("ExtensionHeapReturnCleanup", "-O0", "90\n11\n21\n80\n22\n11\n70\n50")]
+	[InlineData("ExtensionHeapReturnCleanup", "-O3", "90\n11\n21\n80\n22\n11\n70\n50")]
+	[InlineData("GenericExtensionHeapReturnCleanup", "-O0", "90\n10\n80\n20\n70\n30\n60\n40")]
+	[InlineData("GenericExtensionHeapReturnCleanup", "-O3", "90\n10\n80\n20\n70\n30\n60\n40")]
+	[InlineData("PrivateScalarArrayCleanup", "-O0", "40\n10\n63\n90\n11\n91\n20\n91\n30")]
+	[InlineData("PrivateScalarArrayCleanup", "-O3", "40\n10\n63\n90\n11\n91\n20\n91\n30")]
 	[InlineData("PrivateBackingAccessCleanup", "-O0", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31\n40\n50\n60\n41\n60\n82\n61\n70\n91\n100\n71")]
 	[InlineData("PrivateBackingAccessCleanup", "-O3", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31\n40\n50\n60\n41\n60\n82\n61\n70\n91\n100\n71")]
+	[InlineData("PrivateWholeObjectLoanCleanup", "-O0", "10\n111\n11\n61\n30\n141\n31\n91\n70\n100\n71")]
+	[InlineData("PrivateWholeObjectLoanCleanup", "-O3", "10\n111\n11\n61\n30\n141\n31\n91\n70\n100\n71")]
+	[InlineData("PrivateReboundLoanCleanup", "-O0", "10\n90\n11\n10\n90\n11\n60\n40\n100\n41\n130\n110\n150\n111\n171\n160\n200\n161")]
+	[InlineData("PrivateReboundLoanCleanup", "-O3", "10\n90\n11\n10\n90\n11\n60\n40\n100\n41\n130\n110\n150\n111\n171\n160\n200\n161")]
+	[InlineData("PrivateScalarLoanAccessCleanup", "-O0", "10\n111\n11\n41\n30\n81\n31")]
+	[InlineData("PrivateScalarLoanAccessCleanup", "-O3", "10\n111\n11\n41\n30\n81\n31")]
+	[InlineData("PrivateReceiverLoanCleanup", "-O0", "10\n120\n11\n51\n40\n161\n41")]
+	[InlineData("PrivateReceiverLoanCleanup", "-O3", "10\n120\n11\n51\n40\n161\n41")]
+	[InlineData("PrivateFieldReborrowCleanup", "-O0", "10\n110\n11\n40\n30\n120\n31")]
+	[InlineData("PrivateFieldReborrowCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

@@ -167,9 +167,13 @@ internal static class HirVerifier
 				// Heap backing remains a unique allocation obligation. A
 				// field projection, checked borrow or selected reference
 				// receiver uses the existing object, not a second owner.
+				// Value iteration over a scalar heap slice reads its descriptor
+				// without transferring or publishing the allocation.
 				// Call capability and lifetime are checked independently.
 				if (used is HirLocalPlace heapPlace && Local(heapPlace.Local) is { IsHeapAllocated: true }
 					&& operation is not HirFieldPlace
+					&& !(operation is HirForeach loop && loop.Collection == id && !loop.Selection.IsReferenceBinding
+						&& body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirSliceShape slice && IsScalar(slice.Element))
 					&& !(body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirStructShape { Destructor: null }
 						&& (operation is HirBorrow || operation is HirCall
 						{
@@ -1029,10 +1033,13 @@ internal static class HirVerifier
 
 					if (ownerPlace is HirDereferencePlace)
 					{
-						// Only a fresh scalar-field resource replacement is
-						// structurally admitted. MIR independently proves its
-						// exact live backing before allowing old destruction.
+						// Only a fresh scalar-field resource replacement or a
+						// constructor with scalar value arguments is admitted.
+						// MIR independently proves the exact live backing.
 						if (ownedReplacement.RuntimeSelected || ownedSource is not HirStructValue
+							&& !(ownedSource is HirCall { Selection.Receiver.Source.Kind: HirReceiverKind.ConstructorDestination } constructor
+								&& constructor.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value
+									&& IsScalar(parameter.Type)))
 							|| ownedReplacement.PreviousState != DestinationOwnershipState.WholeLive
 							|| ownedReplacement.Cleanup != DestinationCleanupPlan.WholeLive
 							|| body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is not HirStructShape { Destructor: not null } leaf

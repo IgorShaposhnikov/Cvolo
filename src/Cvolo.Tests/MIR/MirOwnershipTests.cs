@@ -983,6 +983,73 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Constructor replacement uses the same exact live loan authority as
+	/// a staged value. The constructor's opaque effects remain in force,
+	/// and only successful publication restores the selected owner.
+	/// </summary>
+	[Theory]
+	[InlineData("ReplaceLocal", false)]
+	[InlineData("ReplaceField", true)]
+	public void BorrowedConstructorReplacementRequiresExactLiveBacking(string name, bool field)
+	{
+		var (hir, graph) = Lower("BorrowedConstructorReplacement", name);
+		var replacement = Assert.Single(hir.Operations.OfType<HirOwnedReplace>());
+		Assert.IsType<HirDereferencePlace>(hir.GetOperation(replacement.Place));
+		Assert.IsType<HirCall>(hir.GetOperation(replacement.Value));
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirBeginConstructorReplacement>().Any());
+		var begin = Assert.Single(block.Instructions.OfType<MirBeginConstructorReplacement>());
+		var ordinal = block.Instructions.IndexOf(begin);
+		var dereference = Assert.IsType<MirDereferenceAddress>(Place(graph, begin.Destination));
+		Assert.Equal(DestinationCleanupPlan.WholeLive, begin.Cleanup);
+		var destroy = Assert.IsType<MirDestroyOld>(block.Instructions[ordinal + 1]);
+		Assert.Contains(destroy.Operations, operation => operation.Step.Kind == MirDropStepKind.InvokeDestructor);
+		var construct = Assert.IsType<MirConstructInto>(block.Instructions[ordinal + 2]);
+		Assert.Equal(begin.Destination, construct.Destination);
+		Assert.Same(begin.Selection, construct.Selection);
+		Assert.Equal(begin.Arguments, construct.Arguments);
+		Assert.Equal(begin.Destination, Assert.IsType<MirPublishReplacement>(block.Instructions[ordinal + 3]).Destination);
+
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), elaborated: true);
+		var state = flow.Entry();
+		Assert.Equal(graph.Entry, block.Id);
+		for (var index = 0; index < ordinal; index++)
+		{
+			Assert.True(flow.Apply(block, index, MirOperandUses.Consumed(block.Instructions[index]).ToArray(), ref state, true));
+		}
+
+		var target = state.Origins.ExactPlace(graph, begin.Destination);
+		Assert.NotNull(target);
+		Assert.Equal(field ? 1 : 0, target.Projections.Length);
+
+		var unknown = state with { Origins = MirReferenceOrigins.Empty };
+		Assert.False(flow.Apply(block, ordinal, [], ref unknown, true));
+		var unavailable = state with { Locals = state.Locals.SetItem(target.Local, MirArrayStateFlow.Mask.Unavailable) };
+		Assert.False(flow.Apply(block, ordinal, [], ref unavailable, true));
+		var expired = state with
+		{
+			Origins = state.Origins with
+			{
+				Values = state.Origins.Values.SetItem(dereference.Reference,
+					state.Origins.Values[dereference.Reference] with { MayBeExpired = true })
+			}
+		};
+		Assert.False(flow.Apply(block, ordinal, [], ref expired, true));
+
+		for (var index = ordinal; index <= ordinal + 3; index++)
+		{
+			Assert.True(flow.Apply(block, index, MirOperandUses.Consumed(block.Instructions[index]).ToArray(), ref state, true));
+		}
+
+		Assert.Equal(MirArrayStateFlow.Availability.Live, state.Locals[target.Local].At(0));
+		if (field)
+			Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[target.Local].At(1));
+
+		var omitted = begin with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+		var changed = block with { Instructions = block.Instructions.SetItem(ordinal, omitted) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, changed) }, out _));
+	}
+
+	/// <summary>
 	/// A safe borrow and a scalar store through its exact address do not
 	/// install, move or destroy an owner. Unknown aliases remain barriers.
 	/// </summary>

@@ -462,7 +462,7 @@ public sealed partial class BindingContext
 	/// of rejected specialization dependencies. Reuse their registered symbol
 	/// and canonical specialization key; do not bind their syntax a second time.
 	/// After ownership analysis, retry unpublished bodies and refine ready
-	/// free-function heap returns without discarding their existing publication
+	/// callable heap returns without discarding their existing publication
 	/// when the exact backing proof is unavailable.
 	/// </summary>
 	internal void PublishReadyGeneratedHir(bool ownershipReady = false)
@@ -489,7 +489,7 @@ public sealed partial class BindingContext
 
 				var specialization = keys.GetValueOrDefault(symbol);
 				var existing = _hirBodies.ContainsKey(declaration);
-				if (existing && (!ownershipReady || !CanInferGeneratedHeapReturn(symbol) || HasInferredHeapReturnPlan(declaration)))
+				if (existing && (!ownershipReady || !CanInferHeapReturn(symbol) || HasInferredHeapReturnPlan(declaration)))
 					continue;
 
 				CurrentUnit = unit;
@@ -531,7 +531,8 @@ public sealed partial class BindingContext
 		{
 			foreach (var declaration in candidates)
 			{
-				if (!DeclaredFunctionSymbols.TryGetValue(declaration, out var callable)
+				var callable = DeclaredFunctionSymbols.GetValueOrDefault(declaration) ?? FindDeclaredExtensionSymbol(declaration);
+				if (callable is null || !CanInferHeapReturn(callable)
 					|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit))
 					continue;
 
@@ -562,7 +563,7 @@ public sealed partial class BindingContext
 		// the end of ownership analysis. Generated concrete bodies use
 		// the same proof with their exact registered specialization key.
 		if (ownershipReady && !isDestructor && !DeclaredFunctionSymbols.ContainsKey(declaration)
-			&& CanInferGeneratedHeapReturn(callable)
+			&& FindDeclaredExtensionSymbol(declaration) is null && CanInferHeapReturn(callable)
 			&& TryPublishInferredHeapReturn(declaration, callable, aggregateInputs, specialization))
 			return;
 
@@ -587,12 +588,15 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Only concrete generated free functions enter the existing bounded
-	/// reference and aggregate backing-return inference contract.
+	/// Ordinary extension definitions use the same inference entry as
+	/// free functions. A selected instance receiver must independently
+	/// satisfy the incoming scalar-storage contract in MIR; its presence
+	/// is not ownership of the caller's backing.
 	/// </summary>
-	private static bool CanInferGeneratedHeapReturn(FunctionSymbol callable)
+	internal static bool CanInferHeapReturn(FunctionSymbol callable)
 	{
-		return callable.SafetyTier == SafetyTier.Unbound && callable.CallableKind == CallableKind.Free
+		return callable.SafetyTier == SafetyTier.Unbound
+			&& callable.CallableKind is (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
 			&& callable.ReturnType is (PointerTypeSymbol or StructTypeSymbol or UnionTypeSymbol);
 	}
 
@@ -620,8 +624,14 @@ public sealed partial class BindingContext
 
 		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan)
 		{
-			if (privateReleaseInput is { } input && MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not null)
-				_privateReleaseInputs[declaration] = input;
+			if (privateReleaseInput is { } input)
+			{
+				// A body without explicit calls can still have a joined
+				// return origin and independent backing obligations.
+				effects ??= MirCallEffects.Analyze(this);
+				if (MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not null)
+					_privateReleaseInputs[declaration] = input;
+			}
 
 			return false;
 		}

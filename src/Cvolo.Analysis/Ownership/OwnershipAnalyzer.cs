@@ -89,9 +89,8 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		}
 
 		AnalyzeBlock(context.GetExecutableBody(func.Body), scope);
-		if (context.DeclaredFunctionSymbols.TryGetValue(func, out var callable)
-			&& callable.SafetyTier == SafetyTier.Unbound && callable.CallableKind == CallableKind.Free
-			&& callable.ReturnType is (PointerTypeSymbol or StructTypeSymbol or UnionTypeSymbol))
+		var callable = context.DeclaredFunctionSymbols.GetValueOrDefault(func) ?? context.FindDeclaredExtensionSymbol(func);
+		if (destructor is null && callable is not null && BindingContext.CanInferHeapReturn(callable))
 			_heapReturnCandidates.Add(func);
 	}
 

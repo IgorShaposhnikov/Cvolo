@@ -1,0 +1,100 @@
+/// <summary>
+/// Feature: A whole scalar-field heap object can be released independently
+/// when all evaluated loans are confined to checked non-retaining calls.
+/// A stored handle is admitted only when every use is confined; an
+/// opaque use of the same handle remains a barrier.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int ReadPoint(ref Point item)
+{
+	return item.X;
+}
+
+void UpdatePoint(refvar Point item, int value)
+{
+	item.X = value;
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound refvar Point Direct()
+{
+	var Point selected = heap Point { X: 10 };
+	var Point independent = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	UpdatePoint(refvar independent, 21);
+	val value = ReadPoint(ref independent);
+	unrelated.Id = unrelated.Id + value;
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Mixed()
+{
+	var Point selected = heap Point { X: 30 };
+	var Point independent = heap Point { X: 40 };
+	var Point stored = heap Point { X: 50 };
+	var Point exposed = heap Point { X: 60 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	UpdatePoint(refvar independent, 41);
+	UpdatePoint(refvar stored, 51);
+	ref storedLoan = ref stored;
+	val value = ReadPoint(ref storedLoan);
+	unrelated.Id = unrelated.Id + value;
+	UpdatePoint(refvar exposed, 61);
+	Observe(refvar exposed);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point StoredOpaque()
+{
+	var Point selected = heap Point { X: 70 };
+	var Point independent = heap Point { X: 80 };
+	var Point exposed = heap Point { X: 90 };
+	var Resource unrelated = heap Resource { Id: 100 };
+	refvar independentLoan = refvar independent;
+	UpdatePoint(refvar independentLoan, 81);
+	refvar opaque = refvar exposed;
+	UpdatePoint(refvar opaque, 91);
+	Observe(refvar opaque);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar direct = Direct();
+	Console.WriteLine(direct.X);
+	refvar mixed = Mixed();
+	Console.WriteLine(mixed.X);
+	refvar opaque = StoredOpaque();
+	Console.WriteLine(opaque.X);
+	return 0;
+}
