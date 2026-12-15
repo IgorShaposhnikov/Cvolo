@@ -55,6 +55,13 @@ public sealed record SelectedTryExecution(BlockStatementSyntax Body, IReadOnlyDi
 	public IReadOnlyList<BreakStatementSyntax> ErrorExits { get; init; } = [];
 
 	/// <summary>
+	/// Maps the selected source call to its exact generated Err exit.
+	/// Raw Result transport has no entry.
+	/// </summary>
+	public IReadOnlyDictionary<CallExpressionSyntax, BreakStatementSyntax> ErrorExitsByCall { get; init; }
+		= new Dictionary<CallExpressionSyntax, BreakStatementSyntax>(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Exact generated consuming payload reads and their temporary roots.
 	/// This is a projection of the selected checked transfer, not a
 	/// permission to consume an arbitrary tagged member.

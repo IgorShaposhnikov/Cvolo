@@ -44,6 +44,101 @@ internal static class MirStructuralVerifier
 	internal static bool TryVerifySymbolic(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false,
 		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null)
 	{
+		return TryVerifySymbolicCore(body, out exitCleanup, elaborated, effects, inferredTransfers, null);
+	}
+
+	/// <summary>
+	/// Queries a strict subset of lexical and terminal release obligations. This
+	/// cannot certify a complete graph or publish a transfer selection.
+	/// Scalar-field allocations may be accessed directly without exposing
+	/// a reference to their backing. Borrow formation and receiver
+	/// transport exclude an owner independently of its field accesses.
+	/// Unused scalar heap arrays are also independent allocations.
+	/// Counted and stacked actions use the same activation equations;
+	/// registrations may carry scalar snapshots or independent owners
+	/// with the same checked transport as exact backing inference.
+	/// </summary>
+	internal static bool TryVerifyPrivateBackingReleases(MirBody body, MirCallEffects effects,
+		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases)
+	{
+		releases = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
+		if (body.AllowsUnsafe || body.Receiver is not null || body.NativeExport is not null
+			|| !body.CaptureSlots.IsEmpty
+			|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not (HirReferenceShape or HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
+			|| MirTypeContracts.IsOwned(body.Signature.ReturnType, body.StorageShapes)
+			|| !MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType)
+			|| body.Signature.Parameters.Any(parameter => !IsPrivateReleaseParameter(parameter))
+			|| body.Locals.Any(local => !local.IsHeapAllocated && MirTypeContracts.IsOwned(local.Type, body.StorageShapes)
+				&& !HirDeferOwnerCapture.SupportsTransport(local.Type, body.StorageShapes)))
+			return false;
+
+		var instructions = body.Blocks.SelectMany(block => block.Instructions).ToArray();
+		// Local delegates still require the common formation, capture
+		// and closed call proofs. An opaque callback is not an admitted
+		// private boundary merely because its arguments are scalar.
+		if (instructions.Any(instruction => instruction is MirGlobalAddress))
+			return false;
+
+		var addressed = instructions.OfType<MirLocalAddress>().Select(address => address.Local).ToHashSet();
+		var exposed = new HashSet<HirLocalId>();
+		foreach (var instruction in instructions)
+		{
+			var place = instruction switch
+			{
+				MirBorrow borrow => borrow.Place,
+				MirInvoke call => call.Receiver,
+				MirIteratorInvoke iterator => iterator.Receiver,
+				MirSliceView view => view.Array,
+				_ => (MirPlaceId?)null
+			};
+			if (place is { } selected && MirDirectPlace.Resolve(body, selected) is { } direct)
+				exposed.Add(direct.Local);
+		}
+
+		// The admitted operation set below cannot convert a direct scalar
+		// field access into a reference. Indirect exposure is also checked
+		// against the converged origins during activation verification.
+		var candidates = instructions.OfType<MirHeapReserve>().Where(reserve => !exposed.Contains(reserve.Local) && (reserve.Kind switch
+		{
+			HirHeapKind.Object => body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape shape
+				&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)),
+			HirHeapKind.Array => !addressed.Contains(reserve.Local)
+				&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirSliceShape slice && ScalarPrimitiveFacts.IsScalar(slice.Element),
+			_ => false
+		})).Select(reserve => reserve.Local).ToImmutableHashSet();
+		if (candidates.IsEmpty)
+			return false;
+
+		// The release-only query uses the same activation equations but
+		// must not infer a complete transfer of any noncandidate backing.
+		return TryVerifySymbolicCore(body, out releases, false, effects, null, candidates);
+
+		// Incoming references cannot designate allocations that have not
+		// yet been acquired by this invocation. Raw and owning parameters
+		// remain outside the subset; calls still require their own proof.
+		bool IsPrivateReleaseParameter(HirParameter parameter)
+		{
+			return parameter.PassingMode switch
+			{
+				HirPassingMode.Value => ScalarPrimitiveFacts.IsScalar(parameter.Type)
+					|| body.StorageShapes.GetValueOrDefault(parameter.Type) is HirSliceShape slice && ScalarPrimitiveFacts.IsScalar(slice.Element),
+				HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference =>
+					body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
+					&& (ScalarPrimitiveFacts.IsScalar(reference.Referent)
+						|| body.StorageShapes.GetValueOrDefault(reference.Referent) is HirStructShape),
+				_ => false
+			};
+		}
+	}
+
+	/// <summary>
+	/// Runs the common structural and fixed-point verification. The
+	/// private-release mode is reachable only by the subset query above.
+	/// </summary>
+	private static bool TryVerifySymbolicCore(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup,
+		bool elaborated, MirCallEffects? effects, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers,
+		ImmutableHashSet<HirLocalId>? privateReleaseCandidates)
+	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.NativeIntegerBits is not (32 or 64) || body.Signature.Callable.IsDependent
 			|| !MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes) || body.Blocks.IsDefaultOrEmpty || body.Scopes.IsDefaultOrEmpty
@@ -214,7 +309,7 @@ internal static class MirStructuralVerifier
 				return false;
 		}
 
-		if (inferredTransfers is not null && (elaborated || body.AllowsUnsafe
+		if ((inferredTransfers is not null || privateReleaseCandidates is not null) && (elaborated || body.AllowsUnsafe
 			|| body.Scopes.Any(scope => scope.IsUnsafe)
 			|| body.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is not
 				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
@@ -224,7 +319,7 @@ internal static class MirStructuralVerifier
 					or MirStageMove or MirTakeDeferOwner
 					or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
 					or MirIntegerConstant or MirBooleanConstant or MirEnumConstant or MirScalarUnary or MirScalarBinary or MirIntegerConvert
-					or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirEnumTest
+					or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirIteratorInvoke or MirEnumTest
 					// Formation and invocation are still checked by VerifyBlock
 					// and the activation verifier's retention/effect contracts.
 					or MirFunctionDelegate or MirLambda or MirBoundMethodDelegate or MirDelegateInvoke)
@@ -242,7 +337,7 @@ internal static class MirStructuralVerifier
 		return cleanup is not null && body.Blocks.All(VerifyBlock) && VerifyForwardingBody()
 			&& VerifyReplacementSources(body, flow)
 			&& (!elaborated || MirDropRecipes.Matches(body, effects))
-			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers);
+			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, privateReleaseCandidates);
 
 		bool VerifyForwardingBody()
 		{
@@ -838,6 +933,14 @@ internal static class MirStructuralVerifier
 
 				var expected = MirScopeTransitions.Between(scopes, block.Scope, body.Blocks[edge.Target.Ordinal].Scope, edge.Target);
 				if (!edge.ExitedScopes.SequenceEqual(expected.ExitedScopes) || !edge.EnteredScopes.SequenceEqual(expected.EnteredScopes))
+					return false;
+
+				// Source-error metadata cannot disguise an ordinary jump or
+				// a different intermediate cleanup boundary.
+				if (block.Terminator is MirGoto { SourceError: { } error } errorJump
+					&& (!ReferenceEquals(error.Revision, body.SourceRevision) || error.Ordinal < 0
+						|| errorJump.SourceJump is not null || edge.CompletedScope is not null
+						|| edge.CleanupBoundary is not null || edge.ExitedScopes.IsEmpty || edge.Arguments.Length != 1))
 					return false;
 
 				if (edge.CompletedScope is { } completed && (completed != block.Scope || edge.ExitedScopes.Length != 1

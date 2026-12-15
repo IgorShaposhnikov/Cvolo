@@ -1,0 +1,257 @@
+/// <summary>
+/// Feature: Private heap releases coexist with independent owning defer
+/// snapshots and preserve mixed stack/heap cleanup across routed exits.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+struct Envelope
+{
+	Pair Inner;
+	Resource Extra;
+}
+
+union Choice
+{
+	Resource Item;
+	int Code;
+}
+
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound ref Point Captured(int count, long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	val offset = 10;
+	outer:
+	{
+		for (var int i = 0; i < count; i++)
+		{
+			Resource value = Resource { Id: i + 1 };
+			defer outer
+			{
+				var Resource temporary = heap Resource { Id: value.Id + offset };
+			}
+		}
+
+		return selectedAlias;
+	}
+}
+
+unbound ref Point Routed(bool early, long marker)
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 91 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	defer
+	{
+		var Resource outerAction = heap Resource { Id: 60 };
+	}
+
+	{
+		Resource first = Resource { Id: 70 };
+		var Resource nested = heap Resource { Id: 71 };
+		Resource last = Resource { Id: 72 };
+		defer
+		{
+			var Resource innerAction = heap Resource { Id: 80 };
+		}
+
+		if (early)
+		{
+			return selectedAlias;
+		}
+	}
+
+	return selectedAlias;
+}
+
+unbound ref Point StackOnly(bool early, long marker)
+{
+	var Point selected = heap Point { X: 40 };
+	var Resource unrelated = heap Resource { Id: 92 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	defer
+	{
+		var Resource outerAction = heap Resource { Id: 60 };
+	}
+
+	{
+		Resource first = Resource { Id: 70 };
+		Resource last = Resource { Id: 72 };
+		defer
+		{
+			var Resource innerAction = heap Resource { Id: 80 };
+		}
+
+		if (early)
+		{
+			return selectedAlias;
+		}
+	}
+
+	return selectedAlias;
+}
+
+unbound ref Point ArrayCapture(int count, long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	outer:
+	{
+		for (var int i = 0; i < count; i = i + 1)
+		{
+			var Resource[3] items =
+			{
+				Resource { Id: i * 10 + 1 },
+				Resource { Id: i * 10 + 2 },
+				Resource { Id: i * 10 + 3 }
+			};
+
+			if (i == 0)
+			{
+				var Resource removed = items[1];
+			}
+
+			defer outer
+			{
+				Resource[3] restored = items;
+			}
+		}
+
+		return selectedAlias;
+	}
+}
+
+unbound ref Point NestedCapture(int count, long marker)
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	outer:
+	{
+		for (var int i = 0; i < count; i = i + 1)
+		{
+			var Envelope owner = Envelope
+			{
+				Inner = Pair { First: Resource { Id: i * 10 + 21 }, Second: Resource { Id: i * 10 + 22 } },
+				Extra = Resource { Id: i * 10 + 23 }
+			};
+
+			if (i == 0)
+			{
+				var Resource removed = owner.Inner.First;
+			}
+
+			defer outer
+			{
+				Envelope restored = owner;
+			}
+		}
+
+		return selectedAlias;
+	}
+}
+
+unbound ref Point TaggedCapture(int count, long marker)
+{
+	var Point selected = heap Point { X: 30 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	outer:
+	{
+		for (var int i = 0; i < count; i = i + 1)
+		{
+			Choice choice = Choice { Item: Resource { Id: i * 10 + 41 } };
+			Option<Resource> option = Option<Resource> { Some: Resource { Id: i * 10 + 42 } };
+			Result<Resource, Failure> result = Result<Resource, Failure> { Ok: Resource { Id: i * 10 + 43 } };
+			Choice code = Choice { Code: 7 };
+			Option<Resource> none = Option<Resource> { None: void };
+			Result<Resource, Failure> error = Result<Resource, Failure> { Err: Failure.Failed };
+
+			defer outer
+			{
+				Choice restoredChoice = choice;
+				Option<Resource> restoredOption = option;
+				Result<Resource, Failure> restoredResult = result;
+				Choice restoredCode = code;
+				Option<Resource> restoredNone = none;
+				Result<Resource, Failure> restoredError = error;
+			}
+		}
+
+		return selectedAlias;
+	}
+}
+
+int main()
+{
+	long marker = 0;
+	ref empty = Captured(0, marker);
+	Console.WriteLine(empty.X);
+	ref repeated = Captured(2, marker);
+	Console.WriteLine(repeated.X);
+	ref early = Routed(true, marker);
+	Console.WriteLine(early.X);
+	ref normal = Routed(false, marker);
+	Console.WriteLine(normal.X);
+	ref stackEarly = StackOnly(true, marker);
+	Console.WriteLine(stackEarly.X);
+	ref stackNormal = StackOnly(false, marker);
+	Console.WriteLine(stackNormal.X);
+	ref array = ArrayCapture(2, marker);
+	Console.WriteLine(array.X);
+	ref nested = NestedCapture(2, marker);
+	Console.WriteLine(nested.X);
+	ref tagged = TaggedCapture(2, marker);
+	Console.WriteLine(tagged.X);
+	return 0;
+}

@@ -1,0 +1,87 @@
+/// <summary>
+/// Feature: Independently verified private heap owners are released on
+/// lexical completion, loop transfers and early return across an opaque loan.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound refvar Point Nested(int limit)
+{
+	var Point selected = heap Point { X: 30 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	{
+		var Resource first = heap Resource { Id: 60 };
+		var Resource second = heap Resource { Id: 61 };
+	}
+
+	var i = 0;
+	while (i < limit)
+	{
+		var Resource iteration = heap Resource { Id: 70 };
+		i = i + 1;
+		if (i == 1)
+		{
+			continue;
+		}
+
+		if (i == 3)
+		{
+			break;
+		}
+	}
+
+	return retained;
+}
+
+unbound refvar Point Early(bool early)
+{
+	var Point selected = heap Point { X: 40 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	{
+		var Resource nested = heap Resource { Id: 80 };
+		if (early)
+		{
+			return retained;
+		}
+	}
+
+	return retained;
+}
+
+int main()
+{
+	refvar zero = Nested(0);
+	Console.WriteLine(zero.X);
+	refvar repeated = Nested(5);
+	Console.WriteLine(repeated.X);
+	refvar early = Early(true);
+	Console.WriteLine(early.X);
+	refvar normal = Early(false);
+	Console.WriteLine(normal.X);
+	return 0;
+}

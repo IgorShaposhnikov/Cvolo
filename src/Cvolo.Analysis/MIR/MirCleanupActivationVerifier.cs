@@ -35,7 +35,8 @@ internal static class MirCleanupActivationVerifier
 
 	internal static bool TryAnalyze(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes,
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false, MirControlFlow? flow = null,
-		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null)
+		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null,
+		ImmutableHashSet<HirLocalId>? privateReleaseCandidates = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		flow ??= MirControlFlow.Create(body);
@@ -292,14 +293,25 @@ internal static class MirCleanupActivationVerifier
 						valueLiveness.Before(position, ordinal + 1), slotLiveness.Before(position, ordinal + 1)))
 					return false;
 
-				if (exactBackingTransfer && (!VerifyBackingTransferCall(body, instruction, arrays.Origins, effects)
-					|| !VerifyBackingRetention(body, instruction, arrays.Origins)))
-					return false;
-
-				if (block.Terminator is MirReturn)
+				if (exactBackingTransfer)
 				{
-					// Replay the activation component at this terminal
-					// position as well as the value/origin component.
+					var preservesBacking = VerifyBackingTransferCall(body, instruction, arrays.Origins, effects, backings.IsEmpty);
+					var privateBoundary = privateReleaseCandidates is not null && effects is not null && (instruction switch
+					{
+						MirInvoke call => effects.IsPrivateBackingBoundary(body, call, arrays.Origins, privateReleaseCandidates),
+						MirDelegateInvoke callback => effects.IsPrivateBackingBoundary(body, callback, arrays.Origins, privateReleaseCandidates),
+						MirIteratorInvoke iteration => effects.IsPrivateBackingBoundary(body, iteration, arrays.Origins, privateReleaseCandidates),
+						_ => false
+					});
+					if ((!preservesBacking && !privateBoundary) || !VerifyBackingRetention(body, instruction, arrays.Origins))
+						return false;
+				}
+
+				if (exactBackingTransfer || block.Terminator is MirReturn)
+				{
+					// Replay activation at every exact-transfer position.
+					// An opaque call may precede acquisition in this block
+					// but not after an earlier reservation on the same path.
 					if (instruction is MirStorageBegin begin && trackedStorage.Contains(begin.Local))
 						storage = storage.Add(begin.Local);
 
@@ -309,6 +321,9 @@ internal static class MirCleanupActivationVerifier
 
 				var consumed = MirOperandUses.Consumed(instruction).ToArray();
 				if (!arrayFlow.Apply(block, ordinal, consumed, ref arrays, true))
+					return false;
+
+				if (privateReleaseCandidates is not null && arrays.Origins.ExposedStorage.Overlaps(privateReleaseCandidates))
 					return false;
 			}
 
@@ -333,7 +348,29 @@ internal static class MirCleanupActivationVerifier
 		if (dynamicActions.IsEmpty && body.Blocks.Any(block => flow.IsReachable(block.Id) && !visited.Contains(block.Id)))
 			return false;
 
-		exitCleanup = exits.Where(pair => !pair.Value.IsEmpty).ToImmutableDictionary();
+		// A release-only query never selects a noncandidate heap backing.
+		// Preserve independent value destruction at intermediate action
+		// boundaries, including those without a heap release. Ordinary
+		// lexical and terminal edges keep their existing value cleanup.
+		if (privateReleaseCandidates is not null)
+		{
+			var routedExits = body.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator)
+				.Where(edge => edge.CleanupBoundary is not null)
+				.Select(edge => new MirExitSite(block.Id, edge.Target))).ToHashSet();
+			exitCleanup = exits.ToImmutableDictionary(pair => pair.Key, pair =>
+				pair.Value.Where(owner => IsPrivateRelease(owner)
+					|| routedExits.Contains(pair.Key) && !owner.ReleasesBacking && owner.DestroysValue).ToImmutableArray());
+
+			bool IsPrivateRelease(MirLocalCleanup owner)
+			{
+				return owner.ReleasesBacking && owner.DestroysValue && privateReleaseCandidates.Contains(owner.Local);
+			}
+		}
+		else
+		{
+			exitCleanup = exits.Where(pair => !pair.Value.IsEmpty).ToImmutableDictionary();
+		}
+
 		return true;
 
 		// The selected source transfer is a claim to verify, not the
@@ -344,7 +381,19 @@ internal static class MirCleanupActivationVerifier
 		bool RecordReturnExit(MirBlock block, MirReturn returned, MirReferenceOrigins origins, bool requiresExact,
 			bool checksLifetime, ref ImmutableHashSet<HirLocalId> storage, ref ImmutableDictionary<HirLocalId, Backing> backings)
 		{
-			if (returned.Value is { } value && requiresExact)
+			if (privateReleaseCandidates is not null)
+			{
+				// Candidates have no exposed backing in the checked graph.
+				// The return need not resolve to one exact noncandidate owner.
+				// Never turn its uncertainty into a transfer or release claim.
+				if (returned.Value is not { } result || !requiresExact
+					|| origins.Values.TryGetValue(result, out var known)
+						&& (known.MayBeExpired || known.Roots.Overlaps(privateReleaseCandidates)))
+					return false;
+
+				backings = backings.RemoveRange(backings.Keys.Where(local => !privateReleaseCandidates.Contains(local)));
+			}
+			else if (returned.Value is { } value && requiresExact)
 			{
 				var roots = ImmutableHashSet<HirLocalId>.Empty;
 				if (MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType))
@@ -676,11 +725,12 @@ internal static class MirCleanupActivationVerifier
 
 	/// <summary>
 	/// An exact backing-transfer body cannot rely on an opaque call
-	/// to keep its allocations private. Closed non-retaining calls may
-	/// use a checked receiver and live local or incoming loans. The
-	/// allocation selection remains a separate return-edge obligation.
+	/// to keep its active allocations private. An isolated scalar call
+	/// before acquisition or a verified disjoint scalar stack loan
+	/// cannot reach a heap backing. All other calls require evidence.
+	/// The actual allocation selection remains a return-edge obligation.
 	/// </summary>
-	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, MirCallEffects? effects)
+	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, MirCallEffects? effects, bool noActiveBacking)
 	{
 		if (instruction is not (MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke
 			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
@@ -692,6 +742,9 @@ internal static class MirCleanupActivationVerifier
 		if (instruction is MirDelegateInvoke callback)
 			return effects.ProvesBackingPreservingCall(body, callback, origins);
 
+		if (instruction is MirIteratorInvoke iteration)
+			return effects.ProvesBackingPreservingIterator(body, iteration, origins);
+
 		if (instruction is not MirInvoke call)
 			return false;
 
@@ -702,7 +755,8 @@ internal static class MirCleanupActivationVerifier
 			return true;
 
 		if (!effects.ProvesBackingPreservingCall(body, call))
-			return false;
+			return noActiveBacking && effects.IsIsolatedScalarInvocation(body, call, origins)
+				|| effects.IsDisjointScalarLoanInvocation(body, call, origins);
 
 		// A receiver is a place, not the first declared argument. Its
 		// evaluated local root must be known independently of the callee.

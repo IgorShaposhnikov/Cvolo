@@ -49,6 +49,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Dictionary<HirLocalId, VariableDeclarationSyntax> _cleanupDeclarations = [];
 	private readonly Dictionary<HirOperationId, HeapReturnSite> _heapReturnSites = [];
 	private readonly Dictionary<HirOperationId, SyntaxNode> _heapJumpSites = [];
+	private readonly Dictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)> _heapErrorSites = [];
 
 	/// <summary>
 	/// Distinguishes the original return from terminal alternatives
@@ -74,6 +75,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> CleanupDeclarations { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
 		internal ImmutableDictionary<HirOperationId, HeapReturnSite> HeapReturnSites { get; init; } = ImmutableDictionary<HirOperationId, HeapReturnSite>.Empty;
 		internal ImmutableDictionary<HirOperationId, SyntaxNode> HeapJumpSites { get; init; } = ImmutableDictionary<HirOperationId, SyntaxNode>.Empty;
+		internal ImmutableDictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)> HeapErrorSites { get; init; }
+			= ImmutableDictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)>.Empty;
 
 		/// <summary>
 		/// Set only after independent MIR inference and strict verification
@@ -102,7 +105,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			HeapOwners = _heapOwners.ToImmutableDictionary(),
 			CleanupDeclarations = _cleanupDeclarations.ToImmutableDictionary(),
 			HeapReturnSites = _heapReturnSites.ToImmutableDictionary(),
-			HeapJumpSites = _heapJumpSites.ToImmutableDictionary()
+			HeapJumpSites = _heapJumpSites.ToImmutableDictionary(),
+			HeapErrorSites = _heapErrorSites.ToImmutableDictionary()
 		};
 	}
 
@@ -2254,7 +2258,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					if (!errorDefers.Select(id => ((HirDefer)_operations[id.Ordinal]).Action.Origin).SequenceEqual(step.ErrorCleanup))
 						return null;
 
-					operation = BindTryStep(statement, step with { StatementOrdinal = statements.Count }, errorDefers);
+					operation = BindTryStep(syntax, statement, step with { StatementOrdinal = statements.Count }, errorDefers);
 				}
 				else
 				{
@@ -2341,7 +2345,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// The direct statement seam determines storage, but the existing plan
 	/// determines whether that storage receives the raw Result or Ok.
 	/// </summary>
-	private HirOperationId? BindTryStep(SyntaxNode statement, HirResultStep step, ImmutableArray<HirOperationId> errorDefers)
+	private HirOperationId? BindTryStep(TryStatementSyntax attempt, SyntaxNode statement, HirResultStep step, ImmutableArray<HirOperationId> errorDefers)
 	{
 		var syntax = statement switch
 		{
@@ -2392,7 +2396,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (step.Disposition != HirResultDisposition.CheckedDiscard && !consumed.Equals(step.Destination))
 			return null;
 
-		return Add(new HirTryStep(NextId(), Origin(statement), step, call.Id, destination, place) { ErrorDefers = errorDefers }).Id;
+		var operation = Add(new HirTryStep(NextId(), Origin(statement), step, call.Id, destination, place) { ErrorDefers = errorDefers });
+		if (step.Disposition != HirResultDisposition.Raw && (_directHeapReturns is not null || inferBackingTransfers))
+			_heapErrorSites.Add(operation.Id, (attempt, syntax));
+
+		return operation.Id;
 	}
 
 	/// <summary>

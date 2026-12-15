@@ -90,7 +90,15 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> Returns,
 	IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> DirectJumpReleases,
 	IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> NormalScopeReleases,
-	IReadOnlyDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary> RoutedReleases);
+	IReadOnlyDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary> RoutedReleases)
+{
+	/// <summary>
+	/// A release-only projection for an otherwise unresolved callable.
+	/// Returns is empty in this mode; no transfer is claimed for any
+	/// of the remaining heap owners.
+	/// </summary>
+	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? PartialTerminalReleases { get; init; }
+}
 
 /// <summary>
 /// Exact ordered local cleanup of one intermediate edge, including

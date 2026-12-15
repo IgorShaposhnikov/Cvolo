@@ -197,6 +197,9 @@ public sealed partial class BindingContext
 
 		if (DirectHeapReturnPlans.TryGetValue(original, out var backings))
 			DirectHeapReturnPlans.Add(lowered, backings);
+
+		if (_privateReleaseInputs.TryGetValue(original, out var privateReleases))
+			_privateReleaseInputs.Add(lowered, privateReleases);
 	}
 
 	/// <summary>

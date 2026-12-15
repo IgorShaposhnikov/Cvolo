@@ -57,7 +57,7 @@ public sealed class TryCatchRewriter(
 	private SelectedTryLowering? _selected;
 	private readonly Dictionary<IsPatternExpressionSyntax, string> _selectedGuards = new(ReferenceEqualityComparer.Instance);
 	private readonly List<SelectedTryHandler> _selectedHandlers = [];
-	private readonly List<BreakStatementSyntax> _selectedErrorExits = [];
+	private readonly Dictionary<CallExpressionSyntax, BreakStatementSyntax> _selectedErrorExits = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<MemberAccessExpressionSyntax, string> _selectedConsumedPayloads = new(ReferenceEqualityComparer.Instance);
 	private SelectedTryExecution? _execution;
 
@@ -486,7 +486,8 @@ public sealed class TryCatchRewriter(
 				new Dictionary<IsPatternExpressionSyntax, string>(_selectedGuards, ReferenceEqualityComparer.Instance),
 				scalarDecls.ToArray(), labeledBlock.Body, _selectedHandlers.ToArray(), tryStmt.FinallyBody)
 			{
-				ErrorExits = _selectedErrorExits.ToArray(),
+				ErrorExits = _selectedErrorExits.Values.ToArray(),
+				ErrorExitsByCall = new Dictionary<CallExpressionSyntax, BreakStatementSyntax>(_selectedErrorExits, ReferenceEqualityComparer.Instance),
 				ConsumedPayloads = new Dictionary<MemberAccessExpressionSyntax, string>(_selectedConsumedPayloads, ReferenceEqualityComparer.Instance)
 			};
 			return executionBody;
@@ -846,8 +847,8 @@ public sealed class TryCatchRewriter(
 
 		var errorExit = new BreakStatementSyntax(span, tryLabel);
 		errorStatements.Add(errorExit);
-		if (_selected is not null)
-			_selectedErrorExits.Add(errorExit);
+		if (_selected is not null && operand is CallExpressionSyntax selectedCall)
+			_selectedErrorExits.Add(selectedCall, errorExit);
 
 		ElseClauseSyntax? elseClause = null;
 		MemberAccessExpressionSyntax? successPayload = null;

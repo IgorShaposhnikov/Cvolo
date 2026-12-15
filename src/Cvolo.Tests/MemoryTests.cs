@@ -1,8 +1,13 @@
+using System.Diagnostics;
+using System.Text.RegularExpressions;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Syntax.Rewriters;
 using Cvolo.Tests.Core;
+using CompilerHarness = Cvolo.Tests.Shared.CompilerHarness;
+using NativeToolchain = Cvolo.Tests.Shared.NativeToolchain;
+using TestCases = Cvolo.Tests.Shared.TestCases;
 
 namespace Cvolo.Tests;
 
@@ -62,6 +67,73 @@ public sealed class MemoryTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, _) = ExecuteBinary(name, "Memory");
 		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Observe the physical allocation and release identities in the
+	/// generated O0 program, independently of destructor output and MIR
+	/// projection assertions. Only the test runtime symbols are renamed;
+	/// the real CRT allocator still performs every allocation and release.
+	/// </summary>
+	[Theory]
+	[InlineData("DirectHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\n90\nfree 3\nfree 2\n10\nalloc 4\nalloc 5\nalloc 6\n90\nfree 6\nfree 4\n20")]
+	[InlineData("InferredTryHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n70\nfree 4\nalloc 5\n80\nfree 5\n90\nfree 3\nfree 2\n10\nalloc 6\nalloc 7\nalloc 8\nalloc 9\n70\nfree 9\nalloc 10\n80\nfree 10\n90\nfree 8\nfree 6\n20")]
+	[InlineData("PartialOpaqueHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n11\nalloc 3\nalloc 4\n20\n91\nfree 4\n21\nalloc 5\nalloc 6\n20\nalloc 7\n81\nfree 7\n91\nfree 6\n21")]
+	[InlineData("PartialOpaqueLexicalHeapCleanup", "alloc 1\n30\nalloc 2\nalloc 3\n61\nfree 3\n60\nfree 2\n31\nalloc 4\n30\nalloc 5\nalloc 6\n61\nfree 6\n60\nfree 5\nalloc 7\n70\nfree 7\nalloc 8\n70\nfree 8\nalloc 9\n70\nfree 9\n31\nalloc 10\n40\nalloc 11\n80\nfree 11\n41\nalloc 12\n40\nalloc 13\n80\nfree 13\n41")]
+	[InlineData("PartialOpaqueForeachHeapCleanup", "alloc 1\nalloc 2\n10\nalloc 3\n61\nfree 3\nalloc 4\n62\nfree 4\nalloc 5\n63\nfree 5\n90\nfree 2\n11\nalloc 6\nalloc 7\n10\nalloc 8\n61\nfree 8\nalloc 9\n62\nfree 9\n90\nfree 7\n11\nalloc 10\nalloc 11\n20\nalloc 12\n71\nfree 12\nalloc 13\n72\nfree 13\nalloc 14\n73\nfree 14\n91\nfree 11\n21\nalloc 15\nalloc 16\n20\nalloc 17\n71\nfree 17\nalloc 18\n72\nfree 18\n91\nfree 16\n21")]
+	[InlineData("PartialOpaqueProtectedHeapCleanup", "alloc 1\nalloc 2\n10\nalloc 3\nalloc 4\n80\nfree 4\n70\nfree 3\nalloc 5\n60\nfree 5\n90\nfree 2\n11\nalloc 6\nalloc 7\n10\nalloc 8\nalloc 9\n80\nfree 9\n70\nfree 8\nalloc 10\n60\nfree 10\n90\nfree 7\n11\nalloc 11\nalloc 12\n20\nalloc 13\n71\nfree 13\nalloc 14\n81\nfree 14\n91\nfree 12\n21\nalloc 15\nalloc 16\n20\nalloc 17\n81\nfree 17\n91\nfree 16\n21\nalloc 18\n30\nalloc 19\n72\nfree 19\n31\nalloc 20\n30\nalloc 21\nalloc 22\n73\nfree 22\n72\nfree 21\n31\nalloc 23\n30\nalloc 24\nalloc 25\n73\nfree 25\n72\nfree 24\n31")]
+	[InlineData("NullableHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\n90\nfree 3\n80\nfree 2\n10\nalloc 4\nalloc 5\nalloc 6\n90\nfree 6\n80\nfree 5\nfree 4\n0\nalloc 7\n70\nfree 7\n0")]
+	[InlineData("InferredResultHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\n90\nfree 3\n80\nfree 2\n10\nalloc 4\nalloc 5\nalloc 6\n90\nfree 6\n80\nfree 5\nfree 4\n0")]
+	[InlineData("PartialOpaqueCallbackHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n20\nalloc 3\nalloc 4\n20\n80\nfree 4\n30\nalloc 5\nalloc 6\n30\n39\n70\nfree 6\n40")]
+	[InlineData("IndependentHeapReleaseCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n90\nfree 3\n11\nalloc 4\nalloc 5\nalloc 6\n10\n90\nfree 6\n20\nalloc 7\nalloc 8\nalloc 9\n61\nfree 9\nalloc 10\n62\nfree 10\nalloc 11\n63\nfree 11\n91\nfree 8\n30\nalloc 12\nalloc 13\n40\nalloc 14\n71\nfree 14\nalloc 15\n72\nfree 15\nalloc 16\n73\nfree 16\n92\nfree 13\n41\nalloc 17\nalloc 18\n40\nalloc 19\n71\nfree 19\nalloc 20\n72\nfree 20\n92\nfree 18\n41\nalloc 21\nalloc 22\n50\nalloc 23\n81\nfree 23\nalloc 24\n82\nfree 24\n93\nfree 22\n50")]
+	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
+	{
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+
+		var irPath = GetCompilationArtifactPath(file, "obj", "Debug", name + ".ll");
+		var ir = File.ReadAllText(irPath);
+		Assert.Matches(@"\bcall\b[^\r\n]*@malloc\(", ir);
+		Assert.Matches(@"\bcall\b[^\r\n]*@free\(", ir);
+
+		// Rename the native declarations and their references together.
+		// The uninstrumented compiler IR remains available for inspection.
+		var tracedIr = Regex.Replace(ir, @"@malloc(?=\()", "@CvoloTestAlloc");
+		tracedIr = Regex.Replace(tracedIr, @"@free(?=\()", "@CvoloTestFree");
+		var tracedPath = GetCompilationArtifactPath(file, "obj", "Debug", "traced.ll");
+		File.WriteAllText(tracedPath, tracedIr);
+
+		var clang = NativeToolchain.FindClang();
+		Assert.NotNull(clang);
+		var binary = GetCompilationArtifactPath(file, "bin", "Debug", name + (OperatingSystem.IsWindows() ? ".exe" : string.Empty));
+		var start = new ProcessStartInfo
+		{
+			FileName = clang,
+			RedirectStandardOutput = true,
+			RedirectStandardError = true,
+			UseShellExecute = false,
+			CreateNoWindow = true
+		};
+
+		foreach (var argument in new[] { "-O0", tracedPath, TestCases.PathOf("Memory/Fixtures/backing_trace.c"), "-o", binary })
+		{
+			start.ArgumentList.Add(argument);
+		}
+
+		if (OperatingSystem.IsWindows())
+		{
+			start.ArgumentList.Add("-Xlinker");
+			start.ArgumentList.Add("/subsystem:console");
+		}
+
+		using var linker = Process.Start(start) ?? throw new InvalidOperationException("Cannot start native backing trace linker.");
+		var link = CompilerHarness.ReadProcessResult(linker, $"Backing trace for '{file}'", TimeSpan.FromMinutes(2));
+		AssertCompilationSucceeded(link.ExitCode, link.StdOut, link.StdErr, file);
+
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal(expected, output.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>
@@ -252,6 +324,480 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.All(returns, pair => Assert.Equal("selected", Assert.Single(pair.Value.Backings).Name));
 		Assert.Equal("nested,last,first", string.Join(",", returns[0].Value.ReleasedBackings!.Select(owner => owner.Name)));
 		Assert.Equal("last,first", string.Join(",", returns[1].Value.ReleasedBackings!.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
+	/// An opaque scalar invocation before acquisition does not receive
+	/// local backing. The same invocation with an active reservation or
+	/// a borrowed argument must still require non-retention evidence.
+	/// </summary>
+	[Theory]
+	[InlineData("Before")]
+	[InlineData("AfterCompletedScope")]
+	public void OpaqueScalarInvocationWithoutActiveBackingAllowsExactTransfer(string functionName)
+	{
+		var (_, context) = AnalyzeProject("Memory/IsolatedOpaqueHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		var selection = Assert.Single(plan.Returns).Value;
+		Assert.Equal("selected", Assert.Single(selection.Backings).Name);
+		Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
+
+		if (functionName == "AfterCompletedScope")
+			Assert.Equal("prior", Assert.Single(plan.NormalScopeReleases.Keys).Name);
+
+		var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects)).Body;
+		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirInvoke>());
+		Assert.False(effects.ProvesBackingPreservingCall(graph, call));
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+		foreach (var name in new[] { "WithActiveBacking", "WithBorrowedArgument", "WithExposedStorage" })
+		{
+			var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+			Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		}
+	}
+
+	/// <summary>
+	/// An opaque call may mutate a disjoint scalar stack slot without
+	/// acquiring access to private heap owners. Actual heap exposure
+	/// or missing target evidence must not authorize their disposition.
+	/// </summary>
+	[Fact]
+	public void OpaqueScalarStackLoanDoesNotExposePrivateBackings()
+	{
+		var (_, context) = AnalyzeProject("Memory/DisjointOpaqueHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var selection = Assert.Single(context.PrepareVerifiedHeapCleanupPlans()[function].Returns).Value;
+		Assert.Equal("selected", Assert.Single(selection.Backings).Name);
+		Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
+
+		var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects)).Body;
+		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirInvoke>());
+		Assert.False(effects.ProvesBackingPreservingCall(graph, call));
+		Assert.Null(effects.WrittenParameters(graph, call));
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+		var missing = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "ObserveScalar"));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, missing));
+
+		foreach (var name in new[] { "HeapLoan", "PreviouslyExposedHeap" })
+		{
+			var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+			Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		}
+	}
+
+	/// <summary>
+	/// Independent terminal releases are available even when the
+	/// exposed return owner has no exact transfer proof.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", "unrelated")]
+	[InlineData("Choose", "first;last,first")]
+	public void PrivateHeapReleaseDoesNotClaimOpaqueTransfer(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		Assert.False(context.PrepareVerifiedHeapReturnPlans().ContainsKey(function));
+
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[function];
+		Assert.Empty(plan.Returns);
+		var releases = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(";", releases.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+
+		var exposed = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Exposed");
+		Assert.Null(context.GetDirectHeapReturnPlan(exposed));
+		Assert.False(plans.ContainsKey(exposed));
+	}
+
+	/// <summary>
+	/// A descriptor can carry local and external origins without granting
+	/// a complete transfer claim across an opaque call. The independent
+	/// release projection must also preserve absent tagged outcomes.
+	/// </summary>
+	[Theory]
+	[InlineData("Mixed", "unrelated")]
+	[InlineData("Tagged", "unrelated;unrelated")]
+	public void PrivateHeapReleaseSupportsNonowningDescriptors(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueDescriptorHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		Assert.False(context.PrepareVerifiedHeapReturnPlans().ContainsKey(function));
+
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[function];
+		Assert.Empty(plan.Returns);
+		var releases = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(";", releases.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+
+		var exposed = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "OnlyExposed");
+		Assert.Null(context.GetDirectHeapReturnPlan(exposed));
+		Assert.False(plans.ContainsKey(exposed));
+	}
+
+	/// <summary>
+	/// Private lexical releases must survive callable lowering without
+	/// promoting the opaque return owner to a verified transfer.
+	/// </summary>
+	[Theory]
+	[InlineData("Nested", "iteration;second,first", "", 2)]
+	[InlineData("Early", "nested", "nested;", 0)]
+	public void PrivateHeapReleasesCoverLexicalExits(string name, string expectedScopes, string expectedReturns, int expectedJumps)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueLexicalHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(original));
+		Assert.False(context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[original];
+		Assert.Same(plan, plans[lowered]);
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expectedReturns, string.Join(";", returns.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+
+		var groups = plan.NormalScopeReleases.Values.Select(completion => string.Join(",", completion.ReleasedBackings.Select(owner => owner.Name)))
+			.Distinct(StringComparer.Ordinal).OrderBy(group => group, StringComparer.Ordinal);
+		Assert.Equal(expectedScopes, string.Join(";", groups));
+		Assert.Equal(expectedJumps, plan.DirectJumpReleases.Count);
+		if (expectedJumps != 0)
+		{
+			Assert.Equal("iteration", Assert.Single(Assert.Single(plan.DirectJumpReleases, pair => pair.Key is ContinueStatementSyntax).Value).Name);
+			Assert.Equal("iteration", Assert.Single(Assert.Single(plan.DirectJumpReleases, pair => pair.Key is BreakStatementSyntax).Value).Name);
+		}
+	}
+
+	/// <summary>
+	/// Partial cleanup must use the source cleanup splice and preserve
+	/// the order of actions without publishing an opaque return owner.
+	/// </summary>
+	[Theory]
+	[InlineData("Deferred", "root;root", "innerAction;nested;outerAction")]
+	[InlineData("Protected", "root;root", "cleanup;temporary")]
+	public void PrivateHeapReleasesCoverProtectedExits(string name, string expectedReturns, string expectedScopes)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueProtectedHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(original));
+		Assert.False(context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[lowered];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expectedReturns, string.Join(";", returns.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+		var scopes = plan.NormalScopeReleases.Keys.Select(owner => owner.Name).OrderBy(owner => owner, StringComparer.Ordinal);
+		Assert.Equal(expectedScopes, string.Join(";", scopes));
+
+		if (name == "Deferred")
+		{
+			var boundary = Assert.Single(plan.RoutedReleases).Value;
+			Assert.Equal("nested", Assert.Single(boundary.ReleasedBackings).Name);
+			Assert.Equal(boundary.Owners.ToArray(), boundary.ReleasedBackings.ToArray());
+		}
+	}
+
+	/// <summary>
+	/// Checked Err cleanup is projected to the exact generated exit of
+	/// each selected call, including different acquisition prefixes.
+	/// </summary>
+	[Fact]
+	public void PrivateHeapReleasesFollowSelectedErrorExits()
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueProtectedHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "BeforeError");
+		Assert.Null(context.GetDirectHeapReturnPlan(original));
+		Assert.False(context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[lowered];
+		Assert.Empty(plan.Returns);
+		Assert.NotNull(plan.PartialTerminalReleases);
+		Assert.Equal(2, plan.DirectJumpReleases.Count);
+		Assert.All(plan.DirectJumpReleases.Keys, syntax => Assert.True(context.IsSelectedResultErrorExit(Assert.IsType<BreakStatementSyntax>(syntax))));
+		var groups = plan.DirectJumpReleases.Values.Select(owners => string.Join(",", owners.Select(owner => owner.Name)))
+			.OrderBy(group => group, StringComparer.Ordinal);
+		Assert.Equal(new[] { "later,temporary", "temporary" }, groups);
+	}
+
+	/// <summary>
+	/// Each dynamic action releases only its own acquired private backing.
+	/// The staged opaque reference is not a complete transfer receipt.
+	/// </summary>
+	[Theory]
+	[InlineData("Counted", "actionResource")]
+	[InlineData("Stacked", "actionResource;secondResource")]
+	public void PrivateHeapReleasesCoverDynamicCleanupActions(string name, string expectedScopes)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueTargetedDeferHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(original));
+		Assert.False(context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[lowered];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
+		var scopes = plan.NormalScopeReleases.Keys.Select(owner => owner.Name).OrderBy(owner => owner, StringComparer.Ordinal);
+		Assert.Equal(expectedScopes, string.Join(";", scopes));
+		Assert.All(plan.NormalScopeReleases, pair =>
+		{
+			Assert.Same(pair.Key, Assert.Single(pair.Value.Owners));
+			Assert.Same(pair.Key, Assert.Single(pair.Value.ReleasedBackings));
+		});
+	}
+
+	/// <summary>
+	/// The lowered index loop preserves the exact private backing
+	/// obligations of the original foreach, including direct jumps.
+	/// </summary>
+	[Theory]
+	[InlineData("Array", 2)]
+	[InlineData("Slice", 1)]
+	public void PrivateHeapReleasesCoverIndexedForeach(string name, int expectedJumps)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueForeachHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(original));
+		Assert.False(context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[lowered];
+		Assert.Same(plans[original], plan);
+		Assert.Empty(plan.Returns);
+
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal("iteration,root;root", string.Join(";", returns.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+		var completion = Assert.Single(plan.NormalScopeReleases);
+		Assert.Equal("iteration", completion.Key.Name);
+		Assert.Same(completion.Key, Assert.Single(completion.Value.ReleasedBackings));
+		Assert.Equal(expectedJumps, plan.DirectJumpReleases.Count);
+		Assert.All(plan.DirectJumpReleases.Values, owners => Assert.Equal("iteration", Assert.Single(owners).Name));
+	}
+
+	/// <summary>
+	/// Local callback identity can authorize independent releases even
+	/// when the target has opaque effects. Unknown targets cannot.
+	/// </summary>
+	[Theory]
+	[InlineData("Closed")]
+	[InlineData("Snapshot")]
+	[InlineData("Opaque")]
+	public void PrivateHeapReleasesRequireLocalCallbackIdentity(string name)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueCallbackHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
+
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Unknown");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		Assert.False(plans.ContainsKey(opaque));
+	}
+
+	/// <summary>
+	/// A may-origin join must not suppress independent terminal releases
+	/// or manufacture a complete backing selection.
+	/// </summary>
+	[Fact]
+	public void PrivateHeapReleasesDoNotRequireSingletonReturnOrigin()
+	{
+		var (_, context) = AnalyzeProject("Memory/IndependentHeapReleaseCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Joined");
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
+	}
+
+	/// <summary>
+	/// Structural iteration can use an actual closed receiver definition
+	/// without selecting releases for an opaque iterator implementation.
+	/// </summary>
+	[Theory]
+	[InlineData("Exact", true, "root", 2)]
+	[InlineData("Partial", false, "iteration,root;root", 1)]
+	[InlineData("Opaque", false, "root", 0)]
+	public void HeapReleasesUseSelectedStructuralIteratorEffects(string name, bool exact, string expectedReturns, int expectedJumps)
+	{
+		var (_, context) = AnalyzeProject("Memory/IndependentHeapReleaseCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		if (exact)
+		{
+			var callable = context.DeclaredFunctionSymbols[original];
+			var unit = callable.DeclaringUnit!;
+			context.CurrentUnit = unit;
+			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			var builder = new Cvolo.Analysis.HIR.ScalarHirBuilder(context, context.FileContexts[unit].FilePath,
+				ownershipReady: true, inferBackingTransfers: true);
+			var provisional = builder.Build(original, callable);
+			Assert.True(provisional is not null, builder.CaptureFailure);
+			Assert.Empty(provisional!.Body.Operations.OfType<Cvolo.Analysis.HIR.HirCall>());
+			Assert.Contains(provisional.Body.Operations, operation => operation is Cvolo.Analysis.HIR.HirForeach { Selection.Enumerator: not null });
+		}
+
+		Assert.Equal(exact, context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[lowered];
+		Assert.Same(plans[original], plan);
+		if (exact)
+		{
+			Assert.Null(plan.PartialTerminalReleases);
+			var returned = Assert.Single(plan.Returns).Value;
+			Assert.Equal("selected", Assert.Single(returned.Backings).Name);
+			Assert.Equal(expectedReturns, Assert.Single(returned.ReleasedBackings!).Name);
+		}
+		else
+		{
+			Assert.Empty(plan.Returns);
+			var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+			Assert.Equal(expectedReturns, string.Join(";", returns.OrderBy(pair => pair.Key.Span.Start)
+				.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+		}
+
+		var completion = Assert.Single(plan.NormalScopeReleases);
+		Assert.Equal("iteration", completion.Key.Name);
+		Assert.Same(completion.Key, Assert.Single(completion.Value.ReleasedBackings));
+		Assert.Equal(expectedJumps, plan.DirectJumpReleases.Count);
+		Assert.All(plan.DirectJumpReleases.Values, owners => Assert.Equal("iteration", Assert.Single(owners).Name));
+
+		if (!exact)
+			Assert.Null(context.GetDirectHeapReturnPlan(original));
+	}
+
+	/// <summary>
+	/// Direct scalar access preserves confinement, while a field loan
+	/// or a receiver is excluded from the independent release selection.
+	/// Unused slices carry a separate backing release obligation.
+	/// </summary>
+	[Theory]
+	[InlineData("Accessed", "unused,independent")]
+	[InlineData("Borrowed", "independent")]
+	[InlineData("Receiver", "independent")]
+	public void PrivateHeapReleasesDistinguishAccessFromExposure(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateBackingAccessCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
+	/// Independent value owners do not block a private heap release.
+	/// A routed exit retains their order relative to the heap owner,
+	/// rather than delaying their destruction until the terminal return.
+	/// </summary>
+	[Theory]
+	[InlineData("Captured", "unrelated")]
+	[InlineData("Routed", "unrelated;unrelated")]
+	[InlineData("StackOnly", "unrelated;unrelated")]
+	[InlineData("ArrayCapture", "unrelated")]
+	[InlineData("NestedCapture", "unrelated")]
+	[InlineData("TaggedCapture", "unrelated")]
+	public void PrivateHeapReleasesPreserveIndependentValueCleanup(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueOwnerDeferHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(original));
+		Assert.False(context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[lowered];
+		if (name is not ("Routed" or "StackOnly"))
+			Assert.Same(plans[original], plan);
+
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(";", returns.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+
+		if (name == "Routed")
+		{
+			var boundary = Assert.Single(plan.RoutedReleases).Value;
+			Assert.Equal(new[] { "last", "nested", "first" }, boundary.Owners.Select(owner => owner.Name));
+			Assert.Equal("nested", Assert.Single(boundary.ReleasedBackings).Name);
+		}
+		else if (name == "StackOnly")
+		{
+			var boundary = Assert.Single(plan.RoutedReleases).Value;
+			Assert.Equal(new[] { "last", "first" }, boundary.Owners.Select(owner => owner.Name));
+			Assert.Empty(boundary.ReleasedBackings);
+		}
+		else if (name == "Captured")
+		{
+			var completion = Assert.Single(plan.NormalScopeReleases);
+			Assert.Equal("temporary", completion.Key.Name);
+			Assert.Same(completion.Key, Assert.Single(completion.Value.ReleasedBackings));
+		}
+		else
+		{
+			Assert.Empty(plan.NormalScopeReleases);
+			Assert.Empty(plan.RoutedReleases);
+		}
 	}
 
 	/// <summary>
@@ -1301,12 +1847,26 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredTryHeapReturnCleanup", "-O3", "70\n80\n90\n10\n70\n80\n90\n20")]
 	[InlineData("InferredOwnerDeferHeapReturnCleanup", "-O0", "90\n10\n12\n2\n11\n1\n90\n10")]
 	[InlineData("InferredOwnerDeferHeapReturnCleanup", "-O3", "90\n10\n12\n2\n11\n1\n90\n10")]
+	[InlineData("PartialOpaqueOwnerDeferHeapCleanup", "-O0", "10\n90\n11\n10\n12\n2\n11\n1\n90\n11\n20\n80\n72\n71\n70\n60\n91\n21\n20\n80\n72\n71\n70\n60\n91\n21\n40\n80\n72\n70\n60\n92\n41\n40\n80\n72\n70\n60\n92\n41\n10\n2\n13\n12\n11\n3\n1\n90\n11\n20\n21\n31\n32\n33\n22\n23\n90\n21\n30\n53\n52\n51\n43\n42\n41\n90\n31")]
+	[InlineData("PartialOpaqueOwnerDeferHeapCleanup", "-O3", "10\n90\n11\n10\n12\n2\n11\n1\n90\n11\n20\n80\n72\n71\n70\n60\n91\n21\n20\n80\n72\n71\n70\n60\n91\n21\n40\n80\n72\n70\n60\n92\n41\n40\n80\n72\n70\n60\n92\n41\n10\n2\n13\n12\n11\n3\n1\n90\n11\n20\n21\n31\n32\n33\n22\n23\n90\n21\n30\n53\n52\n51\n43\n42\n41\n90\n31")]
 	[InlineData("ExternalHeapReturnCleanup", "-O0", "90\n10\n90\n20\n80\n30")]
 	[InlineData("ExternalHeapReturnCleanup", "-O3", "90\n10\n90\n20\n80\n30")]
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O0", "90\n20\n80\n30\n70\n30")]
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O3", "90\n20\n80\n30\n70\n30")]
 	[InlineData("HeapSliceReturnCleanup", "-O0", "70\n80")]
 	[InlineData("HeapSliceReturnCleanup", "-O3", "70\n80")]
+	[InlineData("PartialOpaqueHeapCleanup", "-O0", "10\n90\n11\n20\n91\n21\n20\n81\n91\n21")]
+	[InlineData("PartialOpaqueHeapCleanup", "-O3", "10\n90\n11\n20\n91\n21\n20\n81\n91\n21")]
+	[InlineData("PartialOpaqueLexicalHeapCleanup", "-O0", "30\n61\n60\n31\n30\n61\n60\n70\n70\n70\n31\n40\n80\n41\n40\n80\n41")]
+	[InlineData("PartialOpaqueLexicalHeapCleanup", "-O3", "30\n61\n60\n31\n30\n61\n60\n70\n70\n70\n31\n40\n80\n41\n40\n80\n41")]
+	[InlineData("PartialOpaqueDescriptorHeapCleanup", "-O0", "10\n90\n41\n20\n80\n21\n7\n20\n80\n0")]
+	[InlineData("PartialOpaqueDescriptorHeapCleanup", "-O3", "10\n90\n41\n20\n80\n21\n7\n20\n80\n0")]
+	[InlineData("PartialOpaqueProtectedHeapCleanup", "-O0", "10\n80\n70\n60\n90\n11\n10\n80\n70\n60\n90\n11\n20\n71\n81\n91\n21\n20\n81\n91\n21\n30\n72\n31\n30\n73\n72\n31\n30\n73\n72\n31")]
+	[InlineData("PartialOpaqueProtectedHeapCleanup", "-O3", "10\n80\n70\n60\n90\n11\n10\n80\n70\n60\n90\n11\n20\n71\n81\n91\n21\n20\n81\n91\n21\n30\n72\n31\n30\n73\n72\n31\n30\n73\n72\n31")]
+	[InlineData("DisjointOpaqueHeapCleanup", "-O0", "10\n90\n11")]
+	[InlineData("DisjointOpaqueHeapCleanup", "-O3", "10\n90\n11")]
+	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O0", "10\n90\n11\n80\n20\n70\n21")]
+	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O3", "10\n90\n11\n80\n20\n70\n21")]
 	[InlineData("TerminalHeapReleaseOrder", "-O0", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("TerminalHeapReleaseOrder", "-O3", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("GenericHeapReturnCleanup", "-O0", "90\n10\n80\n20")]
@@ -1329,6 +1889,16 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredDeferHeapReturnCleanup", "-O3", "80\n70\n90\n10")]
 	[InlineData("InferredTargetedDeferHeapReturnCleanup", "-O0", "90\n10\n60\n60\n90\n10\n90\n20\n71\n80\n70\n90\n20")]
 	[InlineData("InferredTargetedDeferHeapReturnCleanup", "-O3", "90\n10\n60\n60\n90\n10\n90\n20\n71\n80\n70\n90\n20")]
+	[InlineData("PartialOpaqueTargetedDeferHeapCleanup", "-O0", "10\n90\n11\n10\n60\n60\n90\n11\n20\n90\n21\n20\n71\n80\n70\n90\n21")]
+	[InlineData("PartialOpaqueTargetedDeferHeapCleanup", "-O3", "10\n90\n11\n10\n60\n60\n90\n11\n20\n90\n21\n20\n71\n80\n70\n90\n21")]
+	[InlineData("PartialOpaqueForeachHeapCleanup", "-O0", "10\n61\n62\n63\n90\n11\n10\n61\n62\n90\n11\n20\n71\n72\n73\n91\n21\n20\n71\n72\n91\n21")]
+	[InlineData("PartialOpaqueForeachHeapCleanup", "-O3", "10\n61\n62\n63\n90\n11\n10\n61\n62\n90\n11\n20\n71\n72\n73\n91\n21\n20\n71\n72\n91\n21")]
+	[InlineData("PartialOpaqueCallbackHeapCleanup", "-O0", "10\n90\n20\n20\n80\n30\n30\n39\n70\n40")]
+	[InlineData("PartialOpaqueCallbackHeapCleanup", "-O3", "10\n90\n20\n20\n80\n30\n30\n39\n70\n40")]
+	[InlineData("IndependentHeapReleaseCleanup", "-O0", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41\n50\n81\n82\n93\n50")]
+	[InlineData("IndependentHeapReleaseCleanup", "-O3", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41\n50\n81\n82\n93\n50")]
+	[InlineData("PrivateBackingAccessCleanup", "-O0", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
+	[InlineData("PrivateBackingAccessCleanup", "-O3", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

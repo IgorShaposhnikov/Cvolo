@@ -1,0 +1,90 @@
+/// <summary>
+/// Feature: Direct scalar field access does not expose backing storage.
+/// Independent objects and unused heap slices retain their own release
+/// obligations even when another owner is passed to an opaque call.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Point
+{
+	int Read(ref this)
+	{
+		return X;
+	}
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveField(ref int item)
+{
+	Console.WriteLine(item);
+}
+
+unbound refvar Point Accessed(int count)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource independent = heap Resource { Id: 80 };
+	var int[] unused = heap int[count];
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	independent.Id = independent.Id + 10;
+	return retained;
+}
+
+unbound refvar Point Borrowed()
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource exposed = heap Resource { Id: 60 };
+	var Resource independent = heap Resource { Id: 70 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref field = ref exposed.Id;
+	ObserveField(ref field);
+	independent.Id = independent.Id + 1;
+	return retained;
+}
+
+unbound refvar Point Receiver()
+{
+	var Point selected = heap Point { X: 30 };
+	var Point exposed = heap Point { X: 40 };
+	var Resource independent = heap Resource { Id: 50 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	val value = exposed.Read();
+	independent.Id = independent.Id + value;
+	return retained;
+}
+
+int main()
+{
+	refvar accessed = Accessed(3);
+	Console.WriteLine(accessed.X);
+	refvar borrowed = Borrowed();
+	Console.WriteLine(borrowed.X);
+	refvar receiver = Receiver();
+	Console.WriteLine(receiver.X);
+	return 0;
+}
