@@ -801,7 +801,7 @@ internal sealed class MirScalarModulePlan
 	/// complete backing triples and proven recursive drop recipes. Explicit
 	/// destructor-child entries retain their receiver authority.
 	/// </summary>
-	private static bool SupportsCleanup(MirBody graph, ImmutableArray<MirBoundCleanupStep> operations)
+	internal static bool SupportsCleanup(MirBody graph, ImmutableArray<MirBoundCleanupStep> operations)
 	{
 		for (var index = 0; index < operations.Length;)
 		{
@@ -809,10 +809,29 @@ internal sealed class MirScalarModulePlan
 			if (root.Step.Kind == MirDropStepKind.GuardBacking)
 			{
 				if (index + 2 >= operations.Length || root.Local is not { } local
-					|| !graph.Locals[local.Ordinal].IsHeapAllocated
-					|| operations[index + 1].Step.Kind != MirDropStepKind.ReleaseBacking
-					|| operations[index + 2].Step.Kind != MirDropStepKind.DischargeBacking)
+					|| !ReferenceEquals(local.Revision, graph.SourceRevision)
+					|| local.Ordinal < 0 || local.Ordinal >= graph.Locals.Length
+					|| graph.Locals[local.Ordinal] is not { IsHeapAllocated: true } owner || owner.Id != local
+					|| root.Step.Parent != -1 || root.Step.Type != owner.Type
+					|| root.Place is not null || root.Value is not null || root.Receiver is not null
+					|| root.Reservation is not { } reservation
+					|| !ReferenceEquals(reservation.Block.Revision, graph.Revision)
+					|| reservation.Block.Ordinal < 0 || reservation.Block.Ordinal >= graph.Blocks.Length
+					|| reservation.Ordinal < 0 || reservation.Ordinal >= graph.Blocks[reservation.Block.Ordinal].Instructions.Length
+					|| graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal] is not MirHeapReserve reserve
+					|| reserve.Local != local || reserve.Type != owner.Type)
 					return false;
+
+				for (var offset = 1; offset <= 2; offset++)
+				{
+					var step = operations[index + offset];
+					if (step.Step.Kind != (offset == 1 ? MirDropStepKind.ReleaseBacking : MirDropStepKind.DischargeBacking)
+						|| step.Step.Parent != index || step.Step.Type != root.Step.Type
+						|| step.Scope != root.Scope || step.Origin != root.Origin
+						|| step.Local != local || step.Reservation != reservation
+						|| step.Place is not null || step.Value is not null || step.Receiver is not null)
+						return false;
+				}
 
 				index += 3;
 				continue;

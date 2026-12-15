@@ -123,6 +123,9 @@ internal static class MirBackingReceipts
 			// Only obligations from exited storage can be selected.
 			// Preserve the actual lexical order, including unresolved
 			// reservations interleaved with selected release receipts.
+			if (exited.Any(scope => !scopes.ContainsKey(scope)))
+				return false;
+
 			var ordered = exited.SelectMany(scope => scopes[scope].OwnedCleanup).ToArray();
 			if (!MatchesPrivateCleanup(graph, cleanup, ordered, routedExits.Contains(site), iteratorOwners))
 				return false;

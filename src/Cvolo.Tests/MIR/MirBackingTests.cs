@@ -917,6 +917,59 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The physical allocation triple must retain the exact owner,
+	/// reservation, guard index, lexical scope and origin. The symbolic
+	/// verifier is separate from transport admission; a mutated triple
+	/// cannot borrow the release permission of another allocation.
+	/// </summary>
+	[Theory]
+	[InlineData("reservation")]
+	[InlineData("local")]
+	[InlineData("guard-parent")]
+	[InlineData("discharge-parent")]
+	[InlineData("scope")]
+	[InlineData("origin")]
+	[InlineData("type")]
+	[InlineData("value")]
+	[InlineData("missing-discharge")]
+	[InlineData("wrong-kind")]
+	public void ScalarCleanupAdmissionRejectsSubstitutedHeapTriples(string fault)
+	{
+		var (_, graph) = Lower("Memory/BoundHeapBody.cvl", "Calculate");
+		var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		var original = returned.CleanupOperations;
+		Assert.True(MirScalarModulePlan.SupportsCleanup(graph, original));
+		var releases = original.Select((step, index) => (step, index))
+			.Where(entry => entry.step.Step.Kind == MirDropStepKind.ReleaseBacking).ToArray();
+		Assert.Equal(2, releases.Length);
+		var selected = releases[0];
+		var other = releases[1];
+		var guardIndex = selected.step.Step.Parent;
+		var dischargeIndex = selected.index + 1;
+		var changed = fault switch
+		{
+			"reservation" => original.SetItem(selected.index, selected.step with { Reservation = other.step.Reservation }),
+			"local" => original.SetItem(selected.index, selected.step with { Local = other.step.Local }),
+			"guard-parent" => original.SetItem(selected.index, selected.step with { Step = selected.step.Step with { Parent = -1 } }),
+			"discharge-parent" => original.SetItem(dischargeIndex, original[dischargeIndex] with
+			{
+				Step = original[dischargeIndex].Step with { Parent = dischargeIndex }
+			}),
+			"scope" => original.SetItem(selected.index, selected.step with { Scope = new HirRegionId(new HirBodyRevision(), 0) }),
+			"origin" => original.SetItem(selected.index, selected.step with { Origin = selected.step.Origin with { FilePath = "forged.cvl" } }),
+			"type" => original.SetItem(selected.index, selected.step with { Step = selected.step.Step with { Type = TypeSymbol.Int.Identity } }),
+			"value" => original.SetItem(selected.index, selected.step with { Value = new MirValueId(selected.step.Reservation!.Value.Block, selected.step.Reservation.Value.Ordinal) }),
+			"missing-discharge" => original.RemoveAt(dischargeIndex),
+			"wrong-kind" => original.SetItem(guardIndex, original[guardIndex] with
+			{
+				Step = original[guardIndex].Step with { Kind = MirDropStepKind.ReleaseBacking }
+			}),
+			_ => original
+		};
+		Assert.False(MirScalarModulePlan.SupportsCleanup(graph, changed));
+	}
+
+	/// <summary>
 	/// Checked slice accesses in a legal reference-returning callable
 	/// do not justify retaining an unrelated array. Returning an element
 	/// of a local heap slice is still outside the source escape contract.
