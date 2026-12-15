@@ -761,6 +761,32 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// The existing closed return proof has no externally published
+	/// retention. For a direct reference result, expose its finite
+	/// formal dependencies to the release-only complete-use graph.
+	/// Receiver and composite result mappings require a separate proof;
+	/// an incomplete formal set cannot authorize loan confinement.
+	/// </summary>
+	internal ImmutableHashSet<int>? ReturnedReferenceParameters(MirBody caller, MirInvoke call)
+	{
+		if (!_sources.ContainsKey(caller.SourceRevision) || call.Receiver is not null
+			|| call.Selection.ReceiverParameterCount != 0 || !Matches(_returnBodies, call)
+			|| caller.StorageShapes.GetValueOrDefault(call.Type) is not HirReferenceShape
+			|| !_returnOrigins.TryGetValue(call.Selection.Signature.Callable, out var fact)
+			|| !fact.IsComplete || !fact.HasCompleteBackingOrigins || fact.MayBeExpired || fact.Roots.IsEmpty)
+			return null;
+
+		var target = _returnBodies[call.Selection.Signature.Callable];
+		if (fact.Roots.Any(root => !ReferenceEquals(root.Revision, target.SourceRevision)
+			|| root.Ordinal < 0 || root.Ordinal >= call.Arguments.Length
+			|| target.Signature.Parameters[root.Ordinal].PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
+			|| caller.StorageShapes.GetValueOrDefault(call.Selection.Signature.Parameters[root.Ordinal].Type) is not HirReferenceShape))
+			return null;
+
+		return fact.Roots.Select(root => root.Ordinal).ToImmutableHashSet();
+	}
+
+	/// <summary>
 	/// Returns precise ordinary outcome alternatives only when both
 	/// canonical Result variants have independently verified coverage.
 	/// The ordinary may-write summary still includes all reachable effects,
@@ -1418,8 +1444,7 @@ internal sealed class MirCallEffects
 			return false;
 
 		if (call.Receiver is { } receiver && (!IsScalarBackingReceiver(caller, call.Selection, receiver)
-			|| !origins.HasExternalBacking(caller, receiver)
-				&& (origins.Resolve(caller, receiver) is not { Count: 1 } roots || roots.Overlaps(candidates))))
+			|| !IsDisjointScalarBacking(origins.AddressOrigin(caller, receiver), candidates)))
 			return false;
 
 		for (var index = 0; index < call.Arguments.Length; index++)
@@ -1432,7 +1457,7 @@ internal sealed class MirCallEffects
 				|| !origins.Values.TryGetValue(call.Arguments[index], out var fact))
 				return false;
 
-			if (fact.IsExternalBacking && IsScalarReferenceParameter(caller, parameter))
+			if (IsScalarReferenceParameter(caller, parameter) && IsDisjointScalarBacking(fact, candidates))
 				continue;
 
 			if (!IsExactLocalLoan(fact) || fact.Roots.Overlaps(candidates))
@@ -1440,6 +1465,18 @@ internal sealed class MirCallEffects
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// A detached scalar referent can only expose its complete may set
+	/// of local backings, or an independently proved external backing.
+	/// Isolation of an unrelated allocation does not require a singleton.
+	/// This grants no preservation, exact transfer or alias attribute.
+	/// </summary>
+	internal static bool IsDisjointScalarBacking(MirOriginFact fact, ImmutableHashSet<HirLocalId> candidates)
+	{
+		return fact.IsExternalBacking || fact.IsComplete && fact.HasCompleteBackingOrigins && !fact.MayBeExpired
+			&& !fact.Roots.IsEmpty && !fact.Roots.Overlaps(candidates);
 	}
 
 	/// <summary>

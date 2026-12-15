@@ -36,6 +36,10 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("PrivateResultLoanCleanup", "Mixed", "unrelated")]
 	[InlineData("PrivateAggregateOptionLoanCleanup", "Confined", "unrelated,independent")]
 	[InlineData("PrivateAggregateOptionLoanCleanup", "Mixed", "unrelated")]
+	[InlineData("PrivateReturnedLoanCleanup", "Confined", "unrelated,independent")]
+	[InlineData("PrivateReturnedLoanCleanup", "Mixed", "unrelated")]
+	[InlineData("PrivateReturnedLoanCleanup", "ConfinedAlternatives", "unrelated,second,independent")]
+	[InlineData("PrivateReturnedLoanCleanup", "MixedAlternatives", "unrelated")]
 	public void DescriptorBackingReleaseHasIndependentVerifiedGraph(string fixture, string name, string expected)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
@@ -70,6 +74,167 @@ public sealed class MirBackingTests : CompilerTestBase
 			Assert.Equal(owner.Local, reservation.Local);
 		});
 		Assert.True(context.PrepareVerifiedHeapCleanupPlans().ContainsKey(declaration), "Independent MIR proof succeeded, but source cleanup projection was not published.");
+	}
+
+	/// <summary>
+	/// A failed jointly checked owner must not discard a successfully
+	/// proved independent release. The returned selection corresponds
+	/// to the last successful whole-set verification, never to a union
+	/// of incompatible individual trials.
+	/// </summary>
+	[Theory]
+	[InlineData("all")]
+	[InlineData("strict")]
+	[InlineData("expanded")]
+	[InlineData("incompatible")]
+	[InlineData("unresolved")]
+	[InlineData("none")]
+	public void PrivateReleaseSelectionRetainsOneJointlyProvedProgram(string scenario)
+	{
+		var revision = new HirBodyRevision();
+		var first = new HirLocalId(revision, 0);
+		var second = new HirLocalId(revision, 1);
+		var third = new HirLocalId(revision, 2);
+		var fourth = new HirLocalId(revision, 3);
+		var strict = ImmutableHashSet.Create(first, second);
+		var expanded = strict.Add(third).Add(fourth);
+		var allowUnresolved = scenario != "none";
+		ImmutableHashSet<HirLocalId>? lastVerified = null;
+		var attempts = 0;
+
+		var selected = MirPrivateReleaseSelection.Select(strict, expanded, Verify, allowUnresolved);
+		HirLocalId[]? expected = scenario switch
+		{
+			"all" => [first, second, third, fourth],
+			"strict" => [first, third, fourth],
+			"expanded" => [first, second, fourth],
+			"incompatible" => [first, third],
+			"unresolved" => [],
+			_ => null
+		};
+		if (expected is null)
+		{
+			Assert.Null(selected);
+			Assert.Null(lastVerified);
+		}
+		else
+		{
+			Assert.NotNull(selected);
+			Assert.True(selected.SetEquals(expected));
+			Assert.Same(lastVerified, selected);
+		}
+
+		Assert.InRange(attempts, 1, expanded.Count + 3);
+		if (scenario == "all")
+			Assert.Equal(1, attempts);
+
+		bool Verify(ImmutableHashSet<HirLocalId> candidates, bool confined)
+		{
+			attempts++;
+			Assert.True(confined || candidates.IsSubsetOf(strict));
+			var accepted = scenario switch
+			{
+				"all" => true,
+				"strict" => !candidates.Contains(second),
+				"expanded" => !candidates.Contains(third),
+				"incompatible" => !candidates.Contains(second) && !(candidates.Contains(third) && candidates.Contains(fourth)),
+				"unresolved" => candidates.IsEmpty,
+				_ => false
+			};
+			if (accepted)
+				lastVerified = candidates;
+
+			return accepted;
+		}
+	}
+
+	/// <summary>
+	/// Complete alternative backing roots may be disjoint without any
+	/// must-singleton identity. Unknown and expired origins cannot
+	/// establish the same isolation proof for an opaque scalar call.
+	/// </summary>
+	[Theory]
+	[InlineData("disjoint", true)]
+	[InlineData("overlap", false)]
+	[InlineData("partial", false)]
+	[InlineData("expired", false)]
+	[InlineData("missing-backing", false)]
+	[InlineData("external", true)]
+	[InlineData("empty", false)]
+	public void OpaqueScalarBoundaryRequiresCompleteDisjointMayOrigins(string scenario, bool expected)
+	{
+		var revision = new HirBodyRevision();
+		var first = new HirLocalId(revision, 0);
+		var second = new HirLocalId(revision, 1);
+		var privateOwner = new HirLocalId(revision, 2);
+		var roots = ImmutableHashSet.Create(first, second);
+		var candidates = ImmutableHashSet.Create(privateOwner);
+		var origin = new MirOriginFact(roots) { RequiredRoots = ImmutableHashSet<HirLocalId>.Empty };
+		var fact = scenario switch
+		{
+			"overlap" => origin with { Roots = roots.Add(privateOwner) },
+			"partial" => origin with { IsComplete = false },
+			"expired" => origin with { MayBeExpired = true },
+			"missing-backing" => origin with { HasCompleteBackingOrigins = false },
+			"external" => MirOriginFact.External,
+			"empty" => MirOriginFact.Independent,
+			_ => origin
+		};
+		Assert.Equal(expected, MirCallEffects.IsDisjointScalarBacking(fact, candidates));
+	}
+
+	/// <summary>
+	/// A checked partial program retains exact reservations and lexical
+	/// exit order, even for owners without release authority. Corrupting
+	/// either half of the receipt cannot authorize source cleanup.
+	/// </summary>
+	[Theory]
+	[InlineData("reservation")]
+	[InlineData("revision")]
+	[InlineData("order")]
+	[InlineData("transfer")]
+	[InlineData("publication")]
+	[InlineData("duplicate")]
+	[InlineData("missing-release")]
+	[InlineData("missing-terminal")]
+	public void PartialBackingReceiptsRejectChangedEvidence(string fault)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateReturnedLoanCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Confined");
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
+		var source = builder.Build(declaration, callable);
+		Assert.True(source is not null, builder.CaptureFailure);
+		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, MirCallEffects.Analyze(context), out var failure, out var dispositions);
+		Assert.True(verified.HasValue, failure);
+		var graph = verified.Value.Graph;
+		var obligations = verified.Value.Releases;
+		var terminal = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var site = new MirExitSite(terminal.Id, null);
+		Assert.True(MirBackingReceipts.MatchesPrivate(graph, obligations, dispositions));
+		var owners = dispositions[site];
+		var release = owners.First(owner => owner.Kind == MirBackingDispositionKind.Release);
+		var index = owners.IndexOf(release);
+		var unresolved = Assert.Single(owners, owner => owner.Kind == MirBackingDispositionKind.Unresolved);
+
+		var changed = fault switch
+		{
+			"reservation" => owners.SetItem(index, release with { Reservation = unresolved.Reservation }),
+			"revision" => owners.SetItem(index, release with { Reservation = new MirPlaceId(new MirBlockId(new MirGraphRevision(), release.Reservation.Block.Ordinal), release.Reservation.Ordinal) }),
+			"order" => owners.Reverse().ToImmutableArray(),
+			"transfer" => owners.SetItem(owners.IndexOf(unresolved), unresolved with { Kind = MirBackingDispositionKind.Transfer }),
+			"publication" => owners.SetItem(index, release with { MayBeUnpublished = true }),
+			"duplicate" => owners.Add(release),
+			"missing-release" => owners.RemoveAt(index),
+			_ => owners
+		};
+		var altered = fault == "missing-terminal" ? dispositions.Remove(site) : dispositions.SetItem(site, changed);
+		var alteredObligations = fault == "missing-terminal" ? obligations.Remove(site) : obligations;
+		Assert.False(MirBackingReceipts.MatchesPrivate(graph, alteredObligations, altered));
 	}
 
 	/// <summary>

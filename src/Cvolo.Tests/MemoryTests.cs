@@ -269,6 +269,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateWholeObjectLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n111\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n61\n30\n141\nfree 8\nfree 6\nfree 5\n31\nalloc 9\nalloc 10\nalloc 11\nalloc 12\n91\n70\n100\nfree 12\nfree 10\n71")]
 	[InlineData("PrivateReboundLoanCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n90\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n10\n90\nfree 8\nfree 7\nfree 6\n11\nalloc 9\nalloc 10\nalloc 11\nalloc 12\nalloc 13\n60\n40\n100\nfree 13\nfree 12\nfree 10\n41\nalloc 14\nalloc 15\nalloc 16\nalloc 17\nalloc 18\n130\n110\n150\nfree 18\nfree 17\nfree 15\n111\nalloc 19\nalloc 20\nalloc 21\nalloc 22\nalloc 23\n171\n160\n200\nfree 23\nfree 22\n161")]
 	[InlineData("PrivateScalarLoanAccessCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n111\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n41\n30\n81\nfree 6\n31")]
+	[InlineData("PrivateReturnedLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31\nalloc 7\nalloc 8\nalloc 9\nalloc 10\n50\n160\nfree 10\nfree 9\nfree 8\n51\nalloc 11\nalloc 12\nalloc 13\nalloc 14\n50\n170\nfree 14\nfree 13\nfree 12\n51\nalloc 15\nalloc 16\nalloc 17\nalloc 18\n100\n80\n210\nfree 18\n81")]
 	[InlineData("PrivateReceiverLoanCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n120\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n51\n40\n161\nfree 8\nfree 7\n41")]
 	[InlineData("PrivateFieldReborrowCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	[InlineData("PrivateNestedFieldReborrowCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
@@ -1325,6 +1326,10 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateResultLoanCleanup", "Mixed", "unrelated")]
 	[InlineData("PrivateAggregateOptionLoanCleanup", "Confined", "unrelated,independent")]
 	[InlineData("PrivateAggregateOptionLoanCleanup", "Mixed", "unrelated")]
+	[InlineData("PrivateReturnedLoanCleanup", "Confined", "unrelated,independent")]
+	[InlineData("PrivateReturnedLoanCleanup", "Mixed", "unrelated")]
+	[InlineData("PrivateReturnedLoanCleanup", "ConfinedAlternatives", "unrelated,second,independent")]
+	[InlineData("PrivateReturnedLoanCleanup", "MixedAlternatives", "unrelated")]
 	public void PrivateDescriptorCopiesRequireConfinedUses(string fixture, string name, string expected)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
@@ -1340,9 +1345,17 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Equal(expected, string.Join(",", terminal.Value.Select(owner => owner.Name)));
 		var unresolved = Assert.Single(plan.PartialTerminalUnresolved!);
 		Assert.Same(terminal.Key, unresolved.Key);
-		Assert.Equal(name == "Mixed" ? "exposed,selected" : "selected", string.Join(",", unresolved.Value.Select(owner => owner.Name)));
+		var expectedUnresolved = name switch
+		{
+			"Mixed" => "exposed,selected",
+			"MixedAlternatives" => "second,exposed,selected",
+			_ => "selected"
+		};
+		Assert.Equal(expectedUnresolved, string.Join(",", unresolved.Value.Select(owner => owner.Name)));
 		Assert.All(unresolved.Value, owner => Assert.Contains(owner, function.Body!.GetChildren()));
 		Assert.Empty(terminal.Value.Intersect(unresolved.Value, ReferenceEqualityComparer.Instance));
+		if (fixture == "PrivateReturnedLoanCleanup")
+			Assert.True(plan.IsCompletePartialCleanup);
 	}
 
 	/// <summary>
@@ -1351,16 +1364,19 @@ public sealed class MemoryTests : CompilerTestBase
 	/// the separate ordinary value cleanup.
 	/// </summary>
 	[Theory]
-	[InlineData(false, false, false, true)]
-	[InlineData(true, false, false, false)]
-	[InlineData(false, true, false, false)]
-	[InlineData(false, false, true, false)]
-	public void UnprojectedCleanupCannotAddVerifiedHeapReleases(bool complete, bool unresolved, bool exact, bool releasesHeap)
+	[InlineData(false, false, false, false, true)]
+	[InlineData(true, false, false, false, false)]
+	[InlineData(false, true, false, false, false)]
+	[InlineData(false, false, true, false, false)]
+	[InlineData(false, false, false, true, false)]
+	[InlineData(false, true, false, true, false)]
+	public void UnprojectedCleanupCannotAddVerifiedHeapReleases(bool complete, bool unresolved, bool exact, bool partial, bool releasesHeap)
 	{
 		var context = new FunctionCodegenContext
 		{
 			HasCompleteOrdinaryHeapCleanup = complete,
 			HasCompleteExactHeapCleanup = exact,
+			HasCompletePartialHeapCleanup = partial,
 			OwnershipTransferFunction = unresolved
 		};
 		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "heap", null));
@@ -2787,6 +2803,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateReboundLoanCleanup", "-O3", "10\n90\n11\n10\n90\n11\n60\n40\n100\n41\n130\n110\n150\n111\n171\n160\n200\n161")]
 	[InlineData("PrivateScalarLoanAccessCleanup", "-O0", "10\n111\n11\n41\n30\n81\n31")]
 	[InlineData("PrivateScalarLoanAccessCleanup", "-O3", "10\n111\n11\n41\n30\n81\n31")]
+	[InlineData("PrivateReturnedLoanCleanup", "-O0", "10\n110\n11\n40\n30\n120\n31\n50\n160\n51\n50\n170\n51\n100\n80\n210\n81")]
+	[InlineData("PrivateReturnedLoanCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31\n50\n160\n51\n50\n170\n51\n100\n80\n210\n81")]
 	[InlineData("PrivateReceiverLoanCleanup", "-O0", "10\n120\n11\n51\n40\n161\n41")]
 	[InlineData("PrivateReceiverLoanCleanup", "-O3", "10\n120\n11\n51\n40\n161\n41")]
 	[InlineData("PrivateFieldReborrowCleanup", "-O0", "10\n110\n11\n40\n30\n120\n31")]

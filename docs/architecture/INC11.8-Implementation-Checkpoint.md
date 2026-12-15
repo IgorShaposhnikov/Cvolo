@@ -242,6 +242,10 @@ The INC 11.7 successor admits complete owning array fields in the finite indepen
 
 The INC 11.7 successor derives internal returned provenance from verified read-only local definitions, composes closed forwarding chains and binds summary subjects to the implementation closure. Actual receiver/argument substitution retains covered result components and the may/must distinction without inventing a singleton loan or public return-borrow contract. Read-only returned retention and non-retaining scalar effects remain separate. Free-function delegate copies across dominating immutable slots can supply the actual effect target only with complete exposure checks. Unknown/recursive return summary components, captured-context cross-block copies, mutable/opaque callbacks and imported/native contracts are not promoted. Build/tests not run.
 
+### Per-owner partial cleanup receipts
+
+The INC 11.7 successor rechecks jointly valid release subsets if the whole candidate set fails, extends the confined-use graph with verified direct reference return transport, and checks partial reservation receipts before source mapping. An opaque local call over a detached scalar referent can prove disjointness from unrelated backing candidates using the complete live may set without granting singleton authority. Complete partial projections now cover actual executable return identities and exclude extra compatibility heap releases independently of the historical function flag. Partial coverage does not certify all MIR operations or unresolved backing transfer. The unproved legacy path, full D01a evidence and M5/M6 remain open. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

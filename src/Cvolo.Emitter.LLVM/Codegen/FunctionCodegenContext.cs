@@ -140,6 +140,15 @@ internal sealed class FunctionCodegenContext
 	internal bool HasCompleteExactHeapCleanup { get; set; }
 
 	/// <summary>
+	/// A mapped release-only program accounts for every active reservation
+	/// even when some dispositions remain unresolved. No unmapped exit
+	/// may invent another physical release.
+	/// </summary>
+	internal bool HasCompletePartialHeapCleanup { get; set; }
+
+	internal bool HasCompleteHeapCleanup => HasCompleteOrdinaryHeapCleanup || HasCompleteExactHeapCleanup || HasCompletePartialHeapCleanup;
+
+	/// <summary>
 	/// The verified hidden storage contract for each structural loop
 	/// in a complete ordinary source plan.
 	/// </summary>
@@ -153,7 +162,7 @@ internal sealed class FunctionCodegenContext
 	/// </summary>
 	public IEnumerable<string> SelectCompatibilityCleanupOwners(IEnumerable<string> candidates)
 	{
-		return OwnershipTransferFunction || HasCompleteOrdinaryHeapCleanup || HasCompleteExactHeapCleanup
+		return OwnershipTransferFunction || HasCompleteHeapCleanup
 			? candidates.Where(name => !HeapAllocatedVars.Contains(name)) : candidates;
 	}
 

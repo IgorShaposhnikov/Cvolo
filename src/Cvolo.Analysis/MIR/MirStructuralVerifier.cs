@@ -457,6 +457,19 @@ internal static class MirStructuralVerifier
 						confinedUses.UnionWith(MirOperandUses.Values(body, call).SelectMany(Components));
 						break;
 
+					case MirInvoke forwarding when effects.ReturnedReferenceParameters(body, forwarding) is { } returnedParameters:
+						// A closed read-only definition can retain a reference
+						// only in its returned value. Every actual argument
+						// remains a use; follow the returned alternatives to
+						// their eventual consumers before granting confinement.
+						confinedUses.UnionWith(MirOperandUses.Values(body, forwarding).SelectMany(Components));
+						foreach (var parameter in returnedParameters)
+						{
+							Connect(forwarding.Arguments[parameter], id, [], []);
+						}
+
+						break;
+
 					case MirInitialize initialize when slots.Contains(initialize.Local):
 						AddSlotTransport(initialize.Local, initialize.Value, []);
 						break;
@@ -599,8 +612,8 @@ internal static class MirStructuralVerifier
 		// A read may also receive a value from an unproved writer.
 		// Do not suppress exposure at a shared downstream reborrow.
 		var mixed = Reach(transports.Select(edge => edge.Source).Where(source => !confined.Contains(source)), successors);
-		return confined.Where(component => !mixed.Contains(component)
-			&& body.Blocks[component.Value.Block.Ordinal].Instructions[component.Value.Ordinal] is MirBorrow)
+		return confined.Where(component => !mixed.Contains(component) && !unsafeUses.Contains(component)
+			&& body.Blocks[component.Value.Block.Ordinal].Instructions[component.Value.Ordinal] is MirBorrow or MirInvoke)
 			.Select(component => component.Value).ToImmutableHashSet();
 
 		/// <summary>
@@ -1258,19 +1271,42 @@ internal static class MirStructuralVerifier
 
 		var strict = PrivateReleaseCandidates(body, effects, ImmutableHashSet<MirValueId>.Empty);
 		var confinedLoans = FindConfinedCallLoans(body, effects, flow);
-		if (!confinedLoans.IsEmpty)
+		var expanded = confinedLoans.IsEmpty ? strict : PrivateReleaseCandidates(body, effects, confinedLoans);
+		var checkedCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
+		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? checkedDispositions = null;
+
+		// Prefer one whole-graph verification in the common case. If an
+		// otherwise eligible owner defeats isolation, retain independently
+		// proved releases rather than rejecting every unrelated owner.
+		// Each extension rechecks the entire selected set; never merge
+		// receipts from incompatible hypothetical executions.
+		var selected = MirPrivateReleaseSelection.Select(strict, expanded, VerifyCandidates, backingDispositions is not null);
+		if (selected is null)
+			return false;
+
+		exitCleanup = checkedCleanup;
+		if (backingDispositions is not null && checkedDispositions is not null)
 		{
-			var expanded = PrivateReleaseCandidates(body, effects, confinedLoans);
-			if (!expanded.SetEquals(strict)
-				&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, expanded, confinedLoans, backingDispositions))
-				return true;
+			foreach (var (site, owners) in checkedDispositions)
+			{
+				backingDispositions.Add(site, owners);
+			}
 		}
 
-		// Unproved confinement must not discard previously checked releases.
-		// A disposition query can also verify an empty candidate set:
-		// every active exiting reservation then remains unresolved.
-		return (!strict.IsEmpty || backingDispositions is not null)
-			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, strict, backingDispositions: backingDispositions);
+		return true;
+
+		bool VerifyCandidates(ImmutableHashSet<HirLocalId> candidates, bool useConfinement)
+		{
+			var receipts = backingDispositions is null ? null : new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+			if (!MirCleanupActivationVerifier.TryAnalyze(body, scopes, out var obligations, elaborated, flow, effects, inferredTransfers,
+				candidates, useConfinement ? confinedLoans : null, receipts)
+				|| receipts is not null && !MirBackingReceipts.MatchesPrivate(body, obligations, receipts))
+				return false;
+
+			checkedCleanup = obligations;
+			checkedDispositions = receipts;
+			return true;
+		}
 
 		/// <summary>
 		/// By-value tagged observations may participate in the partial
