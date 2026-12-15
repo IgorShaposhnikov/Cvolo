@@ -107,7 +107,7 @@ public static class ProjectReferenceBuildPipeline
 	/// closure for the exact host slice. An older or substituted archive
 	/// cannot inherit the proof of the previous compilation.
 	/// </summary>
-	private static void ValidateVerifiedArtifact(string path, ProjectManifest manifest)
+	internal static void ValidateVerifiedArtifact(string path, ProjectManifest manifest)
 	{
 		using var archive = CvlArchiveReader.Read(path, allowUnsigned: true);
 		var metadata = PackageMetadata.Read(archive);

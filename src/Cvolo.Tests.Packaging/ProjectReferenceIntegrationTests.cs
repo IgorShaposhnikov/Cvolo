@@ -64,6 +64,16 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 		var mismatch = Assert.Throws<PackageException>(() => ProjectReferenceBuildPipeline.Prepare(unchanged,
 			ProjectBuildPlan.Create(unchanged, verifiedKey), verifiedKey, requireVerifiedModule: true));
 		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, mismatch.Code);
+
+		// A caller invoking the compiler driver directly may skip the
+		// incremental build pipeline. Its semantic universe must still
+		// reject the substituted package before binding imported calls.
+		var direct = Assert.Throws<PackageException>(() => ProjectUniverseLoader.Load(new ProjectUniverseRequest(
+			appDirectory,
+			UseProjectReferencePackages: true,
+			LoadPackages: true,
+			RequireVerifiedProjectReferences: true)));
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, direct.Code);
 	}
 
 	/// <summary>

@@ -84,7 +84,8 @@ public sealed record ProjectUniverseRequest(
 	IReadOnlyList<string>? LibraryPaths = null,
 	bool RestorePackages = false,
 	bool IgnoreAncestorProject = false,
-	IReadOnlyDictionary<string, string>? SourceOverrides = null);
+	IReadOnlyDictionary<string, string>? SourceOverrides = null,
+	bool RequireVerifiedProjectReferences = false);
 
 /// <summary>
 /// The complete semantic input universe of one project: the project configuration, its
@@ -160,7 +161,7 @@ public static class ProjectUniverseLoader
 			}
 
 			if (request.UseProjectReferencePackages && project.ProjectReferences.Count > 0)
-				artifacts.AddRange(ProjectReferenceArtifactLoader.Load(request.InputPath, request.Configuration));
+				artifacts.AddRange(ProjectReferenceArtifactLoader.Load(request.InputPath, request.Configuration, request.RequireVerifiedProjectReferences));
 		}
 
 		if (request.LibraryPaths is { Count: > 0 })

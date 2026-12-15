@@ -11,7 +11,8 @@ public static class ProjectReferenceArtifactLoader
 {
 	public static IReadOnlyList<ResolvedPackageArtifacts> Load(
 		string pathOrDirectory,
-		string configuration = BuildOutputLayout.DefaultConfiguration)
+		string configuration = BuildOutputLayout.DefaultConfiguration,
+		bool requireVerifiedModule = false)
 	{
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
 		var graph = ProjectGraph.Load(pathOrDirectory);
@@ -41,6 +42,11 @@ public static class ProjectReferenceArtifactLoader
 				throw new FileNotFoundException(
 					$"ProjectReference artifact '{artifactPath}' is missing. Build the referenced project first.",
 					artifactPath);
+
+			// The direct compiler entry may bypass ProjectReferenceBuildPipeline.
+			// Recheck the actual archive before it becomes a semantic input.
+			if (requireVerifiedModule)
+				ProjectReferenceBuildPipeline.ValidateVerifiedArtifact(artifactPath, manifest);
 
 			artifacts.Add(LoadArtifact(manifest, artifactPath, extractionRoot));
 		}

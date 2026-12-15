@@ -74,7 +74,8 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				IncludeSystem: !freestanding,
 				Freestanding: freestanding,
 				Configuration: configuration,
-				PackageCache: packageCache));
+				PackageCache: packageCache,
+				RequireVerifiedProjectReferences: RequireVerifiedModule || requireVerifiedModule));
 		}
 		catch (PackageException ex)
 		{
