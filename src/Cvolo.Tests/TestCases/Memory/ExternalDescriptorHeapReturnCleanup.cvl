@@ -1,0 +1,66 @@
+/// <summary>
+/// Feature: Copied external references and mixed local/external
+/// descriptors retain only backing acquired by the current callable.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Pair
+{
+	ref Point Local;
+	ref Point External;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+global Point SharedPoint = Point { X: 30 };
+
+unbound ref Point CopyIncoming(ref Point incoming)
+{
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref copied = incoming;
+	return copied;
+}
+
+unbound ref Point CopyGlobal()
+{
+	var Resource unrelated = heap Resource { Id: 80 };
+	ref copied = ref SharedPoint;
+	return copied;
+}
+
+unbound Pair BuildPair(ref Point incoming)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 70 };
+	ref localAlias = ref selected;
+	ref externalAlias = incoming;
+	return Pair { Local: localAlias, External: externalAlias };
+}
+
+int main()
+{
+	Point incoming = Point { X: 20 };
+	ref copied = CopyIncoming(ref incoming);
+	Console.WriteLine(copied.X);
+	ref shared = CopyGlobal();
+	Console.WriteLine(shared.X);
+	var pair = BuildPair(ref incoming);
+	Console.WriteLine(pair.Local.X + pair.External.X);
+	return 0;
+}

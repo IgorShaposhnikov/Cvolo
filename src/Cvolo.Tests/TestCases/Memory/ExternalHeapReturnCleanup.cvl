@@ -1,0 +1,56 @@
+/// <summary>
+/// Feature: Returning an incoming reference or a direct global borrow
+/// does not transfer any callable-local heap backing.
+/// A sibling local return transfers only the selected reservation.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+global Point SharedPoint = Point { X: 30 };
+
+unbound ref Point Choose(bool local, ref Point incoming)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	if (local)
+	{
+		return ref selected;
+	}
+
+	return incoming;
+}
+
+unbound ref Point FromGlobal()
+{
+	var Resource unrelated = heap Resource { Id: 80 };
+	return ref SharedPoint;
+}
+
+int main()
+{
+	Point incoming = Point { X: 20 };
+	ref chosen = Choose(true, ref incoming);
+	Console.WriteLine(chosen.X);
+	ref existing = Choose(false, ref incoming);
+	Console.WriteLine(existing.X);
+	ref shared = FromGlobal();
+	Console.WriteLine(shared.X);
+	return 0;
+}

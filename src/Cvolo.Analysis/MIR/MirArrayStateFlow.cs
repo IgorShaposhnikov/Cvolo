@@ -231,7 +231,15 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				locals.Add(local.Id, Mask.Live);
 		}
 
-		return Snapshot.Empty with { Locals = locals.ToImmutable() };
+		// Incoming immutable reference slots predate local acquisitions.
+		// Ordinary effect invalidation applies to these facts as well.
+		var origins = MirReferenceOrigins.Empty with
+		{
+			Locals = body.Locals.Where(local => local is { IsParameter: true, IsMutable: false, IsHeapAllocated: false }
+				&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
+				.ToImmutableDictionary(local => local.Id, _ => MirOriginFact.External)
+		};
+		return Snapshot.Empty with { Locals = locals.ToImmutable(), Origins = origins };
 	}
 
 	/// <summary>

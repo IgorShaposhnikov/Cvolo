@@ -706,11 +706,12 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// A verified console wrapper receives only a scalar snapshot, never
-	/// the pending resource or a callback. The call still invalidates
-	/// ordinary external facts through the normal opaque-effect path.
+	/// A verified SDK console wrapper receives only a scalar snapshot,
+	/// never a pending resource, local backing or callback. This is
+	/// separate from the closed definition and may-write summaries:
+	/// ordinary external facts still follow the opaque-effect path.
 	/// </summary>
-	private bool PreservesReceiverAtConsoleCall(MirBody body, MirInvoke call)
+	internal bool ProvesScalarConsoleCall(MirBody body, MirInvoke call)
 	{
 		return _sources.ContainsKey(body.SourceRevision) && Matches(_consoleWrites, call);
 	}
@@ -723,7 +724,7 @@ internal sealed class MirCallEffects
 	/// </summary>
 	private bool PreservesReceiverAtClosedCall(MirBody body, MirInvoke call)
 	{
-		if (!call.Selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+		if (call.Receiver is not null || !call.Selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
 			|| !ProvesBackingPreservingCall(body, call) || !IsLocalOperation(body, call))
 			return false;
 
@@ -846,20 +847,30 @@ internal sealed class MirCallEffects
 	internal bool ProvesBackingPreservingCall(HirCallSelection selection)
 	{
 		return selection.Kind == CallableKind.Free && selection.ReceiverParameterCount == 0
-			&& _nonRetaining.Contains(selection.Signature.Callable)
-			&& _candidates.TryGetValue(selection.Signature.Callable, out var target)
-			&& SupportsReturn(target, selection.Signature.ReturnType)
-			&& Matches(_candidates, selection, hasReceiver: false);
+			&& ProvesBackingPreservingSelection(selection, hasReceiver: false);
 	}
 
 	/// <summary>
 	/// Revalidates a backing-preserving invocation against the analyzed
-	/// caller publication, not merely its selected target signature.
+	/// caller publication and its actual receiver convention. The source
+	/// overload retains its narrower free-call contract.
 	/// </summary>
 	internal bool ProvesBackingPreservingCall(MirBody caller, MirInvoke call)
 	{
-		return _sources.ContainsKey(caller.SourceRevision) && call.Receiver is null
-			&& ProvesBackingPreservingCall(call.Selection);
+		return _sources.ContainsKey(caller.SourceRevision)
+			&& ProvesBackingPreservingSelection(call.Selection, call.Receiver.HasValue);
+	}
+
+	/// <summary>
+	/// Both invocation forms require the same closed safe definition
+	/// evidence, with the selected receiver mapped to parameter zero.
+	/// </summary>
+	private bool ProvesBackingPreservingSelection(HirCallSelection selection, bool hasReceiver)
+	{
+		return _nonRetaining.Contains(selection.Signature.Callable)
+			&& _candidates.TryGetValue(selection.Signature.Callable, out var target)
+			&& SupportsReturn(target, selection.Signature.ReturnType)
+			&& Matches(_candidates, selection, hasReceiver);
 	}
 
 	/// <summary>
@@ -943,7 +954,7 @@ internal sealed class MirCallEffects
 				if (allowChildDestructor)
 				{
 					if (instruction is MirInvoke call && childEffects is not null
-						&& (childEffects.PreservesReceiverAtConsoleCall(body, call) || childEffects.PreservesReceiverAtClosedCall(body, call)))
+						&& (childEffects.ProvesScalarConsoleCall(body, call) || childEffects.PreservesReceiverAtClosedCall(body, call)))
 						continue;
 
 					if (instruction is MirInvoke or MirDelegateInvoke or MirIntrinsic or MirFunctionDelegate)

@@ -43,11 +43,19 @@ unbound ref Point Build(long marker)
 	return selectedAlias;
 }
 
-unbound ref Point Opaque(long marker)
+unbound ref Point VerifiedConsole(long marker)
 {
 	var Point selected = heap Point { X: 10 };
 	ref selectedAlias = ref selected;
 	defer Console.WriteLine(7);
+	return selectedAlias;
+}
+
+unbound ref Point Opaque(long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	ref selectedAlias = ref selected;
+	defer Console.WriteLine(true);
 	return selectedAlias;
 }
 

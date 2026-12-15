@@ -165,11 +165,17 @@ internal static class HirVerifier
 					return null;
 
 				// Heap backing remains a unique allocation obligation. A
-				// checked borrow of an object creates a reference, not a
-				// second owner. Its lifetime is verified by the MIR flow.
+				// field projection, checked borrow or selected reference
+				// receiver uses the existing object, not a second owner.
+				// Call capability and lifetime are checked independently.
 				if (used is HirLocalPlace heapPlace && Local(heapPlace.Local) is { IsHeapAllocated: true }
 					&& operation is not HirFieldPlace
-					&& !(operation is HirBorrow && body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirStructShape { Destructor: null })
+					&& !(body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirStructShape { Destructor: null }
+						&& (operation is HirBorrow || operation is HirCall
+						{
+							Selection: { Kind: CallableKind.InstanceExtension, IsNative: false, IsDelegate: false },
+							ReceiverPlace: { } receiver
+						} && receiver == id))
 					|| used is HirLocalReference heapValue && Local(heapValue.Local) is { IsHeapAllocated: true }
 					&& operation is not (HirSliceIndexPlace or HirSliceLength))
 					return null;
@@ -2356,8 +2362,13 @@ internal static class HirVerifier
 					return false;
 
 				var local = body.Locals[alias.Local.Ordinal];
-				if (local.IsParameter || local.IsHeapAllocated || IsOwned(body, local.Type) || !local.Type.Equals(alias.Type))
+				if (local.IsHeapAllocated || IsOwned(body, local.Type) || !local.Type.Equals(alias.Type))
 					return false;
+
+				// The incoming reference retains caller storage, not its
+				// descriptor slot. MIR verifies the evaluated origin.
+				if (local.IsParameter)
+					return !local.IsMutable && body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape;
 
 				if (local.IsMutable)
 				{
@@ -2383,6 +2394,9 @@ internal static class HirVerifier
 				if (current is not HirBorrow borrow || body.GetOperation(borrow.Place) is not HirPlace place
 					|| !reference.Referent.Equals(place.Type))
 					return false;
+
+				if (place is HirGlobalPlace global && body.GlobalStorage.GetValueOrDefault(global.Global) is { IsForeign: false })
+					return true;
 
 				while (place is HirFieldPlace field)
 				{

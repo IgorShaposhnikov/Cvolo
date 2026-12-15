@@ -347,6 +347,12 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.Empty(effects.WrittenParameters(graph, read)!);
 		Assert.Equal(0, Assert.Single(effects.WrittenParameters(graph, write)!));
 		Assert.Equal(0, Assert.Single(effects.WrittenParameters(graph, forward)!));
+		Assert.All(calls, call =>
+		{
+			Assert.True(effects.ProvesBackingPreservingCall(graph, call));
+			Assert.False(effects.ProvesBackingPreservingCall(call.Selection));
+			Assert.False(effects.ProvesBackingPreservingCall(graph, call with { Receiver = null }));
+		});
 
 		var firstPlace = read.Receiver!.Value;
 		var secondPlace = write.Receiver!.Value;

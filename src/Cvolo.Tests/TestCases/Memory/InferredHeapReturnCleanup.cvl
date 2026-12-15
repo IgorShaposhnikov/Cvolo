@@ -49,10 +49,17 @@ unbound refvar Point Ambiguous(bool choose, long marker)
 	return selected;
 }
 
-unbound ref Point Opaque(long marker)
+unbound ref Point VerifiedConsole(long marker)
 {
 	var Point point = heap Point { X: 10 };
 	Console.WriteLine(point.X);
+	return ref point;
+}
+
+unbound ref Point Opaque(long marker)
+{
+	var Point point = heap Point { X: 10 };
+	Console.WriteLine(point.X == 10);
 	return ref point;
 }
 

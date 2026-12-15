@@ -265,7 +265,12 @@ internal sealed class CallEmitter(
 			if (!found)
 				throw new InvalidOperationException($"Cannot resolve receiver '{receiverName}' for method call '{call.FunctionName}'.");
 
-			if (receiverType is PointerTypeSymbol)
+			// A heap object has the same logical receiver type as a stack
+			// object, but its local slot contains the allocation address.
+			// Slice descriptors remain inline and must not be loaded as pointers.
+			var isHeapReceiver = Function.HeapAllocatedVars.Contains(receiverName)
+				&& Function.Locals.ContainsKey(receiverName) && receiverType is not SliceTypeSymbol;
+			if (receiverType is PointerTypeSymbol || isHeapReceiver)
 				args.Add(Builder.BuildLoad2(LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0), receiverPtr, "receiver_loaded_ptr"));
 			else
 				args.Add(receiverPtr);

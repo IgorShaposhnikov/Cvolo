@@ -108,6 +108,7 @@ jobs:
 
       - name: Run Cvolo.Tests shard
         if: matrix.shard > 0
+        timeout-minutes: 35
         shell: pwsh
         env:
           COMPILER_SHARD: ${{ matrix.shard }}
@@ -127,7 +128,8 @@ jobs:
             $filter = ($groups[$env:COMPILER_SHARD] | ForEach-Object { "FullyQualifiedName~$_." }) -join "|"
           }
           if ([string]::IsNullOrWhiteSpace($filter)) { throw "Empty compiler shard filter." }
-          dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj -c Release --no-build --nologo --filter $filter --logger "console;verbosity=minimal" --logger "trx;LogFileName=compiler.trx" --results-directory "${{ github.workspace }}/TestResults/compiler" -- RunConfiguration.TestSessionTimeout=1800000
+          $verbosity = if ($env:COMPILER_SHARD -eq "2") { "normal" } else { "minimal" }
+          dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj -c Release --no-build --nologo --filter $filter --logger "console;verbosity=$verbosity" --logger "trx;LogFileName=compiler.trx" --results-directory "${{ github.workspace }}/TestResults/compiler" --blame-hang --blame-hang-timeout 5m --blame-hang-dump-type none -- RunConfiguration.TestSessionTimeout=1800000
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           [xml]$results = Get-Content "${{ github.workspace }}/TestResults/compiler/compiler.trx" -Raw
           $counters = $results.SelectSingleNode("//*[local-name()='Counters']")

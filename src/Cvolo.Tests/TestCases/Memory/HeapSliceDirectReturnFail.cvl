@@ -1,0 +1,10 @@
+/// <summary>
+/// Feature: The existing source lifetime contract rejects a direct
+/// reference escape from a callable-local heap slice (dangling reference).
+/// </summary>
+unbound ref int Escape(int index)
+{
+	var int[] values = heap int[3];
+	values[0] = 10;
+	return ref values[index];
+}

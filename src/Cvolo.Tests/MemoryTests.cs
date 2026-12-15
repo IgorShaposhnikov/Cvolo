@@ -28,6 +28,26 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// An ordinary heap receiver must pass the allocation address rather
+	/// than its pointer slot, independently of reference-return inference.
+	/// The same extension also accepts stack storage and reference aliases.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void HeapReceiverUsesAllocationAddress(string optimization)
+	{
+		const string name = "HeapReceiverAddress";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+
+		var (runCode, runStdout) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("31\n42\n53\n31\n42\n53\n90", runStdout.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Heap backing is freed on actual loop exits rather than retained
 	/// until function return or freed again by a later cleanup.
 	/// </summary>
@@ -138,6 +158,130 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
 		Assert.Null(context.GetDirectHeapReturnPlan(function));
+	}
+
+	/// <summary>
+	/// The closed definition graph includes actual receiver effects and
+	/// local or incoming loans. Missing or opaque definition evidence
+	/// must not authorize the same backing transfer.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", "selected")]
+	[InlineData("BuildIncoming", "")]
+	public void VerifiedReceiverAndIndependentLoanCallsPreserveBacking(string functionName, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/ReceiverHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		var callable = context.DeclaredFunctionSymbols[function];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var builder = new Cvolo.Analysis.HIR.ScalarHirBuilder(context, context.FileContexts[unit].FilePath,
+			ownershipReady: true, inferBackingTransfers: true);
+		var provisional = builder.Build(function, callable);
+		Assert.True(provisional is not null, $"Provisional HIR capture failed for {functionName}: {builder.CaptureFailure ?? "No body was formed."}");
+		var source = provisional!.Body;
+		var receiverCalls = source.Operations.OfType<Cvolo.Analysis.HIR.HirCall>().Where(call => call.ReceiverPlace.HasValue).ToArray();
+		Assert.NotEmpty(receiverCalls);
+		Assert.All(receiverCalls, call =>
+		{
+			var place = Assert.IsType<Cvolo.Analysis.HIR.HirLocalPlace>(source.GetOperation(call.ReceiverPlace!.Value));
+			Assert.True(source.Locals[place.Local.Ordinal].IsHeapAllocated);
+			var copy = new Cvolo.Analysis.HIR.HirLoad(call.Id, call.Origin, place.Type, place.Id);
+			Assert.False(Cvolo.Analysis.HIR.HirVerifier.IsValid(source with
+			{
+				Operations = source.Operations.SetItem(call.Id.Ordinal, copy)
+			}, inferBackingTransfers: true));
+		});
+
+		var inferred = Cvolo.Analysis.MIR.MirLowerer.InferBackingTransfers(source, out var failure, effects);
+		Assert.True(inferred.HasValue, failure);
+		Assert.True(context.HasInferredHeapReturnPlan(function), $"Verified backing inference was not published for {functionName}.");
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		Assert.Equal(expected, string.Join(",", Assert.Single(plan).Value.Backings.Select(owner => owner.Name)));
+
+		var input = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(input, effects)).Body;
+		var calls = graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirInvoke>().ToArray();
+		Assert.Contains(calls, call => call.Receiver.HasValue);
+		Assert.Contains(calls, call => call.Receiver is null);
+		Assert.All(calls, call => Assert.True(effects.ProvesBackingPreservingCall(graph, call)));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
+	/// A verified SDK integer console call transports a scalar, not the
+	/// backing of the reference from which the scalar was obtained.
+	/// This does not establish general memory purity or permit the same
+	/// selected call without its checked definition evidence.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", "selected", 2)]
+	[InlineData("Incoming", "", 1)]
+	public void VerifiedScalarConsoleCallsPreserveBacking(string functionName, string expected, int callCount)
+	{
+		var (_, context) = AnalyzeProject("Memory/ConsoleHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		Assert.Equal(expected, string.Join(",", Assert.Single(plan).Value.Backings.Select(owner => owner.Name)));
+
+		var input = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(input, effects)).Body;
+		var calls = graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirInvoke>().ToArray();
+		Assert.Equal(callCount, calls.Length);
+		var missing = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context, [function]);
+		Assert.All(calls, call =>
+		{
+			Assert.True(effects.ProvesScalarConsoleCall(graph, call));
+			Assert.False(effects.ProvesBackingPreservingCall(graph, call));
+			Assert.Null(effects.WrittenParameters(graph, call));
+			Assert.False(missing.ProvesScalarConsoleCall(graph, call));
+		});
+
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, missing));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
+	/// The previously opaque integer SDK calls now have an independent
+	/// non-retention proof. Preserve the original scenarios, including
+	/// deferred execution and tagged results, and separately exercise
+	/// calls that still lack that proof.
+	/// </summary>
+	[Theory]
+	[InlineData("InferredHeapReturnCleanup", "point", false)]
+	[InlineData("InferredDeferHeapReturnCleanup", "selected", true)]
+	[InlineData("InferredTaggedHeapReturnCleanup", "", false)]
+	[InlineData("InferredResultHeapReturnCleanup", "selected", false)]
+	public void VerifiedConsoleAndOpaqueEffectsRemainDistinct(string fixture, string expected, bool prepareExecution)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var verified = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "VerifiedConsole");
+		Assert.True(context.HasInferredHeapReturnPlan(verified));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(verified));
+		Assert.Equal(expected, string.Join(",", Assert.Single(plan).Value.Backings.Select(owner => owner.Name)));
+
+		var input = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(verified));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(input, effects)).Body;
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		Assert.False(context.HasInferredHeapReturnPlan(opaque));
 	}
 
 	/// <summary>
@@ -632,6 +776,17 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "Array", true)]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "Nested", true)]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "Tagged", true)]
+	[InlineData("ExternalHeapReturnCleanup", "Choose")]
+	[InlineData("ExternalHeapReturnCleanup", "FromGlobal")]
+	[InlineData("ExternalDescriptorHeapReturnCleanup", "CopyIncoming")]
+	[InlineData("ExternalDescriptorHeapReturnCleanup", "CopyGlobal")]
+	[InlineData("ExternalDescriptorHeapReturnCleanup", "BuildPair")]
+	[InlineData("HeapSliceReturnCleanup", "Object")]
+	[InlineData("HeapSliceReturnCleanup", "Incoming")]
+	[InlineData("ReceiverHeapReturnCleanup", "Build")]
+	[InlineData("ReceiverHeapReturnCleanup", "BuildIncoming")]
+	[InlineData("ConsoleHeapReturnCleanup", "Build")]
+	[InlineData("ConsoleHeapReturnCleanup", "Incoming")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution);
@@ -849,6 +1004,16 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredTryHeapReturnCleanup", "-O3", "70\n80\n90\n10\n70\n80\n90\n20")]
 	[InlineData("InferredOwnerDeferHeapReturnCleanup", "-O0", "90\n10\n12\n2\n11\n1\n90\n10")]
 	[InlineData("InferredOwnerDeferHeapReturnCleanup", "-O3", "90\n10\n12\n2\n11\n1\n90\n10")]
+	[InlineData("ExternalHeapReturnCleanup", "-O0", "90\n10\n90\n20\n80\n30")]
+	[InlineData("ExternalHeapReturnCleanup", "-O3", "90\n10\n90\n20\n80\n30")]
+	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O0", "90\n20\n80\n30\n70\n30")]
+	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O3", "90\n20\n80\n30\n70\n30")]
+	[InlineData("HeapSliceReturnCleanup", "-O0", "70\n80")]
+	[InlineData("HeapSliceReturnCleanup", "-O3", "70\n80")]
+	[InlineData("ReceiverHeapReturnCleanup", "-O0", "90\n20\n80\n10")]
+	[InlineData("ReceiverHeapReturnCleanup", "-O3", "90\n20\n80\n10")]
+	[InlineData("ConsoleHeapReturnCleanup", "-O0", "100\n90\n10\n30\n80\n30")]
+	[InlineData("ConsoleHeapReturnCleanup", "-O3", "100\n90\n10\n30\n80\n30")]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O0", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O3", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
 	[InlineData("InferredDeferHeapReturnCleanup", "-O0", "80\n70\n90\n10")]
@@ -946,6 +1111,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("MoveFail", "Use of moved variable 'r1'")]
 	[InlineData("BorrowFail", "Cannot borrow 'p' because an incompatible borrow is already active")]
 	[InlineData("DanglingFail", "Cannot return reference to local variable 'p'")]
+	[InlineData("HeapSliceDirectReturnFail", "reference 'values' targets local variable 'values' (dangling reference)")]
+	[InlineData("HeapSliceAliasReturnFail", "Cannot return reference to local variable 'copied'")]
 	[InlineData("MoveHeapArrayFail", "Use of moved variable 'buffer'")]
 	public void SafetyRejections(string caseName, string expectedError)
 	{

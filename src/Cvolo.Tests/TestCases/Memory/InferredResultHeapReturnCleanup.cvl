@@ -47,11 +47,19 @@ unbound Result<Holder, Failure> Build(bool choose, long marker)
 	return Result<Holder, Failure> { Ok: Holder { Value: selectedAlias } };
 }
 
-unbound Result<Holder, Failure> Opaque(long marker)
+unbound Result<Holder, Failure> VerifiedConsole(long marker)
 {
 	var Point selected = heap Point { X: 10 };
 	ref selectedAlias = ref selected;
 	Console.WriteLine(selected.X);
+	return Result<Holder, Failure> { Ok: Holder { Value: selectedAlias } };
+}
+
+unbound Result<Holder, Failure> Opaque(long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	ref selectedAlias = ref selected;
+	Console.WriteLine(selected.X == 10);
 	return Result<Holder, Failure> { Ok: Holder { Value: selectedAlias } };
 }
 

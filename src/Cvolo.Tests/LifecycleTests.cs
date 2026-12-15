@@ -8,6 +8,7 @@ public sealed class LifecycleTests : CompilerTestBase
 	[InlineData("ReceiverVar", "40")]
 	[InlineData("ReceiverRef", "30, 10")]
 	[InlineData("StrictMutability", "100")]
+	[InlineData("DeepMemberProjection", "42")]
 	public void Execution(string caseName, string expected)
 	{
 		var fileName = $"Lifecycle/{caseName}.cvl";
@@ -79,7 +80,8 @@ public sealed class LifecycleTests : CompilerTestBase
 			var inBlock = runStdout.IndexOf("in block");
 			var mainEnd = runStdout.IndexOf("main end");
 			Assert.True(inBlock >= 0 && mainEnd > inBlock);
-			Assert.Contains("dtor", runStdout.Substring(inBlock, mainEnd - inBlock));
+			Assert.Contains("dtor 1", runStdout.Substring(inBlock, mainEnd - inBlock));
+			Assert.Single(runStdout.Split('\n'), line => line.Trim().StartsWith("dtor", StringComparison.Ordinal));
 		}
 	}
 

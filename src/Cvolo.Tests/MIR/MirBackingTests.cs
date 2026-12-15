@@ -88,6 +88,82 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Checked slice accesses in a legal reference-returning callable
+	/// do not justify retaining an unrelated array. Returning an element
+	/// of a local heap slice is still outside the source escape contract.
+	/// </summary>
+	[Theory]
+	[InlineData("Object", true)]
+	[InlineData("Incoming", false)]
+	public void HeapSlicesAreReleasedOnIndependentReferenceReturns(string function, bool transfersObject)
+	{
+		var (hir, graph) = Lower("Memory/HeapSliceReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(block.Terminator);
+		Assert.True(returned.HasExactBackingSelection);
+		Assert.Equal(transfersObject ? 1 : 0, returned.TransferredBackings.Length);
+		if (transfersObject)
+		{
+			var selected = Assert.Single(returned.TransferredBackings);
+			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]);
+			Assert.Equal(owners[0].Local, owner.Local);
+			Assert.Equal(HirHeapKind.Object, owner.Kind);
+
+			var omitted = returned with { TransferredBackings = [] };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = omitted }) }, out _));
+		}
+
+		var releases = returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).ToArray();
+		Assert.Equal(owners.Reverse().Where(item => !transfersObject || item.Local != owners[0].Local).Select(item => (HirLocalId?)item.Local),
+			releases.Select(step => step.Local));
+		var array = releases.First(step => owners.Any(owner => owner.Local == step.Local && owner.Kind == HirHeapKind.Array));
+		var forged = returned with { TransferredBackings = [array.Reservation!.Value] };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = forged }) }, out _));
+
+		var guards = graph.Blocks.Select(candidate => candidate.Terminator).OfType<MirSliceBoundsBranch>().ToArray();
+		Assert.NotEmpty(guards);
+		Assert.All(guards, guard => Assert.Equal(MirTrapKind.Bounds, Assert.IsType<MirTrap>(graph.Blocks[guard.Invalid.Target.Ordinal].Terminator).Kind));
+	}
+
+	/// <summary>
+	/// The published slice descriptor and its checked address depend on
+	/// the current backing activation. Releasing it expires an already
+	/// evaluated descriptor; a new activation cannot revive that value.
+	/// </summary>
+	[Fact]
+	public void PublishedHeapSliceOriginsExpireWithBacking()
+	{
+		var (_, graph) = Lower("Memory/HeapSliceReturnCleanup.cvl", "Object");
+		var guard = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirSliceBoundsBranch>());
+		var publicationBlock = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirHeapPublish>().Any(publish =>
+			graph.Blocks[publish.Allocation.Block.Ordinal].Instructions[publish.Allocation.Ordinal] is MirHeapReserve { Kind: HirHeapKind.Array }));
+		var publication = Assert.Single(publicationBlock.Instructions.OfType<MirHeapPublish>(), publish =>
+			graph.Blocks[publish.Allocation.Block.Ordinal].Instructions[publish.Allocation.Ordinal] is MirHeapReserve { Kind: HirHeapKind.Array });
+		var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[publication.Allocation.Block.Ordinal].Instructions[publication.Allocation.Ordinal]);
+		var origins = MirReferenceOrigins.Empty.Apply(graph, publicationBlock, publicationBlock.Instructions.IndexOf(publication));
+		Assert.Equal(owner.Local, Assert.Single(origins.Locals[owner.Local].Roots));
+		Assert.True(origins.Locals[owner.Local].IsComplete);
+
+		var readBlock = graph.Blocks[guard.Slice.Block.Ordinal];
+		Assert.IsType<MirRead>(readBlock.Instructions[guard.Slice.Ordinal]);
+		origins = origins.Apply(graph, readBlock, guard.Slice.Ordinal);
+		var addressBlock = graph.Blocks[guard.Valid.Target.Ordinal];
+		var address = Assert.Single(addressBlock.Instructions.OfType<MirSliceAddress>());
+		var place = new MirPlaceId(addressBlock.Id, addressBlock.Instructions.IndexOf(address));
+		Assert.Equal(owner.Local, Assert.Single(origins.Resolve(graph, place)!));
+
+		var ended = ImmutableHashSet.Create(owner.Local);
+		var expired = origins.EndStorage(ended, ended);
+		Assert.True(expired.Values[guard.Slice].MayBeExpired);
+		Assert.Null(expired.Resolve(graph, place));
+		expired = expired.Apply(graph, publicationBlock, publicationBlock.Instructions.IndexOf(publication));
+		Assert.True(expired.Values[guard.Slice].MayBeExpired);
+		Assert.Null(expired.Resolve(graph, place));
+	}
+
+	/// <summary>
 	/// Each return transfers its own published reservation. The final
 	/// cleanup graph must release all other backing owners in reverse
 	/// lexical order, and cannot silently omit a required transfer.
@@ -607,6 +683,79 @@ public sealed class MirBackingTests : CompilerTestBase
 		{
 			Instructions = registrationBlock.Instructions.SetItem(registrationBlock.Instructions.IndexOf(register), forged)
 		}) }));
+	}
+
+	/// <summary>
+	/// An incoming reference or a direct global borrow transfers no local
+	/// allocation. The sibling local return still transfers exactly its
+	/// selected backing, and an external return cannot claim that owner.
+	/// </summary>
+	[Fact]
+	public void ExternalReferenceReturnsReleaseLocalBackings()
+	{
+		var (hir, graph) = Lower("Memory/ExternalHeapReturnCleanup.cvl", "Choose");
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(2, owners.Length);
+		var returns = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(2, returns.Length);
+		var external = Assert.Single(returns, block => ((MirReturn)block.Terminator).TransferredBackings.IsEmpty);
+		var local = Assert.Single(returns, block => !((MirReturn)block.Terminator).TransferredBackings.IsEmpty);
+		var returned = (MirReturn)external.Terminator;
+		Assert.True(returned.HasExactBackingSelection);
+		var read = Assert.IsType<MirRead>(Instruction(graph, returned.Value!.Value));
+		var slot = Assert.IsType<MirLocalAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]);
+		Assert.True(graph.Locals[slot.Local.Ordinal].IsParameter);
+		Assert.Equal(owners.Reverse().Select(owner => (HirLocalId?)owner.Local), returned.CleanupOperations
+			.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+		var selected = Assert.IsType<MirReturn>(local.Terminator);
+		Assert.True(selected.HasExactBackingSelection);
+		var backing = Assert.Single(selected.TransferredBackings);
+		Assert.Equal(owners[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[backing.Block.Ordinal].Instructions[backing.Ordinal]).Local);
+		Assert.Equal(owners[1].Local, Assert.Single(selected.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
+		var forged = returned with { TransferredBackings = [backing] };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(external.Id.Ordinal, external with { Terminator = forged }) }));
+
+		var (globalHir, globalGraph) = Lower("Memory/ExternalHeapReturnCleanup.cvl", "FromGlobal");
+		var globalReturn = Assert.Single(globalGraph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.True(globalReturn.HasExactBackingSelection);
+		Assert.Empty(globalReturn.TransferredBackings);
+		var borrow = Assert.IsType<MirBorrow>(Instruction(globalGraph, globalReturn.Value!.Value));
+		Assert.IsType<MirGlobalAddress>(globalGraph.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]);
+		Assert.Equal(Assert.Single(globalHir.Operations.OfType<HirHeapDeclaration>()).Local,
+			Assert.Single(globalReturn.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
+	}
+
+	/// <summary>
+	/// External copies and mixed descriptors transfer only reservations
+	/// acquired by this callable, not the external or descriptor storage.
+	/// </summary>
+	[Theory]
+	[InlineData("CopyIncoming", false)]
+	[InlineData("CopyGlobal", false)]
+	[InlineData("BuildPair", true)]
+	public void IndirectExternalDescriptorsTransferOnlyLocalDependencies(string function, bool retainsLocal)
+	{
+		var (hir, graph) = Lower("Memory/ExternalDescriptorHeapReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		var exit = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(exit.Terminator);
+		Assert.True(returned.HasExactBackingSelection);
+		Assert.Equal(retainsLocal ? 1 : 0, returned.TransferredBackings.Length);
+		if (retainsLocal)
+		{
+			var reservation = Assert.Single(returned.TransferredBackings);
+			Assert.Equal(owners[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local);
+		}
+
+		Assert.Equal(owners.Reverse().Where(owner => !retainsLocal || owner.Local != owners[0].Local).Select(owner => (HirLocalId?)owner.Local),
+			returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+		if (retainsLocal)
+		{
+			var forged = returned with { TransferredBackings = [] };
+			var changed = graph with { Blocks = graph.Blocks.SetItem(exit.Id.Ordinal, exit with { Terminator = forged }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(changed, out _));
+		}
 	}
 
 	/// <summary>

@@ -1,0 +1,65 @@
+/// <summary>
+/// Feature: Verified SDK scalar console writes preserve the selected
+/// backing without granting arbitrary foreign call retention evidence.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(ref Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+unbound ref Point Build()
+{
+	var Point selected = heap Point { X: 10 };
+	var Point unused = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref retained = ref selected;
+	Console.Write(retained.X);
+	Console.WriteLine(0);
+	return retained;
+}
+
+unbound ref Point Incoming(ref Point incoming)
+{
+	var Point unused = heap Point { X: 40 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	Console.WriteLine(incoming.X);
+	return incoming;
+}
+
+unbound ref Point Opaque()
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 70 };
+	Observe(ref selected);
+	return ref selected;
+}
+
+int main()
+{
+	ref selected = Build();
+	Console.WriteLine(selected.X);
+	Point input = Point { X: 30 };
+	ref existing = Incoming(ref input);
+	Console.WriteLine(existing.X);
+	return 0;
+}

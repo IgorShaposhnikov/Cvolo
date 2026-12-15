@@ -1,0 +1,11 @@
+/// <summary>
+/// Feature: Copying a reference into a callable-local heap slice does
+/// not grant a return escape under the existing lifetime contract.
+/// </summary>
+unbound ref int Escape(int index)
+{
+	var int[] values = heap int[3];
+	values[0] = 10;
+	ref copied = ref values[index];
+	return copied;
+}
