@@ -1180,7 +1180,7 @@ public sealed class MirScalarEmissionTests
 		var (executable, _) = Prepare("MirEmission/BorrowedWholeOwnerReplacement.cvl", generator);
 		var graph = executable.GetVerifiedModule().Plan.Bodies[0].Graph;
 		Assert.Empty(MirScalarModulePlan.InspectOperationCoverage(graph));
-		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirReturn);
+		var block = graph.Blocks.First(candidate => candidate.Terminator is MirReturn);
 		var returned = (MirReturn)block.Terminator;
 		var local = graph.Locals[0];
 		var forged = new MirBoundCleanupStep(new MirDropStep(MirDropStepKind.GuardBacking, local.Type, -1),

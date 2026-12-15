@@ -14,24 +14,24 @@ using Cvolo.Core.AST.Declarations;
 namespace Cvolo.Analysis.MIR;
 
 /// <summary>
-/// Managed admission and physical transport inventory for the MIR
-/// consumer. This plan is not executable authorization on its own:
-/// parity can represent unresolved external and indirect boundaries.
-/// VerifiedModule additionally requires closed verification evidence.
-/// </summary>
-/// <summary>
 /// A concrete MIR operation or exit not covered by the current native
 /// operation-family transport. This is migration evidence, not an
 /// executable authorization or a substitute for structural verification.
 /// </summary>
 internal readonly record struct MirPhysicalOperationGap(MirBlockId Block, int? Ordinal, string Operation)
 {
-	internal override string ToString()
+	public override string ToString()
 	{
 		return Ordinal is { } ordinal ? $"{Operation}@{Block.Ordinal}:{ordinal}" : $"{Operation}@{Block.Ordinal}:exit";
 	}
 }
 
+/// <summary>
+/// Managed admission and physical transport inventory for the MIR
+/// consumer. This plan is not executable authorization on its own:
+/// parity can represent unresolved external and indirect boundaries.
+/// VerifiedModule additionally requires closed verification evidence.
+/// </summary>
 internal sealed class MirScalarModulePlan
 {
 	private MirScalarModulePlan(ImmutableArray<Body> bodies, ImmutableDictionary<TypeIdentity, TypeSymbol> types,
