@@ -276,6 +276,104 @@ public sealed class CompilerHarnessTests
 	}
 
 	/// <summary>
+	/// Destructor lookup and receiver child authority are independent of
+	/// the pointer signature. Changing either the selected definition or
+	/// its owner storage invalidates an otherwise prepared executable.
+	/// </summary>
+	[Theory]
+	[InlineData("remove")]
+	[InlineData("replace")]
+	[InlineData("layout")]
+	[InlineData("ownership")]
+	[InlineData("policy")]
+	public void ExecutablePreparationRejectsChangedDestructorAuthority(string mutation)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			struct Child
+			{
+				int Id;
+			}
+
+			extension Child
+			{
+				~Child()
+				{
+				}
+			}
+
+			struct Parent
+			{
+				Child First;
+				Child Second;
+			}
+
+			extension Parent
+			{
+				~Parent()
+				{
+				}
+			}
+
+			int main()
+			{
+				Parent owner = Parent { First = Child { Id = 1 }, Second = Child { Id = 2 } };
+				return 0;
+			}
+			""", "destructor-revision.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		executable.ValidateForEmission();
+
+		var extension = Assert.Single(prepared[0].Members.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>(),
+			item => item.ExtendedTypeName == "Parent");
+		var declaration = Assert.Single(extension.Destructors);
+		var destructor = binder.Context.FindDeclaredDestructor(declaration)!;
+		Assert.True(binder.Context.HasAutomaticDestructorChildren(destructor));
+		var children = binder.Context.GetDestructorChildPlan(destructor);
+		Assert.NotNull(children);
+		Assert.Equal(new[] { 0, 1 }, children.Select(child => child.Ordinal));
+		var receiver = Assert.IsType<Cvolo.Analysis.Symbols.Structs.PointerTypeSymbol>(destructor.Parameters[0].Type);
+		var owner = Assert.IsType<Cvolo.Analysis.Symbols.Structs.StructTypeSymbol>(receiver.ReferencedType);
+
+		switch (mutation)
+		{
+			case "remove":
+				Assert.True(binder.Context.Destructors.Remove(owner.Identity));
+				break;
+
+			case "replace":
+				var childExtension = Assert.Single(prepared[0].Members.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>(),
+					item => item.ExtendedTypeName == "Child");
+				var other = binder.Context.FindDeclaredDestructor(Assert.Single(childExtension.Destructors))!;
+				binder.Context.Destructors[owner.Identity] = other;
+				break;
+
+			case "layout":
+				owner.IsSequentialLayout = !owner.IsSequentialLayout;
+				break;
+
+			case "ownership":
+				owner.HasDestructor = !owner.HasDestructor;
+				break;
+
+			case "policy":
+				destructor.IsUnsafeBody = !destructor.IsUnsafeBody;
+				break;
+
+			default:
+				throw new ArgumentOutOfRangeException(nameof(mutation));
+		}
+
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
+	/// <summary>
 	/// Prepared closures use selected outer bindings, while represented
 	/// forwarding thunks retain their independent HIR and MIR revisions.
 	/// </summary>

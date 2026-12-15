@@ -133,6 +133,13 @@ internal sealed class FunctionCodegenContext
 	internal bool HasCompleteOrdinaryHeapCleanup { get; set; }
 
 	/// <summary>
+	/// A checked exact-transfer program covers all physical backing
+	/// releases. Its additional compatibility exits have no authority
+	/// to destroy heap owners.
+	/// </summary>
+	internal bool HasCompleteExactHeapCleanup { get; set; }
+
+	/// <summary>
 	/// The verified hidden storage contract for each structural loop
 	/// in a complete ordinary source plan.
 	/// </summary>
@@ -146,7 +153,7 @@ internal sealed class FunctionCodegenContext
 	/// </summary>
 	public IEnumerable<string> SelectCompatibilityCleanupOwners(IEnumerable<string> candidates)
 	{
-		return OwnershipTransferFunction || HasCompleteOrdinaryHeapCleanup
+		return OwnershipTransferFunction || HasCompleteOrdinaryHeapCleanup || HasCompleteExactHeapCleanup
 			? candidates.Where(name => !HeapAllocatedVars.Contains(name)) : candidates;
 	}
 

@@ -1,0 +1,89 @@
+/// <summary>
+/// Feature: Fresh factory results inside a destructor have independent
+/// temporary and local cleanup obligations. An opaque factory does not
+/// establish receiver-child authority solely from its return type.
+/// </summary>
+using System;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+Child Make(int id)
+{
+	return Child { Id = id };
+}
+
+int Observe(int value)
+{
+	Console.WriteLine(value);
+	return value;
+}
+
+Child MakeOpaque(int id)
+{
+	return Child { Id = Observe(id) };
+}
+
+struct Parent
+{
+	int Id;
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		Console.WriteLine(Id);
+		Child local = Make(300 + Id);
+		_ = Make(100 + Id);
+		if (Id == 20)
+		{
+			return;
+		}
+
+		Make(200 + Id);
+		Console.WriteLine(99);
+	}
+}
+
+struct OpaqueParent
+{
+	Child First;
+}
+
+extension OpaqueParent
+{
+	~OpaqueParent()
+	{
+		_ = MakeOpaque(70);
+	}
+}
+
+void Normal()
+{
+	Parent owner = Parent { Id = 10, First = Child { Id = 1 }, Second = Child { Id = 2 } };
+}
+
+void Early()
+{
+	Parent owner = Parent { Id = 20, First = Child { Id = 3 }, Second = Child { Id = 4 } };
+}
+
+int main()
+{
+	Normal();
+	Early();
+	return 0;
+}

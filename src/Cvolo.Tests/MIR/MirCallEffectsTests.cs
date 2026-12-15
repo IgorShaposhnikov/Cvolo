@@ -9,6 +9,52 @@ namespace Cvolo.Tests.MIR;
 public sealed class MirCallEffectsTests : CompilerTestBase
 {
 	/// <summary>
+	/// Nested tagged values can establish detached storage only if
+	/// every constituent is independently copyable and non-borrowing.
+	/// The existing callable transport domain remains unchanged.
+	/// </summary>
+	[Theory]
+	[InlineData(0)]
+	[InlineData(1)]
+	[InlineData(2)]
+	[InlineData(3)]
+	[InlineData(4)]
+	[InlineData(5)]
+	public void DetachedStorageRejectsInvalidNestedPayload(int mutation)
+	{
+		var (_, context) = AnalyzeProject("Memory/NestedDetachedSnapshotHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Observe");
+		var body = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration)).Body;
+		var type = body.Signature.ReturnType;
+		var shapes = body.StorageShapes;
+		var option = Assert.IsType<HirOptionShape>(shapes[type]);
+		var outer = Assert.IsType<HirStructShape>(shapes[option.Payload]);
+		var field = Assert.Single(outer.Fields);
+		var inner = Assert.IsType<HirStructShape>(shapes[field.Type]);
+		Assert.True(HirCopyableCallValue.SupportsDetachedStorage(type, shapes));
+		Assert.False(HirCopyableCallValue.Supports(type, shapes));
+		Assert.True(MirCallEffects.IsDetachedResult(type, shapes));
+		Assert.True(outer.SupportsHeapFormation(shapes));
+
+		var invalid = mutation switch
+		{
+			0 => shapes.Remove(inner.Type),
+			1 => shapes.SetItem(inner.Type, inner with { Destructor = body.Signature.Callable }),
+			2 => shapes.SetItem(inner.Type, inner with { Fields = [new HirStorageField("cycle", outer.Type)] }),
+			3 => shapes.SetItem(type, option with { IsNpo = true }),
+			4 => shapes.SetItem(inner.Type, inner with { Fields = [new HirStorageField("opaque", Cvolo.Analysis.Symbols.Base.TypeSymbol.String.Identity)] }),
+			5 => shapes.SetItem(inner.Type, inner with { Type = outer.Type }),
+			_ => throw new ArgumentOutOfRangeException(nameof(mutation))
+		};
+
+		Assert.False(HirCopyableCallValue.SupportsDetachedStorage(type, invalid));
+		Assert.False(MirCallEffects.IsDetachedResult(type, invalid));
+		if (mutation != 3)
+			Assert.False(outer.SupportsHeapFormation(invalid));
+	}
+
+	/// <summary>
 	/// A proved scalar source call preserves caller facts, including
 	/// transitive calls and recursion. Opaque leaves remain barriers.
 	/// The same transfer without the body evidence is conservative.

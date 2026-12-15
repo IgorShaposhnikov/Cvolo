@@ -815,13 +815,21 @@ internal sealed class StatementEmitter(
 	}
 
 	/// <summary>
-	/// An unused direct callable result still owns its returned resources.
-	/// Discharge that temporary before execution advances to the next statement.
+	/// An unused direct callable result or explicitly discarded fresh
+	/// resource still owns its payload. Discharge the temporary at the
+	/// full-expression boundary before execution advances.
 	/// </summary>
 	private void EmitExpressionStatement(ExpressionSyntax expression)
 	{
 		var discarded = expression is BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax { Name: "_" } } assignment
 			? assignment.Right : expression;
+		if (expression is BinaryExpressionSyntax discard && BindingContext.GetDiscardedResourceLiteral(discard) is { } resource)
+		{
+			var value = emitExpression(discard.Right);
+			cleanup.EmitDiscardedCallOwner(value, resource);
+			return;
+		}
+
 		// The lifted result owns the fresh method result on Some and
 		// nothing on None. Drop the actual Option at the full expression.
 		if (discarded is OptionalChainExpressionSyntax chain && BindingContext.ResolvedOptionalChains.TryGetValue(chain, out var selected)
@@ -1526,7 +1534,7 @@ internal sealed class StatementEmitter(
 		}
 
 		var requiresDestruction = cleanup.TypeRequiresDestruction(enumeratorType);
-		if (Function.HasCompleteOrdinaryHeapCleanup
+		if ((Function.HasCompleteOrdinaryHeapCleanup || Function.HasCompleteExactHeapCleanup || Function.StructuralIterators is { Count: > 0 })
 			&& (Function.StructuralIterators?.GetValueOrDefault(fe) is not { } contract
 				|| !contract.MatchesSelection(fe) || !contract.Type.Equals(enumeratorType.Identity)
 				|| contract.RequiresDestruction != requiresDestruction))

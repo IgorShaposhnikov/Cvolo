@@ -109,6 +109,13 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 	public bool IsCompleteOrdinaryCleanup { get; init; }
 
 	/// <summary>
+	/// Every backing release of an exact-transfer plan is mapped to the
+	/// actual executable source container. Unprojected compatibility
+	/// edges cannot select additional backing releases.
+	/// </summary>
+	public bool IsCompleteExactCleanup { get; init; }
+
+	/// <summary>
 	/// Checked hidden iterator storage at the exact executable loop sites.
 	/// Ordinary source cleanup must agree with these selected contracts.
 	/// </summary>

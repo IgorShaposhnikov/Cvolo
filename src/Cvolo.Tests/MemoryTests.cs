@@ -23,6 +23,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("VerifiedProtectedHeapCleanup", "30\n20\n40\n10\n1\n30\n20\n40\n10\n2\n60\n70\n50\n4\n60\n70\n50\n3\n90\n80")]
 	[InlineData("VerifiedIndexedForeachCleanup", "61\n62\n63\n90\n12\n61\n62\n90\n11\n61\n62\n90\n12\n71\n72\n73\n91\n22\n71\n72\n91\n21\n71\n72\n91\n22")]
 	[InlineData("VerifiedStructuralForeachCleanup", "61\n62\n63\n80\n90\n12\n61\n62\n80\n90\n11\n61\n62\n80\n90\n12\n80\n90\n12")]
+	[InlineData("ExactStructuralForeachCleanup", "61\n62\n63\n90\n12\n61\n62\n90\n11\n61\n62\n90\n12\n90\n12")]
+	[InlineData("PartialStructuralForeachCleanup", "12\n61\n62\n63\n90\n13\n12\n61\n62\n90\n13\n12\n61\n62\n90\n13\n12\n90\n13")]
 	[InlineData("HeapFormationEventOrder", "42\n2\n2\n42")]
 	[InlineData("BorrowMutable", "100")]
 	[InlineData("MoveReassign", "20")]
@@ -39,6 +41,25 @@ public sealed class MemoryTests : CompilerTestBase
 		var (runCode, runStdout) = ExecuteBinary(caseName, "Memory");
 		Assert.Equal(0, runCode);
 		Assert.Contains(expected.Replace("\r\n", "\n").Trim(), runStdout.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Detached aggregate and Result return payloads survive destruction
+	/// of the independent heap owner on both normal and error returns.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DetachedResultsRetainVerifiedHeapCleanup(string optimization)
+	{
+		const string name = "VerifiedDetachedResultHeapCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+
+		var (runCode, runStdout) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n11\n20\n21\n20\n30", runStdout.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>
@@ -215,6 +236,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("BoundHeapLoops", "alloc 1\nfree 1\nalloc 2\nfree 2\nalloc 3\nfree 3\nalloc 4\nfree 4\nalloc 5\nfree 5\nalloc 6\nfree 6\nalloc 7\nfree 7\nalloc 8\nfree 8\nalloc 9\nfree 9\nalloc 10\nfree 10")]
 	[InlineData("BoundHeapBody", "alloc 1\nalloc 2\nfree 2\nfree 1")]
 	[InlineData("BoundHeapDestructor", "alloc 1\n42\nfree 1\n42")]
+	[InlineData("VerifiedDetachedResultHeapCleanup", "alloc 1\n10\nfree 1\n11\nalloc 2\n20\nfree 2\n21\nalloc 3\n20\nfree 3\n30")]
 	[InlineData("VerifiedVoidHeapCleanup", "alloc 1\nalloc 2\n20\nfree 2\n10\nfree 1\nalloc 3\nalloc 4\n20\nfree 4\n30\n10\nfree 3\nalloc 5\n40\nfree 5\nalloc 6\n50\nfree 6\nalloc 7\n50\nfree 7\nalloc 8\n60\nfree 8")]
 	[InlineData("VerifiedProtectedHeapCleanup", "alloc 1\nalloc 2\nalloc 3\n30\nfree 3\n20\nfree 2\nalloc 4\n40\nfree 4\n10\nfree 1\n1\nalloc 5\nalloc 6\nalloc 7\n30\nfree 7\n20\nfree 6\nalloc 8\n40\nfree 8\n10\nfree 5\n2\nalloc 9\nalloc 10\n60\nfree 10\nalloc 11\n70\nfree 11\n50\nfree 9\n4\nalloc 12\nalloc 13\n60\nfree 13\nalloc 14\n70\nfree 14\n50\nfree 12\n3\nalloc 15\nalloc 16\n90\nfree 16\n80\nfree 15")]
 	[InlineData("VerifiedIndexedForeachCleanup", "alloc 1\nalloc 2\n61\nfree 2\nalloc 3\n62\nfree 3\nalloc 4\n63\nfree 4\n90\nfree 1\n12\nalloc 5\nalloc 6\n61\nfree 6\nalloc 7\n62\nfree 7\n90\nfree 5\n11\nalloc 8\nalloc 9\n61\nfree 9\nalloc 10\n62\nfree 10\n90\nfree 8\n12\nalloc 11\nalloc 12\n71\nfree 12\nalloc 13\n72\nfree 13\nalloc 14\n73\nfree 14\n91\nfree 11\n22\nalloc 15\nalloc 16\n71\nfree 16\nalloc 17\n72\nfree 17\n91\nfree 15\n21\nalloc 18\nalloc 19\n71\nfree 19\nalloc 20\n72\nfree 20\n91\nfree 18\n22")]
@@ -234,6 +256,10 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueLambdaHeapCleanup", "alloc 1\nalloc 2\n9\n90\nfree 2\n10\nalloc 3\nalloc 4\n19\n80\nfree 4\n20\nalloc 5\nalloc 6\n29\n70\nfree 6\n30\nalloc 7\nalloc 8\n39\n60\nfree 8\n40")]
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "10\nalloc 1\nalloc 2\n90\nfree 2\n11\nalloc 3\n80\nfree 3\n20\nalloc 4\nalloc 5\n70\nfree 5\n21\nalloc 6\nalloc 7\n30\n60\nfree 7\n31\nalloc 8\nalloc 9\n40\n41\n50\nfree 9\n42")]
 	[InlineData("DetachedSnapshotHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n11\nalloc 3\nalloc 4\n20\n30\n91\nfree 4\n31")]
+	[InlineData("NestedDetachedSnapshotHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n11\nalloc 3\nalloc 4\n20\n30\n91\nfree 4\n31")]
+	[InlineData("NestedHeapScalarCleanup", "alloc 1\nalloc 2\n10\nfree 2\n11\nalloc 3\nalloc 4\n20\n30\nfree 4\n31")]
+	[InlineData("ExactStructuralForeachCleanup", "alloc 1\nalloc 2\nalloc 3\n61\nfree 3\nalloc 4\n62\nfree 4\nalloc 5\n63\nfree 5\n90\nfree 2\n12\nalloc 6\nalloc 7\nalloc 8\n61\nfree 8\nalloc 9\n62\nfree 9\n90\nfree 7\n11\nalloc 10\nalloc 11\nalloc 12\n61\nfree 12\nalloc 13\n62\nfree 13\n90\nfree 11\n12\nalloc 14\nalloc 15\n90\nfree 15\n12")]
+	[InlineData("PartialStructuralForeachCleanup", "alloc 1\nalloc 2\n12\nalloc 3\n61\nfree 3\nalloc 4\n62\nfree 4\nalloc 5\n63\nfree 5\n90\nfree 2\n13\nalloc 6\nalloc 7\n12\nalloc 8\n61\nfree 8\nalloc 9\n62\nfree 9\n90\nfree 7\n13\nalloc 10\nalloc 11\n12\nalloc 12\n61\nfree 12\nalloc 13\n62\nfree 13\n90\nfree 11\n13\nalloc 14\nalloc 15\n12\n90\nfree 15\n13")]
 	[InlineData("ExternalOpaqueHeapCleanup", "alloc 1\nalloc 2\n20\n90\nfree 2\n10\nalloc 3\n20\n80\nfree 3\n21\nalloc 4\nalloc 5\n21\n70\nfree 5\n30\nalloc 6\nalloc 7\n40\n21\n60\nfree 7\n41")]
 	[InlineData("PrivateBackingAccessCleanup", "alloc 1\nalloc 2\nalloc 3\n10\nfree 3\n90\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n20\n60\n71\nfree 6\n21\nalloc 7\nalloc 8\nalloc 9\n30\n90\nfree 9\nfree 8\n31\nalloc 10\nalloc 11\nalloc 12\n40\n50\n60\nfree 12\n41\nalloc 13\nalloc 14\n60\n82\nfree 14\n61\nalloc 15\nalloc 16\nalloc 17\n70\n91\n100\nfree 17\n71")]
 	[InlineData("ScalarReferenceLocalCleanup", "alloc 1\nalloc 2\n10\n81\nfree 2\n11")]
@@ -611,11 +637,15 @@ public sealed class MemoryTests : CompilerTestBase
 	/// actual heap loan and missing callable evidence remain barriers.
 	/// </summary>
 	[Theory]
-	[InlineData("Exact", true)]
-	[InlineData("Partial", false)]
-	public void OpaqueDetachedSnapshotsPreserveIndependentBacking(string name, bool exact)
+	[InlineData("DetachedSnapshotHeapCleanup", "Exact", true)]
+	[InlineData("DetachedSnapshotHeapCleanup", "Partial", false)]
+	[InlineData("NestedDetachedSnapshotHeapCleanup", "Exact", true)]
+	[InlineData("NestedDetachedSnapshotHeapCleanup", "Partial", false)]
+	[InlineData("NestedHeapScalarCleanup", "Exact", true)]
+	[InlineData("NestedHeapScalarCleanup", "Partial", false)]
+	public void OpaqueDetachedSnapshotsPreserveIndependentBacking(string fixture, string name, bool exact)
 	{
-		var (_, context) = AnalyzeProject("Memory/DetachedSnapshotHeapCleanup.cvl", prepareExecution: true);
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
 		Assert.Equal(exact, context.HasInferredHeapReturnPlan(declaration));
@@ -1318,14 +1348,16 @@ public sealed class MemoryTests : CompilerTestBase
 	/// the separate ordinary value cleanup.
 	/// </summary>
 	[Theory]
-	[InlineData(false, false, true)]
-	[InlineData(true, false, false)]
-	[InlineData(false, true, false)]
-	public void UnprojectedCleanupCannotAddVerifiedHeapReleases(bool complete, bool unresolved, bool releasesHeap)
+	[InlineData(false, false, false, true)]
+	[InlineData(true, false, false, false)]
+	[InlineData(false, true, false, false)]
+	[InlineData(false, false, true, false)]
+	public void UnprojectedCleanupCannotAddVerifiedHeapReleases(bool complete, bool unresolved, bool exact, bool releasesHeap)
 	{
 		var context = new FunctionCodegenContext
 		{
 			HasCompleteOrdinaryHeapCleanup = complete,
+			HasCompleteExactHeapCleanup = exact,
 			OwnershipTransferFunction = unresolved
 		};
 		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "heap", null));
@@ -2692,6 +2724,14 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O3", "10\n90\n11\n80\n20\n70\n21\n30\n60\n31\n40\n41\n50\n42")]
 	[InlineData("DetachedSnapshotHeapCleanup", "-O0", "10\n90\n11\n20\n30\n91\n31")]
 	[InlineData("DetachedSnapshotHeapCleanup", "-O3", "10\n90\n11\n20\n30\n91\n31")]
+	[InlineData("NestedDetachedSnapshotHeapCleanup", "-O0", "10\n90\n11\n20\n30\n91\n31")]
+	[InlineData("NestedDetachedSnapshotHeapCleanup", "-O3", "10\n90\n11\n20\n30\n91\n31")]
+	[InlineData("NestedHeapScalarCleanup", "-O0", "10\n11\n20\n30\n31")]
+	[InlineData("NestedHeapScalarCleanup", "-O3", "10\n11\n20\n30\n31")]
+	[InlineData("ExactStructuralForeachCleanup", "-O0", "61\n62\n63\n90\n12\n61\n62\n90\n11\n61\n62\n90\n12\n90\n12")]
+	[InlineData("ExactStructuralForeachCleanup", "-O3", "61\n62\n63\n90\n12\n61\n62\n90\n11\n61\n62\n90\n12\n90\n12")]
+	[InlineData("PartialStructuralForeachCleanup", "-O0", "12\n61\n62\n63\n90\n13\n12\n61\n62\n90\n13\n12\n61\n62\n90\n13\n12\n90\n13")]
+	[InlineData("PartialStructuralForeachCleanup", "-O3", "12\n61\n62\n63\n90\n13\n12\n61\n62\n90\n13\n12\n61\n62\n90\n13\n12\n90\n13")]
 	[InlineData("TerminalHeapReleaseOrder", "-O0", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("TerminalHeapReleaseOrder", "-O3", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("GenericHeapReturnCleanup", "-O0", "90\n10\n80\n20")]

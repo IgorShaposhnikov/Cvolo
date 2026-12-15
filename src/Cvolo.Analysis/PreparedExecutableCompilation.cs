@@ -131,7 +131,7 @@ public sealed class PreparedExecutableCompilation
 			|| !_externalUnits.SetEquals(Context.ExternalPackageUnits)
 			|| Globals.Length != Context.GlobalVariables.Count
 			|| Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any()
-			|| !_generatedDeclarations.SequenceEqual(Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)
+			|| !Enumerable.SequenceEqual<SyntaxNode>(_generatedDeclarations, Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)
 			|| Bodies.Any(body => !body.MatchesCurrentPublication(Context)) || !Delegates.MatchesCurrent(Context)
 			|| !_callableRevisions.MatchesCurrent(Context))
 			throw new InvalidOperationException("Prepared executable compilation no longer matches its binding context.");

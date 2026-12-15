@@ -147,7 +147,7 @@ internal static class MirStructuralVerifier
 		return instructions.OfType<MirHeapReserve>().Where(reserve => !exposed.Contains(reserve.Local) && (reserve.Kind switch
 		{
 			HirHeapKind.Object => body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape shape
-				&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)),
+				&& shape.SupportsHeapFormation(body.StorageShapes),
 			HirHeapKind.Array => privateArrays.Contains(reserve.Local),
 			_ => false
 		})).Select(reserve => reserve.Local).ToImmutableHashSet();
@@ -1197,11 +1197,18 @@ internal static class MirStructuralVerifier
 					or MirDeferRegister or MirDeferCaptureAddress or MirCleanupValue or MirFinallyActivate
 					or MirStageMove or MirTakeDeferOwner
 					or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
-					or MirIntegerConstant or MirBooleanConstant or MirEnumConstant or MirScalarUnary or MirScalarBinary or MirIntegerConvert
+					or MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant or MirEnumConstant
+					or MirScalarUnary or MirScalarBinary or MirIntegerConvert or MirFloatingConvert
 					or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirIteratorInvoke or MirEnumTest
 					// Formation and invocation are still checked by VerifyBlock
 					// and the activation verifier's retention/effect contracts.
 					or MirFunctionDelegate or MirLambda or MirBoundMethodDelegate or MirDelegateInvoke)
+				// These operations can form only detached values in this
+				// query. Their scalar/enum conversion and guard contracts
+				// are still independently checked by VerifyBlock.
+				&& !(instruction is (MirDefaultConstant or MirEnumUnary or MirEnumBinary)
+					&& instruction is MirValueInstruction value
+					&& HirCopyableCallValue.SupportsDetachedStorage(value.Type, body.StorageShapes))
 				&& !(instruction is MirResultPayload payload && (ScalarPrimitiveFacts.IsScalar(payload.Type)
 					|| body.StorageShapes.GetValueOrDefault(payload.Type) is HirEnumShape))
 				&& !(privateRelease && IsPrivateTaggedObservation(instruction)))
@@ -2059,7 +2066,7 @@ internal static class MirStructuralVerifier
 				{
 					HirHeapKind.Object => reserve.Count is null && reserve.Type.Equals(reserve.AllocatedType)
 						&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape structure
-						&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)),
+						&& structure.SupportsHeapFormation(body.StorageShapes),
 					HirHeapKind.Array => reserve.Count is { } count && Value(count, use) is { } operand
 						&& operand.Type.Equals(TypeSymbol.Int.Identity)
 						&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirSliceShape slice

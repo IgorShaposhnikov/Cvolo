@@ -24,6 +24,7 @@ internal sealed class PreparedCallableRevisions
 	private readonly ImmutableDictionary<CallExpressionSyntax, FunctionSymbol> _calls;
 	private readonly ImmutableDictionary<UnaryExpressionSyntax, (FunctionSymbol Function, DelegateTypeSymbol Delegate)> _nativeAddresses;
 	private readonly ImmutableDictionary<SyntaxNode, HirBody> _effectPublications;
+	private readonly ImmutableDictionary<TypeIdentity, DestructorRevision> _destructors;
 
 	internal PreparedCallableRevisions(BindingContext context, IEnumerable<FunctionSymbol> scheduled, IEnumerable<string> names,
 		ImmutableDictionary<SyntaxNode, FunctionSymbol?> declarationBindings)
@@ -32,6 +33,7 @@ internal sealed class PreparedCallableRevisions
 		_calls = context.ResolvedCalls.ToImmutableDictionary();
 		_nativeAddresses = context.ResolvedNativeFunctionAddresses.ToImmutableDictionary();
 		_effectPublications = CaptureEffectPublications(context);
+		_destructors = context.Destructors.ToImmutableDictionary(pair => pair.Key, pair => new DestructorRevision(context, pair.Value));
 
 		var selected = scheduled.ToHashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance);
 		_globalBindings = names.Distinct(StringComparer.Ordinal).ToImmutableDictionary(name => name, context.Globals.Lookup, StringComparer.Ordinal);
@@ -44,7 +46,7 @@ internal sealed class PreparedCallableRevisions
 		selected.UnionWith(_generatedBindings.Values.OfType<FunctionSymbol>());
 		var all = selected.Concat(_calls.Values).Concat(_nativeAddresses.Values.Select(address => address.Function))
 			.Concat(context.ResolvedFunctionConversions.Values).Concat(_declarationBindings.Values.OfType<FunctionSymbol>())
-			.Distinct<FunctionSymbol>(ReferenceEqualityComparer.Instance);
+			.Concat(context.Destructors.Values).Distinct<FunctionSymbol>(ReferenceEqualityComparer.Instance);
 		_callables = all.Select(symbol => new CallableRevision(context, symbol, selected.Contains(symbol))).ToImmutableArray();
 	}
 
@@ -70,6 +72,10 @@ internal sealed class PreparedCallableRevisions
 			|| _effectPublications.Any(pair => !ReferenceEquals(pair.Value, publications.GetValueOrDefault(pair.Key))))
 			return false;
 
+		if (_destructors.Count != context.Destructors.Count
+			|| _destructors.Any(pair => !context.Destructors.TryGetValue(pair.Key, out var symbol) || !pair.Value.MatchesCurrent(context, symbol)))
+			return false;
+
 		return _callables.All(callable => callable.MatchesCurrent(context));
 	}
 
@@ -83,6 +89,54 @@ internal sealed class PreparedCallableRevisions
 		return context.GetPublishedFunctionDeclarations().Cast<SyntaxNode>().Concat(context.GetPublishedDestructorDeclarations())
 			.ToImmutableDictionary(declaration => declaration, declaration => context.GetHirBody(declaration)!,
 				(IEqualityComparer<SyntaxNode>)ReferenceEqualityComparer.Instance);
+	}
+
+	/// <summary>
+	/// The physical cleanup adapter selects destruction through the
+	/// owner registry, independently of explicit invocation bindings.
+	/// Preserve the admitted epilogue, its ordered child projections and
+	/// the actual receiver storage, not just the pointer ABI.
+	/// </summary>
+	private sealed class DestructorRevision
+	{
+		private readonly FunctionSymbol _symbol;
+		private readonly bool _automaticChildren;
+		private readonly bool _emptyCompatibility;
+		private readonly ImmutableArray<(int Ordinal, TypeIdentity Type)>? _children;
+		private readonly StructTypeSymbol? _owner;
+		private readonly bool _ownerHasDestructor;
+		private readonly TypeLayoutService.StorageQueryKey? _ownerStorage;
+
+		internal DestructorRevision(BindingContext context, FunctionSymbol symbol)
+		{
+			_symbol = symbol;
+			_automaticChildren = context.HasAutomaticDestructorChildren(symbol);
+			_emptyCompatibility = context.IsEmptyLocalDestructorForEmission(symbol);
+			_children = context.GetDestructorChildPlan(symbol)?.ToImmutableArray();
+			_owner = GetOwner(symbol);
+			_ownerHasDestructor = _owner?.HasDestructor == true;
+			_ownerStorage = _owner is null ? null : context.LayoutService.CaptureStorageQuery(_owner);
+		}
+
+		internal bool MatchesCurrent(BindingContext context, FunctionSymbol symbol)
+		{
+			if (!ReferenceEquals(_symbol, symbol)
+				|| _automaticChildren != context.HasAutomaticDestructorChildren(symbol)
+				|| _emptyCompatibility != context.IsEmptyLocalDestructorForEmission(symbol)
+				|| !ReferenceEquals(_owner, GetOwner(symbol))
+				|| _owner is not null && (_ownerHasDestructor != _owner.HasDestructor
+					|| _ownerStorage != context.LayoutService.CaptureStorageQuery(_owner)))
+				return false;
+
+			var children = context.GetDestructorChildPlan(symbol);
+			return _children is { } expected ? children is not null && Enumerable.SequenceEqual(expected, children) : children is null;
+		}
+
+		private static StructTypeSymbol? GetOwner(FunctionSymbol symbol)
+		{
+			return symbol.Parameters.Count == 1 && symbol.Parameters[0].Type is PointerTypeSymbol { ReferencedType: StructTypeSymbol owner }
+				? owner : null;
+		}
 	}
 
 	/// <summary>

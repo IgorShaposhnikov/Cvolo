@@ -1,0 +1,89 @@
+/// <summary>
+/// Feature: Nested detached heap fields and scalar computations do not
+/// prevent exact transfer or independent release of an unrelated backing.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Reading
+{
+	int Value;
+}
+
+struct Snapshot
+{
+	Reading Data;
+}
+
+Option<Snapshot> Observe(Option<Snapshot> input)
+{
+	if (input is Some value)
+	{
+		Console.WriteLine(value.Data.Value);
+	}
+
+	return input;
+}
+
+void ObserveLoan(refvar Point point)
+{
+	Console.WriteLine(point.X);
+	point.X = point.X + 1;
+}
+
+unbound ref Point Exact(Option<Snapshot> input)
+{
+	var Point selected = heap Point { X: 0 };
+	var Snapshot unrelated = heap Snapshot { Data: Reading { Value: 90 } };
+	float fraction = 0.5f;
+	double total = fraction + 0.5;
+	int increment = (int)total;
+	char marker = 'A';
+	val observed = Observe(input);
+	if (observed is Some value)
+	{
+		if (marker == 'A' && unrelated.Data.Value == 90)
+		{
+			selected.X = value.Data.Value + increment;
+		}
+	}
+
+	return ref selected;
+}
+
+unbound ref Point Partial(Option<Snapshot> input)
+{
+	var Point selected = heap Point { X: 20 };
+	var Snapshot unrelated = heap Snapshot { Data: Reading { Value: 91 } };
+	refvar retained = refvar selected;
+	ObserveLoan(refvar retained);
+	float fraction = 0.5f;
+	double total = fraction + 0.5;
+	int increment = (int)total;
+	char marker = 'B';
+	val observed = Observe(input);
+	if (observed is Some value)
+	{
+		if (marker == 'B' && unrelated.Data.Value == 91)
+		{
+			retained.X = value.Data.Value + increment;
+		}
+	}
+
+	return ref retained;
+}
+
+int main()
+{
+	Option<Snapshot> firstInput = Option<Snapshot> { Some: Snapshot { Data: Reading { Value: 10 } } };
+	ref first = Exact(firstInput);
+	Console.WriteLine(first.X);
+	Option<Snapshot> secondInput = Option<Snapshot> { Some: Snapshot { Data: Reading { Value: 30 } } };
+	ref second = Partial(secondInput);
+	Console.WriteLine(second.X);
+	return 0;
+}

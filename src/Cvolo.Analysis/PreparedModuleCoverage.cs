@@ -19,7 +19,8 @@ internal enum PreparedModuleGapKind
 	MissingDependencyGraph,
 	ExternalBoundary,
 	IndirectBoundary,
-	ExternalStorage
+	ExternalStorage,
+	DependencyInventoryMismatch
 }
 
 /// <summary>
@@ -100,6 +101,17 @@ internal sealed class PreparedModuleCoverage
 			if (!byCallable.TryAdd(identity, graph) && !ReferenceEquals(byCallable[identity], graph))
 				gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.ConflictingGraph, identity, graph));
 
+			// Only inspect the request sequence for an issued graph. A
+			// copied or malformed graph has no authority to enumerate
+			// executable dependencies in the first place.
+			if (source is not null)
+			{
+				var requests = PreparedDependencyGraph.CaptureRequests(graph);
+				if (requests.Length != node.Dependencies.Length
+					|| requests.Where((request, index) => !node.Dependencies[index].MatchesRequest(request)).Any())
+					gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.DependencyInventoryMismatch, identity, graph));
+			}
+
 			foreach (var edge in node.Dependencies)
 			{
 				InspectEdge(edge, graph);
@@ -120,6 +132,9 @@ internal sealed class PreparedModuleCoverage
 				PreparedDependencyResolution.LocalMir when edge.Body is not { } body || !nodes.Contains(body)
 					|| !body.Signature.Callable.Equals(edge.Target) || inspection.FindCheckedSource(body) is null
 					=> PreparedModuleGapKind.MissingDependencyGraph,
+				PreparedDependencyResolution.LocalMir when !edge.MatchesLocalSignature(edge.Body!.Signature, edge.Body.ConstructorOwner)
+					=> PreparedModuleGapKind.CallableMismatch,
+				PreparedDependencyResolution.CallableMismatch => PreparedModuleGapKind.CallableMismatch,
 				PreparedDependencyResolution.LocalMir or PreparedDependencyResolution.GlobalDefinition => null,
 				PreparedDependencyResolution.ExternalDeclaration => PreparedModuleGapKind.ExternalBoundary,
 				PreparedDependencyResolution.Indirect => PreparedModuleGapKind.IndirectBoundary,

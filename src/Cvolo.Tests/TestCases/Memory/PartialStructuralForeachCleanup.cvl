@@ -1,0 +1,111 @@
+/// <summary>
+/// Feature: A closed scalar-field iterator retains its value cleanup
+/// obligations when an opaque loan prevents a complete backing
+/// transfer proof. Independent heap releases remain provable.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct Range
+{
+	int End;
+}
+
+struct Iterator
+{
+	int Value;
+	int End;
+}
+
+extension Range
+{
+	Iterator GetEnumerator()
+	{
+		return Iterator { Value: 0, End: End };
+	}
+}
+
+extension Iterator
+{
+	~Iterator()
+	{
+		val observed = Value;
+	}
+
+	bool MoveNext()
+	{
+		Value = Value + 1;
+		return Value <= End;
+	}
+
+	int Current()
+	{
+		return Value;
+	}
+}
+
+void Observe(refvar Point point)
+{
+	Console.WriteLine(point.X);
+	point.X = point.X + 1;
+}
+
+unbound ref Point Run(int mode, int count)
+{
+	var Point selected = heap Point { X: 12 };
+	var Resource root = heap Resource { Id: 90 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	var Range range(End: count);
+	foreach (val item in range)
+	{
+		var Resource iteration = heap Resource { Id: 60 + item };
+		if (item == 1)
+		{
+			continue;
+		}
+
+		if (mode == 1)
+		{
+			return selectedAlias;
+		}
+
+		if (mode == 2)
+		{
+			break;
+		}
+	}
+
+	return selectedAlias;
+}
+
+int main()
+{
+	ref exhausted = Run(0, 3);
+	Console.WriteLine(exhausted.X);
+	ref returned = Run(1, 3);
+	Console.WriteLine(returned.X);
+	ref stopped = Run(2, 3);
+	Console.WriteLine(stopped.X);
+	ref empty = Run(0, 0);
+	Console.WriteLine(empty.X);
+	return 0;
+}

@@ -445,16 +445,21 @@ internal static class MirCleanupActivationVerifier
 
 		// A release-only query never selects a noncandidate heap backing.
 		// Preserve independent value destruction at intermediate action
-		// boundaries, including those without a heap release. Ordinary
-		// lexical and terminal edges keep their existing value cleanup.
+		// boundaries and for hidden structural iterator owners. The latter
+		// have their own checked source projection; this does not admit
+		// additional heap releases or arbitrary value cleanup authority.
 		if (privateReleaseCandidates is not null)
 		{
 			var routedExits = body.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator)
 				.Where(edge => edge.CleanupBoundary is not null)
 				.Select(edge => new MirExitSite(block.Id, edge.Target))).ToHashSet();
+			var iterators = body.Blocks.SelectMany(block => block.Instructions.OfType<MirIteratorInvoke>())
+				.Where(invoke => invoke.Phase == MirIteratorPhase.GetEnumerator)
+				.Select(invoke => invoke.Iterator).ToHashSet();
 			exitCleanup = exits.ToImmutableDictionary(pair => pair.Key, pair =>
 				pair.Value.Where(owner => IsPrivateRelease(owner)
-					|| routedExits.Contains(pair.Key) && !owner.ReleasesBacking && owner.DestroysValue).ToImmutableArray());
+					|| (routedExits.Contains(pair.Key) || iterators.Contains(owner.Local))
+						&& !owner.ReleasesBacking && owner.DestroysValue).ToImmutableArray());
 
 			bool IsPrivateRelease(MirLocalCleanup owner)
 			{
@@ -904,9 +909,10 @@ internal static class MirCleanupActivationVerifier
 				return IsIndependentOwner(take.Source);
 
 			case MirHeapInitializeField field:
-				// Heap objects admitted by the transfer contract contain
-				// scalar payloads, not independently retained descriptors.
-				return !CarriesOrigin(field.Value);
+				// Heap formation admits complete detached fields, not
+				// independent owned values or retained descriptors.
+				var fieldValue = (MirValueInstruction)body.Blocks[field.Value.Block.Ordinal].Instructions[field.Value.Ordinal];
+				return HirCopyableCallValue.SupportsDetachedStorage(fieldValue.Type, body.StorageShapes) && !CarriesOrigin(field.Value);
 
 			case MirLambda lambda:
 				return MirCallEffects.HasScalarSnapshotCaptures(lambda)

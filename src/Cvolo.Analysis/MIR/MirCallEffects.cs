@@ -652,8 +652,9 @@ internal sealed class MirCallEffects
 
 	/// <summary>
 	/// Proves that the checked user body leaves the receiver's child owners
-	/// available on every normal exit. The scalar effect vocabulary excludes
-	/// owner consumption, raw access and reference publication. Closed
+	/// available on every normal exit. Only independent fresh local owners
+	/// and checked child replacements have additional cleanup authority.
+	/// Raw access and reference publication remain excluded. Closed
 	/// scalar void calls preserve child responsibility without receiving
 	/// cleanup authority. Primitive console formatting is admitted without
 	/// granting external purity.
@@ -820,17 +821,90 @@ internal sealed class MirCallEffects
 			|| !Equals(actual.Destructor, replacement.Destructor))
 			return false;
 
-		var definitions = _sources.Values.Where(source => Equals(source.DestructorOwner, field.Type)
-			&& source.Signature.Callable.Equals(replacement.Destructor)).Take(2).ToArray();
+		return PreservesReceiverAtLeafDrop(body, field.Type);
+	}
+
+	/// <summary>
+	/// An independent local drop or checked child replacement invokes
+	/// the same finite leaf contract. The leaf proof cannot recursively
+	/// admit independent owners of its own or delegate receiver authority.
+	/// </summary>
+	private bool PreservesReceiverAtLeafDrop(MirBody body, TypeIdentity type)
+	{
+		if (!_sources.ContainsKey(body.SourceRevision) || type.Equals(body.DestructorOwner)
+			|| body.StorageShapes.GetValueOrDefault(type) is not HirStructShape { Destructor: { } callable } actual
+			|| !actual.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
+			return false;
+
+		var definitions = _sources.Values.Where(source => Equals(source.DestructorOwner, type)
+			&& source.Signature.Callable.Equals(callable)).Take(2).ToArray();
 		if (definitions.Length != 1
-			|| definitions[0].StorageShapes.GetValueOrDefault(field.Type) is not HirStructShape expected
+			|| definitions[0].StorageShapes.GetValueOrDefault(type) is not HirStructShape expected
 			|| !Equals(actual.Destructor, expected.Destructor) || actual.IsSequentialLayout != expected.IsSequentialLayout
 			|| !actual.Fields.SequenceEqual(expected.Fields)
 			|| MirLowerer.Lower(new HirConcreteBody(definitions[0])) is not MirLoweredBody lowered
-			|| !HasScalarDestructorShape(lowered.Body, field.Type))
+			|| !HasScalarDestructorShape(lowered.Body, type))
 			return false;
 
 		return IsCandidate(lowered.Body, allowChildDestructor: true, childEffects: this);
+	}
+
+	/// <summary>
+	/// Proves that an independent value is freshly formed and that its
+	/// eventual drop cannot observe the enclosing destroying receiver.
+	/// Factory authority is separate from general callable effect summaries.
+	/// </summary>
+	private bool PreservesReceiverAtIndependentValue(MirBody body, MirValueInstruction value)
+	{
+		if (!PreservesReceiverAtLeafDrop(body, value.Type))
+			return false;
+
+		if (value is MirStructValue)
+			return true;
+
+		if (value is not MirInvoke { Receiver: null } call
+			|| call.Selection is not { Kind: CallableKind.Free, IsNative: false, IsDelegate: false, IsVariadic: false, Intrinsic: null, Receiver: null }
+			|| !IsLocalOperation(body, call)
+			|| !call.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type)))
+			return false;
+
+		var sources = _sources.Values.Where(source => source.Signature.Callable.Equals(call.Selection.Signature.Callable)).Take(2).ToArray();
+		if (sources.Length != 1 || sources[0] is not { Receiver: null, DestructorOwner: null, ConstructorOwner: null } source
+			|| source.AllowsUnsafe || source.NativeExport is not null || source.LambdaOrigin is not null || source.ForwardingThunk is not null
+			|| !source.Signature.ReturnType.Equals(call.Type) || !Equals(source.Signature.ReturnArrayState, call.Selection.Signature.ReturnArrayState)
+			|| !source.Signature.Parameters.SequenceEqual(call.Selection.Signature.Parameters)
+			|| body.StorageShapes.GetValueOrDefault(call.Type) is not HirStructShape actual
+			|| source.StorageShapes.GetValueOrDefault(call.Type) is not HirStructShape expected
+			|| !Equals(actual.Destructor, expected.Destructor) || actual.IsSequentialLayout != expected.IsSequentialLayout
+			|| !actual.Fields.SequenceEqual(expected.Fields)
+			|| MirLowerer.Lower(new HirConcreteBody(source)) is not MirLoweredBody lowered)
+			return false;
+
+		var producer = lowered.Body;
+		if (!producer.GlobalStorage.IsEmpty || !producer.CleanupActions.IsEmpty || !producer.ExitCleanup.IsEmpty
+			|| producer.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
+			|| producer.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type)))
+			return false;
+
+		var returns = producer.Blocks.Select(block => block.Terminator).OfType<MirReturn>().ToArray();
+		if (returns.Length == 0 || returns.Any(returned => returned.Value is not { } result
+			|| Instruction(producer, result) is not MirStructValue fresh || !fresh.Type.Equals(call.Type)))
+			return false;
+
+		// Only private scalar computation and directly returned fresh
+		// literals are admitted. Even a scalar call needs a separate
+		// transitive factory proof, so it remains outside this boundary.
+		return producer.Blocks.All(block =>
+			block.Terminator is MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirReturn or MirTrap
+			&& block.Instructions.All(instruction => instruction switch
+			{
+				MirStructValue fresh => returns.Any(returned => ReferenceEquals(Instruction(producer, returned.Value!.Value), fresh)),
+				MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant
+					or MirDefaultConstant or MirFormDefault or MirBlockParameter or MirIntegerConvert or MirFloatingConvert
+					or MirScalarUnary or MirScalarBinary or MirStorageBegin or MirInitialize or MirLocalAddress or MirRead or MirStore
+					=> IsLocalOperation(producer, instruction),
+				_ => false
+			}));
 	}
 
 	/// <summary>
@@ -909,7 +983,7 @@ internal sealed class MirCallEffects
 			&& body.StorageShapes.GetValueOrDefault(owner) is HirStructShape structure
 			&& Equals(structure.Destructor, body.Signature.Callable)
 			&& structure.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, body.StorageShapes))
-			&& IsCandidate(body, allowChildDestructor: true, childEffects: effects);
+			&& IsCandidate(body, allowChildDestructor: true, childEffects: effects, allowIndependentResources: true);
 	}
 
 	/// <summary>
@@ -1055,7 +1129,7 @@ internal sealed class MirCallEffects
 		if (!_sources.ContainsKey(caller.SourceRevision) || caller.AllowsUnsafe || caller.Scopes.Any(scope => scope.IsUnsafe)
 			|| caller.Signature.Parameters.Any(parameter => !IsDetachedSnapshot(caller, parameter) && !IsScalarReferenceParameter(caller, parameter))
 			|| call.Selection.IsNative || call.Selection.IsDelegate || call.Selection.IsVariadic || call.Selection.Intrinsic is not null
-			|| !SupportsReturn(caller, call.Type)
+			|| !IsDetachedResult(call.Type, caller.StorageShapes)
 			|| origins.ExposedStorage.Any(local => !IsPrivateScalar(local)))
 			return false;
 
@@ -1100,7 +1174,7 @@ internal sealed class MirCallEffects
 	internal static bool IsDetachedSnapshot(MirBody body, HirParameter parameter)
 	{
 		return parameter.PassingMode == HirPassingMode.Value
-			&& !parameter.Type.Equals(TypeSymbol.Void.Identity) && SupportsReturn(body, parameter.Type);
+			&& HirCopyableCallValue.SupportsDetachedStorage(parameter.Type, body.StorageShapes);
 	}
 
 	private static bool IsScalarReferenceParameter(MirBody caller, HirParameter parameter)
@@ -1120,7 +1194,7 @@ internal sealed class MirCallEffects
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision) || call.Selection.IsNative || call.Selection.IsDelegate
 			|| call.Selection.IsVariadic || call.Selection.Intrinsic is not null
-			|| !SupportsReturn(caller, call.Type)
+			|| !IsDetachedResult(call.Type, caller.StorageShapes)
 			|| origins.ExposedStorage.Overlaps(candidates) || !HasLocalOpaqueTarget(call))
 			return false;
 
@@ -1254,14 +1328,16 @@ internal sealed class MirCallEffects
 	/// selected local definition is still required; ordinary invalidation
 	/// and the full transfer verifier retain their existing contracts.
 	/// </summary>
-	internal bool IsPrivateBackingBoundary(MirBody caller, MirIteratorInvoke iteration, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> candidates)
+	internal bool IsPrivateBackingBoundary(MirBody caller, MirIteratorInvoke iteration, MirReferenceOrigins origins,
+		ImmutableHashSet<HirLocalId> candidates)
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision) || origins.ExposedStorage.Overlaps(candidates)
 			|| origins.Resolve(caller, iteration.Receiver) is not { Count: 1 } roots || roots.Overlaps(candidates))
 			return false;
 
 		var local = caller.Locals[roots.Single().Ordinal];
-		if (local.IsParameter || local.IsHeapAllocated || !IsScalarFieldValue(caller, local.Type))
+		if (local.IsParameter || local.IsHeapAllocated
+			|| !IsScalarFieldValue(caller, local.Type) && (local.Id != iteration.Iterator || !HasVerifiedIteratorDestructor(local.Type)))
 			return false;
 
 		var signature = iteration.Phase switch
@@ -1274,8 +1350,20 @@ internal sealed class MirCallEffects
 		return signature is not null && signature.Parameters.Length == 1
 			&& signature.ReturnType.Equals(iteration.Type)
 			&& (iteration.Phase == MirIteratorPhase.GetEnumerator
-				? IsScalarFieldValue(caller, iteration.Type) : ScalarPrimitiveFacts.IsScalar(iteration.Type))
+				? IsScalarFieldValue(caller, iteration.Type) || HasVerifiedIteratorDestructor(iteration.Type)
+				: ScalarPrimitiveFacts.IsScalar(iteration.Type))
 			&& HasLocalOpaqueTarget(signature, hasReceiver: true);
+
+		// The iterator's own scalar fields cannot carry a caller backing.
+		// Its destruction is a separate call boundary: require the exact
+		// closed safe definition, not just an owned return type.
+		bool HasVerifiedIteratorDestructor(TypeIdentity type)
+		{
+			return caller.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: { } destructor } shape
+				&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
+				&& _nonRetaining.Contains(destructor)
+				&& DestructorPreservesExternalFacts(caller, new MirDropStep(MirDropStepKind.InvokeDestructor, type, -1, Callable: destructor));
+		}
 	}
 
 	/// <summary>
@@ -1472,19 +1560,28 @@ internal sealed class MirCallEffects
 	/// parameters may access scalar contents or scalar fields. A selected
 	/// destructor is admitted only for its scalar-field receiver.
 	/// </summary>
-	private static bool IsCandidate(MirBody body, bool allowLambda = false, bool allowChildDestructor = false, MirCallEffects? childEffects = null)
+	private static bool IsCandidate(MirBody body, bool allowLambda = false, bool allowChildDestructor = false, MirCallEffects? childEffects = null,
+		bool allowIndependentResources = false)
 	{
+		var independentOwners = allowIndependentResources && allowChildDestructor && childEffects is not null
+			? body.Locals.Where(local => !local.IsParameter && !local.IsHeapAllocated && local.Id != body.Receiver
+				&& body.StorageShapes.GetValueOrDefault(local.Type) is HirStructShape { Destructor: not null }
+				&& childEffects.PreservesReceiverAtLeafDrop(body, local.Type)).Select(local => local.Id).ToHashSet()
+			: new HashSet<HirLocalId>();
+
 		if (body.AllowsUnsafe || body.NativeExport is not null
 			|| body.ConstructorOwner is not null || body.LambdaOrigin is not null && !allowLambda
 			|| body.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type)
 				|| slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move or LambdaCaptureMode.Ref))
 			|| body.DestructorOwner is { } destructor && !allowChildDestructor && !HasScalarDestructorShape(body, destructor)
-			|| body.ForwardingThunk is not null || !body.CleanupActions.IsEmpty || !body.ExitCleanup.IsEmpty
-			|| body.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
+			|| body.ForwardingThunk is not null || !body.CleanupActions.IsEmpty
+			|| body.ExitCleanup.Values.Any(owners => owners.Any(owner => !independentOwners.Contains(owner.Local)
+				|| !owner.DestroysValue || owner.ReleasesBacking))
+			|| body.Scopes.Any(scope => scope.IsUnsafe || scope.OwnedCleanup.Any(local => !independentOwners.Contains(local)))
 			|| body.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type)
 				&& !(local.IsParameter && local.Id.Ordinal < body.Signature.Parameters.Length
 					&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
-				&& !IsPrivateDelegate(body, local))
+				&& !IsPrivateDelegate(body, local) && !independentOwners.Contains(local.Id))
 			|| !SupportsReturn(body, body.Signature.ReturnType)
 			|| body.Signature.Parameters.Any(parameter => !IsSupportedParameter(body, parameter)))
 			return false;
@@ -1496,6 +1593,21 @@ internal sealed class MirCallEffects
 			&& (childEffects is null || !replacements.All(replacement => childEffects.PreservesReceiverAtChildReplacement(body, replacement))))
 			return false;
 
+		var independentInitializers = body.Blocks.SelectMany(block => block.Instructions.OfType<MirInitialize>())
+			.Where(initializer => independentOwners.Contains(initializer.Local)).ToArray();
+		if (independentInitializers.Length != independentOwners.Count
+			|| independentInitializers.Select(initializer => initializer.Local).Distinct().Count() != independentOwners.Count
+			|| independentInitializers.Any(initializer => Instruction(body, initializer.Value) is not MirValueInstruction fresh
+				|| !fresh.Type.Equals(body.Locals[initializer.Local.Ordinal].Type)
+				|| childEffects is null || !childEffects.PreservesReceiverAtIndependentValue(body, fresh)))
+			return false;
+
+		var independentDiscards = allowIndependentResources && allowChildDestructor && childEffects is not null
+			? body.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>())
+				.Where(discard => Instruction(body, discard.Value) is MirValueInstruction fresh
+					&& childEffects.PreservesReceiverAtIndependentValue(body, fresh)).ToArray()
+			: [];
+
 		foreach (var block in body.Blocks)
 		{
 			if (block.Terminator is not (MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirReturn or MirTrap))
@@ -1505,6 +1617,20 @@ internal sealed class MirCallEffects
 			{
 				if (allowChildDestructor)
 				{
+					if (instruction is MirStorageBegin begin && independentOwners.Contains(begin.Local)
+						|| instruction is MirInitialize initialize && independentOwners.Contains(initialize.Local)
+						|| instruction is MirValueInstruction localValue && independentInitializers.Any(initializer =>
+							ReferenceEquals(Instruction(body, initializer.Value), localValue)))
+						continue;
+
+					// The discarded SSA value is an independent fresh owner.
+					// Structural verification checks its single consumption,
+					// and elaboration binds the drop to that exact value.
+					if (instruction is MirDiscardOwner discard && independentDiscards.Any(candidate => ReferenceEquals(candidate, discard))
+						|| instruction is MirValueInstruction temporary && independentDiscards.Any(candidate =>
+							ReferenceEquals(Instruction(body, candidate.Value), temporary)))
+						continue;
+
 					// Structural verification groups the four operations
 					// into one transaction and verifies single consumption
 					// of the staged owner. No other owner mutation is admitted.
@@ -1565,13 +1691,28 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// Detached values cannot transport backing ownership through their
+	/// payload. This weaker isolation fact does not extend the domain
+	/// of the closed non-retention or write summaries above.
+	/// </summary>
+	internal static bool IsDetachedResult(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return type.Equals(TypeSymbol.Void.Identity) || HirCopyableCallValue.SupportsDetachedStorage(type, shapes);
+	}
+
+	/// <summary>
 	/// A direct scalar-field value carries neither a reference origin
 	/// nor resource ownership. Whole aggregate reads and stores still
 	/// require their own operation rules.
 	/// </summary>
 	private static bool IsScalarFieldValue(MirBody body, TypeIdentity type)
 	{
-		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } structure
+		return IsScalarFieldValue(type, body.StorageShapes);
+	}
+
+	private static bool IsScalarFieldValue(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return shapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } structure
 			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
 	}
 

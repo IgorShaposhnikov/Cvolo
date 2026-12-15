@@ -56,6 +56,7 @@ public class JsonlFormatTests
 			using var _ = JsonDocument.Parse(text); // each line independently valid
 			lines.Add(text);
 		}
+
 		Assert.Equal(50, lines.Count);
 	}
 
