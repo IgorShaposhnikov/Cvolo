@@ -2407,8 +2407,9 @@ internal static class MirStructuralVerifier
 					|| Value(begin.Staged, use) is not { } staged || !destination.Type.Equals(staged.Type)
 					|| !IsOwned(destination.Type) || !(OwnedSource(destination, use,
 						destination is MirIndexAddress index && Value(index.Index, use) is not MirIntegerConstant)
-						|| (destination is MirDereferenceAddress || MirCallEffects.IsDestructorChildReplacementPlace(body, begin.Destination))
-							&& staged is MirStructValue
+						|| (destination is MirDereferenceAddress && staged is MirStructValue
+							|| MirCallEffects.IsDestructorChildReplacementPlace(body, begin.Destination)
+								&& staged is MirStructValue or MirInvoke { Receiver: null })
 							&& begin.PreviousState == DestinationOwnershipState.WholeLive && begin.Cleanup == DestinationCleanupPlan.WholeLive
 							&& body.StorageShapes.GetValueOrDefault(destination.Type) is HirStructShape { Destructor: not null } leaf
 							&& leaf.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))

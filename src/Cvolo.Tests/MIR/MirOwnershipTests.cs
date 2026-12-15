@@ -3122,17 +3122,19 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	/// child before the normal epilogue. Missing effect evidence and a
 	/// forged unavailable disposition must fail strict verification.
 	/// </summary>
-	[Fact]
-	public void DestructorChildReplacementRequiresVerifiedOldDrop()
+	[Theory]
+	[InlineData("DestructorChildReplacement", 2, false)]
+	[InlineData("DestructorFactoryChildReplacement", 3, true)]
+	public void DestructorChildReplacementRequiresVerifiedOldDrop(string fixture, int count, bool factory)
 	{
-		var (_, context) = AnalyzeProject("OwnershipMovePaths/DestructorChildReplacement.cvl");
+		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{fixture}.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var owner = context.StructTypes["Parent"];
 		var child = context.StructTypes["Child"];
 		var symbol = context.Destructors[owner.Identity];
 		var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate => ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
-		Assert.Equal(2, input.Body.Operations.OfType<HirOwnedReplace>().Count());
+		Assert.Equal(count, input.Body.Operations.OfType<HirOwnedReplace>().Count());
 
 		var effects = MirCallEffects.Analyze(context);
 		Assert.True(effects.HasDestructorChildAuthority(input.Body));
@@ -3143,10 +3145,22 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph));
 		var sites = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirBeginReplacement>()
 			.Select(begin => (Block: block, Begin: begin))).ToArray();
-		Assert.Equal(2, sites.Length);
+		Assert.Equal(count, sites.Length);
 		foreach (var (block, begin) in sites)
 		{
 			var index = block.Instructions.IndexOf(begin);
+			var staged = graph.Blocks[begin.Staged.Block.Ordinal].Instructions[begin.Staged.Ordinal];
+			if (factory)
+			{
+				var producer = Assert.IsType<MirInvoke>(staged);
+				Assert.Null(producer.Receiver);
+				Assert.Equal(child.Identity, producer.Type);
+			}
+			else
+			{
+				Assert.IsType<MirStructValue>(staged);
+			}
+
 			Assert.Equal(DestinationOwnershipState.WholeLive, begin.PreviousState);
 			Assert.Equal(DestinationCleanupPlan.WholeLive, begin.Cleanup);
 			var drop = Assert.IsType<MirDestroyOld>(block.Instructions[index + 1]);
@@ -3160,7 +3174,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		}
 
 		var plans = context.ResolvedAssignments.Values.Where(plan => plan.DestinationMovePath?.Root == "this").ToArray();
-		Assert.Equal(2, plans.Length);
+		Assert.Equal(count, plans.Length);
 		Assert.All(plans, plan => Assert.Equal(DestinationCleanupPlan.WholeLive, plan.DestinationCleanupPlan));
 		Assert.All(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned =>
 			Assert.Equal(2, returned.CleanupOperations.Count(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild)));

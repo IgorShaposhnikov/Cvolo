@@ -566,3 +566,7 @@ The partial proof does not discharge all obligations for the noncandidate set. U
 3. Keep the remaining production MIR consumer and competing-authority retirement obligations explicit for the joint INC 11.7/11.8 work. No FROZEN or acceptance claim follows from this checkpoint.
 
 No language or ABI permissions are changed by this document.
+
+## D01a-R3/R4 factory-backed receiver child replacement
+
+At `2976f008055fb3490f8f9205b120a7111c1adc5c`, receiver replacement required a literal although the independent leaf-factory proof already covered local owners and discarded temporaries. Extend only direct whole-live scalar-field child replacement to the same independently verified producer, matching leaf destructor and exact staged owner. HIR and MIR recognize the candidate, but the existing receiver preservation gate must validate the actual producer and cleanup before publication. The source adapter uses the selected call return type; borrowed dereference replacement, opaque producers, consuming existing owners, nested owning fields and manual disposal gain no authority. Repeated replacement and early return have independent old/new child-drop trace expectations at O0/O3; managed tests require the same transaction, exact staged result and effect evidence. The negative opaque factory must not publish automatic receiver-child cleanup. Build/tests not run; D01a-R3/R4 remain open for other lifetime and reentry families.

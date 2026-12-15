@@ -310,9 +310,14 @@ public sealed partial class BindingContext
 			var replacement = (HirOwnedReplace)body.GetOperation(id);
 			var field = (HirFieldPlace)body.GetOperation(replacement.Place);
 			var shape = (HirStructShape)body.StorageShapes[field.Owner];
-			var selected = ResolvedOwnedInitializers[(StructInitializationExpressionSyntax)syntax.Right];
+			var type = syntax.Right switch
+			{
+				StructInitializationExpressionSyntax literal => ResolvedOwnedInitializers[literal].Type,
+				CallExpressionSyntax call => ResolvedCalls[call].ReturnType,
+				_ => throw new InvalidOperationException("Unsupported verified destructor replacement source.")
+			};
 			var path = new MovePath("this").Append(ProjectionStep.Field(shape.Fields[field.FieldOrdinal].Name));
-			ResolvedAssignments[syntax] = new ResolvedAssignmentOperation(syntax.Left, selected.Type, path, null,
+			ResolvedAssignments[syntax] = new ResolvedAssignmentOperation(syntax.Left, type, path, null,
 				replacement.PreviousState, replacement.Cleanup, ReplacementKind.Ordinary,
 				SourceOwnershipAction.Copy, null, MovePathRelation.None);
 		}

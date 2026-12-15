@@ -1044,9 +1044,9 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// Old-child destruction must have an actual local definition with
-	/// the same leaf shape and closed effects. A signature or a nominal
-	/// destructor identity alone does not exclude reentry or retention.
+	/// Old-child destruction and fresh RHS production must have actual
+	/// local definitions with matching leaf shape and closed effects.
+	/// Nominal identity alone excludes neither reentry nor retention.
 	/// </summary>
 	private bool PreservesReceiverAtChildReplacement(MirBody body, MirBeginReplacement replacement)
 	{
@@ -1055,12 +1055,12 @@ internal sealed class MirCallEffects
 			|| replacement.PreviousState != DestinationOwnershipState.WholeLive
 			|| replacement.Cleanup != DestinationCleanupPlan.WholeLive
 			|| Instruction(body, replacement.Destination) is not MirFieldAddress field
-			|| Instruction(body, replacement.Staged) is not MirStructValue fresh || !fresh.Type.Equals(field.Type)
+			|| Instruction(body, replacement.Staged) is not MirValueInstruction fresh || !fresh.Type.Equals(field.Type)
 			|| body.StorageShapes.GetValueOrDefault(field.Type) is not HirStructShape actual
 			|| !Equals(actual.Destructor, replacement.Destructor))
 			return false;
 
-		return PreservesReceiverAtLeafDrop(body, field.Type);
+		return PreservesReceiverAtIndependentValue(body, fresh);
 	}
 
 	/// <summary>
@@ -1909,7 +1909,7 @@ internal sealed class MirCallEffects
 					// into one transaction and verifies single consumption
 					// of the staged owner. No other owner mutation is admitted.
 					if (instruction is MirBeginReplacement
-						|| instruction is MirStructValue fresh && replacements.Any(replacement => ReferenceEquals(Instruction(body, replacement.Staged), fresh))
+						|| instruction is MirValueInstruction staged && replacements.Any(replacement => ReferenceEquals(Instruction(body, replacement.Staged), staged))
 						|| instruction is MirDestroyOld destroy && replacements.Any(replacement => replacement.Destination == destroy.Destination)
 						|| instruction is MirInstallReplacement install && replacements.Any(replacement => replacement.Destination == install.Destination && replacement.Staged == install.Staged)
 						|| instruction is MirPublishReplacement publish && replacements.Any(replacement => replacement.Destination == publish.Destination))
