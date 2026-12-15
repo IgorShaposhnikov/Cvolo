@@ -27,7 +27,7 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 		var appDirectory = Path.Combine(_root, "VerifiedReferenceApp");
 		Directory.CreateDirectory(appDirectory);
 		WriteProject(Path.Combine(appDirectory, "App.cvlproj"), "App", libraryProject);
-		File.WriteAllText(Path.Combine(appDirectory, "Main.cvl"), "int main() { return 0; }");
+		TestCases.CopyFile("VerifiedProjectReference/App.cvl", Path.Combine(appDirectory, "Main.cvl"));
 
 		const string legacyKey = "build-v2|configuration=Debug|verified=False|project-reference-test";
 		const string verifiedKey = "build-v2|configuration=Debug|verified=True|project-reference-test";
@@ -52,6 +52,13 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 			ProjectBuildPlan.Create(repeatedGraph, verifiedKey), verifiedKey, requireVerifiedModule: true);
 		Assert.Equal(0, repeated.BuiltProjects);
 		Assert.Equal(1, repeated.ReusedProjects);
+
+		var verifiedUniverse = ProjectUniverseLoader.Load(new ProjectUniverseRequest(
+			appDirectory,
+			UseProjectReferencePackages: true,
+			LoadPackages: true,
+			RequireVerifiedProjectReferences: true));
+		Assert.Single(verifiedUniverse.PackageArtifacts);
 
 		// Simulate a concurrently replaced artifact while the successful
 		// verified project-state key still names the same source inputs.
@@ -91,7 +98,7 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 		var appDirectory = Path.Combine(_root, "UnsupportedReferenceApp");
 		Directory.CreateDirectory(appDirectory);
 		WriteProject(Path.Combine(appDirectory, "App.cvlproj"), "App", libraryProject);
-		File.WriteAllText(Path.Combine(appDirectory, "Main.cvl"), "int main() { return 0; }");
+		TestCases.CopyFile("VerifiedProjectReference/App.cvl", Path.Combine(appDirectory, "Main.cvl"));
 
 		var graph = ProjectBuildGraph.Load(appDirectory);
 		const string verifiedKey = "build-v2|configuration=Debug|verified=True|unsupported-reference";
