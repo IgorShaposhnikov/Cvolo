@@ -70,7 +70,7 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 		Assert.Contains(coverage.Gaps, gap => gap.Kind == PreparedModuleGapKind.CallableMismatch && ReferenceEquals(gap.Dependency, changed));
 		AssertInventoryMismatch(coverage);
 
-		var original = PreparedModuleCoverage.Inspect(dependencies, definitions, signatures, globals, inspection, context.Target);
+		var original = PreparedModuleCoverage.Inspect(dependencies, definitions, signatures, inventory, globals, inspection, context.Target);
 		Assert.DoesNotContain(original.Gaps, gap => gap.Kind is PreparedModuleGapKind.DependencyInventoryMismatch or PreparedModuleGapKind.BackingReceiptMismatch);
 		Assert.All(original.Proofs, proof =>
 		{
@@ -92,7 +92,7 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 			var alteredNode = node with { Dependencies = edges };
 			var altered = new PreparedDependencyGraph(dependencies.Roots,
 				dependencies.Nodes.Select(candidate => ReferenceEquals(candidate, node) ? alteredNode : candidate).ToImmutableArray(), dependencies.StaticRelocations);
-			return PreparedModuleCoverage.Inspect(altered, definitions, signatures, globals, inspection, context.Target);
+			return PreparedModuleCoverage.Inspect(altered, definitions, signatures, inventory, globals, inspection, context.Target);
 		}
 
 		void AssertInventoryMismatch(PreparedModuleCoverage inspected)
@@ -227,7 +227,7 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 
 		var otherTarget = Cvolo.Analysis.Layout.TargetContext.Create(context.Target.Triple, context.Target.PointerBytes,
 			context.Target.DataLayout, context.Target.SupportsNativeAggregateAbi);
-		var wrongTarget = PreparedModuleCoverage.Inspect(dependencies, definitions, signatures, globals, inspection, otherTarget);
+		var wrongTarget = PreparedModuleCoverage.Inspect(dependencies, definitions, signatures, inventory, globals, inspection, otherTarget);
 		Assert.Empty(wrongTarget.CheckedGraphs);
 		Assert.Contains(wrongTarget.Gaps, gap => gap.Kind == PreparedModuleGapKind.WrongTarget);
 
@@ -238,7 +238,7 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 			var resolver = new PreparedDependencyResolver(dependencies.Roots, signatures, globals);
 			var node = new PreparedDependencyNode(orphan, PreparedDependencyGraph.CaptureRequests(orphan).Select(resolver.Resolve).ToImmutableArray());
 			var altered = new PreparedDependencyGraph(dependencies.Roots, dependencies.Nodes.Add(node), dependencies.StaticRelocations);
-			var coverage = PreparedModuleCoverage.Inspect(altered, definitions, signatures, globals, inspection, context.Target);
+			var coverage = PreparedModuleCoverage.Inspect(altered, definitions, signatures, inventory, globals, inspection, context.Target);
 			Assert.Contains(coverage.Gaps, gap => gap.Kind == PreparedModuleGapKind.UnreachableGraph && ReferenceEquals(gap.Owner, orphan));
 			Assert.DoesNotContain(coverage.CheckedGraphs, graph => ReferenceEquals(graph, orphan));
 		}
@@ -261,7 +261,7 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 		PreparedModuleCoverage Inspect(ImmutableArray<PreparedDependencyRoot> roots, ImmutableArray<PreparedDependency> relocations)
 		{
 			var altered = new PreparedDependencyGraph(roots, dependencies.Nodes, relocations);
-			return PreparedModuleCoverage.Inspect(altered, definitions, signatures, globals, inspection, context.Target);
+			return PreparedModuleCoverage.Inspect(altered, definitions, signatures, inventory, globals, inspection, context.Target);
 		}
 	}
 
