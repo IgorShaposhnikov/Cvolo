@@ -16,12 +16,14 @@ internal sealed class CheckCommand : Command
 		var strictOption = new Option<bool>("--strict-option") { Description = "Disable the '?' optional type syntax; require explicit Option<T> types" };
 		var formatOption = new Option<string>("--format") { Description = "The format of the diagnostic output (text, json)." };
 		var freestandingOption = new Option<bool>("--freestanding") { Description = "Check with only the Base SDK layer; System library dependencies are rejected." };
+		var verifiedOption = new Option<bool>("--verified") { Description = "Require full verified MIR admission during semantic checking." };
 
 		Add(pathArg);
 		Add(legacyVisibilityOption);
 		Add(strictOption);
 		Add(formatOption);
 		Add(freestandingOption);
+		Add(verifiedOption);
 
 		SetAction(parseResult =>
 		{
@@ -31,7 +33,8 @@ internal sealed class CheckCommand : Command
 			var legacyVisibilityVal = parseResult.GetValue(legacyVisibilityOption);
 			var strictOptionVal = parseResult.GetValue(strictOption);
 			var freestandingVal = parseResult.GetValue(freestandingOption);
-			return _compilerDriver.Compile(path, llvmOnly: false, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true, legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, format: formatVal, freestanding: freestandingVal);
+			var verifiedVal = parseResult.GetValue(verifiedOption);
+			return _compilerDriver.Compile(path, llvmOnly: false, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true, legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, format: formatVal, freestanding: freestandingVal, requireVerifiedModule: verifiedVal);
 		});
 	}
 }

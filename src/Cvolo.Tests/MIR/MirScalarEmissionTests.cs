@@ -1417,6 +1417,37 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Public driver entry mirrors the opt-in CLI selector. Both checking
+	/// and emitting must reject a physical gap before legacy codegen and
+	/// must accept the same closed module as the internal migration entry.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/ScalarControlFlow.cvl", true)]
+	[InlineData("MirEmission/ForeignNestedBooleanStorage.cvl", false)]
+	public void ExplicitVerifiedDriverSelectionIsFailClosed(string fixture, bool accepted)
+	{
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-option-");
+		try
+		{
+			var path = Path.Combine(directory.FullName, Path.GetFileName(fixture));
+			File.Copy(TestCases.PathOf(fixture), path);
+			ICompilerDriver driver = new CompilerDriver(new PackageCache(Path.Combine(directory.FullName, "cache")));
+			var checkResult = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0",
+				checkOnly: true, requireVerifiedModule: true);
+			var compileResult = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0",
+				requireVerifiedModule: true);
+			Assert.Equal(accepted, checkResult == 0);
+			Assert.Equal(accepted, compileResult == 0);
+			Assert.NotEqual(0, driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0",
+				emitLowered: true, requireVerifiedModule: true));
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Freestanding check and compile accept only the currently admitted
 	/// compiler runtime demand and never install a hosted fallback.
 	/// </summary>

@@ -32,6 +32,7 @@ internal sealed class BuildCommand : Command
 		var configurationOption = new Option<string>("--configuration", "-c", BuildOutputLayout.DefaultConfiguration) { Description = "Build configuration (Debug or Release)." };
 		var noRestoreOption = new Option<bool>("--no-restore") { Description = "Do not restore package dependencies before building; require an existing in-sync lock and cache." };
 		var debugOption = new Option<bool>("--debug", "-g") { Description = "Emit debug information (PDB on Windows, DWARF on ELF/Mach-O). Implies -O0 and --configuration Debug." };
+		var verifiedOption = new Option<bool>("--verified") { Description = "Require verified MIR emission; unsupported modules fail without legacy fallback." };
 
 		Add(pathArg);
 		Add(llvmOption);
@@ -50,6 +51,7 @@ internal sealed class BuildCommand : Command
 		Add(configurationOption);
 		Add(noRestoreOption);
 		Add(debugOption);
+		Add(verifiedOption);
 
 		SetAction((ParseResult parseResult) =>
 		{
@@ -69,6 +71,7 @@ internal sealed class BuildCommand : Command
 			var configurationVal = BuildOutputLayout.NormalizeConfiguration(parseResult.GetValue(configurationOption) ?? BuildOutputLayout.DefaultConfiguration);
 			var noRestoreVal = parseResult.GetValue(noRestoreOption);
 			var debugVal = parseResult.GetValue(debugOption);
+			var verifiedVal = parseResult.GetValue(verifiedOption);
 			if (!DebugOptionResolver.TryResolve(debugVal, parseResult, optOption, optLevel, configurationVal, out var resolvedOptLevel, out var debugOptionError))
 			{
 				DebugOptionResolver.Report(debugOptionError!);
@@ -79,12 +82,31 @@ internal sealed class BuildCommand : Command
 
 			try
 			{
+				if (verifiedVal && !isShared && !llvmOnly && !emitIrVal && !emitLoweredVal
+					&& (Directory.Exists(path) || path.EndsWith(".cvlproj", StringComparison.OrdinalIgnoreCase)))
+				{
+					try
+					{
+						if (ProjectManifest.Load(path).IsLibrary)
+						{
+							Console.Error.WriteLine("error: --verified does not yet support .cvlib developer builds. Use cvolo build --llvm --verified to inspect the strict compiler route.");
+							return 1;
+						}
+					}
+					catch (FileNotFoundException)
+					{
+					}
+					catch (PackageException ex) when (ex.Code is PackageDiagnosticIds.MissingPackageId or PackageDiagnosticIds.MissingVersion)
+					{
+					}
+				}
+
 				var restore = _buildRestore.RestoreIfRequired(path, noRestoreVal);
 				PrintRestoreSummary(restore, parseResult.GetValue(verboseOption));
 
 				var incremental = TryPrepareIncrementalBuild(
 					path, isShared, llvmOnly, emitIrVal, emitLoweredVal, optLevel, noWarnVal,
-					legacyVisibilityVal, strictOptionVal, noTbaaVal, freestandingVal, targetOsVal, checkedFfiBoundsVal, configurationVal, debugVal);
+					legacyVisibilityVal, strictOptionVal, noTbaaVal, freestandingVal, targetOsVal, checkedFfiBoundsVal, configurationVal, debugVal, verifiedVal);
 				var buildPlan = incremental is { } prepared
 					? ProjectBuildPlan.Create(prepared.Graph, prepared.BuildKey, prepared.Configuration)
 					: null;
@@ -123,7 +145,7 @@ internal sealed class BuildCommand : Command
 					return 0;
 				}
 
-				var exitCode = _compilerDriver.Compile(path, llvmOnly, isShared, emitIrVal, optLevel, emitLowered: emitLoweredVal, noWarn: noWarnVal, verbose: parseResult.GetValue(verboseOption), legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, noTbaa: noTbaaVal, targetOs: targetOsVal, checkedFfiBounds: checkedFfiBoundsVal, configuration: configurationVal, useProjectReferencePackages: useProjectReferenceArtifacts, freestanding: freestandingVal, debug: debugVal);
+				var exitCode = _compilerDriver.Compile(path, llvmOnly, isShared, emitIrVal, optLevel, emitLowered: emitLoweredVal, noWarn: noWarnVal, verbose: parseResult.GetValue(verboseOption), legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, noTbaa: noTbaaVal, targetOs: targetOsVal, checkedFfiBounds: checkedFfiBoundsVal, configuration: configurationVal, useProjectReferencePackages: useProjectReferenceArtifacts, freestanding: freestandingVal, debug: debugVal, requireVerifiedModule: verifiedVal);
 				if (exitCode == 0 && incremental is { } compiledBuild)
 				{
 					IncrementalBuildState.Record(compiledBuild.Graph, compiledBuild.BuildKey, compiledBuild.OutputPath, compiledBuild.Configuration);
@@ -211,7 +233,8 @@ internal sealed class BuildCommand : Command
 		string? targetOs,
 		bool checkedFfiBounds,
 		string configuration,
-		bool debug)
+		bool debug,
+		bool requireVerifiedModule)
 	{
 		// Output-only modes intentionally bypass the build cache. They are commonly used
 		// for diagnostics or tooling and have no stable binary artifact to reuse.
@@ -237,7 +260,8 @@ internal sealed class BuildCommand : Command
 			$"freestanding={freestanding}",
 			$"target={targetOs ?? "host"}",
 			$"checkedFfiBounds={checkedFfiBounds}",
-			$"debug={debug}");
+			$"debug={debug}",
+			$"verified={requireVerifiedModule}");
 		return new IncrementalBuild(graph, buildKey, outputPath, configuration);
 	}
 

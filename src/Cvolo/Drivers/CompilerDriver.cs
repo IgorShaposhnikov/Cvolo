@@ -32,13 +32,13 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 	private static readonly string[] _linkerCandidates = ["clang", "gcc", "g++"];
 
 	/// <summary>
-	/// Internal migration entry for exercising the actual CLI pipeline.
-	/// No public CLI option or automatic fallback is introduced. Remove
-	/// the transitional selection at the full-domain production cutover.
+	/// Internal migration entry for tests of the strict CLI pipeline.
+	/// The opt-in command-line selection uses the same admission boundary
+	/// without replacing the compatibility default before M5 cutover.
 	/// </summary>
 	internal bool RequireVerifiedModule { get; init; }
 
-	public int Compile(string path, bool llvmOnly, bool isShared, bool emitIr, string optLevel, bool checkOnly = false, bool runAfterCompile = false, bool verbose = false, bool emitLowered = false, string? noWarn = null, bool suppressWarnings = false, bool legacyVisibility = false, bool strictOption = false, bool noTbaa = false, string? targetOs = null, bool checkedFfiBounds = false, string format = "text", string configuration = BuildOutputLayout.DefaultConfiguration, bool useProjectReferencePackages = false, bool freestanding = false, bool debug = false)
+	public int Compile(string path, bool llvmOnly, bool isShared, bool emitIr, string optLevel, bool checkOnly = false, bool runAfterCompile = false, bool verbose = false, bool emitLowered = false, string? noWarn = null, bool suppressWarnings = false, bool legacyVisibility = false, bool strictOption = false, bool noTbaa = false, string? targetOs = null, bool checkedFfiBounds = false, string format = "text", string configuration = BuildOutputLayout.DefaultConfiguration, bool useProjectReferencePackages = false, bool freestanding = false, bool debug = false, bool requireVerifiedModule = false)
 	{
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
 
@@ -46,6 +46,11 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		// reporter and, for verbose chatter, asks whether the reporter owns
 		// stdout exclusively. Concrete formats live in IDiagnosticReporter.
 		var reporter = CreateReporter(format, suppressWarnings);
+		if (requireVerifiedModule && emitLowered)
+		{
+			reporter.ReportSynthetic(null, "error", "--verified cannot be combined with --emit-lowered.", path);
+			return 1;
+		}
 
 		// Diagnostics whose ids appear here are dropped from the warning stream entirely.
 		var noWarnIds = noWarn?
@@ -257,7 +262,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		{
 			asts = binder.LowerExecutableSources(asts);
 			executable = binder.PrepareEmission(asts);
-			if (RequireVerifiedModule && !emitLowered)
+			if ((RequireVerifiedModule || requireVerifiedModule) && !emitLowered)
 			{
 				verified = executable.GetVerifiedModule(checkedFfiBounds);
 				if (project.IsFreestanding)

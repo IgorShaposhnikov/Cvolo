@@ -30,6 +30,7 @@ internal sealed class RunCommand : Command
 		var configurationOption = new Option<string>("--configuration", "-c", BuildOutputLayout.DefaultConfiguration) { Description = "Build configuration (Debug or Release)." };
 		var noRestoreOption = new Option<bool>("--no-restore") { Description = "Do not restore package dependencies before running; require an existing in-sync lock and cache." };
 		var debugOption = new Option<bool>("--debug", "-g") { Description = "Emit debug information (PDB on Windows, DWARF on ELF/Mach-O). Implies -O0 and --configuration Debug." };
+		var verifiedOption = new Option<bool>("--verified") { Description = "Require verified MIR emission; unsupported modules fail without legacy fallback." };
 
 		Add(pathArg);
 		Add(optOption);
@@ -46,6 +47,7 @@ internal sealed class RunCommand : Command
 		Add(configurationOption);
 		Add(noRestoreOption);
 		Add(debugOption);
+		Add(verifiedOption);
 
 		SetAction(parseResult =>
 		{
@@ -64,6 +66,7 @@ internal sealed class RunCommand : Command
 			var configurationVal = BuildOutputLayout.NormalizeConfiguration(parseResult.GetValue(configurationOption) ?? BuildOutputLayout.DefaultConfiguration);
 			var noRestoreVal = parseResult.GetValue(noRestoreOption);
 			var debugVal = parseResult.GetValue(debugOption);
+			var verifiedVal = parseResult.GetValue(verifiedOption);
 			if (verboseVal)
 			{
 				warnVal = true;
@@ -99,13 +102,14 @@ internal sealed class RunCommand : Command
 						$"freestanding={freestandingVal}",
 						$"target={targetOsVal ?? "host"}",
 						$"checkedFfiBounds={checkedFfiBoundsVal}",
-						$"debug={debugVal}");
+						$"debug={debugVal}",
+						$"verified={verifiedVal}");
 					var plan = ProjectBuildPlan.Create(projectGraph, projectBuildKey, configurationVal);
 					var projectReferences = ProjectReferenceBuildPipeline.Prepare(projectGraph, plan, projectBuildKey, configurationVal, verboseVal);
 					useProjectReferenceArtifacts = projectReferences.UseArtifacts;
 				}
 
-				var exitCode = _compilerDriver.Compile(path, llvmOnly: false, isShared: false, emitIr: false, optLevel, checkOnly: false, runAfterCompile: true, verbose: verboseVal, emitLowered: emitLoweredVal, noWarn: noWarnVal, suppressWarnings: !warnVal, legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, noTbaa: noTbaaVal, targetOs: targetOsVal, checkedFfiBounds: checkedFfiBoundsVal, configuration: configurationVal, useProjectReferencePackages: useProjectReferenceArtifacts, freestanding: freestandingVal, debug: debugVal);
+				var exitCode = _compilerDriver.Compile(path, llvmOnly: false, isShared: false, emitIr: false, optLevel, checkOnly: false, runAfterCompile: true, verbose: verboseVal, emitLowered: emitLoweredVal, noWarn: noWarnVal, suppressWarnings: !warnVal, legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, noTbaa: noTbaaVal, targetOs: targetOsVal, checkedFfiBounds: checkedFfiBoundsVal, configuration: configurationVal, useProjectReferencePackages: useProjectReferenceArtifacts, freestanding: freestandingVal, debug: debugVal, requireVerifiedModule: verifiedVal);
 				if (exitCode == 0 && projectGraph is not null && projectBuildKey is not null)
 					ProjectBuildPlan.RecordSuccessful(projectGraph, projectBuildKey, configurationVal);
 				return exitCode;
