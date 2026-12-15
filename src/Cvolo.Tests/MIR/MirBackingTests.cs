@@ -2544,6 +2544,41 @@ public sealed class MirBackingTests : CompilerTestBase
 		var release = Assert.Single(operations, step => step.Step.Kind == MirDropStepKind.ReleaseBacking);
 		Assert.Equal(MirDropStepKind.GuardBacking, operations[release.Step.Parent].Step.Kind);
 
+		// The partial solver may use the same conditional activation only
+		// when a selected owner is absent or fully published at the exit.
+		var privateGraph = graph with
+		{
+			Blocks = graph.Blocks.Select(block => block.Terminator is MirReturn terminal
+				? block with { Terminator = terminal with { HasExactBackingSelection = true } } : block).ToImmutableArray()
+		};
+		var privateReceipts = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+		var selected = ImmutableHashSet.Create(owner.Local);
+		var privateScopes = privateGraph.Scopes.ToDictionary(scope => scope.Id);
+		var privateAccepted = MirCleanupActivationVerifier.TryAnalyze(privateGraph, privateScopes, out var privateCleanup,
+			privateReleaseCandidates: selected, backingDispositions: privateReceipts);
+		Assert.Equal(!mayBeUnpublished, privateAccepted);
+		if (privateAccepted)
+		{
+			Assert.True(MirBackingReceipts.MatchesPrivate(privateGraph, privateCleanup, privateReceipts));
+			Assert.Equal(obligation, Assert.Single(privateCleanup[site]));
+			Assert.Equal(disposition, Assert.Single(privateReceipts[site]));
+			var wrongPhase = privateReceipts.ToDictionary(pair => pair.Key, pair => pair.Value);
+			wrongPhase[site] = [disposition with { ConditionalBacking = false }];
+			Assert.False(MirBackingReceipts.MatchesPrivate(privateGraph, privateCleanup, wrongPhase));
+		}
+		else
+		{
+			Assert.Empty(privateReceipts);
+			Assert.Empty(privateCleanup);
+		}
+
+		var unresolvedReceipts = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(privateGraph, privateScopes, out var unresolvedCleanup,
+			privateReleaseCandidates: ImmutableHashSet<HirLocalId>.Empty, backingDispositions: unresolvedReceipts));
+		Assert.True(MirBackingReceipts.MatchesPrivate(privateGraph, unresolvedCleanup, unresolvedReceipts));
+		Assert.Empty(unresolvedCleanup[site]);
+		Assert.Equal(disposition with { Kind = MirBackingDispositionKind.Unresolved }, Assert.Single(unresolvedReceipts[site]));
+
 		// The cleanup operations alone cannot certify a forged unconditional receipt.
 		var forged = cleanup.SetItem(site, [obligation with { ConditionalValue = false }]);
 		Assert.False(MirStructuralVerifier.IsValid(new MirCleanupElaboration(symbolic with { ExitCleanup = forged }).Elaborate()));
