@@ -20,6 +20,84 @@ namespace Cvolo.Tests.MIR;
 public sealed class MirScalarEmissionTests
 {
 	/// <summary>
+	/// Whole-live loans and direct destructor children use the original
+	/// owner's storage. Native execution checks the exact destruction and
+	/// installation order independently of the source backend.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/BorrowedWholeOwnerReplacement.cvl", "-O0", 4, "")]
+	[InlineData("MirEmission/BorrowedWholeOwnerReplacement.cvl", "-O3", 4, "")]
+	[InlineData("MirEmission/DestructorChildReplacement.cvl", "-O0", 3, "10\n1\n11\n2\n99\n12\n22\n20\n3\n11\n4")]
+	[InlineData("MirEmission/DestructorChildReplacement.cvl", "-O3", 3, "10\n1\n11\n2\n99\n12\n22\n20\n3\n11\n4")]
+	public void VerifiedModuleRealizesWholeLiveReplacementTransactions(string fixture, string optimization, int transactions, string expected)
+	{
+		using var generator = new CodeGenerator("verified-whole-live-replacement", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+		var admitted = module.Plan.Bodies.Where(body => !body.WholeLiveReplacements.IsEmpty).ToArray();
+		Assert.Equal(transactions * 4, admitted.Sum(body => body.WholeLiveReplacements.Count));
+		foreach (var body in admitted)
+		{
+			foreach (var (operation, destination) in body.WholeLiveReplacements)
+			{
+				Assert.Contains(body.Graph.Blocks.SelectMany(block => block.Instructions), instruction => ReferenceEquals(instruction, operation));
+				var place = body.Graph.Blocks[destination.Block.Ordinal].Instructions[destination.Ordinal];
+				if (body.Graph.DestructorOwner is null)
+					Assert.IsType<MirDereferenceAddress>(place);
+				else
+					Assert.True(MirCallEffects.IsDestructorChildReplacementPlace(body.Graph, destination));
+			}
+		}
+
+		var ir = generator.Emit(module, file);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-whole-live-");
+		try
+		{
+			var result = Execute(ir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(expected, result.StdOut.Replace("\r\n", "\n").TrimEnd());
+			Assert.Equal(expected, baseline.StdOut.Replace("\r\n", "\n").TrimEnd());
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Physical admission is tied to all four exact operations, including
+	/// the complete destruction recipe and the selected staged value.
+	/// </summary>
+	[Theory]
+	[InlineData("drop")]
+	[InlineData("install")]
+	[InlineData("publish")]
+	public void WholeLiveReplacementTransportRejectsChangedTransaction(string mutation)
+	{
+		using var generator = new CodeGenerator("replacement-mutation", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/BorrowedWholeOwnerReplacement.cvl", generator);
+		var graph = executable.GetVerifiedModule().Plan.Bodies.First(body => body.WholeLiveReplacements.Keys.Any(operation => operation is MirBeginReplacement)).Graph;
+		var block = graph.Blocks.First(block => block.Instructions.Any(instruction => instruction is MirBeginReplacement));
+		var begin = block.Instructions.OfType<MirBeginReplacement>().First();
+		var index = block.Instructions.IndexOf(begin);
+		var drop = Assert.IsType<MirDestroyOld>(block.Instructions[index + 1]);
+		var install = Assert.IsType<MirInstallReplacement>(block.Instructions[index + 2]);
+		var instructions = mutation switch
+		{
+			"drop" => block.Instructions.SetItem(index + 1, drop with { Operations = [] }),
+			"install" => block.Instructions.SetItem(index + 2, install with { Staged = new MirValueId(begin.Destination.Block, begin.Destination.Ordinal) }),
+			"publish" => block.Instructions.SetItem(index + 3, drop),
+			_ => throw new ArgumentOutOfRangeException(nameof(mutation))
+		};
+		var changed = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Instructions = instructions }) };
+		Assert.Throws<InvalidOperationException>(() => MirScalarModulePlan.CaptureWholeLiveReplacements(changed));
+	}
+
+	/// <summary>
 	/// Parameter-relative return facts and copied callback target proofs
 	/// remain analysis-only. The actual reference and callable ABIs
 	/// execute the same independent expected results on both emitters.
@@ -2257,14 +2335,14 @@ public sealed class MirScalarEmissionTests
 			Assert.Equal(5, units.Count);
 		}
 
-		if (fixture is "MirEmission/IntrinsicTransport.cvl" or "MirEmission/TypeDescriptorAndStringViews.cvl" or "FormattingContracts/BoundMemberFormatting.cvl")
+		if (fixture is "MirEmission/IntrinsicTransport.cvl" or "MirEmission/TypeDescriptorAndStringViews.cvl" or "FormattingContracts/BoundMemberFormatting.cvl" or "MirEmission/DestructorChildReplacement.cvl")
 		{
 			var project = CompilationProject.Load(TestCases.PathOf(fixture));
 			var baseFiles = fixture switch
 			{
 				"MirEmission/IntrinsicTransport.cvl" => new[] { "IntrinsicAttribute.cvl" },
 				"MirEmission/TypeDescriptorAndStringViews.cvl" => new[] { "Type.cvl" },
-				"FormattingContracts/BoundMemberFormatting.cvl" => new[] { "Formatting.cvl" },
+				"FormattingContracts/BoundMemberFormatting.cvl" or "MirEmission/DestructorChildReplacement.cvl" => new[] { "Formatting.cvl" },
 				_ => Array.Empty<string>()
 			};
 			foreach (var path in project.BaseSourceFiles.Where(path => baseFiles.Contains(Path.GetFileName(path), StringComparer.Ordinal)))
@@ -2276,7 +2354,7 @@ public sealed class MirScalarEmissionTests
 				units.Add(declaration);
 			}
 
-			foreach (var path in project.SystemSourceFiles.Where(path => fixture == "FormattingContracts/BoundMemberFormatting.cvl" && Path.GetFileName(path) == "Console.cvl"))
+			foreach (var path in project.SystemSourceFiles.Where(path => (fixture is "FormattingContracts/BoundMemberFormatting.cvl" or "MirEmission/DestructorChildReplacement.cvl") && Path.GetFileName(path) == "Console.cvl"))
 			{
 				var source = new CompilationContext(File.ReadAllText(path), path);
 				var declaration = Assert.IsType<CompilationUnitSyntax>(parser.Parse(source));

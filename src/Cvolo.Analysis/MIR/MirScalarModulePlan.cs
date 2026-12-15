@@ -37,7 +37,15 @@ internal sealed class MirScalarModulePlan
 		ByCallable = bodies.ToImmutableDictionary(body => body.Graph.Signature.Callable);
 	}
 
-	internal sealed record Body(string Name, MirBody Graph, AbiSignaturePlan Abi, MirDebugBody Debug);
+	internal sealed record Body(string Name, MirBody Graph, AbiSignaturePlan Abi, MirDebugBody Debug)
+	{
+		/// <summary>
+		/// Exact operations of admitted whole-live replacement transactions
+		/// that borrow an existing owner's storage without owning a state slot.
+		/// </summary>
+		internal ImmutableDictionary<MirInstruction, MirPlaceId> WholeLiveReplacements { get; init; }
+			= ImmutableDictionary.Create<MirInstruction, MirPlaceId>(ReferenceEqualityComparer.Instance);
+	}
 	internal sealed record NativeTarget(string Name, AbiSignaturePlan Abi);
 	internal sealed record ImportedTarget(PreparedFunctionSignature Declaration, AbiSignaturePlan Abi, PackageArtifactAuthorization? Authorization, SdkInterfaceReceipt? Sdk = null);
 
@@ -127,6 +135,7 @@ internal sealed class MirScalarModulePlan
 					|| !CaptureType(graph, parameter.Type, captured)))
 				throw new InvalidOperationException($"Unsupported scalar MIR body: {name}.");
 
+			var wholeLiveReplacements = CaptureWholeLiveReplacements(graph);
 			foreach (var block in graph.Blocks)
 			{
 				if (!SupportsTerminator(graph, block.Terminator)
@@ -140,7 +149,7 @@ internal sealed class MirScalarModulePlan
 						|| instruction is MirPlaceInstruction place && !CaptureType(graph, place.Type, captured)
 						|| instruction is MirHeapReserve reserve && (!CaptureType(graph, reserve.AllocatedType, captured)
 							|| MirTypeContracts.IsOwned(reserve.Type, graph.StorageShapes) && !IsLeafOwner(graph, reserve.Type))
-						|| !SupportsInstruction(graph, instruction))
+						|| !SupportsInstruction(graph, instruction, wholeLiveReplacements))
 						throw new InvalidOperationException($"Unsupported scalar MIR instruction: {instruction.GetType().Name}.");
 				}
 			}
@@ -187,7 +196,7 @@ internal sealed class MirScalarModulePlan
 				throw new InvalidOperationException("Native export has no exact verified declaration and ABI.");
 
 			var debug = debugSources.Capture(graph, root?.Definition);
-			bodies.Add(new Body(name, graph, abi, debug));
+			bodies.Add(new Body(name, graph, abi, debug) { WholeLiveReplacements = wholeLiveReplacements });
 		}
 
 		foreach (var global in compilation.VerifiedDemand.Globals)
@@ -575,7 +584,7 @@ internal sealed class MirScalarModulePlan
 	/// references and slices. Composite resources use the proven logical
 	/// field and variant contracts; partial arrays retain the direct ABI.
 	/// </summary>
-	private static bool SupportsInstruction(MirBody graph, MirInstruction instruction)
+	private static bool SupportsInstruction(MirBody graph, MirInstruction instruction, ImmutableDictionary<MirInstruction, MirPlaceId> wholeLiveReplacements)
 	{
 		return instruction switch
 		{
@@ -597,12 +606,13 @@ internal sealed class MirScalarModulePlan
 			MirStore store => SupportsDestination(graph, store.Place),
 			MirStageMove move => SupportsOwnerPlace(graph, move.Source),
 			MirIsLive => true,
-			MirBeginReplacement begin => SupportsOwnerPlace(graph, begin.Destination),
-			MirBeginConstructorReplacement begin => SupportsOwnerPlace(graph, begin.Destination),
-			MirConstructInto construct => SupportsOwnerPlace(graph, construct.Destination),
-			MirDestroyOld destroy => SupportsOwnerPlace(graph, destroy.Destination) && SupportsCleanup(graph, destroy.Operations),
-			MirInstallReplacement install => SupportsOwnerPlace(graph, install.Destination),
-			MirPublishReplacement publish => SupportsOwnerPlace(graph, publish.Destination),
+			MirBeginReplacement begin => SupportsOwnerPlace(graph, begin.Destination) || wholeLiveReplacements.ContainsKey(begin),
+			MirBeginConstructorReplacement begin => SupportsOwnerPlace(graph, begin.Destination) || wholeLiveReplacements.ContainsKey(begin),
+			MirConstructInto construct => SupportsOwnerPlace(graph, construct.Destination) || wholeLiveReplacements.ContainsKey(construct),
+			MirDestroyOld destroy => wholeLiveReplacements.ContainsKey(destroy)
+				|| SupportsOwnerPlace(graph, destroy.Destination) && SupportsCleanup(graph, destroy.Operations),
+			MirInstallReplacement install => SupportsOwnerPlace(graph, install.Destination) || wholeLiveReplacements.ContainsKey(install),
+			MirPublishReplacement publish => SupportsOwnerPlace(graph, publish.Destination) || wholeLiveReplacements.ContainsKey(publish),
 			MirDiscardOwner discard => SupportsCleanup(graph, discard.Operations),
 			MirDeferRegister register => register.Snapshots.All(snapshot => snapshot.Destination is null
 				|| IsSupportedOwner(graph, graph.Locals[snapshot.Local.Ordinal].Type)),
@@ -626,6 +636,101 @@ internal sealed class MirScalarModulePlan
 				&& !call.Selection.IsNative && !call.Selection.IsDelegate && !call.Selection.IsVariadic && call.Selection.Intrinsic is null,
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Captures physical transport for the exact four-operation transactions
+	/// already checked by MIR ownership verification. A borrowed destination
+	/// and a destructor's direct child have no independent state slot.
+	/// No authority is granted to other uses of the same address.
+	/// </summary>
+	internal static ImmutableDictionary<MirInstruction, MirPlaceId> CaptureWholeLiveReplacements(MirBody graph)
+	{
+		var result = ImmutableDictionary.CreateBuilder<MirInstruction, MirPlaceId>(ReferenceEqualityComparer.Instance);
+		foreach (var block in graph.Blocks)
+		{
+			for (var index = 0; index < block.Instructions.Length; index++)
+			{
+				var instruction = block.Instructions[index];
+				var destination = instruction switch
+				{
+					MirBeginReplacement begin when begin.PreviousState == DestinationOwnershipState.WholeLive
+						&& begin.Cleanup == DestinationCleanupPlan.WholeLive => (MirPlaceId?)begin.Destination,
+					MirBeginConstructorReplacement begin when begin.PreviousState == DestinationOwnershipState.WholeLive
+						&& begin.Cleanup == DestinationCleanupPlan.WholeLive => begin.Destination,
+					_ => null
+				};
+				if (destination is not { } placeId)
+					continue;
+
+				var place = graph.Blocks[placeId.Block.Ordinal].Instructions[placeId.Ordinal] as MirPlaceInstruction;
+				if (place is not { IsWritable: true } || !IsLeafOwner(graph, place.Type)
+					|| graph.StorageShapes.GetValueOrDefault(place.Type) is not HirStructShape leaf
+					|| !leaf.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
+					continue;
+
+				var borrowed = place is MirDereferenceAddress;
+				var child = instruction is MirBeginReplacement && MirCallEffects.IsDestructorChildReplacementPlace(graph, placeId);
+				if (!borrowed && !child)
+					continue;
+
+				if (index + 3 >= block.Instructions.Length
+					|| block.Instructions[index + 1] is not MirDestroyOld destroy || destroy.Destination != placeId
+					|| destroy.Origin != instruction.Origin
+					|| block.Instructions[index + 3] is not MirPublishReplacement publish || publish.Destination != placeId
+					|| publish.Origin != instruction.Origin
+					|| !MatchesInstallation(instruction, block.Instructions[index + 2], placeId)
+					|| !MatchesWholeLiveDrop(graph, destroy, place.Type))
+					throw new InvalidOperationException("Invalid whole-live replacement transport.");
+
+				for (var offset = 0; offset < 4; offset++)
+				{
+					result.Add(block.Instructions[index + offset], placeId);
+				}
+
+				index += 3;
+			}
+		}
+
+		return result.ToImmutable();
+	}
+
+	/// <summary>
+	/// Retains the evaluated staged value or exact selected constructor
+	/// and arguments; a transaction cannot substitute its installation.
+	/// </summary>
+	private static bool MatchesInstallation(MirInstruction begin, MirInstruction install, MirPlaceId destination)
+	{
+		if (begin is MirBeginReplacement staged && install is MirInstallReplacement value)
+			return value.Destination == destination && value.Staged == staged.Staged && value.Origin == begin.Origin;
+
+		if (begin is MirBeginConstructorReplacement constructor && install is MirConstructInto construct)
+			return construct.Destination == destination && ReferenceEquals(construct.Selection, constructor.Selection)
+				&& Enumerable.SequenceEqual(construct.Arguments, constructor.Arguments) && construct.Origin == begin.Origin;
+
+		return false;
+	}
+
+	/// <summary>
+	/// The physical whole-live drop must exactly reproduce the verified
+	/// canonical recipe, bound solely to this transaction's destination.
+	/// </summary>
+	private static bool MatchesWholeLiveDrop(MirBody graph, MirDestroyOld destroy, TypeIdentity type)
+	{
+		var recipe = graph.DropRecipes[type];
+		if (destroy.Operations.Length != recipe.Length)
+			return false;
+
+		for (var index = 0; index < recipe.Length; index++)
+		{
+			var operation = destroy.Operations[index];
+			if (operation.Step != recipe[index] || operation.Place != destroy.Destination
+				|| operation.Local is not null || operation.Value is not null || operation.Receiver is not null
+				|| operation.Reservation is not null)
+				return false;
+		}
+
+		return true;
 	}
 
 	/// <summary>

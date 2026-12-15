@@ -509,7 +509,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					case MirConstructInto construct:
 						EmitInternalCall(construct.Selection.Signature.Callable, places[construct.Destination], construct.Arguments);
 						var constructedType = ((MirPlaceInstruction)graph.Blocks[construct.Destination.Block.Ordinal].Instructions[construct.Destination.Ordinal]).Type;
-						Builder.BuildStore(IsWholeElementPlace(construct.Destination) ? Live() : FullState(constructedType), placeStates[construct.Destination]);
+						if (!selected.WholeLiveReplacements.ContainsKey(construct))
+							Builder.BuildStore(IsWholeElementPlace(construct.Destination) ? Live() : FullState(constructedType), placeStates[construct.Destination]);
 						break;
 
 					case MirRawDereference raw:
@@ -620,12 +621,24 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						break;
 
 					case MirDestroyOld destroy:
-						EmitCleanup(destroy.Operations);
+						// Whole-live borrowed storage is already authorized by the
+						// exact transaction. Its original owner's state is not copied
+						// into an invented state slot for this address.
+						if (selected.WholeLiveReplacements.TryGetValue(destroy, out var wholeLivePlace))
+						{
+							var destination = (MirPlaceInstruction)graph.Blocks[wholeLivePlace.Block.Ordinal].Instructions[wholeLivePlace.Ordinal];
+							DropWhole(destination.Type, places[wholeLivePlace]);
+						}
+						else
+						{
+							EmitCleanup(destroy.Operations);
+						}
 						break;
 
 					case MirInstallReplacement install:
 						Builder.BuildStore(Value(install.Staged), places[install.Destination]);
-						Builder.BuildStore(IsWholeElementPlace(install.Destination) ? Live() : TransferredState(install.Staged), placeStates[install.Destination]);
+						if (!selected.WholeLiveReplacements.ContainsKey(install))
+							Builder.BuildStore(IsWholeElementPlace(install.Destination) ? Live() : TransferredState(install.Staged), placeStates[install.Destination]);
 						break;
 
 					case MirPublishReplacement:

@@ -84,8 +84,8 @@ internal static class MirCleanupActivationVerifier
 		var trackedStorage = scopes.Values.SelectMany(scope => scope.OwnedCleanup).ToImmutableHashSet();
 		// Only heap declarations with no addressed or captured use can
 		// currently have mixed storage or reservation activation. The source
-		// cleanup adapter has no conditional formation contract yet; private
-		// queries stay exact.
+		// cleanup adapter requires atomic publication; private queries check
+		// this at each converged selected exit.
 		var conditionalOwners = new HashSet<HirLocalId>();
 		if (!body.AllowsUnsafe && scopes.Values.All(scope => !scope.IsUnsafe))
 		{

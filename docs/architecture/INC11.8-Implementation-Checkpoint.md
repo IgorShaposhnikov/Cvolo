@@ -254,3 +254,7 @@ The INC 11.7 successor rechecks jointly valid release subsets if the whole candi
 4. Complete M6 integrated retained corpus, invalid injection tests, target/package/LSP parity, independent physical/ABI oracles, deterministic inspection and approved measured performance budgets. Record exact tested SHA and results. Do not mark INC 08 closed before INC 09/10.
 
 A successful current CI alone is not M6 acceptance. No FROZEN claim.
+
+## Whole-live borrowed and destructor-child replacement transport
+
+The scalar module plan now captures each exact verified four-operation transaction for a mutable borrowed leaf or a destructor's direct leaf child. Its canonical drop recipe, evaluated installation and publication remain bound to that destination. LLVM executes the whole-live drop and installation without inventing another ownership state slot. Other reads, stores, moves and cleanup uses retain their original admission rules. Native parity fixtures cover local/field loans, rebinding, constructor replacement, literal and transitive factory child replacement, repeated replacement and early return at O0/O3. Mutation tests reject missing drop steps, substituted installation and missing publication. Build/tests not run.
