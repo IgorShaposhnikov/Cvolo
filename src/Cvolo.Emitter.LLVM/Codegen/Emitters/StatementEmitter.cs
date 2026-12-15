@@ -688,10 +688,10 @@ internal sealed class StatementEmitter(
 		}
 
 		if (returnedArray is not null && varDecl.Initializer is { } returnedExpression
-			&& BindingContext.AbiPlans.GetOwnershipArrayState(returnedArray) is not null)
+			&& BindingContext.AbiPlans.GetOwnershipArrayState(returnedArray) is { } returnedPlan)
 		{
 			var transport = cleanup.StageArrayTransport(Function, returnedArray, returnedExpression, emitExpression);
-			var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, transport);
+			var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, codegen.Types.Lower(returnedArray), returnedPlan, transport);
 			Function.Locals[varDecl.Name] = memory.BuildEntryAlloca(codegen.Types.Lower(returnedArray), varDecl.Name);
 			Function.VariableTypes[varDecl.Name] = returnedArray;
 			cleanup.InstallArrayOwner(Function, varDecl.Name, returnedArray, payload, state);

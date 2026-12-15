@@ -299,9 +299,9 @@ internal sealed class FunctionEmitter(
 			parameter.Name = parameterName;
 			var typeSymbol = functionSymbol.Parameters[i].Type;
 			var valuePlan = nativePlan is not null ? nativePlan.Parameters[i] : null;
-			if (!isNativeBoundary && typeSymbol is ArrayTypeSymbol array && BindingContext.AbiPlans.GetOwnershipArrayState(array) is not null)
+			if (!isNativeBoundary && typeSymbol is ArrayTypeSymbol array && BindingContext.AbiPlans.GetOwnershipArrayState(array) is { } arrayPlan)
 			{
-				var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, parameter);
+				var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, codegen.Types.Lower(array), arrayPlan, parameter);
 				Function.Locals[parameterName] = memory.BuildEntryAlloca(codegen.Types.Lower(array), parameterName);
 				Function.VariableTypes[parameterName] = array;
 				cleanup.InstallArrayOwner(Function, parameterName, array, payload, state);

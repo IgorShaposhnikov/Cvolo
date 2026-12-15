@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
@@ -2008,12 +2009,26 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	[Fact]
 	public void CustomDestructorRetainsExactChildAuthorityObligations()
 	{
-		var (_, graph) = Lower("BoundDestructorChildAuthority", "Calculate");
-		var outer = Assert.Single(graph.Locals).Type;
-		var shape = Assert.IsType<HirStructShape>(graph.StorageShapes[outer]);
-		var destructor = shape.Destructor;
-		Assert.NotNull(destructor);
-		var recipes = graph.DropRecipes;
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundDestructorChildAuthority.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		// Child authority is still unresolved: the current HIR publication
+		// gate must not admit this body by silently granting child cleanup.
+		Assert.IsType<HirUnavailableBody>(context.GetHirBodyResult(declaration));
+
+		var (_, graph) = Lower(context, "Seed");
+		var parent = context.StructTypes.Values.Single(type => type.Name == "Parent");
+		var outer = parent.Identity;
+		var destructor = context.GetSelectedCallableIdentity(context.Destructors[outer]);
+		var shape = new HirStructShape(outer, parent.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity)).ToImmutableArray())
+		{
+			Destructor = destructor
+		};
+		// Exercise the internal recipe contract with the actual selected
+		// shape and callable. This is not a source-admission proof.
+		graph = graph with { StorageShapes = graph.StorageShapes.Add(outer, shape) };
+		var recipes = MirDropRecipes.Create(graph);
+		graph = graph with { DropRecipes = recipes };
 		var recipe = recipes[outer];
 		var call = Assert.Single(recipe, step => step.Kind == MirDropStepKind.InvokeDestructor);
 		Assert.Equal(outer, call.Type);
@@ -2068,6 +2083,149 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		};
 		graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Instructions = instructions }) };
 		Assert.False(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
+	}
+
+	/// <summary>
+	/// Removing the comparison from the selected borrow cannot hide a
+	/// previous still-needed loan held by a reference slot. Activation
+	/// verifies the obligation independently of the structural guard check.
+	/// </summary>
+	[Fact]
+	public void ActivationRequiresLiveCapturedLoanComparison()
+	{
+		var (_, graph) = Lower("CapturedIndexLoans", "Calculate");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirBorrow>()
+			.Any(borrow => !borrow.ConflictingLoans.IsEmpty));
+		var borrow = Assert.Single(block.Instructions.OfType<MirBorrow>());
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
+
+		var ordinal = block.Instructions.IndexOf(borrow);
+		var altered = block with { Instructions = block.Instructions.SetItem(ordinal, borrow with { ConflictingLoans = [] }) };
+		Assert.False(MirCleanupActivationVerifier.TryAnalyze(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, altered) }, scopes, out _));
+	}
+
+	/// <summary>
+	/// A lost slot fact at a join must not erase the possible transfer
+	/// of the array root. An empty owner and a moved owner differ even
+	/// when neither has a live element.
+	/// </summary>
+	[Fact]
+	public void UnknownArraySlotFactsDoNotRestoreMovedRoot()
+	{
+		var (_, graph) = Lower("BoundArrayStateTransfer", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var move = Assert.Single(block.Instructions.OfType<MirStageMove>(), instruction => instruction.ArrayState is not null);
+		var root = Assert.IsType<MirLocalAddress>(Place(graph, move.Source)).Local;
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var moved = empty with { Locals = empty.Locals.Add(root, MirArrayStateFlow.Mask.Moved) };
+		var joined = moved.Join(empty);
+		Assert.True(joined.Locals[root].RootMayBeMoved);
+		Assert.True(joined.Equivalent(empty.Join(moved)));
+
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		var ordinal = block.Instructions.IndexOf(move);
+		Assert.False(flow.Apply(block, ordinal, [], ref joined, true));
+
+		var available = empty with { Locals = empty.Locals.Add(root, MirArrayStateFlow.Mask.Unavailable) };
+		Assert.True(flow.Apply(block, ordinal, [], ref available, true));
+		var staged = available.Values[new MirValueId(block.Id, ordinal)];
+		Assert.False(staged.RootMayBeMoved);
+		Assert.Equal(MirArrayStateFlow.Availability.Unavailable, staged.At(0));
+	}
+
+	/// <summary>
+	/// Incoming and returned array masks are supplied by the selected
+	/// callable transport, not inferred as fully initialized from its type.
+	/// </summary>
+	[Fact]
+	public void CallableArrayStateStartsUnknownRatherThanAllLive()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/DirectArrayOwnershipTransport.cvl", prepareExecution: true);
+		var (_, callee) = Lower(context, "RoundTrip");
+		var parameter = Assert.Single(callee.Locals, local => local.IsParameter);
+		var flow = new MirArrayStateFlow(callee, callee.Scopes.ToDictionary(scope => scope.Id));
+		var incoming = flow.Entry().Locals[parameter.Id];
+		Assert.False(incoming.RootMayBeMoved);
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, incoming.At(0));
+
+		var (_, caller) = Lower(context, "main");
+		flow = new MirArrayStateFlow(caller, caller.Scopes.ToDictionary(scope => scope.Id));
+		foreach (var block in caller.Blocks)
+		{
+			foreach (var call in block.Instructions.OfType<MirInvoke>().Where(instruction => instruction.Selection.Signature.ReturnArrayState is not null))
+			{
+				var ordinal = block.Instructions.IndexOf(call);
+				var state = MirArrayStateFlow.Snapshot.Empty;
+				Assert.True(flow.Apply(block, ordinal, call.Arguments, ref state, true));
+				var returned = state.Values[new MirValueId(block.Id, ordinal)];
+				Assert.False(returned.RootMayBeMoved);
+				Assert.Equal(MirArrayStateFlow.Availability.Unknown, returned.At(0));
+			}
+		}
+	}
+
+	/// <summary>
+	/// Each concrete generic signature retains the actual substituted
+	/// element identity and private slot-state transport. Different caller
+	/// masks do not create another ABI or specialize the callable again.
+	/// </summary>
+	[Fact]
+	public void GenericArrayCallsRetainConcreteStateContracts()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/GenericArrayOwnershipTransport.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var (_, caller) = Lower(context, "main");
+		var plans = new List<OwnershipArrayStatePlan>();
+		var abiPlans = new List<AbiSignaturePlan>();
+		foreach (var name in new[] { "Relay<int>", "Relay<long>" })
+		{
+			var symbol = context.MonomorphizedFunctions[name];
+			Assert.Equal(MonomorphizationState.Ready, context.GetMonomorphizationState(symbol));
+			var declaration = Assert.Single(context.MonomorphizedFunctionDecls,
+				candidate => ReferenceEquals(context.GetGeneratedFunctionSymbol(candidate), symbol));
+			var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+			var result = MirLowerer.Lower(input);
+			Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
+			var graph = Assert.IsType<MirLoweredBody>(result).Body;
+			Assert.True(MirStructuralVerifier.IsValid(graph));
+
+			var plan = Assert.IsType<OwnershipArrayStatePlan>(graph.Signature.ReturnArrayState);
+			Assert.Equal(2, plan.Extent);
+			Assert.False(plan.Type.IsDependent);
+			Assert.False(plan.Element.IsDependent);
+			Assert.Equal(plan, Assert.Single(graph.Signature.Parameters).ArrayState);
+			Assert.Equal(plan, input.Body.Signature.ReturnArrayState);
+			Assert.Equal(symbol.ReturnType.Identity, plan.Type);
+
+			var parameterTypes = symbol.Parameters.Select(parameter => parameter.Type).ToArray();
+			Assert.True(context.AbiPlans.TryGetSignature(symbol.ReturnType, parameterTypes, AbiSignatureKind.Internal, null, false, out var abi));
+			Assert.Equal(plan, abi.Return.OwnershipState);
+			Assert.Equal(plan, Assert.Single(abi.Parameters).OwnershipState);
+			Assert.True(context.AbiPlans.TryGetSignature(symbol.ReturnType, parameterTypes, AbiSignatureKind.Internal, null, false, out var repeated));
+			Assert.True(abi.IsCompatibleWith(repeated));
+			Assert.False(context.AbiPlans.TryGetSignature(symbol.ReturnType, parameterTypes, AbiSignatureKind.SafeDelegateThunk, null, false, out _));
+			abiPlans.Add(abi);
+			plans.Add(plan);
+
+			var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+			Assert.Equal(plan, Assert.IsType<MirStageMove>(Value(graph, returned.Value!.Value)).ArrayState);
+
+			var calls = caller.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>())
+				.Where(call => call.Selection.Signature.Callable.Equals(graph.Signature.Callable)).ToArray();
+			Assert.Equal(name == "Relay<int>" ? 2 : 1, calls.Length);
+			foreach (var call in calls)
+			{
+				Assert.Equal(plan, call.Selection.Signature.ReturnArrayState);
+				Assert.Equal(plan, Assert.Single(call.Selection.Signature.Parameters).ArrayState);
+				Assert.Equal(plan, Assert.IsType<MirStageMove>(Value(caller, Assert.Single(call.Arguments))).ArrayState);
+			}
+		}
+
+		Assert.NotEqual(plans[0].Element, plans[1].Element);
+		Assert.NotEqual(plans[0].Type, plans[1].Type);
+		Assert.False(abiPlans[0].IsCompatibleWith(abiPlans[1]));
+		Assert.NotEqual(abiPlans[0].Return.ObjectSize, abiPlans[1].Return.ObjectSize);
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)

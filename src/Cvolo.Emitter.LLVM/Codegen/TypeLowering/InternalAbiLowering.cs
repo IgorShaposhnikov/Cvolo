@@ -48,18 +48,42 @@ internal static class InternalAbiLowering
 	/// </summary>
 	private static LLVMTypeRef ArrayTransportType(LLVMTypeRef payload, OwnershipArrayStatePlan state)
 	{
-		return LLVMTypeRef.CreateStruct([payload, LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)state.Extent)], false);
+		if (state.Extent <= 0 || payload.Kind != LLVMTypeKind.LLVMArrayTypeKind || payload.ArrayLength != (uint)state.Extent)
+			throw new InvalidOperationException("Owning array payload does not match the selected logical extent.");
+
+		return LLVMTypeRef.CreateStruct([payload, ArrayStateType(state)], false);
+	}
+
+	private static LLVMTypeRef ArrayStateType(OwnershipArrayStatePlan plan)
+	{
+		return LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, checked((uint)plan.Extent));
+	}
+
+	/// <summary>
+	/// Checks the complete private transport before extracting any field.
+	/// The expected payload comes from the selected concrete semantic type,
+	/// not from the incoming transport's own type.
+	/// </summary>
+	internal static void VerifyArrayOwnerTransport(LLVMTypeRef payloadType, OwnershipArrayStatePlan plan, LLVMValueRef transport)
+	{
+		if (!transport.TypeOf.Equals(ArrayTransportType(payloadType, plan)))
+			throw new InvalidOperationException("Owning array transport disagrees with the selected internal ABI.");
 	}
 
 	internal static LLVMValueRef PackArrayOwner(LLVMBuilderRef builder, OwnershipArrayStatePlan plan, LLVMValueRef payload, LLVMValueRef state)
 	{
+		if (!state.TypeOf.Equals(ArrayStateType(plan)))
+			throw new InvalidOperationException("Owning array state has an incorrect logical slot domain.");
+
 		var transport = LLVMValueRef.CreateConstNull(ArrayTransportType(payload.TypeOf, plan));
 		transport = builder.BuildInsertValue(transport, payload, 0, "owner_payload");
 		return builder.BuildInsertValue(transport, state, 1, "owner_state");
 	}
 
-	internal static (LLVMValueRef Payload, LLVMValueRef State) UnpackArrayOwner(LLVMBuilderRef builder, LLVMValueRef transport)
+	internal static (LLVMValueRef Payload, LLVMValueRef State) UnpackArrayOwner(LLVMBuilderRef builder, LLVMTypeRef payloadType,
+		OwnershipArrayStatePlan plan, LLVMValueRef transport)
 	{
+		VerifyArrayOwnerTransport(payloadType, plan, transport);
 		return (builder.BuildExtractValue(transport, 0, "owner_payload"), builder.BuildExtractValue(transport, 1, "owner_state"));
 	}
 }

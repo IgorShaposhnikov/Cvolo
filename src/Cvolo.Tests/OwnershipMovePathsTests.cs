@@ -358,6 +358,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Concrete generic array transport preserves holes and destruction
+	/// order for both full and partial callers without changing ABI.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GenericArrayOwnershipTransport(string optimization)
+	{
+		const string name = "GenericArrayOwnershipTransport";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("2\n4\n6\n5\n3\n1", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The returned array retains its actual live slots through lexical
 	/// cleanup. The removed element is destroyed before the deferred action;
 	/// the remaining element belongs to the caller.

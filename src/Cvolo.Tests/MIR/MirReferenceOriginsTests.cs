@@ -34,9 +34,9 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 			Assert.True(flow.Apply(block, ordinal, [], ref state, true));
 		}
 
-		Assert.Equal(first, Assert.Single(state.Origins.Values[firstValue]));
-		Assert.Equal(second, Assert.Single(state.Origins.Values[secondValue]));
-		Assert.Equal(second, Assert.Single(state.Origins.Locals[slot]));
+		Assert.Equal(first, Assert.Single(state.Origins.Values[firstValue].Roots));
+		Assert.Equal(second, Assert.Single(state.Origins.Values[secondValue].Roots));
+		Assert.Equal(second, Assert.Single(state.Origins.Locals[slot].Roots));
 		Assert.Equal(second, Assert.Single(state.Origins.Resolve(body, store.Place)!));
 
 		// Isolate the effect domain using two previously exposed live
@@ -71,28 +71,233 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 		var second = Assert.IsType<MirLocalAddress>(block.Instructions[borrows[1].Place.Ordinal]).Local;
 		var value = new MirValueId(block.Id, block.Instructions.IndexOf(borrows[0]));
 		var empty = MirReferenceOrigins.Empty;
-		var left = empty with { Values = empty.Values.Add(value, ImmutableHashSet.Create(first)) };
-		var right = empty with { Values = empty.Values.Add(value, ImmutableHashSet.Create(second)) };
+		var left = empty with { Values = empty.Values.Add(value, new MirOriginFact(ImmutableHashSet.Create(first))) };
+		var right = empty with { Values = empty.Values.Add(value, new MirOriginFact(ImmutableHashSet.Create(second))) };
 
 		var joined = left.Join(right);
-		Assert.True(joined.Values[value].SetEquals(new[] { first, second }));
+		Assert.True(joined.Values[value].Roots.SetEquals(new[] { first, second }));
 		Assert.True(joined.Equivalent(right.Join(left)));
 		Assert.True(joined.Equivalent(joined.Join(joined)));
-		Assert.False(joined.Join(empty).Values.ContainsKey(value));
-		Assert.False(joined.EndStorage(ImmutableHashSet.Create(first)).Values.ContainsKey(value));
-		Assert.True(joined.EndStorage(ImmutableHashSet<HirLocalId>.Empty).Equivalent(joined));
+		var partial = joined.Join(empty);
+		Assert.False(partial.Values[value].IsComplete);
+		Assert.True(partial.Values[value].Roots.SetEquals(new[] { first, second }));
+
+		var ended = ImmutableHashSet.Create(first);
+		var expired = partial.EndStorage(ended, ended);
+		Assert.True(expired.Values[value].MayBeExpired);
+		Assert.False(expired.Values[value].IsComplete);
+		Assert.False(expired.CanReturn(value, ImmutableHashSet<HirLocalId>.Empty));
+		Assert.True(expired.Join(empty).HasExpiredUse(new[] { value }));
+		Assert.True(expired.EndStorage(ended, ended).Equivalent(expired));
+		Assert.True(joined.EndStorage(ImmutableHashSet<HirLocalId>.Empty, ImmutableHashSet<HirLocalId>.Empty).Equivalent(joined));
 
 		var suspended = joined.Suspend(block.Id, value);
 		Assert.False(suspended.Values.ContainsKey(value));
-		Assert.True(suspended.Suspended[block.Id].SetEquals(new[] { first, second }));
-		Assert.False(suspended.EndStorage(ImmutableHashSet.Create(second)).Suspended.ContainsKey(block.Id));
+		Assert.True(suspended.Suspended[block.Id].Roots.SetEquals(new[] { first, second }));
+		var secondEnded = ImmutableHashSet.Create(second);
+		Assert.True(suspended.EndStorage(secondEnded, secondEnded).Suspended[block.Id].MayBeExpired);
+		var unknownHeap = suspended.EndStorage(secondEnded, ImmutableHashSet<HirLocalId>.Empty);
+		Assert.False(unknownHeap.Suspended[block.Id].MayBeExpired);
+		Assert.False(unknownHeap.Suspended[block.Id].IsComplete);
 	}
 
-	private MirBody Lower()
+	/// <summary>
+	/// An evaluated reference to a local survives the syntactic scope
+	/// exit only as an expired fact, including a staged cleanup result.
+	/// Caller-owned input remains unknown rather than being invented as
+	/// an owned local. Reacquisition cannot revive the expired value.
+	/// </summary>
+	[Fact]
+	public void StagedReferenceCannotOutliveItsStackGeneration()
 	{
-		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundReferenceAssignments.cvl");
+		var body = Lower();
+		var block = Assert.Single(body.Blocks);
+		var borrow = block.Instructions.OfType<MirBorrow>().First();
+		var root = Assert.IsType<MirLocalAddress>(block.Instructions[borrow.Place.Ordinal]).Local;
+		var value = new MirValueId(block.Id, block.Instructions.IndexOf(borrow));
+		var origins = MirReferenceOrigins.Empty.Apply(body, block, value.Ordinal);
+		var exited = ImmutableHashSet.Create(root);
+		Assert.False(origins.CanReturn(value, exited));
+		Assert.True(MirReferenceOrigins.Empty.CanReturn(value, exited));
+
+		var suspended = origins.Suspend(block.Id, value).EndStorage(exited, exited);
+		var resume = new MirCleanupValue(borrow.Origin, borrow.Type, block.Id);
+		var resumedBlock = block with { Instructions = block.Instructions.SetItem(value.Ordinal, resume) };
+		var resumed = suspended.Apply(body, resumedBlock, value.Ordinal);
+		Assert.True(resumed.HasExpiredUse(new[] { value }));
+		Assert.False(resumed.CanReturn(value, ImmutableHashSet<HirLocalId>.Empty));
+		Assert.Empty(resumed.Suspended);
+
+		var begin = Assert.Single(block.Instructions.OfType<MirStorageBegin>(), storage => storage.Local == root);
+		resumed = resumed.Apply(body, block, block.Instructions.IndexOf(begin));
+		Assert.True(resumed.HasExpiredUse(new[] { value }));
+		var newLoan = resumed.Apply(body, block, value.Ordinal);
+		Assert.False(newLoan.HasExpiredUse(new[] { value }));
+		Assert.False(newLoan.CanReturn(value, exited));
+	}
+
+	/// <summary>
+	/// Selecting a component cannot inherit a sibling dependency.
+	/// Replacement removes only the overwritten component, and expiry
+	/// continues to be visible in the remaining part of the composite.
+	/// </summary>
+	[Fact]
+	public void CompositeOriginsRetainIndependentLogicalComponents()
+	{
+		var body = Lower();
+		var block = Assert.Single(body.Blocks);
+		var borrows = block.Instructions.OfType<MirBorrow>().ToArray();
+		var first = Assert.IsType<MirLocalAddress>(block.Instructions[borrows[0].Place.Ordinal]);
+		var second = Assert.IsType<MirLocalAddress>(block.Instructions[borrows[1].Place.Ordinal]);
+		var left = new MirOriginFact(ImmutableHashSet.Create(first.Local));
+		var right = new MirOriginFact(ImmutableHashSet.Create(second.Local));
+		var composite = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, left).Add(1, right));
+		Assert.True(composite.Roots.SetEquals(new[] { first.Local, second.Local }));
+		Assert.True(composite.Select(0).Equivalent(left));
+		Assert.True(composite.Select(1).Equivalent(right));
+		var ended = ImmutableHashSet.Create(first.Local);
+		var expired = composite.EndStorage(ended, ended);
+		Assert.True(expired.MayBeExpired);
+		Assert.True(expired.Select(0).MayBeExpired);
+		Assert.False(expired.Select(1).MayBeExpired);
+
+		var updated = expired.Replace([new MirLogicalProjection(MirProjectionKind.Field, 0, first.Type)], 0, MirOriginFact.Independent);
+		Assert.False(updated.MayBeExpired);
+		Assert.Equal(second.Local, Assert.Single(updated.Roots));
+		var joined = composite.Join(MirOriginFact.Unknown);
+		Assert.False(joined.IsComplete);
+		Assert.False(joined.Select(0).IsComplete);
+		Assert.Equal(first.Local, Assert.Single(joined.Select(0).Roots));
+		Assert.True(joined.Equivalent(joined.Join(joined)));
+	}
+
+	/// <summary>
+	/// Existing NPO and bound-method formations retain their actual
+	/// borrowed local through construction and local descriptor storage.
+	/// </summary>
+	[Theory]
+	[InlineData("NPO/BoundNullablePatterns.cvl", "Match", false)]
+	[InlineData("Delegates/BoundMethodHir.cvl", "FromLocal", true)]
+	public void FormedHandleRetainsBorrowedDependency(string file, string function, bool method)
+	{
+		var body = Lower(file, function);
+		var block = Assert.Single(body.Blocks, candidate => candidate.Instructions.Any(instruction =>
+			method ? instruction is MirBoundMethodDelegate : instruction is MirTaggedValue));
+		var formed = Assert.Single(block.Instructions, instruction => method ? instruction is MirBoundMethodDelegate : instruction is MirTaggedValue);
+		var index = block.Instructions.IndexOf(formed);
+		var id = new MirValueId(block.Id, index);
+		var flow = new MirArrayStateFlow(body, body.Scopes.ToDictionary(scope => scope.Id));
+		var state = flow.Entry();
+		for (var ordinal = 0; ordinal <= index; ordinal++)
+		{
+			Assert.True(flow.Apply(block, ordinal, [], ref state, true));
+		}
+
+		var fact = state.Origins.Values[id];
+		var root = Assert.Single(fact.Roots);
+		Assert.False(state.Origins.CanReturn(id, ImmutableHashSet.Create(root)));
+		if (formed is MirTaggedValue tagged)
+			Assert.Equal(root, Assert.Single(fact.Select(tagged.VariantOrdinal).Roots));
+
+		var initialize = Assert.Single(block.Instructions.OfType<MirInitialize>(), instruction => instruction.Value == id);
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(initialize), [], ref state, true));
+		Assert.True(fact.Equivalent(state.Origins.Locals[initialize.Local]));
+	}
+
+	/// <summary>
+	/// Even if an earlier effect lost the exposure set, a known target
+	/// of an indirect write cannot retain stale slot state. Partial
+	/// origin information does not narrow the unknown alternatives.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void IndirectWriteInvalidatesKnownTargetWithoutPriorExposure(bool complete)
+	{
+		var body = Lower();
+		var block = Assert.Single(body.Blocks);
+		var store = Assert.Single(block.Instructions.OfType<MirStore>());
+		var dereference = Assert.IsType<MirDereferenceAddress>(body.Blocks[store.Place.Block.Ordinal].Instructions[store.Place.Ordinal]);
+		var roots = body.Locals.Where(local => body.StorageShapes.GetValueOrDefault(local.Type) is HirStructShape).Select(local => local.Id).ToArray();
+		Assert.Equal(2, roots.Length);
+		var flow = new MirArrayStateFlow(body, body.Scopes.ToDictionary(scope => scope.Id));
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var state = empty with
+		{
+			Locals = empty.Locals.Add(roots[0], MirArrayStateFlow.Mask.Live).Add(roots[1], MirArrayStateFlow.Mask.Live),
+			Exposed = ImmutableHashSet.Create(roots[0]),
+			Origins = empty.Origins with
+			{
+				Values = empty.Origins.Values.Add(dereference.Reference, new MirOriginFact(ImmutableHashSet.Create(roots[1]), complete))
+			}
+		};
+
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(store), [], ref state, true));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[roots[1]].At(0));
+		Assert.Equal(complete ? MirArrayStateFlow.Availability.Live : MirArrayStateFlow.Availability.Unknown, state.Locals[roots[0]].At(0));
+	}
+
+	/// <summary>
+	/// An instance call receives the selected address directly. The
+	/// receiver must participate in descriptor invalidation even when
+	/// no separate mutable borrow instruction was emitted.
+	/// </summary>
+	[Fact]
+	public void MutableReceiverParticipatesInOpaqueCallEffect()
+	{
+		var body = Lower(function: "MutateReceiver");
+		var block = Assert.Single(body.Blocks);
+		var call = Assert.Single(block.Instructions.OfType<MirInvoke>(), candidate => candidate.Selection.Receiver is not null);
+		Assert.Equal(HirPassingMode.MutableReference, call.Selection.Receiver!.PassingMode);
+		var place = call.Receiver!.Value;
+		var receiver = Assert.IsType<MirLocalAddress>(body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal]).Local;
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var fact = new MirOriginFact(ImmutableHashSet.Create(receiver));
+		var state = empty with { Origins = empty.Origins with { Locals = empty.Origins.Locals.Add(receiver, fact) } };
+		var flow = new MirArrayStateFlow(body, body.Scopes.ToDictionary(scope => scope.Id));
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(call), [], ref state, true));
+		Assert.Contains(receiver, state.Origins.ExposedStorage);
+		Assert.False(state.Origins.Locals.ContainsKey(receiver));
+	}
+
+	/// <summary>
+	/// A verified scalar compiler intrinsic does not invalidate exposed
+	/// ownership facts. An ordinary source call still does, even with
+	/// only scalar arguments and the same short name as an intrinsic.
+	/// </summary>
+	[Fact]
+	public void VerifiedScalarIntrinsicDoesNotInventMemoryEffects()
+	{
+		var body = Lower("CompileTimeOps/BoundIntrinsicCalls.cvl", "Calculate");
+		var local = body.Locals[0].Id;
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var initial = empty with
+		{
+			Locals = empty.Locals.Add(local, MirArrayStateFlow.Mask.Live),
+			Exposed = ImmutableHashSet.Create(local)
+		};
+		var flow = new MirArrayStateFlow(body, body.Scopes.ToDictionary(scope => scope.Id));
+		foreach (var block in body.Blocks)
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				if (block.Instructions[ordinal] is not (MirIntrinsic or MirInvoke))
+					continue;
+
+				var state = initial;
+				Assert.True(flow.Apply(block, ordinal, [], ref state, true));
+				var expected = block.Instructions[ordinal] is MirIntrinsic
+					? MirArrayStateFlow.Availability.Live : MirArrayStateFlow.Availability.Unknown;
+				Assert.Equal(expected, state.Locals[local].At(0));
+			}
+		}
+	}
+
+	private MirBody Lower(string file = "DefiniteAssignment/BoundReferenceAssignments.cvl", string function = "UpdateReference")
+	{
+		var (_, context) = AnalyzeProject(file);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "UpdateReference");
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
 		var result = MirLowerer.Lower(input);
 		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");

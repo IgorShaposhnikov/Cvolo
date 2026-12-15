@@ -259,24 +259,44 @@ internal static class MirCleanupActivationVerifier
 			}
 		}
 
-		// Availability is checked on the fixed point, not an incomplete
-		// predecessor state encountered while visiting a loop or join.
+		// Availability and known stack expiration are checked on the fixed
+		// point, not an incomplete predecessor state encountered at a join.
+		var stackLocals = body.Locals.Where(local => !local.IsHeapAllocated).Select(local => local.Id).ToImmutableHashSet();
+		var valueLiveness = MirValueLiveness.Analyze(body, transitions);
+		var slotLiveness = MirReferenceSlotLiveness.Analyze(body, transitions);
 		foreach (var (position, state) in worklist.States)
 		{
 			var block = body.Blocks[position.Block.Ordinal];
 			var arrays = state.Arrays;
+			var checksLifetime = !body.AllowsUnsafe && !MirScopeTransitions.ExitPath(scopes, block.Scope).Any(scope => scopes[scope].IsUnsafe);
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
-				var consumed = MirOperandUses.Consumed(block.Instructions[ordinal]).ToArray();
+				var instruction = block.Instructions[ordinal];
+				if (checksLifetime && arrays.Origins.HasExpiredUse(body, MirOperandUses.Values(body, instruction)))
+					return false;
+
+				if (checksLifetime && instruction is MirBorrow { CapturesIndex: true } borrow
+					&& !MirCapturedLoanVerifier.IsValid(body, flow, position, ordinal, borrow, arrays.Origins,
+						valueLiveness.Before(position, ordinal + 1), slotLiveness.Before(position, ordinal + 1)))
+					return false;
+
+				var consumed = MirOperandUses.Consumed(instruction).ToArray();
 				if (!arrayFlow.Apply(block, ordinal, consumed, ref arrays, true))
 					return false;
 			}
+
+			if (!checksLifetime)
+				continue;
+
+			if (arrays.Origins.HasExpiredUse(body, MirOperandUses.Values(body, block.Terminator))
+				|| block.Terminator is MirReturn { Value: { } returned } && !arrays.Origins.CanReturn(returned, stackLocals))
+				return false;
 		}
 
 		// Backward uses are solved over the same reachable positions, with
 		// the invocation-specific edges discovered by the forward analysis.
 		// A consumed temporary must have no ordinary future use.
-		if (!MirValueLiveness.VerifyTransfers(body, transitions, IsOwnedOperand))
+		if (!MirValueLiveness.VerifyTransfers(body, transitions, IsOwnedOperand, valueLiveness))
 			return false;
 
 		if (dynamicActions.IsEmpty && body.Blocks.Any(block => flow.IsReachable(block.Id) && !visited.Contains(block.Id)))

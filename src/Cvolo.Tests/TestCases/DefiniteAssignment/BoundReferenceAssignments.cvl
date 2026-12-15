@@ -18,6 +18,21 @@ int UpdateReference()
     return cursor.X;
 }
 
+extension Pair
+{
+    int SetX(refvar this, int value)
+    {
+        X = value;
+        return X;
+    }
+}
+
+int MutateReceiver()
+{
+    var Pair pair(X: 1, Y: 2);
+    return pair.SetX(5);
+}
+
 int main()
 {
     return UpdateReference() - 5;

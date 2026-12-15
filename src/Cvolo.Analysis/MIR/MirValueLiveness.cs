@@ -117,9 +117,9 @@ internal sealed class MirValueLiveness
 	/// iteration's identity before that definition's inputs are added.
 	/// </summary>
 	internal static bool VerifyTransfers(MirBody body, IReadOnlyDictionary<MirFlowPosition, List<MirFlowTransition>> transitions,
-		Func<MirValueId, bool> isOwned)
+		Func<MirValueId, bool> isOwned, MirValueLiveness? analyzed = null)
 	{
-		var liveness = Analyze(body, transitions);
+		var liveness = analyzed ?? Analyze(body, transitions);
 		foreach (var (position, edges) in transitions)
 		{
 			var block = body.Blocks[position.Block.Ordinal];

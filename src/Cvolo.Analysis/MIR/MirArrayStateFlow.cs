@@ -162,7 +162,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				pending = pending.SetItem(key, pending.TryGetValue(key, out var previous) ? previous.Join(mask) : mask);
 			}
 
-			return new Snapshot(JoinFacts(Locals, other.Locals), JoinFacts(Values, other.Values))
+			return new Snapshot(JoinFacts(Locals, other.Locals, includeMissing: true), JoinFacts(Values, other.Values))
 			{
 				PendingCaptures = pending,
 				Exposed = Exposed.Union(other.Exposed),
@@ -178,15 +178,16 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				&& SameFacts(Suspended, other.Suspended) && Origins.Equivalent(other.Origins);
 		}
 
-		private static ImmutableDictionary<TKey, Mask> JoinFacts<TKey>(ImmutableDictionary<TKey, Mask> left, ImmutableDictionary<TKey, Mask> right, bool retainUnknown = false) where TKey : notnull
+		private static ImmutableDictionary<TKey, Mask> JoinFacts<TKey>(ImmutableDictionary<TKey, Mask> left, ImmutableDictionary<TKey, Mask> right,
+			bool retainUnknown = false, bool includeMissing = false) where TKey : notnull
 		{
 			var result = ImmutableDictionary.CreateBuilder<TKey, Mask>();
-			foreach (var (key, first) in left)
+			var keys = includeMissing ? left.Keys.Union(right.Keys) : left.Keys.Intersect(right.Keys);
+			foreach (var key in keys)
 			{
-				if (!right.TryGetValue(key, out var second))
-					continue;
-
-				var common = first.Join(second);
+				// A missing local slot mask is unknown, not evidence that
+				// a previously moved root has reacquired ownership.
+				var common = left.GetValueOrDefault(key, Mask.Unknown).Join(right.GetValueOrDefault(key, Mask.Unknown));
 				if (retainUnknown || !common.Equivalent(Mask.Unknown))
 					result.Add(key, common);
 			}
@@ -209,7 +210,12 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		var locals = ImmutableDictionary.CreateBuilder<HirLocalId, Mask>();
 		foreach (var local in body.Locals)
 		{
-			if (local.IsParameter && IsWholeOwner(local.Type))
+			if (!local.IsParameter)
+				continue;
+
+			if (IsArray(local.Type))
+				locals.Add(local.Id, Mask.Unknown);
+			else if (IsWholeOwner(local.Type))
 				locals.Add(local.Id, Mask.Live);
 		}
 
@@ -253,6 +259,12 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 			case MirArrayValue array when IsArray(array.Type):
 				values = values.SetItem(id, Mask.Live);
+				break;
+
+			case MirInvoke invoke when IsArray(invoke.Type):
+				// The selected internal ABI returns an actual owner mask.
+				// Its individual bits are not known from the result type.
+				values = values.SetItem(id, Mask.Unknown);
 				break;
 
 			case MirStructValue structure when HasFieldState(structure.Type):
@@ -523,15 +535,26 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 		}
 
+		// A selected mutable receiver is an address operand, not
+		// necessarily an explicit MirBorrow. Its reachable storage must
+		// participate in the unknown callee effect.
+		if (MutableReceiver(instruction) is { } receiver)
+		{
+			ExposeOrigins(receiver);
+			origins = origins.Expose(body, receiver);
+		}
+
 		if (MayInvokeEffect(block, ordinal))
 		{
-			var target = instruction switch
+			var targets = instruction switch
 			{
-				MirStore store => state.Origins.Resolve(body, store.Place),
-				MirInstallReplacement install => state.Origins.Resolve(body, install.Destination),
-				_ => null
+				MirStore store => state.Origins.PossibleTargets(body, store.Place, exposed),
+				MirInstallReplacement install => state.Origins.PossibleTargets(body, install.Destination, exposed),
+				_ => exposed
 			};
-			locals = InvalidateExposed(locals, target is null ? exposed : exposed.Intersect(target));
+			locals = InvalidateExposed(locals, targets);
+			if (instruction is not (MirStore or MirInstallReplacement))
+				origins = origins.InvalidateExposedStorage();
 		}
 
 		foreach (var operand in consumed)
@@ -556,9 +579,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 		void ExposeOrigins(MirPlaceId place)
 		{
-			if (origins.Resolve(body, place) is not { } roots)
-				return;
-
+			var roots = origins.PossibleTargets(body, place, exposed);
 			foreach (var root in roots)
 			{
 				var type = body.Locals[root.Ordinal].Type;
@@ -629,7 +650,8 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			PendingCaptures = state.PendingCaptures,
 			Exposed = exposed,
 			Suspended = state.Suspended,
-			Origins = state.Origins.Follow(edge, ended)
+			Origins = (hasEffect ? state.Origins.InvalidateExposedStorage() : state.Origins)
+				.Follow(edge, ended, ended.Where(local => !body.Locals[local.Ordinal].IsHeapAllocated).ToImmutableHashSet())
 		};
 	}
 
@@ -678,12 +700,40 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 					&& MayDestroy(place.Type),
 			MirDiscardOwner discard => elaborated ? HasCleanupEffect(discard.Operations)
 				: Instruction(discard.Value) is MirValueInstruction value && MayDestroy(value.Type),
+			// Only the closed, typed compiler intrinsic family has a
+			// verified memory-independent contract. An ordinary callable
+			// with the same spelling is still an opaque effect.
+			MirIntrinsic intrinsic => intrinsic.Selection.Intrinsic is not { } selected || !selected.Matches(intrinsic.Selection),
 			MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke or MirIteratorInvoke
-				or MirConstruct or MirConstructInto or MirIntrinsic or MirInlineAsm or MirFormatPart => true,
+				or MirConstruct or MirConstructInto or MirInlineAsm or MirFormatPart => true,
 			MirStore store => IsIndirect(store.Place),
 			MirInstallReplacement install => IsIndirect(install.Destination),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Reads the selected receiver capability, not the source spelling
+	/// or the writability of the place by itself. Constructor destinations
+	/// are handled by their explicit installation transaction.
+	/// </summary>
+	private static MirPlaceId? MutableReceiver(MirInstruction instruction)
+	{
+		if (instruction is MirInvoke { Receiver: { } receiver, Selection.Receiver.PassingMode: HirPassingMode.MutableReference })
+			return receiver;
+
+		if (instruction is not MirIteratorInvoke iterator)
+			return null;
+
+		var signature = iterator.Phase switch
+		{
+			MirIteratorPhase.GetEnumerator => iterator.Selection.GetEnumerator,
+			MirIteratorPhase.MoveNext => iterator.Selection.MoveNext,
+			MirIteratorPhase.Current => iterator.Selection.Current,
+			_ => null
+		};
+		return signature is not null && signature.Parameters.Length == 1
+			&& signature.Parameters[0].PassingMode == HirPassingMode.MutableReference ? iterator.Receiver : null;
 	}
 
 	/// <summary>
