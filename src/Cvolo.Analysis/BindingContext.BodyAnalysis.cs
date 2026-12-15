@@ -610,12 +610,11 @@ public sealed partial class BindingContext
 			return;
 
 		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady);
-		if (builder.Build(declaration, callable, isDestructor: isDestructor) is not { } publication
-			|| ownershipReady && !publication.Body.StorageShapes.Values.Any(shape => shape is HirStructShape { Destructor: not null })
-				&& !publication.Body.Operations.OfType<HirAssignment>().Any(assignment => assignment.RebindsReference)
-				&& !publication.Body.Operations.OfType<HirBorrow>().Any(borrow => borrow.CapturesIndex)
-				&& publication.HeapOwners.IsEmpty
-				&& GetDirectHeapReturnPlan(declaration) is null)
+		// The second capture may succeed using ownership facts even when
+		// the body contains no heap allocation or explicit destructor.
+		// Publication depends on the checked body, not on the presence
+		// of a particular ownership operation.
+		if (builder.Build(declaration, callable, isDestructor: isDestructor) is not { } publication)
 			return;
 
 		if (specialization is not null)
