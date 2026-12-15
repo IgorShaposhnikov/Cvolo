@@ -49,6 +49,47 @@ public sealed class CompilationProjectSdkDependencyTests : IDisposable
 		Assert.Contains(Path.GetFullPath(appSource), project.SourceFiles.Select(Path.GetFullPath));
 	}
 
+	/// <summary>
+	/// Unselected SDK modules do not contribute transitive references,
+	/// but their namespace mismatches remain visible. Selecting the
+	/// module later must discover its dependencies in the new load.
+	/// </summary>
+	[Fact]
+	public void Load_ResolvesReferencesOnlyFromSelectedSdkModules()
+	{
+		var libraries = Path.Combine(_root, "libraries");
+		var baseDirectory = Path.Combine(libraries, "Base");
+		var unusedDirectory = Path.Combine(libraries, "System.Unused");
+		var dependencyDirectory = Path.Combine(libraries, "System.Dependency");
+		var mismatchDirectory = Path.Combine(libraries, "System.Mismatch");
+		foreach (var directory in new[] { baseDirectory, unusedDirectory, dependencyDirectory, mismatchDirectory })
+		{
+			Directory.CreateDirectory(directory);
+		}
+
+		TestCases.CopyFile("CompilationProjectSdkDependency/Base/Core.cvl", Path.Combine(baseDirectory, "Core.cvl"));
+		var unused = Path.Combine(unusedDirectory, "Unused.cvl");
+		var dependency = Path.Combine(dependencyDirectory, "Dependency.cvl");
+		var mismatch = Path.Combine(mismatchDirectory, "Mismatch.cvl");
+		File.WriteAllText(unused, "namespace System.Unused; public void Touch() { System.Dependency.Touch(); }");
+		File.WriteAllText(dependency, "namespace System.Dependency; public void Touch() { }");
+		File.WriteAllText(mismatch, "namespace System.Other; public void Touch() { }");
+		var app = Path.Combine(_root, "Main.cvl");
+		File.WriteAllText(app, "int Main() { return 0; }");
+
+		var initial = CompilationProject.Load(app, compilerBaseDir: _root);
+		Assert.Empty(initial.SystemSourceFiles);
+		Assert.DoesNotContain("System.Dependency", initial.RequiredSystemNamespaces);
+		Assert.Contains(initial.NamespaceMismatches, item => item.FilePath == mismatch && item.ActualNamespace == "System.Other");
+
+		File.WriteAllText(app, "int Main() { System.Unused.Touch(); return 0; }");
+		var selected = CompilationProject.Load(app, compilerBaseDir: _root);
+		Assert.Contains(unused, selected.SystemSourceFiles);
+		Assert.Contains(dependency, selected.SystemSourceFiles);
+		Assert.Contains("System.Dependency", selected.RequiredSystemNamespaces);
+		Assert.DoesNotContain(mismatch, selected.SystemSourceFiles);
+	}
+
 	public void Dispose()
 	{
 		try

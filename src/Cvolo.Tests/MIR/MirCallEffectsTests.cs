@@ -12,6 +12,36 @@ namespace Cvolo.Tests.MIR;
 public sealed class MirCallEffectsTests : CompilerTestBase
 {
 	/// <summary>
+	/// Independent lowering is reused only for the exact frozen HIR
+	/// publication in its own cache. A record copy with the same revision
+	/// is not the same proof subject, and failed lowering stays failed.
+	/// </summary>
+	[Fact]
+	public void IndependentCandidateLoweringUsesExactBodyIdentity()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundCallEffects.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var body = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration)).Body;
+		var cache = context.EffectCandidateLowering;
+		var first = Assert.IsType<MirLoweredBody>(cache.Lower(body));
+		Assert.Same(first, cache.Lower(body));
+
+		var copy = body with { };
+		var second = Assert.IsType<MirLoweredBody>(cache.Lower(copy));
+		Assert.NotSame(first.Body.Revision, second.Body.Revision);
+		Assert.Same(body.Revision, second.Body.SourceRevision);
+
+		var invalid = body with { Operations = [] };
+		var rejected = Assert.IsType<MirUnavailableBody>(cache.Lower(invalid));
+		Assert.Same(rejected, cache.Lower(invalid));
+		Assert.Same(first, cache.Lower(body));
+
+		var independent = Assert.IsType<MirLoweredBody>(new IndependentMirLoweringCache().Lower(body));
+		Assert.NotSame(first.Body.Revision, independent.Body.Revision);
+	}
+
+	/// <summary>
 	/// Nested tagged values can establish detached storage only if
 	/// every constituent is independently copyable and non-borrowing.
 	/// The existing callable transport domain remains unchanged.

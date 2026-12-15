@@ -29,6 +29,8 @@ internal sealed class MirCallEffects
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _childDestructors;
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _consoleWrites;
 	private readonly ImmutableDictionary<HirBodyRevision, HirBody> _sources;
+	private readonly IndependentMirLoweringCache _independentLowering;
+	private readonly Lazy<ILookup<TypeIdentity, HirBody>> _sourcesByCallable;
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _writes;
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _accesses;
 	private readonly ImmutableDictionary<TypeIdentity, MirResultWriteEffects> _results;
@@ -39,13 +41,16 @@ internal sealed class MirCallEffects
 		ImmutableDictionary<TypeIdentity, MirBody> consoleWrites, ImmutableDictionary<HirBodyRevision, HirBody> sources,
 		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes, ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> accesses,
 		ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results, ImmutableHashSet<TypeIdentity> nonRetaining,
-		ImmutableDictionary<TypeIdentity, MirBody> returnBodies, ImmutableDictionary<TypeIdentity, MirOriginFact> returnOrigins)
+		ImmutableDictionary<TypeIdentity, MirBody> returnBodies, ImmutableDictionary<TypeIdentity, MirOriginFact> returnOrigins,
+		IndependentMirLoweringCache independentLowering)
 	{
 		_candidates = candidates;
 		_nonRetaining = nonRetaining;
 		_childDestructors = childDestructors;
 		_consoleWrites = consoleWrites;
 		_sources = sources;
+		_independentLowering = independentLowering;
+		_sourcesByCallable = new Lazy<ILookup<TypeIdentity, HirBody>>(() => sources.Values.ToLookup(source => source.Signature.Callable));
 		_writes = writes;
 		_accesses = accesses;
 		_results = results;
@@ -111,7 +116,7 @@ internal sealed class MirCallEffects
 				// strict backing verification. This does not extend the closed
 				// callee summary family or authorize effects at their call sites.
 				if (generated is not null || symbol.CallableKind == CallableKind.Associated
-					|| MirLowerer.Lower(input) is not MirLoweredBody lowered)
+					|| context.EffectCandidateLowering.Lower(input.Body) is not MirLoweredBody lowered)
 					continue;
 
 				var graph = lowered.Body;
@@ -320,7 +325,7 @@ internal sealed class MirCallEffects
 			return new MirCallEffects(candidates.ToImmutableDictionary(), childDestructors.ToImmutableDictionary(),
 				consoleWrites.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary(),
 				accesses.ToImmutableDictionary(), results.ToImmutable(), nonRetaining.ToImmutableHashSet(),
-				returnBodies, returnOrigins.ToImmutableDictionary());
+				returnBodies, returnOrigins.ToImmutableDictionary(), context.EffectCandidateLowering);
 		}
 	}
 
@@ -424,7 +429,7 @@ internal sealed class MirCallEffects
 	internal MirCallEffects ForBackingInferenceCaller(HirBody caller)
 	{
 		return new MirCallEffects(_candidates, _childDestructors, _consoleWrites, _sources.SetItem(caller.Revision, caller),
-			_writes, _accesses, _results, _nonRetaining, _returnBodies, _returnOrigins);
+			_writes, _accesses, _results, _nonRetaining, _returnBodies, _returnOrigins, _independentLowering);
 	}
 
 	/// <summary>
@@ -1075,13 +1080,12 @@ internal sealed class MirCallEffects
 			|| !actual.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
 			return false;
 
-		var definitions = _sources.Values.Where(source => Equals(source.DestructorOwner, type)
-			&& source.Signature.Callable.Equals(callable)).Take(2).ToArray();
+		var definitions = _sourcesByCallable.Value[callable].Where(source => Equals(source.DestructorOwner, type)).Take(2).ToArray();
 		if (definitions.Length != 1
 			|| definitions[0].StorageShapes.GetValueOrDefault(type) is not HirStructShape expected
 			|| !Equals(actual.Destructor, expected.Destructor) || actual.IsSequentialLayout != expected.IsSequentialLayout
 			|| !actual.Fields.SequenceEqual(expected.Fields)
-			|| MirLowerer.Lower(new HirConcreteBody(definitions[0])) is not MirLoweredBody lowered
+			|| _independentLowering.Lower(definitions[0]) is not MirLoweredBody lowered
 			|| !HasScalarDestructorShape(lowered.Body, type))
 			return false;
 
@@ -1136,7 +1140,7 @@ internal sealed class MirCallEffects
 				continue;
 
 			if (!active.Add(identity)
-				|| MirLowerer.Lower(new HirConcreteBody(source)) is not MirLoweredBody lowered
+				|| _independentLowering.Lower(source) is not MirLoweredBody lowered
 				|| !TryCollectFreshFactoryCalls(lowered.Body, request.Call.Type, out var dependencies))
 				return false;
 
@@ -1163,7 +1167,7 @@ internal sealed class MirCallEffects
 			|| !call.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type)))
 			return null;
 
-		var sources = _sources.Values.Where(source => source.Signature.Callable.Equals(call.Selection.Signature.Callable)).Take(2).ToArray();
+		var sources = _sourcesByCallable.Value[call.Selection.Signature.Callable].Take(2).ToArray();
 		if (sources.Length != 1 || sources[0] is not { Receiver: null, DestructorOwner: null, ConstructorOwner: null } source
 			|| source.AllowsUnsafe || source.NativeExport is not null || source.LambdaOrigin is not null || source.ForwardingThunk is not null
 			|| !source.Signature.ReturnType.Equals(call.Type) || !Equals(source.Signature.ReturnArrayState, call.Selection.Signature.ReturnArrayState)
@@ -1595,7 +1599,7 @@ internal sealed class MirCallEffects
 	/// </summary>
 	private bool HasLocalOpaqueTarget(HirSignature signature, bool hasReceiver, HirReceiver? receiver = null)
 	{
-		var targets = _sources.Values.Where(source => source.Signature.Callable.Equals(signature.Callable)).Take(2).ToArray();
+		var targets = _sourcesByCallable.Value[signature.Callable].Take(2).ToArray();
 		if (targets.Length != 1 || targets[0] is not { AllowsUnsafe: false, NativeExport: null } target
 			|| target.Receiver.HasValue != hasReceiver || target.DestructorOwner is not null || target.ConstructorOwner is not null
 			|| target.Operations.OfType<HirBlock>().Any(block => block.IsUnsafe)

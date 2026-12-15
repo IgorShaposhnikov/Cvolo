@@ -64,6 +64,12 @@ public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyBindingObservation> _bodyBindingObservations = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Shares effect-independent lowering only within this binding universe.
+	/// Replacing a HIR object necessarily creates a distinct cache entry.
+	/// </summary>
+	internal IndependentMirLoweringCache EffectCandidateLowering { get; } = new();
 	// Unpublished inputs are retained only for rechecking the bounded
 	// release-only adapter, never for ordinary HIR or effect publication.
 	private readonly Dictionary<FunctionDeclarationSyntax, ScalarHirBuilder.Publication> _privateReleaseInputs = new(ReferenceEqualityComparer.Instance);

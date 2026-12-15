@@ -33,7 +33,6 @@ internal static class SdkLibraryResolver
 		public List<string> Usings = [];
 		public List<string> ReExports = [];
 		public Dictionary<string, string> Aliases = new(StringComparer.Ordinal);
-		public List<string> ReferencedNamespaces = [];
 	}
 
 	public static SdkResolution Resolve(
@@ -100,16 +99,6 @@ internal static class SdkLibraryResolver
 		}
 
 		var catalogNamespaces = new HashSet<string>(catalog.Keys, StringComparer.Ordinal);
-		foreach (var entry in entries)
-		{
-			if (entry.Unit is null)
-			{
-				continue;
-			}
-
-			entry.ReferencedNamespaces.AddRange(ReferencedCandidates(entry.Unit, entry.Usings, entry.Aliases, catalogNamespaces));
-		}
-
 		var required = new HashSet<string>(StringComparer.Ordinal);
 		void Require(string namespaceName)
 		{
@@ -159,10 +148,16 @@ internal static class SdkLibraryResolver
 				Enqueue(aliasTarget);
 			}
 
-			foreach (var referenced in entry.ReferencedNamespaces)
+			// Only selected modules contribute references to the transitive
+			// closure. Namespace discovery and mismatch diagnostics still
+			// inspect every SDK file before selection.
+			if (entry.Unit is not null)
 			{
-				Require(referenced);
-				Enqueue(referenced);
+				foreach (var referenced in ReferencedCandidates(entry.Unit, entry.Usings, entry.Aliases, catalogNamespaces))
+				{
+					Require(referenced);
+					Enqueue(referenced);
+				}
 			}
 		}
 
