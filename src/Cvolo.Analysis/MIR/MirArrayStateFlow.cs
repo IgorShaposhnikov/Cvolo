@@ -11,7 +11,7 @@ namespace Cvolo.Analysis.MIR;
 /// joins retain only common facts. Unknown facts are not liveness proofs.
 /// This is not the final effect, borrow or runtime state analysis.
 /// </summary>
-internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes, bool elaborated = false)
+internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes, bool elaborated = false, MirCallEffects? effects = null)
 {
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableArray<MirDropStep>> _recipes =
 		elaborated ? body.DropRecipes : MirDropRecipes.Create(body);
@@ -173,7 +173,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 		internal bool Equivalent(Snapshot other)
 		{
-			return SameFacts(Locals, other.Locals) && SameFacts(Values, other.Values)
+			return SameLocalFacts(Locals, other.Locals) && SameFacts(Values, other.Values)
 				&& SameFacts(PendingCaptures, other.PendingCaptures) && Exposed.SetEquals(other.Exposed)
 				&& SameFacts(Suspended, other.Suspended) && Origins.Equivalent(other.Origins);
 		}
@@ -193,6 +193,17 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			}
 
 			return result.ToImmutable();
+		}
+
+		/// <summary>
+		/// Absent local facts denote Unknown, just like an explicit
+		/// invalidated mask. Pending captures and suspended values retain
+		/// their distinct presence semantics in the other comparisons.
+		/// </summary>
+		private static bool SameLocalFacts(ImmutableDictionary<HirLocalId, Mask> left, ImmutableDictionary<HirLocalId, Mask> right)
+		{
+			return left.Keys.Union(right.Keys).All(key =>
+				left.GetValueOrDefault(key, Mask.Unknown).Equivalent(right.GetValueOrDefault(key, Mask.Unknown)));
 		}
 
 		private static bool SameFacts<TKey>(ImmutableDictionary<TKey, Mask> left, ImmutableDictionary<TKey, Mask> right) where TKey : notnull
@@ -535,26 +546,49 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 		}
 
-		// A selected mutable receiver is an address operand, not
-		// necessarily an explicit MirBorrow. Its reachable storage must
-		// participate in the unknown callee effect.
-		if (MutableReceiver(instruction) is { } receiver)
+		var writes = instruction is MirInvoke selectedCall ? effects?.WrittenParameters(body, selectedCall) : null;
+		// An opaque mutable receiver may retain its address. A verified
+		// closed call instead invalidates only its summarized targets.
+		if (writes is null && MutableReceiver(instruction) is { } receiver)
 		{
 			ExposeOrigins(receiver);
 			origins = origins.Expose(body, receiver);
 		}
 
-		if (MayInvokeEffect(block, ordinal))
+		if (MayInvokeEffect(block, ordinal, origins))
 		{
-			var targets = instruction switch
+			if (instruction is MirInvoke invocation && writes is not null)
 			{
-				MirStore store => state.Origins.PossibleTargets(body, store.Place, exposed),
-				MirInstallReplacement install => state.Origins.PossibleTargets(body, install.Destination, exposed),
-				_ => exposed
-			};
-			locals = InvalidateExposed(locals, targets);
-			if (instruction is not (MirStore or MirInstallReplacement))
-				origins = origins.InvalidateExposedStorage();
+				var targets = CallTargets(invocation, writes, origins, exposed);
+				locals = InvalidateExposed(locals, targets);
+				if (effects?.ResultWrites(body, invocation) is { } outcomes)
+				{
+					// A possible old dependency survives if either
+					// ordinary outcome preserves it. The joined result
+					// must not erase that may fact before discrimination.
+					var ok = CallTargets(invocation, outcomes.Ok, origins, exposed);
+					var err = CallTargets(invocation, outcomes.Err, origins, exposed);
+					var other = targets.Except(ok.Union(err));
+					origins = origins.InvalidateStorage(other);
+					origins = origins.InvalidateStorage(ok).Join(origins.InvalidateStorage(err));
+				}
+				else
+				{
+					origins = origins.InvalidateStorage(targets);
+				}
+			}
+			else
+			{
+				var targets = instruction switch
+				{
+					MirStore store => state.Origins.PossibleTargets(body, store.Place, exposed),
+					MirInstallReplacement install => state.Origins.PossibleTargets(body, install.Destination, exposed),
+					_ => exposed
+				};
+				locals = InvalidateExposed(locals, targets);
+				if (instruction is not (MirStore or MirInstallReplacement))
+					origins = origins.InvalidateExposedStorage();
+			}
 		}
 
 		foreach (var operand in consumed)
@@ -599,8 +633,29 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	/// A direct constant-index liveness query refines its selected slot.
 	/// A false result for an invalid index establishes no vacant slot.
 	/// </summary>
-	internal Snapshot Refine(MirTerminator terminator, MirEdge edge, Snapshot state)
+	internal Snapshot Refine(MirTerminator terminator, MirEdge edge, Snapshot state, Snapshot? beforeLast = null)
 	{
+		// An immediate discriminator has no intervening operation that
+		// could invalidate the pre-call facts. Never use an older
+		// invocation, transported tag or modified descriptor to restore
+		// facts after additional operations.
+		if (beforeLast is not null && terminator is MirResultBranch result
+			&& body.Blocks[result.Result.Block.Ordinal] is { } block
+			&& ReferenceEquals(block.Terminator, terminator)
+			&& result.Result.Ordinal == block.Instructions.Length - 1
+			&& Instruction(result.Result) is MirInvoke call
+			&& effects?.ResultWrites(body, call) is { } outcomes && outcomes.Type.Equals(call.Type)
+			&& result.Ok.Target != result.Err.Target && (edge == result.Ok || edge == result.Err))
+		{
+			var writes = edge == result.Ok ? outcomes.Ok : outcomes.Err;
+			var targets = CallTargets(call, writes, beforeLast.Origins, beforeLast.Exposed);
+			return state with
+			{
+				Locals = InvalidateExposed(beforeLast.Locals, targets),
+				Origins = state.Origins with { Locals = beforeLast.Origins.Locals.RemoveRange(targets) }
+			};
+		}
+
 		if (terminator is not MirBranch branch || Instruction(branch.Condition) is not MirIsLive query
 			|| Instruction(query.Index) is not MirIntegerConstant index || index.Value >= (ulong)query.Extent
 			|| Instruction(query.Array) is not MirLocalAddress array || branch.WhenTrue.Target == branch.WhenFalse.Target)
@@ -612,6 +667,28 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 		var availability = edge == branch.WhenTrue ? Availability.Live : Availability.Unavailable;
 		return state with { Locals = state.Locals.SetItem(array.Local, mask.Set((int)index.Value, availability)) };
+	}
+
+	/// <summary>
+	/// Substitutes the same actual evaluated operands for joined and
+	/// outcome-specific effects. Partial origins retain the conservative
+	/// set of exposed alternatives.
+	/// </summary>
+	private ImmutableHashSet<HirLocalId> CallTargets(MirInvoke call, ImmutableHashSet<int> writes,
+		MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> exposed)
+	{
+		var possible = exposed.Union(origins.ExposedStorage);
+		var targets = ImmutableHashSet<HirLocalId>.Empty;
+		foreach (var parameter in writes)
+		{
+			var receiverCount = call.Selection.ReceiverParameterCount;
+			var roots = parameter < receiverCount && call.Receiver is { } receiver
+				? origins.PossibleTargets(body, receiver, possible)
+				: origins.PossibleValueTargets(call.Arguments[parameter - receiverCount], possible);
+			targets = targets.Union(roots);
+		}
+
+		return targets;
 	}
 
 	/// <summary>
@@ -691,7 +768,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	/// the same transfer. Final validation consumes the actual bound drop
 	/// steps rather than relying on the pre-elaboration analysis result.
 	/// </summary>
-	private bool MayInvokeEffect(MirBlock block, int ordinal)
+	private bool MayInvokeEffect(MirBlock block, int ordinal, MirReferenceOrigins origins)
 	{
 		return block.Instructions[ordinal] switch
 		{
@@ -704,7 +781,9 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			// verified memory-independent contract. An ordinary callable
 			// with the same spelling is still an opaque effect.
 			MirIntrinsic intrinsic => intrinsic.Selection.Intrinsic is not { } selected || !selected.Matches(intrinsic.Selection),
-			MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke or MirIteratorInvoke
+			MirInvoke call => effects?.PreservesLocalFacts(body, call) != true,
+			MirDelegateInvoke callback => effects?.PreservesLocalFacts(body, callback, origins) != true,
+			MirNativeInvoke or MirOptionalInvoke or MirIteratorInvoke
 				or MirConstruct or MirConstructInto or MirInlineAsm or MirFormatPart => true,
 			MirStore store => IsIndirect(store.Place),
 			MirInstallReplacement install => IsIndirect(install.Destination),
@@ -771,15 +850,31 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	/// </summary>
 	private bool MayDestroy(TypeIdentity type)
 	{
-		return _recipes.TryGetValue(type, out var steps) && steps.Any(step => step.Kind == MirDropStepKind.InvokeDestructor);
+		return _recipes.TryGetValue(type, out var steps) && steps.Any(HasExternalCleanupEffect);
 	}
 
 	/// <summary>
 	/// Reads actual elaborated call and backing-release operations.
 	/// </summary>
-	private static bool HasCleanupEffect(ImmutableArray<MirBoundCleanupStep> operations)
+	private bool HasCleanupEffect(ImmutableArray<MirBoundCleanupStep> operations)
 	{
-		return !operations.IsDefault && operations.Any(operation => operation?.Step?.Kind is MirDropStepKind.InvokeDestructor or MirDropStepKind.ReleaseBacking);
+		return !operations.IsDefault && operations.Any(operation => operation?.Step is { } step && HasExternalCleanupEffect(step));
+	}
+
+	/// <summary>
+	/// Backing release and unresolved child authority remain barriers.
+	/// A proved receiver-local destructor changes no unrelated owner
+	/// fact, but its enclosing guard, destruction and discharge still
+	/// execute exactly as before.
+	/// </summary>
+	private bool HasExternalCleanupEffect(MirDropStep step)
+	{
+		return step.Kind switch
+		{
+			MirDropStepKind.ReleaseBacking or MirDropStepKind.RequiresChildAuthority => true,
+			MirDropStepKind.InvokeDestructor => effects?.DestructorPreservesExternalFacts(body, step) != true,
+			_ => false
+		};
 	}
 
 	/// <summary>

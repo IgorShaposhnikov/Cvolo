@@ -334,7 +334,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 				bindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
 				_codegen.CurrentUnit = originalUnit;
 
-				_functions.EmitBody(instDecl, instDecl.Name);
+				_functions.EmitBody(instDecl, instDecl.Name, symbol);
 			}
 		}
 

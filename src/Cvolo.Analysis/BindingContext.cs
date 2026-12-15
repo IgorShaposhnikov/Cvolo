@@ -1011,6 +1011,18 @@ public sealed partial class BindingContext
 	public HashSet<CompilationUnitSyntax> PackageTemplateUnits { get; } = [];
 
 	/// <summary>
+	/// Local effect evidence requires the implementation to be compiled
+	/// here. An imported API, even if it retains source-shaped metadata
+	/// or a verified archive fingerprint, is not an executable local body.
+	/// Match source contexts as well as AST identities across rewriting.
+	/// </summary>
+	internal bool HasLocalEffectImplementation(CompilationUnitSyntax? unit)
+	{
+		return unit is not null && !ExternalPackageUnits.Contains(unit)
+			&& !ExternalPackageUnits.Any(external => ReferenceEquals(external.Context, unit.Context));
+	}
+
+	/// <summary>
 	/// Producer-emitted type-level defaultability certificates for imported types, keyed by
 	/// the type's mangled name. Absent entries mean "no proof" and force the consumer to fail closed
 	/// (<c>Unverified</c>) rather than assuming an imported aggregate is defaultable.

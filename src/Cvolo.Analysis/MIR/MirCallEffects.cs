@@ -1,0 +1,748 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.Dataflow;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
+
+namespace Cvolo.Analysis.MIR;
+
+/// <summary>
+/// Revision-local may-write evidence for closed source bodies. The
+/// supported subset has private scalar locals, stable borrowed parameter
+/// slots, direct selected calls and locally proved callback targets.
+/// Writes are summarized by the source
+/// parameter ordinal, not linkage name or physical address. This is
+/// not a termination, escape, general purity or artifact-trust proof.
+/// </summary>
+internal sealed class MirCallEffects
+{
+	private const int ReadOnlyCapture = -2;
+
+	private readonly ImmutableDictionary<TypeIdentity, MirBody> _candidates;
+	private readonly ImmutableDictionary<HirBodyRevision, HirBody> _sources;
+	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _writes;
+	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _accesses;
+	private readonly ImmutableDictionary<TypeIdentity, MirResultWriteEffects> _results;
+
+	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableDictionary<HirBodyRevision, HirBody> sources,
+		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes, ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> accesses,
+		ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results)
+	{
+		_candidates = candidates;
+		_sources = sources;
+		_writes = writes;
+		_accesses = accesses;
+		_results = results;
+	}
+
+	/// <summary>
+	/// Builds evidence only from actual published source bodies in the
+	/// completed binding universe. Missing or ambiguous targets stay
+	/// opaque. Each candidate is lowered and independently verified
+	/// without any inferred call effect assumptions.
+	/// </summary>
+	internal static MirCallEffects Analyze(BindingContext context, IEnumerable<FunctionDeclarationSyntax>? declarations = null)
+	{
+		var candidates = new Dictionary<TypeIdentity, MirBody>();
+		var ambiguous = new HashSet<TypeIdentity>();
+		var sources = ImmutableDictionary.CreateBuilder<HirBodyRevision, HirBody>();
+		if (!context.Diagnostics.HasErrors)
+		{
+			var publications = declarations is null
+				? context.GetPublishedFunctionDeclarations().Cast<SyntaxNode>().Concat(context.GetPublishedDestructorDeclarations())
+				: declarations.Cast<SyntaxNode>();
+			foreach (var declaration in publications.Distinct())
+			{
+				var symbol = declaration switch
+				{
+					FunctionDeclarationSyntax function => context.DeclaredFunctionSymbols.GetValueOrDefault(function) ?? context.FindDeclaredExtensionSymbol(function),
+					DestructorDeclarationSyntax destructor => context.FindDeclaredDestructor(destructor),
+					_ => null
+				};
+				if (symbol is null || symbol.IsExtern || symbol.IsNativeAbi || symbol.IsExported
+					|| declaration is FunctionDeclarationSyntax && symbol.CallableKind is not (CallableKind.Free or CallableKind.InstanceExtension)
+					|| !context.HasLocalEffectImplementation(symbol.DeclaringUnit)
+					|| context.GetHirBodyResult(declaration) is not HirConcreteBody input)
+					continue;
+
+				sources[input.Body.Revision] = input.Body;
+				if (MirLowerer.Lower(input) is not MirLoweredBody lowered || !IsCandidate(lowered.Body))
+					continue;
+
+				var graph = lowered.Body;
+				if (!candidates.TryAdd(graph.Signature.Callable, graph))
+					ambiguous.Add(graph.Signature.Callable);
+			}
+		}
+
+		foreach (var identity in ambiguous)
+		{
+			candidates.Remove(identity);
+		}
+
+		// Greatest closed subset of the locally verified candidates.
+		// Recursive SCCs are permitted: any normally returning execution
+		// uses only private storage or the admitted parameter accesses. An opaque dependency removes
+		// every transitive caller, without an arbitrary iteration limit.
+		bool changed;
+		do
+		{
+			changed = false;
+			foreach (var (identity, graph) in candidates.ToArray())
+			{
+				if (graph.Blocks.SelectMany(block => block.Instructions).All(instruction => instruction switch
+				{
+					MirInvoke call => Matches(candidates, call),
+					MirDelegateInvoke callback => MatchesClosedFunctionCallback(candidates, graph, callback),
+					_ => true
+				}))
+					continue;
+
+				candidates.Remove(identity);
+				changed = true;
+			}
+		}
+		while (changed);
+
+		// Compose both may-write and may-access evidence through the same
+		// closed dependency graph. The latter includes reads and must not
+		// be replaced by the former at a definition-level alias consumer.
+		var writes = candidates.ToDictionary(pair => pair.Key, pair => DirectWrites(pair.Value));
+		var accesses = candidates.ToDictionary(pair => pair.Key, pair => DirectAccesses(pair.Value, writes[pair.Key]));
+		do
+		{
+			changed = false;
+			foreach (var (identity, graph) in candidates)
+			{
+				var nextWrites = writes[identity];
+				var nextAccesses = accesses[identity];
+				foreach (var call in graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()))
+				{
+					var target = call.Selection.Signature.Callable;
+					nextWrites = IncludeParameterEffects(graph, call, nextWrites, writes[target]);
+					nextAccesses = IncludeParameterEffects(graph, call, nextAccesses, accesses[target]);
+				}
+
+				if (!nextWrites.SetEquals(writes[identity]) || !nextAccesses.SetEquals(accesses[identity]))
+				{
+					writes[identity] = nextWrites;
+					accesses[identity] = nextAccesses;
+					changed = true;
+				}
+			}
+		}
+		while (changed);
+
+		var results = ImmutableDictionary.CreateBuilder<TypeIdentity, MirResultWriteEffects>();
+		foreach (var (identity, graph) in candidates)
+		{
+			if (ComputeResultWrites(graph, writes) is { } result)
+				results.Add(identity, result);
+		}
+
+		return new MirCallEffects(candidates.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary(),
+			accesses.ToImmutableDictionary(), results.ToImmutable());
+	}
+
+	/// <summary>
+	/// Composes an admitted callee's parameter-relative effects over the
+	/// caller's actual evaluated references. Private storage has no caller
+	/// parameter ordinal; an unclassified target is excluded by admission.
+	/// </summary>
+	private static ImmutableHashSet<int> IncludeParameterEffects(MirBody body, MirInvoke call, ImmutableHashSet<int> current, ImmutableHashSet<int> effects)
+	{
+		foreach (var ordinal in effects)
+		{
+			var target = ParameterTarget(body, call, ordinal);
+			if (target is >= 0)
+				current = current.Add(target.Value);
+		}
+
+		return current;
+	}
+
+	/// <summary>
+	/// Records external payload reads in addition to writes. Reading a
+	/// compiler-private reference descriptor does not access its referent.
+	/// </summary>
+	private static ImmutableHashSet<int> DirectAccesses(MirBody body, ImmutableHashSet<int> writes)
+	{
+		var accesses = writes;
+		foreach (var read in body.Blocks.SelectMany(block => block.Instructions.OfType<MirRead>()))
+		{
+			if (!ScalarPrimitiveFacts.IsScalar(read.Type))
+				continue;
+
+			var parameter = PlaceTarget(body, read.Place);
+			if (parameter is >= 0)
+				accesses = accesses.Add(parameter.Value);
+		}
+
+		return accesses;
+	}
+
+	/// <summary>
+	/// Evidence belongs to the exact immutable checked publication, not
+	/// a reconstructed body with the same signature or revision label.
+	/// </summary>
+	internal bool AppliesTo(HirBody body)
+	{
+		return ReferenceEquals(_sources.GetValueOrDefault(body.Revision), body);
+	}
+
+	/// <summary>
+	/// Independent definition-level alias proof over the actual closed
+	/// implementation and its dependencies. All external memory accesses
+	/// must be based on the same original mutable reference parameter,
+	/// with at least one possible write. Missing callees remain opaque.
+	/// </summary>
+	internal int? ProveDefinitionNoAlias(HirBody body)
+	{
+		var identity = body.Signature.Callable;
+		if (!AppliesTo(body) || !_candidates.TryGetValue(identity, out var graph) || !ReferenceEquals(graph.SourceRevision, body.Revision)
+			|| graph.Receiver is not null || graph.DestructorOwner is not null
+			|| !graph.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+			|| _writes[identity].Count != 1)
+			return null;
+
+		var parameter = _writes[identity].Single();
+		if (!_accesses[identity].SetEquals(_writes[identity])
+			|| graph.Signature.Parameters[parameter].PassingMode != HirPassingMode.MutableReference)
+			return null;
+
+		// The independent graph already passed symbolic verification
+		// and elaboration without inferred effects. Recheck the actual
+		// final graph under the evidence consumed by this ABI decision.
+		return MirStructuralVerifier.IsValid(graph, this) ? parameter : null;
+	}
+
+	/// <summary>
+	/// Evidence applies only to a caller from the analyzed source
+	/// publication and to the exact selected callable and signature.
+	/// A spelling, scalar argument list or native ABI is not evidence.
+	/// </summary>
+	internal bool PreservesLocalFacts(MirBody caller, MirInvoke call)
+	{
+		return WrittenParameters(caller, call) is { IsEmpty: true };
+	}
+
+	/// <summary>
+	/// A known safe callback preserves caller storage only with an exact
+	/// formation, an unexposed descriptor slot and verified body evidence.
+	/// A nominal delegate signature alone establishes no effect guarantee.
+	/// </summary>
+	internal bool PreservesLocalFacts(MirBody caller, MirDelegateInvoke callback, MirReferenceOrigins origins)
+	{
+		if (!_sources.ContainsKey(caller.SourceRevision)
+			|| ResolveCallback(caller, callback) is not { } resolved || origins.ExposedStorage.Contains(resolved.Slot))
+			return false;
+
+		if (resolved.Formation is MirLambda lambda)
+		{
+			var implementation = lambda.Implementation;
+			return implementation.LambdaOrigin == lambda.Origin
+				&& MirStructuralVerifier.IsValid(implementation)
+				&& MatchesCaptureContext(caller, callback, lambda, origins)
+				&& IsCandidate(implementation, allowLambda: true)
+				&& DirectWrites(implementation).IsEmpty
+				&& implementation.Blocks.SelectMany(block => block.Instructions).All(instruction => instruction switch
+				{
+					MirInvoke call => Matches(_candidates, call)
+						&& _writes[call.Selection.Signature.Callable].All(ordinal => ParameterTarget(implementation, call, ordinal) == -1),
+					MirDelegateInvoke => false,
+					_ => true
+				});
+		}
+
+		return ForwardedCall(resolved.Formation) is { } target && Matches(_candidates, target)
+			&& _writes[target.Selection.Signature.Callable].IsEmpty;
+	}
+
+	/// <summary>
+	/// Checks the actual captured scalar snapshots and read-only loans.
+	/// The evaluated callable must retain exactly the expected live local
+	/// roots for reference captures. No mutable capture or opaque alias
+	/// acquires a preserving summary from the nominal delegate signature.
+	/// </summary>
+	private static bool MatchesCaptureContext(MirBody caller, MirDelegateInvoke callback, MirLambda lambda, MirReferenceOrigins origins)
+	{
+		var slots = lambda.Implementation.CaptureSlots;
+		if (lambda.Captures.IsDefault || slots.Length != lambda.Captures.Length)
+			return false;
+
+		var roots = ImmutableHashSet.CreateBuilder<HirLocalId>();
+		for (var index = 0; index < slots.Length; index++)
+		{
+			var slot = slots[index];
+			var capture = Instruction(caller, lambda.Captures[index]);
+			if (!ScalarPrimitiveFacts.IsScalar(slot.Type))
+				return false;
+
+			if (slot.Mode == LambdaCaptureMode.Ref)
+			{
+				if (capture is not MirBorrow { IsMutable: false } borrow || !borrow.Type.MatchesReference(slot.Type, false)
+					|| MirDirectPlace.Resolve(caller, borrow.Place) is not { Projections.IsEmpty: true } direct
+					|| !direct.RootType.Equals(slot.Type))
+					return false;
+
+				roots.Add(direct.Local);
+			}
+			else if (slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move)
+				|| capture is not MirRead read || !read.Type.Equals(slot.Type)
+				|| Instruction(caller, read.Place) is not MirLocalAddress)
+			{
+				return false;
+			}
+		}
+
+		if (roots.Count == 0)
+			return true;
+
+		return origins.Values.TryGetValue(callback.Callable, out var fact)
+			&& fact.IsComplete && !fact.MayBeExpired && fact.Roots.SetEquals(roots);
+	}
+
+	/// <summary>
+	/// Resolves the actual evaluated delegate from a same-block immutable
+	/// local initialization. Parameters, globals, mutable slots, copied
+	/// handles and joined definitions deliberately remain unknown.
+	/// The caller's flow must additionally exclude descriptor exposure.
+	/// </summary>
+	private static (HirLocalId Slot, MirValueInstruction Formation)? ResolveCallback(MirBody body, MirDelegateInvoke callback)
+	{
+		if (body.AllowsUnsafe || body.Scopes.Any(scope => scope.IsUnsafe)
+			|| callback.NativeAbi is not null || callback.Selection.IsNative || !callback.Selection.IsDelegate
+			|| callback.Selection.DelegateGlobal is not null
+			|| body.StorageShapes.GetValueOrDefault(callback.Selection.Signature.Callable) is not HirDelegateShape { NativeAbi: null } shape
+			|| !MirTypeContracts.MatchesDelegateSignature(shape, callback.Selection.Signature)
+			|| Instruction(body, callback.Callable) is not MirRead read
+			|| read.Place.Block != callback.Callable.Block || Instruction(body, read.Place) is not MirLocalAddress address
+			|| !read.Type.Equals(shape.Type) || !address.Type.Equals(shape.Type)
+			|| body.Locals[address.Local.Ordinal] is not { IsParameter: false, IsMutable: false, IsHeapAllocated: false })
+			return null;
+
+		var instructions = body.Blocks[callback.Callable.Block.Ordinal].Instructions;
+		if (instructions.IndexOf(callback) <= callback.Callable.Ordinal)
+			return null;
+
+		// A same-block storage activation followed by initialization
+		// establishes this instance even when the block executes in a loop.
+		for (var index = read.Place.Ordinal - 1; index >= 0; index--)
+		{
+			if (instructions[index] is MirStorageBegin begin && begin.Local == address.Local)
+				return null;
+
+			if (instructions[index] is not MirInitialize initialize || initialize.Local != address.Local)
+				continue;
+
+			if (initialize.Value.Block != callback.Callable.Block || initialize.Value.Ordinal >= index
+				|| Instruction(body, initialize.Value) is not MirValueInstruction formation || !formation.Type.Equals(shape.Type)
+				|| !instructions.Take(initialize.Value.Ordinal).OfType<MirStorageBegin>().Any(storage => storage.Local == address.Local))
+				return null;
+
+			return formation switch
+			{
+				MirFunctionDelegate function when MirTypeContracts.MatchesDelegateSignature(shape, function.Target) => (address.Local, formation),
+				MirBoundMethodDelegate method when !method.Target.Parameters.IsEmpty
+					&& method.Target.Parameters[0].PassingMode == HirPassingMode.ReadOnlyReference
+					&& MirTypeContracts.MatchesDelegateSignature(shape, method.Target with { Parameters = method.Target.Parameters.RemoveAt(0) }) => (address.Local, formation),
+				MirLambda lambda when MirTypeContracts.MatchesDelegateSignature(shape, lambda.Implementation.Signature) => (address.Local, formation),
+				_ => null
+			};
+		}
+
+		return null;
+	}
+
+	/// <summary>
+	/// Consumes the verified forwarding body rather than equating a nominal
+	/// delegate type with a concrete function. The receiver, if any, belongs
+	/// to the captured context, not the delegate's declared argument vector.
+	/// </summary>
+	private static MirInvoke? ForwardedCall(MirValueInstruction formation)
+	{
+		var thunk = formation switch
+		{
+			MirFunctionDelegate function => function.Thunk,
+			MirBoundMethodDelegate method => method.Thunk,
+			_ => null
+		};
+		var signature = formation switch
+		{
+			MirFunctionDelegate function => function.Target,
+			MirBoundMethodDelegate method => method.Target,
+			_ => null
+		};
+		if (thunk is null || signature is null || thunk.ForwardingThunk is not { } forwarding
+			|| !forwarding.DelegateType.Equals(formation.Type) || !forwarding.Target.Callable.Equals(signature.Callable)
+			|| !forwarding.Target.ReturnType.Equals(signature.ReturnType) || !forwarding.Target.Parameters.SequenceEqual(signature.Parameters)
+			|| forwarding.ContextReceiver.HasValue != (formation is MirBoundMethodDelegate)
+			|| !MirStructuralVerifier.IsValid(thunk))
+			return null;
+
+		return thunk.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).Single();
+	}
+
+	/// <summary>
+	/// The closed scalar source family admits local free-function
+	/// callbacks transitively. Its operation whitelist prevents exposing
+	/// the delegate slot, and value-only scalar signatures cannot map
+	/// writes to a caller parameter. Other contexts use the flow proof.
+	/// </summary>
+	private static bool MatchesClosedFunctionCallback(IReadOnlyDictionary<TypeIdentity, MirBody> candidates, MirBody body, MirDelegateInvoke callback)
+	{
+		return ResolveCallback(body, callback) is { Formation: MirFunctionDelegate function }
+			&& function.Target.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			&& ForwardedCall(function) is { Receiver: null } call && Matches(candidates, call);
+	}
+
+	/// <summary>
+	/// Null is an opaque call; an empty set preserves caller storage.
+	/// A nonempty set permits targeted invalidation of evaluated arguments.
+	/// </summary>
+	internal ImmutableHashSet<int>? WrittenParameters(MirBody caller, MirInvoke call)
+	{
+		return _sources.ContainsKey(caller.SourceRevision) && Matches(_candidates, call)
+			? _writes[call.Selection.Signature.Callable] : null;
+	}
+
+	/// <summary>
+	/// Returns precise ordinary outcome alternatives only when both
+	/// canonical Result variants have independently verified coverage.
+	/// The ordinary may-write summary still includes all reachable effects,
+	/// including paths that trap or never return.
+	/// </summary>
+	internal MirResultWriteEffects? ResultWrites(MirBody caller, MirInvoke call)
+	{
+		return WrittenParameters(caller, call) is not null
+			? _results.GetValueOrDefault(call.Selection.Signature.Callable) : null;
+	}
+
+	private static MirResultWriteEffects? ComputeResultWrites(MirBody body, IReadOnlyDictionary<TypeIdentity, ImmutableHashSet<int>> writes)
+	{
+		if (body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not HirResultShape result)
+			return null;
+
+		var worklist = new FlowWorklist<MirBlockId, ImmutableHashSet<int>>((previous, next) =>
+		{
+			var joined = previous.Union(next);
+			return previous.SetEquals(joined) ? previous : joined;
+		});
+		worklist.TryPropagate(body.Entry, ImmutableHashSet<int>.Empty);
+		var ok = ImmutableHashSet<int>.Empty;
+		var err = ImmutableHashSet<int>.Empty;
+		var sawOk = false;
+		var sawErr = false;
+		while (worklist.TryDequeue(out var id))
+		{
+			var block = body.Blocks[id.Ordinal];
+			var reachableWrites = worklist.States[id];
+			foreach (var instruction in block.Instructions)
+			{
+				switch (instruction)
+				{
+					case MirStore store when PlaceTarget(body, store.Place) is { } parameter && parameter >= 0:
+						reachableWrites = reachableWrites.Add(parameter);
+						break;
+
+					case MirInvoke call:
+						foreach (var ordinal in writes[call.Selection.Signature.Callable])
+						{
+							var target = ParameterTarget(body, call, ordinal);
+							if (target is >= 0)
+								reachableWrites = reachableWrites.Add(target.Value);
+						}
+
+						break;
+				}
+			}
+
+			if (block.Terminator is MirReturn returned)
+			{
+				// Transported or merged result tags are not assumed to
+				// be known. Fall back to the joined summary for them.
+				if (returned.Value is not { } value || Instruction(body, value) is not MirResultValue formed
+					|| !formed.Type.Equals(result.Type))
+					return null;
+
+				if (formed.VariantOrdinal == result.Ok.Ordinal)
+				{
+					sawOk = true;
+					ok = ok.Union(reachableWrites);
+				}
+				else if (formed.VariantOrdinal == result.Err.Ordinal)
+				{
+					sawErr = true;
+					err = err.Union(reachableWrites);
+				}
+				else
+				{
+					return null;
+				}
+			}
+
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				worklist.TryPropagate(edge.Target, reachableWrites);
+			}
+		}
+
+		return sawOk && sawErr ? new MirResultWriteEffects(result.Type, ok, err) : null;
+	}
+
+	/// <summary>
+	/// A verified scalar-field destructor may read or write only its
+	/// own receiver or private scalar storage. The surrounding cleanup
+	/// operation still discharges the actual owner; this proof concerns
+	/// additional effects on external storage, not drop authority.
+	/// </summary>
+	internal bool DestructorPreservesExternalFacts(MirBody caller, MirDropStep step)
+	{
+		if (!_sources.ContainsKey(caller.SourceRevision) || step.Kind != MirDropStepKind.InvokeDestructor
+			|| step.Callable is not { } callable || !_candidates.TryGetValue(callable, out var target)
+			|| !Equals(target.DestructorOwner, step.Type) || !HasScalarDestructorShape(target, step.Type)
+			|| caller.StorageShapes.GetValueOrDefault(step.Type) is not HirStructShape shape
+			|| !Equals(shape.Destructor, callable)
+			|| !shape.Fields.SequenceEqual(((HirStructShape)target.StorageShapes[step.Type]).Fields))
+			return false;
+
+		return _writes[callable].All(ordinal => ordinal == 0);
+	}
+
+	private static bool HasScalarDestructorShape(MirBody body, TypeIdentity type)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape structure
+			&& Equals(structure.Destructor, body.Signature.Callable)
+			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+	}
+
+	private static bool Matches(IReadOnlyDictionary<TypeIdentity, MirBody> candidates, MirInvoke call)
+	{
+		var selected = call.Selection;
+		if (selected.IsNative || selected.IsDelegate || selected.IsVariadic || selected.Intrinsic is not null
+			|| selected.Kind is not (CallableKind.Free or CallableKind.InstanceExtension)
+			|| !candidates.TryGetValue(selected.Signature.Callable, out var target) || target.DestructorOwner is not null)
+			return false;
+
+		var receiverCount = selected.ReceiverParameterCount;
+		if ((selected.Kind == CallableKind.InstanceExtension) != target.Receiver.HasValue
+			|| receiverCount != (target.Receiver.HasValue ? 1 : 0))
+			return false;
+
+		if (receiverCount == 1)
+		{
+			if (call.Receiver is null || selected.Receiver is not { } receiver || target.Signature.Parameters.IsEmpty)
+				return false;
+
+			var parameter = target.Signature.Parameters[0];
+			if (!parameter.Type.Equals(receiver.ParameterType) || parameter.PassingMode != receiver.PassingMode)
+				return false;
+		}
+		else if (call.Receiver is not null || selected.Receiver is not null)
+		{
+			return false;
+		}
+
+		var signature = selected.Signature;
+		return target.Signature.ReturnType.Equals(signature.ReturnType)
+			&& Equals(target.Signature.ReturnArrayState, signature.ReturnArrayState)
+			&& target.Signature.Parameters.Skip(receiverCount).SequenceEqual(signature.Parameters);
+	}
+
+	/// <summary>
+	/// Fails closed for every operation outside the proved scalar family.
+	/// Global storage, raw access, allocation, opaque callbacks,
+	/// formatting and foreign calls remain opaque. Stable reference
+	/// parameters may access scalar contents or scalar fields. A selected
+	/// destructor is admitted only for its scalar-field receiver.
+	/// </summary>
+	private static bool IsCandidate(MirBody body, bool allowLambda = false)
+	{
+		if (body.AllowsUnsafe || body.NativeExport is not null
+			|| body.ConstructorOwner is not null || body.LambdaOrigin is not null && !allowLambda
+			|| body.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type)
+				|| slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move or LambdaCaptureMode.Ref))
+			|| body.DestructorOwner is { } destructor && !HasScalarDestructorShape(body, destructor)
+			|| body.ForwardingThunk is not null || !body.CleanupActions.IsEmpty || !body.ExitCleanup.IsEmpty
+			|| body.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
+			|| body.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type)
+				&& !(local.IsParameter && local.Id.Ordinal < body.Signature.Parameters.Length
+					&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
+				&& !IsPrivateDelegate(body, local))
+			|| !SupportsReturn(body, body.Signature.ReturnType)
+			|| body.Signature.Parameters.Any(parameter => !IsSupportedParameter(body, parameter)))
+			return false;
+
+		foreach (var block in body.Blocks)
+		{
+			if (block.Terminator is not (MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirReturn or MirTrap))
+				return false;
+
+			foreach (var instruction in block.Instructions)
+			{
+				if (!IsLocalOperation(body, instruction))
+					return false;
+			}
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Result outcome proofs currently cover only non-owning scalar or
+	/// enum payloads. No by-value owner entry transfer is inferred here.
+	/// </summary>
+	private static bool SupportsReturn(MirBody body, TypeIdentity type)
+	{
+		if (ScalarPrimitiveFacts.IsScalar(type) || type.Equals(TypeSymbol.Void.Identity))
+			return true;
+
+		return body.StorageShapes.GetValueOrDefault(type) is HirResultShape result
+			&& ScalarPayload(result.Ok.Payload) && ScalarPayload(result.Err.Payload);
+
+		bool ScalarPayload(TypeIdentity payload)
+		{
+			return ScalarPrimitiveFacts.IsScalar(payload) || payload.Equals(TypeSymbol.Void.Identity)
+				|| body.StorageShapes.GetValueOrDefault(payload) is HirEnumShape;
+		}
+	}
+
+	private static bool IsSupportedParameter(MirBody body, HirParameter parameter)
+	{
+		return parameter.PassingMode switch
+		{
+			HirPassingMode.Value => ScalarPrimitiveFacts.IsScalar(parameter.Type),
+			HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference =>
+				body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
+				&& (ScalarPrimitiveFacts.IsScalar(reference.Referent) || body.StorageShapes.GetValueOrDefault(reference.Referent) is HirStructShape),
+			_ => false
+		};
+	}
+
+	private static bool IsPrivateDelegate(MirBody body, HirLocal local)
+	{
+		return !local.IsParameter && !local.IsMutable && !local.IsHeapAllocated
+			&& body.StorageShapes.GetValueOrDefault(local.Type) is HirDelegateShape { NativeAbi: null };
+	}
+
+	private static bool IsLocalOperation(MirBody body, MirInstruction instruction)
+	{
+		return instruction switch
+		{
+			MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant
+				or MirDefaultConstant or MirFormDefault or MirBlockParameter or MirIntegerConvert or MirFloatingConvert
+				or MirScalarUnary or MirScalarBinary => instruction is MirValueInstruction value && ScalarPrimitiveFacts.IsScalar(value.Type),
+			MirEnumConstant constant => body.StorageShapes.GetValueOrDefault(constant.Type) is HirEnumShape,
+			MirResultValue result => SupportsReturn(body, result.Type),
+			MirStorageBegin begin => ScalarPrimitiveFacts.IsScalar(body.Locals[begin.Local.Ordinal].Type)
+				|| IsPrivateDelegate(body, body.Locals[begin.Local.Ordinal]),
+			MirInitialize initialize => ScalarPrimitiveFacts.IsScalar(body.Locals[initialize.Local.Ordinal].Type)
+				|| IsPrivateDelegate(body, body.Locals[initialize.Local.Ordinal]),
+			MirFunctionDelegate => true,
+			MirDelegateInvoke callback => ResolveCallback(body, callback) is { Formation: MirFunctionDelegate }
+				&& callback.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type)),
+			MirLocalAddress => true,
+			MirDereferenceAddress dereference => ReferenceTarget(body, dereference.Reference).HasValue,
+			MirFieldAddress field => PlaceTarget(body, field.Receiver).HasValue,
+			MirBorrow borrow => PlaceTarget(body, borrow.Place) is { } target && (!borrow.IsMutable || target != ReadOnlyCapture),
+			MirQualifyReference qualify => ReferenceTarget(body, qualify.Operand).HasValue,
+			MirRead read when body.StorageShapes.GetValueOrDefault(read.Type) is HirReferenceShape => ParameterSlot(body, read.Place).HasValue,
+			MirRead read when body.StorageShapes.GetValueOrDefault(read.Type) is HirDelegateShape =>
+				Instruction(body, read.Place) is MirLocalAddress slot && IsPrivateDelegate(body, body.Locals[slot.Local.Ordinal]),
+			MirRead read => ScalarPrimitiveFacts.IsScalar(read.Type) && PlaceTarget(body, read.Place).HasValue,
+			MirStore store => Instruction(body, store.Place) is MirPlaceInstruction place
+				&& ScalarPrimitiveFacts.IsScalar(place.Type) && PlaceTarget(body, store.Place) is { } target && target != ReadOnlyCapture,
+			MirIntrinsic intrinsic => intrinsic.Selection.Intrinsic is { } selected && selected.Matches(intrinsic.Selection),
+			MirInvoke call => call.Arguments.Length == call.Selection.Signature.Parameters.Length
+				&& (call.Receiver is not { } receiver || PlaceTarget(body, receiver).HasValue)
+				&& call.Selection.Signature.Parameters.Select((parameter, index) => (parameter, index)).All(entry =>
+					entry.parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(entry.parameter.Type)
+					|| (entry.parameter.PassingMode is HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
+						&& ReferenceTarget(body, call.Arguments[entry.index]).HasValue),
+			_ => false
+		};
+	}
+
+	/// <summary>
+	/// Maps the target body's parameter ordinal to the caller's actual
+	/// receiver place or evaluated argument. Receiver slot zero is not
+	/// part of the declared argument vector in a selected instance call.
+	/// </summary>
+	private static int? ParameterTarget(MirBody body, MirInvoke call, int ordinal)
+	{
+		var receiverCount = call.Selection.ReceiverParameterCount;
+		if (ordinal < receiverCount)
+			return call.Receiver is { } receiver ? PlaceTarget(body, receiver) : null;
+
+		return ReferenceTarget(body, call.Arguments[ordinal - receiverCount]);
+	}
+
+	private static ImmutableHashSet<int> DirectWrites(MirBody body)
+	{
+		var writes = ImmutableHashSet.CreateBuilder<int>();
+		foreach (var store in body.Blocks.SelectMany(block => block.Instructions.OfType<MirStore>()))
+		{
+			var target = PlaceTarget(body, store.Place);
+			if (target is >= 0)
+				writes.Add(target.Value);
+		}
+
+		return writes.ToImmutable();
+	}
+
+	/// <summary>
+	/// Resolves only stable parameter descriptor reads, qualifications
+	/// and reborrows. No reference slot mutation or phi of references
+	/// is admitted. Minus one denotes private scalar storage; read-only
+	/// captured context has a separate identity and cannot receive writes.
+	/// </summary>
+	private static int? ReferenceTarget(MirBody body, MirValueId value)
+	{
+		return Instruction(body, value) switch
+		{
+			MirRead read => ParameterSlot(body, read.Place),
+			MirQualifyReference qualify => ReferenceTarget(body, qualify.Operand),
+			MirBorrow borrow => PlaceTarget(body, borrow.Place),
+			_ => null
+		};
+	}
+
+	private static int? PlaceTarget(MirBody body, MirPlaceId place)
+	{
+		return Instruction(body, place) switch
+		{
+			MirLocalAddress local when body.CaptureSlots.Any(slot => slot.Local == local.Local) => ReadOnlyCapture,
+			MirLocalAddress local when ScalarPrimitiveFacts.IsScalar(local.Type) => -1,
+			MirDereferenceAddress dereference => ReferenceTarget(body, dereference.Reference),
+			MirFieldAddress field => PlaceTarget(body, field.Receiver),
+			_ => null
+		};
+	}
+
+	private static int? ParameterSlot(MirBody body, MirPlaceId place)
+	{
+		return Instruction(body, place) is MirLocalAddress local
+			&& local.Local.Ordinal < body.Signature.Parameters.Length
+			&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape
+			? local.Local.Ordinal : null;
+	}
+
+	private static MirInstruction Instruction(MirBody body, MirPlaceId place)
+	{
+		return body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal];
+	}
+
+	private static MirInstruction Instruction(MirBody body, MirValueId value)
+	{
+		return body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal];
+	}
+}
+
+/// <summary>
+/// May-write alternatives on the exact canonical ordinary Result return.
+/// Neither alternative is a postcondition, owner transfer or failure edge.
+/// </summary>
+internal sealed record MirResultWriteEffects(TypeIdentity Type, ImmutableHashSet<int> Ok, ImmutableHashSet<int> Err);

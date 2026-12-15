@@ -118,9 +118,10 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 
 	/// <summary>
 	/// Selects definition-only alias attributes from established evidence.
-	/// Inferred definition facts never become call-site preconditions.
+	/// Inferred definition facts never become call-site preconditions
+	/// or attributes of an imported declaration without its local body.
 	/// </summary>
-	public IReadOnlyList<AbiNoAliasPlan> GetDefinitionNoAlias(FunctionSymbol callable, AbiSignaturePlan? signature)
+	public IReadOnlyList<AbiNoAliasPlan> GetDefinitionNoAlias(FunctionSymbol callable, AbiSignaturePlan? signature, bool isDefinition = true)
 	{
 		if (signature is not null && signature.Parameters.Count != callable.Parameters.Count)
 			throw new InvalidOperationException("Alias evidence does not match the callable signature.");
@@ -129,6 +130,9 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 		for (var i = 0; i < callable.Parameters.Count; i++)
 		{
 			var evidence = callable.GetNoAliasEvidence(callable.Parameters[i]);
+			if (!isDefinition)
+				evidence &= NoAliasEvidence.ExplicitAssertion;
+
 			if (evidence == NoAliasEvidence.None)
 				continue;
 

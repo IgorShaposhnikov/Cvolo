@@ -20,7 +20,16 @@ internal static class MirStructuralVerifier
 {
 	internal static bool IsValid(MirBody body)
 	{
-		return TryVerifySymbolic(body, out var expected, elaborated: true) && body.ExitCleanup is not null
+		return IsValid(body, null);
+	}
+
+	/// <summary>
+	/// Rechecks a graph against optional verified source effect evidence.
+	/// Ordinary standalone verification retains opaque-call barriers.
+	/// </summary>
+	internal static bool IsValid(MirBody body, MirCallEffects? effects)
+	{
+		return TryVerifySymbolic(body, out var expected, elaborated: true, effects: effects) && body.ExitCleanup is not null
 			&& expected.Count == body.ExitCleanup.Count
 			&& expected.All(pair => body.ExitCleanup.TryGetValue(pair.Key, out var actual)
 				&& !actual.IsDefault && pair.Value.SequenceEqual(actual))
@@ -32,7 +41,8 @@ internal static class MirStructuralVerifier
 	/// The public graph verification additionally requires the exact
 	/// immutable exit plan, so deleting or changing a plan cannot pass.
 	/// </summary>
-	internal static bool TryVerifySymbolic(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false)
+	internal static bool TryVerifySymbolic(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false,
+		MirCallEffects? effects = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.NativeIntegerBits is not (32 or 64) || body.Signature.Callable.IsDependent
@@ -212,7 +222,7 @@ internal static class MirStructuralVerifier
 		return cleanup is not null && body.Blocks.All(VerifyBlock) && VerifyForwardingBody()
 			&& VerifyReplacementSources(body, flow)
 			&& (!elaborated || MirDropRecipes.Matches(body))
-			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow);
+			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects);
 
 		bool VerifyForwardingBody()
 		{

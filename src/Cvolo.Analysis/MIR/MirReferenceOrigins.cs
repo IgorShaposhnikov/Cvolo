@@ -291,7 +291,22 @@ internal sealed record MirReferenceOrigins(
 	/// </summary>
 	internal MirReferenceOrigins InvalidateExposedStorage()
 	{
-		return this with { Locals = Locals.RemoveRange(ExposedStorage) };
+		return InvalidateStorage(ExposedStorage);
+	}
+
+	internal MirReferenceOrigins InvalidateStorage(IEnumerable<HirLocalId> targets)
+	{
+		return this with { Locals = Locals.RemoveRange(targets) };
+	}
+
+	/// <summary>
+	/// Resolves the actual evaluated argument, retaining known roots
+	/// even when an opaque alternative requires broader invalidation.
+	/// </summary>
+	internal ImmutableHashSet<HirLocalId> PossibleValueTargets(MirValueId value, ImmutableHashSet<HirLocalId> exposed)
+	{
+		var fact = Get(Values, value);
+		return fact.IsComplete && !fact.MayBeExpired ? fact.Roots : fact.Roots.Union(exposed);
 	}
 
 	internal MirReferenceOrigins Expose(MirBody body, MirPlaceId place)

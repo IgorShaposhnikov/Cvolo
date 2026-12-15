@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Cvolo.Analysis.Passes;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
@@ -96,6 +97,7 @@ public sealed class Binder
 			_context.PublishValidatedConstructorHir(ownershipReady: true);
 			_context.FinalizeSourceHir(units);
 			_context.FinalizeGeneratedHir();
+			NoAliasAnalyzer.CompleteMir(_context);
 		});
 	}
 }

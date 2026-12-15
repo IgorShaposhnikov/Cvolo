@@ -2566,9 +2566,10 @@ internal static class HirVerifier
 				&& qualification.SourceType.Equals(selected.Source),
 			CallArgumentConversionKind.Borrow => argument is HirBorrow borrow
 				&& body.GetOperation(borrow.Place) is HirPlace place && place.Type.Equals(selected.Source),
-			CallArgumentConversionKind.Dereference => argument is HirLoad load
+			CallArgumentConversionKind.Dereference => (argument is HirLoad load
 				&& body.GetOperation(load.Place) is HirDereferencePlace dereference
-				&& body.GetOperation(dereference.Reference) is HirValue reference && reference.Type.Equals(selected.Source),
+				&& body.GetOperation(dereference.Reference) is HirValue reference && reference.Type.Equals(selected.Source))
+				|| MatchesForwardedBorrow(body, argument, selected),
 			CallArgumentConversionKind.IntegerWidth => argument is HirIntegerConversion conversion && conversion.SourceType.Equals(selected.Source),
 			CallArgumentConversionKind.IntegerToFloating => argument is HirFloatingConversion { Kind: BinaryNumericConversionKind.IntegerToFloating } toFloat
 				&& toFloat.SourceType.Equals(selected.Source),
@@ -2578,6 +2579,21 @@ internal static class HirVerifier
 				&& argument is HirFunctionDelegate or HirBoundMethodDelegate or HirLambda,
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Checks the normalized borrow/dereference pair against the exact
+	/// selected nested reference type and the original descriptor place.
+	/// The ordinary borrow verifier still checks the referent capability.
+	/// </summary>
+	private static bool MatchesForwardedBorrow(HirBody body, HirValue argument, HirArgumentConversion selected)
+	{
+		return argument is HirBorrow borrow && selected.Source is { } source
+			&& source.MatchesReference(borrow.Type, borrow.IsMutable)
+			&& body.GetOperation(borrow.Place) is HirDereferencePlace referent
+			&& body.GetOperation(referent.Reference) is HirLoad descriptor
+			&& descriptor.Type.Equals(borrow.Type)
+			&& body.GetOperation(descriptor.Place) is HirPlace slot && slot.Type.Equals(borrow.Type);
 	}
 
 	/// <summary>

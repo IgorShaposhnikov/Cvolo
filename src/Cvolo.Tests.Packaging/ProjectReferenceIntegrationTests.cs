@@ -279,6 +279,54 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 		Assert.Equal(0, process.ExitCode);
 	}
 
+	/// <summary>
+	/// A compiled producer's explicit assertion remains a caller obligation
+	/// after its source is removed. Inferred attributes stay definition-only.
+	/// </summary>
+	[Fact]
+	public void Build_ArtifactPreservesExplicitAliasObligations()
+	{
+		RequireClang();
+		var library = CreatePackageReadyLibrary("ArtifactAliasLib", "ProjectReference/AliasEffects/Producer.cvl");
+		var appDirectory = Path.Combine(_root, "AliasApp");
+		Directory.CreateDirectory(appDirectory);
+		WriteProject(Path.Combine(appDirectory, "App.cvlproj"), "App", library);
+		var main = Path.Combine(appDirectory, "Main.cvl");
+		TestCases.CopyFile("ProjectReference/AliasEffects/UnsafeConsumer.cvl", main);
+
+		var graph = ProjectBuildGraph.Load(appDirectory);
+		const string buildKey = "build-v2|configuration=Debug|artifact-alias-effects";
+		var prepared = ProjectReferenceBuildPipeline.Prepare(graph, ProjectBuildPlan.Create(graph, buildKey), buildKey);
+		Assert.True(prepared.UseArtifacts);
+		Assert.Single(prepared.ArtifactPaths);
+		File.Delete(Path.Combine(Path.GetDirectoryName(library)!, "ArtifactAliasLib.cvl"));
+
+		var cache = new PackageCache(Path.Combine(_root, "alias-cache"));
+		var driverType = typeof(ICompilerDriver).Assembly.GetType("Cvolo.Drivers.CompilerDriver", throwOnError: true)!;
+		var driver = Assert.IsAssignableFrom<ICompilerDriver>(Activator.CreateInstance(driverType, cache));
+		var (exitCode, output) = CompileWithCapturedOutput(driver, appDirectory, useProjectReferencePackages: true);
+		Assert.True(exitCode == 0, output);
+
+		var executable = Path.Combine(appDirectory, "bin", "Debug", OperatingSystem.IsWindows() ? "App.exe" : "App");
+		Assert.True(File.Exists(executable), executable);
+		using var process = Process.Start(new ProcessStartInfo { FileName = executable, UseShellExecute = false });
+		Assert.NotNull(process);
+		if (!process!.WaitForExit(10_000))
+		{
+			process.Kill(entireProcessTree: true);
+			Assert.Fail("Compiled alias consumer did not exit within 10 seconds.");
+		}
+
+		Assert.Equal(0, process.ExitCode);
+		File.Delete(executable);
+
+		TestCases.CopyFile("ProjectReference/AliasEffects/SafeConsumer.cvl", main);
+		var (rejected, diagnostic) = CompileWithCapturedOutput(driver, appDirectory, useProjectReferencePackages: true);
+		Assert.NotEqual(0, rejected);
+		Assert.Contains("CVL1014", diagnostic);
+		Assert.False(File.Exists(executable));
+	}
+
 	[Fact]
 	public void CompilationProject_DiamondProjectReference_DeduplicatesSharedDependency()
 	{

@@ -23,7 +23,7 @@ public sealed class PackageApiMetadata
 	/// The package API revision at the INC 11 compatibility boundary.
 	/// Earlier compiled artifacts must be rebuilt rather than interpreted as current metadata.
 	/// </summary>
-	public const string FormatId = "cvolo.package-api.v7";
+	public const string FormatId = "cvolo.package-api.v8";
 
 	public string Format { get; init; } = FormatId;
 	public IReadOnlyList<PackageApiUnit> Units { get; init; } = [];
@@ -77,11 +77,16 @@ public sealed class PackageApiMetadata
 								var boundDefault = callableDefaults is not null && callableDefaults.TryGetValue(key, out var value)
 									? value
 									: null;
-								return new PackageApiParameter(parameter.Type, parameter.Name, PackageApiParameterDefault.From(boundDefault));
+								return new PackageApiParameter(parameter.Type, parameter.Name, PackageApiParameterDefault.From(boundDefault))
+								{
+									HasExplicitNoAlias = HasCallableAttribute(parameter.Attributes, "NoAlias")
+								};
 							})
 							.ToArray(),
-					Modifier = function.Modifier,
-					IsAssociated = function.IsAssociated,
+						Modifier = function.Modifier,
+						IsAssociated = function.IsAssociated,
+						HasExplicitNoAlias = HasCallableAttribute(function.Attributes, "NoAlias"),
+						HasUnsafeBody = HasCallableAttribute(function.Attributes, "UnsafeBody"),
 						GenericParameterConstraints = function.GenericParameterConstraints,
 						GenericParameterDefaults = function.GenericParameterDefaults
 					};
@@ -654,6 +659,7 @@ public sealed class PackageApiMetadata
 						span,
 						parameter.Type,
 						parameter.Name,
+						attributes: parameter.HasExplicitNoAlias ? [new AttributeSyntax(span, "NoAlias", [])] : [],
 						defaultValue: parameter.Default?.ToBoundArgument()?.CreateExpression(span))
 					{
 						ImportedDefault = parameter.Default is { } defaultValue
@@ -667,6 +673,7 @@ public sealed class PackageApiMetadata
 					})
 					.ToArray(),
 					null!,
+					attributes: CreateCallableAttributes(function, span),
 					modifier: function.Modifier,
 					visibility: Visibility.Public,
 					bindingKind: function.IsAssociated ? FunctionBindingKind.Associated : FunctionBindingKind.Default,
@@ -745,6 +752,36 @@ public sealed class PackageApiMetadata
 
 		arguments.Add(new StringLiteralExpressionSyntax(span, value));
 		argumentNames.Add(name);
+	}
+
+	/// <summary>
+	/// Captures only written assertions, never a body-derived optimization
+	/// proof. Match the binder's qualified and Attribute-suffixed names.
+	/// </summary>
+	private static bool HasCallableAttribute(IReadOnlyList<AttributeSyntax> attributes, string name)
+	{
+		return attributes.Any(attribute =>
+		{
+			var simple = attribute.Name[(attribute.Name.LastIndexOf('.') + 1)..];
+			return attribute.Arguments.Count == 0 && (simple == name || simple == name + "Attribute");
+		});
+	}
+
+	/// <summary>
+	/// Reconstructs the unsafe calling obligation, including the tier
+	/// that authorizes an explicit NoAlias assertion on the declaration.
+	/// Imported declarations do not acquire verified definition evidence.
+	/// </summary>
+	private static IReadOnlyList<AttributeSyntax> CreateCallableAttributes(PackageApiFunction function, TextSpan span)
+	{
+		var attributes = new List<AttributeSyntax>();
+		if (function.HasUnsafeBody)
+			attributes.Add(new AttributeSyntax(span, "UnsafeBody", []));
+
+		if (function.HasExplicitNoAlias)
+			attributes.Add(new AttributeSyntax(span, "NoAlias", []));
+
+		return attributes;
 	}
 
 	private static IReadOnlyList<string> SerializableAttributeNames(IReadOnlyList<AttributeSyntax> attributes) =>
@@ -830,6 +867,17 @@ public sealed class PackageApiFunction
 	public IReadOnlyList<string> GenericParameters { get; init; } = [];
 	public IReadOnlyList<PackageApiParameter> Parameters { get; init; } = [];
 	public SafetyTier? Modifier { get; init; }
+
+	/// <summary>
+	/// Explicit programmer assertion on the callable, not inferred alias evidence.
+	/// </summary>
+	public bool HasExplicitNoAlias { get; init; }
+
+	/// <summary>
+	/// Retains the source-level unsafe body tier independently of caller obligations.
+	/// </summary>
+	public bool HasUnsafeBody { get; init; }
+
 	public IReadOnlyDictionary<string, List<string>> GenericParameterConstraints { get; init; } = new Dictionary<string, List<string>>();
 	public IReadOnlyDictionary<string, string> GenericParameterDefaults { get; init; } = new Dictionary<string, string>();
 
@@ -948,7 +996,14 @@ public sealed class PackageApiEnumExpression
 
 public sealed record PackageApiStructField(string Type, string Name, Visibility Visibility);
 public sealed record PackageApiUnionField(string Type, string Name, Visibility Visibility);
-public sealed record PackageApiParameter(string Type, string Name, PackageApiParameterDefault? Default = null);
+public sealed record PackageApiParameter(string Type, string Name, PackageApiParameterDefault? Default = null)
+{
+	/// <summary>
+	/// Explicit parameter assertion retained across the compiled API boundary.
+	/// Inferred definition-level attributes must not be serialized here.
+	/// </summary>
+	public bool HasExplicitNoAlias { get; init; }
+}
 
 /// <summary>
 /// Canonical, already-bound value for an omitted ordinary argument. Only serializable facts cross

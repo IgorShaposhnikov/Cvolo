@@ -569,6 +569,26 @@ public sealed partial class BindingContext
 		return _unavailableHirBodies.GetValueOrDefault(declaration);
 	}
 
+	/// <summary>
+	/// Enumerates current source publications for call-effect analysis.
+	/// The consumer still checks exact registered callable identity and
+	/// excludes dependent, foreign and unrepresented bodies.
+	/// </summary>
+	internal IEnumerable<FunctionDeclarationSyntax> GetPublishedFunctionDeclarations()
+	{
+		return _hirBodies.Keys.OfType<FunctionDeclarationSyntax>();
+	}
+
+	/// <summary>
+	/// Exposes only destructor declarations with current source
+	/// publications. Generated lifecycle adapters are not substituted
+	/// for their original declarations here.
+	/// </summary>
+	internal IEnumerable<DestructorDeclarationSyntax> GetPublishedDestructorDeclarations()
+	{
+		return _hirBodies.Keys.OfType<DestructorDeclarationSyntax>();
+	}
+
 	internal HirBody? GetHirBody(SyntaxNode declaration)
 	{
 		return (GetHirBodyResult(declaration) as HirConcreteBody)?.Body;

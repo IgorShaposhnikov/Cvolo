@@ -391,6 +391,65 @@ int ReadCounter() { return Counter; }
 		Assert.Equal("./libnative_state.so", library.LinuxPath);
 	}
 
+	/// <summary>
+	/// Only explicit NoAlias contracts cross the API boundary. The
+	/// reconstructed declarations must retain their unsafe preconditions.
+	/// </summary>
+	[Fact]
+	public void Metadata_RoundTripsExplicitAliasContractsWithoutDefinitionProofs()
+	{
+		var source = Parse("""
+namespace AliasApi;
+
+[UnsafeBody]
+[System.NoAliasAttribute]
+public void AssertFunction(refvar int value)
+{
+    value = 42;
+}
+
+[UnsafeBody]
+public void AssertParameter([NoAlias] refvar int value)
+{
+    value = 42;
+}
+
+public void Inferred(refvar int value)
+{
+    value = 42;
+}
+""");
+		var producer = new Binder();
+		producer.Context.FileContexts[source] = source.Context;
+		producer.Bind([source]);
+		Assert.False(producer.Diagnostics.HasErrors, string.Join(Environment.NewLine, producer.Diagnostics.Diagnostics));
+		var inferred = Assert.Single(producer.Context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Inferred").Value;
+		Assert.True(Assert.Single(inferred.Parameters).HasProvenNoAlias);
+
+		var metadata = PackageApiMetadata.FromCompilationUnits([source]);
+		var restored = JsonSerializer.Deserialize<PackageApiMetadata>(metadata.Serialize())!;
+		var unit = Assert.Single(restored.Units);
+		var function = Assert.Single(unit.Functions, candidate => candidate.Name == "AssertFunction");
+		Assert.True(function.HasExplicitNoAlias);
+		Assert.True(function.HasUnsafeBody);
+		var parameter = Assert.Single(unit.Functions, candidate => candidate.Name == "AssertParameter");
+		Assert.True(Assert.Single(parameter.Parameters).HasExplicitNoAlias);
+		Assert.True(parameter.HasUnsafeBody);
+		var plain = Assert.Single(unit.Functions, candidate => candidate.Name == "Inferred");
+		Assert.False(plain.HasExplicitNoAlias);
+		Assert.False(Assert.Single(plain.Parameters).HasExplicitNoAlias);
+
+		var consumer = BindExternalPackageUnits(restored.CreateCompilationUnits("AliasApi", "1.0.0"));
+		foreach (var (declaration, symbol) in consumer.Context.DeclaredFunctionSymbols)
+		{
+			if (declaration.Name is not ("AssertFunction" or "AssertParameter" or "Inferred"))
+				continue;
+
+			Assert.Equal(declaration.Name != "Inferred", symbol.RequiresNoAliasPrecondition);
+			Assert.False(Assert.Single(symbol.Parameters).HasProvenNoAlias);
+		}
+	}
+
 	private static CompilationUnitSyntax Parse(string source)
 	{
 		var context = new CompilationContext(source, "<metadata-test>");

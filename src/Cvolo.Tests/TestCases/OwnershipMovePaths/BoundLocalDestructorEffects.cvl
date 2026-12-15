@@ -1,0 +1,45 @@
+/// <summary>
+/// Feature: A selected scalar-field destructor with only private
+/// receiver reads has no additional effects on independent owners.
+/// Replacement, discarded temporaries and scope exit still discharge
+/// their selected ownership obligations.
+/// </summary>
+struct Resource
+{
+	int Id;
+}
+
+int Observe(int value)
+{
+	return value + 1;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		val observed = Observe(Id);
+	}
+}
+
+Resource Make(int id)
+{
+	return Resource { Id = id };
+}
+
+int Calculate()
+{
+	var Resource[2] keep = { Resource { Id = 1 }, Resource { Id = 2 } };
+	{
+		var Resource inner = Resource { Id = 3 };
+		inner = Resource { Id = 4 };
+		Make(5);
+	}
+
+	return 0;
+}
+
+int main()
+{
+	return Calculate();
+}

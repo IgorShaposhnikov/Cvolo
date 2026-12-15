@@ -1,0 +1,519 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.MIR;
+using Cvolo.Tests.Core;
+
+namespace Cvolo.Tests.MIR;
+
+public sealed class MirCallEffectsTests : CompilerTestBase
+{
+	/// <summary>
+	/// A proved scalar source call preserves caller facts, including
+	/// transitive calls and recursion. Opaque leaves remain barriers.
+	/// The same transfer without the body evidence is conservative.
+	/// </summary>
+	[Fact]
+	public void VerifiedCallClosurePreservesOnlyProvedFacts()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundCallEffects.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declarations = context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name is
+			"Leaf" or "Relay" or "Recurse" or "ExternalEffect" or "RelayEffect" or "Calculate").ToArray();
+		Assert.Equal(6, declarations.Length);
+		var effects = MirCallEffects.Analyze(context, declarations);
+		var missingLeaf = MirCallEffects.Analyze(context, declarations.Where(declaration => declaration.Name != "Leaf"));
+		var graph = Lower(context, "Calculate");
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		var local = Assert.Single(graph.Locals).Id;
+		var initial = MirArrayStateFlow.Snapshot.Empty;
+		initial = initial with
+		{
+			Locals = initial.Locals.Add(local, MirArrayStateFlow.Mask.Live),
+			Exposed = ImmutableHashSet.Create(local)
+		};
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		var proved = new MirArrayStateFlow(graph, scopes, effects: effects);
+		var opaque = new MirArrayStateFlow(graph, scopes);
+		var targets = new[] { "Relay", "Recurse", "RelayEffect" }
+			.ToDictionary(name => Lower(context, name).Signature.Callable, name => name);
+		var observed = new HashSet<string>();
+
+		foreach (var block in graph.Blocks)
+		{
+			foreach (var call in block.Instructions.OfType<MirInvoke>())
+			{
+				var name = targets[call.Selection.Signature.Callable];
+				observed.Add(name);
+				var preserves = name is "Relay" or "Recurse";
+				Assert.Equal(preserves, effects.PreservesLocalFacts(graph, call));
+				Assert.Equal(name == "Recurse", missingLeaf.PreservesLocalFacts(graph, call));
+				var ordinal = block.Instructions.IndexOf(call);
+				var state = initial;
+				Assert.True(proved.Apply(block, ordinal, [], ref state, true));
+				Assert.Equal(preserves ? MirArrayStateFlow.Availability.Live : MirArrayStateFlow.Availability.Unknown, state.Locals[local].At(0));
+				state = initial;
+				Assert.True(opaque.Apply(block, ordinal, [], ref state, true));
+				Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[local].At(0));
+			}
+		}
+
+		Assert.True(observed.SetEquals(new[] { "Relay", "Recurse", "RelayEffect" }));
+	}
+
+	/// <summary>
+	/// The lowering consumer uses one publication-local evidence set for
+	/// symbolic and elaborated verification. Independently generated
+	/// graphs cannot turn a signature match into an implementation proof.
+	/// </summary>
+	[Theory]
+	[InlineData("DefiniteAssignment/BoundCallEffects.cvl")]
+	[InlineData("TryCatch/BoundResultCallEffects.cvl")]
+	[InlineData("OwnershipMovePaths/BoundLocalDestructorEffects.cvl")]
+	public void LoweringRechecksElaboratedGraphWithActualEvidence(string fixture)
+	{
+		var (_, context) = AnalyzeProject(fixture);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		Assert.True(effects.AppliesTo(input.Body));
+		Assert.False(effects.AppliesTo(input.Body with { }));
+
+		var independent = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input)).Body;
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+		Assert.Same(input.Body.Revision, graph.SourceRevision);
+		Assert.NotSame(independent.Revision, graph.Revision);
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		Assert.True(MirStructuralVerifier.IsValid(independent));
+		Assert.Equal(independent.ExitCleanup.Count, graph.ExitCleanup.Count);
+
+		var (_, otherContext) = AnalyzeProject(fixture);
+		var otherDeclaration = Assert.Single(otherContext.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var other = Assert.IsType<HirConcreteBody>(otherContext.GetHirBodyResult(otherDeclaration));
+		Assert.False(effects.AppliesTo(other.Body));
+		var conservative = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(other, effects)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(conservative));
+		Assert.All(conservative.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()),
+			call => Assert.Null(effects.WrittenParameters(conservative, call)));
+	}
+
+	/// <summary>
+	/// A verified callback consumes its actual formation and exact source
+	/// body evidence. Unknown or exposed descriptor storage remains opaque.
+	/// The same target proof participates in the direct-call closure.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundDelegateCalls", "InvokeKnown", true)]
+	[InlineData("BoundDelegateCalls", "Apply", false)]
+	[InlineData("BoundMethodHir", "FromLocal", true)]
+	[InlineData("BoundMethodHir", "FromReference", true)]
+	[InlineData("BoundLambdaBodies", "NoCapture", true)]
+	[InlineData("BoundLambdaBodies", "Snapshot", true)]
+	[InlineData("BoundLambdaBodies", "MovedScalar", true)]
+	[InlineData("BoundLambdaBodies", "Borrowed", true)]
+	[InlineData("BoundLambdaBodies", "BlockBody", true)]
+	public void CallbackEffectsRequireActualFormation(string fixture, string name, bool preserves)
+	{
+		var (_, context) = AnalyzeProject($"Delegates/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Lower(context, name);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirDelegateInvoke>().Any());
+		var callback = Assert.Single(block.Instructions.OfType<MirDelegateInvoke>());
+		var read = Assert.IsType<MirRead>(graph.Blocks[callback.Callable.Block.Ordinal].Instructions[callback.Callable.Ordinal]);
+		var slot = Assert.IsType<MirLocalAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]).Local;
+		var origins = MirReferenceOrigins.Empty;
+		for (var ordinal = 0; ordinal < block.Instructions.IndexOf(callback); ordinal++)
+		{
+			origins = origins.Apply(graph, block, ordinal);
+		}
+
+		Assert.Equal(preserves, effects.PreservesLocalFacts(graph, callback, origins));
+		Assert.False(effects.PreservesLocalFacts(graph, callback, origins with { ExposedStorage = ImmutableHashSet.Create(slot) }));
+		var missingEvidence = MirCallEffects.Analyze(context, []);
+		Assert.False(missingEvidence.PreservesLocalFacts(graph, callback, origins));
+
+		var state = MirArrayStateFlow.Snapshot.Empty;
+		state = state with
+		{
+			Locals = state.Locals.Add(slot, MirArrayStateFlow.Mask.Live),
+			Exposed = ImmutableHashSet.Create(slot),
+			Origins = origins
+		};
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), effects: effects);
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(callback), [], ref state, true));
+		Assert.Equal(preserves ? MirArrayStateFlow.Availability.Live : MirArrayStateFlow.Availability.Unknown, state.Locals[slot].At(0));
+	}
+
+	/// <summary>
+	/// Read-only capture effects use the evaluated callable's complete
+	/// retention fact, not the source variable or a new stack generation.
+	/// </summary>
+	[Fact]
+	public void BorrowedCallbackRejectsIncompleteOrExpiredCaptureEvidence()
+	{
+		var (_, context) = AnalyzeProject("Delegates/BoundLambdaBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Lower(context, "Borrowed");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirDelegateInvoke>().Any());
+		var callback = Assert.Single(block.Instructions.OfType<MirDelegateInvoke>());
+		var origins = MirReferenceOrigins.Empty;
+		for (var ordinal = 0; ordinal < block.Instructions.IndexOf(callback); ordinal++)
+		{
+			origins = origins.Apply(graph, block, ordinal);
+		}
+
+		var retained = origins.Values[callback.Callable];
+		var root = Assert.Single(retained.Roots);
+		Assert.True(retained.IsComplete);
+		Assert.False(retained.MayBeExpired);
+		Assert.True(effects.PreservesLocalFacts(graph, callback, origins));
+
+		var incomplete = origins with { Values = origins.Values.SetItem(callback.Callable, retained with { IsComplete = false }) };
+		Assert.False(effects.PreservesLocalFacts(graph, callback, incomplete));
+		var missing = origins with { Values = origins.Values.Remove(callback.Callable) };
+		Assert.False(effects.PreservesLocalFacts(graph, callback, missing));
+		var unrelated = origins with { Values = origins.Values.SetItem(callback.Callable, MirOriginFact.Independent) };
+		Assert.False(effects.PreservesLocalFacts(graph, callback, unrelated));
+		var ended = ImmutableHashSet.Create(root);
+		var expired = origins.EndStorage(ended, ended);
+		Assert.True(expired.Values[callback.Callable].MayBeExpired);
+		Assert.False(effects.PreservesLocalFacts(graph, callback, expired));
+	}
+
+	/// <summary>
+	/// Known free-function callback effects compose through ordinary
+	/// callers, but missing target bodies invalidate the closed subset.
+	/// </summary>
+	[Fact]
+	public void ClosedCallbackParticipatesInDirectCallClosure()
+	{
+		var (_, context) = AnalyzeProject("Delegates/BoundDelegateCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var graph = Lower(context, "RelayKnown");
+		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()));
+		var effects = MirCallEffects.Analyze(context);
+		Assert.True(effects.PreservesLocalFacts(graph, call));
+		var missing = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "Increment"));
+		Assert.False(missing.PreservesLocalFacts(graph, call));
+	}
+
+	/// <summary>
+	/// Architecture boundary regression: a source-shaped imported unit
+	/// cannot supply a local implementation proof even if its HIR exists.
+	/// The artifact fingerprint identifies bytes, not effect authority.
+	/// </summary>
+	[Fact]
+	public void ImportedImplementationDoesNotSupplyLocalEffects()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundArtifactEffects");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var graph = Lower(context, "Calculate");
+		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()));
+		Assert.True(MirCallEffects.Analyze(context).PreservesLocalFacts(graph, call));
+
+		var producer = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "ArtifactLeaf").DeclaringUnit!;
+		context.RegisterPackageUnit(producer.Context, "Effect.Producer", "1.0.0", "artifact-fingerprint");
+		context.ExternalPackageUnits.Add(producer);
+		Assert.False(MirCallEffects.Analyze(context).PreservesLocalFacts(graph, call));
+	}
+
+	/// <summary>
+	/// Equal source spelling in another binding universe cannot reuse
+	/// the earlier body's effect evidence.
+	/// </summary>
+	[Fact]
+	public void EffectEvidenceDoesNotCrossBindingUniverses()
+	{
+		var (_, first) = AnalyzeProject("DefiniteAssignment/BoundCallEffects.cvl");
+		var (_, second) = AnalyzeProject("DefiniteAssignment/BoundCallEffects.cvl");
+		var effects = MirCallEffects.Analyze(first, first.DeclaredFunctionSymbols.Keys);
+		var graph = Lower(second, "Calculate");
+		Assert.All(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()),
+			call => Assert.False(effects.PreservesLocalFacts(graph, call)));
+	}
+
+	/// <summary>
+	/// The transitive summary follows the selected argument ordinal.
+	/// Complete origins preserve unrelated facts; incomplete origins
+	/// invalidate all possible exposed targets.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void BorrowedCallEffectsFollowActualArgument(bool complete)
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundBorrowedCallEffects.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		// Require actual represented bodies, rather than attributing a
+		// missing summary to the caller's alias substitution.
+		var target = Lower(context, "Update");
+		var forwarding = Lower(context, "Forward");
+		var forwarded = Assert.Single(forwarding.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()));
+		Assert.Equal(target.Signature.Callable, forwarded.Selection.Signature.Callable);
+		var forwardedArgument = Assert.Single(forwarded.Arguments);
+		var reborrow = Assert.IsType<MirBorrow>(forwarding.Blocks[forwardedArgument.Block.Ordinal].Instructions[forwardedArgument.Ordinal]);
+		var referent = Assert.IsType<MirDereferenceAddress>(forwarding.Blocks[reborrow.Place.Block.Ordinal].Instructions[reborrow.Place.Ordinal]);
+		var descriptor = Assert.IsType<MirRead>(forwarding.Blocks[referent.Reference.Block.Ordinal].Instructions[referent.Reference.Ordinal]);
+		var slot = Assert.IsType<MirLocalAddress>(forwarding.Blocks[descriptor.Place.Block.Ordinal].Instructions[descriptor.Place.Ordinal]);
+		Assert.Equal(1, slot.Local.Ordinal);
+		Assert.True(reborrow.IsMutable);
+		var effects = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys);
+		Assert.Equal(0, Assert.Single(effects.WrittenParameters(forwarding, forwarded)!));
+		var graph = Lower(context, "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var call = Assert.Single(block.Instructions.OfType<MirInvoke>());
+		var written = effects.WrittenParameters(graph, call);
+		Assert.NotNull(written);
+		Assert.Equal(1, Assert.Single(written));
+		var roots = call.Arguments.Select(argument =>
+		{
+			var borrow = Assert.IsType<MirBorrow>(graph.Blocks[argument.Block.Ordinal].Instructions[argument.Ordinal]);
+			return Assert.IsType<MirLocalAddress>(graph.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]).Local;
+		}).ToArray();
+		Assert.NotEqual(roots[0], roots[1]);
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var first = new MirOriginFact(ImmutableHashSet.Create(roots[0]));
+		var second = new MirOriginFact(ImmutableHashSet.Create(roots[1]), complete);
+		var state = empty with
+		{
+			Locals = empty.Locals.Add(roots[0], MirArrayStateFlow.Mask.Live).Add(roots[1], MirArrayStateFlow.Mask.Live),
+			Exposed = roots.ToImmutableHashSet(),
+			Origins = empty.Origins with
+			{
+				Values = empty.Origins.Values.Add(call.Arguments[0], first).Add(call.Arguments[1], second),
+				Locals = empty.Origins.Locals.Add(roots[0], first).Add(roots[1], second),
+				ExposedStorage = roots.ToImmutableHashSet()
+			}
+		};
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), effects: effects);
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(call), [], ref state, true));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[roots[1]].At(0));
+		Assert.Equal(complete ? MirArrayStateFlow.Availability.Live : MirArrayStateFlow.Availability.Unknown, state.Locals[roots[0]].At(0));
+		Assert.False(state.Origins.Locals.ContainsKey(roots[1]));
+		Assert.Equal(complete, state.Origins.Locals.ContainsKey(roots[0]));
+		Assert.True(state.Origins.Values[call.Arguments[1]].Equivalent(second));
+	}
+
+	/// <summary>
+	/// A read-only forwarded parameter retains its original capability
+	/// and the selected read-only callee preserves all caller facts.
+	/// </summary>
+	[Fact]
+	public void ReadOnlyForwardingRetainsParameterCapability()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundBorrowedCallEffects.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var graph = Lower(context, "ForwardRead");
+		var target = Lower(context, "Read");
+		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()));
+		Assert.Equal(target.Signature.Callable, call.Selection.Signature.Callable);
+		var argument = Assert.Single(call.Arguments);
+		var borrow = Assert.IsType<MirBorrow>(graph.Blocks[argument.Block.Ordinal].Instructions[argument.Ordinal]);
+		Assert.False(borrow.IsMutable);
+		var referent = Assert.IsType<MirDereferenceAddress>(graph.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]);
+		Assert.False(referent.IsWritable);
+		var read = Assert.IsType<MirRead>(graph.Blocks[referent.Reference.Block.Ordinal].Instructions[referent.Reference.Ordinal]);
+		var slot = Assert.IsType<MirLocalAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]);
+		Assert.Equal(0, slot.Local.Ordinal);
+		var effects = MirCallEffects.Analyze(context);
+		Assert.True(effects.PreservesLocalFacts(graph, call));
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+	}
+
+	/// <summary>
+	/// Receiver writes use the callee's synthetic parameter slot zero,
+	/// not the first declared argument. Forwarding an implicit receiver
+	/// through another selected extension retains the receiver ordinal.
+	/// </summary>
+	[Fact]
+	public void SelectedReceiverEffectsMapToActualStorage()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundBorrowedCallEffects.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Lower(context, "CalculateReceiver");
+		var block = Assert.Single(graph.Blocks);
+		var calls = block.Instructions.OfType<MirInvoke>().ToArray();
+		Assert.Equal(3, calls.Length);
+		var read = Assert.Single(calls, call => call.Selection.Receiver?.PassingMode == HirPassingMode.ReadOnlyReference);
+		var writes = calls.Where(call => call.Selection.Receiver?.PassingMode == HirPassingMode.MutableReference).ToArray();
+		Assert.Equal(2, writes.Length);
+		var write = writes[0];
+		var forward = writes[1];
+
+		Assert.Empty(effects.WrittenParameters(graph, read)!);
+		Assert.Equal(0, Assert.Single(effects.WrittenParameters(graph, write)!));
+		Assert.Equal(0, Assert.Single(effects.WrittenParameters(graph, forward)!));
+
+		var firstPlace = read.Receiver!.Value;
+		var secondPlace = write.Receiver!.Value;
+		var first = Assert.IsType<MirLocalAddress>(graph.Blocks[firstPlace.Block.Ordinal].Instructions[firstPlace.Ordinal]).Local;
+		var second = Assert.IsType<MirLocalAddress>(graph.Blocks[secondPlace.Block.Ordinal].Instructions[secondPlace.Ordinal]).Local;
+		Assert.NotEqual(first, second);
+
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var initial = empty with
+		{
+			Locals = empty.Locals.Add(first, MirArrayStateFlow.Mask.Live).Add(second, MirArrayStateFlow.Mask.Live),
+			Exposed = ImmutableHashSet.Create(first, second)
+		};
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), effects: effects);
+		var state = initial;
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(read), [], ref state, true));
+		Assert.True(initial.Equivalent(state));
+
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(write), [], ref state, true));
+		Assert.Equal(MirArrayStateFlow.Availability.Live, state.Locals[first].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[second].At(0));
+
+		state = initial;
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(forward), [], ref state, true));
+		Assert.Equal(MirArrayStateFlow.Availability.Live, state.Locals[first].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[second].At(0));
+
+		var opaque = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		state = initial;
+		Assert.True(opaque.Apply(block, block.Instructions.IndexOf(write), [], ref state, true));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[first].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[second].At(0));
+	}
+
+	/// <summary>
+	/// Common writes are present on both ordinary outcomes. A selected
+	/// Result edge preserves only facts outside its actual may-target
+	/// set. Joined, stale and opaque results cannot restore old facts.
+	/// </summary>
+	[Fact]
+	public void ImmediateResultDiscriminatorRefinesVerifiedWrites()
+	{
+		var (_, context) = AnalyzeProject("TryCatch/BoundResultCallEffects.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Lower(context, "Calculate");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirResultBranch);
+		var branch = Assert.IsType<MirResultBranch>(block.Terminator);
+		var call = Assert.IsType<MirInvoke>(block.Instructions[^1]);
+		Assert.Equal(new MirValueId(block.Id, block.Instructions.Length - 1), branch.Result);
+		var outcomes = Assert.IsType<MirResultWriteEffects>(effects.ResultWrites(graph, call));
+		Assert.True(outcomes.Ok.SetEquals(new[] { 0, 1 }));
+		Assert.True(outcomes.Err.SetEquals(new[] { 0, 2 }));
+		Assert.True(effects.WrittenParameters(graph, call)!.SetEquals(new[] { 0, 1, 2 }));
+
+		var roots = call.Arguments.Take(3).Select(argument =>
+		{
+			var borrow = Assert.IsType<MirBorrow>(graph.Blocks[argument.Block.Ordinal].Instructions[argument.Ordinal]);
+			return Assert.IsType<MirLocalAddress>(graph.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]).Local;
+		}).ToArray();
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var before = empty with
+		{
+			Locals = roots.ToImmutableDictionary(root => root, _ => MirArrayStateFlow.Mask.Live),
+			Exposed = roots.ToImmutableHashSet(),
+			Origins = empty.Origins with
+			{
+				Values = call.Arguments.Take(3).Select((argument, index) => (argument, root: roots[index]))
+					.ToImmutableDictionary(pair => pair.argument, pair => new MirOriginFact(ImmutableHashSet.Create(pair.root))),
+				Locals = roots.ToImmutableDictionary(root => root, root => new MirOriginFact(ImmutableHashSet.Create(root)))
+			}
+		};
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), effects: effects);
+		var joined = before;
+		Assert.True(flow.Apply(block, block.Instructions.Length - 1, [], ref joined, true));
+		Assert.All(roots, root => Assert.Equal(MirArrayStateFlow.Availability.Unknown, joined.Locals[root].At(0)));
+
+		var ok = flow.Refine(branch, branch.Ok, joined, before);
+		var err = flow.Refine(branch, branch.Err, joined, before);
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, ok.Locals[roots[0]].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, err.Locals[roots[0]].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, ok.Locals[roots[1]].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Live, ok.Locals[roots[2]].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Live, err.Locals[roots[1]].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, err.Locals[roots[2]].At(0));
+		Assert.Equal(roots[2], Assert.Single(ok.Origins.Locals.Keys));
+		Assert.Equal(roots[1], Assert.Single(err.Origins.Locals.Keys));
+		Assert.True(joined.Equivalent(ok.Join(err)));
+		Assert.False(joined.Origins.Locals.ContainsKey(roots[0]));
+		Assert.False(joined.Origins.Locals[roots[1]].IsComplete);
+		Assert.False(joined.Origins.Locals[roots[2]].IsComplete);
+		Assert.Contains(roots[1], joined.Origins.Locals[roots[1]].Roots);
+		Assert.Contains(roots[2], joined.Origins.Locals[roots[2]].Roots);
+
+		Assert.True(joined.Equivalent(flow.Refine(branch, branch.Ok, joined)));
+		var unrelated = branch with { Result = call.Arguments[0] };
+		Assert.True(joined.Equivalent(flow.Refine(unrelated, unrelated.Ok, joined, before)));
+		var opaque = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		Assert.True(joined.Equivalent(opaque.Refine(branch, branch.Ok, joined, before)));
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+	}
+
+	/// <summary>
+	/// Symbolic and elaborated cleanup agree on the selected source
+	/// destructor's external effects. Missing body evidence restores
+	/// the conservative barrier, without changing the drop recipe.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void VerifiedLocalDestructorPreservesIndependentOwners(bool elaborated)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundLocalDestructorEffects.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Lower(context, "Calculate");
+		var resource = Assert.Single(graph.StorageShapes.Values.OfType<HirStructShape>(), shape => shape.Destructor is not null);
+		var step = Assert.Single(graph.DropRecipes[resource.Type], candidate => candidate.Kind == MirDropStepKind.InvokeDestructor);
+		Assert.True(effects.DestructorPreservesExternalFacts(graph, step));
+		Assert.False(effects.DestructorPreservesExternalFacts(graph, step with { Callable = graph.Signature.Callable }));
+
+		var local = Assert.Single(graph.Locals, candidate => graph.StorageShapes.GetValueOrDefault(candidate.Type) is HirArrayShape).Id;
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var initial = empty with
+		{
+			Locals = empty.Locals.Add(local, MirArrayStateFlow.Mask.Live),
+			Exposed = ImmutableHashSet.Create(local)
+		};
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		var proved = new MirArrayStateFlow(graph, scopes, elaborated, effects);
+		var opaque = new MirArrayStateFlow(graph, scopes, elaborated);
+		var checkedInstructions = 0;
+		foreach (var block in graph.Blocks)
+		{
+			foreach (var instruction in block.Instructions.Where(instruction => instruction is MirDestroyOld or MirDiscardOwner))
+			{
+				var state = initial;
+				var ordinal = block.Instructions.IndexOf(instruction);
+				Assert.True(proved.Apply(block, ordinal, [], ref state, true));
+				Assert.Equal(MirArrayStateFlow.Availability.Live, state.Locals[local].At(0));
+				state = initial;
+				Assert.True(opaque.Apply(block, ordinal, [], ref state, true));
+				Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[local].At(0));
+				checkedInstructions++;
+			}
+		}
+
+		Assert.Equal(2, checkedInstructions);
+		var edge = Assert.Single(graph.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator)),
+			candidate => candidate.CleanupOperations.Any(operation => operation.Step.Kind == MirDropStepKind.InvokeDestructor));
+		var source = Assert.Single(graph.Blocks, block => MirControlFlow.Successors(block.Terminator).Contains(edge));
+		var obligations = graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)];
+		Assert.Equal(MirArrayStateFlow.Availability.Live, proved.Follow(edge, initial, obligations).Locals[local].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, opaque.Follow(edge, initial, obligations).Locals[local].At(0));
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+	}
+
+	private static MirBody Lower(BindingContext context, string name)
+	{
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+		var bound = context.GetHirBodyResult(declaration);
+		Assert.True(bound is HirConcreteBody, bound is HirUnavailableBody unavailableHir
+			? $"HIR for '{name}' is unavailable: {unavailableHir.Kind}; binding: {context.GetBodyBindingObservation(declaration)?.Mode}."
+			: $"Missing HIR for '{name}'.");
+		var input = Assert.IsType<HirConcreteBody>(bound);
+		var result = MirLowerer.Lower(input);
+		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
+		return Assert.IsType<MirLoweredBody>(result).Body;
+	}
+}

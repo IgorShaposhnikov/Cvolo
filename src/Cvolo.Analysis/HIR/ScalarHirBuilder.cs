@@ -2901,8 +2901,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirBorrow? BindBorrow(BorrowExpressionSyntax borrow, TypeIdentity type)
 	{
 		if (_shapes.GetValueOrDefault(type) is not HirReferenceShape shape
-			|| shape.IsMutable != borrow.IsMutable || BindPlace(borrow.Expression) is not { } place
-			|| !place.Type.Equals(shape.Referent) || shape.IsMutable && !place.IsWritable)
+			|| shape.IsMutable != borrow.IsMutable || BindPlace(borrow.Expression) is not { } place)
+			return null;
+
+		// Reborrowing a checked reference binding selects its referent,
+		// not the storage containing the reference descriptor. Retain
+		// the existing capability of that evaluated handle.
+		if (!place.Type.Equals(shape.Referent) && _shapes.GetValueOrDefault(place.Type) is HirReferenceShape source
+			&& source.Referent.Equals(shape.Referent))
+		{
+			var reference = Add(new HirLoad(NextId(), place.Origin, place.Type, place.Id));
+			if (Dereference(reference) is not { } referent)
+				return null;
+
+			place = referent;
+		}
+
+		if (!place.Type.Equals(shape.Referent) || shape.IsMutable && !place.IsWritable)
 			return null;
 
 		if (!context.ResolvedCapturedIndexLoans.TryGetValue(borrow, out var selected))
@@ -4210,6 +4225,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			return Add(new HirBorrow(NextId(), Origin(expression), target, place.Id, reference.IsMutable));
 		}
+
+		// A selected dereference of an explicit borrow of a reference slot
+		// forwards the existing referent capability. Do not materialize a
+		// nested reference descriptor in the finite HIR storage domain.
+		if (kind == CallArgumentConversionKind.Dereference && expression is BorrowExpressionSyntax reborrow
+			&& parameter is PointerTypeSymbol referenceParameter && referenceParameter.Identity.Equals(target)
+			&& source.MatchesReference(target, reborrow.IsMutable) && CaptureReference(referenceParameter))
+			return BindBorrow(reborrow, target);
 
 		var written = expression is BorrowExpressionSyntax borrow ? BindBorrow(borrow, source) : BindValue(expression);
 		if (written is null || !written.Type.Equals(source))
