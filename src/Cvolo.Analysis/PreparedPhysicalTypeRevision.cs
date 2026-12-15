@@ -62,9 +62,9 @@ internal sealed class PreparedPhysicalTypeRevision
 	{
 		get
 		{
-			foreach (var field in _fields)
+			foreach (var slot in _fields)
 			{
-				yield return field.Type;
+				yield return slot.Type;
 			}
 
 			if (_element is not null)

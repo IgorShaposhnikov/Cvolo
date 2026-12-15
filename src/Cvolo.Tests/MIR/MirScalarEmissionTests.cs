@@ -2272,7 +2272,7 @@ public sealed class MirScalarEmissionTests
 
 			case "field-origin":
 				var field = structure.StorageFields[0];
-				field.Origin = (OriginKind)((int)field.Origin + 1);
+				field.Origin = field.Origin == OriginKind.Local ? OriginKind.Parameter : OriginKind.Local;
 				break;
 
 			default:
