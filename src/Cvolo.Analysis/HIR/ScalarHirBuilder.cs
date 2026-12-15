@@ -134,8 +134,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 
 		// A leaf factory may publish its fresh result before the ownership
-		// pass. Only direct, complete literal returns are captured in this
-		// mode; existing-place consumption remains ownership-dependent.
+		// pass. Only direct fresh literal or selected factory returns are
+		// captured here; existing-place consumption remains ownership-dependent.
 		if (!ownershipReady && !isConstructor && !isDestructor && receiverCount == 0
 			&& callable.CallableKind == CallableKind.Free && callable.SafetyTier == SafetyTier.Safe
 			&& !callable.IsExtern && !callable.IsNativeAbi && !callable.IsExported && !callable.IsUnsafeBody
@@ -1755,7 +1755,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return Add(new HirIf(NextId(), Origin(ret), condition.Id, thenRegion, elseRegion)).Id;
 				}
 
-				if (_earlyFreshReturn is not null && ret.Expression is not StructInitializationExpressionSyntax)
+				if (_earlyFreshReturn is not null && ret.Expression is not (StructInitializationExpressionSyntax or CallExpressionSyntax))
 					return null;
 
 				var value = ret.Expression switch
@@ -4639,6 +4639,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				: IsCallReturnStorage(selected.ReturnType, selection is { IsNative: true })
 					|| _destructorOwner is { } owner && !owner.Equals(selected.ReturnType.Identity)
 						&& selection is { IsNative: false, IsDelegate: false, Receiver: null }
+						&& CaptureScalarResource(selected.ReturnType)
+					|| _earlyFreshReturn is { } freshReturn && freshReturn.Equals(selected.ReturnType.Identity)
+						&& selection is { Kind: CallableKind.Free, IsNative: false, IsDelegate: false, IsVariadic: false, Intrinsic: null, Receiver: null }
 						&& CaptureScalarResource(selected.ReturnType))
 			|| context.GetEffectiveCallArguments(call).Count != selection?.Arguments.Length)
 			return null;

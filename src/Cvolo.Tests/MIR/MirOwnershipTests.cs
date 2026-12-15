@@ -2964,6 +2964,9 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	[InlineData("IndependentDestructorFactories", "OpaqueParent", false, 1)]
 	[InlineData("IndependentDestructorFactoryHelpers", "Parent", true, 2)]
 	[InlineData("IndependentDestructorFactoryHelpers", "OpaqueParent", false, 1)]
+	[InlineData("IndependentDestructorFactoryChains", "Parent", true, 2)]
+	[InlineData("IndependentDestructorFactoryChains", "OpaqueParent", false, 1)]
+	[InlineData("IndependentDestructorFactoryChains", "RecursiveParent", false, 1)]
 	public void DestructorChildAuthorityChecksFreshFactoryResults(string fixture, string name, bool expected, int count)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{fixture}.cvl");

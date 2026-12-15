@@ -238,6 +238,8 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("IndependentDestructorFactories", "-O3")]
 	[InlineData("IndependentDestructorFactoryHelpers", "-O0")]
 	[InlineData("IndependentDestructorFactoryHelpers", "-O3")]
+	[InlineData("IndependentDestructorFactoryChains", "-O0")]
+	[InlineData("IndependentDestructorFactoryChains", "-O3")]
 	public void IndependentDestructorFactoryResultsPreserveCleanupOrder(string name, string optimization)
 	{
 		var file = $"{Category}/{name}.cvl";
