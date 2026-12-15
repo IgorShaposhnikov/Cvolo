@@ -1,0 +1,140 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.MIR;
+
+namespace Cvolo.Analysis;
+
+/// <summary>
+/// Opaque executable capability for an exact managed preparation.
+/// During migration only modules whose complete represented demand and
+/// physical operation inventory are admitted can obtain this product.
+/// Imported artifacts and external dispatch boundaries are not treated
+/// as verified local bodies. The mutable legacy preparation remains
+/// guarded on consumption until its physical adapters are retired.
+/// </summary>
+public sealed class VerifiedModule
+{
+	private readonly PreparedExecutableCompilation _preparation;
+	private readonly MirScalarModulePlan _plan;
+
+	private VerifiedModule(PreparedExecutableCompilation preparation, MirScalarModulePlan plan, VerifiedModuleBoundaries boundaries)
+	{
+		_preparation = preparation;
+		_plan = plan;
+		Boundaries = boundaries;
+	}
+
+	internal VerifiedModuleBoundaries Boundaries { get; }
+
+	public TargetContext Target => _preparation.Target;
+
+	/// <summary>
+	/// Retains the exact package implementation selection for final link validation.
+	/// The linker adapter must additionally validate the bytes it consumes.
+	/// </summary>
+	public void ValidatePackageImplementations(IEnumerable<PackageImplementationInput> implementations)
+	{
+		_preparation.ValidatePackageImplementations(implementations);
+	}
+
+	/// <summary>
+	/// Final managed admission for the currently supported closed domain.
+	/// The existing strict producer receipts, not newly lowered or copied
+	/// graphs, establish the identity of each executable member.
+	/// </summary>
+	internal static VerifiedModule Verify(PreparedExecutableCompilation preparation, CancellationToken cancellationToken)
+	{
+		ArgumentNullException.ThrowIfNull(preparation);
+		cancellationToken.ThrowIfCancellationRequested();
+		preparation.ValidateForEmission();
+
+		if (!preparation.Target.IsLayoutSupported || preparation.HasUnauthorizedExternalUnits)
+			throw new InvalidOperationException("Executable verification requires a supported target and validated import boundaries.");
+
+		if (preparation.Coverage.Gaps.Any(gap => gap.Kind is not (PreparedModuleGapKind.ExternalBoundary or PreparedModuleGapKind.IndirectBoundary or PreparedModuleGapKind.ExternalStorage)))
+			throw new InvalidOperationException("Executable verification has unresolved local module obligations.");
+
+		if (!ReferenceEquals(preparation.PhysicalContracts.Target, preparation.Target) || preparation.PhysicalContracts.HasUnavailableContracts
+			|| preparation.PhysicalContracts.HasUnavailableDeclarationContracts)
+			throw new InvalidOperationException("Executable verification has unavailable physical contracts.");
+
+		if (preparation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport))
+			throw new InvalidOperationException("Executable verification cannot yet authorize external storage.");
+
+		var proofs = preparation.Coverage.Proofs.ToImmutableDictionary(proof => proof.Graph,
+			(IEqualityComparer<MirBody>)ReferenceEqualityComparer.Instance);
+		if (proofs.Count != preparation.Dependencies.Nodes.Length)
+			throw new InvalidOperationException("Executable verification has an incomplete proof inventory.");
+
+		foreach (var node in preparation.Dependencies.Nodes)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (!proofs.TryGetValue(node.Graph, out var proof) || !ReferenceEquals(proof.Target, preparation.Target) || !proof.MatchesGraph())
+				throw new InvalidOperationException("Executable verification requires the exact final graph and target receipt.");
+
+		}
+
+		foreach (var global in preparation.VerifiedDemand.Globals)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (global.SupportsForeignTransport)
+				continue;
+
+			if (global.BoundInitializer is not { } initializer || initializer.Storage != global.Storage
+				|| !initializer.MatchesStorage(global.Type, preparation.Target.PointerBytes * 8))
+				throw new InvalidOperationException("Executable verification requires the exact static initializer contract.");
+		}
+
+		var plan = MirScalarModulePlan.Create(preparation);
+		if (plan.Bodies.Length != proofs.Count || plan.Bodies.Any(body => !proofs.ContainsKey(body.Graph)
+			|| !ReferenceEquals(body.Abi.Target, preparation.Target)))
+			throw new InvalidOperationException("Executable verification transport differs from the proof inventory.");
+
+		var boundaries = VerifiedModuleBoundaries.Verify(preparation, plan, cancellationToken);
+
+		// Guard the transitional live inputs again before publication.
+		preparation.ValidateForEmission();
+		cancellationToken.ThrowIfCancellationRequested();
+		return new VerifiedModule(preparation, plan, boundaries);
+	}
+
+	/// <summary>
+	/// Final-link configuration consumes the same verified preparation,
+	/// without creating a second semantic snapshot or requiring LLVM.
+	/// </summary>
+	internal PreparedExecutableCompilation ValidateForLink()
+	{
+		_preparation.ValidateForEmission();
+		if (_preparation.HasUnauthorizedExternalUnits)
+			throw new InvalidOperationException("Verified module has a changed imported interface.");
+
+		return _preparation;
+	}
+
+	/// <summary>
+	/// Rejects stale inputs, different definition demand or a different
+	/// physical target before the native consumer changes its module.
+	/// Exact native target data is required at this transitional entry.
+	/// </summary>
+	internal PreparedExecutableCompilation ValidateForEmission(string triple, int pointerBytes, string dataLayout,
+		IReadOnlySet<string>? definedGlobalNames, CancellationToken cancellationToken = default)
+	{
+		cancellationToken.ThrowIfCancellationRequested();
+		if (!string.Equals(Target.Triple, triple, StringComparison.Ordinal)
+			|| Target.PointerBytes != pointerBytes || string.IsNullOrEmpty(Target.DataLayout)
+			|| !string.Equals(Target.DataLayout, dataLayout, StringComparison.Ordinal))
+			throw new InvalidOperationException("Verified module target differs from the native consumer target.");
+
+		_preparation.ValidateDefinitionFilter(definedGlobalNames);
+		ValidateForLink();
+
+		cancellationToken.ThrowIfCancellationRequested();
+		return _preparation;
+	}
+
+	/// <summary>
+	/// The exact immutable graph and transport schedule published by
+	/// verification. Consumers must first validate the capability.
+	/// </summary>
+	internal MirScalarModulePlan Plan => _plan;
+}

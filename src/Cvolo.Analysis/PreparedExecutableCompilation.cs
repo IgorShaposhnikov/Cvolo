@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Ownership;
@@ -23,8 +24,11 @@ public sealed class PreparedExecutableCompilation
 	private readonly ImmutableHashSet<CompilationUnitSyntax> _externalUnits;
 	private readonly ImmutableArray<SyntaxNode> _generatedDeclarations;
 	private readonly ImmutableArray<CompilationContext> _unitContexts;
+	private readonly ImmutableDictionary<CompilationUnitSyntax, CompilationContext> _sdkContexts;
+	private readonly ImmutableDictionary<CompilationContext, SourceOrigin> _sourceOrigins;
 	private readonly ImmutableHashSet<string>? _definedGlobalNames;
 	private readonly PreparedCallableRevisions _callableRevisions;
+	private readonly BindingContext.PreparedImportContracts _imports;
 	private readonly ILookup<(TypeIdentity Return, AbiSignatureKind Kind), AbiSignaturePlan> _abiPlans;
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
@@ -42,16 +46,26 @@ public sealed class PreparedExecutableCompilation
 		Dependencies = dependencies;
 		Coverage = coverage;
 		Target = context.Target;
-		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals);
+		NativeLibraries = context.NativeLibraries.Values.ToImmutableArray();
 		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
+		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals, _callableRevisions.EnumerateAbiPlans());
 		_abiPlans = _callableRevisions.EnumerateAbiPlans()
 			.Concat(PhysicalContracts.NativeAbi.Values.OfType<AbiSignaturePlan>())
 			.Concat(PhysicalContracts.GeneratedAbi.Values.OfType<AbiSignaturePlan>())
+			.Concat(PhysicalContracts.SafeDelegateAbi.Values.OfType<AbiSignaturePlan>())
 			.Concat(PhysicalContracts.ConstructorAbi.Values.OfType<AbiSignaturePlan>())
 			.ToLookup(plan => (plan.Return.SemanticType.Identity, plan.Kind));
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
 		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
+		_imports = context.CapturePreparedImports();
+		_sourceOrigins = context.FileContexts.Values.Distinct<CompilationContext>(ReferenceEqualityComparer.Instance)
+			.ToImmutableDictionary(file => file, file => file.Origin, (IEqualityComparer<CompilationContext>)ReferenceEqualityComparer.Instance);
+		_sdkContexts = _externalUnits.Where(unit => _definedGlobalNames is not null && context.FileContexts.TryGetValue(unit, out var file)
+			&& file.Origin is (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk) && !_imports.HasProducerOwnership(file)
+			&& !_imports.HasProducerOwnership(unit.Context))
+			.ToImmutableDictionary(unit => unit, unit => context.FileContexts[unit], (IEqualityComparer<CompilationUnitSyntax>)ReferenceEqualityComparer.Instance);
+		VerifiedDemand = PreparedEmissionDemand.Capture(this, _sdkContexts.Keys);
 		_generatedDeclarations = context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(context.MonomorphizedExtensionDecls).ToImmutableArray();
 	}
 
@@ -69,6 +83,20 @@ public sealed class PreparedExecutableCompilation
 	/// Exact immutable target of the binding universe.
 	/// </summary>
 	public TargetContext Target { get; }
+
+	internal bool HasDefinitionFilter => _definedGlobalNames is not null;
+
+	/// <summary>
+	/// Strict declaration demand distinguishes unused SDK source declarations
+	/// deferred to the application from archive-backed package interfaces.
+	/// </summary>
+	internal PreparedEmissionDemand VerifiedDemand { get; }
+
+	/// <summary>
+	/// The native-library requirements selected during binding. Final
+	/// configuration resolves these names without reinterpreting source.
+	/// </summary>
+	internal ImmutableArray<NativeLibraryInfo> NativeLibraries { get; }
 
 	/// <summary>
 	/// Ordered static storage definitions and external declarations.
@@ -120,7 +148,7 @@ public sealed class PreparedExecutableCompilation
 	public bool TryGetPreparedLayout(TypeSymbol type, out TypeLayout layout)
 	{
 		layout = default;
-		if (!PhysicalContracts.Storage.TryGetValue(type.Identity, out var receipt)
+		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt)
 			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Layout is not { } concrete)
 			return false;
 
@@ -135,7 +163,7 @@ public sealed class PreparedExecutableCompilation
 	public bool TryGetPreparedStructPlan(StructTypeSymbol type, out StructLayoutPlan plan)
 	{
 		plan = null!;
-		if (!PhysicalContracts.Storage.TryGetValue(type.Identity, out var receipt)
+		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt)
 			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Structure is not { } concrete)
 			return false;
 
@@ -150,7 +178,7 @@ public sealed class PreparedExecutableCompilation
 	public bool TryGetPreparedUnionPlan(UnionTypeSymbol type, out UnionLayoutPlan plan)
 	{
 		plan = null!;
-		if (!PhysicalContracts.Storage.TryGetValue(type.Identity, out var receipt)
+		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt)
 			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Union is not { } concrete)
 			return false;
 
@@ -191,6 +219,15 @@ public sealed class PreparedExecutableCompilation
 	internal bool TryGetPreparedCallableAbi(TypeIdentity identity, out AbiSignaturePlan plan)
 	{
 		return _callableRevisions.TryGetCallableAbi(identity, out plan);
+	}
+
+	/// <summary>
+	/// Reads the exact definition policy without consulting the current
+	/// callable registry or re-inferring alias evidence in LLVM.
+	/// </summary>
+	internal bool TryGetPreparedDefinitionPolicy(TypeIdentity identity, AbiSignaturePlan abi, out PreparedDefinitionPolicy policy)
+	{
+		return _callableRevisions.TryGetDefinitionPolicy(identity, abi, out policy);
 	}
 
 	/// <summary>
@@ -253,6 +290,40 @@ public sealed class PreparedExecutableCompilation
 	internal ImmutableArray<PreparedBodyEntry> Bodies { get; }
 
 	/// <summary>
+	/// Requests strict executable admission for this exact preparation.
+	/// A failed or cancelled request never publishes a capability.
+	/// </summary>
+	public VerifiedModule GetVerifiedModule(CancellationToken cancellationToken = default)
+	{
+		return VerifiedModule.Verify(this, cancellationToken);
+	}
+
+	/// <summary>
+	/// Imported API units need a separate validated artifact boundary.
+	/// Their presence must not silently become local source evidence.
+	/// </summary>
+	internal bool HasExternalUnits => !_externalUnits.IsEmpty;
+
+	internal bool HasUnauthorizedExternalUnits => _externalUnits.Any(unit => !_sdkContexts.ContainsKey(unit) && !_imports.AuthorizesPlainUnit(unit, PhysicalContracts));
+
+	internal bool TryGetImportedCallableAuthorization(PreparedFunctionSignature signature, AbiSignaturePlan abi, out PackageArtifactAuthorization authorization)
+	{
+		authorization = null!;
+		return signature.IsExternalDeclaration && signature.Unit is { } unit && _externalUnits.Contains(unit)
+			&& signature.Declaration is FunctionDeclarationSyntax declaration
+			&& _imports.TryGetCallableAuthorization(unit, declaration, abi, out authorization);
+	}
+
+	/// <summary>
+	/// Final linker selection must retain the same implementation bytes
+	/// that were selected before semantic binding. This is not an effect proof.
+	/// </summary>
+	public void ValidatePackageImplementations(IEnumerable<PackageImplementationInput> implementations)
+	{
+		_imports.ValidateImplementations(implementations);
+	}
+
+	/// <summary>
 	/// Rejects a product whose registered source containers were replaced
 	/// or whose context has acquired errors. This does not constitute
 	/// general mutation tracking of the legacy context.
@@ -260,8 +331,11 @@ public sealed class PreparedExecutableCompilation
 	public void ValidateForEmission()
 	{
 		if (Context.Diagnostics.HasErrors || !ReferenceEquals(Target, Context.Target)
+			|| !Enumerable.SequenceEqual<NativeLibraryInfo>(NativeLibraries, Context.NativeLibraries.Values)
 			|| Units.Where((unit, index) => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(unit), _unitContexts[index])).Any()
-			|| !_externalUnits.SetEquals(Context.ExternalPackageUnits)
+			|| !_externalUnits.SetEquals(Context.ExternalPackageUnits) || !_imports.MatchesCurrent(Context)
+			|| _sourceOrigins.Any(pair => pair.Key.Origin != pair.Value)
+			|| _sdkContexts.Any(pair => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(pair.Key), pair.Value))
 			|| Globals.Length != Context.GlobalVariables.Count
 			|| Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any()
 			|| !Enumerable.SequenceEqual<SyntaxNode>(_generatedDeclarations, Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)

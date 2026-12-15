@@ -48,7 +48,7 @@ internal sealed class CodegenContext
 		// assumptions when a 32-bit target data layout is selected.
 		NativePointerBits = TargetLayout.ResolvePointerBits(module.DataLayout);
 		Types = new LlvmTypeLowering(LlvmStructTypes, NativePointerBits);
-		AggregateLayout = new AggregateLayout(() => BindingContext?.LayoutService, () => PreparedCompilation);
+		AggregateLayout = new AggregateLayout(() => BindingContext?.LayoutService, () => PreparedCompilation, () => IsVerifiedEmission);
 	}
 
 	/// <summary>Native pointer width for the active LLVM data layout.</summary>
@@ -145,6 +145,12 @@ internal sealed class CodegenContext
 	public PreparedExecutableCompilation? PreparedCompilation { get; set; }
 
 	/// <summary>
+	/// Strict aggregate realization cannot recover missing receipts from
+	/// the mutable layout service used by the source adapter.
+	/// </summary>
+	internal bool IsVerifiedEmission { get; set; }
+
+	/// <summary>
 	/// Physical signature realization shares the prepared transport
 	/// whenever available. The transitional source adapter still has
 	/// unrepresented demand, for which the original service is used.
@@ -154,6 +160,12 @@ internal sealed class CodegenContext
 	{
 		if (PreparedCompilation is { } preparation && preparation.TryGetPreparedAbi(returnType, parameters, kind, callingConvention, isVariadic, out plan))
 			return true;
+
+		if (IsVerifiedEmission)
+		{
+			plan = null!;
+			return false;
+		}
 
 		var binding = BindingContext ?? throw new InvalidOperationException("ABI emission requires semantic binding.");
 		return binding.AbiPlans.TryGetSignature(returnType, parameters, kind, callingConvention, isVariadic, out plan);

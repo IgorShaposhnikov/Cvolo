@@ -3,6 +3,9 @@ using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
@@ -21,15 +24,22 @@ public sealed class PreparedGlobalStorage
 	private readonly CompilationUnitSyntax? _declaringUnit;
 	private readonly HirGlobalInitializer? _boundInitializer;
 	private readonly Visibility _visibility;
+	private readonly string? _library;
+	private readonly string? _callingConvention;
+	private readonly (string? Windows, string? Linux, string? Mac) _libraryPaths;
 
-	internal PreparedGlobalStorage(GlobalVariableDeclarationSyntax declaration, VariableSymbol symbol, HirGlobalStorage storage, bool definesStorage, bool externalLinkage)
+	internal PreparedGlobalStorage(GlobalVariableDeclarationSyntax declaration, VariableSymbol symbol, HirGlobalStorage storage, bool definesStorage, bool externalLinkage, CompilationUnitSyntax? emissionUnit = null)
 	{
 		_declaration = declaration;
 		_symbol = symbol;
 		_declaringUnit = symbol.DeclaringUnit;
+		EmissionUnit = emissionUnit;
 		_boundInitializer = symbol.BoundStaticInitializer;
 		Storage = storage;
 		_visibility = symbol.Visibility;
+		_library = symbol.LibraryName;
+		_callingConvention = symbol.CallingConvention;
+		_libraryPaths = (symbol.WinPath, symbol.LinuxPath, symbol.MacPath);
 		QualifiedName = symbol.QualifiedGlobalName;
 		ShortName = symbol.Name;
 		NativeName = symbol.IsForeign ? symbol.ImportName ?? symbol.Name : QualifiedName;
@@ -53,7 +63,97 @@ public sealed class PreparedGlobalStorage
 	/// Exact semantic storage identity, including imported object linkage.
 	/// </summary>
 	internal HirGlobalStorage Storage { get; }
+	internal CompilationUnitSyntax? EmissionUnit { get; }
 	internal HirGlobalInitializer? BoundInitializer => _boundInitializer;
+
+	/// <summary>
+	/// The foreign declaration is an interface, not a local definition.
+	/// The physical consumer supports native object representations that
+	/// agree with ordinary MIR storage. A top-level foreign boolean uses
+	/// its dedicated byte load/store adapter.
+	/// </summary>
+	internal bool SupportsForeignTransport => IsForeign && !DefinesStorage && ExternalLinkage && !IsConstant
+		&& BoundInitializer is null && Storage.IsForeign && Storage.Type.Equals(Type.Identity)
+		&& Storage.ForeignLinkage is { } linkage && linkage.IsByteBoolean == Type.Identity.Equals(TypeSymbol.Bool.Identity)
+		&& !string.IsNullOrEmpty(_library) && linkage.Library == _library && linkage.Symbol == NativeName
+		&& linkage.CallingConvention == (_callingConvention ?? "C")
+		&& NativeAbiRepresentability.IsNativeAbiRepresentable(Type, NativeAbiPosition.ForeignGlobalStorage)
+		&& !NativeAbiSemanticSafety.ContainsResourceBearingValue(Type)
+		&& SupportsNativeObject(Type, true);
+
+	/// <summary>
+	/// By-value nested boolean storage is not interchangeable with MIR
+	/// boolean values. Preserve the existing native layout restriction
+	/// instead of using an unchecked aggregate or pointer conversion.
+	/// </summary>
+	private static bool SupportsNativeObject(TypeSymbol type, bool root = false)
+	{
+		if (type.Identity.Equals(TypeSymbol.Bool.Identity))
+			return root;
+
+		if (Cvolo.Analysis.Semantics.ScalarPrimitiveFacts.IsScalar(type.Identity))
+			return true;
+
+		return type switch
+		{
+			RawPointerTypeSymbol => true,
+			DelegateTypeSymbol { IsNative: true } => true,
+			EnumTypeSymbol { HasExplicitStorageType: true } enumeration => SupportsNativeObject(enumeration.StorageType),
+			ArrayTypeSymbol { Size: > 0 } array => SupportsNativeObject(array.ElementType),
+			StructTypeSymbol { IsSequentialLayout: true, HasDestructor: false, IsLayoutComplete: true } structure
+				=> structure.StorageFields.All(field => SupportsNativeObject(field.Type)),
+			UnionTypeSymbol { IsUnsafe: true, IsLayoutComplete: true } union
+				=> union.Fields.All(field => !field.IsVoidVariant && SupportsNativeObject(field.Type)),
+			_ => false
+		};
+	}
+
+	/// <summary>
+	/// The exact by-value storage closure of this foreign declaration.
+	/// Pointer pointees and callable signatures are not embedded fields.
+	/// </summary>
+	internal IEnumerable<TypeIdentity> ForeignObjectTypes()
+	{
+		if (!SupportsForeignTransport)
+			yield break;
+
+		var pending = new Stack<TypeSymbol>();
+		var seen = new HashSet<TypeIdentity>();
+		pending.Push(Type);
+		while (pending.TryPop(out var type))
+		{
+			if (!seen.Add(type.Identity))
+				continue;
+
+			yield return type.Identity;
+			switch (type)
+			{
+				case StructTypeSymbol structure:
+					foreach (var field in structure.StorageFields)
+					{
+						pending.Push(field.Type);
+					}
+
+					break;
+
+				case UnionTypeSymbol union:
+					foreach (var field in union.Fields)
+					{
+						pending.Push(field.Type);
+					}
+
+					break;
+
+				case ArrayTypeSymbol array:
+					pending.Push(array.ElementType);
+					break;
+
+				case EnumTypeSymbol enumeration:
+					pending.Push(enumeration.StorageType);
+					break;
+			}
+		}
+	}
 
 	/// <summary>
 	/// External declarations have no initializer demand in this module.
@@ -72,6 +172,9 @@ public sealed class PreparedGlobalStorage
 			&& ReferenceEquals(_boundInitializer, symbol.BoundStaticInitializer)
 			&& ReferenceEquals(Type, symbol.Type) && _visibility == symbol.Visibility
 			&& QualifiedName == symbol.QualifiedGlobalName && IsForeign == symbol.IsForeign
+			&& Storage.IsMutable == symbol.IsMutable && _library == symbol.LibraryName && _callingConvention == symbol.CallingConvention
+			&& _libraryPaths == (symbol.WinPath, symbol.LinuxPath, symbol.MacPath)
+			&& IsConstant == (!symbol.IsForeign && !symbol.IsMutable)
 			&& NativeName == (symbol.IsForeign ? symbol.ImportName ?? symbol.Name : symbol.QualifiedGlobalName);
 	}
 }
@@ -125,7 +228,7 @@ public sealed partial class BindingContext
 			var sdk = execution is not null && FileContexts.TryGetValue(execution, out var file)
 				&& file.Origin is SourceOrigin.BaseSdk or SourceOrigin.SystemSdk;
 			var externalLinkage = !definesStorage || sdk || definedGlobalNames is not null && symbol.Visibility == Visibility.Public;
-			result.Add(new PreparedGlobalStorage(declaration, symbol, storage, definesStorage, externalLinkage));
+			result.Add(new PreparedGlobalStorage(declaration, symbol, storage, definesStorage, externalLinkage, execution));
 		}
 
 		return result.ToImmutable();

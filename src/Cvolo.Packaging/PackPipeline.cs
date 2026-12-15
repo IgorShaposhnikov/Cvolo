@@ -52,7 +52,7 @@ public sealed class PackPipeline
 		var compiles = new List<PackCompileResult>(targets.Count);
 		foreach (var target in targets)
 		{
-			compiles.Add(PackCompilation.Compile(manifest, options.Verbose, options.Configuration, target));
+			compiles.Add(PackCompilation.Compile(manifest, options.Verbose, options.Configuration, target, options.RequireVerifiedModule));
 		}
 
 		try

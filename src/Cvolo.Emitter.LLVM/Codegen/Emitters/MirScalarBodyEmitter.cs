@@ -89,6 +89,20 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 	{
 		var graph = selected.Graph;
 		var function = codegen.Globals[selected.Name];
+		var debug = codegen.Debug;
+		var subprogram = IntPtr.Zero;
+		var declarationFile = IntPtr.Zero;
+		if (debug is not null)
+		{
+			debug.ClearLocation(Builder);
+			declarationFile = debug.GetOrCreateFile(selected.Debug.Declaration.FilePath);
+			var signature = debug.GetOrCreateSubroutineType(declarationFile, selected.Abi.Return.SemanticType,
+				selected.Abi.Parameters.Select(parameter => parameter.SemanticType).ToArray());
+			subprogram = debug.CreateFunction(selected.Debug.DisplayName, selected.Name, declarationFile,
+				selected.Debug.Declaration.Line, signature, function.Linkage == LLVMLinkage.LLVMInternalLinkage);
+			debug.AttachSubprogram(function, subprogram);
+		}
+
 		var prologue = function.AppendBasicBlock("mir_prologue");
 		var blocks = graph.Blocks.ToDictionary(block => block.Id, block => function.AppendBasicBlock($"mir_{block.Id.Ordinal}"));
 		var values = new Dictionary<MirValueId, LLVMValueRef>();
@@ -128,6 +142,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
 
 		Builder.PositionAtEnd(prologue);
+		SetDebugLocation(null);
 		var nativeBody = selected.Abi.Kind == AbiSignatureKind.Native ? codegen.NativeAbiFunctionPlans[selected.Name] : null;
 		LLVMValueRef? nativeReturnSlot = nativeBody?.Return.Kind == NativeAbiValuePassKind.DirectIntegerAggregate
 			? Builder.BuildAlloca(Lower(graph.Signature.ReturnType), "mir_native_body_return") : null;
@@ -344,6 +359,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.PositionAtEnd(blocks[block.Id]);
 			for (var ordinal = 0; ordinal < block.Instructions.Length && block.Instructions[ordinal] is MirBlockParameter parameter; ordinal++)
 			{
+				SetDebugLocation(parameter.Origin);
 				var id = new MirValueId(block.Id, ordinal);
 				values.Add(id, Builder.BuildPhi(Lower(parameter.Type), $"mir_phi_{ordinal}"));
 				if (ArrayState(parameter.Type) is not null)
@@ -360,6 +376,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
+				SetDebugLocation(instruction.Origin);
 				var id = new MirValueId(block.Id, ordinal);
 				switch (instruction)
 				{
@@ -577,7 +594,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						break;
 
 					case MirStore store:
-						Builder.BuildStore(Value(store.Value), places[store.Place]);
+						var stored = Value(store.Value);
+						if (IsForeignBoolean(store.Place))
+							stored = Builder.BuildZExt(stored, LLVMTypeRef.Int8, "mir_foreign_bool_store");
+
+						Builder.BuildStore(stored, places[store.Place]);
 						if (placeStates.TryGetValue(store.Place, out var storedState))
 							Builder.BuildStore(TransferredState(store.Value), storedState);
 
@@ -617,6 +638,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			}
 
 			physicalExits.Add(block.Id, Builder.InsertBlock);
+			SetDebugLocation(block.Terminator.Origin);
 			switch (block.Terminator)
 			{
 				case MirLiveBranch live:
@@ -815,6 +837,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					continue;
 
 				Builder.PositionAtEnd(entry);
+				SetDebugLocation(null);
 				EmitCleanup(edge.CleanupOperations);
 				edgeExits.Add((block.Id, edge.Target), Builder.InsertBlock);
 				Builder.BuildBr(blocks[edge.Target]);
@@ -834,6 +857,26 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						statePhi.AddIncoming(new[] { valueStates[edge.Arguments[ordinal]] }, new[] { predecessor }, 1);
 				}
 			}
+		}
+
+		debug?.ClearLocation(Builder);
+
+		// A line-zero location keeps generated instructions in the correct
+		// subprogram without attributing them to an unrelated source line.
+		void SetDebugLocation(HirOrigin? origin)
+		{
+			if (debug is null)
+				return;
+
+			if (origin is null || !selected.Debug.Locations.TryGetValue(origin, out var location))
+			{
+				debug.SetLocation(Builder, 0, 0, subprogram);
+				return;
+			}
+
+			var file = debug.GetOrCreateFile(location.FilePath);
+			var scope = file == declarationFile ? subprogram : debug.GetOrCreateFileScope(subprogram, file);
+			debug.SetLocation(Builder, location.Line, location.Column, scope);
 		}
 
 		LLVMBasicBlockRef EdgeTarget(MirBlockId source, MirEdge edge)
@@ -1424,7 +1467,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirFormDefault formation => FormDefault(formation.Type),
 				MirIsLive query => QueryLive(query),
 				MirCleanupValue cleanup => Builder.BuildLoad2(Lower(cleanup.Type), stagedSlots[cleanup.Invocation], "mir_cleanup_value"),
-				MirRead read => Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read"),
+				MirRead read => ReadPlace(read),
 				MirBorrow borrow => places[borrow.Place],
 				MirQualifyReference qualification => Value(qualification.Operand),
 				MirSliceView view => EmitSliceView(view),
@@ -1470,6 +1513,25 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirInvoke call => EmitInternalCall(call.Selection.Signature.Callable, call.Receiver is { } receiver ? places[receiver] : null, call.Arguments),
 				_ => throw new InvalidOperationException("Unsupported scalar MIR value escaped module admission.")
 			};
+		}
+
+		/// <summary>
+		/// The C object representation is a byte even though the MIR
+		/// scalar value uses an internal one-bit boolean register.
+		/// </summary>
+		bool IsForeignBoolean(MirPlaceId place)
+		{
+			return graph.Blocks[place.Block.Ordinal].Instructions[place.Ordinal] is MirGlobalAddress address
+				&& graph.GlobalStorage[address.Global].ForeignLinkage is { IsByteBoolean: true };
+		}
+
+		LLVMValueRef ReadPlace(MirRead read)
+		{
+			if (!IsForeignBoolean(read.Place))
+				return Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read");
+
+			var raw = Builder.BuildLoad2(LLVMTypeRef.Int8, places[read.Place], "mir_foreign_bool_read");
+			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, raw, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, 0), "mir_foreign_bool");
 		}
 
 		TypeIdentity ValueType(MirValueId id)
@@ -1710,6 +1772,16 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		/// </summary>
 		LLVMValueRef EmitInternalCall(TypeIdentity callable, LLVMValueRef? receiver, ImmutableArray<MirValueId> operands)
 		{
+			if (plan.ImportedTargets.TryGetValue(callable, out var imported))
+			{
+				if (receiver is not null)
+					throw new InvalidOperationException("Imported detached call has an unexpected receiver.");
+
+				var name = imported.Declaration.EmissionName;
+				return Builder.BuildCall2(codegen.FunctionTypes[name], codegen.Globals[name], operands.Select(Value).ToArray(),
+					imported.Abi.Return.SemanticType.Identity.Equals(TypeSymbol.Void.Identity) ? "" : "mir_imported_call");
+			}
+
 			var target = plan.ByCallable[callable];
 			var arguments = new List<LLVMValueRef>();
 			if (receiver is { } address)

@@ -9,7 +9,7 @@ namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 /// LLVM-facing view of the authoritative semantic layout service. No physical fact
 /// can be recovered from a missing service or an unresolved representation.
 /// </summary>
-internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProvider, Func<PreparedExecutableCompilation?>? preparationProvider = null)
+internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProvider, Func<PreparedExecutableCompilation?>? preparationProvider = null, Func<bool>? verifiedProvider = null)
 {
 	private TypeLayoutService Service => layoutServiceProvider() ?? throw new InvalidOperationException("Aggregate emission requires a bound layout service.");
 
@@ -20,6 +20,9 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	{
 		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedStructPlan(type, out var plan))
 			return plan;
+
+		if (verifiedProvider?.Invoke() == true)
+			throw new InvalidOperationException($"Verified module has no struct layout receipt for '{type.Name}'.");
 
 		RequireLayout(type);
 		return Service.GetStructPlan(type);
@@ -34,6 +37,9 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	{
 		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedUnionPlan(type, out var plan))
 			return plan;
+
+		if (verifiedProvider?.Invoke() == true)
+			throw new InvalidOperationException($"Verified module has no union layout receipt for '{type.Name}'.");
 
 		return Service.GetUnionPlan(type);
 	}
@@ -111,6 +117,9 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	{
 		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedLayout(type, out var prepared))
 			return prepared;
+
+		if (verifiedProvider?.Invoke() == true)
+			throw new InvalidOperationException($"Verified module has no storage layout receipt for '{type.Name}'.");
 
 		if (!Service.TryGetLayout(type, out var layout))
 		{

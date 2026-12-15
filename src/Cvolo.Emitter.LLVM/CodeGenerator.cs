@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -33,6 +34,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	private readonly ILLVMOptimizer? _optimizer;
 	private readonly IRVerifier? _irVerifier;
 	private readonly DebugMetadata? _debug;
+	private readonly bool _checkedFfiBounds;
 
 
 	private FunctionCodegenContext _function = new();
@@ -146,6 +148,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 			_values,
 			EmitEnumSwitchTrapDefault);
 
+		_checkedFfiBounds = checkedFfiBounds;
 		_optimizer = optimizer;
 		_irVerifier = irVerifier;
 	}
@@ -178,6 +181,23 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	}
 
 	/// <summary>
+	/// Consumes the exact managed executable capability without
+	/// recomputing module admission or falling back to source bodies.
+	/// The existing production route remains until full-domain cutover.
+	/// </summary>
+	public string Emit(VerifiedModule module, CompilationContext context, CancellationToken cancellationToken = default)
+	{
+		ArgumentNullException.ThrowIfNull(module);
+		if (_checkedFfiBounds)
+			throw new InvalidOperationException("Verified emission has no admitted checked FFI bounds policy.");
+
+		var compilation = module.ValidateForEmission(_codegen.Module.Target, _codegen.NativePointerBytes,
+			_codegen.Module.DataLayout, _definedGlobalNames, cancellationToken);
+		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions,
+			compilation.VerifiedDemand.Signatures, compilation.Delegates, compilation.VerifiedDemand.Globals, compilation, module.Plan, module.Boundaries);
+	}
+
+	/// <summary>
 	/// Isolated whole-module MIR consumer for differential verification.
 	/// Admission finishes before any declaration or body emission. It
 	/// never falls back to a source body; CLI and Pack retain the existing
@@ -202,7 +222,8 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	private string EmitCore(CompilationContext context, BindingContext bindingContext,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans,
 		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, IReadOnlyList<PreparedGlobalStorage>? globals = null,
-		PreparedExecutableCompilation? preparation = null, MirScalarModulePlan? scalarMir = null)
+		PreparedExecutableCompilation? preparation = null, MirScalarModulePlan? scalarMir = null,
+		VerifiedModuleBoundaries? boundaries = null)
 	{
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
@@ -223,15 +244,16 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 		_codegen.BindingContext = bindingContext;
 		_codegen.PreparedCompilation = preparation;
+		_codegen.IsVerifiedEmission = boundaries is not null;
 		_codegen.CompilationContext = context;
 		_codegen.VerifiedHeapCleanupPlans = heapCleanupPlans;
 		_codegen.DelegateDemand = delegates;
 
 		// Preserve the existing declaration order while delegating module-level work to
 		// dedicated emitters. Function definitions are still orchestrated below.
-		_declarations.DeclareRuntimeSupport();
-		_declarations.DeclareAggregateTypes();
-		_declarations.DeclarePreparedSignatures(signatures);
+		_declarations.DeclareRuntimeSupport(boundaries?.Runtime);
+		_declarations.DeclareAggregateTypes(boundaries is null ? null : preparation!.PhysicalContracts);
+		_declarations.DeclarePreparedSignatures(signatures, boundaries);
 		var mirEmitter = scalarMir is null ? null : new MirScalarBodyEmitter(_codegen, scalarMir, EmitEnumSwitchTrapDefault, _calls);
 		mirEmitter?.DeclareGenerated();
 		_globalEmitter.EmitGlobals(globals, mirEmitter is null ? null : mirEmitter.StaticDelegate);

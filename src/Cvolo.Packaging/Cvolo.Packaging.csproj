@@ -1,6 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
 	<ItemGroup>
+		<InternalsVisibleTo Include="Cvolo" />
+		<InternalsVisibleTo Include="Cvolo.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<ProjectReference Include="..\Cvolo.Analysis\Cvolo.Analysis.csproj" />
 		<ProjectReference Include="..\Cvolo.Core\Cvolo.Core.csproj" />
 		<ProjectReference Include="..\Cvolo.Core.Packages\Cvolo.Core.Packages.csproj" />

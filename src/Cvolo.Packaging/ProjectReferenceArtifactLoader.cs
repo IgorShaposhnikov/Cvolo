@@ -88,11 +88,12 @@ public static class ProjectReferenceArtifactLoader
 			var bitcodeFingerprint = VerifiedPackageSlice.Extract(archive, sectorIndex: 2, slice.Sector3, bitcodePath, manifest.PackageId, manifest.Version, "Sector 3 bitcode");
 
 			string? objectPath = null;
+			string? objectFingerprint = null;
 			if (slice.Sector2.Length > 0 && archive.Sectors.Count >= 2)
 			{
 				var extension = OperatingSystem.IsWindows() ? ".obj" : ".o";
 				objectPath = Path.Combine(packageDirectory, manifest.OutputName + extension);
-				VerifiedPackageSlice.Extract(archive, sectorIndex: 1, slice.Sector2, objectPath, manifest.PackageId, manifest.Version, "Sector 2 native object");
+				objectFingerprint = VerifiedPackageSlice.Extract(archive, sectorIndex: 1, slice.Sector2, objectPath, manifest.PackageId, manifest.Version, "Sector 2 native object");
 			}
 
 			return new ResolvedPackageArtifacts(
@@ -109,7 +110,9 @@ public static class ProjectReferenceArtifactLoader
 				structLayouts,
 				projectKey)
 			{
-				BitcodeFingerprint = bitcodeFingerprint
+				BitcodeFingerprint = bitcodeFingerprint,
+				NativeObjectFingerprint = objectFingerprint,
+				Authorization = ResolvedPackageArtifacts.CaptureAuthorization(manifest.PackageId, manifest.Version, projectKey, bitcodeFingerprint, triple, apiMetadata)
 			};
 		}
 		catch (CvlFormatException ex)

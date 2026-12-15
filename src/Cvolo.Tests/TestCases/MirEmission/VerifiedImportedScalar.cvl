@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: A verified imported scalar call executes the selected package implementation.
+/// </summary>
+using ScalarApi;
+
+int main()
+{
+	if (Advance(35) != 42)
+		return 1;
+
+	Pair input(X: 10, Y: 20);
+	Pair output = AdvancePair(input);
+	if (output.X != 11 || output.Y != 22)
+		return 2;
+
+	return 0;
+}

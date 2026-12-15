@@ -1,7 +1,13 @@
 using System.Text;
+using System.Security.Cryptography;
+using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Core.Packages;
+using Cvolo.Core.AST.Base;
 
 namespace Cvolo.Packaging;
 
@@ -29,6 +35,104 @@ public sealed record ResolvedPackageArtifacts(
 	/// not of an arbitrary file already present in the extraction cache.
 	/// </summary>
 	public string? BitcodeFingerprint { get; internal init; }
+	internal PackageArtifactAuthorization? Authorization { get; init; }
+
+	/// <summary>
+	/// Registers the selected implementation and the archive-issued ABI
+	/// interface. A copied artifact cannot substitute metadata or identity.
+	/// </summary>
+	public void RegisterImplementation(BindingContext context)
+	{
+		if (GetImplementationInput() is not { } input)
+			return;
+
+		ValidateArchiveInterface(input);
+		GetVerifiedBitcodePath();
+		context.RegisterAuthorizedPackage(Authorization!);
+	}
+
+	/// <summary>
+	/// The final link adapter must reject metadata substituted after
+	/// the archive was selected, including its native-library requirements.
+	/// </summary>
+	internal void ValidateArchiveInterface(PackageImplementationInput input)
+	{
+		if (Authorization is not { } authorization || authorization.Input != input
+			|| authorization.ApiFingerprint != Convert.ToHexStringLower(SHA256.HashData(ApiMetadata.Serialize()))
+			|| !Enumerable.SequenceEqual<NativeLibraryInfo>(NativeLibraries, ApiMetadata.NativeLibraries))
+			throw new PackageException(PackageDiagnosticIds.ExtractedArtifactMismatch,
+				$"Package '{PackageId}@{Version}' has no matching archive interface receipt.");
+
+	}
+
+	internal static PackageArtifactAuthorization CaptureAuthorization(string packageId, string version, string archiveFingerprint,
+		string bitcodeFingerprint, string triple, PackageApiMetadata api)
+	{
+		var input = new PackageImplementationInput(packageId, version, archiveFingerprint, bitcodeFingerprint, triple, IntPtr.Size);
+		var contracts = api.GetAbiContracts(triple, IntPtr.Size) ?? new Dictionary<string, string>();
+		var plainCallableKeys = api.Units.SelectMany(unit => unit.Functions
+			.Where(function => function.GenericParameters.Count == 0 && function.Modifier is (null or SafetyTier.Safe)
+				&& !function.IsAssociated && !function.HasUnsafeBody && !function.HasExplicitNoAlias
+				&& function.Parameters.All(parameter => parameter.Default is null && !parameter.HasExplicitNoAlias))
+			.Select(function => BindingContext.CallableAbiContractKey(unit.Namespace, function.Name, function.Parameters.Select(parameter => parameter.Type))));
+		var layouts = api.ResolveStructLayouts(triple, IntPtr.Size);
+		var structures = new Dictionary<string, PackageStructInterface>(StringComparer.Ordinal);
+		foreach (var unit in api.Units)
+		{
+			foreach (var structure in unit.Structs)
+			{
+				if (structure.GenericParameters.Count != 0 || structure.EmbeddedType is not null
+					|| structure.Attributes.Any(attribute => attribute != "SequentialLayout")
+					|| structure.Fields.Any(field => TypeSymbol.FromName(field.Type) is not { } type || !ScalarPrimitiveFacts.IsScalar(type.Identity)))
+					continue;
+
+				var name = string.IsNullOrEmpty(unit.Namespace) ? structure.Name : unit.Namespace + "." + structure.Name;
+				if (!layouts.TryGetValue(name, out var layout))
+					continue;
+
+				var certificate = structure.Defaultability is { } value
+					? new ImportedDefaultCertificate(value.State, value.Reason, value.Fingerprint) : null;
+				structures.Add(name, new PackageStructInterface(
+					PackageApiMetadata.ComputeStructFingerprint(structure.Name, structure.EmbeddedType, structure.Fields, structure.Attributes),
+					layout.Fingerprint, layout.CanonicalIdentity, certificate));
+			}
+		}
+
+		return new PackageArtifactAuthorization(input, Convert.ToHexStringLower(SHA256.HashData(api.Serialize())), contracts, plainCallableKeys, structures);
+	}
+
+	/// <summary>
+	/// Identifies the selected host implementation independently of its
+	/// extraction path. API-only and source-backed inputs have no bitcode receipt.
+	/// </summary>
+	public PackageImplementationInput? GetImplementationInput()
+	{
+		if (BitcodePath is null)
+			return null;
+
+		if (string.IsNullOrEmpty(ArtifactFingerprint) || string.IsNullOrEmpty(BitcodeFingerprint))
+			throw new PackageException(PackageDiagnosticIds.ExtractedArtifactMismatch,
+				$"Package '{PackageId}@{Version}' has no verified implementation identity.", BitcodePath);
+
+		return new PackageImplementationInput(PackageId, Version, ArtifactFingerprint, BitcodeFingerprint, TargetTriple.HostTriple(), IntPtr.Size);
+	}
+
+	/// <summary>
+	/// SHA-256 of the selected Sector 2 range in the verified archive.
+	/// </summary>
+	public string? NativeObjectFingerprint { get; internal init; }
+
+	/// <summary>
+	/// Rechecks the selected native implementation before consumption.
+	/// </summary>
+	public string? GetVerifiedNativeObjectPath()
+	{
+		if (NativeObjectPath is null)
+			return null;
+
+		VerifiedPackageSlice.Validate(NativeObjectPath, NativeObjectFingerprint, PackageId, Version, "Sector 2 native object");
+		return NativeObjectPath;
+	}
 
 	/// <summary>
 	/// Rechecks the actual linker input at the consumer boundary.
@@ -160,17 +264,20 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			var bitcodeFingerprint = VerifiedPackageSlice.Extract(archive, sectorIndex: 2, slice.Sector3, bitcodePath, packageId, locked.Resolved, "Sector 3 bitcode");
 
 			string? objectPath = null;
+			string? objectFingerprint = null;
 			if (slice.Sector2.Length > 0 && archive.Sectors.Count >= 2)
 			{
 				var objectExtension = OperatingSystem.IsWindows() ? ".obj" : ".o";
 				objectPath = Path.Combine(packageDirectory, packageId + objectExtension);
-				VerifiedPackageSlice.Extract(archive, sectorIndex: 1, slice.Sector2, objectPath, packageId, locked.Resolved, "Sector 2 native object");
+				objectFingerprint = VerifiedPackageSlice.Extract(archive, sectorIndex: 1, slice.Sector2, objectPath, packageId, locked.Resolved, "Sector 2 native object");
 			}
 
 			return new ResolvedPackageArtifacts(
 				packageId, locked.Resolved, objectPath, bitcodePath, apiMetadata, apiMetadata.NativeLibraries, templateUnits, [], UsesSourceFallback: false, sourceFiles, structLayouts, Convert.ToHexStringLower(archive.MerkleRootHash))
 			{
-				BitcodeFingerprint = bitcodeFingerprint
+				BitcodeFingerprint = bitcodeFingerprint,
+				NativeObjectFingerprint = objectFingerprint,
+				Authorization = ResolvedPackageArtifacts.CaptureAuthorization(packageId, locked.Resolved, Convert.ToHexStringLower(archive.MerkleRootHash), bitcodeFingerprint, triple, apiMetadata)
 			};
 		}
 		catch (CvlFormatException ex)

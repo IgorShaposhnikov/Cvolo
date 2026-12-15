@@ -197,7 +197,7 @@ public sealed partial class BindingContext
 				if (!DeclaredFunctionSymbols.TryGetValue(exportFunction, out var symbol) || !symbol.IsExported)
 					continue;
 
-				Add(exportFunction, symbol.Name, exportAlias: symbol.ExposeName ?? exportFunction.Name, dependencySymbol: symbol);
+				Add(exportFunction, symbol.Name, symbol: symbol, exportAlias: symbol.ExposeName ?? exportFunction.Name, dependencySymbol: symbol);
 			}
 		}
 

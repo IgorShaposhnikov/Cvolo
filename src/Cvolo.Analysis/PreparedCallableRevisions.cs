@@ -80,6 +80,18 @@ internal sealed class PreparedCallableRevisions
 	}
 
 	/// <summary>
+	/// Captures the definition's physical attribute policy from its
+	/// exact callable identity, rather than a linkage-name lookup.
+	/// </summary>
+	internal bool TryGetDefinitionPolicy(TypeIdentity identity, AbiSignaturePlan abi, out PreparedDefinitionPolicy policy)
+	{
+		policy = null!;
+		var candidates = _selectedByIdentity[identity].Take(2).ToArray();
+		return candidates.Length == 1 && _callables.TryGetValue(candidates[0], out var revision)
+			&& revision.TryGetDefinitionPolicy(abi, out policy);
+	}
+
+	/// <summary>
 	/// Alias evidence is definition-specific, never shared by physical
 	/// signature. The native parameter positions must also agree with
 	/// the realized transport. Imported declarations retain only explicit
@@ -228,6 +240,17 @@ internal sealed class PreparedCallableRevisions
 			return true;
 		}
 
+		internal bool TryGetDefinitionPolicy(AbiSignaturePlan abi, out PreparedDefinitionPolicy policy)
+		{
+			policy = null!;
+			if (!TryGetNoAlias(abi.Kind == AbiSignatureKind.Native ? abi : null, true, out var attributes)
+				|| attributes.Any(attribute => attribute.Index < 1 || attribute.Index > abi.PhysicalParameterCount))
+				return false;
+
+			policy = new PreparedDefinitionPolicy(_policy.Inline, _policy.NeverInline, _policy.Exported, attributes.ToImmutableArray());
+			return true;
+		}
+
 		internal bool MatchesCurrent(BindingContext context)
 		{
 			if (!ReferenceEquals(_returnType, _symbol.ReturnType) || _policy != CallablePolicy.Capture(_symbol)
@@ -289,6 +312,12 @@ internal sealed class PreparedCallableRevisions
 		}
 	}
 }
+
+/// <summary>
+/// Definition-only linkage and alias attribute evidence frozen by
+/// managed preparation. No emitter-side semantic inference is allowed.
+/// </summary>
+internal sealed record PreparedDefinitionPolicy(bool Inline, bool NeverInline, bool Exported, ImmutableArray<AbiNoAliasPlan> NoAlias);
 
 public sealed partial class BindingContext
 {

@@ -6,6 +6,10 @@ using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
 using Cvolo.Syntax.Antlr;
 using Cvolo.Projects;
+using Cvolo.Packaging;
+using Cvolo.Strategies;
+using Cvolo.Drivers;
+using Cvolo.Core.Packages;
 using Cvolo.Tests.Shared;
 using LLVMSharp.Interop;
 
@@ -530,10 +534,614 @@ public sealed class MirScalarEmissionTests
 	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
 	{
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
-		var (executable, file) = Prepare("Globals/Folding/TypedStaticPlan.cvl", generator);
+		var (executable, file) = Prepare("MirEmission/UnrepresentedAggregateGlobal.cvl", generator);
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Strict admission publishes one exact managed capability and the
+	/// native consumer executes its graph schedule at both levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleExecutesExactClosedGraph(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-module", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Same(executable.Target, module.Target);
+		Assert.Empty(typeof(VerifiedModule).GetConstructors());
+		Assert.Equal(executable.Coverage.Proofs.Length, module.Plan.Bodies.Length);
+		Assert.All(module.Plan.Bodies, body => Assert.Contains(executable.Coverage.Proofs, proof => ReferenceEquals(proof.Graph, body.Graph)));
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_prologue", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Neither an unresolved boundary nor unsupported physical storage
+	/// can be converted into an executable capability.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/UnrepresentedAggregateGlobal.cvl")]
+	[InlineData("MirEmission/ConflictingRuntimeDeclaration.cvl")]
+	[InlineData("MirEmission/ForeignNestedBooleanStorage.cvl")]
+	public void VerifiedModuleRejectsOpenOrUnsupportedDemand(string fixture)
+	{
+		using var generator = new CodeGenerator("verified-rejection", new TargetLayout());
+		var (executable, _) = Prepare(fixture, generator);
+		var original = generator.Module.PrintToString();
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Explicit native interfaces and nominal dispatch retain separate
+	/// receipts without claiming a proof of foreign implementations.
+	/// Detached static storage uses its verified logical layout.
+	/// </summary>
+	[Theory]
+	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", "-O0", true, false)]
+	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", "-O3", true, false)]
+	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "-O0", true, false)]
+	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "-O3", true, false)]
+	[InlineData("Delegates/BoundDelegateCalls.cvl", "-O0", false, true)]
+	[InlineData("Delegates/BoundDelegateCalls.cvl", "-O3", false, true)]
+	[InlineData("MirEmission/StaticAndAggregateDelegateTransport.cvl", "-O0", false, true)]
+	[InlineData("MirEmission/StaticAndAggregateDelegateTransport.cvl", "-O3", false, true)]
+	[InlineData("Globals/Folding/TypedStaticPlan.cvl", "-O0", false, false)]
+	[InlineData("Globals/Folding/TypedStaticPlan.cvl", "-O3", false, false)]
+	[InlineData("FormattingContracts/BoundMemberFormatting.cvl", "-O0", true, false)]
+	[InlineData("FormattingContracts/BoundMemberFormatting.cvl", "-O3", true, false)]
+	public void VerifiedModuleExecutesAuthorizedBoundaries(string fixture, string optimization, bool external, bool dispatch)
+	{
+		using var generator = new CodeGenerator("verified-boundaries", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Equal(external, !module.Boundaries.ExternalDeclarations.IsEmpty);
+		Assert.Equal(dispatch, !module.Boundaries.Dispatches.IsEmpty);
+		Assert.Contains("malloc", module.Boundaries.Runtime.Keys);
+		Assert.Contains("free", module.Boundaries.Runtime.Keys);
+		Assert.Equal(fixture.Contains("BoundMemberFormatting", StringComparison.Ordinal), module.Boundaries.Console is not null);
+		Assert.All(module.Boundaries.Dispatches, receipt =>
+		{
+			Assert.Same(receipt.Operation, receipt.Graph.Blocks[receipt.Instruction.Block.Ordinal].Instructions[receipt.Instruction.Ordinal]);
+			Assert.Same(module.Target, receipt.Abi.Target);
+		});
+
+		var ir = generator.Emit(module, file);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-boundary-");
+		try
+		{
+			var result = Execute(ir, directory.FullName, "verified", optimization);
+			Assert.Equal(0, result.ExitCode);
+			if (fixture.Contains("BoundVariadicCalls", StringComparison.Ordinal))
+				Assert.Equal("1 A 7!", result.StdOut);
+
+			if (fixture.Contains("BoundMemberFormatting", StringComparison.Ordinal))
+				Assert.Equal("number\n23\n", result.StdOut.Replace("\r\n", "\n"));
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// The real CLI orchestration requests the same admission in check
+	/// and compile modes. A strict rejection must never emit a legacy body.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/ScalarControlFlow.cvl", true)]
+	[InlineData("MirEmission/ForeignNestedBooleanStorage.cvl", false)]
+	public void VerifiedDriverUsesSameAdmissionForCheckAndCompile(string fixture, bool accepted)
+	{
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-driver-");
+		try
+		{
+			var path = Path.Combine(directory.FullName, Path.GetFileName(fixture));
+			File.Copy(TestCases.PathOf(fixture), path);
+			var driver = new CompilerDriver(new PackageCache(Path.Combine(directory.FullName, "cache")))
+			{
+				RequireVerifiedModule = true
+			};
+			var check = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true);
+			var compile = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0");
+			Assert.Equal(accepted, check == 0);
+			Assert.Equal(accepted, compile == 0);
+			var files = Directory.GetFiles(directory.FullName, "*.ll", SearchOption.AllDirectories);
+			if (accepted)
+			{
+				Assert.Contains(files, file => File.ReadAllText(file).Contains("mir_prologue", StringComparison.Ordinal));
+			}
+			else
+			{
+				Assert.Empty(files);
+			}
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Checked FFI bounds changes executable behavior; until the MIR
+	/// contract represents it the strict emitter must fail before emission.
+	/// </summary>
+	[Fact]
+	public void VerifiedEmitterRejectsUnrepresentedFfiBoundsPolicy()
+	{
+		using var generator = new CodeGenerator("verified-policy", new TargetLayout(), checkedFfiBounds: true);
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// A package may omit unused SDK declarations without pretending
+	/// they are archive-authorized imports or verified local bodies.
+	/// A demanded SDK callable or storage interface remains a blocker.
+	/// </summary>
+	[Theory]
+	[InlineData("return 0;", true)]
+	[InlineData("return DeferredApi.Compute();", false)]
+	[InlineData("return DeferredApi.Shared;", false)]
+	public void VerifiedPackageRetainsOnlyAdmittedSdkDemand(string body, bool unused)
+	{
+		using var generator = new CodeGenerator("verified-package-sdk", new TargetLayout(), definedGlobalNames: new HashSet<string>());
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var native = generator.Module;
+		binder.Context.ConfigureTarget(TargetContext.Create(native.Target, TargetLayout.ResolvePointerBits(native.DataLayout) / 8, native.DataLayout));
+		var sdkFile = new CompilationContext(TestCases.ReadText("MirEmission/DeferredSdkDemand.cvl"), TestCases.PathOf("MirEmission/DeferredSdkDemand.cvl"))
+		{
+			Origin = SourceOrigin.SystemSdk
+		};
+		var projectFile = new CompilationContext("public int Execute() { " + body + " }", "consumer.cvl");
+		var sdk = Assert.IsType<CompilationUnitSyntax>(parser.Parse(sdkFile));
+		var project = Assert.IsType<CompilationUnitSyntax>(parser.Parse(projectFile));
+		binder.Context.FileContexts.Add(sdk, sdkFile);
+		binder.Context.FileContexts.Add(project, projectFile);
+		var projectUnits = new HashSet<CompilationUnitSyntax> { project };
+		var units = binder.PrepareExecutableSources([sdk, project], parser, false, projectUnits);
+		binder.BindAndValidateImports(units);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		units = binder.LowerExecutableSources(units, projectUnits);
+		foreach (var unit in units.Where(unit => !projectUnits.Contains(unit)))
+		{
+			binder.Context.ExternalPackageUnits.Add(unit);
+		}
+
+		var compilation = binder.PrepareEmission(units, new HashSet<string>());
+		Assert.Contains(compilation.Signatures, signature => signature.IsExternalDeclaration && signature.EmissionName.Contains("Compute", StringComparison.Ordinal));
+		Assert.Contains(compilation.Globals, global => !global.DefinesStorage && global.QualifiedName.Contains("Shared", StringComparison.Ordinal));
+		if (!unused)
+		{
+			var original = generator.Module.PrintToString();
+			Assert.Throws<InvalidOperationException>(() => compilation.GetVerifiedModule());
+			Assert.Equal(original, generator.Module.PrintToString());
+			return;
+		}
+
+		var module = compilation.GetVerifiedModule();
+		Assert.DoesNotContain(compilation.VerifiedDemand.Signatures, signature => signature.IsExternalDeclaration);
+		Assert.Empty(compilation.VerifiedDemand.Globals);
+		var ir = generator.Emit(module, projectFile);
+		Assert.DoesNotContain("DeferredApi.Compute", ir);
+		Assert.DoesNotContain("DeferredApi.Shared", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		sdkFile.Origin = SourceOrigin.Package;
+		Assert.Throws<InvalidOperationException>(() => compilation.GetVerifiedModule());
+	}
+
+	/// <summary>
+	/// Debug emission consumes the same graph and prepared source positions
+	/// as normal verified emission, including generated delegate bodies.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/ScalarControlFlow.cvl")]
+	[InlineData("Delegates/BoundDelegateCalls.cvl")]
+	public void VerifiedModuleEmitsDebugLocations(string fixture)
+	{
+		using var generator = new CodeGenerator("verified-debug", new TargetLayout(),
+			debugInfo: new DebugInfoOptions { Enabled = true, PrimarySourcePath = TestCases.PathOf(fixture) });
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+		Assert.All(module.Plan.Bodies, body =>
+		{
+			Assert.NotEmpty(body.Debug.Locations);
+			Assert.All(body.Debug.Locations.Values, location => Assert.True(location.Line > 0 && location.Column > 0));
+		});
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("DICompileUnit(", ir);
+		Assert.Contains("DISubprogram(", ir);
+		Assert.Contains("DILocation(", ir);
+		Assert.Contains(Path.GetFileName(fixture), ir);
+		Assert.Contains("!dbg", ir);
+		Assert.Contains("mir_prologue", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-debug-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified-debug", "-O0").ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Source paths with conflicting contents cannot acquire fabricated
+	/// line numbers, and later source registrations cannot change a map.
+	/// </summary>
+	[Fact]
+	public void VerifiedDebugSourceMapRetainsExactCoordinates()
+	{
+		const string path = "debug-origin.cvl";
+		var source = new CompilationContext("first\nsecond\n", path);
+		var map = new Cvolo.Analysis.MIR.MirDebugSources([source]);
+		var origin = new Cvolo.Analysis.HIR.HirOrigin(path, new TextSpan(7, 2));
+		Assert.True(map.TryResolve(origin, out var location));
+		Assert.Equal(2u, location.Line);
+		Assert.Equal(2u, location.Column);
+		Assert.False(map.TryResolve(origin with { Span = new TextSpan(100, 0) }, out _));
+		var ambiguous = new Cvolo.Analysis.MIR.MirDebugSources([source, new CompilationContext("other", path)]);
+		Assert.False(ambiguous.TryResolve(origin, out _));
+		Assert.True(map.TryResolve(origin, out var repeated));
+		Assert.Equal(location, repeated);
+	}
+
+	/// <summary>
+	/// Native callers enter the exact verified body through its exported
+	/// symbol and ABI, including the target boolean representation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleExecutesNativeExports(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-exports", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/VerifiedNativeExports.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Equal(2, module.Boundaries.Exports.Count);
+		Assert.All(module.Boundaries.Exports.Values, body => Assert.NotNull(body.Graph.NativeExport));
+		var link = VerifiedLinkPlan.Create(module, [], []);
+		Assert.Empty(link.GetVerifiedBitcodePaths());
+		var ir = generator.Emit(module, file);
+		Assert.Contains("@verified_add", ir);
+		Assert.Contains("@verified_check", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-exports-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified-exports", optimization,
+				TestCases.PathOf("MirEmission/Fixtures/verified_exports.c")).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Final native mappings are a separate requirement from semantic
+	/// verification. Missing or extra bindings cannot form a link plan.
+	/// </summary>
+	[Fact]
+	public void VerifiedLinkPlanRequiresExactNativeBindings()
+	{
+		using var generator = new CodeGenerator("verified-link", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/VerifiedForeignGlobals.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var native = new NativeLinkInput("native", null, "native", NativeLinkInput.ApplicationOrigin);
+		Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], []));
+		Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], [native, native]));
+		Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], [native with { FullPath = "extra" }]));
+		var plan = VerifiedLinkPlan.Create(module, [], [native]);
+		Assert.Equal(native, Assert.Single(plan.NativeBindings));
+		Assert.Empty(plan.GetVerifiedBitcodePaths());
+		executable.Context.NativeLibraries.Clear();
+		Assert.Throws<InvalidOperationException>(() => plan.GetVerifiedBitcodePaths());
+	}
+
+	/// <summary>
+	/// The verified native storage interface reads and writes the actual
+	/// C implementation at both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleExecutesForeignStorage(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-foreign-storage", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/VerifiedForeignGlobals.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Equal(7, module.Boundaries.ForeignGlobals.Count);
+		Assert.All(module.Boundaries.ForeignGlobals.Values, receipt =>
+		{
+			Assert.False(receipt.Declaration.DefinesStorage);
+			Assert.NotNull(receipt.Physical.Layout);
+		});
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("@native_counter = external global i32", ir);
+		Assert.Contains("@native_flag = external global i8", ir);
+		Assert.Contains("@native_pair = external global", ir);
+		Assert.Contains("@native_values = external global [2 x i32]", ir);
+		Assert.Contains("@native_number = external global", ir);
+		Assert.Contains("mir_foreign_bool_read", ir);
+		Assert.Contains("mir_foreign_bool_store", ir);
+		Assert.Contains("@native_pointer = external global ptr", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-foreign-");
+		try
+		{
+			var result = Execute(ir, directory.FullName, "verified-foreign", optimization,
+				TestCases.PathOf("MirEmission/Fixtures/verified_globals.c"));
+			Assert.Equal(0, result.ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Changing the library provenance invalidates the exact foreign
+	/// declaration before the native module changes.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsChangedForeignLibrary()
+	{
+		using var generator = new CodeGenerator("verified-foreign-stale", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/VerifiedForeignGlobals.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var global = executable.Context.GlobalVariables.First(entry => entry.Symbol.IsForeign).Symbol;
+		global.LibraryName = "different";
+
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// A stripped package is consumed through its archive-issued detached
+	/// interface, linked to its real producer bitcode, never a local body.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0", false)]
+	[InlineData("-O3", false)]
+	[InlineData("-O0", true)]
+	[InlineData("-O3", true)]
+	public void VerifiedModuleExecutesImportedDetachedValues(string optimization, bool verifyProducer)
+	{
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-package-");
+		try
+		{
+			var producer = Path.Combine(directory.FullName, "producer");
+			Directory.CreateDirectory(producer);
+			File.WriteAllText(Path.Combine(producer, "ScalarApi.cvlproj"), """
+<Project Sdk="Cvolo.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>ScalarApi</AssemblyName>
+    <PackageId>ScalarApi</PackageId>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+</Project>
+""");
+			File.Copy(TestCases.PathOf("MirEmission/VerifiedImportedProducer.cvl"), Path.Combine(producer, "ScalarApi.cvl"));
+			var key = Path.Combine(directory.FullName, "signing.key");
+			File.WriteAllBytes(key, Enumerable.Range(0, 32).Select(value => (byte)value).ToArray());
+			var package = Path.Combine(directory.FullName, "ScalarApi.1.0.0.cvlib");
+			PackPipeline.Execute(producer, new PackOptions
+			{
+				OutputPath = package,
+				SigningKeyPath = key,
+				Targets = [TargetTriple.HostTriple()],
+				StripSource = true,
+				RequireVerifiedModule = verifyProducer
+			});
+
+			var consumer = Path.Combine(directory.FullName, "consumer");
+			Directory.CreateDirectory(consumer);
+			var projectPath = Path.Combine(consumer, "Consumer.cvlproj");
+			File.WriteAllText(projectPath, """
+<Project Sdk="Cvolo.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Consumer</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ScalarApi" Version="1.0.0" />
+  </ItemGroup>
+</Project>
+""");
+			var cache = new PackageCache(Path.Combine(directory.FullName, "cache"));
+			var installer = new PackageInstaller(cache);
+			installer.InstallFromFile(package);
+			var lockFile = new LockFile
+			{
+				Sources = [],
+				Packages = new Dictionary<string, LockedPackage>(StringComparer.OrdinalIgnoreCase)
+				{
+					["ScalarApi"] = new("1.0.0", LocalFeed.ComputeHash(package), new Dictionary<string, string>())
+				}
+			};
+			lockFile.Write(Path.Combine(consumer, "cvolo.lock.json"));
+			var artifact = Assert.Single(new PackageDependencyLoader(cache, installer).Load(ProjectManifest.Load(projectPath), lockFile));
+
+			using var generator = new CodeGenerator("verified-package", new TargetLayout());
+			var (executable, file) = Prepare("MirEmission/VerifiedImportedScalar.cvl", generator, imported: artifact);
+			var module = executable.GetVerifiedModule();
+			Assert.Equal(2, module.Boundaries.ImportedCallables.Count);
+			Assert.Contains(module.Boundaries.ImportedCallables.Values, receipt => receipt.Abi.Return.SemanticType is Cvolo.Analysis.Symbols.Structs.StructTypeSymbol);
+			var input = Assert.IsType<PackageImplementationInput>(artifact.GetImplementationInput());
+			Assert.All(module.Boundaries.ImportedCallables.Values, receipt => Assert.Equal(input, receipt.Authorization.Input));
+			module.ValidatePackageImplementations([input]);
+			var link = VerifiedLinkPlan.Create(module, [artifact], []);
+			Assert.Equal(artifact.BitcodePath, Assert.Single(link.GetVerifiedBitcodePaths()));
+			Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], []));
+			Assert.Throws<PackageException>(() => VerifiedLinkPlan.Create(module, [artifact with { ApiMetadata = new PackageApiMetadata() }], []));
+			Assert.Throws<InvalidOperationException>(() => module.ValidatePackageImplementations([input with { BitcodeFingerprint = "replacement" }]));
+			Assert.Throws<PackageException>(() => (artifact with { ApiMetadata = new PackageApiMetadata() }).RegisterImplementation(executable.Context));
+
+			using var unauthorized = new CodeGenerator("unauthorized-package", new TargetLayout());
+			var (uncheckedInput, _) = Prepare("MirEmission/VerifiedImportedScalar.cvl", unauthorized, imported: artifact, authorizeImport: false);
+			var original = unauthorized.Module.PrintToString();
+			Assert.Throws<InvalidOperationException>(() => uncheckedInput.GetVerifiedModule());
+			Assert.Equal(original, unauthorized.Module.PrintToString());
+
+			var ir = generator.Emit(module, file);
+			Assert.Contains("mir_imported_call", ir);
+			generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified-package", optimization, Assert.Single(link.GetVerifiedBitcodePaths())).ExitCode);
+
+			var emitted = generator.Module.PrintToString();
+			var structure = Assert.Single(executable.Context.StructTypes.Values, type => type.Name == "ScalarApi.Pair");
+			structure.StorageFields[0].Visibility = Visibility.Private;
+			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+			Assert.Equal(emitted, generator.Module.PrintToString());
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A cancelled verification cannot publish a capability; cancellation
+	/// at consumption also leaves the destination module unchanged.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsCancellationBeforeEmission()
+	{
+		using var generator = new CodeGenerator("verified-cancelled", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		using var cancellation = new CancellationTokenSource();
+		cancellation.Cancel();
+		var original = generator.Module.PrintToString();
+		Assert.Throws<OperationCanceledException>(() => executable.GetVerifiedModule(cancellation.Token));
+		var module = executable.GetVerifiedModule();
+		Assert.Throws<OperationCanceledException>(() => generator.Emit(module, file, cancellation.Token));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// A different triple or data layout cannot reuse a verified module,
+	/// even if the pointer width happens to agree.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsWrongTargetBeforeEmission()
+	{
+		using var generator = new CodeGenerator("verified-target", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var native = generator.Module;
+		var target = native.Target;
+		var layout = native.DataLayout;
+		try
+		{
+			native.Target = target + "-different";
+			var wrong = native.PrintToString();
+			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+			Assert.Equal(wrong, native.PrintToString());
+
+			native.Target = target;
+			native.DataLayout = layout + "-i24:32";
+			wrong = native.PrintToString();
+			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+			Assert.Equal(wrong, native.PrintToString());
+		}
+		finally
+		{
+			native.Target = target;
+			native.DataLayout = layout;
+		}
+
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// The transitional mutable callable registry cannot invalidate the
+	/// issued proof and still use the old executable authorization.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsStaleCallableRevisionBeforeEmission()
+	{
+		using var generator = new CodeGenerator("verified-stale", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+
+		Assert.NotEmpty(executable.Context.ResolvedCalls);
+		executable.Context.ResolvedCalls.Clear();
+
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Changing the aggregate declaration schedule cannot reuse a
+	/// capability issued before that change, even if the type object
+	/// and its concrete layout are unchanged.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsChangedAggregateScheduleBeforeEmission()
+	{
+		using var generator = new CodeGenerator("verified-aggregate-schedule", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/StaticAndAggregateDelegateTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var type = executable.Context.StructTypes.Values.First(candidate => !executable.Context.CompileTimeOnlyBuiltinTypes.Contains(candidate.Name)
+			&& !executable.Context.GenericStructTemplates.ContainsKey(candidate.Name));
+
+		executable.Context.CompileTimeOnlyBuiltinTypes.Add(type.Name);
+
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// The exact package storage definition demand belongs to the
+	/// issued capability, not to a later emitter configuration.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsChangedDefinitionDemand()
+	{
+		using var producer = new CodeGenerator("verified-producer", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", producer);
+		var module = executable.GetVerifiedModule();
+		using var consumer = new CodeGenerator("verified-consumer", new TargetLayout(),
+			definedGlobalNames: new HashSet<string>(StringComparer.Ordinal));
+		var original = consumer.Module.PrintToString();
+
+		Assert.Throws<InvalidOperationException>(() => consumer.Emit(module, file));
+		Assert.Equal(original, consumer.Module.PrintToString());
 	}
 
 	/// <summary>
@@ -549,7 +1157,8 @@ public sealed class MirScalarEmissionTests
 		return ir;
 	}
 
-	private static (PreparedExecutableCompilation Executable, CompilationContext File) Prepare(string fixture, CodeGenerator generator, bool includeTaggedBase = false)
+	private static (PreparedExecutableCompilation Executable, CompilationContext File) Prepare(string fixture, CodeGenerator generator, bool includeTaggedBase = false,
+		ResolvedPackageArtifacts? imported = null, bool authorizeImport = true)
 	{
 		var parser = new AntlrSyntaxParser();
 		var binder = new Binder();
@@ -602,6 +1211,41 @@ public sealed class MirScalarEmissionTests
 			}
 		}
 
+		if (imported is not null)
+		{
+			foreach (var (name, certificate) in imported.ApiMetadata.GetDefaultabilityCertificates())
+			{
+				binder.Context.ImportedDefaultCertificates.Add(name,
+					new Cvolo.Analysis.Passes.Validation.ImportedDefaultCertificate(certificate.State, certificate.Reason, certificate.Fingerprint));
+			}
+
+			if (imported.StructLayouts is { } layouts)
+			{
+				foreach (var layout in layouts.Values)
+				{
+					binder.Context.LayoutService.RegisterImportedPlan(layout,
+						new Cvolo.Analysis.Symbols.Base.PackageModuleKey(imported.PackageId, imported.Version));
+				}
+			}
+
+			foreach (var api in imported.ApiMetadata.CreateCompilationUnits(imported.PackageId, imported.Version))
+			{
+				units.Add(api);
+				binder.Context.FileContexts.Add(api, api.Context);
+				binder.Context.ExternalPackageUnits.Add(api);
+				binder.Context.RegisterPackageUnit(api.Context, imported.PackageId, imported.Version, imported.ArtifactFingerprint,
+					requiresProducerLayout: imported.StructLayouts is { Count: > 0 });
+				var contracts = imported.ApiMetadata.GetAbiContracts(binder.Context.NativeTargetDisplay, binder.Context.NativePointerBytes);
+				Assert.NotNull(contracts);
+				binder.Context.RegisterImportedAbiContracts(api.Context, contracts);
+			}
+
+			if (authorizeImport)
+				imported.RegisterImplementation(binder.Context);
+			else
+				binder.Context.RegisterPackageImplementation(Assert.IsType<PackageImplementationInput>(imported.GetImplementationInput()));
+		}
+
 		var prepared = binder.PrepareExecutableSources(units, parser, false);
 		binder.BindAndValidateImports(prepared);
 		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
@@ -613,7 +1257,7 @@ public sealed class MirScalarEmissionTests
 	/// artifacts outside the immutable fixture tree and bound both
 	/// linker and binary execution using the shared timeout helper.
 	/// </summary>
-	private static ProcessResult Execute(string ir, string directory, string name, string optimization)
+	private static ProcessResult Execute(string ir, string directory, string name, string optimization, string? nativeSource = null)
 	{
 		var source = Path.Combine(directory, name + ".ll");
 		var binary = Path.Combine(directory, name + (OperatingSystem.IsWindows() ? ".exe" : string.Empty));
@@ -621,7 +1265,8 @@ public sealed class MirScalarEmissionTests
 		var clang = NativeToolchain.FindClang();
 		Assert.NotNull(clang);
 		var start = CreateProcess(clang, directory);
-		foreach (var argument in new[] { optimization, source, "-o", binary })
+		foreach (var argument in nativeSource is null ? new[] { optimization, source, "-o", binary }
+			: new[] { optimization, source, nativeSource, "-o", binary })
 		{
 			start.ArgumentList.Add(argument);
 		}

@@ -31,6 +31,13 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 {
 	private static readonly string[] _linkerCandidates = ["clang", "gcc", "g++"];
 
+	/// <summary>
+	/// Internal migration entry for exercising the actual CLI pipeline.
+	/// No public CLI option or automatic fallback is introduced. Remove
+	/// the transitional selection at the full-domain production cutover.
+	/// </summary>
+	internal bool RequireVerifiedModule { get; init; }
+
 	public int Compile(string path, bool llvmOnly, bool isShared, bool emitIr, string optLevel, bool checkOnly = false, bool runAfterCompile = false, bool verbose = false, bool emitLowered = false, string? noWarn = null, bool suppressWarnings = false, bool legacyVisibility = false, bool strictOption = false, bool noTbaa = false, string? targetOs = null, bool checkedFfiBounds = false, string format = "text", string configuration = BuildOutputLayout.DefaultConfiguration, bool useProjectReferencePackages = false, bool freestanding = false, bool debug = false)
 	{
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
@@ -209,7 +216,17 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		var effectiveStrictOption = strictOption || project.StrictOption;
 		try
 		{
+			foreach (var artifact in packageArtifacts)
+			{
+				artifact.RegisterImplementation(binder.Context);
+			}
+
 			asts = binder.PrepareExecutableSources(asts, parser, effectiveStrictOption);
+		}
+		catch (PackageException ex)
+		{
+			reporter.ReportSynthetic(ex.Code, "error", ex.Message, path);
+			return 1;
 		}
 		catch (InvalidOperationException ex)
 		{
@@ -235,10 +252,18 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		// Check and compile share executable source expansion and the
 		// current managed heap-proof boundary before either can succeed.
 		PreparedExecutableCompilation executable;
+		VerifiedModule? verified = null;
 		try
 		{
 			asts = binder.LowerExecutableSources(asts);
 			executable = binder.PrepareEmission(asts);
+			if (RequireVerifiedModule && !emitLowered)
+			{
+				if (checkedFfiBounds || project.IsFreestanding)
+					throw new InvalidOperationException("Verified emission has no admitted contract for the requested FFI bounds or freestanding policy.");
+
+				verified = executable.GetVerifiedModule();
+			}
 		}
 		catch (InvalidOperationException ex)
 		{
@@ -252,7 +277,96 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			.ToList();
 		reporter.ReportWarnings(warnings, noWarnIds);
 
-		// 5. Check mode stops after the shared managed preparation.
+		// Resolve the final build configuration on the managed path as well.
+		// A semantic check can validate selected inputs without invoking
+		// clang or asserting that a system library is installed.
+		PreparedLinkInputs? linkSelection = null;
+		VerifiedLinkPlan? verifiedLink = null;
+		var linkInputs = new List<NativeLinkInput>();
+		var legacyCopyPaths = new List<string>();
+		var runtimePlan = new List<RuntimeStageEntry>();
+		var (nativeTargetLabel, requestedArch, effectiveTargetOs) = ResolveRequestedTarget(targetOs, executable.Target.Triple);
+		if (!emitLowered && !emitIr)
+		{
+			var distinctRequirements = PreparedLinkInputs.CollectRequirements(executable, packageArtifacts);
+			// Application-level native mapping model: only project inputs load a .cvlproj manifest, and
+			// the loader tolerates non-package applications (no <PackageId>). Bare .cvl files keep the
+			// legacy source-level OS paths and bare system names unchanged.
+			var nativeGroups = new List<NativeLibrariesGroup>();
+			if (!path.EndsWith(".cvl", StringComparison.OrdinalIgnoreCase))
+			{
+				try
+				{
+					var (groups, manifestWarnings) = ProjectManifest.LoadNativeLibraries(project.ProjectDirectory);
+					nativeGroups.AddRange(groups);
+					foreach (var (code, message) in manifestWarnings)
+						reporter.ReportSynthetic(code, "warning", message, path);
+				}
+				catch (FileNotFoundException)
+				{
+					// No .cvlproj reachable from the input; treat it as a source bundle without mappings.
+				}
+				catch (PackageException ex)
+				{
+					// <NativeLibraries> validation errors (CVLP31xx) are dedicated project-configuration
+					// diagnostics: report and fail before any linker interaction.
+					reporter.ReportSynthetic(ex.Code, "error", ex.Message, path);
+					return 1;
+				}
+			}
+
+			var nativeConfigurationFailed = false;
+			foreach (var requirement in distinctRequirements)
+			{
+				if (!ResolveNativeRequirement(
+					requirement,
+					nativeGroups,
+					effectiveTargetOs,
+					requestedArch,
+					configuration,
+					nativeTargetLabel,
+					project,
+					linkInputs,
+					legacyCopyPaths,
+					runtimePlan,
+					reporter,
+					path))
+				{
+					nativeConfigurationFailed = true;
+				}
+			}
+
+			if (nativeConfigurationFailed)
+			{
+				return 1;
+			}
+
+			if (verbose && !reporter.Exclusive && linkInputs.Count > 0)
+			{
+				var nativeLibraryUsages = MergeNativeLibraryUsages(binder.Context.NativeLibraryUsages, sourceNativeLibraryUsages);
+				PrintNativeLibrariesSelectedForBuild(linkInputs, nativeLibraryUsages, nativeTargetLabel);
+			}
+
+			try
+			{
+				if (verified is not null)
+					verifiedLink = VerifiedLinkPlan.Create(verified, packageArtifacts, linkInputs);
+				else
+					linkSelection = PreparedLinkInputs.Create(executable, packageArtifacts, linkInputs);
+			}
+			catch (PackageException ex)
+			{
+				reporter.ReportSynthetic(ex.Code, "error", ex.Message, path);
+				return 1;
+			}
+			catch (InvalidOperationException ex)
+			{
+				reporter.ReportSynthetic(null, "error", ex.Message, path);
+				return 1;
+			}
+		}
+
+		// 5. Check mode stops after managed preparation and available final configuration validation.
 		if (checkOnly)
 		{
 			reporter.ReportCheckSuccess();
@@ -328,7 +442,16 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		var optimizer = new IrOptimizer(targetLayout, parsedLevel);
 		var irVerifier = new IRVerifier(compilationFailuresDirectory);
 		using var emitter = new CodeGenerator("cvolo_module", targetLayout, optimizer, irVerifier, enableTbaa: !noTbaa, checkedFfiBounds: checkedFfiBounds, debugInfo: debugInfo, targetTriple: binder.Context.NativeTargetDisplay);
-		var ir = emitter.Emit(executable, firstContext!);
+		string ir;
+		try
+		{
+			ir = verified is null ? emitter.Emit(executable, firstContext!) : emitter.Emit(verified, firstContext!);
+		}
+		catch (InvalidOperationException ex) when (verified is not null)
+		{
+			reporter.ReportSynthetic(null, "error", ex.Message, path);
+			return 1;
+		}
 
 		File.WriteAllText(llPath, ir);
 
@@ -373,120 +496,20 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			? new IrOnlyStrategy()
 			: new LinkStrategy(binDirectory);
 
-		// A [LibraryImport("Foo")] matching an installed PackageId is satisfied by that
-		// package's Sector 3 bitcode, so do not also forward -lFoo to the native linker.
-		var packageIds = packageArtifacts
-			.Select(a => a.PackageId)
-			.ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-		// Collect every logical native-library requirement with its origin: the application's own
-		// plain-source [LibraryImport] declarations plus logical requirements published by packages.
-		// Package artifacts are collected FIRST: the consumer binder re-registers rehydrated package
-		// [LibraryImport] declarations in its own context, and the ordinal dedup below keeps the
-		// first entry — so a package-origin entry must precede the identical binder-context entry
-		// for diagnostics to report the originating package rather than "<application>".
-		var requirements = new List<NativeRequirement>();
-
-		foreach (var artifact in packageArtifacts)
-		{
-			foreach (var library in artifact.NativeLibraries)
-			{
-				if (!packageIds.Contains(library.LibraryName))
-				{
-					requirements.Add(new NativeRequirement(library, artifact.PackageId));
-				}
-			}
-		}
-
-		foreach (var library in binder.Context.NativeLibraries.Values)
-		{
-			if (!packageIds.Contains(library.LibraryName))
-			{
-				requirements.Add(new NativeRequirement(library, NativeLinkInput.ApplicationOrigin));
-			}
-		}
-
-		// Logical names are opaque and ordinal: "Foo" and "foo" are distinct libraries, dash/dot
-		// names are never coalesced. The originating package of the first requirement is kept for
-		// diagnostics (a single app mapping may satisfy several packages).
-		var distinctRequirements = requirements
-			.GroupBy(r => r.Library.LibraryName, StringComparer.Ordinal)
-			.Select(g => g.First())
-			.ToList();
-
-		// Application-level native mapping model: only project inputs load a .cvlproj manifest, and
-		// the loader tolerates non-package applications (no <PackageId>). Bare .cvl files keep the
-		// legacy source-level OS paths and bare system names unchanged.
-		var nativeGroups = new List<NativeLibrariesGroup>();
-		if (!path.EndsWith(".cvl", StringComparison.OrdinalIgnoreCase))
-		{
-			try
-			{
-				var (groups, manifestWarnings) = ProjectManifest.LoadNativeLibraries(project.ProjectDirectory);
-				nativeGroups.AddRange(groups);
-				foreach (var (code, message) in manifestWarnings)
-					reporter.ReportSynthetic(code, "warning", message, path);
-			}
-			catch (FileNotFoundException)
-			{
-				// No .cvlproj reachable from the input; treat it as a source bundle without mappings.
-			}
-			catch (PackageException ex)
-			{
-				// <NativeLibraries> validation errors (CVLP31xx) are dedicated project-configuration
-				// diagnostics: report and fail before any linker interaction.
-				reporter.ReportSynthetic(ex.Code, "error", ex.Message, path);
-				return 1;
-			}
-		}
-
-		var (nativeTargetLabel, requestedArch, effectiveTargetOs) = ResolveRequestedTarget(targetOs, targetLayout);
-
-		var linkInputs = new List<NativeLinkInput>();
-		var legacyCopyPaths = new List<string>();
-		var runtimePlan = new List<RuntimeStageEntry>();
-		var nativeConfigurationFailed = false;
-		foreach (var requirement in distinctRequirements)
-		{
-			if (!ResolveNativeRequirement(
-				requirement,
-				nativeGroups,
-				effectiveTargetOs,
-				requestedArch,
-				configuration,
-				nativeTargetLabel,
-				project,
-				linkInputs,
-				legacyCopyPaths,
-				runtimePlan,
-				reporter,
-				path))
-			{
-				nativeConfigurationFailed = true;
-			}
-		}
-
-		if (nativeConfigurationFailed)
-		{
-			return 1;
-		}
-
-		if (verbose && !reporter.Exclusive && linkInputs.Count > 0)
-		{
-			var nativeLibraryUsages = MergeNativeLibraryUsages(binder.Context.NativeLibraryUsages, sourceNativeLibraryUsages);
-			PrintNativeLibrariesSelectedForBuild(linkInputs, nativeLibraryUsages, nativeTargetLabel);
-		}
-
-		// The linker must consume the same archive-derived implementation
-		// selected when the package API entered the semantic universe.
+		// Revalidate the exact package bytes at the consumption boundary.
 		string[] packageBitcodeInputs;
 		try
 		{
-			packageBitcodeInputs = packageArtifacts.Select(artifact => artifact.GetVerifiedBitcodePath()).OfType<string>().ToArray();
+			packageBitcodeInputs = verifiedLink is not null ? verifiedLink.GetVerifiedBitcodePaths() : linkSelection!.GetVerifiedBitcodePaths();
 		}
 		catch (PackageException ex)
 		{
 			reporter.ReportSynthetic(ex.Code, "error", ex.Message, path);
+			return 1;
+		}
+		catch (InvalidOperationException ex)
+		{
+			reporter.ReportSynthetic(null, "error", ex.Message, path);
 			return 1;
 		}
 
@@ -497,7 +520,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			linkerName,
 			optLevel,
 			verbose,
-			linkInputs,
+			verifiedLink is not null ? verifiedLink.NativeBindings : linkSelection!.NativeBindings,
 			targetOs,
 			nativeTargetLabel,
 			packageBitcodeInputs,
@@ -777,10 +800,10 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 	/// canonical target OS from the compilation target. Cross compilation honors the requested
 	/// triple's architecture; the host architecture is never substituted for a requested arch.
 	/// </summary>
-	private static (string Label, string? Arch, string EffectiveOs) ResolveRequestedTarget(string? targetOs, TargetLayout targetLayout)
+	private static (string Label, string? Arch, string EffectiveOs) ResolveRequestedTarget(string? targetOs, string targetTriple)
 	{
 		var effectiveOs = ResolveTargetOs(targetOs);
-		var arch = RequestedArchitecture(targetLayout.ResolveTriple(targetOs))
+		var arch = RequestedArchitecture(string.IsNullOrEmpty(targetOs) ? targetTriple : targetOs)
 			?? RuntimeInformation.ProcessArchitecture switch
 			{
 				Architecture.X64 => "x64",
@@ -1133,8 +1156,6 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 
 		return 0;
 	}
-
-	private sealed record NativeRequirement(NativeLibraryInfo Library, string Origin);
 
 	private sealed record RuntimeStageEntry(string SourcePath, string DestinationName, string LogicalName, string DeclaredPath);
 
