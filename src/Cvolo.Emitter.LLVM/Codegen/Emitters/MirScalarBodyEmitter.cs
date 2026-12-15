@@ -1,0 +1,788 @@
+using System.Globalization;
+using System.Numerics;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
+using LLVMSharp.Interop;
+
+namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
+
+/// <summary>
+/// Realizes admitted scalar, detached aggregate and borrowed MIR operations. No source
+/// expression, local name, overload lookup or AST control-flow lowering
+/// is used. All branches, operands and phi incoming values are taken
+/// from the exact strict graph.
+/// </summary>
+internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModulePlan plan, Action emitTrap)
+{
+	private LLVMBuilderRef Builder => codegen.Builder;
+
+	internal void Emit()
+	{
+		// Check every declared physical signature before creating a body.
+		foreach (var body in plan.Bodies)
+		{
+			if (!codegen.Globals.ContainsKey(body.Name) || !codegen.FunctionTypes.TryGetValue(body.Name, out var actual)
+				|| !actual.Equals(InternalAbiLowering.Build(codegen, body.Abi)))
+				throw new InvalidOperationException("Declared LLVM transport differs from the admitted MIR signature.");
+		}
+
+		foreach (var body in plan.Bodies)
+		{
+			EmitBody(body);
+		}
+	}
+
+	private LLVMTypeRef Lower(TypeIdentity identity)
+	{
+		return codegen.Types.Lower(plan.Types[identity]);
+	}
+
+	private void EmitBody(MirScalarModulePlan.Body selected)
+	{
+		var graph = selected.Graph;
+		var function = codegen.Globals[selected.Name];
+		var prologue = function.AppendBasicBlock("mir_prologue");
+		var blocks = graph.Blocks.ToDictionary(block => block.Id, block => function.AppendBasicBlock($"mir_{block.Id.Ordinal}"));
+		var values = new Dictionary<MirValueId, LLVMValueRef>();
+		var places = new Dictionary<MirPlaceId, LLVMValueRef>();
+		var locals = new Dictionary<HirLocalId, LLVMValueRef>();
+		var taggedScratch = new Dictionary<TypeIdentity, LLVMValueRef>();
+
+		Builder.PositionAtEnd(prologue);
+		foreach (var local in graph.Locals)
+		{
+			var type = Lower(local.Type);
+			var symbol = plan.Types[local.Type];
+			if (codegen.PreparedCompilation is not { } preparation || !preparation.TryGetPreparedLayout(symbol, out var layout))
+				throw new InvalidOperationException("MIR local lacks prepared physical storage.");
+
+			AbiStorageVerifier.Verify(codegen, symbol.Name, type, layout.Size, layout.Alignment);
+			var address = Builder.BuildAlloca(type, $"mir_local_{local.Id.Ordinal}");
+			locals.Add(local.Id, address);
+			if (local.IsParameter)
+				Builder.BuildStore(function.GetParam((uint)local.Id.Ordinal), address);
+		}
+
+		// Payloads are byte carriers with a target-selected alignment. A
+		// reusable slot per concrete tagged type suffices for immediate
+		// stores/loads: no address of this scratch escapes to source MIR.
+		foreach (var instruction in graph.Blocks.SelectMany(block => block.Instructions))
+		{
+			var type = instruction switch
+			{
+				MirTaggedValue tagged => tagged.Type,
+				MirResultValue result => result.Type,
+				MirResultPayload result => ValueType(result.Result),
+				MirOptionPayload option => ValueType(option.Option),
+				MirPatternPayload pattern => ValueType(pattern.Subject),
+				MirEnumUnary { Kind: EnumUnaryKind.CheckedIntegerToEnum } unary => unary.Type,
+				_ => null
+			};
+			if (type is not null && graph.StorageShapes.GetValueOrDefault(type) is (HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape)
+				&& !taggedScratch.ContainsKey(type))
+				taggedScratch.Add(type, Builder.BuildAlloca(Lower(type), "mir_tagged_scratch"));
+		}
+
+		Builder.BuildBr(blocks[graph.Entry]);
+
+		// Phi nodes must precede all other instructions. Their incoming
+		// values are installed after all dominating definitions exist,
+		// including definitions on a later-emitted loop backedge.
+		foreach (var block in graph.Blocks)
+		{
+			Builder.PositionAtEnd(blocks[block.Id]);
+			for (var ordinal = 0; ordinal < block.Instructions.Length && block.Instructions[ordinal] is MirBlockParameter parameter; ordinal++)
+			{
+				values.Add(new MirValueId(block.Id, ordinal), Builder.BuildPhi(Lower(parameter.Type), $"mir_phi_{ordinal}"));
+			}
+		}
+
+		// The block storage order is not an SSA emission order. A strict
+		// dominator always has fewer dominators than the block it dominates.
+		var flow = MirControlFlow.Create(graph) ?? throw new InvalidOperationException("Admitted MIR control flow is invalid.");
+		foreach (var block in graph.Blocks.OrderBy(block => graph.Blocks.Count(candidate => flow.Dominates(candidate.Id, block.Id))))
+		{
+			Builder.PositionAtEnd(blocks[block.Id]);
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				var instruction = block.Instructions[ordinal];
+				var id = new MirValueId(block.Id, ordinal);
+				switch (instruction)
+				{
+					case MirBlockParameter or MirStorageBegin:
+						break;
+
+					case MirLocalAddress address:
+						places.Add(new MirPlaceId(block.Id, ordinal), locals[address.Local]);
+						break;
+
+					case MirDereferenceAddress dereference:
+						places.Add(new MirPlaceId(block.Id, ordinal), Value(dereference.Reference));
+						break;
+
+					case MirSliceAddress sliceAddress:
+						var data = Builder.BuildExtractValue(Value(sliceAddress.Slice), 0, "mir_slice_data");
+						var checkedIndex = IndexNormalizer.ToI32AfterBoundsCheck(Builder, Value(sliceAddress.Index));
+						var sliceElement = Builder.BuildGEP2(Lower(sliceAddress.Type), data, [checkedIndex], "mir_slice_element");
+						places.Add(new MirPlaceId(block.Id, ordinal), sliceElement);
+						break;
+
+					case MirFieldAddress field:
+						var receiver = (MirPlaceInstruction)graph.Blocks[field.Receiver.Block.Ordinal].Instructions[field.Receiver.Ordinal];
+						var physical = plan.Structures[receiver.Type].Fields[field.FieldOrdinal].PhysicalIndex;
+						var projection = Builder.BuildGEP2(Lower(receiver.Type), places[field.Receiver],
+							[LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physical)], "mir_field");
+						places.Add(new MirPlaceId(block.Id, ordinal), projection);
+						break;
+
+					case MirPayloadAddress payload:
+						var container = (MirPlaceInstruction)graph.Blocks[payload.Receiver.Block.Ordinal].Instructions[payload.Receiver.Ordinal];
+						var payloadAddress = codegen.GetUnionPayloadPointer(Lower(container.Type), places[payload.Receiver], "mir_payload_address");
+						places.Add(new MirPlaceId(block.Id, ordinal), payloadAddress);
+						break;
+
+					case MirIndexAddress index:
+						var array = (MirPlaceInstruction)graph.Blocks[index.Receiver.Block.Ordinal].Instructions[index.Receiver.Ordinal];
+						var subscript = IndexNormalizer.ToI32AfterBoundsCheck(Builder, Value(index.Index));
+						var element = Builder.BuildGEP2(Lower(array.Type), places[index.Receiver],
+							[LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), subscript], "mir_element");
+						places.Add(new MirPlaceId(block.Id, ordinal), element);
+						break;
+
+					case MirInitialize initialize:
+						Builder.BuildStore(Value(initialize.Value), locals[initialize.Local]);
+						break;
+
+					case MirRebindReference rebind:
+						Builder.BuildStore(Value(rebind.Value), places[rebind.Slot]);
+						break;
+
+					case MirStore store:
+						Builder.BuildStore(Value(store.Value), places[store.Place]);
+						break;
+
+					case MirValueInstruction value:
+						var emitted = EmitValue(value);
+						if (!value.Type.Equals(TypeSymbol.Void.Identity))
+							values.Add(id, emitted);
+						break;
+
+					default:
+						throw new InvalidOperationException("Unsupported MIR instruction escaped module admission.");
+				}
+			}
+
+			switch (block.Terminator)
+			{
+				case MirGoto jump:
+					Builder.BuildBr(blocks[jump.Edge.Target]);
+					break;
+
+				case MirBranch branch:
+					Builder.BuildCondBr(Value(branch.Condition), blocks[branch.WhenTrue.Target], blocks[branch.WhenFalse.Target]);
+					break;
+
+				case MirIntegerBranch guard:
+					Builder.BuildCondBr(EmitIntegerGuard(guard, Value(guard.Left), Value(guard.Right)), blocks[guard.Valid.Target], blocks[guard.Invalid.Target]);
+					break;
+
+				case MirFloatCastBranch guard:
+					Builder.BuildCondBr(EmitFloatingGuard(graph, guard, Value(guard.Operand)), blocks[guard.Valid.Target], blocks[guard.Invalid.Target]);
+					break;
+
+				case MirBoundsBranch bounds:
+					Builder.BuildCondBr(InBounds(Value(bounds.Index), bounds.Extent), blocks[bounds.Valid.Target], blocks[bounds.Invalid.Target]);
+					break;
+
+				case MirArrayIterationBranch iteration:
+					Builder.BuildCondBr(InBounds(Value(iteration.Index), iteration.Extent), blocks[iteration.InRange.Target], blocks[iteration.Exhausted.Target]);
+					break;
+
+				case MirSliceBoundsBranch sliceBounds:
+					Builder.BuildCondBr(SliceInBounds(sliceBounds.Index, sliceBounds.Length), blocks[sliceBounds.Valid.Target], blocks[sliceBounds.Invalid.Target]);
+					break;
+
+				case MirSliceIterationBranch sliceIteration:
+					Builder.BuildCondBr(SliceInBounds(sliceIteration.Index, sliceIteration.Length), blocks[sliceIteration.InRange.Target], blocks[sliceIteration.Exhausted.Target]);
+					break;
+
+				case MirOptionBranch optional:
+					var optionShape = (HirOptionShape)graph.StorageShapes[ValueType(optional.Option)];
+					Builder.BuildCondBr(TestVariant(optional.Option, optionShape.SomeOrdinal), blocks[optional.Some.Target], blocks[optional.None.Target]);
+					break;
+
+				case MirResultBranch resultBranch:
+					var resultShape = (HirResultShape)graph.StorageShapes[ValueType(resultBranch.Result)];
+					Builder.BuildCondBr(TestVariant(resultBranch.Result, resultShape.Ok.Ordinal), blocks[resultBranch.Ok.Target], blocks[resultBranch.Err.Target]);
+					break;
+
+				case MirSwitch dispatch:
+					var isEnum = graph.StorageShapes[dispatch.Owner] is HirEnumShape;
+					var discriminator = isEnum ? Value(dispatch.Subject) : Tag(dispatch.Subject);
+					var selection = Builder.BuildSwitch(discriminator, blocks[dispatch.Otherwise.Target], (uint)dispatch.Cases.Length);
+					foreach (var arm in dispatch.Cases)
+					{
+						var constant = isEnum ? EnumConstant(dispatch.Owner, arm.VariantOrdinal) : TagConstant(arm.VariantOrdinal);
+						selection.AddCase(constant, blocks[arm.Edge.Target]);
+					}
+
+					break;
+
+				case MirReturn { Value: { } result }:
+					Builder.BuildRet(Value(result));
+					break;
+
+				case MirReturn:
+					Builder.BuildRetVoid();
+					break;
+
+				case MirTrap:
+					emitTrap();
+					break;
+
+				default:
+					throw new InvalidOperationException("Unsupported MIR terminator escaped module admission.");
+			}
+		}
+
+		foreach (var block in graph.Blocks)
+		{
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				for (var ordinal = 0; ordinal < edge.Arguments.Length; ordinal++)
+				{
+					var phi = Value(new MirValueId(edge.Target, ordinal));
+					phi.AddIncoming(new[] { Value(edge.Arguments[ordinal]) }, new[] { blocks[block.Id] }, 1);
+				}
+			}
+		}
+
+		LLVMValueRef Value(MirValueId id)
+		{
+			return values[id];
+		}
+
+		LLVMValueRef EmitValue(MirValueInstruction instruction)
+		{
+			return instruction switch
+			{
+				MirIntegerConstant constant => LLVMValueRef.CreateConstInt(Lower(constant.Type), constant.Value),
+				MirBooleanConstant constant => LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, constant.Value ? 1UL : 0UL),
+				MirFloatingConstant constant => FloatingBits(constant.Type, constant.Bits),
+				MirCharacterConstant constant => LLVMValueRef.CreateConstInt(Lower(constant.Type), constant.Value),
+				MirDefaultConstant constant => EmitDefault(constant),
+				MirFormDefault formation => FormDefault(formation.Type),
+				MirRead read => Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read"),
+				MirBorrow borrow => places[borrow.Place],
+				MirQualifyReference qualification => Value(qualification.Operand),
+				MirSliceView view => EmitSliceView(view),
+				MirSliceLength length => Builder.BuildExtractValue(Value(length.Slice), 1, "mir_slice_length"),
+				MirStructValue structure => EmitStruct(structure),
+				MirTaggedValue tagged => FormTagged(tagged.Type, TagConstant(tagged.VariantOrdinal), tagged.Payload is { } payload ? Value(payload) : null),
+				MirResultValue result => FormTagged(result.Type, TagConstant(result.VariantOrdinal), result.Payload is { } payload ? Value(payload) : null),
+				MirResultPayload result => ReadPayload(result.Result, result.Type),
+				MirOptionPayload option => ReadPayload(option.Option, option.Type),
+				MirVariantTest test => TestVariant(test.Operand, test.VariantOrdinal),
+				MirPatternPayload pattern => ReadPayload(pattern.Subject, pattern.Type),
+				MirValueField field => Builder.BuildExtractValue(Value(field.Receiver),
+					(uint)plan.Structures[ValueType(field.Receiver)].Fields[field.FieldOrdinal].PhysicalIndex, "mir_value_field"),
+				MirArrayValue array => EmitArray(array),
+				MirEnumConstant enumeration => EnumConstant(enumeration.Type, enumeration.VariantOrdinal),
+				MirEnumUnary unary => EmitEnumUnary(unary, Value(unary.Operand)),
+				MirEnumBinary binary => EmitEnumBinary(binary, Value(binary.Left), Value(binary.Right)),
+				MirEnumTest test => EmitEnumTest(test),
+				MirIntegerConvert convert => ConvertInteger(Value(convert.Operand), convert.SourceType, convert.Type),
+				MirFloatingConvert convert => ConvertNumeric(Value(convert.Operand), convert.SourceType, convert.Type),
+				MirScalarUnary unary => EmitUnary(unary, Value(unary.Operand)),
+				MirScalarBinary binary => EmitBinary(binary, Value(binary.Left), Value(binary.Right)),
+				MirInvoke call => EmitCall(call),
+				_ => throw new InvalidOperationException("Unsupported scalar MIR value escaped module admission.")
+			};
+		}
+
+		TypeIdentity ValueType(MirValueId id)
+		{
+			return ((MirValueInstruction)graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal]).Type;
+		}
+
+		/// <summary>
+		/// The selected logical tag is encoded in the existing physical
+		/// slot. NPO instead transports the reference itself or null.
+		/// </summary>
+		LLVMValueRef FormTagged(TypeIdentity type, LLVMValueRef tag, LLVMValueRef? payload)
+		{
+			var layout = Lower(type);
+			if (graph.StorageShapes[type] is HirOptionShape { IsNpo: true })
+				return payload ?? LLVMValueRef.CreateConstNull(layout);
+
+			var address = taggedScratch[type];
+			Builder.BuildStore(LLVMValueRef.CreateConstNull(layout), address);
+			if (payload is { } active)
+				Builder.BuildStore(active, codegen.GetUnionPayloadPointer(layout, address, "mir_tagged_payload"));
+
+			Builder.BuildStore(tag, codegen.GetUnionTagPointer(layout, address, "mir_tagged_tag"));
+			return Builder.BuildLoad2(layout, address, "mir_tagged_value");
+		}
+
+		/// <summary>
+		/// A referenced tagged subject observes its original discriminator,
+		/// not a copied payload. An NPO tag is derived from pointer absence.
+		/// </summary>
+		LLVMValueRef Tag(MirValueId subject)
+		{
+			var type = ValueType(subject);
+			var value = Value(subject);
+			if (graph.StorageShapes[type] is HirReferenceShape reference)
+				return Builder.BuildLoad2(LLVMTypeRef.Int8, codegen.GetUnionTagPointer(Lower(reference.Referent), value, "mir_tag_address"), "mir_tag");
+
+			if (graph.StorageShapes[type] is HirOptionShape { IsNpo: true } option)
+			{
+				var present = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, value, LLVMValueRef.CreateConstNull(value.TypeOf));
+				return Builder.BuildSelect(present, TagConstant(option.SomeOrdinal), TagConstant(option.NoneOrdinal), "mir_npo_tag");
+			}
+
+			return Builder.BuildExtractValue(value, 1, "mir_tag");
+		}
+
+		LLVMValueRef TestVariant(MirValueId subject, int ordinal)
+		{
+			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, Tag(subject), TagConstant(ordinal), "mir_variant_test");
+		}
+
+		/// <summary>
+		/// MIR has already established the exact active alternative. A
+		/// borrowed pattern returns the original payload address; a value
+		/// pattern loads through naturally aligned temporary storage.
+		/// </summary>
+		LLVMValueRef ReadPayload(MirValueId subject, TypeIdentity type)
+		{
+			var owner = ValueType(subject);
+			var value = Value(subject);
+			if (graph.StorageShapes[owner] is HirReferenceShape reference)
+				return codegen.GetUnionPayloadPointer(Lower(reference.Referent), value, "mir_borrowed_payload");
+
+			if (graph.StorageShapes[owner] is HirOptionShape { IsNpo: true })
+				return value;
+
+			var layout = Lower(owner);
+			var address = taggedScratch[owner];
+			Builder.BuildStore(value, address);
+			return Builder.BuildLoad2(Lower(type), codegen.GetUnionPayloadPointer(layout, address, "mir_active_payload"), "mir_payload_value");
+		}
+
+		/// <summary>
+		/// Recursive default formation seeds the logical None alternative
+		/// even inside a struct or array. Zero is sufficient only when no
+		/// nested nonzero default tag is required.
+		/// </summary>
+		LLVMValueRef FormDefault(TypeIdentity type)
+		{
+			var value = LLVMValueRef.CreateConstNull(Lower(type));
+			switch (graph.StorageShapes.GetValueOrDefault(type))
+			{
+				case HirOptionShape { IsNpo: false } option when option.NoneOrdinal != 0:
+					return Builder.BuildInsertValue(value, TagConstant(option.NoneOrdinal), 1, "mir_default_none");
+
+				case HirStructShape structure:
+					for (var ordinal = 0; ordinal < structure.Fields.Length; ordinal++)
+					{
+						var field = structure.Fields[ordinal];
+						if (NeedsDefaultTag(field.Type))
+							value = Builder.BuildInsertValue(value, FormDefault(field.Type), (uint)plan.Structures[type].Fields[ordinal].PhysicalIndex, "mir_default_field");
+					}
+
+					break;
+
+				case HirArrayShape array when NeedsDefaultTag(array.Element):
+					var element = FormDefault(array.Element);
+					for (var ordinal = 0; ordinal < array.Extent; ordinal++)
+					{
+						value = Builder.BuildInsertValue(value, element, (uint)ordinal, "mir_default_element");
+					}
+
+					break;
+			}
+
+			return value;
+		}
+
+		bool NeedsDefaultTag(TypeIdentity type)
+		{
+			return graph.StorageShapes.GetValueOrDefault(type) switch
+			{
+				HirOptionShape { IsNpo: false } option => option.NoneOrdinal != 0,
+				HirStructShape structure => structure.Fields.Any(field => NeedsDefaultTag(field.Type)),
+				HirArrayShape array => NeedsDefaultTag(array.Element),
+				_ => false
+			};
+		}
+
+		/// <summary>
+		/// The descriptor points into the original verified backing place.
+		/// It does not copy the array or introduce another allocation.
+		/// </summary>
+		LLVMValueRef EmitSliceView(MirSliceView view)
+		{
+			var descriptor = LLVMValueRef.CreateConstNull(Lower(view.Type));
+			descriptor = Builder.BuildInsertValue(descriptor, places[view.Array], 0, "mir_slice_data");
+			return Builder.BuildInsertValue(descriptor, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)view.Extent), 1, "mir_slice_extent");
+		}
+
+		/// <summary>
+		/// Compare in a width that preserves every supported source index
+		/// and the captured extent. Sign extension retains negative narrow
+		/// indices outside the nonnegative range. Only the success block
+		/// narrows an index for address formation.
+		/// </summary>
+		LLVMValueRef SliceInBounds(MirValueId indexId, MirValueId lengthId)
+		{
+			var index = Value(indexId);
+			var length = Value(lengthId);
+			var indexType = ((MirValueInstruction)graph.Blocks[indexId.Block.Ordinal].Instructions[indexId.Ordinal]).Type;
+			if (index.TypeOf.IntWidth < 64)
+			{
+				index = ScalarPrimitiveFacts.IsSignedInteger(indexType)
+					? Builder.BuildSExt(index, LLVMTypeRef.Int64, "mir_slice_index_wide")
+					: Builder.BuildZExt(index, LLVMTypeRef.Int64, "mir_slice_index_wide");
+			}
+
+			var extent = Builder.BuildZExt(length, LLVMTypeRef.Int64, "mir_slice_length_wide");
+			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, extent, "mir_slice_in_bounds");
+		}
+
+		/// <summary>
+		/// Field operands were evaluated in MIR order already. Insertion
+		/// uses only their declaration ordinals and the frozen physical
+		/// map, preserving the producer's evaluation and layout contracts.
+		/// </summary>
+		LLVMValueRef EmitStruct(MirStructValue structure)
+		{
+			var layout = plan.Structures[structure.Type];
+			var value = LLVMValueRef.CreateConstNull(Lower(structure.Type));
+			foreach (var field in structure.Fields)
+			{
+				var physical = layout.Fields[field.FieldOrdinal].PhysicalIndex;
+				value = Builder.BuildInsertValue(value, Value(field.Value), (uint)physical, "mir_field_value");
+			}
+
+			return value;
+		}
+
+		/// <summary>
+		/// Array elements are already evaluated in source order. Insertion
+		/// does not repeat a replication operand or an index expression.
+		/// </summary>
+		LLVMValueRef EmitArray(MirArrayValue array)
+		{
+			var value = LLVMValueRef.CreateConstNull(Lower(array.Type));
+			for (var index = 0; index < array.Elements.Length; index++)
+			{
+				value = Builder.BuildInsertValue(value, Value(array.Elements[index]), (uint)index, "mir_array_value");
+			}
+
+			return value;
+		}
+
+		LLVMValueRef EnumConstant(TypeIdentity type, int ordinal)
+		{
+			var shape = (HirEnumShape)graph.StorageShapes[type];
+			return LLVMValueRef.CreateConstInt(Lower(type), unchecked((ulong)shape.Values[ordinal]));
+		}
+
+		LLVMValueRef EmitEnumTest(MirEnumTest test)
+		{
+			var operand = (MirValueInstruction)graph.Blocks[test.Operand.Block.Ordinal].Instructions[test.Operand.Ordinal];
+			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, Value(test.Operand), EnumConstant(operand.Type, test.VariantOrdinal));
+		}
+
+		LLVMValueRef EmitEnumUnary(MirEnumUnary unary, LLVMValueRef operand)
+		{
+			var source = graph.StorageShapes.GetValueOrDefault(unary.SourceType) is HirEnumShape enumeration
+				? enumeration.Storage : unary.SourceType;
+
+			return unary.Kind switch
+			{
+				EnumUnaryKind.FlagsComplement => Builder.BuildAnd(Builder.BuildNot(operand), LLVMValueRef.CreateConstInt(operand.TypeOf, unchecked((ulong)unary.Mask))),
+				EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum => ConvertInteger(operand, source, unary.Type),
+				EnumUnaryKind.CheckedIntegerToEnum => EmitCheckedEnum(unary, operand),
+				_ => throw new InvalidOperationException("Unsupported MIR enum conversion.")
+			};
+		}
+
+		/// <summary>
+		/// Retains the existing checked enum contract: normalize to the
+		/// selected storage width and match the declared representation.
+		/// Select the tag and payload without inserting non-MIR CFG edges.
+		/// </summary>
+		LLVMValueRef EmitCheckedEnum(MirEnumUnary unary, LLVMValueRef operand)
+		{
+			var shape = (HirEnumShape)graph.StorageShapes[unary.Enum];
+			var option = (HirOptionShape)graph.StorageShapes[unary.Type];
+			var normalized = ConvertInteger(operand, unary.SourceType, unary.Enum);
+			var valid = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 0);
+			foreach (var variant in shape.Values)
+			{
+				var constant = LLVMValueRef.CreateConstInt(normalized.TypeOf, unchecked((ulong)variant));
+				valid = Builder.BuildOr(valid, Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, normalized, constant));
+			}
+
+			var tag = Builder.BuildSelect(valid, TagConstant(option.SomeOrdinal), TagConstant(option.NoneOrdinal), "mir_enum_cast_tag");
+			var payload = Builder.BuildSelect(valid, normalized, LLVMValueRef.CreateConstNull(normalized.TypeOf), "mir_enum_cast_payload");
+			return FormTagged(unary.Type, tag, payload);
+		}
+
+		LLVMValueRef EmitCall(MirInvoke call)
+		{
+			var target = plan.ByCallable[call.Selection.Signature.Callable];
+			return Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], call.Arguments.Select(Value).ToArray(),
+				call.Type.Equals(TypeSymbol.Void.Identity) ? "" : "mir_call");
+		}
+	}
+
+	private static LLVMValueRef TagConstant(int ordinal)
+	{
+		return LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)ordinal);
+	}
+
+	/// <summary>
+	/// Materializes the producer's exact IEEE payload without a decimal
+	/// roundtrip or a binary32-to-binary64 conversion that could change it.
+	/// </summary>
+	private LLVMValueRef FloatingBits(TypeIdentity type, ulong bits)
+	{
+		var carrier = type.Equals(TypeSymbol.Float.Identity) ? LLVMTypeRef.Int32 : LLVMTypeRef.Int64;
+		return LLVMValueRef.CreateConstBitCast(LLVMValueRef.CreateConstInt(carrier, bits), Lower(type));
+	}
+
+	/// <summary>
+	/// Defaults are canonical declaration-bound payloads checked by MIR,
+	/// not expressions to be rebound in the caller's source environment.
+	/// </summary>
+	private LLVMValueRef EmitDefault(MirDefaultConstant constant)
+	{
+		var payload = constant.Value;
+		var type = Lower(constant.Type);
+		switch (payload.Kind)
+		{
+			case BoundDefaultArgumentKind.Integer:
+				var integer = BigInteger.Parse(payload.Value, CultureInfo.InvariantCulture);
+				return LLVMValueRef.CreateConstInt(type, (ulong)(integer & ulong.MaxValue));
+
+			case BoundDefaultArgumentKind.Boolean:
+				return LLVMValueRef.CreateConstInt(type, payload.Value == "true" ? 1UL : 0UL);
+
+			case BoundDefaultArgumentKind.Character:
+				return LLVMValueRef.CreateConstInt(type, char.Parse(payload.Value));
+
+			case BoundDefaultArgumentKind.Floating:
+				if (payload.FloatingBits is { } bits)
+					return FloatingBits(constant.Type, ulong.Parse(bits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture));
+
+				// Legacy canonical defaults can retain only roundtrip text.
+				var value = double.Parse(payload.Value, CultureInfo.InvariantCulture);
+				return LLVMValueRef.CreateConstReal(type, value);
+
+			case BoundDefaultArgumentKind.DefaultValue:
+				return LLVMValueRef.CreateConstNull(type);
+
+			default:
+				throw new InvalidOperationException("Unsupported scalar MIR default payload.");
+		}
+	}
+
+	/// <summary>
+	/// Realizes the already selected numeric conversion. A floating to
+	/// integer cast is reachable only through its verified guard edge.
+	/// </summary>
+	private LLVMValueRef ConvertNumeric(LLVMValueRef operand, TypeIdentity source, TypeIdentity target)
+	{
+		var type = Lower(target);
+		if (source.Equals(target))
+			return operand;
+
+		if (ScalarPrimitiveFacts.IsFloating(source))
+		{
+			if (ScalarPrimitiveFacts.IsFloating(target))
+				return target.Equals(TypeSymbol.Double.Identity) ? Builder.BuildFPExt(operand, type) : Builder.BuildFPTrunc(operand, type);
+
+			return ScalarPrimitiveFacts.IsSignedInteger(target) ? Builder.BuildFPToSI(operand, type) : Builder.BuildFPToUI(operand, type);
+		}
+
+		return ScalarPrimitiveFacts.IsSignedInteger(source) ? Builder.BuildSIToFP(operand, type) : Builder.BuildUIToFP(operand, type);
+	}
+
+	private LLVMValueRef ConvertInteger(LLVMValueRef operand, TypeIdentity source, TypeIdentity target)
+	{
+		var type = Lower(target);
+		if (operand.TypeOf.IntWidth == type.IntWidth)
+			return operand;
+
+		if (operand.TypeOf.IntWidth > type.IntWidth)
+			return Builder.BuildTrunc(operand, type, "mir_trunc");
+
+		return ScalarPrimitiveFacts.IsSignedInteger(source)
+			? Builder.BuildSExt(operand, type, "mir_sext")
+			: Builder.BuildZExt(operand, type, "mir_zext");
+	}
+
+	private LLVMValueRef EmitUnary(MirScalarUnary unary, LLVMValueRef operand)
+	{
+		return unary.Selection.Kind switch
+		{
+			ScalarUnaryKind.Plus => operand,
+			ScalarUnaryKind.Negate => ScalarPrimitiveFacts.IsFloating(unary.Type) ? Builder.BuildFNeg(operand) : Builder.BuildNeg(operand),
+			ScalarUnaryKind.BitwiseNot or ScalarUnaryKind.LogicalNot => Builder.BuildNot(operand),
+			ScalarUnaryKind.IntegerCast => ConvertInteger(operand, unary.Selection.OperandType, unary.Type),
+			ScalarUnaryKind.NumericCast => ConvertNumeric(operand, unary.Selection.OperandType, unary.Type),
+			_ => throw new InvalidOperationException("Unsupported scalar MIR unary operation.")
+		};
+	}
+
+	private LLVMValueRef EmitBinary(MirScalarBinary binary, LLVMValueRef left, LLVMValueRef right)
+	{
+		var unsigned = binary.UseUnsignedIntegerSemantics;
+		return binary.Builtin switch
+		{
+			BuiltinBinaryOperatorKind.IntegerArithmetic => binary.Operator switch
+			{
+				"+" => Builder.BuildAdd(left, right),
+				"-" => Builder.BuildSub(left, right),
+				"*" => Builder.BuildMul(left, right),
+				"/" => unsigned ? Builder.BuildUDiv(left, right) : Builder.BuildSDiv(left, right),
+				"%" => unsigned ? Builder.BuildURem(left, right) : Builder.BuildSRem(left, right),
+				_ => throw new InvalidOperationException("Unsupported scalar MIR arithmetic.")
+			},
+			BuiltinBinaryOperatorKind.FloatingArithmetic => binary.Operator switch
+			{
+				"+" => Builder.BuildFAdd(left, right),
+				"-" => Builder.BuildFSub(left, right),
+				"*" => Builder.BuildFMul(left, right),
+				"/" => Builder.BuildFDiv(left, right),
+				"%" => Builder.BuildFRem(left, right),
+				_ => throw new InvalidOperationException("Unsupported scalar MIR floating arithmetic.")
+			},
+			BuiltinBinaryOperatorKind.FloatingComparison => Builder.BuildFCmp(FloatingComparison(binary.Operator), left, right),
+			BuiltinBinaryOperatorKind.IntegerComparison or BuiltinBinaryOperatorKind.BooleanComparison =>
+				Builder.BuildICmp(Comparison(binary.Operator, unsigned), left, right),
+			BuiltinBinaryOperatorKind.IntegerBitwise => binary.Operator switch
+			{
+				"&" => Builder.BuildAnd(left, right),
+				"|" => Builder.BuildOr(left, right),
+				"^" => Builder.BuildXor(left, right),
+				_ => throw new InvalidOperationException("Unsupported scalar MIR bitwise operation.")
+			},
+			BuiltinBinaryOperatorKind.ShiftLeft => Builder.BuildShl(left, right),
+			BuiltinBinaryOperatorKind.ShiftRightArithmetic => Builder.BuildAShr(left, right),
+			BuiltinBinaryOperatorKind.ShiftRightLogical => Builder.BuildLShr(left, right),
+			_ => throw new InvalidOperationException("Unsupported scalar MIR binary operation.")
+		};
+	}
+
+	/// <summary>
+	/// Retains the existing ordered enum comparison contract and the
+	/// verified flags operator selection, without re-resolving a type.
+	/// </summary>
+	private LLVMValueRef EmitEnumBinary(MirEnumBinary binary, LLVMValueRef left, LLVMValueRef right)
+	{
+		return binary.Builtin switch
+		{
+			BuiltinBinaryOperatorKind.EnumComparison => Builder.BuildICmp(Comparison(binary.Operator, false), left, right),
+			BuiltinBinaryOperatorKind.FlagsBitwise => binary.Operator switch
+			{
+				"&" => Builder.BuildAnd(left, right),
+				"|" => Builder.BuildOr(left, right),
+				"^" => Builder.BuildXor(left, right),
+				_ => throw new InvalidOperationException("Unsupported MIR flags operator.")
+			},
+			_ => throw new InvalidOperationException("Unsupported MIR enum binary operation.")
+		};
+	}
+
+	/// <summary>
+	/// The strict graph captures a normalized int index. An unsigned
+	/// comparison rejects both negative values and values at or above
+	/// the logical extent before an element address can be formed.
+	/// </summary>
+	private LLVMValueRef InBounds(LLVMValueRef index, int extent)
+	{
+		return Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, LLVMValueRef.CreateConstInt(index.TypeOf, (ulong)extent));
+	}
+
+	private static LLVMIntPredicate Comparison(string operation, bool unsigned)
+	{
+		return operation switch
+		{
+			"==" => LLVMIntPredicate.LLVMIntEQ,
+			"!=" => LLVMIntPredicate.LLVMIntNE,
+			"<" => unsigned ? LLVMIntPredicate.LLVMIntULT : LLVMIntPredicate.LLVMIntSLT,
+			">" => unsigned ? LLVMIntPredicate.LLVMIntUGT : LLVMIntPredicate.LLVMIntSGT,
+			"<=" => unsigned ? LLVMIntPredicate.LLVMIntULE : LLVMIntPredicate.LLVMIntSLE,
+			">=" => unsigned ? LLVMIntPredicate.LLVMIntUGE : LLVMIntPredicate.LLVMIntSGE,
+			_ => throw new InvalidOperationException("Unsupported scalar MIR comparison.")
+		};
+	}
+
+	/// <summary>
+	/// The source comparison contract is ordered, including inequality.
+	/// In particular an unordered comparison must not become true for NaN.
+	/// </summary>
+	private static LLVMRealPredicate FloatingComparison(string operation)
+	{
+		return operation switch
+		{
+			"==" => LLVMRealPredicate.LLVMRealOEQ,
+			"!=" => LLVMRealPredicate.LLVMRealONE,
+			"<" => LLVMRealPredicate.LLVMRealOLT,
+			">" => LLVMRealPredicate.LLVMRealOGT,
+			"<=" => LLVMRealPredicate.LLVMRealOLE,
+			">=" => LLVMRealPredicate.LLVMRealOGE,
+			_ => throw new InvalidOperationException("Unsupported scalar MIR floating comparison.")
+		};
+	}
+
+	/// <summary>
+	/// Uses the canonical source-format range, not a second conversion
+	/// policy. Ordered comparisons reject NaN, infinity and values whose
+	/// truncated result cannot fit the selected target.
+	/// </summary>
+	private LLVMValueRef EmitFloatingGuard(MirBody graph, MirFloatCastBranch guard, LLVMValueRef operand)
+	{
+		var source = (MirValueInstruction)graph.Blocks[guard.Operand.Block.Ordinal].Instructions[guard.Operand.Ordinal];
+		var width = ScalarPrimitiveFacts.IntegerWidth(guard.Target, graph.NativeIntegerBits);
+		var range = NumericConversionSemantics.GetFloatingIntegerRange(plan.Types[source.Type], width, ScalarPrimitiveFacts.IsSignedInteger(guard.Target));
+		var lower = LLVMValueRef.CreateConstReal(operand.TypeOf, range.Lower);
+		var upper = LLVMValueRef.CreateConstReal(operand.TypeOf, range.UpperExclusive);
+		var above = Builder.BuildFCmp(range.LowerInclusive ? LLVMRealPredicate.LLVMRealOGE : LLVMRealPredicate.LLVMRealOGT, operand, lower);
+		var below = Builder.BuildFCmp(LLVMRealPredicate.LLVMRealOLT, operand, upper);
+		return Builder.BuildAnd(above, below, "mir_fpint_valid");
+	}
+
+	/// <summary>
+	/// Emits only the selected domain predicate. The graph already
+	/// contains the valid and trapping successors. Unsigned comparison
+	/// with the original width rejects negative counts as well.
+	/// </summary>
+	private LLVMValueRef EmitIntegerGuard(MirIntegerBranch guard, LLVMValueRef left, LLVMValueRef right)
+	{
+		var checks = guard.Checks;
+		if (checks.ShiftCountDomain)
+			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, right, LLVMValueRef.CreateConstInt(right.TypeOf, (ulong)checks.ValueBitWidth));
+
+		if (!checks.DivisorNonZero)
+			throw new InvalidOperationException("Unknown scalar MIR integer guard.");
+
+		var valid = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, right, LLVMValueRef.CreateConstInt(right.TypeOf, 0));
+		if (!checks.SignedMinMinusOne)
+			return valid;
+
+		var minimum = LLVMValueRef.CreateConstInt(left.TypeOf, 1UL << (checks.ValueBitWidth - 1));
+		var minusOne = LLVMValueRef.CreateConstInt(right.TypeOf, ulong.MaxValue);
+		var overflow = Builder.BuildAnd(Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, left, minimum),
+			Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, right, minusOne));
+		return Builder.BuildAnd(valid, Builder.BuildNot(overflow));
+	}
+}

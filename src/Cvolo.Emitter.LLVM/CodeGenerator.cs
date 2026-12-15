@@ -178,13 +178,31 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	}
 
 	/// <summary>
+	/// Isolated whole-module MIR consumer for differential verification.
+	/// Admission finishes before any declaration or body emission. It
+	/// never falls back to a source body; CLI and Pack retain the existing
+	/// route until the complete operation inventory is migrated.
+	/// </summary>
+	internal string EmitScalarMirForParity(PreparedExecutableCompilation compilation, CompilationContext context)
+	{
+		compilation.ValidateForEmission();
+		compilation.ValidateDefinitionFilter(_definedGlobalNames);
+		if (_debug is not null || _definedGlobalNames is not null)
+			throw new InvalidOperationException("Scalar MIR parity emission does not yet cover debug or package export policy.");
+
+		var plan = MirScalarModulePlan.Create(compilation);
+		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions,
+			compilation.Signatures, compilation.Delegates, compilation.Globals, compilation, plan);
+	}
+
+	/// <summary>
 	/// The existing source adapter realizes the prepared plans. LLVM
 	/// target and module verification remain independent physical checks.
 	/// </summary>
 	private string EmitCore(CompilationContext context, BindingContext bindingContext,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans,
 		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, IReadOnlyList<PreparedGlobalStorage>? globals = null,
-		PreparedExecutableCompilation? preparation = null)
+		PreparedExecutableCompilation? preparation = null, MirScalarModulePlan? scalarMir = null)
 	{
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
@@ -218,12 +236,19 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 		// The managed definition schedule owns body selection. LLVM
 		// realizes each selected definition in its original lexical context.
-		foreach (var definition in functions)
+		if (scalarMir is not null)
 		{
-			bindingContext.CurrentUnit = definition.Unit;
-			bindingContext.CurrentNamespace = definition.Unit.NamespaceDeclaration?.Name;
-			_codegen.CurrentUnit = definition.Unit;
-			_functions.EmitBody(definition.Body, definition.EmissionName, definition.SelectedSymbol);
+			new MirScalarBodyEmitter(_codegen, scalarMir, EmitEnumSwitchTrapDefault).Emit();
+		}
+		else
+		{
+			foreach (var definition in functions)
+			{
+				bindingContext.CurrentUnit = definition.Unit;
+				bindingContext.CurrentNamespace = definition.Unit.NamespaceDeclaration?.Name;
+				_codegen.CurrentUnit = definition.Unit;
+				_functions.EmitBody(definition.Body, definition.EmissionName, definition.SelectedSymbol);
+			}
 		}
 
 		// 0. Finalize debug metadata before the module is cloned, optimized, or verified: finalize

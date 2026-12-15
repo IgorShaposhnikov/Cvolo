@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: A simple safe reference parameter can be represented by
+/// the verified MIR consumer without a source-level fallback.
+/// </summary>
+int main()
+{
+	return 0;
+}
+
+int Other(ref int value)
+{
+	return value;
+}

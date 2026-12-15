@@ -1,0 +1,361 @@
+using System.Diagnostics;
+using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.Diagnostics;
+using Cvolo.Emitter.LLVM;
+using Cvolo.Syntax.Antlr;
+using Cvolo.Projects;
+using Cvolo.Tests.Shared;
+using LLVMSharp.Interop;
+
+namespace Cvolo.Tests.MIR;
+
+public sealed class MirScalarEmissionTests
+{
+	/// <summary>
+	/// Both complete routes execute the independently specified integer
+	/// result at each optimization level. The MIR route additionally
+	/// retains its actual SSA merge, call and trapping successors before
+	/// optimization; comparison does not require equal LLVM text.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarMirModuleRealizesCheckedControlFlow(string optimization)
+	{
+		const string fixture = "MirEmission/ScalarControlFlow.cvl";
+		var mir = Emit(fixture, true);
+		Assert.Contains("mir_prologue", mir);
+		Assert.Contains("phi i1", mir);
+		Assert.Contains("call i32", mir);
+		Assert.Contains("sdiv i32", mir);
+		Assert.Contains("call void @llvm.trap()", mir);
+		Assert.Contains("unreachable", mir);
+		var legacy = Emit(fixture, false);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Empty(baseline.StdOut);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Independent normal results cover floating conversion boundaries,
+	/// mixed arithmetic, signed zero, and declaration-bound defaults.
+	/// Inspect the unoptimized physical form before linking both routes.
+	/// </summary>
+	[Theory]
+	[InlineData("NumericConversions/BoundMirNumericDomains.cvl", "-O0", "fptosi")]
+	[InlineData("NumericConversions/BoundMirNumericDomains.cvl", "-O3", "fptosi")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeValid.cvl", "-O0", "fptoui")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeValid.cvl", "-O3", "fptoui")]
+	[InlineData("DefaultFunctionParameters/ScalarBoundBody.cvl", "-O0", "call i32")]
+	[InlineData("DefaultFunctionParameters/ScalarBoundBody.cvl", "-O3", "call i32")]
+	[InlineData("MirEmission/ScalarFloatingDefaults.cvl", "-O0", "fneg")]
+	[InlineData("MirEmission/ScalarFloatingDefaults.cvl", "-O3", "fneg")]
+	public void ScalarMirModuleRealizesNumericDefaultsAndConversions(string fixture, string optimization, string opcode)
+	{
+		var mir = Emit(fixture, true);
+		Assert.Contains(opcode, mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-numeric-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A nested detached struct crosses value ABI boundaries and uses
+	/// the physical field permutation rather than declaration ordinals.
+	/// Native execution independently checks the values after mutation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarMirModuleRealizesDetachedStructTransport(string optimization)
+	{
+		const string fixture = "MirEmission/DetachedStructTransport.cvl";
+		var mir = Emit(fixture, true);
+		Assert.Contains("insertvalue", mir);
+		Assert.Contains("getelementptr", mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-struct-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Detached fixed arrays use checked local storage; enum values cross the internal ABI.
+	/// Independently specified results cover wide flags, switch dispatch,
+	/// dynamic indexing and the array induction edge.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/DetachedEnumArrayTransport.cvl", "-O0")]
+	[InlineData("MirEmission/DetachedEnumArrayTransport.cvl", "-O3")]
+	public void ScalarMirModuleRealizesEnumAndArrayTransport(string fixture, string optimization)
+	{
+		var mir = Emit(fixture, true);
+		Assert.Contains("switch i8", mir);
+		Assert.Contains("getelementptr", mir);
+		Assert.Contains("icmp ult", mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-array-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Empty(result.StdOut);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Borrowed references and slice descriptors preserve the original
+	/// backing storage across calls, rebinding and guarded projections.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/ReferenceAndSliceTransport.cvl", "-O0", "mir_slice_length")]
+	[InlineData("MirEmission/ReferenceAndSliceTransport.cvl", "-O3", "mir_slice_length")]
+	[InlineData("MirEmission/UnsupportedReferenceRoot.cvl", "-O0", "mir_prologue")]
+	[InlineData("MirEmission/UnsupportedReferenceRoot.cvl", "-O3", "mir_prologue")]
+	[InlineData("MirEmission/ReferenceResultTransport.cvl", "-O0", "call ptr")]
+	[InlineData("MirEmission/ReferenceResultTransport.cvl", "-O3", "call ptr")]
+	public void ScalarMirModuleRealizesBorrowedTransport(string fixture, string optimization, string opcode)
+	{
+		var mir = Emit(fixture, true);
+		Assert.Contains(opcode, mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-borrow-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Empty(result.StdOut);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// The existing semantic fixtures independently check tagged values,
+	/// lazy fallback, active payload promotion and Result error branches.
+	/// Both native routes consume actual SDK declarations.
+	/// </summary>
+	[Theory]
+	[InlineData("Unions/BoundUnionDispatch.cvl", "-O0")]
+	[InlineData("Unions/BoundUnionDispatch.cvl", "-O3")]
+	[InlineData("Unions/BoundReferenceSwitch.cvl", "-O0")]
+	[InlineData("Unions/BoundReferenceSwitch.cvl", "-O3")]
+	[InlineData("Coalesce/BoundFallback/BoundFallback.cvl", "-O0")]
+	[InlineData("Coalesce/BoundFallback/BoundFallback.cvl", "-O3")]
+	[InlineData("Coalesce/BoundNpoFallback/BoundNpoFallback.cvl", "-O0")]
+	[InlineData("Coalesce/BoundNpoFallback/BoundNpoFallback.cvl", "-O3")]
+	[InlineData("TryCatch/BoundResultBody.cvl", "-O0")]
+	[InlineData("TryCatch/BoundResultBody.cvl", "-O3")]
+	[InlineData("MirEmission/TaggedEnumAndDefaults.cvl", "-O0")]
+	[InlineData("MirEmission/TaggedEnumAndDefaults.cvl", "-O3")]
+	public void ScalarMirModuleRealizesTaggedValues(string fixture, string optimization)
+	{
+		var mir = Emit(fixture, true, includeTaggedBase: true);
+		Assert.Contains(fixture.Contains("BoundNpoFallback", StringComparison.Ordinal) ? "mir_npo_tag" : "mir_tag", mir);
+		var legacy = Emit(fixture, false, includeTaggedBase: true);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-tagged-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Empty(result.StdOut);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Numeric domain and bounds failures must terminate in the native process,
+	/// not execute an invalid divide or return a manufactured value.
+	/// Short-circuit success is covered by the normal control fixture.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/SliceWideBoundsTrap.cvl", "-O0")]
+	[InlineData("MirEmission/SliceWideBoundsTrap.cvl", "-O3")]
+	[InlineData("MirEmission/DetachedArrayBoundsTrap.cvl", "-O0")]
+	[InlineData("MirEmission/DetachedArrayBoundsTrap.cvl", "-O3")]
+	[InlineData("MirEmission/ScalarDivisionTrap.cvl", "-O0")]
+	[InlineData("MirEmission/ScalarDivisionTrap.cvl", "-O3")]
+	[InlineData("MirEmission/ScalarShiftTrap.cvl", "-O0")]
+	[InlineData("MirEmission/ScalarShiftTrap.cvl", "-O3")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeNaN.cvl", "-O0")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeNaN.cvl", "-O3")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeOverflow.cvl", "-O0")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeOverflow.cvl", "-O3")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeUnsignedReject.cvl", "-O0")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeUnsignedReject.cvl", "-O3")]
+	public void ScalarMirModuleRetainsFatalNumericGuards(string fixture, string optimization)
+	{
+		var mir = Emit(fixture, true);
+		Assert.Contains("call void @llvm.trap()", mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-trap-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.NotEqual(0, baseline.ExitCode);
+			Assert.Equal(baseline.ExitCode, result.ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A valid but unsupported raw-pointer root prevents all MIR module
+	/// emission. Neither a supported root nor a source fallback may
+	/// mutate LLVM before the whole-module admission completes.
+	/// </summary>
+	[Fact]
+	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
+	{
+		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/UnsupportedRawPointerRoot.cvl", generator);
+		var original = generator.Module.PrintToString();
+		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Each route has its own binding snapshot and module. Bind with
+	/// the exact LLVM target instead of using a synthetic host profile.
+	/// </summary>
+	private static string Emit(string fixture, bool mir, bool includeTaggedBase = false)
+	{
+		using var generator = new CodeGenerator("scalar-parity", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator, includeTaggedBase);
+		var ir = mir ? generator.EmitScalarMirForParity(executable, file) : generator.Emit(executable, file);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		return ir;
+	}
+
+	private static (PreparedExecutableCompilation Executable, CompilationContext File) Prepare(string fixture, CodeGenerator generator, bool includeTaggedBase = false)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var module = generator.Module;
+		binder.Context.ConfigureTarget(TargetContext.Create(module.Target, TargetLayout.ResolvePointerBits(module.DataLayout) / 8, module.DataLayout));
+		var file = new CompilationContext(TestCases.ReadText(fixture), TestCases.PathOf(fixture));
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var units = new List<CompilationUnitSyntax> { unit };
+		if (includeTaggedBase)
+		{
+			var project = CompilationProject.Load(TestCases.PathOf(fixture));
+			foreach (var path in project.BaseSourceFiles.Where(path => Path.GetFileName(path) is "Option.cvl" or "Result.cvl" or "ResultAttribute.cvl" or "ErrorAttribute.cvl"))
+			{
+				var source = new CompilationContext(File.ReadAllText(path), path) { Origin = SourceOrigin.BaseSdk };
+				var declaration = Assert.IsType<CompilationUnitSyntax>(parser.Parse(source));
+				binder.Context.FileContexts.Add(declaration, source);
+				binder.Context.BaseSourcePaths.Add(Path.GetFullPath(path));
+				units.Add(declaration);
+			}
+
+			Assert.Equal(5, units.Count);
+		}
+
+		var prepared = binder.PrepareExecutableSources(units, parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		return (binder.PrepareEmission(binder.LowerExecutableSources(prepared)), file);
+	}
+
+	/// <summary>
+	/// Runs real LLVM IR through the existing native toolchain. Keep
+	/// artifacts outside the immutable fixture tree and bound both
+	/// linker and binary execution using the shared timeout helper.
+	/// </summary>
+	private static ProcessResult Execute(string ir, string directory, string name, string optimization)
+	{
+		var source = Path.Combine(directory, name + ".ll");
+		var binary = Path.Combine(directory, name + (OperatingSystem.IsWindows() ? ".exe" : string.Empty));
+		File.WriteAllText(source, ir);
+		var clang = NativeToolchain.FindClang();
+		Assert.NotNull(clang);
+		var start = CreateProcess(clang, directory);
+		foreach (var argument in new[] { optimization, source, "-o", binary })
+		{
+			start.ArgumentList.Add(argument);
+		}
+
+		if (OperatingSystem.IsWindows())
+		{
+			start.ArgumentList.Add("-Xlinker");
+			start.ArgumentList.Add("/subsystem:console");
+		}
+
+		using var linker = Process.Start(start) ?? throw new InvalidOperationException("Cannot start scalar MIR parity linker.");
+		var linked = CompilerHarness.ReadProcessResult(linker, $"Link scalar {name}", TimeSpan.FromMinutes(2));
+		Assert.True(linked.ExitCode == 0, linked.StdOut + Environment.NewLine + linked.StdErr);
+
+		using var process = Process.Start(CreateProcess(binary, directory)) ?? throw new InvalidOperationException("Cannot start scalar MIR parity binary.");
+		return CompilerHarness.ReadProcessResult(process, $"Execute scalar {name}", TimeSpan.FromSeconds(30));
+	}
+
+	private static ProcessStartInfo CreateProcess(string executable, string directory)
+	{
+		return new ProcessStartInfo
+		{
+			FileName = executable,
+			WorkingDirectory = directory,
+			RedirectStandardOutput = true,
+			RedirectStandardError = true,
+			UseShellExecute = false,
+			CreateNoWindow = true
+		};
+	}
+}

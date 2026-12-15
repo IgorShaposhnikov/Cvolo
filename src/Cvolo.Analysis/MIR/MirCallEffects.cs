@@ -892,13 +892,19 @@ internal sealed class MirCallEffects
 			return false;
 
 		// Only private scalar computation and directly returned fresh
-		// literals are admitted. Even a scalar call needs a separate
-		// transitive factory proof, so it remains outside this boundary.
+		// literals are admitted. Scalar helper calls must be proved by
+		// the independently closed safe dependency graph. Their arguments
+		// cannot carry receiver authority, and no owning helper result is
+		// admitted by this scalar-call rule.
 		return producer.Blocks.All(block =>
 			block.Terminator is MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirReturn or MirTrap
 			&& block.Instructions.All(instruction => instruction switch
 			{
 				MirStructValue fresh => returns.Any(returned => ReferenceEquals(Instruction(producer, returned.Value!.Value), fresh)),
+				MirInvoke helper => helper.Receiver is null && helper.Selection.Kind == CallableKind.Free
+					&& (ScalarPrimitiveFacts.IsScalar(helper.Type) || helper.Type.Equals(TypeSymbol.Void.Identity))
+					&& helper.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+					&& IsLocalOperation(producer, helper) && ProvesBackingPreservingCall(producer, helper),
 				MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant
 					or MirDefaultConstant or MirFormDefault or MirBlockParameter or MirIntegerConvert or MirFloatingConvert
 					or MirScalarUnary or MirScalarBinary or MirStorageBegin or MirInitialize or MirLocalAddress or MirRead or MirStore

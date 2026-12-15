@@ -1962,10 +1962,9 @@ internal sealed class ExpressionEmitter(
 
 		if (operandType is not null && TypeSymbol.IsFloatingPointType(operandType))
 		{
-			// Runtime fallback for dynamic real operands: emit an explicit `fsub`
-			// against zero bound to a virtual register, never an inline constexpr.
-			folded = Builder.BuildFSub(
-				LLVMValueRef.CreateConstReal(LowerType(operandType), 0.0), operand, "fneg_tmp");
+			// Negation flips the sign even for zero. Subtracting from
+			// positive zero would instead lose the sign of a positive zero.
+			folded = Builder.BuildFNeg(operand, "fneg_tmp");
 			return true;
 		}
 

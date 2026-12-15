@@ -25,6 +25,42 @@ internal sealed class PreparedPhysicalContracts
 		foreach (var graph in graphs)
 		{
 			demand.UnionWith(graph.StorageShapes.Keys);
+			foreach (var shape in graph.StorageShapes.Values.OfType<HirStructShape>())
+			{
+				demand.UnionWith(shape.Fields.Select(field => field.Type));
+			}
+
+			foreach (var shape in graph.StorageShapes.Values.OfType<HirArrayShape>())
+			{
+				demand.Add(shape.Element);
+			}
+
+			foreach (var shape in graph.StorageShapes.Values.OfType<HirReferenceShape>())
+			{
+				demand.Add(shape.Referent);
+			}
+
+			foreach (var shape in graph.StorageShapes.Values.OfType<HirSliceShape>())
+			{
+				demand.Add(shape.Element);
+			}
+
+			foreach (var shape in graph.StorageShapes.Values.OfType<HirOptionShape>())
+			{
+				demand.Add(shape.Payload);
+			}
+
+			foreach (var shape in graph.StorageShapes.Values.OfType<HirResultShape>())
+			{
+				demand.Add(shape.Ok.Payload);
+				demand.Add(shape.Err.Payload);
+			}
+
+			foreach (var shape in graph.StorageShapes.Values.OfType<HirUnionShape>())
+			{
+				demand.UnionWith(shape.Variants.Select(variant => variant.Type));
+			}
+
 			demand.UnionWith(graph.Locals.Select(local => local.Type));
 			demand.UnionWith(graph.GlobalStorage.Values.Select(global => global.Type));
 			demand.Add(graph.Signature.ReturnType);

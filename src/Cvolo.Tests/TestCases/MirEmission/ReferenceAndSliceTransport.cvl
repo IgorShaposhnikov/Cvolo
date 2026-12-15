@@ -1,0 +1,51 @@
+/// <summary>
+/// Feature: Safe reference-slot rebinding and slice calls preserve the
+/// original storage; slice indexing and foreach use captured bounds.
+/// </summary>
+struct Pair
+{
+	int X;
+	int Y;
+}
+
+int Read(ref Pair value)
+{
+	return value.X + value.Y;
+}
+
+int UpdateReference()
+{
+	var Pair first(X: 1, Y: 2);
+	var Pair second(X: 3, Y: 4);
+	refvar cursor = refvar first;
+	cursor = refvar second;
+	cursor = Pair { X = 5, Y = 6 };
+	return Read(cursor);
+}
+
+int SumSlice(int[] values, long index)
+{
+	var total = values.Length + values[index];
+	foreach (val item in values)
+	{
+		total = total + item;
+	}
+
+	return total;
+}
+
+int main()
+{
+	int[3] values = { 1, 2, 3 };
+	if (SumSlice(values, (long)1) != 11)
+	{
+		return 1;
+	}
+
+	if (UpdateReference() != 11)
+	{
+		return 2;
+	}
+
+	return 0;
+}
