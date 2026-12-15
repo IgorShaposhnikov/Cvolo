@@ -78,6 +78,10 @@ internal static class MirBackingReceipts
 
 		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
 		var exitScopes = new Dictionary<MirExitSite, ImmutableArray<HirRegionId>>();
+		var routedExits = new HashSet<MirExitSite>();
+		var iteratorOwners = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirIteratorInvoke>())
+			.Where(invoke => invoke.Phase == MirIteratorPhase.GetEnumerator)
+			.Select(invoke => invoke.Iterator).ToHashSet();
 		foreach (var block in graph.Blocks)
 		{
 			if (block.Terminator is MirReturn returned)
@@ -91,6 +95,9 @@ internal static class MirBackingReceipts
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
 			{
 				var site = new MirExitSite(block.Id, edge.Target);
+				if (edge.CleanupBoundary is not null)
+					routedExits.Add(site);
+
 				if (exitScopes.TryGetValue(site, out var previous))
 				{
 					if (!previous.SequenceEqual(edge.ExitedScopes))
@@ -117,6 +124,9 @@ internal static class MirBackingReceipts
 			// Preserve the actual lexical order, including unresolved
 			// reservations interleaved with selected release receipts.
 			var ordered = exited.SelectMany(scope => scopes[scope].OwnedCleanup).ToArray();
+			if (!MatchesPrivateCleanup(graph, cleanup, ordered, routedExits.Contains(site), iteratorOwners))
+				return false;
+
 			var position = -1;
 			foreach (var owner in owners)
 			{
@@ -149,6 +159,46 @@ internal static class MirBackingReceipts
 		// represented normal terminal must still have its own record.
 		return graph.Blocks.Where(block => block.Terminator is MirReturn)
 			.All(block => dispositions.ContainsKey(new MirExitSite(block.Id, null)));
+	}
+
+	/// <summary>
+	/// The release-only program can additionally carry ordinary value
+	/// destruction at a routed action boundary or for a structural
+	/// iterator. Check the entire ordered program, not just the heap
+	/// subsequence: an unresolved heap owner must never be disguised
+	/// as a value-only obligation, and a hidden iterator cannot move
+	/// past another lexical owner.
+	/// </summary>
+	private static bool MatchesPrivateCleanup(MirBody graph, ImmutableArray<MirLocalCleanup> cleanup,
+		HirLocalId[] ordered, bool isRoutedExit, IReadOnlySet<HirLocalId> iteratorOwners)
+	{
+		var position = -1;
+		foreach (var obligation in cleanup)
+		{
+			var localId = obligation.Local;
+			if (!ReferenceEquals(localId.Revision, graph.SourceRevision)
+				|| localId.Ordinal < 0 || localId.Ordinal >= graph.Locals.Length
+				|| !obligation.DestroysValue)
+				return false;
+
+			var local = graph.Locals[localId.Ordinal];
+			if (local.Id != localId || local.IsHeapAllocated != obligation.ReleasesBacking)
+				return false;
+
+			var next = Array.IndexOf(ordered, localId);
+			if (next <= position)
+				return false;
+
+			position = next;
+			if (obligation.ReleasesBacking)
+				continue;
+
+			if ((!isRoutedExit && !iteratorOwners.Contains(localId))
+				|| obligation.ConditionalBacking || obligation.ConditionalValue || obligation.MayBeUnpublished)
+				return false;
+		}
+
+		return true;
 	}
 
 	/// <summary>

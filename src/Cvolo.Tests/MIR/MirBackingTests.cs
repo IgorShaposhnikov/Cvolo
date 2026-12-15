@@ -197,6 +197,9 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("duplicate")]
 	[InlineData("missing-release")]
 	[InlineData("missing-terminal")]
+	[InlineData("unresolved-value-drop")]
+	[InlineData("non-owner-value-drop")]
+	[InlineData("cleanup-order")]
 	public void PartialBackingReceiptsRejectChangedEvidence(string fault)
 	{
 		var (_, context) = AnalyzeProject("Memory/PrivateReturnedLoanCleanup.cvl");
@@ -233,7 +236,14 @@ public sealed class MirBackingTests : CompilerTestBase
 			_ => owners
 		};
 		var altered = fault == "missing-terminal" ? dispositions.Remove(site) : dispositions.SetItem(site, changed);
-		var alteredObligations = fault == "missing-terminal" ? obligations.Remove(site) : obligations;
+		var alteredObligations = fault switch
+		{
+			"missing-terminal" => obligations.Remove(site),
+			"unresolved-value-drop" => obligations.SetItem(site, obligations[site].Add(new MirLocalCleanup(unresolved.Local, false))),
+			"non-owner-value-drop" => obligations.SetItem(site, obligations[site].Add(new MirLocalCleanup(graph.Locals.First(local => !local.IsHeapAllocated).Id, false))),
+			"cleanup-order" => obligations.SetItem(site, obligations[site].Reverse().ToImmutableArray()),
+			_ => obligations
+		};
 		Assert.False(MirBackingReceipts.MatchesPrivate(graph, alteredObligations, altered));
 	}
 
@@ -787,6 +797,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var completed = Assert.Single(exhaustion);
 		Assert.Empty(dispositions[completed]);
 		Assert.False(Assert.Single(releases[completed]).ReleasesBacking);
+		Assert.True(MirBackingReceipts.MatchesPrivate(graph, releases, dispositions));
 		projected.Remove(terminal.Key);
 		Assert.False(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, projected, releases));
 		Assert.False(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, releases.Keys.ToHashSet(), releases.Remove(completed)));
@@ -809,6 +820,57 @@ public sealed class MirBackingTests : CompilerTestBase
 		Assert.Contains(plan.PartialTerminalReleases!.Values, owners => owners.Select(owner => owner.Name).SequenceEqual(new[] { "iteration", "root" }));
 		Assert.Contains(plan.PartialTerminalReleases.Values, owners => owners.Select(owner => owner.Name).SequenceEqual(new[] { "root" }));
 		Assert.All(plan.PartialTerminalUnresolved!.Values, owners => Assert.Equal("selected", Assert.Single(owners).Name));
+	}
+
+	/// <summary>
+	/// The hidden iterator's value drop is part of the same lexical
+	/// program as the heap releases. A corrupted value-only entry must
+	/// not survive just because the backing receipt subsequence matches.
+	/// </summary>
+	[Theory]
+	[InlineData("foreign-revision")]
+	[InlineData("wrong-order")]
+	[InlineData("heap-flag")]
+	[InlineData("no-destruction")]
+	[InlineData("conditional-backing")]
+	[InlineData("conditional-value")]
+	[InlineData("unpublished")]
+	public void PartialIteratorCleanupRejectsInvalidValueObligations(string fault)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialStructuralForeachCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Run");
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
+		var input = builder.Build(declaration, callable);
+		Assert.True(input is not null, builder.CaptureFailure);
+		var result = MirLowerer.InferPrivateBackingReleases(input!.Body, MirCallEffects.Analyze(context), out var failure, out var dispositions);
+		Assert.True(result.HasValue, failure);
+		var (graph, releases) = result!.Value;
+		Assert.True(MirBackingReceipts.MatchesPrivate(graph, releases, dispositions));
+
+		var iterator = Assert.Single(input.Body.Operations.OfType<HirForeach>()).Iterator!.Value;
+		var terminal = Assert.Single(releases, pair => pair.Key.Target is null && pair.Value.Any(owner => owner.Local == iterator));
+		var valueDrop = Assert.Single(terminal.Value, owner => owner.Local == iterator);
+		var index = terminal.Value.IndexOf(valueDrop);
+		Assert.False(valueDrop.ReleasesBacking);
+		Assert.True(index < terminal.Value.Length - 1);
+
+		var changed = fault switch
+		{
+			"foreign-revision" => valueDrop with { Local = new HirLocalId(new HirBodyRevision(), iterator.Ordinal) },
+			"heap-flag" => valueDrop with { ReleasesBacking = true },
+			"no-destruction" => valueDrop with { DestroysValue = false },
+			"conditional-backing" => valueDrop with { ConditionalBacking = true },
+			"conditional-value" => valueDrop with { ConditionalValue = true },
+			"unpublished" => valueDrop with { MayBeUnpublished = true },
+			_ => valueDrop
+		};
+		var altered = fault == "wrong-order" ? terminal.Value.RemoveAt(index).Add(valueDrop) : terminal.Value.SetItem(index, changed);
+		Assert.False(MirBackingReceipts.MatchesPrivate(graph, releases.SetItem(terminal.Key, altered), dispositions));
 	}
 
 	/// <summary>
