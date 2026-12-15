@@ -82,6 +82,13 @@ internal sealed class StatementEmitter(
 					break;
 				}
 
+				if (stmt is IfStatementSyntax partialBranch && Function.PartialSplitPredecessorReturns is { } replays
+					&& HeapReturnSelection.FindPredecessorSuffix(block, index, returned => replays.GetValueOrDefault(returned)) is { } partialSplit)
+				{
+					EmitSplitBackingReturn(partialBranch, partialSplit.Returned, null, partialSplit.Suffix);
+					break;
+				}
+
 				if (stmt is VariableDeclarationSyntax v)
 					blockVars.Add(v.Name);
 
@@ -500,42 +507,82 @@ internal sealed class StatementEmitter(
 		if (Function.DirectHeapReturnPlan is { } heapReturns && !heapReturns.TryGetValue(ret, out selection))
 			throw new InvalidOperationException("Return edge is missing its checked backing transfer plan.");
 
-		if (selection is { SplitPredecessor: true })
+		if (selection is { SplitPredecessor: true } || Function.PartialSplitPredecessorReturns?.ContainsKey(ret) == true)
 			throw new InvalidOperationException("A checked backing return must execute on its original predecessors.");
 
 		if (selection?.ElseBackings is { } otherwise)
 		{
-			if (ret.Expression is not TernaryExpressionSyntax conditional)
-				throw new InvalidOperationException("Conditional backing plan has no selected return condition.");
-
-			var condition = emitExpression(conditional.Condition);
-			var function = Builder.InsertBlock.Parent;
-			var thenBlock = function.AppendBasicBlock("backing_return_then");
-			var elseBlock = function.AppendBasicBlock("backing_return_else");
-			Builder.BuildCondBr(condition, thenBlock, elseBlock);
-
-			Builder.PositionAtEnd(thenBlock);
-			EmitReturnValue(ret, conditional.ThenExpression, selection.Backings, selection.ReleasedBackings);
-			Builder.PositionAtEnd(elseBlock);
-			EmitReturnValue(ret, conditional.ElseExpression, otherwise, selection.ElseReleasedBackings);
+			EmitConditionalBackingReturn(ret, selection.Backings, selection.ReleasedBackings, otherwise, selection.ElseReleasedBackings);
 			return;
 		}
 
-		var releases = selection?.ReleasedBackings;
-		if (Function.PartialHeapReturnReleases is { } partial && !partial.TryGetValue(ret, out releases))
-			throw new InvalidOperationException("Return edge is missing its independent backing releases.");
+		var releases = Function.PartialHeapReturnReleases is null ? selection?.ReleasedBackings : GetVerifiedPartialReturnReleases(ret);
+
+		if (Function.PartialSplitConditionalReturns?.Contains(ret) == true)
+		{
+			if (releases is null || Function.PartialHeapReturnReleases is null)
+				throw new InvalidOperationException("Conditional partial return has no checked release program.");
+
+			EmitConditionalBackingReturn(ret, null, releases, null, releases);
+			return;
+		}
 
 		EmitReturnValue(ret, ret.Expression, selection?.Backings, releases);
+	}
+
+	/// <summary>
+	/// Validates the partial terminal receipt against the acquired storage
+	/// without granting either transfer or release to unresolved owners.
+	/// </summary>
+	private IReadOnlyList<VariableDeclarationSyntax> GetVerifiedPartialReturnReleases(ReturnStatementSyntax ret)
+	{
+		if (Function.PartialHeapReturnReleases?.GetValueOrDefault(ret) is not { } releases
+			|| Function.PartialHeapReturnUnresolved?.GetValueOrDefault(ret) is not { } unresolved)
+			throw new InvalidOperationException("Return edge is missing its independent backing dispositions.");
+
+		var names = unresolved.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
+		if (names.Count != unresolved.Count || releases.Any(owner => names.Contains(owner.Name))
+			|| unresolved.Any(owner => !Function.MatchesHeapOwner(owner)
+				|| !Function.HeapAllocatedVars.Contains(owner.Name) || !Function.Locals.ContainsKey(owner.Name)
+				|| !Function.LiveFlags.ContainsKey(owner.Name)))
+			throw new InvalidOperationException("Unresolved backing disposition does not match acquired owner storage.");
+
+		return releases;
+	}
+
+	/// <summary>
+	/// Evaluates the condition once and keeps the original terminal arms.
+	/// Partial plans supply no selected transfer on either arm.
+	/// </summary>
+	private void EmitConditionalBackingReturn(ReturnStatementSyntax ret,
+		IReadOnlyList<VariableDeclarationSyntax>? thenBackings, IReadOnlyList<VariableDeclarationSyntax>? thenReleases,
+		IReadOnlyList<VariableDeclarationSyntax>? elseBackings, IReadOnlyList<VariableDeclarationSyntax>? elseReleases)
+	{
+		if (ret.Expression is not TernaryExpressionSyntax conditional)
+			throw new InvalidOperationException("Conditional backing plan has no selected return condition.");
+
+		var condition = emitExpression(conditional.Condition);
+		var function = Builder.InsertBlock.Parent;
+		var thenBlock = function.AppendBasicBlock("backing_return_then");
+		var elseBlock = function.AppendBasicBlock("backing_return_else");
+		Builder.BuildCondBr(condition, thenBlock, elseBlock);
+
+		Builder.PositionAtEnd(thenBlock);
+		EmitReturnValue(ret, conditional.ThenExpression, thenBackings, thenReleases);
+		Builder.PositionAtEnd(elseBlock);
+		EmitReturnValue(ret, conditional.ElseExpression, elseBackings, elseReleases);
 	}
 
 	/// <summary>
 	/// Executes the original branch once and returns from the selected
 	/// predecessor. Its checked arms contain no independent cleanup.
 	/// </summary>
-	private void EmitSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection selection,
+	private void EmitSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection? selection,
 		IReadOnlyList<SyntaxNode> suffix)
 	{
-		if (returned.Expression is not IdentifierExpressionSyntax expression || selection.ElseBackings is not { } otherwise)
+		if (returned.Expression is not IdentifierExpressionSyntax expression
+			|| selection is not null && selection.ElseBackings is null
+			|| selection is null && Function.PartialSplitPredecessorReturns?.ContainsKey(returned) != true)
 			throw new InvalidOperationException("Invalid predecessor backing selection.");
 
 		var condition = emitExpression(branch.Condition);
@@ -546,20 +593,23 @@ internal sealed class StatementEmitter(
 
 		Builder.PositionAtEnd(thenBlock);
 		EmitStatement(branch.ThenStatement);
-		EmitSuffixAndReturn(selection.Backings, selection.ReleasedBackings);
+		EmitSuffixAndReturn(selection?.Backings, selection?.ReleasedBackings);
 
 		Builder.PositionAtEnd(elseBlock);
 		if (branch.ElseClause is { } alternative)
 			EmitStatement(alternative.Body);
 
-		EmitSuffixAndReturn(otherwise, selection.ElseReleasedBackings);
+		EmitSuffixAndReturn(selection?.ElseBackings, selection?.ElseReleasedBackings);
 
-		void EmitSuffixAndReturn(IReadOnlyList<VariableDeclarationSyntax> backings, IReadOnlyList<VariableDeclarationSyntax>? releases)
+		void EmitSuffixAndReturn(IReadOnlyList<VariableDeclarationSyntax>? backings, IReadOnlyList<VariableDeclarationSyntax>? releases)
 		{
 			foreach (var statement in suffix)
 			{
 				EmitStatement(statement);
 			}
+
+			if (selection is null)
+				releases = GetVerifiedPartialReturnReleases(returned);
 
 			EmitReturnValue(returned, expression, backings, releases);
 		}
@@ -624,7 +674,8 @@ internal sealed class StatementEmitter(
 			{
 				foreach (var backing in selectedBackings)
 				{
-					if (!Function.HeapAllocatedVars.Contains(backing.Name) || !Function.LiveFlags.ContainsKey(backing.Name))
+					if (!Function.MatchesHeapOwner(backing) || !Function.HeapAllocatedVars.Contains(backing.Name)
+						|| !Function.LiveFlags.ContainsKey(backing.Name))
 						throw new InvalidOperationException("Selected heap return has no acquired backing owner.");
 
 					cleanup.SetLiveFlag(Function, backing.Name, false);
@@ -734,7 +785,8 @@ internal sealed class StatementEmitter(
 		}
 
 		var names = releasedBackings.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
-		if (names.Count != releasedBackings.Count || names.Any(name => !Function.HeapAllocatedVars.Contains(name)
+		if (names.Count != releasedBackings.Count || releasedBackings.Any(owner => !Function.MatchesHeapOwner(owner))
+			|| names.Any(name => !Function.HeapAllocatedVars.Contains(name)
 			|| !Function.Locals.ContainsKey(name) || !Function.LiveFlags.ContainsKey(name)))
 			throw new InvalidOperationException("Verified backing release has no acquired owner storage.");
 
@@ -919,7 +971,7 @@ internal sealed class StatementEmitter(
 			var alloca = memory.BuildEntryAlloca(LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0), varDecl.Name);
 			Function.Locals[varDecl.Name] = alloca;
 			Function.VariableTypes[varDecl.Name] = valTy;
-			Function.HeapAllocatedVars.Add(varDecl.Name);
+			Function.RegisterHeapOwner(varDecl);
 
 			Builder.BuildStore(val, alloca);
 			cleanup.SetLiveFlag(Function, varDecl.Name, true);
@@ -933,7 +985,7 @@ internal sealed class StatementEmitter(
 			var alloca = memory.BuildEntryAlloca(codegen.Types.Lower(valTy), varDecl.Name);
 			Function.Locals[varDecl.Name] = alloca;
 			Function.VariableTypes[varDecl.Name] = valTy;
-			Function.HeapAllocatedVars.Add(varDecl.Name); // Register for RAII cleanup!
+			Function.RegisterHeapOwner(varDecl);
 
 			Builder.BuildStore(val, alloca);
 			cleanup.SetLiveFlag(Function, varDecl.Name, true);
@@ -1584,7 +1636,13 @@ internal sealed class StatementEmitter(
 		}
 
 		if (!identities.SequenceEqual(completion.Owners, ReferenceEqualityComparer.Instance)
-			|| owners.Any(owner => !Function.Locals.ContainsKey(owner.Name) || !Function.LiveFlags.ContainsKey(owner.Name))
+			|| owners.Any(owner => !Function.MatchesHeapOwner(owner)
+				|| !Function.Locals.ContainsKey(owner.Name) || !Function.LiveFlags.ContainsKey(owner.Name))
+			|| completion.ReleasedBackings.Any(owner => !Function.MatchesHeapOwner(owner))
+			|| completion.UnresolvedBackings.Any(owner => !Function.MatchesHeapOwner(owner)
+				|| !identities.Contains(owner, ReferenceEqualityComparer.Instance))
+			|| completion.UnresolvedBackings.Distinct(ReferenceEqualityComparer.Instance).Count() != completion.UnresolvedBackings.Count
+			|| completion.UnresolvedBackings.Intersect(completion.ReleasedBackings, ReferenceEqualityComparer.Instance).Any()
 			|| identities.Any(owner => !ReferenceEquals(plans.GetValueOrDefault(owner), completion)))
 			throw new InvalidOperationException("Verified normal cleanup does not match acquired lexical owners.");
 
@@ -1607,8 +1665,16 @@ internal sealed class StatementEmitter(
 		var active = Function.LexicalBlocks.SelectMany(block => block).ToHashSet(StringComparer.Ordinal);
 		if (names.Distinct(StringComparer.Ordinal).Count() != names.Length
 			|| names.Any(name => !active.Contains(name) || !Function.Locals.ContainsKey(name) || !Function.LiveFlags.ContainsKey(name))
+			|| boundary.ReleasedBackings.Any(owner => !Function.MatchesHeapOwner(owner))
 			|| !names.Where(Function.HeapAllocatedVars.Contains).SequenceEqual(boundary.ReleasedBackings.Select(owner => owner.Name)))
 			throw new InvalidOperationException("Verified routed cleanup does not match acquired lexical owners.");
+
+		var unresolved = boundary.UnresolvedBackings.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
+		if (unresolved.Count != boundary.UnresolvedBackings.Count || names.Any(unresolved.Contains)
+			|| boundary.UnresolvedBackings.Any(owner => !active.Contains(owner.Name) || !Function.MatchesHeapOwner(owner)
+				|| !Function.HeapAllocatedVars.Contains(owner.Name) || !Function.Locals.ContainsKey(owner.Name)
+				|| !Function.LiveFlags.ContainsKey(owner.Name)))
+			throw new InvalidOperationException("Unresolved routed backing does not match acquired lexical owner storage.");
 
 		cleanup.EmitScopeCleanup(Function, names.Reverse());
 	}
@@ -1625,6 +1691,20 @@ internal sealed class StatementEmitter(
 		var owners = exited.SelectMany(locals => locals).Where(Function.LiveFlags.ContainsKey).ToArray();
 		if (jump is not null && Function.DirectHeapJumpReleases?.GetValueOrDefault(jump) is { } releases)
 		{
+			if (Function.DirectHeapJumpUnresolved is { } partial)
+			{
+				if (!partial.TryGetValue(jump, out var unresolved))
+					throw new InvalidOperationException("Verified jump is missing its unresolved backing dispositions.");
+
+				var active = Function.LexicalBlocks.SelectMany(block => block).ToHashSet(StringComparer.Ordinal);
+				var names = unresolved.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
+				if (names.Count != unresolved.Count || releases.Any(owner => names.Contains(owner.Name))
+					|| unresolved.Any(owner => !active.Contains(owner.Name) || !Function.MatchesHeapOwner(owner)
+						|| !Function.HeapAllocatedVars.Contains(owner.Name) || !Function.Locals.ContainsKey(owner.Name)
+						|| !Function.LiveFlags.ContainsKey(owner.Name)))
+					throw new InvalidOperationException("Unresolved jump backing does not match acquired lexical owner storage.");
+			}
+
 			EmitVerifiedJumpCleanup(owners, releases);
 			return;
 		}
@@ -1640,7 +1720,8 @@ internal sealed class StatementEmitter(
 	private void EmitVerifiedJumpCleanup(IReadOnlyList<string> owners, IReadOnlyList<VariableDeclarationSyntax> releases)
 	{
 		var names = releases.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
-		if (names.Count != releases.Count || names.Any(name => !Function.HeapAllocatedVars.Contains(name)
+		if (names.Count != releases.Count || releases.Any(owner => !Function.MatchesHeapOwner(owner))
+			|| names.Any(name => !Function.HeapAllocatedVars.Contains(name)
 			|| !Function.Locals.ContainsKey(name) || !Function.LiveFlags.ContainsKey(name)))
 			throw new InvalidOperationException("Verified jump release has no acquired owner storage.");
 

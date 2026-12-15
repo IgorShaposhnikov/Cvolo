@@ -47,13 +47,183 @@ public sealed class MirBackingTests : CompilerTestBase
 		var source = builder.Build(declaration, callable);
 		Assert.True(source is not null, $"Provisional HIR capture for {name}: {builder.CaptureFailure}");
 		var effects = MirCallEffects.Analyze(context);
-		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure);
+		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure, out var dispositions);
 		Assert.True(verified.HasValue, failure);
 		var graph = verified.Value.Graph;
 		var terminal = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
-		var releases = verified.Value.Releases[new MirExitSite(terminal.Id, null)];
+		var site = new MirExitSite(terminal.Id, null);
+		var releases = verified.Value.Releases[site];
 		Assert.Equal(expected, string.Join(",", releases.Where(step => step.ReleasesBacking).Select(step => source!.HeapOwners[step.Local].Name)));
+
+		var owners = dispositions[site];
+		Assert.Equal(source.HeapOwners.Count, owners.Length);
+		Assert.Equal(expected, string.Join(",", owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release)
+			.Select(owner => source.HeapOwners[owner.Local].Name)));
+		var unresolved = source.HeapOwners.Values.Select(owner => owner.Name).Except(expected.Split(',')).OrderBy(name => name, StringComparer.Ordinal);
+		Assert.Equal(unresolved, owners.Where(owner => owner.Kind == MirBackingDispositionKind.Unresolved)
+			.Select(owner => source.HeapOwners[owner.Local].Name).OrderBy(name => name, StringComparer.Ordinal));
+		Assert.All(owners, owner =>
+		{
+			var reservation = Assert.IsType<MirHeapReserve>(graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal]);
+			Assert.Equal(owner.Local, reservation.Local);
+		});
 		Assert.True(context.PrepareVerifiedHeapCleanupPlans().ContainsKey(declaration), "Independent MIR proof succeeded, but source cleanup projection was not published.");
+	}
+
+	/// <summary>
+	/// Both physical conditional terminals must retain identical ordered
+	/// partial obligations. Missing or differing evidence cannot publish
+	/// a shared source program or mark either terminal covered.
+	/// </summary>
+	[Theory]
+	[InlineData("PrivateConditionalDispositionCleanup", false)]
+	[InlineData("PrivatePredecessorDispositionCleanup", true)]
+	public void PrivateConditionalTerminalsRequireMatchingDispositions(string fixture, bool predecessor)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Build");
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true,
+			splitConditionalReturns: !predecessor, splitPredecessorReturns: predecessor);
+		var source = builder.Build(declaration, callable);
+		Assert.True(source is not null, builder.CaptureFailure);
+		var effects = MirCallEffects.Analyze(context);
+		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure, out var dispositions);
+		Assert.True(verified.HasValue, failure);
+		var graph = verified.Value.Graph;
+		var releases = verified.Value.Releases;
+		var terminals = graph.Blocks.Where(block => block.Terminator is MirReturn)
+			.Select(block => new MirExitSite(block.Id, null)).ToArray();
+		Assert.Equal(2, terminals.Length);
+		var projected = new HashSet<MirExitSite>();
+		var projection = Cvolo.Analysis.BindingContext.ProjectPrivateTerminalDispositions(source, graph, releases, dispositions, projected);
+		Assert.True(projection.HasValue);
+		Assert.True(projected.SetEquals(terminals));
+		var returned = predecessor ? Assert.Single(projection.Value.PredecessorReturns).Key : Assert.Single(projection.Value.SplitReturns);
+		if (predecessor)
+		{
+			Assert.Empty(projection.Value.SplitReturns);
+			Assert.Equal(2, projection.Value.PredecessorReturns[returned].Count);
+			var sourceSites = source.HeapReturnSites.Values.Where(site => ReferenceEquals(site.Syntax, returned)).ToArray();
+			Assert.Equal(2, sourceSites.Length);
+			Assert.All(sourceSites, site => Assert.True(site.PredecessorStatements!.SequenceEqual(
+				projection.Value.PredecessorReturns[returned], ReferenceEqualityComparer.Instance)));
+		}
+		else
+		{
+			Assert.Empty(projection.Value.PredecessorReturns);
+		}
+
+		Assert.Equal("unrelated", Assert.Single(projection.Value.Releases[returned]).Name);
+		Assert.Equal(new[] { "second", "first" }, projection.Value.Unresolved[returned].Select(owner => owner.Name));
+
+		projected.Clear();
+		Assert.Null(Cvolo.Analysis.BindingContext.ProjectPrivateTerminalDispositions(source, graph,
+			releases.Remove(terminals[0]), dispositions, projected));
+		Assert.Empty(projected);
+		var changed = dispositions.SetItem(terminals[0], dispositions[terminals[0]]
+			.Where(owner => owner.Kind != MirBackingDispositionKind.Unresolved).ToImmutableArray());
+		Assert.Null(Cvolo.Analysis.BindingContext.ProjectPrivateTerminalDispositions(source, graph, releases, changed, projected));
+		Assert.Empty(projected);
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[declaration];
+		if (predecessor)
+		{
+			Assert.Empty(plan.PartialSplitConditionalReturns!);
+			var replay = Assert.Single(plan.PartialSplitPredecessorReturns!);
+			Assert.Same(returned, replay.Key);
+			Assert.True(replay.Value.SequenceEqual(projection.Value.PredecessorReturns[returned], ReferenceEqualityComparer.Instance));
+			var block = declaration.Body!;
+			var branchIndex = block.Statements.ToList().FindIndex(statement => statement is Cvolo.Core.AST.Statements.IfStatementSyntax);
+			Assert.True(branchIndex >= 0);
+			Assert.NotNull(Cvolo.Analysis.Ownership.HeapReturnSelection.FindPredecessorSuffix(block, branchIndex, _ => replay.Value));
+			Assert.Null(Cvolo.Analysis.Ownership.HeapReturnSelection.FindPredecessorSuffix(block, branchIndex, _ => replay.Value.Reverse().ToArray()));
+		}
+		else
+		{
+			Assert.Empty(plan.PartialSplitPredecessorReturns!);
+			Assert.Same(returned, Assert.Single(plan.PartialSplitConditionalReturns!));
+		}
+
+		Assert.Empty(plan.Returns);
+		Assert.Equal("unrelated", Assert.Single(plan.PartialTerminalReleases![returned]).Name);
+	}
+
+	/// <summary>
+	/// A verified graph with no releasable backing still identifies the
+	/// active reservation. It cannot manufacture a transfer receipt.
+	/// </summary>
+	[Fact]
+	public void UnresolvedOnlyExitRetainsActiveReservation()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateUnresolvedOnlyCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Build");
+		Assert.Null(context.GetDirectHeapReturnPlan(declaration));
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
+		var source = builder.Build(declaration, callable);
+		Assert.True(source is not null, builder.CaptureFailure);
+		var effects = MirCallEffects.Analyze(context);
+		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure, out var dispositions);
+		Assert.True(verified.HasValue, failure);
+		var graph = verified.Value.Graph;
+		var terminal = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var site = new MirExitSite(terminal.Id, null);
+		Assert.Empty(verified.Value.Releases[site]);
+		Assert.All(verified.Value.Releases.Values, owners => Assert.DoesNotContain(owners, owner => owner.ReleasesBacking));
+		var unresolved = Assert.Single(dispositions[site]);
+		Assert.Equal(MirBackingDispositionKind.Unresolved, unresolved.Kind);
+		Assert.Equal("selected", source.HeapOwners[unresolved.Local].Name);
+		var reservation = Assert.IsType<MirHeapReserve>(graph.Blocks[unresolved.Reservation.Block.Ordinal].Instructions[unresolved.Reservation.Ordinal]);
+		Assert.Equal(unresolved.Local, reservation.Local);
+		Assert.Empty(Assert.IsType<MirReturn>(terminal.Terminator).TransferredBackings);
+	}
+
+	/// <summary>
+	/// A scope that releases nothing may still contain an active
+	/// unresolved reservation. Omitting its source projection must not
+	/// be mistaken for a checked empty administrative edge.
+	/// </summary>
+	[Fact]
+	public void UnresolvedScopeRequiresSourceExitProjection()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateEmptyScopeReleaseCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Build");
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
+		var source = builder.Build(declaration, callable);
+		Assert.True(source is not null, builder.CaptureFailure);
+		var effects = MirCallEffects.Analyze(context);
+		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure, out var dispositions);
+		Assert.True(verified.HasValue, failure);
+
+		var graph = verified.Value.Graph;
+		var releases = verified.Value.Releases;
+		var scope = Assert.Single(graph.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator)
+			.Where(edge => edge.CompletedScope is not null)
+			.Select(edge => new MirExitSite(block.Id, edge.Target))));
+		Assert.Empty(releases[scope]);
+		var owner = Assert.Single(dispositions[scope]);
+		Assert.Equal(MirBackingDispositionKind.Unresolved, owner.Kind);
+		Assert.Equal("exposed", source.HeapOwners[owner.Local].Name);
+
+		var projected = dispositions.Keys.Where(site => !dispositions[site].IsEmpty || !releases[site].IsEmpty).ToHashSet();
+		Assert.True(Cvolo.Analysis.BindingContext.CoversPrivateBackingExits(releases, dispositions, projected));
+		Assert.True(projected.Remove(scope));
+		Assert.False(Cvolo.Analysis.BindingContext.CoversPrivateBackingExits(releases, dispositions, projected));
+		Assert.True(context.PrepareVerifiedHeapCleanupPlans().ContainsKey(declaration));
 	}
 
 	/// <summary>
@@ -268,19 +438,54 @@ public sealed class MirBackingTests : CompilerTestBase
 	{
 		var (_, graph) = Lower($"Memory/{fixture}.cvl", function);
 		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
-		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out var actual));
+		var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out var actual, backingDispositions: dispositions));
 		Assert.Equal(graph.ExitCleanup.Count, actual.Count);
 		Assert.All(graph.ExitCleanup, pair => Assert.Equal(pair.Value.ToArray(), actual[pair.Key].ToArray()));
+
+		foreach (var block in graph.Blocks)
+		{
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				var expected = edge.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)
+					.Select(step => step.Reservation).ToArray();
+				if (!dispositions.TryGetValue(new MirExitSite(block.Id, edge.Target), out var owners))
+				{
+					Assert.Empty(expected);
+					continue;
+				}
+
+				Assert.All(owners, owner => Assert.Equal(MirBackingDispositionKind.Release, owner.Kind));
+				Assert.Equal(expected, owners.Select(owner => (MirPlaceId?)owner.Reservation));
+				Assert.Equal(owners.Length, owners.Select(owner => owner.Local).Distinct().Count());
+				Assert.All(owners, owner =>
+				{
+					var reservation = Assert.IsType<MirHeapReserve>(graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal]);
+					Assert.Equal(owner.Local, reservation.Local);
+				});
+			}
+		}
 
 		foreach (var block in graph.Blocks.Where(candidate => candidate.Terminator is MirReturn))
 		{
 			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var owners = dispositions[new MirExitSite(block.Id, null)];
+			Assert.DoesNotContain(owners, owner => owner.Kind == MirBackingDispositionKind.Unresolved);
+			Assert.Equal(owners.Length, owners.Select(owner => owner.Local).Distinct().Count());
+			Assert.Equal(returned.TransferredBackings.OrderBy(place => place.Block.Ordinal).ThenBy(place => place.Ordinal),
+				owners.Where(owner => owner.Kind == MirBackingDispositionKind.Transfer).Select(owner => owner.Reservation)
+					.OrderBy(place => place.Block.Ordinal).ThenBy(place => place.Ordinal));
+			Assert.Equal(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Reservation),
+				owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).Select(owner => (MirPlaceId?)owner.Reservation));
+
 			var released = Assert.Single(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Take(1));
 			var reservation = released.Reservation!.Value;
 			var forged = returned with { TransferredBackings = returned.TransferredBackings.Add(reservation) };
 			var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = forged }) };
-			Assert.False(MirCleanupActivationVerifier.TryAnalyze(invalid, scopes, out var rejected));
+			var rejectedDispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+			Assert.False(MirCleanupActivationVerifier.TryAnalyze(invalid, scopes, out var rejected, backingDispositions: rejectedDispositions));
 			Assert.Empty(rejected);
+			Assert.Empty(rejectedDispositions);
 		}
 	}
 

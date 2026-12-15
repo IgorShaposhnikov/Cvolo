@@ -104,12 +104,20 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateNullableLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	[InlineData("PrivateUnionLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	[InlineData("PrivateAggregateOptionLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
+	[InlineData("PrivateEmptyScopeReleaseCleanup", "alloc 1\nalloc 2\nalloc 3\n40\n10\n90\nfree 2\n11")]
+	[InlineData("PrivateJumpDispositionCleanup", "alloc 1\nalloc 2\nalloc 3\n40\nalloc 4\n70\nfree 4\nalloc 5\n41\nalloc 6\n71\nfree 6\n10\n90\nfree 2\n11")]
+	[InlineData("PrivateRoutedDispositionCleanup", "alloc 1\nalloc 2\n10\nalloc 3\n40\nalloc 4\nalloc 5\n80\nfree 5\n70\nfree 4\nalloc 6\n60\nfree 6\n90\nfree 2\n11\nalloc 7\nalloc 8\n10\nalloc 9\n40\nalloc 10\nalloc 11\n80\nfree 11\n70\nfree 10\nalloc 12\n60\nfree 12\n90\nfree 8\n11")]
+	[InlineData("PrivateUnresolvedRoutedCleanup", "alloc 1\nalloc 2\n10\nalloc 3\n40\nalloc 4\n80\nfree 4\nalloc 5\n60\nfree 5\n90\nfree 2\n11\nalloc 6\nalloc 7\n10\nalloc 8\n40\nalloc 9\n80\nfree 9\nalloc 10\n60\nfree 10\n90\nfree 7\n11")]
+	[InlineData("PrivateConditionalDispositionCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n20\n90\nfree 3\n11\nalloc 4\nalloc 5\nalloc 6\n10\n20\n90\nfree 6\n21")]
+	[InlineData("PrivatePredecessorDispositionCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n20\n90\nfree 3\n21\nalloc 4\nalloc 5\nalloc 6\n10\n20\n90\nfree 6\n11")]
 	[InlineData("PrivateResultLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n117\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n129\nfree 6\n31")]
 	[InlineData("PrivateScalarDescriptorStoreCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n120\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n132\nfree 6\n31")]
 	[InlineData("PrivateMultiDescriptorLoanCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n142\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n40\n30\n164\nfree 8\nfree 6\n31")]
 	[InlineData("PrivateDescriptorReplacementCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n142\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n40\n30\n164\nfree 8\nfree 6\n31")]
 	[InlineData("PrivateProjectedDescriptorStoreCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n162\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n40\n30\n199\nfree 8\nfree 6\n31")]
+	[InlineData("PrivateUnresolvedOnlyCleanup", "alloc 1\n10\n11")]
+	[InlineData("PrivateErrorDispositionCleanup", "alloc 1\n10\nalloc 2\n40\nalloc 3\n72\nfree 3\n11\nalloc 4\n10\nalloc 5\n40\nalloc 6\nalloc 7\n73\nfree 7\n72\nfree 6\n11\nalloc 8\n10\nalloc 9\n40\nalloc 10\nalloc 11\n73\nfree 11\n72\nfree 10\n11")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -119,7 +127,10 @@ public sealed class MemoryTests : CompilerTestBase
 		var irPath = GetCompilationArtifactPath(file, "obj", "Debug", name + ".ll");
 		var ir = File.ReadAllText(irPath);
 		Assert.Matches(@"\bcall\b[^\r\n]*@malloc\(", ir);
-		Assert.Matches(@"\bcall\b[^\r\n]*@free\(", ir);
+		// A release-free trace still instruments every free call. Its
+		// exact runtime oracle rejects any premature physical release.
+		if (expected.Split('\n').Any(line => line.StartsWith("free ", StringComparison.Ordinal)))
+			Assert.Matches(@"\bcall\b[^\r\n]*@free\(", ir);
 
 		// Rename the native declarations and their references together.
 		// The uninstrumented compiler IR remains available for inspection.
@@ -568,7 +579,10 @@ public sealed class MemoryTests : CompilerTestBase
 		var groups = plan.NormalScopeReleases.Values.Select(completion => string.Join(",", completion.ReleasedBackings.Select(owner => owner.Name)))
 			.Distinct(StringComparer.Ordinal).OrderBy(group => group, StringComparer.Ordinal);
 		Assert.Equal(expectedScopes, string.Join(";", groups));
+		Assert.All(plan.NormalScopeReleases.Values, completion => Assert.Empty(completion.UnresolvedBackings));
 		Assert.Equal(expectedJumps, plan.DirectJumpReleases.Count);
+		Assert.Equal(expectedJumps, plan.PartialDirectJumpUnresolved!.Count);
+		Assert.All(plan.PartialDirectJumpUnresolved, pair => Assert.Empty(pair.Value));
 		if (expectedJumps != 0)
 		{
 			Assert.Equal("iteration", Assert.Single(Assert.Single(plan.DirectJumpReleases, pair => pair.Key is ContinueStatementSyntax).Value).Name);
@@ -608,6 +622,7 @@ public sealed class MemoryTests : CompilerTestBase
 			var boundary = Assert.Single(plan.RoutedReleases).Value;
 			Assert.Equal("nested", Assert.Single(boundary.ReleasedBackings).Name);
 			Assert.Equal(boundary.Owners.ToArray(), boundary.ReleasedBackings.ToArray());
+			Assert.Empty(boundary.UnresolvedBackings);
 		}
 	}
 
@@ -635,6 +650,39 @@ public sealed class MemoryTests : CompilerTestBase
 		var groups = plan.DirectJumpReleases.Values.Select(owners => string.Join(",", owners.Select(owner => owner.Name)))
 			.OrderBy(group => group, StringComparer.Ordinal);
 		Assert.Equal(new[] { "later,temporary", "temporary" }, groups);
+		Assert.Equal(plan.DirectJumpReleases.Count, plan.PartialDirectJumpUnresolved!.Count);
+		Assert.All(plan.DirectJumpReleases.Keys, syntax => Assert.Empty(plan.PartialDirectJumpUnresolved[syntax]));
+	}
+
+	/// <summary>
+	/// Each selected error exits with the active acquisition prefix.
+	/// An exposed nested reservation is unresolved on both error edges,
+	/// while independent resources retain their exact release order.
+	/// </summary>
+	[Fact]
+	public void PrivateErrorDispositionsRetainUnresolvedOwner()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateErrorDispositionCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[lowered];
+		Assert.Empty(plan.Returns);
+		Assert.Equal(2, plan.DirectJumpReleases.Count);
+		Assert.Equal(2, plan.PartialDirectJumpUnresolved!.Count);
+		var exposed = Assert.Single(plan.PartialDirectJumpUnresolved.First().Value);
+		Assert.Equal("exposed", exposed.Name);
+		Assert.All(plan.DirectJumpReleases.Keys, syntax =>
+		{
+			Assert.True(context.IsSelectedResultErrorExit(Assert.IsType<BreakStatementSyntax>(syntax)));
+			Assert.Same(exposed, Assert.Single(plan.PartialDirectJumpUnresolved[syntax]));
+		});
+		var groups = plan.DirectJumpReleases.Values.Select(owners => string.Join(",", owners.Select(owner => owner.Name)))
+			.OrderBy(group => group, StringComparer.Ordinal);
+		Assert.Equal(new[] { "later,temporary", "temporary" }, groups);
+		Assert.All(plan.PartialTerminalUnresolved!.Values, owners => Assert.Equal("selected", Assert.Single(owners).Name));
 	}
 
 	/// <summary>
@@ -1061,7 +1109,162 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.True(plans.TryGetValue(function, out var plan), $"No verified cleanup plan for {name}; see DescriptorBackingReleaseHasIndependentVerifiedGraph.");
 		Assert.Empty(plan!.Returns);
 		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
-		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
+		var terminal = Assert.Single(returns);
+		Assert.Equal(expected, string.Join(",", terminal.Value.Select(owner => owner.Name)));
+		var unresolved = Assert.Single(plan.PartialTerminalUnresolved!);
+		Assert.Same(terminal.Key, unresolved.Key);
+		Assert.Equal(name == "Mixed" ? "exposed,selected" : "selected", string.Join(",", unresolved.Value.Select(owner => owner.Name)));
+		Assert.All(unresolved.Value, owner => Assert.Contains(owner, function.Body!.GetChildren()));
+		Assert.Empty(terminal.Value.Intersect(unresolved.Value, ReferenceEqualityComparer.Instance));
+	}
+
+	/// <summary>
+	/// Checked cleanup identifies the acquired declaration, not just its
+	/// name or span. Generated copies preserve exactly the same identity.
+	/// </summary>
+	[Fact]
+	public void VerifiedHeapOwnerRequiresExactDeclaration()
+	{
+		var context = new Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext();
+		var original = new VariableDeclarationSyntax(default, true, "Point", "owner", null);
+		var unrelated = new VariableDeclarationSyntax(default, true, "Point", "owner", null);
+		var copy = new VariableDeclarationSyntax(default, true, "Point", "owner", null) { CleanupOrigin = original };
+
+		Assert.False(context.MatchesHeapOwner(original));
+		context.RegisterHeapOwner(original);
+		Assert.True(context.MatchesHeapOwner(original));
+		Assert.True(context.MatchesHeapOwner(copy));
+		Assert.False(context.MatchesHeapOwner(unrelated));
+
+		context.RegisterHeapOwner(copy);
+		Assert.True(context.MatchesHeapOwner(original));
+		Assert.False(context.MatchesHeapOwner(unrelated));
+
+		context.RegisterHeapOwner(unrelated);
+		Assert.False(context.MatchesHeapOwner(original));
+		Assert.False(context.MatchesHeapOwner(copy));
+		Assert.True(context.MatchesHeapOwner(unrelated));
+	}
+
+	/// <summary>
+	/// A partial plan with no release is evidence about an active
+	/// unresolved owner, not a complete transfer plan.
+	/// </summary>
+	[Fact]
+	public void PrivateUnresolvedOnlyExitPublishesEmptyReleaseSet()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateUnresolvedOnlyCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var terminal = Assert.Single(plan.PartialTerminalReleases!);
+		Assert.Empty(terminal.Value);
+		var unresolved = Assert.Single(plan.PartialTerminalUnresolved!);
+		Assert.Same(terminal.Key, unresolved.Key);
+		Assert.Equal("selected", Assert.Single(unresolved.Value).Name);
+		Assert.Empty(plan.DirectJumpReleases);
+		Assert.Empty(plan.NormalScopeReleases);
+		Assert.Empty(plan.RoutedReleases);
+	}
+
+	/// <summary>
+	/// The intermediate return boundary retains the exposed reservation
+	/// regardless of whether it has an independent backing release.
+	/// </summary>
+	[Theory]
+	[InlineData("PrivateRoutedDispositionCleanup", true)]
+	[InlineData("PrivateUnresolvedRoutedCleanup", false)]
+	public void PrivateRoutedDispositionsRetainUnresolvedOwner(string name, bool releasesNestedOwner)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{name}.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[lowered];
+		Assert.Empty(plan.Returns);
+		var boundary = Assert.Single(plan.RoutedReleases).Value;
+		if (releasesNestedOwner)
+		{
+			Assert.Equal("nested", Assert.Single(boundary.ReleasedBackings).Name);
+			Assert.Same(Assert.Single(boundary.Owners), Assert.Single(boundary.ReleasedBackings));
+		}
+		else
+		{
+			Assert.Empty(boundary.ReleasedBackings);
+			Assert.Empty(boundary.Owners);
+		}
+
+		var unresolved = Assert.Single(boundary.UnresolvedBackings);
+		Assert.Equal("exposed", unresolved.Name);
+		var scope = plan.NormalScopeReleases[unresolved];
+		Assert.Same(unresolved, Assert.Single(scope.UnresolvedBackings));
+		if (releasesNestedOwner)
+			Assert.Equal("nested", Assert.Single(scope.ReleasedBackings).Name);
+		else
+			Assert.Empty(scope.ReleasedBackings);
+
+		Assert.All(plan.PartialTerminalUnresolved!.Values, owners => Assert.Equal("selected", Assert.Single(owners).Name));
+	}
+
+	/// <summary>
+	/// Both direct loop transfers carry the same exact unresolved and
+	/// released declarations, without transferring either loop owner.
+	/// </summary>
+	[Fact]
+	public void PrivateJumpDispositionsRetainUnresolvedOwner()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateJumpDispositionCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		Assert.Equal(2, plan.DirectJumpReleases.Count);
+		Assert.Equal(2, plan.PartialDirectJumpUnresolved!.Count);
+		Assert.Contains(plan.DirectJumpReleases.Keys, jump => jump is ContinueStatementSyntax);
+		Assert.Contains(plan.DirectJumpReleases.Keys, jump => jump is BreakStatementSyntax);
+		var first = Assert.Single(plan.DirectJumpReleases.First().Value);
+		var unknown = Assert.Single(plan.PartialDirectJumpUnresolved.First().Value);
+		Assert.Equal("iteration", first.Name);
+		Assert.Equal("exposed", unknown.Name);
+		Assert.All(plan.DirectJumpReleases, pair =>
+		{
+			Assert.Same(first, Assert.Single(pair.Value));
+			Assert.Same(unknown, Assert.Single(plan.PartialDirectJumpUnresolved[pair.Key]));
+		});
+		Assert.Equal("unrelated", Assert.Single(Assert.Single(plan.PartialTerminalReleases!).Value).Name);
+		Assert.Equal("selected", Assert.Single(Assert.Single(plan.PartialTerminalUnresolved!).Value).Name);
+	}
+
+	/// <summary>
+	/// A checked empty lexical release is not a missing projection.
+	/// The opaque owner remains unresolved, while the independently
+	/// verified terminal obligation keeps its own declaration identity.
+	/// </summary>
+	[Fact]
+	public void PrivateEmptyScopeReleaseRetainsCheckedIdentity()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateEmptyScopeReleaseCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var terminal = Assert.Single(plan.PartialTerminalReleases!);
+		Assert.Equal("unrelated", Assert.Single(terminal.Value).Name);
+		var unresolved = Assert.Single(plan.PartialTerminalUnresolved!);
+		Assert.Same(terminal.Key, unresolved.Key);
+		Assert.Equal("selected", Assert.Single(unresolved.Value).Name);
+
+		var scope = Assert.Single(plan.NormalScopeReleases);
+		Assert.Equal("exposed", scope.Key.Name);
+		Assert.Same(scope.Key, Assert.Single(scope.Value.Owners));
+		Assert.Empty(scope.Value.ReleasedBackings);
+		Assert.Same(scope.Key, Assert.Single(scope.Value.UnresolvedBackings));
 	}
 
 	/// <summary>
@@ -2342,6 +2545,22 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateNullableLoanCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
 	[InlineData("PrivateUnionLoanCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
 	[InlineData("PrivateAggregateOptionLoanCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
+	[InlineData("PrivateEmptyScopeReleaseCleanup", "-O0", "40\n10\n90\n11")]
+	[InlineData("PrivateEmptyScopeReleaseCleanup", "-O3", "40\n10\n90\n11")]
+	[InlineData("PrivateJumpDispositionCleanup", "-O0", "40\n70\n41\n71\n10\n90\n11")]
+	[InlineData("PrivateJumpDispositionCleanup", "-O3", "40\n70\n41\n71\n10\n90\n11")]
+	[InlineData("PrivateRoutedDispositionCleanup", "-O0", "10\n40\n80\n70\n60\n90\n11\n10\n40\n80\n70\n60\n90\n11")]
+	[InlineData("PrivateRoutedDispositionCleanup", "-O3", "10\n40\n80\n70\n60\n90\n11\n10\n40\n80\n70\n60\n90\n11")]
+	[InlineData("PrivateUnresolvedRoutedCleanup", "-O0", "10\n40\n80\n60\n90\n11\n10\n40\n80\n60\n90\n11")]
+	[InlineData("PrivateUnresolvedRoutedCleanup", "-O3", "10\n40\n80\n60\n90\n11\n10\n40\n80\n60\n90\n11")]
+	[InlineData("PrivateConditionalDispositionCleanup", "-O0", "10\n20\n90\n11\n10\n20\n90\n21")]
+	[InlineData("PrivateConditionalDispositionCleanup", "-O3", "10\n20\n90\n11\n10\n20\n90\n21")]
+	[InlineData("PrivatePredecessorDispositionCleanup", "-O0", "10\n20\n90\n21\n10\n20\n90\n11")]
+	[InlineData("PrivatePredecessorDispositionCleanup", "-O3", "10\n20\n90\n21\n10\n20\n90\n11")]
+	[InlineData("PrivateUnresolvedOnlyCleanup", "-O0", "10\n11")]
+	[InlineData("PrivateUnresolvedOnlyCleanup", "-O3", "10\n11")]
+	[InlineData("PrivateErrorDispositionCleanup", "-O0", "10\n40\n72\n11\n10\n40\n73\n72\n11\n10\n40\n73\n72\n11")]
+	[InlineData("PrivateErrorDispositionCleanup", "-O3", "10\n40\n72\n11\n10\n40\n73\n72\n11\n10\n40\n73\n72\n11")]
 	[InlineData("PrivateResultLoanCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "-O3", "10\n117\n11\n40\n30\n129\n31")]
 	[InlineData("PrivateScalarDescriptorStoreCleanup", "-O3", "10\n120\n11\n40\n30\n132\n31")]

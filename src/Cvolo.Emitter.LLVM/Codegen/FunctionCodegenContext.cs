@@ -34,6 +34,29 @@ internal sealed class FunctionCodegenContext
 	/// Names whose storage represents heap-owned values and therefore participates in heap cleanup.
 	/// </summary>
 	public HashSet<string> HeapAllocatedVars { get; } = [];
+	private readonly Dictionary<string, VariableDeclarationSyntax> _heapOwnerDeclarations = new(StringComparer.Ordinal);
+
+	/// <summary>
+	/// Records the exact source owner represented by the current LLVM
+	/// storage. Generated cleanup copies share their original declaration.
+	/// </summary>
+	internal void RegisterHeapOwner(VariableDeclarationSyntax declaration)
+	{
+		HeapAllocatedVars.Add(declaration.Name);
+		_heapOwnerDeclarations[declaration.Name] = declaration.CleanupOrigin ?? declaration;
+	}
+
+	/// <summary>
+	/// A name identifies a storage lookup, not a verified ownership
+	/// obligation. Require the same source declaration before consuming
+	/// a checked release or transfer selection.
+	/// </summary>
+	internal bool MatchesHeapOwner(VariableDeclarationSyntax declaration)
+	{
+		return _heapOwnerDeclarations.TryGetValue(declaration.Name, out var registered)
+			&& ReferenceEquals(registered, declaration.CleanupOrigin ?? declaration);
+	}
+
 	/// <summary>
 	/// Names whose ownership has already been moved out of the current function scope.
 	/// Moved values must not be destroyed again during cleanup.
@@ -125,10 +148,33 @@ internal sealed class FunctionCodegenContext
 	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? PartialHeapReturnReleases { get; set; }
 
 	/// <summary>
+	/// Active unresolved owners from the same verified terminal projection.
+	/// They must match emitted storage but are not transfer selections.
+	/// </summary>
+	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? PartialHeapReturnUnresolved { get; set; }
+
+	/// <summary>
+	/// Partial returns that must execute on their original conditional
+	/// alternatives, even though both share the same cleanup obligations.
+	/// </summary>
+	public IReadOnlySet<ReturnStatementSyntax>? PartialSplitConditionalReturns { get; set; }
+
+	/// <summary>
+	/// Source suffixes replayed on independently checked predecessors.
+	/// </summary>
+	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>>? PartialSplitPredecessorReturns { get; set; }
+
+	/// <summary>
 	/// Ordered backing releases of direct verified source jumps. Missing
 	/// sites still use the explicitly bounded compatibility route.
 	/// </summary>
 	public IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? DirectHeapJumpReleases { get; set; }
+
+	/// <summary>
+	/// Unresolved active owners on each independently checked direct
+	/// jump. These declarations do not authorize release or transfer.
+	/// </summary>
+	public IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? DirectHeapJumpUnresolved { get; set; }
 
 	/// <summary>
 	/// Checked normal completions indexed by exact owner declarations.

@@ -1,0 +1,86 @@
+/// <summary>
+/// Feature: Checked error edges preserve unresolved active backing
+/// and release only the independently verified acquisition prefix.
+/// </summary>
+using System;
+
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveReadOnly(ref Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+Result<int, Failure> Check(bool accept)
+{
+	if (accept)
+	{
+		return Result<int, Failure> { Ok: 1 };
+	}
+
+	return Result<int, Failure> { Err: Failure.Failed };
+}
+
+unbound ref Point Build(bool first, bool second, long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	try
+	{
+		var Point exposed = heap Point { X: 40 };
+		ref exposedLoan = ref exposed;
+		ObserveReadOnly(ref exposedLoan);
+		var Resource temporary = heap Resource { Id: 72 };
+		val value = Check(first);
+		var Resource later = heap Resource { Id: 73 };
+		val next = Check(second);
+	}
+	catch (Failure)
+	{
+		return selectedAlias;
+	}
+
+	return selectedAlias;
+}
+
+int main()
+{
+	long marker = 0;
+	ref first = Build(false, true, marker);
+	Console.WriteLine(first.X);
+	ref second = Build(true, false, marker);
+	Console.WriteLine(second.X);
+	ref both = Build(true, true, marker);
+	Console.WriteLine(both.X);
+	return 0;
+}

@@ -262,6 +262,110 @@ PrivateAggregateOptionLoanCleanup forms Some with a reference-bearing Holder, co
 
 Replay the aggregate Option successor on the corrected Result revision `09c7447c228e542b94212384c75f897d0057bfed`. The partial-release gate accepts checked by-value non-owning Option subjects, and accepts detached MirValueField only when its receiver is an ordinary MirOptionPayload of non-owning struct type, as required by the existing structural verifier. The gate is not a proof of confinement; unsupported component paths, opaque calls and retention are still independently checked. Exact-transfer admission and all test expectations remain unchanged. This prepared replay has not been built or tested.
 
+## S6 explicit empty normal scope projection
+
+[CI #1009](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49132580314) at `7c12a3f2822f3d87719efa6336094f0015a44845` completed successfully. Result replay `09c7447c228e542b94212384c75f897d0057bfed` is published. Aggregate Option replay remains prepared.
+
+Under 11.7 §§25.3 and 41.4 and the 11.8 retirement obligations, preserve checked empty normal-scope partial release projections rather than discarding their exact declaration identities. The existing emitter already consumes a non-null completion with an empty ReleasedBackings set, keeping ordinary stack cleanup and selecting no heap backing. This removes the missing-projection fallback for that represented scope; it does not infer a retention or transfer receipt for an unresolved owner. Other missing projections remain on the existing compatibility path.
+
+PrivateEmptyScopeReleaseCleanup contrasts a nested opaque reference use with an unrelated independently releasable terminal owner. The projection oracle requires the exact nested declaration and an explicit empty release set. Native O0/O3 and physical allocation-ID oracles check the existing conservative behavior. Existing expectations remain unchanged. This successor is unverified, prepared after the aggregate Option replay. Complete per-owner dispositions and blanket fallback retirement remain open.
+
+## S6 exact heap owner identity at the emitter boundary
+
+[CI #1010](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49133820741) at `09c7447c228e542b94212384c75f897d0057bfed` succeeded in all fourteen jobs. Aggregate Option replay `0465dad45f4745ca2df0d4c3100dc7d1845d1d81` is published.
+
+Under the 11.7/11.8 source identity and cleanup retirement obligations, the existing AST compatibility emitter records the canonical declaration at each heap object/array storage registration. All verified heap transfers and terminal, normal, direct jump and routed releases must match this identity before consuming their name-indexed LLVM storage. Generated cleanup copies use the existing CleanupOrigin. This is a consumer consistency check, not a new proof or ownership authority; existing live flags, lexical order, and compatibility behavior remain unchanged.
+
+VerifiedHeapOwnerRequiresExactDeclaration distinguishes absent registration, same-name/same-span unrelated declarations, and generated copies of the original declaration. Existing native and generated cleanup fixtures continue to exercise the real consumer paths. The successor is unverified and based on the prepared explicit-empty-scope projection. This does not solve name-indexed ordinary storage or remove the unresolved compatibility path. Complete per-owner dispositions remain open.
+
+## S6 active reservation dispositions
+
+[CI #1011](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49137793282) at `0465dad45f4745ca2df0d4c3100dc7d1845d1d81` succeeded in all fourteen jobs. Explicit empty scope projection `8e8a9f605b3af9f2b224b01653c5eebbf3612d4a` is published; the emitter identity successor remains prepared.
+
+The existing activation solver records every active exiting heap reservation in a private-release query before removal, including noncandidate reservations removed at the terminal. It classifies only published checked candidates as Release; all others remain Unresolved, not transferred or retained. Every repeated physical exit must agree on these identities and dispositions. Evidence is returned only after the same successful activation verification and nonempty release query. Source publication validates the reservation and declaration mapping and exact agreement with the existing release obligations; it does not construct an independent ownership proof. The existing descriptor graph tests additionally require exact active reservation coverage and independently specified released/unresolved sets.
+
+This successor is unverified, prepared after the emitter identity check. Full exact transfer receipts, explicit unresolved source projection, conditional activation and legacy retirement remain open. No existing release expectation or physical behavior was changed.
+
+## S6 exact transfer dispositions
+
+[CI #1012](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49139172031) at `8e8a9f605b3af9f2b224b01653c5eebbf3612d4a` succeeded in all fourteen jobs. Emitter identity successor `fedda3901f3587f4e13f0f69aca3b32fe6559574` is published. The private disposition successor is still prepared.
+
+Extend the same optional activation evidence from the partial query to exact symbolic and final elaborated verification. A Transfer is recorded only for the verified return roots after the existing exact reservation comparison; other active reservations leaving scope retain their ordinary Release disposition. Unresolved remains exclusive to the private query. The shared evidence type is named MirBackingDisposition accordingly. Final verification publishes evidence only if the exact exit plan and cleanup elaboration also pass. The source adapter consumes that same final verification result and cross-checks every terminal reservation against the elaborated release operations and verified return transfer selection; it does not re-run a separate solver. Existing converged-return tests now compare reservation identities for both dispositions and reject forged claims without publishing any evidence.
+
+This successor is prepared atop the unverified private-disposition commit. It does not claim a complete proof for unsupported or conditional activation families, nor retire the compatibility path. No release expectation was relaxed.
+
+## S6 unresolved terminal owner projection
+
+[CI #1013](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49140506858) at `fedda3901f3587f4e13f0f69aca3b32fe6559574` succeeded in all fourteen jobs. Private disposition commit `58bcb0c457a6ec7ead111583de924497d77200da` is published.
+
+Preserve the active unresolved owner identities on every partial source terminal, including checked empty sets, directly from the activation evidence. The source adapter rejects duplicate local dispositions or a transfer in a private query. The LLVM adapter requires the unresolved set for the same terminal and validates its exact registered declaration and storage, disjoint from the independent release set. No unresolved owner has its live flag cleared or obtains release authority by this validation. Existing release selection and ordinary stack cleanup are unchanged.
+
+The existing descriptor publication tests now independently require the unresolved declaration identities (selected, and exposed in Mixed) and disjoint release sets; the empty scope regression verifies the nested unresolved owner is not in the terminal set. This successor is prepared after the exact transfer disposition commit and remains unverified. Nonterminal unresolved projection, complete consumer migration and blanket compatibility retirement remain open.
+
+## S6 normal scope unresolved reservation projection
+
+At preparation CI #1014 at `58bcb0c457a6ec7ead111583de924497d77200da` has passed the build, with compiler shards still running. This successor is based on the prepared terminal unresolved projection `4cfcfd9004adf0d01e26ba24736e72e6c92a4843`; neither successor is claimed verified.
+
+Normal lexical completions now retain unresolved active declaration identities from the same checked activation dispositions, not the complement of release selections among all lexical declarations. All shared completion edges must agree on the unresolved identities as well as the existing release identities; mismatches conservatively reject the partial projection. Full projections remain unchanged. The emitter checks the canonical source identities, disjointness and uniqueness before consuming the existing release list. No new release or transfer permission is derived from unresolved state.
+
+The explicit empty-scope regression requires the unresolved identity to match the original nested declaration, while the existing private lexical exit theory requires no unresolved owners in the wholly released scopes. No existing native or physical expectations are changed. Direct jump and routed unresolved identities, conditional activation, broader release proofs and legacy retirement remain open.
+
+## S6 direct jump unresolved reservation projection
+
+[CI #1014](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49142666975) completed successfully in all fourteen jobs at `58bcb0c457a6ec7ead111583de924497d77200da`. Exact transfer dispositions `44bd9680373d2afcc8f349317182bc18388bebe6` are published; terminal and scope unresolved projections remain prepared.
+
+The existing direct jump projection now returns both the ordered releases and the unresolved active declarations from the same private activation evidence for that edge. Source jump and executable error identity checks remain shared. A managed query without an executable error site retains its previous conservative behavior: no release may be claimed there. The emitter validates the unresolved identities against active lexical storage and rejects overlap with releases, without changing live flags. Intermediate routed boundaries remain separate.
+
+PrivateJumpDispositionCleanup exercises break and continue with the same independent released iteration owner and unresolved exposed owner. The source projection checks both sets and exact shared declaration identities; native O0/O3 and allocation-ID expectations cover the actual loop exits. Existing lexical regression rows additionally check the empty unresolved sets. This successor is prepared on the unverified normal-scope successor. No existing expected results changed; error-site unresolved coverage and routed projection remain open.
+
+## S6 routed unresolved reservation projection
+
+At preparation CI #1015 for `44bd9680373d2afcc8f349317182bc18388bebe6` has passed the build; the full compiler test matrix is still running. This successor follows the prepared direct jump projection `35a8448dd33977484b7f146c6d43118a9dc284c3`.
+
+The existing source-splice projection preserves the unresolved active heap identities on each intermediate cleanup boundary from the same activation evidence. A boundary with unresolved owners but no release is not silently discarded: it still requires the exact executable source splice. Shared routes must agree on the existing destruction program and unresolved identities. The emitter checks unresolved storage and disjointness from the destruction program, without clearing flags or claiming a transfer. Complete projections and existing release ordering remain unchanged.
+
+PrivateRoutedDispositionCleanup exercises an exposed nested owner and an independent sibling on an early routed return and ordinary completion through two defer groups. The source projection checks both the routed and normal identities; native O0/O3 and allocation-ID expectations check destruction order. The existing routed regression requires an empty unresolved set for its independent nested owner. This successor is prepared but unverified. A finally-specific unresolved fixture, unresolved-only routed native evidence, full conditional activation and compatibility retirement are still open.
+
+## S6 unresolved-only activation evidence
+
+[CI #1015](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49143782348) for `44bd9680373d2afcc8f349317182bc18388bebe6` succeeded in all fourteen jobs. Terminal projection `4cfcfd9004adf0d01e26ba24736e72e6c92a4843` is published and CI #1016 is in progress. This successor follows the prepared routed projection `b31f44ba14b273b3ceaa5f0434f6d9e10c1c98f1`.
+
+Under INC 11.7 §41.9, an empty private release candidate set is not a failed activation proof. A disposition query may run the same existing verifier with that empty set and retain unresolved active exiting reservations. The lowerer still rejects failed verification and graphs without any active exiting backing. No call, structural, retention, lifetime or exact-transfer gate is relaxed; no unresolved reservation authorizes release or transfer. The existing private source adapter can now consume a checked empty terminal release set instead of the historical missing-plan fallback.
+
+PrivateUnresolvedOnlyCleanup covers a known local opaque call on the sole returned backing. The MIR regression requires its exact active reservation, no release and no transfer; the source regression requires the empty release list and unresolved declaration on the same source return; native O0/O3 rows check the returned value. The existing unknown callback negative remains unchanged. The physical allocation-ID oracle independently expects exactly one acquisition, the observed value and the caller read, with no release. The existing helper still requires a free call for every previous release-bearing row; the new release-free row instruments every actual malloc/free call and compares the complete trace. No static absence-of-free assumption is made for other unreachable functions in the module. This successor is prepared, not built or tested. Unadmitted operation/return families, full conditional activation and compatibility retirement remain open.
+
+## S6 complete nonterminal disposition cross-check
+
+The prepared direct jump, routed, and unresolved-only successors are now published together by a fast-forward to `a0dd026dc67345c6aff0aab0d367d0c5f58a1ce9`, without waiting for intermediate CI, at the author's request. The last independently confirmed full successful run remains #1016 at `4cfcfd9004adf0d01e26ba24736e72e6c92a4843` at inspection.
+
+Extend the complete source adapter's existing terminal receipt consistency check to every verified physical MIR edge. Each release must match the elaborated reservation in order, each local must match its exact source heap declaration, and nonterminal edges must not claim transfer. An edge with no activation evidence cannot supply an elaborated backing release. This consumes the existing solver receipts, not a new ownership proof. The converged-activation theory now also checks nonterminal reservation identities and the absence of nonterminal transfer claims.
+
+PrivateErrorDispositionCleanup extends the existing selected Err regression with a separate exposed nested owner, preserving both exact acquisition prefixes and the unresolved reservation on each generated error exit. Native O0/O3 and physical allocation-ID traces distinguish the first failure, second failure and success. The original error fixture now also checks its empty unresolved sets. These changes are not yet built or tested. The general coverage gap for unrepresented source exits and retirement remain open; no change to unsupported language permissions is claimed.
+
+## S6 private source exit coverage
+
+At `7eb52e94575f977f5047ed282f99ef8088ba9e3d`, the partial source adapter checked whether a nonempty release list had a source edge marker. That check neither covered unresolved-only edges nor established that a marked edge had actually been mapped to an executable source site.
+
+Record physical exit identities only after successful terminal, direct jump, normal completion or routed projection. Before publication, require coverage of every nonempty release obligation and every nonempty backing disposition, including unresolved-only exits. Empty administrative edges require no executable cleanup site. Missing executable error identity with unresolved backing now fails the coverage check rather than being silently treated as empty. This is an adapter coverage gate, not a new release proof; unsupported projections remain conservatively unavailable.
+
+The independent MIR regression uses PrivateEmptyScopeReleaseCleanup and removes its actual unresolved-only scope edge from the coverage set. The missing edge must be rejected even though its release list is empty. The same fixture must still publish its genuine source projection. Existing expectations remain unchanged. This commit is published without waiting for CI at the author's request; no build or test success is claimed. Complete migration and legacy retirement remain open.
+
+## S6 unresolved-only routed evidence
+
+At `67423e8da3fdffe7ed29a4c61d0dc019708111c4`, the partial adapter requires executable coverage for unresolved-only edges. PrivateUnresolvedRoutedCleanup removes the independently releasable nested owner from the existing two-defer case. Its intermediate boundary and ordinary scope completion must preserve the same exposed declaration, with no release at either exit. The existing routed test is parameterized without weakening its original assertions. Native O0/O3 and independently enumerated allocation-ID traces cover both the early return and ordinary completion, including action and root destruction but no release of either exposed reservation. This is additional regression evidence, not a new disposition proof. It is not yet built or tested; finally-specific coverage, broader activation support and legacy retirement remain open.
+
+## S6 partial conditional terminal alternatives
+
+At `e911ec281223845b6c375762eba72617f037f698`, speculative private release publication retained only the unsplit source input; the terminal adapter rejected every split return even when each physical terminal had the same verified obligations. Retain the existing explicit conditional input (but not predecessor replay). Prefer it only when the existing private verification and source projection succeed; otherwise preserve the original unsplit fallback. The terminal adapter requires a unique physical exit for each source return operation, a complete Then/Else pair and identical ordered release and unresolved declaration identities. It records coverage only after the full terminal group succeeds. LLVM executes the original condition once and uses the shared private cleanup on each arm, with no selected transfer. Exact conditional emission uses the same existing branch routine.
+
+PrivateConditionalDispositionCleanup exercises two opaque return reservations and one independently released resource. The independent MIR test rejects a missing terminal and conflicting unresolved receipts, and checks the published split projection; native O0/O3 and physical allocation-ID rows cover both outcomes. These changes are not built or tested. This covers conditional return projection, not general conditional reservation activation at a shared continuation, finally-specific coverage or legacy retirement.
+
+## S6 partial predecessor replay
+
+At `8fd6543e047749462eb8975b235656b24edab776`, exact transfer inference could replay the finite checked reference-copy/projected-store suffix on the original predecessors, but partial disposition projection rejected the same source identities. Preserve the provisional predecessor input and admit it only if the independent proof and source projection succeed. Both physical terminals must have the same ordered release and unresolved identities and the exact same replay suffix. The existing exact source suffix matcher is shared with LLVM's partial path; a changed or missing suffix cannot execute as an ordinary return. The partial emitter validates the receipt after executing the selected suffix and never clears a transfer flag. The existing unsplit fallback remains available.
+
+PrivatePredecessorDispositionCleanup exercises an opaque pair of returned reservations, reference rebinding and two copied descriptors, with the unrelated resource independently released. The existing MIR theory now also checks predecessor receipt agreement, exact suffix identities and rejection of a reordered suffix, with native O0/O3 and allocation-ID oracles. No existing expectation is weakened. The change is not built or tested. Differing per-path obligations, general conditional activation and legacy retirement remain open; no new source ownership permission is claimed.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

@@ -1,0 +1,66 @@
+/// <summary>
+/// Feature: Direct break and continue exits preserve independent
+/// backing dispositions when a different loop owner has an opaque use.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveReadOnly(ref Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+unbound refvar Point Build()
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	var i = 0;
+	while (i < 2)
+	{
+		var Point exposed = heap Point { X: 40 + i };
+		ref exposedLoan = ref exposed;
+		ObserveReadOnly(ref exposedLoan);
+		var Resource iteration = heap Resource { Id: 70 + i };
+		i = i + 1;
+		if (i == 1)
+		{
+			continue;
+		}
+
+		break;
+	}
+
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar result = Build();
+	Console.WriteLine(result.X);
+	return 0;
+}
