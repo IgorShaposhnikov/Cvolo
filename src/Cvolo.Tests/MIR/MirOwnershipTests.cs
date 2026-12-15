@@ -69,6 +69,42 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Child authority requires the closed scalar call graph. A helper
+	/// with an opaque transitive leaf cannot authorize an automatic epilogue.
+	/// </summary>
+	[Theory]
+	[InlineData("Parent", true)]
+	[InlineData("OpaqueParent", false)]
+	public void DestructorChildAuthorityChecksTransitiveScalarCalls(string name, bool expected)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/ClosedDestructorChildCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var owner = context.StructTypes.Values.Single(type => type.Name == name);
+		var symbol = context.Destructors[owner.Identity];
+		var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate => ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(new HirConcreteBody(body), effects)).Body;
+
+		var helper = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()),
+			call => call.Selection.Signature.Parameters.Any(parameter => parameter.PassingMode == HirPassingMode.MutableReference));
+		Assert.Equal(expected, effects.ProvesBackingPreservingCall(graph, helper));
+		Assert.False(MirCallEffects.PreservesDestructorChildren(body));
+		Assert.Equal(expected, MirCallEffects.PreservesDestructorChildren(body, effects));
+		Assert.Equal(expected, effects.HasDestructorChildAuthority(body));
+		Assert.Equal(expected, context.HasAutomaticDestructorChildren(symbol));
+		Assert.Equal(expected, context.GetDestructorChildPlan(symbol) is not null);
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+
+		var returns = graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>().ToArray();
+		Assert.NotEmpty(returns);
+		Assert.All(returns, returned => Assert.Equal(expected ? 2 : 0,
+			returned.CleanupOperations.Count(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild)));
+		if (expected)
+			Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
+	/// <summary>
 	/// Each selected replacement preserves its source state contract,
 	/// exact destination and staged operand through all four phases.
 	/// </summary>
@@ -569,11 +605,13 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	/// its actual implementation and all closed dependencies are present.
 	/// </summary>
 	[Theory]
-	[InlineData("Calculate", 1)]
-	[InlineData("KnownDistinct", 0)]
-	public void OwningZeroSizedLoansRequireClosedCallEvidence(string name, int conflicts)
+	[InlineData("CapturedOwningZeroSizedLoans", "Calculate", 1, "Observe")]
+	[InlineData("CapturedOwningZeroSizedLoans", "KnownDistinct", 0, "Observe")]
+	[InlineData("CapturedCallbackZeroSizedLoans", "Calculate", 1, "Increment")]
+	[InlineData("CapturedCallbackZeroSizedLoans", "KnownDistinct", 0, "Increment")]
+	public void OwningZeroSizedLoansRequireClosedCallEvidence(string fixture, string name, int conflicts, string missingTarget)
 	{
-		var (_, context) = AnalyzeProject("OwnershipMovePaths/CapturedOwningZeroSizedLoans.cvl");
+		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{fixture}.cvl");
 		var effects = MirCallEffects.Analyze(context);
 		var (hir, graph) = Lower(context, name, effects);
 		var loans = hir.Operations.OfType<HirBorrow>().Where(borrow => borrow.CapturesIndex).ToArray();
@@ -582,7 +620,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.Equal(conflicts, graph.Blocks.Count(block => block.Terminator is MirIndexConflictBranch));
 		Assert.Equal(2, graph.Blocks.Count(block => block.Terminator is MirLiveBranch));
 
-		var withoutLeaf = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "Observe"));
+		var withoutLeaf = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != missingTarget));
 		Assert.False(MirStructuralVerifier.IsValid(graph));
 		Assert.False(MirStructuralVerifier.IsValid(graph, withoutLeaf));
 		Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(new HirConcreteBody(hir)));
@@ -837,6 +875,77 @@ public sealed class MirOwnershipTests : CompilerTestBase
 			: operations.RemoveAt(operations.Length - 1);
 		block = block with { Terminator = returned with { CleanupOperations = altered } };
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
+	/// <summary>
+	/// Existing source replacement through a mutable reference must
+	/// lower to the same checked transaction as a direct owner store.
+	/// The actual evaluated target, including a rebind, owns the drop.
+	/// </summary>
+	[Theory]
+	[InlineData("RefvarReplacement", false, false)]
+	[InlineData("RefvarFieldReplacement", true, false)]
+	[InlineData("RefvarRebind", false, true)]
+	public void BorrowedReplacementRequiresExactLiveBacking(string fixture, bool field, bool rebound)
+	{
+		var (hir, graph) = Lower(fixture, "main");
+		var replacement = Assert.Single(hir.Operations.OfType<HirOwnedReplace>());
+		Assert.IsType<HirDereferencePlace>(hir.GetOperation(replacement.Place));
+		if (rebound)
+		{
+			var rebind = Assert.Single(hir.Operations.OfType<HirAssignment>(), assignment => assignment.RebindsReference);
+			var slot = Assert.IsType<HirLocalPlace>(hir.GetOperation(rebind.Place));
+			Assert.True(hir.Locals[slot.Local.Ordinal].IsMutable);
+		}
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirBeginReplacement>().Any());
+		var begin = Assert.Single(block.Instructions.OfType<MirBeginReplacement>());
+		Assert.Equal(DestinationCleanupPlan.WholeLive, begin.Cleanup);
+		var dereference = Assert.IsType<MirDereferenceAddress>(Place(graph, begin.Destination));
+		var ordinal = block.Instructions.IndexOf(begin);
+		var destroy = Assert.IsType<MirDestroyOld>(block.Instructions[ordinal + 1]);
+		Assert.Contains(destroy.Operations, operation => operation.Step.Kind == MirDropStepKind.InvokeDestructor);
+		var install = Assert.IsType<MirInstallReplacement>(block.Instructions[ordinal + 2]);
+		Assert.Equal(begin.Destination, install.Destination);
+		Assert.Equal(begin.Staged, install.Staged);
+		Assert.Equal(begin.Destination, Assert.IsType<MirPublishReplacement>(block.Instructions[ordinal + 3]).Destination);
+
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), elaborated: true);
+		var state = flow.Entry();
+		// These fixtures have straight-line formation and replacement.
+		Assert.Equal(graph.Entry, block.Id);
+		for (var index = 0; index < ordinal; index++)
+		{
+			Assert.True(flow.Apply(block, index, [], ref state, true));
+		}
+
+		var target = state.Origins.ExactPlace(graph, begin.Destination);
+		Assert.NotNull(target);
+		Assert.Equal(field ? 1 : 0, target.Projections.Length);
+		var borrows = block.Instructions.OfType<MirBorrow>().ToArray();
+		Assert.Equal(rebound ? 2 : 1, borrows.Length);
+		Assert.Equal(MirDirectPlace.Resolve(graph, borrows[^1].Place)!.Local, target.Local);
+
+		var noProof = state with { Origins = MirReferenceOrigins.Empty };
+		Assert.False(flow.Apply(block, ordinal, [], ref noProof, true));
+		var unavailable = state with { Locals = state.Locals.SetItem(target.Local, MirArrayStateFlow.Mask.Unavailable) };
+		Assert.False(flow.Apply(block, ordinal, [], ref unavailable, true));
+		var expired = state with
+		{
+			Origins = state.Origins with
+			{
+				Values = state.Origins.Values.SetItem(dereference.Reference,
+					state.Origins.Values[dereference.Reference] with { MayBeExpired = true })
+			}
+		};
+		Assert.False(flow.Apply(block, ordinal, [], ref expired, true));
+
+		Assert.True(flow.Apply(block, ordinal, [], ref state, true));
+		Assert.True(flow.Apply(block, ordinal + 1, [], ref state, true));
+		Assert.True(flow.Apply(block, ordinal + 2, [begin.Staged], ref state, true));
+		Assert.Equal(MirArrayStateFlow.Availability.Live, state.Locals[target.Local].At(0));
+		var omitted = begin with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+		var changed = block with { Instructions = block.Instructions.SetItem(ordinal, omitted) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, changed) }, out _));
 	}
 
 	/// <summary>
@@ -2374,6 +2483,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	[Theory]
 	[InlineData("BoundDestructorChildAuthority", "Calculate", 1)]
 	[InlineData("NonEmptyDestructorChildCleanup", "Scope", 2)]
+	[InlineData("ClosedDestructorChildCleanup", "Scope", 2)]
 	public void VerifiedDestructorEpilogueDischargesExactChildren(string fixture, string caller, int returnCount)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{fixture}.cvl");

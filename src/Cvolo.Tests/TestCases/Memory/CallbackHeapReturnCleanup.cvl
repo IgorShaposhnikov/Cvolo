@@ -1,0 +1,90 @@
+/// <summary>
+/// Feature: Closed scalar free-function callbacks participate in
+/// transitive backing non-retention. Opaque callback targets do not.
+/// </summary>
+using System;
+
+delegate int Transform(int value);
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Increment(int value)
+{
+	return value + 1;
+}
+
+int Observe(int value)
+{
+	Console.WriteLine(value);
+	return value + 1;
+}
+
+void Update(refvar Point item, int value)
+{
+	Transform operation = Increment;
+	val updated = operation(value);
+	item.X = updated;
+}
+
+void Forward(refvar Point item, int value)
+{
+	Update(refvar item, value);
+}
+
+void ForwardOpaque(refvar Point item)
+{
+	Transform operation = Observe;
+	val updated = operation(10);
+	item.X = updated;
+}
+
+unbound refvar Point Choose(bool firstSelected)
+{
+	var Point first = heap Point { X: 0 };
+	var Point second = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar firstRef = refvar first;
+	refvar secondRef = refvar second;
+	Forward(refvar firstRef, 9);
+	Forward(refvar secondRef, 19);
+
+	if (firstSelected)
+	{
+		return firstRef;
+	}
+
+	return secondRef;
+}
+
+unbound refvar Point Opaque()
+{
+	var Point item = heap Point { X: 10 };
+	refvar retained = refvar item;
+	ForwardOpaque(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar first = Choose(true);
+	Console.WriteLine(first.X);
+	refvar second = Choose(false);
+	Console.WriteLine(second.X);
+	return 0;
+}

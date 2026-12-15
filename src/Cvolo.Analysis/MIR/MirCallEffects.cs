@@ -24,6 +24,7 @@ internal sealed class MirCallEffects
 	private const int ReadOnlyCapture = -2;
 
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _candidates;
+	private readonly ImmutableHashSet<TypeIdentity> _nonRetaining;
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _childDestructors;
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _consoleWrites;
 	private readonly ImmutableDictionary<HirBodyRevision, HirBody> _sources;
@@ -34,9 +35,10 @@ internal sealed class MirCallEffects
 	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableDictionary<TypeIdentity, MirBody> childDestructors,
 		ImmutableDictionary<TypeIdentity, MirBody> consoleWrites, ImmutableDictionary<HirBodyRevision, HirBody> sources,
 		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes, ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> accesses,
-		ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results)
+		ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results, ImmutableHashSet<TypeIdentity> nonRetaining)
 	{
 		_candidates = candidates;
+		_nonRetaining = nonRetaining;
 		_childDestructors = childDestructors;
 		_consoleWrites = consoleWrites;
 		_sources = sources;
@@ -58,6 +60,7 @@ internal sealed class MirCallEffects
 		var destructorSources = new List<HirBody>();
 		var consoleWrites = new Dictionary<TypeIdentity, MirBody>();
 		var ambiguous = new HashSet<TypeIdentity>();
+		var safeDefinitions = new HashSet<TypeIdentity>();
 		var ambiguousChildren = new HashSet<TypeIdentity>();
 		var ambiguousConsole = new HashSet<TypeIdentity>();
 		var sources = ImmutableDictionary.CreateBuilder<HirBodyRevision, HirBody>();
@@ -101,8 +104,13 @@ internal sealed class MirCallEffects
 					ambiguousConsole.Add(graph.Signature.Callable);
 				}
 
-				if (IsCandidate(graph) && !candidates.TryAdd(graph.Signature.Callable, graph))
-					ambiguous.Add(graph.Signature.Callable);
+				if (IsCandidate(graph))
+				{
+					if (!candidates.TryAdd(graph.Signature.Callable, graph))
+						ambiguous.Add(graph.Signature.Callable);
+					else if (symbol.SafetyTier == SafetyTier.Safe)
+						safeDefinitions.Add(graph.Signature.Callable);
+				}
 			}
 		}
 
@@ -139,6 +147,44 @@ internal sealed class MirCallEffects
 			}
 		}
 		while (changed);
+
+		// Non-retention needs a stricter closed vocabulary than may-write.
+		// A private immutable free-function delegate carries no captured
+		// storage. Its verified thunk and actual scalar-only invocation
+		// must belong to the same closed safe dependency graph. Intrinsics
+		// still have no general retention contract.
+		var nonRetaining = candidates.Where(pair => safeDefinitions.Contains(pair.Key)
+			&& pair.Value.Blocks.SelectMany(block => block.Instructions).All(instruction => instruction is not MirIntrinsic))
+			.Select(pair => pair.Key).ToHashSet();
+		do
+		{
+			changed = false;
+			foreach (var identity in nonRetaining.ToArray())
+			{
+				var graph = candidates[identity];
+				if (graph.Blocks.SelectMany(block => block.Instructions).All(instruction => instruction switch
+				{
+					MirInvoke call => nonRetaining.Contains(call.Selection.Signature.Callable),
+					MirFunctionDelegate formation => HasNonRetainingTarget(formation),
+					MirDelegateInvoke callback => ResolveCallback(graph, callback) is { Formation: MirFunctionDelegate function }
+						&& HasNonRetainingTarget(function),
+					_ => true
+				}))
+					continue;
+
+				nonRetaining.Remove(identity);
+				changed = true;
+			}
+		}
+		while (changed);
+
+		bool HasNonRetainingTarget(MirFunctionDelegate formation)
+		{
+			return formation.Target.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value
+				&& ScalarPrimitiveFacts.IsScalar(parameter.Type))
+				&& ForwardedCall(formation) is { Receiver: null } target
+				&& Matches(candidates, target) && nonRetaining.Contains(target.Selection.Signature.Callable);
+		}
 
 		// Compose both may-write and may-access evidence through the same
 		// closed dependency graph. The latter includes reads and must not
@@ -198,7 +244,7 @@ internal sealed class MirCallEffects
 		{
 			return new MirCallEffects(candidates.ToImmutableDictionary(), childDestructors.ToImmutableDictionary(),
 				consoleWrites.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary(),
-				accesses.ToImmutableDictionary(), results.ToImmutable());
+				accesses.ToImmutableDictionary(), results.ToImmutable(), nonRetaining.ToImmutableHashSet());
 		}
 	}
 
@@ -570,8 +616,10 @@ internal sealed class MirCallEffects
 	/// <summary>
 	/// Proves that the checked user body leaves the receiver's child owners
 	/// available on every normal exit. The scalar effect vocabulary excludes
-	/// owner consumption, raw access and reference publication. Primitive
-	/// console formatting is admitted without granting external purity.
+	/// owner consumption, raw access and reference publication. Closed
+	/// scalar void calls preserve child responsibility without receiving
+	/// cleanup authority. Primitive console formatting is admitted without
+	/// granting external purity.
 	/// A direct runtime wrapper additionally requires the checked definition
 	/// and the compiler's existing console runtime boundary.
 	/// </summary>
@@ -653,6 +701,25 @@ internal sealed class MirCallEffects
 	private bool PreservesReceiverAtConsoleCall(MirBody body, MirInvoke call)
 	{
 		return _sources.ContainsKey(body.SourceRevision) && Matches(_consoleWrites, call);
+	}
+
+	/// <summary>
+	/// A closed ordinary void call may receive scalar snapshots or loans
+	/// of scalar payloads, but never the pending owner or an owning child.
+	/// Check actual operand origins as well as the transitive definition:
+	/// no cleanup authority is passed to the callee.
+	/// </summary>
+	private bool PreservesReceiverAtClosedCall(MirBody body, MirInvoke call)
+	{
+		if (!call.Selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+			|| !ProvesBackingPreservingCall(body, call) || !IsLocalOperation(body, call))
+			return false;
+
+		return call.Selection.Signature.Parameters.All(parameter =>
+			parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type)
+			|| parameter.PassingMode is HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference
+				&& body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
+				&& ScalarPrimitiveFacts.IsScalar(reference.Referent));
 	}
 
 	/// <summary>
@@ -752,10 +819,34 @@ internal sealed class MirCallEffects
 	/// </summary>
 	internal bool ProvesNonRetainingLoanCall(HirCallSelection selection)
 	{
+		return selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+			&& ProvesBackingPreservingCall(selection) && _writes[selection.Signature.Callable].IsEmpty;
+	}
+
+	/// <summary>
+	/// A selected closed safe call may read or write scalar payloads
+	/// through its parameters, but cannot replace, publish or consume a
+	/// reference descriptor or its backing. A scalar result carries no
+	/// returned retention. This is not a purity proof; callers must
+	/// independently establish actual argument provenance.
+	/// </summary>
+	internal bool ProvesBackingPreservingCall(HirCallSelection selection)
+	{
 		return selection.Kind == CallableKind.Free && selection.ReceiverParameterCount == 0
-			&& selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
-			&& Matches(_candidates, selection, hasReceiver: false)
-			&& _writes[selection.Signature.Callable].IsEmpty;
+			&& (selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+				|| ScalarPrimitiveFacts.IsScalar(selection.Signature.ReturnType))
+			&& _nonRetaining.Contains(selection.Signature.Callable)
+			&& Matches(_candidates, selection, hasReceiver: false);
+	}
+
+	/// <summary>
+	/// Revalidates a backing-preserving invocation against the analyzed
+	/// caller publication, not merely its selected target signature.
+	/// </summary>
+	internal bool ProvesBackingPreservingCall(MirBody caller, MirInvoke call)
+	{
+		return _sources.ContainsKey(caller.SourceRevision) && call.Receiver is null
+			&& ProvesBackingPreservingCall(call.Selection);
 	}
 
 	/// <summary>
@@ -838,7 +929,8 @@ internal sealed class MirCallEffects
 			{
 				if (allowChildDestructor)
 				{
-					if (instruction is MirInvoke call && childEffects?.PreservesReceiverAtConsoleCall(body, call) == true)
+					if (instruction is MirInvoke call && childEffects is not null
+						&& (childEffects.PreservesReceiverAtConsoleCall(body, call) || childEffects.PreservesReceiverAtClosedCall(body, call)))
 						continue;
 
 					if (instruction is MirInvoke or MirDelegateInvoke or MirIntrinsic or MirFunctionDelegate)

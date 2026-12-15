@@ -556,6 +556,12 @@ internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableA
 	/// </summary>
 	internal ImmutableArray<MirPlaceId> TransferredBackings { get; init; } = [];
 
+	/// <summary>
+	/// Retains the checked source disposition for an empty as well as a
+	/// nonempty transfer. The verifier independently checks its effects.
+	/// </summary>
+	internal bool HasExactBackingSelection { get; init; }
+
 	internal ImmutableArray<MirBoundCleanupStep> CleanupOperations { get; init; } = [];
 }
 

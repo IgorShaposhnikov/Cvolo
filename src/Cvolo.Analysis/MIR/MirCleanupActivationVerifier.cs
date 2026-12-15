@@ -237,21 +237,11 @@ internal static class MirCleanupActivationVerifier
 					if (returned.Value is { } value && !Consume(value, ref owners))
 						return false;
 
-					foreach (var transferred in returned.TransferredBackings)
-					{
-						if (returned.Value is null || !TryGetBacking(transferred, backings, out var transferredOwner, out var transferredState)
-							|| !transferredState.Published || !storage.Contains(transferredOwner.Local))
-							return false;
-
-						// Only the allocation obligation leaves. The lexical
-						// storage activation is still ended by RecordExit.
-						backings = backings.Remove(transferredOwner.Local);
-					}
-
+					// Terminal blocks have no successor state to propagate.
+					// Resolve their backing disposition only after convergence,
+					// from the actual evaluated result and active reservations.
 					if (!active.IsEmpty || !registrations.IsEmpty || position.ActiveInvocation is not null || !owners.IsEmpty
-						|| !arrays.Suspended.IsEmpty
-						|| !RecordExit(new MirExitSite(block.Id, null), returned.ExitedScopes, ref storage, ref backings)
-						|| !storage.IsEmpty || !backings.IsEmpty)
+						|| !arrays.Suspended.IsEmpty)
 						return false;
 
 					break;
@@ -281,10 +271,16 @@ internal static class MirCleanupActivationVerifier
 		var valueLiveness = MirValueLiveness.Analyze(body, transitions);
 		var slotLiveness = MirReferenceSlotLiveness.Analyze(body, transitions);
 		var capturedRoots = MirCapturedLoanVerifier.CapturedRoots(body);
+		var exactBackingTransfer = body.Blocks.Any(block => block.Terminator is MirReturn { HasExactBackingSelection: true } or MirReturn { TransferredBackings.IsEmpty: false });
+		var heapRoots = exactBackingTransfer
+			? body.Locals.Where(local => local.IsHeapAllocated).Select(local => local.Id).ToImmutableHashSet()
+			: ImmutableHashSet<HirLocalId>.Empty;
 		foreach (var (position, state) in worklist.States)
 		{
 			var block = body.Blocks[position.Block.Ordinal];
 			var arrays = state.Arrays;
+			var storage = state.Storage;
+			var backings = state.Backings;
 			var checksLifetime = !body.AllowsUnsafe && !MirScopeTransitions.ExitPath(scopes, block.Scope).Any(scope => scopes[scope].IsUnsafe);
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
@@ -298,32 +294,32 @@ internal static class MirCleanupActivationVerifier
 						valueLiveness.Before(position, ordinal + 1), slotLiveness.Before(position, ordinal + 1)))
 					return false;
 
+				if (exactBackingTransfer && (!VerifyBackingTransferCall(body, instruction, arrays.Origins, heapRoots, effects)
+					|| !VerifyBackingRetention(body, instruction, arrays.Origins)))
+					return false;
+
+				if (block.Terminator is MirReturn)
+				{
+					// Replay the activation component at this terminal
+					// position as well as the value/origin component.
+					if (instruction is MirStorageBegin begin && trackedStorage.Contains(begin.Local))
+						storage = storage.Add(begin.Local);
+
+					if (!ApplyBacking(block, ordinal, storage, ref backings))
+						return false;
+				}
+
 				var consumed = MirOperandUses.Consumed(instruction).ToArray();
 				if (!arrayFlow.Apply(block, ordinal, consumed, ref arrays, true))
 					return false;
 			}
 
-			if (block.Terminator is MirReturn { Value: { } transferredValue } transfer
-				&& (!transfer.TransferredBackings.IsEmpty
-					|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is HirOptionShape { IsNpo: true }))
+			if (block.Terminator is MirReturn returned)
 			{
-				var selected = ImmutableHashSet.CreateBuilder<HirLocalId>();
-				foreach (var reservation in transfer.TransferredBackings)
-				{
-					if (body.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal] is not MirHeapReserve owner
-						|| !selected.Add(owner.Local))
-						return false;
-				}
-
-				if (!arrays.Origins.Values.TryGetValue(transferredValue, out var origin)
-					|| !origin.IsComplete || origin.MayBeExpired || !origin.Roots.SetEquals(selected)
-					|| !origin.RequiredRoots.SetEquals(selected))
+				var requiresExact = exactBackingTransfer
+					|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is HirOptionShape { IsNpo: true };
+				if (!RecordReturnExit(block, returned, arrays.Origins, requiresExact, checksLifetime, ref storage, ref backings))
 					return false;
-			}
-			else if (checksLifetime && block.Terminator is MirReturn { Value: { } returned }
-				&& !arrays.Origins.CanReturn(returned, localStorage))
-			{
-				return false;
 			}
 
 			if (checksLifetime && arrays.Origins.HasExpiredUse(body, MirOperandUses.Values(body, block.Terminator)))
@@ -341,6 +337,53 @@ internal static class MirCleanupActivationVerifier
 
 		exitCleanup = exits.Where(pair => !pair.Value.IsEmpty).ToImmutableDictionary();
 		return true;
+
+		// The selected source transfer is a claim to verify, not the
+		// authority for excluding an owner from cleanup. Resolve complete
+		// may/must origins to the currently published reservation at this
+		// fixed-point position, then compare the claim and discharge the
+		// complement in the ordinary lexical order.
+		bool RecordReturnExit(MirBlock block, MirReturn returned, MirReferenceOrigins origins, bool requiresExact,
+			bool checksLifetime, ref ImmutableHashSet<HirLocalId> storage, ref ImmutableDictionary<HirLocalId, Backing> backings)
+		{
+			if (returned.Value is { } value && requiresExact)
+			{
+				var roots = ImmutableHashSet<HirLocalId>.Empty;
+				if (MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType))
+				{
+					if (!origins.Values.TryGetValue(value, out var origin)
+						|| !origin.IsComplete || origin.MayBeExpired || !origin.RequiredRoots.SetEquals(origin.Roots))
+						return false;
+
+					roots = origin.Roots;
+				}
+
+				var selected = new HashSet<MirPlaceId>();
+				foreach (var root in roots)
+				{
+					if (!storage.Contains(root) || !backings.TryGetValue(root, out var backing)
+						|| !backing.Published || !TryGetBacking(backing.Reservation, backings, out var owner, out _)
+						|| owner.Local != root || owner.Kind != HirHeapKind.Object || IsOwned(owner.Type))
+						return false;
+
+					selected.Add(backing.Reservation);
+				}
+
+				if (selected.Count != returned.TransferredBackings.Length || !selected.SetEquals(returned.TransferredBackings))
+					return false;
+
+				backings = backings.RemoveRange(roots);
+			}
+			else
+			{
+				if (!returned.TransferredBackings.IsEmpty
+					|| returned.Value is { } ordinary && checksLifetime && !origins.CanReturn(ordinary, localStorage))
+					return false;
+			}
+
+			return RecordExit(new MirExitSite(block.Id, null), returned.ExitedScopes, ref storage, ref backings)
+				&& storage.IsEmpty && backings.IsEmpty;
+		}
 
 		bool IsOwned(TypeIdentity type)
 		{
@@ -534,4 +577,86 @@ internal static class MirCleanupActivationVerifier
 				&& pair.Value.Fields.SetEquals(other.Fields));
 		}
 	}
+	/// <summary>
+	/// Exact return origins are not sufficient if an earlier operation
+	/// published a descriptor outside the activation. The evaluated
+	/// destination must be confined to local value storage; an incomplete
+	/// origin or an external referent cannot establish that confinement.
+	/// Raw address formation and opaque captures have no retention proof.
+	/// </summary>
+	private static bool VerifyBackingRetention(MirBody body, MirInstruction instruction, MirReferenceOrigins origins)
+	{
+		switch (instruction)
+		{
+			case MirStore store:
+				return IsConfinedStore(store.Place, store.Value);
+
+			case MirRebindReference rebind:
+				return IsConfinedStore(rebind.Slot, rebind.Value);
+
+			case MirInstallReplacement install:
+				return IsConfinedStore(install.Destination, install.Staged);
+
+			case MirHeapInitializeField field:
+				// Heap objects admitted by the transfer contract contain
+				// scalar payloads, not independently retained descriptors.
+				return !CarriesOrigin(field.Value);
+
+			case MirRawAddress or MirRawCast or MirRawDereference or MirRawIndex
+				or MirInlineAsm or MirLambda or MirBoundMethodDelegate:
+				return false;
+
+			default:
+				return true;
+		}
+
+		bool CarriesOrigin(MirValueId value)
+		{
+			var operand = (MirValueInstruction)body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal];
+			return MirReferenceOrigins.CarriesOrigin(body, operand.Type);
+		}
+
+		bool IsConfinedStore(MirPlaceId destination, MirValueId value)
+		{
+			if (!CarriesOrigin(value))
+				return true;
+
+			var targets = origins.Resolve(body, destination);
+			return targets is { IsEmpty: false } && targets.All(target =>
+				!body.Locals[target.Ordinal].IsHeapAllocated
+				&& !body.CaptureSlots.Any(capture => capture.Local == target));
+		}
+	}
+
+	/// <summary>
+	/// An exact backing-transfer body cannot rely on an opaque call
+	/// to keep its allocations private. The bounded source contract
+	/// permits only closed scalar/borrowed void or scalar invocations, with actual
+	/// complete live heap origins for borrowed arguments.
+	/// </summary>
+	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins,
+		ImmutableHashSet<HirLocalId> heapRoots, MirCallEffects? effects)
+	{
+		if (instruction is not (MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke
+			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
+			return true;
+
+		if (instruction is not MirInvoke { Receiver: null } call || effects?.ProvesBackingPreservingCall(body, call) != true)
+			return false;
+
+		for (var index = 0; index < call.Arguments.Length; index++)
+		{
+			var parameter = call.Selection.Signature.Parameters[index];
+			if (parameter.PassingMode == HirPassingMode.Value)
+				continue;
+
+			if (!origins.Values.TryGetValue(call.Arguments[index], out var origin)
+				|| !origin.IsComplete || origin.MayBeExpired || origin.Roots.Count != 1
+				|| !origin.Roots.IsSubsetOf(heapRoots) || !origin.RequiredRoots.SetEquals(origin.Roots))
+				return false;
+		}
+
+		return true;
+	}
+
 }

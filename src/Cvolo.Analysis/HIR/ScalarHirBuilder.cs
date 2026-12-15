@@ -1210,11 +1210,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			for (var index = 0; index < block.Statements.Count; index++)
 			{
 				var statement = block.Statements[index];
-				if (statement is IfStatementSyntax branch && index + 1 < block.Statements.Count
-					&& block.Statements[index + 1] is ReturnStatementSyntax returned
-					&& _directHeapReturns?.GetValueOrDefault(returned) is { SplitPredecessor: true } selection)
+				if (statement is IfStatementSyntax branch
+					&& HeapReturnSelection.FindSplit(block, index, _directHeapReturns) is { } selected)
 				{
-					if (BindSplitBackingReturn(branch, returned, selection) is not { } split)
+					if (BindSplitBackingReturn(branch, selected.Returned, selected.Selection, selected.Suffix) is not { } split)
 						return null;
 
 					statements.Add(split.Id);
@@ -1461,7 +1460,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 						or HirCall { Selection: { IsNative: false, IsDelegate: false } }))
 					return null;
 
-				if (!AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var local))
+				// Ordinary validation permits rebinding a local refvar T
+				// without a separate var modifier. Keep that slot capability
+				// distinct from the referent type and from parameter passing.
+				var writableSlot = symbol.IsMutable || symbol.Type is PointerTypeSymbol { IsMutable: true };
+				if (!AddLocal(symbol.Name, symbol.Type, declaration, false, writableSlot, out var local))
 					return null;
 
 				return Add(new HirDeclaration(NextId(), Origin(statement), local.Id, value?.Id)).Id;
@@ -1540,7 +1543,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case ReturnStatementSyntax ret:
 			{
 				var selection = _directHeapReturns?.GetValueOrDefault(ret);
-				if (selection is { SplitPredecessor: true })
+				if (_directHeapReturns is not null && selection is null || selection is { SplitPredecessor: true })
 					return null;
 
 				if (selection?.ElseBackings is { } otherwise)
@@ -1578,7 +1581,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					}
 				}
 
-				return Add(new HirReturn(NextId(), Origin(ret), value?.Id) { TransferredBackings = transferredBackings.ToImmutable() }).Id;
+				return Add(new HirReturn(NextId(), Origin(ret), value?.Id)
+				{
+					TransferredBackings = transferredBackings.ToImmutable(),
+					HasExactBackingSelection = selection is not null
+				}).Id;
 			}
 
 			case ExpressionStatementSyntax { Expression: UnaryExpressionSyntax unary }:
@@ -1691,27 +1698,65 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Places the checked descriptor read on both original predecessors
-	/// before provenance joins. The source proof permits only arms without
-	/// declarations or cleanup, so moving the read does not reorder effects.
+	/// Places checked descriptor copies or projected stores and return
+	/// on both original predecessors before provenance joins. The
+	/// suffix introduces no ownership or cleanup obligation.
 	/// </summary>
-	private HirIf? BindSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection selection)
+	private HirIf? BindSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection selection,
+		IReadOnlyList<SyntaxNode> suffix)
 	{
 		if (returned.Expression is not IdentifierExpressionSyntax expression || selection.ElseBackings is not { } otherwise
 			|| BindValue(branch.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
 			|| BindBranch(branch.ThenStatement) is not { OwnedCleanup.IsEmpty: true } thenRegion
-			|| BindBackingReturn(returned, expression, selection.Backings) is not { } thenReturn)
+			|| AppendReturn(thenRegion, selection.Backings) is not { } thenArm)
 			return null;
 
-		thenRegion = thenRegion with { Statements = thenRegion.Statements.Add(thenReturn.Id) };
 		var elseRegion = branch.ElseClause is { } alternative
 			? BindRegion(alternative.Body, NewRegion()) : new HirRegion(NewRegion(), Origin(branch), []);
-		if (elseRegion is not { OwnedCleanup.IsEmpty: true }
-			|| BindBackingReturn(returned, expression, otherwise) is not { } elseReturn)
+		if (elseRegion is not { OwnedCleanup.IsEmpty: true } || AppendReturn(elseRegion, otherwise) is not { } elseArm)
 			return null;
 
-		elseRegion = elseRegion with { Statements = elseRegion.Statements.Add(elseReturn.Id) };
-		return Add(new HirIf(NextId(), Origin(branch), condition.Id, thenRegion, elseRegion));
+		return Add(new HirIf(NextId(), Origin(branch), condition.Id, thenArm, elseArm));
+
+		HirRegion? AppendReturn(HirRegion region, IReadOnlyList<VariableDeclarationSyntax> backings)
+		{
+			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+			try
+			{
+				var statements = region.Statements.ToBuilder();
+				foreach (var statement in suffix)
+				{
+					if (BindStatement(statement) is not { } id)
+						return null;
+
+					switch (_operations[id.Ordinal])
+					{
+						case HirDeclaration declaration when _shapes.GetValueOrDefault(_locals[declaration.Local.Ordinal].Type) is HirReferenceShape
+							&& !IsCleanupLocal(declaration.Local):
+							break;
+
+						case HirAssignment { RebindsReference: false } assignment
+							when _operations[assignment.Place.Ordinal] is HirFieldPlace field && !IsOwnedStorage(field.Type):
+							break;
+
+						default:
+							return null;
+					}
+
+					statements.Add(id);
+				}
+
+				if (BindBackingReturn(returned, expression, backings) is not { } result)
+					return null;
+
+				statements.Add(result.Id);
+				return region with { Statements = statements.ToImmutable() };
+			}
+			finally
+			{
+				_scopes.Pop();
+			}
+		}
 	}
 
 	private HirReturn? BindBackingReturn(ReturnStatementSyntax returned, ExpressionSyntax expression,
@@ -1729,7 +1774,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			backings.Add(local.Id);
 		}
 
-		return Add(new HirReturn(NextId(), Origin(returned), value.Id) { TransferredBackings = backings.MoveToImmutable() });
+		return Add(new HirReturn(NextId(), Origin(returned), value.Id)
+		{
+			TransferredBackings = backings.MoveToImmutable(),
+			HasExactBackingSelection = true
+		});
 	}
 
 	private HirRegion? BindBranch(SyntaxNode statement)
@@ -2477,7 +2526,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return BindOwnedReplacement(assignment, leftType.Identity);
 
 		if (leftType is PointerTypeSymbol reference)
-			return BindReferenceStore(assignment, selected, reference);
+			return OwnershipTypeFacts.NeedsDestruction(reference.ReferencedType, context)
+				? BindBorrowedOwnerReplacement(assignment, selected, reference)
+				: BindReferenceStore(assignment, selected, reference);
 
 		if (_shapes.GetValueOrDefault(leftType.Identity) is HirSliceShape
 			|| BindValue(assignment.Right) is not { } written || ApplyBoundaryConversion(assignment, written) is not { } value || !value.Type.Equals(leftType.Identity)
@@ -2667,6 +2718,39 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return Add(new HirAssignment(NextId(), Origin(assignment), slot.Id, value.Id) { RebindsReference = true });
+	}
+
+	/// <summary>
+	/// A fresh replacement of a live resource through a mutable loan
+	/// retains the evaluated destination before staging its fields.
+	/// No move-out, conditional referent or indirect owner-state ABI
+	/// is admitted by this contract; MIR must prove the actual backing.
+	/// </summary>
+	private HirOwnedReplace? BindBorrowedOwnerReplacement(BinaryExpressionSyntax syntax, ResolvedBinaryExpression selected, PointerTypeSymbol reference)
+	{
+		var type = reference.ReferencedType.Identity;
+		if (!ownershipReady || !reference.IsMutable || !CaptureReference(reference)
+			|| syntax.Left is not IdentifierExpressionSyntax identifier
+			|| FindLocal(identifier.Name) is not { IsParameter: false } local || !local.Type.Equals(reference.Identity)
+			|| selected.RightType?.Identity.Equals(type) != true
+			|| _shapes.GetValueOrDefault(type) is not HirStructShape { Destructor: not null } shape
+			|| !shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
+			|| syntax.Right is not StructInitializationExpressionSyntax
+			|| !context.ResolvedAssignments.TryGetValue(syntax, out var plan)
+			|| !plan.DestinationType.Identity.Equals(type) || plan.DestinationMovePath is not { } path
+			|| path.Steps.Any(step => step.Kind != ProjectionStepKind.Field)
+			|| FindLocal(path.Root) is not { IsParameter: false, IsMutable: true } backing
+			|| backing.Id == local.Id || plan.DestinationOwnershipRegion is not null
+			|| plan.ReplacementKind != ReplacementKind.Ordinary
+			|| plan.DestinationOwnershipState != DestinationOwnershipState.WholeLive
+			|| plan.DestinationCleanupPlan != DestinationCleanupPlan.WholeLive
+			|| !MatchesOwnedReplacementSource(syntax.Right, plan, path)
+			|| BindValue(syntax.Left) is not { } alias || Dereference(alias) is not { IsWritable: true } destination
+			|| !destination.Type.Equals(type) || BindOwnedValue(syntax.Right, type) is not HirStructValue value)
+			return null;
+
+		return Add(new HirOwnedReplace(NextId(), Origin(syntax), destination.Id, value.Id,
+			plan.DestinationOwnershipState, plan.DestinationCleanupPlan, shape.Destructor));
 	}
 
 	/// <summary>

@@ -114,6 +114,28 @@ unbound Outer DifferentFields(bool choose)
 	return descriptor;
 }
 
+unbound Outer DifferentFieldsWithEffect(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Outer descriptor = Outer { Items: Pair { Left: Holder { Value: firstAlias }, Right: Holder { Value: firstAlias } } };
+	if (choose)
+	{
+		descriptor.Items.Left = Holder { Value: secondAlias };
+	}
+	else
+	{
+		descriptor.Items.Right = Holder { Value: secondAlias };
+	}
+
+	Console.WriteLine(choose);
+	descriptor.Items.Left = Holder { Value: secondAlias };
+	return descriptor;
+}
+
 int main()
 {
 	var replaced = ReplaceBoth();
@@ -126,5 +148,9 @@ int main()
 	Console.WriteLine(selected.Items.Left.Value.X + selected.Items.Right.Value.X);
 	var other = Select(false);
 	Console.WriteLine(other.Items.Left.Value.X + other.Items.Right.Value.X);
+	var different = DifferentFields(true);
+	Console.WriteLine(different.Items.Left.Value.X + different.Items.Right.Value.X);
+	var both = DifferentFields(false);
+	Console.WriteLine(both.Items.Left.Value.X + both.Items.Right.Value.X);
 	return 0;
 }
