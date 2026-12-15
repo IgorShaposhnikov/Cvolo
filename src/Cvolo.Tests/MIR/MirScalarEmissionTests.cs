@@ -260,6 +260,78 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Ordered enum dispatch retains aliases and actual physical edge
+	/// predecessors; a borrowed NPO observes its reference word.
+	/// Independently specified native outcomes cover both representations.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/EnumAliasSwitchTransport.cvl", "-O0", false, "mir_enum_alias_match")]
+	[InlineData("MirEmission/EnumAliasSwitchTransport.cvl", "-O3", false, "mir_enum_alias_match")]
+	[InlineData("MirEmission/BorrowedNullableReferenceSwitch.cvl", "-O0", true, "mir_npo_ref_value")]
+	[InlineData("MirEmission/BorrowedNullableReferenceSwitch.cvl", "-O3", true, "mir_npo_ref_value")]
+	public void VerifiedModuleRealizesExactSwitchControl(string fixture, string optimization, bool includeTaggedBase, string opcode)
+	{
+		using var generator = new CodeGenerator("verified-switch-control", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator, includeTaggedBase: includeTaggedBase);
+		var module = executable.GetVerifiedModule();
+		var switches = module.Plan.Bodies.SelectMany(body => body.Control.Switches.Values).ToArray();
+		Assert.NotEmpty(switches);
+		Assert.All(module.Plan.Bodies, body => Assert.True(body.Control.MatchesGraph(body.Graph)));
+
+		if (includeTaggedBase)
+		{
+			Assert.Contains(switches, selection => selection.Kind == MirPhysicalDiscriminatorKind.NullableReference && selection.Borrowed);
+		}
+		else
+		{
+			Assert.Contains(switches, selection => selection.RequiresOrderedComparison && selection.Borrowed);
+			Assert.Contains(switches, selection => selection.RequiresOrderedComparison && !selection.Borrowed);
+			foreach (var body in module.Plan.Bodies)
+			{
+				foreach (var block in body.Graph.Blocks.Where(block => block.Terminator is MirSwitch dispatch
+					&& body.Control.Switches[dispatch].RequiresOrderedComparison))
+				{
+					var routes = body.Control.Edges.Where(route => route.Source == block.Id).ToArray();
+					Assert.Equal(MirControlFlow.Successors(block.Terminator).Count(), routes.Length);
+					Assert.All(routes, route => Assert.True(route.RequiresBlock));
+				}
+			}
+		}
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains(opcode, ir);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-exact-switch-");
+		try
+		{
+			var result = Execute(ir, directory.FullName, "mir", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Empty(result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A physical edge inventory belongs to its exact graph revision,
+	/// not to another graph with an equal signature and case values.
+	/// </summary>
+	[Fact]
+	public void PhysicalControlPlanRejectsCopiedGraph()
+	{
+		using var generator = new CodeGenerator("verified-control-identity", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var body = module.Plan.Bodies.First(candidate => !candidate.Control.Edges.IsEmpty);
+		var copy = body.Graph with { };
+
+		Assert.NotSame(body.Graph, copy);
+		Assert.True(body.Control.MatchesGraph(body.Graph));
+		Assert.False(body.Control.MatchesGraph(copy));
+	}
+
+	/// <summary>
 	/// Borrowed references and slice descriptors preserve the original
 	/// backing storage across calls, rebinding and guarded projections.
 	/// </summary>

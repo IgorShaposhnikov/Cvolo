@@ -357,11 +357,13 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				}
 			}
 
-			foreach (var edge in MirControlFlow.Successors(block.Terminator))
-			{
-				if (!edge.CleanupOperations.IsEmpty)
-					edgeEntries.Add((block.Id, edge.Target), function.AppendBasicBlock("mir_edge_cleanup"));
-			}
+		}
+
+		foreach (var route in selected.Control.Edges)
+		{
+			if (route.RequiresBlock)
+				edgeEntries.Add((route.Source, route.Edge.Target), function.AppendBasicBlock(
+					route.Edge.CleanupOperations.IsEmpty ? "mir_dispatch_edge" : "mir_edge_cleanup"));
 		}
 
 		// Payloads are byte carriers with a target-selected alignment. A
@@ -842,15 +844,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					break;
 
 				case MirSwitch dispatch:
-					var isEnum = graph.StorageShapes[dispatch.Owner] is HirEnumShape;
-					var discriminator = isEnum ? Value(dispatch.Subject) : Tag(dispatch.Subject);
-					var selection = Builder.BuildSwitch(discriminator, EdgeTarget(block.Id, dispatch.Otherwise), (uint)dispatch.Cases.Length);
-					foreach (var arm in dispatch.Cases)
-					{
-						var constant = isEnum ? EnumConstant(dispatch.Owner, arm.VariantOrdinal) : TagConstant(arm.VariantOrdinal);
-						selection.AddCase(constant, EdgeTarget(block.Id, arm.Edge));
-					}
-
+					EmitSwitch(block.Id, selected.Control.Switches[dispatch]);
 					break;
 
 				case MirReturn returned:
@@ -904,33 +898,29 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 		// Edge programs run only after their source terminator selects
 		// that successor. Phi inputs must name the physical final block.
-		foreach (var block in graph.Blocks)
+		foreach (var route in selected.Control.Edges)
 		{
-			foreach (var edge in MirControlFlow.Successors(block.Terminator))
-			{
-				if (!edgeEntries.TryGetValue((block.Id, edge.Target), out var entry))
-					continue;
+			var edge = route.Edge;
+			if (!route.RequiresBlock)
+				continue;
 
-				Builder.PositionAtEnd(entry);
-				SetDebugLocation(null);
-				EmitCleanup(edge.CleanupOperations);
-				edgeExits.Add((block.Id, edge.Target), Builder.InsertBlock);
-				Builder.BuildBr(blocks[edge.Target]);
-			}
+			Builder.PositionAtEnd(edgeEntries[(route.Source, edge.Target)]);
+			SetDebugLocation(null);
+			EmitCleanup(edge.CleanupOperations);
+			edgeExits.Add((route.Source, edge.Target), Builder.InsertBlock);
+			Builder.BuildBr(blocks[edge.Target]);
 		}
 
-		foreach (var block in graph.Blocks)
+		foreach (var route in selected.Control.Edges)
 		{
-			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			var edge = route.Edge;
+			var predecessor = route.RequiresBlock ? edgeExits[(route.Source, edge.Target)] : physicalExits[route.Source];
+			for (var ordinal = 0; ordinal < edge.Arguments.Length; ordinal++)
 			{
-				for (var ordinal = 0; ordinal < edge.Arguments.Length; ordinal++)
-				{
-					var phi = Value(new MirValueId(edge.Target, ordinal));
-					var predecessor = edgeExits.GetValueOrDefault((block.Id, edge.Target), physicalExits[block.Id]);
-					phi.AddIncoming(new[] { Value(edge.Arguments[ordinal]) }, new[] { predecessor }, 1);
-					if (valueStates.TryGetValue(new MirValueId(edge.Target, ordinal), out var statePhi))
-						statePhi.AddIncoming(new[] { valueStates[edge.Arguments[ordinal]] }, new[] { predecessor }, 1);
-				}
+				var phi = Value(new MirValueId(edge.Target, ordinal));
+				phi.AddIncoming(new[] { Value(edge.Arguments[ordinal]) }, new[] { predecessor }, 1);
+				if (valueStates.TryGetValue(new MirValueId(edge.Target, ordinal), out var statePhi))
+					statePhi.AddIncoming(new[] { valueStates[edge.Arguments[ordinal]] }, new[] { predecessor }, 1);
 			}
 		}
 
@@ -957,6 +947,42 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		LLVMBasicBlockRef EdgeTarget(MirBlockId source, MirEdge edge)
 		{
 			return edgeEntries.GetValueOrDefault((source, edge.Target), blocks[edge.Target]);
+		}
+
+		/// <summary>
+		/// Compare aliases in source order, preserving the original
+		/// discriminator and routing every edge through its admitted block.
+		/// Distinct representations retain ordinary LLVM switch dispatch.
+		/// </summary>
+		void EmitSwitch(MirBlockId source, MirPhysicalSwitch dispatch)
+		{
+			var subject = dispatch.Source.Subject;
+			var discriminator = dispatch.Kind == MirPhysicalDiscriminatorKind.Enum
+				? dispatch.Borrowed ? Builder.BuildLoad2(Lower(dispatch.Source.Owner), Value(subject), "mir_enum_ref_value") : Value(subject)
+				: Tag(subject);
+			var otherwise = EdgeTarget(source, dispatch.Source.Otherwise);
+			if (!dispatch.RequiresOrderedComparison)
+			{
+				var selection = Builder.BuildSwitch(discriminator, otherwise, (uint)dispatch.Arms.Length);
+				foreach (var arm in dispatch.Arms)
+				{
+					var constant = LLVMValueRef.CreateConstInt(discriminator.TypeOf, arm.Bits);
+					selection.AddCase(constant, EdgeTarget(source, arm.Case.Edge));
+				}
+
+				return;
+			}
+
+			for (var index = 0; index < dispatch.Arms.Length; index++)
+			{
+				var arm = dispatch.Arms[index];
+				var next = index + 1 == dispatch.Arms.Length ? otherwise : function.AppendBasicBlock("mir_enum_alias_next");
+				var constant = LLVMValueRef.CreateConstInt(discriminator.TypeOf, arm.Bits);
+				var matches = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, discriminator, constant, "mir_enum_alias_match");
+				Builder.BuildCondBr(matches, EdgeTarget(source, arm.Case.Edge), next);
+				if (index + 1 < dispatch.Arms.Length)
+					Builder.PositionAtEnd(next);
+			}
 		}
 
 		/// <summary>
@@ -1753,15 +1779,32 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var type = ValueType(subject);
 			var value = Value(subject);
 			if (graph.StorageShapes[type] is HirReferenceShape reference)
-				return Builder.BuildLoad2(LLVMTypeRef.Int8, codegen.GetUnionTagPointer(Lower(reference.Referent), value, "mir_tag_address"), "mir_tag");
-
-			if (graph.StorageShapes[type] is HirOptionShape { IsNpo: true } option)
 			{
-				var present = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, value, LLVMValueRef.CreateConstNull(value.TypeOf));
-				return Builder.BuildSelect(present, TagConstant(option.SomeOrdinal), TagConstant(option.NoneOrdinal), "mir_npo_tag");
+				if (graph.StorageShapes[reference.Referent] is HirOptionShape { IsNpo: true } borrowed)
+					return NullableTag(LoadNullableReference(value, reference.Referent), borrowed);
+
+				return Builder.BuildLoad2(LLVMTypeRef.Int8, codegen.GetUnionTagPointer(Lower(reference.Referent), value, "mir_tag_address"), "mir_tag");
 			}
 
+			if (graph.StorageShapes[type] is HirOptionShape { IsNpo: true } option)
+				return NullableTag(value, option);
+
 			return Builder.BuildExtractValue(value, 1, "mir_tag");
+		}
+
+		/// <summary>
+		/// NPO storage is the reference word itself, including when it is
+		/// accessed through another loan. It has no tagged-union fields.
+		/// </summary>
+		LLVMValueRef LoadNullableReference(LLVMValueRef address, TypeIdentity owner)
+		{
+			return Builder.BuildLoad2(Lower(owner), address, "mir_npo_ref_value");
+		}
+
+		LLVMValueRef NullableTag(LLVMValueRef value, HirOptionShape option)
+		{
+			var present = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, value, LLVMValueRef.CreateConstNull(value.TypeOf));
+			return Builder.BuildSelect(present, TagConstant(option.SomeOrdinal), TagConstant(option.NoneOrdinal), "mir_npo_tag");
 		}
 
 		LLVMValueRef TestVariant(MirValueId subject, int ordinal)
@@ -1779,7 +1822,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var owner = ValueType(subject);
 			var value = Value(subject);
 			if (graph.StorageShapes[owner] is HirReferenceShape reference)
+			{
+				if (graph.StorageShapes[reference.Referent] is HirOptionShape { IsNpo: true })
+					return LoadNullableReference(value, reference.Referent);
+
 				return codegen.GetUnionPayloadPointer(Lower(reference.Referent), value, "mir_borrowed_payload");
+			}
 
 			if (graph.StorageShapes[owner] is HirOptionShape { IsNpo: true })
 				return value;

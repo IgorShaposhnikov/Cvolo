@@ -37,7 +37,7 @@ internal sealed class MirScalarModulePlan
 		ByCallable = bodies.ToImmutableDictionary(body => body.Graph.Signature.Callable);
 	}
 
-	internal sealed record Body(string Name, MirBody Graph, AbiSignaturePlan Abi, MirDebugBody Debug)
+	internal sealed record Body(string Name, MirBody Graph, AbiSignaturePlan Abi, MirDebugBody Debug, MirPhysicalControlPlan Control)
 	{
 		/// <summary>
 		/// Exact operations of admitted whole-live replacement transactions
@@ -135,11 +135,11 @@ internal sealed class MirScalarModulePlan
 				throw new InvalidOperationException($"Unsupported scalar MIR body: {name}.");
 
 			var wholeLiveReplacements = CaptureWholeLiveReplacements(graph);
+			var control = MirPhysicalControlPlan.Capture(graph);
 			foreach (var block in graph.Blocks)
 			{
 				if (!SupportsTerminator(graph, block.Terminator)
-					|| MirControlFlow.Successors(block.Terminator).Any(edge => !SupportsCleanup(graph, edge.CleanupOperations))
-					|| MirControlFlow.Successors(block.Terminator).Select(edge => edge.Target).Distinct().Count() != MirControlFlow.Successors(block.Terminator).Count())
+					|| MirControlFlow.Successors(block.Terminator).Any(edge => !SupportsCleanup(graph, edge.CleanupOperations)))
 					throw new InvalidOperationException($"Unsupported scalar MIR terminator: {block.Terminator.GetType().Name}.");
 
 				foreach (var instruction in block.Instructions)
@@ -148,7 +148,8 @@ internal sealed class MirScalarModulePlan
 						|| instruction is MirPlaceInstruction place && !CaptureType(graph, place.Type, captured)
 						|| instruction is MirHeapReserve reserve && (!CaptureType(graph, reserve.AllocatedType, captured)
 							|| MirTypeContracts.IsOwned(reserve.Type, graph.StorageShapes) && !IsLeafOwner(graph, reserve.Type))
-						|| !SupportsInstruction(graph, instruction, wholeLiveReplacements))
+						|| !SupportsInstruction(graph, instruction, wholeLiveReplacements)
+						|| !SupportsValueStateTransport(graph, instruction))
 						throw new InvalidOperationException($"Unsupported scalar MIR instruction: {instruction.GetType().Name}.");
 				}
 			}
@@ -195,7 +196,7 @@ internal sealed class MirScalarModulePlan
 				throw new InvalidOperationException("Native export has no exact verified declaration and ABI.");
 
 			var debug = compilation.SourceSnapshot.CaptureDebug(graph);
-			bodies.Add(new Body(name, graph, abi, debug) { WholeLiveReplacements = wholeLiveReplacements });
+			bodies.Add(new Body(name, graph, abi, debug, control) { WholeLiveReplacements = wholeLiveReplacements });
 		}
 
 		foreach (var global in compilation.VerifiedDemand.Globals)
@@ -368,6 +369,7 @@ internal sealed class MirScalarModulePlan
 					case HirReferenceShape reference:
 						if (graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirFormatterShape
 							&& !HirCopyableCallValue.SupportsDetachedStorage(reference.Referent, graph.StorageShapes)
+							&& !SupportsBorrowedNullableReference(graph, reference)
 							&& !(graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirArrayShape && IsSupportedOwner(graph, reference.Referent))
 							|| !CaptureType(graph, reference.Referent, captured))
 							return false;
@@ -609,6 +611,22 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
+	/// Every owning array producer needs an explicit availability mask.
+	/// The generic value emitter must never invent one for an operation
+	/// that has no physical state transport.
+	/// </summary>
+	private static bool SupportsValueStateTransport(MirBody graph, MirInstruction instruction)
+	{
+		if (instruction is not MirValueInstruction value
+			|| graph.StorageShapes.GetValueOrDefault(value.Type) is not HirArrayShape
+			|| !MirTypeContracts.IsOwned(value.Type, graph.StorageShapes))
+			return true;
+
+		return instruction is MirBlockParameter or MirStageMove or MirTakeDeferOwner
+			or MirInvoke or MirCleanupValue or MirArrayValue or MirOptionPayload or MirResultPayload;
+	}
+
+	/// <summary>
 	/// Captures physical transport for the exact four-operation transactions
 	/// already checked by MIR ownership verification. A borrowed destination
 	/// and a destructor's direct child have no independent state slot.
@@ -841,8 +859,22 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
-	/// LLVM switch requires distinct physical case values. Until ordered
-	/// alias dispatch is represented, reject such a graph before emission.
+	/// Readonly nullable descriptors may be observed through a checked
+	/// loan of their storage. Mutable payloads retain the existing
+	/// stricter admission boundary until their independent loan evidence
+	/// can be transported by this route.
+	/// </summary>
+	private static bool SupportsBorrowedNullableReference(MirBody graph, HirReferenceShape reference)
+	{
+		return graph.StorageShapes.GetValueOrDefault(reference.Referent) is HirOptionShape { IsNpo: true } option
+			&& graph.StorageShapes.GetValueOrDefault(option.Payload) is HirReferenceShape { IsMutable: false }
+			&& HirCopyableCallValue.SupportsReadonlyDescriptor(reference.Referent, graph.StorageShapes);
+	}
+
+	/// <summary>
+	/// All switch representations are checked by the exact physical
+	/// control plan. Other terminators retain their operation-specific
+	/// storage and cleanup admission conditions.
 	/// </summary>
 	private static bool SupportsTerminator(MirBody graph, MirTerminator terminator)
 	{
@@ -853,12 +885,7 @@ internal sealed class MirScalarModulePlan
 				or MirEnterCleanup or MirResumeCleanup or MirDeferPending or MirDeferDispatch or MirIndexConflictBranch
 				or MirTrap { Kind: MirTrapKind.UnavailableOwner or MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange or MirTrapKind.Bounds or MirTrapKind.UnmatchedEnum or MirTrapKind.IndexConflict } => true,
 			MirLiveBranch live => SupportsOwnerPlace(graph, live.Place),
-			MirSwitch dispatch => graph.StorageShapes.GetValueOrDefault(dispatch.Owner) switch
-			{
-				HirEnumShape enumeration => dispatch.Cases.Select(arm => enumeration.Values[arm.VariantOrdinal]).Distinct().Count() == dispatch.Cases.Length,
-				HirOptionShape or HirResultShape or HirUnionShape => true,
-				_ => false
-			},
+			MirSwitch => true,
 			MirReturn returned => SupportsCleanup(graph, returned.CleanupOperations)
 				&& (returned.TransferredBackings.IsEmpty || returned.HasExactBackingSelection
 					&& returned.TransferredBackings.All(id => graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] is MirHeapReserve reserve

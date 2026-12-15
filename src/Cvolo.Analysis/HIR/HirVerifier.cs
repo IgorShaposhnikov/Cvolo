@@ -1309,8 +1309,7 @@ internal static class HirVerifier
 						return false;
 
 					var enumeration = body.StorageShapes.GetValueOrDefault(dispatch.SubjectType) as HirEnumShape;
-					if (enumeration is not null && !switchSubject.Type.Equals(dispatch.SubjectType)
-						|| enumeration is null && body.StorageShapes.GetValueOrDefault(dispatch.SubjectType) is not (HirUnionShape or HirOptionShape or HirResultShape))
+					if (enumeration is null && body.StorageShapes.GetValueOrDefault(dispatch.SubjectType) is not (HirUnionShape or HirOptionShape or HirResultShape))
 						return false;
 
 					if (dispatch.TrapUnmatched != (enumeration is not null && dispatch.Arms.All(arm => arm.VariantOrdinal is not null)))

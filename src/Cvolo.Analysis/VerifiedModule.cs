@@ -165,7 +165,7 @@ public sealed class VerifiedModule
 
 		var plan = MirScalarModulePlan.Create(preparation);
 		if (plan.Bodies.Length != proofs.Count || plan.Bodies.Any(body => !proofs.ContainsKey(body.Graph)
-			|| !ReferenceEquals(body.Abi.Target, preparation.Target)))
+			|| !ReferenceEquals(body.Abi.Target, preparation.Target) || !body.Control.MatchesGraph(body.Graph)))
 			throw new InvalidOperationException("Executable verification transport differs from the proof inventory.");
 
 		// Stronger-than-baseline evidence must still identify the local

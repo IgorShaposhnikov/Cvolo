@@ -2654,7 +2654,7 @@ internal static class MirStructuralVerifier
 					return false;
 
 				var enumeration = body.StorageShapes.GetValueOrDefault(dispatch.Owner) as HirEnumShape;
-				if (enumeration is not null && !subject.Type.Equals(dispatch.Owner) || dispatch.TrapUnmatched && enumeration is null)
+				if (dispatch.TrapUnmatched && enumeration is null)
 					return false;
 
 				foreach (var arm in dispatch.Cases)

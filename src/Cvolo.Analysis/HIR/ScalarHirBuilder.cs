@@ -2083,9 +2083,6 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		var subjectType = selectedSubject.Owner;
-		if (subjectType is EnumTypeSymbol && selectedSubject.Source is PointerTypeSymbol)
-			return null;
-
 		var arms = ImmutableArray.CreateBuilder<HirSwitchArm>();
 		var exit = NewRegion();
 		_switchTargets.Push(exit);

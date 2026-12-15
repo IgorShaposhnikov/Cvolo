@@ -1,0 +1,35 @@
+/// <summary>
+/// Feature: Pattern matching a borrowed readonly reference Option
+/// observes its nullable pointer and extracts the original payload loan.
+/// </summary>
+/// <remarks>
+/// Memory Layout: NPO contains a reference word, not an i8 tag or
+/// inline referent. The original payload remains in its local storage.
+/// </remarks>
+int Check(bool present)
+{
+	var int payload = 7;
+	Option<ref int> some = Option<ref int> { Some: ref payload };
+	Option<ref int> none = Option<ref int> { None: void };
+	Option<ref int> option = present ? some : none;
+	var result = 0;
+	switch (ref option)
+	{
+		case Some value:
+			result = value + 0;
+		case None:
+			result = 9;
+	}
+
+	return result;
+}
+
+int main()
+{
+	if (Check(true) != 7 || Check(false) != 9)
+	{
+		return 1;
+	}
+
+	return 0;
+}
