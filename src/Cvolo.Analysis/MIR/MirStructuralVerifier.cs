@@ -743,11 +743,24 @@ internal static class MirStructuralVerifier
 						&& returned.TransferredBackings.Distinct().Count() == returned.TransferredBackings.Length
 						&& (returned.Value is { } result
 							? Value(result, block.Instructions.Length) is { } value && value.Type.Equals(body.Signature.ReturnType)
+								&& (body.StorageShapes.GetValueOrDefault(value.Type) is not HirOptionShape { IsNpo: true }
+									|| value is MirTaggedValue or MirBlockParameter || IsImmutableDescriptorRead(value))
 								&& returned.TransferredBackings.All(backing => VerifyBackingReturn(backing, value))
 							: returned.TransferredBackings.IsEmpty && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
 
 				default:
 					return false;
+			}
+
+			// A descriptor read does not transfer its own lexical storage.
+			// Activation analysis still checks the evaluated contents against
+			// the exact backing set, independently of this structural gate.
+			bool IsImmutableDescriptorRead(MirValueInstruction value)
+			{
+				return body.StorageShapes.GetValueOrDefault(value.Type) is HirStructShape or HirOptionShape or HirResultShape or HirUnionShape
+					&& value is MirRead read && Place(read.Place, block.Instructions.Length) is MirLocalAddress slot
+					&& GetLocal(slot.Local) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false }
+					&& slot.Type.Equals(value.Type);
 			}
 
 			bool VerifyBackingReturn(MirPlaceId selected, MirValueInstruction resultValue)
@@ -759,7 +772,8 @@ internal static class MirStructuralVerifier
 
 				// Composite formation is checked by the typed operands and
 				// the complete evaluated origin set in activation analysis.
-				if (resultValue is MirStructValue or MirTaggedValue or MirResultValue)
+				if (resultValue is MirStructValue or MirTaggedValue or MirResultValue || IsImmutableDescriptorRead(resultValue)
+					|| resultValue is MirBlockParameter && body.StorageShapes.GetValueOrDefault(resultValue.Type) is HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
 					return !IsOwned(resultValue.Type);
 
 				if (body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirReferenceShape reference
@@ -1239,7 +1253,7 @@ internal static class MirStructuralVerifier
 				if (!Before(new MirValueId(begin.Destination.Block, begin.Destination.Ordinal), begin.Staged))
 					return false;
 
-				return VerifyCleanupPlan(destination, begin.PreviousState, begin.Cleanup, begin.Destructor);
+				return VerifyCleanupPlan(begin.Destination, destination, begin.PreviousState, begin.Cleanup, begin.Destructor);
 			}
 
 			bool VerifyConstructorReplacement(MirBeginConstructorReplacement begin, int use)
@@ -1248,7 +1262,7 @@ internal static class MirStructuralVerifier
 					|| !OwnedSource(destination, use, false) || !SupportsConstruction(destination.Type)
 					|| !VerifyConstructorSelection(begin.Selection, destination.Type)
 					|| !VerifyArguments(begin.Selection, begin.Arguments, use, begin.Destination)
-					|| !VerifyCleanupPlan(destination, begin.PreviousState, begin.Cleanup, begin.Destructor)
+					|| !VerifyCleanupPlan(begin.Destination, destination, begin.PreviousState, begin.Cleanup, begin.Destructor)
 					|| use + 3 >= block.Instructions.Length
 					|| block.Instructions[use + 1] is not MirDestroyOld destroy || destroy.Destination != begin.Destination || destroy.Origin != begin.Origin
 					|| block.Instructions[use + 2] is not MirConstructInto construct || construct.Destination != begin.Destination
@@ -1260,7 +1274,7 @@ internal static class MirStructuralVerifier
 				return true;
 			}
 
-			bool VerifyCleanupPlan(MirPlaceInstruction destination, DestinationOwnershipState? previous,
+			bool VerifyCleanupPlan(MirPlaceId place, MirPlaceInstruction destination, DestinationOwnershipState? previous,
 				DestinationCleanupPlan cleanupPlan, TypeIdentity? destructor)
 			{
 				var shape = body.StorageShapes.GetValueOrDefault(destination.Type);
@@ -1277,7 +1291,10 @@ internal static class MirStructuralVerifier
 					(DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive) => true,
 					(DestinationOwnershipState.Partial, DestinationCleanupPlan.ProjectionAware) => shape is HirStructShape { Destructor: null },
 					(DestinationOwnershipState.Conditional, DestinationCleanupPlan.ConditionalProjectionAware) => destination is MirIndexAddress || shape is HirArrayShape
-						|| destination is MirLocalAddress && shape is HirStructShape { Destructor: not null },
+						|| destination is MirLocalAddress && shape is HirStructShape { Destructor: not null }
+						|| MirDirectPlace.Resolve(body, place) is { } direct
+							&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)
+							&& !OwnershipStructStatePlan.Create(direct.RootType, body.StorageShapes).IsEmpty,
 					(null, DestinationCleanupPlan.ConditionalProjectionAware) => true,
 					_ => false
 				};

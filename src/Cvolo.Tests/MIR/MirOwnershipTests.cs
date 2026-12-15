@@ -20,6 +20,21 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("OwnershipMovePaths/NonEmptyDestructorChildCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		// The runtime seam must first be a concrete, independently
+		// verified SDK body. Native access is confined to its lexical
+		// unsafe scope and does not change its safe caller signature.
+		var runtime = Assert.Single(context.GetPublishedFunctionDeclarations(), declaration =>
+			declaration.Name == "WriteLine" && context.GetHirBody(declaration) is { } published
+			&& published.Signature.Parameters.Length == 1
+			&& published.Signature.Parameters[0].Type.Equals(TypeSymbol.Int.Identity));
+		var wrapper = Assert.IsType<HirBody>(context.GetHirBody(runtime));
+		Assert.False(wrapper.AllowsUnsafe);
+		var runtimeGraph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(new HirConcreteBody(wrapper))).Body;
+		Assert.True(MirStructuralVerifier.IsValid(runtimeGraph));
+		var nativeBlock = Assert.Single(runtimeGraph.Blocks, block => block.Instructions.OfType<MirNativeInvoke>().Any());
+		Assert.True(Assert.Single(runtimeGraph.Scopes, scope => scope.Id == nativeBlock.Scope).IsUnsafe);
+		Assert.Single(nativeBlock.Instructions.OfType<MirNativeInvoke>());
+
 		var effects = MirCallEffects.Analyze(context);
 		foreach (var (name, expected) in new[] { ("Parent", true), ("OpaqueParent", false) })
 		{
@@ -807,6 +822,77 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		var receiver = Assert.IsType<MirLocalAddress>(Place(graph, parent.Receiver));
 		block = block with { Instructions = block.Instructions.SetItem(parent.Receiver.Ordinal, receiver with { Local = whole.Local }) };
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
+	/// <summary>
+	/// Bare finite structs start with no live child. Installing a
+	/// field activates only its own projection and conditional replacement
+	/// must retain the old-value obligation on the initialized path.
+	/// </summary>
+	[Theory]
+	[InlineData("Partial", 1)]
+	[InlineData("Conditional", 2)]
+	[InlineData("Nested", 1)]
+	[InlineData("Siblings", 2)]
+	public void BareStructRetainsIndependentChildObligations(string function, int replacements)
+	{
+		var (hir, graph) = Lower("BoundPartialStructInitialization", function);
+		var declaration = Assert.Single(hir.Operations.OfType<HirDeclaration>());
+		Assert.Null(declaration.Initializer);
+		Assert.Contains(declaration.Local, hir.Root.OwnedCleanup);
+		Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStorageBegin>(),
+			begin => begin.Local == declaration.Local);
+		Assert.DoesNotContain(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirInitialize>(),
+			initialize => initialize.Local == declaration.Local);
+		var type = hir.Locals[declaration.Local.Ordinal].Type;
+		var fields = OwnershipStructStatePlan.Create(type, graph.StorageShapes);
+		Assert.False(fields.IsEmpty);
+		Assert.Contains(graph.DropRecipes[type], step => step.Kind == MirDropStepKind.SelectField);
+		var begins = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirBeginReplacement>()
+			.Select(begin => (Block: block, Begin: begin))).ToArray();
+		Assert.Equal(replacements, begins.Length);
+		Assert.Equal(DestinationCleanupPlan.None, begins[0].Begin.Cleanup);
+		if (function == "Siblings")
+			Assert.All(begins, entry => Assert.Equal(DestinationCleanupPlan.None, entry.Begin.Cleanup));
+
+		if (function != "Conditional")
+			return;
+
+		var (block, replacement) = begins[1];
+		Assert.Equal(DestinationCleanupPlan.ConditionalProjectionAware, replacement.Cleanup);
+		var omitted = replacement with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+		var changed = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(replacement), omitted) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, changed) }, out _));
+	}
+
+	/// <summary>
+	/// Repeated stores retain runtime cleanup across the backedge; the
+	/// disjoint sibling remains unavailable after the loop.
+	/// </summary>
+	[Fact]
+	public void RepeatedStructActivationRetainsConditionalCleanup()
+	{
+		var (_, graph) = Lower("BoundPartialStructInitialization", "Repeated");
+		var begins = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirBeginReplacement>().ToArray();
+		Assert.Equal(3, begins.Length);
+		Assert.Equal(2, begins.Count(begin => begin.Cleanup == DestinationCleanupPlan.ConditionalProjectionAware));
+		Assert.Single(begins, begin => begin.Cleanup == DestinationCleanupPlan.None);
+	}
+
+	/// <summary>
+	/// Moving a fully initialized owner from independently installed
+	/// fields transfers its obligations and leaves the old root vacant.
+	/// </summary>
+	[Fact]
+	public void InitializedStructTransferClearsOldFieldObligations()
+	{
+		var (_, graph) = Lower("BoundPartialStructInitialization", "TransferAndRestore");
+		var instructions = graph.Blocks.SelectMany(block => block.Instructions).ToArray();
+		Assert.Single(instructions.OfType<MirStageMove>());
+		var begins = instructions.OfType<MirBeginReplacement>().ToArray();
+		Assert.Equal(4, begins.Length);
+		Assert.Equal(3, begins.Count(begin => begin.Cleanup == DestinationCleanupPlan.None));
+		Assert.Single(begins, begin => begin.Cleanup == DestinationCleanupPlan.WholeLive);
 	}
 
 	/// <summary>

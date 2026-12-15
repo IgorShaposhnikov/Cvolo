@@ -301,7 +301,9 @@ internal static class MirCleanupActivationVerifier
 					return false;
 			}
 
-			if (block.Terminator is MirReturn { Value: { } transferredValue } transfer && !transfer.TransferredBackings.IsEmpty)
+			if (block.Terminator is MirReturn { Value: { } transferredValue } transfer
+				&& (!transfer.TransferredBackings.IsEmpty
+					|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is HirOptionShape { IsNpo: true }))
 			{
 				var selected = ImmutableHashSet.CreateBuilder<HirLocalId>();
 				foreach (var reservation in transfer.TransferredBackings)
@@ -312,7 +314,8 @@ internal static class MirCleanupActivationVerifier
 				}
 
 				if (!arrays.Origins.Values.TryGetValue(transferredValue, out var origin)
-					|| !origin.IsComplete || origin.MayBeExpired || !origin.Roots.SetEquals(selected))
+					|| !origin.IsComplete || origin.MayBeExpired || !origin.Roots.SetEquals(selected)
+					|| !origin.RequiredRoots.SetEquals(selected))
 					return false;
 			}
 			else if (checksLifetime && block.Terminator is MirReturn { Value: { } returned }

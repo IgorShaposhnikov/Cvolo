@@ -46,6 +46,103 @@ unbound Option<SingleReference> BuildOptional(bool some)
 	return Option<SingleReference> { None: void };
 }
 
+unbound Option<ref Point> BuildNullable(bool some)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	if (some)
+	{
+		return Option<ref Point> { Some: firstAlias };
+	}
+
+	return Option<ref Point> { None: void };
+}
+
+unbound Option<ref Point> BuildAbsent()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	return Option<ref Point> { None: void };
+}
+
+unbound Pair BuildLocalPair()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	Pair descriptor = Pair { First: firstAlias, Second: secondAlias, Again: firstAlias };
+	Pair copied = descriptor;
+	return copied;
+}
+
+unbound Option<ref Point> BuildLocalNullable(bool some)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	Option<ref Point> descriptor = Option<ref Point> { Some: firstAlias };
+	if (some)
+	{
+		return descriptor;
+	}
+
+	return Option<ref Point> { None: void };
+}
+
+unbound Option<ref Point> BuildLocalAbsent()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	Option<ref Point> descriptor = Option<ref Point> { None: void };
+	return descriptor;
+}
+
+unbound Pair BuildConditional(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	return choose ? Pair { First: firstAlias, Second: secondAlias, Again: firstAlias }
+		: Pair { First: secondAlias, Second: firstAlias, Again: secondAlias };
+}
+
+unbound Option<ref Point> BuildConditionalNullable(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	return choose ? Option<ref Point> { Some: firstAlias } : Option<ref Point> { Some: firstAlias };
+}
+
+unbound Option<ref Point> BuildDistinct(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	return choose ? Option<ref Point> { Some: firstAlias } : Option<ref Point> { Some: secondAlias };
+}
+
+unbound Option<ref Point> BuildMaybe(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	return choose ? Option<ref Point> { Some: firstAlias } : Option<ref Point> { None: void };
+}
+
 int main()
 {
 	return 0;

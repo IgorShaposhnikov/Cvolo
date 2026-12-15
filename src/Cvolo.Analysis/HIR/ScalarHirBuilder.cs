@@ -33,7 +33,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly HashSet<DeferSite> _boundDefers = new(ReferenceEqualityComparer.Instance);
 	private int _regionCount;
 	private TypeIdentity? _referenceReturn;
-	private IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? _directHeapReturns;
+	private IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? _directHeapReturns;
 	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
 		(aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty).ToBuilder();
 	private readonly HashSet<TypeIdentity> _activeShapes = [];
@@ -70,7 +70,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| receiverCount == 1 && callable.Parameters[0].Type is not PointerTypeSymbol
 			|| isDestructor && (isConstructor || !CaptureDestructorReceiver(callable))
 			|| callable.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
-			|| !(isConstructor ? CaptureConstructionStorage(callable.ReturnType) : _referenceReturn is not null || IsReturnStorage(callable.ReturnType))
+			|| !(isConstructor ? CaptureConstructionStorage(callable.ReturnType) : _referenceReturn is not null
+				|| IsReturnStorage(callable.ReturnType) || CaptureNullableBackingReturn(callable.ReturnType))
 			|| isConstructor && (callable.Parameters[0].Type is not PointerTypeSymbol { IsMutable: true } destination
 				|| !destination.ReferencedType.Equals(callable.ReturnType))
 			|| delegation is not null && !isConstructor)
@@ -686,6 +687,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			HirStructShape { Destructor: null } structure => structure.Fields.All(field => IsReferenceResultReferent(field.Type)),
 			_ => false
 		});
+	}
+
+	/// <summary>
+	/// Admits only checked direct heap-return definitions for NPO.
+	/// General nullable call results and forwarding bodies still need
+	/// their own returned provenance contract.
+	/// </summary>
+	private bool CaptureNullableBackingReturn(TypeSymbol type)
+	{
+		return _directHeapReturns is not null
+			&& type is UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: true }
+			&& CaptureOption(type)
+			&& _shapes[type.Identity] is HirOptionShape option
+			&& _shapes.GetValueOrDefault(option.Payload) is HirReferenceShape reference
+			&& IsReferenceResultReferent(reference.Referent);
 	}
 
 	private bool IsReturnStorage(TypeSymbol type)
@@ -1386,7 +1402,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 						if (initialized is null)
 							return null;
 					}
-					else if (symbol.Type is not ArrayTypeSymbol || !symbol.IsMutable)
+					else if (!symbol.IsMutable || symbol.Type is not ArrayTypeSymbol
+						&& OwnershipStructStatePlan.Create(symbol.Type.Identity, _shapes).IsEmpty)
 					{
 						return null;
 					}
@@ -1507,6 +1524,18 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case ReturnStatementSyntax ret:
 			{
+				var selection = _directHeapReturns?.GetValueOrDefault(ret);
+				if (selection?.ElseBackings is { } otherwise)
+				{
+					if (ret.Expression is not TernaryExpressionSyntax conditional
+						|| BindValue(conditional.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
+						|| BindBackingReturnArm(ret, conditional.ThenExpression, selection.Backings) is not { } thenRegion
+						|| BindBackingReturnArm(ret, conditional.ElseExpression, otherwise) is not { } elseRegion)
+						return null;
+
+					return Add(new HirIf(NextId(), Origin(ret), condition.Id, thenRegion, elseRegion)).Id;
+				}
+
 				var value = ret.Expression switch
 				{
 					null => null,
@@ -1520,9 +1549,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return null;
 
 				var transferredBackings = ImmutableArray.CreateBuilder<HirLocalId>();
-				if (_directHeapReturns?.TryGetValue(ret, out var selectedOwners) == true)
+				if (selection is not null)
 				{
-					foreach (var owner in selectedOwners)
+					foreach (var owner in selection.Backings)
 					{
 						if (FindLocal(owner.Name) is not { IsHeapAllocated: true } local || local.Origin != Origin(owner))
 							return null;
@@ -1631,6 +1660,30 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Binds a statement branch with its actual lexical declaration boundary.
 	/// </summary>
+	/// <summary>
+	/// A checked conditional return with unequal backing sets is two
+	/// terminal alternatives, not a merged value carrying both owners.
+	/// Each arm keeps the ordinary return and lexical cleanup contract.
+	/// </summary>
+	private HirRegion? BindBackingReturnArm(ReturnStatementSyntax returned, ExpressionSyntax expression,
+		IReadOnlyList<VariableDeclarationSyntax> selected)
+	{
+		if (BindValue(expression) is not { } operand || ApplyBoundaryConversion(returned, operand) is not { } value)
+			return null;
+
+		var backings = ImmutableArray.CreateBuilder<HirLocalId>(selected.Count);
+		foreach (var owner in selected)
+		{
+			if (FindLocal(owner.Name) is not { IsHeapAllocated: true } local || local.Origin != Origin(owner))
+				return null;
+
+			backings.Add(local.Id);
+		}
+
+		var result = Add(new HirReturn(NextId(), Origin(returned), value.Id) { TransferredBackings = backings.MoveToImmutable() });
+		return new HirRegion(NewRegion(), Origin(expression), [result.Id]);
+	}
+
 	private HirRegion? BindBranch(SyntaxNode statement)
 	{
 		if (statement is BlockStatementSyntax block)
@@ -2525,8 +2578,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return plan.DestinationOwnershipState == DestinationOwnershipState.Conditional
 				&& plan.DestinationCleanupPlan == DestinationCleanupPlan.ConditionalProjectionAware;
 
-		if (plan.DestinationMovePath is { Depth: 0 } && _shapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null }
-			&& plan.DestinationOwnershipState == DestinationOwnershipState.Conditional)
+		if (plan.DestinationOwnershipState == DestinationOwnershipState.Conditional
+			&& plan.DestinationMovePath is { } path
+			&& (path.Depth == 0 && _shapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null }
+				|| path.Steps.All(step => step.Kind == ProjectionStepKind.Field) && FindLocal(path.Root) is { } root
+				&& !OwnershipStructStatePlan.Create(root.Type, _shapes).IsEmpty))
 			return plan.DestinationCleanupPlan == DestinationCleanupPlan.ConditionalProjectionAware;
 
 		return (plan.DestinationOwnershipState, plan.DestinationCleanupPlan) is

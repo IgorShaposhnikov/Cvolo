@@ -14,8 +14,12 @@ void WriteLine(string value) {
 /// <summary>
 /// Writes the specified 32-bit signed integer, followed by the current line terminator, to stdout.
 /// </summary>
-void WriteLine(int value) {
-    printf("%d\n", value);
+void WriteLine(int value)
+{
+    unsafe
+    {
+        printf("%d\n", value);
+    }
 }
 
 /// <summary>
@@ -119,8 +123,12 @@ void Write(string value) {
 /// <summary>
 /// Writes the specified 32-bit signed integer to stdout without a line terminator.
 /// </summary>
-void Write(int value) {
-    printf("%d", value);
+void Write(int value)
+{
+    unsafe
+    {
+        printf("%d", value);
+    }
 }
 
 /// <summary>

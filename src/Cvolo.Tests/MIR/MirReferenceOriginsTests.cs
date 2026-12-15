@@ -172,6 +172,117 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Joining a structured value with an unattributed dependency must
+	/// retain both whole-value roots and the possibility of expiry.
+	/// Projection may retain additional possible roots but cannot
+	/// manufacture a complete target set from unattributed evidence.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void CompositeJoinPreservesUnattributedDependencies(bool expired)
+	{
+		var body = Lower();
+		var first = body.Locals[0].Id;
+		var second = body.Locals[1].Id;
+		var left = new MirOriginFact(ImmutableHashSet.Create(first));
+		var right = new MirOriginFact(ImmutableHashSet.Create(second), false, expired);
+		var composite = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, left).Add(1, MirOriginFact.Independent));
+		var joined = composite.Join(right);
+		Assert.False(joined.IsComplete);
+		Assert.Equal(expired, joined.MayBeExpired);
+		Assert.True(joined.Roots.SetEquals(new[] { first, second }));
+		Assert.True(joined.Select(0).Roots.SetEquals(new[] { first, second }));
+		Assert.Equal(second, Assert.Single(joined.Select(1).Roots));
+		Assert.False(joined.Select(0).IsComplete);
+		Assert.False(joined.Select(1).IsComplete);
+		Assert.True(joined.Equivalent(right.Join(composite)));
+		Assert.True(joined.Equivalent(joined.Join(joined)));
+		Assert.True(joined.Join(MirOriginFact.Unknown).Equivalent(composite.Join(right.Join(MirOriginFact.Unknown))));
+
+		var type = body.Locals[0].Type;
+		var updated = joined.Replace([new MirLogicalProjection(MirProjectionKind.Field, 0, type)], 0, MirOriginFact.Independent);
+		Assert.Equal(second, Assert.Single(updated.Roots));
+		Assert.False(updated.IsComplete);
+		Assert.Equal(expired, updated.MayBeExpired);
+		Assert.Equal(second, Assert.Single(updated.Select(0).Roots));
+
+		var ended = ImmutableHashSet.Create(second);
+		var afterExit = updated.EndStorage(ended, ended);
+		Assert.Empty(afterExit.Roots);
+		Assert.True(afterExit.MayBeExpired);
+		Assert.True(afterExit.Select(1).MayBeExpired);
+		Assert.False(afterExit.IsComplete);
+		Assert.True(afterExit.Equivalent(afterExit.EndStorage(ended, ended)));
+
+		var replacement = updated.Replace([], 0, MirOriginFact.Independent);
+		Assert.True(replacement.Equivalent(MirOriginFact.Independent));
+	}
+
+	/// <summary>
+	/// A partial write to an opaque value can replace the selected
+	/// component, but cannot assign unattributed dependencies to that
+	/// component and then erase them. Whole replacement can do so.
+	/// </summary>
+	[Fact]
+	public void PartialWriteRetainsOpaqueBackingAndExpiry()
+	{
+		var body = Lower();
+		var root = body.Locals[0].Id;
+		var type = body.Locals[0].Type;
+		var opaque = new MirOriginFact(ImmutableHashSet.Create(root), false, true);
+		var path = ImmutableArray.Create(new MirLogicalProjection(MirProjectionKind.Field, 0, type),
+			new MirLogicalProjection(MirProjectionKind.Field, 1, type));
+		var updated = opaque.Replace(path, 0, MirOriginFact.Independent);
+		Assert.Equal(root, Assert.Single(updated.Roots));
+		Assert.True(updated.MayBeExpired);
+		Assert.True(updated.Select(0).Select(1).MayBeExpired);
+		Assert.False(updated.Select(0).Select(1).IsComplete);
+		Assert.Equal(root, Assert.Single(updated.Select(0).Select(1).Roots));
+		Assert.True(updated.Equivalent(updated.Join(updated)));
+		Assert.True(updated.Replace(path, 0, MirOriginFact.Independent).Equivalent(updated));
+		Assert.True(updated.Replace([], 0, MirOriginFact.Independent).Equivalent(MirOriginFact.Independent));
+	}
+
+	/// <summary>
+	/// Whole-value must retention can survive a swap of field origins
+	/// even though no individual field retains a singleton identity.
+	/// A missing alternative removes the guarantee, not the may root.
+	/// </summary>
+	[Fact]
+	public void JoinSeparatesRequiredBackingFromPossibleBacking()
+	{
+		var body = Lower();
+		var first = body.Locals[0].Id;
+		var second = body.Locals[1].Id;
+		var a = new MirOriginFact(ImmutableHashSet.Create(first));
+		var b = new MirOriginFact(ImmutableHashSet.Create(second));
+		var left = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, a).Add(1, b));
+		var right = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, b).Add(1, a));
+		var joined = left.Join(right);
+		Assert.True(joined.IsComplete);
+		Assert.True(joined.Roots.SetEquals(new[] { first, second }));
+		Assert.True(joined.RequiredRoots.SetEquals(joined.Roots));
+		Assert.Empty(joined.Select(0).RequiredRoots);
+		Assert.Empty(joined.Select(1).RequiredRoots);
+		Assert.True(joined.Equivalent(joined.Join(joined)));
+
+		var onlyFirst = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, a).Add(1, a));
+		var varying = joined.Join(onlyFirst);
+		Assert.True(varying.IsComplete);
+		Assert.True(varying.Roots.SetEquals(joined.Roots));
+		Assert.Equal(first, Assert.Single(varying.RequiredRoots));
+		Assert.True(varying.Equivalent(left.Join(right.Join(onlyFirst))));
+		Assert.Empty(a.Join(MirOriginFact.Independent).RequiredRoots);
+		Assert.Empty(a.Join(MirOriginFact.Unknown).RequiredRoots);
+
+		var ended = ImmutableHashSet.Create(first);
+		Assert.Empty(varying.EndStorage(ended, ended).RequiredRoots);
+		var path = ImmutableArray.Create(new MirLogicalProjection(MirProjectionKind.Field, 0, body.Locals[0].Type));
+		Assert.Empty(joined.Replace(path, 0, MirOriginFact.Independent).RequiredRoots);
+	}
+
+	/// <summary>
 	/// Existing NPO and bound-method formations retain their actual
 	/// borrowed local through construction and local descriptor storage.
 	/// </summary>
@@ -202,6 +313,82 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 		var initialize = Assert.Single(block.Instructions.OfType<MirInitialize>(), instruction => instruction.Value == id);
 		Assert.True(flow.Apply(block, block.Instructions.IndexOf(initialize), [], ref state, true));
 		Assert.True(fact.Equivalent(state.Origins.Locals[initialize.Local]));
+	}
+
+	/// <summary>
+	/// Both NPO pattern forms select the inner loan, not the address of
+	/// the Option descriptor. Ordinary borrowed tagged payloads instead
+	/// retain the enclosing storage dependency.
+	/// </summary>
+	[Theory]
+	[InlineData("NPO/BoundNullablePatterns.cvl", "Match", true)]
+	[InlineData("NPO/BoundNullablePatterns.cvl", "Dispatch", true)]
+	[InlineData("Unions/BoundReferenceSwitch.cvl", "ReadPayload", false)]
+	public void MatchedPayloadRetainsActualStorageDependency(string file, string function, bool npo)
+	{
+		var body = Lower(file, function);
+		var matched = Assert.Single(body.Blocks, block => block.Instructions.OfType<MirPatternPayload>().Any());
+		var payload = Assert.Single(matched.Instructions.OfType<MirPatternPayload>());
+		var source = body.Blocks[payload.Subject.Block.Ordinal];
+		var origins = MirReferenceOrigins.Empty;
+		for (var ordinal = 0; ordinal < source.Instructions.Length; ordinal++)
+		{
+			origins = origins.Apply(body, source, ordinal);
+		}
+
+		var index = matched.Instructions.IndexOf(payload);
+		origins = origins.Apply(body, matched, index);
+		var result = new MirValueId(matched.Id, index);
+		var descriptor = Assert.Single(source.Instructions.OfType<MirInitialize>(), initialize => body.Locals[initialize.Local.Ordinal].Type.Equals(payload.Owner)).Local;
+		var root = npo
+			? Assert.Single(source.Instructions.OfType<MirBorrow>(), borrow =>
+				body.StorageShapes.GetValueOrDefault(((MirPlaceInstruction)body.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]).Type) is not HirOptionShape)
+			: null;
+		var expected = npo
+			? Assert.IsType<MirLocalAddress>(body.Blocks[root!.Place.Block.Ordinal].Instructions[root.Place.Ordinal]).Local : descriptor;
+		var fact = origins.Values[result];
+		Assert.True(fact.IsComplete);
+		Assert.Equal(expected, Assert.Single(fact.Roots));
+		Assert.False(origins.CanReturn(result, ImmutableHashSet.Create(expected)));
+		var ended = ImmutableHashSet.Create(descriptor);
+		Assert.Equal(!npo, origins.EndStorage(ended, ended).HasExpiredUse(new[] { result }));
+		var referentEnded = ImmutableHashSet.Create(expected);
+		Assert.True(origins.EndStorage(referentEnded, referentEnded).HasExpiredUse(new[] { result }));
+	}
+
+	/// <summary>
+	/// A default NPO has no retained backing and no destruction recipe.
+	/// Joining it with a present loan keeps the known possible referent
+	/// without inventing an unavailable owner or an opaque target.
+	/// </summary>
+	[Fact]
+	public void NullableDefaultJoinsAsAbsentDependency()
+	{
+		var body = Lower("NPO/BoundNullablePatterns.cvl", "Defaulted");
+		var block = Assert.Single(body.Blocks, candidate => candidate.Instructions.OfType<MirFormDefault>().Any());
+		var formation = Assert.Single(block.Instructions.OfType<MirFormDefault>());
+		var shape = Assert.IsType<HirOptionShape>(body.StorageShapes[formation.Type]);
+		Assert.True(shape.IsNpo);
+		Assert.False(MirTypeContracts.IsOwned(formation.Type, body.StorageShapes));
+		Assert.False(body.DropRecipes.ContainsKey(formation.Type));
+		var index = block.Instructions.IndexOf(formation);
+		var id = new MirValueId(block.Id, index);
+		var absent = MirReferenceOrigins.Empty.Apply(body, block, index).Values[id];
+		Assert.True(absent.IsComplete);
+		Assert.Empty(absent.Roots);
+		Assert.True(absent.Select(shape.SomeOrdinal).Equivalent(MirOriginFact.Independent));
+
+		var root = body.Locals[0].Id;
+		var present = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(shape.SomeOrdinal,
+			new MirOriginFact(ImmutableHashSet.Create(root))));
+		var joined = present.Join(absent);
+		Assert.True(joined.IsComplete);
+		Assert.Equal(root, Assert.Single(joined.Roots));
+		Assert.True(joined.Equivalent(absent.Join(present)));
+		Assert.True(joined.Equivalent(joined.Join(joined)));
+		var ended = ImmutableHashSet.Create(root);
+		Assert.True(joined.EndStorage(ended, ended).MayBeExpired);
+		Assert.False(absent.EndStorage(ended, ended).MayBeExpired);
 	}
 
 	/// <summary>

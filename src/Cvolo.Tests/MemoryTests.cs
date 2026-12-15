@@ -79,7 +79,8 @@ public sealed class MemoryTests : CompilerTestBase
 		var plan = context.GetDirectHeapReturnPlan(function);
 		Assert.NotNull(plan);
 		Assert.Equal(2, plan!.Count);
-		Assert.Equal(new[] { "first", "second" }, plan.Values.SelectMany(owners => owners).Select(owner => owner.Name).Order().ToArray());
+		Assert.All(plan.Values, selection => Assert.Null(selection.ElseBackings));
+		Assert.Equal(new[] { "first", "second" }, plan.Values.SelectMany(selection => selection.Backings).Select(owner => owner.Name).Order().ToArray());
 	}
 
 	/// <summary>
@@ -93,6 +94,20 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]
+	[InlineData("BoundAggregateHeapReturn", "BuildNullable", 2)]
+	[InlineData("BoundAggregateHeapReturn", "BuildAbsent", 1)]
+	[InlineData("NullableHeapReturnCleanup", "Build", 2)]
+	[InlineData("NullableHeapReturnCleanup", "Absent", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildLocalPair", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildLocalNullable", 2)]
+	[InlineData("BoundAggregateHeapReturn", "BuildLocalAbsent", 1)]
+	[InlineData("LocalAggregateHeapReturnCleanup", "Build", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildConditional", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildConditionalNullable", 1)]
+	[InlineData("ConditionalHeapReturnCleanup", "Build", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildDistinct", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildMaybe", 1)]
+	[InlineData("ConditionalDistinctHeapReturnCleanup", "Build", 1)]
 	public void PostBindingLoweringPreservesBackingTransferPlan(string name, string functionName, int returnCount)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{name}.cvl");
@@ -115,14 +130,22 @@ public sealed class MemoryTests : CompilerTestBase
 		{
 			Assert.True(plan.TryGetValue(returned, out var owners));
 			Assert.NotNull(owners);
-			foreach (var owner in owners!)
+			foreach (var owner in owners!.Backings.Concat(owners.ElseBackings ?? []))
 			{
 				Assert.Contains(nodes, candidate => ReferenceEquals(candidate, owner));
 			}
+
+			if (functionName is "BuildDistinct" or "BuildMaybe" || name == "ConditionalDistinctHeapReturnCleanup")
+			{
+				Assert.Single(owners.Backings);
+				Assert.NotNull(owners.ElseBackings);
+				Assert.Equal(functionName == "BuildMaybe" || name == "ConditionalDistinctHeapReturnCleanup" ? 0 : 1, owners.ElseBackings!.Count);
+			}
 		}
 
-		if (functionName == "BuildOptional")
-			Assert.Single(plan.Values, owners => owners.Count == 0);
+		if (functionName is "BuildOptional" or "BuildNullable" or "BuildAbsent" or "Absent" or "BuildLocalNullable" or "BuildLocalAbsent"
+			|| name == "NullableHeapReturnCleanup")
+			Assert.Single(plan.Values, owners => owners.Backings.Count == 0 && owners.ElseBackings is null);
 
 		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
 		{
@@ -143,17 +166,20 @@ public sealed class MemoryTests : CompilerTestBase
 	/// branches are destroyed in reverse acquisition order.
 	/// </summary>
 	[Theory]
-	[InlineData("-O0")]
-	[InlineData("-O3")]
-	public void TaggedHeapReturnDischargesUnrelatedOwners(string optimization)
+	[InlineData("TaggedHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0")]
+	[InlineData("TaggedHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0")]
+	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
+	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
+	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]
+	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O3", "90\n10\n90\n0")]
+	public void TaggedHeapReturnDischargesUnrelatedOwners(string name, string optimization, string expected)
 	{
-		const string name = "TaggedHeapReturnCleanup";
 		var file = $"Memory/{name}.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, output) = ExecuteBinary(name, "Memory");
 		Assert.Equal(0, runCode);
-		Assert.Equal("90\n80\n10\n90\n80\n0", output.Replace("\r\n", "\n").Trim());
+		Assert.Equal(expected, output.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>
@@ -161,17 +187,36 @@ public sealed class MemoryTests : CompilerTestBase
 	/// selected backing objects and frees an unrelated resource.
 	/// </summary>
 	[Theory]
-	[InlineData("-O0")]
-	[InlineData("-O3")]
-	public void AggregateHeapReturnDischargesUnrelatedOwners(string optimization)
+	[InlineData("AggregateHeapReturnCleanup", "-O0")]
+	[InlineData("AggregateHeapReturnCleanup", "-O3")]
+	[InlineData("LocalAggregateHeapReturnCleanup", "-O0")]
+	[InlineData("LocalAggregateHeapReturnCleanup", "-O3")]
+	public void AggregateHeapReturnDischargesUnrelatedOwners(string name, string optimization)
 	{
-		const string name = "AggregateHeapReturnCleanup";
 		var file = $"Memory/{name}.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, output) = ExecuteBinary(name, "Memory");
 		Assert.Equal(0, runCode);
 		Assert.Equal("90\n30", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Different field origins on the two arms can still transfer the
+	/// same backing set. The unrelated resource must drop on either arm.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConditionalHeapReturnTransfersCommonBacking(string optimization)
+	{
+		const string name = "ConditionalHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n10\n20\n90\n20\n10", output.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>

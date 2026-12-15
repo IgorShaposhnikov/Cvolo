@@ -171,6 +171,13 @@ public sealed class MirBackingTests : CompilerTestBase
 	[Theory]
 	[InlineData("BuildPair", 2)]
 	[InlineData("BuildOptional", 1)]
+	[InlineData("BuildNullable", 1)]
+	[InlineData("BuildAbsent", 0)]
+	[InlineData("BuildLocalPair", 2)]
+	[InlineData("BuildLocalNullable", 1)]
+	[InlineData("BuildLocalAbsent", 0)]
+	[InlineData("BuildConditional", 2)]
+	[InlineData("BuildConditionalNullable", 1)]
 	public void AggregateReturnsTransferDistinctActiveBackings(string function, int count)
 	{
 		var (hir, graph) = Lower("Memory/BoundAggregateHeapReturn.cvl", function);
@@ -180,6 +187,11 @@ public sealed class MirBackingTests : CompilerTestBase
 		{
 			var returned = Assert.IsType<MirReturn>(block.Terminator);
 			var value = Instruction(graph, returned.Value!.Value);
+			if (function is "BuildLocalPair" or "BuildLocalAbsent")
+				Assert.IsType<MirRead>(value);
+			if (function is "BuildConditional" or "BuildConditionalNullable")
+				Assert.IsType<MirBlockParameter>(value);
+
 			var selected = returned.TransferredBackings.Select(id =>
 				Assert.IsType<MirHeapReserve>(graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal]).Local).ToArray();
 			if (value is MirTaggedValue { Payload: null })
@@ -196,7 +208,19 @@ public sealed class MirBackingTests : CompilerTestBase
 				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
 
 			if (selected.Length == 0)
+			{
+				if (graph.StorageShapes.GetValueOrDefault(graph.Signature.ReturnType) is HirOptionShape { IsNpo: true })
+				{
+					Assert.False(graph.DropRecipes.ContainsKey(graph.Signature.ReturnType));
+					var reservationBlock = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirHeapReserve>().Any());
+					var reserve = reservationBlock.Instructions.OfType<MirHeapReserve>().First();
+					var extra = returned with { TransferredBackings = [new MirPlaceId(reservationBlock.Id, reservationBlock.Instructions.IndexOf(reserve))] };
+					var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = extra }) };
+					Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+				}
+
 				continue;
+			}
 
 			var omitted = returned with { TransferredBackings = returned.TransferredBackings.RemoveAt(0) };
 			var duplicate = returned with { TransferredBackings = returned.TransferredBackings.Add(returned.TransferredBackings[0]) };
@@ -205,6 +229,58 @@ public sealed class MirBackingTests : CompilerTestBase
 				var changed = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = fault }) };
 				Assert.False(MirStructuralVerifier.TryVerifySymbolic(changed, out _));
 			}
+		}
+	}
+
+	/// <summary>
+	/// A complete may set is not enough to transfer backing at a join.
+	/// Replacing one Some arm with None must invalidate the same plan,
+	/// even though the other arm still retains the selected allocation.
+	/// </summary>
+	[Fact]
+	public void ConditionalTransferRejectsBackingAbsentOnOneAlternative()
+	{
+		var (_, graph) = Lower("Memory/BoundAggregateHeapReturn.cvl", "BuildConditionalNullable");
+		var option = Assert.IsType<HirOptionShape>(graph.StorageShapes[graph.Signature.ReturnType]);
+		var block = graph.Blocks.First(candidate => candidate.Instructions.OfType<MirTaggedValue>().Any());
+		var formed = Assert.Single(block.Instructions.OfType<MirTaggedValue>());
+		Assert.NotNull(formed.Payload);
+		var absent = formed with { VariantOrdinal = option.NoneOrdinal, Payload = null };
+		var changed = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(formed), absent) };
+		var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, changed) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+	}
+
+	/// <summary>
+	/// Unequal alternative sets must have separate terminal ownership
+	/// obligations; neither arm may borrow the other's transfer plan.
+	/// </summary>
+	[Theory]
+	[InlineData("BuildDistinct", 1)]
+	[InlineData("BuildMaybe", 0)]
+	public void ConditionalDistinctBackingsUseSeparateReturnEdges(string function, int elseCount)
+	{
+		var (hir, graph) = Lower("Memory/BoundAggregateHeapReturn.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(2, exits.Length);
+		var plans = exits.Select(block => Assert.IsType<MirReturn>(block.Terminator).TransferredBackings).ToArray();
+		Assert.Single(plans[0]);
+		Assert.Equal(elseCount, plans[1].Length);
+		Assert.False(plans[0].SequenceEqual(plans[1]));
+		for (var index = 0; index < exits.Length; index++)
+		{
+			var returned = Assert.IsType<MirReturn>(exits[index].Terminator);
+			var selected = plans[index].Select(id =>
+				Assert.IsType<MirHeapReserve>(graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal]).Local).ToArray();
+			Assert.Equal(owners.Skip(index).Take(index == 0 ? 1 : elseCount).Select(owner => owner.Local), selected);
+			Assert.Equal(owners.Reverse().Where(owner => !selected.Contains(owner.Local)).Select(owner => (HirLocalId?)owner.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+			var substituted = returned with { TransferredBackings = plans[1 - index] };
+			var changed = graph with { Blocks = graph.Blocks.SetItem(exits[index].Id.Ordinal, exits[index] with { Terminator = substituted }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(changed, out _));
 		}
 	}
 

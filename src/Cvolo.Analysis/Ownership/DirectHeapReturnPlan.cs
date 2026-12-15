@@ -9,17 +9,25 @@ using Cvolo.Core.AST.Statements;
 namespace Cvolo.Analysis.Ownership;
 
 /// <summary>
+/// Exact backing selections for one source return. A non-null alternative
+/// denotes a top-level conditional return: Backings belongs to the true
+/// arm, ElseBackings to the false arm. An empty arm transfers nothing.
+/// </summary>
+public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax> Backings,
+	IReadOnlyList<VariableDeclarationSyntax>? ElseBackings = null);
+
+/// <summary>
 /// A bounded compatibility proof for direct unbound heap returns before
 /// escaping backing is represented by HIR/MIR. Only fresh root-scope
 /// objects initialized with scalar literals, immutable readonly aliases,
-/// scalar condition parameters and inline aggregate returns are admitted.
+/// scalar condition parameters and immutable aggregate descriptors are admitted.
 /// Only active initializer fields contribute backing obligations. Calls,
 /// mutation, nested allocation and captures remain opaque.
 /// The selected declaration is the owner, not the reference result type.
 /// </summary>
 internal static class DirectHeapReturnPlan
 {
-	internal static IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? TryBind(BindingContext context, FunctionDeclarationSyntax function)
+	internal static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? TryBind(BindingContext context, FunctionDeclarationSyntax function)
 	{
 		if (context.Diagnostics.HasErrors
 			|| !context.DeclaredFunctionSymbols.TryGetValue(function, out var callable)
@@ -31,13 +39,14 @@ internal static class DirectHeapReturnPlan
 		var parameters = callable.Parameters.Select(parameter => parameter.Name).ToHashSet(StringComparer.Ordinal);
 		var owners = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
 		var aliases = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
-		var returns = new Dictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
+		var descriptors = new Dictionary<string, (TypeSymbol Type, HashSet<VariableDeclarationSyntax> Backings)>(StringComparer.Ordinal);
+		var returns = new Dictionary<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
 		var statements = function.Body.Statements;
 		var index = 0;
 		for (; index < statements.Count && statements[index] is VariableDeclarationSyntax declaration; index++)
 		{
 			if (parameters.Contains(declaration.Name) || owners.ContainsKey(declaration.Name) || aliases.ContainsKey(declaration.Name)
-				|| !context.VariableSymbols.TryGetValue(declaration, out var local))
+				|| descriptors.ContainsKey(declaration.Name) || !context.VariableSymbols.TryGetValue(declaration, out var local))
 				return null;
 
 			if (local.Type is PointerTypeSymbol { IsMutable: false } aliasType && !local.IsMutable && !local.IsHeapAllocated)
@@ -52,6 +61,17 @@ internal static class DirectHeapReturnPlan
 					return null;
 
 				aliases.Add(declaration.Name, origin);
+				continue;
+			}
+
+			if (!local.IsMutable && !local.IsHeapAllocated && local.Type is StructTypeSymbol or UnionTypeSymbol
+				&& !OwnershipTypeFacts.NeedsDestruction(local.Type, context) && declaration.Initializer is { } descriptor)
+			{
+				var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+				if (!Collect(descriptor, local.Type, selected))
+					return null;
+
+				descriptors.Add(declaration.Name, (local.Type, selected));
 				continue;
 			}
 
@@ -76,8 +96,11 @@ internal static class DirectHeapReturnPlan
 				return null;
 		}
 
-		return returns.Values.Any(selected => selected.Count > 0)
-			? new System.Collections.ObjectModel.ReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(returns) : null;
+		// A proved None-only nullable result escapes no backing at all.
+		// It must not fall back to blanket heap retention.
+		return returns.Values.Any(selected => selected.Backings.Count > 0 || selected.ElseBackings is { Count: > 0 })
+			|| returns.Count > 0 && callable.ReturnType is UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: true }
+			? new System.Collections.ObjectModel.ReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>(returns) : null;
 
 		bool BindExit(SyntaxNode node)
 		{
@@ -86,12 +109,24 @@ internal static class DirectHeapReturnPlan
 				case ReturnStatementSyntax { Expression: { } expression } returned:
 				{
 					var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
-					if (!Collect(expression, callable.ReturnType, selected))
-						return false;
+					if (expression is TernaryExpressionSyntax { Condition: IdentifierExpressionSyntax test } conditional
+						&& callable.ReturnType is StructTypeSymbol or UnionTypeSymbol
+						&& !OwnershipTypeFacts.NeedsDestruction(callable.ReturnType, context) && parameters.Contains(test.Name))
+					{
+						var otherwise = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+						if (!Collect(conditional.ThenExpression, callable.ReturnType, selected)
+							|| !Collect(conditional.ElseExpression, callable.ReturnType, otherwise))
+							return false;
 
-					// Repeated references to one object transfer its allocation
-					// once. Order follows the allocation declarations.
-					return returns.TryAdd(returned, Array.AsReadOnly(owners.Values.Where(selected.Contains).ToArray()));
+						if (!selected.SetEquals(otherwise))
+							return returns.TryAdd(returned, new HeapReturnSelection(Order(selected), Order(otherwise)));
+					}
+					else if (!Collect(expression, callable.ReturnType, selected))
+					{
+						return false;
+					}
+
+					return returns.TryAdd(returned, new HeapReturnSelection(Order(selected)));
 				}
 
 				case IfStatementSyntax { Condition: IdentifierExpressionSyntax condition } branch:
@@ -106,8 +141,28 @@ internal static class DirectHeapReturnPlan
 			}
 		}
 
+		// Repeated references transfer an allocation once; declaration
+		// order is independent of the order of fields in the descriptor.
+		IReadOnlyList<VariableDeclarationSyntax> Order(HashSet<VariableDeclarationSyntax> selected)
+		{
+			return Array.AsReadOnly(owners.Values.Where(selected.Contains).ToArray());
+		}
+
 		bool Collect(ExpressionSyntax expression, TypeSymbol type, HashSet<VariableDeclarationSyntax> selected)
 		{
+			if (expression is TernaryExpressionSyntax { Condition: IdentifierExpressionSyntax condition } conditional
+				&& type is StructTypeSymbol or UnionTypeSymbol && parameters.Contains(condition.Name))
+			{
+				var thenBackings = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+				var elseBackings = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+				if (!Collect(conditional.ThenExpression, type, thenBackings) || !Collect(conditional.ElseExpression, type, elseBackings)
+					|| !thenBackings.SetEquals(elseBackings))
+					return false;
+
+				selected.UnionWith(thenBackings);
+				return true;
+			}
+
 			if (type is PointerTypeSymbol reference)
 			{
 				var owner = expression switch
@@ -121,6 +176,13 @@ internal static class DirectHeapReturnPlan
 					return false;
 
 				selected.Add(owner);
+				return true;
+			}
+
+			if (expression is IdentifierExpressionSyntax descriptor
+				&& descriptors.TryGetValue(descriptor.Name, out var retained) && retained.Type.Equals(type))
+			{
+				selected.UnionWith(retained.Backings);
 				return true;
 			}
 
@@ -142,7 +204,8 @@ internal static class DirectHeapReturnPlan
 					return true;
 				}
 
-				if (type is UnionTypeSymbol { IsUnsafe: false, IsNpoEligible: false } union
+				if (type is UnionTypeSymbol { IsUnsafe: false } union
+					&& (!union.IsNpoEligible || union.IsCanonicalOption)
 					&& aggregate.Initializers.Count == 1
 					&& context.ResolvedTaggedInitializers.TryGetValue(aggregate.Initializers[0], out var variant)
 					&& variant.Type.Equals(union))

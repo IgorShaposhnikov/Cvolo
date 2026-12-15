@@ -2076,6 +2076,12 @@ internal sealed class ExpressionEmitter(
 			if (BindingContext.GetResolvedWholeOwnerMove(arm) is { Depth: 0 } source)
 				cleanup.SetLiveFlag(Function, source.Root, false);
 
+			// Inline aggregate formation may return its storage address;
+			// the merge slot holds the value, never that temporary address.
+			if (value.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind
+				&& type is StructTypeSymbol or UnionTypeSymbol { IsNpoEligible: false })
+				value = Builder.BuildLoad2(llvmTy, value, "ternary_arm");
+
 			Builder.BuildStore(value, resultAlloc);
 		}
 	}
