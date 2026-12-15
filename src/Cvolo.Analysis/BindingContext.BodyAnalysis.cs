@@ -1275,8 +1275,14 @@ public sealed partial class BindingContext
 			if (node is ForEachStatementSyntax { EnumeratorTypeName: not null } loop)
 			{
 				var source = loop.ExecutionOrigin ?? loop;
-				if (!expected.TryGetValue(source, out var contract) || !contract.MatchesSelection(loop)
-					|| !covered.Add(source) || !result.TryAdd(source, contract))
+				if (!expected.TryGetValue(source, out var contract) || !contract.MatchesSelection(loop) || !covered.Add(source))
+					return null;
+
+				// A hidden owning value has an executable drop obligation.
+				// Keep its actual loop occurrence, not merely the binding origin.
+				// Nonowning selections can share the checked origin contract.
+				var key = contract.RequiresDestruction ? loop : source;
+				if (!result.TryAdd(key, contract))
 					return null;
 			}
 
