@@ -320,6 +320,42 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Strict receipt admission binds release and transfer evidence to
+	/// the final graph. Missing or changed reservation evidence is not
+	/// authorized by a valid graph's revision alone.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundHeapBody", "Calculate", false)]
+	[InlineData("DirectHeapReturnCleanup", "Choose", true)]
+	public void StrictBackingReceiptRejectsChangedDisposition(string fixture, string function, bool transfers)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors);
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var inspection = new Cvolo.Analysis.PreparedMirInspection(context);
+		var inspected = inspection.Lower(input.Body);
+		var graph = Assert.IsType<MirLoweredBody>(inspected.Result).Body;
+		var proof = Assert.IsType<Cvolo.Analysis.PreparedMirProof>(inspection.FindCheckedProof(graph));
+		Assert.Same(input.Body, proof.Source);
+		Assert.Same(graph, proof.Graph);
+		Assert.True(proof.MatchesGraph());
+		Assert.Same(inspected.Dispositions, proof.Dispositions);
+		Assert.Equal(transfers, proof.Dispositions.Values.SelectMany(owners => owners).Any(owner => owner.Kind == MirBackingDispositionKind.Transfer));
+
+		var pair = proof.Dispositions.First(entry => entry.Value.Any(owner => owner.Kind == MirBackingDispositionKind.Release));
+		var release = pair.Value.First(owner => owner.Kind == MirBackingDispositionKind.Release);
+		var index = pair.Value.IndexOf(release);
+		Assert.False((proof with { Dispositions = proof.Dispositions.Remove(pair.Key) }).MatchesGraph());
+		Assert.False((proof with { Dispositions = proof.Dispositions.SetItem(pair.Key, pair.Value.RemoveAt(index)) }).MatchesGraph());
+		var unresolved = release with { Kind = MirBackingDispositionKind.Unresolved };
+		Assert.False((proof with { Dispositions = proof.Dispositions.SetItem(pair.Key, pair.Value.SetItem(index, unresolved)) }).MatchesGraph());
+		var invalid = release with { Reservation = release.Reservation with { Ordinal = -1 } };
+		Assert.False((proof with { Dispositions = proof.Dispositions.SetItem(pair.Key, pair.Value.SetItem(index, invalid)) }).MatchesGraph());
+		Assert.Null(inspection.FindCheckedProof(graph with { }));
+	}
+
+	/// <summary>
 	/// A fully mapped exact-transfer plan excludes additional heap
 	/// releases on administrative source edges, while retaining the
 	/// independently verified transfer and release sets.

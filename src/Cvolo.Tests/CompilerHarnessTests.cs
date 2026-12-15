@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Syntax.Antlr;
@@ -515,7 +517,7 @@ public sealed class CompilerHarnessTests
 					_ => body
 				};
 			}).ToImmutableArray();
-		var observed = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, incomplete, executable.Globals);
+		var observed = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, incomplete, executable.Globals, new PreparedMirInspection(binder.Context));
 		var unavailable = Assert.Single(observed.Roots, root => ReferenceEquals(root.Definition, leaf.Definition));
 		Assert.Null(unavailable.Graph);
 		Assert.Equal(leaf.Hir!.Signature.Callable, unavailable.Definition.CallableIdentity);
@@ -567,8 +569,8 @@ public sealed class CompilerHarnessTests
 			return entry with { Mir = missing ? null : new Cvolo.Analysis.MIR.MirLoweredBody(copy) };
 		}).ToImmutableArray();
 
-		var dependencies = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, entries, executable.Globals);
-		var coverage = PreparedModuleCoverage.Inspect(dependencies, executable.Signatures, inspection, executable.Target);
+		var dependencies = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, entries, executable.Globals, inspection);
+		var coverage = PreparedModuleCoverage.Inspect(dependencies, executable.Functions, executable.Signatures, executable.Globals, inspection, executable.Target);
 		Assert.Single(coverage.CheckedGraphs);
 		var expected = missing ? PreparedModuleGapKind.MissingBody : PreparedModuleGapKind.UnissuedGraph;
 		Assert.Contains(coverage.Gaps, gap => gap.Kind == expected && ReferenceEquals(gap.Definition, leaf));
@@ -677,6 +679,178 @@ public sealed class CompilerHarnessTests
 		var structure = Assert.IsType<Cvolo.Analysis.Symbols.Structs.StructTypeSymbol>(function.Parameters[0].Type);
 		structure.IsSequentialLayout = !structure.IsSequentialLayout;
 
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
+	/// <summary>
+	/// Physical demand includes local-only aggregates, static storage and
+	/// generated thunk signatures independently of declared callable ABI.
+	/// A same-size policy change cannot reuse the original storage receipt.
+	/// </summary>
+	[Theory]
+	[InlineData("Local")]
+	[InlineData("StaticValue")]
+	public void ExecutablePhysicalContractsCoverLocalAndStaticStorage(string changedType)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			struct Local
+			{
+				int Value;
+			}
+
+			struct StaticValue
+			{
+				int Value;
+			}
+
+			delegate int Transform(int value);
+			global Transform Callback = Add;
+			global StaticValue Data = StaticValue { Value: 7 };
+
+			int Add(int value)
+			{
+				return value + 1;
+			}
+
+			int main()
+			{
+				Local local = Local { Value: 3 };
+				return local.Value + Data.Value;
+			}
+			""", "physical-contracts.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		var contracts = executable.PhysicalContracts;
+		Assert.Same(executable.Target, contracts.Target);
+
+		foreach (var name in new[] { "Local", "StaticValue" })
+		{
+			var type = binder.Context.StructTypes[name];
+			var receipt = contracts.Storage[type.Identity];
+			Assert.Same(type, receipt.Symbol);
+			Assert.Equal(binder.Context.LayoutService.GetLayout(type), receipt.Layout);
+			Assert.NotNull(receipt.Structure);
+			Assert.Equal(binder.Context.LayoutService.CaptureStorageQuery(type), receipt.Query);
+			Assert.True(executable.TryGetPreparedLayout(type, out var layout));
+			Assert.Equal(receipt.Layout, layout);
+			Assert.True(executable.TryGetPreparedStructPlan(type, out var structure));
+			Assert.Same(receipt.Structure, structure);
+		}
+
+		var thunk = Assert.Single(contracts.GeneratedAbi);
+		var abi = Assert.IsType<Cvolo.Analysis.ABI.AbiSignaturePlan>(thunk.Value);
+		Assert.NotNull(thunk.Key.ForwardingThunk);
+		Assert.True(abi.HasHiddenContext);
+		Assert.Equal(2, abi.PhysicalParameterCount);
+		Assert.Same(executable.Target, abi.Target);
+		var callback = Assert.Single(executable.Globals, global => global.QualifiedName == "Callback");
+		var data = Assert.Single(executable.Globals, global => global.QualifiedName == "Data");
+		Assert.True(executable.TryGetStaticForwarderAbi(callback, out var forwarding));
+		Assert.Same(abi, forwarding);
+		Assert.True(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.SafeDelegateThunk, null, false, out var shared));
+		Assert.Same(abi, shared);
+		Assert.True(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.Internal, null, false, out var ordinary));
+		Assert.False(ordinary.HasHiddenContext);
+		Assert.False(executable.TryGetStaticForwarderAbi(data, out _));
+		var unrelated = Assert.Single(binder.Context.PrepareGlobalStorage(), global => global.QualifiedName == "Callback");
+		Assert.False(executable.TryGetStaticForwarderAbi(unrelated, out _));
+		executable.ValidateForEmission();
+
+		var changed = binder.Context.StructTypes[changedType];
+		var before = binder.Context.LayoutService.GetLayout(changed);
+		changed.IsSequentialLayout = !changed.IsSequentialLayout;
+		Assert.Equal(before, binder.Context.LayoutService.GetLayout(changed));
+		Assert.False(contracts.MatchesCurrent(binder.Context));
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
+	/// <summary>
+	/// Fixed and variadic native requests and ordinary internal requests
+	/// cannot borrow one another's physical transport. Repeated lookup
+	/// returns the already captured managed plan rather than a new plan.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void ExecutableAbiTransportRetainsNativePolicy(bool variadic)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var tail = variadic ? ", ..." : "";
+		var file = new CompilationContext($"extern int Native(int value{tail}); int Read(int value) {{ return value; }} int main() {{ return Read(1); }}", "abi-transport.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		executable.ValidateForEmission();
+
+		Assert.True(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.Native, null, variadic, out var native));
+		Assert.True(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.Native, "C", variadic, out var repeated));
+		Assert.Same(native, repeated);
+		Assert.Same(executable.Target, native.Target);
+		Assert.Equal(variadic, native.IsVariadic);
+		Assert.False(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.Native, null, !variadic, out _));
+		Assert.False(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.Native, "unknown-convention", variadic, out _));
+		Assert.False(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Long], AbiSignatureKind.Native, null, variadic, out _));
+		Assert.True(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.Internal, null, false, out var managed));
+		Assert.NotEqual(native.Identity, managed.Identity);
+	}
+
+	/// <summary>
+	/// Two functions with identical ABI can have different inferred alias
+	/// evidence. A declaration or a substituted symbol must not acquire
+	/// another implementation's attribute from the shared transport.
+	/// </summary>
+	[Fact]
+	public void ExecutableNoAliasReceiptsRemainDefinitionSpecific()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			void Write(refvar int value)
+			{
+				value = 42;
+			}
+
+			void Ignore(refvar int value)
+			{
+			}
+
+			int main()
+			{
+				var int value = 0;
+				Write(refvar value);
+				Ignore(refvar value);
+				return value - 42;
+			}
+			""", "alias-receipts.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		executable.ValidateForEmission();
+
+		var writer = Assert.Single(binder.Context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Write").Value;
+		var ignored = Assert.Single(binder.Context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Ignore").Value;
+		Assert.True(executable.TryGetPreparedNoAlias(writer, null, true, out var definition));
+		Assert.Equal(new AbiNoAliasPlan(1, Cvolo.Analysis.Symbols.NoAliasEvidence.ProvenDefinition), Assert.Single(definition));
+		Assert.True(executable.TryGetPreparedNoAlias(writer, null, false, out var declaration));
+		Assert.Empty(declaration);
+		Assert.True(executable.TryGetPreparedNoAlias(ignored, null, true, out var other));
+		Assert.Empty(other);
+		var replacement = new Cvolo.Analysis.Symbols.FunctionSymbol(writer.Name, writer.ReturnType, writer.Parameters);
+		Assert.False(executable.TryGetPreparedNoAlias(replacement, null, true, out _));
+		writer.Parameters[0].HasProvenNoAlias = false;
 		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
 	}
 

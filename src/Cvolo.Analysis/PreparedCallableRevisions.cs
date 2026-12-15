@@ -17,7 +17,7 @@ namespace Cvolo.Analysis;
 /// </summary>
 internal sealed class PreparedCallableRevisions
 {
-	private readonly ImmutableArray<CallableRevision> _callables;
+	private readonly ImmutableDictionary<FunctionSymbol, CallableRevision> _callables;
 	private readonly ImmutableDictionary<string, Symbol?> _globalBindings;
 	private readonly ImmutableDictionary<string, FunctionSymbol?> _generatedBindings;
 	private readonly ImmutableDictionary<SyntaxNode, FunctionSymbol?> _declarationBindings;
@@ -26,7 +26,7 @@ internal sealed class PreparedCallableRevisions
 	private readonly ImmutableDictionary<SyntaxNode, HirBody> _effectPublications;
 	private readonly ImmutableDictionary<TypeIdentity, DestructorRevision> _destructors;
 
-	internal PreparedCallableRevisions(BindingContext context, IEnumerable<FunctionSymbol> scheduled, IEnumerable<string> names,
+	internal PreparedCallableRevisions(BindingContext context, IEnumerable<FunctionSymbol> scheduled, IEnumerable<FunctionSymbol> definitions, IEnumerable<string> names,
 		ImmutableDictionary<SyntaxNode, FunctionSymbol?> declarationBindings)
 	{
 		_declarationBindings = declarationBindings;
@@ -47,7 +47,31 @@ internal sealed class PreparedCallableRevisions
 		var all = selected.Concat(_calls.Values).Concat(_nativeAddresses.Values.Select(address => address.Function))
 			.Concat(context.ResolvedFunctionConversions.Values).Concat(_declarationBindings.Values.OfType<FunctionSymbol>())
 			.Concat(context.Destructors.Values).Distinct<FunctionSymbol>(ReferenceEqualityComparer.Instance);
-		_callables = all.Select(symbol => new CallableRevision(context, symbol, selected.Contains(symbol))).ToImmutableArray();
+		var localDefinitions = definitions.ToHashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance);
+		_callables = all.ToImmutableDictionary(symbol => symbol,
+			symbol => new CallableRevision(context, symbol, selected.Contains(symbol), localDefinitions.Contains(symbol)),
+			(IEqualityComparer<FunctionSymbol>)ReferenceEqualityComparer.Instance);
+	}
+
+	/// <summary>
+	/// Enumerates only ABI plans already captured for the prepared
+	/// callable schedule. These are transport facts, not body proofs.
+	/// </summary>
+	internal IEnumerable<AbiSignaturePlan> EnumerateAbiPlans()
+	{
+		return _callables.Values.Select(callable => callable.Abi).OfType<AbiSignaturePlan>();
+	}
+
+	/// <summary>
+	/// Alias evidence is definition-specific, never shared by physical
+	/// signature. The native parameter positions must also agree with
+	/// the realized transport. Imported declarations retain only explicit
+	/// assertions; inferred attributes require actual local body demand.
+	/// </summary>
+	internal bool TryGetNoAlias(FunctionSymbol symbol, AbiSignaturePlan? nativeAbi, bool isDefinition, out IReadOnlyList<AbiNoAliasPlan> attributes)
+	{
+		attributes = [];
+		return _callables.TryGetValue(symbol, out var revision) && revision.TryGetNoAlias(nativeAbi, isDefinition, out attributes);
 	}
 
 	/// <summary>
@@ -76,7 +100,7 @@ internal sealed class PreparedCallableRevisions
 			|| _destructors.Any(pair => !context.Destructors.TryGetValue(pair.Key, out var symbol) || !pair.Value.MatchesCurrent(context, symbol)))
 			return false;
 
-		return _callables.All(callable => callable.MatchesCurrent(context));
+		return _callables.Values.All(callable => callable.MatchesCurrent(context));
 	}
 
 	/// <summary>
@@ -152,9 +176,12 @@ internal sealed class PreparedCallableRevisions
 		private readonly ImmutableArray<ParameterRevision> _parameters;
 		private readonly bool _captureAbi;
 		private readonly AbiSignaturePlan? _abi;
+		private readonly bool _localDefinition;
+		private readonly ImmutableArray<AbiNoAliasPlan> _definitionNoAlias;
+		private readonly ImmutableArray<AbiNoAliasPlan> _declarationNoAlias;
 		private readonly ImmutableArray<TypeLayoutService.StorageQueryKey> _storage;
 
-		internal CallableRevision(BindingContext context, FunctionSymbol symbol, bool captureAbi)
+		internal CallableRevision(BindingContext context, FunctionSymbol symbol, bool captureAbi, bool localDefinition)
 		{
 			_symbol = symbol;
 			_returnType = symbol.ReturnType;
@@ -162,7 +189,26 @@ internal sealed class PreparedCallableRevisions
 			_parameters = symbol.Parameters.Select(ParameterRevision.Capture).ToImmutableArray();
 			_captureAbi = captureAbi;
 			_abi = captureAbi ? CaptureAbi(context, symbol) : null;
+			_localDefinition = localDefinition;
 			_storage = captureAbi ? CaptureStorage(context, symbol) : [];
+			var nativeAbi = _abi?.Kind == AbiSignatureKind.Native ? _abi : null;
+			_definitionNoAlias = _abi is not null && localDefinition ? context.AbiPlans.GetDefinitionNoAlias(symbol, nativeAbi).ToImmutableArray() : [];
+			_declarationNoAlias = _abi is not null ? context.AbiPlans.GetDefinitionNoAlias(symbol, nativeAbi, false).ToImmutableArray() : [];
+		}
+
+		internal AbiSignaturePlan? Abi => _abi;
+
+		internal bool TryGetNoAlias(AbiSignaturePlan? nativeAbi, bool isDefinition, out IReadOnlyList<AbiNoAliasPlan> attributes)
+		{
+			attributes = [];
+			if (_abi is null || isDefinition && !_localDefinition)
+				return false;
+
+			if (_abi.Kind == AbiSignatureKind.Native ? nativeAbi is null || !_abi.IsCompatibleWith(nativeAbi) : nativeAbi is not null)
+				return false;
+
+			attributes = isDefinition ? _definitionNoAlias : _declarationNoAlias;
+			return true;
 		}
 
 		internal bool MatchesCurrent(BindingContext context)
@@ -240,13 +286,15 @@ public sealed partial class BindingContext
 		var identities = functions.Select(function => function.CallableIdentity).Concat(signatures.Select(signature => signature.CallableIdentity))
 			.OfType<TypeIdentity>().ToHashSet();
 		var symbols = _selectedCallableIdentities.Where(pair => identities.Contains(pair.Value)).Select(pair => pair.Key);
+		var definitionIdentities = functions.Select(function => function.CallableIdentity).OfType<TypeIdentity>().ToHashSet();
+		var definitions = _selectedCallableIdentities.Where(pair => definitionIdentities.Contains(pair.Value)).Select(pair => pair.Key);
 		var declarations = functions.Select(function => function.Source).Concat(signatures.Select(signature => signature.Declaration))
 			.Concat(GetPublishedFunctionDeclarations()).Concat(GetPublishedDestructorDeclarations())
 			.Distinct<SyntaxNode>(ReferenceEqualityComparer.Instance)
 			.ToImmutableDictionary(declaration => declaration, FindPreparedDeclarationCallable,
 				(IEqualityComparer<SyntaxNode>)ReferenceEqualityComparer.Instance);
 		var names = functions.Select(function => function.EmissionName).Concat(signatures.Select(signature => signature.EmissionName));
-		return new PreparedCallableRevisions(this, symbols, names, declarations);
+		return new PreparedCallableRevisions(this, symbols, definitions, names, declarations);
 	}
 
 	/// <summary>

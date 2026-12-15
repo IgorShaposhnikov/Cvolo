@@ -1,3 +1,4 @@
+using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -8,17 +9,33 @@ namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 /// LLVM-facing view of the authoritative semantic layout service. No physical fact
 /// can be recovered from a missing service or an unresolved representation.
 /// </summary>
-internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProvider)
+internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProvider, Func<PreparedExecutableCompilation?>? preparationProvider = null)
 {
 	private TypeLayoutService Service => layoutServiceProvider() ?? throw new InvalidOperationException("Aggregate emission requires a bound layout service.");
 
 	/// <summary>
 	/// Returns the physical plan only for a completed concrete struct.
 	/// </summary>
-	private StructLayoutPlan RequireStructPlan(StructTypeSymbol type)
+	public StructLayoutPlan RequireStructPlan(StructTypeSymbol type)
 	{
+		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedStructPlan(type, out var plan))
+			return plan;
+
 		RequireLayout(type);
 		return Service.GetStructPlan(type);
+	}
+
+	/// <summary>
+	/// Uses the prepared union representation when the current
+	/// represented demand includes it. The old source adapter still
+	/// handles unrepresented types until the final module cutover.
+	/// </summary>
+	public UnionLayoutPlan RequireUnionPlan(UnionTypeSymbol type)
+	{
+		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedUnionPlan(type, out var plan))
+			return plan;
+
+		return Service.GetUnionPlan(type);
 	}
 
 	/// <summary>
@@ -92,6 +109,9 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 
 	private TypeLayout RequireLayout(TypeSymbol type)
 	{
+		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedLayout(type, out var prepared))
+			return prepared;
+
 		if (!Service.TryGetLayout(type, out var layout))
 		{
 			throw new InvalidOperationException($"No concrete layout for '{type.Name}' is available for emission.");

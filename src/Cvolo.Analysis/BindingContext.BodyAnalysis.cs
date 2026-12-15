@@ -407,6 +407,7 @@ public sealed partial class BindingContext
 		};
 
 		TypeIdentity? callable = null;
+		HirBody? forwardingBody = null;
 		if (plan is StaticFunctionInitializer relocation)
 		{
 			if (declaration.Initializer is not { } expression || !ResolvedFunctionConversions.TryGetValue(expression, out var selected)
@@ -414,10 +415,15 @@ public sealed partial class BindingContext
 				return;
 
 			callable = GetSelectedCallableIdentity(selected);
+			if (symbol.Type is DelegateTypeSymbol delegateType)
+				forwardingBody = new ScalarHirBuilder(this, file.FilePath).BuildStaticForwardingThunk(expression, delegateType, selected);
 		}
 
 		var origin = new HirOrigin(file.FilePath, declaration.Initializer?.Span ?? declaration.Span);
-		var initializer = new HirGlobalInitializer(storage, origin, kind, plan, callable);
+		var initializer = new HirGlobalInitializer(storage, origin, kind, plan, callable)
+		{
+			ForwardingBody = forwardingBody
+		};
 		if (initializer.MatchesStorage(symbol.Type, Target.PointerBytes * 8))
 			symbol.BoundStaticInitializer = initializer;
 	}
@@ -1488,57 +1494,18 @@ public sealed partial class BindingContext
 	private static bool MatchesVerifiedBackingDispositions(ScalarHirBuilder.Publication publication, MirBody graph,
 		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
 	{
-		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
+		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision) || !MirBackingReceipts.Matches(graph, dispositions))
 			return false;
 
-		var visited = new HashSet<MirExitSite>();
-		foreach (var block in graph.Blocks)
+		foreach (var (site, owners) in dispositions)
 		{
-			if (block.Terminator is MirReturn returned)
-			{
-				var site = new MirExitSite(block.Id, null);
-				if (!dispositions.TryGetValue(site, out var owners)
-					|| !Matches(site, owners, returned.CleanupOperations, returned.TransferredBackings))
-					return false;
-			}
-
-			foreach (var edge in MirControlFlow.Successors(block.Terminator))
-			{
-				var site = new MirExitSite(block.Id, edge.Target);
-				if (!dispositions.TryGetValue(site, out var owners))
-				{
-					if (edge.CleanupOperations.Any(step => step.Step.Kind == MirDropStepKind.ReleaseBacking))
-						return false;
-
-					continue;
-				}
-
-				if (!Matches(site, owners, edge.CleanupOperations, []))
-					return false;
-			}
-		}
-
-		return visited.Count == dispositions.Count;
-
-		bool Matches(MirExitSite site, ImmutableArray<MirBackingDisposition> owners,
-			ImmutableArray<MirBoundCleanupStep> operations, ImmutableArray<MirPlaceId> transfers)
-		{
-			visited.Add(site);
 			var obligations = graph.ExitCleanup.GetValueOrDefault(site, []).Where(owner => owner.ReleasesBacking).ToArray();
 			var releases = owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).ToArray();
-			return MatchesAtomicBackingReceipts(obligations, releases)
-				&& owners.All(owner => owner.Kind is MirBackingDispositionKind.Release or MirBackingDispositionKind.Transfer
-					&& (owner.Kind != MirBackingDispositionKind.Transfer
-						|| !owner.ConditionalBacking && !owner.ConditionalValue && !owner.MayBeUnpublished)
-					&& publication.HeapOwners.ContainsKey(owner.Local)
-					&& graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal] is MirHeapReserve reservation
-					&& reservation.Local == owner.Local)
-				&& owners.Select(owner => owner.Local).Distinct().Count() == owners.Length
-				&& owners.Where(owner => owner.Kind == MirBackingDispositionKind.Transfer).Select(owner => owner.Reservation)
-					.ToHashSet().SetEquals(transfers)
-				&& owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).Select(owner => (MirPlaceId?)owner.Reservation)
-					.SequenceEqual(operations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Reservation));
+			if (!MatchesAtomicBackingReceipts(obligations, releases) || owners.Any(owner => !publication.HeapOwners.ContainsKey(owner.Local)))
+				return false;
 		}
+
+		return true;
 	}
 
 	/// <summary>

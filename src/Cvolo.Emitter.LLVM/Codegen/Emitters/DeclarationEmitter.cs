@@ -122,7 +122,7 @@ internal sealed class DeclarationEmitter(
 		{
 			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name) || BindingContext.GenericUnionTemplates.ContainsKey(unionType.Name))
 				continue;
-			var plan = BindingContext.LayoutService.GetUnionPlan(unionType);
+			var plan = codegen.AggregateLayout.RequireUnionPlan(unionType);
 			if (plan.Representation == UnionRepresentation.NullPointer)
 				continue;
 
@@ -177,7 +177,7 @@ internal sealed class DeclarationEmitter(
 				if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name) || BindingContext.GenericStructTemplates.ContainsKey(structType.Name))
 					continue;
 
-				var plan = BindingContext.LayoutService.GetStructPlan(structType);
+				var plan = codegen.AggregateLayout.RequireStructPlan(structType);
 				var llvmType = codegen.LlvmStructTypes[structType.Identity];
 				VerifySizeAndAlignment(targetData, structType.Name, llvmType, plan.Size, plan.Alignment);
 
@@ -196,7 +196,7 @@ internal sealed class DeclarationEmitter(
 				if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name) || BindingContext.GenericUnionTemplates.ContainsKey(unionType.Name))
 					continue;
 
-				var plan = BindingContext.LayoutService.GetUnionPlan(unionType);
+				var plan = codegen.AggregateLayout.RequireUnionPlan(unionType);
 				var llvmType = codegen.Types.Lower(unionType);
 				VerifySizeAndAlignment(targetData, unionType.Name, llvmType, plan.Size, plan.Alignment);
 				if (plan.TagOffset is { } tagOffset && targetData.OffsetOfElement(llvmType, 1) != checked((ulong)tagOffset))
@@ -417,7 +417,12 @@ internal sealed class DeclarationEmitter(
 				}
 			}
 
-			foreach (var attribute in BindingContext.AbiPlans.GetDefinitionNoAlias(symbol, nativePlan?.SemanticPlan, !isExternalDeclaration && declaration.HasBody))
+			var isDefinition = !isExternalDeclaration && declaration.HasBody;
+			var attributes = codegen.PreparedCompilation is { } preparation
+				&& preparation.TryGetPreparedNoAlias(symbol, nativePlan?.SemanticPlan, isDefinition, out var preparedAttributes)
+					? preparedAttributes
+					: BindingContext.AbiPlans.GetDefinitionNoAlias(symbol, nativePlan?.SemanticPlan, isDefinition);
+			foreach (var attribute in attributes)
 			{
 				NativeAbiAttributeEmitter.AddEnumFunctionAttribute(codegen.LLVMContext, llvmFunction, (LLVMAttributeIndex)attribute.Index, "noalias");
 			}

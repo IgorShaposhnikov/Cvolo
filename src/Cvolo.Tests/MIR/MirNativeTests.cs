@@ -1,4 +1,6 @@
+using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Semantics;
@@ -92,6 +94,47 @@ public sealed class MirNativeTests : CompilerTestBase
 		var invalid = call with { VariadicConversions = call.VariadicConversions.SetItem(0, AbiScalarConversion.None) };
 		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(call), invalid) };
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
+	/// <summary>
+	/// Native physical receipts retain the exact frozen ABI identity,
+	/// including the fixed portion of variadic calls and export transport.
+	/// A same-width replacement target cannot resolve that identity.
+	/// </summary>
+	[Theory]
+	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", "Calculate", false)]
+	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "PrintValues", true)]
+	[InlineData("ExposeExtern/ExposeBoolParams.cvl", "CheckFlag", false)]
+	public void NativePhysicalReceiptsPreserveExactTransport(string file, string function, bool variadic)
+	{
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input)).Body;
+		var contracts = new PreparedPhysicalContracts(context, [graph], []);
+		var demand = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirNativeInvoke>()).Select(call => call.Abi).ToHashSet();
+		if (graph.NativeExport is { } export)
+			demand.Add(export.Abi);
+
+		Assert.NotEmpty(demand);
+		Assert.Equal(demand.Count, contracts.NativeAbi.Count);
+		var otherTarget = TargetContext.Create(context.Target.Triple, context.Target.PointerBytes,
+			context.Target.DataLayout, context.Target.SupportsNativeAggregateAbi);
+		var service = new AbiPlanService(new TypeLayoutService(otherTarget));
+		var types = context.CapturePreparedPhysicalTypes();
+		foreach (var identity in demand)
+		{
+			var plan = Assert.IsType<AbiSignaturePlan>(contracts.NativeAbi[identity]);
+			Assert.Equal(identity, plan.Identity);
+			Assert.Equal(AbiSignatureKind.Native, plan.Kind);
+			Assert.Equal(variadic, plan.IsVariadic);
+			Assert.Same(context.Target, plan.Target);
+			Assert.Null(identity.ResolvePreparedPlan(service, type => types[type].SingleOrDefault()));
+			Assert.Null(identity.ResolvePreparedPlan(context.AbiPlans, _ => TypeSymbol.Null));
+		}
+
+		Assert.True(contracts.MatchesCurrent(context));
 	}
 
 	/// <summary>

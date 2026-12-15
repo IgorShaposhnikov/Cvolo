@@ -61,6 +61,39 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 			&& _returnType.Equals(returnType) && _parameters.SequenceEqual(parameters);
 	}
 
+	/// <summary>
+	/// Enumerates only the fixed logical storage demand of this frozen
+	/// transport. Variadic operands have their own selected conversions.
+	/// </summary>
+	internal IEnumerable<TypeIdentity> EnumerateTypes()
+	{
+		yield return _returnType;
+		foreach (var parameter in _parameters)
+		{
+			yield return parameter;
+		}
+	}
+
+	/// <summary>
+	/// Obtains physical transport from the authoritative ABI service
+	/// using the frozen semantic identities. Equal pointer widths or
+	/// parameter counts cannot substitute another target or contract.
+	/// </summary>
+	internal AbiSignaturePlan? ResolvePreparedPlan(AbiPlanService service, Func<TypeIdentity, TypeSymbol?> findType)
+	{
+		var result = findType(_returnType);
+		var parameters = _parameters.Select(findType).ToArray();
+		if (result is null || !result.Identity.Equals(_returnType)
+			|| parameters.Where((parameter, index) => parameter is null || !parameter.Identity.Equals(_parameters[index])).Any())
+			return null;
+
+		if (!service.TryGetSignature(result, parameters.OfType<TypeSymbol>().ToArray(), _kind, _callingConvention, _isVariadic, out var plan)
+			|| !Equals(plan.Identity))
+			return null;
+
+		return plan;
+	}
+
 	public bool Equals(AbiSignatureIdentity? other)
 	{
 		if (ReferenceEquals(this, other))

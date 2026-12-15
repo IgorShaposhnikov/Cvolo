@@ -1667,8 +1667,10 @@ internal sealed class ExpressionEmitter(
 			throw new InvalidOperationException($"Native function address target '{function.Name}' was not declared in the LLVM module.");
 
 		if (!codegen.NativeAbiFunctionPlans.TryGetValue(function.Name, out var declaration)
-			|| !BindingContext.AbiPlans.MatchesNativeCallable(declaration.SemanticPlan, function)
-			|| !BindingContext.AbiPlans.MatchesNativeCallback(function, delegateType.ReturnType, delegateType.Parameters.Select(parameter => parameter.Type).ToArray(), delegateType.CallingConvention))
+			|| !codegen.MatchesNativeCallable(declaration.SemanticPlan, function)
+			|| function.IsVariadic || !codegen.TryGetAbi(delegateType.ReturnType, delegateType.Parameters.Select(parameter => parameter.Type).ToArray(),
+				Cvolo.Analysis.ABI.AbiSignatureKind.Native, delegateType.CallingConvention, false, out var callback)
+			|| !declaration.SemanticPlan.IsCompatibleWith(callback))
 		{
 			throw new InvalidOperationException($"Native function address target '{function.Name}' does not match the managed callback ABI.");
 		}

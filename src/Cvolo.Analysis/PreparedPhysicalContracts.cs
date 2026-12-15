@@ -1,0 +1,236 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.Layout;
+
+namespace Cvolo.Analysis;
+
+/// <summary>
+/// Physical demand of the represented module, not a final admission
+/// capability. Retains the authoritative layout query inputs and results
+/// for storage, and the existing ABI plans for generated safe thunks.
+/// Missing or ambiguous semantic types remain explicit obligations.
+/// </summary>
+internal sealed class PreparedPhysicalContracts
+{
+	internal PreparedPhysicalContracts(BindingContext context, ImmutableArray<MirBody> graphs, ImmutableArray<PreparedGlobalStorage> globals)
+	{
+		Target = context.Target;
+		var types = context.CapturePreparedPhysicalTypes();
+		var demand = new HashSet<TypeIdentity>();
+		foreach (var graph in graphs)
+		{
+			demand.UnionWith(graph.StorageShapes.Keys);
+			demand.UnionWith(graph.Locals.Select(local => local.Type));
+			demand.UnionWith(graph.GlobalStorage.Values.Select(global => global.Type));
+			demand.Add(graph.Signature.ReturnType);
+			demand.UnionWith(graph.Signature.Parameters.Select(parameter => parameter.Type));
+			foreach (var instruction in graph.Blocks.SelectMany(block => block.Instructions))
+			{
+				if (instruction is MirValueInstruction value)
+					demand.Add(value.Type);
+				else if (instruction is MirPlaceInstruction place)
+					demand.Add(place.Type);
+			}
+		}
+
+		var native = graphs.SelectMany(CaptureNativeDemand).ToHashSet();
+		foreach (var identity in native)
+		{
+			demand.UnionWith(identity.EnumerateTypes());
+		}
+
+		demand.UnionWith(globals.Select(global => global.Type.Identity));
+		demand.Remove(TypeSymbol.Void.Identity);
+		Storage = demand.ToImmutableDictionary(identity => identity,
+			identity => CaptureStorage(context, identity, FindType(types, identity)));
+		NativeAbi = native.ToImmutableDictionary(identity => identity, identity => CaptureNativeAbi(context, identity, types));
+		GeneratedAbi = graphs.Where(graph => graph.LambdaOrigin is not null || graph.ForwardingThunk is not null)
+			.ToImmutableDictionary(graph => graph, graph => CaptureThunkAbi(context, graph, types),
+				(IEqualityComparer<MirBody>)ReferenceEqualityComparer.Instance);
+	}
+
+	internal TargetContext Target { get; }
+	internal ImmutableDictionary<TypeIdentity, PreparedStorageReceipt> Storage { get; }
+	internal ImmutableDictionary<MirBody, AbiSignaturePlan?> GeneratedAbi { get; }
+	internal ImmutableDictionary<AbiSignatureIdentity, AbiSignaturePlan?> NativeAbi { get; }
+
+	/// <summary>
+	/// Absence is not concrete layout or ABI evidence. This inventory
+	/// is deliberately separate from structural graph coverage.
+	/// </summary>
+	internal bool HasUnavailableContracts => Storage.Values.Any(receipt => receipt.Layout is null)
+		|| GeneratedAbi.Values.Any(plan => plan is null) || NativeAbi.Values.Any(plan => plan is null);
+
+	/// <summary>
+	/// The legacy emitter still reads mutable symbols. Reject changed
+	/// storage query inputs or generated transport before it can do so.
+	/// A previously unavailable contract is not upgraded by this check.
+	/// </summary>
+	internal bool MatchesCurrent(BindingContext context)
+	{
+		if (!ReferenceEquals(Target, context.Target))
+			return false;
+
+		var types = context.CapturePreparedPhysicalTypes();
+		foreach (var (identity, receipt) in Storage)
+		{
+			var type = FindType(types, identity);
+			if (!ReferenceEquals(type, receipt.Symbol))
+				return false;
+
+			if (type is not null && receipt.Query != context.LayoutService.CaptureStorageQuery(type))
+				return false;
+		}
+
+		foreach (var (graph, expected) in GeneratedAbi)
+		{
+			var current = CaptureThunkAbi(context, graph, types);
+			if (expected is null ? current is not null : current is null || !expected.IsCompatibleWith(current))
+				return false;
+		}
+
+		foreach (var (identity, expected) in NativeAbi)
+		{
+			var current = CaptureNativeAbi(context, identity, types);
+			if (expected is null ? current is not null : current is null || !expected.IsCompatibleWith(current))
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Collects explicit native transport from the already selected MIR
+	/// operations, native export contract and delegate storage shapes.
+	/// The identity includes fixed arguments and variadic policy; actual
+	/// variadic promotions remain in the checked operation.
+	/// </summary>
+	private static IEnumerable<AbiSignatureIdentity> CaptureNativeDemand(MirBody graph)
+	{
+		if (graph.NativeExport is { } export)
+			yield return export.Abi;
+
+		foreach (var shape in graph.StorageShapes.Values.OfType<HirDelegateShape>())
+		{
+			if (shape.NativeAbi is { } abi)
+				yield return abi;
+		}
+
+		foreach (var instruction in graph.Blocks.SelectMany(block => block.Instructions))
+		{
+			var abi = instruction switch
+			{
+				MirNativeInvoke call => call.Abi,
+				MirNativeFunctionAddress address => address.Abi,
+				MirDelegateInvoke call => call.NativeAbi,
+				_ => null
+			};
+
+			if (abi is not null)
+				yield return abi;
+		}
+	}
+
+	private static AbiSignaturePlan? CaptureNativeAbi(BindingContext context, AbiSignatureIdentity identity, ILookup<TypeIdentity, TypeSymbol> types)
+	{
+		try
+		{
+			return identity.ResolvePreparedPlan(context.AbiPlans, type => FindType(types, type));
+		}
+		catch (LayoutPlanConflictException)
+		{
+			return null;
+		}
+	}
+
+	private static TypeSymbol? FindType(ILookup<TypeIdentity, TypeSymbol> types, TypeIdentity identity)
+	{
+		var candidates = types[identity].Take(2).ToArray();
+		return candidates.Length == 1 ? candidates[0] : null;
+	}
+
+	private static PreparedStorageReceipt CaptureStorage(BindingContext context, TypeIdentity identity, TypeSymbol? type)
+	{
+		if (type is null)
+			return new PreparedStorageReceipt(identity, null, null, null, null, null);
+
+		var query = context.LayoutService.CaptureStorageQuery(type);
+		try
+		{
+			if (!context.LayoutService.TryGetLayout(type, out var layout))
+				return new PreparedStorageReceipt(identity, type, query, null, null, null);
+
+			var structure = type is StructTypeSymbol structType ? context.LayoutService.GetStructPlan(structType) : null;
+			var union = type is UnionTypeSymbol unionType ? context.LayoutService.GetUnionPlan(unionType) : null;
+			return new PreparedStorageReceipt(identity, type, query, layout, structure, union);
+		}
+		catch (LayoutPlanConflictException)
+		{
+			// Never substitute a consumer layout for a conflicting
+			// producer contract. Final admission must reject this gap.
+			return new PreparedStorageReceipt(identity, type, query, null, null, null);
+		}
+	}
+
+	/// <summary>
+	/// A generated body uses the safe thunk ABI, including its hidden
+	/// context parameter. Its logical visible parameters are unchanged.
+	/// </summary>
+	private static AbiSignaturePlan? CaptureThunkAbi(BindingContext context, MirBody graph, ILookup<TypeIdentity, TypeSymbol> types)
+	{
+		var result = FindType(types, graph.Signature.ReturnType);
+		var parameters = graph.Signature.Parameters.Select(parameter => FindType(types, parameter.Type)).ToArray();
+		if (result is null || parameters.Any(parameter => parameter is null))
+			return null;
+
+		try
+		{
+			if (!context.AbiPlans.TryGetSignature(result, parameters.OfType<TypeSymbol>().ToArray(),
+				AbiSignatureKind.SafeDelegateThunk, null, false, out var plan)
+				|| !Equals(plan.Return.OwnershipState, graph.Signature.ReturnArrayState)
+				|| plan.Parameters.Where((parameter, index) => !Equals(parameter.OwnershipState, graph.Signature.Parameters[index].ArrayState)).Any())
+				return null;
+
+			return plan;
+		}
+		catch (LayoutPlanConflictException)
+		{
+			return null;
+		}
+	}
+}
+
+/// <summary>
+/// Exact selected semantic storage identity and frozen physical facts.
+/// The query key includes shape, layout policy and imported plan input,
+/// rather than only the resulting size and alignment.
+/// </summary>
+internal sealed record PreparedStorageReceipt(TypeIdentity Identity, TypeSymbol? Symbol, TypeLayoutService.StorageQueryKey? Query,
+	TypeLayout? Layout, StructLayoutPlan? Structure, UnionLayoutPlan? Union);
+
+public sealed partial class BindingContext
+{
+	/// <summary>
+	/// Indexes existing canonical type registrations by semantic identity
+	/// without resolving a source name or materializing a new type.
+	/// Distinct registrations for the same identity remain ambiguous.
+	/// </summary>
+	internal ILookup<TypeIdentity, TypeSymbol> CapturePreparedPhysicalTypes()
+	{
+		TypeSymbol[] primitives =
+		[
+			TypeSymbol.Void, TypeSymbol.Int, TypeSymbol.UInt, TypeSymbol.Long, TypeSymbol.ULong,
+			TypeSymbol.Short, TypeSymbol.UShort, TypeSymbol.Byte, TypeSymbol.SByte, TypeSymbol.NInt,
+			TypeSymbol.NUInt, TypeSymbol.Float, TypeSymbol.Double, TypeSymbol.Bool, TypeSymbol.String, TypeSymbol.Char
+		];
+		return primitives.Concat(StructTypes.Values).Concat(UnionTypes.Values).Concat(EnumTypes.Values)
+			.Concat(DelegateTypes.Values).Concat(_constructedTypes.Values).Concat(_compoundSymbols.Values)
+			.Concat(GlobalVariables.Select(entry => entry.Symbol.Type)).Concat(VariableSymbols.Values.Select(symbol => symbol.Type))
+			.Distinct<TypeSymbol>(ReferenceEqualityComparer.Instance).ToLookup(type => type.Identity);
+	}
+}

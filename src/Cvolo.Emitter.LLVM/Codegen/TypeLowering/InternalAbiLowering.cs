@@ -13,10 +13,23 @@ internal static class InternalAbiLowering
 {
 	public static LLVMTypeRef Build(CodegenContext codegen, TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, bool isThunk = false)
 	{
-		var binding = codegen.BindingContext ?? throw new InvalidOperationException("Internal ABI emission requires semantic binding.");
 		var kind = isThunk ? AbiSignatureKind.SafeDelegateThunk : AbiSignatureKind.Internal;
-		if (!binding.AbiPlans.TryGetSignature(returnType, parameters, kind, null, false, out var plan))
+		if (!codegen.TryGetAbi(returnType, parameters, kind, null, false, out var plan))
 			throw new InvalidOperationException("Internal signature requires concrete semantic types.");
+
+		return Build(codegen, plan);
+	}
+
+	/// <summary>
+	/// Realizes an already selected internal transport plan. Generated
+	/// static forwarders can consume their managed ABI receipt directly.
+	/// The physical storage checks remain independent of that receipt.
+	/// </summary>
+	public static LLVMTypeRef Build(CodegenContext codegen, AbiSignaturePlan plan)
+	{
+		if (!ReferenceEquals(codegen.BindingContext?.Target, plan.Target)
+			|| plan.Kind is not (AbiSignatureKind.Internal or AbiSignatureKind.SafeDelegateThunk))
+			throw new InvalidOperationException("Internal ABI receipt does not match the emission target or transport kind.");
 
 		var physicalParameters = new List<LLVMTypeRef>();
 		if (plan.HasHiddenContext)

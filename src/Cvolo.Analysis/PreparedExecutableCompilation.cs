@@ -1,4 +1,8 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Core.Diagnostics;
@@ -21,6 +25,7 @@ public sealed class PreparedExecutableCompilation
 	private readonly ImmutableArray<CompilationContext> _unitContexts;
 	private readonly ImmutableHashSet<string>? _definedGlobalNames;
 	private readonly PreparedCallableRevisions _callableRevisions;
+	private readonly ILookup<(TypeIdentity Return, AbiSignatureKind Kind), AbiSignaturePlan> _abiPlans;
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
@@ -37,7 +42,12 @@ public sealed class PreparedExecutableCompilation
 		Dependencies = dependencies;
 		Coverage = coverage;
 		Target = context.Target;
+		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals);
 		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
+		_abiPlans = _callableRevisions.EnumerateAbiPlans()
+			.Concat(PhysicalContracts.NativeAbi.Values.OfType<AbiSignaturePlan>())
+			.Concat(PhysicalContracts.GeneratedAbi.Values.OfType<AbiSignaturePlan>())
+			.ToLookup(plan => (plan.Return.SemanticType.Identity, plan.Kind));
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
 		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
@@ -96,6 +106,120 @@ public sealed class PreparedExecutableCompilation
 	internal PreparedModuleCoverage Coverage { get; }
 
 	/// <summary>
+	/// Target-bound storage and generated callable transport receipts.
+	/// Availability is tracked separately from strict graph inspection.
+	/// </summary>
+	internal PreparedPhysicalContracts PhysicalContracts { get; }
+
+	/// <summary>
+	/// Reads a captured concrete layout for the exact semantic symbol.
+	/// Intended for physical consumers after ValidateForEmission.
+	/// An absent receipt remains unavailable; it is not a verified fact.
+	/// </summary>
+	public bool TryGetPreparedLayout(TypeSymbol type, out TypeLayout layout)
+	{
+		layout = default;
+		if (!PhysicalContracts.Storage.TryGetValue(type.Identity, out var receipt)
+			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Layout is not { } concrete)
+			return false;
+
+		layout = concrete;
+		return true;
+	}
+
+	/// <summary>
+	/// Reads the original authoritative struct plan without recomputing
+	/// physical field order at the backend boundary.
+	/// </summary>
+	public bool TryGetPreparedStructPlan(StructTypeSymbol type, out StructLayoutPlan plan)
+	{
+		plan = null!;
+		if (!PhysicalContracts.Storage.TryGetValue(type.Identity, out var receipt)
+			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Structure is not { } concrete)
+			return false;
+
+		plan = concrete;
+		return true;
+	}
+
+	/// <summary>
+	/// Reads the original union representation, including the selected
+	/// alignment carrier and tag placement.
+	/// </summary>
+	public bool TryGetPreparedUnionPlan(UnionTypeSymbol type, out UnionLayoutPlan plan)
+	{
+		plan = null!;
+		if (!PhysicalContracts.Storage.TryGetValue(type.Identity, out var receipt)
+			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Union is not { } concrete)
+			return false;
+
+		plan = concrete;
+		return true;
+	}
+
+	/// <summary>
+	/// Reads a previously captured physical transport for exact semantic
+	/// types, target, ABI family, convention and variadic policy. Sharing
+	/// a transport never establishes callable or generated-body identity.
+	/// Call only after ValidateForEmission.
+	/// </summary>
+	public bool TryGetPreparedAbi(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind,
+		string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
+	{
+		plan = null!;
+		var convention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
+		foreach (var candidate in _abiPlans[(returnType.Identity, kind)])
+		{
+			if (!ReferenceEquals(candidate.Target, Target) || !ReferenceEquals(candidate.Return.SemanticType, returnType)
+				|| !string.Equals(candidate.CallingConvention, convention, StringComparison.Ordinal) || candidate.IsVariadic != isVariadic
+				|| !Enumerable.SequenceEqual<TypeSymbol>(candidate.Parameters.Select(parameter => parameter.SemanticType), parameters, ReferenceEqualityComparer.Instance))
+				continue;
+
+			if (plan is not null && !plan.IsCompatibleWith(candidate))
+				throw new InvalidOperationException("Conflicting prepared ABI transport plans.");
+
+			plan ??= candidate;
+		}
+
+		return plan is not null;
+	}
+
+	/// <summary>
+	/// Reads frozen alias attributes for the exact scheduled symbol and
+	/// definition/declaration demand, independently of shared ABI shape.
+	/// This preserves existing explicit and inferred evidence boundaries.
+	/// Call only after ValidateForEmission.
+	/// </summary>
+	public bool TryGetPreparedNoAlias(FunctionSymbol symbol, AbiSignaturePlan? nativeAbi, bool isDefinition, out IReadOnlyList<AbiNoAliasPlan> attributes)
+	{
+		return _callableRevisions.TryGetNoAlias(symbol, nativeAbi, isDefinition, out attributes);
+	}
+
+	/// <summary>
+	/// Reads the generated ABI only for the exact defined global whose
+	/// frozen forwarding graph has a strict proof in this module.
+	/// Other global initializers cannot borrow that graph's transport.
+	/// </summary>
+	public bool TryGetStaticForwarderAbi(PreparedGlobalStorage global, out AbiSignaturePlan plan)
+	{
+		plan = null!;
+		if (!global.DefinesStorage || !Globals.Any(candidate => ReferenceEquals(candidate, global))
+			|| global.BoundInitializer is not { ForwardingBody: { } source } initializer)
+			return false;
+
+		var edges = Dependencies.StaticRelocations.Where(edge => edge.Kind == PreparedDependencyKind.StaticForwarder
+			&& ReferenceEquals(edge.StaticInitializer, initializer)).Take(2).ToArray();
+		if (edges.Length != 1 || edges[0].Resolution != PreparedDependencyResolution.LocalMir || edges[0].Body is not { } graph
+			|| !Coverage.Proofs.Any(proof => ReferenceEquals(proof.Graph, graph) && ReferenceEquals(proof.Source, source))
+			|| !PhysicalContracts.GeneratedAbi.TryGetValue(graph, out var selected) || selected is null
+			|| selected.Kind != AbiSignatureKind.SafeDelegateThunk)
+			return false;
+
+		plan = selected;
+		return true;
+	}
+
+	/// <summary>
 	/// The package definition filter is part of the prepared demand.
 	/// A null filter is distinct from an empty package definition set.
 	/// </summary>
@@ -133,7 +257,7 @@ public sealed class PreparedExecutableCompilation
 			|| Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any()
 			|| !Enumerable.SequenceEqual<SyntaxNode>(_generatedDeclarations, Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)
 			|| Bodies.Any(body => !body.MatchesCurrentPublication(Context)) || !Delegates.MatchesCurrent(Context)
-			|| !_callableRevisions.MatchesCurrent(Context))
+			|| !_callableRevisions.MatchesCurrent(Context) || !PhysicalContracts.MatchesCurrent(Context))
 			throw new InvalidOperationException("Prepared executable compilation no longer matches its binding context.");
 	}
 }

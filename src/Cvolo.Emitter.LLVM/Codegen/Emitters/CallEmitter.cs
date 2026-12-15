@@ -210,7 +210,7 @@ internal sealed class CallEmitter(
 			throw new InvalidOperationException($"Native call '{emitName}' has no declared ABI plan.");
 
 		if (nativePlan is not null && resolvedFunc is not null
-			&& !BindingContext.AbiPlans.MatchesNativeCallable(nativePlan.SemanticPlan, resolvedFunc)
+			&& !codegen.MatchesNativeCallable(nativePlan.SemanticPlan, resolvedFunc)
 			&& !BindingContext.AbiPlans.MatchesRuntimeAllocationCall(nativePlan.SemanticPlan, resolvedFunc))
 		{
 			throw new InvalidOperationException($"Bound native call '{emitName}' disagrees with the declared ABI signature.");
