@@ -32,7 +32,6 @@ $ownershipHeavy = @(
     "$ownership.Ownership_Violations_Are_Rejected"
 )
 $ownershipReplacement = @(
-    "$ownership.Ownership_Replacement_Cases_Compile"
     "$ownership.Ownership_Replacement_E2E_Output"
 )
 $ownershipMethods = $ownershipHeavy + $ownershipReplacement

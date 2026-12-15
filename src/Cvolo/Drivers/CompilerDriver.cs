@@ -40,6 +40,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 
 	public int Compile(string path, bool llvmOnly, bool isShared, bool emitIr, string optLevel, bool checkOnly = false, bool runAfterCompile = false, bool verbose = false, bool emitLowered = false, string? noWarn = null, bool suppressWarnings = false, bool legacyVisibility = false, bool strictOption = false, bool noTbaa = false, string? targetOs = null, bool checkedFfiBounds = false, string format = "text", string configuration = BuildOutputLayout.DefaultConfiguration, bool useProjectReferencePackages = false, bool freestanding = false, bool debug = false, bool requireVerifiedModule = false)
 	{
+		using var timings = CompilerPhaseTimings.Start();
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
 
 		// The driver itself is format-agnostic: it hands diagnostics to a
@@ -93,6 +94,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			return 1;
 		}
 
+		timings.Mark("load_project");
 		var project = universe.Project;
 		var packageArtifacts = universe.PackageArtifacts;
 
@@ -184,8 +186,11 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 
 			asts.Add(ast!);
 			binder.Context.FileContexts[ast!] = context;
-			CollectNativeLibraryUsages(ast!, context.FilePath, sourceNativeLibraryUsages);
+			if (verbose && !reporter.Exclusive)
+				CollectNativeLibraryUsages(ast!, context.FilePath, sourceNativeLibraryUsages);
 		}
+
+		timings.Mark("parse_sources");
 
 		// External package/artifact units contribute declarations to semantic analysis. They were
 		// classified by the shared universe loader exactly as binding expects.
@@ -240,12 +245,15 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			return 1;
 		}
 
+		timings.Mark("prepare_sources");
+
 		// 4. Semantic analysis passes (Name resolution, types, moves, borrows, and lifetimes validation)
 		binder.Context.LegacyVisibility = legacyVisibility;
 		binder.Context.StrictOption = effectiveStrictOption;
 		binder.Context.BaseSourcePaths.UnionWith(baseSourceSet);
 
 		binder.BindAndValidateImports(asts);
+		timings.Mark("binding");
 
 		if (binder.Diagnostics.HasErrors)
 		{
@@ -275,6 +283,8 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			reporter.ReportSynthetic(null, "error", ex.Message, path);
 			return 1;
 		}
+
+		timings.Mark("prepare_emission");
 
 		// Warnings never fail compilation; they are printed and the pipeline continues.
 		var warnings = binder.Diagnostics.Diagnostics
@@ -373,6 +383,8 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			}
 		}
 
+		timings.Mark("link_configuration");
+
 		// 5. Check mode stops after managed preparation and available final configuration validation.
 		if (checkOnly)
 		{
@@ -461,6 +473,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		}
 
 		File.WriteAllText(llPath, ir);
+		timings.Mark("llvm_emission");
 
 		if (emitIr)
 		{
@@ -532,6 +545,8 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			nativeTargetLabel,
 			packageBitcodeInputs,
 			new DebugLinkOptions(debug, targetLayout.ResolveTriple(targetOs), targetOs));
+
+		timings.Mark("linking");
 
 		if (linkResult != 0)
 		{

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using Cvolo.Analysis;
 using Cvolo.Core.AST.Base;
@@ -187,11 +188,35 @@ public sealed class CompilerHarness
 		foreach (var argument in extraArgs)
 			psi.ArgumentList.Add(argument);
 
+		var operation = useCheck ? "check" : "build";
+		var timingsPath = PrepareCompilerTimings(psi);
+		var started = Stopwatch.GetTimestamp();
 		using var process = Process.Start(psi)
 			?? throw new InvalidOperationException($"Failed to start compiler '{compilerExecutable}'.");
-		var operation = useCheck ? "check" : "build";
 		var result = ReadProcessResult(process, $"Compiler {operation} for '{relativePath}'", ProcessTimeout);
+		if (timingsPath is not null)
+		{
+			var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds.ToString("F3", CultureInfo.InvariantCulture);
+			File.AppendAllText(timingsPath, $"process_total\t{elapsed}\n");
+		}
+
 		return new CompilerInvocationResult(result.ExitCode, result.StdOut, result.StdErr, fullSourcePath);
+	}
+
+	/// <summary>
+	/// Gives each compiler process its own timing file, even when test
+	/// collections run concurrently. The normal local harness is unchanged.
+	/// </summary>
+	private static string? PrepareCompilerTimings(ProcessStartInfo start)
+	{
+		var directory = Environment.GetEnvironmentVariable("CVOLO_TEST_TIMINGS_DIRECTORY");
+		if (string.IsNullOrWhiteSpace(directory))
+			return null;
+
+		Directory.CreateDirectory(directory);
+		var path = Path.Combine(directory, $"{Guid.NewGuid():N}.tsv");
+		start.Environment["CVOLO_COMPILER_TIMINGS_PATH"] = path;
+		return path;
 	}
 
 	/// <summary>

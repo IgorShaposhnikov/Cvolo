@@ -90,7 +90,7 @@ public sealed partial class ProjectBuildPlan
 
 		try
 		{
-			return JsonSerializer.Deserialize(File.ReadAllText(statePath), StateJsonContext.Default.ProjectState);
+			return JsonSerializer.Deserialize(File.ReadAllText(statePath), ProjectPlanJsonContext.Default.ProjectState);
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
 		{
@@ -104,7 +104,7 @@ public sealed partial class ProjectBuildPlan
 		var statePath = GetStatePath(projectDirectory, configuration);
 		Directory.CreateDirectory(Path.GetDirectoryName(statePath)!);
 		var state = new ProjectState(CurrentVersion, node.LocalFingerprint, node.Fingerprint, buildKey);
-		var json = JsonSerializer.Serialize(state, StateJsonContext.Default.ProjectState);
+		var json = JsonSerializer.Serialize(state, ProjectPlanJsonContext.Default.ProjectState);
 		var temporaryPath = statePath + ".tmp_" + Guid.NewGuid().ToString("N");
 		try
 		{
@@ -129,7 +129,7 @@ public sealed partial class ProjectBuildPlan
 	/// </summary>
 	[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 	[JsonSerializable(typeof(ProjectState))]
-	private partial class StateJsonContext : JsonSerializerContext
+	private partial class ProjectPlanJsonContext : JsonSerializerContext
 	{
 	}
 }

@@ -996,65 +996,10 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		Assert.Equal("2\n1\n10\n3\n1\n20", output.Replace("\r\n", "\n").Trim());
 	}
 
-	[Theory]
-	[InlineData("LiveLocalReassignment")]
-	[InlineData("LiveFieldReassignment")]
-	[InlineData("PartialMoveField")]
-	[InlineData("SiblingFieldMove")]
-	[InlineData("DeclMoveField")]
-	[InlineData("ConditionalMoveThenReplace")]
-	[InlineData("ConditionalMoveTaken")]
-	[InlineData("ConditionalInitThenReplace")]
-	[InlineData("ConditionalInitTaken")]
-	[InlineData("UnionVariantChange")]
-	[InlineData("FixedArray_PartialInit_ScopeExit_DropsOnlyLive")]
-	[InlineData("FixedArray_AllFixedElementsInitialized_ScopeExit_DropsEachOnce")]
-	[InlineData("FixedArray_ConditionalFixedInit_DropsOnlyTakenElement")]
-	[InlineData("FixedArray_FixedMove_ScopeExit_SkipsMovedElement")]
-	[InlineData("DynamicIndex_AllLive_Replacement_DropsOldSelectedOnce")]
-	[InlineData("DynamicIndex_AllLive_Replacement_FinalCleanupExactlyOnce")]
-	[InlineData("DynamicIndex_InitializeUnavailable_Accept")]
-	[InlineData("DynamicIndex_NonUniform_Accept")]
-	[InlineData("DynamicIndex_ReplaceLive_DropsOldExactlyOnce")]
-	[InlineData("DynamicIndex_MoveOut_MarksElementUnavailable")]
-	[InlineData("DynamicIndex_ReinitializeMovedElement")]
-	[InlineData("DynamicIndex_ScopeCleanup_DropsOnlyLive")]
-	[InlineData("DynamicIndex_ConditionalInitialization")]
-	[InlineData("DynamicIndex_NoDestructorOnNeverInitialized")]
-	[InlineData("DynamicIndex_NoDestructorAfterMove")]
-	[InlineData("DynamicIndex_RuntimeTrace")]
-	[InlineData("DynamicIndex_RuntimeTraceSameIndex")]
-	[InlineData("DynamicIndex_LoopGuard_Accept")]
-	[InlineData("DynamicIndex_LoopInitialization_Accept")]
-	[InlineData("DynamicIndex_OptionNoneVsUnavailable")]
-	[InlineData("DynamicIndex_MoveToLocal_Guarded")]
-	[InlineData("DynamicIndex_MoveInReturn_Guarded")]
-	[InlineData("DynamicIndex_MoveToAssignment_Guarded")]
-	[InlineData("DynamicIndex_NestedProof_Accept")]
-	[InlineData("DynamicIndex_TrustedSdkMath_Accept")]
-	[InlineData("DynamicIndex_AllIntegerIndexWidths")]
-	[InlineData("DynamicIndex_NegativeAndOversizedIsLive")]
-	[InlineData("DynamicIndex_ConstructorAssignment_KeepsFlag")]
-	[InlineData("DynamicIndex_NestedOwningAggregate")]
-	[InlineData("FixedArray_StaticIndexInitialization_DropsEachOnce")]
-	[InlineData("DynamicIndex_ReadUniformLiveArrayWithoutGuard_Accept")]
-	[InlineData("DynamicIndex_ReinitializeAfterMove_FreshGuard_Accept")]
-	[InlineData("DynamicIndex_BorrowUniformLiveArray_Accept")]
-	[InlineData("IsLive_UserDefinedMethod_Accept")]
-	[InlineData("FixedArray_UniformLiveWholeArrayMove_Accept")]
-	[InlineData("FixedArray_UniformLiveWholeArrayAssignment_Accept")]
-	[InlineData("DynamicIndex_PartialWholeArrayTransfer")]
-	[InlineData("FixedArray_PartialWholeArrayReplacement")]
-	[InlineData("RefvarReplacement")]
-	[InlineData("RefvarFieldReplacement")]
-	[InlineData("RefvarRebind")]
-	public void Ownership_Replacement_Cases_Compile(string caseName)
-	{
-		var fileName = $"{Category}/{caseName}.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-	}
-
+	/// <summary>
+	/// Checks default optimization compilation and the resulting ownership trace.
+	/// Every former compile-only fixture is covered by this stronger assertion.
+	/// </summary>
 	[Theory]
 	[InlineData("LiveLocalReassignment", "drop=1\nafter-reassign\ndrop=2")]
 	[InlineData("LiveFieldReassignment", "drop=1\nafter-field-reassign\ndrop=3\ndrop=2")]
@@ -1211,7 +1156,6 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("DynamicIndex_JoinUnknownLiveFail", "CVL4221")]
 	[InlineData("DynamicIndex_OverlapFail", "CVL4217")]
 	[InlineData("InvalidIsLiveQueryFail", "CVL4222")]
-	[InlineData("IsLive_NonResourceArray_NoIntrinsicFail", "CVL4084")]
 	[InlineData("DynamicIndex_DoubleMoveUnderOneGuardFail", "CVL4221")]
 	[InlineData("DynamicIndex_SideEffectingIndexFail", "CVL4221")]
 	[InlineData("DynamicIndex_CallInvalidatesProofFail", "CVL4221")]

@@ -212,6 +212,7 @@ jobs:
         env:
           COMPILER_SHARD: ${{ matrix.shard }}
           TEST_MODE: ${{ inputs.test_mode || 'full' }}
+          CVOLO_TEST_TIMINGS_DIRECTORY: ${{ github.workspace }}/TestResults/compiler/timings
         run: |
           $filter = & .github/scripts/Get-CompilerShardFilter.ps1 -Shard ([int]$env:COMPILER_SHARD) -Mode $env:TEST_MODE
           if ([string]::IsNullOrWhiteSpace($filter)) { throw "Empty compiler shard filter." }
@@ -223,6 +224,10 @@ jobs:
           if ($null -eq $counters -or [int]$counters.total -eq 0) { throw "No compiler tests executed in shard." }
           "Compiler shard $env:COMPILER_SHARD : $($counters.total) tests, $($counters.passed) passed, $($counters.failed) failed" >> $env:GITHUB_STEP_SUMMARY
           if ($testExitCode -ne 0) { exit $testExitCode }
+
+      - name: Report compiler phase timings
+        if: always() && matrix.shard > 0
+        run: python .github/scripts/report-compiler-timings.py "${{ github.workspace }}/TestResults/compiler/timings"
 
       - name: Report HIR coverage audit
         if: always() && matrix.shard == 4

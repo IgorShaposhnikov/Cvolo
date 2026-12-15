@@ -23,7 +23,7 @@ public static partial class IncrementalBuildState
 
 		try
 		{
-			var state = JsonSerializer.Deserialize(File.ReadAllText(statePath), StateJsonContext.Default.BuildState);
+			var state = JsonSerializer.Deserialize(File.ReadAllText(statePath), IncrementalStateJsonContext.Default.BuildState);
 			return state is not null
 				&& state.Version == CurrentVersion
 				&& string.Equals(state.Fingerprint, graph.Fingerprint, StringComparison.Ordinal)
@@ -47,7 +47,7 @@ public static partial class IncrementalBuildState
 			buildKey,
 			NormalizeOutputPath(graph.ProjectDirectory, outputPath));
 
-		var json = JsonSerializer.Serialize(state, StateJsonContext.Default.BuildState);
+		var json = JsonSerializer.Serialize(state, IncrementalStateJsonContext.Default.BuildState);
 		var temporaryPath = statePath + ".tmp_" + Guid.NewGuid().ToString("N");
 		try
 		{
@@ -82,7 +82,7 @@ public static partial class IncrementalBuildState
 	/// </summary>
 	[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 	[JsonSerializable(typeof(BuildState))]
-	private partial class StateJsonContext : JsonSerializerContext
+	private partial class IncrementalStateJsonContext : JsonSerializerContext
 	{
 	}
 }
