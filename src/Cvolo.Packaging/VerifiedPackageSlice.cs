@@ -71,7 +71,10 @@ internal static class VerifiedPackageSlice
 		string actual;
 		try
 		{
-			using var stream = File.OpenRead(path);
+			// An atomic rename on Windows can briefly retain a writer/delete
+			// handle. Readers share those rights while hashing the actual
+			// immutable publication; the fingerprint still rejects bad bytes.
+			using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 			actual = Convert.ToHexStringLower(SHA256.HashData(stream));
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

@@ -1238,6 +1238,16 @@ internal sealed class StatementValidator(
 
 		if (actualType != null && expectedType != null)
 		{
+			// An explicit reborrow of a reference binding selects the existing
+			// referent at a reference return boundary, not the descriptor slot.
+			// Dropping mutability is permitted; acquiring it is not.
+			if (ret.Expression is BorrowExpressionSyntax borrow && expectedType is PointerTypeSymbol expectedReference
+				&& actualType is PointerTypeSymbol { ReferencedType: PointerTypeSymbol sourceReference }
+				&& expectedReference.ReferencedType.Equals(sourceReference.ReferencedType)
+				&& expectedReference.IsMutable == borrow.IsMutable
+				&& (!expectedReference.IsMutable || sourceReference.IsMutable))
+				actualType = expectedType;
+
 			var originalActualType = actualType;
 			// Implicit Dereference: If expected is value but actual returned is a pointer, unwrap it
 			if (actualType is PointerTypeSymbol ptr && expectedType is not PointerTypeSymbol)

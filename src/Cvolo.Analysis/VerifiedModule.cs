@@ -130,11 +130,11 @@ public sealed class VerifiedModule
 			throw new InvalidOperationException("Executable verification requires a supported target and validated import boundaries.");
 
 		if (preparation.Coverage.Gaps.Any(gap => gap.Kind is not (PreparedModuleGapKind.ExternalBoundary or PreparedModuleGapKind.IndirectBoundary or PreparedModuleGapKind.ExternalStorage)))
-			throw new InvalidOperationException("Executable verification has unresolved local module obligations.");
+			throw new InvalidOperationException($"Executable verification has unresolved local module obligations: {string.Join(", ", preparation.Coverage.Gaps.Select(gap => gap.Kind).Distinct())}.");
 
 		if (!ReferenceEquals(preparation.PhysicalContracts.Target, preparation.Target) || preparation.PhysicalContracts.HasUnavailableContracts
 			|| preparation.PhysicalContracts.HasUnavailableDeclarationContracts || preparation.PhysicalContracts.HasUnavailableRuntimeContracts)
-			throw new InvalidOperationException("Executable verification has unavailable physical contracts.");
+			throw new InvalidOperationException($"Executable verification has unavailable physical contracts (body={preparation.PhysicalContracts.HasUnavailableContracts}, declarations={preparation.PhysicalContracts.HasUnavailableDeclarationContracts}, runtime={preparation.PhysicalContracts.HasUnavailableRuntimeContracts}).");
 
 		if (preparation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport && !SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out _)))
 			throw new InvalidOperationException("Executable verification cannot yet authorize external storage.");

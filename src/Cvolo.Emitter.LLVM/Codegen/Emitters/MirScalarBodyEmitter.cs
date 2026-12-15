@@ -180,7 +180,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 		var nativeBody = selected.Abi.Kind == AbiSignatureKind.Native ? codegen.NativeAbiFunctionPlans[selected.Name] : null;
 		LLVMValueRef? nativeReturnSlot = nativeBody?.Return.Kind == NativeAbiValuePassKind.DirectIntegerAggregate
-			? Builder.BuildAlloca(Lower(graph.Signature.ReturnType), "mir_native_body_return") : null;
+			? Builder.BuildAlloca(Lower(graph.Signature.ReturnType), "mir_native_body_return") : (LLVMValueRef?)null;
 		foreach (var local in graph.Locals)
 		{
 			var type = Lower(local.Type);
@@ -848,7 +848,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					break;
 
 				case MirReturn returned:
-					LLVMValueRef? returnValue = returned.Value is { } result ? Value(result) : null;
+					LLVMValueRef? returnValue = returned.Value is { } result ? Value(result) : (LLVMValueRef?)null;
 					if (returned.Value is { } ownerResult && selected.Abi.Return.OwnershipState is { } returnState)
 						returnValue = InternalAbiLowering.PackArrayOwner(Builder, returnState, Value(ownerResult), TransferredState(ownerResult));
 
@@ -1685,8 +1685,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirSliceView view => EmitSliceView(view),
 				MirSliceLength length => Builder.BuildExtractValue(Value(length.Slice), 1, "mir_slice_length"),
 				MirStructValue structure => EmitStruct(structure),
-				MirTaggedValue tagged => FormTagged(tagged.Type, TagConstant(tagged.VariantOrdinal), tagged.Payload is { } payload ? Value(payload) : null),
-				MirResultValue result => FormTagged(result.Type, TagConstant(result.VariantOrdinal), result.Payload is { } payload ? Value(payload) : null),
+				MirTaggedValue tagged => FormTagged(tagged.Type, TagConstant(tagged.VariantOrdinal), tagged.Payload is { } payload ? Value(payload) : (LLVMValueRef?)null),
+				MirResultValue result => FormTagged(result.Type, TagConstant(result.VariantOrdinal), result.Payload is { } payload ? Value(payload) : (LLVMValueRef?)null),
 				MirResultPayload result => ReadPayload(result.Result, result.Type),
 				MirOptionPayload option => ReadPayload(option.Option, option.Type),
 				MirVariantTest test => TestVariant(test.Operand, test.VariantOrdinal),
@@ -1722,7 +1722,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirNativeFunctionAddress address => codegen.Globals[plan.NativeTargets[address.Target.Callable].Name],
 				MirDelegateInvoke call => EmitDelegateCall(call),
 				MirIteratorInvoke iterator => EmitIterator(iterator),
-				MirInvoke call => EmitInternalCall(call.Selection.Signature.Callable, call.Receiver is { } receiver ? places[receiver] : null, call.Arguments),
+				MirInvoke call => EmitInternalCall(call.Selection.Signature.Callable, call.Receiver is { } receiver ? places[receiver] : (LLVMValueRef?)null, call.Arguments),
 				_ => throw new InvalidOperationException("Unsupported scalar MIR value escaped module admission.")
 			};
 		}
@@ -2021,7 +2021,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			if (receiverParameters is < 0 or > 1 || receiverParameters == 1 && receiver is null
 				|| receiverParameters == 0 && receiver is not null && !target.Abi.HasSRet
 				|| target.Abi.PhysicalParameterCount != operands.Length + (receiver is null ? 0 : 1))
-				throw new InvalidOperationException("Verified internal call arguments do not match the prepared ABI.");
+				throw new InvalidOperationException($"Verified internal call to '{target.Name}' does not match the prepared ABI: {operands.Length} operands, receiver={receiver.HasValue}, {target.Abi.Parameters.Count} logical and {target.Abi.PhysicalParameterCount} physical parameters.");
 
 			var arguments = new List<LLVMValueRef>();
 			if (receiver is { } address)

@@ -428,18 +428,25 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public void ValidateForEmission()
 	{
-		if (Context.Diagnostics.HasErrors || !ReferenceEquals(Target, Context.Target)
-			|| !Enumerable.SequenceEqual<NativeLibraryInfo>(NativeLibraries, Context.NativeLibraries.Values)
-			|| Units.Where((unit, index) => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(unit), _unitContexts[index])).Any()
-			|| !_externalUnits.SetEquals(Context.ExternalPackageUnits) || !_imports.MatchesCurrent(Context) || !SourceSnapshot.MatchesCurrent(Context)
-			|| _sourceOrigins.Any(pair => pair.Key.Origin != pair.Value)
-			|| _sdkContexts.Any(pair => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(pair.Key), pair.Value))
-			|| Globals.Length != Context.GlobalVariables.Count
-			|| Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any()
-			|| !Enumerable.SequenceEqual<SyntaxNode>(_generatedDeclarations, Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)
-			|| Bodies.Any(body => !body.MatchesCurrentPublication(Context)) || !Delegates.MatchesCurrent(Context)
-			|| !_callableRevisions.MatchesCurrent(Context) || !PhysicalContracts.MatchesCurrent(Context)
-			|| _publicationDefaults.Any(pair => pair.Value != CapturePublicationDefault(Context, pair.Key)))
-			throw new InvalidOperationException("Prepared executable compilation no longer matches its binding context.");
+		RequireCurrent(!Context.Diagnostics.HasErrors && ReferenceEquals(Target, Context.Target), "target or diagnostics");
+		RequireCurrent(Enumerable.SequenceEqual<NativeLibraryInfo>(NativeLibraries, Context.NativeLibraries.Values), "native libraries");
+		RequireCurrent(!Units.Where((unit, index) => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(unit), _unitContexts[index])).Any(), "selected source units");
+		RequireCurrent(_externalUnits.SetEquals(Context.ExternalPackageUnits) && _imports.MatchesCurrent(Context), "import boundaries");
+		RequireCurrent(SourceSnapshot.MatchesCurrent(Context) && !_sourceOrigins.Any(pair => pair.Key.Origin != pair.Value)
+			&& !_sdkContexts.Any(pair => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(pair.Key), pair.Value)), "source registration and definition scope");
+		RequireCurrent(Globals.Length == Context.GlobalVariables.Count
+			&& !Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any(), "global storage");
+		RequireCurrent(Enumerable.SequenceEqual<SyntaxNode>(_generatedDeclarations, Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance), "generated declarations");
+		RequireCurrent(!Bodies.Any(body => !body.MatchesCurrentPublication(Context)), "body publications");
+		RequireCurrent(Delegates.MatchesCurrent(Context), "delegate selections");
+		RequireCurrent(_callableRevisions.MatchesCurrent(Context), "callable revisions");
+		RequireCurrent(PhysicalContracts.MatchesCurrent(Context), "physical type and ABI receipts");
+		RequireCurrent(!_publicationDefaults.Any(pair => pair.Value != CapturePublicationDefault(Context, pair.Key)), "publication defaults");
+
+		static void RequireCurrent(bool matches, string component)
+		{
+			if (!matches)
+				throw new InvalidOperationException($"Prepared executable compilation no longer matches its binding context ({component}).");
+		}
 	}
 }
