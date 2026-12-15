@@ -2017,13 +2017,20 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			}
 
 			var target = plan.ByCallable[callable];
+			var receiverParameters = target.Abi.Parameters.Count - operands.Length;
+			if (receiverParameters is < 0 or > 1 || receiverParameters == 1 && receiver is null
+				|| receiverParameters == 0 && receiver is not null && !target.Abi.HasSRet
+				|| target.Abi.PhysicalParameterCount != operands.Length + (receiver is null ? 0 : 1))
+				throw new InvalidOperationException("Verified internal call arguments do not match the prepared ABI.");
+
 			var arguments = new List<LLVMValueRef>();
 			if (receiver is { } address)
 				arguments.Add(address);
 
-			foreach (var operand in operands)
+			for (var index = 0; index < operands.Length; index++)
 			{
-				var parameter = target.Abi.Parameters[arguments.Count];
+				var operand = operands[index];
+				var parameter = target.Abi.Parameters[index + receiverParameters];
 				arguments.Add(parameter.OwnershipState is { } state
 					? InternalAbiLowering.PackArrayOwner(Builder, state, Value(operand), TransferredState(operand)) : Value(operand));
 			}

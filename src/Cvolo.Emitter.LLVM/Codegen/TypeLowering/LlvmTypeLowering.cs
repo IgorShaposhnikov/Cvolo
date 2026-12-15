@@ -23,6 +23,16 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 	Func<PreparedPhysicalContracts?>? verifiedPhysical = null)
 {
 	/// <summary>
+	/// Creates the compatibility lowering route without an attached verified
+	/// physical publication. Preserve the original two-argument constructor
+	/// for reflection clients and compiler tooling.
+	/// </summary>
+	internal LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTypeRef> llvmStructTypes, int nativePointerBits)
+		: this(llvmStructTypes, nativePointerBits, null)
+	{
+	}
+
+	/// <summary>
 	/// LLVM aggregate representations belonging to canonical semantic declarations.
 	/// The registry is shared with module-level code generation and populated before body emission.
 	/// </summary>
