@@ -27,7 +27,7 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 	/// physical publication. Preserve the original two-argument constructor
 	/// for reflection clients and compiler tooling.
 	/// </summary>
-	internal LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTypeRef> llvmStructTypes, int nativePointerBits)
+	public LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTypeRef> llvmStructTypes, int nativePointerBits)
 		: this(llvmStructTypes, nativePointerBits, null)
 	{
 	}

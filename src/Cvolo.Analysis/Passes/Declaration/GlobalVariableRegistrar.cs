@@ -196,7 +196,10 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 		// CVL1036 (§TBAA): a multi-word container exposed with module-wide (ABI) visibility
 		// invites unsynchronized 16-byte register tearing. Single-word public scalars and small
 		// (<9 byte) aggregates are fine; anything wider must live behind a Lock/Mutex wrapper.
-		if (!context.LegacyVisibility && globalDecl.Visibility == Visibility.Public && IsMultiWordContainer(type))
+		// A deferred SDK declaration is not a newly published definition in this
+		// module. Its producer owns the global synchronization validation.
+		if (!context.IsDeferredImplementation(context.CurrentUnit!)
+			&& !context.LegacyVisibility && globalDecl.Visibility == Visibility.Public && IsMultiWordContainer(type))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
 			context.Diagnostics.Report(currentFileContext, globalDecl.Span,

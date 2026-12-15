@@ -34,7 +34,7 @@ internal sealed class BuiltinValidator(BindingContext context)
 	public void Validate(IEnumerable<CompilationUnitSyntax> units)
 	{
 		var declared = new Dictionary<BuiltinId, SyntaxNode>();
-		var baseUnitSeen = false;
+		var builtinDomainSeen = false;
 		CompilationUnitSyntax? firstBaseUnit = null;
 
 		foreach (var unit in units)
@@ -43,11 +43,16 @@ internal sealed class BuiltinValidator(BindingContext context)
 
 			if (origin == SourceOrigin.BaseSdk)
 			{
-				baseUnitSeen = true;
 				firstBaseUnit ??= unit;
 			}
 
 			var members = unit.NamespaceDeclaration != null ? unit.NamespaceDeclaration.Members : unit.Members;
+			// A partial Base declaration subset (for example, Option/Result
+			// transport) is not the builtin manifest. Once a Base unit
+			// declares any builtin, its manifest must be complete.
+			if (origin == SourceOrigin.BaseSdk && members.Any(IsBuiltinDeclaration))
+				builtinDomainSeen = true;
+
 			foreach (var member in members)
 			{
 				switch (member)
@@ -77,7 +82,7 @@ internal sealed class BuiltinValidator(BindingContext context)
 			}
 		}
 
-		if (baseUnitSeen && firstBaseUnit is not null)
+		if (builtinDomainSeen && firstBaseUnit is not null)
 		{
 			var fileContext = context.FileContexts[firstBaseUnit];
 			foreach (var required in RequiredBuiltins)
@@ -91,6 +96,28 @@ internal sealed class BuiltinValidator(BindingContext context)
 				}
 			}
 		}
+	}
+
+	/// <summary>
+	/// A Base fragment that only declares ordinary templates must not
+	/// assert an incomplete builtin domain. Actual builtin declarations
+	/// still activate the entire required-manifest check.
+	/// </summary>
+	private static bool IsBuiltinDeclaration(SyntaxNode declaration)
+	{
+		return declaration switch
+		{
+			FunctionDeclarationSyntax function => function.IsBuiltin,
+			ConstructorDeclarationSyntax constructor => constructor.IsBuiltin,
+			DestructorDeclarationSyntax destructor => destructor.IsBuiltin,
+			StructDeclarationSyntax structure => structure.IsBuiltin,
+			UnionDeclarationSyntax union => union.IsBuiltin,
+			EnumDeclarationSyntax enumeration => enumeration.IsBuiltin,
+			ExtensionDeclarationSyntax extension => extension.Methods.Any(method => method.IsBuiltin)
+				|| extension.Constructors.Any(constructor => constructor.IsBuiltin)
+				|| extension.Destructors.Any(destructor => destructor.IsBuiltin),
+			_ => false
+		};
 	}
 
 	private SourceOrigin ResolveOrigin(CompilationUnitSyntax unit)

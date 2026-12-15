@@ -414,7 +414,7 @@ internal static class PackCompilation
 		}
 		catch (InvalidOperationException ex)
 		{
-			throw new PackageException("ANALYSIS", "Package executable preparation failed.", ex.Message);
+			throw new PackageException("ANALYSIS", $"Package executable preparation failed: {ex.Message}", ex.Message);
 		}
 
 		var targetLayout = new TargetLayout();
