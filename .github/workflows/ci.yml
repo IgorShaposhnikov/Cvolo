@@ -22,6 +22,8 @@ jobs:
   solution-build:
     name: Solution build
     runs-on: windows-latest
+    outputs:
+      sdk-version: ${{ steps.sdk.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,14 +33,45 @@ jobs:
         with:
           dotnet-version: 11.0.x
 
+      - name: Record SDK version
+        id: sdk
+        shell: pwsh
+        run: |
+          $version = dotnet --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-${{ runner.arch }}-nuget-${{ hashFiles('src/**/*.csproj', 'src/**/*.props', 'src/**/*.targets', 'src/Cvolo.slnx', '**/NuGet.Config', '**/nuget.config', '**/packages.lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-nuget-
+
       - name: Restore solution
         run: dotnet restore src/Cvolo.slnx --nologo
 
       - name: Build solution (Release)
         run: dotnet build src/Cvolo.slnx -c Release --no-restore --nologo
 
+      # Share only the current run's outputs, never cached binaries from another commit.
+      - name: Upload Release build
+        if: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/develop/0.0.21-architecture') && (github.event_name != 'workflow_dispatch' || !inputs.build_only) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: solution-release-${{ github.sha }}
+          path: |
+            src/*/bin/Release/**
+            artifacts/tooling/**
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   build-and-verify-tooling:
     name: Tooling boundary checks
+    needs: solution-build
     # Architecture pushes are build-only during the migration.
     # Pull requests, other branches and manual full runs keep all checks.
     if: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/develop/0.0.21-architecture') && (github.event_name != 'workflow_dispatch' || !inputs.build_only) }}
@@ -50,13 +83,25 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 11.0.x
+          dotnet-version: ${{ needs.solution-build.outputs.sdk-version }}
 
+      - name: Restore NuGet package cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-${{ runner.arch }}-nuget-${{ hashFiles('src/**/*.csproj', 'src/**/*.props', 'src/**/*.targets', 'src/Cvolo.slnx', '**/NuGet.Config', '**/nuget.config', '**/packages.lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-nuget-
+
+      - name: Download Release build
+        uses: actions/download-artifact@v4
+        with:
+          name: solution-release-${{ github.sha }}
+          path: ${{ github.workspace }}
+
+      # Recreate runner-local NuGet/MSBuild restore metadata, not build outputs.
       - name: Restore tooling boundary projects
         run: dotnet restore src/Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj --nologo
-
-      - name: Build tooling boundary projects (Release)
-        run: dotnet build src/Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj -c Release --no-restore --nologo
 
       - name: Run tooling tests (boundary, artifact, consumer)
         run: dotnet test src/Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj -c Release --no-build --nologo -- RunConfiguration.TestSessionTimeout=1800000
@@ -120,7 +165,21 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 11.0.x
+          dotnet-version: ${{ needs.solution-build.outputs.sdk-version }}
+
+      - name: Restore NuGet package cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-${{ runner.arch }}-nuget-${{ hashFiles('src/**/*.csproj', 'src/**/*.props', 'src/**/*.targets', 'src/Cvolo.slnx', '**/NuGet.Config', '**/nuget.config', '**/packages.lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-nuget-
+
+      - name: Download Release build
+        uses: actions/download-artifact@v4
+        with:
+          name: solution-release-${{ github.sha }}
+          path: ${{ github.workspace }}
 
       - name: Ensure clang toolkit on PATH
         shell: pwsh
@@ -132,11 +191,18 @@ jobs:
           }
           clang --version
 
-      - name: Restore solution
-        run: dotnet restore src/Cvolo.slnx --nologo
-
-      - name: Build solution (Release)
-        run: dotnet build src/Cvolo.slnx -c Release --no-restore --nologo
+      - name: Restore test project
+        shell: pwsh
+        env:
+          TEST_SUITE: ${{ matrix.suite }}
+        run: |
+          $project = if ($env:TEST_SUITE) {
+            "src/Cvolo.Tests.$env:TEST_SUITE/Cvolo.Tests.$env:TEST_SUITE.csproj"
+          } else {
+            "src/Cvolo.Tests/Cvolo.Tests.csproj"
+          }
+          dotnet restore $project --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Cvolo.Tests shard
         if: matrix.shard > 0
