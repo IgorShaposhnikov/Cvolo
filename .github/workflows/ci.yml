@@ -10,6 +10,13 @@ on:
         description: 'Run only the solution build'
         type: boolean
         default: false
+      test_mode:
+        description: 'Full regression matrix or focused architecture tests'
+        type: choice
+        options:
+          - full
+          - architecture
+        default: full
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -24,6 +31,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       sdk-version: ${{ steps.sdk.outputs.version }}
+      test-matrix: ${{ steps.matrix.outputs.value }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -55,15 +63,31 @@ jobs:
       - name: Build solution (Release)
         run: dotnet build src/Cvolo.slnx -c Release --no-restore --nologo
 
+      - name: Plan test matrix
+        id: matrix
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
+        shell: pwsh
+        env:
+          TEST_MODE: ${{ inputs.test_mode || 'full' }}
+        run: |
+          $jobs = @(1..13 | ForEach-Object { @{ shard = $_; name = "Compiler tests ($_/13)" } })
+          $suites = if ($env:TEST_MODE -eq "architecture") { @("Packaging") } else { @("Base", "Observability", "Std", "Packaging", "Packages") }
+          $jobs += @($suites | ForEach-Object { @{ suite = $_; name = "$_ tests" } })
+          $matrix = @{ include = $jobs } | ConvertTo-Json -Depth 4 -Compress
+          "value=$matrix" >> $env:GITHUB_OUTPUT
+
+      # Preserve every output path but upload identical file contents once.
+      - name: Pack Release build
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
+        run: python .github/scripts/ci-release-artifact.py pack "${{ runner.temp }}/cvolo-release" "${{ github.sha }}"
+
       # Share only the current run's outputs, never cached binaries from another commit.
       - name: Upload Release build
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
         uses: actions/upload-artifact@v4
         with:
           name: solution-release-${{ github.sha }}
-          path: |
-            src/*/bin/Release/**
-            artifacts/tooling/**
+          path: ${{ runner.temp }}/cvolo-release
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
@@ -72,7 +96,7 @@ jobs:
   build-and-verify-tooling:
     name: Tooling boundary checks
     needs: solution-build
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.build_only && inputs.test_mode != 'architecture') }}
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -95,7 +119,10 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: solution-release-${{ github.sha }}
-          path: ${{ github.workspace }}
+          path: ${{ runner.temp }}/cvolo-release
+
+      - name: Restore Release outputs
+        run: python .github/scripts/ci-release-artifact.py restore "${{ runner.temp }}/cvolo-release" "${{ github.sha }}"
 
       # Recreate runner-local NuGet/MSBuild restore metadata, not build outputs.
       - name: Restore tooling boundary projects
@@ -128,34 +155,7 @@ jobs:
     runs-on: windows-latest
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - shard: 1
-            name: Compiler tests (1/8)
-          - shard: 2
-            name: Compiler tests (2/8)
-          - shard: 3
-            name: Compiler tests (3/8)
-          - shard: 4
-            name: Compiler tests (4/8)
-          - shard: 5
-            name: Compiler tests (5/8)
-          - shard: 6
-            name: Compiler tests (6/8)
-          - shard: 7
-            name: Compiler tests (7/8)
-          - shard: 8
-            name: Compiler tests (8/8)
-          - suite: Base
-            name: Base tests
-          - suite: Observability
-            name: Observability tests
-          - suite: Std
-            name: Std tests
-          - suite: Packaging
-            name: Packaging tests
-          - suite: Packages
-            name: Packages tests
+      matrix: ${{ fromJSON(needs.solution-build.outputs.test-matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -177,7 +177,10 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: solution-release-${{ github.sha }}
-          path: ${{ github.workspace }}
+          path: ${{ runner.temp }}/cvolo-release
+
+      - name: Restore Release outputs
+        run: python .github/scripts/ci-release-artifact.py restore "${{ runner.temp }}/cvolo-release" "${{ github.sha }}"
 
       - name: Ensure clang toolkit on PATH
         shell: pwsh
@@ -208,29 +211,18 @@ jobs:
         shell: pwsh
         env:
           COMPILER_SHARD: ${{ matrix.shard }}
+          TEST_MODE: ${{ inputs.test_mode || 'full' }}
         run: |
-          $groups = Get-Content .github/compiler-shards.json -Raw | ConvertFrom-Json -AsHashtable
-          if ($groups.Count -ne 7 -or @(1..7 | Where-Object { -not $groups.Contains([string]$_) }).Count -ne 0) {
-            throw "Expected explicit compiler shard assignments 1 through 7."
-          }
-          $classes = @($groups.Values | ForEach-Object { $_ })
-          if ($classes.Count -ne @($classes | Sort-Object -Unique).Count) {
-            throw "Compiler shard class assignments overlap."
-          }
-          if ($env:COMPILER_SHARD -eq "8") {
-            # The complement includes every unassigned class, including future tests.
-            $filter = ($classes | ForEach-Object { "FullyQualifiedName!~$_." }) -join "&"
-          } else {
-            $filter = ($groups[$env:COMPILER_SHARD] | ForEach-Object { "FullyQualifiedName~$_." }) -join "|"
-          }
+          $filter = & .github/scripts/Get-CompilerShardFilter.ps1 -Shard ([int]$env:COMPILER_SHARD) -Mode $env:TEST_MODE
           if ([string]::IsNullOrWhiteSpace($filter)) { throw "Empty compiler shard filter." }
           $verbosity = if ($env:COMPILER_SHARD -eq "2") { "normal" } else { "minimal" }
           dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj -c Release --no-build --nologo --filter $filter --logger "console;verbosity=$verbosity" --logger "trx;LogFileName=compiler.trx" --results-directory "${{ github.workspace }}/TestResults/compiler" --blame-hang --blame-hang-timeout 5m --blame-hang-dump-type none -- RunConfiguration.TestSessionTimeout=1800000
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $testExitCode = $LASTEXITCODE
           [xml]$results = Get-Content "${{ github.workspace }}/TestResults/compiler/compiler.trx" -Raw
           $counters = $results.SelectSingleNode("//*[local-name()='Counters']")
           if ($null -eq $counters -or [int]$counters.total -eq 0) { throw "No compiler tests executed in shard." }
-          "Compiler shard $env:COMPILER_SHARD : $($counters.total) tests" >> $env:GITHUB_STEP_SUMMARY
+          "Compiler shard $env:COMPILER_SHARD : $($counters.total) tests, $($counters.passed) passed, $($counters.failed) failed" >> $env:GITHUB_STEP_SUMMARY
+          if ($testExitCode -ne 0) { exit $testExitCode }
 
       - name: Report HIR coverage audit
         if: always() && matrix.shard == 4

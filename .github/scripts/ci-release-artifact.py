@@ -1,0 +1,80 @@
+"""Transfer the exact Release output tree without repeated dependency bytes."""
+
+import argparse
+import hashlib
+import json
+import shutil
+from pathlib import Path, PurePosixPath
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            value.update(chunk)
+    return value.hexdigest()
+
+
+def pack(workspace, bundle, revision):
+    blobs = bundle / "blobs"
+    blobs.mkdir(parents=True, exist_ok=False)
+    files = {}
+    roots = sorted(workspace.glob("src/*/bin/Release"))
+    roots.append(workspace / "artifacts/tooling")
+    for root in roots:
+        for path in sorted(root.rglob("*")):
+            if not path.is_file():
+                continue
+            key = digest(path)
+            blob = blobs / key
+            if not blob.exists():
+                shutil.copyfile(path, blob)
+            files[path.relative_to(workspace).as_posix()] = key
+
+    if not files:
+        raise ValueError("No Release outputs found.")
+    (bundle / "manifest.json").write_text(
+        json.dumps({"revision": revision, "files": files}, sort_keys=True),
+        encoding="utf-8",
+    )
+    print(f"Packed {len(files)} files into {len(list(blobs.iterdir()))} unique blobs.")
+
+
+def restore(workspace, bundle, revision):
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    if manifest["revision"] != revision or not manifest["files"]:
+        raise ValueError("Release artifact does not match the requested revision.")
+
+    checked = set()
+    for name, key in manifest["files"].items():
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or ".." in relative.parts or "\\" in name or ":" in name:
+            raise ValueError(f"Invalid Release output path: {name}")
+        if len(key) != 64 or any(char not in "0123456789abcdef" for char in key):
+            raise ValueError(f"Invalid Release blob key: {key}")
+        blob = bundle / "blobs" / key
+        if key not in checked:
+            if digest(blob) != key:
+                raise ValueError(f"Corrupt Release blob: {key}")
+            checked.add(key)
+
+        destination = workspace.joinpath(*relative.parts)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        # Copies are independent: a test must not mutate another output via a hardlink.
+        shutil.copyfile(blob, destination)
+
+    print(f"Restored {len(manifest['files'])} files from {len(checked)} unique blobs.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation", choices=("pack", "restore"))
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("revision")
+    args = parser.parse_args()
+    action = pack if args.operation == "pack" else restore
+    action(Path.cwd(), args.bundle, args.revision)
+
+
+if __name__ == "__main__":
+    main()

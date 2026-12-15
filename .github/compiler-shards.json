@@ -6,7 +6,6 @@
     "Cvolo.Tests.MemoryTests",
     "Cvolo.Tests.NumericConversionTests",
     "Cvolo.Tests.OptionalChainingTests",
-    "Cvolo.Tests.OwnershipMovePathsTests",
     "Cvolo.Tests.ProvenanceTests",
     "Cvolo.Tests.UnsafeBodyEffectivenessTests"
   ],
@@ -102,5 +101,8 @@
     "Cvolo.Tests.StandardLibraryResolutionTests",
     "Cvolo.Tests.UnboundSandboxTests",
     "Cvolo.Tests.UnsafeCAbiFixtureTests"
+  ],
+  "11": [
+    "Cvolo.Tests.OwnershipMovePathsTests"
   ]
 }
