@@ -1,0 +1,86 @@
+/// <summary>
+/// Feature: Direct whole-live destructor children can be replaced by
+/// fresh scalar-field resources. The old owner is discharged before
+/// installation and the new owner is discharged at normal exit.
+/// </summary>
+using System;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct Parent
+{
+	int Id;
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		Console.WriteLine(Id);
+		First = Child { Id = 11 };
+		if (Id == 20)
+		{
+			return;
+		}
+
+		this.Second = Child { Id = 22 };
+		Console.WriteLine(99);
+	}
+}
+
+int Observe(int value)
+{
+	Console.WriteLine(value);
+	return value + 1;
+}
+
+struct OpaqueChild
+{
+	int Id;
+}
+
+extension OpaqueChild
+{
+	~OpaqueChild()
+	{
+		val observed = Observe(Id);
+	}
+}
+
+struct OpaqueParent
+{
+	OpaqueChild First;
+}
+
+extension OpaqueParent
+{
+	~OpaqueParent()
+	{
+		First = OpaqueChild { Id = 100 };
+	}
+}
+
+void Scope()
+{
+	Parent owner = Parent { Id = 10, First = Child { Id = 1 }, Second = Child { Id = 2 } };
+}
+
+int main()
+{
+	Scope();
+	Parent owner = Parent { Id = 20, First = Child { Id = 3 }, Second = Child { Id = 4 } };
+	return 0;
+}

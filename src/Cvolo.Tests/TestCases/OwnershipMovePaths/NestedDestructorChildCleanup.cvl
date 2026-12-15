@@ -1,0 +1,99 @@
+/// <summary>
+/// Feature: Nested nonempty user destructors obtain child authority
+/// independently of declaration order; opaque dependencies remain
+/// outside automatic child cleanup.
+/// </summary>
+using System;
+
+struct Leaf
+{
+	int Id;
+}
+
+struct Branch
+{
+	int Id;
+	Leaf First;
+	Leaf Second;
+}
+
+struct Root
+{
+	int Id;
+	Branch Nested;
+	Leaf Last;
+}
+
+extension Root
+{
+	~Root()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+extension Branch
+{
+	~Branch()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+extension Leaf
+{
+	~Leaf()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct OpaqueBranch
+{
+	int Id;
+	Leaf Value;
+}
+
+struct OpaqueRoot
+{
+	int Id;
+	OpaqueBranch Nested;
+}
+
+int Observe(int value)
+{
+	Console.WriteLine(value);
+	return value + 1;
+}
+
+extension OpaqueRoot
+{
+	~OpaqueRoot()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+extension OpaqueBranch
+{
+	~OpaqueBranch()
+	{
+		val observed = Observe(Id);
+	}
+}
+
+void Scope()
+{
+	Root owner = Root
+	{
+		Id = 100,
+		Nested = Branch { Id = 200, First = Leaf { Id = 1 }, Second = Leaf { Id = 2 } },
+		Last = Leaf { Id = 3 }
+	};
+}
+
+int main()
+{
+	Scope();
+	return 0;
+}

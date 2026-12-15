@@ -69,6 +69,7 @@ public sealed partial class BindingContext
 	private readonly Dictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
 	private readonly HashSet<FunctionSymbol> _checkedDestructorChildren = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<DestructorDeclarationSyntax, FunctionDeclarationSyntax> _pendingDestructorHir = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionSymbol, (DestructorDeclarationSyntax Declaration, HirBody Body, ImmutableArray<(int Ordinal, TypeIdentity Type)> Fields)>
 		_destructorChildPlans = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<OperatorDeclarationSyntax, FunctionSymbol> _declaredOperatorSymbols = new(ReferenceEqualityComparer.Instance);
@@ -182,42 +183,113 @@ public sealed partial class BindingContext
 		if (IsEmptyLocalDestructor(callable) && GetExecutableBody(wrapper.Body).Statements.Count == 0)
 			_checkedDestructorChildren.Add(callable);
 
-		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath);
-		if (builder.Build(wrapper, callable, isDestructor: true) is not { } publication)
-			return;
-
-		RegisterHirPublication(declaration, publication);
+		if (!TryPublishCheckedDestructorHir(declaration, wrapper, callable))
+			_pendingDestructorHir[declaration] = wrapper;
 	}
 
 	/// <summary>
-	/// Complete child authority after all source callees have been checked.
-	/// Declaration order must not affect the destructor's epilogue proof.
+	/// Reuses the checked wrapper and its semantic facts. A failed shape
+	/// capture publishes nothing and can be retried after child authority
+	/// becomes available.
+	/// </summary>
+	private bool TryPublishCheckedDestructorHir(DestructorDeclarationSyntax declaration, FunctionDeclarationSyntax wrapper, FunctionSymbol callable)
+	{
+		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath);
+		if (builder.Build(wrapper, callable, isDestructor: true) is not { } publication)
+			return false;
+
+		RegisterHirPublication(declaration, publication);
+		return true;
+	}
+
+	/// <summary>
+	/// Completes child authority after all source callees have been checked.
+	/// Newly proved child definitions may unblock enclosing receiver shapes.
+	/// Each iteration publishes previously unavailable evidence or stops;
+	/// the checked wrappers are never validated a second time.
 	/// Empty definitions outside the finite HIR seam retain their prior
 	/// source compatibility path.
 	/// </summary>
 	internal void CompleteDestructorChildAuthority()
 	{
-		if (Diagnostics.HasErrors)
-			return;
-
-		var pending = GetPublishedDestructorDeclarations().Where(declaration =>
-			FindDeclaredDestructor(declaration) is not null
-			&& GetHirBody(declaration) is { DestructorOwner: { } owner } body
-			&& body.StorageShapes.GetValueOrDefault(owner) is HirStructShape shape
-			&& shape.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, body.StorageShapes))).ToArray();
-		if (pending.Length == 0)
-			return;
-
-		var effects = MirCallEffects.Analyze(this);
-		foreach (var declaration in pending)
+		var previousUnit = CurrentUnit;
+		var previousNamespace = CurrentNamespace;
+		try
 		{
-			var symbol = FindDeclaredDestructor(declaration)!;
-			var body = GetHirBody(declaration)!;
-			if (effects.GetDestructorChildPlan(body) is not { } plan)
-				continue;
+			if (Diagnostics.HasErrors)
+				return;
 
-			_destructorChildPlans[symbol] = (declaration, body, plan);
-			_checkedDestructorChildren.Add(symbol);
+			bool changed;
+			do
+			{
+				foreach (var (declaration, wrapper) in _pendingDestructorHir.ToArray())
+				{
+					var callable = FindDeclaredDestructor(declaration)!;
+					CurrentUnit = callable.DeclaringUnit!;
+					CurrentNamespace = CurrentUnit.NamespaceDeclaration?.Name;
+					if (TryPublishCheckedDestructorHir(declaration, wrapper, callable))
+						_pendingDestructorHir.Remove(declaration);
+				}
+
+				var pending = GetPublishedDestructorDeclarations().Where(declaration =>
+					FindDeclaredDestructor(declaration) is { } symbol && !_destructorChildPlans.ContainsKey(symbol)
+					&& GetHirBody(declaration) is { DestructorOwner: { } owner } body
+					&& body.StorageShapes.GetValueOrDefault(owner) is HirStructShape shape
+					&& shape.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, body.StorageShapes))).ToArray();
+				if (pending.Length == 0)
+					break;
+
+				var effects = MirCallEffects.Analyze(this);
+				changed = false;
+				foreach (var declaration in pending)
+				{
+					var symbol = FindDeclaredDestructor(declaration)!;
+					var body = GetHirBody(declaration)!;
+					if (effects.GetDestructorChildPlan(body) is not { } plan)
+						continue;
+
+					_destructorChildPlans[symbol] = (declaration, body, plan);
+					_checkedDestructorChildren.Add(symbol);
+					PublishDestructorReplacements(declaration, body);
+					changed = true;
+				}
+			}
+			while (changed && _pendingDestructorHir.Count != 0);
+
+			// Do not expose a receiver replacement body as concrete HIR
+			// when its whole receiver preservation proof did not close.
+			foreach (var declaration in GetPublishedDestructorDeclarations().ToArray())
+			{
+				if (!_hirBodies[declaration].DestructorReplacements.IsEmpty
+					&& FindDeclaredDestructor(declaration) is { } callable && !_destructorChildPlans.ContainsKey(callable))
+					RemoveHirPublication(declaration);
+			}
+		}
+		finally
+		{
+			_pendingDestructorHir.Clear();
+			CurrentUnit = previousUnit;
+			CurrentNamespace = previousNamespace;
+		}
+	}
+
+	/// <summary>
+	/// Projects the exact verified transaction to the existing assignment
+	/// emission adapter. The checked syntax map contains no additional
+	/// ownership or effect claims.
+	/// </summary>
+	private void PublishDestructorReplacements(DestructorDeclarationSyntax declaration, HirBody body)
+	{
+		foreach (var (syntax, id) in _hirBodies[declaration].DestructorReplacements)
+		{
+			var replacement = (HirOwnedReplace)body.GetOperation(id);
+			var field = (HirFieldPlace)body.GetOperation(replacement.Place);
+			var shape = (HirStructShape)body.StorageShapes[field.Owner];
+			var selected = ResolvedOwnedInitializers[(StructInitializationExpressionSyntax)syntax.Right];
+			var path = new MovePath("this").Append(ProjectionStep.Field(shape.Fields[field.FieldOrdinal].Name));
+			ResolvedAssignments[syntax] = new ResolvedAssignmentOperation(syntax.Left, selected.Type, path, null,
+				replacement.PreviousState, replacement.Cleanup, ReplacementKind.Ordinary,
+				SourceOwnershipAction.Copy, null, MovePathRelation.None);
 		}
 	}
 

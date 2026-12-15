@@ -1,0 +1,2600 @@
+/// <summary>
+/// Feature: Concrete generic struct and tagged union cleanup roots
+/// cannot exceed the destructor nesting cap (CVL4037).
+/// </summary>
+/// <remarks>
+/// Each nominal layer contributes two levels (field and fixed array).
+/// Layer0 has depth 1024; either outer generic wrapper adds one.
+/// The other two generic applications have depth exactly 1024.
+/// </remarks>
+struct Leaf
+{
+    int Id;
+}
+
+extension Leaf
+{
+    ~Leaf()
+    {
+    }
+}
+
+struct Layer511
+{
+    Leaf[1] Item;
+}
+
+struct Layer510
+{
+    Layer511[1] Item;
+}
+
+struct Layer509
+{
+    Layer510[1] Item;
+}
+
+struct Layer508
+{
+    Layer509[1] Item;
+}
+
+struct Layer507
+{
+    Layer508[1] Item;
+}
+
+struct Layer506
+{
+    Layer507[1] Item;
+}
+
+struct Layer505
+{
+    Layer506[1] Item;
+}
+
+struct Layer504
+{
+    Layer505[1] Item;
+}
+
+struct Layer503
+{
+    Layer504[1] Item;
+}
+
+struct Layer502
+{
+    Layer503[1] Item;
+}
+
+struct Layer501
+{
+    Layer502[1] Item;
+}
+
+struct Layer500
+{
+    Layer501[1] Item;
+}
+
+struct Layer499
+{
+    Layer500[1] Item;
+}
+
+struct Layer498
+{
+    Layer499[1] Item;
+}
+
+struct Layer497
+{
+    Layer498[1] Item;
+}
+
+struct Layer496
+{
+    Layer497[1] Item;
+}
+
+struct Layer495
+{
+    Layer496[1] Item;
+}
+
+struct Layer494
+{
+    Layer495[1] Item;
+}
+
+struct Layer493
+{
+    Layer494[1] Item;
+}
+
+struct Layer492
+{
+    Layer493[1] Item;
+}
+
+struct Layer491
+{
+    Layer492[1] Item;
+}
+
+struct Layer490
+{
+    Layer491[1] Item;
+}
+
+struct Layer489
+{
+    Layer490[1] Item;
+}
+
+struct Layer488
+{
+    Layer489[1] Item;
+}
+
+struct Layer487
+{
+    Layer488[1] Item;
+}
+
+struct Layer486
+{
+    Layer487[1] Item;
+}
+
+struct Layer485
+{
+    Layer486[1] Item;
+}
+
+struct Layer484
+{
+    Layer485[1] Item;
+}
+
+struct Layer483
+{
+    Layer484[1] Item;
+}
+
+struct Layer482
+{
+    Layer483[1] Item;
+}
+
+struct Layer481
+{
+    Layer482[1] Item;
+}
+
+struct Layer480
+{
+    Layer481[1] Item;
+}
+
+struct Layer479
+{
+    Layer480[1] Item;
+}
+
+struct Layer478
+{
+    Layer479[1] Item;
+}
+
+struct Layer477
+{
+    Layer478[1] Item;
+}
+
+struct Layer476
+{
+    Layer477[1] Item;
+}
+
+struct Layer475
+{
+    Layer476[1] Item;
+}
+
+struct Layer474
+{
+    Layer475[1] Item;
+}
+
+struct Layer473
+{
+    Layer474[1] Item;
+}
+
+struct Layer472
+{
+    Layer473[1] Item;
+}
+
+struct Layer471
+{
+    Layer472[1] Item;
+}
+
+struct Layer470
+{
+    Layer471[1] Item;
+}
+
+struct Layer469
+{
+    Layer470[1] Item;
+}
+
+struct Layer468
+{
+    Layer469[1] Item;
+}
+
+struct Layer467
+{
+    Layer468[1] Item;
+}
+
+struct Layer466
+{
+    Layer467[1] Item;
+}
+
+struct Layer465
+{
+    Layer466[1] Item;
+}
+
+struct Layer464
+{
+    Layer465[1] Item;
+}
+
+struct Layer463
+{
+    Layer464[1] Item;
+}
+
+struct Layer462
+{
+    Layer463[1] Item;
+}
+
+struct Layer461
+{
+    Layer462[1] Item;
+}
+
+struct Layer460
+{
+    Layer461[1] Item;
+}
+
+struct Layer459
+{
+    Layer460[1] Item;
+}
+
+struct Layer458
+{
+    Layer459[1] Item;
+}
+
+struct Layer457
+{
+    Layer458[1] Item;
+}
+
+struct Layer456
+{
+    Layer457[1] Item;
+}
+
+struct Layer455
+{
+    Layer456[1] Item;
+}
+
+struct Layer454
+{
+    Layer455[1] Item;
+}
+
+struct Layer453
+{
+    Layer454[1] Item;
+}
+
+struct Layer452
+{
+    Layer453[1] Item;
+}
+
+struct Layer451
+{
+    Layer452[1] Item;
+}
+
+struct Layer450
+{
+    Layer451[1] Item;
+}
+
+struct Layer449
+{
+    Layer450[1] Item;
+}
+
+struct Layer448
+{
+    Layer449[1] Item;
+}
+
+struct Layer447
+{
+    Layer448[1] Item;
+}
+
+struct Layer446
+{
+    Layer447[1] Item;
+}
+
+struct Layer445
+{
+    Layer446[1] Item;
+}
+
+struct Layer444
+{
+    Layer445[1] Item;
+}
+
+struct Layer443
+{
+    Layer444[1] Item;
+}
+
+struct Layer442
+{
+    Layer443[1] Item;
+}
+
+struct Layer441
+{
+    Layer442[1] Item;
+}
+
+struct Layer440
+{
+    Layer441[1] Item;
+}
+
+struct Layer439
+{
+    Layer440[1] Item;
+}
+
+struct Layer438
+{
+    Layer439[1] Item;
+}
+
+struct Layer437
+{
+    Layer438[1] Item;
+}
+
+struct Layer436
+{
+    Layer437[1] Item;
+}
+
+struct Layer435
+{
+    Layer436[1] Item;
+}
+
+struct Layer434
+{
+    Layer435[1] Item;
+}
+
+struct Layer433
+{
+    Layer434[1] Item;
+}
+
+struct Layer432
+{
+    Layer433[1] Item;
+}
+
+struct Layer431
+{
+    Layer432[1] Item;
+}
+
+struct Layer430
+{
+    Layer431[1] Item;
+}
+
+struct Layer429
+{
+    Layer430[1] Item;
+}
+
+struct Layer428
+{
+    Layer429[1] Item;
+}
+
+struct Layer427
+{
+    Layer428[1] Item;
+}
+
+struct Layer426
+{
+    Layer427[1] Item;
+}
+
+struct Layer425
+{
+    Layer426[1] Item;
+}
+
+struct Layer424
+{
+    Layer425[1] Item;
+}
+
+struct Layer423
+{
+    Layer424[1] Item;
+}
+
+struct Layer422
+{
+    Layer423[1] Item;
+}
+
+struct Layer421
+{
+    Layer422[1] Item;
+}
+
+struct Layer420
+{
+    Layer421[1] Item;
+}
+
+struct Layer419
+{
+    Layer420[1] Item;
+}
+
+struct Layer418
+{
+    Layer419[1] Item;
+}
+
+struct Layer417
+{
+    Layer418[1] Item;
+}
+
+struct Layer416
+{
+    Layer417[1] Item;
+}
+
+struct Layer415
+{
+    Layer416[1] Item;
+}
+
+struct Layer414
+{
+    Layer415[1] Item;
+}
+
+struct Layer413
+{
+    Layer414[1] Item;
+}
+
+struct Layer412
+{
+    Layer413[1] Item;
+}
+
+struct Layer411
+{
+    Layer412[1] Item;
+}
+
+struct Layer410
+{
+    Layer411[1] Item;
+}
+
+struct Layer409
+{
+    Layer410[1] Item;
+}
+
+struct Layer408
+{
+    Layer409[1] Item;
+}
+
+struct Layer407
+{
+    Layer408[1] Item;
+}
+
+struct Layer406
+{
+    Layer407[1] Item;
+}
+
+struct Layer405
+{
+    Layer406[1] Item;
+}
+
+struct Layer404
+{
+    Layer405[1] Item;
+}
+
+struct Layer403
+{
+    Layer404[1] Item;
+}
+
+struct Layer402
+{
+    Layer403[1] Item;
+}
+
+struct Layer401
+{
+    Layer402[1] Item;
+}
+
+struct Layer400
+{
+    Layer401[1] Item;
+}
+
+struct Layer399
+{
+    Layer400[1] Item;
+}
+
+struct Layer398
+{
+    Layer399[1] Item;
+}
+
+struct Layer397
+{
+    Layer398[1] Item;
+}
+
+struct Layer396
+{
+    Layer397[1] Item;
+}
+
+struct Layer395
+{
+    Layer396[1] Item;
+}
+
+struct Layer394
+{
+    Layer395[1] Item;
+}
+
+struct Layer393
+{
+    Layer394[1] Item;
+}
+
+struct Layer392
+{
+    Layer393[1] Item;
+}
+
+struct Layer391
+{
+    Layer392[1] Item;
+}
+
+struct Layer390
+{
+    Layer391[1] Item;
+}
+
+struct Layer389
+{
+    Layer390[1] Item;
+}
+
+struct Layer388
+{
+    Layer389[1] Item;
+}
+
+struct Layer387
+{
+    Layer388[1] Item;
+}
+
+struct Layer386
+{
+    Layer387[1] Item;
+}
+
+struct Layer385
+{
+    Layer386[1] Item;
+}
+
+struct Layer384
+{
+    Layer385[1] Item;
+}
+
+struct Layer383
+{
+    Layer384[1] Item;
+}
+
+struct Layer382
+{
+    Layer383[1] Item;
+}
+
+struct Layer381
+{
+    Layer382[1] Item;
+}
+
+struct Layer380
+{
+    Layer381[1] Item;
+}
+
+struct Layer379
+{
+    Layer380[1] Item;
+}
+
+struct Layer378
+{
+    Layer379[1] Item;
+}
+
+struct Layer377
+{
+    Layer378[1] Item;
+}
+
+struct Layer376
+{
+    Layer377[1] Item;
+}
+
+struct Layer375
+{
+    Layer376[1] Item;
+}
+
+struct Layer374
+{
+    Layer375[1] Item;
+}
+
+struct Layer373
+{
+    Layer374[1] Item;
+}
+
+struct Layer372
+{
+    Layer373[1] Item;
+}
+
+struct Layer371
+{
+    Layer372[1] Item;
+}
+
+struct Layer370
+{
+    Layer371[1] Item;
+}
+
+struct Layer369
+{
+    Layer370[1] Item;
+}
+
+struct Layer368
+{
+    Layer369[1] Item;
+}
+
+struct Layer367
+{
+    Layer368[1] Item;
+}
+
+struct Layer366
+{
+    Layer367[1] Item;
+}
+
+struct Layer365
+{
+    Layer366[1] Item;
+}
+
+struct Layer364
+{
+    Layer365[1] Item;
+}
+
+struct Layer363
+{
+    Layer364[1] Item;
+}
+
+struct Layer362
+{
+    Layer363[1] Item;
+}
+
+struct Layer361
+{
+    Layer362[1] Item;
+}
+
+struct Layer360
+{
+    Layer361[1] Item;
+}
+
+struct Layer359
+{
+    Layer360[1] Item;
+}
+
+struct Layer358
+{
+    Layer359[1] Item;
+}
+
+struct Layer357
+{
+    Layer358[1] Item;
+}
+
+struct Layer356
+{
+    Layer357[1] Item;
+}
+
+struct Layer355
+{
+    Layer356[1] Item;
+}
+
+struct Layer354
+{
+    Layer355[1] Item;
+}
+
+struct Layer353
+{
+    Layer354[1] Item;
+}
+
+struct Layer352
+{
+    Layer353[1] Item;
+}
+
+struct Layer351
+{
+    Layer352[1] Item;
+}
+
+struct Layer350
+{
+    Layer351[1] Item;
+}
+
+struct Layer349
+{
+    Layer350[1] Item;
+}
+
+struct Layer348
+{
+    Layer349[1] Item;
+}
+
+struct Layer347
+{
+    Layer348[1] Item;
+}
+
+struct Layer346
+{
+    Layer347[1] Item;
+}
+
+struct Layer345
+{
+    Layer346[1] Item;
+}
+
+struct Layer344
+{
+    Layer345[1] Item;
+}
+
+struct Layer343
+{
+    Layer344[1] Item;
+}
+
+struct Layer342
+{
+    Layer343[1] Item;
+}
+
+struct Layer341
+{
+    Layer342[1] Item;
+}
+
+struct Layer340
+{
+    Layer341[1] Item;
+}
+
+struct Layer339
+{
+    Layer340[1] Item;
+}
+
+struct Layer338
+{
+    Layer339[1] Item;
+}
+
+struct Layer337
+{
+    Layer338[1] Item;
+}
+
+struct Layer336
+{
+    Layer337[1] Item;
+}
+
+struct Layer335
+{
+    Layer336[1] Item;
+}
+
+struct Layer334
+{
+    Layer335[1] Item;
+}
+
+struct Layer333
+{
+    Layer334[1] Item;
+}
+
+struct Layer332
+{
+    Layer333[1] Item;
+}
+
+struct Layer331
+{
+    Layer332[1] Item;
+}
+
+struct Layer330
+{
+    Layer331[1] Item;
+}
+
+struct Layer329
+{
+    Layer330[1] Item;
+}
+
+struct Layer328
+{
+    Layer329[1] Item;
+}
+
+struct Layer327
+{
+    Layer328[1] Item;
+}
+
+struct Layer326
+{
+    Layer327[1] Item;
+}
+
+struct Layer325
+{
+    Layer326[1] Item;
+}
+
+struct Layer324
+{
+    Layer325[1] Item;
+}
+
+struct Layer323
+{
+    Layer324[1] Item;
+}
+
+struct Layer322
+{
+    Layer323[1] Item;
+}
+
+struct Layer321
+{
+    Layer322[1] Item;
+}
+
+struct Layer320
+{
+    Layer321[1] Item;
+}
+
+struct Layer319
+{
+    Layer320[1] Item;
+}
+
+struct Layer318
+{
+    Layer319[1] Item;
+}
+
+struct Layer317
+{
+    Layer318[1] Item;
+}
+
+struct Layer316
+{
+    Layer317[1] Item;
+}
+
+struct Layer315
+{
+    Layer316[1] Item;
+}
+
+struct Layer314
+{
+    Layer315[1] Item;
+}
+
+struct Layer313
+{
+    Layer314[1] Item;
+}
+
+struct Layer312
+{
+    Layer313[1] Item;
+}
+
+struct Layer311
+{
+    Layer312[1] Item;
+}
+
+struct Layer310
+{
+    Layer311[1] Item;
+}
+
+struct Layer309
+{
+    Layer310[1] Item;
+}
+
+struct Layer308
+{
+    Layer309[1] Item;
+}
+
+struct Layer307
+{
+    Layer308[1] Item;
+}
+
+struct Layer306
+{
+    Layer307[1] Item;
+}
+
+struct Layer305
+{
+    Layer306[1] Item;
+}
+
+struct Layer304
+{
+    Layer305[1] Item;
+}
+
+struct Layer303
+{
+    Layer304[1] Item;
+}
+
+struct Layer302
+{
+    Layer303[1] Item;
+}
+
+struct Layer301
+{
+    Layer302[1] Item;
+}
+
+struct Layer300
+{
+    Layer301[1] Item;
+}
+
+struct Layer299
+{
+    Layer300[1] Item;
+}
+
+struct Layer298
+{
+    Layer299[1] Item;
+}
+
+struct Layer297
+{
+    Layer298[1] Item;
+}
+
+struct Layer296
+{
+    Layer297[1] Item;
+}
+
+struct Layer295
+{
+    Layer296[1] Item;
+}
+
+struct Layer294
+{
+    Layer295[1] Item;
+}
+
+struct Layer293
+{
+    Layer294[1] Item;
+}
+
+struct Layer292
+{
+    Layer293[1] Item;
+}
+
+struct Layer291
+{
+    Layer292[1] Item;
+}
+
+struct Layer290
+{
+    Layer291[1] Item;
+}
+
+struct Layer289
+{
+    Layer290[1] Item;
+}
+
+struct Layer288
+{
+    Layer289[1] Item;
+}
+
+struct Layer287
+{
+    Layer288[1] Item;
+}
+
+struct Layer286
+{
+    Layer287[1] Item;
+}
+
+struct Layer285
+{
+    Layer286[1] Item;
+}
+
+struct Layer284
+{
+    Layer285[1] Item;
+}
+
+struct Layer283
+{
+    Layer284[1] Item;
+}
+
+struct Layer282
+{
+    Layer283[1] Item;
+}
+
+struct Layer281
+{
+    Layer282[1] Item;
+}
+
+struct Layer280
+{
+    Layer281[1] Item;
+}
+
+struct Layer279
+{
+    Layer280[1] Item;
+}
+
+struct Layer278
+{
+    Layer279[1] Item;
+}
+
+struct Layer277
+{
+    Layer278[1] Item;
+}
+
+struct Layer276
+{
+    Layer277[1] Item;
+}
+
+struct Layer275
+{
+    Layer276[1] Item;
+}
+
+struct Layer274
+{
+    Layer275[1] Item;
+}
+
+struct Layer273
+{
+    Layer274[1] Item;
+}
+
+struct Layer272
+{
+    Layer273[1] Item;
+}
+
+struct Layer271
+{
+    Layer272[1] Item;
+}
+
+struct Layer270
+{
+    Layer271[1] Item;
+}
+
+struct Layer269
+{
+    Layer270[1] Item;
+}
+
+struct Layer268
+{
+    Layer269[1] Item;
+}
+
+struct Layer267
+{
+    Layer268[1] Item;
+}
+
+struct Layer266
+{
+    Layer267[1] Item;
+}
+
+struct Layer265
+{
+    Layer266[1] Item;
+}
+
+struct Layer264
+{
+    Layer265[1] Item;
+}
+
+struct Layer263
+{
+    Layer264[1] Item;
+}
+
+struct Layer262
+{
+    Layer263[1] Item;
+}
+
+struct Layer261
+{
+    Layer262[1] Item;
+}
+
+struct Layer260
+{
+    Layer261[1] Item;
+}
+
+struct Layer259
+{
+    Layer260[1] Item;
+}
+
+struct Layer258
+{
+    Layer259[1] Item;
+}
+
+struct Layer257
+{
+    Layer258[1] Item;
+}
+
+struct Layer256
+{
+    Layer257[1] Item;
+}
+
+struct Layer255
+{
+    Layer256[1] Item;
+}
+
+struct Layer254
+{
+    Layer255[1] Item;
+}
+
+struct Layer253
+{
+    Layer254[1] Item;
+}
+
+struct Layer252
+{
+    Layer253[1] Item;
+}
+
+struct Layer251
+{
+    Layer252[1] Item;
+}
+
+struct Layer250
+{
+    Layer251[1] Item;
+}
+
+struct Layer249
+{
+    Layer250[1] Item;
+}
+
+struct Layer248
+{
+    Layer249[1] Item;
+}
+
+struct Layer247
+{
+    Layer248[1] Item;
+}
+
+struct Layer246
+{
+    Layer247[1] Item;
+}
+
+struct Layer245
+{
+    Layer246[1] Item;
+}
+
+struct Layer244
+{
+    Layer245[1] Item;
+}
+
+struct Layer243
+{
+    Layer244[1] Item;
+}
+
+struct Layer242
+{
+    Layer243[1] Item;
+}
+
+struct Layer241
+{
+    Layer242[1] Item;
+}
+
+struct Layer240
+{
+    Layer241[1] Item;
+}
+
+struct Layer239
+{
+    Layer240[1] Item;
+}
+
+struct Layer238
+{
+    Layer239[1] Item;
+}
+
+struct Layer237
+{
+    Layer238[1] Item;
+}
+
+struct Layer236
+{
+    Layer237[1] Item;
+}
+
+struct Layer235
+{
+    Layer236[1] Item;
+}
+
+struct Layer234
+{
+    Layer235[1] Item;
+}
+
+struct Layer233
+{
+    Layer234[1] Item;
+}
+
+struct Layer232
+{
+    Layer233[1] Item;
+}
+
+struct Layer231
+{
+    Layer232[1] Item;
+}
+
+struct Layer230
+{
+    Layer231[1] Item;
+}
+
+struct Layer229
+{
+    Layer230[1] Item;
+}
+
+struct Layer228
+{
+    Layer229[1] Item;
+}
+
+struct Layer227
+{
+    Layer228[1] Item;
+}
+
+struct Layer226
+{
+    Layer227[1] Item;
+}
+
+struct Layer225
+{
+    Layer226[1] Item;
+}
+
+struct Layer224
+{
+    Layer225[1] Item;
+}
+
+struct Layer223
+{
+    Layer224[1] Item;
+}
+
+struct Layer222
+{
+    Layer223[1] Item;
+}
+
+struct Layer221
+{
+    Layer222[1] Item;
+}
+
+struct Layer220
+{
+    Layer221[1] Item;
+}
+
+struct Layer219
+{
+    Layer220[1] Item;
+}
+
+struct Layer218
+{
+    Layer219[1] Item;
+}
+
+struct Layer217
+{
+    Layer218[1] Item;
+}
+
+struct Layer216
+{
+    Layer217[1] Item;
+}
+
+struct Layer215
+{
+    Layer216[1] Item;
+}
+
+struct Layer214
+{
+    Layer215[1] Item;
+}
+
+struct Layer213
+{
+    Layer214[1] Item;
+}
+
+struct Layer212
+{
+    Layer213[1] Item;
+}
+
+struct Layer211
+{
+    Layer212[1] Item;
+}
+
+struct Layer210
+{
+    Layer211[1] Item;
+}
+
+struct Layer209
+{
+    Layer210[1] Item;
+}
+
+struct Layer208
+{
+    Layer209[1] Item;
+}
+
+struct Layer207
+{
+    Layer208[1] Item;
+}
+
+struct Layer206
+{
+    Layer207[1] Item;
+}
+
+struct Layer205
+{
+    Layer206[1] Item;
+}
+
+struct Layer204
+{
+    Layer205[1] Item;
+}
+
+struct Layer203
+{
+    Layer204[1] Item;
+}
+
+struct Layer202
+{
+    Layer203[1] Item;
+}
+
+struct Layer201
+{
+    Layer202[1] Item;
+}
+
+struct Layer200
+{
+    Layer201[1] Item;
+}
+
+struct Layer199
+{
+    Layer200[1] Item;
+}
+
+struct Layer198
+{
+    Layer199[1] Item;
+}
+
+struct Layer197
+{
+    Layer198[1] Item;
+}
+
+struct Layer196
+{
+    Layer197[1] Item;
+}
+
+struct Layer195
+{
+    Layer196[1] Item;
+}
+
+struct Layer194
+{
+    Layer195[1] Item;
+}
+
+struct Layer193
+{
+    Layer194[1] Item;
+}
+
+struct Layer192
+{
+    Layer193[1] Item;
+}
+
+struct Layer191
+{
+    Layer192[1] Item;
+}
+
+struct Layer190
+{
+    Layer191[1] Item;
+}
+
+struct Layer189
+{
+    Layer190[1] Item;
+}
+
+struct Layer188
+{
+    Layer189[1] Item;
+}
+
+struct Layer187
+{
+    Layer188[1] Item;
+}
+
+struct Layer186
+{
+    Layer187[1] Item;
+}
+
+struct Layer185
+{
+    Layer186[1] Item;
+}
+
+struct Layer184
+{
+    Layer185[1] Item;
+}
+
+struct Layer183
+{
+    Layer184[1] Item;
+}
+
+struct Layer182
+{
+    Layer183[1] Item;
+}
+
+struct Layer181
+{
+    Layer182[1] Item;
+}
+
+struct Layer180
+{
+    Layer181[1] Item;
+}
+
+struct Layer179
+{
+    Layer180[1] Item;
+}
+
+struct Layer178
+{
+    Layer179[1] Item;
+}
+
+struct Layer177
+{
+    Layer178[1] Item;
+}
+
+struct Layer176
+{
+    Layer177[1] Item;
+}
+
+struct Layer175
+{
+    Layer176[1] Item;
+}
+
+struct Layer174
+{
+    Layer175[1] Item;
+}
+
+struct Layer173
+{
+    Layer174[1] Item;
+}
+
+struct Layer172
+{
+    Layer173[1] Item;
+}
+
+struct Layer171
+{
+    Layer172[1] Item;
+}
+
+struct Layer170
+{
+    Layer171[1] Item;
+}
+
+struct Layer169
+{
+    Layer170[1] Item;
+}
+
+struct Layer168
+{
+    Layer169[1] Item;
+}
+
+struct Layer167
+{
+    Layer168[1] Item;
+}
+
+struct Layer166
+{
+    Layer167[1] Item;
+}
+
+struct Layer165
+{
+    Layer166[1] Item;
+}
+
+struct Layer164
+{
+    Layer165[1] Item;
+}
+
+struct Layer163
+{
+    Layer164[1] Item;
+}
+
+struct Layer162
+{
+    Layer163[1] Item;
+}
+
+struct Layer161
+{
+    Layer162[1] Item;
+}
+
+struct Layer160
+{
+    Layer161[1] Item;
+}
+
+struct Layer159
+{
+    Layer160[1] Item;
+}
+
+struct Layer158
+{
+    Layer159[1] Item;
+}
+
+struct Layer157
+{
+    Layer158[1] Item;
+}
+
+struct Layer156
+{
+    Layer157[1] Item;
+}
+
+struct Layer155
+{
+    Layer156[1] Item;
+}
+
+struct Layer154
+{
+    Layer155[1] Item;
+}
+
+struct Layer153
+{
+    Layer154[1] Item;
+}
+
+struct Layer152
+{
+    Layer153[1] Item;
+}
+
+struct Layer151
+{
+    Layer152[1] Item;
+}
+
+struct Layer150
+{
+    Layer151[1] Item;
+}
+
+struct Layer149
+{
+    Layer150[1] Item;
+}
+
+struct Layer148
+{
+    Layer149[1] Item;
+}
+
+struct Layer147
+{
+    Layer148[1] Item;
+}
+
+struct Layer146
+{
+    Layer147[1] Item;
+}
+
+struct Layer145
+{
+    Layer146[1] Item;
+}
+
+struct Layer144
+{
+    Layer145[1] Item;
+}
+
+struct Layer143
+{
+    Layer144[1] Item;
+}
+
+struct Layer142
+{
+    Layer143[1] Item;
+}
+
+struct Layer141
+{
+    Layer142[1] Item;
+}
+
+struct Layer140
+{
+    Layer141[1] Item;
+}
+
+struct Layer139
+{
+    Layer140[1] Item;
+}
+
+struct Layer138
+{
+    Layer139[1] Item;
+}
+
+struct Layer137
+{
+    Layer138[1] Item;
+}
+
+struct Layer136
+{
+    Layer137[1] Item;
+}
+
+struct Layer135
+{
+    Layer136[1] Item;
+}
+
+struct Layer134
+{
+    Layer135[1] Item;
+}
+
+struct Layer133
+{
+    Layer134[1] Item;
+}
+
+struct Layer132
+{
+    Layer133[1] Item;
+}
+
+struct Layer131
+{
+    Layer132[1] Item;
+}
+
+struct Layer130
+{
+    Layer131[1] Item;
+}
+
+struct Layer129
+{
+    Layer130[1] Item;
+}
+
+struct Layer128
+{
+    Layer129[1] Item;
+}
+
+struct Layer127
+{
+    Layer128[1] Item;
+}
+
+struct Layer126
+{
+    Layer127[1] Item;
+}
+
+struct Layer125
+{
+    Layer126[1] Item;
+}
+
+struct Layer124
+{
+    Layer125[1] Item;
+}
+
+struct Layer123
+{
+    Layer124[1] Item;
+}
+
+struct Layer122
+{
+    Layer123[1] Item;
+}
+
+struct Layer121
+{
+    Layer122[1] Item;
+}
+
+struct Layer120
+{
+    Layer121[1] Item;
+}
+
+struct Layer119
+{
+    Layer120[1] Item;
+}
+
+struct Layer118
+{
+    Layer119[1] Item;
+}
+
+struct Layer117
+{
+    Layer118[1] Item;
+}
+
+struct Layer116
+{
+    Layer117[1] Item;
+}
+
+struct Layer115
+{
+    Layer116[1] Item;
+}
+
+struct Layer114
+{
+    Layer115[1] Item;
+}
+
+struct Layer113
+{
+    Layer114[1] Item;
+}
+
+struct Layer112
+{
+    Layer113[1] Item;
+}
+
+struct Layer111
+{
+    Layer112[1] Item;
+}
+
+struct Layer110
+{
+    Layer111[1] Item;
+}
+
+struct Layer109
+{
+    Layer110[1] Item;
+}
+
+struct Layer108
+{
+    Layer109[1] Item;
+}
+
+struct Layer107
+{
+    Layer108[1] Item;
+}
+
+struct Layer106
+{
+    Layer107[1] Item;
+}
+
+struct Layer105
+{
+    Layer106[1] Item;
+}
+
+struct Layer104
+{
+    Layer105[1] Item;
+}
+
+struct Layer103
+{
+    Layer104[1] Item;
+}
+
+struct Layer102
+{
+    Layer103[1] Item;
+}
+
+struct Layer101
+{
+    Layer102[1] Item;
+}
+
+struct Layer100
+{
+    Layer101[1] Item;
+}
+
+struct Layer99
+{
+    Layer100[1] Item;
+}
+
+struct Layer98
+{
+    Layer99[1] Item;
+}
+
+struct Layer97
+{
+    Layer98[1] Item;
+}
+
+struct Layer96
+{
+    Layer97[1] Item;
+}
+
+struct Layer95
+{
+    Layer96[1] Item;
+}
+
+struct Layer94
+{
+    Layer95[1] Item;
+}
+
+struct Layer93
+{
+    Layer94[1] Item;
+}
+
+struct Layer92
+{
+    Layer93[1] Item;
+}
+
+struct Layer91
+{
+    Layer92[1] Item;
+}
+
+struct Layer90
+{
+    Layer91[1] Item;
+}
+
+struct Layer89
+{
+    Layer90[1] Item;
+}
+
+struct Layer88
+{
+    Layer89[1] Item;
+}
+
+struct Layer87
+{
+    Layer88[1] Item;
+}
+
+struct Layer86
+{
+    Layer87[1] Item;
+}
+
+struct Layer85
+{
+    Layer86[1] Item;
+}
+
+struct Layer84
+{
+    Layer85[1] Item;
+}
+
+struct Layer83
+{
+    Layer84[1] Item;
+}
+
+struct Layer82
+{
+    Layer83[1] Item;
+}
+
+struct Layer81
+{
+    Layer82[1] Item;
+}
+
+struct Layer80
+{
+    Layer81[1] Item;
+}
+
+struct Layer79
+{
+    Layer80[1] Item;
+}
+
+struct Layer78
+{
+    Layer79[1] Item;
+}
+
+struct Layer77
+{
+    Layer78[1] Item;
+}
+
+struct Layer76
+{
+    Layer77[1] Item;
+}
+
+struct Layer75
+{
+    Layer76[1] Item;
+}
+
+struct Layer74
+{
+    Layer75[1] Item;
+}
+
+struct Layer73
+{
+    Layer74[1] Item;
+}
+
+struct Layer72
+{
+    Layer73[1] Item;
+}
+
+struct Layer71
+{
+    Layer72[1] Item;
+}
+
+struct Layer70
+{
+    Layer71[1] Item;
+}
+
+struct Layer69
+{
+    Layer70[1] Item;
+}
+
+struct Layer68
+{
+    Layer69[1] Item;
+}
+
+struct Layer67
+{
+    Layer68[1] Item;
+}
+
+struct Layer66
+{
+    Layer67[1] Item;
+}
+
+struct Layer65
+{
+    Layer66[1] Item;
+}
+
+struct Layer64
+{
+    Layer65[1] Item;
+}
+
+struct Layer63
+{
+    Layer64[1] Item;
+}
+
+struct Layer62
+{
+    Layer63[1] Item;
+}
+
+struct Layer61
+{
+    Layer62[1] Item;
+}
+
+struct Layer60
+{
+    Layer61[1] Item;
+}
+
+struct Layer59
+{
+    Layer60[1] Item;
+}
+
+struct Layer58
+{
+    Layer59[1] Item;
+}
+
+struct Layer57
+{
+    Layer58[1] Item;
+}
+
+struct Layer56
+{
+    Layer57[1] Item;
+}
+
+struct Layer55
+{
+    Layer56[1] Item;
+}
+
+struct Layer54
+{
+    Layer55[1] Item;
+}
+
+struct Layer53
+{
+    Layer54[1] Item;
+}
+
+struct Layer52
+{
+    Layer53[1] Item;
+}
+
+struct Layer51
+{
+    Layer52[1] Item;
+}
+
+struct Layer50
+{
+    Layer51[1] Item;
+}
+
+struct Layer49
+{
+    Layer50[1] Item;
+}
+
+struct Layer48
+{
+    Layer49[1] Item;
+}
+
+struct Layer47
+{
+    Layer48[1] Item;
+}
+
+struct Layer46
+{
+    Layer47[1] Item;
+}
+
+struct Layer45
+{
+    Layer46[1] Item;
+}
+
+struct Layer44
+{
+    Layer45[1] Item;
+}
+
+struct Layer43
+{
+    Layer44[1] Item;
+}
+
+struct Layer42
+{
+    Layer43[1] Item;
+}
+
+struct Layer41
+{
+    Layer42[1] Item;
+}
+
+struct Layer40
+{
+    Layer41[1] Item;
+}
+
+struct Layer39
+{
+    Layer40[1] Item;
+}
+
+struct Layer38
+{
+    Layer39[1] Item;
+}
+
+struct Layer37
+{
+    Layer38[1] Item;
+}
+
+struct Layer36
+{
+    Layer37[1] Item;
+}
+
+struct Layer35
+{
+    Layer36[1] Item;
+}
+
+struct Layer34
+{
+    Layer35[1] Item;
+}
+
+struct Layer33
+{
+    Layer34[1] Item;
+}
+
+struct Layer32
+{
+    Layer33[1] Item;
+}
+
+struct Layer31
+{
+    Layer32[1] Item;
+}
+
+struct Layer30
+{
+    Layer31[1] Item;
+}
+
+struct Layer29
+{
+    Layer30[1] Item;
+}
+
+struct Layer28
+{
+    Layer29[1] Item;
+}
+
+struct Layer27
+{
+    Layer28[1] Item;
+}
+
+struct Layer26
+{
+    Layer27[1] Item;
+}
+
+struct Layer25
+{
+    Layer26[1] Item;
+}
+
+struct Layer24
+{
+    Layer25[1] Item;
+}
+
+struct Layer23
+{
+    Layer24[1] Item;
+}
+
+struct Layer22
+{
+    Layer23[1] Item;
+}
+
+struct Layer21
+{
+    Layer22[1] Item;
+}
+
+struct Layer20
+{
+    Layer21[1] Item;
+}
+
+struct Layer19
+{
+    Layer20[1] Item;
+}
+
+struct Layer18
+{
+    Layer19[1] Item;
+}
+
+struct Layer17
+{
+    Layer18[1] Item;
+}
+
+struct Layer16
+{
+    Layer17[1] Item;
+}
+
+struct Layer15
+{
+    Layer16[1] Item;
+}
+
+struct Layer14
+{
+    Layer15[1] Item;
+}
+
+struct Layer13
+{
+    Layer14[1] Item;
+}
+
+struct Layer12
+{
+    Layer13[1] Item;
+}
+
+struct Layer11
+{
+    Layer12[1] Item;
+}
+
+struct Layer10
+{
+    Layer11[1] Item;
+}
+
+struct Layer9
+{
+    Layer10[1] Item;
+}
+
+struct Layer8
+{
+    Layer9[1] Item;
+}
+
+struct Layer7
+{
+    Layer8[1] Item;
+}
+
+struct Layer6
+{
+    Layer7[1] Item;
+}
+
+struct Layer5
+{
+    Layer6[1] Item;
+}
+
+struct Layer4
+{
+    Layer5[1] Item;
+}
+
+struct Layer3
+{
+    Layer4[1] Item;
+}
+
+struct Layer2
+{
+    Layer3[1] Item;
+}
+
+struct Layer1
+{
+    Layer2[1] Item;
+}
+
+struct Layer0
+{
+    Layer1[1] Item;
+}
+
+struct DeepBox<T>
+{
+    T Value;
+}
+
+union DeepChoice<T>
+{
+    T Value;
+    void Empty;
+}
+
+int main()
+{
+    var DeepBox<DeepBox<Layer1>> validBox;
+    var DeepChoice<DeepBox<Layer1>> validChoice;
+    var DeepBox<Layer0> tooDeepBox;
+    var DeepChoice<Layer0> tooDeepChoice;
+    return 0;
+}

@@ -58,6 +58,16 @@ internal sealed class CallEmitter(
 		return EmitCore(call, implicitThisPtr, paramOffset);
 	}
 
+	/// <summary>
+	/// Evaluates the selected constructor arguments before discharging the
+	/// old destination owner, then invokes the constructor in that storage.
+	/// Uses the ordinary argument conversions and ownership transfers.
+	/// </summary>
+	public LLVMValueRef EmitConstructorReplacement(CallExpressionSyntax call, LLVMValueRef destination, Action destroyOld)
+	{
+		return EmitCore(call, destination, 1, destroyOld);
+	}
+
 	private static string? TryGetFieldPath(ExpressionSyntax expression)
 	{
 		switch (expression)
@@ -111,7 +121,7 @@ internal sealed class CallEmitter(
 		return Builder.BuildLoad2(LLVMTypeRef.Int1, result, "islive_value");
 	}
 
-	private LLVMValueRef EmitCore(CallExpressionSyntax call, LLVMValueRef? implicitThisPtr, int paramOffset)
+	private LLVMValueRef EmitCore(CallExpressionSyntax call, LLVMValueRef? implicitThisPtr, int paramOffset, Action? destroyOld = null)
 	{
 		// Formatting-bound calls are consumed by the formatter pipeline before any ordinary call
 		// machinery applies. The binding context tables are the only authority on whether a call is
@@ -559,6 +569,9 @@ internal sealed class CallEmitter(
 			: (resolvedFunc is { ReturnType: not null } resolvedFn ? resolvedFn.ReturnType : TypeSymbol.Int);
 		var instName = (nativePlan?.HasSRet == true || retTypeSymbol.Equals(TypeSymbol.Void)) ? "" : "call_val";
 
+		// Constructor replacement enters the destructive interval only after
+		// all effective arguments have been evaluated and converted.
+		destroyOld?.Invoke();
 		var directCall = Builder.BuildCall2(funcType, callee, args.ToArray(), instName);
 		var callingConvention = nativePlan?.SemanticPlan.CallingConvention ?? resolvedFunc?.CallingConvention;
 		if (callingConvention is not null)

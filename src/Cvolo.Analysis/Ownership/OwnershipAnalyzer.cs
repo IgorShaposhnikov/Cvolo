@@ -23,6 +23,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	private readonly HashSet<FunctionDeclarationSyntax> _heapReturnCandidates = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<MovePath, OwnershipState> _state = new();
 	private int _repeatedDepth;
+	private StructTypeSymbol? _destructorReceiver;
 
 	// Maps a live 'ref'/'refvar' local name to the move path of the storage it references, so
 	// assignments through a borrowed reference update the underlying owner's ownership state exactly
@@ -50,11 +51,18 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 	private static string DynamicSlotKey(string arrayName, string indexKey) => $"{arrayName}|{indexKey}";
 
-	public void Analyze(FunctionDeclarationSyntax func)
+	/// <summary>
+	/// Analyzes the checked body. A destructor's registered lifecycle
+	/// symbol identifies its borrowed, whole-live receiver for the
+	/// existing destructor-ancestor restriction.
+	/// </summary>
+	public void Analyze(FunctionDeclarationSyntax func, FunctionSymbol? destructor = null)
 	{
 		if (!func.HasBody)
 			return;
 
+		_destructorReceiver = destructor?.Parameters.FirstOrDefault()?.Type is PointerTypeSymbol { ReferencedType: StructTypeSymbol receiver }
+			? receiver : null;
 		_state.Clear();
 		_repeatedDepth = 0;
 		_referenceProvenance.Clear();
@@ -657,6 +665,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			return;
 		}
 
+		if (RejectDestructorReceiverMove(v.Initializer, scope))
+			return;
+
 		// Direct local arrays carry their actual slot state to the new owner.
 		// Indirect storage still requires a separate verified transport.
 		if (ResolveType(v.Initializer, scope) is ArrayTypeSymbol { } wholeArraySource
@@ -827,6 +838,13 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	private void AnalyzeAssignment(BinaryExpressionSyntax bin, SymbolTable scope)
 	{
 		AnalyzeExpression(bin.Right, scope);
+		// The checked receiver transaction already carries its selected
+		// old-child disposition. Do not reinterpret it as a local name.
+		if (context.ResolvedAssignments.TryGetValue(bin, out var receiverPlan)
+			&& ResolveDestructorReceiverSource(bin.Left) is { } receiverPath
+			&& receiverPath.Equals(receiverPlan.DestinationMovePath))
+			return;
+
 		RequireConstantIndexUnaffectedByDynamicMove(bin.Left, scope);
 
 		// Any write can change the tracked array place or the index value used by an earlier
@@ -879,6 +897,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 		var destroys = OwnershipTypeFacts.NeedsDestruction(destType, context);
 		if (!destroys)
+			return;
+
+		if (RejectDestructorReceiverMove(bin.Right, scope))
 			return;
 
 		// The parser desugars `target += rhs` to `target = (target + rhs)`. Detect that shape
@@ -1090,6 +1111,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			if (func is not null && i + func.DeclaredParameterStart < func.Parameters.Count)
 			{
 				var parameter = func.Parameters[i + func.DeclaredParameterStart];
+				if (parameter.Type is not PointerTypeSymbol && RejectDestructorReceiverMove(argument, scope))
+					continue;
+
 				if (!func.IsExtern && !func.IsExported && !func.IsNativeAbi
 					&& parameter.Type is ArrayTypeSymbol array && OwnershipTypeFacts.NeedsDestruction(array, context))
 				{
@@ -1615,13 +1639,13 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		}
 	}
 
-	private TypeSymbol? ResolvePathType(MovePath path, SymbolTable scope)
+	private TypeSymbol? ResolvePathType(MovePath path, SymbolTable scope, TypeSymbol? selectedRoot = null)
 	{
 		// Re-resolve via a synthetic expression walk is unnecessary: the state does not store types,
 		// so resolve the root and project through the recorded steps.
-		var type = scope.Lookup(path.Root) is VariableSymbol variable
+		var type = selectedRoot ?? (scope.Lookup(path.Root) is VariableSymbol variable
 			? variable.Type
-			: context.ResolveGlobalReference(path.Root, out _)?.Type;
+			: context.ResolveGlobalReference(path.Root, out _)?.Type);
 
 		if (type is null)
 			return null;
@@ -1647,6 +1671,52 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		}
 
 		return type;
+	}
+
+	/// <summary>
+	/// Canonicalizes a checked lifted field and an explicit this.Field
+	/// to the same receiver-rooted path. Only the actual selected field
+	/// of the registered destructor receiver can establish this root.
+	/// This path is used for consuming-source legality, not local
+	/// liveness flags or a receiver replacement permission.
+	/// </summary>
+	private MovePath? ResolveDestructorReceiverSource(ExpressionSyntax expression)
+	{
+		if (_destructorReceiver is not { } receiver)
+			return null;
+
+		if (context.ResolvedReceiverFields.TryGetValue(expression, out var selected)
+			&& selected.Owner.Equals(receiver.Identity) && selected.Ordinal >= 0 && selected.Ordinal < receiver.Fields.Count
+			&& receiver.Fields[selected.Ordinal].Type.Identity.Equals(selected.Type)
+			&& expression is IdentifierExpressionSyntax or MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax { Name: "this" } })
+			return new MovePath("this").Append(ProjectionStep.Field(receiver.Fields[selected.Ordinal].Name));
+
+		return expression switch
+		{
+			MemberAccessExpressionSyntax member => ResolveDestructorReceiverSource(member.Expression)?.Append(ProjectionStep.Field(member.MemberName)),
+			IndexExpressionSyntax index when MovePathBuilder.TryGetConstantIndex(index.Index, out var ordinal)
+				=> ResolveDestructorReceiverSource(index.Left)?.Append(ProjectionStep.FixedIndex(ordinal)),
+			_ => null
+		};
+	}
+
+	/// <summary>
+	/// Applies the existing destructor-ancestor rule to a consuming
+	/// receiver projection. Borrow expressions and scalar observations
+	/// do not consume a child. Replacement of the receiver's children
+	/// requires a separate selected transaction and is not inferred here.
+	/// </summary>
+	private bool RejectDestructorReceiverMove(ExpressionSyntax expression, SymbolTable scope)
+	{
+		if (_destructorReceiver is not { } receiver
+			|| ResolveDestructorReceiverSource(expression) is not { } path
+			|| ResolvePathType(path, scope, receiver) is not { } type
+			|| !OwnershipTypeFacts.NeedsDestruction(type, context))
+			return false;
+
+		Report(expression, $"Cannot move '{path}' out of an aggregate with a user-defined destructor.",
+			DiagnosticIds.PartialMoveFromDestructorAggregate);
+		return true;
 	}
 
 	/// <summary>

@@ -46,6 +46,7 @@ struct OpaqueParent
 
 int Observe(int value)
 {
+	Console.WriteLine(value);
 	return value + 1;
 }
 

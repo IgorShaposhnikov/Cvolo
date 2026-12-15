@@ -56,6 +56,12 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// </summary>
 	internal int ConstructedArity => _kind == Kind.Constructed ? _components.Length - 1 : 0;
 
+	/// <summary>
+	/// Identifies the exact declaration of a constructed type, independently
+	/// of the spelling of its substituted arguments.
+	/// </summary>
+	internal TypeIdentity? ConstructedDefinition => _kind == Kind.Constructed ? _components[0] : null;
+
 	internal bool IsNominalDeclaration => _kind == Kind.Declaration;
 
 	/// <summary>

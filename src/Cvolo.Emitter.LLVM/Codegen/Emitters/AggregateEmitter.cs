@@ -92,7 +92,7 @@ internal sealed class AggregateEmitter(
 			if (!field.IsVoidVariant)
 			{
 				var castPtr = coercion.SafeBitCast(destPtr, LLVMTypeRef.CreatePointer(codegen.Types.Lower(field.Type), 0), "raw_union_field");
-				EmitUnionPayload(init.Expression, castPtr);
+				EmitInitializerSlot(init.Expression, field.Type, castPtr);
 			}
 
 			return;
@@ -127,27 +127,33 @@ internal sealed class AggregateEmitter(
 				LLVMTypeRef.CreatePointer(codegen.Types.Lower(field.Type), 0),
 				"payload_cast_ptr");
 
-			EmitUnionPayload(init.Expression, castPtr);
+			EmitInitializerSlot(init.Expression, field.Type, castPtr);
 		}
 	}
 
 	/// <summary>
-	/// Writes a union payload, materializing aggregate payloads in place and storing scalars by value.
+	/// Writes a selected struct field or union payload. Array literals
+	/// materialize into the actual inline storage, not into a temporary
+	/// whose address would be stored as if it were an array value.
 	/// </summary>
-	private void EmitUnionPayload(ExpressionSyntax expression, LLVMValueRef payloadPtr)
+	private void EmitInitializerSlot(ExpressionSyntax expression, TypeSymbol type, LLVMValueRef destination)
 	{
-		if (expression is StructInitializationExpressionSyntax structVariant)
+		if (expression is StructInitializationExpressionSyntax structure)
 		{
-			EmitStructInitializationInPlace(structVariant, payloadPtr);
+			EmitStructInitializationInPlace(structure, destination);
 		}
-		else if (expression is ParenthesizedStructInitializerExpressionSyntax parenVariant)
+		else if (expression is ParenthesizedStructInitializerExpressionSyntax parenthesized)
 		{
-			EmitParenthesizedStructInitializationInPlace(parenVariant, payloadPtr);
+			EmitParenthesizedStructInitializationInPlace(parenthesized, destination);
+		}
+		else if (expression is ArrayInitializationExpressionSyntax elements && type is ArrayTypeSymbol array)
+		{
+			EmitArrayInitializationInPlace(elements, destination, array);
 		}
 		else
 		{
 			var value = emitExpression(expression);
-			Builder.BuildStore(value, payloadPtr);
+			Builder.BuildStore(value, destination);
 		}
 	}
 
@@ -179,19 +185,7 @@ internal sealed class AggregateEmitter(
 				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)fieldIndex)
 			}, "init_field_ptr");
 
-			if (init.Expression is ParenthesizedStructInitializerExpressionSyntax nestedParen)
-			{
-				EmitParenthesizedStructInitializationInPlace(nestedParen, targetFieldPtr);
-			}
-			else if (init.Expression is StructInitializationExpressionSyntax structInit)
-			{
-				EmitStructInitializationInPlace(structInit, targetFieldPtr);
-			}
-			else
-			{
-				var value = emitExpression(init.Expression);
-				Builder.BuildStore(value, targetFieldPtr);
-			}
+			EmitInitializerSlot(init.Expression, structType.FindField(init.MemberName)!.Type, targetFieldPtr);
 		}
 
 		// Deferred reference initialization: omitted ref/refvar fields are seeded with a null marker.
@@ -379,19 +373,7 @@ internal sealed class AggregateEmitter(
 				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)fieldIndex)
 			}, "init_field_ptr");
 
-			if (init.Expression is ParenthesizedStructInitializerExpressionSyntax nestedInit)
-			{
-				EmitParenthesizedStructInitializationInPlace(nestedInit, targetFieldPtr);
-			}
-			else if (init.Expression is StructInitializationExpressionSyntax structInit)
-			{
-				EmitStructInitializationInPlace(structInit, targetFieldPtr);
-			}
-			else
-			{
-				var value = emitExpression(init.Expression);
-				Builder.BuildStore(value, targetFieldPtr);
-			}
+			EmitInitializerSlot(init.Expression, structType.FindField(init.MemberName)!.Type, targetFieldPtr);
 		}
 	}
 

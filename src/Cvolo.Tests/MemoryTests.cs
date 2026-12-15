@@ -1183,7 +1183,7 @@ public sealed class MemoryTests : CompilerTestBase
 		var (_, context) = AnalyzeProject("Memory/InferredHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Choose");
-		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+		Assert.Null(HistoricalHeapReturnOracle.TryBind(context, function,
 			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
 		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
 		Assert.True(context.HasInferredHeapReturnPlan(function));
@@ -1193,7 +1193,7 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.True(Cvolo.Analysis.HIR.HirVerifier.IsValid(body));
 		Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(new Cvolo.Analysis.HIR.HirConcreteBody(body)));
 		var joined = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Ambiguous");
-		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, joined,
+		Assert.Null(HistoricalHeapReturnOracle.TryBind(context, joined,
 			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
 		Assert.True(context.HasInferredHeapReturnPlan(joined));
 		var joinedPlan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(joined));
@@ -1222,7 +1222,7 @@ public sealed class MemoryTests : CompilerTestBase
 		var (_, context) = AnalyzeProject("Memory/InferredDescriptorHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
-		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+		Assert.Null(HistoricalHeapReturnOracle.TryBind(context, function,
 			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
 		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
 		var selections = plan.OrderBy(pair => pair.Key.Span.Start).Select(pair => string.Join(",", pair.Value.Backings.Select(owner => owner.Name)));
@@ -1262,7 +1262,7 @@ public sealed class MemoryTests : CompilerTestBase
 		var (_, context) = AnalyzeProject("Memory/InferredLoopHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
-		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+		Assert.Null(HistoricalHeapReturnOracle.TryBind(context, function,
 			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
 		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
 		var selections = plan.OrderBy(pair => pair.Key.Span.Start).Select(pair => string.Join(",", pair.Value.Backings.Select(owner => owner.Name)));
@@ -1325,7 +1325,7 @@ public sealed class MemoryTests : CompilerTestBase
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
-		var source = Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+		var source = HistoricalHeapReturnOracle.TryBind(context, function,
 			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context));
 		Assert.NotNull(source);
 		var selected = context.GetDirectHeapReturnPlan(function);
@@ -1353,7 +1353,7 @@ public sealed class MemoryTests : CompilerTestBase
 		var (_, context) = AnalyzeProject("Memory/InferredConditionalHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
-		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+		Assert.Null(HistoricalHeapReturnOracle.TryBind(context, function,
 			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
 		Assert.True(context.HasInferredHeapReturnPlan(function));
 		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
@@ -1377,7 +1377,7 @@ public sealed class MemoryTests : CompilerTestBase
 		var (_, context) = AnalyzeProject("Memory/InferredPredecessorHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
-		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+		Assert.Null(HistoricalHeapReturnOracle.TryBind(context, function,
 			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
 		Assert.True(context.HasInferredHeapReturnPlan(function));
 		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
@@ -1434,7 +1434,7 @@ public sealed class MemoryTests : CompilerTestBase
 		var gaps = new List<string>();
 		foreach (var function in context.DeclaredFunctionSymbols.Keys)
 		{
-			var source = Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			var source = HistoricalHeapReturnOracle.TryBind(context, function,
 				() => effects ??= Cvolo.Analysis.MIR.MirCallEffects.Analyze(context));
 			if (source is null)
 				continue;
@@ -1473,7 +1473,7 @@ public sealed class MemoryTests : CompilerTestBase
 		var (_, context) = AnalyzeProject("Memory/InferredTaggedHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
-		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+		Assert.Null(HistoricalHeapReturnOracle.TryBind(context, function,
 			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
 		Assert.True(context.HasInferredHeapReturnPlan(function));
 		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
@@ -1493,7 +1493,7 @@ public sealed class MemoryTests : CompilerTestBase
 		var (_, context) = AnalyzeProject("Memory/InferredResultHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
-		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+		Assert.Null(HistoricalHeapReturnOracle.TryBind(context, function,
 			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
 		Assert.True(context.HasInferredHeapReturnPlan(function));
 		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));

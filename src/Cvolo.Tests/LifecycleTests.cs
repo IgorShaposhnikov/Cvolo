@@ -85,6 +85,44 @@ public sealed class LifecycleTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// The last legal depth is 1024. Generic structs and tagged unions
+	/// instantiated only in a body must receive the same depth check.
+	/// </summary>
+	[Fact]
+	public void ConcreteGenericDestructorDepthLimit()
+	{
+		const string file = "Lifecycle/ConcreteGenericDestructorDepthExceeded.cvl";
+		var (_, context) = AnalyzeProject(file);
+		var errors = context.Diagnostics.Diagnostics.Where(diagnostic => diagnostic.Severity == Cvolo.Core.Diagnostics.DiagnosticSeverity.Error).ToArray();
+		var diagnosticText = string.Join(Environment.NewLine, errors.Select(error => $"{error.Id}: {error}"));
+		Assert.True(errors.Length == 2, $"Expected exactly two cleanup-depth errors, got {errors.Length}:{Environment.NewLine}{diagnosticText}");
+		Assert.All(errors, error => Assert.Equal(Cvolo.Core.Diagnostics.DiagnosticIds.CyclicDestructorDepthError, error.Id));
+		Assert.Contains(errors, error => error.Message.Contains("DeepBox<Layer0>", StringComparison.Ordinal));
+		Assert.Contains(errors, error => error.Message.Contains("DeepChoice<Layer0>", StringComparison.Ordinal));
+
+		// A finite deep argument is concrete, not an open application.
+		// Both accepted and rejected roots must have actual materialized fields.
+		foreach (var name in new[] { "DeepBox<Layer0>", "DeepBox<DeepBox<Layer1>>" })
+		{
+			var structure = context.StructTypes[name];
+			Assert.True(structure.IsLayoutComplete);
+			Assert.Null(structure.OpenApplication);
+			Assert.Single(structure.Fields);
+		}
+
+		foreach (var name in new[] { "DeepChoice<Layer0>", "DeepChoice<DeepBox<Layer1>>" })
+		{
+			var union = context.UnionTypes[name];
+			Assert.True(union.IsLayoutComplete);
+			Assert.Null(union.OpenApplication);
+			Assert.Equal(2, union.Fields.Count);
+		}
+
+		Assert.False(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter(context.StructTypes["Layer0"]));
+		Assert.True(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter(context.StructTypes["DeepBox"]));
+	}
+
 	[Fact]
 	public void AutoInferWarning_Emits_CVL1011()
 	{

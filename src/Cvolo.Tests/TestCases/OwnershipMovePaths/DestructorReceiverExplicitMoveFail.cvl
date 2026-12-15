@@ -1,0 +1,44 @@
+/// <summary>
+/// Feature: Explicit receiver child cannot be consumed by an assignment.
+/// Rejected: CVL4215, partial move from an aggregate with a user-defined destructor.
+/// </summary>
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+	}
+}
+
+struct Branch
+{
+	Child Item;
+}
+
+struct Parent
+{
+	Child First;
+	Branch Nested;
+}
+
+void Consume(Child value)
+{
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		var Child moved = Child { Id = 2 };
+		moved = this.First;
+	}
+}
+
+int main()
+{
+	return 0;
+}

@@ -33,6 +33,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly HashSet<DeferSite> _boundDefers = new(ReferenceEqualityComparer.Instance);
 	private int _regionCount;
 	private TypeIdentity? _referenceReturn;
+	private TypeIdentity? _destructorOwner;
+	private readonly Dictionary<BinaryExpressionSyntax, HirOperationId> _destructorReplacements = new(ReferenceEqualityComparer.Instance);
 	private IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? _directHeapReturns;
 	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
 		(aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty).ToBuilder();
@@ -74,6 +76,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> HeapOwners { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
 		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> CleanupDeclarations { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
 		internal ImmutableDictionary<HirOperationId, HeapReturnSite> HeapReturnSites { get; init; } = ImmutableDictionary<HirOperationId, HeapReturnSite>.Empty;
+		internal ImmutableDictionary<BinaryExpressionSyntax, HirOperationId> DestructorReplacements { get; init; }
+			= ImmutableDictionary<BinaryExpressionSyntax, HirOperationId>.Empty;
 		internal ImmutableDictionary<HirOperationId, SyntaxNode> HeapJumpSites { get; init; } = ImmutableDictionary<HirOperationId, SyntaxNode>.Empty;
 		internal ImmutableDictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)> HeapErrorSites { get; init; }
 			= ImmutableDictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)>.Empty;
@@ -105,6 +109,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			HeapOwners = _heapOwners.ToImmutableDictionary(),
 			CleanupDeclarations = _cleanupDeclarations.ToImmutableDictionary(),
 			HeapReturnSites = _heapReturnSites.ToImmutableDictionary(),
+			DestructorReplacements = _destructorReplacements.ToImmutableDictionary(ReferenceEqualityComparer.Instance),
 			HeapJumpSites = _heapJumpSites.ToImmutableDictionary(),
 			HeapErrorSites = _heapErrorSites.ToImmutableDictionary()
 		};
@@ -130,6 +135,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				|| !destination.ReferencedType.Equals(callable.ReturnType))
 			|| delegation is not null && !isConstructor)
 			return null;
+
+		_destructorOwner = isDestructor ? ((PointerTypeSymbol)callable.Parameters[0].Type).ReferencedType.Identity : null;
 
 		HirNativeExport? nativeExport = null;
 		if (callable.IsExported)
@@ -180,7 +187,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			NativeExport = nativeExport,
 			Receiver = receiverCount == 1 ? _locals[0].Id : null,
 			ConstructorOwner = isConstructor ? callable.ReturnType.Identity : null,
-			DestructorOwner = isDestructor ? ((PointerTypeSymbol)callable.Parameters[0].Type).ReferencedType.Identity : null,
+			DestructorOwner = _destructorOwner,
 			Delegation = initializer,
 			AllowsUnsafe = callable.IsUnsafeBody || callable.SafetyTier == SafetyTier.Unsafe,
 			NativeIntegerBits = context.Target.PointerBytes * 8
@@ -190,9 +197,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// A destructor may inspect its existing resource through the receiver
-	/// without admitting the resource as a copyable value. Initially only
-	/// scalar fields and finite owned child structs are represented; child
-	/// cleanup authority must still be proved from the checked body.
+	/// without admitting the resource as a copyable value. Scalar fields
+	/// and finite owned child storage are described before ownership binding;
+	/// child cleanup authority must still be proved from the checked body.
 	/// </summary>
 	private bool CaptureDestructorReceiver(FunctionSymbol callable)
 	{
@@ -208,7 +215,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		foreach (var field in structure.Fields)
 		{
-			if (!IsScalar(field.Type) && !CaptureOwnedLocal(field.Type, allowBeforeOwnership: true))
+			if (!IsScalar(field.Type) && !CaptureOwnedStorage(field.Type, allowBeforeOwnership: true))
 				return false;
 		}
 
@@ -250,7 +257,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			foreach (var field in structure.Fields)
 			{
-				if (field.IsCycleCut || !IsScalar(field.Type) && !CaptureOwnedLocal(field.Type, allowBeforeOwnership))
+				if (field.IsCycleCut || !IsScalar(field.Type) && !CaptureOwnedStorage(field.Type, allowBeforeOwnership))
 					return false;
 			}
 
@@ -289,19 +296,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// Captures an owning local only when every nested storage shape has a
 	/// concrete lifetime contract. Non-owning arrays use ordinary binding.
 	/// </summary>
-	private bool CaptureOwnedStorage(TypeSymbol type)
+	private bool CaptureOwnedStorage(TypeSymbol type, bool allowBeforeOwnership = false)
 	{
-		if (!ownershipReady || !OwnershipTypeFacts.NeedsDestruction(type, context))
+		if ((!ownershipReady && !allowBeforeOwnership) || !OwnershipTypeFacts.NeedsDestruction(type, context))
 			return false;
 
-		if (CaptureOwnedLocal(type))
+		if (CaptureOwnedLocal(type, allowBeforeOwnership))
 			return true;
 
 		if (type is UnionTypeSymbol { IsUnsafe: false, IsNpoEligible: false })
-			return (CaptureOption(type) || CaptureResult(type) || CaptureTaggedUnion(type)) && IsOwnedStorage(type.Identity);
+			return (CaptureOption(type, allowBeforeOwnership) || CaptureResult(type, allowBeforeOwnership)
+				|| CaptureTaggedUnion(type, allowBeforeOwnership)) && IsOwnedStorage(type.Identity);
 
 		if (type is not ArrayTypeSymbol { Size: > 0 } array
-			|| !(array.ElementType is StructTypeSymbol or UnionTypeSymbol) || !CaptureOwnedStorage(array.ElementType))
+			|| !(array.ElementType is StructTypeSymbol or UnionTypeSymbol) || !CaptureOwnedStorage(array.ElementType, allowBeforeOwnership))
 			return false;
 
 		_shapes.TryAdd(type.Identity, new HirArrayShape(type.Identity, array.ElementType.Identity, array.Size));
@@ -396,8 +404,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Captures a safe reference parameter from its selected type, including
 	/// ordinary bodies that do not have a reusable aggregate binding plan.
-	/// A fieldless owner may also be described before ownership analysis:
-	/// a borrowed shape does not grant permission to copy or destroy it.
+	/// An owner with only scalar fields may also be described before
+	/// ownership analysis: a borrowed shape does not grant permission to
+	/// copy or destroy it.
 	/// </summary>
 	private bool CaptureReference(TypeSymbol type)
 	{
@@ -409,8 +418,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				|| CaptureOption(reference.ReferencedType) || CaptureOptionPayload(reference.ReferencedType)
 				|| CaptureFormatter(reference.ReferencedType)
 				|| ownershipReady && CaptureOwnedLocal(reference.ReferencedType)
-				|| reference.ReferencedType is StructTypeSymbol { Fields.Count: 0 }
-					&& CaptureOwnedLocal(reference.ReferencedType, allowBeforeOwnership: true)))
+				|| reference.ReferencedType is StructTypeSymbol leaf && leaf.Fields.All(field => IsScalar(field.Type))
+					&& CaptureOwnedLocal(leaf, allowBeforeOwnership: true)))
 			return false;
 
 		_shapes.Add(type.Identity, new HirReferenceShape(type.Identity, reference.ReferencedType.Identity, reference.IsMutable));
@@ -774,9 +783,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Freezes the actual compiler-authorized Option declaration and its
 	/// selected payload. This is not a source-name lookup or layout query.
-	/// Owned payloads are captured only after ownership binding has completed.
+	/// Owned payloads require ownership binding or a destructor receiver's
+	/// shape-only capture. The latter grants no move or cleanup permission.
 	/// </summary>
-	private bool CaptureOption(TypeSymbol type)
+	private bool CaptureOption(TypeSymbol type, bool allowBeforeOwnership = false)
 	{
 		if (_shapes.TryGetValue(type.Identity, out var existing))
 			return existing is HirOptionShape;
@@ -789,7 +799,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		try
 		{
 			if (!(option.IsNpoEligible ? CaptureReference(some.Type)
-				: some.Type is DelegateTypeSymbol { IsNative: false } ? CaptureDelegate(some.Type) : CaptureTaggedPayload(some.Type)))
+				: some.Type is DelegateTypeSymbol { IsNative: false } ? CaptureDelegate(some.Type) : CaptureTaggedPayload(some.Type, allowBeforeOwnership)))
 				return false;
 
 			var fields = option.Fields.ToArray();
@@ -875,19 +885,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Admits finite owned payloads only after ownership binding.
+	/// Admits finite owned payloads for checked ownership binding or
+	/// shape-only capture of an existing destructor receiver.
 	/// </summary>
-	private bool CaptureTaggedPayload(TypeSymbol type)
+	private bool CaptureTaggedPayload(TypeSymbol type, bool allowBeforeOwnership = false)
 	{
 		return OwnershipTypeFacts.NeedsDestruction(type, context)
-			? CaptureOwnedStorage(type) : CaptureOptionPayload(type);
+			? CaptureOwnedStorage(type, allowBeforeOwnership) : CaptureOptionPayload(type);
 	}
 
 	/// <summary>
 	/// Reuses the attributed Result shape shared with checked try/catch
 	/// binding. Owned payload transport does not imply consuming patterns.
 	/// </summary>
-	private bool CaptureResult(TypeSymbol type)
+	private bool CaptureResult(TypeSymbol type, bool allowBeforeOwnership = false)
 	{
 		if (_shapes.TryGetValue(type.Identity, out var existing))
 			return existing is HirResultShape;
@@ -900,7 +911,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			var ok = result.Fields[shape.Ok.Ordinal].Type;
 			var err = result.Fields[shape.Err.Ordinal].Type;
-			if ((ok != TypeSymbol.Void && !CaptureResultPayload(ok)) || !CaptureResultPayload(err))
+			if ((ok != TypeSymbol.Void && !CaptureResultPayload(ok, allowBeforeOwnership)) || !CaptureResultPayload(err, allowBeforeOwnership))
 				return false;
 
 			_shapes.Add(type.Identity, shape);
@@ -912,9 +923,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 	}
 
-	private bool CaptureResultPayload(TypeSymbol type)
+	private bool CaptureResultPayload(TypeSymbol type, bool allowBeforeOwnership = false)
 	{
-		return CaptureEnum(type) || CaptureTaggedPayload(type);
+		return CaptureEnum(type) || CaptureTaggedPayload(type, allowBeforeOwnership);
 	}
 
 	/// <summary>
@@ -984,7 +995,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// Captures safe tagged storage and its selected logical variants.
 	/// Raw unions and nullable references remain distinct representations.
 	/// </summary>
-	private bool CaptureTaggedUnion(TypeSymbol type)
+	private bool CaptureTaggedUnion(TypeSymbol type, bool allowBeforeOwnership = false)
 	{
 		if (_shapes.TryGetValue(type.Identity, out var existing))
 			return existing is HirUnionShape;
@@ -993,7 +1004,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| union.IsCanonicalOption || union.IsDeclaredResult || union.IsNpoEligible || union.ProjectOpenFields is not null
 			|| type.Identity.IsDependent || !(type.Identity.IsNominalDeclaration || type.Identity.ConstructedArity > 0)
 			|| union.Fields.Count == 0 || context.HasInvalidAggregateMembers(union.Name, isUnion: true)
-			|| OwnershipTypeFacts.NeedsDestruction(union, context) && !ownershipReady || !_activeShapes.Add(type.Identity))
+			|| OwnershipTypeFacts.NeedsDestruction(union, context) && !ownershipReady && !allowBeforeOwnership || !_activeShapes.Add(type.Identity))
 			return false;
 
 		try
@@ -1001,7 +1012,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			var variants = ImmutableArray.CreateBuilder<HirStorageField>();
 			foreach (var variant in union.Fields)
 			{
-				if (!variant.IsVoidVariant && !CaptureTaggedPayload(variant.Type))
+				if (!variant.IsVoidVariant && !CaptureTaggedPayload(variant.Type, allowBeforeOwnership))
 					return false;
 
 				variants.Add(new HirStorageField(variant.Name, variant.IsVoidVariant ? TypeSymbol.Void.Identity : variant.Type.Identity));
@@ -2689,7 +2700,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return leftType is PointerTypeSymbol rebound ? BindReferenceRebind(assignment, selected, rebound) : null;
 
 		if (OwnershipTypeFacts.NeedsDestruction(leftType, context))
+		{
+			if (_destructorOwner is not null && context.ResolvedReceiverFields.ContainsKey(assignment.Left))
+				return BindDestructorChildReplacement(assignment, leftType.Identity);
+
 			return BindOwnedReplacement(assignment, leftType.Identity);
+		}
 
 		if (leftType is PointerTypeSymbol reference)
 			return OwnershipTypeFacts.NeedsDestruction(reference.ReferencedType, context)
@@ -2727,6 +2743,32 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return Add(new HirUnionStore(NextId(), Origin(syntax), place.Id, value.Id) { TagAwareCleanup = true });
+	}
+
+	/// <summary>
+	/// Captures a direct child replacement from ordinary checked field
+	/// and initializer selections. No consuming source or indirect
+	/// receiver is admitted. MIR must prove that the complete transaction
+	/// preserves all remaining receiver obligations before publication
+	/// of a legacy emission plan.
+	/// </summary>
+	private HirOwnedReplace? BindDestructorChildReplacement(BinaryExpressionSyntax syntax, TypeIdentity type)
+	{
+		if (_destructorOwner is not { } owner
+			|| !context.ResolvedReceiverFields.TryGetValue(syntax.Left, out var field) || !field.Owner.Equals(owner)
+			|| !field.Type.Equals(type) || type.Equals(owner)
+			|| syntax.Left is not (IdentifierExpressionSyntax or MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax { Name: "this" } })
+			|| _shapes.GetValueOrDefault(type) is not HirStructShape { Destructor: { } destructor } leaf
+			|| !leaf.Fields.All(member => ScalarPrimitiveFacts.IsScalar(member.Type))
+			|| syntax.Right is not StructInitializationExpressionSyntax fresh
+			|| BindPlace(syntax.Left) is not HirFieldPlace { IsWritable: true } place
+			|| BindOwnedInitializer(fresh, type) is not { } value)
+			return null;
+
+		var replacement = Add(new HirOwnedReplace(NextId(), Origin(syntax), place.Id, value.Id,
+			DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive, destructor));
+		_destructorReplacements.Add(syntax, replacement.Id);
+		return replacement;
 	}
 
 	/// <summary>

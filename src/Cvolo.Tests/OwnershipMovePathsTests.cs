@@ -81,6 +81,137 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A closed function delegate receives only scalar snapshots. Its
+	/// selected callback and direct scalar-return helper leave the pending
+	/// child owners to the normal epilogue on exit and replacement.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ClosedDestructorCallbacksDischargeRemainingChildrenOnce(string optimization)
+	{
+		const string name = "CallbackDestructorChildCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("12\n99\n1\n2\n22\n3\n4\n32\n99\n5\n6\n42\n99\n7\n8", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// A whole-live receiver's array and tagged children are destroyed
+	/// after the user body, in logical field order and reverse array order.
+	/// The inactive tagged payload is never destroyed.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DestructorContainerChildrenAreDestroyedOnce(string optimization)
+	{
+		const string name = "ContainerDestructorChildCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n99\n2\n1\n3\n20\n5\n4", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Array literals in explicit and contextual field slots are evaluated
+	/// in written order and stored inline, including a tagged payload.
+	/// Check the actual elements before destroying any owning containers.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void InlineArrayInitializersPreserveValuesAndEvaluationOrder(string optimization)
+	{
+		const string name = "InlineArrayFieldInitialization";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("101\n102\n1\n2\n103\n104\n3\n4\n105\n106\n5\n6", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Nested custom destructors discharge every child exactly once even
+	/// when the enclosing definition precedes its dependencies.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NestedDestructorChildrenAreDestroyedOnce(string optimization)
+	{
+		const string name = "NestedDestructorChildCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("100\n200\n1\n2\n3", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// A closed receiver method can change a live child's scalar payload
+	/// without acquiring or discharging the pending parent's ownership.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DestructorChildReceiverCallsPreserveCleanup(string optimization)
+	{
+		const string name = "ReceiverDestructorChildCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("101\n11\n2", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Replacement discharges the old child immediately; normal exit
+	/// discharges only the currently installed children, including a
+	/// branch that returns before the second replacement.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DestructorChildReplacementDropsOldAndInstalledOwnersOnce(string optimization)
+	{
+		const string name = "DestructorChildReplacement";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n1\n2\n99\n11\n22\n20\n3\n11\n4", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Constructor replacement stages both arguments in source order,
+	/// destroys the selected old owner once, then initializes its storage.
+	/// Fixed and dynamic array slots retain their final cleanup obligations.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConstructorReplacementStagesArgumentsBeforeOldCleanup(string optimization)
+	{
+		const string name = "ConstructorReplacementEvaluationOrder";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("1001\n101\n103\n2001\n1006\n2006\n110\n102\n2010\n1014\n2014\n2011\n120\n101\n2020\n1023\n130\n102\n2030\n1034\n2034\n2023", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The same compiled destructor has a normal child epilogue and a
 	/// fatal path. Read the divisor at runtime so neither path is a
 	/// compile-time constant. MIR tests independently check trap edges.
@@ -987,6 +1118,9 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("DestructorAncestorBorrowedDeclarationMoveFail", "CVL4215")]
 	[InlineData("DestructorAncestorReturnMoveFail", "CVL4215")]
 	[InlineData("DestructorAncestorAssignmentMoveFail", "CVL4215")]
+	[InlineData("DestructorReceiverImplicitMoveFail", "CVL4215")]
+	[InlineData("DestructorReceiverExplicitMoveFail", "CVL4215")]
+	[InlineData("DestructorReceiverCallMoveFail", "CVL4215")]
 	[InlineData("DynamicIndexMoveFail", "CVL4217")]
 	[InlineData("DynamicIndex_AfterWholeMove_Reject_CVL4217", "CVL4217")]
 	[InlineData("DynamicIndex_MoveThenConstantReadFail", "CVL4221")]
