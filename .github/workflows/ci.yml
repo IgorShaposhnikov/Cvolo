@@ -5,6 +5,11 @@ on:
     branches-ignore: ["backup/**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      build_only:
+        description: 'Run only the solution build'
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -14,8 +19,29 @@ permissions:
   contents: read
 
 jobs:
+  solution-build:
+    name: Solution build
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Restore solution
+        run: dotnet restore src/Cvolo.slnx --nologo
+
+      - name: Build solution (Release)
+        run: dotnet build src/Cvolo.slnx -c Release --no-restore --nologo
+
   build-and-verify-tooling:
-    name: Build + Tooling boundary checks
+    name: Tooling boundary checks
+    # Architecture pushes are build-only during the migration.
+    # Pull requests, other branches and manual full runs keep all checks.
+    if: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/develop/0.0.21-architecture') && (github.event_name != 'workflow_dispatch' || !inputs.build_only) }}
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -54,6 +80,8 @@ jobs:
 
   compiler-and-package-tests:
     name: ${{ matrix.name }}
+    needs: solution-build
+    if: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/develop/0.0.21-architecture') && (github.event_name != 'workflow_dispatch' || !inputs.build_only) }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
