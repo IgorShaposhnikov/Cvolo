@@ -542,22 +542,36 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 	/// Native variadic promotions remain distinct from fixed boolean value transport.
 	/// </summary>
 	[Theory]
-	[InlineData("bool", true)]
-	[InlineData("char", true)]
-	[InlineData("int", false)]
-	[InlineData("float", false)]
-	public void ManagedVariadicScalarConversionPreservesExistingPolicy(string name, bool promotes)
+	[InlineData("bool", AbiScalarConversion.ZeroExtendToInt32)]
+	[InlineData("char", AbiScalarConversion.ZeroExtendToInt32)]
+	[InlineData("byte", AbiScalarConversion.ZeroExtendToInt32)]
+	[InlineData("ushort", AbiScalarConversion.ZeroExtendToInt32)]
+	[InlineData("sbyte", AbiScalarConversion.SignExtendToInt32)]
+	[InlineData("short", AbiScalarConversion.SignExtendToInt32)]
+	[InlineData("float", AbiScalarConversion.FloatToDouble)]
+	[InlineData("int", AbiScalarConversion.None)]
+	[InlineData("uint", AbiScalarConversion.None)]
+	[InlineData("long", AbiScalarConversion.None)]
+	[InlineData("double", AbiScalarConversion.None)]
+	public void ManagedVariadicScalarConversionFollowsCDefaultPromotions(string name, AbiScalarConversion expected)
 	{
 		var type = name switch
 		{
 			"bool" => TypeSymbol.Bool,
 			"char" => TypeSymbol.Char,
-			"int" => TypeSymbol.Int,
+			"byte" => TypeSymbol.Byte,
+			"ushort" => TypeSymbol.UShort,
+			"sbyte" => TypeSymbol.SByte,
+			"short" => TypeSymbol.Short,
 			"float" => TypeSymbol.Float,
+			"int" => TypeSymbol.Int,
+			"uint" => TypeSymbol.UInt,
+			"long" => TypeSymbol.Long,
+			"double" => TypeSymbol.Double,
 			_ => throw new ArgumentOutOfRangeException(nameof(name))
 		};
 
-		Assert.Equal(promotes ? AbiScalarConversion.ZeroExtendToInt32 : AbiScalarConversion.None, AbiPlanService.GetVariadicScalarConversion(type));
+		Assert.Equal(expected, AbiPlanService.GetVariadicScalarConversion(type));
 	}
 
 	/// <summary>

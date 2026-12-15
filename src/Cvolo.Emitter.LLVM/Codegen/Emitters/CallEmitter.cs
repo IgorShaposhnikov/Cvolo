@@ -480,10 +480,13 @@ internal sealed class CallEmitter(
 
 			if (isVariadicArg)
 			{
-				if (AbiPlanService.GetVariadicScalarConversion(valTy) == AbiScalarConversion.ZeroExtendToInt32)
+				val = AbiPlanService.GetVariadicScalarConversion(valTy) switch
 				{
-					val = Builder.BuildZExt(val, LLVMTypeRef.Int32, valTy.Equals(TypeSymbol.Bool) ? "prom_bool" : "prom_char");
-				}
+					AbiScalarConversion.ZeroExtendToInt32 => Builder.BuildZExt(val, LLVMTypeRef.Int32, "prom_unsigned"),
+					AbiScalarConversion.SignExtendToInt32 => Builder.BuildSExt(val, LLVMTypeRef.Int32, "prom_signed"),
+					AbiScalarConversion.FloatToDouble => coercion.CoerceFloatWidth(val, valTy, TypeSymbol.Double),
+					_ => val
+				};
 			}
 			else if (paramTy is not null)
 			{

@@ -9,7 +9,9 @@ namespace Cvolo.Analysis.ABI;
 public enum AbiScalarConversion
 {
 	None,
-	ZeroExtendToInt32
+	ZeroExtendToInt32,
+	SignExtendToInt32,
+	FloatToDouble
 }
 
 /// <summary>

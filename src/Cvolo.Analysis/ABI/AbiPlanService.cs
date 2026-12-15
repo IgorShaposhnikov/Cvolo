@@ -144,7 +144,7 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 	}
 
 	/// <summary>
-	/// Describes the existing scalar promotions for native variadic arguments.
+	/// Describes C default scalar argument promotions for the native variadic tail.
 	/// Fixed arguments are governed by their declared parameter types instead.
 	/// </summary>
 	public static AbiScalarConversion GetVariadicScalarConversion(TypeSymbol type)
@@ -157,8 +157,15 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 	/// </summary>
 	internal static AbiScalarConversion GetVariadicScalarConversion(TypeIdentity type)
 	{
-		if (type.Equals(TypeSymbol.Bool.Identity) || type.Equals(TypeSymbol.Char.Identity))
+		if (type.Equals(TypeSymbol.Bool.Identity) || type.Equals(TypeSymbol.Char.Identity)
+			|| type.Equals(TypeSymbol.Byte.Identity) || type.Equals(TypeSymbol.UShort.Identity))
 			return AbiScalarConversion.ZeroExtendToInt32;
+
+		if (type.Equals(TypeSymbol.SByte.Identity) || type.Equals(TypeSymbol.Short.Identity))
+			return AbiScalarConversion.SignExtendToInt32;
+
+		if (type.Equals(TypeSymbol.Float.Identity))
+			return AbiScalarConversion.FloatToDouble;
 
 		return AbiScalarConversion.None;
 	}
