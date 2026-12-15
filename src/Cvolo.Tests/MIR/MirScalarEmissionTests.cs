@@ -314,6 +314,72 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Owning default formation creates live containers with empty
+	/// active alternatives. Replacing and dropping them must not invoke
+	/// a destructor for absent payloads, including array owner masks.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleRealizesEmptyOwnerDefaults(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-owning-defaults", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/EmptyOwnerDefaults.cvl", generator, includeTaggedBase: true);
+		var module = executable.GetVerifiedModule();
+		var formations = module.Plan.Bodies.SelectMany(body => body.Graph.Blocks
+			.SelectMany(block => block.Instructions).OfType<MirFormDefault>()
+			.Select(formation => (body.Graph, Formation: formation))).ToArray();
+		Assert.Contains(formations, entry => entry.Graph.StorageShapes.GetValueOrDefault(entry.Formation.Type) is HirArrayShape
+			&& MirTypeContracts.IsOwned(entry.Formation.Type, entry.Graph.StorageShapes));
+		Assert.Contains(formations, entry => entry.Graph.StorageShapes.GetValueOrDefault(entry.Formation.Type) is HirStructShape
+			&& MirTypeContracts.IsOwned(entry.Formation.Type, entry.Graph.StorageShapes));
+		Assert.All(formations.Where(entry => MirTypeContracts.IsOwned(entry.Formation.Type, entry.Graph.StorageShapes)),
+			entry => Assert.True(HirDefaultRecipe.FormsWithoutActiveResources(entry.Formation.Type, entry.Graph.StorageShapes)));
+
+		var ir = generator.Emit(module, file);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-owning-defaults-");
+		try
+		{
+			var result = Execute(ir, directory.FullName, "mir", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Empty(result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Default recipes stop at absent Option payloads. A resource
+	/// itself or a container with an active resource field has no
+	/// structural default even when every byte can be zeroed.
+	/// </summary>
+	[Fact]
+	public void DefaultRecipeRejectsActiveResourceFormation()
+	{
+		var resource = new StructTypeSymbol("Resource", [new StructFieldSymbol("Id", TypeSymbol.Int)]);
+		var option = new UnionTypeSymbol("Option", [new UnionFieldSymbol("Some", resource, false), new UnionFieldSymbol("None", TypeSymbol.Void, true)]);
+		var container = new StructTypeSymbol("Container", [new StructFieldSymbol("Item", resource)]);
+		var empty = new StructTypeSymbol("EmptyContainer", [new StructFieldSymbol("Item", option)]);
+		var shapes = new Dictionary<TypeIdentity, HirStorageShape>
+		{
+			[resource.Identity] = new HirStructShape(resource.Identity, [new HirStorageField("Id", TypeSymbol.Int.Identity)])
+			{
+				Destructor = TypeIdentity.NewDeclaration()
+			},
+			[option.Identity] = new HirOptionShape(option.Identity, resource.Identity, 0, 1),
+			[container.Identity] = new HirStructShape(container.Identity, [new HirStorageField("Item", resource.Identity)]),
+			[empty.Identity] = new HirStructShape(empty.Identity, [new HirStorageField("Item", option.Identity)])
+		};
+
+		Assert.False(HirDefaultRecipe.FormsWithoutActiveResources(resource.Identity, shapes));
+		Assert.False(HirDefaultRecipe.FormsWithoutActiveResources(container.Identity, shapes));
+		Assert.True(HirDefaultRecipe.FormsWithoutActiveResources(option.Identity, shapes));
+		Assert.True(HirDefaultRecipe.FormsWithoutActiveResources(empty.Identity, shapes));
+	}
+
+	/// <summary>
 	/// A physical edge inventory belongs to its exact graph revision,
 	/// not to another graph with an equal signature and case values.
 	/// </summary>

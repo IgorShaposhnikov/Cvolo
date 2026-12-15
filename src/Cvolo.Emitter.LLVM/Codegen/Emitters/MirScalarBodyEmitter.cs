@@ -686,7 +686,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 									valueStates.Add(id, Builder.BuildLoad2(StateType(value.Type), stagedStates[cleanup.Invocation]));
 									break;
 
-								case MirArrayValue or MirOptionPayload or MirResultPayload:
+								case MirArrayValue or MirOptionPayload or MirResultPayload or MirFormDefault:
 									valueStates.Add(id, FullArrayState(value.Type));
 									break;
 

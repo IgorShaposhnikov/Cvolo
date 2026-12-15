@@ -10,6 +10,43 @@ namespace Cvolo.Analysis.HIR;
 /// </summary>
 internal static class HirDefaultRecipe
 {
+	/// <summary>
+	/// A represented default can form an owning container only if every
+	/// active resource obligation is absent. A canonical Option selects
+	/// None without recursively forming its potentially owning payload.
+	/// The producer must independently establish semantic defaultability.
+	/// </summary>
+	internal static bool FormsWithoutActiveResources(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		var active = new HashSet<TypeIdentity>();
+		var completed = new HashSet<TypeIdentity>();
+		return Visit(type);
+
+		bool Visit(TypeIdentity candidate)
+		{
+			if (ScalarPrimitiveFacts.IsScalar(candidate) || completed.Contains(candidate))
+				return true;
+
+			if (!active.Add(candidate))
+				return false;
+
+			var valid = shapes.GetValueOrDefault(candidate) switch
+			{
+				HirEnumShape => true,
+				HirOptionShape option => option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal,
+				HirArrayShape array => array.Extent > 0 && Visit(array.Element),
+				HirStructShape { Destructor: null } structure => !structure.Fields.IsDefault && structure.Fields.All(field => Visit(field.Type)),
+				_ => false
+			};
+
+			active.Remove(candidate);
+			if (valid)
+				completed.Add(candidate);
+
+			return valid;
+		}
+	}
+
 	internal static bool IsSupported(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
 		if (ScalarPrimitiveFacts.IsScalar(type))

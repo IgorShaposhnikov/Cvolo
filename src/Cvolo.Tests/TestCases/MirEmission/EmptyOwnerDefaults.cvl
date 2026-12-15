@@ -1,0 +1,71 @@
+/// <summary>
+/// Feature: Default formation of owning Option containers creates
+/// live empty alternatives and complete array element availability.
+/// </summary>
+/// <remarks>
+/// Memory Layout: Inactive resource storage is not a constructed
+/// resource. Replacement and reverse array cleanup invoke destructors
+/// only for active payloads.
+/// </remarks>
+global var int trace = 0;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+struct Holder
+{
+	Option<Resource> Item;
+	int Marker;
+}
+
+int main()
+{
+	{
+		var Option<Resource> option = default(Option<Resource>);
+		option = Option<Resource> { Some: Resource { Id: 1 } };
+		option = default(Option<Resource>);
+		option = Option<Resource> { Some: Resource { Id: 2 } };
+	}
+
+	if (trace != 12)
+	{
+		return 1;
+	}
+
+	trace = 0;
+	{
+		var Option<Resource>[3] items = default(Option<Resource>[3]);
+		if (!items.IsLive(0) || !items.IsLive(1) || !items.IsLive(2))
+		{
+			return 2;
+		}
+
+		items[0] = Option<Resource> { Some: Resource { Id: 3 } };
+		items[2] = Option<Resource> { Some: Resource { Id: 4 } };
+	}
+
+	if (trace != 43)
+	{
+		return 3;
+	}
+
+	trace = 0;
+	{
+		var Holder holder = default(Holder);
+		holder.Item = Option<Resource> { Some: Resource { Id: 5 } };
+		holder = default(Holder);
+		holder.Item = Option<Resource> { Some: Resource { Id: 6 } };
+	}
+
+	return trace == 56 ? 0 : 4;
+}

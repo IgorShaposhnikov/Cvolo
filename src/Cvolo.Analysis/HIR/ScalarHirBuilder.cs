@@ -2989,7 +2989,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return plan.SourceOwnershipAction == SourceOwnershipAction.Copy && plan.SourceMovePath is null
 			&& plan.MovePathRelation == MovePathRelation.None && source is StructInitializationExpressionSyntax
 				or ParenthesizedStructInitializerExpressionSyntax or CallExpressionSyntax or TernaryExpressionSyntax
-				or CoalesceExpressionSyntax or CatchExpressionSyntax or OptionalChainExpressionSyntax;
+				or CoalesceExpressionSyntax or CatchExpressionSyntax or OptionalChainExpressionSyntax
+				or DefaultExpressionSyntax;
 	}
 
 	/// <summary>
@@ -3510,6 +3511,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		HirValue? value = expression switch
 		{
+			DefaultExpressionSyntax formation when HirDefaultRecipe.FormsWithoutActiveResources(type, _shapes)
+				=> BindDefault(formation),
 			StructInitializationExpressionSyntax { Initializers.Count: 1 } tagged when IsOwnedTaggedStorage(type)
 				=> BindTaggedInitializer(tagged, tagged.Initializers[0]),
 			ParenthesizedStructInitializerExpressionSyntax { Initializers.Count: 1 } tagged when IsOwnedTaggedStorage(type)

@@ -592,7 +592,7 @@ internal sealed class MirScalarModulePlan
 			MirEnumUnary unary => unary.Kind is EnumUnaryKind.FlagsComplement or EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum or EnumUnaryKind.CheckedIntegerToEnum,
 			MirDefaultConstant constant => ScalarPrimitiveFacts.IsScalar(constant.Type),
 			MirFormDefault formation => !MirTypeContracts.IsOwned(formation.Type, graph.StorageShapes)
-				|| graph.StorageShapes.GetValueOrDefault(formation.Type) is HirOptionShape { IsNpo: false },
+				|| HirDefaultRecipe.FormsWithoutActiveResources(formation.Type, graph.StorageShapes),
 			MirFloatingConvert conversion => conversion.Kind is BinaryNumericConversionKind.IntegerToFloating or BinaryNumericConversionKind.FloatToDouble,
 			MirScalarUnary unary => unary.Selection.Kind is ScalarUnaryKind.Plus or ScalarUnaryKind.Negate
 				or ScalarUnaryKind.BitwiseNot or ScalarUnaryKind.LogicalNot or ScalarUnaryKind.IntegerCast or ScalarUnaryKind.NumericCast,
@@ -623,7 +623,7 @@ internal sealed class MirScalarModulePlan
 			return true;
 
 		return instruction is MirBlockParameter or MirStageMove or MirTakeDeferOwner
-			or MirInvoke or MirCleanupValue or MirArrayValue or MirOptionPayload or MirResultPayload;
+			or MirInvoke or MirCleanupValue or MirArrayValue or MirOptionPayload or MirResultPayload or MirFormDefault;
 	}
 
 	/// <summary>

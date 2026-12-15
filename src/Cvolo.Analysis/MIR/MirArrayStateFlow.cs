@@ -299,6 +299,14 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				locals = locals.SetItem(reservation.Local, Mask.Live);
 				break;
 
+			case MirFormDefault formation when TracksState(formation.Type):
+				if (!HirDefaultRecipe.FormsWithoutActiveResources(formation.Type, body.StorageShapes))
+					return false;
+
+				values = values.SetItem(id, IsWholeOwner(formation.Type)
+					? Mask.Live with { ActivePayload = Availability.Unavailable } : Mask.Live);
+				break;
+
 			case MirArrayValue array when IsArray(array.Type):
 				values = values.SetItem(id, Mask.Live);
 				break;
