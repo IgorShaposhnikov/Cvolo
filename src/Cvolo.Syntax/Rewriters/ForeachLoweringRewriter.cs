@@ -30,6 +30,7 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 	private readonly Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? _transferConstructorBinding;
 	private readonly Func<TryStatementSyntax, BlockStatementSyntax?>? _getExecutableTry;
 	private readonly Func<SyntaxNode, IReadOnlyList<SyntaxNode>?>? _getExecutableCatchStatements;
+	private readonly Action<SyntaxNode, SyntaxNode>? _recordExecutionDeclaration;
 	private int _counter;
 
 	/// <summary>
@@ -37,13 +38,14 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 	/// expression synthesized by this pass so the semantic layer can attach a canonical binding before
 	/// LLVM emission consumes the rewritten tree.
 	/// </summary>
-	public ForeachLoweringRewriter(Action<BinaryExpressionSyntax>? registerSynthesizedBinary = null, Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? transferCallableBinding = null, Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? transferConstructorBinding = null, Func<TryStatementSyntax, BlockStatementSyntax?>? getExecutableTry = null, Func<SyntaxNode, IReadOnlyList<SyntaxNode>?>? getExecutableCatchStatements = null)
+	public ForeachLoweringRewriter(Action<BinaryExpressionSyntax>? registerSynthesizedBinary = null, Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? transferCallableBinding = null, Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? transferConstructorBinding = null, Func<TryStatementSyntax, BlockStatementSyntax?>? getExecutableTry = null, Func<SyntaxNode, IReadOnlyList<SyntaxNode>?>? getExecutableCatchStatements = null, Action<SyntaxNode, SyntaxNode>? recordExecutionDeclaration = null)
 	{
 		_registerSynthesizedBinary = registerSynthesizedBinary;
 		_transferCallableBinding = transferCallableBinding;
 		_transferConstructorBinding = transferConstructorBinding;
 		_getExecutableTry = getExecutableTry;
 		_getExecutableCatchStatements = getExecutableCatchStatements;
+		_recordExecutionDeclaration = recordExecutionDeclaration;
 	}
 
 	public override SyntaxNode Rewrite(SyntaxNode node)
@@ -85,10 +87,12 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 			case OperatorDeclarationSyntax op:
 				{
 					var body = (BlockStatementSyntax)Rewrite(op.Body!);
-					return new OperatorDeclarationSyntax(op.Span, op.ReturnType, op.Operator, op.OperatorToken, op.IsUnary, op.Parameters, body, op.Attributes, op.SyntacticVisibility, op.OperatorSpan, op.ReturnTypeSpan)
+					var rewritten = new OperatorDeclarationSyntax(op.Span, op.ReturnType, op.Operator, op.OperatorToken, op.IsUnary, op.Parameters, body, op.Attributes, op.SyntacticVisibility, op.OperatorSpan, op.ReturnTypeSpan)
 					{
 						HasSyntaxError = op.HasSyntaxError
 					};
+					_recordExecutionDeclaration?.Invoke(op, rewritten);
+					return rewritten;
 				}
 
 			case FunctionDeclarationSyntax func:
@@ -100,18 +104,21 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 						BuiltinSpan = func.BuiltinSpan
 					};
 					_transferCallableBinding?.Invoke(func, rewritten);
+					_recordExecutionDeclaration?.Invoke(func, rewritten);
 					return rewritten;
 				}
 
 			case DestructorDeclarationSyntax dtor:
 				{
 					var body = (BlockStatementSyntax)Rewrite(dtor.Body);
-					return new DestructorDeclarationSyntax(dtor.Span, dtor.StructName, body, dtor.Attributes, dtor.Visibility)
+					var rewritten = new DestructorDeclarationSyntax(dtor.Span, dtor.StructName, body, dtor.Attributes, dtor.Visibility)
 					{
 						IsBuiltin = dtor.IsBuiltin,
 						IsDeclarationOnly = dtor.IsDeclarationOnly,
 						BuiltinSpan = dtor.BuiltinSpan
 					};
+					_recordExecutionDeclaration?.Invoke(dtor, rewritten);
+					return rewritten;
 				}
 
 			case ConstructorDeclarationSyntax ctor:
@@ -124,6 +131,7 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 						BuiltinSpan = ctor.BuiltinSpan
 					};
 					_transferConstructorBinding?.Invoke(ctor, rewritten);
+					_recordExecutionDeclaration?.Invoke(ctor, rewritten);
 					return rewritten;
 				}
 

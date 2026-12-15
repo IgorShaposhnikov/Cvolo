@@ -67,6 +67,9 @@ public static class PackageDiagnosticIds
 	/// <summary>Error: cached package content recorded at install time does not match the lock file during build.</summary>
 	public const string BuildCacheContentMismatch = "CVLP3032";
 
+	/// <summary>Error: an extracted implementation file differs from its verified archive slice.</summary>
+	public const string ExtractedArtifactMismatch = "CVLP3033";
+
 	/// <summary>Error: trusted-key policy rejects an unsigned package.</summary>
 	public const string UnsignedRejected = "CVLP3040";
 

@@ -72,6 +72,7 @@ public sealed partial class BindingContext
 	// They are not additional HIR bodies or call-effect identities.
 	private readonly Dictionary<FunctionDeclarationSyntax, FunctionDeclarationSyntax> _loweredOrdinaryCleanupSources = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<SyntaxNode, CompilationUnitSyntax> _sourceBodyUnits = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
 	private readonly HashSet<FunctionSymbol> _checkedDestructorChildren = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionDeclarationSyntax> _pendingDestructorHir = new(ReferenceEqualityComparer.Instance);
@@ -901,6 +902,7 @@ public sealed partial class BindingContext
 
 			void Finalize(SyntaxNode declaration, bool dependent)
 			{
+				_sourceBodyUnits[declaration] = unit;
 				var diagnostics = errors[file.FilePath]
 					.Where(diagnostic => diagnostic.Span.Start >= declaration.Span.Start && diagnostic.Span.End <= declaration.Span.End)
 					.Select(diagnostic => new HirRecoveryDiagnostic(new HirOrigin(file.FilePath, diagnostic.Span), diagnostic.Id, diagnostic.Message))
@@ -978,6 +980,15 @@ public sealed partial class BindingContext
 	/// </summary>
 	public IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> PrepareVerifiedHeapCleanupPlans()
 	{
+		return PrepareVerifiedHeapCleanupPlans(new PreparedMirInspection(this));
+	}
+
+	/// <summary>
+	/// Shares strict lowering and backing receipts with the executable
+	/// body inventory of the same managed preparation.
+	/// </summary>
+	internal IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> PrepareVerifiedHeapCleanupPlans(PreparedMirInspection inspection)
+	{
 		var result = new Dictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		var candidates = GetPublishedFunctionDeclarations().Where(declaration =>
 			GetDirectHeapReturnPlan(declaration) is not null).ToArray();
@@ -993,16 +1004,16 @@ public sealed partial class BindingContext
 		if (Diagnostics.HasErrors || candidates.Length == 0 && ordinaryCandidates.Length == 0 && _privateReleaseInputs.Count == 0)
 			return result;
 
-		var effects = MirCallEffects.Analyze(this);
+		var effects = inspection.Effects;
 		var verified = new Dictionary<IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		foreach (var declaration in candidates)
 		{
 			var plan = GetDirectHeapReturnPlan(declaration)!;
 			var publication = _hirBodies[declaration];
-			var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+			var inspected = inspection.Lower(publication.Body);
 			var projectedExits = new HashSet<MirExitSite>();
-			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects, dispositions) is MirLoweredBody lowered
-				&& MatchesVerifiedBackingDispositions(publication, lowered.Body, dispositions)
+			if (inspected.Result is MirLoweredBody lowered
+				&& MatchesVerifiedBackingDispositions(publication, lowered.Body, inspected.Dispositions)
 				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan, projectedExits) is { } projection
 				&& ProjectVerifiedDirectJumps(publication, lowered.Body, projectedExits: projectedExits) is { } jumps
 				&& ProjectVerifiedScopeCompletions(publication, lowered.Body, projectedExits: projectedExits) is { } completions
@@ -1028,9 +1039,9 @@ public sealed partial class BindingContext
 			var publication = _hirBodies[source];
 			if (!ordinaryGraphs.TryGetValue(source, out var graph))
 			{
-				var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
-				graph = MirLowerer.Lower(new HirConcreteBody(publication.Body), effects, dispositions) is MirLoweredBody lowered
-					&& MatchesVerifiedBackingDispositions(publication, lowered.Body, dispositions) ? lowered.Body : null;
+				var inspected = inspection.Lower(publication.Body);
+				graph = inspected.Result is MirLoweredBody lowered
+					&& MatchesVerifiedBackingDispositions(publication, lowered.Body, inspected.Dispositions) ? lowered.Body : null;
 				ordinaryGraphs.Add(source, graph);
 			}
 
@@ -2126,6 +2137,72 @@ public sealed partial class BindingContext
 		}
 
 		return result.ToImmutable();
+	}
+
+	/// <summary>
+	/// Records actual source definitions, materialized specializations
+	/// and nested closure occurrences. Missing publications are explicit.
+	/// Unit membership follows the exact pre/post expansion pairing.
+	/// This is a migration inventory, not the final executable demand closure.
+	/// </summary>
+	internal ImmutableArray<PreparedBodyEntry> InspectExecutableBodies(IReadOnlyList<CompilationUnitSyntax> sourceUnits,
+		IReadOnlyList<CompilationUnitSyntax> executionUnits, PreparedMirInspection inspection)
+	{
+		var units = new Dictionary<CompilationUnitSyntax, CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
+		for (var index = 0; index < sourceUnits.Count; index++)
+		{
+			units.Add(sourceUnits[index], executionUnits[index]);
+		}
+
+		var result = ImmutableArray.CreateBuilder<PreparedBodyEntry>();
+		var seen = new HashSet<SyntaxNode>(ReferenceEqualityComparer.Instance);
+		foreach (var (declaration, source) in _sourceBodyUnits)
+		{
+			if (units.TryGetValue(source, out var execution))
+				Add(declaration, PreparedBodyKind.Source, source, execution, null);
+		}
+
+		foreach (var (declaration, symbol) in _generatedFunctionSymbols)
+		{
+			var source = symbol.DeclaringUnit;
+			var execution = source is null ? null : units.GetValueOrDefault(source, source);
+			Add(declaration, PreparedBodyKind.Generated, source, execution, GetMonomorphizationState(symbol));
+		}
+
+		return result.ToImmutable();
+
+		void Add(SyntaxNode declaration, PreparedBodyKind kind, CompilationUnitSyntax? source,
+			CompilationUnitSyntax? execution, MonomorphizationState? specialization)
+		{
+			if (!seen.Add(declaration))
+				return;
+
+			var hir = GetHirBodyResult(declaration);
+			var excluded = source is not null && ExternalPackageUnits.Contains(source)
+				|| execution is not null && ExternalPackageUnits.Contains(execution);
+			var selected = !excluded && (specialization is null or MonomorphizationState.Ready or MonomorphizationState.Absent)
+				&& hir is not HirUnavailableBody { Kind: HirUnavailableBodyKind.Dependent or HirUnavailableBodyKind.RejectedSpecialization };
+			var mir = selected && hir is HirConcreteBody concrete ? inspection.Lower(concrete.Body).Result : null;
+			result.Add(new PreparedBodyEntry(declaration, kind, source, execution, specialization, selected, hir, mir));
+
+			if (!selected)
+				return;
+
+			var pending = new Stack<SyntaxNode>(declaration.GetChildren());
+			while (pending.TryPop(out var node))
+			{
+				if (node is LambdaExpressionSyntax lambda)
+				{
+					Add(lambda, PreparedBodyKind.Lambda, source, execution, specialization);
+					continue;
+				}
+
+				foreach (var child in node.GetChildren())
+				{
+					pending.Push(child);
+				}
+			}
+		}
 	}
 
 	/// <summary>

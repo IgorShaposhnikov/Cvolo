@@ -25,16 +25,17 @@ public sealed class ForEachTests : CompilerTestBase
 		var context = new CompilationContext("int Calculate() { int[3] values = { 1, 2, 3 }; var int sum = 0; foreach (val item in values) { sum = sum + item; } return sum; }", "iteration.cvl");
 		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(context));
 		binder.Context.FileContexts.Add(unit, context);
-		var prepared = binder.PrepareExecutableSources([unit], parser, false);
-		binder.BindAndValidateImports(prepared);
-		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
-
-		var original = Assert.Single(prepared);
-		Assert.Single(Descendants(original).OfType<ForEachStatementSyntax>());
 		var externalContext = new CompilationContext("int External() { return 1; }", "external.cvl");
 		var external = Assert.IsType<CompilationUnitSyntax>(parser.Parse(externalContext));
 		binder.Context.ExternalPackageUnits.Add(external);
 		binder.Context.FileContexts.Add(external, externalContext);
+		var prepared = binder.PrepareExecutableSources([unit, external], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+
+		var original = prepared[0];
+		Assert.Single(Descendants(original).OfType<ForEachStatementSyntax>());
+		Assert.Same(external, prepared[1]);
 		var tracked = new HashSet<CompilationUnitSyntax> { original };
 		binder.Context.PackageTemplateUnits.Add(original);
 
@@ -52,6 +53,22 @@ public sealed class ForEachTests : CompilerTestBase
 		Assert.Same(external, lowered[1]);
 		Assert.Same(externalContext, binder.Context.FileContexts[external]);
 
+		var executable = binder.PrepareEmission(lowered);
+		Assert.Same(binder.Context, executable.Context);
+		Assert.Equal(lowered, executable.Units.ToArray());
+		Assert.Empty(executable.HeapCleanupPlans);
+		var importedSignature = Assert.Single(executable.Signatures, signature => signature.Unit == external);
+		Assert.True(importedSignature.IsExternalDeclaration);
+		Assert.DoesNotContain(executable.Functions, body => body.Unit == external);
+		executable.ValidateForEmission();
+		Assert.Throws<InvalidOperationException>(() => binder.PrepareEmission([original, external]));
+		Assert.Throws<InvalidOperationException>(() => binder.PrepareEmission([external, expanded]));
+		Assert.Throws<InvalidOperationException>(() => new Binder().PrepareEmission(lowered));
+		lowered.Clear();
+		Assert.Equal(2, executable.Units.Length);
+		binder.Context.FileContexts.Remove(expanded);
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+
 		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
 		{
 			yield return node;
@@ -63,6 +80,23 @@ public sealed class ForEachTests : CompilerTestBase
 				}
 			}
 		}
+	}
+
+	/// <summary>
+	/// The check client and the actual executable build both traverse
+	/// generated index-loop preparation and managed cleanup selection.
+	/// The CLI still performs artifact-specific checks only for builds.
+	/// </summary>
+	[Theory]
+	[InlineData("ForEach/ArrayBasic.cvl")]
+	[InlineData("Memory/BoundHeapLoops.cvl")]
+	[InlineData("Memory/VerifiedIndexedForeachCleanup.cvl")]
+	public void CheckAndBuildShareExecutablePreparation(string file)
+	{
+		var (checkCode, checkOutput, checkErrors) = RunCompilerCheck(file);
+		AssertCompilationSucceeded(checkCode, checkOutput, checkErrors, file);
+		var (buildCode, buildOutput, buildErrors) = RunCompiler(file);
+		AssertCompilationSucceeded(buildCode, buildOutput, buildErrors, file);
 	}
 
 	[Theory]

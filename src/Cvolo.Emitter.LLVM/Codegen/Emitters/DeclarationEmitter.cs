@@ -228,159 +228,45 @@ internal sealed class DeclarationEmitter(
 	}
 
 	/// <summary>
-	/// Declares externs, ordinary functions, exposed functions, extension methods, and constructors
-	/// from source units plus declaration-only external package units.
+	/// Realizes the managed signature schedule, including native
+	/// declarations, aliases and constructor initialization receipts.
+	/// The backend no longer selects top-level signature demand.
 	/// </summary>
-	public void DeclareSourceSignatures(IReadOnlyList<CompilationUnitSyntax> units)
+	public void DeclarePreparedSignatures(IReadOnlyList<PreparedFunctionSignature> signatures)
 	{
-		var declarationUnits = units.Concat(BindingContext.ExternalPackageUnits.Where(unit => !units.Contains(unit)));
-		foreach (var unit in declarationUnits)
+		foreach (var signature in signatures)
 		{
-			var ns = unit.NamespaceDeclaration?.Name;
-			BindingContext.CurrentUnit = unit;
-			BindingContext.CurrentNamespace = ns;
-			var isExternalPackageUnit = BindingContext.ExternalPackageUnits.Contains(unit);
-			var isSdkUnit = BindingContext.FileContexts.TryGetValue(unit, out var unitContext)
-				&& unitContext.Origin is SourceOrigin.BaseSdk or SourceOrigin.SystemSdk;
-			var members = ns != null ? unit.NamespaceDeclaration!.Members : unit.Members;
-
-			foreach (var member in members)
+			BindingContext.CurrentUnit = signature.Unit;
+			BindingContext.CurrentNamespace = signature.Unit?.NamespaceDeclaration?.Name;
+			switch (signature.Declaration)
 			{
-				switch (member)
-				{
-					case ExternDeclarationSyntax ext:
-						DeclareExternFunction(ext);
-						break;
-					case ExternBlockSyntax extBlock:
-						foreach (var fn in extBlock.Functions)
-						{
-							var sourceName = BindingContext.GetMangledName(fn.Name, ns);
-							if (BindingContext.Globals.Lookup(sourceName) is not FunctionSymbol funcSym)
-							{
-								continue;
-							}
-
-							DeclareExternBlockFunction(fn, funcSym);
-						}
-
-						break;
-					case FunctionDeclarationSyntax func when func.GenericParameters.Count == 0 && !func.Name.Contains('<'):
-						var ifaceTemplateName = BindingContext.GetMangledName(func.Name, ns);
-						if (BindingContext.InterfaceFunctionTemplates.ContainsKey(ifaceTemplateName)
-							|| BindingContext.ProtocolFunctionTemplates.ContainsKey(ifaceTemplateName)
-							|| (!func.HasBody && !isExternalPackageUnit)
-							|| func.Attributes.Any(a => a.Name is "Intrinsic" or "System.Intrinsic" or "IntrinsicAttribute"))
-						{
-							continue;
-						}
-
-						var mangledName = func.Name is "main" or "Main"
-							? "main"
-							: BindingContext.GetMangledName(func.Name, ns);
-						var paramTypes = func.Parameters.Select(p => BindingContext.ResolveType(p.Type)!).ToList();
-						DeclareFunction(func, BindingContext.GetOverloadedMangledName(mangledName, paramTypes), isExternalPackageUnit, isSdkUnit);
-						break;
-					case ExposeExternBlockSyntax exportBlock:
-						DeclareExportBlock(exportBlock, ns);
-						break;
-					case ExtensionDeclarationSyntax extDecl:
-						DeclareExtension(extDecl, ns, isExternalPackageUnit, isSdkUnit);
-						break;
-				}
-			}
-		}
-	}
-
-	/// <summary>
-	/// Declares monomorphized generic functions, extension methods, and constructors after ordinary
-	/// source signatures have been registered.
-	/// </summary>
-	public void DeclareGenericSpecializations(IReadOnlyList<CompilationUnitSyntax> units)
-	{
-		foreach (var instDecl in BindingContext.MonomorphizedFunctionDecls)
-		{
-			// Pending and failed bodies are skipped. Explicit specializations and protocol
-			// defaults still use their existing validation path.
-			var symbol = BindingContext.GetGeneratedFunctionSymbol(instDecl);
-			var state = BindingContext.GetMonomorphizationState(symbol);
-			if (state is not (MonomorphizationState.Absent or MonomorphizationState.Ready))
-				continue;
-
-			var originalUnit = symbol.DeclaringUnit
-				?? throw new InvalidOperationException($"Specialization '{instDecl.Name}' has no declaring unit.");
-			BindingContext.CurrentUnit = originalUnit;
-			BindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
-			var isExternalUnit = originalUnit is not null && BindingContext.ExternalPackageUnits.Contains(originalUnit);
-			var isSdkUnit = originalUnit is not null
-				&& BindingContext.FileContexts.TryGetValue(originalUnit, out var originalContext)
-				&& originalContext.Origin is SourceOrigin.BaseSdk or SourceOrigin.SystemSdk;
-			DeclareFunction(instDecl, instDecl.Name, isExternalUnit, isSdkUnit, symbol);
-		}
-
-		foreach (var decl in BindingContext.MonomorphizedExtensionDecls)
-		{
-			var symbol = BindingContext.GetGeneratedFunctionSymbol(decl);
-			if (BindingContext.GetMonomorphizationState(symbol) != MonomorphizationState.Ready)
-				continue;
-
-			var emitName = symbol.Name;
-			var originalUnit = symbol.DeclaringUnit ?? BindingContext.SymbolUnits.GetValueOrDefault(emitName);
-			BindingContext.CurrentUnit = originalUnit;
-			BindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
-			var isExternalUnit = originalUnit is not null && BindingContext.ExternalPackageUnits.Contains(originalUnit);
-			var isSdkUnit = originalUnit is not null
-				&& BindingContext.FileContexts.TryGetValue(originalUnit, out var originalContext)
-				&& originalContext.Origin is SourceOrigin.BaseSdk or SourceOrigin.SystemSdk;
-			if (decl is FunctionDeclarationSyntax function)
-			{
-				DeclareFunction(function, emitName, isExternalUnit, isSdkUnit);
-			}
-			else if (decl is ConstructorDeclarationSyntax constructor)
-			{
-				DeclareFunction(constructor.ToFunctionDeclaration(), emitName, isExternalUnit, isSdkUnit);
-				if (constructor.HasConstructorInitializer)
-				{
-					_constructorInitializers[emitName] = constructor;
-				}
-			}
-		}
-	}
-
-	/// <summary>
-	/// Maps a resolved constructor overload back to the matching source declaration by comparing
-	/// explicit parameter types and ignoring an implicit pointer receiver when present.
-	/// </summary>
-	public ConstructorDeclarationSyntax? FindConstructorDeclaration(IReadOnlyList<ConstructorDeclarationSyntax> constructors, FunctionSymbol candidate)
-	{
-		var candidateParameters = candidate.Parameters[0].Type is PointerTypeSymbol
-			? [.. candidate.Parameters.Skip(1).Select(p => p.Type.Name)]
-			: candidate.Parameters.Select(p => p.Type.Name).ToList();
-
-		foreach (var constructor in constructors)
-		{
-			if (constructor.Parameters.Count != candidateParameters.Count)
-			{
-				continue;
-			}
-
-			var matches = true;
-			for (var i = 0; i < candidateParameters.Count; i++)
-			{
-				var resolved = BindingContext.ResolveType(constructor.Parameters[i].Type)?.Name;
-				if ((resolved ?? constructor.Parameters[i].Type) != candidateParameters[i])
-				{
-					matches = false;
+				case ExternDeclarationSyntax external:
+					DeclareExternFunction(external);
 					break;
-				}
+
+				case ExternBlockFunctionSyntax external:
+					DeclareExternBlockFunction(external, signature.SelectedSymbol
+						?? throw new InvalidOperationException("Native signature has no selected symbol."));
+					break;
+
+				case FunctionDeclarationSyntax function:
+					DeclareFunction(function, signature.EmissionName, signature.IsExternalDeclaration, signature.ForceExternalDefinition, signature.SelectedSymbol);
+					break;
+
+				default:
+					throw new InvalidOperationException("Unsupported prepared signature form.");
 			}
 
-			if (matches)
+			if (signature.Initializer is { } initializer)
+				_constructorInitializers[signature.EmissionName] = initializer;
+
+			if (signature.ExportAlias is { } alias && _exportedSymbols.Add(alias)
+				&& codegen.Globals.TryGetValue(signature.EmissionName, out var target)
+				&& codegen.FunctionTypes.TryGetValue(signature.EmissionName, out var functionType))
 			{
-				return constructor;
+				CreateExportAlias(alias, target, functionType);
 			}
 		}
-
-		return null;
 	}
 
 	/// <summary>
@@ -553,94 +439,6 @@ internal sealed class DeclarationEmitter(
 
 		codegen.Globals[emitName] = llvmFunction;
 		codegen.FunctionTypes[emitName] = functionType;
-	}
-
-	/// <summary>
-	/// Declares functions inside one expose-extern block and creates each exported host-visible alias
-	/// exactly once when the bound function symbol is marked for export.
-	/// </summary>
-	private void DeclareExportBlock(ExposeExternBlockSyntax exportBlock, string? currentNamespace)
-	{
-		foreach (var exportFunction in exportBlock.Functions)
-		{
-			var templateName = BindingContext.GetMangledName(exportFunction.Name, currentNamespace);
-			if (BindingContext.InterfaceFunctionTemplates.ContainsKey(templateName)
-				|| BindingContext.ProtocolFunctionTemplates.ContainsKey(templateName)
-				|| !exportFunction.HasBody
-				|| exportFunction.Attributes.Any(a => a.Name is "Intrinsic" or "System.Intrinsic" or "IntrinsicAttribute"))
-			{
-				continue;
-			}
-
-			if (!BindingContext.DeclaredFunctionSymbols.TryGetValue(exportFunction, out var symbol) || !symbol.IsExported)
-				continue;
-
-			DeclareFunction(exportFunction, symbol.Name);
-
-			if (_exportedSymbols.Add(symbol.ExposeName ?? exportFunction.Name)
-				&& codegen.Globals.TryGetValue(symbol.Name, out var target)
-				&& codegen.FunctionTypes.TryGetValue(symbol.Name, out var functionType))
-			{
-				CreateExportAlias(symbol.ExposeName ?? exportFunction.Name, target, functionType);
-			}
-		}
-	}
-
-	/// <summary>
-	/// Declares concrete extension methods, destructors, and constructors while skipping protocol
-	/// default implementations that are materialized only after substitution onto conforming types.
-	/// </summary>
-	private void DeclareExtension(ExtensionDeclarationSyntax extension, string? currentNamespace, bool isExternalDeclaration, bool forceExternalDefinition)
-	{
-		if (BindingContext.ResolveType(extension.ExtendedTypeName) is ProtocolTypeSymbol)
-			return;
-
-		foreach (var method in extension.Methods)
-		{
-			var symbol = BindingContext.FindDeclaredExtensionSymbol(method);
-			if (symbol is not null)
-				DeclareFunction(method, symbol.Name, isExternalDeclaration, forceExternalDefinition);
-		}
-
-		foreach (var method in extension.Destructors.Select(static d => d.ToFunctionDeclaration())
-			.Concat(extension.Operators.Select(static o => o.ToFunctionDeclaration())))
-		{
-			var baseName = BindingContext.GetMangledName($"{extension.ExtendedTypeName}.{method.Name}", currentNamespace);
-			// Instance and associated overload sets are disjoint but may share a source name, so the
-			// candidate table is selected by the declared callable form. Consulting both tables would
-			// declare this signature's prototype under a candidate of the other form.
-			var candidatesByForm = method.IsAssociated
-				? BindingContext.AssociatedFunctions
-				: BindingContext.OverloadedFunctions;
-
-			if (candidatesByForm.TryGetValue(baseName, out var candidates))
-			{
-				foreach (var candidate in candidates)
-				{
-					if (method.IsAssociated != (candidate.CallableKind == CallableKind.Associated))
-						continue;
-
-					DeclareFunction(method, candidate.Name, isExternalDeclaration, forceExternalDefinition);
-				}
-			}
-		}
-
-		foreach (var constructor in extension.Constructors)
-		{
-			var baseName = BindingContext.GetMangledName(extension.ExtendedTypeName, currentNamespace);
-			if (!BindingContext.OverloadedFunctions.TryGetValue(baseName, out var candidates))
-			{
-				continue;
-			}
-
-			foreach (var candidate in candidates)
-			{
-				var matchingDeclaration = FindConstructorDeclaration(extension.Constructors, candidate) ?? constructor;
-				DeclareFunction(matchingDeclaration.ToFunctionDeclaration(), candidate.Name, isExternalDeclaration, forceExternalDefinition);
-				if (matchingDeclaration.HasConstructorInitializer)
-					_constructorInitializers[candidate.Name] = matchingDeclaration;
-			}
-		}
 	}
 
 	/// <summary>

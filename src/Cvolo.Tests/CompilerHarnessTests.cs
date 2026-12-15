@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using Cvolo.Analysis;
 using Cvolo.Core.AST.Base;
@@ -54,6 +55,531 @@ public sealed class CompilerHarnessTests
 			binder.Context.FileContexts.Add(unit, context);
 			return unit;
 		}
+	}
+
+	/// <summary>
+	/// Executable preparation retains original HIR and graph identities
+	/// and rejects a changed external membership before emission.
+	/// </summary>
+	[Fact]
+	public void ExecutableInventoryRetainsExactBodyProducts()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("int Calculate(int value) { return value + 1; } int main() { return Calculate(1); }", "inventory.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var lowered = binder.LowerExecutableSources(prepared);
+		var executable = binder.PrepareEmission(lowered);
+
+		var declaration = Assert.Single(binder.Context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var entry = Assert.Single(executable.Bodies, body => ReferenceEquals(body.Declaration, declaration));
+		Assert.True(entry.Selected);
+		Assert.Equal(PreparedBodyKind.Source, entry.Kind);
+		Assert.Same(prepared[0], entry.SourceUnit);
+		Assert.Same(lowered[0], entry.ExecutionUnit);
+		var hir = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(entry.Hir).Body;
+		var mir = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(entry.Mir).Body;
+		Assert.Same(hir.Revision, mir.SourceRevision);
+		Assert.True(entry.MatchesCurrentPublication(binder.Context));
+		var definition = Assert.Single(executable.Functions, body => ReferenceEquals(body.Source, declaration));
+		Assert.Same(lowered[0], definition.Unit);
+		Assert.Equal("Calculate", definition.Body.Name);
+		Assert.NotSame(declaration, definition.Body);
+		Assert.Equal(2, executable.Functions.Length);
+		Assert.Equal(executable.Functions.Select(body => body.EmissionName), executable.Signatures.Select(signature => signature.EmissionName));
+		var signature = Assert.Single(executable.Signatures, item => item.EmissionName == definition.EmissionName);
+		Assert.Same(definition.Body, signature.Declaration);
+		Assert.Same(definition.Unit, signature.Unit);
+		Assert.False(signature.IsExternalDeclaration);
+		Assert.Equal(hir.Signature.Callable, definition.CallableIdentity);
+		Assert.Equal(definition.CallableIdentity, signature.CallableIdentity);
+
+		var inspection = new PreparedMirInspection(binder.Context);
+		Assert.Same(inspection.Lower(hir), inspection.Lower(hir));
+		executable.ValidateForEmission();
+
+		binder.Context.ExternalPackageUnits.Add(lowered[0]);
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
+	/// <summary>
+	/// A materialized generic body has its own exact identity and state.
+	/// The dependent template never supplies an executable graph, even
+	/// when one of its instances has been independently verified.
+	/// </summary>
+	[Fact]
+	public void ExecutableInventoryDistinguishesTemplateAndSpecialization()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("int Identity<T>(T value) { return value; } int main() { return Identity<int>(1); }", "generic-inventory.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var lowered = binder.LowerExecutableSources(prepared);
+		var executable = binder.PrepareEmission(lowered);
+
+		var template = Assert.Single(executable.Bodies, body => body.Declaration is Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax { Name: "Identity" });
+		Assert.Equal(PreparedBodyKind.Source, template.Kind);
+		Assert.False(template.Selected);
+		Assert.Equal(Cvolo.Analysis.HIR.HirUnavailableBodyKind.Dependent, Assert.IsType<Cvolo.Analysis.HIR.HirUnavailableBody>(template.Hir).Kind);
+		Assert.Null(template.Mir);
+
+		var declaration = Assert.Single(binder.Context.MonomorphizedFunctionDecls, function => function.Name.StartsWith("Identity<", StringComparison.Ordinal));
+		var instance = Assert.Single(executable.Bodies, body => ReferenceEquals(body.Declaration, declaration));
+		Assert.Equal(PreparedBodyKind.Generated, instance.Kind);
+		Assert.True(instance.Selected);
+		Assert.Equal((MonomorphizationState?)MonomorphizationState.Ready, instance.Specialization);
+		Assert.NotSame(template.Declaration, instance.Declaration);
+		Assert.Same(template.SourceUnit, instance.SourceUnit);
+		Assert.Same(template.ExecutionUnit, instance.ExecutionUnit);
+		Assert.True(instance.MatchesCurrentPublication(binder.Context));
+		Assert.DoesNotContain(executable.Functions, body => ReferenceEquals(body.Source, template.Declaration));
+		var definition = Assert.Single(executable.Functions, body => ReferenceEquals(body.Source, declaration));
+		Assert.Same(declaration, definition.Body);
+		Assert.Same(binder.Context.GetGeneratedFunctionSymbol(declaration), definition.SelectedSymbol);
+		var signature = Assert.Single(executable.Signatures, item => ReferenceEquals(item.Declaration, declaration));
+		Assert.Same(definition.SelectedSymbol, signature.SelectedSymbol);
+		Assert.Equal(definition.EmissionName, signature.EmissionName);
+		Assert.NotNull(definition.CallableIdentity);
+		Assert.Equal(definition.CallableIdentity, signature.CallableIdentity);
+		Assert.DoesNotContain(executable.Signatures, item => item.Declaration is Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax { Name: "Identity" });
+
+		// A generated declaration cannot disappear from an already
+		// prepared emission product without invalidating that product.
+		binder.Context.MonomorphizedFunctionDecls.Remove(declaration);
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
+	/// <summary>
+	/// A checked global plan is shared with emission, while package
+	/// declaration-only demand does not require an initializer. Changing
+	/// the captured initializer or definition filter invalidates emission.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void ExecutableGlobalStoragePreservesDefinitionDemand(bool package)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("public global int Answer = 42; global int Other = 7; int main() { return Answer; }", "global-inventory.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var lowered = binder.LowerExecutableSources(prepared);
+		var demand = package ? new HashSet<string>(StringComparer.Ordinal) { "Answer" } : null;
+		var executable = binder.PrepareEmission(lowered, demand);
+
+		Assert.Same(binder.Context.Target, executable.Target);
+		var answer = Assert.Single(executable.Globals, global => global.QualifiedName == "Answer");
+		var other = Assert.Single(executable.Globals, global => global.QualifiedName == "Other");
+		Assert.True(answer.DefinesStorage);
+		Assert.True(answer.IsConstant);
+		Assert.Equal(package, answer.ExternalLinkage);
+		Assert.NotNull(answer.Initializer);
+		Assert.Equal(!package, other.DefinesStorage);
+		Assert.Equal(package, other.ExternalLinkage);
+		Assert.Equal(package, other.Initializer is null);
+		var main = Assert.Single(executable.Dependencies.Roots, root => root.Definition.Body.Name == "main");
+		var node = Assert.Single(executable.Dependencies.Nodes, item => ReferenceEquals(item.Graph, main.Graph));
+		var storage = Assert.Single(node.Dependencies, edge => edge.Kind == PreparedDependencyKind.GlobalStorage);
+		Assert.Equal(answer.Storage.Identity, storage.Target);
+		Assert.Equal(PreparedDependencyResolution.GlobalDefinition, storage.Resolution);
+		executable.ValidateDefinitionFilter(demand);
+		Assert.Throws<InvalidOperationException>(() => executable.ValidateDefinitionFilter(package ? null : new HashSet<string>()));
+		executable.ValidateForEmission();
+
+		var symbol = Assert.Single(binder.Context.GlobalVariables, entry => entry.Symbol.Name == "Answer").Symbol;
+		symbol.BoundStaticInitializer = null;
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
+	/// <summary>
+	/// Source expansion is not authority to add a never-bound unit to
+	/// an already checked compilation, even if a file context exists.
+	/// </summary>
+	[Fact]
+	public void ExecutablePreparationRejectsUnboundUnit()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("int main() { return 0; }", "bound.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors);
+		var externalFile = new CompilationContext("int Extra() { return 1; }", "unbound.cvl");
+		var external = Assert.IsType<CompilationUnitSyntax>(parser.Parse(externalFile));
+		binder.Context.FileContexts.Add(external, externalFile);
+		binder.Context.ExternalPackageUnits.Add(external);
+
+		var lowered = binder.LowerExecutableSources([prepared[0], external]);
+		Assert.Throws<InvalidOperationException>(() => binder.PrepareEmission(lowered));
+	}
+
+	/// <summary>
+	/// Lifecycle bodies use temporary source wrappers, but the managed
+	/// demand retains the original semantic declaration for inspection.
+	/// </summary>
+	[Fact]
+	public void ExecutableDefinitionDemandRetainsLifecycleOrigins()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			struct Resource
+			{
+				int Value;
+			}
+
+			extension Resource
+			{
+				~Resource()
+				{
+				}
+			}
+
+			int main()
+			{
+				return 0;
+			}
+			""", "lifecycle-inventory.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var lowered = binder.LowerExecutableSources(prepared);
+		var executable = binder.PrepareEmission(lowered);
+
+		var original = Assert.Single(prepared[0].Members.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>()).Destructors.Single();
+		var definition = Assert.Single(executable.Functions, body => ReferenceEquals(body.Source, original));
+		Assert.True(definition.Body.HasBody);
+		Assert.Same(lowered[0], definition.Unit);
+		Assert.Contains(executable.Bodies, entry => ReferenceEquals(entry.Declaration, definition.Source));
+		Assert.Equal(executable.Functions.Length, executable.Functions.Select(body => body.EmissionName).Distinct().Count());
+		var signature = Assert.Single(executable.Signatures, item => item.EmissionName == definition.EmissionName);
+		Assert.Same(definition.Unit, signature.Unit);
+		Assert.IsType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(signature.Declaration);
+		Assert.NotNull(definition.CallableIdentity);
+		Assert.Equal(definition.CallableIdentity, signature.CallableIdentity);
+	}
+
+	/// <summary>
+	/// Prepared closures use selected outer bindings, while represented
+	/// forwarding thunks retain their independent HIR and MIR revisions.
+	/// </summary>
+	[Fact]
+	public void ExecutableDelegateDemandRetainsBoundCaptureAndForwardingBody()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			delegate int UnaryInt(int value);
+
+			int Increment(int value)
+			{
+				return value + 1;
+			}
+
+			int main()
+			{
+				int offset = 5;
+				UnaryInt snapshot = (value) => value + offset;
+				UnaryInt group = Increment;
+				return snapshot(2) + group(2) - 10;
+			}
+			""", "delegate-inventory.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var lowered = binder.LowerExecutableSources(prepared);
+		var executable = binder.PrepareEmission(lowered);
+
+		var lambda = Assert.Single(executable.Delegates.Lambdas);
+		Assert.Equal("offset", Assert.Single(lambda.Value.Captures).Name);
+		Assert.Equal("value", Assert.Single(lambda.Value.Parameters).Name);
+		Assert.Contains(executable.Bodies, body => ReferenceEquals(body.Declaration, lambda.Key) && body.Selected);
+		var group = Assert.Single(executable.Delegates.Groups);
+		Assert.False(group.Value.IsBound);
+		Assert.Same(binder.Context.ResolvedFunctionConversions[group.Key], group.Value.Target);
+		Assert.Equal("value", Assert.Single(group.Value.Parameters).Name);
+		var forwarding = Assert.Single(executable.Delegates.ForwardingBodies);
+		Assert.NotSame(forwarding.Owner.Revision, forwarding.Body.Revision);
+		var mir = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(forwarding.Result);
+		Assert.Same(forwarding.Body.Revision, mir.Body.SourceRevision);
+		var main = Assert.Single(executable.Dependencies.Roots, root => root.Definition.Body.Name == "main");
+		var node = Assert.Single(executable.Dependencies.Nodes, item => ReferenceEquals(item.Graph, main.Graph));
+		var generated = node.Dependencies.Where(edge => edge.Kind == PreparedDependencyKind.GeneratedBody).ToArray();
+		Assert.Equal(2, generated.Length);
+		Assert.All(generated, edge => Assert.Contains(executable.Dependencies.Nodes, item => ReferenceEquals(item.Graph, edge.Body)));
+		Assert.Contains(generated, edge => ReferenceEquals(edge.Body, mir.Body));
+		var lambdaEntry = Assert.Single(executable.Bodies, body => ReferenceEquals(body.Declaration, lambda.Key));
+		var lambdaGraph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(lambdaEntry.Mir).Body;
+		Assert.Contains(generated, edge => ReferenceEquals(edge.Body, lambdaGraph));
+		Assert.Contains(executable.Coverage.CheckedGraphs, graph => ReferenceEquals(graph, lambdaGraph));
+		Assert.Contains(executable.Coverage.CheckedGraphs, graph => ReferenceEquals(graph, mir.Body));
+		Assert.DoesNotContain(executable.Coverage.Gaps, gap => gap.Kind is PreparedModuleGapKind.UnissuedGraph or PreparedModuleGapKind.ConflictingGraph);
+		Assert.Contains(executable.Coverage.Gaps, gap => gap.Kind == PreparedModuleGapKind.IndirectBoundary);
+		Assert.Contains(node.Dependencies, edge => edge.Resolution == PreparedDependencyResolution.Indirect);
+		executable.ValidateForEmission();
+
+		binder.Context.ResolvedFunctionConversions.Remove(group.Key);
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
+	/// <summary>
+	/// The represented closure follows the actual prepared definitions,
+	/// including a recursive edge, and retains the exact target MIR.
+	/// Removing a callee graph cannot turn it into an external proof.
+	/// </summary>
+	[Theory]
+	[InlineData(0)]
+	[InlineData(1)]
+	[InlineData(2)]
+	[InlineData(3)]
+	[InlineData(4)]
+	public void ExecutableDependenciesRetainExactRecursiveTargets(int missingProduct)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			int Leaf(int value)
+			{
+				return value + 1;
+			}
+
+			int Recur(int value)
+			{
+				if (value == 0)
+				{
+					return Leaf(value);
+				}
+
+				return Recur(value - 1);
+			}
+
+			int main()
+			{
+				return Recur(2) - 1;
+			}
+			""", "dependency-inventory.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var lowered = binder.LowerExecutableSources(prepared);
+		var executable = binder.PrepareEmission(lowered);
+
+		var dependencies = executable.Dependencies;
+		Assert.Equal(3, dependencies.Roots.Length);
+		Assert.Equal(3, dependencies.Nodes.Length);
+		Assert.Equal(3, executable.Coverage.CheckedGraphs.Length);
+		Assert.Empty(executable.Coverage.Gaps);
+		var leaf = Assert.Single(dependencies.Roots, root => root.Definition.Body.Name == "Leaf");
+		var recur = Assert.Single(dependencies.Roots, root => root.Definition.Body.Name == "Recur");
+		var main = Assert.Single(dependencies.Roots, root => root.Definition.Body.Name == "main");
+		Assert.All(dependencies.Roots, root => Assert.NotNull(root.Graph));
+		var entry = Assert.Single(dependencies.Nodes, node => ReferenceEquals(node.Graph, main.Graph));
+		var call = Assert.Single(entry.Dependencies);
+		Assert.Equal(PreparedDependencyResolution.LocalMir, call.Resolution);
+		Assert.Same(recur.Graph, call.Body);
+		var recursive = Assert.Single(dependencies.Nodes, node => ReferenceEquals(node.Graph, recur.Graph));
+		Assert.Equal(2, recursive.Dependencies.Length);
+		Assert.Contains(recursive.Dependencies, edge => ReferenceEquals(edge.Body, recur.Graph));
+		Assert.Contains(recursive.Dependencies, edge => ReferenceEquals(edge.Body, leaf.Graph));
+
+		var incomplete = executable.Bodies.Where(body => missingProduct != 2 || !ReferenceEquals(body.Declaration, leaf.Definition.Source))
+			.Select(body =>
+			{
+				if (!ReferenceEquals(body.Declaration, leaf.Definition.Source))
+					return body;
+
+				return missingProduct switch
+				{
+					0 => body with { Mir = null },
+					1 => body with { Hir = null, Mir = null },
+					3 => body with { Hir = new Cvolo.Analysis.HIR.HirConcreteBody(recur.Hir!), Mir = recur.Mir },
+					4 => body with { Mir = recur.Mir },
+					_ => body
+				};
+			}).ToImmutableArray();
+		var observed = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, incomplete, executable.Globals);
+		var unavailable = Assert.Single(observed.Roots, root => ReferenceEquals(root.Definition, leaf.Definition));
+		Assert.Null(unavailable.Graph);
+		Assert.Equal(leaf.Hir!.Signature.Callable, unavailable.Definition.CallableIdentity);
+		Assert.DoesNotContain(observed.Nodes, node => ReferenceEquals(node.Graph, leaf.Graph));
+		var unresolved = Assert.Single(observed.Nodes, node => ReferenceEquals(node.Graph, recur.Graph));
+		var edge = Assert.Single(unresolved.Dependencies, edge => edge.Target.Equals(leaf.Hir.Signature.Callable));
+		var expected = missingProduct is 3 or 4 ? PreparedDependencyResolution.CallableMismatch : PreparedDependencyResolution.LocalUnavailable;
+		Assert.Equal(expected, edge.Resolution);
+		Assert.Null(edge.Body);
+	}
+
+	/// <summary>
+	/// An equal graph record and the same revision labels do not carry
+	/// the exact producer receipt. Missing roots and dependencies remain
+	/// visible instead of becoming an apparently closed module.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void ExecutableCoverageRejectsUnissuedOrMissingGraph(bool missing)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("int Leaf() { return 1; } int main() { return Leaf() - 1; }", "module-coverage.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		Assert.Empty(executable.Coverage.Gaps);
+
+		var inspection = new PreparedMirInspection(binder.Context);
+		var leaf = Assert.Single(executable.Functions, function => function.Body.Name == "Leaf");
+		var entries = executable.Bodies.Select(entry =>
+		{
+			if (entry.Hir is not Cvolo.Analysis.HIR.HirConcreteBody concrete)
+				return entry;
+
+			var result = inspection.Lower(concrete.Body).Result;
+			if (!ReferenceEquals(entry.Declaration, leaf.Source))
+				return entry with { Mir = result };
+
+			var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(result).Body;
+			var copy = graph with { };
+			Assert.Same(graph.Revision, copy.Revision);
+			Assert.Same(concrete.Body, inspection.FindCheckedSource(graph));
+			Assert.Null(inspection.FindCheckedSource(copy));
+			return entry with { Mir = missing ? null : new Cvolo.Analysis.MIR.MirLoweredBody(copy) };
+		}).ToImmutableArray();
+
+		var dependencies = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, entries, executable.Globals);
+		var coverage = PreparedModuleCoverage.Inspect(dependencies, executable.Signatures, inspection, executable.Target);
+		Assert.Single(coverage.CheckedGraphs);
+		var expected = missing ? PreparedModuleGapKind.MissingBody : PreparedModuleGapKind.UnissuedGraph;
+		Assert.Contains(coverage.Gaps, gap => gap.Kind == expected && ReferenceEquals(gap.Definition, leaf));
+		var dependency = missing ? PreparedModuleGapKind.UnresolvedDependency : PreparedModuleGapKind.MissingDependencyGraph;
+		Assert.Contains(coverage.Gaps, gap => gap.Kind == dependency && Equals(gap.Target, leaf.CallableIdentity));
+	}
+
+	/// <summary>
+	/// Equal linkage or a previously verified body cannot authorize a
+	/// changed callable contract at the prepared emission boundary.
+	/// </summary>
+	[Theory]
+	[InlineData(0)]
+	[InlineData(1)]
+	[InlineData(2)]
+	[InlineData(3)]
+	[InlineData(4)]
+	[InlineData(5)]
+	[InlineData(6)]
+	[InlineData(7)]
+	public void ExecutablePreparationRejectsChangedCallableInputs(int mutation)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("int Calculate(int value) { return value + 1; } int main() { return Calculate(1); }", "callable-revision.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		executable.ValidateForEmission();
+
+		var binding = Assert.Single(binder.Context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Calculate");
+		var symbol = binding.Value;
+		var replacement = new Cvolo.Analysis.Symbols.FunctionSymbol(symbol.Name, symbol.ReturnType, symbol.Parameters)
+		{
+			DeclaringUnit = symbol.DeclaringUnit
+		};
+		switch (mutation)
+		{
+			case 0:
+				symbol.Parameters[0].Type = Cvolo.Analysis.Symbols.Base.TypeSymbol.Long;
+				break;
+			case 1:
+				symbol.SafetyTier = SafetyTier.Unsafe;
+				break;
+			case 2:
+				symbol.Parameters[0].HasProvenNoAlias = true;
+				break;
+			case 3:
+				binder.Context.DeclaredFunctionSymbols[binding.Key] = replacement;
+				break;
+			case 4:
+				binder.Context.Globals.Declare(replacement);
+				break;
+			case 5:
+				var call = Assert.Single(binder.Context.ResolvedCalls, pair => ReferenceEquals(pair.Value, symbol));
+				binder.Context.ResolvedCalls[call.Key] = replacement;
+				break;
+			case 6:
+				symbol.CallingConvention = "system";
+				break;
+			case 7:
+				symbol.IsNoAlias = true;
+				break;
+		}
+
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
+	/// <summary>
+	/// A changed storage dependency invalidates preparation even when
+	/// the logical type identity and scalar ABI width are unchanged.
+	/// </summary>
+	[Fact]
+	public void ExecutablePreparationRejectsChangedSignatureLayout()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			struct Payload
+			{
+				int Value;
+			}
+
+			int Read(Payload value)
+			{
+				return 0;
+			}
+
+			int main()
+			{
+				return 0;
+			}
+			""", "callable-layout-revision.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		executable.ValidateForEmission();
+
+		var function = Assert.Single(binder.Context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Read").Value;
+		var structure = Assert.IsType<Cvolo.Analysis.Symbols.Structs.StructTypeSymbol>(function.Parameters[0].Type);
+		structure.IsSequentialLayout = !structure.IsSequentialLayout;
+
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
 	}
 
 	[Fact]

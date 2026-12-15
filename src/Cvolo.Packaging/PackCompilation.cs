@@ -369,6 +369,18 @@ internal static class PackCompilation
 				binder.Context.ExternalPackageUnits.Add(ast);
 		}
 
+		// Freeze the compatibility product after package body membership
+		// is selected, using the same managed preparation as CLI/check.
+		PreparedExecutableCompilation executable;
+		try
+		{
+			executable = binder.PrepareEmission(asts, packageGlobalDefinitions);
+		}
+		catch (InvalidOperationException ex)
+		{
+			throw new PackageException("ANALYSIS", "Package executable preparation failed.", ex.Message);
+		}
+
 		var targetLayout = new TargetLayout();
 		var optimizer = new IrOptimizer(targetLayout, OptimizationLevel.Os);
 		var irVerifier = new IRVerifier(BuildOutputLayout.GetCompilationFailuresDirectory(manifest.ProjectDirectory, configuration));
@@ -385,7 +397,7 @@ internal static class PackCompilation
 		var emitContext = binder.Context.FileContexts.TryGetValue(packagedProjectUnits[0], out var projectContext)
 			? projectContext
 			: firstContext!;
-		var ir = emitter.Emit(asts, emitContext, binder.Context);
+		var ir = emitter.Emit(executable, emitContext);
 
 		// 8. Materialize the scratch workspace.
 		var workspace = Directory.CreateTempSubdirectory("cvolopack-").FullName;

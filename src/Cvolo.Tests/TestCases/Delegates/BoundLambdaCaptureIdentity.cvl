@@ -1,0 +1,27 @@
+/// <summary>
+/// Feature: A lambda's capture environment uses the bound outer
+/// declaration rather than filtering identifiers by global spelling.
+/// Shadowed lambda parameters do not capture their outer namesake.
+/// </summary>
+delegate int UnaryInt(int value);
+
+global int offset = 100;
+
+int Snapshot()
+{
+	int offset = 5;
+	UnaryInt operation = (value) => value + offset;
+	return operation(2);
+}
+
+int Parameter()
+{
+	int value = 100;
+	UnaryInt operation = (value) => value + 1;
+	return operation(2);
+}
+
+int main()
+{
+	return Snapshot() + Parameter() - 10;
+}

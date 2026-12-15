@@ -75,6 +75,8 @@ public sealed class DelegateTests : CompilerTestBase
 	[InlineData("BoundMethodHir", "-O3")]
 	[InlineData("BoundLambdaBodies", "-O0")]
 	[InlineData("BoundLambdaBodies", "-O3")]
+	[InlineData("BoundLambdaCaptureIdentity", "-O0")]
+	[InlineData("BoundLambdaCaptureIdentity", "-O3")]
 	public void KnownCallbackContextsExecute(string name, string optimization)
 	{
 		var file = $"{Category}/{name}.cvl";

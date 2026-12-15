@@ -137,6 +137,11 @@ internal sealed class CodegenContext
 	public BindingContext? BindingContext { get; set; }
 
 	/// <summary>
+	/// Managed selections for closure environments and forwarding calls.
+	/// </summary>
+	public PreparedDelegateDemand DelegateDemand { get; set; } = null!;
+
+	/// <summary>
 	/// Verified MIR dispositions projected onto the existing syntax
 	/// emitter's exact return and allocation identities for this module.
 	/// </summary>

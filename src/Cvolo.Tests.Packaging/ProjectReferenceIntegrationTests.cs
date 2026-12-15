@@ -184,6 +184,13 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 		Assert.True(process.WaitForExit(10_000), $"Compiled app '{executable}' did not exit within 10 seconds.");
 		Assert.True(process.ExitCode == 0, stderr);
 		Assert.Contains("package-sdk", stdout, StringComparison.Ordinal);
+
+		// The verified developer archive and its extracted bitcode must
+		// still agree on a subsequent independent consumer load.
+		Assert.Equal(artifact.BitcodePath, artifact.GetVerifiedBitcodePath());
+		File.WriteAllBytes(artifact.BitcodePath!, [0xFF]);
+		var mismatch = Assert.Throws<PackageException>(() => ProjectReferenceArtifactLoader.Load(appDirectory, "Debug"));
+		Assert.Equal(PackageDiagnosticIds.ExtractedArtifactMismatch, mismatch.Code);
 	}
 
 	[Fact]

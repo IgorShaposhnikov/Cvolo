@@ -15,6 +15,10 @@ namespace Cvolo.Analysis;
 public sealed class Binder
 {
 	private readonly BindingContext _context;
+	private bool _importsValidated;
+	private CompilationUnitSyntax[]? _loweredUnits;
+	private CompilationUnitSyntax[]? _sourceUnits;
+	private CompilationUnitSyntax[]? _boundUnits;
 
 	public Binder()
 		: this(new QuerySnapshot(new QueryInputs()))
@@ -90,7 +94,7 @@ public sealed class Binder
 	{
 		var rewriter = new ForeachLoweringRewriter(binary =>
 			_context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
-			_context.TransferLoweredCallableBinding, _context.TransferLoweredConstructorBinding, _context.GetExecutableTry, _context.GetExecutableCatchStatements);
+			_context.TransferLoweredCallableBinding, _context.TransferLoweredConstructorBinding, _context.GetExecutableTry, _context.GetExecutableCatchStatements, _context.RecordExecutionDeclaration);
 		var lowered = new List<CompilationUnitSyntax>(units.Count);
 		foreach (var unit in units)
 		{
@@ -116,7 +120,42 @@ public sealed class Binder
 			lowered.Add(expanded);
 		}
 
+		_sourceUnits = units.ToArray();
+		_loweredUnits = lowered.ToArray();
 		return lowered;
+	}
+
+	/// <summary>
+	/// Prepares the current source adapter's executable product after
+	/// binding, import validation and post-binding expansion. The check
+	/// and emission clients consume the same independently checked heap
+	/// plans. This is an intermediate compatibility boundary, not a
+	/// VerifiedModule or a guarantee of complete MIR coverage.
+	/// </summary>
+	public PreparedExecutableCompilation PrepareEmission(IReadOnlyList<CompilationUnitSyntax> units, IReadOnlySet<string>? definedGlobalNames = null)
+	{
+		if (!_importsValidated || _context.Diagnostics.HasErrors || _loweredUnits is null || _sourceUnits is null || _boundUnits is null
+			|| !_sourceUnits.SequenceEqual(_boundUnits, ReferenceEqualityComparer.Instance)
+			|| !units.SequenceEqual(_loweredUnits, ReferenceEqualityComparer.Instance)
+			|| units.Any(unit => !_context.FileContexts.ContainsKey(unit)))
+			throw new InvalidOperationException("Emission requires the successfully bound, lowered units of this compilation.");
+
+		var inspection = new PreparedMirInspection(_context);
+		var plans = _context.PrepareVerifiedHeapCleanupPlans(inspection);
+		foreach (var declaration in _context.DirectHeapReturnPlans.Keys)
+		{
+			if (!plans.TryGetValue(declaration, out var plan) || plan.PartialTerminalReleases is not null)
+				throw new InvalidOperationException($"Heap return selection for '{declaration.Name}' is missing its verified MIR projection.");
+		}
+
+		var inventory = _context.InspectExecutableBodies(_sourceUnits, _loweredUnits, inspection);
+		var globals = _context.PrepareGlobalStorage(definedGlobalNames, _sourceUnits, _loweredUnits);
+		var functions = _context.PrepareFunctionBodies(units);
+		var signatures = _context.PrepareFunctionSignatures(units);
+		var delegates = _context.PrepareDelegateDemand(inventory, inspection);
+		var dependencies = _context.InspectExecutableDependencies(functions, signatures, inventory, globals);
+		var coverage = PreparedModuleCoverage.Inspect(dependencies, signatures, inspection, _context.Target);
+		return new PreparedExecutableCompilation(units, _context, plans, inventory, globals, definedGlobalNames, functions, signatures, delegates, dependencies, coverage);
 	}
 
 	/// <summary>
@@ -129,6 +168,8 @@ public sealed class Binder
 	{
 		Bind(units, observer ?? NoopCompilerObserver.Instance, parentOperationId);
 		_context.ValidateImportedAbiContracts();
+		_importsValidated = !_context.Diagnostics.HasErrors;
+		_boundUnits = _importsValidated ? units.ToArray() : null;
 	}
 
 	/// <summary>
@@ -146,6 +187,10 @@ public sealed class Binder
 	public void Bind(IReadOnlyList<CompilationUnitSyntax> units, ICompilerObserver observer, string? parentOperationId = null)
 	{
 		ArgumentNullException.ThrowIfNull(observer);
+		_importsValidated = false;
+		_loweredUnits = null;
+		_sourceUnits = null;
+		_boundUnits = null;
 		// Seal target inputs before any pass can publish a target-sensitive fact.
 		BodyEnvironmentInputs.Prepare(_context, units);
 

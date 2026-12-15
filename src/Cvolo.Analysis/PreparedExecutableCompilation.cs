@@ -1,0 +1,139 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Ownership;
+using Cvolo.Core.Diagnostics;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
+
+namespace Cvolo.Analysis;
+
+/// <summary>
+/// Intermediate managed product of the current executable source
+/// adapter. Only the binder constructs it after import validation and
+/// checked heap projection. Unit order and plan membership are frozen;
+/// the existing mutable binding context remains a temporary dependency.
+/// This is deliberately not the final immutable VerifiedModule proof.
+/// </summary>
+public sealed class PreparedExecutableCompilation
+{
+	private readonly ImmutableHashSet<CompilationUnitSyntax> _externalUnits;
+	private readonly ImmutableArray<SyntaxNode> _generatedDeclarations;
+	private readonly ImmutableArray<CompilationContext> _unitContexts;
+	private readonly ImmutableHashSet<string>? _definedGlobalNames;
+	private readonly PreparedCallableRevisions _callableRevisions;
+
+	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
+		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
+		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames, ImmutableArray<PreparedFunctionBody> functions, ImmutableArray<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, PreparedDependencyGraph dependencies, PreparedModuleCoverage coverage)
+	{
+		Units = units.ToImmutableArray();
+		Context = context;
+		HeapCleanupPlans = heapCleanupPlans.ToImmutableDictionary(ReferenceEqualityComparer.Instance);
+		Bodies = bodies;
+		Globals = globals;
+		Functions = functions;
+		Signatures = signatures;
+		Delegates = delegates;
+		Dependencies = dependencies;
+		Coverage = coverage;
+		Target = context.Target;
+		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
+		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
+		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
+		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
+		_generatedDeclarations = context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(context.MonomorphizedExtensionDecls).ToImmutableArray();
+	}
+
+	/// <summary>
+	/// Ordered executable source containers, including external API units.
+	/// </summary>
+	public ImmutableArray<CompilationUnitSyntax> Units { get; }
+
+	/// <summary>
+	/// Transitional source binding consumed by existing physical emitters.
+	/// </summary>
+	public BindingContext Context { get; }
+
+	/// <summary>
+	/// Exact immutable target of the binding universe.
+	/// </summary>
+	public TargetContext Target { get; }
+
+	/// <summary>
+	/// Ordered static storage definitions and external declarations.
+	/// The native emitter encodes these already selected plans.
+	/// </summary>
+	public ImmutableArray<PreparedGlobalStorage> Globals { get; }
+
+	/// <summary>
+	/// Ordered top-level body demand consumed by the source emitter.
+	/// This does not yet enumerate backend-generated helper functions.
+	/// </summary>
+	public ImmutableArray<PreparedFunctionBody> Functions { get; }
+
+	/// <summary>
+	/// Ordered top-level native and managed signature requests, including
+	/// declarations that do not require a local definition.
+	/// </summary>
+	public ImmutableArray<PreparedFunctionSignature> Signatures { get; }
+
+	/// <summary>
+	/// Bound closure formation and forwarding contracts, with independent
+	/// MIR inspection of represented forwarding bodies.
+	/// </summary>
+	public PreparedDelegateDemand Delegates { get; }
+
+	/// <summary>
+	/// Represented dependency inventory with exact MIR references and
+	/// explicit unresolved edges. Not the final executable proof.
+	/// </summary>
+	internal PreparedDependencyGraph Dependencies { get; }
+
+	/// <summary>
+	/// Exact strict-producer coverage and remaining represented closure
+	/// obligations. Does not authorize final production emission.
+	/// </summary>
+	internal PreparedModuleCoverage Coverage { get; }
+
+	/// <summary>
+	/// The package definition filter is part of the prepared demand.
+	/// A null filter is distinct from an empty package definition set.
+	/// </summary>
+	public void ValidateDefinitionFilter(IReadOnlySet<string>? definedGlobalNames)
+	{
+		if (_definedGlobalNames is null ? definedGlobalNames is not null
+			: definedGlobalNames is null || !_definedGlobalNames.SetEquals(definedGlobalNames))
+			throw new InvalidOperationException("Prepared global definition demand differs from emission demand.");
+	}
+
+	/// <summary>
+	/// Checked selections computed once at the managed preparation boundary.
+	/// Missing ordinary or partial projections still have their existing
+	/// explicitly temporary compatibility behavior.
+	/// </summary>
+	public IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> HeapCleanupPlans { get; }
+
+	/// <summary>
+	/// Exact source and generated body inspection for this preparation.
+	/// An unavailable result is retained rather than counted as verified.
+	/// </summary>
+	internal ImmutableArray<PreparedBodyEntry> Bodies { get; }
+
+	/// <summary>
+	/// Rejects a product whose registered source containers were replaced
+	/// or whose context has acquired errors. This does not constitute
+	/// general mutation tracking of the legacy context.
+	/// </summary>
+	public void ValidateForEmission()
+	{
+		if (Context.Diagnostics.HasErrors || !ReferenceEquals(Target, Context.Target)
+			|| Units.Where((unit, index) => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(unit), _unitContexts[index])).Any()
+			|| !_externalUnits.SetEquals(Context.ExternalPackageUnits)
+			|| Globals.Length != Context.GlobalVariables.Count
+			|| Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any()
+			|| !_generatedDeclarations.SequenceEqual(Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)
+			|| Bodies.Any(body => !body.MatchesCurrentPublication(Context)) || !Delegates.MatchesCurrent(Context)
+			|| !_callableRevisions.MatchesCurrent(Context))
+			throw new InvalidOperationException("Prepared executable compilation no longer matches its binding context.");
+	}
+}

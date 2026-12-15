@@ -232,21 +232,32 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			return 1;
 		}
 
+		// Check and compile share executable source expansion and the
+		// current managed heap-proof boundary before either can succeed.
+		PreparedExecutableCompilation executable;
+		try
+		{
+			asts = binder.LowerExecutableSources(asts);
+			executable = binder.PrepareEmission(asts);
+		}
+		catch (InvalidOperationException ex)
+		{
+			reporter.ReportSynthetic(null, "error", ex.Message, path);
+			return 1;
+		}
+
 		// Warnings never fail compilation; they are printed and the pipeline continues.
 		var warnings = binder.Diagnostics.Diagnostics
 			.Where(d => d.Severity == DiagnosticSeverity.Warning)
 			.ToList();
 		reporter.ReportWarnings(warnings, noWarnIds);
 
-		// 5. Short-circuit immediately if in rapid syntax/semantic check mode
+		// 5. Check mode stops after the shared managed preparation.
 		if (checkOnly)
 		{
 			reporter.ReportCheckSuccess();
 			return 0;
 		}
-
-		// 6. Shared post-binding executable expansion.
-		asts = binder.LowerExecutableSources(asts);
 
 		if (emitLowered)
 		{
@@ -317,7 +328,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		var optimizer = new IrOptimizer(targetLayout, parsedLevel);
 		var irVerifier = new IRVerifier(compilationFailuresDirectory);
 		using var emitter = new CodeGenerator("cvolo_module", targetLayout, optimizer, irVerifier, enableTbaa: !noTbaa, checkedFfiBounds: checkedFfiBounds, debugInfo: debugInfo, targetTriple: binder.Context.NativeTargetDisplay);
-		var ir = emitter.Emit(asts, firstContext!, binder.Context);
+		var ir = emitter.Emit(executable, firstContext!);
 
 		File.WriteAllText(llPath, ir);
 
@@ -466,6 +477,19 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			PrintNativeLibrariesSelectedForBuild(linkInputs, nativeLibraryUsages, nativeTargetLabel);
 		}
 
+		// The linker must consume the same archive-derived implementation
+		// selected when the package API entered the semantic universe.
+		string[] packageBitcodeInputs;
+		try
+		{
+			packageBitcodeInputs = packageArtifacts.Select(artifact => artifact.GetVerifiedBitcodePath()).OfType<string>().ToArray();
+		}
+		catch (PackageException ex)
+		{
+			reporter.ReportSynthetic(ex.Code, "error", ex.Message, path);
+			return 1;
+		}
+
 		var linkResult = strategy.Execute(
 			llPath,
 			project,
@@ -476,7 +500,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			linkInputs,
 			targetOs,
 			nativeTargetLabel,
-			packageArtifacts.Where(a => a.BitcodePath is not null).Select(a => a.BitcodePath!),
+			packageBitcodeInputs,
 			new DebugLinkOptions(debug, targetLayout.ResolveTriple(targetOs), targetOs));
 
 		if (linkResult != 0)
