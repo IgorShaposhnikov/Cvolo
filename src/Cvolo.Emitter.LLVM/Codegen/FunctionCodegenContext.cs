@@ -82,6 +82,13 @@ internal sealed class FunctionCodegenContext
 	public Dictionary<string, LLVMValueRef> LiveFlags { get; } = [];
 
 	/// <summary>
+	/// Extra acquisition flags are required only when backing can exist
+	/// independently of whole-value publication. Atomic declarations
+	/// reuse their ordinary whole-live flag.
+	/// </summary>
+	internal Dictionary<string, LLVMValueRef> IndependentBackingFlags { get; } = [];
+
+	/// <summary>
 	/// Per-element liveness flag arrays for owned fixed arrays, keyed by the array root name.
 	/// Each value is an alloca of <c>[N x i1]</c> where N is the element count; element i is true
 	/// when element i currently holds a live owned value. Lets the array destructor loop and
@@ -119,13 +126,28 @@ internal sealed class FunctionCodegenContext
 	public bool OwnershipTransferFunction { get; set; }
 
 	/// <summary>
-	/// Selects the historical cleanup candidates only for source exits
-	/// without a verified projection. Preserve existing unresolved escape
-	/// behavior here, outside the physical destruction emitter.
+	/// A complete ordinary plan already accounts for every backing release
+	/// on the verified executable graph. Compatibility edges cannot add
+	/// heap obligations to this program.
+	/// </summary>
+	internal bool HasCompleteOrdinaryHeapCleanup { get; set; }
+
+	/// <summary>
+	/// The verified hidden storage contract for each structural loop
+	/// in a complete ordinary source plan.
+	/// </summary>
+	internal IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>? StructuralIterators { get; set; }
+
+	/// <summary>
+	/// Selects historical cleanup candidates only for source exits
+	/// without a verified projection. Complete ordinary plans authorize
+	/// no additional heap release here; unresolved escape behavior stays
+	/// unchanged for the unsupported compatibility path.
 	/// </summary>
 	public IEnumerable<string> SelectCompatibilityCleanupOwners(IEnumerable<string> candidates)
 	{
-		return OwnershipTransferFunction ? candidates.Where(name => !HeapAllocatedVars.Contains(name)) : candidates;
+		return OwnershipTransferFunction || HasCompleteOrdinaryHeapCleanup
+			? candidates.Where(name => !HeapAllocatedVars.Contains(name)) : candidates;
 	}
 
 	/// <summary>

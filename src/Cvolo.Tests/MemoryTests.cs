@@ -1,5 +1,9 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using Cvolo.Emitter.LLVM;
+using Cvolo.Emitter.LLVM.Codegen;
+using Cvolo.Emitter.LLVM.Codegen.Emitters;
+using LLVMSharp.Interop;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
@@ -15,6 +19,11 @@ public sealed class MemoryTests : CompilerTestBase
 {
 	[Theory]
 	[InlineData("HeapRaii", "100")]
+	[InlineData("VerifiedVoidHeapCleanup", "20\n10\n20\n30\n10\n40\n50\n50\n60")]
+	[InlineData("VerifiedProtectedHeapCleanup", "30\n20\n40\n10\n1\n30\n20\n40\n10\n2\n60\n70\n50\n4\n60\n70\n50\n3\n90\n80")]
+	[InlineData("VerifiedIndexedForeachCleanup", "61\n62\n63\n90\n12\n61\n62\n90\n11\n61\n62\n90\n12\n71\n72\n73\n91\n22\n71\n72\n91\n21\n71\n72\n91\n22")]
+	[InlineData("VerifiedStructuralForeachCleanup", "61\n62\n63\n80\n90\n12\n61\n62\n80\n90\n11\n61\n62\n80\n90\n12\n80\n90\n12")]
+	[InlineData("HeapFormationEventOrder", "42\n2\n2\n42")]
 	[InlineData("BorrowMutable", "100")]
 	[InlineData("MoveReassign", "20")]
 	[InlineData("DynamicHeapArray", "Buffer 0: 10, Buffer 4: 50, Length: 5")]
@@ -70,12 +79,147 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The physical cleanup primitive must distinguish acquisition from
+	/// publication, while atomic source owners retain a single guard.
+	/// Repeated cleanup observes the same discharged runtime state.
+	/// </summary>
+	[Theory]
+	[InlineData("atomic", 2, 2)]
+	[InlineData("conditional", 4, 2)]
+	[InlineData("reserved", 2, 0)]
+	public void HeapCleanupGuardsPreserveIndependentState(string mode, int branches, int destructions)
+	{
+		var llvm = LLVMContextRef.Global;
+		var module = llvm.CreateModuleWithName("heap_cleanup_guards");
+		var builder = llvm.CreateBuilder();
+		try
+		{
+			module.DataLayout = "e-p:64:64";
+			var codegen = new CodegenContext(llvm, module, builder, new TargetLayout());
+			var memory = new MemoryEmitter(codegen);
+			var cleanup = new CleanupEmitter(codegen, memory);
+			var markerType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, Array.Empty<LLVMTypeRef>(), false);
+			var destroy = module.AddFunction("destroy_value", markerType);
+			var release = module.AddFunction("release_backing", markerType);
+			var signature = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, new[] { LLVMTypeRef.Int1, LLVMTypeRef.Int1 }, false);
+			var function = module.AddFunction("run", signature);
+			builder.PositionAtEnd(function.AppendBasicBlock("entry"));
+			var backing = memory.BuildEntryAlloca(LLVMTypeRef.Int1, "backing");
+			builder.BuildStore(function.GetParam(0), backing);
+			LLVMValueRef? value = null;
+			if (mode == "atomic")
+			{
+				value = backing;
+			}
+			else if (mode == "conditional")
+			{
+				value = memory.BuildEntryAlloca(LLVMTypeRef.Int1, "published");
+				builder.BuildStore(function.GetParam(1), value.Value);
+			}
+
+			for (var iteration = 0; iteration < 2; iteration++)
+			{
+				cleanup.EmitGuardedHeapCleanup(backing, value,
+					() => builder.BuildCall2(markerType, destroy, Array.Empty<LLVMValueRef>(), ""),
+					() => builder.BuildCall2(markerType, release, Array.Empty<LLVMValueRef>(), ""));
+			}
+
+			builder.BuildRetVoid();
+			module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+			var ir = module.PrintToString();
+			Assert.Equal(branches, Regex.Matches(ir, @"\bbr i1\b").Count);
+			Assert.Equal(destructions, Regex.Matches(ir, @"\bcall void @destroy_value\(").Count);
+			Assert.Equal(2, Regex.Matches(ir, @"\bcall void @release_backing\(").Count);
+			Assert.Equal(2, Regex.Matches(ir, @"store i1 false, ptr %backing\b").Count);
+			Assert.Equal(mode == "conditional" ? 2 : 0, Regex.Matches(ir, @"store i1 false, ptr %published\b").Count);
+
+			if (mode == "conditional")
+			{
+				// Every acquired path reaches release; only the nested
+				// publication branch can reach the destructor.
+				Assert.Matches(@"heap_backing_live_do[^:]*:\s*(?:;[^\r\n]*)?\s*%[^\r\n]+ = load i1, ptr %published", ir);
+				Assert.Matches(@"heap_value_live_after[^:]*:\s*(?:;[^\r\n]*)?\s*call void @release_backing\(", ir);
+			}
+		}
+		finally
+		{
+			builder.Dispose();
+			module.Dispose();
+		}
+	}
+
+	/// <summary>
+	/// Reserve, publish and transfer are separate physical events.
+	/// Atomic owners reuse one flag, while split formation keeps the
+	/// acquired backing available before publication.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void HeapActivationEventsUseRequiredPhysicalFlags(bool independent)
+	{
+		var llvm = LLVMContextRef.Global;
+		var module = llvm.CreateModuleWithName("heap_activation_events");
+		var builder = llvm.CreateBuilder();
+		try
+		{
+			module.DataLayout = "e-p:64:64";
+			var codegen = new CodegenContext(llvm, module, builder, new TargetLayout());
+			var cleanup = new CleanupEmitter(codegen, new MemoryEmitter(codegen));
+			var frame = new FunctionCodegenContext();
+			var signature = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, Array.Empty<LLVMTypeRef>(), false);
+			var function = module.AddFunction("run", signature);
+			builder.PositionAtEnd(function.AppendBasicBlock("entry"));
+
+			var activation = cleanup.GetOrCreateHeapActivation(frame, "owner", independent);
+			Assert.Equal(!independent, activation.IsAtomic);
+			Assert.Equal(activation, cleanup.GetOrCreateHeapActivation(frame, "owner", independent));
+			Assert.Equal(independent ? 1 : 0, frame.IndependentBackingFlags.Count);
+
+			var reserve = function.AppendBasicBlock("reserve");
+			var publish = function.AppendBasicBlock("publish");
+			var transfer = function.AppendBasicBlock("transfer");
+			builder.BuildBr(reserve);
+			builder.PositionAtEnd(reserve);
+			cleanup.RecordHeapReservation(activation);
+			builder.BuildBr(publish);
+			builder.PositionAtEnd(publish);
+			cleanup.PublishHeapValue(activation);
+			builder.BuildBr(transfer);
+			builder.PositionAtEnd(transfer);
+			cleanup.TransferHeapBacking(frame, "owner");
+			builder.BuildRetVoid();
+
+			module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+			var ir = module.PrintToString();
+			Assert.Equal(independent ? 2 : 1, Regex.Matches(ir, @"\balloca i1\b").Count);
+			Assert.Equal(independent ? 1 : 0, Regex.Matches(ir, @"store i1 true, ptr %backing_owner\b").Count);
+			Assert.Single(Regex.Matches(ir, @"store i1 true, ptr %live_owner\b").Cast<Match>());
+			Assert.Equal(2, Regex.Matches(ir, @"store i1 false, ptr %live_owner\b").Count);
+			Assert.Equal(independent ? 2 : 0, Regex.Matches(ir, @"store i1 false, ptr %backing_owner\b").Count);
+		}
+		finally
+		{
+			builder.Dispose();
+			module.Dispose();
+		}
+	}
+
+	/// <summary>
 	/// Observe the physical allocation and release identities in the
 	/// generated O0 program, independently of destructor output and MIR
 	/// projection assertions. Only the test runtime symbols are renamed;
 	/// the real CRT allocator still performs every allocation and release.
 	/// </summary>
 	[Theory]
+	[InlineData("BoundHeapLoops", "alloc 1\nfree 1\nalloc 2\nfree 2\nalloc 3\nfree 3\nalloc 4\nfree 4\nalloc 5\nfree 5\nalloc 6\nfree 6\nalloc 7\nfree 7\nalloc 8\nfree 8\nalloc 9\nfree 9\nalloc 10\nfree 10")]
+	[InlineData("BoundHeapBody", "alloc 1\nalloc 2\nfree 2\nfree 1")]
+	[InlineData("BoundHeapDestructor", "alloc 1\n42\nfree 1\n42")]
+	[InlineData("VerifiedVoidHeapCleanup", "alloc 1\nalloc 2\n20\nfree 2\n10\nfree 1\nalloc 3\nalloc 4\n20\nfree 4\n30\n10\nfree 3\nalloc 5\n40\nfree 5\nalloc 6\n50\nfree 6\nalloc 7\n50\nfree 7\nalloc 8\n60\nfree 8")]
+	[InlineData("VerifiedProtectedHeapCleanup", "alloc 1\nalloc 2\nalloc 3\n30\nfree 3\n20\nfree 2\nalloc 4\n40\nfree 4\n10\nfree 1\n1\nalloc 5\nalloc 6\nalloc 7\n30\nfree 7\n20\nfree 6\nalloc 8\n40\nfree 8\n10\nfree 5\n2\nalloc 9\nalloc 10\n60\nfree 10\nalloc 11\n70\nfree 11\n50\nfree 9\n4\nalloc 12\nalloc 13\n60\nfree 13\nalloc 14\n70\nfree 14\n50\nfree 12\n3\nalloc 15\nalloc 16\n90\nfree 16\n80\nfree 15")]
+	[InlineData("VerifiedIndexedForeachCleanup", "alloc 1\nalloc 2\n61\nfree 2\nalloc 3\n62\nfree 3\nalloc 4\n63\nfree 4\n90\nfree 1\n12\nalloc 5\nalloc 6\n61\nfree 6\nalloc 7\n62\nfree 7\n90\nfree 5\n11\nalloc 8\nalloc 9\n61\nfree 9\nalloc 10\n62\nfree 10\n90\nfree 8\n12\nalloc 11\nalloc 12\n71\nfree 12\nalloc 13\n72\nfree 13\nalloc 14\n73\nfree 14\n91\nfree 11\n22\nalloc 15\nalloc 16\n71\nfree 16\nalloc 17\n72\nfree 17\n91\nfree 15\n21\nalloc 18\nalloc 19\n71\nfree 19\nalloc 20\n72\nfree 20\n91\nfree 18\n22")]
+	[InlineData("VerifiedStructuralForeachCleanup", "alloc 1\nalloc 2\n61\nfree 2\nalloc 3\n62\nfree 3\nalloc 4\n63\nfree 4\n80\n90\nfree 1\n12\nalloc 5\nalloc 6\n61\nfree 6\nalloc 7\n62\nfree 7\n80\n90\nfree 5\n11\nalloc 8\nalloc 9\n61\nfree 9\nalloc 10\n62\nfree 10\n80\n90\nfree 8\n12\nalloc 11\n80\n90\nfree 11\n12")]
+	[InlineData("HeapFormationEventOrder", "alloc 1\n42\n2\nalloc 2\n2\nfree 2\n42\nfree 1")]
 	[InlineData("DirectHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\n90\nfree 3\nfree 2\n10\nalloc 4\nalloc 5\nalloc 6\n90\nfree 6\nfree 4\n20")]
 	[InlineData("InferredTryHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n70\nfree 4\nalloc 5\n80\nfree 5\n90\nfree 3\nfree 2\n10\nalloc 6\nalloc 7\nalloc 8\nalloc 9\n70\nfree 9\nalloc 10\n80\nfree 10\n90\nfree 8\nfree 6\n20")]
 	[InlineData("PartialOpaqueHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n11\nalloc 3\nalloc 4\n20\n91\nfree 4\n21\nalloc 5\nalloc 6\n20\nalloc 7\n81\nfree 7\n91\nfree 6\n21")]
@@ -89,6 +233,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueReceiverHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n10\nalloc 3\nalloc 4\n20\n80\nfree 4\n21\nalloc 5\nalloc 6\n30\n31\n70\nfree 6\n30")]
 	[InlineData("PartialOpaqueLambdaHeapCleanup", "alloc 1\nalloc 2\n9\n90\nfree 2\n10\nalloc 3\nalloc 4\n19\n80\nfree 4\n20\nalloc 5\nalloc 6\n29\n70\nfree 6\n30\nalloc 7\nalloc 8\n39\n60\nfree 8\n40")]
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "10\nalloc 1\nalloc 2\n90\nfree 2\n11\nalloc 3\n80\nfree 3\n20\nalloc 4\nalloc 5\n70\nfree 5\n21\nalloc 6\nalloc 7\n30\n60\nfree 7\n31\nalloc 8\nalloc 9\n40\n41\n50\nfree 9\n42")]
+	[InlineData("DetachedSnapshotHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n11\nalloc 3\nalloc 4\n20\n30\n91\nfree 4\n31")]
 	[InlineData("ExternalOpaqueHeapCleanup", "alloc 1\nalloc 2\n20\n90\nfree 2\n10\nalloc 3\n20\n80\nfree 3\n21\nalloc 4\nalloc 5\n21\n70\nfree 5\n30\nalloc 6\nalloc 7\n40\n21\n60\nfree 7\n41")]
 	[InlineData("PrivateBackingAccessCleanup", "alloc 1\nalloc 2\nalloc 3\n10\nfree 3\n90\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n20\n60\n71\nfree 6\n21\nalloc 7\nalloc 8\nalloc 9\n30\n90\nfree 9\nfree 8\n31\nalloc 10\nalloc 11\nalloc 12\n40\n50\n60\nfree 12\n41\nalloc 13\nalloc 14\n60\n82\nfree 14\n61\nalloc 15\nalloc 16\nalloc 17\n70\n91\n100\nfree 17\n71")]
 	[InlineData("ScalarReferenceLocalCleanup", "alloc 1\nalloc 2\n10\n81\nfree 2\n11")]
@@ -458,6 +603,55 @@ public sealed class MemoryTests : CompilerTestBase
 			var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
 			Assert.Null(context.GetDirectHeapReturnPlan(opaque));
 		}
+	}
+
+	/// <summary>
+	/// A detached aggregate argument and result carry no local backing.
+	/// This permits exact or independent release evidence, but the
+	/// actual heap loan and missing callable evidence remain barriers.
+	/// </summary>
+	[Theory]
+	[InlineData("Exact", true)]
+	[InlineData("Partial", false)]
+	public void OpaqueDetachedSnapshotsPreserveIndependentBacking(string name, bool exact)
+	{
+		var (_, context) = AnalyzeProject("Memory/DetachedSnapshotHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+		Assert.Equal(exact, context.HasInferredHeapReturnPlan(declaration));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[declaration];
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var missing = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(function => function.Name != "Observe"));
+
+		if (exact)
+		{
+			var selection = Assert.Single(plan.Returns).Value;
+			Assert.Equal("selected", Assert.Single(selection.Backings).Name);
+			Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
+			var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(declaration));
+			var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects)).Body;
+			var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirInvoke>());
+			Assert.False(effects.ProvesBackingPreservingCall(graph, call));
+			Assert.Null(effects.WrittenParameters(graph, call));
+			Assert.True(Cvolo.Analysis.MIR.MirCallEffects.IsDetachedSnapshot(graph, Assert.Single(graph.Signature.Parameters)));
+			Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, missing));
+			return;
+		}
+
+		Assert.Empty(plan.Returns);
+		Assert.Equal("unrelated", Assert.Single(Assert.Single(plan.PartialTerminalReleases!).Value).Name);
+		Assert.Equal("selected", Assert.Single(Assert.Single(plan.PartialTerminalUnresolved!).Value).Name);
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new Cvolo.Analysis.HIR.ScalarHirBuilder(context, context.FileContexts[unit].FilePath,
+			ownershipReady: true, inferBackingTransfers: true);
+		var provisional = builder.Build(declaration, callable);
+		Assert.True(provisional is not null, builder.CaptureFailure);
+		Assert.Null(Cvolo.Analysis.MIR.MirLowerer.InferBackingTransfers(provisional!.Body, effects));
+		Assert.NotNull(Cvolo.Analysis.MIR.MirLowerer.InferPrivateBackingReleases(provisional.Body, effects));
+		Assert.Null(Cvolo.Analysis.MIR.MirLowerer.InferPrivateBackingReleases(provisional.Body, missing));
 	}
 
 	/// <summary>
@@ -1116,6 +1310,27 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Equal(name == "Mixed" ? "exposed,selected" : "selected", string.Join(",", unresolved.Value.Select(owner => owner.Name)));
 		Assert.All(unresolved.Value, owner => Assert.Contains(owner, function.Body!.GetChildren()));
 		Assert.Empty(terminal.Value.Intersect(unresolved.Value, ReferenceEqualityComparer.Instance));
+	}
+
+	/// <summary>
+	/// A complete ordinary projection is the only heap authority on its
+	/// mapped exits. Neither it nor unresolved compatibility suppresses
+	/// the separate ordinary value cleanup.
+	/// </summary>
+	[Theory]
+	[InlineData(false, false, true)]
+	[InlineData(true, false, false)]
+	[InlineData(false, true, false)]
+	public void UnprojectedCleanupCannotAddVerifiedHeapReleases(bool complete, bool unresolved, bool releasesHeap)
+	{
+		var context = new FunctionCodegenContext
+		{
+			HasCompleteOrdinaryHeapCleanup = complete,
+			OwnershipTransferFunction = unresolved
+		};
+		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "heap", null));
+		var selected = context.SelectCompatibilityCleanupOwners(new[] { "heap", "stack" }).ToArray();
+		Assert.Equal(releasesHeap ? new[] { "heap", "stack" } : new[] { "stack" }, selected);
 	}
 
 	/// <summary>
@@ -2475,6 +2690,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("DisjointOpaqueHeapCleanup", "-O3", "10\n90\n11")]
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O0", "10\n90\n11\n80\n20\n70\n21\n30\n60\n31\n40\n41\n50\n42")]
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O3", "10\n90\n11\n80\n20\n70\n21\n30\n60\n31\n40\n41\n50\n42")]
+	[InlineData("DetachedSnapshotHeapCleanup", "-O0", "10\n90\n11\n20\n30\n91\n31")]
+	[InlineData("DetachedSnapshotHeapCleanup", "-O3", "10\n90\n11\n20\n30\n91\n31")]
 	[InlineData("TerminalHeapReleaseOrder", "-O0", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("TerminalHeapReleaseOrder", "-O3", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("GenericHeapReturnCleanup", "-O0", "90\n10\n80\n20")]

@@ -2507,7 +2507,7 @@ internal sealed class ExpressionEmitter(
 	/// <summary>
 	/// Lowers semantic heap-object allocation while delegating raw allocation to MemoryEmitter and initialization to specialized emitters.
 	/// </summary>
-	private LLVMValueRef EmitHeapAllocation(HeapAllocationExpressionSyntax expr)
+	private LLVMValueRef EmitHeapAllocation(HeapAllocationExpressionSyntax expr, Action<LLVMValueRef>? reserved = null)
 	{
 		// The heap target is either a struct literal (`heap Node { ... }`) or a constructor
 		// call (`heap Node(args)`). Both allocate unmanaged memory and populate it in place.
@@ -2535,6 +2535,7 @@ internal sealed class ExpressionEmitter(
 
 		// Allocate using the real LLVM store size, including target padding.
 		var rawPtr = memory.AllocateHeap(LowerType(typeSymbol));
+		reserved?.Invoke(rawPtr);
 
 		if (expr.Expression is StructInitializationExpressionSyntax litInit)
 		{
@@ -2556,26 +2557,62 @@ internal sealed class ExpressionEmitter(
 	private LLVMValueRef EmitHeapArrayAllocation(HeapArrayAllocationExpressionSyntax expr)
 	{
 		var elementType = BindingContext.ResolveType(expr.ElementTypeName);
-		var elementLlvmType = LowerType(elementType!);
+		var sliceLayout = LowerType(new SliceTypeSymbol(elementType!));
+		var sliceAlloc = memory.BuildEntryAlloca(sliceLayout, "slice_tmp");
+		EmitHeapArrayAllocationInPlace(expr, elementType!, sliceLayout, sliceAlloc, null);
+		return Builder.BuildLoad2(sliceLayout, sliceAlloc, "slice_val");
+	}
 
-		// Evaluate the dynamic count, then delegate raw storage sizing/allocation to MemoryEmitter.
+	/// <summary>
+	/// Writes a declaration's backing directly to its prepared storage at
+	/// the physical acquisition point, before object formation completes.
+	/// The callback is scoped to this expression, not nested allocations.
+	/// The caller publishes the whole value only after this method returns.
+	/// </summary>
+	internal void EmitHeapDeclaration(ExpressionSyntax expression, LLVMValueRef destination, Action reserved)
+	{
+		switch (expression)
+		{
+			case HeapAllocationExpressionSyntax allocation:
+				EmitHeapAllocation(allocation, pointer =>
+				{
+					Builder.BuildStore(pointer, destination);
+					reserved();
+				});
+				break;
+
+			case HeapArrayAllocationExpressionSyntax array:
+			{
+				var elementType = BindingContext.ResolveType(array.ElementTypeName)!;
+				var layout = LowerType(new SliceTypeSymbol(elementType));
+				EmitHeapArrayAllocationInPlace(array, elementType, layout, destination, reserved);
+				break;
+			}
+
+			default:
+				throw new InvalidOperationException("A heap declaration requires a bound allocation expression.");
+		}
+	}
+
+	/// <summary>
+	/// Evaluates the count once, records the acquired pointer, then
+	/// completes the slice descriptor without copying it to another slot.
+	/// </summary>
+	private void EmitHeapArrayAllocationInPlace(HeapArrayAllocationExpressionSyntax expr, TypeSymbol elementType, LLVMTypeRef sliceLayout,
+		LLVMValueRef sliceAlloc, Action? reserved)
+	{
+		var elementLlvmType = LowerType(elementType);
 		var countVal = Emit(expr.CountExpression);
 		var rawPtr = memory.AllocateHeapArray(elementLlvmType, countVal);
-
-		// Assemble the Slice Fat Pointer { ptr, i32 }.
-		var sliceType = new SliceTypeSymbol(elementType!);
-		var sliceLayout = LowerType(sliceType);
-		var sliceAlloc = memory.BuildEntryAlloca(sliceLayout, "slice_tmp");
 
 		// Store ptr
 		var ptrField = Builder.BuildGEP2(sliceLayout, sliceAlloc, new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0) }, "ptr_field");
 		Builder.BuildStore(rawPtr, ptrField);
+		reserved?.Invoke();
 
 		// Store length
 		var sizeField = Builder.BuildGEP2(sliceLayout, sliceAlloc, new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1) }, "size_field");
 		Builder.BuildStore(countVal, sizeField);
-
-		return Builder.BuildLoad2(sliceLayout, sliceAlloc, "slice_val");
 	}
 
 }

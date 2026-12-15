@@ -23,8 +23,11 @@ public sealed class CompilerHarness
 	/// opt into the compiler driver's prebinding rewrites and selected try
 	/// execution contract without changing source-view tests.
 	/// </summary>
-	public (IReadOnlyList<CompilationUnitSyntax>? AST, BindingContext Context) AnalyzeProject(string relativePath, bool prepareExecution = false)
+	public (IReadOnlyList<CompilationUnitSyntax>? AST, BindingContext Context) AnalyzeProject(string relativePath, bool prepareExecution = false, bool lowerExecution = false)
 	{
+		if (lowerExecution && !prepareExecution)
+			throw new ArgumentException("Post-binding lowering requires executable source preparation.", nameof(lowerExecution));
+
 		var fullPath = TestCases.PathOf(relativePath);
 		var project = CompilationProject.Load(fullPath);
 		var asts = new List<CompilationUnitSyntax>();
@@ -59,6 +62,9 @@ public sealed class CompilerHarness
 
 		binder.Context.BaseSourcePaths.UnionWith(project.BaseSourceFiles.Select(Path.GetFullPath));
 		binder.Bind(asts);
+		if (lowerExecution && !binder.Diagnostics.HasErrors)
+			asts = binder.LowerExecutableSources(asts);
+
 		return (asts, binder.Context);
 	}
 

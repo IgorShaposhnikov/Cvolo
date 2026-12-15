@@ -159,7 +159,8 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 						MoveNextFunctionName = fe.MoveNextFunctionName,
 						CurrentFunctionName = fe.CurrentFunctionName,
 						EnumeratorTypeName = fe.EnumeratorTypeName,
-						ArraySize = fe.ArraySize
+						ArraySize = fe.ArraySize,
+						ExecutionOrigin = fe.ExecutionOrigin ?? fe
 					};
 					return rebuilt;
 				}

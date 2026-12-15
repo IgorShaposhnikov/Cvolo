@@ -47,10 +47,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Dictionary<LambdaExpressionSyntax, Publication> _nestedBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<string, SyntaxNode> _inferenceLocalNames = new(StringComparer.Ordinal);
 	private bool _replayingHeapReturnSuffix;
+	private bool _hasUniqueCleanupNames = true;
 	private readonly Dictionary<HirLocalId, VariableDeclarationSyntax> _heapOwners = [];
 	private readonly Dictionary<HirLocalId, VariableDeclarationSyntax> _cleanupDeclarations = [];
 	private readonly Dictionary<HirOperationId, HeapReturnSite> _heapReturnSites = [];
 	private readonly Dictionary<HirOperationId, SyntaxNode> _heapJumpSites = [];
+	private readonly Dictionary<HirOperationId, ForEachStatementSyntax> _structuralIteratorSites = [];
 	private readonly Dictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)> _heapErrorSites = [];
 
 	/// <summary>
@@ -73,12 +75,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		/// Exact syntax identities for the legacy backend adapter. They
 		/// are not semantic operands of HIR and never authorize retention.
 		/// </summary>
+		internal bool HasUniqueCleanupNames { get; init; }
 		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> HeapOwners { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
 		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> CleanupDeclarations { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
 		internal ImmutableDictionary<HirOperationId, HeapReturnSite> HeapReturnSites { get; init; } = ImmutableDictionary<HirOperationId, HeapReturnSite>.Empty;
 		internal ImmutableDictionary<BinaryExpressionSyntax, HirOperationId> DestructorReplacements { get; init; }
 			= ImmutableDictionary<BinaryExpressionSyntax, HirOperationId>.Empty;
 		internal ImmutableDictionary<HirOperationId, SyntaxNode> HeapJumpSites { get; init; } = ImmutableDictionary<HirOperationId, SyntaxNode>.Empty;
+		internal ImmutableDictionary<HirOperationId, ForEachStatementSyntax> StructuralIteratorSites { get; init; }
+			= ImmutableDictionary<HirOperationId, ForEachStatementSyntax>.Empty;
 		internal ImmutableDictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)> HeapErrorSites { get; init; }
 			= ImmutableDictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)>.Empty;
 
@@ -106,11 +111,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return new Publication(body, _calls.ToImmutableDictionary(ReferenceEqualityComparer.Instance),
 			_nestedBodies.ToImmutableDictionary(ReferenceEqualityComparer.Instance))
 		{
+			HasUniqueCleanupNames = _hasUniqueCleanupNames,
 			HeapOwners = _heapOwners.ToImmutableDictionary(),
 			CleanupDeclarations = _cleanupDeclarations.ToImmutableDictionary(),
 			HeapReturnSites = _heapReturnSites.ToImmutableDictionary(),
 			DestructorReplacements = _destructorReplacements.ToImmutableDictionary(ReferenceEqualityComparer.Instance),
 			HeapJumpSites = _heapJumpSites.ToImmutableDictionary(),
+			StructuralIteratorSites = _structuralIteratorSites.ToImmutableDictionary(),
 			HeapErrorSites = _heapErrorSites.ToImmutableDictionary()
 		};
 	}
@@ -1086,17 +1093,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		// until the backend consumes those identities directly. A verified
 		// defer invocation slot is the non-heap destination of its synthetic
 		// registration capture, not a second named allocation obligation.
-		if (inferBackingTransfers && !isDeferInvocationSlot && !_inferenceLocalNames.TryAdd(name, syntax)
+		if (!isDeferInvocationSlot && !_inferenceLocalNames.TryAdd(name, syntax)
 			&& !(_replayingHeapReturnSuffix && syntax is VariableDeclarationSyntax
 				&& ReferenceEquals(_inferenceLocalNames[name], syntax)))
-			return false;
+		{
+			_hasUniqueCleanupNames = false;
+			if (inferBackingTransfers)
+				return false;
+		}
 
 		if (!_scopes.Peek().TryAdd(name, local))
 			return false;
 
 		_locals.Add(local);
-		if ((_directHeapReturns is not null || inferBackingTransfers) && syntax is VariableDeclarationSyntax declaration
-			&& (isHeapAllocated || IsOwnedStorage(type)))
+		if (syntax is VariableDeclarationSyntax declaration && (isHeapAllocated || IsOwnedStorage(type)))
 			_cleanupDeclarations.Add(local.Id, declaration);
 
 		return true;
@@ -1430,8 +1440,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		HirOperationId CaptureJump(HirRegionId target)
 		{
 			var jump = Add(new HirJump(NextId(), Origin(syntax), target, isContinue));
-			if (_directHeapReturns is not null || inferBackingTransfers)
-				_heapJumpSites.Add(jump.Id, syntax);
+			_heapJumpSites.Add(jump.Id, syntax);
 
 			return jump.Id;
 		}
@@ -1686,8 +1695,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					TransferredBackings = transferredBackings.ToImmutable(),
 					HasExactBackingSelection = selection is not null || inferBackingTransfers
 				});
-				if (selection is not null || inferBackingTransfers)
-					_heapReturnSites.Add(returned.Id, new HeapReturnSite(ret, HeapReturnArm.Single));
+				_heapReturnSites.Add(returned.Id, new HeapReturnSite(ret, HeapReturnArm.Single));
 
 				return returned.Id;
 			}
@@ -1773,8 +1781,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!AddLocal(symbol.Name, symbol.Type.Identity, declaration, false, symbol.IsMutable, out var local, isHeapAllocated: true))
 			return null;
 
-		if (_directHeapReturns is not null || inferBackingTransfers)
-			_heapOwners.Add(local.Id, declaration);
+		_heapOwners.Add(local.Id, declaration);
 
 		return Add(new HirHeapDeclaration(NextId(), Origin(declaration), local.Id, kind, allocated, operand.Id)).Id;
 	}
@@ -2412,7 +2419,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		var operation = Add(new HirTryStep(NextId(), Origin(statement), step, call.Id, destination, place) { ErrorDefers = errorDefers });
-		if (step.Disposition != HirResultDisposition.Raw && (_directHeapReturns is not null || inferBackingTransfers))
+		if (step.Disposition != HirResultDisposition.Raw)
 			_heapErrorSites.Add(operation.Id, (attempt, syntax));
 
 		return operation.Id;
@@ -2461,11 +2468,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				|| BindTarget(syntax.Body, syntax.Label, true) is not { } body)
 				return null;
 
-			return Add(new HirForeach(NextId(), Origin(syntax), loopScope, plan, collection.Id, item.Id, body)
+			var operation = Add(new HirForeach(NextId(), Origin(syntax), loopScope, plan, collection.Id, item.Id, body)
 			{
 				Iterator = iterator,
 				RequiresIteratorCleanup = requiresCleanup
-			}).Id;
+			});
+			if (iterator.HasValue)
+				_structuralIteratorSites.Add(operation.Id, syntax);
+
+			return operation.Id;
 		}
 		finally
 		{

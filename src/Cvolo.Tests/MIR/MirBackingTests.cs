@@ -263,6 +263,229 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Ordinary scalar functions consume the same independently verified
+	/// release program as exact heap returns, but claim no transfer.
+	/// The original source declarations identify all selected owners.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundHeapBody", "Calculate", "values,point")]
+	[InlineData("BoundHeapDestructor", "Calculate", "resource")]
+	[InlineData("BoundHeapLoops", "RunHeapObjectLoop", "point")]
+	[InlineData("BoundHeapLoops", "RunHeapArrayLoop", "values")]
+	public void OrdinaryHeapCleanupUsesVerifiedSourceProjection(string fixture, string function, string expectedOwners)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors);
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		Assert.Null(context.GetDirectHeapReturnPlan(declaration));
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects, dispositions)).Body;
+		Assert.All(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned =>
+		{
+			Assert.False(returned.HasExactBackingSelection);
+			Assert.Empty(returned.TransferredBackings);
+		});
+		Assert.All(dispositions.Values.SelectMany(receipts => receipts), receipt => Assert.Equal(MirBackingDispositionKind.Release, receipt.Kind));
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[declaration];
+		Assert.Null(plan.PartialTerminalReleases);
+		Assert.NotEmpty(plan.Returns);
+		Assert.All(plan.Returns.Values, selection =>
+		{
+			Assert.Empty(selection.Backings);
+			Assert.NotNull(selection.ReleasedBackings);
+		});
+		var released = plan.Returns.Values.SelectMany(selection => selection.ReleasedBackings!)
+			.Select(owner => owner.Name).Distinct().ToArray();
+		Assert.Equal(expectedOwners.Split(','), released);
+		Assert.False(context.PrepareVerifiedHeapReturnPlans().ContainsKey(declaration));
+
+		var covered = graph.ExitCleanup.Where(pair => pair.Value.Any(owner => owner.ReleasesBacking)).Select(pair => pair.Key).ToHashSet();
+		Assert.NotEmpty(covered);
+		Assert.True(Cvolo.Analysis.BindingContext.CoversOrdinaryBackingExits(graph.ExitCleanup, covered));
+		covered.Remove(covered.First());
+		Assert.False(Cvolo.Analysis.BindingContext.CoversOrdinaryBackingExits(graph.ExitCleanup, covered));
+
+		if (fixture == "BoundHeapLoops")
+		{
+			Assert.Single(plan.NormalScopeReleases);
+			Assert.Contains(plan.DirectJumpReleases.Values, owners => owners.Count == 0);
+			Assert.Contains(plan.DirectJumpReleases.Values, owners => owners.Any(owner => owner.Name == expectedOwners));
+		}
+	}
+
+	/// <summary>
+	/// Explicit returns and normal root completion are independent
+	/// checked programs, including a root with no heap obligations.
+	/// </summary>
+	[Theory]
+	[InlineData("Complete", true, 1, "root", "nested,root")]
+	[InlineData("OnlyImplicit", true, 0, "resource", "")]
+	[InlineData("OnlyExplicit", false, 2, "", "resource")]
+	[InlineData("NestedOnly", true, 0, "", "")]
+	public void VoidHeapCleanupDistinguishesImplicitTerminal(string function, bool fallsThrough, int explicitCount, string rootOwners, string returnOwners)
+	{
+		var (_, context) = AnalyzeProject("Memory/VerifiedVoidHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors);
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, MirCallEffects.Analyze(context))).Body;
+		var terminals = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(explicitCount, terminals.Count(block => ((MirReturn)block.Terminator).SourceReturn is not null));
+		Assert.Equal(fallsThrough ? 1 : 0, terminals.Count(block => ((MirReturn)block.Terminator).SourceReturn is null));
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[declaration];
+		Assert.Equal((bool?)fallsThrough, plan.HasVerifiedVoidFallthrough);
+		Assert.Equal(explicitCount, plan.Returns.Count);
+		Assert.All(plan.Returns.Values, selection =>
+		{
+			Assert.Empty(selection.Backings);
+			Assert.Equal(returnOwners, string.Join(",", selection.ReleasedBackings!.Select(owner => owner.Name)));
+		});
+
+		if (fallsThrough)
+		{
+			var terminal = Assert.Single(terminals, block => ((MirReturn)block.Terminator).SourceReturn is null);
+			var operations = ((MirReturn)terminal.Terminator).CleanupOperations;
+			var releases = operations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).ToArray();
+			Assert.Equal(rootOwners.Length == 0 ? 0 : 1, releases.Length);
+			if (rootOwners.Length != 0)
+			{
+				var root = Assert.Single(plan.NormalScopeReleases, pair => pair.Key.Name == rootOwners);
+				Assert.Same(root.Key, Assert.Single(root.Value.ReleasedBackings));
+			}
+			else
+			{
+				Assert.Single(plan.NormalScopeReleases);
+			}
+		}
+		else
+		{
+			Assert.Empty(plan.NormalScopeReleases);
+		}
+	}
+
+	/// <summary>
+	/// Ordinary protected bodies retain the original frozen HIR while
+	/// the actual rewritten callable owns the executable cleanup plan.
+	/// All transfers remain empty; routed, error and lexical releases
+	/// are selected by their independently verified physical edges.
+	/// </summary>
+	[Theory]
+	[InlineData("WithDefer", 2, true, false, "root")]
+	[InlineData("WithTry", 2, false, true, "root")]
+	[InlineData("WithImplicitDefer", 0, false, false, "")]
+	public void OrdinaryProtectedHeapCleanupUsesExecutableIdentities(string function, int returnCount, bool routed, bool error, string terminalOwners)
+	{
+		var (ast, context) = AnalyzeProject("Memory/VerifiedProtectedHeapCleanup.cvl", prepareExecution: true, lowerExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var source = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(source));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		Assert.NotEmpty(graph.CleanupActions);
+		Assert.All(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned =>
+		{
+			Assert.False(returned.HasExactBackingSelection);
+			Assert.Empty(returned.TransferredBackings);
+		});
+
+		var executable = Assert.Single(ast!.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
+			.OfType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(), declaration => declaration.Name == function);
+		Assert.NotSame(source, executable);
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[executable];
+		Assert.Null(context.GetDirectHeapReturnPlan(executable));
+		Assert.Equal(returnCount, plan.Returns.Count);
+		Assert.All(plan.Returns.Values, selection =>
+		{
+			Assert.Empty(selection.Backings);
+			Assert.Equal(terminalOwners, string.Join(",", selection.ReleasedBackings!.Select(owner => owner.Name)));
+		});
+		Assert.NotEmpty(plan.NormalScopeReleases);
+		if (routed)
+			Assert.NotEmpty(plan.RoutedReleases);
+
+		if (error)
+			Assert.Contains(plan.DirectJumpReleases.Values, owners => owners.Any(owner => owner.Name == "temporary"));
+
+		if (returnCount == 0)
+			Assert.True(plan.HasVerifiedVoidFallthrough);
+	}
+
+	/// <summary>
+	/// Indexed foreach retains exact source owner and jump identities
+	/// through the real post-binding expansion, including the iteration
+	/// scope's normal completion and both explicit jump edges.
+	/// </summary>
+	[Theory]
+	[InlineData("Array", true)]
+	[InlineData("Slice", false)]
+	public void OrdinaryIndexedForeachUsesCompleteCleanup(string function, bool fixedArray)
+	{
+		var (ast, context) = AnalyzeProject("Memory/VerifiedIndexedForeachCleanup.cvl", prepareExecution: true, lowerExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var source = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(source));
+		var loop = Assert.Single(input.Body.Operations.OfType<HirForeach>());
+		Assert.Equal(fixedArray, loop.Selection.Extent.HasValue);
+		Assert.Null(loop.Selection.Enumerator);
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, MirCallEffects.Analyze(context))).Body;
+		var executable = Assert.Single(ast!.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
+			.OfType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(), declaration => declaration.Name == function);
+		Assert.NotSame(source, executable);
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[executable];
+		Assert.True(plan.IsCompleteOrdinaryCleanup);
+		Assert.Equal(2, plan.Returns.Count);
+		Assert.Contains(plan.Returns.Values, selection => selection.ReleasedBackings!.Select(owner => owner.Name).SequenceEqual(new[] { "iteration", "root" }));
+		Assert.Contains(plan.Returns.Values, selection => selection.ReleasedBackings!.Select(owner => owner.Name).SequenceEqual(new[] { "root" }));
+		Assert.All(plan.Returns.Values, selection => Assert.Empty(selection.Backings));
+		Assert.Equal(2, plan.DirectJumpReleases.Count);
+		Assert.All(plan.DirectJumpReleases.Values, releases => Assert.Equal("iteration", Assert.Single(releases).Name));
+		var completion = Assert.Single(plan.NormalScopeReleases).Value;
+		Assert.Equal("iteration", Assert.Single(completion.ReleasedBackings).Name);
+		Assert.Contains(graph.ExitCleanup, pair => pair.Value.Any(owner => owner.ReleasesBacking && loop.Body.OwnedCleanup.Contains(owner.Local)));
+	}
+
+	/// <summary>
+	/// The structural iterator's independently checked lifetime is
+	/// retained on the actual post-binding loop. Removing a mapped
+	/// terminal edge cannot authorize hidden-owner cleanup.
+	/// </summary>
+	[Fact]
+	public void OrdinaryStructuralForeachUsesVerifiedIteratorLifetime()
+	{
+		var (ast, context) = AnalyzeProject("Memory/VerifiedStructuralForeachCleanup.cvl", prepareExecution: true, lowerExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var source = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Run");
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(source));
+		var loop = Assert.Single(input.Body.Operations.OfType<HirForeach>());
+		Assert.True(loop.RequiresIteratorCleanup);
+		var iterator = loop.Iterator!.Value;
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, MirCallEffects.Analyze(context))).Body;
+		var exits = graph.ExitCleanup.Keys.ToHashSet();
+		Assert.True(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, exits));
+		var terminal = Assert.Single(graph.ExitCleanup, pair => pair.Key.Target is null && pair.Value.Any(owner => owner.Local == iterator));
+		exits.Remove(terminal.Key);
+		Assert.False(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, exits));
+
+		var executable = Assert.Single(ast!.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
+			.OfType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(), declaration => declaration.Name == "Run");
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[executable];
+		Assert.True(plan.IsCompleteOrdinaryCleanup);
+		var contract = Assert.Single(plan.StructuralIterators);
+		Assert.NotNull(contract.Key.ExecutionOrigin);
+		Assert.True(contract.Value.RequiresDestruction);
+		Assert.True(contract.Value.MatchesSelection(contract.Key));
+		Assert.Equal(loop.Selection.Enumerator!.GetEnumerator.ReturnType, contract.Value.Type);
+		Assert.Contains(plan.Returns.Values, selection => selection.ReleasedBackings!.Select(owner => owner.Name).SequenceEqual(new[] { "iteration", "root" }));
+		Assert.All(plan.DirectJumpReleases.Values, owners => Assert.Equal("iteration", Assert.Single(owners).Name));
+	}
+
+	/// <summary>
 	/// Heap objects reserve backing storage before initializing fields.
 	/// Heap arrays use the evaluated count, publish uninitialized elements,
 	/// and both backing owners belong to reverse lexical exit cleanup.
@@ -1861,9 +2084,13 @@ public sealed class MirBackingTests : CompilerTestBase
 		var incomplete = Assert.Single(obligations[new MirExitSite(early, null)]);
 		Assert.True(incomplete.ReleasesBacking);
 		Assert.False(incomplete.DestroysValue);
+		Assert.True(incomplete.MayBeUnpublished);
+		Assert.False(Cvolo.Analysis.BindingContext.CanProjectAtomicBackingRelease(incomplete));
 		var initialized = Assert.Single(obligations[new MirExitSite(publish, null)]);
 		Assert.True(initialized.ReleasesBacking);
 		Assert.True(initialized.DestroysValue);
+		Assert.False(initialized.MayBeUnpublished);
+		Assert.True(Cvolo.Analysis.BindingContext.CanProjectAtomicBackingRelease(initialized));
 
 		var elaborated = new MirCleanupElaboration(symbolic with { ExitCleanup = obligations }).Elaborate();
 		Assert.True(MirStructuralVerifier.IsValid(elaborated));
@@ -1873,6 +2100,187 @@ public sealed class MirBackingTests : CompilerTestBase
 
 		var forged = obligations.SetItem(new MirExitSite(early, null), [incomplete with { DestroysValue = true }]);
 		Assert.False(MirStructuralVerifier.IsValid(new MirCleanupElaboration(symbolic with { ExitCleanup = forged }).Elaborate()));
+	}
+
+	/// <summary>
+	/// Shared exits preserve the possible storage, acquisition and
+	/// publication phases of one non-addressed reservation. Lexical
+	/// cleanup must also discharge the activation before loop reentry.
+	/// </summary>
+	[Theory]
+	[InlineData(true, false, false, false, false)]
+	[InlineData(false, true, false, false, false)]
+	[InlineData(true, true, false, false, false)]
+	[InlineData(true, false, true, false, false)]
+	[InlineData(false, true, true, false, false)]
+	[InlineData(true, true, true, false, false)]
+	[InlineData(true, false, false, true, false)]
+	[InlineData(true, true, false, true, false)]
+	[InlineData(true, false, true, true, false)]
+	[InlineData(true, true, true, true, false)]
+	[InlineData(true, false, true, true, true)]
+	[InlineData(true, true, true, true, true)]
+	public void ConditionalBackingCleanupUsesConvergedPhases(bool mayBeAbsent, bool mayBeUnpublished, bool lexicalExit, bool conditionalStorage, bool reenter)
+	{
+		var (_, graph) = Lower("Memory/BoundHeapDestructor.cvl", "Calculate");
+		var owner = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirHeapReserve>());
+		var origin = owner.Origin;
+		var root = Assert.Single(graph.Scopes, scope => scope.Id == graph.RootScope);
+		var scopeId = lexicalExit ? new HirRegionId(graph.SourceRevision, graph.Scopes.Max(scope => scope.Id.Ordinal) + 1) : root.Id;
+		var entry = new MirBlockId(graph.Revision, 0);
+		var start = new MirBlockId(graph.Revision, 1);
+		var acquire = new MirBlockId(graph.Revision, 2);
+		var publish = new MirBlockId(graph.Revision, 3);
+		var skip = new MirBlockId(graph.Revision, 4);
+		var join = new MirBlockId(graph.Revision, 5);
+		var end = new MirBlockId(graph.Revision, 6);
+		var finished = new MirBlockId(graph.Revision, 7);
+		var reservation = new MirPlaceId(acquire, conditionalStorage ? 1 : 0);
+		var startCondition = new MirValueId(start, conditionalStorage ? 0 : 1);
+		var acquireCondition = new MirValueId(acquire, conditionalStorage ? 2 : 1);
+		ImmutableArray<MirInstruction> startInstructions = conditionalStorage
+			? [new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)]
+			: [new MirStorageBegin(origin, owner.Local), new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)];
+		ImmutableArray<MirInstruction> acquireInstructions = conditionalStorage
+			? [new MirStorageBegin(origin, owner.Local), owner, new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)]
+			: [owner, new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)];
+		var blocks = ImmutableArray.CreateBuilder<MirBlock>();
+		blocks.Add(new MirBlock(entry, root.Id, [], new MirGoto(origin, new MirEdge(start, [], lexicalExit ? [scopeId] : []))));
+		blocks.Add(new MirBlock(start, scopeId, startInstructions,
+			mayBeAbsent ? new MirBranch(origin, startCondition, Edge(skip), Edge(acquire)) : new MirGoto(origin, Edge(acquire))));
+		blocks.Add(new MirBlock(acquire, scopeId, acquireInstructions,
+			mayBeUnpublished ? new MirBranch(origin, acquireCondition, Edge(skip), Edge(publish)) : new MirGoto(origin, Edge(publish))));
+		blocks.Add(new MirBlock(publish, scopeId,
+		[
+			new MirIntegerConstant(origin, TypeSymbol.Int.Identity, 42),
+			new MirHeapInitializeField(origin, reservation, 0, new MirValueId(publish, 0)),
+			new MirHeapPublish(origin, reservation)
+		], new MirGoto(origin, Edge(join))));
+		blocks.Add(new MirBlock(skip, scopeId, [], new MirGoto(origin, Edge(join))));
+		blocks.Add(lexicalExit
+			? new MirBlock(join, scopeId, [], new MirGoto(origin, new MirEdge(end, [scopeId], [])))
+			: Return(join, root.Id));
+		if (reenter)
+		{
+			blocks.Add(new MirBlock(end, root.Id, [new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)],
+				new MirBranch(origin, new MirValueId(end, 0), new MirEdge(start, [], [scopeId]), Edge(finished))));
+			blocks.Add(Return(finished, root.Id));
+		}
+		else if (lexicalExit)
+		{
+			blocks.Add(Return(end, root.Id));
+		}
+
+		graph = graph with
+		{
+			Blocks = blocks.ToImmutable(),
+			Scopes = lexicalExit
+				? [root with { OwnedCleanup = [] }, new MirScope(scopeId, root.Id, origin) { OwnedCleanup = [owner.Local] }]
+				: [root]
+		};
+
+		var site = new MirExitSite(join, lexicalExit ? end : null);
+		var receipts = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+		Assert.True(MirStructuralVerifier.TryVerifySymbolic(graph, out var cleanup, backingDispositions: receipts));
+		var obligation = Assert.Single(cleanup[site]);
+		Assert.Equal(owner.Local, obligation.Local);
+		Assert.True(obligation.ReleasesBacking);
+		Assert.True(obligation.DestroysValue);
+		Assert.Equal(mayBeAbsent, obligation.ConditionalBacking);
+		Assert.True(obligation.ConditionalValue);
+		Assert.Equal(mayBeUnpublished, obligation.MayBeUnpublished);
+		Assert.Equal(!mayBeUnpublished, Cvolo.Analysis.BindingContext.CanProjectAtomicBackingRelease(obligation));
+		var disposition = Assert.Single(receipts[site]);
+		Assert.Equal(reservation, disposition.Reservation);
+		Assert.Equal(MirBackingDispositionKind.Release, disposition.Kind);
+		Assert.Equal(mayBeAbsent, disposition.ConditionalBacking);
+		Assert.True(disposition.ConditionalValue);
+		Assert.Equal(mayBeUnpublished, disposition.MayBeUnpublished);
+		Assert.Equal(!mayBeUnpublished, Cvolo.Analysis.BindingContext.MatchesAtomicBackingReceipts([obligation], [disposition]));
+		Assert.False(Cvolo.Analysis.BindingContext.CoversConditionalBackingExits(cleanup, new HashSet<MirExitSite>()));
+		Assert.True(Cvolo.Analysis.BindingContext.CoversConditionalBackingExits(cleanup, new HashSet<MirExitSite> { site }));
+		if (lexicalExit)
+		{
+			var terminal = new MirExitSite(reenter ? finished : end, null);
+			Assert.False(cleanup.ContainsKey(terminal));
+			Assert.Empty(receipts[terminal]);
+		}
+
+		var symbolic = graph with { ExitCleanup = cleanup, DropRecipes = MirDropRecipes.Create(graph) };
+		var elaborated = new MirCleanupElaboration(symbolic).Elaborate();
+		var finalReceipts = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+		Assert.True(MirStructuralVerifier.IsValid(elaborated, null, finalReceipts));
+		Assert.Equal(disposition, Assert.Single(finalReceipts[site]));
+		var terminator = elaborated.Blocks[join.Ordinal].Terminator;
+		var operations = terminator is MirReturn returned ? returned.CleanupOperations : Assert.IsType<MirGoto>(terminator).Edge.CleanupOperations;
+		var destructor = Assert.Single(operations, step => step.Step.Kind == MirDropStepKind.InvokeDestructor);
+		Assert.Equal(MirDropStepKind.GuardWholeLive, operations[destructor.Step.Parent].Step.Kind);
+		var release = Assert.Single(operations, step => step.Step.Kind == MirDropStepKind.ReleaseBacking);
+		Assert.Equal(MirDropStepKind.GuardBacking, operations[release.Step.Parent].Step.Kind);
+
+		// The cleanup operations alone cannot certify a forged unconditional receipt.
+		var forged = cleanup.SetItem(site, [obligation with { ConditionalValue = false }]);
+		Assert.False(MirStructuralVerifier.IsValid(new MirCleanupElaboration(symbolic with { ExitCleanup = forged }).Elaborate()));
+		var forgedPhase = cleanup.SetItem(site, [obligation with { MayBeUnpublished = !mayBeUnpublished }]);
+		Assert.False(MirStructuralVerifier.IsValid(new MirCleanupElaboration(symbolic with { ExitCleanup = forgedPhase }).Elaborate()));
+		Assert.False(Cvolo.Analysis.BindingContext.MatchesAtomicBackingReceipts([obligation],
+			[disposition with { MayBeUnpublished = !mayBeUnpublished }]));
+
+		// Neither possibly active storage nor a possibly acquired backing
+		// permits another begin, acquisition, formation or address use.
+		foreach (var invalid in new MirInstruction[]
+		{
+			new MirStorageBegin(origin, owner.Local),
+			owner,
+			new MirHeapPublish(origin, reservation),
+			new MirLocalAddress(origin, owner.Type, graph.Locals[owner.Local.Ordinal].IsMutable, owner.Local)
+		})
+		{
+			var block = graph.Blocks[join.Ordinal];
+			var invalidGraph = graph with { Blocks = graph.Blocks.SetItem(join.Ordinal, block with { Instructions = block.Instructions.Add(invalid) }) };
+			var rejected = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+			Assert.False(MirCleanupActivationVerifier.TryAnalyze(invalidGraph, graph.Scopes.ToDictionary(scope => scope.Id), out var rejectedCleanup,
+				backingDispositions: rejected));
+			Assert.Empty(rejected);
+			Assert.Empty(rejectedCleanup);
+		}
+
+		if (conditionalStorage)
+		{
+			// Remove all acquisition and publication before the join.
+			// A fresh reservation is still illegal there: storage is May,
+			// but not Must. An empty reservation map is not sufficient.
+			var acquireBlock = graph.Blocks[acquire.Ordinal];
+			var publishBlock = graph.Blocks[publish.Ordinal];
+			var joinBlock = graph.Blocks[join.Ordinal];
+			var storageOnly = graph.Blocks
+				.SetItem(acquire.Ordinal, acquireBlock with
+				{
+					Instructions = [new MirStorageBegin(origin, owner.Local)],
+					Terminator = new MirGoto(origin, Edge(publish))
+				})
+				.SetItem(publish.Ordinal, publishBlock with { Instructions = [] });
+			var unacquired = graph with { Blocks = storageOnly };
+			Assert.True(MirCleanupActivationVerifier.TryAnalyze(unacquired, graph.Scopes.ToDictionary(scope => scope.Id), out var emptyCleanup));
+			Assert.Empty(emptyCleanup);
+
+			var invalidGraph = unacquired with
+			{
+				Blocks = storageOnly.SetItem(join.Ordinal, joinBlock with { Instructions = joinBlock.Instructions.Add(owner) })
+			};
+			Assert.False(MirCleanupActivationVerifier.TryAnalyze(invalidGraph, graph.Scopes.ToDictionary(scope => scope.Id), out _));
+		}
+
+		MirBlock Return(MirBlockId id, HirRegionId scope)
+		{
+			return new MirBlock(id, scope, [new MirIntegerConstant(origin, TypeSymbol.Int.Identity, 0)],
+				new MirReturn(origin, new MirValueId(id, 0), [root.Id]));
+		}
+
+		static MirEdge Edge(MirBlockId target)
+		{
+			return new MirEdge(target, [], []);
+		}
 	}
 
 	/// <summary>

@@ -65,6 +65,8 @@ internal sealed class FunctionEmitter(
 
 		setFunction(CreateFunctionContext(mangledName, selectedSymbol));
 		var verifiedHeapCleanup = codegen.VerifiedHeapCleanupPlans.GetValueOrDefault(function);
+		Function.HasCompleteOrdinaryHeapCleanup = verifiedHeapCleanup?.IsCompleteOrdinaryCleanup == true;
+		Function.StructuralIterators = verifiedHeapCleanup?.StructuralIterators;
 		Function.PartialHeapReturnReleases = verifiedHeapCleanup?.PartialTerminalReleases;
 		Function.PartialHeapReturnUnresolved = verifiedHeapCleanup?.PartialTerminalUnresolved;
 		Function.PartialSplitConditionalReturns = verifiedHeapCleanup?.PartialSplitConditionalReturns;
@@ -129,11 +131,26 @@ internal sealed class FunctionEmitter(
 		{
 			if (function.ReturnType == "void")
 			{
-				cleanup.EmitScopeCleanup(Function, Function.SelectCompatibilityCleanupOwners(Function.Locals.Keys));
-				if (Function.DestructorEpilogue is { } target)
-					Builder.BuildBr(target);
+				if (verifiedHeapCleanup?.HasVerifiedVoidFallthrough == false)
+				{
+					// Source lowering may leave an empty merge after all
+					// arms return. The checked graph has no implicit exit.
+					Builder.BuildUnreachable();
+				}
 				else
-					Builder.BuildRetVoid();
+				{
+					// A checked implicit terminal already selected root
+					// heap cleanup in EmitBlock. Only ordinary remaining
+					// value owners (including parameters) need the epilogue.
+					var owners = verifiedHeapCleanup?.HasVerifiedVoidFallthrough == true
+						? Function.Locals.Keys.Where(name => !Function.HeapAllocatedVars.Contains(name))
+						: Function.SelectCompatibilityCleanupOwners(Function.Locals.Keys);
+					cleanup.EmitScopeCleanup(Function, owners);
+					if (Function.DestructorEpilogue is { } target)
+						Builder.BuildBr(target);
+					else
+						Builder.BuildRetVoid();
+				}
 			}
 			else
 			{

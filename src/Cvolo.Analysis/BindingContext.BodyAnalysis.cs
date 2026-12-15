@@ -4,6 +4,7 @@ using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -66,6 +67,10 @@ public sealed partial class BindingContext
 	// Unpublished inputs are retained only for rechecking the bounded
 	// release-only adapter, never for ordinary HIR or effect publication.
 	private readonly Dictionary<FunctionDeclarationSyntax, ScalarHirBuilder.Publication> _privateReleaseInputs = new(ReferenceEqualityComparer.Instance);
+
+	// Execution containers refer to the original frozen publication.
+	// They are not additional HIR bodies or call-effect identities.
+	private readonly Dictionary<FunctionDeclarationSyntax, FunctionDeclarationSyntax> _loweredOrdinaryCleanupSources = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
 	private readonly HashSet<FunctionSymbol> _checkedDestructorChildren = new(ReferenceEqualityComparer.Instance);
@@ -572,6 +577,7 @@ public sealed partial class BindingContext
 			|| ownershipReady && !publication.Body.StorageShapes.Values.Any(shape => shape is HirStructShape { Destructor: not null })
 				&& !publication.Body.Operations.OfType<HirAssignment>().Any(assignment => assignment.RebindsReference)
 				&& !publication.Body.Operations.OfType<HirBorrow>().Any(borrow => borrow.CapturesIndex)
+				&& publication.HeapOwners.IsEmpty
 				&& GetDirectHeapReturnPlan(declaration) is null)
 			return;
 
@@ -624,7 +630,8 @@ public sealed partial class BindingContext
 				attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: true);
 		}
 
-		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan)
+		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan
+			|| !CanProjectConditionalAtomicExits(verified.Publication, verified.Graph, declaration, plan))
 		{
 			if (privateReleaseInput is not null || privateConditionalInput is not null || privatePredecessorInputs.Count != 0)
 			{
@@ -958,7 +965,7 @@ public sealed partial class BindingContext
 		var result = new Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, plan) in PrepareVerifiedHeapCleanupPlans())
 		{
-			if (plan.PartialTerminalReleases is null)
+			if (plan.PartialTerminalReleases is null && GetDirectHeapReturnPlan(declaration) is not null)
 				result.Add(declaration, plan.Returns);
 		}
 
@@ -974,7 +981,16 @@ public sealed partial class BindingContext
 		var result = new Dictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		var candidates = GetPublishedFunctionDeclarations().Where(declaration =>
 			GetDirectHeapReturnPlan(declaration) is not null).ToArray();
-		if (Diagnostics.HasErrors || candidates.Length == 0 && _privateReleaseInputs.Count == 0)
+		var ordinaryCandidates = GetPublishedFunctionDeclarations()
+			.Select(declaration => (Execution: declaration, Source: declaration))
+			.Concat(_loweredOrdinaryCleanupSources.Where(pair => !_hirBodies.ContainsKey(pair.Key))
+				.Select(pair => (Execution: pair.Key, Source: pair.Value)))
+			.Where(candidate => GetDirectHeapReturnPlan(candidate.Execution) is null
+				&& !_privateReleaseInputs.ContainsKey(candidate.Execution)
+				&& _hirBodies.TryGetValue(candidate.Source, out var publication)
+				&& CanProjectOrdinaryHeapCleanup(publication))
+			.ToArray();
+		if (Diagnostics.HasErrors || candidates.Length == 0 && ordinaryCandidates.Length == 0 && _privateReleaseInputs.Count == 0)
 			return result;
 
 		var effects = MirCallEffects.Analyze(this);
@@ -984,12 +1000,14 @@ public sealed partial class BindingContext
 			var plan = GetDirectHeapReturnPlan(declaration)!;
 			var publication = _hirBodies[declaration];
 			var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+			var projectedExits = new HashSet<MirExitSite>();
 			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects, dispositions) is MirLoweredBody lowered
 				&& MatchesVerifiedBackingDispositions(publication, lowered.Body, dispositions)
-				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan) is { } projection
-				&& ProjectVerifiedDirectJumps(publication, lowered.Body) is { } jumps
-				&& ProjectVerifiedScopeCompletions(publication, lowered.Body) is { } completions
-				&& ProjectVerifiedCleanupBoundaries(publication, lowered.Body, declaration) is { } boundaries)
+				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan, projectedExits) is { } projection
+				&& ProjectVerifiedDirectJumps(publication, lowered.Body, projectedExits: projectedExits) is { } jumps
+				&& ProjectVerifiedScopeCompletions(publication, lowered.Body, projectedExits: projectedExits) is { } completions
+				&& ProjectVerifiedCleanupBoundaries(publication, lowered.Body, declaration, projectedExits: projectedExits) is { } boundaries
+				&& CoversConditionalBackingExits(lowered.Body.ExitCleanup, projectedExits))
 				verified.Add(plan, new VerifiedHeapCleanupPlan(projection, jumps.Releases, completions, boundaries));
 		}
 
@@ -999,6 +1017,44 @@ public sealed partial class BindingContext
 		{
 			if (verified.TryGetValue(plan, out var projection))
 				result.Add(declaration, projection);
+		}
+
+		// Ordinary scalar returns cannot carry a backing to the caller.
+		// The same verified projection supplies their release complement,
+		// without inventing an exact backing-transfer claim in HIR.
+		var ordinaryGraphs = new Dictionary<FunctionDeclarationSyntax, MirBody?>(ReferenceEqualityComparer.Instance);
+		foreach (var (declaration, source) in ordinaryCandidates)
+		{
+			var publication = _hirBodies[source];
+			if (!ordinaryGraphs.TryGetValue(source, out var graph))
+			{
+				var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+				graph = MirLowerer.Lower(new HirConcreteBody(publication.Body), effects, dispositions) is MirLoweredBody lowered
+					&& MatchesVerifiedBackingDispositions(publication, lowered.Body, dispositions) ? lowered.Body : null;
+				ordinaryGraphs.Add(source, graph);
+			}
+
+			if (graph is null)
+				continue;
+
+			var projectedExits = new HashSet<MirExitSite>();
+			if (ProjectVerifiedDirectJumps(publication, graph, projectedExits: projectedExits) is { } jumps
+				&& ProjectVerifiedScopeCompletions(publication, graph, projectedExits: projectedExits) is { } completions
+				&& ProjectOrdinaryFallthrough(publication, graph, completions, projectedExits) is { } fallthrough
+				&& ProjectVerifiedHeapReturns(publication, graph, projectedExits: projectedExits, requireExactSelection: false,
+					implicitTerminal: fallthrough.Terminal) is { } returns
+				&& ProjectVerifiedCleanupBoundaries(publication, graph, declaration, projectedExits: projectedExits) is { } boundaries
+				&& CoversOrdinaryBackingExits(graph.ExitCleanup, projectedExits)
+				&& ProjectOrdinaryIterators(declaration, publication, graph, projectedExits) is { } iterators
+				&& ProjectOrdinaryExecutionReturns(declaration, publication, returns, jumps.Releases, fallthrough.Completions) is { } executableReturns)
+			{
+				result.Add(declaration, new VerifiedHeapCleanupPlan(executableReturns, jumps.Releases, fallthrough.Completions, boundaries)
+				{
+					IsCompleteOrdinaryCleanup = true,
+					StructuralIterators = iterators,
+					HasVerifiedVoidFallthrough = publication.Body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity) ? fallthrough.Terminal.HasValue : null
+				});
+			}
 		}
 
 		// Recheck the exact provisional input at the emitter boundary.
@@ -1025,6 +1081,297 @@ public sealed partial class BindingContext
 		}
 
 		return result;
+	}
+
+	/// <summary>
+	/// The ordinary source adapter admits scalar and void returns and
+	/// lexical heap owners with unique storage names. Action and error
+	/// routes additionally require the exact lowered execution container.
+	/// Indexed foreach retains its source iteration declarations; structural
+	/// iteration additionally maps its checked hidden iterator lifetime.
+	/// </summary>
+	private static bool CanProjectOrdinaryHeapCleanup(ScalarHirBuilder.Publication publication)
+	{
+		var body = publication.Body;
+		return publication.HasUniqueCleanupNames && !publication.HeapOwners.IsEmpty
+			&& (ScalarPrimitiveFacts.IsScalar(body.Signature.ReturnType) || body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
+			&& !body.AllowsUnsafe && body.ConstructorOwner is null && body.DestructorOwner is null
+			&& body.NativeExport is null && body.LambdaOrigin is null && body.ForwardingThunk is null
+			&& !body.Operations.Any(operation => operation is HirBlock { IsUnsafe: true })
+			&& body.Operations.OfType<HirReturn>().All(returned => !returned.HasExactBackingSelection
+				&& returned.TransferredBackings.IsEmpty && publication.HeapReturnSites.ContainsKey(returned.Id));
+	}
+
+	/// <summary>
+	/// Relates structural loops to their bound occurrence and verified
+	/// hidden iterator lifetime. Exhaustion and local break share the
+	/// existing guarded common exit; outward jumps and returns clean
+	/// the iterator in lexical order. Other hidden-owner routes remain
+	/// outside the ordinary source adapter.
+	/// </summary>
+	private static IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>? ProjectOrdinaryIterators(
+		FunctionDeclarationSyntax declaration, ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlySet<MirExitSite> projectedExits)
+	{
+		var expected = new Dictionary<ForEachStatementSyntax, VerifiedStructuralIterator>(ReferenceEqualityComparer.Instance);
+		foreach (var loop in publication.Body.Operations.OfType<HirForeach>().Where(loop => loop.Selection.Enumerator is not null))
+		{
+			if (!publication.StructuralIteratorSites.TryGetValue(loop.Id, out var source)
+				|| loop.Iterator is not { } local || loop.Selection.Enumerator is not { } selection
+				|| !MatchesOrdinaryIteratorExits(graph, loop, local, projectedExits))
+				return null;
+
+			var contract = new VerifiedStructuralIterator(selection.GetEnumerator.ReturnType, loop.RequiresIteratorCleanup,
+				source.GetEnumeratorFunctionName, source.MoveNextFunctionName, source.CurrentFunctionName);
+			if (contract.GetEnumerator is null || contract.MoveNext is null || contract.Current is null
+				|| !expected.TryAdd(source, contract))
+				return null;
+		}
+
+		var result = ImmutableDictionary.CreateBuilder<ForEachStatementSyntax, VerifiedStructuralIterator>(ReferenceEqualityComparer.Instance);
+		var covered = new HashSet<ForEachStatementSyntax>(ReferenceEqualityComparer.Instance);
+		var pending = new Stack<SyntaxNode>();
+		pending.Push(declaration.Body);
+		while (pending.TryPop(out var node))
+		{
+			if (node is LambdaExpressionSyntax)
+				continue;
+
+			if (node is ForEachStatementSyntax { EnumeratorTypeName: not null } loop)
+			{
+				var source = loop.ExecutionOrigin ?? loop;
+				if (!expected.TryGetValue(source, out var contract) || !contract.MatchesSelection(loop)
+					|| !covered.Add(source) || !result.TryAdd(loop, contract))
+					return null;
+			}
+
+			foreach (var child in node.GetChildren())
+			{
+				pending.Push(child);
+			}
+		}
+
+		return covered.Count == expected.Count ? result.ToImmutable() : null;
+	}
+
+	/// <summary>
+	/// Owned iterator destruction occurs on MoveNext false and mapped
+	/// direct jumps or terminal exits. A nonowning iterator has no
+	/// destruction obligation. The graph has already passed verification.
+	/// </summary>
+	internal static bool MatchesOrdinaryIteratorExits(MirBody graph, HirForeach loop, HirLocalId local, IReadOnlySet<MirExitSite> projectedExits)
+	{
+		var scope = graph.Scopes.Single(item => item.Id == loop.LoopScope);
+		if (loop.RequiresIteratorCleanup ? !scope.OwnedCleanup.SequenceEqual(new[] { local }) : !scope.OwnedCleanup.IsEmpty)
+			return false;
+
+		var exhaustion = 0;
+		foreach (var (site, obligations) in graph.ExitCleanup)
+		{
+			var owners = obligations.Where(owner => owner.Local == local).ToArray();
+			if (owners.Length == 0)
+				continue;
+
+			if (!loop.RequiresIteratorCleanup || owners.Length != 1 || !owners[0].DestroysValue || owners[0].ReleasesBacking)
+				return false;
+
+			var block = graph.Blocks[site.Source.Ordinal];
+			if (block.Terminator is MirBranch branch && site.Target == branch.WhenFalse.Target
+				&& branch.WhenFalse.ExitedScopes.Contains(loop.LoopScope)
+				&& graph.Blocks[branch.Condition.Block.Ordinal].Instructions[branch.Condition.Ordinal] is MirIteratorInvoke
+					{ Phase: MirIteratorPhase.MoveNext } invoke && invoke.Iterator == local)
+			{
+				exhaustion++;
+				continue;
+			}
+
+			if (!projectedExits.Contains(site))
+				return false;
+
+			if (block.Terminator is MirReturn returned && returned.ExitedScopes.Contains(loop.LoopScope))
+				continue;
+
+			if (block.Terminator is MirGoto { SourceJump: not null } jump && jump.Edge.ExitedScopes.Contains(loop.LoopScope))
+				continue;
+
+			return false;
+		}
+
+		return exhaustion == (loop.RequiresIteratorCleanup ? 1 : 0);
+	}
+
+	/// <summary>
+	/// Projects ordinary returns to their exact executable syntax copies.
+	/// A rebuilt return uses its explicit cleanup origin, never its span
+	/// or position. Every source return, direct jump and backing owner
+	/// must have a corresponding executable occurrence before publication.
+	/// </summary>
+	private static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? ProjectOrdinaryExecutionReturns(
+		FunctionDeclarationSyntax declaration, ScalarHirBuilder.Publication publication,
+		IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> returns,
+		IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> jumps,
+		IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> completions)
+	{
+		var sourceReturns = new Dictionary<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
+		foreach (var (returned, selection) in returns)
+		{
+			if (!sourceReturns.TryAdd(returned.CleanupOrigin ?? returned, selection))
+				return null;
+		}
+
+		var expectedOwners = publication.HeapOwners.Values.Select(owner => owner.CleanupOrigin ?? owner)
+			.ToHashSet(ReferenceEqualityComparer.Instance);
+		var pending = new Stack<SyntaxNode>();
+		pending.Push(declaration.Body);
+		var result = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
+		var coveredReturns = new HashSet<ReturnStatementSyntax>(ReferenceEqualityComparer.Instance);
+		var coveredOwners = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+		var coveredJumps = new HashSet<SyntaxNode>(ReferenceEqualityComparer.Instance);
+		var coveredCompletions = new HashSet<VerifiedHeapScopeCompletion>(ReferenceEqualityComparer.Instance);
+		while (pending.TryPop(out var node))
+		{
+			if (node is LambdaExpressionSyntax)
+				continue;
+
+			// A prebinding defer splice can already be executable, but
+			// a raw protected statement still requires post-binding lowering.
+			if (node is TryStatementSyntax or DeferStatementSyntax or UnsafeBlockStatementSyntax)
+				return null;
+
+			if (node is ReturnStatementSyntax returned)
+			{
+				var identity = returned.CleanupOrigin ?? returned;
+				if (!sourceReturns.TryGetValue(identity, out var selection)
+					|| !result.TryAdd(returned, selection))
+					return null;
+
+				coveredReturns.Add(identity);
+			}
+
+			if (node is VariableDeclarationSyntax { Initializer: HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax } owner)
+			{
+				var identity = owner.CleanupOrigin ?? owner;
+				if (!expectedOwners.Contains(identity))
+					return null;
+
+				coveredOwners.Add(identity);
+			}
+
+			if (jumps.ContainsKey(node))
+				coveredJumps.Add(node);
+
+			// The emitter discharges these declarations as one lexical
+			// group. A rewritten container must not split or reorder it.
+			var declarations = node switch
+			{
+				BlockStatementSyntax block => block.Statements.OfType<VariableDeclarationSyntax>(),
+				ForStatementSyntax loop => new[] { loop.Initializer }.AsEnumerable(),
+				SwitchCaseSyntax branch => branch.Body.OfType<VariableDeclarationSyntax>(),
+				_ => null
+			};
+			if (declarations is not null && !CoverOrdinaryScope(declarations, completions, coveredCompletions))
+				return null;
+
+			foreach (var child in node.GetChildren())
+			{
+				pending.Push(child);
+			}
+		}
+
+		if (coveredReturns.Count != sourceReturns.Count || coveredJumps.Count != jumps.Count
+			|| !expectedOwners.SetEquals(coveredOwners) || completions.Values.Any(completion => !coveredCompletions.Contains(completion)))
+			return null;
+
+		return result.ToImmutable();
+	}
+
+	/// <summary>
+	/// Matches the normal completion program to the declarations that
+	/// actually share a source cleanup scope, including generated copies.
+	/// An empty or already routed scope creates no new backing authority.
+	/// </summary>
+	internal static bool CoverOrdinaryScope(IEnumerable<VariableDeclarationSyntax> declarations,
+		IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> completions,
+		HashSet<VerifiedHeapScopeCompletion> covered)
+	{
+		var identities = declarations
+			.Where(declaration => declaration.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax)
+			.Reverse().Select(declaration => declaration.CleanupOrigin ?? declaration).ToArray();
+		var completion = identities.Select(identity => completions.GetValueOrDefault(identity)).FirstOrDefault(plan => plan is not null);
+		if (completion is null)
+			return true;
+
+		if (!identities.SequenceEqual(completion.Owners, ReferenceEqualityComparer.Instance)
+			|| identities.Any(identity => !ReferenceEquals(completions.GetValueOrDefault(identity), completion)))
+			return false;
+
+		covered.Add(completion);
+		return true;
+	}
+
+	/// <summary>
+	/// A source-less void terminal represents normal completion of the
+	/// root block, not another source return. Map its ordered releases
+	/// to that block's existing lexical cleanup; parameter cleanup stays
+	/// in the function epilogue. Absence of a terminal is distinct from
+	/// a checked terminal with no heap obligations.
+	/// </summary>
+	private static (MirBlockId? Terminal, IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> Completions)? ProjectOrdinaryFallthrough(
+		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> completions,
+		HashSet<MirExitSite> projectedExits)
+	{
+		var terminals = graph.Blocks.Where(block => block.Terminator is MirReturn { SourceReturn: null }).ToArray();
+		if (terminals.Length == 0)
+			return (null, completions);
+
+		if (terminals.Length != 1 || !graph.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
+			return null;
+
+		var block = terminals[0];
+		var returned = (MirReturn)block.Terminator;
+		if (block.Scope != graph.RootScope || returned.Origin != publication.Body.Root.Origin
+			|| returned.Value is not null || returned.HasExactBackingSelection || !returned.TransferredBackings.IsEmpty
+			|| returned.ExitedScopes.Length != 1 || returned.ExitedScopes[0] != graph.RootScope)
+			return null;
+
+		var root = graph.Scopes.Single(scope => scope.Id == graph.RootScope);
+		var owners = new List<VariableDeclarationSyntax>();
+		foreach (var local in root.OwnedCleanup.Where(local => graph.Locals[local.Ordinal].IsHeapAllocated))
+		{
+			if (!publication.HeapOwners.TryGetValue(local, out var declaration))
+				return null;
+
+			owners.Add(declaration);
+		}
+
+		var released = ProjectBackingReleases(publication, graph, returned.CleanupOperations);
+		if (released is null || !owners.SequenceEqual(released, ReferenceEqualityComparer.Instance))
+			return null;
+
+		var identities = owners.Select(owner => owner.CleanupOrigin ?? owner).ToImmutableArray();
+		if (identities.Distinct(ReferenceEqualityComparer.Instance).Count() != identities.Length)
+			return null;
+
+		var result = completions.ToImmutableDictionary(ReferenceEqualityComparer.Instance).ToBuilder();
+		var completion = new VerifiedHeapScopeCompletion(identities, identities);
+		foreach (var identity in identities)
+		{
+			if (!result.TryAdd(identity, completion))
+				return null;
+		}
+
+		projectedExits.Add(new MirExitSite(block.Id, null));
+		return (block.Id, result.ToImmutable());
+	}
+
+	/// <summary>
+	/// Every actual heap release of an ordinary complete plan needs an
+	/// exact source edge. Ordinary value destruction is still guarded by
+	/// the source emitter and is not a backing release selection.
+	/// </summary>
+	internal static bool CoversOrdinaryBackingExits(
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> obligations, IReadOnlySet<MirExitSite> projectedExits)
+	{
+		return obligations.All(pair => pair.Value.All(owner => !owner.ReleasesBacking) || projectedExits.Contains(pair.Key));
 	}
 
 	/// <summary>
@@ -1072,7 +1419,12 @@ public sealed partial class BindingContext
 			ImmutableArray<MirBoundCleanupStep> operations, ImmutableArray<MirPlaceId> transfers)
 		{
 			visited.Add(site);
-			return owners.All(owner => owner.Kind is MirBackingDispositionKind.Release or MirBackingDispositionKind.Transfer
+			var obligations = graph.ExitCleanup.GetValueOrDefault(site, []).Where(owner => owner.ReleasesBacking).ToArray();
+			var releases = owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).ToArray();
+			return MatchesAtomicBackingReceipts(obligations, releases)
+				&& owners.All(owner => owner.Kind is MirBackingDispositionKind.Release or MirBackingDispositionKind.Transfer
+					&& (owner.Kind != MirBackingDispositionKind.Transfer
+						|| !owner.ConditionalBacking && !owner.ConditionalValue && !owner.MayBeUnpublished)
 					&& publication.HeapOwners.ContainsKey(owner.Local)
 					&& graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal] is MirHeapReserve reservation
 					&& reservation.Local == owner.Local)
@@ -1082,6 +1434,72 @@ public sealed partial class BindingContext
 				&& owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).Select(owner => (MirPlaceId?)owner.Reservation)
 					.SequenceEqual(operations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Reservation));
 		}
+	}
+
+	/// <summary>
+	/// A source heap declaration currently publishes one runtime flag
+	/// only after successful formation. It can represent absence versus
+	/// a complete value, not acquired but unpublished backing.
+	/// </summary>
+	internal static bool CanProjectAtomicBackingRelease(MirLocalCleanup owner)
+	{
+		return owner.ReleasesBacking && owner.DestroysValue && !owner.MayBeUnpublished
+			&& owner.ConditionalBacking == owner.ConditionalValue;
+	}
+
+	/// <summary>
+	/// The symbolic obligations and independently checked disposition
+	/// receipts must identify the same ordered atomic release program.
+	/// In particular, an absent path must not hide a reserved-only path.
+	/// </summary>
+	internal static bool MatchesAtomicBackingReceipts(IReadOnlyList<MirLocalCleanup> obligations, IReadOnlyList<MirBackingDisposition> releases)
+	{
+		if (obligations.Count != releases.Count)
+			return false;
+
+		for (var index = 0; index < obligations.Count; index++)
+		{
+			var obligation = obligations[index];
+			var receipt = releases[index];
+			if (!CanProjectAtomicBackingRelease(obligation) || receipt.Kind != MirBackingDispositionKind.Release
+				|| obligation.Local != receipt.Local || obligation.ConditionalBacking != receipt.ConditionalBacking
+				|| obligation.ConditionalValue != receipt.ConditionalValue || obligation.MayBeUnpublished != receipt.MayBeUnpublished)
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// A mixed atomic release may only reach the source emitter through
+	/// a mapped executable edge. An omitted conditional scope or action
+	/// must not silently use the historical blanket cleanup path.
+	/// </summary>
+	internal static bool CoversConditionalBackingExits(
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> obligations, IReadOnlySet<MirExitSite> projectedExits)
+	{
+		return obligations.All(pair => pair.Value.All(owner => !owner.ReleasesBacking
+			|| !owner.ConditionalBacking && !owner.ConditionalValue && !owner.MayBeUnpublished)
+			|| projectedExits.Contains(pair.Key));
+	}
+
+	/// <summary>
+	/// Before publishing a newly admitted conditional source selection,
+	/// require its actual source projection. The emission boundary
+	/// repeats the check on the executable source container.
+	/// </summary>
+	private bool CanProjectConditionalAtomicExits(ScalarHirBuilder.Publication publication, MirBody graph,
+		FunctionDeclarationSyntax declaration, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> plan)
+	{
+		if (CoversConditionalBackingExits(graph.ExitCleanup, new HashSet<MirExitSite>()))
+			return true;
+
+		var projectedExits = new HashSet<MirExitSite>();
+		return ProjectVerifiedHeapReturns(publication, graph, plan, projectedExits) is not null
+			&& ProjectVerifiedDirectJumps(publication, graph, projectedExits: projectedExits) is not null
+			&& ProjectVerifiedScopeCompletions(publication, graph, projectedExits: projectedExits) is not null
+			&& ProjectVerifiedCleanupBoundaries(publication, graph, declaration, projectedExits: projectedExits) is not null
+			&& CoversConditionalBackingExits(graph.ExitCleanup, projectedExits);
 	}
 
 	/// <summary>
@@ -1338,9 +1756,9 @@ public sealed partial class BindingContext
 					.Select(owner => publication.HeapOwners[owner.Local]).ToImmutableArray();
 				if (!unresolved.TryAdd(syntax, unknown))
 					return null;
-
-				projectedExits?.Add(new MirExitSite(block.Id, jump.Edge.Target));
 			}
+
+			projectedExits?.Add(new MirExitSite(block.Id, jump.Edge.Target));
 		}
 
 		return (result.ToImmutable(), unresolved.ToImmutable());
@@ -1589,16 +2007,26 @@ public sealed partial class BindingContext
 	/// or return order is used to reconstruct a semantic disposition.
 	/// </summary>
 	private static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? ProjectVerifiedHeapReturns(
-		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? source = null)
+		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? source = null,
+		HashSet<MirExitSite>? projectedExits = null, bool requireExactSelection = true, MirBlockId? implicitTerminal = null)
 	{
-		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
+		// The existing source flag can express absent versus published.
+		// Acquired but unpublished values still need a different physical
+		// event mapping; accepting their logical graph is not sufficient.
+		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision)
+			|| graph.ExitCleanup.Values.SelectMany(owners => owners).Any(owner => owner.ReleasesBacking && !CanProjectAtomicBackingRelease(owner)))
 			return null;
 
 		var arms = new Dictionary<ReturnStatementSyntax, Dictionary<ScalarHirBuilder.HeapReturnArm, (IReadOnlyList<VariableDeclarationSyntax> Transferred, IReadOnlyList<VariableDeclarationSyntax> Released)>>(ReferenceEqualityComparer.Instance);
 		var replays = new Dictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>?>(ReferenceEqualityComparer.Instance);
-		foreach (var returned in graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>())
+		foreach (var block in graph.Blocks)
 		{
-			if (!returned.HasExactBackingSelection || returned.SourceReturn is not { } site
+			if (block.Terminator is not MirReturn returned || block.Id == implicitTerminal)
+				continue;
+
+			if (returned.HasExactBackingSelection != requireExactSelection
+				|| !requireExactSelection && !returned.TransferredBackings.IsEmpty
+				|| returned.SourceReturn is not { } site
 				|| !publication.HeapReturnSites.TryGetValue(site, out var identity))
 				return null;
 
@@ -1657,7 +2085,7 @@ public sealed partial class BindingContext
 				return null;
 		}
 
-		if (arms.Count == 0 || source is not null && arms.Count != source.Count
+		if (arms.Count == 0 && implicitTerminal is null || source is not null && arms.Count != source.Count
 			|| arms.Values.Sum(alternatives => alternatives.Count) != publication.HeapReturnSites.Count)
 			return null;
 
@@ -1690,6 +2118,11 @@ public sealed partial class BindingContext
 				SplitPredecessor = replay is not null,
 				PredecessorStatements = replay ?? []
 			});
+		}
+
+		foreach (var block in graph.Blocks.Where(block => block.Terminator is MirReturn && block.Id != implicitTerminal))
+		{
+			projectedExits?.Add(new MirExitSite(block.Id, null));
 		}
 
 		return result.ToImmutable();

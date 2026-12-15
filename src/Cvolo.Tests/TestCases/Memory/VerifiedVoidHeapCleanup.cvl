@@ -1,0 +1,68 @@
+/// <summary>
+/// Feature: Explicit void returns and implicit root completion use
+/// distinct cleanup edges. Nested owners are released before the
+/// root owner, with no second backing release in the void epilogue.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Complete(bool early)
+{
+	var Resource root = heap Resource { Id: 10 };
+	{
+		var Resource nested = heap Resource { Id: 20 };
+		if (early)
+		{
+			return;
+		}
+	}
+	Console.WriteLine(30);
+}
+
+void OnlyImplicit()
+{
+	var Resource resource = heap Resource { Id: 40 };
+}
+
+void OnlyExplicit(bool first)
+{
+	var Resource resource = heap Resource { Id: 50 };
+	if (first)
+	{
+		return;
+	}
+	else
+	{
+		return;
+	}
+}
+
+void NestedOnly()
+{
+	{
+		var Resource resource = heap Resource { Id: 60 };
+	}
+}
+
+int main()
+{
+	Complete(true);
+	Complete(false);
+	OnlyImplicit();
+	OnlyExplicit(true);
+	OnlyExplicit(false);
+	NestedOnly();
+	return 0;
+}
