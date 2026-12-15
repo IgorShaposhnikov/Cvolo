@@ -522,6 +522,124 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A writable loan following two live readonly loans must compare
+	/// both captured indices. The readonly pair itself needs no conflict
+	/// check. Removing either obligation or its capture is invalid.
+	/// </summary>
+	[Theory]
+	[InlineData(0, false)]
+	[InlineData(1, false)]
+	[InlineData(0, true)]
+	[InlineData(1, true)]
+	public void CapturedIndexConflictSetRequiresEveryLiveLoan(int omitted, bool removeCapture)
+	{
+		var (hir, graph) = Lower("CapturedIndexThreeLoans", "Calculate");
+		var loans = hir.Operations.OfType<HirBorrow>().Where(borrow => borrow.CapturesIndex).ToArray();
+		Assert.Equal(3, loans.Length);
+		Assert.Empty(loans[0].ConflictingLoans);
+		Assert.Empty(loans[1].ConflictingLoans);
+		Assert.Equal(loans.Take(2).Select(loan => loan.Id), loans[2].ConflictingLoans);
+		var guard = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirIndexConflictBranch>());
+		Assert.Equal(2, guard.ConflictingLoans.Length);
+		Assert.Equal(3, graph.Blocks.Count(block => block.Terminator is MirLiveBranch));
+		var target = graph.Blocks[guard.Disjoint.Target.Ordinal];
+		var current = Assert.IsType<MirBorrow>(target.Instructions[0]);
+		Assert.Equal(guard.ConflictingLoans.ToArray(), current.ConflictingLoans.ToArray());
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
+
+		var changed = target with { Instructions = target.Instructions.SetItem(0,
+			current with { ConflictingLoans = current.ConflictingLoans.RemoveAt(omitted) }) };
+		var invalid = graph with { Blocks = graph.Blocks.SetItem(target.Id.Ordinal, changed) };
+		if (removeCapture)
+		{
+			var site = guard.ConflictingLoans[omitted];
+			var block = invalid.Blocks[site.Block.Ordinal];
+			var previous = Assert.IsType<MirBorrow>(block.Instructions[site.Ordinal]);
+			var altered = block with { Instructions = block.Instructions.SetItem(site.Ordinal, previous with { CapturesIndex = false }) };
+			invalid = invalid with { Blocks = invalid.Blocks.SetItem(block.Id.Ordinal, altered) };
+		}
+
+		Assert.False(MirCleanupActivationVerifier.TryAnalyze(invalid, scopes, out _));
+	}
+
+	/// <summary>
+	/// Borrowed fieldless owners retain their independent logical slots.
+	/// A local forwarding body supplies non-retention evidence only while
+	/// its actual implementation and all closed dependencies are present.
+	/// </summary>
+	[Theory]
+	[InlineData("Calculate", 1)]
+	[InlineData("KnownDistinct", 0)]
+	public void OwningZeroSizedLoansRequireClosedCallEvidence(string name, int conflicts)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/CapturedOwningZeroSizedLoans.cvl");
+		var effects = MirCallEffects.Analyze(context);
+		var (hir, graph) = Lower(context, name, effects);
+		var loans = hir.Operations.OfType<HirBorrow>().Where(borrow => borrow.CapturesIndex).ToArray();
+		Assert.Equal(2, loans.Length);
+		Assert.Equal(conflicts, loans[1].ConflictingLoans.Length);
+		Assert.Equal(conflicts, graph.Blocks.Count(block => block.Terminator is MirIndexConflictBranch));
+		Assert.Equal(2, graph.Blocks.Count(block => block.Terminator is MirLiveBranch));
+
+		var withoutLeaf = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "Observe"));
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+		Assert.False(MirStructuralVerifier.IsValid(graph, withoutLeaf));
+		Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(new HirConcreteBody(hir)));
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		var calls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).ToArray();
+		Assert.Equal(2, calls.Length);
+		foreach (var call in calls)
+		{
+			Assert.True(effects.ProvesNonRetainingLoanCall(call.Selection));
+			Assert.False(withoutLeaf.ProvesNonRetainingLoanCall(call.Selection));
+			Assert.False(effects.ProvesNonRetainingLoanCall(call.Selection with { IsNative = true }));
+		}
+	}
+
+	/// <summary>
+	/// Copy arrays capture indices without introducing D09 live-state guards.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedCopyIndexLoans", "Calculate", 1)]
+	[InlineData("CapturedReadOnlyAliasLoans", "Calculate", 1)]
+	[InlineData("CapturedReadOnlyAliasLoans", "MultipleCopies", 1)]
+	[InlineData("CapturedReadOnlyAliasLoans", "KnownDistinct", 0)]
+	[InlineData("CapturedCopyIndexLoans", "KnownDistinct", 0)]
+	[InlineData("CapturedCopyIndexLoans", "ReadOnly", 0)]
+	[InlineData("CapturedCopyStructIndexLoans", "Calculate", 1)]
+	[InlineData("CapturedCopyStructIndexLoans", "KnownDistinct", 0)]
+	[InlineData("CapturedCopyStructIndexLoans", "ReadOnly", 0)]
+	[InlineData("CapturedProjectedIndexLoans", "Calculate", 1)]
+	[InlineData("CapturedProjectedIndexLoans", "KnownDistinct", 0)]
+	[InlineData("CapturedProjectedIndexLoans", "ReadOnly", 0)]
+	[InlineData("CapturedProjectedIndexLoans", "Siblings", 0)]
+	[InlineData("CapturedProjectedIndexLoans", "Ancestor", 1)]
+	[InlineData("CapturedProjectedIndexLoans", "NestedWhole", 1)]
+	[InlineData("CapturedZeroSizedIndexLoans", "Calculate", 1)]
+	[InlineData("CapturedZeroSizedIndexLoans", "KnownDistinct", 0)]
+	[InlineData("CapturedZeroSizedIndexLoans", "Siblings", 0)]
+	public void CopyArrayLoansNeedNoAvailabilityGuard(string fixture, string function, int conflicts)
+	{
+		var (hir, graph) = Lower(fixture, function);
+		var loans = hir.Operations.OfType<HirBorrow>().Where(borrow => borrow.CapturesIndex).ToArray();
+		Assert.Equal(2, loans.Length);
+		Assert.Empty(loans[0].ConflictingLoans);
+		Assert.Equal(conflicts, loans[1].ConflictingLoans.Length);
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirLiveBranch>());
+		Assert.Equal(conflicts, graph.Blocks.Select(block => block.Terminator).OfType<MirIndexConflictBranch>().Count());
+		if (conflicts == 0)
+			return;
+
+		var target = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirBorrow>()
+			.Any(borrow => !borrow.ConflictingLoans.IsEmpty));
+		var loan = Assert.Single(target.Instructions.OfType<MirBorrow>());
+		var changed = target with { Instructions = target.Instructions.SetItem(target.Instructions.IndexOf(loan), loan with { ConflictingLoans = [] }) };
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		Assert.False(MirCleanupActivationVerifier.TryAnalyze(graph with { Blocks = graph.Blocks.SetItem(target.Id.Ordinal, changed) }, scopes, out _));
+	}
+
+	/// <summary>
 	/// A graph may not remove the selected comparison or substitute an
 	/// unrelated captured value for the earlier loan.
 	/// </summary>
@@ -719,6 +837,48 @@ public sealed class MirOwnershipTests : CompilerTestBase
 			: operations.RemoveAt(operations.Length - 1);
 		block = block with { Terminator = returned with { CleanupOperations = altered } };
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
+	/// <summary>
+	/// A safe borrow and a scalar store through its exact address do not
+	/// install, move or destroy an owner. Unknown aliases remain barriers.
+	/// </summary>
+	[Theory]
+	[InlineData("WriteArray", 2)]
+	[InlineData("WriteStruct", 2)]
+	public void ExactScalarLoanStorePreservesOwnerAvailability(string function, int slots)
+	{
+		var (_, graph) = Lower("BoundScalarOwnerLoanStores", function);
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		var borrowBlock = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirBorrow>().Any());
+		var borrow = Assert.Single(borrowBlock.Instructions.OfType<MirBorrow>());
+		var target = MirDirectPlace.Resolve(graph, borrow.Place)!;
+		var storeBlock = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirStore>().Any());
+		var store = Assert.Single(storeBlock.Instructions.OfType<MirStore>());
+		var initial = MirArrayStateFlow.Snapshot.Empty;
+		var mask = MirArrayStateFlow.Mask.Live.Set(1, MirArrayStateFlow.Availability.Unavailable);
+		var state = initial with { Locals = initial.Locals.Add(target.Local, mask) };
+		var ordinal = borrowBlock.Instructions.IndexOf(borrow);
+		Assert.True(flow.Apply(borrowBlock, ordinal, [], ref state, true));
+		Assert.Contains(target.Local, state.Exposed);
+		Assert.True(mask.Equivalent(state.Locals[target.Local]));
+
+		var storeOrdinal = storeBlock.Instructions.IndexOf(store);
+		var place = Assert.IsType<MirFieldAddress>(Place(graph, store.Place));
+		var dereference = Assert.IsType<MirDereferenceAddress>(Place(graph, place.Receiver));
+		var loan = new MirValueId(borrowBlock.Id, ordinal);
+		var fact = state.Origins.Values[loan];
+		state = state with { Origins = state.Origins with { Values = state.Origins.Values.SetItem(dereference.Reference, fact) } };
+
+		var unknown = state with { Origins = MirReferenceOrigins.Empty };
+		Assert.True(flow.Apply(storeBlock, storeOrdinal, [], ref state, true));
+		for (var slot = 0; slot < slots; slot++)
+		{
+			Assert.Equal(mask.At(slot), state.Locals[target.Local].At(slot));
+		}
+
+		Assert.True(flow.Apply(storeBlock, storeOrdinal, [], ref unknown, true));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, unknown.Locals[target.Local].At(0));
 	}
 
 	/// <summary>
@@ -2012,6 +2172,37 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Empty resource elements have distinct logical move paths even
+	/// when their payload layout has zero stride. Moving one must not
+	/// consume another element's ownership obligation.
+	/// </summary>
+	[Fact]
+	public void ZeroSizedOwnersUseDistinctLogicalSlots()
+	{
+		var (_, graph) = Lower("ZeroSizedArrayState", "KnownSlots");
+		var moves = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStageMove>().ToArray();
+		Assert.Equal(2, moves.Length);
+		var first = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, moves[0].Source));
+		var second = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, moves[1].Source));
+		var array = Assert.IsType<HirArrayShape>(graph.StorageShapes[first.RootType]);
+		var element = Assert.IsType<HirStructShape>(graph.StorageShapes[array.Element]);
+		Assert.Equal(2, array.Extent);
+		Assert.Empty(element.Fields);
+		Assert.NotNull(element.Destructor);
+		Assert.Equal(first.Local, second.Local);
+		Assert.Equal(MirLogicalRelation.Disjoint, first.Relate(second));
+		Assert.Equal(MirLogicalRelation.Identical, first.Relate(first));
+
+		var firstIndex = Assert.IsType<MirIndexAddress>(Place(graph, moves[0].Source));
+		var secondIndex = Assert.IsType<MirIndexAddress>(Place(graph, moves[1].Source));
+		var literal = Assert.IsType<MirIntegerConstant>(Value(graph, secondIndex.Index));
+		var original = Assert.IsType<MirIntegerConstant>(Value(graph, firstIndex.Index));
+		var block = graph.Blocks[secondIndex.Index.Block.Ordinal];
+		var changed = block with { Instructions = block.Instructions.SetItem(secondIndex.Index.Ordinal, literal with { Value = original.Value }) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, changed) }, out _));
+	}
+
+	/// <summary>
 	/// Sparse weak updates agree with independent enumeration of all
 	/// possible selected indices, without losing unaffected must facts.
 	/// </summary>
@@ -2424,7 +2615,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		return Lower(context, name);
 	}
 
-	private static (HirBody Hir, MirBody Mir) Lower(BindingContext context, string name)
+	private static (HirBody Hir, MirBody Mir) Lower(BindingContext context, string name, MirCallEffects? effects = null)
 	{
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
@@ -2433,10 +2624,10 @@ public sealed class MirOwnershipTests : CompilerTestBase
 			? $"HIR for '{name}' is unavailable: {unavailableHir.Kind}."
 			: $"Missing HIR for '{name}'.");
 		var input = Assert.IsType<HirConcreteBody>(bound);
-		var result = MirLowerer.Lower(input);
+		var result = MirLowerer.Lower(input, effects);
 		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
 		var graph = Assert.IsType<MirLoweredBody>(result).Body;
-		Assert.True(MirStructuralVerifier.IsValid(graph));
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
 		return (input.Body, graph);
 	}
 

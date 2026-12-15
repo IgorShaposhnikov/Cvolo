@@ -7,6 +7,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	private const string Category = "OwnershipMovePaths";
 
 	/// <summary>
+	/// Scalar mutation through an owner loan leaves the actual cleanup
+	/// responsibilities intact and changes only the selected payload.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarOwnerLoanStoresKeepCleanupObligations(string optimization)
+	{
+		const string name = "BoundScalarOwnerLoanStores";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("drop=2\ndrop=9\ndrop=8\ndrop=4", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// A checked empty user destructor cannot consume children. The
 	/// P02 epilogue destroys them in declaration order on scope exit,
 	/// replacement and by-value transfer.
@@ -478,14 +496,214 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// P04 checks the complete finite conflict set using original
+	/// indices, while compatible readonly loans need no comparison.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedIndexThreeLoans", "-O0", false)]
+	[InlineData("CapturedIndexThreeLoans", "-O3", false)]
+	[InlineData("CapturedIndexFirstConflictPanic", "-O0", true)]
+	[InlineData("CapturedIndexFirstConflictPanic", "-O3", true)]
+	[InlineData("CapturedIndexSecondConflictPanic", "-O0", true)]
+	[InlineData("CapturedIndexSecondConflictPanic", "-O3", true)]
+	public void CapturedIndexThreeLoansCheckAllConflicts(string name, string optimization, bool conflict)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		if (conflict)
+		{
+			Assert.NotEqual(0, runCode);
+			Assert.Contains("Conflicting indexed borrow.", output);
+			Assert.DoesNotContain("after-loan", output);
+			Assert.DoesNotContain("drop=", output);
+		}
+		else
+		{
+			Assert.Equal(0, runCode);
+			Assert.Equal("drop=3\ndrop=2\ndrop=1\nsum=6\ndrop=3\ndrop=2\ndrop=1\nshared=5", output.Replace("\r\n", "\n").Trim());
+		}
+	}
+
 	[Theory]
 	[InlineData("CapturedIndexKnownConflictFail", "CVL4013")]
+	[InlineData("CapturedCopyIndexKnownConflictFail", "CVL4013")]
+	[InlineData("CapturedCopyStructIndexKnownConflictFail", "CVL4013")]
+	[InlineData("CapturedProjectedIndexKnownConflictFail", "CVL4013")]
+	[InlineData("CapturedZeroSizedIndexKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedIndexUnknownAliasFail", "CVL4001")]
+	[InlineData("CapturedReadOnlyAliasKnownConflictFail", "CVL4013")]
+	[InlineData("CapturedOwningZeroSizedOpaqueCallFail", "CVL4001")]
+	[InlineData("CapturedOwningZeroSizedKnownConflictFail", "CVL4013")]
 	public void CapturedIndexLoansRejectUnsupportedOverlap(string name, string diagnostic)
 	{
 		var (exitCode, _, stderr) = RunCompiler($"{Category}/{name}.cvl");
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains(diagnostic, stderr);
+	}
+
+	/// <summary>
+	/// Copy arrays compare captured indices and trap on overlap without owner flags.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedCopyIndexLoans", "-O0", false)]
+	[InlineData("CapturedCopyIndexLoans", "-O3", false)]
+	[InlineData("CapturedCopyIndexConflictPanic", "-O0", true)]
+	[InlineData("CapturedCopyIndexConflictPanic", "-O3", true)]
+	[InlineData("CapturedCopyStructIndexLoans", "-O0", false)]
+	[InlineData("CapturedCopyStructIndexLoans", "-O3", false)]
+	[InlineData("CapturedCopyStructIndexConflictPanic", "-O0", true)]
+	[InlineData("CapturedCopyStructIndexConflictPanic", "-O3", true)]
+	public void CapturedCopyIndexLoansExecute(string name, string optimization, bool conflict)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		if (conflict)
+		{
+			Assert.NotEqual(0, runCode);
+			Assert.Contains("Conflicting indexed borrow.", output);
+			Assert.DoesNotContain("after-loan", output);
+		}
+		else
+		{
+			Assert.Equal(0, runCode);
+			Assert.Equal("30\n30\n20", output.Replace("\r\n", "\n").Trim());
+		}
+	}
+
+	/// <summary>
+	/// The actual captured index and selected field suffix determine
+	/// overlap independently of physical layout and optimization.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedProjectedIndexLoans", "-O0", false)]
+	[InlineData("CapturedProjectedIndexLoans", "-O3", false)]
+	[InlineData("CapturedProjectedIndexConflictPanic", "-O0", true)]
+	[InlineData("CapturedProjectedIndexConflictPanic", "-O3", true)]
+	public void CapturedProjectedIndexLoansExecute(string name, string optimization, bool conflict)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		if (conflict)
+		{
+			Assert.NotEqual(0, runCode);
+			Assert.Contains("Conflicting indexed borrow.", output);
+			Assert.DoesNotContain("after-loan", output);
+		}
+		else
+		{
+			Assert.Equal(0, runCode);
+			Assert.Equal("30\n30\n20\n30\n30\n30", output.Replace("\r\n", "\n").Trim());
+		}
+	}
+
+	/// <summary>
+	/// Distinct zero-sized logical slots and fields may share an address.
+	/// Only incompatible overlapping logical projections must trap.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedZeroSizedIndexLoans", "-O0", false)]
+	[InlineData("CapturedZeroSizedIndexLoans", "-O3", false)]
+	[InlineData("CapturedZeroSizedIndexConflictPanic", "-O0", true)]
+	[InlineData("CapturedZeroSizedIndexConflictPanic", "-O3", true)]
+	public void CapturedZeroSizedIndexLoansExecute(string name, string optimization, bool conflict)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		if (conflict)
+		{
+			Assert.NotEqual(0, runCode);
+			Assert.Contains("Conflicting indexed borrow.", output);
+			Assert.DoesNotContain("after-loan", output);
+		}
+		else
+		{
+			Assert.Equal(0, runCode);
+			Assert.Equal("size=0\ndynamic\nstatic\nsiblings", output.Replace("\r\n", "\n").Trim());
+		}
+	}
+
+	/// <summary>
+	/// Owning zero-sized array slots retain independent drop obligations
+	/// across a verified non-retaining call. A conflict aborts before drops.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedOwningZeroSizedLoans", "-O0", false)]
+	[InlineData("CapturedOwningZeroSizedLoans", "-O3", false)]
+	[InlineData("CapturedOwningZeroSizedConflictPanic", "-O0", true)]
+	[InlineData("CapturedOwningZeroSizedConflictPanic", "-O3", true)]
+	public void CapturedOwningZeroSizedLoansExecute(string name, string optimization, bool conflict)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		if (conflict)
+		{
+			Assert.NotEqual(0, runCode);
+			Assert.Contains("Conflicting indexed borrow.", output);
+			Assert.DoesNotContain("after-loan", output);
+			Assert.DoesNotContain("drop-token", output);
+		}
+		else
+		{
+			Assert.Equal(0, runCode);
+			Assert.Equal("size=0\ndrop-token\ndrop-token\ndynamic\ndrop-token\ndrop-token\nstatic", output.Replace("\r\n", "\n").Trim());
+		}
+	}
+
+	/// <summary>
+	/// A copied readonly descriptor keeps the original loan alive after
+	/// its written source name has no further uses.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedReadOnlyAliasLoans", "-O0", false)]
+	[InlineData("CapturedReadOnlyAliasLoans", "-O3", false)]
+	[InlineData("CapturedReadOnlyAliasConflictPanic", "-O0", true)]
+	[InlineData("CapturedReadOnlyAliasConflictPanic", "-O3", true)]
+	public void CapturedReadOnlyAliasLoansExecute(string name, string optimization, bool conflict)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		if (conflict)
+		{
+			Assert.NotEqual(0, runCode);
+			Assert.Contains("Conflicting indexed borrow.", output);
+			Assert.DoesNotContain("after-loan", output);
+		}
+		else
+		{
+			Assert.Equal(0, runCode);
+			Assert.Equal("30\n40\n30", output.Replace("\r\n", "\n").Trim());
+		}
+	}
+
+	/// <summary>
+	/// Zero-byte payloads still require logical liveness transport and
+	/// one destructor per actual owner, independently of physical stride.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ZeroSizedArrayOwnersRetainIndependentAvailability(string optimization)
+	{
+		const string name = "ZeroSizedArrayState";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("size=0\ndrop\ndrop\nknown\ndrop\nq0=0 q1=1\ndrop\ntransfer\ndrop\nend", output.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>

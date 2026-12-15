@@ -435,6 +435,7 @@ public sealed partial class BindingContext
 		if (builder.Build(declaration, callable, isDestructor: isDestructor) is not { } publication
 			|| ownershipReady && !publication.Body.StorageShapes.Values.Any(shape => shape is HirStructShape { Destructor: not null })
 				&& !publication.Body.Operations.OfType<HirAssignment>().Any(assignment => assignment.RebindsReference)
+				&& !publication.Body.Operations.OfType<HirBorrow>().Any(borrow => borrow.CapturesIndex)
 				&& GetDirectHeapReturnPlan(declaration) is null)
 			return;
 
@@ -513,7 +514,7 @@ public sealed partial class BindingContext
 	/// <summary>
 	/// Admits ownership-dependent bodies only after the existing safety and
 	/// ownership passes have supplied their facts. Already published bodies
-	/// retain their revision and invocation index.
+	/// retain their revision and invocation index unless safety selected P04.
 	/// </summary>
 	internal void PublishOwnedLocalHir()
 	{
@@ -526,13 +527,21 @@ public sealed partial class BindingContext
 		{
 			foreach (var (declaration, callable) in DeclaredFunctionSymbols.Concat(_declaredExtensionSymbols))
 			{
-				if (_hirBodies.ContainsKey(declaration) || GetBodyBindingObservation(declaration) is not { HasNewErrors: false }
+				if (!declaration.HasBody || GetBodyBindingObservation(declaration) is not { HasNewErrors: false }
 					|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit)
 					|| callable.CallableKind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension) || callable.IsExtern)
 					continue;
 
+				var captured = ResolvedCapturedIndexLoans.Count != 0 && ContainsCapturedLoan(declaration.Body);
+				if (_hirBodies.ContainsKey(declaration) && !captured)
+					continue;
+
 				CurrentUnit = unit;
 				CurrentNamespace = unit.NamespaceDeclaration?.Name;
+				// The checked P04 selection may arrive after the first HIR publication.
+				if (captured)
+					RemoveHirPublication(declaration);
+
 				PublishHirBody(declaration, callable, null, ownershipReady: true);
 			}
 		}
@@ -541,6 +550,15 @@ public sealed partial class BindingContext
 			CurrentUnit = previousUnit;
 			CurrentNamespace = previousNamespace;
 		}
+	}
+
+	/// <summary>
+	/// Finds captured-loan selections by exact syntax identity.
+	/// </summary>
+	private bool ContainsCapturedLoan(SyntaxNode node)
+	{
+		return node is BorrowExpressionSyntax borrow && ResolvedCapturedIndexLoans.ContainsKey(borrow)
+			|| node.GetChildren().Any(ContainsCapturedLoan);
 	}
 
 	/// <summary>

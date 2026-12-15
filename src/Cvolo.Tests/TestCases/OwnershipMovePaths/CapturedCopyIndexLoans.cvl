@@ -1,0 +1,39 @@
+/// <summary>
+/// Feature: P04 compares logical Copy-array indices without D09 flags.
+/// Known disjoint and compatible readonly loans require no overlap guard.
+/// </summary>
+using System;
+
+int Calculate(int firstIndex, int secondIndex)
+{
+	var int[3] values = { 10, 20, 30 };
+	var i = firstIndex;
+	refvar first = refvar values[i];
+	i = 1;
+	ref second = ref values[secondIndex];
+	return first + second;
+}
+
+int KnownDistinct()
+{
+	var int[3] values = { 10, 20, 30 };
+	refvar first = refvar values[0];
+	ref second = ref values[1];
+	return first + second;
+}
+
+int ReadOnly()
+{
+	var int[3] values = { 10, 20, 30 };
+	ref first = ref values[0];
+	ref second = ref values[0];
+	return first + second;
+}
+
+int main()
+{
+	Console.WriteLine(Calculate(0, 1));
+	Console.WriteLine(KnownDistinct());
+	Console.WriteLine(ReadOnly());
+	return 0;
+}

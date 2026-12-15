@@ -593,7 +593,7 @@ internal sealed class StatementEmitter(
 			}
 
 			// 2. Handle Standard Returns
-			var value = emitExpression(expression);
+			var value = expectedType is PointerTypeSymbol ? EmitReferenceValue(expression) : emitExpression(expression);
 			var type = expressionTypes.Resolve(expression);
 
 			// A selected direct heap return transfers this allocation on
@@ -695,6 +695,22 @@ internal sealed class StatementEmitter(
 			else
 				Builder.BuildRetVoid();
 		}
+	}
+
+	/// <summary>
+	/// Preserves the actual reference handle at a checked reference
+	/// boundary. Ordinary expression loads may dereference scalar aliases.
+	/// </summary>
+	private LLVMValueRef EmitReferenceValue(ExpressionSyntax expression)
+	{
+		if (expression is IdentifierExpressionSyntax identifier
+			&& Function.VariableTypes.TryGetValue(identifier.Name, out var type)
+			&& type is PointerTypeSymbol)
+		{
+			return aggregates.GetFieldPointer(identifier).ptr;
+		}
+
+		return emitExpression(expression);
 	}
 
 	/// <summary>
@@ -831,7 +847,7 @@ internal sealed class StatementEmitter(
 		// Handle References / Borrows
 		if (varDecl.Type == "refvar" || varDecl.Type == "ref")
 		{
-			var val = emitExpression(varDecl.Initializer!);
+			var val = EmitReferenceValue(varDecl.Initializer!);
 			var valTy = expressionTypes.Resolve(varDecl.Initializer!);
 
 			var innerType = valTy is PointerTypeSymbol ptrType ? ptrType.ReferencedType : valTy;
@@ -984,7 +1000,7 @@ internal sealed class StatementEmitter(
 				}
 				else
 				{
-					var value = emitExpression(varDecl.Initializer);
+					var value = typeSymbol is PointerTypeSymbol ? EmitReferenceValue(varDecl.Initializer) : emitExpression(varDecl.Initializer);
 					var coerced = typeSymbol is not PointerTypeSymbol
 						&& (varDecl.Initializer is MemberAccessExpressionSyntax or IndexExpressionSyntax)
 						? coercion.CoerceReferenceToValue(value, expressionTypes.Resolve(varDecl.Initializer!))

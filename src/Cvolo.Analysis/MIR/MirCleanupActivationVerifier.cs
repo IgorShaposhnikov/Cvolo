@@ -280,6 +280,7 @@ internal static class MirCleanupActivationVerifier
 		var localStorage = body.Locals.Select(local => local.Id).ToImmutableHashSet();
 		var valueLiveness = MirValueLiveness.Analyze(body, transitions);
 		var slotLiveness = MirReferenceSlotLiveness.Analyze(body, transitions);
+		var capturedRoots = MirCapturedLoanVerifier.CapturedRoots(body);
 		foreach (var (position, state) in worklist.States)
 		{
 			var block = body.Blocks[position.Block.Ordinal];
@@ -288,7 +289,8 @@ internal static class MirCleanupActivationVerifier
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
-				if (checksLifetime && arrays.Origins.HasExpiredUse(body, MirOperandUses.Values(body, instruction)))
+				if (checksLifetime && (arrays.Origins.HasExpiredUse(body, MirOperandUses.Values(body, instruction))
+					|| !MirCapturedLoanVerifier.VerifyCallRetention(body, instruction, arrays.Origins, capturedRoots, effects)))
 					return false;
 
 				if (checksLifetime && instruction is MirBorrow { CapturesIndex: true } borrow

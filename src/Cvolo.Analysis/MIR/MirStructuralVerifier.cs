@@ -1049,26 +1049,46 @@ internal static class MirStructuralVerifier
 
 				if (borrow.CapturesIndex)
 				{
-					if (borrowed is not MirIndexAddress captured || !IsOwned(captured.Type)
+					if (CapturedIndex(borrowed, use, out _) is not { } captured
 						|| Place(captured.Receiver, use) is not MirLocalAddress { IsWritable: true } root
 						|| GetLocal(root.Local) is not { IsParameter: false })
 						return false;
 
+					var needsLive = IsOwned(captured.Type);
 					if (borrow.ConflictingLoans.IsEmpty)
-						return HasLiveGuard(block.Id, borrow.Place);
+						return !needsLive || HasLiveGuard(block.Id, borrow.Place);
 
 					return VerifyIndexConflicts(borrow.Place, borrow.IsMutable, borrow.ConflictingLoans, use)
 						&& flow!.Predecessors(block.Id) is { Count: 1 } conflictPredecessors
 						&& body.Blocks[conflictPredecessors[0].Ordinal].Terminator is MirIndexConflictBranch conflict
 						&& conflict.Disjoint.Target == block.Id && conflict.Place == borrow.Place && conflict.IsMutable == borrow.IsMutable
 						&& conflict.ConflictingLoans.SequenceEqual(borrow.ConflictingLoans)
-						&& HasLiveGuard(conflictPredecessors[0], borrow.Place);
+						&& (!needsLive || HasLiveGuard(conflictPredecessors[0], borrow.Place));
 				}
 
 				if (borrowed is not MirIndexAddress index || !IsOwned(index.Type) || Value(index.Index, use) is MirIntegerConstant)
 					return true;
 
 				return HasLiveGuard(block.Id, borrow.Place);
+			}
+
+			// A field suffix may only extend a non-owning scalar aggregate.
+			// Owning elements keep the independent whole-slot live guard.
+			MirIndexAddress? CapturedIndex(MirPlaceInstruction? candidate, int use, out ImmutableArray<int> path)
+			{
+				var suffix = new Stack<int>();
+				while (candidate is MirFieldAddress field)
+				{
+					candidate = Place(field.Receiver, use);
+					suffix.Push(field.FieldOrdinal);
+				}
+
+				path = [.. suffix];
+				if (candidate is not MirIndexAddress selected)
+					return null;
+
+				return HirCopyableCallValue.Supports(selected.Type, body.StorageShapes, includeEnums: false)
+					|| path.IsEmpty && IsOwned(selected.Type) ? selected : null;
 			}
 
 			bool HasLiveGuard(MirBlockId target, MirPlaceId place)
@@ -1081,7 +1101,7 @@ internal static class MirStructuralVerifier
 			bool VerifyIndexConflicts(MirPlaceId place, bool isMutable, ImmutableArray<MirValueId> loans, int use)
 			{
 				if (loans.IsDefaultOrEmpty || loans.Distinct().Count() != loans.Length
-					|| Place(place, use) is not MirIndexAddress index || !IsOwned(index.Type)
+					|| CapturedIndex(Place(place, use), use, out var fields) is not { } index
 					|| Place(index.Receiver, use) is not MirLocalAddress { IsWritable: true } root
 					|| GetLocal(root.Local) is not { IsParameter: false })
 					return false;
@@ -1090,9 +1110,10 @@ internal static class MirStructuralVerifier
 				{
 					if (Value(loan, use) is not MirBorrow { CapturesIndex: true } previous
 						|| !isMutable && !previous.IsMutable
-						|| Place(previous.Place, use) is not MirIndexAddress prior
+						|| CapturedIndex(Place(previous.Place, use), use, out var priorFields) is not { } prior
 						|| Place(prior.Receiver, use) is not MirLocalAddress priorRoot || priorRoot.Local != root.Local
 						|| prior.Extent != index.Extent || !prior.Type.Equals(index.Type)
+						|| CapturedIndexLoan.AreFieldsDisjoint(fields, priorFields)
 						|| Value(index.Index, use) is MirIntegerConstant && Value(prior.Index, use) is MirIntegerConstant)
 						return false;
 				}

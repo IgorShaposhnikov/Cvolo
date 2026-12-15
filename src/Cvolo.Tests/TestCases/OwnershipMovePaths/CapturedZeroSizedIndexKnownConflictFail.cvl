@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: Incompatible loans of the same known zero-sized slot are
+/// rejected statically (CVL4013), independent of its physical address.
+/// </summary>
+struct Token
+{
+}
+
+int main()
+{
+	var Token[2] values = { Token {}, Token {} };
+	refvar Token first = refvar values[0];
+	refvar Token second = refvar values[0];
+	first = Token {};
+	second = Token {};
+	return 0;
+}

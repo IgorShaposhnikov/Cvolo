@@ -40,7 +40,7 @@ internal sealed record MirDirectPlace(MirGraphRevision Revision, HirLocalId Loca
 	/// Resolves the logical path from verified MIR without recovering
 	/// source syntax, field names, or physical offsets.
 	/// </summary>
-	internal static MirDirectPlace? Resolve(MirBody body, MirPlaceId place)
+	internal static MirDirectPlace? Resolve(MirBody body, MirPlaceId place, Func<MirDereferenceAddress, MirDirectPlace?>? resolveReference = null)
 	{
 		var projections = new List<MirLogicalProjection>();
 		var visited = new HashSet<MirPlaceId>();
@@ -51,6 +51,10 @@ internal sealed record MirDirectPlace(MirGraphRevision Revision, HirLocalId Loca
 				case MirLocalAddress local:
 					projections.Reverse();
 					return new MirDirectPlace(body.Revision, local.Local, local.Type, projections.ToImmutableArray());
+
+				case MirDereferenceAddress dereference when resolveReference?.Invoke(dereference) is { } target:
+					projections.Reverse();
+					return target with { Projections = target.Projections.AddRange(projections) };
 
 				case MirFieldAddress field:
 					projections.Add(new MirLogicalProjection(MirProjectionKind.Field, field.FieldOrdinal, field.Type));

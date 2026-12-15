@@ -1,0 +1,63 @@
+/// <summary>
+/// Feature: P04 distinguishes logical zero-sized slots and sibling fields.
+/// Both incompatible loans remain live through stores to their referents.
+/// </summary>
+/// <remarks>
+/// Memory Layout: Token and Pair occupy zero payload bytes.
+/// </remarks>
+using System;
+
+struct Token
+{
+}
+
+struct Pair
+{
+	Token Left;
+	Token Right;
+}
+
+void Calculate(int firstIndex, int secondIndex)
+{
+	var Token[2] values = { Token {}, Token {} };
+	var i = firstIndex;
+	refvar Token first = refvar values[i];
+	i = 1;
+	refvar Token second = refvar values[secondIndex];
+	first = Token {};
+	second = Token {};
+}
+
+void KnownDistinct()
+{
+	var Token[2] values = { Token {}, Token {} };
+	refvar Token first = refvar values[0];
+	refvar Token second = refvar values[1];
+	first = Token {};
+	second = Token {};
+}
+
+void Siblings(int index)
+{
+	var Pair[2] values =
+	{
+		Pair { Left: Token {}, Right: Token {} },
+		Pair { Left: Token {}, Right: Token {} }
+	};
+	refvar Token first = refvar values[index].Left;
+	refvar Token second = refvar values[index].Right;
+	first = Token {};
+	second = Token {};
+}
+
+int main()
+{
+	Console.WriteLine($"size={sizeof<Token>()}");
+	Calculate(0, 1);
+	Console.WriteLine("dynamic");
+	KnownDistinct();
+	Console.WriteLine("static");
+	Siblings(0);
+	Console.WriteLine("siblings");
+	return 0;
+}

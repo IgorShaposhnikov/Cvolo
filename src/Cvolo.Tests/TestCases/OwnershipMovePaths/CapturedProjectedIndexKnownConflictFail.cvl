@@ -1,0 +1,26 @@
+/// <summary>
+/// Feature: P04 rejects statically overlapping ancestor and descendant
+/// loans of the same array element (CVL4013).
+/// </summary>
+struct Inner
+{
+	int X;
+	int Y;
+}
+
+struct Outer
+{
+	Inner Value;
+}
+
+int main()
+{
+	var Outer[2] values =
+	{
+		Outer { Value: Inner { X: 10, Y: 20 } },
+		Outer { Value: Inner { X: 20, Y: 40 } }
+	};
+	refvar Inner first = refvar values[0].Value;
+	ref second = ref values[0].Value.X;
+	return first.X + second;
+}

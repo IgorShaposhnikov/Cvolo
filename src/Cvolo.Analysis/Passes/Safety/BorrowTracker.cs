@@ -1,5 +1,8 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Borrowing;
@@ -25,7 +28,7 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	private readonly Dictionary<string, DirectLoan> _indexedLoans = [];
 	private readonly Stack<BlockStatementSyntax> _loanBlocks = [];
 
-	private sealed record DirectLoan(VariableSymbol Root, BlockStatementSyntax Block, BorrowExpressionSyntax Borrow, IndexExpressionSyntax Place);
+	private sealed record DirectLoan(VariableSymbol Root, BlockStatementSyntax Block, BorrowExpressionSyntax Borrow, IndexExpressionSyntax Place, ImmutableArray<int> Fields, VariableSymbol Binding);
 	private readonly Dictionary<string, (string BorrowedName, bool IsMutable, int LastUseEnd, TextSpan DeclSpan)> _activeRefs = [];
 	private readonly Dictionary<string, HashSet<string>> _parentLocks = [];
 	// Entry snapshots protect outer references from inner-block NLL scans that
@@ -34,6 +37,18 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	private readonly Func<ExpressionSyntax, string?> _getBaseIdentifierName = getBaseIdentifierName;
 	private readonly Func<SafetyTier> _getCurrentTier = getCurrentTier;
 	private BorrowLivenessAnalyzer? _livenessAnalyzer;
+	private MirCallEffects? _loanEffects;
+
+	/// <summary>
+	/// The safety pass sees the completed ordinary binding publications.
+	/// Build the closed call evidence only when a loan actually crosses
+	/// a selected call, and reuse it within this pass instance.
+	/// </summary>
+	private bool ProvesNonRetainingLoanCall(HirCallSelection selection)
+	{
+		_loanEffects ??= MirCallEffects.Analyze(context);
+		return _loanEffects.ProvesNonRetainingLoanCall(selection);
+	}
 
 	/// <summary>
 	/// Provides non-lexical borrow-use scanning over the shared active-reference state.
@@ -107,6 +122,9 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	/// </summary>
 	public void VerifyDeclarationBorrow(VariableDeclarationSyntax varDecl, SymbolTable scope, FunctionDeclarationSyntax function)
 	{
+		if (TryRetainReadOnlyLoan(varDecl, scope))
+			return;
+
 		var direct = DirectIndexedLoan(varDecl, scope);
 		if ((varDecl.Type is "refvar" or "ref" || direct is not null) && varDecl.Initializer is BorrowExpressionSyntax borrow)
 		{
@@ -158,26 +176,47 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	}
 
 	/// <summary>
-	/// Recognizes the exact owned local backing and the actual evaluated
+	/// A readonly copy keeps its own parent lock and the original
+	/// evaluated index. Releasing the written source name must not
+	/// release the backing while this descriptor is still needed.
+	/// </summary>
+	private bool TryRetainReadOnlyLoan(VariableDeclarationSyntax declaration, SymbolTable scope)
+	{
+		if (_getCurrentTier() != SafetyTier.Safe || declaration.Initializer is not IdentifierExpressionSyntax source
+			|| !_indexedLoans.TryGetValue(source.Name, out var prior)
+			|| !ReferenceEquals(scope.Lookup(source.Name), prior.Binding)
+			|| prior.Binding.Type is not PointerTypeSymbol reference
+			|| !CapturedIndexLoanDomain.IsReadOnlyCopy(context, declaration, reference)
+			|| !context.VariableSymbols.TryGetValue(declaration, out var symbol))
+			return false;
+
+		RegisterBorrow(declaration.Name, prior.Root.Name, false, declaration.Span);
+		_indexedLoans[declaration.Name] = prior with { Binding = symbol };
+		return true;
+	}
+
+	/// <summary>
+	/// Recognizes the exact local backing and the actual evaluated
 	/// index expression. A reference alias is not an eligible backing.
 	/// </summary>
 	private DirectLoan? DirectIndexedLoan(VariableDeclarationSyntax declaration, SymbolTable scope)
 	{
 		if (_loanBlocks.Count == 0 || declaration.Initializer is not BorrowExpressionSyntax borrow
-			|| borrow.Expression is not IndexExpressionSyntax { Left: IdentifierExpressionSyntax id } place
+			|| CapturedIndexLoanDomain.GetIndex(borrow.Expression) is not { Left: IdentifierExpressionSyntax id } place
 			|| scope.Lookup(id.Name) is not VariableSymbol
 			{
 				IsGlobal: false, IsHeapAllocated: false, IsMoved: false, IsMutable: true, Origin: OriginKind.Local,
 				Type: ArrayTypeSymbol array
 			} root
-			|| array.ElementType is not StructTypeSymbol
-			|| !OwnershipTypeFacts.NeedsDestruction(array.ElementType, context)
+			|| !(CapturedIndexLoanDomain.IsScalarAggregate(array.ElementType, context)
+				|| array.ElementType is StructTypeSymbol structure && OwnershipTypeFacts.NeedsDestruction(structure, context))
+			|| !CapturedIndexLoanDomain.TryGetProjection(context, borrow.Expression, array.ElementType, out var fields, out var target)
 			|| !context.VariableSymbols.TryGetValue(declaration, out var symbol)
-			|| symbol.Type is not PointerTypeSymbol reference || !reference.ReferencedType.Equals(array.ElementType)
+			|| symbol.Type is not PointerTypeSymbol reference || !reference.ReferencedType.Equals(target)
 			|| reference.IsMutable != borrow.IsMutable)
 			return null;
 
-		return new DirectLoan(root, _loanBlocks.Peek(), borrow, place);
+		return new DirectLoan(root, _loanBlocks.Peek(), borrow, place, fields, symbol);
 	}
 
 	/// <summary>
@@ -191,19 +230,23 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 		var active = _activeBorrows.Where(loan => loan.BorrowedName == current.Root.Name).ToArray();
 		if (active.Length == 0 || !_parentLocks.TryGetValue(current.Root.Name, out var locked)
 			|| locked.Count != active.Length
-			|| !CapturedIndexLoanDomain.IsClosed(context, function, current.Block, current.Root))
+			|| !CapturedIndexLoanDomain.IsClosed(context, function, current.Block, current.Root, ProvesNonRetainingLoanCall))
 			return false;
 
 		var conflicts = ImmutableArray.CreateBuilder<BorrowExpressionSyntax>();
 		var previous = new List<DirectLoan>();
+		var seen = new HashSet<BorrowExpressionSyntax>(ReferenceEqualityComparer.Instance);
 		foreach (var loan in active)
 		{
 			if (!_indexedLoans.TryGetValue(loan.BorrowerName, out var prior)
 				|| !ReferenceEquals(prior.Root, current.Root) || !ReferenceEquals(prior.Block, current.Block))
 				return false;
 
+			if (!seen.Add(prior.Borrow))
+				continue;
+
 			previous.Add(prior);
-			if (!current.Borrow.IsMutable && !loan.IsMutable)
+			if (!current.Borrow.IsMutable && !loan.IsMutable || CapturedIndexLoan.AreFieldsDisjoint(current.Fields, prior.Fields))
 				continue;
 
 			if (MovePathBuilder.TryGetConstantIndex(current.Place.Index, out var currentIndex)
@@ -224,10 +267,10 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 
 		foreach (var prior in previous)
 		{
-			context.ResolvedCapturedIndexLoans.TryAdd(prior.Borrow, new CapturedIndexLoan(prior.Place, []));
+			context.ResolvedCapturedIndexLoans.TryAdd(prior.Borrow, new CapturedIndexLoan(prior.Place, prior.Borrow.Expression, []));
 		}
 
-		context.ResolvedCapturedIndexLoans[current.Borrow] = new CapturedIndexLoan(current.Place, conflicts.ToImmutable());
+		context.ResolvedCapturedIndexLoans[current.Borrow] = new CapturedIndexLoan(current.Place, current.Borrow.Expression, conflicts.ToImmutable());
 		return true;
 	}
 

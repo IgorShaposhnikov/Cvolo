@@ -1,0 +1,56 @@
+/// <summary>
+/// Feature: P04 preserves distinct logical owning ZST slots across
+/// a verified transitive non-retaining reborrow call.
+/// </summary>
+using System;
+
+struct Token
+{
+}
+
+extension Token
+{
+	~Token()
+	{
+		Console.WriteLine("drop-token");
+	}
+}
+
+void Observe(refvar Token item)
+{
+}
+
+void Forward(refvar Token item)
+{
+	Observe(refvar item);
+}
+
+void Calculate(int firstIndex, int secondIndex)
+{
+	var Token[2] values = { Token {}, Token {} };
+	var i = firstIndex;
+	refvar Token first = refvar values[i];
+	i = 1;
+	refvar Token second = refvar values[secondIndex];
+	Forward(refvar first);
+	Forward(refvar second);
+}
+
+void KnownDistinct()
+{
+	var Token[2] values = { Token {}, Token {} };
+	refvar Token first = refvar values[0];
+	refvar Token second = refvar values[1];
+	Forward(refvar first);
+	Forward(refvar second);
+}
+
+int main()
+{
+	Console.WriteLine($"size={sizeof<Token>()}");
+	Calculate(0, 1);
+	Console.WriteLine("dynamic");
+	KnownDistinct();
+	Console.WriteLine("static");
+	return 0;
+}

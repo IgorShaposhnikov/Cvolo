@@ -1,0 +1,56 @@
+/// <summary>
+/// Feature: D09/P05 tracks zero-sized owning elements by logical
+/// array slot, not payload address. Move, replacement and whole-array
+/// transfer preserve the actual live-only destruction obligations.
+/// </summary>
+/// <remarks>
+/// Memory Layout: Token has size zero; its destructor remains observable.
+/// </remarks>
+using System;
+
+struct Token
+{
+}
+
+extension Token
+{
+	~Token()
+	{
+		Console.WriteLine("drop");
+	}
+}
+
+void Consume(Token value)
+{
+}
+
+void KnownSlots()
+{
+	var Token[2] values = { Token {}, Token {} };
+	Consume(values[0]);
+	Consume(values[1]);
+}
+
+void Transfer(int firstIndex, int secondIndex)
+{
+	var Token[2] values = { Token {}, Token {} };
+	if (values.IsLive(firstIndex))
+	{
+		Consume(values[firstIndex]);
+	}
+
+	Console.WriteLine($"q0={values.IsLive(firstIndex)} q1={values.IsLive(secondIndex)}");
+	values[secondIndex] = Token {};
+	var Token[2] transferred = values;
+	Console.WriteLine("transfer");
+}
+
+int main()
+{
+	Console.WriteLine($"size={sizeof<Token>()}");
+	KnownSlots();
+	Console.WriteLine("known");
+	Transfer(0, 1);
+	Console.WriteLine("end");
+	return 0;
+}

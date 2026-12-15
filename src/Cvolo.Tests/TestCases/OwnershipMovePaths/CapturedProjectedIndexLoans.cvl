@@ -1,0 +1,101 @@
+/// <summary>
+/// Feature: P04 compares one captured logical index and selected nested
+/// field ordinals. Sibling fields never require an index-conflict guard.
+/// </summary>
+using System;
+
+struct Inner
+{
+	int X;
+	int Y;
+}
+
+struct Outer
+{
+	Inner Value;
+}
+
+int Calculate(int firstIndex, int secondIndex)
+{
+	var Outer[2] values =
+	{
+		Outer { Value: Inner { X: 10, Y: 20 } },
+		Outer { Value: Inner { X: 20, Y: 40 } }
+	};
+	var i = firstIndex;
+	refvar first = refvar values[i].Value.X;
+	i = 1;
+	ref second = ref values[secondIndex].Value.X;
+	return first + second;
+}
+
+int KnownDistinct()
+{
+	var Outer[2] values =
+	{
+		Outer { Value: Inner { X: 10, Y: 20 } },
+		Outer { Value: Inner { X: 20, Y: 40 } }
+	};
+	refvar first = refvar values[0].Value.X;
+	ref second = ref values[1].Value.X;
+	return first + second;
+}
+
+int ReadOnly()
+{
+	var Outer[2] values =
+	{
+		Outer { Value: Inner { X: 10, Y: 20 } },
+		Outer { Value: Inner { X: 20, Y: 40 } }
+	};
+	ref first = ref values[0].Value.X;
+	ref second = ref values[0].Value.X;
+	return first + second;
+}
+
+int Siblings(int firstIndex, int secondIndex)
+{
+	var Outer[2] values =
+	{
+		Outer { Value: Inner { X: 10, Y: 20 } },
+		Outer { Value: Inner { X: 20, Y: 40 } }
+	};
+	refvar first = refvar values[firstIndex].Value.X;
+	ref second = ref values[secondIndex].Value.Y;
+	return first + second;
+}
+
+int Ancestor(int firstIndex, int secondIndex)
+{
+	var Outer[2] values =
+	{
+		Outer { Value: Inner { X: 10, Y: 20 } },
+		Outer { Value: Inner { X: 20, Y: 40 } }
+	};
+	refvar Outer first = refvar values[firstIndex];
+	ref second = ref values[secondIndex].Value.X;
+	return first.Value.X + second;
+}
+
+int NestedWhole(int firstIndex, int secondIndex)
+{
+	var Outer[2] values =
+	{
+		Outer { Value: Inner { X: 10, Y: 20 } },
+		Outer { Value: Inner { X: 20, Y: 40 } }
+	};
+	refvar Outer first = refvar values[firstIndex];
+	ref Outer second = ref values[secondIndex];
+	return first.Value.X + second.Value.X;
+}
+
+int main()
+{
+	Console.WriteLine(Calculate(0, 1));
+	Console.WriteLine(KnownDistinct());
+	Console.WriteLine(ReadOnly());
+	Console.WriteLine(Siblings(0, 0));
+	Console.WriteLine(Ancestor(0, 1));
+	Console.WriteLine(NestedWhole(0, 1));
+	return 0;
+}

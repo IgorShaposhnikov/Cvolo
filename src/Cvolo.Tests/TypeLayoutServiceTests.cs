@@ -241,6 +241,24 @@ public sealed class TypeLayoutServiceTests
 	}
 
 	/// <summary>
+	/// A zero-byte array still has its declared logical extent. Its
+	/// payload layout cannot serve as an owner-state or overlap index.
+	/// </summary>
+	[Theory]
+	[InlineData(1)]
+	[InlineData(2)]
+	[InlineData(3)]
+	public void ZeroSizedArrayLayoutDoesNotDependOnLogicalExtent(int extent)
+	{
+		var service = Service();
+		var element = Struct("Empty");
+		var array = new ArrayTypeSymbol(element, extent);
+		Assert.Equal(extent, array.Size);
+		Assert.True(service.TryGetLayout(array, out var layout));
+		Assert.Equal(new TypeLayout(0, 1), layout);
+	}
+
+	/// <summary>
 	/// Unresolved inline shapes cannot be mistaken for a concrete zero-sized object.
 	/// </summary>
 	[Fact]
