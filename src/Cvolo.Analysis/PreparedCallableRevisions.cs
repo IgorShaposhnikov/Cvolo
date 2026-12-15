@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
@@ -77,6 +78,61 @@ internal sealed class PreparedCallableRevisions
 
 		plan = abi;
 		return true;
+	}
+
+	/// <summary>
+	/// Finds the exact scheduled identity of a declaration selected before
+	/// executable source expansion. Linkage names and equal ABI shapes
+	/// cannot substitute a different callable.
+	/// </summary>
+	internal bool TryGetScheduledCallableIdentity(FunctionSymbol symbol, out TypeIdentity identity)
+	{
+		identity = null!;
+		var matches = _selectedByIdentity.Where(group => group.Any(candidate => ReferenceEquals(candidate, symbol))).Take(2).ToArray();
+		if (matches.Length != 1 || matches[0].Count() != 1)
+			return false;
+
+		identity = matches[0].Key;
+		return true;
+	}
+
+	/// <summary>
+	/// Reads an ordinary parameter default captured from the exact
+	/// declaration, including source-backed generic declarations.
+	/// A captured absence is distinct from an unknown parameter.
+	/// </summary>
+	internal bool TryGetDeclaredDefault(FunctionSymbol symbol, int index, out BoundDefaultArgument? argument)
+	{
+		argument = null;
+		return _callables.TryGetValue(symbol, out var revision) && revision.TryGetDeclaredDefault(index, out argument);
+	}
+
+	/// <summary>
+	/// Detach publication facts from the preparation. An ABI belongs to
+	/// a declaration only if its identity is unique in both directions
+	/// and the final module contains the corresponding local definition.
+	/// Ordinary defaults also belong to unscheduled generic declarations.
+	/// </summary>
+	internal VerifiedPublicationContracts CapturePublication(VerifiedModuleBoundaries boundaries, TargetContext target,
+		ImmutableDictionary<TypeSymbol, (DefaultabilityState State, string? Reason)> defaultability)
+	{
+		var abis = ImmutableDictionary.CreateBuilder<FunctionSymbol, AbiSignaturePlan>(ReferenceEqualityComparer.Instance);
+		var selections = _selectedByIdentity.SelectMany(group => group.Select(symbol => (Symbol: symbol, Identity: group.Key)))
+			.ToLookup(selection => selection.Symbol, (IEqualityComparer<FunctionSymbol>)ReferenceEqualityComparer.Instance);
+		foreach (var group in selections)
+		{
+			var candidates = group.Take(2).ToArray();
+			if (candidates.Length != 1 || _selectedByIdentity[candidates[0].Identity].Count() != 1
+				|| !boundaries.LocalDefinitions.TryGetValue(candidates[0].Identity, out var local)
+				|| !ReferenceEquals(local.Body.Abi.Target, target))
+				continue;
+
+			abis.Add(group.Key, local.Body.Abi);
+		}
+
+		var defaults = _callables.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.DeclaredDefaults,
+			(IEqualityComparer<FunctionSymbol>)ReferenceEqualityComparer.Instance);
+		return new VerifiedPublicationContracts(abis.ToImmutable(), defaults, defaultability);
 	}
 
 	/// <summary>
@@ -203,6 +259,7 @@ internal sealed class PreparedCallableRevisions
 		private readonly TypeSymbol _returnType;
 		private readonly CallablePolicy _policy;
 		private readonly ImmutableArray<ParameterRevision> _parameters;
+		private readonly int _declaredParameterStart;
 		private readonly bool _captureAbi;
 		private readonly AbiSignaturePlan? _abi;
 		private readonly bool _localDefinition;
@@ -216,6 +273,7 @@ internal sealed class PreparedCallableRevisions
 			_returnType = symbol.ReturnType;
 			_policy = CallablePolicy.Capture(symbol);
 			_parameters = symbol.Parameters.Select(ParameterRevision.Capture).ToImmutableArray();
+			_declaredParameterStart = symbol.DeclaredParameterStart;
 			_captureAbi = captureAbi;
 			_abi = captureAbi ? CaptureAbi(context, symbol) : null;
 			_localDefinition = localDefinition;
@@ -226,6 +284,18 @@ internal sealed class PreparedCallableRevisions
 		}
 
 		internal AbiSignaturePlan? Abi => _abi;
+		internal ImmutableArray<BoundDefaultArgument?> DeclaredDefaults => _parameters.Skip(_declaredParameterStart)
+			.Select(parameter => parameter.DefaultArgument).ToImmutableArray();
+
+		internal bool TryGetDeclaredDefault(int index, out BoundDefaultArgument? argument)
+		{
+			argument = null;
+			if (index < 0 || index >= _parameters.Length - _declaredParameterStart)
+				return false;
+
+			argument = _parameters[_declaredParameterStart + index].DefaultArgument;
+			return true;
+		}
 
 		internal bool TryGetNoAlias(AbiSignaturePlan? nativeAbi, bool isDefinition, out IReadOnlyList<AbiNoAliasPlan> attributes)
 		{
@@ -254,6 +324,7 @@ internal sealed class PreparedCallableRevisions
 		internal bool MatchesCurrent(BindingContext context)
 		{
 			if (!ReferenceEquals(_returnType, _symbol.ReturnType) || _policy != CallablePolicy.Capture(_symbol)
+				|| _declaredParameterStart != _symbol.DeclaredParameterStart
 				|| _parameters.Length != _symbol.Parameters.Count
 				|| _parameters.Where((parameter, index) => !parameter.Matches(_symbol.Parameters[index])).Any())
 				return false;
@@ -286,17 +357,18 @@ internal sealed class PreparedCallableRevisions
 		}
 	}
 
-	private sealed record ParameterRevision(ParameterSymbol Symbol, TypeSymbol Type, bool IsNoAlias, bool HasProvenNoAlias)
+	private sealed record ParameterRevision(ParameterSymbol Symbol, TypeSymbol Type, bool IsNoAlias, bool HasProvenNoAlias, BoundDefaultArgument? DefaultArgument)
 	{
 		internal static ParameterRevision Capture(ParameterSymbol parameter)
 		{
-			return new ParameterRevision(parameter, parameter.Type, parameter.IsNoAlias, parameter.HasProvenNoAlias);
+			return new ParameterRevision(parameter, parameter.Type, parameter.IsNoAlias, parameter.HasProvenNoAlias, parameter.DefaultArgument);
 		}
 
 		internal bool Matches(ParameterSymbol parameter)
 		{
 			return ReferenceEquals(Symbol, parameter) && ReferenceEquals(Type, parameter.Type)
-				&& IsNoAlias == parameter.IsNoAlias && HasProvenNoAlias == parameter.HasProvenNoAlias;
+				&& IsNoAlias == parameter.IsNoAlias && HasProvenNoAlias == parameter.HasProvenNoAlias
+				&& Equals(DefaultArgument, parameter.DefaultArgument);
 		}
 	}
 
@@ -336,6 +408,7 @@ public sealed partial class BindingContext
 		var definitions = _selectedCallableIdentities.Where(pair => definitionIdentities.Contains(pair.Value)).Select(pair => pair.Key);
 		var declarations = functions.Select(function => function.Source).Concat(signatures.Select(signature => signature.Declaration))
 			.Concat(GetPublishedFunctionDeclarations()).Concat(GetPublishedDestructorDeclarations())
+			.Concat(DeclaredFunctionSymbols.Keys)
 			.Distinct<SyntaxNode>(ReferenceEqualityComparer.Instance)
 			.ToImmutableDictionary(declaration => declaration, FindPreparedDeclarationCallable,
 				(IEqualityComparer<SyntaxNode>)ReferenceEqualityComparer.Instance);

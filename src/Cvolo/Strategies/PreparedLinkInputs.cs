@@ -19,20 +19,28 @@ internal sealed record NativeRequirement(NativeLibraryInfo Library, string Origi
 /// </summary>
 internal sealed class PreparedLinkInputs
 {
-	private readonly PreparedExecutableCompilation _preparation;
+	private readonly Action _validateRevision;
+	private readonly Action<IEnumerable<PackageImplementationInput>> _validateImplementations;
 	private readonly ImmutableArray<ResolvedPackageArtifacts> _artifacts;
+	private readonly ImmutableArray<ImmutableArray<NativeLibraryInfo>> _artifactLibraries;
+	private readonly ImmutableArray<NativeLibraryInfo> _applicationLibraries;
 	private readonly ImmutableArray<string> _bitcodePaths;
 
-	private PreparedLinkInputs(PreparedExecutableCompilation preparation, ImmutableArray<ResolvedPackageArtifacts> artifacts,
-		ImmutableArray<NativeLinkInput> nativeBindings, ImmutableArray<string> bitcodePaths)
+	private PreparedLinkInputs(TargetContext target, ImmutableArray<NativeLibraryInfo> applicationLibraries,
+		ImmutableArray<ResolvedPackageArtifacts> artifacts, ImmutableArray<NativeLinkInput> nativeBindings,
+		ImmutableArray<string> bitcodePaths, Action validateRevision, Action<IEnumerable<PackageImplementationInput>> validateImplementations)
 	{
-		_preparation = preparation;
+		Target = target;
+		_applicationLibraries = applicationLibraries;
 		_artifacts = artifacts;
+		_artifactLibraries = artifacts.Select(artifact => artifact.NativeLibraries.ToImmutableArray()).ToImmutableArray();
 		NativeBindings = nativeBindings;
 		_bitcodePaths = bitcodePaths;
+		_validateRevision = validateRevision;
+		_validateImplementations = validateImplementations;
 	}
 
-	internal TargetContext Target => _preparation.Target;
+	internal TargetContext Target { get; }
 	internal ImmutableArray<NativeLinkInput> NativeBindings { get; }
 
 	/// <summary>
@@ -42,9 +50,26 @@ internal sealed class PreparedLinkInputs
 	internal static IReadOnlyList<NativeRequirement> CollectRequirements(PreparedExecutableCompilation preparation,
 		IReadOnlyList<ResolvedPackageArtifacts> artifacts)
 	{
+		return CollectRequirements(preparation.NativeLibraries, artifacts);
+	}
+
+	/// <summary>
+	/// Resolve native requirements from the verified module's published
+	/// inventory rather than from the transitional semantic preparation.
+	/// </summary>
+	internal static IReadOnlyList<NativeRequirement> CollectRequirements(VerifiedModule module,
+		IReadOnlyList<ResolvedPackageArtifacts> artifacts)
+	{
+		module.ValidateForLink();
+		return CollectRequirements(module.NativeLibraries, artifacts);
+	}
+
+	private static IReadOnlyList<NativeRequirement> CollectRequirements(ImmutableArray<NativeLibraryInfo> applicationLibraries,
+		IReadOnlyList<ResolvedPackageArtifacts> artifacts)
+	{
 		var packageIds = artifacts.Select(artifact => artifact.PackageId).ToHashSet(StringComparer.OrdinalIgnoreCase);
 		return artifacts.SelectMany(artifact => artifact.NativeLibraries.Select(library => new NativeRequirement(library, artifact.PackageId)))
-			.Concat(preparation.NativeLibraries.Select(library => new NativeRequirement(library, NativeLinkInput.ApplicationOrigin)))
+			.Concat(applicationLibraries.Select(library => new NativeRequirement(library, NativeLinkInput.ApplicationOrigin)))
 			.Where(requirement => !packageIds.Contains(requirement.Library.LibraryName))
 			.GroupBy(requirement => requirement.Library.LibraryName, StringComparer.Ordinal)
 			.Select(group => group.First()).ToArray();
@@ -58,20 +83,39 @@ internal sealed class PreparedLinkInputs
 	internal static PreparedLinkInputs Create(PreparedExecutableCompilation preparation,
 		IEnumerable<ResolvedPackageArtifacts> artifacts, IEnumerable<NativeLinkInput> nativeBindings)
 	{
-		preparation.ValidateForEmission();
+		return CreateCore(preparation.Target, preparation.NativeLibraries, artifacts, nativeBindings,
+			() => preparation.ValidateForEmission(), preparation.ValidatePackageImplementations);
+	}
+
+	/// <summary>
+	/// The strict linker consumes only the verified module's published
+	/// target and input validation contract.
+	/// </summary>
+	internal static PreparedLinkInputs Create(VerifiedModule module,
+		IEnumerable<ResolvedPackageArtifacts> artifacts, IEnumerable<NativeLinkInput> nativeBindings)
+	{
+		return CreateCore(module.Target, module.NativeLibraries, artifacts, nativeBindings,
+			module.ValidateForLink, module.ValidatePackageImplementations);
+	}
+
+	private static PreparedLinkInputs CreateCore(TargetContext target, ImmutableArray<NativeLibraryInfo> applicationLibraries,
+		IEnumerable<ResolvedPackageArtifacts> artifacts, IEnumerable<NativeLinkInput> nativeBindings,
+		Action validateRevision, Action<IEnumerable<PackageImplementationInput>> validateImplementations)
+	{
+		validateRevision();
 		var selected = artifacts.ToImmutableArray();
 		var bindings = nativeBindings.ToImmutableArray();
-		ValidateArtifacts(preparation, selected);
-		ValidateNativeBindings(preparation, selected, bindings);
+		ValidateArtifacts(validateImplementations, selected);
+		ValidateNativeBindings(applicationLibraries, selected, bindings);
 		var paths = selected.Select(artifact => artifact.GetVerifiedBitcodePath()).OfType<string>().ToImmutableArray();
-		return new PreparedLinkInputs(preparation, selected, bindings, paths);
+		return new PreparedLinkInputs(target, applicationLibraries, selected, bindings, paths, validateRevision, validateImplementations);
 	}
 
 	/// <summary>
 	/// Verify the same archive-issued metadata and implementation identity
 	/// that entered binding; a matching bitcode digest alone is insufficient.
 	/// </summary>
-	private static void ValidateArtifacts(PreparedExecutableCompilation preparation, ImmutableArray<ResolvedPackageArtifacts> artifacts)
+	private static void ValidateArtifacts(Action<IEnumerable<PackageImplementationInput>> validateImplementations, ImmutableArray<ResolvedPackageArtifacts> artifacts)
 	{
 		var implementations = new List<PackageImplementationInput>();
 		foreach (var artifact in artifacts)
@@ -83,13 +127,13 @@ internal sealed class PreparedLinkInputs
 			implementations.Add(input);
 		}
 
-		preparation.ValidatePackageImplementations(implementations);
+		validateImplementations(implementations);
 	}
 
-	private static void ValidateNativeBindings(PreparedExecutableCompilation preparation, ImmutableArray<ResolvedPackageArtifacts> selected,
+	private static void ValidateNativeBindings(ImmutableArray<NativeLibraryInfo> applicationLibraries, ImmutableArray<ResolvedPackageArtifacts> selected,
 		ImmutableArray<NativeLinkInput> bindings)
 	{
-		var expected = CollectRequirements(preparation, selected).ToDictionary(requirement => requirement.Library.LibraryName, StringComparer.Ordinal);
+		var expected = CollectRequirements(applicationLibraries, selected).ToDictionary(requirement => requirement.Library.LibraryName, StringComparer.Ordinal);
 		foreach (var binding in bindings)
 		{
 			if (!expected.Remove(binding.LibraryName, out var requirement) || binding.Origin != requirement.Origin
@@ -108,9 +152,15 @@ internal sealed class PreparedLinkInputs
 	/// </summary>
 	internal string[] GetVerifiedBitcodePaths()
 	{
-		_preparation.ValidateForEmission();
-		ValidateArtifacts(_preparation, _artifacts);
-		ValidateNativeBindings(_preparation, _artifacts, NativeBindings);
+		_validateRevision();
+		ValidateArtifacts(_validateImplementations, _artifacts);
+		for (var index = 0; index < _artifacts.Length; index++)
+		{
+			if (!Enumerable.SequenceEqual<NativeLibraryInfo>(_artifactLibraries[index], _artifacts[index].NativeLibraries))
+				throw new InvalidOperationException("Final link package native requirements differ from the captured selection.");
+		}
+
+		ValidateNativeBindings(_applicationLibraries, _artifacts, NativeBindings);
 		var actual = _artifacts.Select(artifact => artifact.GetVerifiedBitcodePath()).OfType<string>().ToArray();
 		if (!Enumerable.SequenceEqual<string>(_bitcodePaths, actual, StringComparer.Ordinal))
 			throw new InvalidOperationException("Final link paths differ from the captured artifact selection.");
@@ -151,13 +201,13 @@ internal sealed class VerifiedLinkPlan
 	internal static VerifiedLinkPlan Create(VerifiedModule module, IEnumerable<ResolvedPackageArtifacts> artifacts,
 		IEnumerable<NativeLinkInput> nativeBindings)
 	{
-		var preparation = module.ValidateForLink();
+		module.ValidateForLink();
 		var selected = artifacts.ToImmutableArray();
-		var inputs = PreparedLinkInputs.Create(preparation, selected, nativeBindings);
+		var inputs = PreparedLinkInputs.Create(module, selected, nativeBindings);
 		var authorizations = selected.Where(artifact => artifact.GetImplementationInput() is not null)
 			.Select(artifact => artifact.Authorization ?? throw new InvalidOperationException("Final link artifact has no archive authorization."))
 			.ToImmutableArray();
-		preparation.ValidatePackageAuthorizations(authorizations);
+		module.ValidatePackageAuthorizations(authorizations);
 		var requirements = CaptureSdkRequirements(authorizations);
 		var result = new VerifiedLinkPlan(module, inputs, authorizations, requirements);
 		result.ValidateSdkClosure();
@@ -208,7 +258,8 @@ internal sealed class VerifiedLinkPlan
 
 	internal string[] GetVerifiedBitcodePaths()
 	{
-		_module.ValidateForLink().ValidatePackageAuthorizations(_authorizations);
+		_module.ValidateForLink();
+		_module.ValidatePackageAuthorizations(_authorizations);
 		var paths = _inputs.GetVerifiedBitcodePaths();
 		ValidateSdkClosure();
 		return paths;

@@ -326,11 +326,7 @@ public sealed partial class BindingContext
 		/// </summary>
 		internal void ValidateImplementations(IEnumerable<PackageImplementationInput> implementations)
 		{
-			var actual = implementations.ToArray();
-			if (actual.Length != _implementations.Count
-				|| actual.Select(input => input.PackageId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actual.Length
-				|| actual.Any(input => !_implementations.TryGetValue(input.PackageId, out var expected) || expected != input))
-				throw new InvalidOperationException("Package implementation selection differs from the prepared compilation.");
+			VerifiedPackageInputs.ValidateImplementationSelection(_implementations, implementations);
 		}
 
 		/// <summary>
@@ -339,9 +335,12 @@ public sealed partial class BindingContext
 		/// </summary>
 		internal ImmutableArray<PackageImplementationInput> CaptureVerifiedClosure()
 		{
-			ValidateAuthorizations(_authorizations.Values);
-			PackageArtifactAuthorization.ValidateClosure(_authorizations.Values);
-			return _implementations.Values.OrderBy(input => input.PackageId, StringComparer.OrdinalIgnoreCase).ToImmutableArray();
+			return CaptureVerifiedInputs().Implementations;
+		}
+
+		internal VerifiedPackageInputs CaptureVerifiedInputs()
+		{
+			return VerifiedPackageInputs.Capture(_implementations, _authorizations);
 		}
 
 		/// <summary>
@@ -350,9 +349,7 @@ public sealed partial class BindingContext
 		/// </summary>
 		internal void ValidateFreestanding()
 		{
-			CaptureVerifiedClosure();
-			if (_authorizations.Values.Any(receipt => receipt.VerifiedDependencies is null || receipt.RequiresHostedRuntime != false))
-				throw new InvalidOperationException("Verified freestanding emission has hosted or unknown compiled package runtime requirements.");
+			CaptureVerifiedInputs().ValidateFreestanding();
 		}
 
 		/// <summary>
@@ -361,12 +358,7 @@ public sealed partial class BindingContext
 		/// </summary>
 		internal void ValidateAuthorizations(IEnumerable<PackageArtifactAuthorization> authorizations)
 		{
-			var actual = authorizations.ToArray();
-			if (actual.Length != _implementations.Count
-				|| actual.Select(receipt => receipt.Input.PackageId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actual.Length
-				|| actual.Any(receipt => !_authorizations.TryGetValue(receipt.Input.PackageId, out var selected)
-					|| !ReferenceEquals(receipt, selected)))
-				throw new InvalidOperationException("Final link artifact authorization differs from the prepared compilation.");
+			VerifiedPackageInputs.ValidateAuthorizationSelection(_implementations, _authorizations, authorizations);
 		}
 
 		/// <summary>

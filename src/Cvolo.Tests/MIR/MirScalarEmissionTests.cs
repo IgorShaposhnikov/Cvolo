@@ -1,6 +1,8 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.MIR;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
@@ -288,6 +290,109 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// The direct partial-array ABI transports one lifetime bit per
+	/// resource whose remaining fields are detached nested values.
+	/// No extra state is added to the public object layout.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleTransfersArraysOfDetachedPayloadOwners(string optimization)
+	{
+		const string fixture = "MirEmission/DetachedPayloadArrayOwners.cvl";
+		using var generator = new CodeGenerator("verified-detached-owner-payload", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+		var forward = Assert.Single(module.Plan.Bodies, body => body.Graph.Signature.ReturnArrayState is not null
+			&& body.Graph.Signature.Parameters.Any(parameter => parameter.ArrayState is not null));
+		Assert.Equal(3, forward.Abi.Return.OwnershipState!.Extent);
+		Assert.Equal(forward.Abi.Return.OwnershipState, Assert.Single(forward.Abi.Parameters).OwnershipState);
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_move_live_slot", ir);
+		Assert.Contains("mir_drop_array_check", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-detached-owner-payload-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// An available array element can be an empty or owning tagged value.
+	/// Only the active resource payload is destroyed; a moved slot is
+	/// skipped before reading its discriminator.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleTransfersWholeTaggedArrayElements(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-tagged-array", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/TaggedArrayOwnerTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var forward = Assert.Single(module.Plan.Bodies, body => body.Graph.Signature.ReturnArrayState is not null
+			&& body.Graph.Signature.Parameters.Any(parameter => parameter.ArrayState is not null));
+		Assert.Equal(4, forward.Abi.Return.OwnershipState!.Extent);
+		Assert.Equal(forward.Abi.Return.OwnershipState, Assert.Single(forward.Abi.Parameters).OwnershipState);
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_drop_array_check", ir);
+		Assert.Contains("mir_drop_active_variant", ir);
+		Assert.Contains("mir_move_live_slot", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-tagged-array-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Both full and partial callers select the same concrete generic
+	/// transport. Another element layout gets a different ABI identity.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleRetainsConcreteGenericArrayTransport(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-generic-array", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/GenericPartialArrayTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var relays = module.Plan.Bodies.Where(body => body.Graph.Signature.ReturnArrayState is not null
+			&& body.Graph.Signature.Parameters.Any(parameter => parameter.ArrayState is not null)).ToArray();
+		Assert.Equal(2, relays.Length);
+		Assert.NotEqual(relays[0].Abi.Identity, relays[1].Abi.Identity);
+		Assert.All(relays, relay =>
+		{
+			Assert.Equal(2, relay.Abi.Return.OwnershipState!.Extent);
+			Assert.Equal(relay.Abi.Return.OwnershipState, Assert.Single(relay.Abi.Parameters).OwnershipState);
+		});
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_move_live_slot", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-generic-array-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Nested projections and tagged replacements preserve independent
 	/// destruction obligations and the declared cleanup order.
 	/// </summary>
@@ -391,6 +496,8 @@ public sealed class MirScalarEmissionTests
 	[InlineData("Delegates/BoundMethodHir.cvl", "-O3", "mir_context_word")]
 	[InlineData("Delegates/BoundLambdaBodies.cvl", "-O0", "mir_lambda_environment")]
 	[InlineData("Delegates/BoundLambdaBodies.cvl", "-O3", "mir_lambda_environment")]
+	[InlineData("MirEmission/DetachedAggregateLambdaCaptures.cvl", "-O0", "mir_capture_init")]
+	[InlineData("MirEmission/DetachedAggregateLambdaCaptures.cvl", "-O3", "mir_capture_init")]
 	[InlineData("Delegates/BoundNativeDelegate.cvl", "-O0", "mir_native_call")]
 	[InlineData("Delegates/BoundNativeDelegate.cvl", "-O3", "mir_native_call")]
 	[InlineData("MirEmission/StaticAndAggregateDelegateTransport.cvl", "-O0", "mir_delegate_call")]
@@ -442,6 +549,81 @@ public sealed class MirScalarEmissionTests
 		{
 			Assert.Equal(0, Execute(mir, directory.FullName, "mir", optimization).ExitCode);
 			Assert.Equal(0, Execute(legacy, directory.FullName, "source", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A returned readonly descriptor carries two distinct backing
+	/// reservations even when one reference is repeated in its payload.
+	/// Unrelated heap ownership is still discharged by the callee.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleTransportsReadonlyAggregateBacking(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-reference-descriptor", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ReadonlyAggregateBackingTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+
+		var returned = Assert.Single(module.Plan.Bodies.SelectMany(body => body.Graph.Blocks)
+			.Select(block => block.Terminator).OfType<MirReturn>()
+			.Where(ret => !ret.TransferredBackings.IsEmpty));
+		Assert.True(returned.HasExactBackingSelection);
+		Assert.Equal(2, returned.TransferredBackings.Length);
+		Assert.Equal(2, returned.TransferredBackings.Distinct().Count());
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_release_backing", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-readonly-descriptor-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A detached aggregate snapshot can participate in a closed callback
+	/// without retaining the separately selected heap reservation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleRetainsDetachedCallbackBackingEffects(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-detached-callback-backing", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/DetachedCallbackBackingTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+
+		var returns = module.Plan.Bodies.SelectMany(body => body.Graph.Blocks)
+			.Select(block => block.Terminator).OfType<MirReturn>()
+			.Where(ret => !ret.TransferredBackings.IsEmpty).ToArray();
+		Assert.Equal(2, returns.Length);
+		Assert.All(returns, ret =>
+		{
+			Assert.True(ret.HasExactBackingSelection);
+			Assert.Single(ret.TransferredBackings);
+		});
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_lambda_environment", ir);
+		Assert.Contains("mir_release_backing", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-detached-callback-backing-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
 		}
 		finally
 		{
@@ -534,10 +716,47 @@ public sealed class MirScalarEmissionTests
 	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
 	{
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
-		var (executable, file) = Prepare("MirEmission/UnrepresentedAggregateGlobal.cvl", generator);
+		var (executable, file) = Prepare("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Static aggregate formation has its own semantic root, even if
+	/// no executable body mentions the aggregate type or storage.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleAdmitsIndependentStaticAggregateDefinitions(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-static-root", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/UnrepresentedAggregateGlobal.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Equal(3, module.Demand.Globals.Length);
+		Assert.All(module.Demand.Globals, global =>
+		{
+			Assert.True(global.SupportsDetachedStaticDefinition(module.PhysicalContracts));
+			Assert.DoesNotContain(module.Plan.Bodies, body => body.Graph.StorageShapes.ContainsKey(global.Type.Identity));
+		});
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("@Unused", ir);
+		Assert.Contains("@Nested", ir);
+		Assert.Contains("@Repeated", ir);
+		Assert.Contains("i32 1, i32 2", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-static-root-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
 	}
 
 	/// <summary>
@@ -575,7 +794,6 @@ public sealed class MirScalarEmissionTests
 	/// can be converted into an executable capability.
 	/// </summary>
 	[Theory]
-	[InlineData("MirEmission/UnrepresentedAggregateGlobal.cvl")]
 	[InlineData("MirEmission/ConflictingRuntimeDeclaration.cvl")]
 	[InlineData("MirEmission/ForeignNestedBooleanStorage.cvl")]
 	public void VerifiedModuleRejectsOpenOrUnsupportedDemand(string fixture)
@@ -704,6 +922,45 @@ public sealed class MirScalarEmissionTests
 		var ir = generator.Emit(module, file);
 		Assert.Contains("mir_prologue", ir);
 		Assert.DoesNotContain("@malloc(", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+	}
+
+	/// <summary>
+	/// The verified allocator declaration and both allocation consumers
+	/// use the target size ABI. A dynamic byte count must be checked
+	/// before narrowing, rather than wrapping to a smaller allocation.
+	/// These tests verify cross-target IR, not native i686 execution.
+	/// </summary>
+	[Theory]
+	[InlineData("Memory/BoundHeapBody.cvl", "mir_heap_reserve", true)]
+	[InlineData("MirEmission/StackedOwnerSnapshots.cvl", "mir_defer_push", false)]
+	public void VerifiedModuleUses32BitAllocationTransport(string fixture, string allocation, bool dynamicSize)
+	{
+		using var generator = new CodeGenerator("verified-i686-allocation", new TargetLayout(), targetTriple: "i686-pc-linux-gnu");
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+
+		Assert.Equal(4, module.Target.PointerBytes);
+		Assert.Equal(2, module.Boundaries.Runtime.Count);
+		var allocator = module.Boundaries.Runtime["malloc"];
+		Assert.Same(executable.PhysicalContracts.ReservedRuntimeAbi["malloc"], allocator);
+		Assert.Same(executable.PhysicalContracts.ReservedRuntimeAbi["free"], module.Boundaries.Runtime["free"]);
+		Assert.Same(Cvolo.Analysis.Symbols.Base.TypeSymbol.UInt, Assert.Single(allocator.Parameters).SemanticType);
+		Assert.Throws<InvalidOperationException>(() => module.ValidateFreestanding());
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("@malloc(i32", ir);
+		Assert.DoesNotContain("@malloc(i64", ir);
+		Assert.Contains("@free(", ir);
+		Assert.Contains(allocation, ir);
+		if (dynamicSize)
+		{
+			Assert.Contains("icmp ugt i64", ir);
+			Assert.Contains("4294967295", ir);
+			Assert.Contains("trunc i64", ir);
+			Assert.Contains("mir_allocation_size_trap", ir);
+		}
+
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 	}
 
@@ -1126,6 +1383,31 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// A source-backed package has no bitcode identity to rehash, but its
+	/// native requirements still cannot change after final selection.
+	/// Preserve the package-first resolution policy without accepting
+	/// later changes hidden by logical-name deduplication.
+	/// </summary>
+	[Fact]
+	public void VerifiedLinkRejectsChangedSourcePackageNativeRequirements()
+	{
+		using var generator = new CodeGenerator("verified-source-native-link", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var libraries = new List<Cvolo.Analysis.Symbols.FFI.NativeLibraryInfo> { new("native", null, null, null) };
+		var artifact = new ResolvedPackageArtifacts("source-package", "1.0.0", null, null, new PackageApiMetadata(), libraries, [], [], true);
+		var binding = new NativeLinkInput("native", null, "native", artifact.PackageId);
+		var plan = VerifiedLinkPlan.Create(module, [artifact], [binding]);
+
+		Assert.Equal(binding, Assert.Single(plan.NativeBindings));
+		Assert.Empty(plan.GetVerifiedBitcodePaths());
+
+		libraries[0] = libraries[0] with { LinuxPath = "changed.so" };
+
+		Assert.Throws<InvalidOperationException>(() => plan.GetVerifiedBitcodePaths());
+	}
+
+	/// <summary>
 	/// The verified native storage interface reads and writes the actual
 	/// C implementation at both optimization levels.
 	/// </summary>
@@ -1137,7 +1419,10 @@ public sealed class MirScalarEmissionTests
 		using var generator = new CodeGenerator("verified-foreign-storage", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/VerifiedForeignGlobals.cvl", generator);
 		var module = executable.GetVerifiedModule();
-		Assert.Equal(7, module.Boundaries.ForeignGlobals.Count);
+		Assert.Equal(8, module.Boundaries.ForeignGlobals.Count);
+		var unused = Assert.Single(module.Boundaries.ForeignGlobals.Values, receipt => receipt.Declaration.NativeName == "native_unused");
+		Assert.True(unused.Declaration.SupportsIndependentForeignDeclaration(module.PhysicalContracts));
+		Assert.DoesNotContain(module.Plan.Bodies, body => body.Graph.StorageShapes.ContainsKey(unused.Declaration.Type.Identity));
 		Assert.All(module.Boundaries.ForeignGlobals.Values, receipt =>
 		{
 			Assert.False(receipt.Declaration.DefinesStorage);
@@ -1150,6 +1435,7 @@ public sealed class MirScalarEmissionTests
 		Assert.Contains("@native_pair = external global", ir);
 		Assert.Contains("@native_values = external global [2 x i32]", ir);
 		Assert.Contains("@native_number = external global", ir);
+		Assert.Contains("@native_unused = external global", ir);
 		Assert.Contains("mir_foreign_bool_read", ir);
 		Assert.Contains("mir_foreign_bool_store", ir);
 		Assert.Contains("@native_pointer = external global ptr", ir);
@@ -1183,6 +1469,217 @@ public sealed class MirScalarEmissionTests
 
 		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Package publication selects the actual verified callable ABI and
+	/// structure receipt rather than reconstructing either from source.
+	/// </summary>
+	[Fact]
+	public void VerifiedPackagePublicationUsesAdmittedPhysicalContracts()
+	{
+		using var generator = new CodeGenerator("verified-publication", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/VerifiedImportedProducer.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		module.ValidateForLink();
+
+		var declarations = executable.Context.DeclaredFunctionSymbols.Values
+			.Distinct<Cvolo.Analysis.Symbols.FunctionSymbol>(ReferenceEqualityComparer.Instance).ToArray();
+		Assert.Equal(3, declarations.Length);
+		foreach (var declaration in declarations)
+		{
+			Assert.True(executable.TryGetScheduledCallableIdentity(declaration, out var identity));
+			Assert.True(module.TryGetPublicationAbi(declaration, out var abi));
+			Assert.Same(module.Plan.ByCallable[identity].Abi, abi);
+			Assert.True(abi.TryGetExternalContract(out _));
+		}
+
+		foreach (var structure in executable.Context.StructTypes.Values.Where(type => type.Name is "Pair" or "Envelope"))
+		{
+			Assert.True(executable.TryGetPreparedStructPlan(structure, out var expected));
+			Assert.True(module.PhysicalContracts.TryGetStructPlan(structure, out var actual));
+			Assert.Same(expected, actual);
+		}
+	}
+
+	/// <summary>
+	/// The strict route retains the exact generated aggregate capture
+	/// environments, including value snapshots and readonly borrowing.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleExecutesDetachedAggregateLambdaCaptures(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-aggregate-captures", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/DetachedAggregateLambdaCaptures.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var captures = module.Plan.Bodies.Where(body => !body.Graph.CaptureSlots.IsEmpty).ToArray();
+		Assert.Equal(3, captures.Length);
+		Assert.All(captures, body =>
+		{
+			var slot = Assert.Single(body.Graph.CaptureSlots);
+			Assert.True(module.Plan.Structures.ContainsKey(slot.Type));
+		});
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_lambda_environment", ir);
+		Assert.Contains("mir_capture_reference", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-aggregate-captures-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Package preparation captures canonical ordinary defaults and
+	/// structural defaultability from the same semantic query snapshot.
+	/// Missing parameters and unscheduled type identities cannot publish
+	/// a certificate. Replacing a bound parameter invalidates the product.
+	/// </summary>
+	[Fact]
+	public void VerifiedPackagePublicationRetainsSemanticDefaults()
+	{
+		using var generator = new CodeGenerator("verified-publication-defaults", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/VerifiedPublicationDefaults.cvl", generator, packagePublication: true);
+		var module = executable.GetVerifiedModule();
+		var declaration = Assert.Single(executable.Context.DeclaredFunctionSymbols.Values
+			.Distinct<Cvolo.Analysis.Symbols.FunctionSymbol>(ReferenceEqualityComparer.Instance));
+
+		Assert.True(module.TryGetPublicationDefaultArgument(declaration, 0, out var absent));
+		Assert.Null(absent);
+		Assert.True(module.TryGetPublicationDefaultArgument(declaration, 1, out var argument));
+		Assert.Equal("42", Assert.IsType<Cvolo.Analysis.Symbols.BoundDefaultArgument>(argument).Value);
+		Assert.True(module.TryGetPublicationDefaultArgument(declaration, 2, out var second));
+		Assert.Equal("1", Assert.IsType<Cvolo.Analysis.Symbols.BoundDefaultArgument>(second).Value);
+		Assert.False(module.TryGetPublicationDefaultArgument(declaration, 3, out _));
+
+		var structure = Assert.Single(executable.Context.StructTypes.Values.Where(type => type.Name.EndsWith("Pair", StringComparison.Ordinal)));
+		Assert.True(module.TryGetPublicationDefaultability(structure, out var fact));
+		Assert.Equal(Cvolo.Analysis.Passes.Validation.DefaultabilityState.Eligible, fact.State);
+		Assert.Null(fact.Reason);
+		Assert.False(module.TryGetPublicationDefaultability(Cvolo.Analysis.Symbols.Base.TypeSymbol.Int, out _));
+
+		declaration.Parameters[0].Type = Cvolo.Analysis.Symbols.Base.TypeSymbol.Long;
+		Assert.Throws<InvalidOperationException>(() => module.ValidateForLink());
+	}
+
+	/// <summary>
+	/// The package adapter publishes all requested semantic metadata from
+	/// one admitted revision. Missing defaults, unscheduled types and
+	/// foreign declaration objects must fail the whole publication.
+	/// </summary>
+	[Theory]
+	[InlineData("valid")]
+	[InlineData("missing-default")]
+	[InlineData("unknown-defaultability")]
+	[InlineData("foreign-callable")]
+	[InlineData("stale-module")]
+	public void VerifiedPackagePublicationRequiresExactCompleteReceipts(string scenario)
+	{
+		using var generator = new CodeGenerator("verified-package-publication", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/VerifiedPublicationDefaults.cvl", generator, packagePublication: true);
+		var module = executable.GetVerifiedModule();
+		var declaration = Assert.Single(executable.Context.DeclaredFunctionSymbols.Values
+			.Distinct<Cvolo.Analysis.Symbols.FunctionSymbol>(ReferenceEqualityComparer.Instance));
+		var structure = Assert.Single(executable.Context.StructTypes.Values.Where(type => type.Name.EndsWith("Pair", StringComparison.Ordinal)));
+		var callables = new Dictionary<string, Cvolo.Analysis.Symbols.FunctionSymbol> { ["Advance"] = declaration };
+		var defaults = new Dictionary<string, (Cvolo.Analysis.Symbols.FunctionSymbol Declaration, int Index)> { ["value"] = (declaration, 1) };
+		var structures = ImmutableDictionary<string, Cvolo.Analysis.Symbols.Structs.StructTypeSymbol>.Empty.Add("Pair", structure);
+		var defaultability = ImmutableDictionary<string, Cvolo.Analysis.Symbols.Base.TypeSymbol>.Empty.Add("Pair", structure);
+
+		using var otherGenerator = new CodeGenerator("foreign-publication", new TargetLayout());
+		if (scenario == "foreign-callable")
+		{
+			var (other, _) = Prepare("MirEmission/VerifiedPublicationDefaults.cvl", otherGenerator, packagePublication: true);
+			callables["Advance"] = Assert.Single(other.Context.DeclaredFunctionSymbols.Values
+				.Distinct<Cvolo.Analysis.Symbols.FunctionSymbol>(ReferenceEqualityComparer.Instance));
+		}
+		else if (scenario == "missing-default")
+		{
+			defaults["value"] = (declaration, 0);
+		}
+		else if (scenario == "unknown-defaultability")
+		{
+			defaultability = defaultability.Add("unknown", Cvolo.Analysis.Symbols.Base.TypeSymbol.Int);
+		}
+		else if (scenario == "stale-module")
+		{
+			declaration.Parameters[0].Type = Cvolo.Analysis.Symbols.Base.TypeSymbol.Long;
+		}
+
+		var types = new PackageTypePublicationRequests(structures, defaultability);
+		if (scenario == "stale-module")
+		{
+			Assert.Throws<InvalidOperationException>(() => VerifiedPackagePublication.Capture(module, callables, defaults, types));
+			return;
+		}
+
+		if (scenario != "valid")
+		{
+			Assert.Throws<PackageException>(() => VerifiedPackagePublication.Capture(module, callables, defaults, types));
+			return;
+		}
+
+		var publication = VerifiedPackagePublication.Capture(module, callables, defaults, types);
+		Assert.True(module.TryGetPublicationAbi(declaration, out var abi));
+		Assert.True(abi.TryGetExternalContract(out var contract));
+		Assert.Equal(contract, publication.AbiContracts["Advance"]);
+		Assert.Equal("42", publication.CallableDefaults["value"].Value);
+		Assert.True(module.PhysicalContracts.TryGetStructPlan(structure, out var layout));
+		Assert.Same(layout, publication.StructLayouts["Pair"]);
+		Assert.Equal(PackageApiDefaultability.Eligible, publication.DefaultabilityCertificates["Pair"].State);
+	}
+
+	/// <summary>
+	/// The immutable package closure rejects a substituted authorization
+	/// or implementation even if both carry the same package version.
+	/// Unknown producer runtime demand cannot authorize freestanding use.
+	/// </summary>
+	[Theory]
+	[InlineData("valid")]
+	[InlineData("substituted-input")]
+	[InlineData("substituted-authorization")]
+	[InlineData("unknown-runtime")]
+	[InlineData("mismatched-capture")]
+	public void VerifiedPackageInputsRequireExactArchiveSelection(string scenario)
+	{
+		var input = new PackageImplementationInput("Producer", "1.0.0", new string('a', 64), new string('b', 64),
+			TargetTriple.HostTriple(), IntPtr.Size);
+		var changed = input with { BitcodeFingerprint = new string('c', 64) };
+		PackageArtifactAuthorization Receipt(PackageImplementationInput implementation, bool? runtime)
+		{
+			return new PackageArtifactAuthorization(implementation, "api", new Dictionary<string, string>(), [],
+				new Dictionary<string, PackageStructInterface>(), new Dictionary<string, string>(), [], runtime);
+		}
+
+		var receipt = Receipt(scenario == "mismatched-capture" ? changed : input, scenario == "unknown-runtime" ? null : false);
+		var implementations = ImmutableDictionary.Create<string, PackageImplementationInput>(StringComparer.OrdinalIgnoreCase).Add(input.PackageId, input);
+		var authorizations = ImmutableDictionary.Create<string, PackageArtifactAuthorization>(StringComparer.OrdinalIgnoreCase).Add(input.PackageId, receipt);
+		if (scenario == "mismatched-capture")
+		{
+			Assert.Throws<InvalidOperationException>(() => VerifiedPackageInputs.Capture(implementations, authorizations));
+			return;
+		}
+
+		var closure = VerifiedPackageInputs.Capture(implementations, authorizations);
+		Assert.Equal(input, Assert.Single(closure.Implementations));
+		closure.ValidateImplementations([input]);
+		closure.ValidateAuthorizations([receipt]);
+		if (scenario == "substituted-input")
+			Assert.Throws<InvalidOperationException>(() => closure.ValidateImplementations([changed]));
+		else if (scenario == "substituted-authorization")
+			Assert.Throws<InvalidOperationException>(() => closure.ValidateAuthorizations([Receipt(input, false)]));
+		else if (scenario == "unknown-runtime")
+			Assert.Throws<InvalidOperationException>(() => closure.ValidateFreestanding());
+		else
+			closure.ValidateFreestanding();
 	}
 
 	/// <summary>
@@ -1530,6 +2027,25 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Runtime reservation is a preparation contract even when the
+	/// verified module needs no compiler-owned hosted runtime calls.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRetainsReservedRuntimeWithoutEmittingIt()
+	{
+		using var generator = new CodeGenerator("verified-reserved-runtime", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var reserved = module.PhysicalContracts.ReservedRuntimeAbi;
+
+		Assert.Same(executable.PhysicalContracts.ReservedRuntimeAbi, reserved);
+		Assert.Equal(5, reserved.Count);
+		Assert.All(reserved.Values, plan => Assert.Same(module.Target, Assert.IsType<Cvolo.Analysis.ABI.AbiSignaturePlan>(plan).Target));
+		Assert.Empty(module.Boundaries.Runtime);
+		Assert.DoesNotContain("@malloc(", generator.Emit(module, file));
+	}
+
+	/// <summary>
 	/// The exact package storage definition demand belongs to the
 	/// issued capability, not to a later emitter configuration.
 	/// </summary>
@@ -1561,7 +2077,7 @@ public sealed class MirScalarEmissionTests
 	}
 
 	private static (PreparedExecutableCompilation Executable, CompilationContext File) Prepare(string fixture, CodeGenerator generator, bool includeTaggedBase = false,
-		ResolvedPackageArtifacts? imported = null, bool authorizeImport = true)
+		ResolvedPackageArtifacts? imported = null, bool authorizeImport = true, bool packagePublication = false)
 	{
 		var parser = new AntlrSyntaxParser();
 		var binder = new Binder();
@@ -1652,7 +2168,7 @@ public sealed class MirScalarEmissionTests
 		var prepared = binder.PrepareExecutableSources(units, parser, false);
 		binder.BindAndValidateImports(prepared);
 		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
-		return (binder.PrepareEmission(binder.LowerExecutableSources(prepared)), file);
+		return (binder.PrepareEmission(binder.LowerExecutableSources(prepared), packagePublication ? new HashSet<string>(StringComparer.Ordinal) : null), file);
 	}
 
 	/// <summary>

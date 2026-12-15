@@ -1,0 +1,48 @@
+/// <summary>
+/// Feature: A returned readonly descriptor keeps exactly the distinct
+/// backing reservations of its reference fields, including copied aliases.
+/// </summary>
+global var int trace = 0;
+
+struct Point
+{
+	int X;
+}
+
+struct Pair
+{
+	ref Point First;
+	ref Point Second;
+	ref Point Again;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = Id;
+	}
+}
+
+unbound Pair Build()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	Pair descriptor = Pair { First: firstAlias, Second: secondAlias, Again: firstAlias };
+	Pair copied = descriptor;
+	return copied;
+}
+
+int main()
+{
+	var Pair pair = Build();
+	return trace == 90 && pair.First.X + pair.Second.X + pair.Again.X == 40 ? 0 : 1;
+}

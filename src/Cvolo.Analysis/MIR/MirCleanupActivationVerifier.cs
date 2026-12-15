@@ -915,7 +915,7 @@ internal static class MirCleanupActivationVerifier
 				return HirCopyableCallValue.SupportsDetachedStorage(fieldValue.Type, body.StorageShapes) && !CarriesOrigin(field.Value);
 
 			case MirLambda lambda:
-				return MirCallEffects.HasScalarSnapshotCaptures(lambda)
+				return MirCallEffects.HasDetachedSnapshotCaptures(body, lambda)
 					|| isolatedBackings is not null && MirCallEffects.PrivateCaptureRoots(body, lambda, origins, isolatedBackings) is not null;
 
 			case MirBoundMethodDelegate method:

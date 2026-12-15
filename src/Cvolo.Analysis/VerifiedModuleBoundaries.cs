@@ -60,14 +60,16 @@ internal sealed class VerifiedModuleBoundaries
 		var external = ImmutableDictionary.CreateBuilder<TypeIdentity, External>();
 		var dispatches = ImmutableArray.CreateBuilder<Dispatch>();
 		var localDefinitions = ImmutableDictionary.CreateBuilder<TypeIdentity, LocalDefinition>();
-		var runtime = CaptureRuntime(preparation, plan);
+		var reservedRuntime = preparation.PhysicalContracts.ReservedRuntimeAbi.ToImmutableDictionary(pair => pair.Key,
+			pair => pair.Value ?? throw new InvalidOperationException($"Reserved runtime function '{pair.Key}' has no exact target ABI."), StringComparer.Ordinal);
+		var runtime = CaptureRuntime(preparation, plan, reservedRuntime);
 		foreach (var signature in preparation.VerifiedDemand.Signatures)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 			if (signature.Declaration is not (ExternDeclarationSyntax or ExternBlockFunctionSyntax))
 			{
 				if (signature.IsExternalDeclaration && (signature.CallableIdentity is not { } importedIdentity
-					|| !plan.ImportedTargets.TryGetValue(importedIdentity, out var imported) || !ReferenceEquals(imported.Declaration, signature) || runtime.ContainsKey(signature.EmissionName)
+					|| !plan.ImportedTargets.TryGetValue(importedIdentity, out var imported) || !ReferenceEquals(imported.Declaration, signature) || reservedRuntime.ContainsKey(signature.EmissionName)
 					|| plan.Bodies.Any(body => body.Name == signature.EmissionName)))
 					throw new InvalidOperationException("Imported callable requires validated artifact authorization.");
 
@@ -75,7 +77,7 @@ internal sealed class VerifiedModuleBoundaries
 				{
 					if (signature.CallableIdentity is not { } localIdentity || signature.Declaration is not FunctionDeclarationSyntax function
 						|| !plan.ByCallable.TryGetValue(localIdentity, out var local) || local.Name != signature.EmissionName
-						|| runtime.ContainsKey(local.Name) || !preparation.TryGetPreparedDefinitionPolicy(localIdentity, local.Abi, out var policy))
+						|| reservedRuntime.ContainsKey(local.Name) || !preparation.TryGetPreparedDefinitionPolicy(localIdentity, local.Abi, out var policy))
 						throw new InvalidOperationException("Local declaration has no exact verified body transport and attribute policy.");
 
 					var externalLinkage = signature.EmissionName == "main" || signature.ForceExternalDefinition
@@ -94,7 +96,7 @@ internal sealed class VerifiedModuleBoundaries
 				|| !external.TryAdd(identity, new External(signature, abi, nativeName)))
 				throw new InvalidOperationException("Native declaration has no unique exact prepared ABI.");
 
-			if (runtime.TryGetValue(nativeName, out var reserved)
+			if (reservedRuntime.TryGetValue(nativeName, out var reserved)
 				&& (signature.EmissionName != nativeName || !reserved.IsCompatibleWith(abi)))
 				throw new InvalidOperationException("Native declaration conflicts with a compiler runtime signature.");
 		}
@@ -123,7 +125,7 @@ internal sealed class VerifiedModuleBoundaries
 
 		var linkageNames = external.Values.Select(receipt => receipt.NativeName)
 			.Concat(preparation.VerifiedDemand.Signatures.Select(signature => signature.EmissionName))
-			.Concat(localNames).Concat(runtime.Keys).ToHashSet(StringComparer.Ordinal);
+			.Concat(localNames).Concat(reservedRuntime.Keys).ToHashSet(StringComparer.Ordinal);
 		var exports = ImmutableDictionary.CreateBuilder<string, MirScalarModulePlan.Body>(StringComparer.Ordinal);
 		foreach (var signature in preparation.VerifiedDemand.Signatures.Where(signature => signature.ExportAlias is not null))
 		{
@@ -273,30 +275,19 @@ internal sealed class VerifiedModuleBoundaries
 	/// Explicit native calls are authorized separately. This is not the
 	/// future versioned allocator hook ABI.
 	/// </summary>
-	private static ImmutableDictionary<string, AbiSignaturePlan> CaptureRuntime(PreparedExecutableCompilation preparation, MirScalarModulePlan plan)
+	private static ImmutableDictionary<string, AbiSignaturePlan> CaptureRuntime(PreparedExecutableCompilation preparation, MirScalarModulePlan plan,
+		ImmutableDictionary<string, AbiSignaturePlan> reservedRuntime)
 	{
 		var requiresAllocation = plan.Bodies.Any(body => body.Graph.CleanupActions.Any(action => action.IsStacked)
 			|| body.Graph.Blocks.Any(block => block.Instructions.Any(instruction => instruction is MirHeapReserve)));
 		if (!requiresAllocation)
 			return ImmutableDictionary<string, AbiSignaturePlan>.Empty.WithComparers(StringComparer.Ordinal);
 
-		// The existing physical allocator adapter transports i64 sizes.
-		// Do not authorize it on a narrower target by guessing a new ABI.
-		if (preparation.Target.PointerBytes != 8)
-			throw new InvalidOperationException("Verified allocation runtime transport currently requires a 64-bit target.");
+		// Both supported size widths have an exact native signature.
+		// The physical allocation adapter checks any required narrowing.
+		if (preparation.Target.PointerBytes is not (4 or 8))
+			throw new InvalidOperationException("Verified allocation runtime has no supported target size transport.");
 
-		var result = ImmutableDictionary.CreateBuilder<string, AbiSignaturePlan>(StringComparer.Ordinal);
-		Add("malloc", TypeSymbol.String, [TypeSymbol.ULong]);
-		Add("free", TypeSymbol.Void, [TypeSymbol.String]);
-		return result.ToImmutable();
-
-		void Add(string name, TypeSymbol returnType, TypeSymbol[] parameters)
-		{
-			if (!preparation.Context.AbiPlans.TryGetSignature(returnType, parameters, AbiSignatureKind.Native, null, false, out var abi)
-				|| !ReferenceEquals(abi.Target, preparation.Target))
-				throw new InvalidOperationException($"Runtime function '{name}' has no exact target ABI.");
-
-			result.Add(name, abi);
-		}
+		return reservedRuntime.RemoveRange(["puts", "exit", "memset"]);
 	}
 }

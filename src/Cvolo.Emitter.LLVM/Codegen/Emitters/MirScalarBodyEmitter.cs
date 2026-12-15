@@ -919,6 +919,35 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		}
 
 		/// <summary>
+		/// Realize the admitted allocator ABI without silently truncating
+		/// the byte count. Both heap reservations and generated cleanup
+		/// registrations use this physical adapter. The checked size
+		/// conversion is not a new source-level allocator or failure ABI.
+		/// </summary>
+		LLVMValueRef AllocateBacking(LLVMValueRef size, string name)
+		{
+			var sizeType = codegen.Types.Lower(codegen.FunctionParameterTypes["malloc"].Single());
+			if (sizeType == LLVMTypeRef.Int32)
+			{
+				var limit = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, uint.MaxValue);
+				var exceedsTarget = Builder.BuildICmp(LLVMIntPredicate.LLVMIntUGT, size, limit, "mir_allocation_size_overflow");
+				var trap = function.AppendBasicBlock("mir_allocation_size_trap");
+				var valid = function.AppendBasicBlock("mir_allocation_size_valid");
+				Builder.BuildCondBr(exceedsTarget, trap, valid);
+				Builder.PositionAtEnd(trap);
+				emitTrap();
+				Builder.PositionAtEnd(valid);
+				size = Builder.BuildTrunc(size, sizeType, "mir_allocation_size_native");
+			}
+			else if (sizeType != LLVMTypeRef.Int64)
+			{
+				throw new InvalidOperationException("MIR allocation has an unsupported physical size parameter.");
+			}
+
+			return Builder.BuildCall2(codegen.FunctionTypes["malloc"], codegen.Globals["malloc"], [size], name);
+		}
+
+		/// <summary>
 		/// Allocate exactly once at reservation. The backing slot remains
 		/// independent of the user-visible slice or object value.
 		/// </summary>
@@ -932,7 +961,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			if (reserve.Count is { } count)
 				size = Builder.BuildMul(size, Builder.BuildZExt(Value(count), LLVMTypeRef.Int64), "mir_allocation_size");
 
-			var address = Builder.BuildCall2(codegen.FunctionTypes["malloc"], codegen.Globals["malloc"], [size], "mir_heap_reserve");
+			var address = AllocateBacking(size, "mir_heap_reserve");
 			Builder.BuildStore(address, backing[reserve.Local]);
 			return address;
 		}
@@ -1134,8 +1163,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var recipe = graph.DropRecipes[type];
 			if (ArrayState(type) is { } array)
 			{
-				var destructor = graph.DropRecipes[array.Element].Single(step => step.Kind == MirDropStepKind.InvokeDestructor).Callable!;
-				DropArray(array, address, state, destructor);
+				DropArray(array, address, state);
 				return;
 			}
 
@@ -1206,11 +1234,6 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], [address], "");
 		}
 
-		void DropLeaf(LLVMValueRef address, LLVMValueRef state, TypeIdentity destructor)
-		{
-			GuardOwner(state, () => InvokeDestructor(destructor, address));
-		}
-
 		/// <summary>
 		/// Materialize only live elements of a partially available array.
 		/// Inactive transport bytes are neutral; their availability is
@@ -1256,9 +1279,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 		/// <summary>
 		/// Reverse logical slots with a bounded physical loop. Inactive
-		/// payload bytes are not read or passed to a destructor.
+		/// payload bytes are not read or passed to a destructor. A live
+		/// element uses its verified whole-owner recipe, including active
+		/// variant selection rather than an assumed single destructor.
 		/// </summary>
-		void DropArray(OwnershipArrayStatePlan array, LLVMValueRef address, LLVMValueRef state, TypeIdentity destructor)
+		void DropArray(OwnershipArrayStatePlan array, LLVMValueRef address, LLVMValueRef state)
 		{
 			var entry = Builder.InsertBlock;
 			var check = function.AppendBasicBlock("mir_drop_array_check");
@@ -1272,7 +1297,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.PositionAtEnd(body);
 			var index = Builder.BuildSub(remaining, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1));
 			var element = Builder.BuildGEP2(Lower(array.Type), address, [zero, index], "mir_drop_element");
-			DropLeaf(element, SlotState(array.Type, state, index), destructor);
+			GuardOwner(SlotState(array.Type, state, index), () => DropWhole(array.Element, element));
 			var repeat = Builder.InsertBlock;
 			Builder.BuildBr(check);
 			remaining.AddIncoming([index], [repeat], 1);
@@ -1318,7 +1343,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var head = stackHeads[actionOwners[register.Action]];
 			var previous = Builder.BuildLoad2(pointer, head);
 			var size = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, AllocationSize(type));
-			var node = Builder.BuildCall2(codegen.FunctionTypes["malloc"], codegen.Globals["malloc"], [size], "mir_defer_push");
+			var node = AllocateBacking(size, "mir_defer_push");
 			Builder.BuildStore(previous, NodeField(type, node, 0));
 			Builder.BuildStore(ActionTag(register.Action), NodeField(type, node, 1));
 			var ordinal = 2u;

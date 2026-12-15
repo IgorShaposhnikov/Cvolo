@@ -1,6 +1,6 @@
 /// <summary>
-/// Feature: A static aggregate without a represented body storage
-/// shape cannot yet obtain whole-module physical admission.
+/// Feature: Static aggregate definitions use their own bound formation
+/// and physical storage contracts without a corresponding body shape.
 /// </summary>
 struct Pair
 {
@@ -8,7 +8,15 @@ struct Pair
 	int Y;
 }
 
+struct Envelope
+{
+	Pair Inner;
+	int Tag;
+}
+
 global Pair Unused = Pair { X: 1, Y: 2 };
+global Envelope Nested = Envelope { Inner: Pair { X: 3, Y: 4 }, Tag: 5 };
+global Envelope[2] Repeated = default(Envelope[2]);
 
 int main()
 {

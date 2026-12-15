@@ -26,6 +26,7 @@ internal sealed class PreparedPhysicalContracts
 	{
 		Target = context.Target;
 		var callablePlans = (callableAbi ?? []).ToArray();
+		ReservedRuntimeAbi = CaptureReservedRuntime(context);
 		var types = context.CapturePreparedPhysicalTypes();
 		Structures = CaptureStructures(context);
 		Unions = CaptureUnions(context);
@@ -46,7 +47,7 @@ internal sealed class PreparedPhysicalContracts
 
 		// Runtime signatures use these canonical storage types even
 		// in modules with no corresponding source-level call.
-		foreach (var type in new[] { TypeSymbol.String, TypeSymbol.Int, TypeSymbol.ULong })
+		foreach (var type in new[] { TypeSymbol.String, TypeSymbol.Int, TypeSymbol.UInt, TypeSymbol.ULong })
 		{
 			AddStorageClosure(type, declarationDemand);
 		}
@@ -136,6 +137,18 @@ internal sealed class PreparedPhysicalContracts
 		{
 			AddStorageClosure(global.Type, demand);
 		}
+
+		// Shape and operation identities can introduce storage that never
+		// appears in a declaration signature. Close those roots over their
+		// embedded storage too; an opaque pointer does not embed its referent.
+		var storageClosure = new HashSet<TypeIdentity>();
+		foreach (var identity in demand)
+		{
+			if (FindType(types, identity) is { } type)
+				AddStorageClosure(type, storageClosure);
+		}
+
+		demand.UnionWith(storageClosure);
 		demand.Remove(TypeSymbol.Void.Identity);
 		Storage = demand.ToImmutableDictionary(identity => identity,
 			identity => CaptureStorage(context, identity, FindType(types, identity)));
@@ -159,11 +172,19 @@ internal sealed class PreparedPhysicalContracts
 			.Concat(GeneratedAbi.Values.OfType<AbiSignaturePlan>())
 			.Concat(SafeDelegateAbi.Values.OfType<AbiSignaturePlan>())
 			.Concat(ConstructorAbi.Values.OfType<AbiSignaturePlan>())
+			.Concat(ReservedRuntimeAbi.Values.OfType<AbiSignaturePlan>())
 			.ToLookup(plan => (plan.Return.SemanticType.Identity, plan.Kind));
 	}
 
 	internal TargetContext Target { get; }
 	internal TypeIdentity? Formatter { get; }
+
+	/// <summary>
+	/// Frozen native contracts for compiler-reserved names. Reservation
+	/// does not imply emission; demand is selected by module verification.
+	/// </summary>
+	internal ImmutableDictionary<string, AbiSignaturePlan?> ReservedRuntimeAbi { get; }
+	internal bool HasUnavailableRuntimeContracts => ReservedRuntimeAbi.Values.Any(plan => plan is null);
 	internal ImmutableArray<StructTypeSymbol> Structures { get; }
 	internal ImmutableArray<UnionTypeSymbol> Unions { get; }
 	internal ImmutableDictionary<TypeIdentity, PreparedStorageReceipt> DeclarationStorage { get; }
@@ -173,9 +194,17 @@ internal sealed class PreparedPhysicalContracts
 	/// Declaration-only aggregates still need concrete transport even
 	/// when no executable graph mentions them.
 	/// </summary>
-	internal bool HasUnavailableDeclarationContracts => DeclarationStorage.Values.Any(receipt => receipt.Layout is null
-		|| receipt.Symbol is StructTypeSymbol && receipt.Structure is null
-		|| receipt.Symbol is UnionTypeSymbol && receipt.Union is null);
+	internal bool HasUnavailableDeclarationContracts => DeclarationStorage.Values.Any(IsUnavailableStorage);
+
+	/// <summary>
+	/// A concrete size alone cannot authorize aggregate realization.
+	/// Both declaration and executable storage require their full plan.
+	/// </summary>
+	private static bool IsUnavailableStorage(PreparedStorageReceipt receipt)
+	{
+		return receipt.Layout is null || receipt.Symbol is StructTypeSymbol && receipt.Structure is null
+			|| receipt.Symbol is UnionTypeSymbol && receipt.Union is null;
+	}
 
 	internal bool TryGetStorage(TypeIdentity identity, out PreparedStorageReceipt receipt)
 	{
@@ -339,7 +368,7 @@ internal sealed class PreparedPhysicalContracts
 	/// Absence is not concrete layout or ABI evidence. This inventory
 	/// is deliberately separate from structural graph coverage.
 	/// </summary>
-	internal bool HasUnavailableContracts => Storage.Values.Any(receipt => receipt.Layout is null)
+	internal bool HasUnavailableContracts => Storage.Values.Any(IsUnavailableStorage)
 		|| SafeDelegateAbi.Values.Any(plan => plan is null) || ConstructorAbi.Values.Any(plan => plan is null) || GeneratedAbi.Values.Any(plan => plan is null) || NativeAbi.Values.Any(plan => plan is null);
 
 	/// <summary>
@@ -363,6 +392,14 @@ internal sealed class PreparedPhysicalContracts
 
 			if (type is not null && (receipt.Query != context.LayoutService.CaptureStorageQuery(type)
 				|| !TypeRevisions[identity].Matches(type)))
+				return false;
+		}
+
+		var runtime = CaptureReservedRuntime(context);
+		foreach (var (name, expected) in ReservedRuntimeAbi)
+		{
+			var current = runtime[name];
+			if (expected is null ? current is not null : current is null || !expected.IsCompatibleWith(current))
 				return false;
 		}
 
@@ -426,6 +463,40 @@ internal sealed class PreparedPhysicalContracts
 
 			if (abi is not null)
 				yield return abi;
+		}
+	}
+
+	/// <summary>
+	/// Capture the current reserved runtime transport alongside the other
+	/// physical receipts. Unavailable signatures remain explicit gaps;
+	/// transitional preparation does not acquire a new runtime policy.
+	/// </summary>
+	private static ImmutableDictionary<string, AbiSignaturePlan?> CaptureReservedRuntime(BindingContext context)
+	{
+		var size = context.Target.PointerBytes == 8 ? TypeSymbol.ULong : TypeSymbol.UInt;
+		var result = ImmutableDictionary.CreateBuilder<string, AbiSignaturePlan?>(StringComparer.Ordinal);
+		Add("malloc", TypeSymbol.String, [size]);
+		Add("free", TypeSymbol.Void, [TypeSymbol.String]);
+		Add("puts", TypeSymbol.Int, [TypeSymbol.String]);
+		Add("exit", TypeSymbol.Void, [TypeSymbol.Int]);
+		Add("memset", TypeSymbol.String, [TypeSymbol.String, TypeSymbol.Int, size]);
+		return result.ToImmutable();
+
+		void Add(string name, TypeSymbol returnType, TypeSymbol[] parameters)
+		{
+			AbiSignaturePlan? plan = null;
+			try
+			{
+				if (context.AbiPlans.TryGetSignature(returnType, parameters, AbiSignatureKind.Native, null, false, out var abi)
+					&& ReferenceEquals(abi.Target, context.Target))
+					plan = abi;
+			}
+			catch (LayoutPlanConflictException)
+			{
+				// Do not substitute a different physical signature.
+			}
+
+			result.Add(name, plan);
 		}
 	}
 

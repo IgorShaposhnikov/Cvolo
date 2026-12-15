@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -68,6 +70,57 @@ public sealed class PreparedGlobalStorage
 	internal HirGlobalInitializer? BoundInitializer => _boundInitializer;
 
 	/// <summary>
+	/// Admit a static definition independently of function-local HIR
+	/// storage shapes. The bound formation remains the value authority;
+	/// only finite detached storage with exact physical receipts is
+	/// supported here. No reference or resource proof is synthesized.
+	/// </summary>
+	internal bool SupportsDetachedStaticDefinition(PreparedPhysicalContracts physical)
+	{
+		if (!DefinesStorage || IsForeign || BoundInitializer is not { } initializer
+			|| initializer.Storage != Storage || !initializer.MatchesStorage(Type, physical.Target.PointerBytes * 8)
+			|| initializer.Callable is not null)
+			return false;
+
+		var active = new HashSet<TypeIdentity>();
+		var verified = new HashSet<TypeIdentity>();
+		return Visit(Type);
+
+		bool Visit(TypeSymbol type)
+		{
+			if (type.Identity.IsDependent || !physical.TryGetStorage(type.Identity, out var receipt)
+				|| !ReferenceEquals(receipt.Symbol, type) || receipt.Layout is not { } layout)
+				return false;
+
+			if (verified.Contains(type.Identity))
+				return true;
+
+			if (!active.Add(type.Identity))
+				return false;
+
+			var valid = ScalarPrimitiveFacts.IsScalar(type.Identity) || (type switch
+			{
+				EnumTypeSymbol enumeration => Visit(enumeration.StorageType),
+				ArrayTypeSymbol { Size: > 0 } array => Visit(array.ElementType),
+				StructTypeSymbol { IsLayoutComplete: true, HasDestructor: false, IsCanonicalFormatter: false } structure
+					=> physical.TryGetStructFields(structure, out var fields)
+						&& receipt.Structure is { } plan && plan.Size == layout.Size && plan.Alignment == layout.Alignment
+						&& plan.Fields.Count == fields.Length && fields.All(field => Visit(field.Type)),
+				UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: false, IsUnsafe: false, IsLayoutComplete: true } union
+					=> receipt.Union is { Representation: UnionRepresentation.Tagged } && union.NoneVariant is not null
+						&& union.Fields.All(field => field.IsVoidVariant || Visit(field.Type)),
+				_ => false
+			});
+
+			active.Remove(type.Identity);
+			if (valid)
+				verified.Add(type.Identity);
+
+			return valid;
+		}
+	}
+
+	/// <summary>
 	/// The foreign declaration is an interface, not a local definition.
 	/// The physical consumer supports native object representations that
 	/// agree with ordinary MIR storage. A top-level foreign boolean uses
@@ -107,6 +160,38 @@ public sealed class PreparedGlobalStorage
 				=> union.Fields.All(field => !field.IsVoidVariant && SupportsNativeObject(field.Type)),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// A native object declaration has its own physical root even when
+	/// no executable body references it. Require the existing native
+	/// interface predicate and every embedded storage receipt. This does
+	/// not extend the set of permitted operations on foreign places.
+	/// </summary>
+	internal bool SupportsIndependentForeignDeclaration(PreparedPhysicalContracts physical)
+	{
+		if (!SupportsForeignTransport)
+			return false;
+
+		foreach (var identity in ForeignObjectTypes())
+		{
+			if (!physical.TryGetStorage(identity, out var receipt) || receipt.Symbol is not { } symbol
+				|| !symbol.Identity.Equals(identity) || receipt.Layout is not { } layout)
+				return false;
+
+			if (identity.Equals(Type.Identity) && !ReferenceEquals(symbol, Type))
+				return false;
+
+			if (symbol is StructTypeSymbol structure && (!physical.TryGetStructFields(structure, out var fields)
+				|| receipt.Structure is not { } plan || plan.Fields.Count != fields.Length
+				|| plan.Size != layout.Size || plan.Alignment != layout.Alignment))
+				return false;
+
+			if (symbol is UnionTypeSymbol && receipt.Union is not { Representation: UnionRepresentation.Raw })
+				return false;
+		}
+
+		return true;
 	}
 
 	/// <summary>

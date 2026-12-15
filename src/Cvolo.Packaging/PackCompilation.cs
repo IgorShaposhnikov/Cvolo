@@ -347,7 +347,8 @@ internal static class PackCompilation
 
 		// Capture callable defaults before AST-cloning lowering passes replace declaration nodes;
 		// the bound symbols are keyed by these post-rewrite, pre-foreach declarations.
-		var callableDefaults = ComputeCallableDefaults(binder.Context, asts.Where(projectUnits.Contains));
+		var defaultRequests = CaptureCallableDefaultRequests(binder.Context, asts.Where(projectUnits.Contains));
+		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = requireVerifiedModule ? null : ComputeCallableDefaults(defaultRequests);
 
 		// Capture ownership while symbol DeclaringUnit still points at the post-rewrite,
 		// pre-foreach units in projectUnits. The foreach lowering below replaces AST
@@ -365,7 +366,9 @@ internal static class PackCompilation
 				string.Join(Environment.NewLine, FormatDiagnostics(binder.Diagnostics.Diagnostics)));
 		}
 
-		var abiContracts = ComputeAbiContracts(binder.Context, asts.Where(projectUnits.Contains));
+		var publicCallables = CapturePublicCallableRequests(binder.Context, asts.Where(projectUnits.Contains));
+		var abiContracts = requireVerifiedModule ? null : ComputeAbiContracts(binder.Context, publicCallables);
+		var typeRequests = requireVerifiedModule ? PackageTypePublicationRequests.Capture(binder.Context, asts.Where(projectUnits.Contains)) : null;
 
 		// 5. Shared post-binding executable expansion preserves export membership.
 		asts = binder.LowerExecutableSources(asts, projectUnits);
@@ -397,11 +400,17 @@ internal static class PackCompilation
 		// is selected, using the same managed preparation as CLI/check.
 		PreparedExecutableCompilation executable;
 		VerifiedModule? verified = null;
+		VerifiedPackagePublication? publication = null;
 		try
 		{
 			executable = binder.PrepareEmission(asts, packageGlobalDefinitions);
 			if (requireVerifiedModule)
+			{
 				verified = executable.GetVerifiedModule();
+				publication = VerifiedPackagePublication.Capture(verified, publicCallables, defaultRequests, typeRequests!);
+				abiContracts = publication.AbiContracts;
+				callableDefaults = publication.CallableDefaults;
+			}
 		}
 		catch (InvalidOperationException ex)
 		{
@@ -424,15 +433,22 @@ internal static class PackCompilation
 		var emitContext = binder.Context.FileContexts.TryGetValue(packagedProjectUnits[0], out var projectContext)
 			? projectContext
 			: firstContext!;
+		// Capture archive metadata from the admitted revision before
+		// starting physical emission. A missing strict receipt is a
+		// preparation failure, never a request for legacy layout inference.
+		IReadOnlyDictionary<string, PackageApiDefaultability> certificates = publication is null
+			? ComputeDefaultabilityCertificates(binder.Context, packagedProjectUnits) : publication.DefaultabilityCertificates;
+		IReadOnlyDictionary<string, StructLayoutPlan> structLayouts = publication is null
+			? ComputeStructLayouts(binder.Context, packagedProjectUnits) : publication.StructLayouts;
+		verified?.ValidateForLink();
+
 		var ir = verified is null ? emitter.Emit(executable, emitContext) : emitter.Emit(verified, emitContext);
+		verified?.ValidateForLink();
 
 		// 8. Materialize the scratch workspace.
 		var workspace = Directory.CreateTempSubdirectory("cvolopack-").FullName;
 		var llPath = Path.Combine(workspace, "module.ll");
 		File.WriteAllText(llPath, ir, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
-		var certificates = ComputeDefaultabilityCertificates(binder.Context, packagedProjectUnits);
-		var structLayouts = ComputeStructLayouts(binder.Context, packagedProjectUnits);
 
 		return new PackCompileResult(
 			ir,
@@ -443,8 +459,8 @@ internal static class PackCompilation
 			certificates,
 			structLayouts,
 			callableDefaults,
-			binder.Context.NativeTargetDisplay,
-			binder.Context.NativePointerBytes,
+			verified?.Target.Triple ?? binder.Context.NativeTargetDisplay,
+			verified?.Target.PointerBytes ?? binder.Context.NativePointerBytes,
 			abiContracts,
 			verified?.DeferredSdkContracts,
 			verified is null ? null : verified.PackageDependencies,
@@ -452,14 +468,14 @@ internal static class PackCompilation
 	}
 
 	/// <summary>
-	/// Captures the concrete public callable transport before declaration nodes are cloned.
-	/// Source-backed generic declarations do not have a single executable signature.
+	/// Captures public callable keys and exact bound declarations before
+	/// source expansion. Source-backed generics have no single ABI slice.
 	/// </summary>
-	private static IReadOnlyDictionary<string, string> ComputeAbiContracts(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
+	private static IReadOnlyDictionary<string, FunctionSymbol> CapturePublicCallableRequests(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
 	{
 		var units = projectUnits.ToArray();
 		var sourceBackedContractNames = PackageTemplateSource.CollectPublicContractNames(units);
-		var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
+		var result = new SortedDictionary<string, FunctionSymbol>(StringComparer.Ordinal);
 		foreach (var unit in units)
 		{
 			var ns = unit.NamespaceDeclaration;
@@ -474,14 +490,7 @@ internal static class PackCompilation
 				if (!context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol))
 					throw new PackageException("ANALYSIS", $"Missing bound public callable '{key}'.");
 
-				var kind = symbol.IsNativeAbi || symbol.IsExported ? AbiSignatureKind.Native : AbiSignatureKind.Internal;
-				if (!context.AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(), kind, symbol.CallingConvention, symbol.IsVariadic, out var plan)
-					|| !plan.TryGetExternalContract(out var contract))
-				{
-					throw new PackageException("ANALYSIS", $"Public callable '{key}' has no serializable ABI contract.");
-				}
-
-				if (!result.TryAdd(key, contract))
+				if (!result.TryAdd(key, symbol))
 					throw new PackageException("ANALYSIS", $"Duplicate public ABI contract for '{key}'.");
 			}
 		}
@@ -490,15 +499,34 @@ internal static class PackCompilation
 	}
 
 	/// <summary>
-	/// Captures canonical bound default arguments from the declaration-bound function symbols. Only
-	/// the serialized value and its public type spelling are exported; producer-local expression
-	/// trees and private declaration-scope symbols never cross the package boundary.
+	/// Transitional coherent source route. The strict producer instead
+	/// consumes the admitted publication product as a single inventory.
 	/// </summary>
-	private static Dictionary<string, BoundDefaultArgument> ComputeCallableDefaults(
-		BindingContext context,
-		IEnumerable<CompilationUnitSyntax> projectUnits)
+	private static IReadOnlyDictionary<string, string> ComputeAbiContracts(BindingContext context, IReadOnlyDictionary<string, FunctionSymbol> requests)
 	{
-		var result = new Dictionary<string, BoundDefaultArgument>(StringComparer.Ordinal);
+		var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
+		foreach (var (key, symbol) in requests)
+		{
+			var kind = symbol.IsNativeAbi || symbol.IsExported ? AbiSignatureKind.Native : AbiSignatureKind.Internal;
+			if (!context.AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(), kind, symbol.CallingConvention, symbol.IsVariadic, out var plan)
+				|| !plan.TryGetExternalContract(out var contract))
+				throw new PackageException("ANALYSIS", $"Public callable '{key}' has no serializable ABI contract.");
+
+			result.Add(key, contract);
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// Capture the declaration and ordinary parameter index before AST
+	/// expansion. Public spelling is a serialization key, not an
+	/// alternative lookup for the selected callable.
+	/// </summary>
+	private static Dictionary<string, (FunctionSymbol Declaration, int Index)> CaptureCallableDefaultRequests(
+		BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
+	{
+		var result = new Dictionary<string, (FunctionSymbol Declaration, int Index)>(StringComparer.Ordinal);
 		foreach (var unit in projectUnits)
 		{
 			var ns = unit.NamespaceDeclaration;
@@ -511,17 +539,32 @@ internal static class PackCompilation
 				var parameterTypes = function.Parameters.Select(parameter => parameter.Type).ToArray();
 				for (var index = 0; index < function.Parameters.Count; index++)
 				{
-					var defaultArgument = symbol.Parameters
-						.Skip(symbol.DeclaredParameterStart + index)
-						.Select(parameter => parameter.DefaultArgument)
-						.FirstOrDefault();
-					if (defaultArgument is null)
+					var slot = symbol.DeclaredParameterStart + index;
+					if (slot >= symbol.Parameters.Count || symbol.Parameters[slot].DefaultArgument is null)
 						continue;
 
 					var key = PackageApiMetadata.DefaultArgumentKey(ns?.Name, function.Name, parameterTypes, index);
-					result[key] = defaultArgument;
+					result[key] = (symbol, index);
 				}
 			}
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// Legacy source producer reads the already bound ordinary default.
+	/// Verified publication uses the independently captured receipt.
+	/// </summary>
+	private static Dictionary<string, BoundDefaultArgument> ComputeCallableDefaults(
+		IReadOnlyDictionary<string, (FunctionSymbol Declaration, int Index)> requests)
+	{
+		var result = new Dictionary<string, BoundDefaultArgument>(StringComparer.Ordinal);
+		foreach (var (key, request) in requests)
+		{
+			var argument = request.Declaration.Parameters[request.Declaration.DeclaredParameterStart + request.Index].DefaultArgument;
+			if (argument is not null)
+				result.Add(key, argument);
 		}
 
 		return result;
@@ -546,9 +589,7 @@ internal static class PackCompilation
 
 				var mangled = context.GetMangledName(decl.Name, ns?.Name);
 				if (context.StructTypes.TryGetValue(mangled, out var symbol))
-				{
 					result[mangled] = context.LayoutService.GetStructPlan(symbol);
-				}
 			}
 		}
 
@@ -563,7 +604,6 @@ internal static class PackCompilation
 	private static Dictionary<string, PackageApiDefaultability> ComputeDefaultabilityCertificates(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
 	{
 		var result = new Dictionary<string, PackageApiDefaultability>(StringComparer.Ordinal);
-		var analyzer = new DefaultabilityAnalyzer();
 		foreach (var unit in projectUnits)
 		{
 			var ns = unit.NamespaceDeclaration;
@@ -576,7 +616,7 @@ internal static class PackCompilation
 				var mangled = context.GetMangledName(decl.Name, ns?.Name);
 				if (context.StructTypes.TryGetValue(mangled, out var symbol))
 				{
-					result[mangled] = BuildCertificate(analyzer, symbol);
+					result[mangled] = BuildCertificate(context, symbol);
 				}
 			}
 
@@ -588,7 +628,7 @@ internal static class PackCompilation
 				var mangled = context.GetMangledName(decl.Name, ns?.Name);
 				if (context.UnionTypes.TryGetValue(mangled, out var symbol))
 				{
-					result[mangled] = BuildCertificate(analyzer, symbol);
+					result[mangled] = BuildCertificate(context, symbol);
 				}
 			}
 		}
@@ -596,22 +636,10 @@ internal static class PackCompilation
 		return result;
 	}
 
-	private static PackageApiDefaultability BuildCertificate(DefaultabilityAnalyzer analyzer, TypeSymbol symbol)
+	private static PackageApiDefaultability BuildCertificate(BindingContext context, TypeSymbol symbol)
 	{
-		var plan = analyzer.GetDefaultPlan(symbol, GeneralFormationContext.Instance, SafetyTier.Safe, isImportedType: null);
-
-		var state = plan.State switch
-		{
-			DefaultabilityState.Eligible => PackageApiDefaultability.Eligible,
-			DefaultabilityState.Ineligible => PackageApiDefaultability.Ineligible,
-			_ => PackageApiDefaultability.Unverified
-		};
-
-		return new PackageApiDefaultability
-		{
-			State = state,
-			Reason = plan.Reason
-		};
+		var plan = context.Defaultability.GetDefaultPlan(symbol, GeneralFormationContext.Instance, SafetyTier.Safe, isImportedType: null);
+		return VerifiedPackagePublication.CreateCertificate(plan.State, plan.Reason);
 	}
 
 	private static string? FindStdlibRoot(string projectDirectory)

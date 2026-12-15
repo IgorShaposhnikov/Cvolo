@@ -661,7 +661,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Uses the identifier bindings recorded while checking the selected
 	/// lambda. The closure body is frozen independently of the parent body.
-	/// The admitted capture domain is scalar values and read-only borrows.
+	/// The admitted capture domain is detached Copy values and read-only
+	/// borrows of those values, without independent resource obligations.
 	/// </summary>
 	private HirLambda? BindLambda(LambdaExpressionSyntax lambda, TypeIdentity type)
 	{
@@ -674,7 +675,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var captures = ImmutableArray.CreateBuilder<HirOperationId>();
 		foreach (var capture in binding.CaptureSources)
 		{
-			if (!IsScalar(capture.Type) || FindLocal(capture.Origin.Name) is not { } local
+			if (!CaptureLambdaValue(capture.Type) || FindLocal(capture.Origin.Name) is not { } local
 				|| !local.Type.Equals(capture.Type.Identity))
 				return null;
 
@@ -701,6 +702,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return Add(new HirLambda(NextId(), Origin(lambda), type, publication.Body, captures.ToImmutable()));
 	}
 
+	/// <summary>
+	/// Captures the exact finite value shape for both sides of a closure
+	/// environment. References inside a copied value and owned payloads
+	/// need a different provenance or cleanup contract.
+	/// </summary>
+	private bool CaptureLambdaValue(TypeSymbol type)
+	{
+		return CaptureOptionPayload(type) && HirCopyableCallValue.SupportsDetachedStorage(type.Identity, _shapes);
+	}
+
 	private Publication? BuildLambdaBody(LambdaExpressionSyntax lambda, LambdaBindingInfo binding)
 	{
 		if (lambda.Parameters.Count != binding.ParameterTypes.Count || !IsReturnStorage(binding.ReturnType))
@@ -721,7 +732,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var slots = ImmutableArray.CreateBuilder<HirCaptureSlot>();
 		foreach (var capture in binding.CaptureSources)
 		{
-			if (!IsScalar(capture.Type) || !AddLocal(capture.Origin.Name, capture.Type, capture.Origin, true, false, out var local))
+			if (!CaptureLambdaValue(capture.Type) || !AddLocal(capture.Origin.Name, capture.Type, capture.Origin, true, false, out var local))
 				return null;
 
 			slots.Add(new HirCaptureSlot(local.Id, local.Type, binding.CaptureMode));
@@ -918,7 +929,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			{
 				if (field.IsCycleCut || !(nativeFields ? CaptureNativeObjectStorage(field.Type)
 					: CaptureRawPointer(field.Type) || CaptureOptionPayload(field.Type)
-						|| (_directHeapReturns is not null || inferBackingTransfers)
+						|| (ownershipReady || _directHeapReturns is not null || inferBackingTransfers)
 							&& field.Type is PointerTypeSymbol { IsMutable: false } && CaptureReference(field.Type)))
 					return false;
 

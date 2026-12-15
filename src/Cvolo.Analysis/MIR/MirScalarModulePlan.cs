@@ -115,7 +115,8 @@ internal sealed class MirScalarModulePlan
 			var captured = new HashSet<TypeIdentity>();
 			if (graph.DestructorOwner is { } destructorOwner && !IsSupportedOwner(graph, destructorOwner)
 				|| !SupportsForeignBooleanUses(graph)
-				|| graph.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type))
+				|| graph.CaptureSlots.Any(slot => !HirCopyableCallValue.SupportsDetachedStorage(slot.Type, graph.StorageShapes)
+					|| !CaptureType(graph, slot.Type, captured))
 				|| graph.GlobalStorage.Values.Any(global => global.IsForeign && !compilation.VerifiedDemand.Globals.Any(declaration => declaration.SupportsForeignTransport && declaration.Storage == global)
 					|| !SupportsStaticType(graph, global.Type) && !(global.IsForeign && nativeObjectTypes.Contains(global.Type))
 					|| !CaptureType(graph, global.Type, captured))
@@ -197,7 +198,19 @@ internal sealed class MirScalarModulePlan
 			var graph = compilation.Dependencies.Nodes.Select(node => node.Graph)
 				.FirstOrDefault(candidate => SupportsStaticType(candidate, identity)
 					|| global.IsForeign && nativeObjectTypes.Contains(identity) && candidate.StorageShapes.ContainsKey(identity));
-			if (graph is null || !CaptureType(graph, identity, new HashSet<TypeIdentity>()))
+			if (graph is not null)
+			{
+				if (!CaptureType(graph, identity, new HashSet<TypeIdentity>()))
+					throw new InvalidOperationException("Aggregate global disagrees with its represented concrete storage shape.");
+
+				continue;
+			}
+
+			// Static formation is a distinct semantic root. An unused
+			// definition must not require an unrelated executable body to
+			// manufacture its storage contract.
+			if (!global.SupportsDetachedStaticDefinition(compilation.PhysicalContracts)
+				&& !global.SupportsIndependentForeignDeclaration(compilation.PhysicalContracts))
 				throw new InvalidOperationException("Aggregate global has no admitted concrete storage shape.");
 		}
 
@@ -298,7 +311,9 @@ internal sealed class MirScalarModulePlan
 				var optionalDelegate = shapeContract is HirOptionShape { IsNpo: false } optional
 					&& graph.StorageShapes.GetValueOrDefault(optional.Payload) is HirDelegateShape { NativeAbi: null };
 				if (!optionalDelegate && !typeDescriptor && !nativeObjectTypes.Contains(identity) && shapeContract is not (HirFormatterShape or HirReferenceShape or HirSliceShape or HirRawPointerShape or HirRawUnionShape or HirDelegateShape or HirOptionShape { IsNpo: true })
-					&& !HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes) && !IsSupportedOwner(graph, identity))
+					&& !HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes)
+					&& !HirCopyableCallValue.SupportsReadonlyDescriptor(identity, graph.StorageShapes)
+					&& !IsSupportedOwner(graph, identity))
 					return false;
 
 				switch (shapeContract)
@@ -613,13 +628,49 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
-	/// Leaf resource arrays retain the direct, separate ABI state domain.
-	/// Nested owning array transport is not enabled by composite cleanup.
+	/// A leaf owner has a single lifetime obligation, even when its
+	/// detached payload contains aggregates. Independent child ownership
+	/// or reference provenance still requires another state contract.
 	/// </summary>
 	private static bool IsLeafOwner(MirBody graph, TypeIdentity type)
 	{
 		return graph.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } structure
-			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+			&& structure.Fields.All(field => HirCopyableCallValue.SupportsDetachedStorage(field.Type, graph.StorageShapes))
+			&& graph.DropRecipes.TryGetValue(type, out var recipe)
+			&& recipe.Count(step => step.Kind == MirDropStepKind.InvokeDestructor) == 1
+			&& recipe.All(step => step.Kind is not (MirDropStepKind.SelectField or MirDropStepKind.SelectActiveVariant or MirDropStepKind.RequiresChildAuthority));
+	}
+
+	/// <summary>
+	/// Direct array slots carry one availability bit for a whole element.
+	/// Tagged elements may select different complete payloads without
+	/// introducing independent field state into the array transport.
+	/// Other nested owning aggregates retain their separate admission gate.
+	/// </summary>
+	private static bool IsWholeArrayElement(MirBody graph, TypeIdentity type)
+	{
+		if (IsLeafOwner(graph, type))
+			return true;
+
+		if (!MirTypeContracts.IsOwned(type, graph.StorageShapes)
+			|| !graph.DropRecipes.TryGetValue(type, out var recipe)
+			|| recipe.Any(step => step.Kind is MirDropStepKind.RequiresChildAuthority or MirDropStepKind.ReverseArraySlots))
+			return false;
+
+		return graph.StorageShapes.GetValueOrDefault(type) switch
+		{
+			HirOptionShape { IsNpo: false } option => SupportsPayload(option.Payload),
+			HirResultShape result => SupportsPayload(result.Ok.Payload) && SupportsPayload(result.Err.Payload),
+			HirUnionShape union => union.Variants.All(variant => SupportsPayload(variant.Type)),
+			_ => false
+		};
+
+		bool SupportsPayload(TypeIdentity payload)
+		{
+			return payload.Equals(TypeSymbol.Void.Identity)
+				|| HirCopyableCallValue.SupportsDetachedStorage(payload, graph.StorageShapes)
+				|| IsWholeArrayElement(graph, payload);
+		}
 	}
 
 	private static bool IsSupportedOwner(MirBody graph, TypeIdentity type)
@@ -629,7 +680,7 @@ internal sealed class MirScalarModulePlan
 
 		return graph.StorageShapes.GetValueOrDefault(type) switch
 		{
-			HirArrayShape array => array.Extent > 0 && IsLeafOwner(graph, array.Element),
+			HirArrayShape array => array.Extent > 0 && IsWholeArrayElement(graph, array.Element),
 			HirStructShape structure => structure.Fields.All(field => SupportsCompletePayload(field.Type))
 				&& (structure.Destructor is null || HasChildAuthority(type)),
 			HirOptionShape { IsNpo: false } option => SupportsCompletePayload(option.Payload),
@@ -666,7 +717,7 @@ internal sealed class MirScalarModulePlan
 				&& graph.Blocks[field.Receiver.Block.Ordinal].Instructions[field.Receiver.Ordinal] is MirPlaceInstruction receiver
 				&& graph.StorageShapes.GetValueOrDefault(receiver.Type) is HirStructShape { Destructor: null }
 				&& SupportsOwnerPlace(graph, field.Receiver),
-			MirIndexAddress index => IsLeafOwner(graph, index.Type)
+			MirIndexAddress index => IsWholeArrayElement(graph, index.Type)
 				&& graph.Blocks[index.Receiver.Block.Ordinal].Instructions[index.Receiver.Ordinal] is MirLocalAddress,
 			_ => false
 		};
