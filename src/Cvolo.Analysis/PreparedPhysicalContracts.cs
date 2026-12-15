@@ -236,6 +236,17 @@ internal sealed class PreparedPhysicalContracts
 	internal bool HasUnavailableDeclarationContracts => DeclarationStorage.Values.Any(IsUnavailableStorage);
 
 	/// <summary>
+	/// Identifies missing concrete storage and ABI families without
+	/// manufacturing a contract for a dependent or unavailable type.
+	/// </summary>
+	internal string DescribeUnavailableContracts()
+	{
+		var storage = Storage.Values.Concat(DeclarationStorage.Values).Where(IsUnavailableStorage)
+			.Select(receipt => receipt.Symbol?.Name ?? receipt.Identity.ToString()).Distinct();
+		return $"storage: {string.Join(", ", storage)}; delegate={SafeDelegateAbi.Values.Count(plan => plan is null)}, constructor={ConstructorAbi.Values.Count(plan => plan is null)}, generated={GeneratedAbi.Values.Count(plan => plan is null)}, native={NativeAbi.Values.Count(plan => plan is null)}";
+	}
+
+	/// <summary>
 	/// A concrete size alone cannot authorize aggregate realization.
 	/// Both declaration and executable storage require their full plan.
 	/// </summary>
@@ -694,9 +705,26 @@ public sealed partial class BindingContext
 			TypeSymbol.Short, TypeSymbol.UShort, TypeSymbol.Byte, TypeSymbol.SByte, TypeSymbol.NInt,
 			TypeSymbol.NUInt, TypeSymbol.Float, TypeSymbol.Double, TypeSymbol.Bool, TypeSymbol.String, TypeSymbol.Char
 		];
-		return primitives.Concat(StructTypes.Values).Concat(UnionTypes.Values).Concat(EnumTypes.Values)
+		var callableTypes = DeclaredFunctionSymbols.Values.Concat(MonomorphizedFunctions.Values)
+			.Concat(ResolvedCalls.Values).Concat(Destructors.Values)
+			.SelectMany(symbol => symbol.Parameters.Select(parameter => parameter.Type).Prepend(symbol.ReturnType));
+		var roots = primitives.Concat(StructTypes.Values).Concat(UnionTypes.Values).Concat(EnumTypes.Values)
 			.Concat(DelegateTypes.Values).Concat(_constructedTypes.Values).Concat(_compoundSymbols.Values)
 			.Concat(GlobalVariables.Select(entry => entry.Symbol.Type)).Concat(VariableSymbols.Values.Select(symbol => symbol.Type))
-			.Distinct<TypeSymbol>(ReferenceEqualityComparer.Instance).ToLookup(type => type.Identity);
+			.Concat(callableTypes);
+		var visited = new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance);
+		var pending = new Stack<TypeSymbol>(roots);
+		while (pending.TryPop(out var type))
+		{
+			if (!visited.Add(type) || type.Identity.IsDependent)
+				continue;
+
+			foreach (var related in PreparedPhysicalTypeRevision.Capture(type).RelatedTypes)
+			{
+				pending.Push(related);
+			}
+		}
+
+		return visited.ToLookup(type => type.Identity);
 	}
 }

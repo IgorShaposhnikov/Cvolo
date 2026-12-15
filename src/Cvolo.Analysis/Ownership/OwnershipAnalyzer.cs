@@ -529,18 +529,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	private void RequireConstantIndexUnaffectedByDynamicMove(ExpressionSyntax target, SymbolTable scope)
 	{
 		if (target is not IndexExpressionSyntax idx
-			|| !MovePathBuilder.TryGetConstantIndex(idx.Index, out var slot)
-			|| !TryGetIndexedArray(idx, scope, out var arrayPath, out var array, out var indexKey)
+			|| !MovePathBuilder.TryGetConstantIndex(idx.Index, out _)
+			|| !TryGetIndexedArray(idx, scope, out var arrayPath, out _, out var indexKey)
 			|| arrayPath is null)
-			return;
-
-		// A complete direct local-slot replacement uses conditional destruction
-		// of the old value. Unlike reading that value, it does not require a live slot.
-		if (idx.Left is IdentifierExpressionSyntax receiver && arrayPath.Depth == 0
-			&& array is not null && slot >= 0 && slot < array.Size
-			&& scope.Lookup(receiver.Name) is VariableSymbol { IsGlobal: false, IsMutable: true, IsMoved: false, Origin: OriginKind.Local, Type: ArrayTypeSymbol }
-			&& !_referenceProvenance.ContainsKey(receiver.Name)
-			&& (!_state.TryGetValue(arrayPath, out var rootState) || rootState is OwnershipState.Live or OwnershipState.Partial))
 			return;
 
 		var arrayName = arrayPath.ToString();

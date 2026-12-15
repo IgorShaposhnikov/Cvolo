@@ -134,7 +134,7 @@ public sealed class VerifiedModule
 
 		if (!ReferenceEquals(preparation.PhysicalContracts.Target, preparation.Target) || preparation.PhysicalContracts.HasUnavailableContracts
 			|| preparation.PhysicalContracts.HasUnavailableDeclarationContracts || preparation.PhysicalContracts.HasUnavailableRuntimeContracts)
-			throw new InvalidOperationException($"Executable verification has unavailable physical contracts (body={preparation.PhysicalContracts.HasUnavailableContracts}, declarations={preparation.PhysicalContracts.HasUnavailableDeclarationContracts}, runtime={preparation.PhysicalContracts.HasUnavailableRuntimeContracts}).");
+			throw new InvalidOperationException($"Executable verification has unavailable physical contracts (body={preparation.PhysicalContracts.HasUnavailableContracts}, declarations={preparation.PhysicalContracts.HasUnavailableDeclarationContracts}, runtime={preparation.PhysicalContracts.HasUnavailableRuntimeContracts}): {preparation.PhysicalContracts.DescribeUnavailableContracts()}.");
 
 		if (preparation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport && !SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out _)))
 			throw new InvalidOperationException("Executable verification cannot yet authorize external storage.");

@@ -1063,7 +1063,9 @@ public sealed partial class BindingContext
 		}
 
 		// Post-binding lowering preserves the original plan and syntax
-		// identities under the new callable container.
+		// identities under the new callable container. Share only completed
+		// projections whose independent execution-site checks succeeded.
+		var completeWithoutIterators = new Dictionary<VerifiedHeapCleanupPlan, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, plan) in DirectHeapReturnPlans)
 		{
 			if (!verified.TryGetValue(plan, out var verifiedPlan))
@@ -1080,7 +1082,18 @@ public sealed partial class BindingContext
 				&& executableReturns.Keys.All(projection.Returns.ContainsKey)
 				&& ProjectOrdinaryIterators(declaration, verifiedPlan.Publication, verifiedPlan.Graph, verifiedPlan.ProjectedExits) is { } iterators)
 			{
-				projection = projection with { IsCompleteExactCleanup = true, StructuralIterators = iterators };
+				if (iterators.Count == 0 && completeWithoutIterators.TryGetValue(projection, out var shared))
+				{
+					projection = shared;
+				}
+				else
+				{
+					var complete = projection with { IsCompleteExactCleanup = true, StructuralIterators = iterators };
+					if (iterators.Count == 0)
+						completeWithoutIterators.Add(projection, complete);
+
+					projection = complete;
+				}
 			}
 			else if (verifiedPlan.Publication.Body.Operations.OfType<HirForeach>().Any(loop => loop.RequiresIteratorCleanup))
 			{

@@ -82,7 +82,7 @@ internal sealed class MirScalarModulePlan
 			|| compilation.VerifiedDemand.Signatures.Any(signature => signature.Declaration is not (ExternDeclarationSyntax or ExternBlockFunctionSyntax)
 				&& !signature.IsExternalDeclaration && !compilation.Functions.Any(definition => definition.CallableIdentity is not null
 					&& definition.CallableIdentity.Equals(signature.CallableIdentity) && definition.EmissionName == signature.EmissionName)))
-			throw new InvalidOperationException("Scalar MIR module has unresolved or unsupported module demand.");
+			throw new InvalidOperationException($"Scalar MIR module has unresolved or unsupported module demand: {string.Join(", ", compilation.Coverage.Gaps.Select(gap => $"{gap.Kind}:{gap.Definition?.EmissionName}").Distinct())}; {compilation.PhysicalContracts.DescribeUnavailableContracts()}.");
 
 		var types = ImmutableDictionary.CreateBuilder<TypeIdentity, TypeSymbol>();
 		types.Add(TypeSymbol.Void.Identity, TypeSymbol.Void);
