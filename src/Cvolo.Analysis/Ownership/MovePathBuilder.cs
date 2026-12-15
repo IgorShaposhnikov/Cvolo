@@ -1,3 +1,4 @@
+using System.Globalization;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 
@@ -39,6 +40,26 @@ public static class MovePathBuilder
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// Identifies stable index values without narrowing literals to the fixed-slot domain.
+	/// Unknown expressions cannot supply reusable liveness evidence.
+	/// </summary>
+	internal static string? GetStableIndexKey(ExpressionSyntax expression)
+	{
+		if (TryBuild(expression) is { } path)
+			return path.ToString();
+
+		if (TryGetConstantIndex(expression, out var index))
+			return index.ToString(CultureInfo.InvariantCulture);
+
+		return expression switch
+		{
+			IntegerLiteralExpressionSyntax literal => literal.Value.ToString(CultureInfo.InvariantCulture),
+			UnaryExpressionSyntax { Operator: "-", Operand: IntegerLiteralExpressionSyntax operand } => "-" + operand.Value.ToString(CultureInfo.InvariantCulture),
+			_ => null
+		};
 	}
 
 	/// <summary>

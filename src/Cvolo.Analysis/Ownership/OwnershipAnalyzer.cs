@@ -377,7 +377,10 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			return null;
 
 		var indexPath = MovePathBuilder.TryBuild(query.Index);
-		var indexKey = indexPath?.ToString() ?? query.Index.ToString() ?? string.Empty;
+		var indexKey = MovePathBuilder.GetStableIndexKey(query.Index);
+		if (indexKey is null)
+			return null;
+
 		var proof = new IsLiveProof(call, query.ArrayName, indexKey, indexPath?.Root ?? string.Empty);
 		_liveProofs[call] = proof;
 		// The true edge is positive evidence that the selected slot currently owns a value,
@@ -398,11 +401,13 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	}
 
 	private static string CanonicalIndex(ExpressionSyntax index)
-		=> MovePathBuilder.TryBuild(index)?.ToString() ?? index.ToString() ?? string.Empty;
+	{
+		return MovePathBuilder.GetStableIndexKey(index) ?? string.Empty;
+	}
 
 	private bool HasLiveProof(string arrayName, string indexKey)
 	{
-		if (!_liveProofs.Values.Any(p => p.ArrayName == arrayName && p.IndexKey == indexKey))
+		if (indexKey.Length == 0 || !_liveProofs.Values.Any(p => p.ArrayName == arrayName && p.IndexKey == indexKey))
 			return false;
 
 		return !_dynamicSlotStates.TryGetValue(DynamicSlotKey(arrayName, indexKey), out var state)
@@ -524,9 +529,18 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	private void RequireConstantIndexUnaffectedByDynamicMove(ExpressionSyntax target, SymbolTable scope)
 	{
 		if (target is not IndexExpressionSyntax idx
-			|| !MovePathBuilder.TryGetConstantIndex(idx.Index, out _)
-			|| !TryGetIndexedArray(idx, scope, out var arrayPath, out _, out var indexKey)
+			|| !MovePathBuilder.TryGetConstantIndex(idx.Index, out var slot)
+			|| !TryGetIndexedArray(idx, scope, out var arrayPath, out var array, out var indexKey)
 			|| arrayPath is null)
+			return;
+
+		// A complete direct local-slot replacement uses conditional destruction
+		// of the old value. Unlike reading that value, it does not require a live slot.
+		if (idx.Left is IdentifierExpressionSyntax receiver && arrayPath.Depth == 0
+			&& array is not null && slot >= 0 && slot < array.Size
+			&& scope.Lookup(receiver.Name) is VariableSymbol { IsGlobal: false, IsMutable: true, IsMoved: false, Origin: OriginKind.Local, Type: ArrayTypeSymbol }
+			&& !_referenceProvenance.ContainsKey(receiver.Name)
+			&& (!_state.TryGetValue(arrayPath, out var rootState) || rootState is OwnershipState.Live or OwnershipState.Partial))
 			return;
 
 		var arrayName = arrayPath.ToString();

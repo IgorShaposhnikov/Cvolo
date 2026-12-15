@@ -1411,8 +1411,7 @@ internal sealed class ExpressionValidator(
 
 		// A proof is only meaningful for an index whose canonical identity is stable. Calls,
 		// increments, and other effectful expressions can differ between query and use.
-		if (MovePathBuilder.TryBuild(call.Arguments[0]) is null
-			&& !MovePathBuilder.TryGetConstantIndex(call.Arguments[0], out _))
+		if (MovePathBuilder.GetStableIndexKey(call.Arguments[0]) is null)
 		{
 			context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], call.ArgumentListSpan,
 				$"IsLive index for array '{receiverName}' must be a stable local, field, or literal index.",
