@@ -259,10 +259,9 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			executable = binder.PrepareEmission(asts);
 			if (RequireVerifiedModule && !emitLowered)
 			{
-				if (checkedFfiBounds || project.IsFreestanding)
-					throw new InvalidOperationException("Verified emission has no admitted contract for the requested FFI bounds or freestanding policy.");
-
-				verified = executable.GetVerifiedModule();
+				verified = executable.GetVerifiedModule(checkedFfiBounds);
+				if (project.IsFreestanding)
+					verified.ValidateFreestanding();
 			}
 		}
 		catch (InvalidOperationException ex)

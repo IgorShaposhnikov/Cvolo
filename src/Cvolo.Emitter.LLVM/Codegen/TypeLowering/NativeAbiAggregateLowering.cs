@@ -67,7 +67,7 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 	/// </summary>
 	internal NativeAbiFunctionPlan Build(AbiSignaturePlan semantic)
 	{
-		if (semantic.Kind != AbiSignatureKind.Native || !ReferenceEquals(semantic.Target, _codegen.BindingContext?.Target))
+		if (semantic.Kind != AbiSignatureKind.Native || !ReferenceEquals(semantic.Target, _codegen.SemanticTarget))
 			throw new InvalidOperationException("Native ABI receipt belongs to another transport or target.");
 
 		var ret = Lower(semantic.Return);

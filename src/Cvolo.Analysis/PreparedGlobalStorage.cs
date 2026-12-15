@@ -64,6 +64,7 @@ public sealed class PreparedGlobalStorage
 	/// </summary>
 	internal HirGlobalStorage Storage { get; }
 	internal CompilationUnitSyntax? EmissionUnit { get; }
+	internal bool IsPublic => _visibility == Visibility.Public;
 	internal HirGlobalInitializer? BoundInitializer => _boundInitializer;
 
 	/// <summary>

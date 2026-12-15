@@ -612,8 +612,7 @@ public sealed class MirScalarEmissionTests
 		var module = executable.GetVerifiedModule();
 		Assert.Equal(external, !module.Boundaries.ExternalDeclarations.IsEmpty);
 		Assert.Equal(dispatch, !module.Boundaries.Dispatches.IsEmpty);
-		Assert.Contains("malloc", module.Boundaries.Runtime.Keys);
-		Assert.Contains("free", module.Boundaries.Runtime.Keys);
+		Assert.Empty(module.Boundaries.Runtime);
 		Assert.Equal(fixture.Contains("BoundMemberFormatting", StringComparison.Ordinal), module.Boundaries.Console is not null);
 		Assert.All(module.Boundaries.Dispatches, receipt =>
 		{
@@ -641,6 +640,74 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Only retained compiler-owned allocation operations introduce the
+	/// hosted runtime transport. Ordinary calls and static cleanup do not.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/ScalarControlFlow.cvl", "-O0", false)]
+	[InlineData("MirEmission/ScalarControlFlow.cvl", "-O3", false)]
+	[InlineData("Memory/BoundHeapBody.cvl", "-O0", true)]
+	[InlineData("Memory/BoundHeapBody.cvl", "-O3", true)]
+	[InlineData("MirEmission/StackedOwnerSnapshots.cvl", "-O0", true)]
+	[InlineData("MirEmission/StackedOwnerSnapshots.cvl", "-O3", true)]
+	public void VerifiedModuleRetainsOnlyDemandedRuntime(string fixture, string optimization, bool allocation)
+	{
+		using var generator = new CodeGenerator("verified-runtime-demand", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+
+		if (allocation)
+		{
+			Assert.Equal(2, module.Boundaries.Runtime.Count);
+			Assert.Contains("malloc", module.Boundaries.Runtime.Keys);
+			Assert.Contains("free", module.Boundaries.Runtime.Keys);
+			Assert.Throws<InvalidOperationException>(() => module.ValidateFreestanding());
+		}
+		else
+		{
+			Assert.Empty(module.Boundaries.Runtime);
+			module.ValidateFreestanding();
+		}
+
+		var ir = generator.Emit(module, file);
+		Assert.Equal(allocation, ir.Contains("@malloc(", StringComparison.Ordinal));
+		Assert.Equal(allocation, ir.Contains("@free(", StringComparison.Ordinal));
+		Assert.DoesNotContain("@memset(", ir);
+		Assert.DoesNotContain("@puts(", ir);
+		Assert.DoesNotContain("@exit(", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-runtime-demand-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// The 64-bit allocation ABI is not a prerequisite for a scalar-only
+	/// 32-bit module. This is a compile-only target transport test.
+	/// </summary>
+	[Fact]
+	public void VerifiedScalarModuleDoesNotRequire64BitAllocationAbi()
+	{
+		using var generator = new CodeGenerator("verified-i686-runtime-free", new TargetLayout(), targetTriple: "i686-pc-linux-gnu");
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+
+		Assert.Equal(4, module.Target.PointerBytes);
+		Assert.Empty(module.Boundaries.Runtime);
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_prologue", ir);
+		Assert.DoesNotContain("@malloc(", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+	}
+
+	/// <summary>
 	/// The real CLI orchestration requests the same admission in check
 	/// and compile modes. A strict rejection must never emit a legacy body.
 	/// </summary>
@@ -648,6 +715,23 @@ public sealed class MirScalarEmissionTests
 	[InlineData("MirEmission/ScalarControlFlow.cvl", true)]
 	[InlineData("MirEmission/ForeignNestedBooleanStorage.cvl", false)]
 	public void VerifiedDriverUsesSameAdmissionForCheckAndCompile(string fixture, bool accepted)
+	{
+		AssertDriverAdmission(fixture, accepted, false);
+	}
+
+	/// <summary>
+	/// Freestanding check and compile accept only the currently admitted
+	/// compiler runtime demand and never install a hosted fallback.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/ScalarControlFlow.cvl", true)]
+	[InlineData("Memory/BoundHeapBody.cvl", false)]
+	public void VerifiedFreestandingDriverUsesSameAdmissionForCheckAndCompile(string fixture, bool accepted)
+	{
+		AssertDriverAdmission(fixture, accepted, true);
+	}
+
+	private static void AssertDriverAdmission(string fixture, bool accepted, bool freestanding)
 	{
 		var directory = Directory.CreateTempSubdirectory("cvolo-verified-driver-");
 		try
@@ -658,14 +742,23 @@ public sealed class MirScalarEmissionTests
 			{
 				RequireVerifiedModule = true
 			};
-			var check = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true);
-			var compile = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0");
+			var check = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true, freestanding: freestanding);
+			var compile = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0", freestanding: freestanding);
 			Assert.Equal(accepted, check == 0);
 			Assert.Equal(accepted, compile == 0);
 			var files = Directory.GetFiles(directory.FullName, "*.ll", SearchOption.AllDirectories);
 			if (accepted)
 			{
 				Assert.Contains(files, file => File.ReadAllText(file).Contains("mir_prologue", StringComparison.Ordinal));
+				if (freestanding)
+				{
+					Assert.All(files, file =>
+					{
+						var ir = File.ReadAllText(file);
+						Assert.DoesNotContain("@malloc(", ir);
+						Assert.DoesNotContain("@free(", ir);
+					});
+				}
 			}
 			else
 			{
@@ -679,8 +772,8 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
-	/// Checked FFI bounds changes executable behavior; until the MIR
-	/// contract represents it the strict emitter must fail before emission.
+	/// Checked FFI bounds is part of the admitted executable policy.
+	/// A consumer cannot silently enable it on an unchecked module.
 	/// </summary>
 	[Fact]
 	public void VerifiedEmitterRejectsUnrepresentedFfiBoundsPolicy()
@@ -691,17 +784,87 @@ public sealed class MirScalarEmissionTests
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+
+		var checkedModule = executable.GetVerifiedModule(checkedFfiBounds: true);
+		Assert.Empty(checkedModule.CheckedFfiEntries);
+		using var uncheckedGenerator = new CodeGenerator("verified-unchecked-policy", new TargetLayout());
+		var uncheckedOriginal = uncheckedGenerator.Module.PrintToString();
+		Assert.Throws<InvalidOperationException>(() => uncheckedGenerator.Emit(checkedModule, file));
+		Assert.Equal(uncheckedOriginal, uncheckedGenerator.Module.PrintToString());
+		Assert.Contains("mir_prologue", generator.Emit(checkedModule, file));
+	}
+
+	/// <summary>
+	/// The native caller passes two pointers separated by a scalar. The
+	/// legacy checked policy rejects either null even if the body never
+	/// dereferences it. Unchecked entry preserves the original result.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0", false, false, false)]
+	[InlineData("-O3", false, true, true)]
+	[InlineData("-O0", true, false, false)]
+	[InlineData("-O3", true, false, false)]
+	[InlineData("-O0", true, true, false)]
+	[InlineData("-O3", true, false, true)]
+	[InlineData("-O3", true, true, true)]
+	public void VerifiedModuleExecutesCheckedNativeEntry(string optimization, bool checkedFfiBounds, bool firstNull, bool lastNull)
+	{
+		using var generator = new CodeGenerator("verified-checked-entry", new TargetLayout(), checkedFfiBounds: checkedFfiBounds);
+		var (executable, file) = Prepare("MirEmission/CheckedNativeEntry.cvl", generator);
+		var module = executable.GetVerifiedModule(checkedFfiBounds);
+		if (checkedFfiBounds)
+		{
+			var entry = Assert.Single(module.CheckedFfiEntries);
+			Assert.Equal(new[] { 0, 2 }, entry.Value.ToArray());
+			Assert.Same(Assert.Single(module.Boundaries.Exports).Value.Graph, entry.Key);
+		}
+		else
+		{
+			Assert.Empty(module.CheckedFfiEntries);
+		}
+
+		var ir = generator.Emit(module, file);
+		Assert.Equal(checkedFfiBounds, ir.Contains("mir_ffi_trap", StringComparison.Ordinal));
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-checked-native-entry-");
+		try
+		{
+			var nativeSource = Path.Combine(directory.FullName, "caller.c");
+			var first = firstNull ? "0" : "&value";
+			var last = lastNull ? "0" : "&value";
+			File.WriteAllText(nativeSource, "extern int checked_entry(int*, int, int*);\n"
+				+ "int main(void) { int value = 1; return checked_entry(" + first + ", 42, " + last + ") == 42 ? 0 : 1; }\n");
+			var result = Execute(ir, directory.FullName, "verified", optimization, nativeSource);
+			if (checkedFfiBounds && (firstNull || lastNull))
+			{
+				Assert.NotEqual(0, result.ExitCode);
+				Assert.NotEqual(1, result.ExitCode);
+			}
+			else
+			{
+				Assert.Equal(0, result.ExitCode);
+			}
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
 	}
 
 	/// <summary>
 	/// A package may omit unused SDK declarations without pretending
 	/// they are archive-authorized imports or verified local bodies.
-	/// A demanded SDK callable or storage interface remains a blocker.
+	/// Demanded detached interfaces retain exact final-link obligations.
 	/// </summary>
 	[Theory]
 	[InlineData("return 0;", true)]
 	[InlineData("return DeferredApi.Compute();", false)]
 	[InlineData("return DeferredApi.Shared;", false)]
+	[InlineData("Envelope value = Envelope { Inner: Packet { X: 3, Y: 4 }, Tag: 5 }; Envelope result = DeferredApi.ComputePacket(value); return result.Inner.X + result.Tag;", false)]
+	[InlineData("Envelope value = DeferredApi.SharedPacket; return value.Inner.X + value.Tag;", false)]
+	[InlineData("int[2] values = { 3, 4 }; int[2] result = DeferredApi.ComputeArray(values); return result[0] + result[1];", false)]
+	[InlineData("Status result = DeferredApi.ComputeStatus(Status.Ready); return (int)result;", false)]
 	public void VerifiedPackageRetainsOnlyAdmittedSdkDemand(string body, bool unused)
 	{
 		using var generator = new CodeGenerator("verified-package-sdk", new TargetLayout(), definedGlobalNames: new HashSet<string>());
@@ -713,13 +876,14 @@ public sealed class MirScalarEmissionTests
 		{
 			Origin = SourceOrigin.SystemSdk
 		};
-		var projectFile = new CompilationContext("public int Execute() { " + body + " }", "consumer.cvl");
+		var projectFile = new CompilationContext("using DeferredApi; public int Execute() { " + body + " }", "consumer.cvl");
 		var sdk = Assert.IsType<CompilationUnitSyntax>(parser.Parse(sdkFile));
 		var project = Assert.IsType<CompilationUnitSyntax>(parser.Parse(projectFile));
 		binder.Context.FileContexts.Add(sdk, sdkFile);
 		binder.Context.FileContexts.Add(project, projectFile);
 		var projectUnits = new HashSet<CompilationUnitSyntax> { project };
 		var units = binder.PrepareExecutableSources([sdk, project], parser, false, projectUnits);
+		binder.ConfigurePackageDefinitionScope(units, projectUnits);
 		binder.BindAndValidateImports(units);
 		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
 		units = binder.LowerExecutableSources(units, projectUnits);
@@ -731,20 +895,116 @@ public sealed class MirScalarEmissionTests
 		var compilation = binder.PrepareEmission(units, new HashSet<string>());
 		Assert.Contains(compilation.Signatures, signature => signature.IsExternalDeclaration && signature.EmissionName.Contains("Compute", StringComparison.Ordinal));
 		Assert.Contains(compilation.Globals, global => !global.DefinesStorage && global.QualifiedName.Contains("Shared", StringComparison.Ordinal));
-		if (!unused)
+		var module = compilation.GetVerifiedModule();
+		Assert.Equal(unused ? 0 : 1, module.DeferredSdkContracts.Count);
+		if (unused)
 		{
-			var original = generator.Module.PrintToString();
-			Assert.Throws<InvalidOperationException>(() => compilation.GetVerifiedModule());
-			Assert.Equal(original, generator.Module.PrintToString());
-			return;
+			Assert.DoesNotContain(compilation.VerifiedDemand.Signatures, signature => signature.IsExternalDeclaration);
+			Assert.Empty(compilation.VerifiedDemand.Globals);
+		}
+		else
+		{
+			Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], []));
+			using var finalGenerator = new CodeGenerator("verified-sdk-provider", new TargetLayout());
+			var finalBinder = new Binder();
+			finalBinder.Context.ConfigureTarget(TargetContext.Create(native.Target, TargetLayout.ResolvePointerBits(native.DataLayout) / 8, native.DataLayout));
+			var providerFile = new CompilationContext(sdkFile.Source, sdkFile.FilePath) { Origin = SourceOrigin.SystemSdk };
+			var mainFile = new CompilationContext("int main() { return 0; }", "main.cvl");
+			var provider = Assert.IsType<CompilationUnitSyntax>(parser.Parse(providerFile));
+			var main = Assert.IsType<CompilationUnitSyntax>(parser.Parse(mainFile));
+			finalBinder.Context.FileContexts.Add(provider, providerFile);
+			finalBinder.Context.FileContexts.Add(main, mainFile);
+			var finalUnits = finalBinder.PrepareExecutableSources([provider, main], parser, false);
+			finalBinder.BindAndValidateImports(finalUnits);
+			Assert.False(finalBinder.Diagnostics.HasErrors, string.Join(Environment.NewLine, finalBinder.Diagnostics.Diagnostics));
+			finalUnits = finalBinder.LowerExecutableSources(finalUnits);
+			var finalModule = finalBinder.PrepareEmission(finalUnits).GetVerifiedModule();
+			// Exercise the persisted target envelope, not just the
+			// producer's in-memory requirement dictionary.
+			var target = new PackageApiTargetLayout
+			{
+				Target = module.Target.Triple,
+				PointerBytes = module.Target.PointerBytes,
+				LayoutRevision = Cvolo.Core.Layout.LayoutCompatibility.CurrentRevision,
+				AbiRevision = Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision,
+				DeferredSdkContracts = module.DeferredSdkContracts
+			};
+			var persisted = PackageApiTargetLayout.FromProducer([], target);
+			var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(persisted);
+			var restored = Assert.IsType<PackageApiTargetLayout>(System.Text.Json.JsonSerializer.Deserialize<PackageApiTargetLayout>(bytes));
+			restored.Resolve([], target.Target, target.PointerBytes);
+			var requirements = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(restored.DeferredSdkContracts);
+			finalModule.ValidateSdkContracts(requirements);
+			var requirement = Assert.Single(requirements);
+			Assert.Equal(Assert.Single(module.DeferredSdkContracts), requirement);
+			if (body.Contains("ComputePacket", StringComparison.Ordinal) || body.Contains("ComputeArray", StringComparison.Ordinal)
+				|| body.Contains("ComputeStatus", StringComparison.Ordinal))
+				Assert.StartsWith("sdk-call-aggregate-v1:", requirement.Value);
+			else if (body.Contains("SharedPacket", StringComparison.Ordinal))
+				Assert.StartsWith("sdk-storage-aggregate-v1:", requirement.Value);
+
+			var malformed = new PackageApiTargetLayout
+			{
+				Target = target.Target,
+				PointerBytes = target.PointerBytes,
+				LayoutRevision = target.LayoutRevision,
+				AbiRevision = target.AbiRevision,
+				DeferredSdkContracts = new Dictionary<string, string> { ["sdk-interface-v0:invalid"] = requirement.Value }
+			};
+			Assert.Throws<PackageException>(() => malformed.Resolve([], target.Target, target.PointerBytes));
+			Assert.True(SdkInterfaceReceipt.IsDescriptor(requirement.Key, requirement.Value));
+			if (requirement.Value.StartsWith("sdk-call-aggregate-v1:", StringComparison.Ordinal)
+				|| requirement.Value.StartsWith("sdk-storage-aggregate-v1:", StringComparison.Ordinal))
+			{
+				Assert.False(SdkInterfaceReceipt.IsDescriptor(requirement.Key, requirement.Value + "extra"));
+				Assert.False(SdkInterfaceReceipt.IsDescriptor(requirement.Key, requirement.Value[..^1]));
+			}
+
+			if (body.Contains("Packet", StringComparison.Ordinal) || body.Contains("ComputeStatus", StringComparison.Ordinal))
+			{
+				// Change the nested field order without changing its size,
+				// linkage, nominal type or top-level ABI.
+				var changedBinder = new Binder();
+				changedBinder.Context.ConfigureTarget(TargetContext.Create(native.Target, TargetLayout.ResolvePointerBits(native.DataLayout) / 8, native.DataLayout));
+				var changedSource = body.Contains("ComputeStatus", StringComparison.Ordinal)
+					? sdkFile.Source.Replace("Ready = 1", "Ready = 3", StringComparison.Ordinal)
+					: sdkFile.Source.Replace("public int X;\n\tpublic int Y;", "public int Y;\n\tpublic int X;", StringComparison.Ordinal);
+				Assert.NotEqual(sdkFile.Source, changedSource);
+				var changedFile = new CompilationContext(changedSource, sdkFile.FilePath) { Origin = SourceOrigin.SystemSdk };
+				var changedMainFile = new CompilationContext("int main() { return 0; }", "main.cvl");
+				var changedProvider = Assert.IsType<CompilationUnitSyntax>(parser.Parse(changedFile));
+				var changedMain = Assert.IsType<CompilationUnitSyntax>(parser.Parse(changedMainFile));
+				changedBinder.Context.FileContexts.Add(changedProvider, changedFile);
+				changedBinder.Context.FileContexts.Add(changedMain, changedMainFile);
+				var changedUnits = changedBinder.PrepareExecutableSources([changedProvider, changedMain], parser, false);
+				changedBinder.BindAndValidateImports(changedUnits);
+				Assert.False(changedBinder.Diagnostics.HasErrors, string.Join(Environment.NewLine, changedBinder.Diagnostics.Diagnostics));
+				changedUnits = changedBinder.LowerExecutableSources(changedUnits);
+				var changedModule = changedBinder.PrepareEmission(changedUnits).GetVerifiedModule();
+				Assert.Throws<InvalidOperationException>(() => changedModule.ValidateSdkContracts(requirements));
+			}
+
+			Assert.Throws<InvalidOperationException>(() => finalModule.ValidateSdkContracts(
+				new Dictionary<string, string> { [requirement.Key] = requirement.Value + "different" }));
+			Assert.Throws<InvalidOperationException>(() => finalModule.ValidateSdkContracts(
+				new Dictionary<string, string> { [requirement.Key + "missing"] = requirement.Value }));
 		}
 
-		var module = compilation.GetVerifiedModule();
-		Assert.DoesNotContain(compilation.VerifiedDemand.Signatures, signature => signature.IsExternalDeclaration);
-		Assert.Empty(compilation.VerifiedDemand.Globals);
 		var ir = generator.Emit(module, projectFile);
-		Assert.DoesNotContain("DeferredApi.Compute", ir);
-		Assert.DoesNotContain("DeferredApi.Shared", ir);
+		if (unused)
+		{
+			Assert.DoesNotContain("DeferredApi.Compute", ir);
+			Assert.DoesNotContain("DeferredApi.Shared", ir);
+		}
+		else if (body.Contains("Compute", StringComparison.Ordinal))
+		{
+			Assert.Contains("mir_imported_call", ir);
+			Assert.Contains("DeferredApi.Compute", ir);
+		}
+		else
+		{
+			Assert.Contains("DeferredApi.Shared", ir);
+		}
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 
 		sdkFile.Origin = SourceOrigin.Package;
@@ -926,6 +1186,64 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// A selected compiled dependency is not replaceable by an equal API
+	/// or a different implementation with the same package version.
+	/// </summary>
+	[Fact]
+	public void VerifiedPackageClosureRejectsChangedTransitiveImplementation()
+	{
+		var triple = TargetTriple.HostTriple();
+		var leaf = new PackageImplementationInput("Leaf", "1.0.0", new string('a', 64), new string('b', 64), triple, IntPtr.Size);
+		var middle = leaf with { PackageId = "Middle", ArchiveFingerprint = new string('c', 64) };
+		var root = leaf with { PackageId = "Root", ArchiveFingerprint = new string('d', 64) };
+		var leafReceipt = Receipt(leaf, []);
+		var middleReceipt = Receipt(middle, [leaf]);
+		var rootReceipt = Receipt(root, [middle]);
+
+		PackageArtifactAuthorization.ValidateClosure([rootReceipt, middleReceipt, leafReceipt]);
+		Assert.Throws<InvalidOperationException>(() => PackageArtifactAuthorization.ValidateClosure([rootReceipt, middleReceipt]));
+		Assert.Throws<InvalidOperationException>(() => PackageArtifactAuthorization.ValidateClosure(
+			[rootReceipt, middleReceipt, Receipt(leaf with { BitcodeFingerprint = new string('e', 64) }, [])]));
+		Assert.Throws<InvalidOperationException>(() => PackageArtifactAuthorization.ValidateClosure(
+			[rootReceipt, middleReceipt, Receipt(leaf with { ArchiveFingerprint = new string('f', 64) }, [])]));
+		Assert.Throws<InvalidOperationException>(() => PackageArtifactAuthorization.ValidateClosure([Receipt(root, [root])]));
+		Assert.Throws<InvalidOperationException>(() => PackageArtifactAuthorization.ValidateClosure([rootReceipt, rootReceipt]));
+
+		static PackageArtifactAuthorization Receipt(PackageImplementationInput input, IReadOnlyList<PackageImplementationInput> dependencies)
+		{
+			return new PackageArtifactAuthorization(input, "api", new Dictionary<string, string>(), [],
+				new Dictionary<string, PackageStructInterface>(), new Dictionary<string, string>(), dependencies, false);
+		}
+	}
+
+	/// <summary>
+	/// A missing revision or partial inventory must not turn unknown
+	/// runtime demand into a verified absence.
+	/// </summary>
+	[Theory]
+	[InlineData(null, false, false)]
+	[InlineData(1, false, false)]
+	[InlineData(1, true, false)]
+	[InlineData(2, true, true)]
+	public void PackageClosureRejectsIncompleteInventory(int? revision, bool dependencies, bool runtime)
+	{
+		var layout = new PackageApiTargetLayout
+		{
+			Target = TargetTriple.HostTriple(),
+			PointerBytes = IntPtr.Size,
+			VerifiedClosureRevision = revision,
+			VerifiedDependencies = dependencies ? [] : null,
+			RequiresHostedRuntime = runtime ? false : null,
+			DeferredSdkContracts = new Dictionary<string, string>()
+		};
+
+		if (revision is null && !dependencies && !runtime)
+			layout.ValidateVerifiedClosure();
+		else
+			Assert.Throws<PackageException>(() => layout.ValidateVerifiedClosure());
+	}
+
+	/// <summary>
 	/// A stripped package is consumed through its archive-issued detached
 	/// interface, linked to its real producer bitcode, never a local body.
 	/// </summary>
@@ -995,13 +1313,34 @@ public sealed class MirScalarEmissionTests
 			using var generator = new CodeGenerator("verified-package", new TargetLayout());
 			var (executable, file) = Prepare("MirEmission/VerifiedImportedScalar.cvl", generator, imported: artifact);
 			var module = executable.GetVerifiedModule();
-			Assert.Equal(2, module.Boundaries.ImportedCallables.Count);
+			Assert.Equal(3, module.Boundaries.ImportedCallables.Count);
 			Assert.Contains(module.Boundaries.ImportedCallables.Values, receipt => receipt.Abi.Return.SemanticType is Cvolo.Analysis.Symbols.Structs.StructTypeSymbol);
 			var input = Assert.IsType<PackageImplementationInput>(artifact.GetImplementationInput());
-			Assert.All(module.Boundaries.ImportedCallables.Values, receipt => Assert.Equal(input, receipt.Authorization.Input));
+			Assert.All(module.Boundaries.ImportedCallables.Values, receipt => Assert.Equal(input, receipt.Authorization!.Input));
 			module.ValidatePackageImplementations([input]);
 			var link = VerifiedLinkPlan.Create(module, [artifact], []);
+			var sdkContracts = artifact.ApiMetadata.GetDeferredSdkContracts(input.TargetTriple, input.PointerBytes);
+			var authorization = Assert.IsType<PackageArtifactAuthorization>(artifact.Authorization);
+			if (verifyProducer)
+			{
+				Assert.Empty(Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(sdkContracts));
+				Assert.Empty(authorization.VerifiedDependencies!.Value);
+				Assert.False(authorization.RequiresHostedRuntime);
+				module.ValidateFreestanding();
+			}
+			else
+			{
+				Assert.Null(sdkContracts);
+				Assert.Null(authorization.VerifiedDependencies);
+				Assert.Null(authorization.RequiresHostedRuntime);
+				Assert.Throws<InvalidOperationException>(() => module.ValidateFreestanding());
+			}
+
+			Assert.Equal(input, Assert.Single(module.PackageDependencies));
 			Assert.Equal(artifact.BitcodePath, Assert.Single(link.GetVerifiedBitcodePaths()));
+			var replacementAuthorization = ResolvedPackageArtifacts.CaptureAuthorization(input.PackageId, input.Version,
+				input.ArchiveFingerprint, input.BitcodeFingerprint, input.TargetTriple, artifact.ApiMetadata);
+			Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [artifact with { Authorization = replacementAuthorization }], []));
 			Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], []));
 			Assert.Throws<PackageException>(() => VerifiedLinkPlan.Create(module, [artifact with { ApiMetadata = new PackageApiMetadata() }], []));
 			Assert.Throws<InvalidOperationException>(() => module.ValidatePackageImplementations([input with { BitcodeFingerprint = "replacement" }]));
@@ -1124,6 +1463,70 @@ public sealed class MirScalarEmissionTests
 		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
 		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// A change to enum semantics must invalidate a physical capability
+	/// even when its underlying type, object size and alignment stay fixed.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsChangedEnumSemanticsBeforeEmission()
+	{
+		using var generator = new CodeGenerator("verified-enum-revision", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/DetachedEnumArrayTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var enumeration = executable.Context.EnumTypes.Values.Single(type => type.Name == "State");
+
+		enumeration.IsFlags = !enumeration.IsFlags;
+
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Verified emission rejects a changed resource contract even when
+	/// the structure's physical field map and size have not changed.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsChangedDestructorContractBeforeEmission()
+	{
+		using var generator = new CodeGenerator("verified-destructor-revision", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/DetachedStructTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var structure = executable.Context.StructTypes.Values.Single(type => type.Name == "Packet");
+
+		structure.HasDestructor = true;
+
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// The verified physical consumer uses the original selected storage
+	/// receipts and declaration schedule, without rebuilding either product.
+	/// </summary>
+	[Fact]
+	public void VerifiedModulePublishesExactPhysicalReceipts()
+	{
+		using var generator = new CodeGenerator("verified-physical-product", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/DetachedStructTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var structure = executable.Context.StructTypes.Values.Single(type => type.Name == "Packet");
+
+		Assert.Same(executable.PhysicalContracts, module.PhysicalContracts);
+		Assert.Same(executable.VerifiedDemand, module.Demand);
+		Assert.True(executable.TryGetPreparedStructPlan(structure, out var expected));
+		Assert.True(module.PhysicalContracts.TryGetStructPlan(structure, out var actual));
+		Assert.Same(expected, actual);
+		Assert.True(module.PhysicalContracts.TryGetStructFields(structure, out var fields));
+		Assert.Equal(structure.StorageFields.Count, fields.Length);
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_prologue", ir);
 	}
 
 	/// <summary>

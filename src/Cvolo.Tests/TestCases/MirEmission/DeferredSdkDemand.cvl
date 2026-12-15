@@ -1,6 +1,6 @@
 /// <summary>
-/// Feature: Package emission defers unused SDK declarations to the final application.
-/// Referenced declarations require their own executable boundary.
+/// Feature: Package emission defers scalar and detached aggregate SDK declarations.
+/// Referenced declarations require their exact final-application interface.
 /// </summary>
 namespace DeferredApi;
 
@@ -9,4 +9,40 @@ public global int Shared = 7;
 public int Compute()
 {
 	return Shared;
+}
+
+[SequentialLayout]
+public struct Packet
+{
+	public int X;
+	public int Y;
+}
+
+public struct Envelope
+{
+	public Packet Inner;
+	public int Tag;
+}
+
+public global Envelope SharedPacket = Envelope { Inner: Packet { X: 3, Y: 4 }, Tag: 5 };
+
+public Envelope ComputePacket(Envelope value)
+{
+	return Envelope { Inner: value.Inner, Tag: value.Tag + 1 };
+}
+
+public enum Status : byte
+{
+	Ready = 1,
+	Done = 2
+}
+
+public Status ComputeStatus(Status value)
+{
+	return value;
+}
+
+public int[2] ComputeArray(int[2] values)
+{
+	return values;
 }

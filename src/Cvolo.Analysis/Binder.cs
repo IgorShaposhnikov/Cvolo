@@ -159,6 +159,19 @@ public sealed class Binder
 	}
 
 	/// <summary>
+	/// Selects the bodies actually emitted by a package before binding.
+	/// Keep deferred sources in name/type analysis; do not grant them
+	/// the stronger local implementation guarantees of this module.
+	/// </summary>
+	internal void ConfigurePackageDefinitionScope(IReadOnlyList<CompilationUnitSyntax> units, IReadOnlySet<CompilationUnitSyntax> definitions)
+	{
+		if (definitions.Any(unit => !units.Contains(unit) || _context.ExternalPackageUnits.Contains(unit)))
+			throw new InvalidOperationException("Package definition scope contains a unit outside the local source universe.");
+
+		_context.ConfigureDeferredImplementations(units.Where(unit => !definitions.Contains(unit)));
+	}
+
+	/// <summary>
 	/// Binds the selected source environment and checks reconstructed
 	/// callable ABI contracts against the imported producer evidence.
 	/// Recovery and executable clients share this sequence; raw binding
@@ -191,7 +204,8 @@ public sealed class Binder
 		_loweredUnits = null;
 		_sourceUnits = null;
 		_boundUnits = null;
-		// Seal target inputs before any pass can publish a target-sensitive fact.
+		// Seal target and implementation scope before any pass can publish facts.
+		_context.SealDefinitionScope();
 		BodyEnvironmentInputs.Prepare(_context, units);
 
 		void RunPass(string passName, Action run)

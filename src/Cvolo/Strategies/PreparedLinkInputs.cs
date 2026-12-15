@@ -129,11 +129,16 @@ internal sealed class VerifiedLinkPlan
 {
 	private readonly VerifiedModule _module;
 	private readonly PreparedLinkInputs _inputs;
+	private readonly ImmutableArray<PackageArtifactAuthorization> _authorizations;
+	private readonly ImmutableDictionary<string, string> _sdkRequirements;
 
-	private VerifiedLinkPlan(VerifiedModule module, PreparedLinkInputs inputs)
+	private VerifiedLinkPlan(VerifiedModule module, PreparedLinkInputs inputs, ImmutableArray<PackageArtifactAuthorization> authorizations,
+		ImmutableDictionary<string, string> sdkRequirements)
 	{
 		_module = module;
 		_inputs = inputs;
+		_authorizations = authorizations;
+		_sdkRequirements = sdkRequirements;
 	}
 
 	internal TargetContext Target => _inputs.Target;
@@ -147,12 +152,65 @@ internal sealed class VerifiedLinkPlan
 		IEnumerable<NativeLinkInput> nativeBindings)
 	{
 		var preparation = module.ValidateForLink();
-		return new VerifiedLinkPlan(module, PreparedLinkInputs.Create(preparation, artifacts, nativeBindings));
+		var selected = artifacts.ToImmutableArray();
+		var inputs = PreparedLinkInputs.Create(preparation, selected, nativeBindings);
+		var authorizations = selected.Where(artifact => artifact.GetImplementationInput() is not null)
+			.Select(artifact => artifact.Authorization ?? throw new InvalidOperationException("Final link artifact has no archive authorization."))
+			.ToImmutableArray();
+		preparation.ValidatePackageAuthorizations(authorizations);
+		var requirements = CaptureSdkRequirements(authorizations);
+		var result = new VerifiedLinkPlan(module, inputs, authorizations, requirements);
+		result.ValidateSdkClosure();
+		return result;
+	}
+
+	/// <summary>
+	/// Resolve producer SDK requirements against actual local providers.
+	/// Legacy artifacts without an inventory retain only their existing
+	/// conservative external-interface contract, not SDK proof authority.
+	/// </summary>
+	private void ValidateSdkClosure()
+	{
+		if (_module.DeferredSdkContracts.Count != 0)
+			throw new InvalidOperationException("Final executable has unresolved deferred SDK requirements.");
+
+		_module.ValidateSdkContracts(_sdkRequirements);
+	}
+
+	/// <summary>
+	/// Freeze the retained requirement set from archive-issued contracts,
+	/// never from a mutable metadata DTO supplied at link time.
+	/// </summary>
+	private static ImmutableDictionary<string, string> CaptureSdkRequirements(ImmutableArray<PackageArtifactAuthorization> authorizations)
+	{
+		var retained = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
+		foreach (var authorization in authorizations)
+		{
+			if (authorization.DeferredSdkContracts is not { } requirements)
+				continue;
+
+			foreach (var (key, contract) in requirements)
+			{
+				if (retained.TryGetValue(key, out var previous))
+				{
+					if (!string.Equals(previous, contract, StringComparison.Ordinal))
+						throw new InvalidOperationException($"Selected packages have conflicting SDK requirements for '{key}'.");
+				}
+				else
+				{
+					retained.Add(key, contract);
+				}
+			}
+		}
+
+		return retained.ToImmutable();
 	}
 
 	internal string[] GetVerifiedBitcodePaths()
 	{
-		_module.ValidateForLink();
-		return _inputs.GetVerifiedBitcodePaths();
+		_module.ValidateForLink().ValidatePackageAuthorizations(_authorizations);
+		var paths = _inputs.GetVerifiedBitcodePaths();
+		ValidateSdkClosure();
+		return paths;
 	}
 }

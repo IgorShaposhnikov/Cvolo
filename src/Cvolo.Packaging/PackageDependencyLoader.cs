@@ -82,8 +82,7 @@ public sealed record ResolvedPackageArtifacts(
 			foreach (var structure in unit.Structs)
 			{
 				if (structure.GenericParameters.Count != 0 || structure.EmbeddedType is not null
-					|| structure.Attributes.Any(attribute => attribute != "SequentialLayout")
-					|| structure.Fields.Any(field => TypeSymbol.FromName(field.Type) is not { } type || !ScalarPrimitiveFacts.IsScalar(type.Identity)))
+					|| structure.Attributes.Any(attribute => attribute != "SequentialLayout"))
 					continue;
 
 				var name = string.IsNullOrEmpty(unit.Namespace) ? structure.Name : unit.Namespace + "." + structure.Name;
@@ -98,7 +97,10 @@ public sealed record ResolvedPackageArtifacts(
 			}
 		}
 
-		return new PackageArtifactAuthorization(input, Convert.ToHexStringLower(SHA256.HashData(api.Serialize())), contracts, plainCallableKeys, structures);
+		var slice = api.TargetLayouts.SingleOrDefault(entry => entry.Target == triple && entry.PointerBytes == IntPtr.Size);
+		slice?.ValidateVerifiedClosure();
+		return new PackageArtifactAuthorization(input, Convert.ToHexStringLower(SHA256.HashData(api.Serialize())), contracts, plainCallableKeys, structures,
+			slice?.DeferredSdkContracts, slice?.VerifiedDependencies, slice?.RequiresHostedRuntime);
 	}
 
 	/// <summary>

@@ -1,5 +1,6 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Core.AST.Declarations;
@@ -48,7 +49,7 @@ internal sealed class CodegenContext
 		// assumptions when a 32-bit target data layout is selected.
 		NativePointerBits = TargetLayout.ResolvePointerBits(module.DataLayout);
 		Types = new LlvmTypeLowering(LlvmStructTypes, NativePointerBits);
-		AggregateLayout = new AggregateLayout(() => BindingContext?.LayoutService, () => PreparedCompilation, () => IsVerifiedEmission);
+		AggregateLayout = new AggregateLayout(() => BindingContext?.LayoutService, () => PhysicalContracts, () => IsVerifiedEmission);
 	}
 
 	/// <summary>Native pointer width for the active LLVM data layout.</summary>
@@ -145,10 +146,25 @@ internal sealed class CodegenContext
 	public PreparedExecutableCompilation? PreparedCompilation { get; set; }
 
 	/// <summary>
+	/// Strict physical input is published by VerifiedModule. The legacy
+	/// preparation is available only to the transitional source adapter.
+	/// </summary>
+	internal PreparedPhysicalContracts? VerifiedPhysicalContracts { get; set; }
+	internal PreparedPhysicalContracts? PhysicalContracts => IsVerifiedEmission ? VerifiedPhysicalContracts : PreparedCompilation?.PhysicalContracts;
+
+	/// <summary>
 	/// Strict aggregate realization cannot recover missing receipts from
 	/// the mutable layout service used by the source adapter.
 	/// </summary>
 	internal bool IsVerifiedEmission { get; set; }
+
+	/// <summary>
+	/// Strict transport is bound to the prepared target, not a source
+	/// context installed for the legacy emitter.
+	/// </summary>
+	internal TargetContext SemanticTarget => IsVerifiedEmission
+		? VerifiedPhysicalContracts?.Target ?? throw new InvalidOperationException("Verified emission has no prepared target.")
+		: BindingContext?.Target ?? throw new InvalidOperationException("Emission has no bound target.");
 
 	/// <summary>
 	/// Physical signature realization shares the prepared transport
@@ -158,7 +174,7 @@ internal sealed class CodegenContext
 	internal bool TryGetAbi(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind,
 		string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
 	{
-		if (PreparedCompilation is { } preparation && preparation.TryGetPreparedAbi(returnType, parameters, kind, callingConvention, isVariadic, out plan))
+		if (PhysicalContracts is { } physical && physical.TryGetAbi(returnType, parameters, kind, callingConvention, isVariadic, out plan))
 			return true;
 
 		if (IsVerifiedEmission)

@@ -188,13 +188,38 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	public string Emit(VerifiedModule module, CompilationContext context, CancellationToken cancellationToken = default)
 	{
 		ArgumentNullException.ThrowIfNull(module);
-		if (_checkedFfiBounds)
-			throw new InvalidOperationException("Verified emission has no admitted checked FFI bounds policy.");
+		if (_checkedFfiBounds != module.CheckedFfiBounds)
+			throw new InvalidOperationException("Verified module checked FFI bounds policy differs from emission policy.");
 
-		var compilation = module.ValidateForEmission(_codegen.Module.Target, _codegen.NativePointerBytes,
+		module.ValidateForEmission(_codegen.Module.Target, _codegen.NativePointerBytes,
 			_codegen.Module.DataLayout, _definedGlobalNames, cancellationToken);
-		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions,
-			compilation.VerifiedDemand.Signatures, compilation.Delegates, compilation.VerifiedDemand.Globals, compilation, module.Plan, module.Boundaries);
+		return EmitVerifiedCore(context, module);
+	}
+
+	/// <summary>
+	/// Realizes the admitted module without installing a source binding
+	/// context, legacy cleanup plans or a source body schedule. Physical
+	/// receipts are supplied directly by the verified module.
+	/// </summary>
+	private string EmitVerifiedCore(CompilationContext context, VerifiedModule module)
+	{
+		_codegen.BindingContext = null;
+		_codegen.CurrentUnit = null;
+		_codegen.PreparedCompilation = null;
+		_codegen.VerifiedPhysicalContracts = module.PhysicalContracts;
+		_codegen.IsVerifiedEmission = true;
+		_codegen.CompilationContext = context;
+
+		_declarations.DeclareRuntimeSupport(module.Boundaries.Runtime);
+		_declarations.DeclareAggregateTypes(module.PhysicalContracts);
+		_declarations.DeclarePreparedSignatures(module.Demand.Signatures, module.Boundaries);
+
+		var mirEmitter = new MirScalarBodyEmitter(_codegen, module.Plan, EmitEnumSwitchTrapDefault, _calls, module.CheckedFfiEntries);
+		mirEmitter.DeclareGenerated();
+		_globalEmitter.EmitGlobals(module.Demand.Globals, mirEmitter.StaticDelegate);
+		mirEmitter.Emit();
+
+		return CompleteModule();
 	}
 
 	/// <summary>
@@ -222,8 +247,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	private string EmitCore(CompilationContext context, BindingContext bindingContext,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans,
 		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, IReadOnlyList<PreparedGlobalStorage>? globals = null,
-		PreparedExecutableCompilation? preparation = null, MirScalarModulePlan? scalarMir = null,
-		VerifiedModuleBoundaries? boundaries = null)
+		PreparedExecutableCompilation? preparation = null, MirScalarModulePlan? scalarMir = null)
 	{
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
@@ -244,16 +268,17 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 		_codegen.BindingContext = bindingContext;
 		_codegen.PreparedCompilation = preparation;
-		_codegen.IsVerifiedEmission = boundaries is not null;
+		_codegen.VerifiedPhysicalContracts = null;
+		_codegen.IsVerifiedEmission = false;
 		_codegen.CompilationContext = context;
 		_codegen.VerifiedHeapCleanupPlans = heapCleanupPlans;
 		_codegen.DelegateDemand = delegates;
 
 		// Preserve the existing declaration order while delegating module-level work to
 		// dedicated emitters. Function definitions are still orchestrated below.
-		_declarations.DeclareRuntimeSupport(boundaries?.Runtime);
-		_declarations.DeclareAggregateTypes(boundaries is null ? null : preparation!.PhysicalContracts);
-		_declarations.DeclarePreparedSignatures(signatures, boundaries);
+		_declarations.DeclareRuntimeSupport();
+		_declarations.DeclareAggregateTypes();
+		_declarations.DeclarePreparedSignatures(signatures);
 		var mirEmitter = scalarMir is null ? null : new MirScalarBodyEmitter(_codegen, scalarMir, EmitEnumSwitchTrapDefault, _calls);
 		mirEmitter?.DeclareGenerated();
 		_globalEmitter.EmitGlobals(globals, mirEmitter is null ? null : mirEmitter.StaticDelegate);
@@ -275,6 +300,15 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 			}
 		}
 
+		return CompleteModule();
+	}
+
+	/// <summary>
+	/// Shared physical finalization; neither route selects source semantics
+	/// during debug completion, optimization or LLVM verification.
+	/// </summary>
+	private string CompleteModule()
+	{
 		// 0. Finalize debug metadata before the module is cloned, optimized, or verified: finalize
 		// completes every DISubprogram and must not observe a module the optimizer has rewritten.
 		_debug?.Complete();

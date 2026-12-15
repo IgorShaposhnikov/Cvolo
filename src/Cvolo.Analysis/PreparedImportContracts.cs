@@ -23,7 +23,8 @@ public sealed record PackageImplementationInput(string PackageId, string Version
 /// effect guarantees are carried across the package boundary.
 /// </summary>
 internal sealed class PackageArtifactAuthorization(PackageImplementationInput input, string apiFingerprint, IReadOnlyDictionary<string, string> abiContracts, IEnumerable<string> plainCallableKeys,
-	IReadOnlyDictionary<string, PackageStructInterface> structures)
+	IReadOnlyDictionary<string, PackageStructInterface> structures, IReadOnlyDictionary<string, string>? deferredSdkContracts = null,
+	IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null)
 {
 	internal PackageImplementationInput Input { get; } = input;
 	internal string ApiFingerprint { get; } = apiFingerprint;
@@ -32,19 +33,84 @@ internal sealed class PackageArtifactAuthorization(PackageImplementationInput in
 	internal ImmutableDictionary<string, PackageStructInterface> Structures { get; } = structures.ToImmutableDictionary(StringComparer.Ordinal);
 
 	/// <summary>
+	/// The archive-issued target requirements are frozen at selection.
+	/// Null denotes a transitional producer, not an empty requirement set.
+	/// </summary>
+	internal ImmutableDictionary<string, string>? DeferredSdkContracts { get; } = deferredSdkContracts?.ToImmutableDictionary(StringComparer.Ordinal);
+
+	/// <summary>
+	/// Producer-selected compiled dependencies and local compiler runtime
+	/// demand. Missing inventory is unknown, not an empty dependency set.
+	/// These interface facts do not establish implementation effects.
+	/// </summary>
+	internal ImmutableArray<PackageImplementationInput>? VerifiedDependencies { get; } = verifiedDependencies?.ToImmutableArray();
+	internal bool? RequiresHostedRuntime { get; } = requiresHostedRuntime;
+
+	/// <summary>
+	/// Every recorded dependency must resolve to the same compiled
+	/// implementation, including dependencies of other selected packages.
+	/// Legacy producers provide no such inventory and remain conservative.
+	/// </summary>
+	internal static void ValidateClosure(IEnumerable<PackageArtifactAuthorization> authorizations)
+	{
+		var selected = new Dictionary<string, PackageArtifactAuthorization>(StringComparer.OrdinalIgnoreCase);
+		foreach (var authorization in authorizations)
+		{
+			if (!selected.TryAdd(authorization.Input.PackageId, authorization))
+				throw new InvalidOperationException("Duplicate package in verified implementation closure.");
+		}
+
+		foreach (var authorization in selected.Values)
+		{
+			if (authorization.VerifiedDependencies is not { } dependencies)
+				continue;
+
+			var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			foreach (var dependency in dependencies)
+			{
+				if (string.Equals(dependency.PackageId, authorization.Input.PackageId, StringComparison.OrdinalIgnoreCase)
+					|| !seen.Add(dependency.PackageId) || !selected.TryGetValue(dependency.PackageId, out var actual) || actual.Input != dependency)
+					throw new InvalidOperationException($"Package '{authorization.Input.PackageId}' has an unresolved or changed compiled dependency '{dependency.PackageId}'.");
+			}
+		}
+	}
+
+	/// <summary>
 	/// Exact nominal producer identity and physical layout are required,
 	/// not merely equal aggregate size and alignment in the ABI descriptor.
 	/// </summary>
 	internal bool MatchesStruct(StructTypeSymbol type, PreparedPhysicalContracts physical)
 	{
-		return type.Identity.DeclarationKey is { Kind: NominalDeclarationKind.Struct } key
-			&& key.Module == new PackageModuleKey(Input.PackageId, Input.Version)
-			&& Structures.TryGetValue(key.QualifiedName, out var contract)
-			&& type.IsLayoutComplete && !type.HasDestructor && type.EmbeddedType is null
-			&& type.StorageFields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type.Identity))
-			&& physical.TryGetStorage(type.Identity, out var receipt) && ReferenceEquals(receipt.Symbol, type)
-			&& receipt.Structure is { } layout && layout.Fingerprint == contract.LayoutFingerprint
-			&& layout.CanonicalIdentity == contract.CanonicalLayoutIdentity;
+		var module = new PackageModuleKey(Input.PackageId, Input.Version);
+		var active = new HashSet<TypeIdentity>();
+		var verified = new HashSet<TypeIdentity>();
+		return Visit(type);
+
+		bool Visit(StructTypeSymbol structure)
+		{
+			if (verified.Contains(structure.Identity))
+				return true;
+
+			if (!active.Add(structure.Identity)
+				|| structure.Identity.DeclarationKey is not { Kind: NominalDeclarationKind.Struct } key
+				|| key.Module != module || !Structures.TryGetValue(key.QualifiedName, out var contract)
+				|| !structure.IsLayoutComplete || structure.HasDestructor || structure.IsCanonicalFormatter || structure.EmbeddedType is not null
+				|| !physical.TryGetStorage(structure.Identity, out var receipt) || !ReferenceEquals(receipt.Symbol, structure)
+				|| receipt.Structure is not { } layout || layout.Fingerprint != contract.LayoutFingerprint
+				|| layout.CanonicalIdentity != contract.CanonicalLayoutIdentity || layout.Fields.Count != structure.StorageFields.Count)
+				return false;
+
+			foreach (var field in structure.StorageFields)
+			{
+				if (!ScalarPrimitiveFacts.IsScalar(field.Type.Identity)
+					&& (field.Type is not StructTypeSymbol nested || !Visit(nested)))
+					return false;
+			}
+
+			active.Remove(structure.Identity);
+			verified.Add(structure.Identity);
+			return true;
+		}
 	}
 }
 
@@ -174,7 +240,7 @@ public sealed partial class BindingContext
 
 		/// <summary>
 		/// Only interface families with an exact archive-backed receipt may
-		/// enter strict admission, including detached scalar-field structs.
+		/// enter strict admission, including recursively detached producer structs.
 		/// </summary>
 		internal bool AuthorizesPlainUnit(CompilationUnitSyntax unit, PreparedPhysicalContracts physical)
 		{
@@ -221,11 +287,28 @@ public sealed partial class BindingContext
 				var field = declaration.Fields[index];
 				var selected = matches[0].StorageFields[index];
 				if (selected.Name != field.Name || selected.Visibility != field.Visibility
-					|| !ReferenceEquals(TypeSymbol.FromName(field.Type), selected.Type))
+					|| !MatchesFieldType(field.Type, selected.Type, ns, module))
 					return false;
 			}
 
 			return true;
+		}
+
+		/// <summary>
+		/// Match source field spelling against its already bound producer
+		/// identity. A same-named type from another package or an alias is
+		/// not sufficient to establish the archived field contract.
+		/// </summary>
+		private static bool MatchesFieldType(string spelling, TypeSymbol selected, string? ns, PackageModuleKey module)
+		{
+			if (TypeSymbol.FromName(spelling) is { } primitive)
+				return ReferenceEquals(primitive, selected);
+
+			if (selected is not StructTypeSymbol || selected.Identity.DeclarationKey is not { Kind: NominalDeclarationKind.Struct } key
+				|| key.Module != module)
+				return false;
+
+			return key.QualifiedName == spelling || !string.IsNullOrEmpty(ns) && key.QualifiedName == ns + "." + spelling;
 		}
 
 		private static bool IsPlainCallable(FunctionDeclarationSyntax declaration)
@@ -248,6 +331,42 @@ public sealed partial class BindingContext
 				|| actual.Select(input => input.PackageId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actual.Length
 				|| actual.Any(input => !_implementations.TryGetValue(input.PackageId, out var expected) || expected != input))
 				throw new InvalidOperationException("Package implementation selection differs from the prepared compilation.");
+		}
+
+		/// <summary>
+		/// Captures the complete selected compiled input inventory only
+		/// after verifying each archive authorization and dependency edge.
+		/// </summary>
+		internal ImmutableArray<PackageImplementationInput> CaptureVerifiedClosure()
+		{
+			ValidateAuthorizations(_authorizations.Values);
+			PackageArtifactAuthorization.ValidateClosure(_authorizations.Values);
+			return _implementations.Values.OrderBy(input => input.PackageId, StringComparer.OrdinalIgnoreCase).ToImmutableArray();
+		}
+
+		/// <summary>
+		/// All retained compiled producers must explicitly report that they
+		/// have no compiler-owned hosted runtime demand. Unknown is rejected.
+		/// </summary>
+		internal void ValidateFreestanding()
+		{
+			CaptureVerifiedClosure();
+			if (_authorizations.Values.Any(receipt => receipt.VerifiedDependencies is null || receipt.RequiresHostedRuntime != false))
+				throw new InvalidOperationException("Verified freestanding emission has hosted or unknown compiled package runtime requirements.");
+		}
+
+		/// <summary>
+		/// Require the exact archive-issued receipts registered before binding.
+		/// An independently substituted receipt cannot authorize a final link.
+		/// </summary>
+		internal void ValidateAuthorizations(IEnumerable<PackageArtifactAuthorization> authorizations)
+		{
+			var actual = authorizations.ToArray();
+			if (actual.Length != _implementations.Count
+				|| actual.Select(receipt => receipt.Input.PackageId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actual.Length
+				|| actual.Any(receipt => !_authorizations.TryGetValue(receipt.Input.PackageId, out var selected)
+					|| !ReferenceEquals(receipt, selected)))
+				throw new InvalidOperationException("Final link artifact authorization differs from the prepared compilation.");
 		}
 
 		/// <summary>

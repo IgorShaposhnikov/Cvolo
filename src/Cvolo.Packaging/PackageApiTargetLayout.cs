@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Core.Layout;
 
@@ -35,6 +36,27 @@ public sealed class PackageApiTargetLayout
 	public IReadOnlyDictionary<string, string> AbiContracts { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
 	/// <summary>
+	/// Versioned SDK interface requirements for the selected bitcode.
+	/// Null preserves the distinction from a transitional producer.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public IReadOnlyDictionary<string, string>? DeferredSdkContracts { get; init; }
+
+	/// <summary>
+	/// Exact compiled inputs of the verified producer and its local hosted
+	/// runtime demand, not a public hook ABI or an effect certificate.
+	/// All three fields are absent for transitional producers.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public int? VerifiedClosureRevision { get; init; }
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public IReadOnlyList<PackageImplementationInput>? VerifiedDependencies { get; init; }
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public bool? RequiresHostedRuntime { get; init; }
+
+	internal const int CurrentVerifiedClosureRevision = 1;
+
+	/// <summary>
 	/// Producer-side plans. Never persisted; the projected DTOs above are.
 	/// </summary>
 	[JsonIgnore]
@@ -50,6 +72,8 @@ public sealed class PackageApiTargetLayout
 			throw Invalid($"layout revision {source.LayoutRevision?.ToString() ?? "missing"} is not the producer revision");
 
 		source.ValidateAbiContracts(units);
+		source.ValidateSdkContracts();
+		source.ValidateVerifiedClosure();
 
 		var result = new List<PackageStructLayout>();
 		foreach (var unit in units)
@@ -76,6 +100,10 @@ public sealed class PackageApiTargetLayout
 			StructLayouts = result,
 			AbiRevision = source.AbiRevision,
 			AbiContracts = source.AbiContracts,
+			DeferredSdkContracts = source.DeferredSdkContracts,
+			VerifiedClosureRevision = source.VerifiedClosureRevision,
+			VerifiedDependencies = source.VerifiedDependencies?.ToArray(),
+			RequiresHostedRuntime = source.RequiresHostedRuntime,
 		};
 	}
 
@@ -113,6 +141,8 @@ public sealed class PackageApiTargetLayout
 		}
 
 		ValidateAbiContracts(units);
+		ValidateSdkContracts();
+		ValidateVerifiedClosure();
 
 		var structs = new Dictionary<string, (PackageApiStruct Type, string? Namespace)>(StringComparer.Ordinal);
 		foreach (var unit in units)
@@ -204,6 +234,50 @@ public sealed class PackageApiTargetLayout
 			if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(contract) || !contract.StartsWith("abi-signature:", StringComparison.Ordinal))
 				throw Invalid("invalid callable ABI contract descriptor");
 		}
+	}
+
+	/// <summary>
+	/// Reject malformed or unsupported requirement descriptors before
+	/// publication. A final link compares their full canonical values.
+	/// </summary>
+	private void ValidateSdkContracts()
+	{
+		if (DeferredSdkContracts is null)
+			return;
+
+		foreach (var (key, contract) in DeferredSdkContracts)
+		{
+			if (!Cvolo.Analysis.SdkInterfaceReceipt.IsDescriptor(key, contract))
+				throw Invalid("invalid deferred SDK interface descriptor");
+		}
+	}
+
+	/// <summary>
+	/// Validate the versioned inventory before it can enter archive
+	/// authorization. A partial or unknown revision cannot claim absence.
+	/// </summary>
+	internal void ValidateVerifiedClosure()
+	{
+		if (VerifiedClosureRevision is null && VerifiedDependencies is null && RequiresHostedRuntime is null)
+			return;
+
+		if (VerifiedClosureRevision != CurrentVerifiedClosureRevision || VerifiedDependencies is null
+			|| RequiresHostedRuntime is null || DeferredSdkContracts is null)
+			throw Invalid("missing or unsupported verified package closure inventory");
+
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		foreach (var dependency in VerifiedDependencies)
+		{
+			if (dependency is null || string.IsNullOrWhiteSpace(dependency.PackageId) || string.IsNullOrWhiteSpace(dependency.Version)
+				|| !seen.Add(dependency.PackageId) || dependency.TargetTriple != Target || dependency.PointerBytes != PointerBytes
+				|| !IsDigest(dependency.ArchiveFingerprint) || !IsDigest(dependency.BitcodeFingerprint))
+				throw Invalid("invalid compiled dependency identity in verified package closure");
+		}
+	}
+
+	private static bool IsDigest(string? digest)
+	{
+		return digest is { Length: 64 } && digest.All(Uri.IsHexDigit);
 	}
 
 	private static void VerifyFieldShape(PackageStructLayout layout, PackageApiStruct type, string? ns)

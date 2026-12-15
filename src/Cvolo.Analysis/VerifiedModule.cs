@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Analysis.MIR;
 
 namespace Cvolo.Analysis;
@@ -16,17 +18,49 @@ public sealed class VerifiedModule
 {
 	private readonly PreparedExecutableCompilation _preparation;
 	private readonly MirScalarModulePlan _plan;
+	private readonly ImmutableDictionary<string, string> _sdkProviders;
 
-	private VerifiedModule(PreparedExecutableCompilation preparation, MirScalarModulePlan plan, VerifiedModuleBoundaries boundaries)
+	private VerifiedModule(PreparedExecutableCompilation preparation, MirScalarModulePlan plan, VerifiedModuleBoundaries boundaries,
+		ImmutableDictionary<string, string> sdkProviders, bool checkedFfiBounds, ImmutableDictionary<MirBody, ImmutableArray<int>> checkedEntries,
+		ImmutableArray<PackageImplementationInput> packageDependencies)
 	{
 		_preparation = preparation;
 		_plan = plan;
 		Boundaries = boundaries;
+		PhysicalContracts = preparation.PhysicalContracts;
+		Demand = preparation.VerifiedDemand;
+		_sdkProviders = sdkProviders;
+		CheckedFfiBounds = checkedFfiBounds;
+		CheckedFfiEntries = checkedEntries;
+		PackageDependencies = packageDependencies;
 	}
 
 	internal VerifiedModuleBoundaries Boundaries { get; }
 
-	public TargetContext Target => _preparation.Target;
+	/// <summary>
+	/// Published physical receipts and declaration schedule. Native consumers
+	/// do not receive the transitional preparation or its semantic services.
+	/// </summary>
+	internal PreparedPhysicalContracts PhysicalContracts { get; }
+	internal PreparedEmissionDemand Demand { get; }
+
+	public TargetContext Target => PhysicalContracts.Target;
+
+	/// <summary>
+	/// Exact native entry policy and zero-based physical parameter slots.
+	/// These checks preserve the existing fail-stop behavior; they confer
+	/// no additional lifetime, extent or alias guarantees on MIR proofs.
+	/// </summary>
+	internal bool CheckedFfiBounds { get; }
+	internal ImmutableDictionary<MirBody, ImmutableArray<int>> CheckedFfiEntries { get; }
+
+	/// <summary>
+	/// Archive publication retains the actual compiled dependency identities
+	/// and the local compiler-owned runtime requirements of this module.
+	/// Imported runtime requirements are checked separately at final link.
+	/// </summary>
+	internal ImmutableArray<PackageImplementationInput> PackageDependencies { get; }
+	internal bool RequiresHostedRuntime => !Boundaries.Runtime.IsEmpty || Boundaries.Console is not null;
 
 	/// <summary>
 	/// Retains the exact package implementation selection for final link validation.
@@ -42,13 +76,13 @@ public sealed class VerifiedModule
 	/// The existing strict producer receipts, not newly lowered or copied
 	/// graphs, establish the identity of each executable member.
 	/// </summary>
-	internal static VerifiedModule Verify(PreparedExecutableCompilation preparation, CancellationToken cancellationToken)
+	internal static VerifiedModule Verify(PreparedExecutableCompilation preparation, bool checkedFfiBounds, CancellationToken cancellationToken)
 	{
 		ArgumentNullException.ThrowIfNull(preparation);
 		cancellationToken.ThrowIfCancellationRequested();
 		preparation.ValidateForEmission();
 
-		if (!preparation.Target.IsLayoutSupported || preparation.HasUnauthorizedExternalUnits)
+		if (!preparation.Target.IsLayoutSupported || preparation.HasUnauthorizedExternalUnits || preparation.HasDeferredLocalDefinitions)
 			throw new InvalidOperationException("Executable verification requires a supported target and validated import boundaries.");
 
 		if (preparation.Coverage.Gaps.Any(gap => gap.Kind is not (PreparedModuleGapKind.ExternalBoundary or PreparedModuleGapKind.IndirectBoundary or PreparedModuleGapKind.ExternalStorage)))
@@ -58,7 +92,7 @@ public sealed class VerifiedModule
 			|| preparation.PhysicalContracts.HasUnavailableDeclarationContracts)
 			throw new InvalidOperationException("Executable verification has unavailable physical contracts.");
 
-		if (preparation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport))
+		if (preparation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport && !SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out _)))
 			throw new InvalidOperationException("Executable verification cannot yet authorize external storage.");
 
 		var proofs = preparation.Coverage.Proofs.ToImmutableDictionary(proof => proof.Graph,
@@ -77,7 +111,7 @@ public sealed class VerifiedModule
 		foreach (var global in preparation.VerifiedDemand.Globals)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
-			if (global.SupportsForeignTransport)
+			if (global.SupportsForeignTransport || SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out _))
 				continue;
 
 			if (global.BoundInitializer is not { } initializer || initializer.Storage != global.Storage
@@ -90,12 +124,134 @@ public sealed class VerifiedModule
 			|| !ReferenceEquals(body.Abi.Target, preparation.Target)))
 			throw new InvalidOperationException("Executable verification transport differs from the proof inventory.");
 
+		// Stronger-than-baseline evidence must still identify the local
+		// implementation subjects selected by this executable module.
+		// A deferred or imported body cannot be substituted by ABI alone.
+		var definitions = plan.ByCallable.ToDictionary(pair => pair.Key, pair => pair.Value.Graph);
+		var effectDemand = preparation.Dependencies.Nodes.SelectMany(node => node.Dependencies)
+			.Where(edge => edge.Kind != PreparedDependencyKind.GlobalStorage).Select(edge => edge.Target)
+			.Concat(definitions.Keys).Distinct().ToArray();
+		foreach (var effects in proofs.Values.Select(proof => proof.Effects).OfType<MirCallEffects>().Distinct())
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (!effects.MatchesImplementationClosure(effectDemand, definitions))
+				throw new InvalidOperationException("Executable verification has effect evidence for a different implementation closure.");
+		}
+
+		var packageDependencies = preparation.CaptureVerifiedPackageClosure();
 		var boundaries = VerifiedModuleBoundaries.Verify(preparation, plan, cancellationToken);
+		var sdkProviders = CaptureSdkProviders(preparation, boundaries, cancellationToken);
+		var checkedEntries = CaptureCheckedFfiEntries(boundaries, checkedFfiBounds, cancellationToken);
 
 		// Guard the transitional live inputs again before publication.
 		preparation.ValidateForEmission();
 		cancellationToken.ThrowIfCancellationRequested();
-		return new VerifiedModule(preparation, plan, boundaries);
+		return new VerifiedModule(preparation, plan, boundaries, sdkProviders, checkedFfiBounds, checkedEntries, packageDependencies);
+	}
+
+	/// <summary>
+	/// Select the same exported pointer parameters as the existing policy,
+	/// using the exact verified body and ABI rather than source lookup.
+	/// Hidden sret storage is not a user argument and is never selected.
+	/// </summary>
+	private static ImmutableDictionary<MirBody, ImmutableArray<int>> CaptureCheckedFfiEntries(VerifiedModuleBoundaries boundaries,
+		bool enabled, CancellationToken cancellationToken)
+	{
+		var result = ImmutableDictionary.CreateBuilder<MirBody, ImmutableArray<int>>(ReferenceEqualityComparer.Instance);
+		if (!enabled)
+			return result.ToImmutable();
+
+		foreach (var local in boundaries.LocalDefinitions.Values)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (!local.Policy.Exported)
+				continue;
+
+			var abi = local.Body.Abi;
+			if (abi.Kind != AbiSignatureKind.Native || abi.HasHiddenContext || local.Body.Graph.NativeExport is null)
+				throw new InvalidOperationException("Checked FFI entry has no verified native export contract.");
+
+			var slots = ImmutableArray.CreateBuilder<int>();
+			for (var index = 0; index < abi.Parameters.Count; index++)
+			{
+				var parameter = abi.Parameters[index];
+				if (parameter.SemanticType is not (PointerTypeSymbol or RawPointerTypeSymbol))
+					continue;
+
+				var slot = abi.GetParameterAttributeIndex(index) - 1;
+				if (parameter.PassingMode != AbiPassingMode.Direct || parameter.OwnershipState is not null
+					|| slot < 0 || slot >= abi.PhysicalParameterCount || abi.HasSRet && slot == 0)
+					throw new InvalidOperationException("Checked FFI pointer has no exact direct parameter transport.");
+
+				slots.Add(slot);
+			}
+
+			if (slots.Count > 0)
+				result.Add(local.Body.Graph, slots.ToImmutable());
+		}
+
+		return result.ToImmutable();
+	}
+
+	/// <summary>
+	/// The current freestanding subset cannot acquire hidden hosted
+	/// allocation or console providers. Explicit native interfaces remain
+	/// separate from compiler-owned runtime demand. Future provider
+	/// selection belongs to the versioned runtime contract.
+	/// </summary>
+	internal void ValidateFreestanding()
+	{
+		ValidateForLink();
+		if (RequiresHostedRuntime)
+			throw new InvalidOperationException("Verified freestanding emission requires an allocation-free and console-free compiler runtime contract.");
+
+		_preparation.ValidateFreestandingPackages();
+	}
+
+	/// <summary>
+	/// Deferred SDK requirements carry only interface compatibility.
+	/// They do not confer implementation-specific effects on a producer.
+	/// </summary>
+	internal IReadOnlyDictionary<string, string> DeferredSdkContracts => Boundaries.DeferredSdkContracts;
+
+	/// <summary>
+	/// A final application must supply each retained SDK interface from
+	/// its actual verified, externally linked local definition.
+	/// </summary>
+	internal void ValidateSdkContracts(IReadOnlyDictionary<string, string> requirements)
+	{
+		ValidateForLink();
+		foreach (var (key, contract) in requirements)
+		{
+			if (!_sdkProviders.TryGetValue(key, out var actual) || !string.Equals(contract, actual, StringComparison.Ordinal))
+				throw new InvalidOperationException($"Final SDK implementation does not satisfy '{key}'.");
+		}
+	}
+
+	/// <summary>
+	/// Publish actual provider contracts with the module, before the
+	/// linker receives it. Link validation cannot acquire new providers
+	/// from later changes to the binding context.
+	/// </summary>
+	private static ImmutableDictionary<string, string> CaptureSdkProviders(PreparedExecutableCompilation preparation,
+		VerifiedModuleBoundaries boundaries, CancellationToken cancellationToken)
+	{
+		var providers = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
+		foreach (var local in boundaries.LocalDefinitions.Values)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (local.ExternalLinkage && SdkInterfaceReceipt.TryCaptureCallable(preparation, local.Declaration, local.Body.Abi, false, out var receipt))
+				providers.Add(receipt.Key, receipt.Contract);
+		}
+
+		foreach (var global in preparation.VerifiedDemand.Globals)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (SdkInterfaceReceipt.TryCaptureStorage(preparation, global, false, out var receipt))
+				providers.Add(receipt.Key, receipt.Contract);
+		}
+
+		return providers.ToImmutable();
 	}
 
 	/// <summary>
@@ -105,6 +261,8 @@ public sealed class VerifiedModule
 	internal PreparedExecutableCompilation ValidateForLink()
 	{
 		_preparation.ValidateForEmission();
+		_preparation.ValidatePackageImplementations(PackageDependencies);
+		_preparation.CaptureVerifiedPackageClosure();
 		if (_preparation.HasUnauthorizedExternalUnits)
 			throw new InvalidOperationException("Verified module has a changed imported interface.");
 
@@ -116,7 +274,7 @@ public sealed class VerifiedModule
 	/// physical target before the native consumer changes its module.
 	/// Exact native target data is required at this transitional entry.
 	/// </summary>
-	internal PreparedExecutableCompilation ValidateForEmission(string triple, int pointerBytes, string dataLayout,
+	internal void ValidateForEmission(string triple, int pointerBytes, string dataLayout,
 		IReadOnlySet<string>? definedGlobalNames, CancellationToken cancellationToken = default)
 	{
 		cancellationToken.ThrowIfCancellationRequested();
@@ -129,7 +287,6 @@ public sealed class VerifiedModule
 		ValidateForLink();
 
 		cancellationToken.ThrowIfCancellationRequested();
-		return _preparation;
 	}
 
 	/// <summary>

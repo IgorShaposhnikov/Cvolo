@@ -202,6 +202,14 @@ public sealed class PackageApiMetadata
 	}
 
 	/// <summary>
+	/// Deferred SDK contracts belong to the exact selected target slice.
+	/// </summary>
+	internal IReadOnlyDictionary<string, string>? GetDeferredSdkContracts(string target, int pointerBytes)
+	{
+		return TargetLayouts.SingleOrDefault(entry => entry.Target == target && entry.PointerBytes == pointerBytes)?.DeferredSdkContracts;
+	}
+
+	/// <summary>
 	/// Resolves the authoritative layout set for one consumer target. Each published slice must have
 	/// exactly one matching target entry; source-only archives have none and are rebuilt from source.
 	/// </summary>

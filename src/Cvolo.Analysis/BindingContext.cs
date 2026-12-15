@@ -1034,6 +1034,40 @@ public sealed partial class BindingContext
 	public HashSet<CompilationUnitSyntax> ExternalPackageUnits { get; } = [];
 	public HashSet<CompilationUnitSyntax> PackageTemplateUnits { get; } = [];
 
+	private ImmutableHashSet<CompilationContext> _deferredImplementationSources = ImmutableHashSet.Create<CompilationContext>(ReferenceEqualityComparer.Instance);
+	private bool _definitionScopeSealed;
+
+	/// <summary>
+	/// The producer can bind declarations and source templates from a
+	/// broader universe than it emits. Freeze that distinction before
+	/// any pass can derive definition-specific effects from source.
+	/// </summary>
+	internal void ConfigureDeferredImplementations(IEnumerable<CompilationUnitSyntax> units)
+	{
+		if (_definitionScopeSealed)
+			throw new InvalidOperationException("Executable definition scope is already sealed.");
+
+		_deferredImplementationSources = units.Select(unit => FileContexts.TryGetValue(unit, out var file)
+			? file : throw new InvalidOperationException("Deferred implementation has no registered source context."))
+			.ToImmutableHashSet<CompilationContext>(ReferenceEqualityComparer.Instance);
+	}
+
+	internal void SealDefinitionScope()
+	{
+		_definitionScopeSealed = true;
+	}
+
+	/// <summary>
+	/// Source context identity survives executable container rewriting.
+	/// Deferred definitions remain visible to binding but never become
+	/// local effect authority merely because their source was available.
+	/// </summary>
+	internal bool IsDeferredImplementation(CompilationUnitSyntax unit)
+	{
+		return _deferredImplementationSources.Contains(unit.Context)
+			|| FileContexts.TryGetValue(unit, out var file) && _deferredImplementationSources.Contains(file);
+	}
+
 	/// <summary>
 	/// Local effect evidence requires the implementation to be compiled
 	/// here. An imported API, even if it retains source-shaped metadata
@@ -1042,7 +1076,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal bool HasLocalEffectImplementation(CompilationUnitSyntax? unit)
 	{
-		return unit is not null && !ExternalPackageUnits.Contains(unit)
+		return unit is not null && !IsDeferredImplementation(unit) && !ExternalPackageUnits.Contains(unit)
 			&& !ExternalPackageUnits.Any(external => ReferenceEquals(external.Context, unit.Context));
 	}
 

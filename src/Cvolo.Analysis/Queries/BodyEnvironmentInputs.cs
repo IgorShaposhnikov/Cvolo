@@ -39,7 +39,7 @@ internal static class BodyEnvironmentInputs
 			Target = new { target.Triple, target.Architecture, target.PointerBytes, target.PointerAlignment,
 				target.DataLayout, target.IsLittleEndian, target.IsLayoutSupported, target.NativeAggregateFamily },
 			Units = units.Where(unit => unit.Context.Origin != SourceOrigin.Project
-				|| context.ExternalPackageUnits.Contains(unit) || context.PackageTemplateUnits.Contains(unit)
+				|| context.ExternalPackageUnits.Contains(unit) || context.PackageTemplateUnits.Contains(unit) || context.IsDeferredImplementation(unit)
 				|| context.TryGetPackageProducer(unit, out _))
 				.Select(unit => new
 				{
@@ -48,6 +48,7 @@ internal static class BodyEnvironmentInputs
 					unit.Context.Source,
 					IsApi = context.ExternalPackageUnits.Contains(unit),
 					IsTemplate = context.PackageTemplateUnits.Contains(unit),
+					IsDeferredImplementation = context.IsDeferredImplementation(unit),
 					Producer = context.TryGetPackageProducer(unit, out var producer) ? producer : null
 				}).ToArray(),
 			BasePaths = context.BaseSourcePaths.OrderBy(path => path, StringComparer.Ordinal).ToArray()

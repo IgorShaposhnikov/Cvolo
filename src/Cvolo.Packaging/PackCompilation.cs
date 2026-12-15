@@ -29,7 +29,9 @@ public sealed class PackCompileResult : IDisposable
 		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = null,
 		string? layoutTarget = null,
 		int? layoutPointerBytes = null,
-		IReadOnlyDictionary<string, string>? abiContracts = null)
+		IReadOnlyDictionary<string, string>? abiContracts = null,
+		IReadOnlyDictionary<string, string>? deferredSdkContracts = null,
+		IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null)
 	{
 		LlIr = llIr;
 		LlFilePath = llFilePath;
@@ -42,6 +44,9 @@ public sealed class PackCompileResult : IDisposable
 		LayoutTarget = layoutTarget ?? "host";
 		LayoutPointerBytes = layoutPointerBytes ?? IntPtr.Size;
 		AbiContracts = abiContracts ?? new Dictionary<string, string>(StringComparer.Ordinal);
+		DeferredSdkContracts = deferredSdkContracts;
+		VerifiedDependencies = verifiedDependencies;
+		RequiresHostedRuntime = requiresHostedRuntime;
 	}
 
 	/// <summary>The emitted LLVM IR as text.</summary>
@@ -83,6 +88,19 @@ public sealed class PackCompileResult : IDisposable
 	/// Durable ABI descriptors for concrete public callables produced by this target compilation.
 	/// </summary>
 	public IReadOnlyDictionary<string, string> AbiContracts { get; }
+
+	/// <summary>
+	/// Exact deferred SDK interfaces of a verified producer. Null denotes
+	/// a transitional producer without this strict requirement inventory.
+	/// </summary>
+	internal IReadOnlyDictionary<string, string>? DeferredSdkContracts { get; }
+
+	/// <summary>
+	/// Slice-specific compiled dependency and runtime inventory from
+	/// the verified producer, absent on the transitional route.
+	/// </summary>
+	internal IReadOnlyList<PackageImplementationInput>? VerifiedDependencies { get; }
+	internal bool? RequiresHostedRuntime { get; }
 
 	/// <summary>The scratch workspace directory (cleaned up on Dispose).</summary>
 	public string WorkingDirectory { get; }
@@ -322,6 +340,9 @@ internal static class PackCompilation
 		if (sdkResolution is not null)
 			binder.Context.BaseSourcePaths.UnionWith(sdkResolution.BaseSources.Select(Path.GetFullPath));
 
+		// Definition authority must agree with the later package emission
+		// schedule before flow, ownership or NoAlias inference runs.
+		binder.ConfigurePackageDefinitionScope(asts, projectUnits);
 		binder.BindAndValidateImports(asts);
 
 		// Capture callable defaults before AST-cloning lowering passes replace declaration nodes;
@@ -424,7 +445,10 @@ internal static class PackCompilation
 			callableDefaults,
 			binder.Context.NativeTargetDisplay,
 			binder.Context.NativePointerBytes,
-			abiContracts);
+			abiContracts,
+			verified?.DeferredSdkContracts,
+			verified is null ? null : verified.PackageDependencies,
+			verified?.RequiresHostedRuntime);
 	}
 
 	/// <summary>

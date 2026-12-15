@@ -20,7 +20,8 @@ internal sealed class VerifiedModuleBoundaries
 	private VerifiedModuleBoundaries(ImmutableDictionary<TypeIdentity, External> externalDeclarations,
 		ImmutableArray<Dispatch> dispatches, ImmutableDictionary<string, AbiSignaturePlan> runtime, External? console,
 		ImmutableDictionary<TypeIdentity, ForeignStorage> foreignGlobals, ImmutableDictionary<TypeIdentity, MirScalarModulePlan.ImportedTarget> importedCallables,
-		ImmutableDictionary<string, MirScalarModulePlan.Body> exports, ImmutableDictionary<TypeIdentity, LocalDefinition> localDefinitions)
+		ImmutableDictionary<string, MirScalarModulePlan.Body> exports, ImmutableDictionary<TypeIdentity, LocalDefinition> localDefinitions,
+		ImmutableDictionary<string, string> deferredSdkContracts)
 	{
 		ExternalDeclarations = externalDeclarations;
 		Dispatches = dispatches;
@@ -30,6 +31,7 @@ internal sealed class VerifiedModuleBoundaries
 		ImportedCallables = importedCallables;
 		Exports = exports;
 		LocalDefinitions = localDefinitions;
+		DeferredSdkContracts = deferredSdkContracts;
 	}
 
 	internal sealed record External(PreparedFunctionSignature Declaration, AbiSignaturePlan Abi, string NativeName);
@@ -46,6 +48,7 @@ internal sealed class VerifiedModuleBoundaries
 	internal ImmutableDictionary<TypeIdentity, MirScalarModulePlan.ImportedTarget> ImportedCallables { get; }
 	internal ImmutableDictionary<string, MirScalarModulePlan.Body> Exports { get; }
 	internal ImmutableDictionary<TypeIdentity, LocalDefinition> LocalDefinitions { get; }
+	internal ImmutableDictionary<string, string> DeferredSdkContracts { get; }
 
 	/// <summary>
 	/// Resolve every represented boundary against its exact issued operation
@@ -57,7 +60,7 @@ internal sealed class VerifiedModuleBoundaries
 		var external = ImmutableDictionary.CreateBuilder<TypeIdentity, External>();
 		var dispatches = ImmutableArray.CreateBuilder<Dispatch>();
 		var localDefinitions = ImmutableDictionary.CreateBuilder<TypeIdentity, LocalDefinition>();
-		var runtime = CaptureRuntime(preparation);
+		var runtime = CaptureRuntime(preparation, plan);
 		foreach (var signature in preparation.VerifiedDemand.Signatures)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
@@ -105,6 +108,13 @@ internal sealed class VerifiedModuleBoundaries
 		}
 
 		var foreignGlobals = ImmutableDictionary.CreateBuilder<TypeIdentity, ForeignStorage>();
+		var sdkStorage = new Dictionary<TypeIdentity, PreparedGlobalStorage>();
+		var sdkContracts = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
+		foreach (var target in plan.ImportedTargets.Values)
+		{
+			if (target.Sdk is { } receipt && !sdkContracts.TryAdd(receipt.Key, receipt.Contract))
+				throw new InvalidOperationException("Duplicate deferred SDK callable requirement.");
+		}
 		var localNames = plan.Bodies.Select(body => body.Name).Concat(plan.ImportedTargets.Values.Select(target => target.Declaration.EmissionName))
 			.ToHashSet(StringComparer.Ordinal);
 		if (external.Values.Any(receipt => localNames.Contains(receipt.NativeName)
@@ -137,7 +147,13 @@ internal sealed class VerifiedModuleBoundaries
 				throw new InvalidOperationException("Global storage conflicts with another module linkage name.");
 
 			if (!global.IsForeign)
+			{
+				if (!global.DefinesStorage && (!SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out var receipt)
+					|| !sdkStorage.TryAdd(global.Storage.Identity, global) || !sdkContracts.TryAdd(receipt.Key, receipt.Contract)))
+					throw new InvalidOperationException("Deferred SDK storage has no unique interface receipt.");
+
 				continue;
+			}
 
 			if (!global.SupportsForeignTransport || !preparation.PhysicalContracts.TryGetStorage(global.Type.Identity, out var physical)
 				|| !ReferenceEquals(physical.Symbol, global.Type) || physical.Layout is null
@@ -237,7 +253,8 @@ internal sealed class VerifiedModuleBoundaries
 					&& (external.ContainsKey(edge.Target) && plan.NativeTargets.ContainsKey(edge.Target)
 						|| edge.Kind == PreparedDependencyKind.Call && plan.ImportedTargets.ContainsKey(edge.Target)),
 				PreparedModuleGapKind.ExternalStorage => gap.Dependency is { Kind: PreparedDependencyKind.GlobalStorage, Resolution: PreparedDependencyResolution.GlobalDeclaration } edge
-					&& foreignGlobals.TryGetValue(edge.Target, out var storage) && edge.Storage == storage.Declaration.Storage,
+					&& (foreignGlobals.TryGetValue(edge.Target, out var storage) && edge.Storage == storage.Declaration.Storage
+						|| sdkStorage.TryGetValue(edge.Target, out var sdk) && edge.Storage == sdk.Storage),
 				PreparedModuleGapKind.IndirectBoundary => gap.Dependency is { } edge
 					&& dispatches.Any(dispatch => ReferenceEquals(dispatch.Graph, gap.Owner) && ReferenceEquals(dispatch.Operation.Selection.Signature, edge.Signature)),
 				_ => false
@@ -247,25 +264,30 @@ internal sealed class VerifiedModuleBoundaries
 				throw new InvalidOperationException($"Executable verification has unresolved module obligation: {gap.Kind}.");
 		}
 
-		return new VerifiedModuleBoundaries(external.ToImmutable(), dispatches.ToImmutable(), runtime, console, foreignGlobals.ToImmutable(), plan.ImportedTargets, exports.ToImmutable(), localDefinitions.ToImmutable());
+		return new VerifiedModuleBoundaries(external.ToImmutable(), dispatches.ToImmutable(), runtime, console, foreignGlobals.ToImmutable(), plan.ImportedTargets, exports.ToImmutable(), localDefinitions.ToImmutable(), sdkContracts.ToImmutable());
 	}
 
 	/// <summary>
-	/// Capture the existing compiler runtime ABI before LLVM starts.
-	/// The current allocation transport uses i64 sizes; a narrower
-	/// target cannot silently inherit that allocation contract.
+	/// Capture the current compiler-owned allocation transport only when
+	/// retained MIR requires heap backing or dynamic defer registrations.
+	/// Explicit native calls are authorized separately. This is not the
+	/// future versioned allocator hook ABI.
 	/// </summary>
-	private static ImmutableDictionary<string, AbiSignaturePlan> CaptureRuntime(PreparedExecutableCompilation preparation)
+	private static ImmutableDictionary<string, AbiSignaturePlan> CaptureRuntime(PreparedExecutableCompilation preparation, MirScalarModulePlan plan)
 	{
+		var requiresAllocation = plan.Bodies.Any(body => body.Graph.CleanupActions.Any(action => action.IsStacked)
+			|| body.Graph.Blocks.Any(block => block.Instructions.Any(instruction => instruction is MirHeapReserve)));
+		if (!requiresAllocation)
+			return ImmutableDictionary<string, AbiSignaturePlan>.Empty.WithComparers(StringComparer.Ordinal);
+
+		// The existing physical allocator adapter transports i64 sizes.
+		// Do not authorize it on a narrower target by guessing a new ABI.
 		if (preparation.Target.PointerBytes != 8)
-			throw new InvalidOperationException("Verified runtime transport currently requires a 64-bit target.");
+			throw new InvalidOperationException("Verified allocation runtime transport currently requires a 64-bit target.");
 
 		var result = ImmutableDictionary.CreateBuilder<string, AbiSignaturePlan>(StringComparer.Ordinal);
 		Add("malloc", TypeSymbol.String, [TypeSymbol.ULong]);
 		Add("free", TypeSymbol.Void, [TypeSymbol.String]);
-		Add("puts", TypeSymbol.Int, [TypeSymbol.String]);
-		Add("exit", TypeSymbol.Void, [TypeSymbol.Int]);
-		Add("memset", TypeSymbol.String, [TypeSymbol.String, TypeSymbol.Int, TypeSymbol.ULong]);
 		return result.ToImmutable();
 
 		void Add(string name, TypeSymbol returnType, TypeSymbol[] parameters)

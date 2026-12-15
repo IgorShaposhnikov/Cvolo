@@ -1,5 +1,5 @@
 /// <summary>
-/// Feature: A verified imported scalar call executes the selected package implementation.
+/// Feature: Verified imported scalar and nested struct calls execute the selected package implementation.
 /// </summary>
 using ScalarApi;
 
@@ -12,6 +12,13 @@ int main()
 	Pair output = AdvancePair(input);
 	if (output.X != 11 || output.Y != 22)
 		return 2;
+
+	Envelope envelope(Inner: output, Tag: 7);
+	Envelope advanced = AdvanceEnvelope(envelope);
+	if (advanced.Inner.X != 11 || advanced.Inner.Y != 22 || advanced.Tag != 8)
+	{
+		return 3;
+	}
 
 	return 0;
 }

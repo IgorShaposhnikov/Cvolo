@@ -29,7 +29,6 @@ public sealed class PreparedExecutableCompilation
 	private readonly ImmutableHashSet<string>? _definedGlobalNames;
 	private readonly PreparedCallableRevisions _callableRevisions;
 	private readonly BindingContext.PreparedImportContracts _imports;
-	private readonly ILookup<(TypeIdentity Return, AbiSignatureKind Kind), AbiSignaturePlan> _abiPlans;
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
@@ -49,12 +48,6 @@ public sealed class PreparedExecutableCompilation
 		NativeLibraries = context.NativeLibraries.Values.ToImmutableArray();
 		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
 		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals, _callableRevisions.EnumerateAbiPlans());
-		_abiPlans = _callableRevisions.EnumerateAbiPlans()
-			.Concat(PhysicalContracts.NativeAbi.Values.OfType<AbiSignaturePlan>())
-			.Concat(PhysicalContracts.GeneratedAbi.Values.OfType<AbiSignaturePlan>())
-			.Concat(PhysicalContracts.SafeDelegateAbi.Values.OfType<AbiSignaturePlan>())
-			.Concat(PhysicalContracts.ConstructorAbi.Values.OfType<AbiSignaturePlan>())
-			.ToLookup(plan => (plan.Return.SemanticType.Identity, plan.Kind));
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
 		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
@@ -62,7 +55,7 @@ public sealed class PreparedExecutableCompilation
 		_sourceOrigins = context.FileContexts.Values.Distinct<CompilationContext>(ReferenceEqualityComparer.Instance)
 			.ToImmutableDictionary(file => file, file => file.Origin, (IEqualityComparer<CompilationContext>)ReferenceEqualityComparer.Instance);
 		_sdkContexts = _externalUnits.Where(unit => _definedGlobalNames is not null && context.FileContexts.TryGetValue(unit, out var file)
-			&& file.Origin is (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk) && !_imports.HasProducerOwnership(file)
+			&& file.Origin is (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk) && context.IsDeferredImplementation(unit) && !_imports.HasProducerOwnership(file)
 			&& !_imports.HasProducerOwnership(unit.Context))
 			.ToImmutableDictionary(unit => unit, unit => context.FileContexts[unit], (IEqualityComparer<CompilationUnitSyntax>)ReferenceEqualityComparer.Instance);
 		VerifiedDemand = PreparedEmissionDemand.Capture(this, _sdkContexts.Keys);
@@ -147,13 +140,7 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public bool TryGetPreparedLayout(TypeSymbol type, out TypeLayout layout)
 	{
-		layout = default;
-		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt)
-			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Layout is not { } concrete)
-			return false;
-
-		layout = concrete;
-		return true;
+		return PhysicalContracts.TryGetLayout(type, out layout);
 	}
 
 	/// <summary>
@@ -162,13 +149,16 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public bool TryGetPreparedStructPlan(StructTypeSymbol type, out StructLayoutPlan plan)
 	{
-		plan = null!;
-		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt)
-			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Structure is not { } concrete)
-			return false;
+		return PhysicalContracts.TryGetStructPlan(type, out plan);
+	}
 
-		plan = concrete;
-		return true;
+	/// <summary>
+	/// Reads the captured logical field schedule, not the live symbol list.
+	/// Field names and type references are immutable on each selected slot.
+	/// </summary>
+	internal bool TryGetPreparedStructFields(StructTypeSymbol type, out ImmutableArray<StructFieldSymbol> fields)
+	{
+		return PhysicalContracts.TryGetStructFields(type, out fields);
 	}
 
 	/// <summary>
@@ -177,13 +167,15 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public bool TryGetPreparedUnionPlan(UnionTypeSymbol type, out UnionLayoutPlan plan)
 	{
-		plan = null!;
-		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt)
-			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Union is not { } concrete)
-			return false;
+		return PhysicalContracts.TryGetUnionPlan(type, out plan);
+	}
 
-		plan = concrete;
-		return true;
+	/// <summary>
+	/// Resolves a union variant against the prepared declaration order.
+	/// </summary>
+	internal bool TryGetPreparedUnionVariantOrdinal(UnionTypeSymbol type, string name, out int ordinal)
+	{
+		return PhysicalContracts.TryGetUnionVariantOrdinal(type, name, out ordinal);
 	}
 
 	/// <summary>
@@ -195,22 +187,7 @@ public sealed class PreparedExecutableCompilation
 	public bool TryGetPreparedAbi(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind,
 		string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
 	{
-		plan = null!;
-		var convention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
-		foreach (var candidate in _abiPlans[(returnType.Identity, kind)])
-		{
-			if (!ReferenceEquals(candidate.Target, Target) || !ReferenceEquals(candidate.Return.SemanticType, returnType)
-				|| !string.Equals(candidate.CallingConvention, convention, StringComparison.Ordinal) || candidate.IsVariadic != isVariadic
-				|| !Enumerable.SequenceEqual<TypeSymbol>(candidate.Parameters.Select(parameter => parameter.SemanticType), parameters, ReferenceEqualityComparer.Instance))
-				continue;
-
-			if (plan is not null && !plan.IsCompatibleWith(candidate))
-				throw new InvalidOperationException("Conflicting prepared ABI transport plans.");
-
-			plan ??= candidate;
-		}
-
-		return plan is not null;
+		return PhysicalContracts.TryGetAbi(returnType, parameters, kind, callingConvention, isVariadic, out plan);
 	}
 
 	/// <summary>
@@ -295,7 +272,16 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public VerifiedModule GetVerifiedModule(CancellationToken cancellationToken = default)
 	{
-		return VerifiedModule.Verify(this, cancellationToken);
+		return GetVerifiedModule(false, cancellationToken);
+	}
+
+	/// <summary>
+	/// Requests strict admission with the existing checked native-entry
+	/// policy. The resulting module cannot be emitted under another policy.
+	/// </summary>
+	public VerifiedModule GetVerifiedModule(bool checkedFfiBounds, CancellationToken cancellationToken = default)
+	{
+		return VerifiedModule.Verify(this, checkedFfiBounds, cancellationToken);
 	}
 
 	/// <summary>
@@ -305,6 +291,29 @@ public sealed class PreparedExecutableCompilation
 	internal bool HasExternalUnits => !_externalUnits.IsEmpty;
 
 	internal bool HasUnauthorizedExternalUnits => _externalUnits.Any(unit => !_sdkContexts.ContainsKey(unit) && !_imports.AuthorizesPlainUnit(unit, PhysicalContracts));
+
+	/// <summary>
+	/// A source body excluded before binding cannot be reintroduced as
+	/// a verified local definition by changing only the emission filter.
+	/// </summary>
+	internal bool HasDeferredLocalDefinitions => Functions.Any(function => !Context.HasLocalEffectImplementation(function.Unit));
+
+	/// <summary>
+	/// SDK provenance is distinct from an archive producer. Deferred
+	/// requirements and final local providers must use the same origin.
+	/// </summary>
+	internal bool TryGetSdkOrigin(CompilationUnitSyntax? unit, bool deferred, out SourceOrigin origin)
+	{
+		origin = default;
+		if (unit is null || deferred != _sdkContexts.ContainsKey(unit)
+			|| !Context.FileContexts.TryGetValue(unit, out var file)
+			|| !_sourceOrigins.TryGetValue(file, out origin)
+			|| origin is not (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk)
+			|| _imports.HasProducerOwnership(file) || _imports.HasProducerOwnership(unit.Context))
+			return false;
+
+		return deferred || Context.HasLocalEffectImplementation(unit);
+	}
 
 	internal bool TryGetImportedCallableAuthorization(PreparedFunctionSignature signature, AbiSignaturePlan abi, out PackageArtifactAuthorization authorization)
 	{
@@ -321,6 +330,29 @@ public sealed class PreparedExecutableCompilation
 	public void ValidatePackageImplementations(IEnumerable<PackageImplementationInput> implementations)
 	{
 		_imports.ValidateImplementations(implementations);
+	}
+
+	/// <summary>
+	/// The archive publication and final link share the exact compiled
+	/// dependency selection, rather than inferring it from source names.
+	/// </summary>
+	internal ImmutableArray<PackageImplementationInput> CaptureVerifiedPackageClosure()
+	{
+		return _imports.CaptureVerifiedClosure();
+	}
+
+	internal void ValidateFreestandingPackages()
+	{
+		_imports.ValidateFreestanding();
+	}
+
+	/// <summary>
+	/// A strict final link must preserve the exact archive receipts,
+	/// in addition to the implementation byte identities.
+	/// </summary>
+	internal void ValidatePackageAuthorizations(IEnumerable<PackageArtifactAuthorization> authorizations)
+	{
+		_imports.ValidateAuthorizations(authorizations);
 	}
 
 	/// <summary>
