@@ -8,7 +8,7 @@ namespace Cvolo.Packaging;
 /// The state is intentionally single-variant: changing compiler options invalidates
 /// the previous state rather than risking reuse of an output produced by another variant.
 /// </summary>
-public static class IncrementalBuildState
+public static partial class IncrementalBuildState
 {
 	private const int CurrentVersion = 1;
 	public static bool IsUpToDate(ProjectBuildGraph graph, string buildKey, string outputPath, string configuration = BuildOutputLayout.DefaultConfiguration)
@@ -23,7 +23,7 @@ public static class IncrementalBuildState
 
 		try
 		{
-			var state = JsonSerializer.Deserialize<BuildState>(File.ReadAllText(statePath), JsonOptions);
+			var state = JsonSerializer.Deserialize(File.ReadAllText(statePath), StateJsonContext.Default.BuildState);
 			return state is not null
 				&& state.Version == CurrentVersion
 				&& string.Equals(state.Fingerprint, graph.Fingerprint, StringComparison.Ordinal)
@@ -47,7 +47,7 @@ public static class IncrementalBuildState
 			buildKey,
 			NormalizeOutputPath(graph.ProjectDirectory, outputPath));
 
-		var json = JsonSerializer.Serialize(state, JsonOptions);
+		var json = JsonSerializer.Serialize(state, StateJsonContext.Default.BuildState);
 		var temporaryPath = statePath + ".tmp_" + Guid.NewGuid().ToString("N");
 		try
 		{
@@ -77,9 +77,12 @@ public static class IncrementalBuildState
 		[property: JsonPropertyName("buildKey")] string BuildKey,
 		[property: JsonPropertyName("outputPath")] string OutputPath);
 
-	private static readonly JsonSerializerOptions JsonOptions = new()
+	/// <summary>
+	/// Preserves the build-state JSON contract without runtime reflection in NativeAOT.
+	/// </summary>
+	[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+	[JsonSerializable(typeof(BuildState))]
+	private partial class StateJsonContext : JsonSerializerContext
 	{
-		WriteIndented = true,
-		PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-	};
+	}
 }

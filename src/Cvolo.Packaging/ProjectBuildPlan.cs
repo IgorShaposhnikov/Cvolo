@@ -9,7 +9,7 @@ namespace Cvolo.Packaging;
 /// or any referenced project is dirty. Successful root builds record every node
 /// so future scheduling can identify the smallest dirty subgraph.
 /// </summary>
-public sealed class ProjectBuildPlan
+public sealed partial class ProjectBuildPlan
 {
 	private const int CurrentVersion = 2;
 
@@ -90,7 +90,7 @@ public sealed class ProjectBuildPlan
 
 		try
 		{
-			return JsonSerializer.Deserialize<ProjectState>(File.ReadAllText(statePath), JsonOptions);
+			return JsonSerializer.Deserialize(File.ReadAllText(statePath), StateJsonContext.Default.ProjectState);
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
 		{
@@ -104,7 +104,7 @@ public sealed class ProjectBuildPlan
 		var statePath = GetStatePath(projectDirectory, configuration);
 		Directory.CreateDirectory(Path.GetDirectoryName(statePath)!);
 		var state = new ProjectState(CurrentVersion, node.LocalFingerprint, node.Fingerprint, buildKey);
-		var json = JsonSerializer.Serialize(state, JsonOptions);
+		var json = JsonSerializer.Serialize(state, StateJsonContext.Default.ProjectState);
 		var temporaryPath = statePath + ".tmp_" + Guid.NewGuid().ToString("N");
 		try
 		{
@@ -124,11 +124,14 @@ public sealed class ProjectBuildPlan
 		[property: JsonPropertyName("fingerprint")] string Fingerprint,
 		[property: JsonPropertyName("buildKey")] string BuildKey);
 
-	private static readonly JsonSerializerOptions JsonOptions = new()
+	/// <summary>
+	/// Preserves the build-state JSON contract without runtime reflection in NativeAOT.
+	/// </summary>
+	[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+	[JsonSerializable(typeof(ProjectState))]
+	private partial class StateJsonContext : JsonSerializerContext
 	{
-		WriteIndented = true,
-		PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-	};
+	}
 }
 
 public sealed record ProjectBuildPlanNode(
