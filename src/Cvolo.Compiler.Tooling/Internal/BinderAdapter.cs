@@ -196,8 +196,7 @@ internal static class BinderAdapter
 
 			try
 			{
-				binder.Bind(allUnits, observer, bindOperationId);
-				binder.Context.ValidateImportedAbiContracts();
+				binder.BindAndValidateImports(allUnits, observer, bindOperationId);
 				binderContext = binder.Context;
 			}
 			catch (NullReferenceException) when (parseDiagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))

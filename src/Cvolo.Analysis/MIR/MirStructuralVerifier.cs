@@ -279,15 +279,17 @@ internal static class MirStructuralVerifier
 	/// A preceding direct write selects the local slot version. Ordinary
 	/// CFG predecessors supply all possible incoming writes; invocation-
 	/// sensitive cleanup paths retain the conservative all-writer relation.
-	/// Ordinary same-scope reference block arguments share the same
-	/// complete-use relation. Captures, aggregate transport and cleanup
+	/// Ordinary same-scope reference block arguments and flat single-loan
+	/// descriptors share the complete-use relation. A descriptor slot
+	/// admits initialization, copies and direct field reads, not writes
+	/// or address escape. Captures, general aggregates and cleanup
 	/// continuation arguments remain barriers. Ordinary origin and
 	/// activation checks still apply.
 	/// </summary>
 	private static ImmutableHashSet<MirValueId> FindConfinedCallLoans(MirBody body, MirCallEffects effects, MirControlFlow flow)
 	{
 		var slots = body.Locals.Where(local => !local.IsParameter && !local.IsHeapAllocated
-			&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
+			&& (body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape || IsSingleLoanDescriptor(local.Type)))
 			.Select(local => local.Id).ToHashSet();
 		var initializers = body.Blocks.SelectMany(block => block.Instructions).OfType<MirInitialize>().ToLookup(initialize => initialize.Local);
 		slots.RemoveWhere(slot => initializers[slot].Count() != 1);
@@ -311,12 +313,20 @@ internal static class MirStructuralVerifier
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
-				if (instruction is MirRead read && Slot(read.Place) is { } slot && reads.TryGetValue(slot, out var uses))
+				if (instruction is MirRead read && ReadSlot(read.Place) is { } slot && reads.TryGetValue(slot, out var uses))
 				{
-					var loaded = new MirValueId(block.Id, ordinal);
-					uses.Add(loaded);
-					if (writes.TryGetValue(slot, out var written))
-						localSources.Add(loaded, written);
+					if (MirReferenceOrigins.CarriesOrigin(body, read.Type))
+					{
+						var loaded = new MirValueId(block.Id, ordinal);
+						uses.Add(loaded);
+						if (writes.TryGetValue(slot, out var written))
+							localSources.Add(loaded, written);
+					}
+				}
+				else if (instruction is MirFieldAddress field && IsDescriptorField(field))
+				{
+					// Formation alone does not expose the descriptor slot.
+					// All actual consumers are checked below.
 				}
 				else if (instruction is not MirRebindReference rebind || Slot(rebind.Slot) is not { } destinationSlot
 					|| !slots.Contains(destinationSlot))
@@ -417,6 +427,15 @@ internal static class MirStructuralVerifier
 						transports.Add((qualify.Operand, id));
 						break;
 
+					case MirStructValue structure when IsSingleLoanDescriptor(structure.Type):
+						foreach (var field in structure.Fields)
+						{
+							var operand = (MirValueInstruction)body.Blocks[field.Value.Block.Ordinal].Instructions[field.Value.Ordinal];
+							if (MirReferenceOrigins.CarriesOrigin(body, operand.Type))
+								transports.Add((field.Value, id));
+						}
+						break;
+
 					case MirBorrow { CapturesIndex: false, ConflictingLoans.IsEmpty: true } borrow
 						when LoanSource(borrow.Place) is { } source:
 						transports.Add((source, id));
@@ -456,7 +475,7 @@ internal static class MirStructuralVerifier
 					var argument = edge.Arguments[index];
 					if (body.CleanupActions.IsEmpty && !blockedJoins.Contains(edge.Target)
 						&& body.Blocks[edge.Target.Ordinal].Instructions[index] is MirBlockParameter parameter
-						&& body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape)
+						&& (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape || IsSingleLoanDescriptor(parameter.Type)))
 					{
 						transports.Add((argument, new MirValueId(edge.Target, index)));
 					}
@@ -562,12 +581,36 @@ internal static class MirStructuralVerifier
 			return Instruction(place) is MirLocalAddress address ? address.Local : null;
 		}
 
+		// A flat descriptor has exactly one reference component. Its
+		// entire value and that component can share one transport node
+		// without conflating independently retained fields.
+		bool IsSingleLoanDescriptor(TypeIdentity type)
+		{
+			return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } structure
+				&& structure.Fields.Count(field => body.StorageShapes.GetValueOrDefault(field.Type) is HirReferenceShape) == 1
+				&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)
+					|| body.StorageShapes.GetValueOrDefault(field.Type) is HirReferenceShape);
+		}
+
+		bool IsDescriptorField(MirFieldAddress field)
+		{
+			return Instruction(field.Receiver) is MirLocalAddress local && IsSingleLoanDescriptor(local.Type);
+		}
+
+		HirLocalId? ReadSlot(MirPlaceId place)
+		{
+			return Instruction(place) is MirFieldAddress field && IsDescriptorField(field)
+				? Slot(field.Receiver) : Slot(place);
+		}
+
 		void ExcludeSlots(IEnumerable<MirPlaceId> places)
 		{
 			foreach (var place in places)
 			{
-				if (Slot(place) is { } slot)
-					slots.Remove(slot);
+				// A write, borrow or other unsupported projected consumer
+				// invalidates the entire descriptor's closed-slot proof.
+				if (MirDirectPlace.Resolve(body, place) is { } direct)
+					slots.Remove(direct.Local);
 			}
 		}
 

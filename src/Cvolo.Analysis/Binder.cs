@@ -3,9 +3,12 @@ using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Declaration;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Queries;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
+using Cvolo.Syntax;
+using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Analysis;
 
@@ -26,6 +29,107 @@ public sealed class Binder
 	public BindingContext Context => _context;
 
 	public DiagnosticBag Diagnostics => _context.Diagnostics;
+
+	/// <summary>
+	/// Runs the current executable prebinding preparation once for all
+	/// source consumers. External API units retain their original identity;
+	/// rewritten source and package-template units retain their registered
+	/// file context. Optional tracked units let the package adapter keep
+	/// its export membership without moving package policy into binding.
+	/// This is a compatibility preparation stage, not verified lowering.
+	/// </summary>
+	public List<CompilationUnitSyntax> PrepareExecutableSources(IReadOnlyList<CompilationUnitSyntax> units, ISyntaxParser parser, bool strictOption, ISet<CompilationUnitSyntax>? trackedUnits = null)
+	{
+		_context.EnableBoundTryExecution = true;
+		var declarations = DeclarationIndex.Build(units);
+		var prepared = new List<CompilationUnitSyntax>(units.Count);
+		foreach (var unit in units)
+		{
+			if (_context.ExternalPackageUnits.Contains(unit))
+			{
+				prepared.Add(unit);
+				continue;
+			}
+
+			var rewritten = unit;
+			if (_context.FileContexts.TryGetValue(unit, out var file))
+			{
+				rewritten = (CompilationUnitSyntax)new TryCatchRewriter(Diagnostics, file, declarations, preserveBoundTry: true).Rewrite(rewritten);
+				rewritten = (CompilationUnitSyntax)new DeferRewriter(Diagnostics, file).Rewrite(rewritten);
+			}
+
+			rewritten = (CompilationUnitSyntax)new StringInterpolationRewriter(parser).Rewrite(rewritten);
+			if (_context.FileContexts.TryGetValue(unit, out file))
+			{
+				rewritten = (CompilationUnitSyntax)new OptionalSyntaxRewriter(strictOption, Diagnostics, file).Rewrite(rewritten);
+				_context.FileContexts[rewritten] = file;
+				_context.FileContexts.Remove(unit);
+			}
+
+			if (trackedUnits?.Remove(unit) == true)
+				trackedUnits.Add(rewritten);
+
+			if (_context.PackageTemplateUnits.Remove(unit))
+				_context.PackageTemplateUnits.Add(rewritten);
+
+			prepared.Add(rewritten);
+		}
+
+		return prepared;
+	}
+
+	/// <summary>
+	/// Performs the existing post-binding executable source expansion.
+	/// All clients use the same selected call, constructor and try bindings
+	/// and register every synthesized binary operation. External API units
+	/// stay untouched; rewritten units retain their source registration
+	/// and optional export membership. This remains an AST compatibility
+	/// stage until verified MIR replaces executable source expansion.
+	/// </summary>
+	public List<CompilationUnitSyntax> LowerExecutableSources(IReadOnlyList<CompilationUnitSyntax> units, ISet<CompilationUnitSyntax>? trackedUnits = null)
+	{
+		var rewriter = new ForeachLoweringRewriter(binary =>
+			_context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
+			_context.TransferLoweredCallableBinding, _context.TransferLoweredConstructorBinding, _context.GetExecutableTry, _context.GetExecutableCatchStatements);
+		var lowered = new List<CompilationUnitSyntax>(units.Count);
+		foreach (var unit in units)
+		{
+			if (_context.ExternalPackageUnits.Contains(unit))
+			{
+				lowered.Add(unit);
+				continue;
+			}
+
+			var expanded = (CompilationUnitSyntax)rewriter.Rewrite(unit);
+			if (_context.FileContexts.TryGetValue(unit, out var file))
+			{
+				_context.FileContexts[expanded] = file;
+				_context.FileContexts.Remove(unit);
+			}
+
+			if (trackedUnits?.Remove(unit) == true)
+				trackedUnits.Add(expanded);
+
+			if (_context.PackageTemplateUnits.Remove(unit))
+				_context.PackageTemplateUnits.Add(expanded);
+
+			lowered.Add(expanded);
+		}
+
+		return lowered;
+	}
+
+	/// <summary>
+	/// Binds the selected source environment and checks reconstructed
+	/// callable ABI contracts against the imported producer evidence.
+	/// Recovery and executable clients share this sequence; raw binding
+	/// remains available for isolated semantic tests.
+	/// </summary>
+	public void BindAndValidateImports(IReadOnlyList<CompilationUnitSyntax> units, ICompilerObserver? observer = null, string? parentOperationId = null)
+	{
+		Bind(units, observer ?? NoopCompilerObserver.Instance, parentOperationId);
+		_context.ValidateImportedAbiContracts();
+	}
 
 	/// <summary>
 	/// Binds without observability (standalone compiler default; §30: disabled telemetry

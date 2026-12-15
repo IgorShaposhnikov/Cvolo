@@ -21,7 +21,6 @@ using Cvolo.Projects;
 using Cvolo.Strategies;
 using Cvolo.Syntax;
 using Cvolo.Syntax.Antlr;
-using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Drivers;
 
@@ -206,60 +205,11 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				}
 		}
 
-		// Cross-file declaration index feeding the try/catch lowering (function
-		// Result error types, [Error] marks, declared type kinds).
-		binder.Context.EnableBoundTryExecution = true;
-		var declarationIndex = DeclarationIndex.Build(asts);
-		var rewriters = new List<AstRewriterBase> {
-			new StringInterpolationRewriter(parser)
-		};
-
-		var loweredAsts = new List<CompilationUnitSyntax>();
+		// Prepare executable sources through the shared managed binding entry.
 		var effectiveStrictOption = strictOption || project.StrictOption;
 		try
 		{
-			foreach (var ast in asts)
-			{
-				if (binder.Context.ExternalPackageUnits.Contains(ast))
-				{
-					loweredAsts.Add(ast);
-					continue;
-				}
-
-				var currentAst = ast;
-				if (binder.Context.FileContexts.TryGetValue(ast, out var deferContext))
-				{
-					var tryCatchRewriter = new TryCatchRewriter(binder.Diagnostics, deferContext, declarationIndex, preserveBoundTry: true);
-					currentAst = (CompilationUnitSyntax)tryCatchRewriter.Rewrite(currentAst);
-
-					var deferRewriter = new DeferRewriter(binder.Diagnostics, deferContext);
-					currentAst = (CompilationUnitSyntax)deferRewriter.Rewrite(currentAst);
-				}
-
-				foreach (var rewriter in rewriters)
-				{
-					currentAst = (CompilationUnitSyntax)rewriter.Rewrite(currentAst);
-				}
-
-				if (binder.Context.FileContexts.TryGetValue(ast, out var rewriterContext))
-				{
-					var optionalRewriter = new OptionalSyntaxRewriter(effectiveStrictOption, binder.Diagnostics, rewriterContext);
-					currentAst = (CompilationUnitSyntax)optionalRewriter.Rewrite(currentAst);
-				}
-
-				if (binder.Context.FileContexts.TryGetValue(ast, out var fileContext))
-				{
-					binder.Context.FileContexts[currentAst] = fileContext;
-					binder.Context.FileContexts.Remove(ast); // Clean up the old reference
-				}
-
-				if (binder.Context.PackageTemplateUnits.Remove(ast))
-				{
-					binder.Context.PackageTemplateUnits.Add(currentAst);
-				}
-
-				loweredAsts.Add(currentAst);
-			}
+			asts = binder.PrepareExecutableSources(asts, parser, effectiveStrictOption);
 		}
 		catch (InvalidOperationException ex)
 		{
@@ -267,15 +217,12 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			return 1;
 		}
 
-		asts = loweredAsts;
-
 		// 4. Semantic analysis passes (Name resolution, types, moves, borrows, and lifetimes validation)
 		binder.Context.LegacyVisibility = legacyVisibility;
 		binder.Context.StrictOption = effectiveStrictOption;
 		binder.Context.BaseSourcePaths.UnionWith(baseSourceSet);
 
-		binder.Bind(asts);
-		binder.Context.ValidateImportedAbiContracts();
+		binder.BindAndValidateImports(asts);
 
 		if (binder.Diagnostics.HasErrors)
 		{
@@ -298,34 +245,8 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			return 0;
 		}
 
-		// 6. Source-level foreach expansion (arrays/slices → cached-length index loops).
-		// Runs after binding so the binder-stamped fields on ForEachStatementSyntax are
-		// populated; enumerator-based foreach is left for the emitter to expand.
-		var foreachLoweringRewriter = new ForeachLoweringRewriter(binary =>
-			binder.Context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
-			binder.Context.TransferLoweredCallableBinding, binder.Context.TransferLoweredConstructorBinding, binder.Context.GetExecutableTry, binder.Context.GetExecutableCatchStatements);
-		{
-			var expandedAsts = new List<CompilationUnitSyntax>();
-			foreach (var ast in asts)
-			{
-				if (binder.Context.ExternalPackageUnits.Contains(ast))
-				{
-					expandedAsts.Add(ast);
-					continue;
-				}
-
-				var expanded = (CompilationUnitSyntax)foreachLoweringRewriter.Rewrite(ast);
-				if (binder.Context.FileContexts.TryGetValue(ast, out var expandedContext))
-				{
-					binder.Context.FileContexts[expanded] = expandedContext;
-					binder.Context.FileContexts.Remove(ast);
-				}
-
-				expandedAsts.Add(expanded);
-			}
-
-			asts = expandedAsts;
-		}
+		// 6. Shared post-binding executable expansion.
+		asts = binder.LowerExecutableSources(asts);
 
 		if (emitLowered)
 		{

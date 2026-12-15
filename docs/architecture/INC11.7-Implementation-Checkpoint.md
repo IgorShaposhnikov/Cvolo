@@ -146,6 +146,34 @@ After ordinary operand/CFG verification, link each direct reference edge argumen
 
 [CI run 49105228892](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49105228892) at `65aa15f1c31d5ae491696f02d614692ddf38b24e` failed before test execution. Build/tooling passed; the shared test-project build failed in all eleven test jobs. The inspected compiler shards and packaging logs report CS0121 in `MirBackingTests.cs`: the collection expression passed to `ImmutableArray<MirBlock>.AddRange` is ambiguous between the immutable-array and span overloads on the current .NET 11 toolchain. Give the continuation collection its explicit immutable-array type before appending. The graph, expected release sets and production verifier remain unchanged. The preceding field-reborrow CI finished with eleven successes and compiler shard 1/8 cancelled, so neither the new join tests nor the field-reborrow regression corpus is established by these runs. Recheck both on the corrected successor.
 
+## S6 closed single-reference descriptor transport
+
+[CI run 49106492639](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49106492639) at `493401cb1ede7c9d376cfe07f8673cc475debb53` passed all twelve jobs (compiler shard 1/8: 962 passed, zero failed or skipped). This verifies the field reborrow and ordinary reference join successors together.
+
+Extend the existing complete-use relation to flat, non-owning structs containing exactly one reference field and otherwise scalar fields. Formation transports only the reference operand. A nonparameter nonheap local with a single initializer and no unsupported address consumer may transport the whole descriptor, its copy, or its reference field. Scalar field observations do not transport references. Any write/borrow/unsupported projected use excludes the descriptor slot; scope transitions and cleanup continuations still block joins. Ordinary origin and activation checks remain mandatory. A single reference component permits the existing value-node relation without conflating independent fields. No component-sensitive multi-reference proof, nested aggregate proof, or new retention permission is claimed.
+
+`PrivateDescriptorLoanCleanup` exercises descriptor formation, local copy and scalar observation of its referent and separate scalar field; the opaque call through an extracted reference must exclude that backing. Added independent expected partial release sets, O0/O3 output and physical allocation/release identity traces. New verification is pending. General aggregate mutation, tagged transport, captured references and full per-owner dispositions remain open.
+
+## S6 reference field initializer capture
+
+[CI run 49109071494](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49109071494) at `cd2e0c8ba17a7c32f4b43c0546ba8c3c319a605d` passed eleven jobs; compiler shard 1/8 had 963 passed, four failed, zero skipped. All failures concern the new `PrivateDescriptorLoanCleanup.Mixed`: no cleanup plan was published, the expected destructor event 129 and physical release 6 were missing. The confined variant passed.
+
+Source inspection identifies a capture barrier before the MIR transport proof: `ref Point view = copied.Value` binds to a typed `HirLoad`, but reference declaration initializers in both ScalarHirBuilder and HirVerifier exclude this operation. Admit the already checked load of a direct local struct field with an exact reference type; do not admit arbitrary indirect, index or global loads through this seam. Existing HIR field/load typing, visibility, MIR origins, retention and activation checks still apply. The lowering already maps HirLoad to MirRead and the independent test oracle is unchanged. This is a targeted capture correction; CI must confirm that it resolves all four failures.
+
+## S6 repeat failure and stage isolation
+
+[CI run 49114727526](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49114727526) at `fcfabd8244d37339b0e10403acd0facd5f76aec9` completed with thirteen successful jobs. Compiler shard 1/8 again had 963 passed, four failed and zero skipped; all four original Mixed failures are unchanged after allowing the HIR field initializer. The underlying rejection therefore remains unresolved; do not infer the previous capture correction fixed the release. Base (7 passed) and Observability (85 passed) succeeded without skips.
+
+Add stage-specific diagnostic evidence without changing the admission predicate: capture provisional HIR explicitly, verify independent MIR releases with a failure reason, check the graph terminal release identities, and then require the original source projection. Existing runtime/physical expectations and partial release assertions remain. Publish this isolated diagnostic change on the current branch before the unverified CompilationSession/nested/multi-component work is replayed; the latter must not obscure the existing regression. The next run must identify the failing boundary, not be treated as a fix or acceptance.
+
+## S6 stage-isolation test build correction
+
+[CI run 49116806322](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49116806322) failed solution builds before test execution: CS1061 in MirBackingTests.cs, because HirLocal deliberately does not store a source variable name. Use the existing provisional publication HeapOwners map, keyed by the exact HirLocalId from the verified cleanup step, to compare the independently expected source owner identities. This is test-only; no proof condition or oracle changes. The underlying Mixed rejection is still unlocated.
+
+## S6 HIR operand accounting correction
+
+[CI run 49117796871, compiler shard 8](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49117796871/job/151091967557) locates the Mixed failure in frozen HIR structural verification (888 passed, one failed, zero skipped). The reference-field initializer check uses `Use(load.Place)` and `Use(field.Receiver)` even though the earlier HirLoad and HirFieldPlace cases already account for those evaluation edges. `Use` increments the corresponding operand counts; the final exactly-once operation-use check therefore rejects this valid body. Inspect the already verified operations through GetOperation instead, without introducing additional use edges. The initializer type and admitted direct local field shape, earlier operand checks, lexical verification and exactly-once invariant remain unchanged. The existing independent HIR/MIR test and all original native and physical release expectations are retained. Successful execution is still required; further MIR rejection remains possible.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
