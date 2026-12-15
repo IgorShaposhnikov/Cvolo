@@ -892,7 +892,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					// status, unlike arithmetic and unreachable-enum traps.
 					if (trap.Kind is MirTrapKind.Bounds or MirTrapKind.UnavailableOwner or MirTrapKind.IndexConflict)
 					{
-						Builder.BuildCall2(codegen.FunctionTypes["exit"], codegen.Globals["exit"], [LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)], "");
+						Builder.BuildCall2(codegen.FunctionTypes["exit"], codegen.Globals["exit"], new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1) }, "");
 					}
 
 					// Retain a fatal terminator even if the runtime exit unexpectedly returns.
