@@ -1,3 +1,5 @@
+using Cvolo.Core.Packages;
+
 namespace Cvolo.Packaging;
 
 /// <summary>
@@ -86,6 +88,9 @@ public static class ProjectReferenceBuildPipeline
 			}
 			else
 			{
+				if (requireVerifiedModule)
+					ValidateVerifiedArtifact(outputPath, manifest);
+
 				reused++;
 			}
 
@@ -93,6 +98,36 @@ public static class ProjectReferenceBuildPipeline
 		}
 
 		return new ProjectReferenceBuildResult(true, built, reused, outputs);
+	}
+
+	/// <summary>
+	/// The build state records input fingerprints and producer selection,
+	/// but does not certify the bytes currently present at the output
+	/// path. A clean strict cache hit must still name a published verified
+	/// closure for the exact host slice. An older or substituted archive
+	/// cannot inherit the proof of the previous compilation.
+	/// </summary>
+	private static void ValidateVerifiedArtifact(string path, ProjectManifest manifest)
+	{
+		using var archive = CvlArchiveReader.Read(path, allowUnsigned: true);
+		var metadata = PackageMetadata.Read(archive);
+		var triple = TargetTriple.HostTriple();
+		var api = PackageApiMetadata.Read(archive);
+		var slice = api.TargetLayouts.SingleOrDefault(candidate =>
+			candidate.Target == triple && candidate.PointerBytes == IntPtr.Size);
+
+		if (!string.Equals(metadata.PackageId, manifest.PackageId, StringComparison.OrdinalIgnoreCase)
+			|| !string.Equals(metadata.Version, manifest.Version, StringComparison.Ordinal)
+			|| slice is null || slice.VerifiedClosureRevision != PackageApiTargetLayout.CurrentVerifiedClosureRevision
+			|| slice.VerifiedDependencies is null || slice.RequiresHostedRuntime is null
+			|| slice.DeferredSdkContracts is null)
+		{
+			throw new PackageException(PackageDiagnosticIds.LayoutMetadataInvalid,
+				$"ProjectReference '{manifest.PackageId}@{manifest.Version}' has no verified implementation for '{triple}'.",
+				$"The cached artifact '{path}' cannot satisfy --verified. Rebuild the referenced project.");
+		}
+
+		slice.ValidateVerifiedClosure();
 	}
 }
 

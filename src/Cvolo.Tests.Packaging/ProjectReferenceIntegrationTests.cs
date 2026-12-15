@@ -52,6 +52,18 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 			ProjectBuildPlan.Create(repeatedGraph, verifiedKey), verifiedKey, requireVerifiedModule: true);
 		Assert.Equal(0, repeated.BuiltProjects);
 		Assert.Equal(1, repeated.ReusedProjects);
+
+		// Simulate a concurrently replaced artifact while the successful
+		// verified project-state key still names the same source inputs.
+		Assert.True(LibraryBuildPipeline.TryBuild(libraryProject, false, false, false, false, false,
+			"Debug", out var substituted));
+		Assert.Equal(verified.ArtifactPaths[0], substituted!.OutputPath);
+		var unchanged = ProjectBuildGraph.Load(appDirectory);
+		Assert.False(ProjectBuildPlan.Create(unchanged, verifiedKey).Nodes
+			.Single(node => node.Project.ProjectPath == libraryProject).RequiresBuild);
+		var mismatch = Assert.Throws<PackageException>(() => ProjectReferenceBuildPipeline.Prepare(unchanged,
+			ProjectBuildPlan.Create(unchanged, verifiedKey), verifiedKey, requireVerifiedModule: true));
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, mismatch.Code);
 	}
 
 	/// <summary>

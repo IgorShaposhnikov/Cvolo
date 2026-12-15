@@ -302,3 +302,7 @@ At `a7687e572893d4f2d83d6dba1723df3539d8d1f3`, an opt-in strict root build could
 ## ProjectReference strict cache regression
 
 At `8b8091deaa97ca9a0c3e7e418fab408623fbecea`, the strict requirement is propagated through the referenced package build graph. Regression scenarios now exercise legacy-to-verified artifact invalidation, verified cache reuse, and rejection of an unsupported physical ABI before recording project publication state. These tests require clang and are not substitutes for the complete M6 package/consumer matrix.
+
+## Verified ProjectReference cache-hit artifact validation
+
+At `1ee6c6ca11d763a9dc46121dc85e27447277473f`, `ProjectBuildPlan` fingerprinted project source and producer mode but `ProjectReferenceBuildPipeline` reused an existing `.cvlib` based only on the state and file existence. A clean strict cache hit now reads and verifies the archive, the selected target slice and its current verified-closure revision and required inventories. A substituted legacy artifact with the same project state fails closed, rather than inheriting the prior verified build receipt. Regression exercises legacy build → verified rebuild → strict cache reuse → legacy byte substitution and rejection. This is an integrity admission gate, not a claim of full M6 package/source performance coverage.
