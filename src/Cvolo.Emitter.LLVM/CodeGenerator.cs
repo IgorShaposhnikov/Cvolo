@@ -232,13 +232,15 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		_declarations.DeclareRuntimeSupport();
 		_declarations.DeclareAggregateTypes();
 		_declarations.DeclarePreparedSignatures(signatures);
-		_globalEmitter.EmitGlobals(globals);
+		var mirEmitter = scalarMir is null ? null : new MirScalarBodyEmitter(_codegen, scalarMir, EmitEnumSwitchTrapDefault, _calls);
+		mirEmitter?.DeclareGenerated();
+		_globalEmitter.EmitGlobals(globals, mirEmitter is null ? null : mirEmitter.StaticDelegate);
 
 		// The managed definition schedule owns body selection. LLVM
 		// realizes each selected definition in its original lexical context.
-		if (scalarMir is not null)
+		if (mirEmitter is not null)
 		{
-			new MirScalarBodyEmitter(_codegen, scalarMir, EmitEnumSwitchTrapDefault).Emit();
+			mirEmitter.Emit();
 		}
 		else
 		{

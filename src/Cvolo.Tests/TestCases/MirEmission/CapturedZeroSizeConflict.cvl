@@ -1,0 +1,23 @@
+/// <summary>
+/// Feature: Captured logical index conflicts trap before publishing the second loan even for zero-sized elements.
+/// </summary>
+struct Token
+{
+}
+
+void Calculate(int firstIndex, int secondIndex)
+{
+	var Token[2] values = { Token {}, Token {} };
+	var i = firstIndex;
+	refvar Token first = refvar values[i];
+	i = 1;
+	refvar Token second = refvar values[secondIndex];
+	first = Token {};
+	second = Token {};
+}
+
+int main()
+{
+	Calculate(0, 0);
+	return 0;
+}

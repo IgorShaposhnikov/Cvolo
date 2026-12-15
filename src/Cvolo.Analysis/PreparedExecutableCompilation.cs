@@ -47,6 +47,7 @@ public sealed class PreparedExecutableCompilation
 		_abiPlans = _callableRevisions.EnumerateAbiPlans()
 			.Concat(PhysicalContracts.NativeAbi.Values.OfType<AbiSignaturePlan>())
 			.Concat(PhysicalContracts.GeneratedAbi.Values.OfType<AbiSignaturePlan>())
+			.Concat(PhysicalContracts.ConstructorAbi.Values.OfType<AbiSignaturePlan>())
 			.ToLookup(plan => (plan.Return.SemanticType.Identity, plan.Kind));
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
@@ -182,6 +183,14 @@ public sealed class PreparedExecutableCompilation
 		}
 
 		return plan is not null;
+	}
+
+	/// <summary>
+	/// Reads the exact captured ABI without resolving a source callable.
+	/// </summary>
+	internal bool TryGetPreparedCallableAbi(TypeIdentity identity, out AbiSignaturePlan plan)
+	{
+		return _callableRevisions.TryGetCallableAbi(identity, out plan);
 	}
 
 	/// <summary>

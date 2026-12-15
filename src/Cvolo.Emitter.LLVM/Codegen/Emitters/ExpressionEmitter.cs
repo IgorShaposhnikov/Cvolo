@@ -477,37 +477,36 @@ internal sealed class ExpressionEmitter(
 		else
 			resultType = TypeSymbol.Void;
 
-		// Constraint list: outputs first, then inputs, then clobbers, then intel-dialect keyword.
-		var constraints = new List<string>();
-		constraints.AddRange(outputs.Select(o => o.Constraint));
-		constraints.AddRange(inputs.Select(i => i.Constraint));
-		constraints.AddRange(asm.Clobbers.Select(c => $"~{{{c}}}"));
-		if ((asm.Options & AsmOptions.Intel) != 0)
+		var args = inputs.Select(input => Emit(input.Expression)).ToArray();
+		return EmitSelectedAssembly(Builder, asm.Template, asm.Options,
+			outputs.Select(output => (output.Name, output.Constraint)).ToArray(),
+			inputs.Select(input => (input.Name, input.Constraint)).ToArray(), asm.Clobbers.ToArray(), LowerType(resultType), args);
+	}
+
+	/// <summary>
+	/// Physical register assembly transport for selected operands.
+	/// No output assignment or source expression is synthesized here.
+	/// </summary>
+	internal static LLVMValueRef EmitSelectedAssembly(LLVMBuilderRef builder, string template, AsmOptions options,
+		IReadOnlyList<(string? Name, string Constraint)> outputs, IReadOnlyList<(string? Name, string Constraint)> inputs,
+		IReadOnlyList<string> clobbers, LLVMTypeRef returnType, LLVMValueRef[] arguments)
+	{
+		var constraints = outputs.Concat(inputs).Select(operand => operand.Constraint).ToList();
+		constraints.AddRange(clobbers.Select(clobber => $"~{{{clobber}}}"));
+		if ((options & AsmOptions.Intel) != 0)
 			constraints.Add("inteldialect");
 
-		// GCC-style %[name] references in the template -> LLVM positional $N (outputs first).
-		var template = InlineAsmRewriteTemplate(asm.Template, outputs, inputs);
-
-		var fnType = LLVMTypeRef.CreateFunction(
-			LowerType(resultType),
-			[.. inputs.Select(i => LowerType(expressionTypes.Resolve(i.Expression)))]);
-
-		var asmFn = LLVMValueRef.CreateConstInlineAsm(
-			fnType,
-			template,
-			string.Join(",", constraints),
-			(asm.Options & AsmOptions.Volatile) != 0,
-			(asm.Options & AsmOptions.AlignStack) != 0);
-
-		var args = inputs.Select(i => Emit(i.Expression)).ToArray();
-		var callName = resultType.Equals(TypeSymbol.Void) ? "" : "asm";
-		return Builder.BuildCall2(fnType, asmFn, args, callName);
+		var rewritten = InlineAsmRewriteTemplate(template, outputs, inputs);
+		var type = LLVMTypeRef.CreateFunction(returnType, arguments.Select(argument => argument.TypeOf).ToArray());
+		var assembly = LLVMValueRef.CreateConstInlineAsm(type, rewritten, string.Join(",", constraints),
+			(options & AsmOptions.Volatile) != 0, (options & AsmOptions.AlignStack) != 0);
+		return builder.BuildCall2(type, assembly, arguments, returnType.Kind == LLVMTypeKind.LLVMVoidTypeKind ? "" : "asm");
 	}
 
 	/// <summary>
 	/// Rewrites named inline-assembly placeholders to the positional operands expected by LLVM inline asm.
 	/// </summary>
-	private static string InlineAsmRewriteTemplate(string template, List<AsmOperandSyntax> outputs, List<AsmOperandSyntax> inputs)
+	private static string InlineAsmRewriteTemplate(string template, IReadOnlyList<(string? Name, string Constraint)> outputs, IReadOnlyList<(string? Name, string Constraint)> inputs)
 	{
 		var all = outputs.Concat(inputs).ToList();
 		var named = new Dictionary<string, int>(StringComparer.Ordinal);

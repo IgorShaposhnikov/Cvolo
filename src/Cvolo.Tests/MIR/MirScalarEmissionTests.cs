@@ -217,11 +217,242 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Verified heap backing cleanup is edge-specific, and cleanup
+	/// actions retain staged results across ordinary and counted routes.
+	/// </summary>
+	[Theory]
+	[InlineData("Memory/BoundHeapBody.cvl", "-O0", "mir_release_backing")]
+	[InlineData("Memory/BoundHeapBody.cvl", "-O3", "mir_release_backing")]
+	[InlineData("Memory/BoundHeapLoops.cvl", "-O0", "mir_release_backing")]
+	[InlineData("Memory/BoundHeapLoops.cvl", "-O3", "mir_release_backing")]
+	[InlineData("MirEmission/CleanupRoutesAndSnapshots.cvl", "-O0", "mir_cleanup_staged")]
+	[InlineData("MirEmission/CleanupRoutesAndSnapshots.cvl", "-O3", "mir_cleanup_staged")]
+	[InlineData("MirEmission/FinallyStagedReturn.cvl", "-O0", "mir_cleanup_staged", true)]
+	[InlineData("MirEmission/FinallyStagedReturn.cvl", "-O3", "mir_cleanup_staged", true)]
+	public void ScalarMirModuleRealizesCleanupRoutes(string fixture, string optimization, string opcode, bool includeTaggedBase = false)
+	{
+		var mir = Emit(fixture, true, includeTaggedBase);
+		Assert.Contains(opcode, mir);
+		if (fixture.StartsWith("Memory/", StringComparison.Ordinal))
+			Assert.Contains("call void @free", mir);
+
+		var legacy = Emit(fixture, false, includeTaggedBase);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-cleanup-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Empty(result.StdOut);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Direct partial-array transport preserves the caller and callee
+	/// state domain, with an independent exact destructor trace.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarMirModuleTransfersPartialArrayOwners(string optimization)
+	{
+		const string fixture = "MirEmission/PartialArrayOwnerTransport.cvl";
+		var mir = Emit(fixture, true);
+		Assert.Contains("owner_state", mir);
+		Assert.Contains("mir_drop_array_check", mir);
+		Assert.Contains("mir_move_live_slot", mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-owner-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Nested projections and tagged replacements preserve independent
+	/// destruction obligations and the declared cleanup order.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/CompositeOwnerCleanup.cvl", "-O0", false)]
+	[InlineData("MirEmission/CompositeOwnerCleanup.cvl", "-O3", false)]
+	[InlineData("MirEmission/TaggedOwnerCleanup.cvl", "-O0", true)]
+	[InlineData("MirEmission/TaggedOwnerCleanup.cvl", "-O3", true)]
+	public void ScalarMirModuleRealizesCompositeOwners(string fixture, string optimization, bool includeTaggedBase)
+	{
+		var mir = Emit(fixture, true, includeTaggedBase);
+		if (!includeTaggedBase)
+			Assert.Contains("mir_field_state", mir);
+
+		Assert.Contains("mir_drop_active_variant", mir);
+		var legacy = Emit(fixture, false, includeTaggedBase);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-composite-");
+		try
+		{
+			Assert.Equal(0, Execute(mir, directory.FullName, "mir", optimization).ExitCode);
+			Assert.Equal(0, Execute(legacy, directory.FullName, "source", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// P02 requires the parent destructor followed by the remaining
+	/// verified children in declaration order, exactly once.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarMirModuleDischargesVerifiedDestructorChildren(string optimization)
+	{
+		const string fixture = "MirEmission/DestructorChildCleanup.cvl";
+		var mir = Emit(fixture, true);
+		Assert.Contains("mir_drop_field", mir);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-destructor-");
+		try
+		{
+			Assert.Equal(0, Execute(mir, directory.FullName, "mir", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// The selected callable and native ABI preserve receivers,
+	/// constructor destinations, raw addresses and variadic promotions.
+	/// </summary>
+	[Theory]
+	[InlineData("Objects/BoundConstructorCalls.cvl", "-O0", true, "mir_constructed")]
+	[InlineData("Objects/BoundConstructorCalls.cvl", "-O3", true, "mir_constructed")]
+	[InlineData("Objects/BoundMirConstructorReplacement.cvl", "-O0", false, "mir_destroy_owner")]
+	[InlineData("Objects/BoundMirConstructorReplacement.cvl", "-O3", false, "mir_destroy_owner")]
+	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", "-O0", false, "mir_native_call")]
+	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", "-O3", false, "mir_native_call")]
+	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "-O0", false, "mir_native_call")]
+	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "-O3", false, "mir_native_call")]
+	[InlineData("UnsafeCAbi/NativeAggregateRoundtrip.cvl", "-O0", false, "mir_native_value")]
+	[InlineData("UnsafeCAbi/NativeAggregateRoundtrip.cvl", "-O3", false, "mir_native_value")]
+	[InlineData("UnsafeCAbi/RawUnionOverlap.cvl", "-O0", false, "mir_raw_union")]
+	[InlineData("UnsafeCAbi/RawUnionOverlap.cvl", "-O3", false, "mir_raw_union")]
+	[InlineData("MirEmission/RawPointerTransport.cvl", "-O0", false, "mir_raw_add")]
+	[InlineData("MirEmission/RawPointerTransport.cvl", "-O3", false, "mir_raw_add")]
+	public void ScalarMirModuleRealizesCallableTransport(string fixture, string optimization, bool includeTaggedBase, string opcode)
+	{
+		var mir = Emit(fixture, true, includeTaggedBase);
+		Assert.Contains(opcode, mir);
+		var legacy = Emit(fixture, false, includeTaggedBase);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-callable-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+			if (fixture.Contains("BoundVariadicCalls", StringComparison.Ordinal))
+				Assert.Equal("1 A 7!", result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Each generated body executes its own issued MIR, while the
+	/// nominal callable retains its selected context and invocation ABI.
+	/// </summary>
+	[Theory]
+	[InlineData("Delegates/BoundDelegateCalls.cvl", "-O0", "mir_delegate_call")]
+	[InlineData("Delegates/BoundDelegateCalls.cvl", "-O3", "mir_delegate_call")]
+	[InlineData("Delegates/BoundMethodHir.cvl", "-O0", "mir_context_word")]
+	[InlineData("Delegates/BoundMethodHir.cvl", "-O3", "mir_context_word")]
+	[InlineData("Delegates/BoundLambdaBodies.cvl", "-O0", "mir_lambda_environment")]
+	[InlineData("Delegates/BoundLambdaBodies.cvl", "-O3", "mir_lambda_environment")]
+	[InlineData("Delegates/BoundNativeDelegate.cvl", "-O0", "mir_native_call")]
+	[InlineData("Delegates/BoundNativeDelegate.cvl", "-O3", "mir_native_call")]
+	[InlineData("MirEmission/StaticAndAggregateDelegateTransport.cvl", "-O0", "mir_delegate_call")]
+	[InlineData("MirEmission/StaticAndAggregateDelegateTransport.cvl", "-O3", "mir_delegate_call")]
+	[InlineData("Delegates/BoundLambdaCaptureIdentity.cvl", "-O0", "mir_lambda_environment")]
+	[InlineData("Delegates/BoundLambdaCaptureIdentity.cvl", "-O3", "mir_lambda_environment")]
+	[InlineData("MirEmission/OptionalDelegateTransport.cvl", "-O0", "mir_delegate_call", true)]
+	[InlineData("MirEmission/OptionalDelegateTransport.cvl", "-O3", "mir_delegate_call", true)]
+	public void ScalarMirModuleRealizesGeneratedCallables(string fixture, string optimization, string opcode, bool includeTaggedBase = false)
+	{
+		var mir = Emit(fixture, true, includeTaggedBase);
+		Assert.Contains(opcode, mir);
+		var legacy = Emit(fixture, false, includeTaggedBase);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-delegate-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// The owner stack retains actual registration order and moves each
+	/// captured owner into its invocation exactly once.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/StackedOwnerSnapshots.cvl", "-O0", "mir_defer_pop")]
+	[InlineData("MirEmission/StackedOwnerSnapshots.cvl", "-O3", "mir_defer_pop")]
+	[InlineData("ForEach/BoundStructuralForeach.cvl", "-O0", "mir_call")]
+	[InlineData("ForEach/BoundStructuralForeach.cvl", "-O3", "mir_call")]
+	[InlineData("Memory/BoundHeapReturn.cvl", "-O0", "mir_release_backing")]
+	[InlineData("Memory/BoundHeapReturn.cvl", "-O3", "mir_release_backing")]
+	[InlineData("MirEmission/CapturedZeroSizeLoans.cvl", "-O0", "mir_index_disjoint")]
+	[InlineData("MirEmission/CapturedZeroSizeLoans.cvl", "-O3", "mir_index_disjoint")]
+	public void ScalarMirModuleRealizesAdvancedCleanup(string fixture, string optimization, string opcode)
+	{
+		var mir = Emit(fixture, true);
+		Assert.Contains(opcode, mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-advanced-cleanup-");
+		try
+		{
+			Assert.Equal(0, Execute(mir, directory.FullName, "mir", optimization).ExitCode);
+			Assert.Equal(0, Execute(legacy, directory.FullName, "source", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Numeric domain and bounds failures must terminate in the native process,
 	/// not execute an invalid divide or return a manufactured value.
 	/// Short-circuit success is covered by the normal control fixture.
 	/// </summary>
 	[Theory]
+	[InlineData("MirEmission/CapturedZeroSizeConflict.cvl", "-O0")]
+	[InlineData("MirEmission/CapturedZeroSizeConflict.cvl", "-O3")]
 	[InlineData("MirEmission/SliceWideBoundsTrap.cvl", "-O0")]
 	[InlineData("MirEmission/SliceWideBoundsTrap.cvl", "-O3")]
 	[InlineData("MirEmission/DetachedArrayBoundsTrap.cvl", "-O0")]
@@ -256,7 +487,42 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
-	/// A valid but unsupported raw-pointer root prevents all MIR module
+	/// The remaining physical leaf operations consume the actual typed
+	/// MIR operands, including compiler-generated hidden arguments.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/IntrinsicTransport.cvl", "-O0", "llvm.fshl")]
+	[InlineData("MirEmission/IntrinsicTransport.cvl", "-O3", "llvm.fshl")]
+	[InlineData("Asm/BoundInlineAsm.cvl", "-O0", "asm sideeffect")]
+	[InlineData("Asm/BoundInlineAsm.cvl", "-O3", "asm sideeffect")]
+	[InlineData("MirEmission/TypeDescriptorAndStringViews.cvl", "-O0", "mir_type_name")]
+	[InlineData("MirEmission/TypeDescriptorAndStringViews.cvl", "-O3", "mir_type_name")]
+	[InlineData("MirEmission/TypeDescriptorAndStringViews.cvl", "-O0", "mir_string_view")]
+	[InlineData("MirEmission/TypeDescriptorAndStringViews.cvl", "-O3", "mir_string_view")]
+	[InlineData("FormattingContracts/BoundMemberFormatting.cvl", "-O0", "fmt_sink_write_val")]
+	[InlineData("FormattingContracts/BoundMemberFormatting.cvl", "-O3", "fmt_sink_write_val")]
+	public void ScalarMirModuleRealizesPhysicalLeafOperations(string fixture, string optimization, string opcode)
+	{
+		var mir = Emit(fixture, true);
+		Assert.Contains(opcode, mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-leaf-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A valid but unsupported aggregate global prevents all MIR module
 	/// emission. Neither a supported root nor a source fallback may
 	/// mutate LLVM before the whole-module admission completes.
 	/// </summary>
@@ -264,7 +530,7 @@ public sealed class MirScalarEmissionTests
 	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
 	{
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
-		var (executable, file) = Prepare("MirEmission/UnsupportedRawPointerRoot.cvl", generator);
+		var (executable, file) = Prepare("Globals/Folding/TypedStaticPlan.cvl", generator);
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
 		Assert.Equal(original, generator.Module.PrintToString());
@@ -306,6 +572,34 @@ public sealed class MirScalarEmissionTests
 			}
 
 			Assert.Equal(5, units.Count);
+		}
+
+		if (fixture is "MirEmission/IntrinsicTransport.cvl" or "MirEmission/TypeDescriptorAndStringViews.cvl" or "FormattingContracts/BoundMemberFormatting.cvl")
+		{
+			var project = CompilationProject.Load(TestCases.PathOf(fixture));
+			var baseFiles = fixture switch
+			{
+				"MirEmission/IntrinsicTransport.cvl" => new[] { "IntrinsicAttribute.cvl" },
+				"MirEmission/TypeDescriptorAndStringViews.cvl" => new[] { "Type.cvl" },
+				"FormattingContracts/BoundMemberFormatting.cvl" => new[] { "Formatting.cvl" },
+				_ => Array.Empty<string>()
+			};
+			foreach (var path in project.BaseSourceFiles.Where(path => baseFiles.Contains(Path.GetFileName(path), StringComparer.Ordinal)))
+			{
+				var source = new CompilationContext(File.ReadAllText(path), path) { Origin = SourceOrigin.BaseSdk };
+				var declaration = Assert.IsType<CompilationUnitSyntax>(parser.Parse(source));
+				binder.Context.FileContexts.Add(declaration, source);
+				binder.Context.BaseSourcePaths.Add(Path.GetFullPath(path));
+				units.Add(declaration);
+			}
+
+			foreach (var path in project.SystemSourceFiles.Where(path => fixture == "FormattingContracts/BoundMemberFormatting.cvl" && Path.GetFileName(path) == "Console.cvl"))
+			{
+				var source = new CompilationContext(File.ReadAllText(path), path);
+				var declaration = Assert.IsType<CompilationUnitSyntax>(parser.Parse(source));
+				binder.Context.FileContexts.Add(declaration, source);
+				units.Add(declaration);
+			}
 		}
 
 		var prepared = binder.PrepareExecutableSources(units, parser, false);

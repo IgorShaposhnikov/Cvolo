@@ -1,0 +1,25 @@
+/// <summary>
+/// Feature: A static safe delegate points at its verified forwarding
+/// body and transports a detached aggregate through the same thunk ABI.
+/// </summary>
+struct Pair
+{
+	int X;
+	int Y;
+}
+
+delegate Pair Transform(Pair value);
+
+Pair Advance(Pair value)
+{
+	return Pair { X: value.X + 1, Y: value.Y + 2 };
+}
+
+global Transform Operation = Advance;
+
+int main()
+{
+	Pair input(X: 3, Y: 4);
+	Pair result = Operation(input);
+	return result.X + result.Y - 10;
+}
