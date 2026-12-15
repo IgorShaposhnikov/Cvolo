@@ -82,25 +82,6 @@ internal sealed class BuildCommand : Command
 
 			try
 			{
-				if (verifiedVal && !isShared && !llvmOnly && !emitIrVal && !emitLoweredVal
-					&& (Directory.Exists(path) || path.EndsWith(".cvlproj", StringComparison.OrdinalIgnoreCase)))
-				{
-					try
-					{
-						if (ProjectManifest.Load(path).IsLibrary)
-						{
-							Console.Error.WriteLine("error: --verified does not yet support .cvlib developer builds. Use cvolo build --llvm --verified to inspect the strict compiler route.");
-							return 1;
-						}
-					}
-					catch (FileNotFoundException)
-					{
-					}
-					catch (PackageException ex) when (ex.Code is PackageDiagnosticIds.MissingPackageId or PackageDiagnosticIds.MissingVersion)
-					{
-					}
-				}
-
 				var restore = _buildRestore.RestoreIfRequired(path, noRestoreVal);
 				PrintRestoreSummary(restore, parseResult.GetValue(verboseOption));
 
@@ -133,7 +114,7 @@ internal sealed class BuildCommand : Command
 						Console.WriteLine($"{AnsiConsoleStyle.Header("ProjectReference artifacts:")} {AnsiConsoleStyle.Value(projectReferences.BuiltProjects.ToString())} built, {AnsiConsoleStyle.Value(projectReferences.ReusedProjects.ToString())} reused.\n");
 				}
 
-				if (LibraryBuildPipeline.TryBuild(path, isShared, llvmOnly, emitIrVal, emitLoweredVal, parseResult.GetValue(verboseOption), configurationVal, out var packageResult))
+				if (LibraryBuildPipeline.TryBuild(path, isShared, llvmOnly, emitIrVal, emitLoweredVal, parseResult.GetValue(verboseOption), configurationVal, verifiedVal, out var packageResult))
 				{
 					if (incremental is { } libraryBuild)
 					{

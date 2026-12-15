@@ -39,10 +39,11 @@ public sealed class PackOptions
 	public bool Verbose { get; init; }
 
 	/// <summary>
-	/// Internal migration coverage for the real package producer. A
-	/// rejected verification request must not fall back to source emission.
+	/// Selects strict verified MIR admission for every target slice.
+	/// Unsupported source or physical contracts reject publication rather
+	/// than falling back to the compatibility package emitter.
 	/// </summary>
-	internal bool RequireVerifiedModule { get; init; }
+	public bool RequireVerifiedModule { get; init; }
 
 	/// <summary>Build configuration used for compiler intermediates during developer builds.</summary>
 	public string Configuration { get; init; } = BuildOutputLayout.DefaultConfiguration;

@@ -57,6 +57,10 @@ public sealed class PackCommand : Command
 		{
 			Description = "Show verbose pack pipeline information."
 		};
+		var verifiedOption = new Option<bool>("--verified")
+		{
+			Description = "Require verified MIR emission for every package slice; no legacy fallback."
+		};
 
 		Add(inputArgument);
 		Add(outputOption);
@@ -68,6 +72,7 @@ public sealed class PackCommand : Command
 		Add(signOption);
 		Add(noSignOption);
 		Add(verboseOption);
+		Add(verifiedOption);
 
 		SetAction((ParseResult parseResult) => Run(() =>
 		{
@@ -83,7 +88,8 @@ public sealed class PackCommand : Command
 				StripSource = parseResult.GetValue(stripSourceOption),
 				SigningKeyPath = parseResult.GetValue(signOption),
 				NoSign = parseResult.GetValue(noSignOption),
-				Verbose = parseResult.GetValue(verboseOption)
+				Verbose = parseResult.GetValue(verboseOption),
+				RequireVerifiedModule = parseResult.GetValue(verifiedOption)
 			};
 
 			var result = PackPipeline.Execute(path, options);
