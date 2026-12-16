@@ -11,6 +11,11 @@ public sealed class CaptureTests
 {
 	private static readonly string MainSource = "int main() { return 0; }\n";
 	private static readonly string LibSource = "int Helper() { return 42; }\n";
+	private const string LayoutSource = """
+		public struct Header { public byte Kind; public int Length; }
+		public struct Payload { public byte Tag; public long Value; }
+		int main() { return 0; }
+		""";
 
 	[Fact]
 	public void CaptureUniverse_RecordsEverySourceRead()
@@ -137,6 +142,46 @@ public sealed class CaptureTests
 			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance));
 
 		Assert.Equal(first.Capture.CaptureDigest, second.Capture.CaptureDigest);
+	}
+
+	[Fact]
+	public void ReorderedLayoutQueries_FromCapturedSnapshot_ReturnIdenticalResults()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", LayoutSource));
+		var workspace = CvoloWorkspace.Create();
+		var captured = Assert.IsType<CaptureResult.Captured>(
+			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance));
+
+		var first = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var second = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		Assert.True(first.Project.TryGetDocumentId(fixture.GetPath("Main.cvl"), out var firstId));
+		Assert.True(second.Project.TryGetDocumentId(fixture.GetPath("Main.cvl"), out var secondId));
+
+		var firstHeader = LayoutAt(first, firstId, "Header");
+		var firstPayload = LayoutAt(first, firstId, "Payload");
+		var secondPayload = LayoutAt(second, secondId, "Payload");
+		var secondHeader = LayoutAt(second, secondId, "Header");
+
+		Assert.Equal(Signature(firstHeader), Signature(secondHeader));
+		Assert.Equal(Signature(firstPayload), Signature(secondPayload));
+	}
+
+	private static Cvolo.Compiler.Tooling.TypeLayoutInspection? LayoutAt(BuildResult.Ready ready, DocumentId document, string typeName)
+	{
+		var source = ready.Snapshot.GetDocument(document).Text.ToString();
+		var nameIndex = source.IndexOf($"struct {typeName}", StringComparison.Ordinal);
+		Assert.True(nameIndex >= 0);
+		return ready.Snapshot.GetTypeLayoutAtPosition(document, nameIndex + "struct ".Length);
+	}
+
+	private static string Signature(Cvolo.Compiler.Tooling.TypeLayoutInspection? layout)
+	{
+		Assert.NotNull(layout);
+		return string.Join('|', layout!.TypeDisplay, layout.TargetDisplay, layout.Size, layout.Alignment,
+			layout.PayloadSize, layout.PaddingSize, layout.Stride, layout.ElementCount, layout.ElementSize,
+			layout.ElementAlignment,
+			string.Join(';', layout.Members.Select(member => $"{member.Name}:{member.Offset}:{member.Size}:{member.Alignment}")),
+			string.Join(';', layout.Padding.Select(padding => $"{padding.Kind}:{padding.Offset}:{padding.Size}")));
 	}
 
 	[Fact]

@@ -5,11 +5,13 @@ namespace Cvolo.Tests;
 
 public sealed class UnsafeCAbiFixtureTests : CompilerTestBase
 {
-	[Fact]
-	public void ScalarAbi_ObjectSizes_MatchPlatformCCompiler()
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarAbi_ObjectSizes_MatchPlatformCCompiler(string opt)
 	{
 		var clang = FindClangOrSkip();
-		var cOutput = CompileAndRunCFixture(clang, "scalar_abi.c");
+		var cOutput = CompileAndRunCFixture(clang, "scalar_abi.c", opt);
 
 		var (exitCode, stdout, stderr) = RunCompiler("UnsafeCAbi/ScalarAbiFixture.cvl");
 		AssertCompilationSucceeded(exitCode, stdout, stderr, "UnsafeCAbi/ScalarAbiFixture.cvl");
@@ -18,11 +20,13 @@ public sealed class UnsafeCAbiFixtureTests : CompilerTestBase
 		Assert.Equal(NormalizeLines(cOutput), NormalizeLines(cvoloOutput));
 	}
 
-	[Fact]
-	public void RawUnion_SizeStrideAndContainingLayout_MatchPlatformCCompiler()
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void RawUnion_SizeStrideAndContainingLayout_MatchPlatformCCompiler(string opt)
 	{
 		var clang = FindClangOrSkip();
-		var cValues = NormalizeLines(CompileAndRunCFixture(clang, "raw_union_layout.c"))
+		var cValues = NormalizeLines(CompileAndRunCFixture(clang, "raw_union_layout.c", opt))
 			.Select(int.Parse)
 			.ToArray();
 
@@ -48,8 +52,10 @@ public sealed class UnsafeCAbiFixtureTests : CompilerTestBase
 	}
 
 
-	[Fact]
-	public void CallbackBoolAndForeignGlobals_CrossARealCObjectBoundary()
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CallbackBoolAndForeignGlobals_CrossARealCObjectBoundary(string opt)
 	{
 		var clang = FindClangOrSkip();
 		const string caseFile = "UnsafeCAbi/NativeCallbackForeignGlobalFixture.cvl";
@@ -59,7 +65,8 @@ public sealed class UnsafeCAbiFixtureTests : CompilerTestBase
 			clang,
 			caseFile,
 			"callback_globals.c",
-			OperatingSystem.IsWindows() ? "callback_globals.obj" : "callback_globals.o");
+			OperatingSystem.IsWindows() ? "callback_globals.obj" : "callback_globals.o",
+			opt);
 
 		Assert.True(File.Exists(objectPath), $"Native fixture object was not created: {objectPath}");
 
@@ -106,7 +113,8 @@ public sealed class UnsafeCAbiFixtureTests : CompilerTestBase
 		string clang,
 		string caseFile,
 		string fixtureName,
-		string objectFileName)
+		string objectFileName,
+		string opt = "-O0")
 	{
 		var assemblyDir = Path.GetDirectoryName(typeof(UnsafeCAbiFixtureTests).Assembly.Location)!;
 		var source = Path.Combine(assemblyDir, TestCasesDirectory, "UnsafeCAbi", "Fixtures", fixtureName);
@@ -117,7 +125,7 @@ public sealed class UnsafeCAbiFixtureTests : CompilerTestBase
 		using var compile = Process.Start(new ProcessStartInfo
 		{
 			FileName = clang,
-			Arguments = $"-std=c11 -O0 -c \"{source}\" -o \"{objectPath}\"",
+			Arguments = $"-std=c11 {opt} -c \"{source}\" -o \"{objectPath}\"",
 			RedirectStandardOutput = true,
 			RedirectStandardError = true,
 			UseShellExecute = false,
@@ -133,7 +141,7 @@ public sealed class UnsafeCAbiFixtureTests : CompilerTestBase
 		return objectPath;
 	}
 
-	private static string CompileAndRunCFixture(string clang, string fixtureName)
+	private static string CompileAndRunCFixture(string clang, string fixtureName, string opt = "-O0")
 	{
 		var assemblyDir = Path.GetDirectoryName(typeof(UnsafeCAbiFixtureTests).Assembly.Location)!;
 		var source = Path.Combine(assemblyDir, TestCasesDirectory, "UnsafeCAbi", "Fixtures", fixtureName);
@@ -148,7 +156,7 @@ public sealed class UnsafeCAbiFixtureTests : CompilerTestBase
 			using (var compile = Process.Start(new ProcessStartInfo
 			{
 				FileName = clang,
-				Arguments = $"\"{source}\" -std=c11 -O0 -o \"{exe}\"",
+				Arguments = $"\"{source}\" -std=c11 {opt} -o \"{exe}\"",
 				RedirectStandardOutput = true,
 				RedirectStandardError = true,
 				UseShellExecute = false,

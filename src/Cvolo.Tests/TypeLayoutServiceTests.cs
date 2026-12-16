@@ -318,6 +318,40 @@ public sealed class TypeLayoutServiceTests
 		Assert.False(Service(pointerBytes: 4).TryGetLayout(inner, out _));
 	}
 
+	/// <summary>
+	/// Declared pointer recursion is a pointer boundary (valid layout), not inline embedding.
+	/// </summary>
+	[Fact]
+	public void DeclaredPointerRecursion_HasConcretePointerLayout()
+	{
+		var service = Service(pointerBytes: 8, target: "x86_64-pc-linux-gnu");
+		var node = Struct("Node");
+		node.PopulateFields([new StructFieldSymbol("Next", new PointerTypeSymbol(node, isMutable: false))]);
+
+		Assert.True(service.TryGetLayout(node, out var layout));
+		Assert.Equal(new TypeLayout(8, 8), layout);
+		Assert.Equal<long?>(0, service.TryGetFieldOffset(node, ["Next"]));
+
+		var rawNode = Struct("RawNode");
+		rawNode.PopulateFields([new StructFieldSymbol("Next", new RawPointerTypeSymbol(rawNode))]);
+		Assert.True(service.TryGetLayout(rawNode, out var rawLayout));
+		Assert.Equal(new TypeLayout(8, 8), rawLayout);
+	}
+
+	/// <summary>Inline self-containment is an invalid layout cycle (no fallback/guess).</summary>
+	[Fact]
+	public void InlineLayoutCycle_IsRejectedAsInvalidLayout()
+	{
+		var service = Service();
+		var node = Struct("CycleNode");
+		node.PopulateFields([new StructFieldSymbol("Self", node)]);
+
+		var query = service.QueryLayout(node);
+		Assert.Equal(TypeLayoutStatus.Invalid, query.Status);
+		Assert.Null(query.Layout);
+		Assert.False(service.TryGetLayout(node, out _));
+	}
+
 	/// <summary>Inspect() and GetLayout() never disagree for any primitive or aggregate.</summary>
 	[Fact]
 	public void Inspection_Numbers_Always_Agree_With_The_Compact_Layout()
@@ -1009,6 +1043,29 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal(new TypeLayout(pointerBytes * 2, pointerBytes), service.GetLayout(slice));
 		Assert.Equal(new TypeLayout(pointerBytes * 2, pointerBytes), service.GetLayout(safeDelegate));
 		Assert.Equal(new TypeLayout(pointerBytes, pointerBytes), service.GetLayout(nativeDelegate));
+	}
+
+	/// <summary>Pointer-width-sensitive aggregate cases (tagged union containing pointer / array stride) follow target pointer width.</summary>
+	[Theory]
+	[InlineData(8, "x86_64-pc-linux-gnu")]
+	[InlineData(4, "i686-pc-linux-gnu")]
+	public void PointerWidthChangesLayoutForTaggedUnionAndArrays(int pointerBytes, string triple)
+	{
+		var service = Service(pointerBytes, triple);
+		var tagged = new UnionTypeSymbol(
+			"PtrOrInt",
+			[
+				new UnionFieldSymbol("Ptr", new RawPointerTypeSymbol(TypeSymbol.Int), false),
+				new UnionFieldSymbol("Value", TypeSymbol.Int, false),
+			]);
+
+		var layout = service.GetLayout(tagged);
+		Assert.Equal(pointerBytes, layout.Alignment);
+		Assert.Equal(pointerBytes * 2, layout.Size);
+
+		var arr = service.GetLayout(new ArrayTypeSymbol(tagged, 3));
+		Assert.Equal(pointerBytes * 2 * 3, arr.Size);
+		Assert.Equal(pointerBytes, arr.Alignment);
 	}
 
 	/// <summary>

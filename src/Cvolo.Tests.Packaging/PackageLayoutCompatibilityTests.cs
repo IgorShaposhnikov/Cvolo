@@ -1,14 +1,13 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Core.Layout;
-using Cvolo.Analysis.ABI;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
 using Cvolo.Syntax.Antlr;
@@ -399,10 +398,10 @@ struct Container
 		PackageApiTargetLayout targetLayout,
 		int? revision = null,
 		IReadOnlyList<PackageStructLayout>? structLayouts = null) => new()
-	{
-		Format = PackageApiMetadata.FormatId,
-		Units = CreateProducerMetadata(targetLayout.Target).Units,
-		TargetLayouts =
+		{
+			Format = PackageApiMetadata.FormatId,
+			Units = CreateProducerMetadata(targetLayout.Target).Units,
+			TargetLayouts =
 		[
 			new PackageApiTargetLayout
 			{
@@ -414,7 +413,7 @@ struct Container
 				StructLayouts = structLayouts ?? targetLayout.StructLayouts,
 			},
 		],
-	};
+		};
 
 	/// <summary>Emits a v3 metadata envelope with an explicit null revision to exercise the load-time gate.</summary>
 	private static PackageApiMetadata WithMissingRevision(PackageApiTargetLayout targetLayout) => new()
@@ -485,5 +484,27 @@ struct Container
 			if (File.Exists(path))
 				File.Delete(path);
 		}
+	}
+
+	/// <summary>Repeated resolve/reordered reads return identical authoritative plans (no target/order drift).</summary>
+	[Fact]
+	public void Resolve_IsDeterministicAcrossRepeatedReads()
+	{
+		var target = TargetTriple.HostTriple();
+		var metadata = CreateProducerMetadata(target);
+
+		var first = metadata.ResolveStructLayouts(target, IntPtr.Size);
+		var second = metadata.ResolveStructLayouts(target, IntPtr.Size);
+
+		var a = Assert.Single(first).Value;
+		var b = Assert.Single(second).Value;
+		Assert.Equal(a.Fingerprint, b.Fingerprint);
+		Assert.Equal(a.CanonicalIdentity, b.CanonicalIdentity);
+		Assert.Equal(a.Size, b.Size);
+		Assert.Equal(a.Alignment, b.Alignment);
+		Assert.Equal(a.PayloadSize, b.PayloadSize);
+		Assert.Equal(
+			a.Fields.Select(field => (field.Name, field.TypeDisplay, field.DeclarationIndex, field.PhysicalIndex, field.Offset, field.Size, field.Alignment)),
+			b.Fields.Select(field => (field.Name, field.TypeDisplay, field.DeclarationIndex, field.PhysicalIndex, field.Offset, field.Size, field.Alignment)));
 	}
 }

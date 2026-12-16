@@ -1,6 +1,5 @@
-using Cvolo.Core.Diagnostics;
-using System.Threading;
 using Cvolo.Analysis.Queries;
+using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Tests.Queries;
@@ -18,18 +17,18 @@ public sealed class QueryRuntimeTests
 		var parent = new QueryDefinition<int, int>("parent", (context, key) => context.Require(leaf, key) + 1, revisionIndependent: true);
 		var inputs = new QueryInputs().With(input, 5);
 		var first = new QuerySnapshot(inputs);
-		Assert.Equal(5, first.Get(leaf, 0));
+		Assert.Equal(5, first.Get(leaf, 0, TestContext.Current.CancellationToken));
 
 		var second = first.ApplyChanges(inputs);
-		Assert.Equal(6, second.Get(parent, 0));
+		Assert.Equal(6, second.Get(parent, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(1, second.Statistics.Reuses);
 		Assert.Equal(input, Assert.Single(second.InspectDependencies(leaf, 0)).Key);
 		Assert.Equal(leaf.Request(0), Assert.Single(second.InspectDependencies(parent, 0)).Key);
 
 		var third = second.ApplyChanges(inputs.With(input, 9));
-		Assert.Equal(10, third.Get(parent, 0));
+		Assert.Equal(10, third.Get(parent, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(2, third.Statistics.Computations);
-		Assert.Equal(6, second.Get(parent, 0));
+		Assert.Equal(6, second.Get(parent, 0, TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -54,18 +53,18 @@ public sealed class QueryRuntimeTests
 
 		var inputs = new QueryInputs().With(changed, false);
 		var old = new QuerySnapshot(inputs);
-		Assert.Equal(2, old.Get(first, 0));
+		Assert.Equal(2, old.Get(first, 0, TestContext.Current.CancellationToken));
 		var current = old.ApplyChanges(inputs.With(changed, true));
 
 		if (demandFirst)
 		{
-			Assert.Equal(2, current.Get(first, 0));
-			Assert.Equal(3, current.Get(second, 0));
+			Assert.Equal(2, current.Get(first, 0, TestContext.Current.CancellationToken));
+			Assert.Equal(3, current.Get(second, 0, TestContext.Current.CancellationToken));
 		}
 		else
 		{
-			Assert.Equal(3, current.Get(second, 0));
-			Assert.Equal(2, current.Get(first, 0));
+			Assert.Equal(3, current.Get(second, 0, TestContext.Current.CancellationToken));
+			Assert.Equal(2, current.Get(first, 0, TestContext.Current.CancellationToken));
 		}
 
 		Assert.Single(current.InspectDependencies(first, 0));
@@ -92,11 +91,11 @@ public sealed class QueryRuntimeTests
 		});
 
 		var snapshot = new QuerySnapshot(new QueryInputs());
-		Assert.Throws<InvalidOperationException>(() => snapshot.Get(query, 0));
+		Assert.Throws<InvalidOperationException>(() => snapshot.Get(query, 0, TestContext.Current.CancellationToken));
 		Assert.Throws<OperationCanceledException>(() => snapshot.Get(query, 0, cancellation.Token));
 		Assert.Equal(0, snapshot.Statistics.Entries);
-		Assert.Equal(42, snapshot.Get(query, 0));
-		Assert.Equal(42, snapshot.Get(query, 0));
+		Assert.Equal(42, snapshot.Get(query, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(42, snapshot.Get(query, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(3, attempts);
 	}
 
@@ -109,8 +108,8 @@ public sealed class QueryRuntimeTests
 		var snapshot = new QuerySnapshot(new QueryInputs());
 		var first = new QueryDefinition<int, int>("same", (_, _) => 1);
 		var second = new QueryDefinition<int, int>("same", (_, _) => 2);
-		Assert.Equal(1, snapshot.Get(first, 0));
-		Assert.Equal(2, snapshot.Get(second, 0));
+		Assert.Equal(1, snapshot.Get(first, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(2, snapshot.Get(second, 0, TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -123,7 +122,7 @@ public sealed class QueryRuntimeTests
 		recursive = new QueryDefinition<int, int>("recursive", (context, key) => context.Require(recursive, key));
 		var snapshot = new QuerySnapshot(new QueryInputs());
 
-		Assert.Throws<QueryCycleException>(() => snapshot.Get(recursive, 0));
+		Assert.Throws<QueryCycleException>(() => snapshot.Get(recursive, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(0, snapshot.Statistics.Entries);
 	}
 
@@ -142,21 +141,21 @@ public sealed class QueryRuntimeTests
 		var unrelated = new QueryDefinition<int, int>("unrelated", (_, _) => 7, revisionIndependent: true);
 		var old = new QuerySnapshot(new QueryInputs());
 		old.SetBindingInput(input, 5);
-		Assert.Equal(13, old.Get(root, 0));
-		Assert.Equal(7, old.Get(unrelated, 0));
+		Assert.Equal(13, old.Get(root, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(7, old.Get(unrelated, 0, TestContext.Current.CancellationToken));
 
 		var current = old.ApplyChanges(new QueryInputs());
 		current.SetBindingInput(input, 5);
-		Assert.Equal(13, current.Get(root, 0));
+		Assert.Equal(13, current.Get(root, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(4, current.Statistics.Reuses);
-		Assert.Equal(7, current.Get(unrelated, 0));
+		Assert.Equal(7, current.Get(unrelated, 0, TestContext.Current.CancellationToken));
 
 		current.SetBindingInput(input, 10);
 		Assert.Equal(1, current.Statistics.Entries);
-		Assert.Equal(23, current.Get(root, 0));
+		Assert.Equal(23, current.Get(root, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(4, current.Statistics.Computations);
-		Assert.Equal(7, current.Get(unrelated, 0));
-		Assert.Equal(13, old.Get(root, 0));
+		Assert.Equal(7, current.Get(unrelated, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(13, old.Get(root, 0, TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -259,18 +258,18 @@ public sealed class QueryRuntimeTests
 			query.Require(child, key) + query.Require(child, key), revisionIndependent: true);
 		var inputs = new QueryInputs().With(input, 7);
 		var first = new QuerySnapshot(inputs);
-		Assert.Equal(14, first.Get(root, 0));
+		Assert.Equal(14, first.Get(root, 0, TestContext.Current.CancellationToken));
 
 		var next = first.ApplyChanges(inputs, mode);
-		Assert.Equal(14, next.Get(root, 0));
-		Assert.Equal(14, next.Get(root, 0));
+		Assert.Equal(14, next.Get(root, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(14, next.Get(root, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(computations, next.Statistics.Computations);
 		Assert.Equal(reuses, next.Statistics.Reuses);
 		Assert.Equal(rootHits, next.GetFamilyStatistics("mode.root").Hits);
 		if (mode == QueryCacheMode.Uncached)
 			Assert.Equal(0, next.Statistics.Entries);
 
-		Assert.Equal(14, first.Get(root, 0));
+		Assert.Equal(14, first.Get(root, 0, TestContext.Current.CancellationToken));
 		GC.KeepAlive(first);
 	}
 
@@ -291,7 +290,7 @@ public sealed class QueryRuntimeTests
 		var snapshot = new QuerySnapshot(new QueryInputs());
 		Assert.Throws<OperationCanceledException>(() => snapshot.Get(root, 4, cancellation.Token));
 		Assert.Equal(0, snapshot.Statistics.Entries);
-		Assert.Equal(5, snapshot.Get(root, 4));
+		Assert.Equal(5, snapshot.Get(root, 4, TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -308,17 +307,17 @@ public sealed class QueryRuntimeTests
 			query.Read(select) ? query.Read(left) : query.Read(right), revisionIndependent: true);
 		var inputs = new QueryInputs().With(select, true).With(left, 2).With(right, 3);
 		var first = new QuerySnapshot(inputs);
-		Assert.Equal(2, first.Get(root, 0));
+		Assert.Equal(2, first.Get(root, 0, TestContext.Current.CancellationToken));
 		var next = first.ApplyChanges(inputs.With(select, false));
-		Assert.Equal(3, next.Get(root, 0));
+		Assert.Equal(3, next.Get(root, 0, TestContext.Current.CancellationToken));
 		Assert.DoesNotContain(next.InspectDependencies(root, 0), dependency => Equals(left, dependency.Key));
 		var before = next.Statistics.Computations;
 		next.SetBindingInput(left, 7);
-		Assert.Equal(3, next.Get(root, 0));
+		Assert.Equal(3, next.Get(root, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(before, next.Statistics.Computations);
 		next.SetBindingInput(right, 9);
-		Assert.Equal(9, next.Get(root, 0));
-		Assert.Equal(2, first.Get(root, 0));
+		Assert.Equal(9, next.Get(root, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(2, first.Get(root, 0, TestContext.Current.CancellationToken));
 	}
 
 	/// <summary>
@@ -342,23 +341,23 @@ public sealed class QueryRuntimeTests
 		}, revisionIndependent: true);
 		var inputs = new QueryInputs().With(valid, false);
 		var first = new QuerySnapshot(inputs);
-		var failure = first.GetResult(definition, 0);
+		var failure = first.GetResult(definition, 0, TestContext.Current.CancellationToken);
 		Assert.False(failure.Value);
 		Assert.Equal(QueryResultStatus.SemanticError, failure.Status);
 		Assert.Equal(diagnostic, Assert.Single(failure.Diagnostics));
-		Assert.Same(failure.Diagnostics, first.GetResult(definition, 0).Diagnostics);
+		Assert.Same(failure.Diagnostics, first.GetResult(definition, 0, TestContext.Current.CancellationToken).Diagnostics);
 
 		// The old diagnostic's source range must not be blindly reused in another revision.
 		var unchanged = first.ApplyChanges(inputs);
-		Assert.Equal(QueryResultStatus.SemanticError, unchanged.GetResult(definition, 0).Status);
+		Assert.Equal(QueryResultStatus.SemanticError, unchanged.GetResult(definition, 0, TestContext.Current.CancellationToken).Status);
 		Assert.Equal(0L, unchanged.Statistics.Reuses);
 
 		var corrected = first.ApplyChanges(inputs.With(valid, true));
-		var success = corrected.GetResult(definition, 0);
+		var success = corrected.GetResult(definition, 0, TestContext.Current.CancellationToken);
 		Assert.True(success.Value);
 		Assert.Equal(QueryResultStatus.Success, success.Status);
 		Assert.Empty(success.Diagnostics);
-		Assert.Single(first.GetResult(definition, 0).Diagnostics);
+		Assert.Single(first.GetResult(definition, 0, TestContext.Current.CancellationToken).Diagnostics);
 
 		var attempts = 0;
 		var faulty = new QueryDefinition<int, int>("diagnostic.fault", (query, key) =>
@@ -371,9 +370,84 @@ public sealed class QueryRuntimeTests
 
 			return key;
 		});
-		Assert.Throws<InvalidOperationException>(() => corrected.GetResult(faulty, 1));
-		Assert.Empty(corrected.GetResult(faulty, 1).Diagnostics);
+		Assert.Throws<InvalidOperationException>(() => corrected.GetResult(faulty, 1, TestContext.Current.CancellationToken));
+		Assert.Empty(corrected.GetResult(faulty, 1, TestContext.Current.CancellationToken).Diagnostics);
+		Assert.Single(first.GetResult(definition, 0, TestContext.Current.CancellationToken).Diagnostics);
 		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// A complete deterministic error can be reused when its diagnostic origins
+	/// are immutable. The diagnostic-bearing entry remains dependency-validated.
+	/// </summary>
+	[Fact]
+	public void CompleteErrorReusesWhenDiagnosticOriginsAreStable()
+	{
+		const string family = "stable.error";
+		var observer = new ReuseRecordingObserver(family);
+		var valid = new QueryInput<bool>("stable.error.valid");
+		var diagnostic = new QueryDiagnostic("Stable.cvl", new TextSpan(2, 3), "CVL1200", "Stable error.", DiagnosticSeverity.Error);
+		var definition = new QueryDefinition<int, bool>(family, (query, _) =>
+		{
+			if (query.Read(valid))
+				return true;
+
+			query.Report(diagnostic);
+			query.SetStatus(QueryResultStatus.SemanticError);
+			return false;
+		}, revisionIndependent: true, diagnosticsRevisionIndependent: true);
+
+		var inputs = new QueryInputs().With(valid, false);
+		var first = new QuerySnapshot(inputs, observer: observer);
+		var failure = first.GetResult(definition, 0, TestContext.Current.CancellationToken);
+		Assert.False(failure.Value);
+		Assert.Equal(QueryResultStatus.SemanticError, failure.Status);
+		Assert.Equal(diagnostic, Assert.Single(failure.Diagnostics));
+		Assert.Equal(valid, Assert.Single(first.InspectDependencies(definition, 0)).Key);
+
+		var current = first.ApplyChanges(inputs);
+		var reused = current.GetResult(definition, 0, TestContext.Current.CancellationToken);
+		Assert.False(reused.Value);
+		Assert.Equal(QueryResultStatus.SemanticError, reused.Status);
+		Assert.Equal(failure.Diagnostics, reused.Diagnostics);
+		Assert.Equal(1L, current.Statistics.Reuses);
+		Assert.Equal(0L, current.Statistics.Computations);
+		Assert.Equal(1, observer.ReuseCount);
+		Assert.Equal(valid, Assert.Single(current.InspectDependencies(definition, 0)).Key);
+
+		var corrected = first.ApplyChanges(inputs.With(valid, true));
+		var success = corrected.GetResult(definition, 0, TestContext.Current.CancellationToken);
+		Assert.True(success.Value);
+		Assert.Equal(QueryResultStatus.Success, success.Status);
+		Assert.Empty(success.Diagnostics);
+		Assert.Equal(1L, corrected.Statistics.Computations);
+		Assert.Equal(0L, corrected.Statistics.Reuses);
+		GC.KeepAlive(first);
+	}
+
+	private sealed class ReuseRecordingObserver(string family) : ICompilerObserver
+	{
+		public int ReuseCount { get; private set; }
+
+		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
+		{
+			return true;
+		}
+
+		public IOperationScope BeginOperation(in OperationStart start)
+		{
+			return NoopCompilerObserver.Instance.BeginOperation(start);
+		}
+
+		public void Emit(in CompilerEvent value)
+		{
+			if (value.Outcome == "reuse" && value.Attributes?.Any(pair => pair.Key == "family" && pair.Value == family) == true)
+				ReuseCount++;
+		}
+
+		public void EmitLifecycle(in CompilerEvent value)
+		{
+		}
 	}
 
 	/// <summary>
@@ -404,10 +478,10 @@ public sealed class QueryRuntimeTests
 			return !forward;
 		});
 		var snapshot = new QuerySnapshot(new QueryInputs());
-		var accepted = snapshot.GetResult(parent, false);
+		var accepted = snapshot.GetResult(parent, false, TestContext.Current.CancellationToken);
 		Assert.True(accepted.Value);
 		Assert.Empty(accepted.Diagnostics);
-		Assert.Equal(diagnostic, Assert.Single(snapshot.GetResult(parent, true).Diagnostics));
+		Assert.Equal(diagnostic, Assert.Single(snapshot.GetResult(parent, true, TestContext.Current.CancellationToken).Diagnostics));
 		Assert.Equal(1L, snapshot.GetFamilyStatistics("diagnostic.probe").Computations);
 	}
 
@@ -434,21 +508,21 @@ public sealed class QueryRuntimeTests
 		}, revisionIndependent: true);
 		var inputs = new QueryInputs().With(currentKey, oldKey);
 		var first = new QuerySnapshot(inputs);
-		Assert.Equal(1, first.Get(parent, 0));
+		Assert.Equal(1, first.Get(parent, 0, TestContext.Current.CancellationToken));
 
 		// Directly exercise the dangerous ordering: the local dependency can be
 		// encountered before the input that selects a different local key.
 		var dependent = new QueryDefinition<int, int>("dependent", (query, _) =>
 			query.Require(local, allowed), revisionIndependent: true);
-		Assert.Equal(1, first.Get(dependent, 0));
+		Assert.Equal(1, first.Get(dependent, 0, TestContext.Current.CancellationToken));
 		allowed = newKey;
 
 		var next = first.ApplyChanges(inputs.With(currentKey, newKey));
-		Assert.Equal(2, next.Get(dependent, 0));
-		Assert.Equal(2, next.Get(parent, 0));
+		Assert.Equal(2, next.Get(dependent, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(2, next.Get(parent, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(0L, next.Statistics.Reuses);
 		Assert.Equal(1L, next.GetFamilyStatistics("local").Computations);
-		Assert.Equal(1, first.Get(dependent, 0));
+		Assert.Equal(1, first.Get(dependent, 0, TestContext.Current.CancellationToken));
 		GC.KeepAlive(first);
 	}
 
@@ -471,14 +545,14 @@ public sealed class QueryRuntimeTests
 			return captureHistorical ? query.Require(child, 0) : query.Read(currentInput);
 		}, revisionIndependent: true);
 		var first = new QuerySnapshot(new QueryInputs().With(oldInput, 5));
-		Assert.Equal(5, first.Get(parent, 0));
+		Assert.Equal(5, first.Get(parent, 0, TestContext.Current.CancellationToken));
 
 		captureHistorical = false;
 		var next = first.ApplyChanges(new QueryInputs().With(currentInput, 9));
-		Assert.Equal(9, next.Get(parent, 0));
+		Assert.Equal(9, next.Get(parent, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(currentInput, Assert.Single(next.InspectDependencies(parent, 0)).Key);
-		Assert.Throws<MissingQueryInputException>(() => next.Get(child, 0));
-		Assert.Equal(5, first.Get(parent, 0));
+		Assert.Throws<MissingQueryInputException>(() => next.Get(child, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(5, first.Get(parent, 0, TestContext.Current.CancellationToken));
 		GC.KeepAlive(first);
 	}
 
@@ -498,26 +572,26 @@ public sealed class QueryRuntimeTests
 		var root = new QueryDefinition<int, int>("body.root", (query, key) => query.Require(leaf, key) + 1, revisionIndependent: true);
 		var inputs = new QueryInputs().With(input, 2);
 		var original = new QuerySnapshot(inputs);
-		Assert.Equal(3, original.Get(root, 0));
+		Assert.Equal(3, original.Get(root, 0, TestContext.Current.CancellationToken));
 		var next = original.ApplyChanges(inputs, (QueryCacheMode)mode);
 
 		using var outer = next.BeginReadCapture();
-		Assert.Equal(3, next.Get(root, 0));
+		Assert.Equal(3, next.Get(root, 0, TestContext.Current.CancellationToken));
 		using (var nested = next.BeginReadCapture())
 		{
-			Assert.Equal(3, next.Get(root, 0));
+			Assert.Equal(3, next.Get(root, 0, TestContext.Current.CancellationToken));
 			var observations = nested.Complete();
 			Assert.Contains(observations, read => Equals(input, read.Key));
 			Assert.Contains(observations, read => Equals(leaf.Request(0), read.Key));
 		}
 
 		next.SetBindingInput(input, 8);
-		Assert.Equal(9, next.Get(root, 0));
+		Assert.Equal(9, next.Get(root, 0, TestContext.Current.CancellationToken));
 		var reads = outer.Complete();
 		Assert.Equal(2, reads.Count(read => Equals(input, read.Key)));
 		Assert.Equal(2, reads.Where(read => Equals(input, read.Key)).Select(read => read.Stamp).Distinct().Count());
 		Assert.Contains(reads, read => Equals(root.Request(0), read.Key));
-		Assert.Equal(3, original.Get(root, 0));
+		Assert.Equal(3, original.Get(root, 0, TestContext.Current.CancellationToken));
 		GC.KeepAlive(original);
 	}
 
@@ -536,7 +610,7 @@ public sealed class QueryRuntimeTests
 		var snapshot = new QuerySnapshot(new QueryInputs(), mode: (QueryCacheMode)mode);
 		using var outer = snapshot.BeginReadCapture();
 		Assert.Equal(1, snapshot.ObserveBindingInput(key, 1));
-		Assert.Equal(1, snapshot.Get(definition, 0));
+		Assert.Equal(1, snapshot.Get(definition, 0, TestContext.Current.CancellationToken));
 
 		using (var nested = snapshot.BeginReadCapture())
 		{
@@ -547,7 +621,7 @@ public sealed class QueryRuntimeTests
 			Assert.All(reads, read => Assert.Equal(key, read.Key));
 		}
 
-		Assert.Equal(2, snapshot.Get(definition, 0));
+		Assert.Equal(2, snapshot.Get(definition, 0, TestContext.Current.CancellationToken));
 		var observations = outer.Complete();
 		Assert.Equal(2, observations.Count(read => Equals(key, read.Key)));
 		Assert.Equal(2, observations.Where(read => Equals(key, read.Key)).Select(read => read.Stamp).Distinct().Count());
@@ -577,7 +651,7 @@ public sealed class QueryRuntimeTests
 			reads = capture.Complete();
 		}
 
-		var first = original.GetPreparedResult(definition, "body", 10, QueryResultStatus.Success, reads);
+		var first = original.GetPreparedResult(definition, "body", 10, QueryResultStatus.Success, reads, TestContext.Current.CancellationToken);
 		Assert.Equal(10, first.Value);
 		Assert.Equal(QueryResultStatus.Success, first.Status);
 
@@ -596,7 +670,7 @@ public sealed class QueryRuntimeTests
 			reads = capture.Complete();
 		}
 
-		var changed = edited.GetPreparedResult(definition, "body", 20, QueryResultStatus.Success, reads);
+		var changed = edited.GetPreparedResult(definition, "body", 20, QueryResultStatus.Success, reads, TestContext.Current.CancellationToken);
 		Assert.Equal(20, changed.Value);
 		Assert.Equal(10, original.Get(definition, "body"));
 		GC.KeepAlive(original);
@@ -633,7 +707,7 @@ public sealed class QueryRuntimeTests
 			stale = capture.Complete();
 		}
 
-		var rejected = snapshot.GetPreparedResult(definition, "body", 10, QueryResultStatus.Success, stale);
+		var rejected = snapshot.GetPreparedResult(definition, "body", 10, QueryResultStatus.Success, stale, TestContext.Current.CancellationToken);
 		Assert.Equal(QueryResultStatus.Unsupported, rejected.Status);
 		Assert.Equal(0, snapshot.Statistics.Entries);
 		Assert.Equal(0, snapshot.GetFamilyStatistics("prepared.stale").Computations);
@@ -646,7 +720,7 @@ public sealed class QueryRuntimeTests
 			current = capture.Complete();
 		}
 
-		var completed = snapshot.GetPreparedResult(definition, "body", 20, QueryResultStatus.Success, current);
+		var completed = snapshot.GetPreparedResult(definition, "body", 20, QueryResultStatus.Success, current, TestContext.Current.CancellationToken);
 		Assert.Equal(QueryResultStatus.Success, completed.Status);
 		Assert.Equal(20, completed.Value);
 		Assert.Equal(1, snapshot.GetFamilyStatistics("prepared.stale").Computations);
@@ -669,7 +743,7 @@ public sealed class QueryRuntimeTests
 			reads = capture.Complete();
 		}
 
-		Assert.Equal(QueryResultStatus.Unsupported, snapshot.GetPreparedResult(definition, "body", null, QueryResultStatus.Unsupported, reads).Status);
+		Assert.Equal(QueryResultStatus.Unsupported, snapshot.GetPreparedResult(definition, "body", null, QueryResultStatus.Unsupported, reads, TestContext.Current.CancellationToken).Status);
 		Assert.True(snapshot.TryGetPreparedResult(definition, "body", out var existing));
 		Assert.Equal(QueryResultStatus.Unsupported, existing.Status);
 		Assert.Equal(input, Assert.Single(snapshot.InspectDependencies(definition, "body")).Key);
@@ -692,13 +766,13 @@ public sealed class QueryRuntimeTests
 		IReadOnlyList<QueryDependency> reads;
 		using (var capture = snapshot.BeginReadCapture())
 		{
-			Assert.Equal(5, snapshot.Get(leaf, 0));
-			Assert.Equal(5, snapshot.Get(leaf, 0));
+			Assert.Equal(5, snapshot.Get(leaf, 0, TestContext.Current.CancellationToken));
+			Assert.Equal(5, snapshot.Get(leaf, 0, TestContext.Current.CancellationToken));
 			reads = capture.Complete();
 		}
 
 		Assert.Equal(2, reads.Count(read => Equals(read.Key, leaf.Request(0))));
-		var result = snapshot.GetPreparedResult(body, 0, 10, QueryResultStatus.Success, reads);
+		var result = snapshot.GetPreparedResult(body, 0, 10, QueryResultStatus.Success, reads, TestContext.Current.CancellationToken);
 		Assert.Equal(QueryResultStatus.Success, result.Status);
 		Assert.Equal(10, result.Value);
 		Assert.Equal(1, snapshot.GetFamilyStatistics("prepared.transient-body").Computations);
@@ -775,7 +849,7 @@ public sealed class QueryRuntimeTests
 
 		Assert.False(previous.IsAlive);
 		Assert.False(localPayload.IsAlive);
-		Assert.Equal(5, current.Get(value, 0));
+		Assert.Equal(5, current.Get(value, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(1, current.GetFamilyStatistics("lifetime.value").Reuses);
 		GC.KeepAlive(current);
 	}
@@ -834,21 +908,21 @@ public sealed class QueryRuntimeTests
 		}, revisionIndependent: true);
 		var inputs = new QueryInputs().With(left, 1).With(right, 2).With(select, true).With(replacement, 9);
 		var previous = new QuerySnapshot(inputs);
-		Assert.Equal(3, previous.Get(root, 0));
+		Assert.Equal(3, previous.Get(root, 0, TestContext.Current.CancellationToken));
 
 		speculate = false;
 		var current = previous.ApplyChanges(inputs.With(select, false));
-		Assert.Equal(9, current.Get(root, 0));
+		Assert.Equal(9, current.Get(root, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(1, current.GetFamilyStatistics("abandoned.first").Reuses);
 		Assert.Equal(1, current.GetFamilyStatistics("abandoned.second").Reuses);
 		Assert.Equal(1, current.GetFamilyStatistics("abandoned.root").Computations);
 		var reads = current.InspectDependencies(root, 0);
-		Assert.Equal(new object[] { select, replacement }, reads.Select(read => read.Key).ToArray());
+		Assert.Equal([select, replacement], reads.Select(read => read.Key).ToArray());
 		current.SetBindingInput(left, 20);
 		current.SetBindingInput(right, 30);
-		Assert.Equal(9, current.Get(root, 0));
+		Assert.Equal(9, current.Get(root, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(1, current.GetFamilyStatistics("abandoned.root").Computations);
-		Assert.Equal(3, previous.Get(root, 0));
+		Assert.Equal(3, previous.Get(root, 0, TestContext.Current.CancellationToken));
 		GC.KeepAlive(previous);
 	}
 
@@ -863,13 +937,13 @@ public sealed class QueryRuntimeTests
 	{
 		var definition = new QueryDefinition<CollidingKey, int>("collision", (_, key) => key.Value * 10, revisionIndependent: true);
 		var previous = new QuerySnapshot(new QueryInputs());
-		Assert.Equal(10, previous.Get(definition, new CollidingKey(1)));
-		Assert.Equal(20, previous.Get(definition, new CollidingKey(2)));
+		Assert.Equal(10, previous.Get(definition, new CollidingKey(1), TestContext.Current.CancellationToken));
+		Assert.Equal(20, previous.Get(definition, new CollidingKey(2), TestContext.Current.CancellationToken));
 		var current = previous.ApplyChanges(new QueryInputs());
-		var keys = reverse ? new[] { 2, 1 } : new[] { 1, 2 };
+		var keys = reverse ? [2, 1] : new[] { 1, 2 };
 		foreach (var key in keys)
 		{
-			Assert.Equal(key * 10, current.Get(definition, new CollidingKey(key)));
+			Assert.Equal(key * 10, current.Get(definition, new CollidingKey(key), TestContext.Current.CancellationToken));
 		}
 
 		Assert.Equal(2, current.Statistics.Entries);
@@ -902,13 +976,13 @@ public sealed class QueryRuntimeTests
 		var inputs = new QueryInputs().With(input, 4);
 		var previous = new QuerySnapshot(inputs, observer: observer);
 		var reference = new QuerySnapshot(inputs);
-		Assert.Equal(reference.Get(root, 0), previous.Get(root, 0));
+		Assert.Equal(reference.Get(root, 0, TestContext.Current.CancellationToken), previous.Get(root, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(reference.Statistics, previous.Statistics);
 		Assert.Equal(leaf.Request(0), Assert.Single(previous.InspectDependencies(root, 0)).Key);
 		Assert.Equal(input, Assert.Single(previous.InspectDependencies(leaf, 0)).Key);
 
 		var current = previous.ApplyChanges(inputs);
-		Assert.Equal(5, current.Get(root, 0));
+		Assert.Equal(5, current.Get(root, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(2, current.Statistics.Reuses);
 		Assert.Equal(0, current.Statistics.Computations);
 		Assert.True(observer.Attempts > 0);
@@ -963,7 +1037,7 @@ public sealed class QueryRuntimeTests
 		var root = new QueryDefinition<int, int>("cancel.reuse.root", (query, _) => query.Require(leaf, 0) + 1, revisionIndependent: true);
 		var inputs = new QueryInputs().With(input, 4);
 		var previous = new QuerySnapshot(inputs, observer: observer);
-		Assert.Equal(5, previous.Get(root, 0));
+		Assert.Equal(5, previous.Get(root, 0, TestContext.Current.CancellationToken));
 
 		var current = previous.ApplyChanges(inputs);
 		Assert.Throws<OperationCanceledException>(() => current.Get(root, 0, cancellation.Token));
@@ -972,10 +1046,10 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(cancelRoot ? 2 : 1, current.Statistics.Entries);
 
 		var cold = new QuerySnapshot(inputs, mode: QueryCacheMode.Cold);
-		Assert.Equal(cold.Get(root, 0), current.Get(root, 0));
+		Assert.Equal(cold.Get(root, 0, TestContext.Current.CancellationToken), current.Get(root, 0, TestContext.Current.CancellationToken));
 		Assert.Equal(leaf.Request(0), Assert.Single(current.InspectDependencies(root, 0)).Key);
 		Assert.Equal(input, Assert.Single(current.InspectDependencies(leaf, 0)).Key);
-		Assert.Equal(5, previous.Get(root, 0));
+		Assert.Equal(5, previous.Get(root, 0, TestContext.Current.CancellationToken));
 		GC.KeepAlive(previous);
 	}
 
@@ -1001,5 +1075,4 @@ public sealed class QueryRuntimeTests
 		{
 		}
 	}
-
 }

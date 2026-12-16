@@ -56,6 +56,23 @@ public sealed class TypeIdentityTests
 		Assert.Contains(missing.Name, exception.Message);
 	}
 
+	/// <summary>
+	/// A raw pointer boundary must not demand a declared LLVM body for its pointee.
+	/// The pointee may be incomplete or absent from the aggregate registry; only the
+	/// opaque pointer representation is materialized.
+	/// </summary>
+	[Fact]
+	public void RawPointerStorage_DoesNotLowerIncompletePointeeAggregate()
+	{
+		var incomplete = new StructTypeSymbol("Incomplete", []);
+		incomplete.MarkLayoutIncomplete();
+		var lowering = new LlvmTypeLowering(new Dictionary<TypeIdentity, LLVMTypeRef>(), 64);
+
+		var physical = lowering.Lower(new RawPointerTypeSymbol(incomplete));
+
+		Assert.Equal(LLVMTypeKind.LLVMPointerTypeKind, physical.Kind);
+	}
+
 	[Fact]
 	public void CompoundIdentityUsesReferentAndQualifier()
 	{
@@ -564,6 +581,44 @@ public sealed class TypeIdentityTests
 		var service = new Cvolo.Analysis.Layout.TypeLayoutService(8);
 		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Dependent, service.QueryLayout(t).Status);
 		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Dependent, service.QueryLayout(u).Status);
+	}
+
+	/// <summary>Imported namespaced delegate keeps the same declaration identity when bound through a consumer unit.</summary>
+	[Fact]
+	public void ImportedDelegateIdentity_RemainsStableAcrossConsumerBind()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+
+		var producer = new CompilationContext("""
+			namespace Lib;
+			public delegate int Handler(int value);
+			""", "lib.cvl");
+		var producerUnit = parser.Parse(producer)!;
+		Assert.False(parser.Diagnostics.HasErrors, string.Join(Environment.NewLine, parser.Diagnostics.Diagnostics));
+		binder.Context.FileContexts.Add(producerUnit, producer);
+		binder.Context.RegisterPackageUnit(producer, "LibPkg", "1.0.0", "hash-lib", requiresProducerLayout: false);
+		binder.Bind([producerUnit]);
+		Assert.False(binder.Context.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Context.Diagnostics.Diagnostics));
+
+		var imported = binder.Context.DelegateTypes["Lib.Handler"];
+
+		var consumer = new CompilationContext("""
+			namespace App;
+			using Lib;
+			public struct S {
+				public Lib.Handler Field;
+			}
+			""", "app.cvl");
+		var consumerUnit = parser.Parse(consumer)!;
+		Assert.False(parser.Diagnostics.HasErrors, string.Join(Environment.NewLine, parser.Diagnostics.Diagnostics));
+		binder.Context.FileContexts.Add(consumerUnit, consumer);
+		binder.Bind([consumerUnit]);
+		Assert.False(binder.Context.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Context.Diagnostics.Diagnostics));
+
+		var afterConsumerBind = binder.Context.DelegateTypes["Lib.Handler"];
+		Assert.Same(imported, afterConsumerBind);
+		Assert.Equal(imported.Identity, afterConsumerBind.Identity);
 	}
 
 	/// <summary>

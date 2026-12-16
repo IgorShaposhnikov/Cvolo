@@ -60,8 +60,8 @@ internal sealed record InputEntry(object? Value, object Stamp);
 internal sealed record QueryDependency(object Key, object Stamp);
 /// <summary>
 /// Source diagnostics are immutable values, not mutable compilation contexts.
-/// Until source-origin remapping exists, entries carrying diagnostics are not
-/// eligible for ancestor reuse.
+/// Entries carrying diagnostics are eligible for ancestor reuse only when the
+/// family opts in with immutable, revision-independent source origins.
 /// </summary>
 internal sealed record QueryDiagnostic(string FilePath, TextSpan Span, string Id, string Message, DiagnosticSeverity Severity);
 
@@ -482,7 +482,9 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			return null;
 
 		var candidate = ancestor.FindPublished(request);
-		return candidate is { Diagnostics.Count: 0 } ? candidate : null;
+		return candidate is not null && (candidate.Diagnostics.Count == 0 || request.DiagnosticsRevisionIndependent)
+			? candidate
+			: null;
 	}
 
 	private QueryEntry? FindPublished(QueryRequest request)
