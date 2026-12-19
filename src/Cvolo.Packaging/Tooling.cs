@@ -25,6 +25,62 @@ internal static class ClangTool
 				return found;
 		}
 
+		return FindInStandardLocations("clang");
+	}
+
+	/// <summary>
+	/// Searches standard LLVM and compiler install locations after PATH.
+	/// Hosts with LLVM installed but not added to PATH still resolve clang.
+	/// </summary>
+	internal static string? FindInStandardLocations(string executable)
+	{
+		var withExtension = OperatingSystem.IsWindows() && !executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+			? executable + ".exe"
+			: executable;
+		var directories = new List<string>();
+		if (OperatingSystem.IsWindows())
+		{
+			foreach (var variable in new[] { "LLVM_HOME", "LLVM_DIR" })
+			{
+				var root = Environment.GetEnvironmentVariable(variable);
+				if (!string.IsNullOrWhiteSpace(root))
+				{
+					directories.Add(Path.Combine(root, "bin"));
+					directories.Add(root);
+				}
+			}
+
+			foreach (var variable in new[] { "ProgramFiles", "ProgramFiles(x86)" })
+			{
+				var root = Environment.GetEnvironmentVariable(variable);
+				if (!string.IsNullOrWhiteSpace(root))
+					directories.Add(Path.Combine(root, "LLVM", "bin"));
+			}
+
+			directories.Add(@"C:\Program Files\LLVM\bin");
+			directories.Add(@"C:\Program Files (x86)\LLVM\bin");
+		}
+		else
+		{
+			directories.Add("/usr/bin");
+			directories.Add("/usr/local/bin");
+			directories.Add("/usr/lib/llvm/bin");
+		}
+
+		foreach (var directory in directories)
+		{
+			try
+			{
+				var candidate = Path.Combine(directory, withExtension);
+				if (File.Exists(candidate))
+					return candidate;
+			}
+			catch (Exception ex) when (ex is ArgumentException or PathTooLongException or UnauthorizedAccessException)
+			{
+				// Skip malformed install roots.
+			}
+		}
+
 		return null;
 	}
 
@@ -74,9 +130,7 @@ internal static class ProcessRunner
 		foreach (var arg in args)
 			psi.ArgumentList.Add(arg);
 
-		using var process = Process.Start(psi);
-		if (process is null)
-			throw new InvalidOperationException($"Failed to start '{toolName}'.");
+		using var process = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start '{toolName}'.");
 
 		// Begin draining both redirected streams before waiting for process exit. Reading
 		// one stream synchronously while the child fills the other can deadlock once the
@@ -96,7 +150,8 @@ internal static class ProcessRunner
 		var stderr = stderrTask.Result;
 
 		if (process.ExitCode != 0)
-			throw new InvalidOperationException(
-				$"'{toolName}' failed (exit code {process.ExitCode}).\n{stderr.Trim()}\n{stdout.Trim()}");
+		{
+			throw new InvalidOperationException($"'{toolName}' failed (exit code {process.ExitCode}).\n{stderr.Trim()}\n{stdout.Trim()}");
+		}
 	}
 }

@@ -8,7 +8,6 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Core.AST;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -216,11 +215,11 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				binder.Context.PackageTemplateUnits.Add(external.Unit);
 
 			if (external.PackageId is { } externalPackageId && external.Unit.Context is { } externalContext)
-				{
-					binder.Context.RegisterPackageUnit(externalContext, externalPackageId, external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing."), external.ArtifactFingerprint, requiresProducerLayout: external.Kind == ExternalSemanticUnitKind.ExternalPackageApi && external.StructLayouts is { Count: > 0 });
-					if (external.AbiContracts is not null)
-						binder.Context.RegisterImportedAbiContracts(externalContext, external.AbiContracts);
-				}
+			{
+				binder.Context.RegisterPackageUnit(externalContext, externalPackageId, external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing."), external.ArtifactFingerprint, requiresProducerLayout: external.Kind == ExternalSemanticUnitKind.ExternalPackageApi && external.StructLayouts is { Count: > 0 });
+				if (external.AbiContracts is not null)
+					binder.Context.RegisterImportedAbiContracts(externalContext, external.AbiContracts);
+			}
 		}
 
 		// Prepare executable sources through the shared managed binding entry.
@@ -1210,21 +1209,23 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				FileName = which,
 				Arguments = name,
 				RedirectStandardOutput = true,
+				RedirectStandardError = true,
 				UseShellExecute = false,
 				CreateNoWindow = true
 			});
 			if (proc is null)
-			{
-				return null;
-			}
+				return ClangTool.FindInStandardLocations(name);
 
 			var output = proc.StandardOutput.ReadToEnd().Trim();
+			_ = proc.StandardError.ReadToEnd();
 			proc.WaitForExit();
-			return proc.ExitCode == 0 && output.Length > 0 ? output : null;
+			if (proc.ExitCode == 0 && output.Length > 0)
+				return output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+			return ClangTool.FindInStandardLocations(name);
 		}
 		catch
 		{
-			return null;
+			return ClangTool.FindInStandardLocations(name);
 		}
 	}
 }

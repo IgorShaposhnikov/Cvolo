@@ -57,4 +57,24 @@
 		<None Include="..\..\libraries\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="libraries\%(RecursiveDir)%(Filename)%(Extension)" Visible="False" />
 	</ItemGroup>
 
+	<!--
+		The bundled native toolchain is a gitignored, RID-specific payload copied beside the
+		compiler at build/publish time. Warn when the expected payload is absent so local
+		builds do not silently depend on an unbundled PATH/standard-location compiler.
+	-->
+	<Target Name="WarnMissingBundledTooling" BeforeTargets="PrepareForBuild" Condition="'$(Configuration)' == 'Debug'">
+		<Warning Code="CVLTOOL001"
+			Condition="('$(RuntimeIdentifier)' == 'win-x64' Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')))) And (!Exists('$(MSBuildProjectDirectory)\tooling\win-x64\clang.exe') Or !Exists('$(MSBuildProjectDirectory)\tooling\win-x64\lld-link.exe'))"
+			Text="Bundled Cvolo native tooling is missing for win-x64. The gitignored 'tooling/&lt;rid&gt;' folder ships the RID-specific LLVM clang driver and linker that Cvolo copies beside CvoloCompiler (for example 'src/Cvolo/tooling/win-x64/clang.exe' and 'lld-link.exe'). Cvolo can fall back to clang/gcc/g++ on PATH or a standard LLVM install, but native compilation and linking will fail when none is available. Restore the win-x64 tooling payload into 'src/Cvolo/tooling/win-x64' (or install LLVM and ensure clang/lld-link are available)." />
+		<Warning Code="CVLTOOL001"
+			Condition="'$(RuntimeIdentifier)' == 'linux-x64' And !Exists('$(MSBuildProjectDirectory)/tooling/linux-x64/clang')"
+			Text="Bundled Cvolo native tooling is missing for linux-x64. Restore the RID-specific LLVM clang payload into 'src/Cvolo/tooling/linux-x64' (for example 'clang') or install LLVM and ensure clang is available on PATH." />
+		<Warning Code="CVLTOOL001"
+			Condition="'$(RuntimeIdentifier)' == 'linux-arm64' And !Exists('$(MSBuildProjectDirectory)/tooling/linux-arm64/clang')"
+			Text="Bundled Cvolo native tooling is missing for linux-arm64. Restore the RID-specific LLVM clang payload into 'src/Cvolo/tooling/linux-arm64' (for example 'clang') or install LLVM and ensure clang is available on PATH." />
+		<Warning Code="CVLTOOL001"
+			Condition="'$(RuntimeIdentifier)' == 'osx-arm64' And !Exists('$(MSBuildProjectDirectory)/tooling/osx-arm64/clang')"
+			Text="Bundled Cvolo native tooling is missing for osx-arm64. Restore the RID-specific LLVM clang payload into 'src/Cvolo/tooling/osx-arm64' (for example 'clang') or install LLVM and ensure clang is available on PATH." />
+	</Target>
+
 </Project>

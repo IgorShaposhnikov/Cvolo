@@ -26,7 +26,21 @@ internal sealed class LinkStrategy(string binDirectory) : ICompilationStrategy
 	{
 		if (linkerPath is null)
 		{
-			Console.Error.WriteLine("Error: no compatible linker found (bundled clang, system clang, gcc, or g++). Install LLVM or GCC tools to compile.");
+			var compilerDirectory = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+			var clangName = OperatingSystem.IsWindows() ? "clang.exe" : "clang";
+#if DEBUG
+			var rid = OperatingSystem.IsWindows() ? "win-x64" : OperatingSystem.IsMacOS() ? "osx-arm64" : System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "linux-arm64" : "linux-x64";
+			Console.Error.WriteLine(
+				$"Error: no compatible linker found (bundled clang, system clang, gcc, or g++). " +
+				$"For development, restore the RID-specific tooling payload under 'src/Cvolo/tooling/{rid}' " +
+				$"(for example '{clangName}' and its matching linker) so it is copied beside the compiler, " +
+				$"or install LLVM or GCC tools so clang/gcc/g++ is available. Compiler directory: '{compilerDirectory}'.");
+#else
+			Console.Error.WriteLine(
+				$"Error: no compatible linker found (bundled clang, system clang, gcc, or g++). " +
+				$"Install LLVM or GCC tools to compile, or place {clangName} (for example) and its matching linker " +
+				$"in the compiler directory '{compilerDirectory}'.");
+#endif
 			return 1;
 		}
 
@@ -387,7 +401,7 @@ internal sealed class LinkStrategy(string binDirectory) : ICompilationStrategy
 			}
 		}
 
-		return null;
+		return Cvolo.Packaging.ClangTool.FindInStandardLocations(toolName);
 	}
 
 	private static bool LooksLikeMissingNativeLibrary(string stderr)
