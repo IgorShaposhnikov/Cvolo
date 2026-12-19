@@ -18,8 +18,10 @@ namespace Cvolo.Analysis.Passes;
 /// </summary>
 internal static class ClosedBodyFlowQueries
 {
+	// The plan input carries exact immutable origins, so diagnostic-bearing results
+	// may only be reused when that plan is still identical.
 	private static readonly QueryDefinition<SourceBodyIdentity, bool> Analysis =
-		new("body.flow.complete", Evaluate, revisionIndependent: true);
+		new("body.flow.complete", Evaluate, revisionIndependent: true, diagnosticsRevisionIndependent: true);
 
 	private static QueryInput<BodyPlan?> PlanInput(SourceBodyIdentity identity)
 	{
@@ -121,166 +123,166 @@ internal static class ClosedBodyFlowQueries
 		switch (node)
 		{
 			case BlockStatementSyntax block:
-			{
-				var statements = new List<PlanNode>();
-				foreach (var statement in block.Statements)
 				{
-					var child = Capture(context, statement, names, calls, resolvedTypes);
-					if (child is null)
-						return null;
+					var statements = new List<PlanNode>();
+					foreach (var statement in block.Statements)
+					{
+						var child = Capture(context, statement, names, calls, resolvedTypes);
+						if (child is null)
+							return null;
 
-					statements.Add(child);
+						statements.Add(child);
+					}
+
+					return new BlockPlan(block.Span, new Sequence<PlanNode>(statements));
 				}
-
-				return new BlockPlan(block.Span, new Sequence<PlanNode>(statements));
-			}
 
 			case VariableDeclarationSyntax variable:
-			{
-				if (!context.VariableSymbols.TryGetValue(variable, out var symbol))
-					return null;
+				{
+					if (!context.VariableSymbols.TryGetValue(variable, out var symbol))
+						return null;
 
-				var type = CaptureType(symbol.Type, new List<TypeFrame>());
-				if (type is null)
-					return null;
+					var type = CaptureType(symbol.Type, new List<TypeFrame>());
+					if (type is null)
+						return null;
 
-				var initializer = variable.Initializer is null ? null : Capture(context, variable.Initializer, names, calls, resolvedTypes);
-				if (variable.Initializer is not null && initializer is null)
-					return null;
+					var initializer = variable.Initializer is null ? null : Capture(context, variable.Initializer, names, calls, resolvedTypes);
+					if (variable.Initializer is not null && initializer is null)
+						return null;
 
-				names.Add(variable.Name);
-				names.Add(symbol.Name);
-				var fact = new VariableFact(symbol.Name, type, symbol.IsMutable, symbol.IsInitialized, symbol.Origin);
-				return new DeclarationPlan(variable.Span, variable.Name, variable.Type, variable.IsMutable, variable.IsExplicitVal, fact, initializer);
-			}
+					names.Add(variable.Name);
+					names.Add(symbol.Name);
+					var fact = new VariableFact(symbol.Name, type, symbol.IsMutable, symbol.IsInitialized, symbol.Origin);
+					return new DeclarationPlan(variable.Span, variable.Name, variable.Type, variable.IsMutable, variable.IsExplicitVal, fact, initializer);
+				}
 
 			case ReturnStatementSyntax statement:
-			{
-				var expression = statement.Expression is null ? null : Capture(context, statement.Expression, names, calls, resolvedTypes);
-				return statement.Expression is not null && expression is null ? null : new ReturnPlan(statement.Span, expression);
-			}
+				{
+					var expression = statement.Expression is null ? null : Capture(context, statement.Expression, names, calls, resolvedTypes);
+					return statement.Expression is not null && expression is null ? null : new ReturnPlan(statement.Span, expression);
+				}
 
 			case ExpressionStatementSyntax statement:
-			{
-				var expression = Capture(context, statement.Expression, names, calls, resolvedTypes);
-				return expression is null ? null : new ExpressionPlan(statement.Span, expression);
-			}
+				{
+					var expression = Capture(context, statement.Expression, names, calls, resolvedTypes);
+					return expression is null ? null : new ExpressionPlan(statement.Span, expression);
+				}
 
 			case IfStatementSyntax statement:
-			{
-				var condition = Capture(context, statement.Condition, names, calls, resolvedTypes);
-				var then = Capture(context, statement.ThenStatement, names, calls, resolvedTypes);
-				var otherwise = statement.ElseClause is null ? null : Capture(context, statement.ElseClause.Body, names, calls, resolvedTypes) as BlockPlan;
-				if (condition is null || then is null || (statement.ElseClause is not null && otherwise is null))
-					return null;
+				{
+					var condition = Capture(context, statement.Condition, names, calls, resolvedTypes);
+					var then = Capture(context, statement.ThenStatement, names, calls, resolvedTypes);
+					var otherwise = statement.ElseClause is null ? null : Capture(context, statement.ElseClause.Body, names, calls, resolvedTypes) as BlockPlan;
+					if (condition is null || then is null || (statement.ElseClause is not null && otherwise is null))
+						return null;
 
-				return new IfPlan(statement.Span, condition, then, otherwise, statement.ElseClause?.Span);
-			}
+					return new IfPlan(statement.Span, condition, then, otherwise, statement.ElseClause?.Span);
+				}
 
 			case SwitchStatementSyntax statement:
-			{
-				var expression = Capture(context, statement.Expression, names, calls, resolvedTypes);
-				if (expression is null)
-					return null;
-
-				var cases = new List<SwitchCasePlan>();
-				foreach (var item in statement.Cases)
 				{
-					if (item.VariableName is { } name)
-						names.Add(name);
-
-					var body = Capture(context, new BlockStatementSyntax(item.Span, item.Body), names, calls, resolvedTypes) as BlockPlan;
-					if (body is null)
+					var expression = Capture(context, statement.Expression, names, calls, resolvedTypes);
+					if (expression is null)
 						return null;
 
-					cases.Add(new SwitchCasePlan(item.Span, item.VariantName, item.VariableName, item.IsDefault, body));
-				}
+					var cases = new List<SwitchCasePlan>();
+					foreach (var item in statement.Cases)
+					{
+						if (item.VariableName is { } name)
+							names.Add(name);
 
-				return new SwitchPlan(statement.Span, expression, new Sequence<SwitchCasePlan>(cases));
-			}
+						var body = Capture(context, new BlockStatementSyntax(item.Span, item.Body), names, calls, resolvedTypes) as BlockPlan;
+						if (body is null)
+							return null;
+
+						cases.Add(new SwitchCasePlan(item.Span, item.VariantName, item.VariableName, item.IsDefault, body));
+					}
+
+					return new SwitchPlan(statement.Span, expression, new Sequence<SwitchCasePlan>(cases));
+				}
 
 			case IsPatternExpressionSyntax pattern:
-			{
-				if (pattern.BoundName is { } name)
-					names.Add(name);
-
-				var operand = Capture(context, pattern.Operand, names, calls, resolvedTypes);
-				return operand is null ? null : new PatternPlan(pattern.Span, operand, pattern.VariantName, pattern.BoundName);
-			}
-
-			case LambdaExpressionSyntax lambda:
-			{
-				var delegateType = context.ResolvedLambdas.TryGetValue(lambda, out var binding) ? binding.Delegate : null;
-				var parameters = new List<LambdaParameterPlan>();
-				for (var index = 0; index < lambda.Parameters.Count; index++)
 				{
-					var parameter = lambda.Parameters[index];
-					var type = delegateType is not null && index < delegateType.Parameters.Count
-						? delegateType.Parameters[index].Type
-						: parameter.ExplicitType is not null ? context.ResolveType(parameter.ExplicitType) : null;
-					var fact = type is null ? null : CaptureType(type, new List<TypeFrame>());
-					if (fact is null)
-						return null;
+					if (pattern.BoundName is { } name)
+						names.Add(name);
 
-					names.Add(parameter.Name);
-					parameters.Add(new LambdaParameterPlan(parameter.Span, parameter.Name, parameter.ExplicitType, fact));
+					var operand = Capture(context, pattern.Operand, names, calls, resolvedTypes);
+					return operand is null ? null : new PatternPlan(pattern.Span, operand, pattern.VariantName, pattern.BoundName);
 				}
 
-				var expression = lambda.ExpressionBody is null ? null : Capture(context, lambda.ExpressionBody, names, calls, resolvedTypes);
-				var block = lambda.BlockBody is null ? null : Capture(context, lambda.BlockBody, names, calls, resolvedTypes) as BlockPlan;
-				if ((lambda.ExpressionBody is not null && expression is null) || (lambda.BlockBody is not null && block is null))
-					return null;
+			case LambdaExpressionSyntax lambda:
+				{
+					var delegateType = context.ResolvedLambdas.TryGetValue(lambda, out var binding) ? binding.Delegate : null;
+					var parameters = new List<LambdaParameterPlan>();
+					for (var index = 0; index < lambda.Parameters.Count; index++)
+					{
+						var parameter = lambda.Parameters[index];
+						var type = delegateType is not null && index < delegateType.Parameters.Count
+							? delegateType.Parameters[index].Type
+							: parameter.ExplicitType is not null ? context.ResolveType(parameter.ExplicitType) : null;
+						var fact = type is null ? null : CaptureType(type, new List<TypeFrame>());
+						if (fact is null)
+							return null;
 
-				return new LambdaPlan(lambda.Span, lambda.CaptureMode, lambda.BodyKind,
-					new Sequence<LambdaParameterPlan>(parameters), expression, block);
-			}
+						names.Add(parameter.Name);
+						parameters.Add(new LambdaParameterPlan(parameter.Span, parameter.Name, parameter.ExplicitType, fact));
+					}
+
+					var expression = lambda.ExpressionBody is null ? null : Capture(context, lambda.ExpressionBody, names, calls, resolvedTypes);
+					var block = lambda.BlockBody is null ? null : Capture(context, lambda.BlockBody, names, calls, resolvedTypes) as BlockPlan;
+					if ((lambda.ExpressionBody is not null && expression is null) || (lambda.BlockBody is not null && block is null))
+						return null;
+
+					return new LambdaPlan(lambda.Span, lambda.CaptureMode, lambda.BodyKind,
+						new Sequence<LambdaParameterPlan>(parameters), expression, block);
+				}
 
 			case ForEachStatementSyntax loop:
-			{
-				var typeName = loop.ItemBindingTypeName ?? loop.ItemTypeName;
-				if (typeName is null || !CaptureNamedType(context, typeName, resolvedTypes))
-					return null;
+				{
+					var typeName = loop.ItemBindingTypeName ?? loop.ItemTypeName;
+					if (typeName is null || !CaptureNamedType(context, typeName, resolvedTypes))
+						return null;
 
-				names.Add(loop.ItemName);
-				var collection = Capture(context, loop.Collection, names, calls, resolvedTypes);
-				var body = Capture(context, loop.Body, names, calls, resolvedTypes) as BlockPlan;
-				if (collection is null || body is null)
-					return null;
+					names.Add(loop.ItemName);
+					var collection = Capture(context, loop.Collection, names, calls, resolvedTypes);
+					var body = Capture(context, loop.Body, names, calls, resolvedTypes) as BlockPlan;
+					if (collection is null || body is null)
+						return null;
 
-				return new ForEachPlan(loop.Span, loop.BindingKind, loop.ExplicitItemType, loop.ItemName,
-					collection, body, loop.Label, loop.ItemTypeName, loop.ItemBindingTypeName);
-			}
+					return new ForEachPlan(loop.Span, loop.BindingKind, loop.ExplicitItemType, loop.ItemName,
+						collection, body, loop.Label, loop.ItemTypeName, loop.ItemBindingTypeName);
+				}
 
 			case UnsafeBlockStatementSyntax block:
-			{
-				var body = Capture(context, block.Body, names, calls, resolvedTypes) as BlockPlan;
-				return body is null ? null : new UnsafePlan(block.Span, body);
-			}
+				{
+					var body = Capture(context, block.Body, names, calls, resolvedTypes) as BlockPlan;
+					return body is null ? null : new UnsafePlan(block.Span, body);
+				}
 
 			case LabeledBlockStatementSyntax block:
-			{
-				var body = Capture(context, block.Body, names, calls, resolvedTypes) as BlockPlan;
-				return body is null ? null : new LabeledPlan(block.Span, block.Label, body);
-			}
+				{
+					var body = Capture(context, block.Body, names, calls, resolvedTypes) as BlockPlan;
+					return body is null ? null : new LabeledPlan(block.Span, block.Label, body);
+				}
 
 			case WhileStatementSyntax loop:
-			{
-				var condition = Capture(context, loop.Condition, names, calls, resolvedTypes);
-				var body = Capture(context, loop.Body, names, calls, resolvedTypes);
-				return condition is null || body is null ? null : new WhilePlan(loop.Span, condition, body, loop.Label);
-			}
+				{
+					var condition = Capture(context, loop.Condition, names, calls, resolvedTypes);
+					var body = Capture(context, loop.Body, names, calls, resolvedTypes);
+					return condition is null || body is null ? null : new WhilePlan(loop.Span, condition, body, loop.Label);
+				}
 
 			case ForStatementSyntax loop:
-			{
-				var initializer = Capture(context, loop.Initializer, names, calls, resolvedTypes) as DeclarationPlan;
-				var condition = Capture(context, loop.Condition, names, calls, resolvedTypes);
-				var increment = Capture(context, loop.Increment, names, calls, resolvedTypes);
-				var body = Capture(context, loop.Body, names, calls, resolvedTypes);
-				if (initializer is null || condition is null || increment is null || body is null)
-					return null;
+				{
+					var initializer = Capture(context, loop.Initializer, names, calls, resolvedTypes) as DeclarationPlan;
+					var condition = Capture(context, loop.Condition, names, calls, resolvedTypes);
+					var increment = Capture(context, loop.Increment, names, calls, resolvedTypes);
+					var body = Capture(context, loop.Body, names, calls, resolvedTypes);
+					if (initializer is null || condition is null || increment is null || body is null)
+						return null;
 
-				return new ForPlan(loop.Span, initializer, condition, increment, body, loop.Label);
-			}
+					return new ForPlan(loop.Span, initializer, condition, increment, body, loop.Label);
+				}
 
 			case BreakStatementSyntax statement:
 				return new BreakPlan(statement.Span, statement.TargetLabel);
@@ -289,37 +291,37 @@ internal static class ClosedBodyFlowQueries
 				return new ContinuePlan(statement.Span, statement.Label);
 
 			case CallExpressionSyntax call:
-			{
-				if (!context.ResolvedCalls.ContainsKey(call))
-					return null;
-
-				var effects = BodyFlowQueries.Capture(context, call);
-				calls.Add(effects);
-				var arguments = new List<PlanNode>();
-				foreach (var argument in context.GetEffectiveCallArguments(call))
 				{
-					var child = Capture(context, argument, names, calls, resolvedTypes);
-					if (child is null)
+					if (!context.ResolvedCalls.ContainsKey(call))
 						return null;
 
-					arguments.Add(child);
+					var effects = BodyFlowQueries.Capture(context, call);
+					calls.Add(effects);
+					var arguments = new List<PlanNode>();
+					foreach (var argument in context.GetEffectiveCallArguments(call))
+					{
+						var child = Capture(context, argument, names, calls, resolvedTypes);
+						if (child is null)
+							return null;
+
+						arguments.Add(child);
+					}
+
+					return new CallPlan(call.Span, call.FunctionName, new Sequence<string>(call.TypeArguments),
+						new Sequence<PlanNode>(arguments), call.ArgumentListSpan, call.WrittenArgumentCount, effects);
 				}
 
-				return new CallPlan(call.Span, call.FunctionName, new Sequence<string>(call.TypeArguments),
-					new Sequence<PlanNode>(arguments), call.ArgumentListSpan, call.WrittenArgumentCount, effects);
-			}
-
 			case BorrowExpressionSyntax borrow:
-			{
-				var operand = Capture(context, borrow.Expression, names, calls, resolvedTypes);
-				return operand is null ? null : new BorrowPlan(borrow.Span, operand, borrow.IsMutable);
-			}
+				{
+					var operand = Capture(context, borrow.Expression, names, calls, resolvedTypes);
+					return operand is null ? null : new BorrowPlan(borrow.Span, operand, borrow.IsMutable);
+				}
 
 			case UnaryExpressionSyntax unary when unary.Operator is "-" or "+" or "!" or "~" or "&" or "*" or "++_prefix" or "--_prefix" or "++_postfix" or "--_postfix":
-			{
-				var operand = Capture(context, unary.Operand, names, calls, resolvedTypes);
-				return operand is null ? null : new UnaryPlan(unary.Span, unary.Operator, operand);
-			}
+				{
+					var operand = Capture(context, unary.Operand, names, calls, resolvedTypes);
+					return operand is null ? null : new UnaryPlan(unary.Span, unary.Operator, operand);
+				}
 
 			case IdentifierExpressionSyntax identifier:
 				names.Add(identifier.Name);
@@ -332,84 +334,84 @@ internal static class ClosedBodyFlowQueries
 				return new BooleanPlan(boolean.Span, boolean.Value);
 
 			case TernaryExpressionSyntax ternary:
-			{
-				var condition = Capture(context, ternary.Condition, names, calls, resolvedTypes);
-				var then = Capture(context, ternary.ThenExpression, names, calls, resolvedTypes);
-				var otherwise = Capture(context, ternary.ElseExpression, names, calls, resolvedTypes);
-				return condition is null || then is null || otherwise is null ? null : new TernaryPlan(ternary.Span, condition, then, otherwise);
-			}
+				{
+					var condition = Capture(context, ternary.Condition, names, calls, resolvedTypes);
+					var then = Capture(context, ternary.ThenExpression, names, calls, resolvedTypes);
+					var otherwise = Capture(context, ternary.ElseExpression, names, calls, resolvedTypes);
+					return condition is null || then is null || otherwise is null ? null : new TernaryPlan(ternary.Span, condition, then, otherwise);
+				}
 
 			case CoalesceExpressionSyntax coalesce:
-			{
-				var left = Capture(context, coalesce.Left, names, calls, resolvedTypes);
-				var right = Capture(context, coalesce.Right, names, calls, resolvedTypes);
-				return left is null || right is null ? null : new CoalescePlan(coalesce.Span, left, right);
-			}
+				{
+					var left = Capture(context, coalesce.Left, names, calls, resolvedTypes);
+					var right = Capture(context, coalesce.Right, names, calls, resolvedTypes);
+					return left is null || right is null ? null : new CoalescePlan(coalesce.Span, left, right);
+				}
 
 			case OptionalChainExpressionSyntax optional:
-			{
-				var receiver = Capture(context, optional.Receiver, names, calls, resolvedTypes);
-				if (receiver is null)
-					return null;
-
-				var arguments = new List<PlanNode>();
-				if (optional.Arguments is not null)
 				{
-					foreach (var argument in optional.Arguments)
-					{
-						var child = Capture(context, argument, names, calls, resolvedTypes);
-						if (child is null)
-							return null;
-
-						arguments.Add(child);
-					}
-				}
-
-				return new OptionalPlan(optional.Span, receiver, optional.MemberName,
-					optional.IsInvocation ? new Sequence<PlanNode>(arguments) : null);
-			}
-
-			case ArrayReplicationExpressionSyntax replication:
-			{
-				var value = Capture(context, replication.Value, names, calls, resolvedTypes);
-				var count = Capture(context, replication.Count, names, calls, resolvedTypes);
-				return value is null || count is null ? null : new ReplicationPlan(replication.Span, value, count);
-			}
-
-			case HeapAllocationExpressionSyntax allocation:
-			{
-				var value = Capture(context, allocation.Expression, names, calls, resolvedTypes);
-				return value is null ? null : new HeapPlan(allocation.Span, value);
-			}
-
-			case HeapArrayAllocationExpressionSyntax allocation:
-			{
-				var count = Capture(context, allocation.CountExpression, names, calls, resolvedTypes);
-				return count is null ? null : new HeapArrayPlan(allocation.Span, allocation.ElementTypeName, count);
-			}
-
-			case CatchExpressionSyntax exception when exception.Lambda is null:
-			{
-				var operand = Capture(context, exception.Operand, names, calls, resolvedTypes);
-				var fallback = exception.Fallback is null ? null : Capture(context, exception.Fallback, names, calls, resolvedTypes);
-				return operand is null || (exception.Fallback is not null && fallback is null)
-					? null : new CatchPlan(exception.Span, operand, fallback);
-			}
-
-			case InterpolatedStringExpressionSyntax interpolation:
-			{
-				var segments = new List<InterpolationSegmentPlan>();
-				foreach (var segment in interpolation.Segments)
-				{
-					var value = segment.Expression is null ? null : Capture(context, segment.Expression, names, calls, resolvedTypes);
-					if (segment.Expression is not null && value is null)
+					var receiver = Capture(context, optional.Receiver, names, calls, resolvedTypes);
+					if (receiver is null)
 						return null;
 
-					segments.Add(new InterpolationSegmentPlan(segment.Text, segment.IsExpression, value));
+					var arguments = new List<PlanNode>();
+					if (optional.Arguments is not null)
+					{
+						foreach (var argument in optional.Arguments)
+						{
+							var child = Capture(context, argument, names, calls, resolvedTypes);
+							if (child is null)
+								return null;
+
+							arguments.Add(child);
+						}
+					}
+
+					return new OptionalPlan(optional.Span, receiver, optional.MemberName,
+						optional.IsInvocation ? new Sequence<PlanNode>(arguments) : null);
 				}
 
-				return new InterpolationPlan(interpolation.Span, interpolation.RawText, new Sequence<InterpolationSegmentPlan>(segments));
-			}
+			case ArrayReplicationExpressionSyntax replication:
+				{
+					var value = Capture(context, replication.Value, names, calls, resolvedTypes);
+					var count = Capture(context, replication.Count, names, calls, resolvedTypes);
+					return value is null || count is null ? null : new ReplicationPlan(replication.Span, value, count);
+				}
+
+			case HeapAllocationExpressionSyntax allocation:
+				{
+					var value = Capture(context, allocation.Expression, names, calls, resolvedTypes);
+					return value is null ? null : new HeapPlan(allocation.Span, value);
+				}
+
+			case HeapArrayAllocationExpressionSyntax allocation:
+				{
+					var count = Capture(context, allocation.CountExpression, names, calls, resolvedTypes);
+					return count is null ? null : new HeapArrayPlan(allocation.Span, allocation.ElementTypeName, count);
+				}
+
+			case CatchExpressionSyntax exception when exception.Lambda is null:
+				{
+					var operand = Capture(context, exception.Operand, names, calls, resolvedTypes);
+					var fallback = exception.Fallback is null ? null : Capture(context, exception.Fallback, names, calls, resolvedTypes);
+					return operand is null || (exception.Fallback is not null && fallback is null)
+						? null : new CatchPlan(exception.Span, operand, fallback);
+				}
+
+			case InterpolatedStringExpressionSyntax interpolation:
+				{
+					var segments = new List<InterpolationSegmentPlan>();
+					foreach (var segment in interpolation.Segments)
+					{
+						var value = segment.Expression is null ? null : Capture(context, segment.Expression, names, calls, resolvedTypes);
+						if (segment.Expression is not null && value is null)
+							return null;
+
+						segments.Add(new InterpolationSegmentPlan(segment.Text, segment.IsExpression, value));
+					}
+
+					return new InterpolationPlan(interpolation.Span, interpolation.RawText, new Sequence<InterpolationSegmentPlan>(segments));
+				}
 
 			case CharacterLiteralExpressionSyntax character:
 				return new CharacterPlan(character.Span, character.Value);
@@ -424,17 +426,17 @@ internal static class ClosedBodyFlowQueries
 				return new DefaultPlan(literal.Span, literal.TypeName);
 
 			case MemberAccessExpressionSyntax member:
-			{
-				var receiver = Capture(context, member.Expression, names, calls, resolvedTypes);
-				return receiver is null ? null : new MemberPlan(member.Span, receiver, member.MemberName, member.Operator);
-			}
+				{
+					var receiver = Capture(context, member.Expression, names, calls, resolvedTypes);
+					return receiver is null ? null : new MemberPlan(member.Span, receiver, member.MemberName, member.Operator);
+				}
 
 			case IndexExpressionSyntax index:
-			{
-				var receiver = Capture(context, index.Left, names, calls, resolvedTypes);
-				var subscript = Capture(context, index.Index, names, calls, resolvedTypes);
-				return receiver is null || subscript is null ? null : new IndexPlan(index.Span, receiver, subscript);
-			}
+				{
+					var receiver = Capture(context, index.Left, names, calls, resolvedTypes);
+					var subscript = Capture(context, index.Index, names, calls, resolvedTypes);
+					return receiver is null || subscript is null ? null : new IndexPlan(index.Span, receiver, subscript);
+				}
 
 			case StructInitializationExpressionSyntax initializer:
 				return CaptureInitializer(context, initializer.Span, initializer.StructTypeName, initializer.Initializers,
@@ -445,26 +447,26 @@ internal static class ClosedBodyFlowQueries
 					true, names, calls, resolvedTypes);
 
 			case ArrayInitializationExpressionSyntax array:
-			{
-				var elements = new List<PlanNode>();
-				foreach (var element in array.Elements)
 				{
-					var child = Capture(context, element, names, calls, resolvedTypes);
-					if (child is null)
-						return null;
+					var elements = new List<PlanNode>();
+					foreach (var element in array.Elements)
+					{
+						var child = Capture(context, element, names, calls, resolvedTypes);
+						if (child is null)
+							return null;
 
-					elements.Add(child);
+						elements.Add(child);
+					}
+
+					return new ArrayPlan(array.Span, new Sequence<PlanNode>(elements));
 				}
 
-				return new ArrayPlan(array.Span, new Sequence<PlanNode>(elements));
-			}
-
 			case BinaryExpressionSyntax binary when binary.Operator != "=" || binary.Left is IdentifierExpressionSyntax or MemberAccessExpressionSyntax or IndexExpressionSyntax or UnaryExpressionSyntax { Operator: "*" }:
-			{
-				var left = Capture(context, binary.Left, names, calls, resolvedTypes);
-				var right = Capture(context, binary.Right, names, calls, resolvedTypes);
-				return left is null || right is null ? null : new BinaryPlan(binary.Span, left, binary.Operator, right);
-			}
+				{
+					var left = Capture(context, binary.Left, names, calls, resolvedTypes);
+					var right = Capture(context, binary.Right, names, calls, resolvedTypes);
+					return left is null || right is null ? null : new BinaryPlan(binary.Span, left, binary.Operator, right);
+				}
 
 			default:
 				return null;
@@ -581,12 +583,12 @@ internal static class ClosedBodyFlowQueries
 				return new BlockStatementSyntax(block.Span, block.Statements.Items.Select(child => Restore(query, child, variables, calls, plans, lambdas)).ToArray());
 
 			case DeclarationPlan declaration:
-			{
-				var syntax = new VariableDeclarationSyntax(declaration.Span, declaration.Mutable, declaration.WrittenType, declaration.Name,
-					declaration.Initializer is null ? null : Expression(declaration.Initializer), declaration.ExplicitVal);
-				variables.Add(syntax, declaration.Fact.Create());
-				return syntax;
-			}
+				{
+					var syntax = new VariableDeclarationSyntax(declaration.Span, declaration.Mutable, declaration.WrittenType, declaration.Name,
+						declaration.Initializer is null ? null : Expression(declaration.Initializer), declaration.ExplicitVal);
+					variables.Add(syntax, declaration.Fact.Create());
+					return syntax;
+				}
 
 			case ReturnPlan statement:
 				return new ReturnStatementSyntax(statement.Span, statement.Expression is null ? null : Expression(statement.Expression));
@@ -607,15 +609,15 @@ internal static class ClosedBodyFlowQueries
 				return new IsPatternExpressionSyntax(pattern.Span, Expression(pattern.Operand), pattern.Variant, pattern.BoundName);
 
 			case LambdaPlan lambda:
-			{
-				var parameters = lambda.Parameters.Items.Select(parameter =>
-					new LambdaParameterSyntax(parameter.Span, parameter.Name, parameter.ExplicitType)).ToArray();
-				var syntax = new LambdaExpressionSyntax(lambda.Span, lambda.CaptureMode, parameters, lambda.BodyKind,
-					lambda.Expression is null ? null : Expression(lambda.Expression),
-					lambda.Block is null ? null : (BlockStatementSyntax)Restore(query, lambda.Block, variables, calls, plans, lambdas));
-				lambdas.Add(syntax, Array.AsReadOnly(lambda.Parameters.Items.Select(parameter => RestoreType(parameter.Type)).ToArray()));
-				return syntax;
-			}
+				{
+					var parameters = lambda.Parameters.Items.Select(parameter =>
+						new LambdaParameterSyntax(parameter.Span, parameter.Name, parameter.ExplicitType)).ToArray();
+					var syntax = new LambdaExpressionSyntax(lambda.Span, lambda.CaptureMode, parameters, lambda.BodyKind,
+						lambda.Expression is null ? null : Expression(lambda.Expression),
+						lambda.Block is null ? null : (BlockStatementSyntax)Restore(query, lambda.Block, variables, calls, plans, lambdas));
+					lambdas.Add(syntax, Array.AsReadOnly(lambda.Parameters.Items.Select(parameter => RestoreType(parameter.Type)).ToArray()));
+					return syntax;
+				}
 
 			case ForEachPlan loop:
 				return new ForEachStatementSyntax(loop.Span, loop.Kind, loop.ExplicitType, loop.Name,
@@ -645,12 +647,12 @@ internal static class ClosedBodyFlowQueries
 				return new ContinueStatementSyntax(statement.Span, statement.Label);
 
 			case CallPlan call:
-			{
-				var syntax = new CallExpressionSyntax(call.Span, call.Name, call.TypeArguments.Items,
-					call.Arguments.Items.Select(Expression).ToArray(), call.ArgumentListSpan, call.WrittenArgumentCount);
-				calls.Add(syntax, plans[call.Effects]);
-				return syntax;
-			}
+				{
+					var syntax = new CallExpressionSyntax(call.Span, call.Name, call.TypeArguments.Items,
+						call.Arguments.Items.Select(Expression).ToArray(), call.ArgumentListSpan, call.WrittenArgumentCount);
+					calls.Add(syntax, plans[call.Effects]);
+					return syntax;
+				}
 
 			case BorrowPlan borrow:
 				return new BorrowExpressionSyntax(borrow.Span, Expression(borrow.Operand), borrow.Mutable);
@@ -690,16 +692,16 @@ internal static class ClosedBodyFlowQueries
 				return new CatchExpressionSyntax(exception.Span, Expression(exception.Operand), exception.Fallback is null ? null : Expression(exception.Fallback));
 
 			case InterpolationPlan interpolation:
-			{
-				var syntax = new InterpolatedStringExpressionSyntax(interpolation.Span, interpolation.RawText);
-				foreach (var segment in interpolation.Segments.Items)
 				{
-					syntax.Segments.Add(new InterpolatedStringSegment(segment.Text, segment.IsExpression,
-						segment.Value is null ? null : Expression(segment.Value)));
-				}
+					var syntax = new InterpolatedStringExpressionSyntax(interpolation.Span, interpolation.RawText);
+					foreach (var segment in interpolation.Segments.Items)
+					{
+						syntax.Segments.Add(new InterpolatedStringSegment(segment.Text, segment.IsExpression,
+							segment.Value is null ? null : Expression(segment.Value)));
+					}
 
-				return syntax;
-			}
+					return syntax;
+				}
 
 			case CharacterPlan character:
 				return new CharacterLiteralExpressionSyntax(character.Span, character.Value);
@@ -720,14 +722,14 @@ internal static class ClosedBodyFlowQueries
 				return new IndexExpressionSyntax(index.Span, Expression(index.Receiver), Expression(index.Subscript));
 
 			case InitializerPlan initializer:
-			{
-				var members = initializer.Members.Items.Select(member => new MemberInitializerSyntax(member.Span, member.Name,
-					Expression(member.Value))).ToArray();
-				if (initializer.Parenthesized)
-					return new ParenthesizedStructInitializerExpressionSyntax(initializer.Span, members) { ResolvedStructTypeName = initializer.TypeName };
+				{
+					var members = initializer.Members.Items.Select(member => new MemberInitializerSyntax(member.Span, member.Name,
+						Expression(member.Value))).ToArray();
+					if (initializer.Parenthesized)
+						return new ParenthesizedStructInitializerExpressionSyntax(initializer.Span, members) { ResolvedStructTypeName = initializer.TypeName };
 
-				return new StructInitializationExpressionSyntax(initializer.Span, initializer.TypeName, members);
-			}
+					return new StructInitializationExpressionSyntax(initializer.Span, initializer.TypeName, members);
+				}
 
 			case ArrayPlan array:
 				return new ArrayInitializationExpressionSyntax(array.Span, array.Elements.Items.Select(Expression).ToArray());
@@ -782,38 +784,38 @@ internal static class ClosedBodyFlowQueries
 		switch (type)
 		{
 			case PointerTypeSymbol reference:
-			{
-				var target = CaptureType(reference.ReferencedType, active, indirections + 1);
-				return target is null ? null : new ReferenceType(target, reference.IsMutable);
-			}
+				{
+					var target = CaptureType(reference.ReferencedType, active, indirections + 1);
+					return target is null ? null : new ReferenceType(target, reference.IsMutable);
+				}
 
 			case RawPointerTypeSymbol pointer:
-			{
-				var target = CaptureType(pointer.ElementType, active, indirections + 1);
-				return target is null ? null : new RawPointerType(target);
-			}
+				{
+					var target = CaptureType(pointer.ElementType, active, indirections + 1);
+					return target is null ? null : new RawPointerType(target);
+				}
 
 			case SliceTypeSymbol slice:
-			{
-				var element = CaptureType(slice.ElementType, active, indirections + 1);
-				return element is null ? null : new SliceType(element);
-			}
+				{
+					var element = CaptureType(slice.ElementType, active, indirections + 1);
+					return element is null ? null : new SliceType(element);
+				}
 
 			case ArrayTypeSymbol array when array.Size >= 0:
-			{
-				var element = CaptureType(array.ElementType, active, indirections);
-				return element is null ? null : new ArrayType(element, array.Size);
-			}
+				{
+					var element = CaptureType(array.ElementType, active, indirections);
+					return element is null ? null : new ArrayType(element, array.Size);
+				}
 
 			case EnumTypeSymbol enumeration:
-			{
-				if (!IsScalar(enumeration.StorageType))
-					return null;
+				{
+					if (!IsScalar(enumeration.StorageType))
+						return null;
 
-				var storage = new ScalarType(enumeration.StorageType.Name);
-				return new EnumerationType(enumeration.Name, storage,
-					new Sequence<EnumVariantSymbol>(enumeration.Variants), enumeration.IsFlags, enumeration.IsNonExhaustive);
-			}
+					var storage = new ScalarType(enumeration.StorageType.Name);
+					return new EnumerationType(enumeration.Name, storage,
+						new Sequence<EnumVariantSymbol>(enumeration.Variants), enumeration.IsFlags, enumeration.IsNonExhaustive);
+				}
 		}
 
 		if (type is not (StructTypeSymbol { IsLayoutComplete: true } or UnionTypeSymbol { IsLayoutComplete: true } or DelegateTypeSymbol { IsTemplate: false }))
@@ -920,54 +922,54 @@ internal static class ClosedBodyFlowQueries
 				};
 
 			case DelegateType callable:
-			{
-				var symbol = new DelegateTypeSymbol(callable.Name, TypeSymbol.Void, [], [], [], callable.Native, callable.CallingConvention);
-				active.Add(symbol);
-				try
 				{
-					var result = RestoreType(callable.ReturnType, active);
-					var parameters = callable.Parameters.Items.Select(parameter =>
-						new ParameterSymbol(parameter.Name, RestoreType(parameter.Type, active))).ToArray();
-					symbol.CompleteSignature(result, parameters);
-					return symbol;
+					var symbol = new DelegateTypeSymbol(callable.Name, TypeSymbol.Void, [], [], [], callable.Native, callable.CallingConvention);
+					active.Add(symbol);
+					try
+					{
+						var result = RestoreType(callable.ReturnType, active);
+						var parameters = callable.Parameters.Items.Select(parameter =>
+							new ParameterSymbol(parameter.Name, RestoreType(parameter.Type, active))).ToArray();
+						symbol.CompleteSignature(result, parameters);
+						return symbol;
+					}
+					finally
+					{
+						active.RemoveAt(active.Count - 1);
+					}
 				}
-				finally
-				{
-					active.RemoveAt(active.Count - 1);
-				}
-			}
 
 			case StructureType structure:
-			{
-				var symbol = new StructTypeSymbol(structure.Name, []);
-				symbol.MarkLayoutIncomplete();
-				active.Add(symbol);
-				try
 				{
-					symbol.PopulateFields(structure.Fields.Items.Select(field => new StructFieldSymbol(field.Name, RestoreType(field.Type, active))));
-					return symbol;
+					var symbol = new StructTypeSymbol(structure.Name, []);
+					symbol.MarkLayoutIncomplete();
+					active.Add(symbol);
+					try
+					{
+						symbol.PopulateFields(structure.Fields.Items.Select(field => new StructFieldSymbol(field.Name, RestoreType(field.Type, active))));
+						return symbol;
+					}
+					finally
+					{
+						active.RemoveAt(active.Count - 1);
+					}
 				}
-				finally
-				{
-					active.RemoveAt(active.Count - 1);
-				}
-			}
 
 			case UnionType union:
-			{
-				var symbol = new UnionTypeSymbol(union.Name, []) { IsUnsafe = union.IsUnsafe };
-				symbol.MarkLayoutIncomplete();
-				active.Add(symbol);
-				try
 				{
-					symbol.PopulateFields(union.Fields.Items.Select(field => new UnionFieldSymbol(field.Name, RestoreType(field.Type, active), field.IsVoid)));
-					return symbol;
+					var symbol = new UnionTypeSymbol(union.Name, []) { IsUnsafe = union.IsUnsafe };
+					symbol.MarkLayoutIncomplete();
+					active.Add(symbol);
+					try
+					{
+						symbol.PopulateFields(union.Fields.Items.Select(field => new UnionFieldSymbol(field.Name, RestoreType(field.Type, active), field.IsVoid)));
+						return symbol;
+					}
+					finally
+					{
+						active.RemoveAt(active.Count - 1);
+					}
 				}
-				finally
-				{
-					active.RemoveAt(active.Count - 1);
-				}
-			}
 
 			default:
 				throw new InvalidOperationException("Unsupported closed type fact.");

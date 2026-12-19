@@ -206,7 +206,7 @@ internal sealed class ExtensionRegistrar(
 				methodTier = SafetyTier.Unsafe;
 			var parameters = new List<ParameterSymbol>();
 			if (!isAssociated)
-				parameters.Add(new ParameterSymbol("this", new PointerTypeSymbol(extendedType, isMutable: false)));
+				parameters.Add(new ParameterSymbol("this", context.GetReferenceType(extendedType, false)));
 
 			DefaultArgumentBinder.ValidateTrailingRun(method.Parameters, context);
 			foreach (var param in method.Parameters)
@@ -314,7 +314,7 @@ internal sealed class ExtensionRegistrar(
 			var ctorBaseMangledName = context.GetMangledName(extDecl.ExtendedTypeName, context.CurrentNamespace);
 
 			// 1. Inject the implicit first parameter: "this" (the destination storage)
-			var ctorThisParamType = new PointerTypeSymbol(ctorStructType, isMutable: true);
+			var ctorThisParamType = context.GetReferenceType(ctorStructType, true);
 			var ctorParameters = new List<ParameterSymbol> { new ParameterSymbol("this", ctorThisParamType) };
 
 			DefaultArgumentBinder.ValidateTrailingRun(ctorDecl.Parameters, context);

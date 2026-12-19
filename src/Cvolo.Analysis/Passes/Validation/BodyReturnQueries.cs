@@ -14,7 +14,10 @@ internal static class BodyReturnQueries
 {
 	private static readonly QueryDefinition<TerminalShape, bool> Returns = new("body.terminal-return",
 		(query, shape) => EvaluateShape(shape, branch => query.Require(Returns, branch)), revisionIndependent: true);
-	private static readonly QueryDefinition<ReturnContract, bool> RequiredReturn = new("body.return-contract", EvaluateContract);
+	// The key and reported diagnostic are built from immutable values, so a complete
+	// error can be reused across revisions only when its exact origins also match.
+	private static readonly QueryDefinition<ReturnContract, bool> RequiredReturn = new("body.return-contract", EvaluateContract,
+		revisionIndependent: true, diagnosticsRevisionIndependent: true);
 
 	internal static bool EndsWithReturn(QuerySnapshot snapshot, SyntaxNode body)
 	{
@@ -41,6 +44,7 @@ internal static class BodyReturnQueries
 		return node switch
 		{
 			BlockStatementSyntax block when block.Statements.Count > 0 => Capture(block.Statements[^1]),
+			UnsafeBlockStatementSyntax unsafeBlock => Capture(unsafeBlock.Body),
 			LabeledBlockStatementSyntax label when label.Body.Statements.Count > 0 => Capture(label.Body.Statements[^1]),
 			ReturnStatementSyntax => new TerminalShape(true, []),
 			TryStatementSyntax attempt => new TerminalShape(false,

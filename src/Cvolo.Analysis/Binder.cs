@@ -268,6 +268,7 @@ public sealed class Binder
 			_context.PublishOwnedLocalHir();
 			_context.PublishReadyGeneratedHir(ownershipReady: true);
 			_context.PublishValidatedConstructorHir(ownershipReady: true);
+			_context.RetryOwnedHeapReturnPlans();
 			_context.FinalizeSourceHir(units);
 			_context.FinalizeGeneratedHir();
 			NoAliasAnalyzer.CompleteMir(_context);

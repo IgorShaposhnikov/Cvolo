@@ -2822,7 +2822,7 @@ internal sealed class ExpressionValidator(
 			context.Diagnostics.Report(currentFileContext, expr.Span, "Cannot take a mutable reference (refvar) of a read-only variable.", DiagnosticIds.CannotTakeAMutableReferenceRefvarOfAReadOnlyVariable);
 		}
 
-		return new PointerTypeSymbol(innerType, expr.IsMutable);
+		return context.GetReferenceType(innerType, expr.IsMutable);
 	}
 
 	/// <summary>
@@ -3382,7 +3382,7 @@ internal sealed class ExpressionValidator(
 				: null,
 			LambdaExpressionSyntax lam => context.ResolvedLambdas.TryGetValue(lam, out var lamInfo) ? lamInfo.Delegate : null,
 			MemberAccessExpressionSyntax m => CheckMemberAccessExpression(m, scope, expectedType),
-			BorrowExpressionSyntax b => new PointerTypeSymbol(GetType(b.Expression, scope) ?? TypeSymbol.Int, b.IsMutable),
+			BorrowExpressionSyntax b => context.GetReferenceType(GetType(b.Expression, scope) ?? TypeSymbol.Int, b.IsMutable),
 			StructInitializationExpressionSyntax s => GetOrBindStructInitializer(s, scope),
 			HeapAllocationExpressionSyntax h => GetType(h.Expression, scope),
 			HeapArrayAllocationExpressionSyntax ha => new SliceTypeSymbol(context.ResolveType(ha.ElementTypeName)!),
@@ -4215,7 +4215,7 @@ internal sealed class ExpressionValidator(
 
 		if (TypeSymbol.IsNumericIntegerType(targetType) && TypeSymbol.IsFloatingPointType(operandType)
 			&& ConstantExpressionEvaluator.Evaluate(unary, context, IntegerConstantPolicy.NumericProbe) is ConstantInvalid
-				{ DiagnosticId: DiagnosticIds.FloatingToIntegerConstantOutOfRange } invalid)
+			{ DiagnosticId: DiagnosticIds.FloatingToIntegerConstantOutOfRange } invalid)
 		{
 			context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], unary.Span, invalid.Reason, DiagnosticIds.FloatingToIntegerConstantOutOfRange);
 			return;
@@ -4355,10 +4355,10 @@ internal sealed class ExpressionValidator(
 			var isBorrowOperand = isPat.Operand is BorrowExpressionSyntax;
 			TypeSymbol promotedType = unionType.IsNpoEligible
 				? variant.Type is PointerTypeSymbol inner
-					? new PointerTypeSymbol(inner.ReferencedType, isMutable: inner.IsMutable)
+					? context.GetReferenceType(inner.ReferencedType, inner.IsMutable)
 					: variant.Type
 				: isBorrowOperand
-					? new PointerTypeSymbol(variant.Type, isMutable: true)
+					? context.GetReferenceType(variant.Type, true)
 					: variant.Type;
 
 			scope.Declare(new VariableSymbol(isPat.BoundName, promotedType, isMutable: true) { IsInitialized = true });
@@ -4502,7 +4502,7 @@ internal sealed class ExpressionValidator(
 
 		if (unary.Operator == "&" && _validation.UnsafeDepth > 0)
 		{
-			context.ResolvedRawUnaryExpressions[unary] = (operand, new RawPointerTypeSymbol(operand));
+			context.ResolvedRawUnaryExpressions[unary] = (operand, context.GetRawPointerType(operand));
 			return;
 		}
 
@@ -4541,7 +4541,7 @@ internal sealed class ExpressionValidator(
 		if (unary.Operator == "&")
 		{
 			var opType = GetType(unary.Operand, scope);
-			return opType is not null ? new RawPointerTypeSymbol(opType) : null;
+			return opType is not null ? context.GetRawPointerType(opType) : null;
 		}
 
 		if (unary.Operator == "*")

@@ -1147,6 +1147,10 @@ public sealed partial class BindingContext
 		{
 			module = _projectPackageModule;
 		}
+		else if (CurrentUnit?.Context.Origin is SourceOrigin.BaseSdk or SourceOrigin.SystemSdk)
+		{
+			module = new PackageModuleKey(CurrentUnit.Context.Origin == SourceOrigin.BaseSdk ? "Cvolo.BaseSdk" : "Cvolo.SystemSdk", "0.0.0");
+		}
 
 		var key = module is null ? null : new PackageDeclarationKey(module, kind, qualifiedName);
 		var identity = _typeUniverse.AllocateDeclaration(key);
@@ -1940,6 +1944,16 @@ public sealed partial class BindingContext
 	/// The local table owns only wrappers over current symbol references.
 	/// </summary>
 	private readonly Dictionary<CompoundKey, TypeSymbol> _compoundSymbols = [];
+
+	internal TypeSymbol GetReferenceType(TypeSymbol referencedType, bool isMutable)
+	{
+		return ConstructCompound(isMutable ? CompoundKind.MutableReference : CompoundKind.Reference, referencedType);
+	}
+
+	internal TypeSymbol GetRawPointerType(TypeSymbol elementType)
+	{
+		return ConstructCompound(CompoundKind.RawPointer, elementType);
+	}
 
 	private TypeSymbol ConstructCompound(CompoundKind kind, TypeSymbol element, int extent = 0)
 	{
@@ -3365,7 +3379,7 @@ public sealed partial class BindingContext
 
 				if (!isAssociated)
 				{
-					parameters.Add(new ParameterSymbol("this", new PointerTypeSymbol(instantiatedType, isMutable: false)));
+					parameters.Add(new ParameterSymbol("this", GetReferenceType(instantiatedType, false)));
 				}
 
 				foreach (var param in method.Parameters)
@@ -3464,7 +3478,7 @@ public sealed partial class BindingContext
 			{
 				var baseMangledName = instantiatedType.Name;
 
-				var ctorThisParamType = new PointerTypeSymbol(instantiatedType, isMutable: true);
+				var ctorThisParamType = GetReferenceType(instantiatedType, true);
 				var ctorParameters = new List<ParameterSymbol> { new("this", ctorThisParamType) };
 				var instParams = new List<ParameterSyntax>();
 

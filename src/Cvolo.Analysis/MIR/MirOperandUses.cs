@@ -1,5 +1,3 @@
-using Cvolo.Analysis.HIR;
-
 namespace Cvolo.Analysis.MIR;
 
 /// <summary>
@@ -215,6 +213,7 @@ internal static class MirOperandUses
 		{
 			MirDeferRegister register => register.Snapshots.Select(snapshot => snapshot.Value),
 			MirInitialize initialize => [initialize.Value],
+			MirStore store => [store.Value],
 			MirInstallReplacement install => [install.Staged],
 			MirConstruct construct => construct.Arguments,
 			MirConstructInto construct => construct.Arguments,

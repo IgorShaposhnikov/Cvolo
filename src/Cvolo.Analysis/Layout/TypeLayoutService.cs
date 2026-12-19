@@ -251,6 +251,18 @@ public sealed class TypeLayoutService
 	}
 
 	/// <summary>
+	/// Reports whether the verified producer supplied the authoritative layout
+	/// plan for this exact package-scoped struct identity.
+	/// </summary>
+	internal bool HasImportedPlan(StructTypeSymbol type)
+	{
+		var key = type.Identity.DeclarationKey is { } declaration
+			? (declaration, (string?)null)
+			: ImportedPlanKey(null, type.Name);
+		return _importedPlans.ContainsKey(key);
+	}
+
+	/// <summary>
 	/// Returns the authoritative plan for the current completed storage shape.
 	/// Imported plans remain final, and unresolved storage cannot publish a concrete plan.
 	/// </summary>
@@ -777,21 +789,21 @@ public sealed class TypeLayoutService
 					UnionFacts = new UnionLayoutFacts(UnionRepresentation.NullPointer, npo.Size, null, null)
 				};
 			case EnumShape enumeration:
-			{
-				var storage = context.Require(PhysicalLayout, enumeration.Storage);
-				return storage.IsUnknown ? Node.Unknown() : Node.Opaque(storage.Size, storage.Alignment);
-			}
-			case ArrayShape array:
-			{
-				var element = context.Require(PhysicalLayout, array.Element);
-				if (element.IsUnknown)
-					return Node.Unknown();
-
-				return Node.Opaque(checked(element.Size * array.Count), element.Alignment) with
 				{
-					ElementLayout = new TypeLayout(element.Size, element.Alignment)
-				};
-			}
+					var storage = context.Require(PhysicalLayout, enumeration.Storage);
+					return storage.IsUnknown ? Node.Unknown() : Node.Opaque(storage.Size, storage.Alignment);
+				}
+			case ArrayShape array:
+				{
+					var element = context.Require(PhysicalLayout, array.Element);
+					if (element.IsUnknown)
+						return Node.Unknown();
+
+					return Node.Opaque(checked(element.Size * array.Count), element.Alignment) with
+					{
+						ElementLayout = new TypeLayout(element.Size, element.Alignment)
+					};
+				}
 			case StructShape structure:
 				return EvaluateStruct(context, structure);
 			case UnionShape union:

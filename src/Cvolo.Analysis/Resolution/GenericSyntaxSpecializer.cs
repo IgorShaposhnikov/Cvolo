@@ -11,28 +11,15 @@ namespace Cvolo.Analysis.Resolution;
 /// Materializes compatibility syntax for the current validation and emission pipeline.
 /// The bound substitution owns the arguments; rendering never defines instance identity.
 /// </summary>
-internal sealed class GenericSyntaxSpecializer(IReadOnlyDictionary<string, TypeSymbol> arguments, bool legacyDispatch = false) : AstRewriterBase
+internal sealed class GenericSyntaxSpecializer(IReadOnlyDictionary<string, TypeSymbol> arguments) : AstRewriterBase
 {
 	/// <summary>
-	/// Renders scalar parameters simultaneously, so a replacement name cannot be captured
-	/// by another parameter. The legacy dispatch path still composes scalar and constructed
-	/// contract annotations in its established order until dispatch consumes selected evidence.
+	/// Renders every written type slot in one simultaneous pass, so a concrete
+	/// replacement cannot be captured by another parameter, including a composite
+	/// generic contract annotation and its scalar argument.
 	/// </summary>
 	private string Render(string text)
 	{
-		if (arguments.Count == 0)
-			return text;
-
-		if (legacyDispatch)
-		{
-			foreach (var (key, argument) in arguments)
-			{
-				text = key.Contains('<') ? text.Replace(key, argument.Name) : Regex.Replace(text, $@"\b{Regex.Escape(key)}\b", argument.Name);
-			}
-
-			return text;
-		}
-
 		return RenderType(text, arguments);
 	}
 

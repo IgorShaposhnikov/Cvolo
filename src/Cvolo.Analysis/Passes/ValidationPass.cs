@@ -118,7 +118,7 @@ public sealed class ValidationPass(BindingContext context)
 	private ConstructorValidator Constructors => _constructorValidator ??= new ConstructorValidator(
 		context,
 		Overloads,
-		(extendedTypeName, method, forceMutableThis) => FunctionBodies.ValidateExtensionBody(extendedTypeName, method, forceMutableThis),
+		(extendedTypeName, method, forceMutableThis, owner) => FunctionBodies.ValidateExtensionBody(extendedTypeName, method, forceMutableThis, owner),
 		CheckExpression,
 		GetExpressionType);
 

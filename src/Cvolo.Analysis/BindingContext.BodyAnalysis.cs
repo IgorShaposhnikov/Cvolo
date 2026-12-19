@@ -4,15 +4,15 @@ using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
-using Cvolo.Analysis.Queries;
-using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis;
@@ -73,6 +73,9 @@ public sealed partial class BindingContext
 	// Unpublished inputs are retained only for rechecking the bounded
 	// release-only adapter, never for ordinary HIR or effect publication.
 	private readonly Dictionary<FunctionDeclarationSyntax, ScalarHirBuilder.Publication> _privateReleaseInputs = new(ReferenceEqualityComparer.Instance);
+	// Failed transfer attempts retry once after ownership-ready source bodies
+	// replace the validation publications used by effect summaries.
+	private readonly HashSet<FunctionDeclarationSyntax> _pendingOwnedHeapReturns = new(ReferenceEqualityComparer.Instance);
 
 	// Execution containers refer to the original frozen publication.
 	// They are not additional HIR bodies or call-effect identities.
@@ -587,9 +590,14 @@ public sealed partial class BindingContext
 				CurrentUnit = unit;
 				CurrentNamespace = unit.NamespaceDeclaration?.Name;
 				DirectHeapReturnPlans.Remove(declaration);
-				if (GetBodyBindingObservation(declaration) is { HasNewErrors: false })
+				if (GetBodyBindingObservation(declaration) is { HasNewErrors: false }
+					&& TryPublishInferredHeapReturn(declaration, callable, null))
 				{
-					TryPublishInferredHeapReturn(declaration, callable, null);
+					_pendingOwnedHeapReturns.Remove(declaration);
+				}
+				else
+				{
+					_pendingOwnedHeapReturns.Add(declaration);
 				}
 			}
 		}
@@ -867,6 +875,47 @@ public sealed partial class BindingContext
 		}
 		finally
 		{
+			CurrentUnit = previousUnit;
+			CurrentNamespace = previousNamespace;
+		}
+	}
+
+	/// <summary>
+	/// Retries return-transfer inference after every ownership-dependent
+	/// source body has been republished with its checked facts. Structural
+	/// iterator and nested call effects need those final body revisions;
+	/// failed attempts keep their provisional private-release inputs.
+	/// </summary>
+	internal void RetryOwnedHeapReturnPlans()
+	{
+		if (Diagnostics.HasErrors)
+			return;
+
+		var previousUnit = CurrentUnit;
+		var previousNamespace = CurrentNamespace;
+
+		try
+		{
+			foreach (var declaration in _pendingOwnedHeapReturns.ToArray())
+			{
+				var callable = DeclaredFunctionSymbols.GetValueOrDefault(declaration) ?? FindDeclaredExtensionSymbol(declaration);
+				if (callable is null || !CanInferHeapReturn(callable) || GetDirectHeapReturnPlan(declaration) is not null
+					|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit)
+					|| GetBodyBindingObservation(declaration) is not { HasNewErrors: false })
+					continue;
+
+				CurrentUnit = unit;
+				CurrentNamespace = unit.NamespaceDeclaration?.Name;
+
+				if (TryPublishInferredHeapReturn(declaration, callable, null))
+				{
+					_pendingOwnedHeapReturns.Remove(declaration);
+				}
+			}
+		}
+		finally
+		{
+			_pendingOwnedHeapReturns.Clear();
 			CurrentUnit = previousUnit;
 			CurrentNamespace = previousNamespace;
 		}
@@ -1355,7 +1404,7 @@ public sealed partial class BindingContext
 			if (block.Terminator is MirBranch branch && site.Target == branch.WhenFalse.Target
 				&& branch.WhenFalse.ExitedScopes.Contains(loop.LoopScope)
 				&& graph.Blocks[branch.Condition.Block.Ordinal].Instructions[branch.Condition.Ordinal] is MirIteratorInvoke
-					{ Phase: MirIteratorPhase.MoveNext } invoke && invoke.Iterator == local)
+				{ Phase: MirIteratorPhase.MoveNext } invoke && invoke.Iterator == local)
 			{
 				// The implicit loop exit can discharge only this hidden
 				// owner in a partial program. Heap dispositions still need

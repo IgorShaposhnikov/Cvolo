@@ -1,11 +1,9 @@
-using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
-using Cvolo.Core.AST.Statements;
 using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Passes.Validation;
@@ -202,10 +200,10 @@ internal sealed class FunctionBodyValidator(
 	/// <summary>
 	/// Validates an extension/default/destructor body and its receiver mutability contract.
 	/// </summary>
-	public void ValidateExtensionBody(string extendedTypeName, FunctionDeclarationSyntax method, bool forceMutableThis = false)
+	public void ValidateExtensionBody(string extendedTypeName, FunctionDeclarationSyntax method, bool forceMutableThis = false, TypeSymbol? owner = null)
 	{
 		using var bodyReads = context.SemanticQueries.BeginReadCapture();
-		var extendedType = context.FindGeneratedExtensionOwner(method) ?? context.ResolveExtensionBodyOwner(extendedTypeName);
+		var extendedType = owner ?? context.FindGeneratedExtensionOwner(method) ?? context.ResolveExtensionBodyOwner(extendedTypeName);
 		if (extendedType != null && extendedType.GetType().Name == "ProtocolTypeSymbol")
 		{
 			// PROTOCOL DEFAULT BODIES: validated once at declaration against a
@@ -307,7 +305,7 @@ internal sealed class FunctionBodyValidator(
 			{
 				// Check if this method symbol suppresses CVL1011
 				var baseMangledNameForLookup = context.GetMangledName($"{extendedTypeName}.{method.Name}", context.CurrentNamespace);
-				var lookupThisTypeForWarn = new PointerTypeSymbol(extendedType!, isMutable: false);
+				var lookupThisTypeForWarn = context.GetReferenceType(extendedType!, false);
 				var lookupParamsForWarn = new List<TypeSymbol> { lookupThisTypeForWarn };
 				foreach (var p in method.Parameters)
 					lookupParamsForWarn.Add(context.ResolveType(p.Type)!);
@@ -325,7 +323,7 @@ internal sealed class FunctionBodyValidator(
 
 		// 3. Locate the registered function symbol using the base registration
 		var baseMangledName = context.GetMangledName($"{extendedTypeName}.{method.Name}", context.CurrentNamespace);
-		var lookupThisType = new PointerTypeSymbol(extendedType!, isMutable: false);
+		var lookupThisType = context.GetReferenceType(extendedType!, false);
 		var lookupParams = new List<TypeSymbol> { lookupThisType };
 		foreach (var p in method.Parameters)
 		{
@@ -342,7 +340,7 @@ internal sealed class FunctionBodyValidator(
 			// Upgrade the registered symbol's "this" parameter mutability
 			if (funcSymbol.Parameters[0].Type is PointerTypeSymbol thisParamType)
 			{
-				funcSymbol.Parameters[0].Type = new PointerTypeSymbol(thisParamType.ReferencedType, isMutating);
+				funcSymbol.Parameters[0].Type = context.GetReferenceType(thisParamType.ReferencedType, isMutating);
 			}
 		}
 
@@ -350,7 +348,7 @@ internal sealed class FunctionBodyValidator(
 		var localScope = new SymbolTable(context.Globals);
 
 		// EXPLICITLY DECLARE 'this' in the local scope!
-		var thisPtrType = new PointerTypeSymbol(extendedType!, isMutable: isMutating);
+		var thisPtrType = context.GetReferenceType(extendedType!, isMutating);
 		localScope.Declare(new VariableSymbol("this", thisPtrType, isMutable: false) { IsInitialized = true });
 
 		if (extendedType is StructTypeSymbol st)
@@ -368,9 +366,15 @@ internal sealed class FunctionBodyValidator(
 		}
 		else if (extendedType is UnionTypeSymbol ut)
 		{
-			foreach (var field in ut.Fields)
+			var variants = ut.Fields.ToArray();
+			for (var index = 0; index < variants.Length; index++)
 			{
-				localScope.Declare(new VariableSymbol(field.Name, field.Type, isMutable: true) { IsInitialized = true });
+				var field = variants[index];
+				localScope.Declare(new VariableSymbol(field.Name, field.Type, isMutable: true)
+				{
+					IsInitialized = true,
+					ReceiverField = (ut.Identity, field.Type.Identity, index)
+				});
 			}
 		}
 		else if (extendedType?.GetType().Name == "EnumTypeSymbol")

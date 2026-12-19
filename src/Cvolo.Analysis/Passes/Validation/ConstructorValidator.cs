@@ -22,7 +22,7 @@ namespace Cvolo.Analysis.Passes.Validation;
 internal sealed class ConstructorValidator(
 	BindingContext context,
 	OverloadResolver overloads,
-	Action<string, FunctionDeclarationSyntax, bool> validateExtensionBody,
+	Action<string, FunctionDeclarationSyntax, bool, TypeSymbol?> validateExtensionBody,
 	Action<ExpressionSyntax, SymbolTable> validateExpression,
 	Func<ExpressionSyntax, SymbolTable, TypeSymbol?> getExpressionType)
 {
@@ -34,8 +34,8 @@ internal sealed class ConstructorValidator(
 	/// <param name="ctor">Constructor declaration encountered by the validation traversal.</param>
 	public void ValidateBody(string extendedTypeName, ConstructorDeclarationSyntax ctor)
 	{
-		var extendedType = context.ResolveExtensionBodyOwner(extendedTypeName) as StructTypeSymbol;
-		if (extendedType is null)
+		var extendedType = context.FindGeneratedExtensionOwner(ctor) ?? context.ResolveExtensionBodyOwner(extendedTypeName);
+		if (extendedType is not (StructTypeSymbol or UnionTypeSymbol))
 			return;
 
 		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
@@ -43,7 +43,7 @@ internal sealed class ConstructorValidator(
 
 		// Validate the body like any extension method, but "this" is always mutable:
 		// a constructor's purpose is to populate fields.
-		validateExtensionBody(extendedTypeName, wrapper, true);
+		validateExtensionBody(extendedTypeName, wrapper, true, extendedType);
 
 		// Constructor chaining via ': this(...)': the delegating constructor forwards
 		// to a sibling constructor of the same type, which is responsible for
@@ -56,20 +56,24 @@ internal sealed class ConstructorValidator(
 		}
 
 		// Defensive Initialization: every field of 'this' must be populated before
-		// the constructor exits, preventing uninitialized-memory bugs.
-		var assignedFields = new HashSet<string>();
-		CollectFieldAssignments(ctor.Body, assignedFields);
-
-		foreach (var field in extendedType.Fields)
+		// the constructor exits, preventing uninitialized-memory bugs. Union
+		// constructors initialize one active variant rather than every field.
+		if (extendedType is StructTypeSymbol structure)
 		{
-			if (!assignedFields.Contains(field.Name))
+			var assignedFields = new HashSet<string>();
+			CollectFieldAssignments(ctor.Body, assignedFields);
+
+			foreach (var field in structure.Fields)
 			{
-				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(
-					currentFileContext,
-					ctor.NameSpan,
-					$"Defensive initialization: constructor '{extendedTypeName}' does not initialize field '{field.Name}'."
-				, DiagnosticIds.DefensiveInitializationConstructorDoesNotInitializeField);
+				if (!assignedFields.Contains(field.Name))
+				{
+					var currentFileContext = context.FileContexts[context.CurrentUnit!];
+					context.Diagnostics.Report(
+						currentFileContext,
+						ctor.NameSpan,
+						$"Defensive initialization: constructor '{extendedTypeName}' does not initialize field '{field.Name}'."
+					, DiagnosticIds.DefensiveInitializationConstructorDoesNotInitializeField);
+				}
 			}
 		}
 
@@ -86,12 +90,12 @@ internal sealed class ConstructorValidator(
 	/// Validates a <c>: this(...)</c> initializer, records its resolved sibling constructor, checks
 	/// accessibility and delegation cycles, and warns when the delegating body is non-empty.
 	/// </summary>
-	private void ValidateInitializer(StructTypeSymbol extendedType, ConstructorDeclarationSyntax ctor)
+	private void ValidateInitializer(TypeSymbol extendedType, ConstructorDeclarationSyntax ctor)
 	{
 		// 1. Build a scope mirroring the delegating constructor's own parameters plus
 		//    the mutable 'this' destination storage, then type-check the initializer args.
 		var scope = new SymbolTable(context.Globals);
-		scope.Declare(new VariableSymbol("this", new PointerTypeSymbol(extendedType, isMutable: true), isMutable: true)
+		scope.Declare(new VariableSymbol("this", context.GetReferenceType(extendedType, true), isMutable: true)
 		{
 			IsInitialized = true,
 			Origin = OriginKind.Parameter
@@ -149,7 +153,7 @@ internal sealed class ConstructorValidator(
 		}
 
 		// 3. The delegating constructor's own registerable name (for the code generator).
-		var callerParams = new List<TypeSymbol> { new PointerTypeSymbol(extendedType, isMutable: true) };
+		var callerParams = new List<TypeSymbol> { context.GetReferenceType(extendedType, true) };
 		callerParams.AddRange(ctorParamTypes);
 		var callerName = context.GetOverloadedMangledName(extendedType.Name, callerParams);
 
@@ -239,7 +243,7 @@ internal sealed class ConstructorValidator(
 	}
 
 	/// <summary>Uses the ordinary callable ranking contract for sibling constructors.</summary>
-	private FunctionSymbol? ResolveInitializerTarget(StructTypeSymbol extendedType, IReadOnlyList<TypeSymbol> argTypes, CallExpressionSyntax call, out bool ambiguous)
+	private FunctionSymbol? ResolveInitializerTarget(TypeSymbol extendedType, IReadOnlyList<TypeSymbol> argTypes, CallExpressionSyntax call, out bool ambiguous)
 	{
 		ambiguous = false;
 		if (!context.Constructors.TryGetValue(extendedType.Name, out var registeredCtors))
@@ -247,7 +251,7 @@ internal sealed class ConstructorValidator(
 			return null;
 		}
 
-		var adjustedArguments = new List<TypeSymbol> { new PointerTypeSymbol(extendedType, isMutable: true) };
+		var adjustedArguments = new List<TypeSymbol> { context.GetReferenceType(extendedType, true) };
 		adjustedArguments.AddRange(argTypes);
 		return overloads.SelectBestCandidate(registeredCtors, adjustedArguments, adjustedArguments.Count, call, out ambiguous);
 	}

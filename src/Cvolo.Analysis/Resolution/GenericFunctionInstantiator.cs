@@ -91,7 +91,7 @@ internal sealed class GenericFunctionInstantiator(
 					if (type is null)
 						break;
 
-					var bound = SubstituteParameter(parameter, type, arguments, unit, legacyDispatch: false);
+					var bound = SubstituteParameter(parameter, type, arguments, unit);
 					symbols.Add(bound.Symbol);
 					parameters.Add(bound.Syntax);
 				}
@@ -378,7 +378,7 @@ internal sealed class GenericFunctionInstantiator(
 			{
 				var parameters = new List<ParameterSymbol>();
 				if (!method.IsAssociated)
-					parameters.Add(new ParameterSymbol("this", new PointerTypeSymbol(template.OwnerType, isMutable: method.Receiver == ReceiverContract.Refvar)));
+					parameters.Add(new ParameterSymbol("this", context.GetReferenceType(template.OwnerType, method.Receiver == ReceiverContract.Refvar)));
 
 				foreach (var parameter in method.Parameters)
 				{
@@ -386,7 +386,7 @@ internal sealed class GenericFunctionInstantiator(
 					if (type is null)
 						break;
 
-					var bound = SubstituteParameter(parameter, type, arguments, unit, legacyDispatch: false);
+					var bound = SubstituteParameter(parameter, type, arguments, unit);
 					parameters.Add(bound.Symbol);
 					syntax.Add(bound.Syntax);
 				}
@@ -635,7 +635,9 @@ internal sealed class GenericFunctionInstantiator(
 			}
 
 			ownerBindings[canonicalKey] = concrete;
-			substitutionMap[GenericSyntaxSpecializer.RenderType(interfaceTypeName, scalarBindings)] = concrete;
+			// Key the written contract annotation itself; keeping the rendered form as a
+			// separate layer would allow one argument to rewrite another's key.
+			substitutionMap[interfaceTypeName] = concrete;
 		}
 
 		// Resolve obligations before publishing the selected signature or demanding a body.
@@ -941,7 +943,7 @@ internal sealed class GenericFunctionInstantiator(
 	/// </summary>
 	private BlockStatementSyntax SubstituteBlockGenerics(BlockStatementSyntax block, Dictionary<string, TypeSymbol> substitutionMap)
 	{
-		return new GenericSyntaxSpecializer(substitutionMap, legacyDispatch: true).RewriteBlock(block);
+		return new GenericSyntaxSpecializer(substitutionMap).RewriteBlock(block);
 	}
 
 	/// <summary>
@@ -952,12 +954,11 @@ internal sealed class GenericFunctionInstantiator(
 		ParameterSyntax parameter,
 		TypeSymbol parameterType,
 		Dictionary<string, TypeSymbol> substitutionMap,
-		CompilationUnitSyntax? declaringUnit,
-		bool legacyDispatch = true)
+		CompilationUnitSyntax? declaringUnit)
 	{
 		var defaultExpression = parameter.DefaultValue is null
 			? null
-			: new GenericSyntaxSpecializer(substitutionMap, legacyDispatch).RewriteExpression(parameter.DefaultValue);
+			: new GenericSyntaxSpecializer(substitutionMap).RewriteExpression(parameter.DefaultValue);
 		var syntax = new ParameterSyntax(
 			parameter.Span,
 			parameterType.Name,
@@ -1023,7 +1024,7 @@ internal sealed class GenericFunctionInstantiator(
 			return owner;
 
 		if (type is PointerTypeSymbol reference && ownerBindings.TryGetValue(reference.ReferencedType.Identity, out owner))
-			return new PointerTypeSymbol(owner, reference.IsMutable);
+			return context.GetReferenceType(owner, reference.IsMutable);
 
 		return type;
 	}

@@ -54,6 +54,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 	private int _tempCounter;
 	private string? _returnType;
 	private bool _rewritingFinally;
+	private readonly HashSet<string> _globalNames = new(StringComparer.Ordinal);
 
 	private sealed class ScopeRegistry
 	{
@@ -77,6 +78,12 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 
 	public override SyntaxNode Rewrite(SyntaxNode node)
 	{
+		if (node is CompilationUnitSyntax unit)
+		{
+			CollectGlobalNames(unit);
+			return base.Rewrite(unit);
+		}
+
 		if (node is FunctionDeclarationSyntax function)
 		{
 			var previous = _returnType;
@@ -403,9 +410,9 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		{
 			DeferredAction = block.DeferredAction,
 			IsDeferRegistration = block.IsDeferRegistration,
-				IsFinallyExitCopy = block.IsFinallyExitCopy,
-				CleanupExit = block.CleanupExit,
-				StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
+			IsFinallyExitCopy = block.IsFinallyExitCopy,
+			CleanupExit = block.CleanupExit,
+			StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
 		};
 	}
 
@@ -433,7 +440,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		var needsDynamic = candidates.Any(candidate => candidate.Variable);
 		foreach (var (source, _, direct) in candidates)
 		{
-			var capture = new CaptureRewriter(CollectDeclaredNames(source.Body), () => $"__defer_cap_{_tempCounter++}", []);
+			var capture = new CaptureRewriter(CollectDeclaredNames(source.Body), () => $"__defer_cap_{_tempCounter++}", [], _globalNames);
 			var body = capture.Rewrite(source.Body);
 			var declarations = capture.CaptureDeclarations;
 			needsStack |= declarations.Count != 0;
@@ -543,7 +550,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		else
 		{
 			var captureRewriter = new CaptureRewriter(declaredNames: CollectDeclaredNames(defer.Body),
-				nextCaptureName: () => $"__defer_cap_{_tempCounter++}", captureDecls: []);
+				nextCaptureName: () => $"__defer_cap_{_tempCounter++}", captureDecls: [], globalNames: _globalNames);
 			substitutedBody = (SyntaxNode)captureRewriter.Rewrite(defer.Body);
 			result.AddRange(captureRewriter.CaptureDeclarations);
 
@@ -606,6 +613,30 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			case LabeledBlockStatementSyntax labeled:
 				ValidateDeferBody(labeled.Body);
 				break;
+		}
+	}
+
+	private void CollectGlobalNames(SyntaxNode node)
+	{
+		switch (node)
+		{
+			case GlobalVariableDeclarationSyntax global:
+				_globalNames.Add(global.Name);
+				break;
+			case ExternBlockSyntax externBlock:
+				foreach (var global in externBlock.Globals)
+				{
+					_globalNames.Add(global.Name);
+				}
+
+				break;
+		}
+
+		foreach (var child in node.GetChildren())
+		{
+			if (child is FunctionDeclarationSyntax or LambdaExpressionSyntax)
+				continue;
+			CollectGlobalNames(child);
 		}
 	}
 
@@ -1018,7 +1049,8 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 	private sealed class CaptureRewriter(
 		HashSet<string> declaredNames,
 		Func<string> nextCaptureName,
-		List<VariableDeclarationSyntax> captureDecls) : AstRewriterBase
+		List<VariableDeclarationSyntax> captureDecls,
+		IReadOnlySet<string> globalNames) : AstRewriterBase
 	{
 		private readonly Dictionary<string, string> _substituted = [];
 
@@ -1028,7 +1060,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		{
 			switch (node)
 			{
-				case IdentifierExpressionSyntax id when !declaredNames.Contains(id.Name):
+				case IdentifierExpressionSyntax id when !declaredNames.Contains(id.Name) && !globalNames.Contains(id.Name):
 					if (!_substituted.TryGetValue(id.Name, out var temp))
 					{
 						temp = nextCaptureName();

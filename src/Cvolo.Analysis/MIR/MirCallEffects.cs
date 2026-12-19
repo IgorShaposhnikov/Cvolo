@@ -929,8 +929,11 @@ internal sealed class MirCallEffects
 			|| graph.Signature.Parameters[0] is not { PassingMode: HirPassingMode.Value, Default: null } parameter
 			|| !parameter.Type.Equals(TypeSymbol.Int.Identity) || !graph.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
 			|| !graph.GlobalStorage.IsEmpty || !graph.CleanupActions.IsEmpty || !graph.ExitCleanup.IsEmpty
-			|| context.Globals.Lookup("printf") is not FunctionSymbol { IsExtern: true, IsVariadic: true, LibraryName: null,
-				ImportName: null, CallingConvention: "C" } runtime || !ReferenceEquals(runtime.DeclaringUnit, unit))
+			|| context.Globals.Lookup("printf") is not FunctionSymbol
+			{
+				IsExtern: true, IsVariadic: true, LibraryName: null,
+				ImportName: null, CallingConvention: "C"
+			} runtime || !ReferenceEquals(runtime.DeclaringUnit, unit))
 			return false;
 
 		// The same CRT symbol is used by the compiler-generated console
@@ -2031,6 +2034,9 @@ internal sealed class MirCallEffects
 						continue;
 				}
 
+				if (allowChildDestructor && IsScalarGlobalAccess(body, instruction))
+					continue;
+
 				if (!IsLocalOperation(body, instruction))
 					return false;
 			}
@@ -2102,6 +2108,24 @@ internal sealed class MirCallEffects
 	{
 		return !local.IsParameter && !local.IsMutable && !local.IsHeapAllocated
 			&& body.StorageShapes.GetValueOrDefault(local.Type) is HirDelegateShape { NativeAbi: null };
+	}
+
+	private static bool IsScalarGlobalAccess(MirBody body, MirInstruction instruction)
+	{
+		return instruction switch
+		{
+			MirGlobalAddress address => IsScalarGlobalAddress(body, address),
+			MirRead read => ScalarPrimitiveFacts.IsScalar(read.Type)
+				&& Instruction(body, read.Place) is MirGlobalAddress readAddress && IsScalarGlobalAddress(body, readAddress),
+			MirStore store => Instruction(body, store.Place) is MirGlobalAddress storeAddress && IsScalarGlobalAddress(body, storeAddress),
+			_ => false
+		};
+	}
+
+	private static bool IsScalarGlobalAddress(MirBody body, MirGlobalAddress address)
+	{
+		return ScalarPrimitiveFacts.IsScalar(address.Type)
+			&& body.GlobalStorage.GetValueOrDefault(address.Global) is { IsForeign: false };
 	}
 
 	private static bool IsLocalOperation(MirBody body, MirInstruction instruction)

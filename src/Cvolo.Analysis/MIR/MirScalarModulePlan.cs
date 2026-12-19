@@ -379,6 +379,7 @@ internal sealed class MirScalarModulePlan
 
 					case HirReferenceShape reference:
 						if (graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirFormatterShape
+							&& !IsOptionalDelegateOption(graph.StorageShapes.GetValueOrDefault(reference.Referent), graph.StorageShapes)
 							&& !HirCopyableCallValue.SupportsDetachedStorage(reference.Referent, graph.StorageShapes)
 							&& !SupportsBorrowedNullableReference(graph, reference)
 							&& !(graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirArrayShape && IsSupportedOwner(graph, reference.Referent))
@@ -587,8 +588,11 @@ internal sealed class MirScalarModulePlan
 	{
 		return gap.Kind switch
 		{
-			PreparedModuleGapKind.ExternalBoundary => gap.Dependency is { Kind: PreparedDependencyKind.NativeCall or PreparedDependencyKind.FunctionAddress or PreparedDependencyKind.Call,
-				Resolution: PreparedDependencyResolution.ExternalDeclaration },
+			PreparedModuleGapKind.ExternalBoundary => gap.Dependency is
+			{
+				Kind: PreparedDependencyKind.NativeCall or PreparedDependencyKind.FunctionAddress or PreparedDependencyKind.Call,
+				Resolution: PreparedDependencyResolution.ExternalDeclaration
+			},
 			PreparedModuleGapKind.IndirectBoundary => gap.Dependency is { Kind: PreparedDependencyKind.IndirectCall, Resolution: PreparedDependencyResolution.Indirect },
 			PreparedModuleGapKind.ExternalStorage => gap.Dependency is { Kind: PreparedDependencyKind.GlobalStorage, Resolution: PreparedDependencyResolution.GlobalDeclaration },
 			_ => false
@@ -619,7 +623,7 @@ internal sealed class MirScalarModulePlan
 				or MirVariantTest or MirPatternPayload or MirPayloadAddress or MirValueField
 				or MirEnumConstant or MirEnumBinary or MirEnumTest or MirStorageBegin or MirInitialize or MirIntegerConvert => true,
 			MirRead read => !MirTypeContracts.IsOwned(read.Type, graph.StorageShapes),
-			MirStore store => SupportsDestination(graph, store.Place),
+			MirStore store => SupportsDestination(graph, store.Place) || IsConstructorTaggedStore(graph, store),
 			MirStageMove move => SupportsOwnerPlace(graph, move.Source),
 			MirIsLive => true,
 			MirBeginReplacement begin => SupportsOwnerPlace(graph, begin.Destination) || wholeLiveReplacements.ContainsKey(begin),
@@ -818,6 +822,31 @@ internal sealed class MirScalarModulePlan
 		}
 	}
 
+	private static bool IsConstructorTaggedStore(MirBody graph, MirStore store)
+	{
+		if (graph.ConstructorOwner is not { } owner || graph.Receiver is not { } receiver || receiver != graph.Locals[0].Id)
+			return false;
+
+		var value = graph.Blocks[store.Value.Block.Ordinal].Instructions[store.Value.Ordinal];
+
+		var taggedType = value switch
+		{
+			MirTaggedValue tagged => (TypeIdentity?)tagged.Type,
+			MirResultValue result => result.Type,
+			_ => null
+		};
+
+		if (taggedType is not { } type || !type.Equals(owner)
+			|| graph.Blocks[store.Place.Block.Ordinal].Instructions[store.Place.Ordinal] is not MirDereferenceAddress dereference
+			|| !dereference.IsWritable || !dereference.Type.Equals(owner)
+			|| graph.Blocks[dereference.Reference.Block.Ordinal].Instructions[dereference.Reference.Ordinal] is not MirRead read
+			|| graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal] is not MirLocalAddress slot
+			|| slot.Local != receiver)
+			return false;
+
+		return true;
+	}
+
 	private static bool SupportsDestination(MirBody graph, MirPlaceId id)
 	{
 		var place = (MirPlaceInstruction)graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal];
@@ -931,6 +960,11 @@ internal sealed class MirScalarModulePlan
 	/// stricter admission boundary until their independent loan evidence
 	/// can be transported by this route.
 	/// </summary>
+	private static bool IsOptionalDelegateOption(HirStorageShape? shape, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return shape is HirOptionShape { IsNpo: false } option && shapes.GetValueOrDefault(option.Payload) is HirDelegateShape { NativeAbi: null };
+	}
+
 	private static bool SupportsBorrowedNullableReference(MirBody graph, HirReferenceShape reference)
 	{
 		return graph.StorageShapes.GetValueOrDefault(reference.Referent) is HirOptionShape { IsNpo: true } option

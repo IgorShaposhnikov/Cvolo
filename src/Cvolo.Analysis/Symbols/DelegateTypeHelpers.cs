@@ -59,7 +59,8 @@ public static class DelegateTypeHelpers
 		StructTypeSymbol s => s.Fields.Any(f => ContainsSafeDelegate(f.Type)),
 		UnionTypeSymbol u => u.Fields.Any(f => !f.IsVoidVariant && ContainsSafeDelegate(f.Type)),
 		ArrayTypeSymbol a => ContainsSafeDelegate(a.ElementType),
-		SliceTypeSymbol sl => ContainsSafeDelegate(sl.ElementType),
+		// A slice is a descriptor pointing at backing storage, not by-value containment.
+		// Its element is reached only through the separate exposure relation.
 		_ => false,
 	};
 
@@ -77,7 +78,9 @@ public static class DelegateTypeHelpers
 		UnionTypeSymbol u => u.Fields.Any(f => !f.IsVoidVariant && MayExposeSafeDelegate(f.Type)),
 		ArrayTypeSymbol a => MayExposeSafeDelegate(a.ElementType),
 		SliceTypeSymbol sl => MayExposeSafeDelegate(sl.ElementType),
-		PointerTypeSymbol => false,
+		// Safe ref/refvar are ordinary reader projections, so reading the referent can
+		// surface a delegate. Raw pointers are excluded by the default case.
+		PointerTypeSymbol p => MayExposeSafeDelegate(p.ReferencedType),
 		_ => false,
 	};
 

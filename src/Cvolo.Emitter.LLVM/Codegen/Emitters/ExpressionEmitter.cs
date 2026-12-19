@@ -8,8 +8,8 @@ using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
-using Cvolo.Emitter.LLVM.Codegen.Values;
 using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
+using Cvolo.Emitter.LLVM.Codegen.Values;
 using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
@@ -2319,12 +2319,13 @@ internal sealed class ExpressionEmitter(
 
 		var payloadReference = new IdentifierExpressionSyntax(expr.Receiver.Span, payloadName);
 		ExpressionSyntax member;
+		CallExpressionSyntax? synthesizedCall = null;
 
 		switch (resolved.MemberKind)
 		{
 			case OptionalChainMemberKind.Method:
 				{
-					var synthesizedCall = new CallExpressionSyntax(
+					synthesizedCall = new CallExpressionSyntax(
 						expr.Span,
 						$"{payloadName}.{expr.MemberName}",
 						[],
@@ -2338,7 +2339,7 @@ internal sealed class ExpressionEmitter(
 				{
 					// Reuses the ordinary safe/native delegate-call lowering verbatim: no `Invoke`
 					// wrapper is emitted, and the inner native function pointer gets no null check.
-					var synthesizedCall = new CallExpressionSyntax(
+					synthesizedCall = new CallExpressionSyntax(
 						expr.Span,
 						payloadName,
 						[],
@@ -2353,7 +2354,18 @@ internal sealed class ExpressionEmitter(
 				break;
 		}
 
-		return Emit(member);
+		try
+		{
+			return Emit(member);
+		}
+		finally
+		{
+			if (synthesizedCall is not null)
+			{
+				BindingContext.ResolvedCalls.Remove(synthesizedCall);
+				BindingContext.ResolvedDelegateCalls.Remove(synthesizedCall);
+			}
+		}
 	}
 
 	/// <summary>
@@ -2361,7 +2373,7 @@ internal sealed class ExpressionEmitter(
 	/// </summary>
 	/// <remarks>
 	/// Under NPO the slot is already the storage of the reference payload.
-/// The ordinary member emitter loads that reference once. A tagged Option
+	/// The ordinary member emitter loads that reference once. A tagged Option
 	/// instead uses its inline payload slot, without copying the payload.
 	/// </remarks>
 	private LLVMValueRef GetOptionalChainPayloadPointer(
@@ -2584,12 +2596,12 @@ internal sealed class ExpressionEmitter(
 				break;
 
 			case HeapArrayAllocationExpressionSyntax array:
-			{
-				var elementType = BindingContext.ResolveType(array.ElementTypeName)!;
-				var layout = LowerType(new SliceTypeSymbol(elementType));
-				EmitHeapArrayAllocationInPlace(array, elementType, layout, destination, reserved);
-				break;
-			}
+				{
+					var elementType = BindingContext.ResolveType(array.ElementTypeName)!;
+					var layout = LowerType(new SliceTypeSymbol(elementType));
+					EmitHeapArrayAllocationInPlace(array, elementType, layout, destination, reserved);
+					break;
+				}
 
 			default:
 				throw new InvalidOperationException("A heap declaration requires a bound allocation expression.");

@@ -180,6 +180,8 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 						AnalyzeStatement(i.ElseClause.Body, scope);
 
 					JoinStructStates(thenState, CaptureStructStates(scope, entry));
+					if (i.ElseClause is null && AlwaysExits(i.ThenStatement))
+						AddFalseEdgeProofs(i.Condition);
 					break;
 				}
 
@@ -370,6 +372,39 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		JoinStructStates(entry, CaptureStructStates(scope, entry));
 	}
 
+	private static bool AlwaysExits(SyntaxNode statement)
+	{
+		return statement switch
+		{
+			ReturnStatementSyntax or BreakStatementSyntax or ContinueStatementSyntax => true,
+			BlockStatementSyntax block => block.Statements.Any(AlwaysExits),
+			IfStatementSyntax branch when branch.ElseClause is not null => AlwaysExits(branch.ThenStatement)
+				&& AlwaysExits(branch.ElseClause.Body),
+			_ => false
+		};
+	}
+
+	/// <summary>
+	/// A false short-circuit disjunction proves each negated IsLive guard
+	/// false, hence the underlying query true. Keep those dominating
+	/// proofs after an exiting then branch; false positives need the
+	/// caller to have established negation of the query.
+	/// </summary>
+	private void AddFalseEdgeProofs(ExpressionSyntax condition)
+	{
+		switch (condition)
+		{
+			case UnaryExpressionSyntax { Operator: "!", Operand: CallExpressionSyntax call }:
+				AddTrueEdgeProof(call);
+				break;
+
+			case BinaryExpressionSyntax { Operator: "||" } disjunction:
+				AddFalseEdgeProofs(disjunction.Left);
+				AddFalseEdgeProofs(disjunction.Right);
+				break;
+		}
+	}
+
 	private IsLiveProof? AddTrueEdgeProof(ExpressionSyntax condition)
 	{
 		if (condition is not CallExpressionSyntax call
@@ -535,11 +570,23 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			return;
 
 		var arrayName = arrayPath.ToString();
-		if (!MayContainUnavailableElements(arrayName) || HasLiveProof(arrayName, indexKey))
+		if (!MayContainUnavailableElements(arrayName) || !HasDynamicMovedSlots(arrayName) || HasLiveProof(arrayName, indexKey))
 			return;
 
 		Report(idx, $"Cannot access element '{arrayName}[{indexKey}]': its liveness is not proven by an IsLive true branch.",
 			DiagnosticIds.InactiveArrayElementAccess);
+	}
+
+	/// <summary>
+	/// A constant-index replacement of a local fixed array whose slots are
+	/// tracked by runtime state can conditionally drop the selected old slot.
+	/// Direct incoming array results carry that state without a local dynamic
+	/// move having invalidated a constant destination's known disposition.
+	/// </summary>
+	private bool HasDynamicMovedSlots(string arrayName)
+	{
+		var prefix = $"{arrayName}|";
+		return _dynamicSlotStates.Any(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal) && pair.Value == OwnershipState.Moved);
 	}
 
 	private void RequireIndexedElementLive(IndexExpressionSyntax idx, SymbolTable scope)
@@ -1378,19 +1425,19 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		switch (expression)
 		{
 			case MemberAccessExpressionSyntax:
-			{
-				var type = variable.Type;
-				foreach (var step in path.Steps)
 				{
-					if (step.Kind != ProjectionStepKind.Field || type is not StructTypeSymbol owner
-						|| context.Destructors.ContainsKey(owner.Identity) || owner.FindField(step.Name!) is not { } field)
-						return;
+					var type = variable.Type;
+					foreach (var step in path.Steps)
+					{
+						if (step.Kind != ProjectionStepKind.Field || type is not StructTypeSymbol owner
+							|| context.Destructors.ContainsKey(owner.Identity) || owner.FindField(step.Name!) is not { } field)
+							return;
 
-					type = field.Type;
+						type = field.Type;
+					}
+
+					break;
 				}
-
-				break;
-			}
 
 			case IndexExpressionSyntax { Left: IdentifierExpressionSyntax arrayRoot } index:
 				if (path.Depth != 1 || path.Root != arrayRoot.Name || path.Steps[0].Kind != ProjectionStepKind.FixedIndex

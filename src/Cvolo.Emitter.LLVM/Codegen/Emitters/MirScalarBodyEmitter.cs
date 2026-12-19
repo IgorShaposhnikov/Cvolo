@@ -662,7 +662,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					case MirStore store:
 						var stored = Value(store.Value);
 						if (IsForeignBoolean(store.Place))
-							stored = Builder.BuildZExt(stored, LLVMTypeRef.Int8, "mir_foreign_bool_store");
+						{
+							var slot = Builder.BuildAlloca(LLVMTypeRef.Int1, "mir_foreign_bool_store_slot");
+							Builder.BuildStore(stored, slot);
+							var loaded = Builder.BuildLoad2(LLVMTypeRef.Int1, slot, "mir_foreign_bool_store_value");
+							stored = Builder.BuildZExt(loaded, LLVMTypeRef.Int8, "mir_foreign_bool_store");
+						}
 
 						Builder.BuildStore(stored, places[store.Place]);
 						if (placeStates.TryGetValue(store.Place, out var storedState))
@@ -890,9 +895,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				case MirTrap trap:
 					// Checked indexing and loan violations use the runtime panic exit
 					// status, unlike arithmetic and unreachable-enum traps.
-					if (trap.Kind is MirTrapKind.Bounds or MirTrapKind.UnavailableOwner or MirTrapKind.IndexConflict)
+					if (trap.Kind is MirTrapKind.Bounds or MirTrapKind.UnavailableOwner or MirTrapKind.IndexConflict
+						&& codegen.Globals.TryGetValue("exit", out var exitFunction))
 					{
-						Builder.BuildCall2(codegen.FunctionTypes["exit"], codegen.Globals["exit"], new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1) }, "");
+						Builder.BuildCall2(codegen.FunctionTypes["exit"], exitFunction, new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1) }, "");
 					}
 
 					// Retain a fatal terminator even if the runtime exit unexpectedly returns.

@@ -199,6 +199,7 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 		// A deferred SDK declaration is not a newly published definition in this
 		// module. Its producer owns the global synchronization validation.
 		if (!context.IsDeferredImplementation(context.CurrentUnit!)
+			&& context.CurrentUnit?.Context.Origin is not (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk)
 			&& !context.LegacyVisibility && globalDecl.Visibility == Visibility.Public && IsMultiWordContainer(type))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -250,44 +251,52 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 		return sourceType is not null && NumericConversionSemantics.IsImplicitConversionAllowed(targetType, sourceType, initializer, context);
 	}
 
-	private TypeSymbol? GetConstantInitializerType(ExpressionSyntax initializer) => initializer switch
+	// The shared typed evaluator owns source typing for admitted scalar
+	// initializers. Declaration literals outside that scalar domain retain
+	// their explicit compatibility projection.
+	private TypeSymbol? GetConstantInitializerType(ExpressionSyntax initializer)
 	{
-		IntegerLiteralExpressionSyntax literal => literal.LiteralType switch
+		if (initializer is NullLiteralExpressionSyntax)
 		{
-			"uint" => TypeSymbol.UInt,
-			"long" => TypeSymbol.Long,
-			"ulong" => TypeSymbol.ULong,
-			"nint" => TypeSymbol.NInt,
-			"nuint" => TypeSymbol.NUInt,
-			_ => literal.Value <= int.MaxValue ? TypeSymbol.Int : TypeSymbol.Long
-		},
-		DoubleLiteralExpressionSyntax literal => literal.IsFloat ? TypeSymbol.Float : TypeSymbol.Double,
-		BooleanLiteralExpressionSyntax => TypeSymbol.Bool,
-		CharacterLiteralExpressionSyntax => TypeSymbol.Char,
-		NullLiteralExpressionSyntax => TypeSymbol.Null,
-		SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax => TypeSymbol.NUInt,
-		UnaryExpressionSyntax { Operator: "+" or "-", Operand: var operand } => GetConstantInitializerType(operand),
-		UnaryExpressionSyntax cast when NumericConversionSemantics.TryParseCastOperator(cast.Operator, out var castTypeName) => context.ResolveType(castTypeName),
-		BinaryExpressionSyntax binary when binary.Operator is "+" or "-" or "*" or "/" or "%" or "==" or "!=" or "<" or "<=" or ">" or ">=" => GetBinaryConstantType(binary),
-		// default(T) contributes its resolved target type so 'int x = default(int);' stays assignable.
-		DefaultExpressionSyntax def => def.TypeName is null ? null : context.ResolveType(def.TypeName),
-		_ => null
-	};
+			return TypeSymbol.Null;
+		}
 
-	/// <summary>
-	/// Uses the selected operation result rather than approximating every
-	/// integer binary initializer as int. Native and unsigned result types
-	/// retain their actual conversion restrictions.
-	/// </summary>
-	private TypeSymbol? GetBinaryConstantType(BinaryExpressionSyntax binary)
-	{
-		return ConstantExpressionEvaluator.Evaluate(binary, context, IntegerConstantPolicy.GlobalInitializer) switch
+		if (initializer is DefaultExpressionSyntax defaultExpression)
 		{
-			IntegerConstant integer => integer.Type,
-			FloatingConstant floating => floating.Type,
-			BooleanConstant => TypeSymbol.Bool,
-			_ => null
-		};
+			return defaultExpression.TypeName is null ? null : context.ResolveType(defaultExpression.TypeName);
+		}
+
+		var result = ConstantExpressionEvaluator.Evaluate(initializer, context, IntegerConstantPolicy.GlobalInitializer);
+		if (result is IntegerConstant integer)
+		{
+			return integer.Type;
+		}
+
+		if (result is FloatingConstant floating)
+		{
+			return floating.Type;
+		}
+
+		if (result is BooleanConstant)
+		{
+			return TypeSymbol.Bool;
+		}
+
+		// Non-scalar structural operands around default/null are not part of
+		// the typed constant domain, but retain their established compatibility
+		// type for the declaration diagnostic.
+		if (initializer is UnaryExpressionSyntax { Operator: "+" or "-", Operand: var operand })
+		{
+			return GetConstantInitializerType(operand);
+		}
+
+		if (initializer is UnaryExpressionSyntax cast
+			&& NumericConversionSemantics.TryParseCastOperator(cast.Operator, out var castTypeName))
+		{
+			return context.ResolveType(castTypeName);
+		}
+
+		return null;
 	}
 
 	/// <summary>

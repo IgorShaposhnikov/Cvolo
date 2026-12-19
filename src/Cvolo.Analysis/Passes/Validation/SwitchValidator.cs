@@ -162,7 +162,7 @@ internal sealed class SwitchValidator(
 					}
 					else if (getExpressionType(statement.Expression, scope) is PointerTypeSymbol targetPointer)
 					{
-						promotedType = new PointerTypeSymbol(variant.Type, isMutable: targetPointer.IsMutable);
+						promotedType = context.GetReferenceType(variant.Type, targetPointer.IsMutable);
 					}
 					else
 					{

@@ -478,7 +478,7 @@ internal sealed class StatementValidator(
 		if (underlyingType is ArrayTypeSymbol || underlyingType is SliceTypeSymbol)
 		{
 			isRefBinding = forEach.BindingKind == ForEachVariableKind.RefVar;
-			symbolType = isRefBinding ? new PointerTypeSymbol(itemType, isMutable: true) : itemType;
+			symbolType = isRefBinding ? context.GetReferenceType(itemType, true) : itemType;
 			forEach.IsReferenceBinding = isRefBinding;
 			forEach.ItemBindingTypeName = isRefBinding ? $"refvar {itemType.Name}" : itemType.Name;
 		}
@@ -497,7 +497,7 @@ internal sealed class StatementValidator(
 			else if (isRefVar)
 			{
 				isRefBinding = true;
-				symbolType = new PointerTypeSymbol(itemType is PointerTypeSymbol p ? p.ReferencedType : itemType, isMutable: true);
+				symbolType = context.GetReferenceType(itemType is PointerTypeSymbol p ? p.ReferencedType : itemType, true);
 				forEach.IsReferenceBinding = true;
 				var bindingName = symbolType is PointerTypeSymbol sp2 ? sp2.ReferencedType.Name : symbolType.Name;
 				forEach.ItemBindingTypeName = $"refvar {bindingName}";
@@ -505,7 +505,7 @@ internal sealed class StatementValidator(
 			else if (currentReturnsRef)
 			{
 				isRefBinding = true;
-				symbolType = new PointerTypeSymbol(itemType is PointerTypeSymbol p ? p.ReferencedType : itemType, isMutable: false);
+				symbolType = context.GetReferenceType(itemType is PointerTypeSymbol p ? p.ReferencedType : itemType, false);
 				forEach.IsReferenceBinding = true;
 				var bindingName = symbolType is PointerTypeSymbol sp3 ? sp3.ReferencedType.Name : symbolType.Name;
 				forEach.ItemBindingTypeName = $"refvar {bindingName}";
@@ -1017,8 +1017,8 @@ internal sealed class StatementValidator(
 
 			var isMutable = varDecl.Type == "refvar";
 			resolvedType = resolvedType is PointerTypeSymbol ptr
-				? new PointerTypeSymbol(ptr.ReferencedType, isMutable)
-				: new PointerTypeSymbol(resolvedType, isMutable);
+				? context.GetReferenceType(ptr.ReferencedType, isMutable)
+				: context.GetReferenceType(resolvedType, isMutable);
 		}
 		else if (varDecl.Type is not null)
 		{

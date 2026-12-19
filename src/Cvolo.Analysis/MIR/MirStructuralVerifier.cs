@@ -1074,7 +1074,7 @@ internal static class MirStructuralVerifier
 
 		if (root.IsUnsafe || body.NativeExport is { } export && (string.IsNullOrWhiteSpace(export.LinkageName)
 			|| body.Receiver is not null || body.ConstructorOwner is not null || body.DestructorOwner is not null
-			|| body.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || parameter.Default is not null)
+			|| body.Signature.Parameters.Any(parameter => parameter.PassingMode is not (HirPassingMode.Value or HirPassingMode.RawPointer) || parameter.Default is not null)
 			|| !export.Abi.MatchesNativeSourceSignature(body.Signature.ReturnType, body.Signature.Parameters.Select(parameter => parameter.Type))))
 			return false;
 
@@ -1240,7 +1240,7 @@ internal static class MirStructuralVerifier
 					&& HirCopyableCallValue.SupportsDetachedStorage(value.Type, body.StorageShapes))
 				&& !(instruction is MirResultPayload payload && (ScalarPrimitiveFacts.IsScalar(payload.Type)
 					|| body.StorageShapes.GetValueOrDefault(payload.Type) is HirEnumShape))
-				&& !(privateRelease && IsPrivateTaggedObservation(instruction)))
+				&& !((privateRelease || inferredTransfers is not null) && IsPrivateTaggedObservation(instruction)))
 			|| body.Blocks.Select(block => block.Terminator).OfType<MirReturn>().Any(returned =>
 				!returned.HasExactBackingSelection || !returned.TransferredBackings.IsEmpty || returned.Value is null)))
 			return false;
@@ -1264,7 +1264,9 @@ internal static class MirStructuralVerifier
 			return false;
 
 		if (!privateRelease)
+		{
 			return MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, backingDispositions: backingDispositions);
+		}
 
 		if (effects is null)
 			return false;
@@ -1558,7 +1560,8 @@ internal static class MirStructuralVerifier
 						break;
 
 					case MirStore store when Place(store.Place, index) is { IsWritable: true } target
-						&& Value(store.Value, index) is { } stored && target.Type.Equals(stored.Type) && !IsOwned(stored.Type)
+						&& Value(store.Value, index) is { } stored && target.Type.Equals(stored.Type)
+						&& (!IsOwned(stored.Type) || IsConstructorTaggedStore(target, stored))
 						&& body.StorageShapes.GetValueOrDefault(stored.Type) is not HirReferenceShape:
 						break;
 
@@ -2310,6 +2313,22 @@ internal static class MirStructuralVerifier
 					});
 			}
 
+			bool IsConstructorTaggedStore(MirPlaceInstruction target, MirValueInstruction stored)
+			{
+				var taggedType = stored switch
+				{
+					MirTaggedValue tagged => (TypeIdentity?)tagged.Type,
+					MirResultValue result => result.Type,
+					_ => null
+				};
+
+				return body.ConstructorOwner is { } constructor && taggedType is { } taggedTypeValue
+					&& taggedTypeValue.Equals(constructor) && body.Receiver is { } receiver
+					&& receiver == new HirLocalId(body.SourceRevision, 0) && target is MirDereferenceAddress dereference
+					&& body.Blocks[dereference.Reference.Block.Ordinal].Instructions[dereference.Reference.Ordinal] is MirRead read
+					&& Place(read.Place, block.Instructions.Length) is MirLocalAddress slot && slot.Local == receiver;
+			}
+
 			bool OwnedSource(MirPlaceInstruction place, int use, bool runtime)
 			{
 				switch (place)
@@ -2823,28 +2842,28 @@ internal static class MirStructuralVerifier
 						return text.Type.Equals(TypeSymbol.String.Identity);
 
 					case HirMemberFormatting member:
-					{
-						var signature = member.Target;
-						if (signature.Callable.IsDependent || !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
-							|| signature.Parameters.IsDefaultOrEmpty || signature.Parameters.Any(parameter => parameter.Default is not null)
-							|| !MirTypeContracts.SupportsValue(member.Type, body.StorageShapes))
-							return false;
+						{
+							var signature = member.Target;
+							if (signature.Callable.IsDependent || !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
+								|| signature.Parameters.IsDefaultOrEmpty || signature.Parameters.Any(parameter => parameter.Default is not null)
+								|| !MirTypeContracts.SupportsValue(member.Type, body.StorageShapes))
+								return false;
 
-						var receiver = signature.Parameters[0];
-						if (receiver.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
-							|| !receiver.Type.MatchesReference(member.Type, receiver.PassingMode == HirPassingMode.MutableReference))
-							return false;
+							var receiver = signature.Parameters[0];
+							if (receiver.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
+								|| !receiver.Type.MatchesReference(member.Type, receiver.PassingMode == HirPassingMode.MutableReference))
+								return false;
 
-						if (member.Kind == FormattingOperationKind.IStringable)
-							return member.Formatter is null && signature.Parameters.Length == 1 && signature.ReturnType.Equals(TypeSymbol.String.Identity);
+							if (member.Kind == FormattingOperationKind.IStringable)
+								return member.Formatter is null && signature.Parameters.Length == 1 && signature.ReturnType.Equals(TypeSymbol.String.Identity);
 
-						return member.Kind == FormattingOperationKind.IFormattable && signature.Parameters.Length == 2
-							&& signature.ReturnType.Equals(TypeSymbol.Void.Identity) && member.Formatter is { IsNominalDeclaration: true } formatter
-							&& ReferenceEquals(formatter.Universe, body.Signature.Callable.Universe)
-							&& body.StorageShapes.GetValueOrDefault(formatter) is HirFormatterShape
-							&& signature.Parameters[1] is { PassingMode: HirPassingMode.MutableReference } sink
-							&& sink.Type.MatchesReference(formatter, true);
-					}
+							return member.Kind == FormattingOperationKind.IFormattable && signature.Parameters.Length == 2
+								&& signature.ReturnType.Equals(TypeSymbol.Void.Identity) && member.Formatter is { IsNominalDeclaration: true } formatter
+								&& ReferenceEquals(formatter.Universe, body.Signature.Callable.Universe)
+								&& body.StorageShapes.GetValueOrDefault(formatter) is HirFormatterShape
+								&& signature.Parameters[1] is { PassingMode: HirPassingMode.MutableReference } sink
+								&& sink.Type.MatchesReference(formatter, true);
+						}
 
 					default:
 						return false;
@@ -3074,7 +3093,7 @@ internal static class MirStructuralVerifier
 					if (ordinal >= signature.Parameters.Length)
 					{
 						if (argument.Conversion is not { Kind: CallArgumentConversionKind.Variadic, Source: { } source, Target: null }
-							|| !value.Type.Equals(source) || !ScalarPrimitiveFacts.IsScalar(source) || value is MirDefaultConstant
+							|| !value.Type.Equals(source) || !ScalarPrimitiveFacts.IsScalar(source) && !source.Equals(TypeSymbol.String.Identity) || value is MirDefaultConstant
 							|| call.VariadicConversions[ordinal - signature.Parameters.Length] != AbiPlanService.GetVariadicScalarConversion(source))
 							return false;
 					}
