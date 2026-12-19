@@ -1,21 +1,20 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
 using Cvolo.Analysis;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
-using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
-using Cvolo.Emitter.LLVM;
-using Cvolo.Syntax.Antlr;
-using Cvolo.Projects;
-using Cvolo.Packaging;
-using Cvolo.Strategies;
 using Cvolo.Drivers;
-using Cvolo.Core.Packages;
+using Cvolo.Emitter.LLVM;
+using Cvolo.Packaging;
+using Cvolo.Projects;
+using Cvolo.Strategies;
+using Cvolo.Syntax.Antlr;
 using Cvolo.Tests.Shared;
 using LLVMSharp.Interop;
 
@@ -830,8 +829,8 @@ public sealed class MirScalarEmissionTests
 	[InlineData("Objects/BoundMirConstructorReplacement.cvl", "-O3", false, "mir_destroy_owner")]
 	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", "-O0", false, "mir_native_call")]
 	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", "-O3", false, "mir_native_call")]
-	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "-O0", false, "mir_native_call")]
-	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "-O3", false, "mir_native_call")]
+	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "-O0", false, "@printf")]
+	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "-O3", false, "@printf")]
 	[InlineData("UnsafeCAbi/NativeAggregateRoundtrip.cvl", "-O0", false, "mir_native_value")]
 	[InlineData("UnsafeCAbi/NativeAggregateRoundtrip.cvl", "-O3", false, "mir_native_value")]
 	[InlineData("UnsafeCAbi/RawUnionOverlap.cvl", "-O0", false, "mir_raw_union")]
@@ -1694,9 +1693,10 @@ public sealed class MirScalarEmissionTests
 				// linkage, nominal type or top-level ABI.
 				var changedBinder = new Binder();
 				changedBinder.Context.ConfigureTarget(TargetContext.Create(native.Target, TargetLayout.ResolvePointerBits(native.DataLayout) / 8, native.DataLayout));
+				var newline = sdkFile.Source.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
 				var changedSource = body.Contains("ComputeStatus", StringComparison.Ordinal)
 					? sdkFile.Source.Replace("Ready = 1", "Ready = 3", StringComparison.Ordinal)
-					: sdkFile.Source.Replace("public int X;\n\tpublic int Y;", "public int Y;\n\tpublic int X;", StringComparison.Ordinal);
+					: sdkFile.Source.Replace($"public int X;{newline}\tpublic int Y;", $"public int Y;{newline}\tpublic int X;", StringComparison.Ordinal);
 				Assert.NotEqual(sdkFile.Source, changedSource);
 				var changedFile = new CompilationContext(changedSource, sdkFile.FilePath) { Origin = SourceOrigin.SystemSdk };
 				var changedMainFile = new CompilationContext("int main() { return 0; }", "main.cvl");
@@ -1950,7 +1950,7 @@ public sealed class MirScalarEmissionTests
 	public void VerifiedPackagePublicationUsesAdmittedPhysicalContracts()
 	{
 		using var generator = new CodeGenerator("verified-publication", new TargetLayout());
-		var (executable, _) = Prepare("MirEmission/VerifiedImportedProducer.cvl", generator);
+		var (executable, _) = Prepare("MirEmission/VerifiedImportedProducer.cvl", generator, packagePublication: true);
 		var module = executable.GetVerifiedModule();
 		module.ValidateForLink();
 
@@ -2729,6 +2729,8 @@ public sealed class MirScalarEmissionTests
 		var binder = new Binder();
 		var module = generator.Module;
 		binder.Context.ConfigureTarget(TargetContext.Create(module.Target, TargetLayout.ResolvePointerBits(module.DataLayout) / 8, module.DataLayout));
+		if (packagePublication)
+			binder.Context.SetProjectPackageModule("TestPackage", "1.0.0");
 		var file = new CompilationContext(TestCases.ReadText(fixture), TestCases.PathOf(fixture));
 		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
 		binder.Context.FileContexts.Add(unit, file);

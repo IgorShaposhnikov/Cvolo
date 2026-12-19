@@ -17,7 +17,9 @@ internal static class ExternalPackageToolingFixture
 		PackageApiMetadata metadata,
 		string packageId = "NativeApi",
 		string version = "1.0.0",
-		IReadOnlyList<PackageSourceDocument>? packageSources = null)
+		IReadOnlyList<PackageSourceDocument>? packageSources = null,
+		string? targetDisplay = null,
+		int pointerBytes = 0)
 	{
 		var session = Guid.NewGuid();
 		var projectId = new ProjectId(session, 0);
@@ -33,9 +35,13 @@ internal static class ExternalPackageToolingFixture
 		// syntax objects shared with the producer side of the test.
 		var roundTripped = JsonSerializer.Deserialize<PackageApiMetadata>(metadata.Serialize())
 			?? throw new InvalidOperationException("Package API metadata did not deserialize.");
+		var structLayouts = targetDisplay is null ? null : roundTripped.ResolveStructLayouts(targetDisplay, pointerBytes);
+		var abiContracts = targetDisplay is null ? null : roundTripped.GetAbiContracts(targetDisplay, pointerBytes);
 		var externalUnits = roundTripped.CreateCompilationUnits(packageId, version)
 			.Select((unit, index) => new ExternalSemanticUnit(unit, ExternalSemanticUnitKind.ExternalPackageApi, packageId, version)
 			{
+				StructLayouts = structLayouts,
+				AbiContracts = abiContracts,
 				SerializedApi = Convert.ToBase64String(roundTripped.Serialize()),
 				SyntaxFactory = () => roundTripped.CreateCompilationUnits(packageId, version)[index]
 			})

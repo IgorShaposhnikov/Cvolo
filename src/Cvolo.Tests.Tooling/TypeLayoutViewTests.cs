@@ -1,6 +1,11 @@
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
 using Cvolo.Compiler.Tooling;
 using Cvolo.Compiler.Tooling.Internal;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.Layout;
+using Cvolo.Packaging;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -75,7 +80,7 @@ public sealed class TypeLayoutViewTests
 
 			Assert.NotNull(layout);
 			Assert.Equal("Header", layout!.TypeDisplay);
-			Assert.Equal(new[] { "Kind", "Length" }, layout.Members.Select(member => member.Name));
+			Assert.Equal(["Kind", "Length"], layout.Members.Select(member => member.Name));
 		}
 	}
 
@@ -257,7 +262,7 @@ public sealed class TypeLayoutViewTests
 			Assert.NotNull(bySubject);
 			Assert.Equal("App.Header", bySubject!.TypeDisplay);
 			Assert.Equal(8, bySubject.Size);
-			Assert.Equal(new[] { "Kind", "Length" }, bySubject.Members.Select(member => member.Name));
+			Assert.Equal(["Kind", "Length"], bySubject.Members.Select(member => member.Name));
 		}
 	}
 
@@ -404,6 +409,99 @@ public sealed class TypeLayoutViewTests
 			Assert.Equal(16L, wide.GetTypeLayoutBySubject(id, "QueryWord")!.Size);
 			GC.KeepAlive(wide);
 		}
+	}
+
+	/// <summary>
+	/// Imported layout facts come from the serialized producer plan. An unchanged consumer
+	/// reuses them; replacing that producer with a different valid plan recomputes the layout.
+	/// </summary>
+	[Fact]
+	public void ImportedLayoutPlanChangesWithSerializedProducer()
+	{
+		const string source = "using Layout; int main() { var Data data; return data.Value; }";
+		var target = TargetTriple.HostTriple();
+		var fields = new[]
+		{
+			new PackageApiStructField("byte", "Kind", Visibility.Public),
+			new PackageApiStructField("int", "Value", Visibility.Public),
+			new PackageApiStructField("byte", "Flags", Visibility.Public),
+		};
+
+		PackageApiMetadata Metadata(StructLayoutPlan plan)
+		{
+			var identity = PackageApiMetadata.ComputeStructFingerprint("Data", null, fields, Array.Empty<string>());
+			return new PackageApiMetadata
+			{
+				Units =
+				[
+					new PackageApiUnit
+					{
+						Namespace = "Layout",
+						Structs = [new PackageApiStruct { Name = "Data", Fields = fields }]
+					}
+				],
+				TargetLayouts =
+				[
+					new PackageApiTargetLayout
+					{
+						Target = target,
+						PointerBytes = IntPtr.Size,
+						LayoutRevision = LayoutCompatibility.CurrentRevision,
+						AbiRevision = AbiSignaturePlan.ContractRevision,
+						StructLayouts = [PackageStructLayout.From("Layout.Data", identity, plan)]
+					}
+				]
+			};
+		}
+
+		var initialPlan = new StructLayoutPlan("Layout.Data", target, IntPtr.Size, StructLayoutPolicy.Sequential,
+		[
+			new StructLayoutField("Kind", "byte", 0, 0, 0, 1, 1),
+			new StructLayoutField("Value", "int", 1, 1, 4, 4, 4),
+			new StructLayoutField("Flags", "byte", 2, 2, 8, 1, 1),
+		], 12, 4, 6,
+		[
+			new TypeLayoutPaddingInfo(1, 3, TypeLayoutPaddingKind.Internal),
+			new TypeLayoutPaddingInfo(9, 3, TypeLayoutPaddingKind.Tail),
+		]);
+		var (original, document) = ExternalPackageToolingFixture.Create(source, Metadata(initialPlan), "Layout",
+			targetDisplay: target, pointerBytes: IntPtr.Size);
+
+		var originalLayout = original.GetTypeLayoutBySubject(document.Id, "Data");
+		Assert.NotNull(originalLayout);
+		Assert.Equal(12L, originalLayout!.Size);
+		Assert.Equal(new long[] { 0, 4, 8 }, originalLayout.Members.Select(member => member.Offset));
+
+		var unchanged = original.WithDocument(document.Id, document.Text);
+		var reusedLayout = unchanged.GetTypeLayoutBySubject(document.Id, "Data");
+		Assert.NotNull(reusedLayout);
+		Assert.Equal(originalLayout.Size, reusedLayout!.Size);
+		Assert.Equal(originalLayout.Members.Select(member => member.Offset), reusedLayout.Members.Select(member => member.Offset));
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("layout").Reuses > 0);
+		Assert.Equal(0L, unchanged.SemanticQueries.GetFamilyStatistics("layout").Computations);
+
+		var optimizedPlan = new StructLayoutPlan("Layout.Data", target, IntPtr.Size, StructLayoutPolicy.Optimized,
+		[
+			new StructLayoutField("Value", "int", 1, 0, 0, 4, 4),
+			new StructLayoutField("Kind", "byte", 0, 1, 4, 1, 1),
+			new StructLayoutField("Flags", "byte", 2, 2, 5, 1, 1),
+		], 8, 4, 6, [new TypeLayoutPaddingInfo(6, 2, TypeLayoutPaddingKind.Tail)]);
+		var (producer, _) = ExternalPackageToolingFixture.Create(source, Metadata(optimizedPlan), "Layout",
+			targetDisplay: target, pointerBytes: IntPtr.Size);
+		var currentDocument = new DocumentSnapshot(document.Id, document.FilePath, document.Text, null);
+		var replaced = ProjectSnapshot.CreateOwned(original.ProjectId,
+			new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = currentDocument },
+			producer.ExternalUnits.Select(unit => unit.CreateIndependentUnit() with { ArtifactFingerprint = "replacement-layout" }).ToArray(),
+			previous: unchanged,
+			queryMode: QueryCacheMode.Warm);
+		var replacedLayout = replaced.GetTypeLayoutBySubject(document.Id, "Data");
+		Assert.NotNull(replacedLayout);
+		Assert.Equal(8L, replacedLayout!.Size);
+		Assert.Equal(new long[] { 0, 4, 5 }, replacedLayout.Members.Select(member => member.Offset));
+		Assert.True(replaced.SemanticQueries.GetFamilyStatistics("layout").Computations > 0);
+
+		GC.KeepAlive(original);
+		GC.KeepAlive(unchanged);
 	}
 
 }

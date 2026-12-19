@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: a generic delegate instantiation rejects a substituted provenance-bearing return.
+/// <remarks>
+/// The template return parameter is only decided once the concrete argument is bound.
+/// </remarks>
+/// </summary>
+delegate T Provider<T>();
+
+int Use(Provider<int[]> provider)
+{
+    return 0;
+}
+
+int main()
+{
+    return 0;
+}

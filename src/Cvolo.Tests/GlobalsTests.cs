@@ -85,6 +85,41 @@ public sealed class GlobalsTests : CompilerTestBase
 		Assert.Contains(id, stderr);
 	}
 
+	/// <summary>
+	/// Declaration compatibility diagnostics report the type projected from the
+	/// shared typed constant result rather than a syntax-local approximation.
+	/// </summary>
+	[Theory]
+	[InlineData("NumericConversions/CastNativeIntegerGlobalReject.cvl", "Cannot initialize variable of type 'float' with value of type 'nint'")]
+	[InlineData("NumericConversions/NativeArithmeticGlobalReject.cvl", "Cannot initialize variable of type 'double' with value of type 'nint'")]
+	[InlineData("NumericConversions/OverflowWrapInexactFloatReject.cvl", "Cannot initialize variable of type 'float' with value of type 'int'")]
+	public void ConstantInitializerCompatibilityUsesTypedResultType(string casePath, string expectedMessage)
+	{
+		var (exitCode, _, stderr) = RunCompiler(casePath);
+
+		Assert.Equal(1, exitCode);
+		Assert.Contains(expectedMessage, stderr);
+	}
+
+	/// <summary>
+	/// Accepted global initializers project their selected typed result for
+	/// declaration compatibility and static storage formation at both
+	/// optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TypedGlobalDeclarationCompatibilityExecutes(string optimization)
+	{
+		const string caseName = "TypedGlobalCompatibility";
+		var fileName = $"Globals/Folding/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, $"{fileName} ({optimization})");
+
+		var (runCode, _) = ExecuteBinary(caseName, "Globals/Folding");
+		Assert.Equal(0, runCode);
+	}
+
 	[Fact]
 	public void BindingContext_TracksSameShortNameAcrossNamespaces()
 	{

@@ -438,12 +438,12 @@ public sealed class MirOwnershipTests : CompilerTestBase
 				break;
 
 			case "self-move":
-			{
-				var source = Assert.IsType<MirFieldAddress>(Place(graph, move.Source));
-				var destination = Assert.IsType<MirFieldAddress>(Place(graph, begin.Destination));
-				block = block with { Instructions = block.Instructions.SetItem(move.Source.Ordinal, source with { FieldOrdinal = destination.FieldOrdinal }) };
-				break;
-			}
+				{
+					var source = Assert.IsType<MirFieldAddress>(Place(graph, move.Source));
+					var destination = Assert.IsType<MirFieldAddress>(Place(graph, begin.Destination));
+					block = block with { Instructions = block.Instructions.SetItem(move.Source.Ordinal, source with { FieldOrdinal = destination.FieldOrdinal }) };
+					break;
+				}
 
 			case "missing-owner-cleanup":
 				graph = graph with { Scopes = graph.Scopes.SetItem(0, graph.Scopes[0] with { OwnedCleanup = [] }) };
@@ -618,8 +618,11 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
 		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
 
-		var changed = target with { Instructions = target.Instructions.SetItem(0,
-			current with { ConflictingLoans = current.ConflictingLoans.RemoveAt(omitted) }) };
+		var changed = target with
+		{
+			Instructions = target.Instructions.SetItem(0,
+			current with { ConflictingLoans = current.ConflictingLoans.RemoveAt(omitted) })
+		};
 		var invalid = graph with { Blocks = graph.Blocks.SetItem(target.Id.Ordinal, changed) };
 		if (removeCapture)
 		{
@@ -1370,8 +1373,10 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		var (_, graph) = Lower(context, "main");
 		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirTaggedValue>()
 			.Any(tagged => tagged.Payload is { } payload && Value(graph, payload) is MirArrayValue));
-		var tagged = Assert.Single(block.Instructions.OfType<MirTaggedValue>(), candidate =>
-			candidate.Payload is { } payload && Value(graph, payload) is MirArrayValue);
+		var taggedValues = block.Instructions.OfType<MirTaggedValue>()
+			.Where(candidate => candidate.Payload is { } payload && Value(graph, payload) is MirArrayValue).ToArray();
+		Assert.Equal(2, taggedValues.Length);
+		var tagged = taggedValues[0];
 		var value = tagged.Payload!.Value;
 		var mask = complete ? MirArrayStateFlow.Mask.Live
 			: MirArrayStateFlow.Mask.Live.Set(0, MirArrayStateFlow.Availability.Unavailable);
@@ -2052,8 +2057,11 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.Equal(successEdge.Target, failureEdge.Target);
 		Assert.Equal(source.Type, Assert.IsType<MirBlockParameter>(graph.Blocks[successEdge.Target.Ordinal].Instructions[0]).Type);
 
-		var invalid = failure with { Instructions = failure.Instructions.SetItem(failure.Instructions.IndexOf(discarded),
-			new MirIntegerConstant(discarded.Origin, TypeSymbol.Int.Identity, 0)) };
+		var invalid = failure with
+		{
+			Instructions = failure.Instructions.SetItem(failure.Instructions.IndexOf(discarded),
+			new MirIntegerConstant(discarded.Origin, TypeSymbol.Int.Identity, 0))
+		};
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(failure.Id.Ordinal, invalid) }));
 	}
 

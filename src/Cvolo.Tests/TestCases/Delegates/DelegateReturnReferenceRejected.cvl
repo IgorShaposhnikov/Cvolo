@@ -1,0 +1,12 @@
+/// <summary>
+/// Feature: a safe delegate return may not be a reference.
+/// <remarks>
+/// A returned reference carries borrow provenance beyond the delegate call.
+/// </remarks>
+/// </summary>
+delegate ref int Current();
+
+int main()
+{
+    return 0;
+}

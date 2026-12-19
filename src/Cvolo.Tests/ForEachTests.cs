@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using Cvolo.Analysis;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
@@ -47,7 +46,7 @@ public sealed class ForEachTests : CompilerTestBase
 		Assert.True(binder.Context.ResolvedBinaryExpressions.ContainsKey(Assert.IsType<BinaryExpressionSyntax>(loop.Condition)));
 		Assert.True(binder.Context.ResolvedBinaryExpressions.ContainsKey(Assert.IsType<BinaryExpressionSyntax>(loop.Increment)));
 		Assert.Same(context, binder.Context.FileContexts[expanded]);
-		Assert.False(binder.Context.FileContexts.ContainsKey(original));
+		Assert.Same(context, binder.Context.FileContexts[original]);
 		Assert.Same(expanded, Assert.Single(tracked));
 		Assert.Same(expanded, Assert.Single(binder.Context.PackageTemplateUnits));
 		Assert.Same(external, lowered[1]);
@@ -216,7 +215,7 @@ public class Num
 	{
 		if (obj.GetType() != typeof(Num))
 			return -1;
-				
+
 		throw new NotImplementedException();
 	}
 }

@@ -1,0 +1,30 @@
+/// <summary>
+/// Feature: safe delegates accept provenance-free scalar and aggregate return shapes.
+/// </summary>
+using System;
+
+struct Point
+{
+    int X;
+    int Y;
+}
+
+delegate int Counter();
+delegate Point Transform(Point value);
+
+int Next()
+{
+    return 1;
+}
+
+Point Mirror(Point value)
+{
+    return Point { X: value.Y, Y: value.X };
+}
+
+int main()
+{
+    Counter counter = Next;
+    Transform transform = Mirror;
+    return counter();
+}

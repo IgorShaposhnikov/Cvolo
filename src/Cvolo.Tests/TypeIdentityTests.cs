@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -156,7 +157,7 @@ public sealed class TypeIdentityTests
 	{
 		var first = BindPackageType("Physics", "1.0.0", "first", "physics.cvl");
 		var second = BindPackageType("Graphics", "1.0.0", "second", "graphics.cvl");
-		var service = new Cvolo.Analysis.Layout.TypeLayoutService(8);
+		var service = new TypeLayoutService(8);
 		var sequential = new StructTypeSymbol(first.Name, first.Fields) { IsSequentialLayout = true };
 		var firstPlan = service.GetStructPlan(sequential);
 		var secondPlan = service.GetStructPlan(second);
@@ -231,7 +232,7 @@ public sealed class TypeIdentityTests
 	{
 		var apiOnly = BindPackageType("Api", "1.0.0", "api", "api.cvl");
 		var compiled = BindPackageType("Compiled", "1.0.0", "compiled", "compiled.cvl", requiresProducerLayout: true);
-		var service = new Cvolo.Analysis.Layout.TypeLayoutService(8);
+		var service = new TypeLayoutService(8);
 		var unrelated = service.GetStructPlan(apiOnly);
 		service.RegisterImportedPlan(unrelated, apiOnly.Identity.DeclarationKey!.Module);
 
@@ -319,7 +320,7 @@ public sealed class TypeIdentityTests
 	[InlineData("x86_64-pc-linux-gnu", 8, 64)]
 	public void IntegerValueWidthFollowsTarget(string triple, int pointerBytes, int expected)
 	{
-		var target = Cvolo.Analysis.Layout.TargetContext.Create(triple, pointerBytes);
+		var target = TargetContext.Create(triple, pointerBytes);
 		Assert.Equal(expected, target.GetIntegerBitWidth(TypeSymbol.NInt));
 		Assert.Equal(expected, target.GetIntegerBitWidth(TypeSymbol.NUInt));
 		Assert.Equal(64, target.GetIntegerBitWidth(TypeSymbol.Long));
@@ -333,7 +334,7 @@ public sealed class TypeIdentityTests
 	[Fact]
 	public void LayoutQueryDistinguishesConcreteDependentAndInvalid()
 	{
-		var service = new Cvolo.Analysis.Layout.TypeLayoutService(8);
+		var service = new TypeLayoutService(8);
 		var empty = new StructTypeSymbol("Empty", []);
 		var recursive = new StructTypeSymbol("Recursive", []);
 		recursive.PopulateFields([new StructFieldSymbol("Self", recursive)]);
@@ -342,11 +343,11 @@ public sealed class TypeIdentityTests
 		var dependent = service.QueryLayout(new TypeParameterSymbol("T"));
 		var invalid = service.QueryLayout(recursive);
 
-		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Concrete, concrete.Status);
+		Assert.Equal(TypeLayoutStatus.Concrete, concrete.Status);
 		Assert.Equal(0L, concrete.Layout!.Value.Size);
-		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Dependent, dependent.Status);
+		Assert.Equal(TypeLayoutStatus.Dependent, dependent.Status);
 		Assert.Null(dependent.Layout);
-		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Invalid, invalid.Status);
+		Assert.Equal(TypeLayoutStatus.Invalid, invalid.Status);
 		Assert.Null(invalid.Layout);
 	}
 
@@ -402,7 +403,7 @@ public sealed class TypeIdentityTests
 	public void CopyClassificationUsesSelectedPaddingPolicy(bool sequential, int expectedSize, CopyKind expected)
 	{
 		var context = new BindingContext();
-		context.ConfigureTarget(Cvolo.Analysis.Layout.TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		context.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
 		var type = new StructTypeSymbol("Padded",
 		[
 			new StructFieldSymbol("Kind", TypeSymbol.Byte),
@@ -430,6 +431,122 @@ public sealed class TypeIdentityTests
 
 		Assert.Equal(CopyKind.Unavailable, analyzer.Classify(new TypeSymbol(name), out var size));
 		Assert.Null(size);
+	}
+
+	/// <summary>
+	/// Nested aggregates use the completed outer physical size, including the nested
+	/// member size and outer padding, rather than a flat field sum.
+	/// </summary>
+	[Theory]
+	[InlineData(false, 16, CopyKind.TrivialCopy)]
+	[InlineData(true, 24, CopyKind.LargeCopy)]
+	public void CopyClassificationUsesNestedCompletedPhysicalSize(bool sequentialInner, int expectedSize, CopyKind expected)
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		var inner = new StructTypeSymbol("Inner",
+		[
+			new StructFieldSymbol("Kind", TypeSymbol.Byte),
+			new StructFieldSymbol("Wide", TypeSymbol.Long),
+			new StructFieldSymbol("Value", TypeSymbol.Int)
+		])
+		{
+			IsSequentialLayout = sequentialInner
+		};
+		var outer = new StructTypeSymbol("Outer",
+		[
+			new StructFieldSymbol("Nested", inner)
+		]);
+		var analyzer = new ClassificationAnalyzer(context);
+
+		Assert.Equal(expected, analyzer.Classify(outer, out var physicalSize));
+		Assert.Equal((long)expectedSize, physicalSize);
+	}
+
+	/// <summary>
+	/// Imported producer plans remain authoritative for D01 classification even when
+	/// the consumer would otherwise select a smaller optimized layout.
+	/// </summary>
+	[Fact]
+	public void CopyClassificationUsesValidatedImportedPlan()
+	{
+		var target = TargetContext.Create("x86_64-pc-linux-gnu", 8);
+		var consumer = new BindingContext();
+		consumer.ConfigureTarget(target);
+		var producerShape = new StructTypeSymbol("Padded",
+		[
+			new StructFieldSymbol("Kind", TypeSymbol.Byte),
+			new StructFieldSymbol("Wide", TypeSymbol.Long),
+			new StructFieldSymbol("Value", TypeSymbol.Int)
+		])
+		{
+			IsSequentialLayout = true
+		};
+		var imported = new TypeLayoutService(target).GetStructPlan(producerShape);
+		consumer.LayoutService.RegisterImportedPlan(imported);
+
+		var declaration = new StructTypeSymbol("Padded",
+		[
+			new StructFieldSymbol("Kind", TypeSymbol.Byte),
+			new StructFieldSymbol("Wide", TypeSymbol.Long),
+			new StructFieldSymbol("Value", TypeSymbol.Int)
+		]);
+		var analyzer = new ClassificationAnalyzer(consumer);
+
+		Assert.Equal(CopyKind.LargeCopy, analyzer.Classify(declaration, out var physicalSize));
+		Assert.Equal(24L, physicalSize);
+		Assert.Equal(CopyKind.TrivialCopy, new ClassificationAnalyzer(new BindingContext()).Classify(
+			new StructTypeSymbol("Unimported",
+			[
+				new StructFieldSymbol("Kind", TypeSymbol.Byte),
+				new StructFieldSymbol("Wide", TypeSymbol.Long),
+				new StructFieldSymbol("Value", TypeSymbol.Int)
+			]), out var localSize));
+		Assert.Equal(16L, localSize);
+	}
+
+	/// <summary>
+	/// Unions classify from their final physical representation; NPO options retain
+	/// their existing reference-bearing ownership rules independently of size.
+	/// </summary>
+	[Fact]
+	public void CopyClassificationUsesUnionLayoutAndKeepsNpoOwnership()
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		var analyzer = new ClassificationAnalyzer(context);
+		var raw = new UnionTypeSymbol("Raw",
+		[
+			new UnionFieldSymbol("Small", TypeSymbol.Byte, false),
+			new UnionFieldSymbol("Wide", TypeSymbol.Long, false)
+		])
+		{
+			IsUnsafe = true
+		};
+		var largePayload = new StructTypeSymbol("Payload",
+		[
+			new StructFieldSymbol("A", TypeSymbol.Double),
+			new StructFieldSymbol("B", TypeSymbol.Double),
+			new StructFieldSymbol("C", TypeSymbol.Double)
+		]);
+		var tagged = new UnionTypeSymbol("Tagged",
+		[
+			new UnionFieldSymbol("None", TypeSymbol.Void, true),
+			new UnionFieldSymbol("Some", largePayload, false)
+		]);
+		var npo = new UnionTypeSymbol("MaybeRef",
+		[
+			new UnionFieldSymbol("None", TypeSymbol.Void, true),
+			new UnionFieldSymbol("Some", new PointerTypeSymbol(TypeSymbol.Int, isMutable: false), false)
+		]);
+
+		Assert.Equal(CopyKind.TrivialCopy, analyzer.Classify(raw, out var rawSize));
+		Assert.Equal(8L, rawSize);
+		Assert.Equal(CopyKind.LargeCopy, analyzer.Classify(tagged, out var taggedSize));
+		Assert.True(taggedSize > 16, $"Expected tagged union size above 16 but was {taggedSize}.");
+		Assert.Equal(CopyKind.ResourceMove, analyzer.Classify(npo, out var npoSize));
+		Assert.Null(npoSize);
+		Assert.Equal(new TypeLayout(8, 8), context.LayoutService.GetLayout(npo));
 	}
 
 	/// <summary>
@@ -578,9 +695,9 @@ public sealed class TypeIdentityTests
 		Assert.True(openUT.IsDependent);
 		Assert.False(closed.IsDependent);
 
-		var service = new Cvolo.Analysis.Layout.TypeLayoutService(8);
-		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Dependent, service.QueryLayout(t).Status);
-		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Dependent, service.QueryLayout(u).Status);
+		var service = new TypeLayoutService(8);
+		Assert.Equal(TypeLayoutStatus.Dependent, service.QueryLayout(t).Status);
+		Assert.Equal(TypeLayoutStatus.Dependent, service.QueryLayout(u).Status);
 	}
 
 	/// <summary>Imported namespaced delegate keeps the same declaration identity when bound through a consumer unit.</summary>

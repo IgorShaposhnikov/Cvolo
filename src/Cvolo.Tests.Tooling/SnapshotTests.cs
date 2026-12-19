@@ -1,14 +1,14 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
-using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Core.AST.Expressions;
-using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Compiler.Tooling;
+using Cvolo.Compiler.Tooling.Internal;
+using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -444,6 +444,38 @@ public sealed class SnapshotTests
 	}
 
 	/// <summary>
+	/// A complete return-contract error is reused when its immutable diagnostic
+	/// origins are unchanged, but not when the declaration span moves.
+	/// </summary>
+	[Fact]
+	public void ReturnContractDiagnosticReusesWhenOriginsAreStable()
+	{
+		const string missing = "int Read() { val int value = 1; }\nint main() { return 0; }";
+		using var fixture = TempProject.Create(("Main.cvl", missing));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var id = project.GetDocumentId("Main.cvl");
+		var original = project.InitialSnapshot;
+		var error = Assert.Single(original.GetDocument(id).GetDiagnostics().Where(d => d.Message.Contains("is missing a return statement.", StringComparison.Ordinal)));
+
+		var unchanged = original.WithDocument(id, SourceText.From(missing));
+		var unchangedError = Assert.Single(unchanged.GetDocument(id).GetDiagnostics().Where(d => d.Id == error.Id));
+		Assert.Equal(error.Id, unchangedError.Id);
+		Assert.Equal(error.Location.Span, unchangedError.Location.Span);
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("body.return-contract").Reuses > 0);
+		Assert.Equal(0L, unchanged.SemanticQueries.GetFamilyStatistics("body.return-contract").Computations);
+
+		var shifted = unchanged.WithDocument(id, SourceText.From("\n\n" + missing));
+		var shiftedError = Assert.Single(shifted.GetDocument(id).GetDiagnostics().Where(d => d.Id == error.Id));
+		Assert.NotEqual(unchangedError.Location.Span, shiftedError.Location.Span);
+		Assert.True(shifted.SemanticQueries.GetFamilyStatistics("body.return-contract").Computations > 0);
+
+		var corrected = shifted.WithDocument(id, SourceText.From(missing.Replace("val int value = 1;", "return 1;", StringComparison.Ordinal)));
+		Assert.DoesNotContain(corrected.GetDocument(id).GetDiagnostics(), d => d.Id == error.Id);
+		GC.KeepAlive(original);
+		GC.KeepAlive(unchanged);
+	}
+
+	/// <summary>
 	/// The unchanged caller selects a newly introduced better overload and its
 	/// default, then returns to the old conversion after removal. All revisions
 	/// are independently usable; cold and uncached binding agree.
@@ -607,6 +639,112 @@ public sealed class SnapshotTests
 
 		Assert.Empty(ReadFlow(original));
 		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// A complete definite-assignment error is reused across an unchanged
+	/// revision only while its captured plan keeps the same diagnostic origins.
+	/// </summary>
+	[Fact]
+	public void ClosedBodyFlowDiagnosticReusesWhenPlanIsStable()
+	{
+		const string invalid = "int main() { var int value; while (false) { value = 1; break; } Observe(refvar value); return value; }";
+		using var fixture = TempProject.Create(("Main.cvl", invalid), ("Lib.cvl", "void Observe(refvar int value) { }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var id = project.GetDocumentId("Main.cvl");
+		var original = project.InitialSnapshot;
+
+		QueryDiagnostic Read(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			return Assert.Single(flow.Diagnostics, diagnostic => diagnostic.Id == "CVL4139");
+		}
+
+		var first = Read(original);
+		var unchanged = original.WithDocument(id, SourceText.From(invalid));
+		var reused = Read(unchanged);
+		Assert.Equal(first.Id, reused.Id);
+		Assert.Equal(first.Message, reused.Message);
+		Assert.Equal(first.Span, reused.Span);
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("body.flow.complete").Reuses > 0);
+		Assert.Equal(0L, unchanged.SemanticQueries.GetFamilyStatistics("body.flow.complete").Computations);
+
+		var shifted = unchanged.WithDocument(id, SourceText.From("\n\n" + invalid));
+		var shiftedDiagnostic = Read(shifted);
+		Assert.NotEqual(first.Span, shiftedDiagnostic.Span);
+		Assert.True(shifted.SemanticQueries.GetFamilyStatistics("body.flow.complete").Computations > 0);
+
+		GC.KeepAlive(original);
+		GC.KeepAlive(unchanged);
+	}
+
+	/// <summary>
+	/// A complete definite-assignment error stays stable for unchanged consumer
+	/// source, but a serialized producer replacement changes the body environment
+	/// and forces a fresh complete result with the same diagnostic origins.
+	/// </summary>
+	[Fact]
+	public void ClosedBodyFlowDiagnosticTracksSerializedPackageReplacement()
+	{
+		const string source = "using FlowProducer; int main() { var int value; while (false) { value = 1; break; } Observe(refvar value); return value; }";
+		var metadata = new Cvolo.Packaging.PackageApiMetadata
+		{
+			Units =
+			[
+				new Cvolo.Packaging.PackageApiUnit
+				{
+					Namespace = "FlowProducer",
+					Functions =
+					[
+						new Cvolo.Packaging.PackageApiFunction
+						{
+							Name = "Observe",
+							ReturnType = "void",
+							Parameters = [new Cvolo.Packaging.PackageApiParameter("refvar int", "value")]
+						}
+					]
+				}
+			]
+		};
+		var (original, document) = ExternalPackageToolingFixture.Create(source, metadata, "FlowProducer");
+		var package = Assert.Single(original.ExternalUnits);
+
+		QueryDiagnostic Read(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			return Assert.Single(flow.Diagnostics, diagnostic => diagnostic.Id == "CVL4139");
+		}
+
+		var first = Read(original);
+		var unchanged = original.WithDocument(document.Id, document.Text);
+		var reused = Read(unchanged);
+		Assert.Equal(first.Id, reused.Id);
+		Assert.Equal(first.Message, reused.Message);
+		Assert.Equal(first.Span, reused.Span);
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("body.flow.complete").Reuses > 0);
+		Assert.Equal(0L, unchanged.SemanticQueries.GetFamilyStatistics("body.flow.complete").Computations);
+
+		var currentDocument = new DocumentSnapshot(document.Id, document.FilePath, document.Text, null);
+		var replaced = ProjectSnapshot.CreateOwned(original.ProjectId,
+			new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = currentDocument },
+			[package.CreateIndependentUnit() with { ArtifactFingerprint = "replacement-producer" }],
+			previous: unchanged,
+			queryMode: QueryCacheMode.Warm);
+		var replacement = Read(replaced);
+		Assert.Equal(first.Id, replacement.Id);
+		Assert.Equal(first.Span, replacement.Span);
+		Assert.True(replaced.SemanticQueries.GetFamilyStatistics("body.flow.complete").Computations > 0);
+
+		GC.KeepAlive(original);
+		GC.KeepAlive(unchanged);
 	}
 
 	/// <summary>
@@ -1917,6 +2055,11 @@ public sealed class SnapshotTests
 		}
 
 		VerifyMissing(original);
+		var unchanged = original.WithDocument(mainId, SourceText.From(main));
+		VerifyMissing(unchanged);
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("lookup.type.nominal").Reuses > 0);
+		Assert.Equal(0L, unchanged.SemanticQueries.GetFamilyStatistics("lookup.type.nominal").Computations);
+
 		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
 		{
 			var corrected = original.WithDocument(libraryId, SourceText.From(library + added), mode);
@@ -1933,6 +2076,7 @@ public sealed class SnapshotTests
 
 		VerifyMissing(original);
 		GC.KeepAlive(original);
+		GC.KeepAlive(unchanged);
 	}
 
 

@@ -1,10 +1,7 @@
-using System;
-using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
 using Cvolo.Syntax.Antlr;
 using Cvolo.Tests.Core;
-using Xunit;
 
 namespace Cvolo.Tests;
 
@@ -148,4 +145,31 @@ public sealed class DelegateTests : CompilerTestBase
 		Assert.Contains("CVL1302", stderr);
 	}
 
+	/// <summary>
+	/// Scalar and scalar-aggregate return shapes satisfy the provenance-independent
+	/// delegate return rule.
+	/// </summary>
+	[Fact]
+	public void ProvenanceFreeDelegateReturnsAreAccepted()
+	{
+		var fileName = $"{Category}/DelegateReturnProvenanceFreeAccepted.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+	}
+
+	/// <summary>
+	/// Provenance-bearing delegate returns fail at declaration or instantiation,
+	/// with the specific rejection stage reflected by the diagnostic.
+	/// </summary>
+	[Theory]
+	[InlineData("DelegateReturnSliceRejected", "CVL1329")]
+	[InlineData("DelegateReturnReferenceRejected", "CVL1328")]
+	[InlineData("DelegateReturnNestedDelegateRejected", "CVL1330")]
+	[InlineData("DelegateGenericReturnSubstitutionRejected", "CVL1331")]
+	public void ProvenanceBearingDelegateReturnsAreRejected(string caseName, string diagnosticId)
+	{
+		var (exitCode, _, stderr) = RunCompiler($"{Category}/{caseName}.cvl");
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains(diagnosticId, stderr);
+	}
 }

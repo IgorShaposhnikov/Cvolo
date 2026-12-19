@@ -1,0 +1,67 @@
+/// <summary>
+/// Verifies that a written generic interface annotation is substituted together
+/// with its scalar type argument in one canonical pass.
+/// </summary>
+/// <remarks>
+/// Feature: Generic interface annotation substitution.
+/// Test: InterfacesTests.Interfaces_GenericContracts.
+/// Fixture Role: Combined scalar and constructed contract substitution.
+/// Compiler Target: Single-pass bound substitution without phased token rewriting.
+/// Expected: The program prints '11' and '21'.
+/// </remarks>
+using System;
+
+interface IValue<T>
+{
+    T Get();
+}
+
+struct First
+{
+    int Value;
+}
+
+struct Second
+{
+    int Value;
+}
+
+extension First : IValue<int>
+{
+    int Get()
+    {
+        return 11;
+    }
+}
+
+extension Second : IValue<int>
+{
+    int Get()
+    {
+        return 21;
+    }
+}
+
+T ReadThrough<T>(IValue<T> value)
+{
+    var contractType = typeof(IValue<T>);
+    var view = value;
+    return view.Get();
+}
+
+int main()
+{
+    var first = First
+    {
+        Value = 1
+    };
+
+    var second = Second
+    {
+        Value = 2
+    };
+
+    Console.WriteLine(ReadThrough<int>(first));
+    Console.WriteLine(ReadThrough<int>(second));
+    return 0;
+}

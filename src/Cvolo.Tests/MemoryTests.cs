@@ -750,7 +750,8 @@ public sealed class MemoryTests : CompilerTestBase
 	/// <summary>
 	/// A descriptor can carry local and external origins without granting
 	/// a complete transfer claim across an opaque call. The independent
-	/// release projection must also preserve absent tagged outcomes.
+	/// release projection must also preserve absent tagged outcomes and
+	/// unresolved-only exit reservations without claiming a release.
 	/// </summary>
 	[Theory]
 	[InlineData("Mixed", "unrelated")]
@@ -773,7 +774,13 @@ public sealed class MemoryTests : CompilerTestBase
 
 		var exposed = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "OnlyExposed");
 		Assert.Null(context.GetDirectHeapReturnPlan(exposed));
-		Assert.False(plans.ContainsKey(exposed));
+		var exposedPlan = plans[exposed];
+		Assert.Empty(exposedPlan.Returns);
+		var terminal = Assert.Single(exposedPlan.PartialTerminalReleases!);
+		Assert.Empty(terminal.Value);
+		var unresolved = Assert.Single(exposedPlan.PartialTerminalUnresolved!);
+		Assert.Same(terminal.Key, unresolved.Key);
+		Assert.Equal("selected", Assert.Single(unresolved.Value).Name);
 	}
 
 	/// <summary>

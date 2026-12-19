@@ -35,6 +35,7 @@ public sealed class InterfacesTests : CompilerTestBase
 	[InlineData("GenericInterfaceRequiresWrongSignatureFail.cvl")]
 	[InlineData("GenericOwnerNonGenericInterface.cvl")]
 	[InlineData("GenericInterfaceRequiresIndependentBindings.cvl")]
+	[InlineData("CombinedGenericInterfaceAnnotation.cvl")]
 	public void Parser_Interfaces_Should_Parse(string caseName)
 	{
 		var assemblyDir = Path.GetDirectoryName(typeof(InterfacesTests).Assembly.Location)!;
@@ -124,6 +125,7 @@ public sealed class InterfacesTests : CompilerTestBase
 	[InlineData("GenericInterfaceDispatchConstraintPass", "42")]
 	[InlineData("GenericOwnerNonGenericInterface", "42")]
 	[InlineData("GenericInterfaceRequiresIndependentBindings", "42")]
+	[InlineData("CombinedGenericInterfaceAnnotation", "11\n21")]
 	public void Interfaces_GenericContracts(string caseName, string expected)
 	{
 		var fileName = $"Interfaces/{caseName}.cvl";
