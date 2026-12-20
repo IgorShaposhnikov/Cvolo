@@ -21,7 +21,10 @@ namespace Cvolo.Analysis.Passes.Validation;
 /// Captures the finite body domain whose ordinary Binder outputs can be
 /// completely remapped. On misses the ordinary validator alone determines
 /// semantics; on hits the immutable local, binary and call facts are replayed.
-/// Unsupported bodies and unrepresentable diagnostics stay with ordinary validation.
+/// Published plans contain only declaration-bound value facts and relative warning offsets;
+/// current symbols, types, defaults and absolute source spans are restored or remapped by
+/// <see cref="TryReplay"/> before publication. Unsupported bodies and unrepresentable
+/// diagnostics stay with ordinary validation.
 /// </summary>
 internal static class ScalarBodyBindingQueries
 {

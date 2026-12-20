@@ -19,13 +19,43 @@ namespace Cvolo.Analysis.Passes;
 internal static class ClosedBodyFlowQueries
 {
 	// The plan input carries exact immutable origins, so diagnostic-bearing results
-	// may only be reused when that plan is still identical.
+	// may only be reused when that plan is still identical and every cached diagnostic
+	// origin maps inside the current plan for the current body identity.
+	private static readonly QueryReuseContract Contract = new(RemapDiagnostic: RemapDiagnostic);
 	private static readonly QueryDefinition<SourceBodyIdentity, bool> Analysis =
-		new("body.flow.complete", Evaluate, revisionIndependent: true, diagnosticsRevisionIndependent: true);
+		new("body.flow.complete", Evaluate, revisionIndependent: true, diagnosticsRevisionIndependent: true, reuseContract: Contract);
 
 	private static QueryInput<BodyPlan?> PlanInput(SourceBodyIdentity identity)
 	{
 		return new QueryInput<BodyPlan?>("body.flow.inputs", identity);
+	}
+
+	/// <summary>
+	/// Verifies that a cached definite-assignment or inactive-variant diagnostic still
+	/// belongs to the current immutable body plan, then reattaches its current file origin.
+	/// </summary>
+	private static QueryDiagnostic? RemapDiagnostic(QuerySnapshot snapshot, QueryRequest request, QueryDiagnostic diagnostic)
+	{
+		if (request.Key is not SourceBodyIdentity identity)
+			return null;
+
+		if (!snapshot.Inputs.TryRead(PlanInput(identity), out var entry) || entry.Value is not BodyPlan plan)
+			return null;
+
+		if (!string.Equals(diagnostic.FilePath, identity.FilePath, StringComparison.Ordinal))
+			return null;
+
+		if (diagnostic.Severity != DiagnosticSeverity.Error)
+			return null;
+
+		if (diagnostic.Id != DiagnosticIds.InactiveUnionVariantRead && diagnostic.Id != DiagnosticIds.UseOfPossiblyUninitializedVariable)
+			return null;
+
+		var root = plan.Body.Span;
+		if (diagnostic.Span.Start < root.Start || diagnostic.Span.End > root.End)
+			return null;
+
+		return diagnostic with { FilePath = identity.FilePath };
 	}
 
 	/// <summary>

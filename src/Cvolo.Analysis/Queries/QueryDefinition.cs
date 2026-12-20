@@ -7,19 +7,21 @@ namespace Cvolo.Analysis.Queries;
 internal sealed record QueryInput<T>(string Name, object? Identity = null);
 
 /// <summary>
-/// Explicit per-family reuse contract. Immutable value-only results are validated by their
-/// dependency stamps; families whose result embeds revision-local facts must either validate
-/// or remap the candidate for the current snapshot. A remap that cannot prove a unique,
-/// current value rejects reuse through <see cref="QueryReuseRejectedException"/> instead of
-/// leaking an old handle.
+/// Explicit per-family reuse contract enforced by the query runtime. Every reused result must
+/// pass immutable-value inspection and full-value evidence comparison, so a hash collision or
+/// a retained session-local handle cannot authorize reuse. Families with diagnostics must
+/// supply <see cref="RemapDiagnostic"/> to prove or remap each current source origin.
 /// </summary>
 internal sealed record QueryReuseContract(
-	bool ImmutableValue = true,
 	Func<QuerySnapshot, QueryEntry, bool>? Validate = null,
-	Func<QuerySnapshot, QueryEntry, QueryEntry?>? Remap = null)
+	Func<QuerySnapshot, QueryEntry, QueryEntry?>? Remap = null,
+	Func<QuerySnapshot, QueryRequest, QueryDiagnostic, QueryDiagnostic?>? RemapDiagnostic = null)
 {
-	/// <summary>The audited default for families whose published result is value-only.</summary>
-	public static QueryReuseContract ImmutableValueOnly { get; } = new(ImmutableValue: true);
+	/// <summary>
+	/// Audited default for families whose complete published result is an immutable value.
+	/// The runtime still inspects the value and rejects any session-local handles or origins.
+	/// </summary>
+	public static QueryReuseContract ImmutableValueOnly { get; } = new();
 }
 
 internal sealed class QueryReuseRejectedException(string message) : InvalidOperationException(message)

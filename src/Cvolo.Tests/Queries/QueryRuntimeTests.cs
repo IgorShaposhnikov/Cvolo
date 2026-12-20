@@ -395,7 +395,8 @@ public sealed class QueryRuntimeTests
 			query.Report(diagnostic);
 			query.SetStatus(QueryResultStatus.SemanticError);
 			return false;
-		}, revisionIndependent: true, diagnosticsRevisionIndependent: true);
+		}, revisionIndependent: true, diagnosticsRevisionIndependent: true,
+			reuseContract: new QueryReuseContract(RemapDiagnostic: (_, _, diagnostic) => diagnostic));
 
 		var inputs = new QueryInputs().With(valid, false);
 		var first = new QuerySnapshot(inputs, observer: observer);

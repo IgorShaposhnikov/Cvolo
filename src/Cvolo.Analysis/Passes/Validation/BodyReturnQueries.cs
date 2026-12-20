@@ -15,9 +15,11 @@ internal static class BodyReturnQueries
 	private static readonly QueryDefinition<TerminalShape, bool> Returns = new("body.terminal-return",
 		(query, shape) => EvaluateShape(shape, branch => query.Require(Returns, branch)), revisionIndependent: true);
 	// The key and reported diagnostic are built from immutable values, so a complete
-	// error can be reused across revisions only when its exact origins also match.
+	// error can be reused across revisions only when its diagnostic origin is validated
+	// against the current declaration and remapped by this family contract.
+	private static readonly QueryReuseContract Contract = new(RemapDiagnostic: RemapDiagnostic);
 	private static readonly QueryDefinition<ReturnContract, bool> RequiredReturn = new("body.return-contract", EvaluateContract,
-		revisionIndependent: true, diagnosticsRevisionIndependent: true);
+		revisionIndependent: true, diagnosticsRevisionIndependent: true, reuseContract: Contract);
 
 	internal static bool EndsWithReturn(QuerySnapshot snapshot, SyntaxNode body)
 	{
@@ -68,14 +70,39 @@ internal static class BodyReturnQueries
 		if (query.Require(Returns, key.Shape))
 			return true;
 
-		var kind = key.IsMethod ? "Method" : "Function";
-		var id = key.IsMethod
-			? DiagnosticIds.MethodIsDeclaredToReturnButIsMissingAReturnStatement
-			: DiagnosticIds.FunctionIsDeclaredToReturnButIsMissingAReturnStatement;
-		query.Report(new QueryDiagnostic(key.FilePath, key.Span, id,
-			$"{kind} '{key.Name}' is declared to return '{key.ReturnType}' but is missing a return statement.", DiagnosticSeverity.Error));
+		query.Report(new QueryDiagnostic(key.FilePath, key.Span, DiagnosticId(key.IsMethod), Message(key), DiagnosticSeverity.Error));
 		query.SetStatus(QueryResultStatus.SemanticError);
 		return false;
+	}
+
+	/// <summary>
+	/// Reattaches the cached missing-return diagnostic to the current declaration origin
+	/// carried by the key. A changed diagnostic payload or foreign key rejects reuse.
+	/// </summary>
+	private static QueryDiagnostic? RemapDiagnostic(QuerySnapshot snapshot, QueryRequest request, QueryDiagnostic diagnostic)
+	{
+		if (request.Key is not ReturnContract key)
+			return null;
+
+		if (diagnostic.Severity != DiagnosticSeverity.Error
+			|| !string.Equals(diagnostic.Id, DiagnosticId(key.IsMethod), StringComparison.Ordinal)
+			|| !string.Equals(diagnostic.Message, Message(key), StringComparison.Ordinal))
+			return null;
+
+		return diagnostic with { FilePath = key.FilePath, Span = key.Span };
+	}
+
+	private static string DiagnosticId(bool isMethod)
+	{
+		return isMethod
+			? DiagnosticIds.MethodIsDeclaredToReturnButIsMissingAReturnStatement
+			: DiagnosticIds.FunctionIsDeclaredToReturnButIsMissingAReturnStatement;
+	}
+
+	private static string Message(ReturnContract key)
+	{
+		var kind = key.IsMethod ? "Method" : "Function";
+		return $"{kind} '{key.Name}' is declared to return '{key.ReturnType}' but is missing a return statement.";
 	}
 
 	private sealed record ReturnContract(TerminalShape Shape, string FilePath, TextSpan Span, string Name, string ReturnType, bool IsMethod);

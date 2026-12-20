@@ -231,6 +231,12 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 				try
 				{
 					validated = Validate(candidate, validationReads);
+					if (validated && prepared is not null && prepared.Request.Equals(request))
+					{
+						validated = QueryResultEquality.AreEqual(candidate.Value, candidate.Status, candidate.Diagnostics,
+							prepared.Value, prepared.Status, []);
+					}
+
 					if (validated)
 					{
 						CheckCancellation();

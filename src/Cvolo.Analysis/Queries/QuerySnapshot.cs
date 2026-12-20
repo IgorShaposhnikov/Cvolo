@@ -100,7 +100,8 @@ internal sealed record QueryDependency(object Key, object Stamp);
 /// <summary>
 /// Source diagnostics are immutable values, not mutable compilation contexts.
 /// Entries carrying diagnostics are eligible for ancestor reuse only when the
-/// family opts in with immutable, revision-independent source origins.
+/// family opts in with revision-independent origins and its contract proves or
+/// remaps every diagnostic origin for the current snapshot.
 /// </summary>
 internal sealed record QueryDiagnostic(string FilePath, TextSpan Span, string Id, string Message, DiagnosticSeverity Severity);
 
@@ -120,7 +121,7 @@ internal sealed record QueryResult<T>(T Value, QueryResultStatus Status, IReadOn
 /// </summary>
 internal sealed record PreparedQueryValue(QueryRequest Request, object? Value, QueryResultStatus Status, IReadOnlyList<QueryDependency> Reads);
 
-internal sealed record QueryEntry(object? Value, object Stamp, IReadOnlyList<QueryDependency> Dependencies, QueryResultStatus Status, IReadOnlyList<QueryDiagnostic> Diagnostics)
+internal sealed record QueryEntry(object? Value, object Stamp, IReadOnlyList<QueryDependency> Dependencies, QueryResultStatus Status, IReadOnlyList<QueryDiagnostic> Diagnostics, QueryResultEvidence? Evidence = null)
 {
 	internal QueryResult<T> AsResult<T>()
 	{
@@ -589,14 +590,19 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	}
 
 	/// <summary>
-	/// Applies an optional per-family reuse contract to an ancestor candidate before dependency
-	/// validation. A rejected or ambiguous contract remap is a reuse miss and recomputes safely.
+	/// Applies the enforced per-family reuse contract to an ancestor candidate before dependency
+	/// validation. The complete result must be an immutable value with matching full-value
+	/// evidence, and diagnostic origins must be remapped by the family. Any ambiguity or leakage
+	/// is a reuse miss and recomputes safely.
 	/// </summary>
 	internal QueryEntry? ApplyReuseContract(QueryRequest request, QueryEntry candidate)
 	{
 		var contract = request.ReuseContract;
-		if (contract is null)
-			return candidate;
+		if (contract is null || !HasVerifiedEvidence(candidate))
+		{
+			RecordValidationMiss();
+			return null;
+		}
 
 		try
 		{
@@ -606,25 +612,71 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 				return null;
 			}
 
+			var current = candidate;
 			if (contract.Remap is not null)
 			{
-				var remapped = contract.Remap(this, candidate);
+				var remapped = contract.Remap(this, current);
 				if (remapped is null)
 				{
 					RecordValidationMiss();
 					return null;
 				}
 
-				return remapped;
+				if (!QueryValueInspector.IsImmutableValueOnly(remapped.Value, out _))
+				{
+					RecordValidationMiss();
+					return null;
+				}
+
+				var evidence = remapped.Evidence is not null && remapped.Evidence.Matches(remapped.Value)
+					? remapped.Evidence
+					: QueryResultEvidence.Create(remapped.Value);
+				current = remapped with { Evidence = evidence };
 			}
 
-			return candidate;
+			if (current.Diagnostics.Count > 0)
+			{
+				if (!request.DiagnosticsRevisionIndependent || contract.RemapDiagnostic is null)
+				{
+					RecordValidationMiss();
+					return null;
+				}
+
+				var diagnostics = new List<QueryDiagnostic>(current.Diagnostics.Count);
+				foreach (var diagnostic in current.Diagnostics)
+				{
+					var remappedDiagnostic = contract.RemapDiagnostic(this, request, diagnostic);
+					if (remappedDiagnostic is null)
+					{
+						RecordValidationMiss();
+						return null;
+					}
+
+					diagnostics.Add(remappedDiagnostic);
+				}
+
+				current = current with { Diagnostics = Array.AsReadOnly(diagnostics.ToArray()) };
+			}
+
+			return current;
 		}
 		catch (QueryReuseRejectedException)
 		{
 			RecordValidationMiss();
 			return null;
 		}
+	}
+
+	/// <summary>
+	/// Proves that a candidate value is value-only and that its stored evidence matches the
+	/// complete current value rather than a colliding hash alone.
+	/// </summary>
+	private static bool HasVerifiedEvidence(QueryEntry entry)
+	{
+		if (!QueryValueInspector.IsImmutableValueOnly(entry.Value, out _))
+			return false;
+
+		return entry.Evidence is not null && entry.Evidence.Matches(entry.Value);
 	}
 
 	private void ObserveRuntime(string eventName, string outcome, long count, int entries, long bytes)
@@ -760,7 +812,8 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	internal QueryEntry Publish(QueryRequest request, object? value, object stamp, Dictionary<object, object> dependencies, QueryResultStatus status, IReadOnlyList<QueryDiagnostic> diagnostics, bool reused)
 	{
 		var reads = Array.AsReadOnly(dependencies.Select(read => new QueryDependency(read.Key, read.Value)).ToArray());
-		var entry = new QueryEntry(value, stamp, reads, status, Array.AsReadOnly(diagnostics.Distinct().ToArray()));
+		var evidence = request.Reusable ? QueryResultEvidence.Create(value) : null;
+		var entry = new QueryEntry(value, stamp, reads, status, Array.AsReadOnly(diagnostics.Distinct().ToArray()), evidence);
 		_entries.Add(request, entry);
 		foreach (var read in reads)
 		{

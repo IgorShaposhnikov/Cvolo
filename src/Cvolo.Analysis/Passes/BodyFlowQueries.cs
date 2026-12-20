@@ -13,13 +13,37 @@ namespace Cvolo.Analysis.Passes;
 /// does not claim that a mutable reference initializes its referent, and it
 /// does not retain callable symbols or expression nodes.
 /// </summary>
-internal sealed class CallFlowPlan(IReadOnlyList<bool> mutableReferences)
+internal sealed class CallFlowPlan : IEquatable<CallFlowPlan>
 {
-	private readonly IReadOnlyList<bool> _mutableReferences = Array.AsReadOnly(mutableReferences.ToArray());
+	private readonly IReadOnlyList<bool> _mutableReferences;
+
+	internal CallFlowPlan(IReadOnlyList<bool> mutableReferences)
+	{
+		_mutableReferences = Array.AsReadOnly(mutableReferences.ToArray());
+	}
 
 	internal bool IsMutableReference(int index)
 	{
 		return index >= 0 && index < _mutableReferences.Count && _mutableReferences[index];
+	}
+
+	public bool Equals(CallFlowPlan? other)
+	{
+		return other is not null && _mutableReferences.SequenceEqual(other._mutableReferences);
+	}
+
+	public override bool Equals(object? obj)
+	{
+		return obj is CallFlowPlan other && Equals(other);
+	}
+
+	public override int GetHashCode()
+	{
+		var hash = new HashCode();
+		foreach (var reference in _mutableReferences)
+			hash.Add(reference);
+
+		return hash.ToHashCode();
 	}
 }
 

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Layout;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Analysis.Queries;
 
@@ -101,7 +102,7 @@ public sealed class CompilationSession : IDisposable
 
 	public static CompilationSession Create(TargetContext target, IEnumerable<CompilationSourceInput> sources,
 		IEnumerable<CompilationPackageInput>? packages = null, CompilationSessionPolicy? policy = null,
-		CompilationSession? previous = null, IReadOnlyDictionary<string, object?>? additionalInputs = null)
+		CompilationSession? previous = null, IReadOnlyDictionary<string, object?>? additionalInputs = null, ICompilerObserver? observer = null)
 	{
 		ArgumentNullException.ThrowIfNull(target);
 		ArgumentNullException.ThrowIfNull(sources);
@@ -111,7 +112,7 @@ public sealed class CompilationSession : IDisposable
 		var effectivePolicy = policy ?? new CompilationSessionPolicy(false, false, [], []);
 		var previousInputs = previous?._snapshot.Inputs;
 		var inputs = CompilationInputDomain.Capture(target, sourceList, packageList, effectivePolicy, previousInputs, additionalInputs: additionalInputs);
-		var snapshot = CompilationInputDomain.CreateSnapshot(inputs, previous?._snapshot);
+		var snapshot = CompilationInputDomain.CreateSnapshot(inputs, previous?._snapshot, observer);
 		return new CompilationSession(snapshot, target, sourceList.Count, packageList.Count);
 	}
 

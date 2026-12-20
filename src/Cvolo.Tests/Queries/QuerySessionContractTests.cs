@@ -291,7 +291,13 @@ public sealed partial class QuerySessionContractTests
 					continue;
 
 				families++;
-				Assert.NotNull(fieldType.GetProperty("ReuseContract")!.GetValue(definition));
+				var contract = fieldType.GetProperty("ReuseContract")!.GetValue(definition);
+				Assert.NotNull(contract);
+				var diagnosticsRevisionIndependent = (bool)fieldType.GetProperty("DiagnosticsRevisionIndependent")!.GetValue(definition)!;
+				if (diagnosticsRevisionIndependent)
+				{
+					Assert.NotNull(contract.GetType().GetProperty("RemapDiagnostic")!.GetValue(contract));
+				}
 			}
 		}
 

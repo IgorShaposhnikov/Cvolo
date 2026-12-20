@@ -9,6 +9,7 @@ using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Compiler.Tooling;
 using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Observability.Abstractions;
 using Cvolo.Projects;
 
 namespace Cvolo.Tests.Tooling;
@@ -427,6 +428,91 @@ public sealed class SnapshotTests
 		Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(original.GetAnalysis().BinderContext!.GetEffectiveCallArguments(oldCall))).Value);
 		Assert.Same(oldHir, oldContext.GetHirCall(ReadCall(original, 5)));
 		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// A real tooling consumer observes both the reused semantic result and the
+	/// runtime's reuse/computation events after an unchanged and an edited revision.
+	/// </summary>
+	[Fact]
+	public void SemanticQueryReuseEmitsResultAndObservabilityEvent()
+	{
+		const string main = "int main() { return Read(); }";
+		const string library = "int Read(int value = 5) { return value; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var observer = new SemanticQueryEventObserver();
+		var project = CvoloWorkspace.Create(observer).OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var libraryId = project.GetDocumentId("Lib.cvl");
+
+		ulong ReadDefault(ProjectSnapshot snapshot)
+		{
+			Assert.Empty(snapshot.GetDocument(libraryId).GetDiagnostics());
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var entry = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "Read");
+			return Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(entry.Key))).Value;
+		}
+
+		Assert.Equal(5UL, ReadDefault(original));
+		var callDefaultReuses = observer.Count("call.defaults", "reuse");
+		var bindingReuses = observer.Count("body.bind.scalar", "reuse");
+		var callDefaultComputations = observer.Count("call.defaults", "computed");
+
+		var unchanged = original.WithDocument(libraryId, SourceText.From(library));
+		Assert.Equal(5UL, ReadDefault(unchanged));
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("call.defaults").Reuses > 0);
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("body.bind.scalar").Reuses > 0);
+		Assert.True(observer.Count("call.defaults", "reuse") > callDefaultReuses);
+		Assert.True(observer.Count("body.bind.scalar", "reuse") > bindingReuses);
+
+		var edited = original.WithDocument(libraryId, SourceText.From(library.Replace("= 5", "= 7", StringComparison.Ordinal)));
+		Assert.Equal(7UL, ReadDefault(edited));
+		Assert.True(edited.SemanticQueries.GetFamilyStatistics("call.defaults").Computations > 0);
+		Assert.True(edited.SemanticQueries.GetFamilyStatistics("body.bind.scalar").Computations > 0);
+		Assert.True(observer.Count("call.defaults", "computed") > callDefaultComputations);
+		GC.KeepAlive(original);
+	}
+
+	private sealed class SemanticQueryEventObserver : ICompilerObserver
+	{
+		private readonly List<(string Family, string Outcome)> _completed = [];
+
+		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
+		{
+			return true;
+		}
+
+		public IOperationScope BeginOperation(in OperationStart start)
+		{
+			return NoopCompilerObserver.Instance.BeginOperation(start);
+		}
+
+		public void Emit(in CompilerEvent value)
+		{
+			if (value.Event != "semantic.query.completed")
+				return;
+
+			var family = value.Attributes?.FirstOrDefault(pair => pair.Key == "family").Value;
+			if (family is null)
+				return;
+
+			lock (_completed)
+			{
+				_completed.Add((family, value.Outcome ?? string.Empty));
+			}
+		}
+
+		public void EmitLifecycle(in CompilerEvent value)
+		{
+		}
+
+		public int Count(string family, string outcome)
+		{
+			lock (_completed)
+			{
+				return _completed.Count(item => item.Family == family && item.Outcome == outcome);
+			}
+		}
 	}
 
 	/// <summary>
