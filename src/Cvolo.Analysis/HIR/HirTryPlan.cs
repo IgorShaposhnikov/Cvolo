@@ -80,7 +80,7 @@ internal sealed record HirCatchPattern(HirOrigin Origin, TypeIdentity? Error, in
 /// Immutable source-order semantic plan for a validated try statement. It
 /// retains only actual selected checked error alternatives. The unmatched
 /// value continuation exits the try rather than propagating an exception.
-/// This plan is not yet an executable or complete body HIR.
+/// The bound body consumes this plan as immutable HirTry/HirTryStep operations.
 /// </summary>
 internal sealed record HirTryPlan(HirOrigin Origin, ImmutableArray<HirResultStep> Steps, ImmutableArray<HirCatchPattern> Catches,
 	ImmutableArray<TypeIdentity> ErrorAlternatives, bool HasFinally);

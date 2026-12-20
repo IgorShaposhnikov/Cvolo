@@ -219,6 +219,69 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	}
 
 	/// <summary>
+	/// Deterministic developer-facing spelling for bound HIR/MIR inspection. It exposes no
+	/// process hash or arena address; declarations without a package key retain their
+	/// snapshot-local ordinal so repeated inspection of one snapshot stays stable.
+	/// </summary>
+	internal string ToDebugString()
+	{
+		var builder = new StringBuilder();
+		AppendDebugString(builder);
+		return builder.ToString();
+	}
+
+	private void AppendDebugString(StringBuilder builder)
+	{
+		switch (_kind)
+		{
+			case Kind.Primitive:
+				builder.Append("primitive(").Append(Primitive).Append(')');
+				break;
+			case Kind.Declaration:
+				if (DeclarationKey is { } declaration)
+					builder.Append("declaration(").Append(declaration.Module.PackageId).Append('@')
+						.Append(declaration.Module.Version).Append(':').Append(declaration.Kind)
+						.Append(':').Append(declaration.QualifiedName).Append(')');
+				else
+					builder.Append("declaration(#").Append(_value).Append(')');
+				break;
+			case Kind.Parameter:
+				builder.Append("parameter(").Append(_components[0].ToDebugString()).Append(',').Append(_value).Append(')');
+				break;
+			case Kind.Constructed:
+				builder.Append("constructed(");
+				for (var index = 0; index < _components.Length; index++)
+				{
+					if (index != 0) builder.Append(',');
+					_components[index].AppendDebugString(builder);
+				}
+				builder.Append(')');
+				break;
+			case Kind.Reference:
+				builder.Append(_value == 0 ? "ref(" : "refvar(").Append(_components[0].ToDebugString()).Append(')');
+				break;
+			case Kind.RawPointer:
+				builder.Append("rawptr(").Append(_components[0].ToDebugString()).Append(')');
+				break;
+			case Kind.Array:
+				builder.Append("array(").Append(_components[0].ToDebugString()).Append(',').Append(_value).Append(')');
+				break;
+			case Kind.Slice:
+				builder.Append("slice(").Append(_components[0].ToDebugString()).Append(')');
+				break;
+			case Kind.Evidence:
+				builder.Append("evidence(");
+				for (var index = 0; index < _components.Length; index++)
+				{
+					if (index != 0) builder.Append(',');
+					_components[index].AppendDebugString(builder);
+				}
+				builder.Append(')');
+				break;
+		}
+	}
+
+	/// <summary>
 	/// Encodes a type in the versioned external key domain. A local/generated declaration with
 	/// no stable producer identity cannot be exported. Length-prefixed strings avoid delimiter
 	/// collisions; all numbers use invariant formatting, never a process hash or allocation ID.

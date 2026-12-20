@@ -1,9 +1,7 @@
-using System.Threading;
 using Cvolo.Analysis.Queries;
 using Cvolo.Compiler.Tooling.Completion;
 using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Core.AST.Base;
-using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
 using Cvolo.Projects;
 
@@ -313,6 +311,20 @@ public sealed class ProjectSnapshot
 	/// facts for declarations with resolved interop metadata. The whole document is answered from one
 	/// batched snapshot pass.
 	/// </summary>
+	/// <summary>
+	/// Returns deterministic developer HIR inspection dumps for the source
+	/// declarations in <paramref name="document"/>. Concrete, recovery,
+	/// dependent and missing publications remain explicitly distinguished.
+	/// This managed inspection surface does not reference or require LLVM.
+	/// </summary>
+	public IReadOnlyList<ToolingHirDump> GetHirDump(DocumentId document)
+	{
+		if (!_documents.ContainsKey(document))
+			throw new KeyNotFoundException($"Document {document} not found in this snapshot.");
+
+		return HirDumpService.GetHirDump(this, document);
+	}
+
 	public IReadOnlyList<ToolingCodeLensInfo> GetCodeLenses(DocumentId document, ToolingCodeLensOptions? options = null)
 	{
 		if (!_documents.ContainsKey(document))

@@ -1,0 +1,210 @@
+using System.Collections;
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.Diagnostics;
+
+namespace Cvolo.Analysis.HIR;
+
+/// <summary>
+/// Deterministic managed inspection dump of published HIR products. It reads
+/// only the frozen body snapshot and never invokes a backend, resolver or
+/// mutable symbol table. The text is developer diagnostics, not a public
+/// machine schema or a substitute for structural verification.
+/// </summary>
+internal static class HirDump
+{
+	internal static string Write(HirBodyResult result)
+	{
+		var builder = new StringBuilder();
+		switch (result)
+		{
+			case HirConcreteBody concrete:
+				WriteBody(builder, concrete.Body);
+				break;
+			case HirUnavailableBody unavailable:
+				builder.Append("HIR unavailable kind=").Append(unavailable.Kind)
+					.Append(" origin=").Append(FormatOrigin(unavailable.Origin)).AppendLine();
+				foreach (var diagnostic in unavailable.Diagnostics)
+				{
+					builder.Append("  diagnostic ").Append(diagnostic.Id).Append(' ')
+						.Append(FormatOrigin(diagnostic.Origin)).Append(' ')
+						.Append(JsonSerializer.Serialize(diagnostic.Message)).AppendLine();
+				}
+
+				break;
+			default:
+				builder.Append("HIR missing").AppendLine();
+				break;
+		}
+
+		return builder.ToString();
+	}
+
+	private static void WriteBody(StringBuilder builder, HirBody body)
+	{
+		builder.Append("HIR body ").Append(JsonSerializer.Serialize(body.Signature.DisplayName))
+			.Append(" callable=").Append(body.Signature.Callable.ToDebugString()).AppendLine();
+		WriteLabeled(builder, "  signature", body.Signature);
+		WriteLabeled(builder, "  native-export", body.NativeExport);
+		WriteLabeled(builder, "  receiver", body.Receiver);
+		WriteLabeled(builder, "  lambda-origin", body.LambdaOrigin);
+		WriteLabeled(builder, "  capture-slots", body.CaptureSlots);
+		WriteLabeled(builder, "  forwarding-thunk", body.ForwardingThunk);
+		builder.Append("  allows-unsafe=").Append(body.AllowsUnsafe)
+			.Append(" native-integer-bits=").Append(body.NativeIntegerBits).AppendLine();
+		WriteLabeled(builder, "  constructor-owner", body.ConstructorOwner);
+		WriteLabeled(builder, "  destructor-owner", body.DestructorOwner);
+		WriteLabeled(builder, "  delegation", body.Delegation);
+		WriteLabeled(builder, "  specialization", body.Specialization);
+
+		builder.Append("  locals [").Append(body.Locals.Length).AppendLine("]");
+		for (var index = 0; index < body.Locals.Length; index++)
+		{
+			builder.Append("    ");
+			WriteValue(builder, body.Locals[index], []);
+			builder.AppendLine();
+		}
+
+		builder.Append("  storage-shapes [").Append(body.StorageShapes.Count).AppendLine("]");
+		foreach (var pair in body.StorageShapes.OrderBy(pair => pair.Key.ToDebugString(), StringComparer.Ordinal))
+		{
+			builder.Append("    ").Append(pair.Key.ToDebugString()).Append(" = ");
+			WriteValue(builder, pair.Value, []);
+			builder.AppendLine();
+		}
+
+		builder.Append("  globals [").Append(body.GlobalStorage.Count).AppendLine("]");
+		foreach (var pair in body.GlobalStorage.OrderBy(pair => pair.Key.ToDebugString(), StringComparer.Ordinal))
+		{
+			builder.Append("    ").Append(pair.Key.ToDebugString()).Append(" = ");
+			WriteValue(builder, pair.Value, []);
+			builder.AppendLine();
+		}
+
+		WriteLabeled(builder, "  root", body.Root);
+		builder.Append("  operations [").Append(body.Operations.Length).AppendLine("]");
+		for (var index = 0; index < body.Operations.Length; index++)
+		{
+			builder.Append("    ");
+			WriteValue(builder, body.Operations[index], []);
+			builder.AppendLine();
+		}
+	}
+
+	private static void WriteLabeled(StringBuilder builder, string label, object? value)
+	{
+		if (value is null)
+			return;
+
+		builder.Append(label).Append(' ');
+		WriteValue(builder, value, []);
+		builder.AppendLine();
+	}
+
+	private static void WriteValue(StringBuilder builder, object? value, HashSet<object> active)
+	{
+		switch (value)
+		{
+			case null:
+				builder.Append("null");
+				return;
+			case TypeIdentity identity:
+				builder.Append(identity.ToDebugString());
+				return;
+			case HirOrigin origin:
+				builder.Append(FormatOrigin(origin));
+				return;
+			case HirBodyRevision:
+				builder.Append("rev");
+				return;
+			case HirOperationId operationId:
+				builder.Append('#').Append(operationId.Ordinal);
+				return;
+			case HirLocalId localId:
+				builder.Append('L').Append(localId.Ordinal);
+				return;
+			case HirRegionId regionId:
+				builder.Append('R').Append(regionId.Ordinal);
+				return;
+			case TextSpan span:
+				builder.Append(span.Start).Append('+').Append(span.Length);
+				return;
+			case string text:
+				builder.Append(JsonSerializer.Serialize(text));
+				return;
+			case char character:
+				builder.Append(JsonSerializer.Serialize(character.ToString()));
+				return;
+			case bool boolean:
+				builder.Append(boolean ? "true" : "false");
+				return;
+			case Enum enumeration:
+				builder.Append(enumeration.GetType().Name).Append('.').Append(enumeration);
+				return;
+			case IFormattable formattable when value.GetType().IsPrimitive || value is decimal:
+				builder.Append(formattable.ToString(null, CultureInfo.InvariantCulture));
+				return;
+			case ITuple tuple:
+				builder.Append('(');
+				for (var index = 0; index < tuple.Length; index++)
+				{
+					if (index != 0) builder.Append(',');
+					WriteValue(builder, tuple[index], active);
+				}
+
+				builder.Append(')');
+				return;
+			case IEnumerable sequence:
+				builder.Append('[');
+				var first = true;
+				foreach (var item in sequence)
+				{
+					if (!first) builder.Append(',');
+					first = false;
+					WriteValue(builder, item, active);
+				}
+
+				builder.Append(']');
+				return;
+		}
+
+		var type = value.GetType();
+		if (!active.Add(value))
+		{
+			builder.Append("<cycle>");
+			return;
+		}
+
+		try
+		{
+			builder.Append(type.Name).Append('{');
+			var properties = type.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+				.Where(property => property.GetIndexParameters().Length == 0 && property.Name != "EqualityContract"
+					&& property.GetMethod is not null)
+				.OrderBy(property => property.Name, StringComparer.Ordinal).ToArray();
+			for (var index = 0; index < properties.Length; index++)
+			{
+				if (index != 0) builder.Append(';');
+				builder.Append(properties[index].Name).Append('=');
+				WriteValue(builder, properties[index].GetValue(value), active);
+			}
+
+			builder.Append('}');
+		}
+		finally
+		{
+			active.Remove(value);
+		}
+	}
+
+	private static string FormatOrigin(HirOrigin origin)
+	{
+		var span = origin.Span;
+		return $"origin({JsonSerializer.Serialize(origin.FilePath)}:{span.Start}+{span.Length}"
+			+ (origin.DefaultParameter is { } parameter ? $",default={parameter}" : string.Empty) + ")";
+	}
+}
