@@ -1,0 +1,59 @@
+/// <summary>
+/// Verifies that the Base SDK Option IsSome predicate reports the active variant independently
+/// of payload truthiness and agrees with pattern matching for empty and explicit values.
+/// </summary>
+/// <remarks>
+/// Test: CoreTypesTests.BaseCoreType_RuntimeContract.
+/// Fixture Role: Option variant-predicate runtime contract.
+/// Compiler Target: Base/Option and active-variant predicate lowering.
+/// Execution Mode: --freestanding; no System module is available.
+/// </remarks>
+int main()
+{
+    Option<int> empty = default(Option<int>);
+    if (empty.IsSome())
+    {
+        return 1;
+    }
+
+    if (!(empty is None))
+    {
+        return 2;
+    }
+
+    Option<int> zero = Option<int>(0);
+    if (!zero.IsSome())
+    {
+        return 3;
+    }
+
+    if (!(zero is Some zeroPayload))
+    {
+        return 4;
+    }
+
+    if (zeroPayload != 0)
+    {
+        return 5;
+    }
+
+    Option<bool> falsePayload = Option<bool>(false);
+    if (!falsePayload.IsSome())
+    {
+        return 6;
+    }
+
+    Option<int> explicitNone = Option<int> { None: void };
+    if (explicitNone.IsSome())
+    {
+        return 7;
+    }
+
+    Option<int> explicitSome = Option<int> { Some: 0 };
+    if (!explicitSome.IsSome())
+    {
+        return 8;
+    }
+
+    return 0;
+}

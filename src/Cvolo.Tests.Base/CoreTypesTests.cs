@@ -12,6 +12,7 @@ public sealed class CoreTypesTests : CompilerTestBase
 	[Theory]
 	[InlineData("Option/Constructor.cvl", "Constructor")]
 	[InlineData("Option/NoneSwitch.cvl", "NoneSwitch")]
+	[InlineData("Option/Predicates.cvl", "Predicates")]
 	[InlineData("Result/OkAndErr.cvl", "OkAndErr")]
 	[InlineData("Type/TypeIdentity.cvl", "TypeIdentity")]
 	public void BaseCoreType_RuntimeContract(string fixture, string binaryName)

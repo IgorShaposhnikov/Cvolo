@@ -3,7 +3,7 @@ using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
 
-public sealed class OptionalsTests : CompilerTestBase
+public sealed partial class OptionalsTests : CompilerTestBase
 {
 	[Theory]
 	[InlineData("OptionalBasic", "42\n99\n10,20")]
@@ -74,14 +74,19 @@ public sealed class OptionalsTests : CompilerTestBase
 		// 'ref Node?' lowers to a flat 8-byte pointer slot (NPO): no tag, no struct wrapper.
 		Assert.Contains("%next = alloca ptr, align 8", stdout);
 
+		// Scope the count to main: the SDK's Option<ref Node> helper functions also emit
+		// null comparisons for their own active-variant checks.
+		var mainIr = MainFunctionRegex.Match(stdout);
+		Assert.True(mainIr.Success);
+		Assert.Contains("%next = alloca ptr, align 8", mainIr.Value);
+
 		// The is-pattern check is exactly one null comparison on the flat pointer.
-		Assert.Equal(1, Regex.Matches(stdout, "icmp ne ptr").Count);
+		Assert.Single(NullPointerComparisonRegex.Matches(mainIr.Value));
 		Assert.DoesNotContain("union_tag_ptr", stdout);
 		Assert.DoesNotContain("union_payload_ptr", stdout);
 	}
 
-	private const string TargetTypedNoneOutput =
-		"a is None: 1\nc is None: 1\nb is None: 0\nb payload: 123\nnpo is None: 1\ne none";
+	private const string TargetTypedNoneOutput = "a is None: 1\nc is None: 1\nb is None: 0\nb payload: 123\nnpo is None: 1\ne none";
 
 	/// <summary>
 	/// <c>Option.None</c> carries no payload type of its own, so the expected type at the use site
@@ -143,4 +148,10 @@ public sealed class OptionalsTests : CompilerTestBase
 		Assert.Equal(1, exitCode);
 		Assert.Contains("'Option.None' requires a target Option<T> type", stderr);
 	}
+
+	[GeneratedRegex(@"define i32 @main\(\) \{.*?\n\}", RegexOptions.Singleline)]
+	private static partial Regex MainFunctionRegex { get; }
+
+	[GeneratedRegex("icmp ne ptr")]
+	private static partial Regex NullPointerComparisonRegex { get; }
 }
