@@ -8,7 +8,6 @@ using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Directives;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
-using Cvolo.Core.Layout;
 
 namespace Cvolo.Packaging;
 
@@ -237,6 +236,32 @@ public sealed class PackageApiMetadata
 		}
 
 		return matches[0].Resolve(Units, targetDisplay, pointerBytes);
+	}
+
+	public IReadOnlyDictionary<string, UnionLayoutPlan> ResolveUnionLayouts(string targetDisplay, int pointerBytes)
+	{
+		var matches = TargetLayouts
+			.Where(entry => string.Equals(entry.Target, targetDisplay, StringComparison.Ordinal)
+				&& entry.PointerBytes == pointerBytes)
+			.ToArray();
+
+		if (matches.Length == 0)
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.LayoutTargetMismatch,
+				$"Package has no layout metadata for target '{targetDisplay}' with {pointerBytes}-byte pointers.",
+				"Rebuild the package for the consumer target.");
+		}
+
+		if (matches.Length > 1)
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.LayoutMetadataInvalid,
+				$"Package has duplicate layout metadata for target '{targetDisplay}'.",
+				"Rebuild the package with the current compiler.");
+		}
+
+		return matches[0].ResolveUnionLayouts(Units, targetDisplay, pointerBytes);
 	}
 
 	/// <summary>

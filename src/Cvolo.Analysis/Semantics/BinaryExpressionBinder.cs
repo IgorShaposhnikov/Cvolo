@@ -328,8 +328,10 @@ internal static class BinaryExpressionBinder
 		{
 			// Concrete binding uses the actual target width, while the
 			// context-free probe cannot materialize native constant values.
-			var leftWidth = target?.GetIntegerBitWidth(left) ?? TypeSymbol.IntegerBitWidth(left);
-			var rightWidth = target?.GetIntegerBitWidth(right) ?? TypeSymbol.IntegerBitWidth(right);
+			int Width(TypeSymbol type) => target is not null ? target.GetIntegerBitWidth(type)
+				: type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt) ? 0 : TypeSymbol.IntegerBitWidth(type);
+			var leftWidth = Width(left);
+			var rightWidth = Width(right);
 			operationType = rightWidth > leftWidth ? right : left;
 		}
 

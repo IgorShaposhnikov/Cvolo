@@ -1,5 +1,4 @@
 using Cvolo.Analysis;
-using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -8,8 +7,6 @@ using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Observability;
 using Cvolo.Observability.Abstractions;
-using Cvolo.Packaging;
-using Cvolo.Projects;
 
 namespace Cvolo.Compiler.Tooling.Internal;
 
@@ -180,16 +177,23 @@ internal static class BinderAdapter
 							binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(package.PackageId ?? throw new InvalidOperationException("Resolved package ID is missing."), package.Version ?? throw new InvalidOperationException("Resolved package version is missing.")));
 						}
 					}
+					if (external.UnionLayouts is { Count: > 0 } unions)
+					{
+						foreach (var (_, plan) in unions)
+						{
+							binder.Context.LayoutService.RegisterImportedUnionPlan(plan, new PackageModuleKey(package.PackageId ?? throw new InvalidOperationException("Resolved package ID is missing."), package.Version ?? throw new InvalidOperationException("Resolved package version is missing.")));
+						}
+					}
 				}
 				else
 					binder.Context.PackageTemplateUnits.Add(external.Unit);
 
 				if (package.PackageId is { } externalPackageId && external.Unit.Context is { } externalContext)
-					{
-						binder.Context.RegisterPackageUnit(externalContext, externalPackageId, package.Version ?? throw new InvalidOperationException("Resolved package version is missing."), package.ArtifactFingerprint, requiresProducerLayout: package.IsApi && external.StructLayouts is { Count: > 0 });
-						if (external.AbiContracts is not null)
-							binder.Context.RegisterImportedAbiContracts(externalContext, external.AbiContracts);
-					}
+				{
+					binder.Context.RegisterPackageUnit(externalContext, externalPackageId, package.Version ?? throw new InvalidOperationException("Resolved package version is missing."), package.ArtifactFingerprint, requiresProducerLayout: package.IsApi && (external.StructLayouts is { Count: > 0 } || external.UnionLayouts is { Count: > 0 }));
+					if (external.AbiContracts is not null)
+						binder.Context.RegisterImportedAbiContracts(externalContext, external.AbiContracts);
+				}
 			}
 
 			binder.Context.BaseSourcePaths.UnionWith(snapshot.BaseSourceFiles.Select(Path.GetFullPath));
@@ -235,8 +239,7 @@ internal static class BinderAdapter
 			if (binderContext is not null)
 			{
 				binderDiagnostics = binder.Diagnostics;
-				if (pass == 0 && AmbiguousDeclarationRecovery.TryRecover(
-					snapshot, binderContext, unitsByDocument) is { } repaired)
+				if (pass == 0 && AmbiguousDeclarationRecovery.TryRecover(snapshot, binderContext, unitsByDocument) is { } repaired)
 				{
 					(units, unitsByDocument, parseDiagnostics) = repaired;
 					snapshot.RestartSemanticQueriesForRecovery();
@@ -275,6 +278,7 @@ internal static class BinderAdapter
 				{
 					if (unit is null)
 						continue;
+
 					foreach (var node in Descendants(unit))
 					{
 						if (node is BinaryExpressionSyntax
@@ -338,10 +342,15 @@ internal static class BinderAdapter
 	{
 		if (node is null)
 			yield break;
-		yield return node;
-		foreach (var child in node.GetChildren())
-			foreach (var descendant in Descendants(child))
-				yield return descendant;
-	}
 
+		yield return node;
+
+		foreach (var child in node.GetChildren())
+		{
+			foreach (var descendant in Descendants(child))
+			{
+				yield return descendant;
+			}
+		}
+	}
 }

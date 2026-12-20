@@ -229,6 +229,8 @@ public static class NumericConversionSemantics
 	/// </summary>
 	private static BigInteger TruncateIntegerToType(BigInteger value, TypeSymbol type, BindingContext? context)
 	{
+		if (context is null && (type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt)))
+			throw new InvalidOperationException("Native integer conversion requires a target context.");
 		var width = context is null ? TypeSymbol.IntegerBitWidth(type) : context.Target.GetIntegerBitWidth(type);
 
 		return IntegerConstantOperations.Normalize(value, width, TypeSymbol.IsSignedIntegerType(type));

@@ -205,18 +205,27 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 					foreach (var (typeName, cert) in certificates)
 						binder.Context.ImportedDefaultCertificates[typeName] = new ImportedDefaultCertificate(cert.State, cert.Reason, cert.Fingerprint);
 				}
+
 				if (external.StructLayouts is { Count: > 0 } layouts)
 				{
 					foreach (var (_, plan) in layouts)
 						binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(external.PackageId ?? throw new InvalidOperationException("Resolved package ID is missing."), external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing.")));
 				}
+
+				if (external.UnionLayouts is { Count: > 0 } unions)
+				{
+					foreach (var (_, plan) in unions)
+						binder.Context.LayoutService.RegisterImportedUnionPlan(plan, new PackageModuleKey(external.PackageId ?? throw new InvalidOperationException("Resolved package ID is missing."), external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing.")));
+				}
 			}
 			else
+			{
 				binder.Context.PackageTemplateUnits.Add(external.Unit);
+			}
 
 			if (external.PackageId is { } externalPackageId && external.Unit.Context is { } externalContext)
 			{
-				binder.Context.RegisterPackageUnit(externalContext, externalPackageId, external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing."), external.ArtifactFingerprint, requiresProducerLayout: external.Kind == ExternalSemanticUnitKind.ExternalPackageApi && external.StructLayouts is { Count: > 0 });
+				binder.Context.RegisterPackageUnit(externalContext, externalPackageId, external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing."), external.ArtifactFingerprint, requiresProducerLayout: external.Kind == ExternalSemanticUnitKind.ExternalPackageApi && (external.StructLayouts is { Count: > 0 } || external.UnionLayouts is { Count: > 0 }));
 				if (external.AbiContracts is not null)
 					binder.Context.RegisterImportedAbiContracts(externalContext, external.AbiContracts);
 			}

@@ -1,0 +1,52 @@
+using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
+
+namespace Cvolo.Tests;
+
+/// <summary>
+/// INC 11.1 closure checks for target-aware native integer width, status-aware
+/// recursive type predicates, and sealed binding target facts.
+/// </summary>
+public sealed class TargetAndTypeFactContractTests
+{
+	[Fact]
+	public void NativeIntegerWidthRequiresTheSelectedTarget()
+	{
+		Assert.Throws<InvalidOperationException>(() => TypeSymbol.IntegerBitWidth(TypeSymbol.NInt));
+		Assert.Throws<InvalidOperationException>(() => TypeSymbol.IntegerBitWidth(TypeSymbol.NUInt));
+
+		var target32 = TargetContext.Create("i686-pc-windows-msvc", 4);
+		Assert.Equal(32, target32.GetIntegerBitWidth(TypeSymbol.NInt));
+		Assert.Equal(32, target32.GetIntegerBitWidth(TypeSymbol.NUInt));
+
+		var target64 = TargetContext.Create("x86_64-pc-windows-msvc", 8);
+		Assert.Equal(64, target64.GetIntegerBitWidth(TypeSymbol.NInt));
+		Assert.Equal(64, target64.GetIntegerBitWidth(TypeSymbol.NUInt));
+	}
+
+	[Fact]
+	public void TypePredicatesKeepDependentOutcomesSeparateFromFalse()
+	{
+		var dependent = new TypeParameterSymbol("T");
+		Assert.Equal(TypeFactStatus.Dependent, DelegateTypeHelpers.IsProvenanceIndependentReturnStatus(dependent));
+		Assert.Equal(TypeFactStatus.Dependent, DelegateTypeHelpers.ContainsMutableBorrowCapabilityStatus(dependent));
+		Assert.Equal(TypeFactStatus.Dependent, DelegateTypeHelpers.ContainsSafeDelegateStatus(dependent));
+		Assert.Equal(TypeFactStatus.Dependent, DelegateTypeHelpers.MayExposeSafeDelegateStatus(dependent));
+		Assert.Equal(TypeFactStatus.Dependent, DelegateTypeHelpers.IsDelegateEscapingStoreDestinationStatus(dependent));
+
+		Assert.Equal(TypeFactStatus.False, DelegateTypeHelpers.ContainsSafeDelegateStatus(TypeSymbol.Int));
+		Assert.Equal(TypeFactStatus.False, DelegateTypeHelpers.MayExposeSafeDelegateStatus(TypeSymbol.Int));
+		Assert.Equal(TypeFactStatus.False, DelegateTypeHelpers.ContainsMutableBorrowCapabilityStatus(TypeSymbol.Int));
+	}
+
+	[Fact]
+	public void BindingTargetFactsCannotMutateAfterPublication()
+	{
+		var context = new Binder().Context;
+		_ = context.Target;
+		Assert.Throws<InvalidOperationException>(() => context.NativePointerBytes = 4);
+		Assert.Throws<InvalidOperationException>(() => context.ConfigureTarget(TargetContext.Create("i686-pc-windows-msvc", 4)));
+	}
+}

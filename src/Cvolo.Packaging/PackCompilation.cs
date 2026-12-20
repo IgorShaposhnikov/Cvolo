@@ -7,7 +7,6 @@ using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
-using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
 using Cvolo.Syntax;
@@ -31,7 +30,8 @@ public sealed class PackCompileResult : IDisposable
 		int? layoutPointerBytes = null,
 		IReadOnlyDictionary<string, string>? abiContracts = null,
 		IReadOnlyDictionary<string, string>? deferredSdkContracts = null,
-		IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null)
+		IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null,
+		IReadOnlyDictionary<string, UnionLayoutPlan>? unionLayouts = null)
 	{
 		LlIr = llIr;
 		LlFilePath = llFilePath;
@@ -40,6 +40,7 @@ public sealed class PackCompileResult : IDisposable
 		WorkingDirectory = workingDirectory;
 		DefaultabilityCertificates = defaultabilityCertificates ?? new Dictionary<string, PackageApiDefaultability>(StringComparer.Ordinal);
 		StructLayouts = structLayouts ?? new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
+		UnionLayouts = unionLayouts ?? new Dictionary<string, UnionLayoutPlan>(StringComparer.Ordinal);
 		CallableDefaults = callableDefaults ?? new Dictionary<string, BoundDefaultArgument>(StringComparer.Ordinal);
 		LayoutTarget = layoutTarget ?? "host";
 		LayoutPointerBytes = layoutPointerBytes ?? IntPtr.Size;
@@ -73,6 +74,9 @@ public sealed class PackCompileResult : IDisposable
 	/// deriving a second layout from rehydrated declarations.
 	/// </summary>
 	public IReadOnlyDictionary<string, StructLayoutPlan> StructLayouts { get; }
+
+	/// <summary>Producer-side authoritative union layouts, keyed by namespace-qualified type name.</summary>
+	public IReadOnlyDictionary<string, UnionLayoutPlan> UnionLayouts { get; }
 
 	/// <summary>
 	/// Canonical bound default arguments for public callables, keyed by declaration identity so
@@ -296,6 +300,11 @@ internal static class PackCompilation
 				{
 					binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(artifact.PackageId, artifact.Version));
 				}
+				if (artifact.UnionLayouts is { } importedUnions)
+				{
+					foreach (var (typeName, plan) in importedUnions)
+						binder.Context.LayoutService.RegisterImportedUnionPlan(plan, new PackageModuleKey(artifact.PackageId, artifact.Version));
+				}
 
 				foreach (var packageUnit in artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates: artifact.TemplateUnits.Count > 0))
 				{
@@ -304,7 +313,7 @@ internal static class PackCompilation
 					binder.Context.ExternalPackageUnits.Add(packageUnit);
 					if (artifact.PackageId is { } referencePackageId && packageUnit.Context is { } apiContext)
 					{
-						binder.Context.RegisterPackageUnit(apiContext, referencePackageId, artifact.Version, artifact.ArtifactFingerprint, requiresProducerLayout: artifact.StructLayouts.Count > 0);
+						binder.Context.RegisterPackageUnit(apiContext, referencePackageId, artifact.Version, artifact.ArtifactFingerprint, requiresProducerLayout: artifact.StructLayouts.Count > 0 || artifact.UnionLayouts is { Count: > 0 });
 						if (artifact.ApiMetadata.GetAbiContracts(binder.Context.NativeTargetDisplay, binder.Context.NativePointerBytes) is { } contracts)
 							binder.Context.RegisterImportedAbiContracts(apiContext, contracts);
 					}
@@ -440,6 +449,7 @@ internal static class PackCompilation
 			? ComputeDefaultabilityCertificates(binder.Context, packagedProjectUnits) : publication.DefaultabilityCertificates;
 		IReadOnlyDictionary<string, StructLayoutPlan> structLayouts = publication is null
 			? ComputeStructLayouts(binder.Context, packagedProjectUnits) : publication.StructLayouts;
+		var unionLayouts = ComputeUnionLayouts(binder.Context, packagedProjectUnits);
 		verified?.ValidateForLink();
 
 		var ir = verified is null ? emitter.Emit(executable, emitContext) : emitter.Emit(verified, emitContext);
@@ -464,7 +474,8 @@ internal static class PackCompilation
 			abiContracts,
 			verified?.DeferredSdkContracts,
 			verified is null ? null : verified.PackageDependencies,
-			verified?.RequiresHostedRuntime);
+			verified?.RequiresHostedRuntime,
+			unionLayouts);
 	}
 
 	/// <summary>
@@ -593,6 +604,26 @@ internal static class PackCompilation
 			}
 		}
 
+		return result;
+	}
+
+	/// <summary>Captures authoritative union plans from the shared layout service.</summary>
+	private static Dictionary<string, UnionLayoutPlan> ComputeUnionLayouts(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
+	{
+		var result = new Dictionary<string, UnionLayoutPlan>(StringComparer.Ordinal);
+		foreach (var unit in projectUnits)
+		{
+			var ns = unit.NamespaceDeclaration;
+			var members = ns is null ? unit.Members : ns.Members;
+			foreach (var decl in members.OfType<UnionDeclarationSyntax>())
+			{
+				if (decl.GenericParameters.Count > 0)
+					continue;
+				var mangled = context.GetMangledName(decl.Name, ns?.Name);
+				if (context.UnionTypes.TryGetValue(mangled, out var symbol))
+					result[mangled] = context.LayoutService.GetUnionPlan(symbol);
+			}
+		}
 		return result;
 	}
 

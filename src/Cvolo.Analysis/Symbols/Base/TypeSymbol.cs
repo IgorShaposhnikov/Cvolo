@@ -122,7 +122,8 @@ public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable
 		PrimitiveKind.SByte or PrimitiveKind.Byte or PrimitiveKind.Char => 8,
 		PrimitiveKind.Short or PrimitiveKind.UShort => 16,
 		PrimitiveKind.Int or PrimitiveKind.UInt => 32,
-		PrimitiveKind.Long or PrimitiveKind.ULong or PrimitiveKind.NInt or PrimitiveKind.NUInt => 64,
+		PrimitiveKind.Long or PrimitiveKind.ULong => 64,
+		PrimitiveKind.NInt or PrimitiveKind.NUInt => throw new InvalidOperationException("Native integer width requires a target context."),
 		_ => 0,
 	};
 

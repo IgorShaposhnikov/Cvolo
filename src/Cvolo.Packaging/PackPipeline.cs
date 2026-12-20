@@ -144,6 +144,7 @@ public sealed class PackPipeline
 					PointerBytes = compile.LayoutPointerBytes,
 					LayoutRevision = LayoutCompatibility.CurrentRevision,
 					ProducerPlans = compile.StructLayouts,
+					ProducerUnionPlans = compile.UnionLayouts,
 					AbiRevision = Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision,
 					AbiContracts = compile.AbiContracts,
 					DeferredSdkContracts = compile.DeferredSdkContracts,
@@ -152,6 +153,7 @@ public sealed class PackPipeline
 					RequiresHostedRuntime = compile.RequiresHostedRuntime,
 				})
 				.ToArray();
+
 			var layoutMetadata = PackageApiMetadata
 				.FromCompilationUnits(
 					primary.ProjectUnits,
@@ -159,6 +161,7 @@ public sealed class PackPipeline
 					targetLayouts,
 					primary.CallableDefaults)
 				.Serialize();
+
 			var sector1 = new byte[4 + manifestBytes.Length + layoutMetadata.Length];
 			BinaryPrimitives.WriteUInt32LittleEndian(sector1, (uint)manifestBytes.Length);
 			manifestBytes.CopyTo(sector1, 4);

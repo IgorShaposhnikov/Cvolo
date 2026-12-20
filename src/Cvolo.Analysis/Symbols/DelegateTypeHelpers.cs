@@ -4,107 +4,223 @@ using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Analysis.Symbols;
 
+/// <summary>Status-aware result of a semantic type predicate.</summary>
+public enum TypeFactStatus
+{
+	False,
+	True,
+	Dependent,
+	Error,
+	Unsupported
+}
+
 /// <summary>
 /// Static helpers for the ''Safe Delegates &amp; Borrowed Closures'' type rules.
+/// Status wrappers preserve dependent/error outcomes instead of collapsing them
+/// into false; traversals are cycle-safe for recursive aggregate declarations.
 /// </summary>
 public static class DelegateTypeHelpers
 {
-	/// <summary>
-	/// §3.2 provenance-independent return rule. A delegate return type may not bear
-	/// reference/refvar provenance, slice provenance (regardless of element), safe/native
-	/// delegate provenance, or carry them transitively through value aggregates.
-	/// Raw pointers (T*) are not provenance-bearing and are permitted.
-	/// A generic parameter is undecidable at template level and is decided
-	/// per-instantiation.
-	/// </summary>
-	public static bool IsProvenanceIndependentReturn(TypeSymbol type) => type switch
+	public static TypeFactStatus IsProvenanceIndependentReturnStatus(TypeSymbol type)
 	{
-		PointerTypeSymbol => false,
-		SliceTypeSymbol => false,
-		DelegateTypeSymbol => false,
-		TypeParameterSymbol => true,
-		StructTypeSymbol s => s.Fields.All(f => IsProvenanceIndependentReturn(f.Type)),
-		UnionTypeSymbol u => u.Fields.All(f => IsProvenanceIndependentReturn(f.Type)),
-		ArrayTypeSymbol a => IsProvenanceIndependentReturn(a.ElementType),
-		_ => true,
-	};
+		return Visit(type, [], static (self, candidate, visited) =>
+		{
+			if (IsDependent(candidate))
+				return TypeFactStatus.Dependent;
+
+			return candidate switch
+			{
+				PointerTypeSymbol or SliceTypeSymbol or DelegateTypeSymbol => TypeFactStatus.False,
+				StructTypeSymbol structure => All(self, structure.Fields.Select(field => field.Type), visited),
+				UnionTypeSymbol union => All(self, union.Fields.Select(field => field.Type), visited),
+				ArrayTypeSymbol array => self(array.ElementType, visited),
+				_ => TypeFactStatus.True
+			};
+		});
+	}
+
+	public static TypeFactStatus ContainsMutableBorrowCapabilityStatus(TypeSymbol type)
+	{
+		return Visit(type, new HashSet<TypeIdentity>(), static (self, candidate, visited) =>
+		{
+			if (IsDependent(candidate))
+				return TypeFactStatus.Dependent;
+
+			return candidate switch
+			{
+				PointerTypeSymbol pointer => pointer.IsMutable ? TypeFactStatus.True : TypeFactStatus.False,
+				SliceTypeSymbol => TypeFactStatus.True,
+				StructTypeSymbol structure => Any(self, structure.Fields.Select(field => field.Type), visited),
+				UnionTypeSymbol union => Any(self, union.Fields.Select(field => field.Type), visited),
+				ArrayTypeSymbol array => self(array.ElementType, visited),
+				DelegateTypeSymbol => TypeFactStatus.False,
+				_ => TypeFactStatus.False
+			};
+		});
+	}
+
+	public static TypeFactStatus ContainsSafeDelegateStatus(TypeSymbol type)
+	{
+		return Visit(type, new HashSet<TypeIdentity>(), static (self, candidate, visited) =>
+		{
+			if (IsDependent(candidate))
+				return TypeFactStatus.Dependent;
+
+			return candidate switch
+			{
+				DelegateTypeSymbol => TypeFactStatus.True,
+				StructTypeSymbol structure => Any(self, structure.Fields.Select(field => field.Type), visited),
+				UnionTypeSymbol union => Any(self, union.Fields.Where(field => !field.IsVoidVariant).Select(field => field.Type), visited),
+				ArrayTypeSymbol array => self(array.ElementType, visited),
+				_ => TypeFactStatus.False
+			};
+		});
+	}
+
+	public static TypeFactStatus MayExposeSafeDelegateStatus(TypeSymbol type)
+	{
+		return Visit(type, [], static (self, candidate, visited) =>
+		{
+			if (IsDependent(candidate))
+				return TypeFactStatus.Dependent;
+
+			return candidate switch
+			{
+				DelegateTypeSymbol => TypeFactStatus.True,
+				StructTypeSymbol structure => Any(self, structure.Fields.Select(field => field.Type), visited),
+				UnionTypeSymbol union => Any(self, union.Fields.Where(field => !field.IsVoidVariant).Select(field => field.Type), visited),
+				ArrayTypeSymbol array => self(array.ElementType, visited),
+				SliceTypeSymbol slice => self(slice.ElementType, visited),
+				PointerTypeSymbol pointer => self(pointer.ReferencedType, visited),
+				_ => TypeFactStatus.False
+			};
+		});
+	}
+
+	public static TypeFactStatus IsDelegateEscapingStoreDestinationStatus(TypeSymbol type)
+	{
+		return Visit(type, [], static (self, candidate, visited) =>
+		{
+			if (IsDependent(candidate))
+				return TypeFactStatus.Dependent;
+
+			return candidate switch
+			{
+				PointerTypeSymbol pointer => pointer.IsMutable ? TypeFactStatus.True : TypeFactStatus.False,
+				SliceTypeSymbol => TypeFactStatus.True,
+				StructTypeSymbol structure => Any(self, structure.Fields.Select(field => field.Type), visited),
+				UnionTypeSymbol union => Any(self, union.Fields.Where(field => !field.IsVoidVariant).Select(field => field.Type), visited),
+				ArrayTypeSymbol array => self(array.ElementType, visited),
+				_ => TypeFactStatus.False
+			};
+		});
+	}
 
 	/// <summary>
-	/// §8.9 ContainsMutableBorrowCapability(T). True when the value itself is a mutable-borrow
-	/// value (refvar T or a slice, regardless of element) or transitively contains one inside a
-	/// value aggregate reachable by value. Deliberately ignores read-only 'ref T' inside aggregates.
+	/// A3.2 provenance-independent return rule. Raw pointers (T*) are permitted;
+	/// dependent generic parameters stay dependent until substitution.
 	/// </summary>
-	public static bool ContainsMutableBorrowCapability(TypeSymbol type) => type switch
+	public static bool IsProvenanceIndependentReturn(TypeSymbol type)
 	{
-		PointerTypeSymbol p => p.IsMutable,
-		SliceTypeSymbol => true,
-		TypeParameterSymbol => true,
-		StructTypeSymbol s => s.Fields.Any(f => ContainsMutableBorrowCapability(f.Type)),
-		UnionTypeSymbol u => u.Fields.Any(f => ContainsMutableBorrowCapability(f.Type)),
-		ArrayTypeSymbol a => ContainsMutableBorrowCapability(a.ElementType),
-		DelegateTypeSymbol => false,
-		_ => false,
-	};
+		var status = IsProvenanceIndependentReturnStatus(type);
+		return status is TypeFactStatus.True or TypeFactStatus.Dependent;
+	}
 
 	/// <summary>
-	/// §13.0.1 ContainsSafeDelegate(T). True when the value physically contains a visible safe
-	/// delegate somewhere inside it, transitively through value aggregates, fixed arrays, Option
-	/// payloads, and instantiated generics — but stops at indirection (raw pointers, and slice
-	/// redirection when the element cannot be derived as a value aggregate).
+	/// A8.9 ContainsMutableBorrowCapability(T). True for refvar/slice or a value aggregate
+	/// transitively carrying one; read-only references inside aggregates are ignored.
 	/// </summary>
-	public static bool ContainsSafeDelegate(TypeSymbol type) => type switch
+	public static bool ContainsMutableBorrowCapability(TypeSymbol type)
 	{
-		DelegateTypeSymbol => true,
-		TypeParameterSymbol => false,
-		StructTypeSymbol s => s.Fields.Any(f => ContainsSafeDelegate(f.Type)),
-		UnionTypeSymbol u => u.Fields.Any(f => !f.IsVoidVariant && ContainsSafeDelegate(f.Type)),
-		ArrayTypeSymbol a => ContainsSafeDelegate(a.ElementType),
-		// A slice is a descriptor pointing at backing storage, not by-value containment.
-		// Its element is reached only through the separate exposure relation.
-		_ => false,
-	};
+		var status = ContainsMutableBorrowCapabilityStatus(type);
+		return status is TypeFactStatus.True or TypeFactStatus.Dependent;
+	}
 
 	/// <summary>
-	/// §13.0.2 MayExposeSafeDelegate(T). Reader-side capability: true when reading a value of this
-	/// type may surface a safe delegate (a reader treats any such surfaced delegate as non-escaping
-	/// when obtained from parameter-origin storage). Recurse through value aggregates, ref/refvar,
-	/// slices, Option payloads, and instantiated generics. Raw pointers are excluded.
+	/// A13.0.1 ContainsSafeDelegate(T). Stops at pointer/slice indirection.
 	/// </summary>
-	public static bool MayExposeSafeDelegate(TypeSymbol type) => type switch
-	{
-		DelegateTypeSymbol => true,
-		TypeParameterSymbol => false,
-		StructTypeSymbol s => s.Fields.Any(f => MayExposeSafeDelegate(f.Type)),
-		UnionTypeSymbol u => u.Fields.Any(f => !f.IsVoidVariant && MayExposeSafeDelegate(f.Type)),
-		ArrayTypeSymbol a => MayExposeSafeDelegate(a.ElementType),
-		SliceTypeSymbol sl => MayExposeSafeDelegate(sl.ElementType),
-		// Safe ref/refvar are ordinary reader projections, so reading the referent can
-		// surface a delegate. Raw pointers are excluded by the default case.
-		PointerTypeSymbol p => MayExposeSafeDelegate(p.ReferencedType),
-		_ => false,
-	};
+	public static bool ContainsSafeDelegate(TypeSymbol type) => ContainsSafeDelegateStatus(type) == TypeFactStatus.True;
 
 	/// <summary>
-	/// §13.0.3 IsDelegateEscapingStoreDestination. A store destination rooted in a refvar parameter,
-	/// a mutable slice/view parameter, an optional reference parameter, or a writable projection of
-	/// any of those is an escaping destination. Store allowed only when the stored delegate's
-	/// context is null/static/provenance-free.
+	/// A13.0.2 MayExposeSafeDelegate(T). Reader-side capability through value aggregates,
+	/// ref/refvar and slices; raw pointers are excluded.
 	/// </summary>
-	public static bool IsDelegateEscapingStoreDestination(TypeSymbol destinationType) => destinationType switch
-	{
-		PointerTypeSymbol p => p.IsMutable,
-		SliceTypeSymbol => true,
-		TypeParameterSymbol => true,
-		StructTypeSymbol s => s.Fields.Any(f => IsDelegateEscapingStoreDestination(f.Type)),
-		UnionTypeSymbol u => u.Fields.Any(f => !f.IsVoidVariant && IsDelegateEscapingStoreDestination(f.Type)),
-		ArrayTypeSymbol a => IsDelegateEscapingStoreDestination(a.ElementType),
-		_ => false,
-	};
+	public static bool MayExposeSafeDelegate(TypeSymbol type) => MayExposeSafeDelegateStatus(type) == TypeFactStatus.True;
 
 	/// <summary>
-	/// Order of evaluation used for the escape/borrow model: a safe delegate is a plain two-word
-	/// value copy (its hidden context is shared, never owned). Distinct delegate declarations are
-	/// distinct nominal types and never implicitly convert.
+	/// A13.0.3 IsDelegateEscapingStoreDestination. Stores to refvar/mutable slice or writable
+	/// projections rooted there escape only for static/provenance-free delegate contexts.
 	/// </summary>
-	public static bool IsSafeDelegateDuplicateable(TypeSymbol type) => type is DelegateTypeSymbol;
+	public static bool IsDelegateEscapingStoreDestination(TypeSymbol type)
+	{
+		var status = IsDelegateEscapingStoreDestinationStatus(type);
+		return status is TypeFactStatus.True or TypeFactStatus.Dependent;
+	}
+
+	/// <summary>
+	/// A safe delegate is a plain two-word value copy; distinct declarations never implicitly convert.
+	/// </summary>
+	public static bool IsSafeDelegateDuplicateable(TypeSymbol type)
+	{
+		return type is DelegateTypeSymbol;
+	}
+
+	private static bool IsDependent(TypeSymbol type)
+	{
+		return type is TypeParameterSymbol || type.Identity.IsDependent || type.OpenApplication is not null;
+	}
+
+	private static TypeFactStatus Visit(TypeSymbol type, HashSet<TypeIdentity> active,
+		Func<Func<TypeSymbol, HashSet<TypeIdentity>, TypeFactStatus>, TypeSymbol, HashSet<TypeIdentity>, TypeFactStatus> visit)
+	{
+		if (!active.Add(type.Identity))
+			return TypeFactStatus.False;
+
+		try
+		{
+			return visit((candidate, visited) => Visit(candidate, visited, visit), type, active);
+		}
+		finally
+		{
+			active.Remove(type.Identity);
+		}
+	}
+
+	private static TypeFactStatus All(Func<TypeSymbol, HashSet<TypeIdentity>, TypeFactStatus> visit, IEnumerable<TypeSymbol> children, HashSet<TypeIdentity> active)
+	{
+		var result = TypeFactStatus.True;
+		foreach (var child in children)
+		{
+			var status = visit(child, active);
+			if (status == TypeFactStatus.Unsupported)
+				return status;
+			if (status == TypeFactStatus.Error)
+				return status;
+			if (status == TypeFactStatus.False)
+				return status;
+			if (status == TypeFactStatus.Dependent)
+				result = TypeFactStatus.Dependent;
+		}
+
+		return result;
+	}
+
+	private static TypeFactStatus Any(Func<TypeSymbol, HashSet<TypeIdentity>, TypeFactStatus> visit, IEnumerable<TypeSymbol> children, HashSet<TypeIdentity> active)
+	{
+		var result = TypeFactStatus.False;
+		foreach (var child in children)
+		{
+			var status = visit(child, active);
+			if (status == TypeFactStatus.Unsupported)
+				return status;
+			if (status == TypeFactStatus.True)
+				return status;
+			if (status == TypeFactStatus.Error)
+				result = TypeFactStatus.Error;
+			else if (status == TypeFactStatus.Dependent && result == TypeFactStatus.False)
+				result = TypeFactStatus.Dependent;
+		}
+
+		return result;
+	}
 }

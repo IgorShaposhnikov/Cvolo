@@ -12,9 +12,13 @@ public static class ProjectReferenceArtifactLoader
 	public static IReadOnlyList<ResolvedPackageArtifacts> Load(
 		string pathOrDirectory,
 		string configuration = BuildOutputLayout.DefaultConfiguration,
-		bool requireVerifiedModule = false)
+		bool requireVerifiedModule = false,
+		string? targetTriple = null,
+		int? pointerBytes = null)
 	{
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
+		var triple = targetTriple ?? TargetTriple.HostTriple();
+		var effectivePointerBytes = pointerBytes ?? IntPtr.Size;
 		var graph = ProjectGraph.Load(pathOrDirectory);
 		if (graph.Nodes.Count <= 1)
 			return [];
@@ -37,20 +41,20 @@ public static class ProjectReferenceArtifactLoader
 			if (!manifest.IsLibrary)
 				throw new InvalidOperationException($"ProjectReference '{node.ProjectPath}' must be a library project to be consumed as a build artifact.");
 
-			var artifactPath = LibraryBuildPipeline.GetOutputPath(manifest, configuration, TargetTriple.HostTriple());
+			var artifactPath = LibraryBuildPipeline.GetOutputPath(manifest, configuration, triple);
 			if (!File.Exists(artifactPath))
 				throw new FileNotFoundException(
 					$"ProjectReference artifact '{artifactPath}' is missing. Build the referenced project first.",
 					artifactPath);
 
-			artifacts.Add(LoadArtifact(manifest, artifactPath, extractionRoot, requireVerifiedModule));
+			artifacts.Add(LoadArtifact(manifest, artifactPath, extractionRoot, requireVerifiedModule, triple, effectivePointerBytes));
 		}
 
 		return artifacts;
 	}
 
 	private static ResolvedPackageArtifacts LoadArtifact(ProjectManifest manifest, string artifactPath, string extractionRoot,
-		bool requireVerifiedModule)
+		bool requireVerifiedModule, string triple, int pointerBytes)
 	{
 		try
 		{
@@ -60,7 +64,6 @@ public static class ProjectReferenceArtifactLoader
 			if (requireVerifiedModule)
 				ProjectReferenceBuildPipeline.ValidateVerifiedArtifact(archive, artifactPath, manifest);
 
-			var triple = TargetTriple.HostTriple();
 			var slice = archive.Manifest.Slices.SingleOrDefault(entry =>
 				string.Equals(entry.Triple, triple, StringComparison.Ordinal));
 			if (slice is null || slice.Sector3.Length == 0 || archive.Sectors.Count < 3)
@@ -79,7 +82,8 @@ public static class ProjectReferenceArtifactLoader
 			}
 
 			var apiMetadata = PackageApiMetadata.Read(archive);
-			var structLayouts = apiMetadata.ResolveStructLayouts(triple, IntPtr.Size);
+			var structLayouts = apiMetadata.ResolveStructLayouts(triple, pointerBytes);
+			var unionLayouts = apiMetadata.ResolveUnionLayouts(triple, pointerBytes);
 			var templateUnits = PackageTemplateSource.Read(archive, manifest.PackageId, manifest.Version);
 			var projectKey = Convert.ToHexStringLower(archive.MerkleRootHash);
 			var packageDirectory = Path.Combine(
@@ -117,7 +121,10 @@ public static class ProjectReferenceArtifactLoader
 			{
 				BitcodeFingerprint = bitcodeFingerprint,
 				NativeObjectFingerprint = objectFingerprint,
-				Authorization = ResolvedPackageArtifacts.CaptureAuthorization(manifest.PackageId, manifest.Version, projectKey, bitcodeFingerprint, triple, apiMetadata)
+				UnionLayouts = unionLayouts,
+				ImplementationTriple = triple,
+				ImplementationPointerBytes = pointerBytes,
+				Authorization = ResolvedPackageArtifacts.CaptureAuthorization(manifest.PackageId, manifest.Version, projectKey, bitcodeFingerprint, triple, apiMetadata, pointerBytes)
 			};
 		}
 		catch (CvlFormatException ex)

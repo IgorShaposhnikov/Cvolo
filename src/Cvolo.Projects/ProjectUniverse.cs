@@ -2,9 +2,9 @@ using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
-using Cvolo.Syntax.Antlr;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
+using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Projects;
 
@@ -31,7 +31,8 @@ public sealed record ExternalSemanticUnit(
 	IReadOnlyDictionary<string, StructLayoutPlan>? StructLayouts = null,
 	IReadOnlyDictionary<string, BoundDefaultArgument>? CallableDefaults = null,
 	string? ArtifactFingerprint = null,
-	IReadOnlyDictionary<string, string>? AbiContracts = null)
+	IReadOnlyDictionary<string, string>? AbiContracts = null,
+	IReadOnlyDictionary<string, UnionLayoutPlan>? UnionLayouts = null)
 {
 	/// <summary>
 	/// Recreates synthetic API syntax from its producer metadata without a lossy source round trip.
@@ -215,7 +216,8 @@ public static class ProjectUniverseLoader
 					artifact.StructLayouts,
 					callableDefaults,
 					artifact.ArtifactFingerprint,
-					artifact.ApiMetadata.GetAbiContracts(TargetTriple.HostTriple(), IntPtr.Size))
+					artifact.ApiMetadata.GetAbiContracts(TargetTriple.HostTriple(), IntPtr.Size),
+					artifact.UnionLayouts)
 				{
 					SerializedApi = serializedApi,
 					SyntaxFactory = () => artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates)[unitIndex]
@@ -258,6 +260,9 @@ public static class ProjectUniverseLoader
 				var structLayouts = hasPrecompiledSlice
 					? apiMetadata.ResolveStructLayouts(TargetTriple.HostTriple(), IntPtr.Size)
 					: new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
+				var unionLayouts = hasPrecompiledSlice
+					? apiMetadata.ResolveUnionLayouts(TargetTriple.HostTriple(), IntPtr.Size)
+					: new Dictionary<string, UnionLayoutPlan>(StringComparer.Ordinal);
 				var templateUnits = PackageTemplateSource.Read(archive, metadata.PackageId, metadata.Version);
 				artifacts.Add(new ResolvedPackageArtifacts(
 					PackageId: metadata.PackageId,
@@ -270,7 +275,10 @@ public static class ProjectUniverseLoader
 					SourceFallbackUnits: [],
 					UsesSourceFallback: false,
 					StructLayouts: structLayouts,
-					ArtifactFingerprint: Convert.ToHexStringLower(archive.MerkleRootHash)));
+					ArtifactFingerprint: Convert.ToHexStringLower(archive.MerkleRootHash))
+				{
+					UnionLayouts = unionLayouts
+				});
 			}
 			catch (CvlFormatException ex)
 			{

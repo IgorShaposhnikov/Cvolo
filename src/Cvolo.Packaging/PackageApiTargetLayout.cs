@@ -29,6 +29,8 @@ public sealed class PackageApiTargetLayout
 
 	public IReadOnlyList<PackageStructLayout> StructLayouts { get; init; } = [];
 
+	public IReadOnlyList<PackageUnionLayout> UnionLayouts { get; init; } = [];
+
 	/// <summary>
 	/// Versioned callable transport descriptors for this particular target slice.
 	/// </summary>
@@ -62,6 +64,9 @@ public sealed class PackageApiTargetLayout
 	[JsonIgnore]
 	public IReadOnlyDictionary<string, StructLayoutPlan>? ProducerPlans { get; init; }
 
+	[JsonIgnore]
+	public IReadOnlyDictionary<string, UnionLayoutPlan>? ProducerUnionPlans { get; init; }
+
 	public static PackageApiTargetLayout FromProducer(IReadOnlyList<PackageApiUnit> units, PackageApiTargetLayout source)
 	{
 		if (string.IsNullOrWhiteSpace(source.Target))
@@ -76,6 +81,8 @@ public sealed class PackageApiTargetLayout
 		source.ValidateVerifiedClosure();
 
 		var result = new List<PackageStructLayout>();
+		var unionResult = new List<PackageUnionLayout>();
+
 		foreach (var unit in units)
 		{
 			string Qualified(string name) => string.IsNullOrEmpty(unit.Namespace) ? name : $"{unit.Namespace}.{name}";
@@ -90,6 +97,18 @@ public sealed class PackageApiTargetLayout
 				var identity = PackageApiMetadata.ComputeStructFingerprint(type.Name, type.EmbeddedType, type.Fields, type.Attributes);
 				result.Add(PackageStructLayout.From(qualified, identity, plan));
 			}
+
+			foreach (var type in unit.Unions.Where(type => type.GenericParameters.Count == 0))
+			{
+				var qualified = Qualified(type.Name);
+				if (source.ProducerUnionPlans is null || !source.ProducerUnionPlans.TryGetValue(qualified, out var plan))
+				{
+					throw UnionInvalid($"producer did not compute a union plan for '{qualified}'");
+				}
+
+				var identity = PackageApiMetadata.ComputeUnionFingerprint(type.Name, type.IsUnsafe, type.Fields, type.Attributes);
+				unionResult.Add(PackageUnionLayout.From(qualified, identity, plan));
+			}
 		}
 
 		return new PackageApiTargetLayout
@@ -98,6 +117,7 @@ public sealed class PackageApiTargetLayout
 			PointerBytes = source.PointerBytes,
 			LayoutRevision = source.LayoutRevision,
 			StructLayouts = result,
+			UnionLayouts = unionResult,
 			AbiRevision = source.AbiRevision,
 			AbiContracts = source.AbiContracts,
 			DeferredSdkContracts = source.DeferredSdkContracts,
@@ -278,6 +298,165 @@ public sealed class PackageApiTargetLayout
 	private static bool IsDigest(string? digest)
 	{
 		return digest is { Length: 64 } && digest.All(Uri.IsHexDigit);
+	}
+
+	public IReadOnlyDictionary<string, UnionLayoutPlan> ResolveUnionLayouts(
+		IReadOnlyList<PackageApiUnit> units,
+		string targetDisplay,
+		int pointerBytes)
+	{
+		if (LayoutRevision is null)
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.MissingLayoutRevision,
+				$"Precompiled layout metadata for '{Target}' has no revision.",
+				$"Expected layout revision {LayoutCompatibility.CurrentRevision}. Rebuild the package.");
+		}
+
+		if (!LayoutCompatibility.IsSupported(LayoutRevision.Value))
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.UnsupportedLayoutRevision,
+				$"Layout revision {LayoutRevision.Value} for '{Target}' is not supported.",
+				$"This compiler supports revisions {LayoutCompatibility.MinimumRevision} through {LayoutCompatibility.MaximumRevision}.");
+		}
+
+		if (!string.Equals(Target, targetDisplay, StringComparison.Ordinal) || PointerBytes != pointerBytes)
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.LayoutTargetMismatch,
+				$"Layout metadata targets '{Target}' with {PointerBytes}-byte pointers; consumer target is '{targetDisplay}' with {pointerBytes}-byte pointers.",
+				"Rebuild the package for the consumer target.");
+		}
+
+		ValidateAbiContracts(units);
+		ValidateSdkContracts();
+		ValidateVerifiedClosure();
+
+		var unions = new Dictionary<string, (PackageApiUnion Type, string? Namespace)>(StringComparer.Ordinal);
+		foreach (var unit in units)
+		{
+			string Qualified(string name)
+			{
+				return string.IsNullOrEmpty(unit.Namespace) ? name : $"{unit.Namespace}.{name}";
+			}
+
+			foreach (var type in unit.Unions)
+			{
+				unions[Qualified(type.Name)] = (type, unit.Namespace);
+			}
+		}
+
+		var concrete = unions.Where(entry => entry.Value.Type.GenericParameters.Count == 0)
+			.ToDictionary(entry => entry.Key, entry => entry.Value.Type, StringComparer.Ordinal);
+
+		if (UnionLayouts.Count == 0)
+		{
+			if (concrete.Count > 0)
+			{
+				throw UnionInvalid($"target '{Target}' has API unions but no persisted layouts");
+			}
+
+			return new Dictionary<string, UnionLayoutPlan>(StringComparer.Ordinal);
+		}
+
+		var result = new Dictionary<string, UnionLayoutPlan>(StringComparer.Ordinal);
+		foreach (var layout in UnionLayouts)
+		{
+			layout.ValidateSelf();
+			if (!string.Equals(layout.Target, targetDisplay, StringComparison.Ordinal) || layout.PointerBytes != pointerBytes)
+			{
+				throw new PackageException(
+					PackageDiagnosticIds.LayoutTargetMismatch,
+					$"Union layout for '{layout.Name}' targets '{layout.Target}' with {layout.PointerBytes}-byte pointers.",
+					$"Consumer target is '{targetDisplay}' with {pointerBytes}-byte pointers.");
+			}
+
+			if (!result.TryAdd(layout.Name, layout.ToPlan()))
+			{
+				throw UnionInvalid($"duplicate union layout for '{layout.Name}'");
+			}
+
+			if (!unions.TryGetValue(layout.Name, out var shape))
+			{
+				throw UnionIdentity($"persisted union layout '{layout.Name}' has no matching API union");
+			}
+
+			var type = shape.Type;
+			if (type.GenericParameters.Count > 0)
+			{
+				throw UnionInvalid($"persisted union layout '{layout.Name}' refers to a generic template");
+			}
+
+			var identity = PackageApiMetadata.ComputeUnionFingerprint(type.Name, type.IsUnsafe, type.Fields, type.Attributes);
+			if (!string.Equals(layout.CanonicalIdentity, identity, StringComparison.Ordinal))
+			{
+				throw UnionIdentity($"persisted union layout '{layout.Name}' does not match its canonical type shape");
+			}
+
+			VerifyUnionFieldShape(layout, type, shape.Namespace);
+		}
+
+		foreach (var name in concrete.Keys)
+		{
+			if (!result.ContainsKey(name))
+				throw UnionInvalid($"API union '{name}' has no persisted layout");
+		}
+
+		return result;
+	}
+
+	private static void VerifyUnionFieldShape(PackageUnionLayout layout, PackageApiUnion type, string? ns)
+	{
+		var expected = type.Fields.Select((field, index) => (field, index))
+			.Where(entry => !string.Equals(entry.field.Type.Trim(), "void", StringComparison.Ordinal))
+			.ToArray();
+		if (layout.Fields.Count != expected.Length)
+		{
+			throw UnionInvalid($"union layout '{layout.Name}' has {layout.Fields.Count} field(s) but the API shape has {expected.Length} non-void field(s)");
+		}
+
+		var byDeclaration = new Dictionary<int, PackageUnionLayoutField>();
+		foreach (var field in layout.Fields)
+		{
+			if (!byDeclaration.TryAdd(field.DeclarationIndex, field))
+			{
+				throw UnionInvalid($"union layout '{layout.Name}' has duplicate declaration indices");
+			}
+
+			if (field.DeclarationIndex < 0 || field.DeclarationIndex >= type.Fields.Count)
+			{
+				throw UnionInvalid($"union layout '{layout.Name}' has invalid declaration index {field.DeclarationIndex}");
+			}
+		}
+
+		foreach (var (expectedField, index) in expected)
+		{
+			if (!byDeclaration.TryGetValue(index, out var field))
+			{
+				throw UnionInvalid($"union layout '{layout.Name}' is missing declaration index {index}");
+			}
+
+			var actualType = NormalizeTypeDisplay(field.Type, ns);
+			var expectedType = NormalizeTypeDisplay(expectedField.Type, ns);
+			if (!string.Equals(field.Name, expectedField.Name, StringComparison.Ordinal) || !string.Equals(actualType, expectedType, StringComparison.Ordinal))
+			{
+				throw UnionIdentity($"union layout '{layout.Name}' field {index} is '{field.Name}: {field.Type}' but the API shape declares '{expectedField.Name}: {expectedField.Type}'");
+			}
+		}
+
+		if (layout.AlignmentCarrierIndex is { } carrier && !byDeclaration.ContainsKey(carrier))
+			throw UnionInvalid($"union layout '{layout.Name}' carrier index {carrier} does not identify a layout field");
+	}
+
+	private static PackageException UnionInvalid(string detail)
+	{
+		return new(PackageDiagnosticIds.LayoutMetadataInvalid, "Precompiled union layout metadata is invalid.", detail);
+	}
+
+	private static PackageException UnionIdentity(string detail)
+	{
+		return new(PackageDiagnosticIds.LayoutIdentityMismatch, "Precompiled union layout metadata does not match the package API.", detail);
 	}
 
 	private static void VerifyFieldShape(PackageStructLayout layout, PackageApiStruct type, string? ns)

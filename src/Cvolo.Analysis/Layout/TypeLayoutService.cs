@@ -103,6 +103,7 @@ public sealed class TypeLayoutService
 	private int PointerSize => Target.PointerBytes;
 	private int PointerAlignment => Target.PointerAlignment;
 	private readonly Dictionary<(PackageDeclarationKey? Declaration, string? LocalName), StructLayoutPlan> _importedPlans = [];
+	private readonly Dictionary<(PackageDeclarationKey? Declaration, string? LocalName), UnionLayoutPlan> _importedUnionPlans = [];
 	private readonly QuerySnapshot _queries;
 	private static readonly QueryDefinition<LayoutShape, Node> PhysicalLayout = new("layout", EvaluateLayout, revisionIndependent: true);
 
@@ -201,6 +202,35 @@ public sealed class TypeLayoutService
 		}
 
 		_importedPlans.Add(key, plan);
+	}
+
+	public void RegisterImportedUnionPlan(UnionLayoutPlan plan, PackageModuleKey? module = null)
+	{
+		ArgumentNullException.ThrowIfNull(plan);
+		plan.ValidateSelf();
+		if (!Target.IsLayoutSupported || !string.Equals(plan.Target.Triple, TargetDisplay, StringComparison.Ordinal) || plan.Target.PointerBytes != PointerSize)
+		{
+			throw new LayoutPlanConflictException(plan.ImportedName ?? "union", $"union plan targets '{plan.Target.Triple}' with {plan.Target.PointerBytes}-byte pointers; this compilation targets '{TargetDisplay}' with {PointerSize}-byte pointers", newFingerprint: plan.Fingerprint);
+		}
+
+		var name = string.IsNullOrWhiteSpace(plan.ImportedName) ? throw new InvalidOperationException("Imported union plan has no persisted type name.") : plan.ImportedName;
+
+		var key = ImportedUnionPlanKey(module, name);
+		if (_importedUnionPlans.TryGetValue(key, out var existing))
+		{
+			if (!string.Equals(existing.CanonicalIdentity, plan.CanonicalIdentity, StringComparison.Ordinal) || !string.Equals(existing.Fingerprint, plan.Fingerprint, StringComparison.Ordinal))
+				throw new LayoutPlanConflictException(name, "two different producer union layouts were registered for the same type", existing.Fingerprint, plan.Fingerprint);
+			return;
+		}
+
+		_importedUnionPlans.Add(key, plan);
+	}
+
+	private static (PackageDeclarationKey? Declaration, string? LocalName) ImportedUnionPlanKey(PackageModuleKey? module, string name)
+	{
+		if (module is null)
+			return (null, name);
+		return (new PackageDeclarationKey(module, NominalDeclarationKind.Union, name), null);
 	}
 
 	private static bool SamePlan(StructLayoutPlan left, StructLayoutPlan right)
@@ -440,7 +470,29 @@ public sealed class TypeLayoutService
 		}
 
 		var carrier = facts.AlignmentCarrierIndex is { } index ? type.Fields[index].Type : null;
-		return new UnionLayoutPlan(Target, facts.Representation, node.Size, node.Alignment, facts.PayloadExtent, facts.TagOffset, carrier);
+		var unionKey = type.Identity.DeclarationKey is { } declaration
+			? (declaration, (string?)null)
+			: ImportedUnionPlanKey(null, type.Name);
+
+		if (_importedUnionPlans.TryGetValue(unionKey, out var importedPlan))
+		{
+			return importedPlan with { Target = Target, AlignmentCarrier = carrier };
+		}
+
+		var planFields = type.Fields.Select((field, fieldIndex) => (field, fieldIndex))
+			.Where(entry => !entry.field.IsVoidVariant)
+			.Select(entry =>
+			{
+				var layout = GetLayout(entry.field.Type);
+				return new UnionLayoutField(entry.field.Name, entry.field.Type.Name, entry.fieldIndex, layout.Size, layout.Alignment);
+			})
+			.ToArray();
+
+		return new UnionLayoutPlan(Target, facts.Representation, node.Size, node.Alignment, facts.PayloadExtent, facts.TagOffset, carrier)
+		{
+			AlignmentCarrierIndex = facts.AlignmentCarrierIndex,
+			Fields = planFields
+		};
 	}
 
 	public TypeLayout GetLayout(TypeSymbol type)
@@ -722,14 +774,19 @@ public sealed class TypeLayoutService
 				if (!union.IsLayoutComplete)
 					return new UnknownShape();
 
+				var unionKey = union.Identity.DeclarationKey is { } unionDeclaration
+					? (unionDeclaration, (string?)null)
+					: ImportedUnionPlanKey(null, union.Name);
+				_importedUnionPlans.TryGetValue(unionKey, out var importedUnion);
+
 				if (union.IsNpoEligible)
-					return new NpoShape(AlignUp(PointerSize, PointerAlignment), PointerAlignment);
+					return new NpoShape(AlignUp(PointerSize, PointerAlignment), PointerAlignment, importedUnion);
 
 				var fields = union.Fields.Select((field, index) => (field, index))
 					.Where(entry => !entry.field.IsVoidVariant)
 					.Select(entry => new LayoutField(entry.field.Name, entry.field.Type.Name, entry.index, CaptureShape(entry.field.Type, active)));
 
-				return new UnionShape(union.IsUnsafe, new LayoutFields(fields));
+				return new UnionShape(union.IsUnsafe, new LayoutFields(fields), importedUnion);
 			}
 
 			if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt))
@@ -784,6 +841,16 @@ public sealed class TypeLayoutService
 			case OpaqueShape opaque:
 				return Node.Opaque(opaque.Size, opaque.Alignment);
 			case NpoShape npo:
+				if (npo.Imported is { } importedNpo)
+				{
+					if (importedNpo.Representation != UnionRepresentation.NullPointer)
+						return Node.Unknown();
+
+					return Node.Opaque(importedNpo.Size, importedNpo.Alignment) with
+					{
+						UnionFacts = new UnionLayoutFacts(importedNpo.Representation, importedNpo.PayloadExtent, importedNpo.TagOffset, importedNpo.AlignmentCarrierIndex)
+					};
+				}
 				return Node.Opaque(npo.Size, npo.Alignment) with
 				{
 					UnionFacts = new UnionLayoutFacts(UnionRepresentation.NullPointer, npo.Size, null, null)
@@ -815,6 +882,42 @@ public sealed class TypeLayoutService
 
 	private static Node EvaluateUnion(QueryContext context, UnionShape shape)
 	{
+		if (shape.Imported is { } imported)
+		{
+			var expected = shape.Fields.Items.ToArray();
+			if (imported.Representation != (shape.IsUnsafe ? UnionRepresentation.Raw : UnionRepresentation.Tagged)
+				|| imported.Fields is null || imported.Fields.Count != expected.Length)
+				return Node.Unknown();
+
+			var importedMembers = new List<TypeLayoutMemberInfo>(expected.Length + 1);
+			for (var index = 0; index < expected.Length; index++)
+			{
+				var field = imported.Fields[index];
+				if (field.Name != expected[index].Name || field.TypeDisplay != expected[index].TypeDisplay || field.DeclarationIndex != expected[index].DeclarationIndex)
+				{
+					return Node.Unknown();
+				}
+
+				importedMembers.Add(new TypeLayoutMemberInfo(field.Name, field.TypeDisplay, 0, field.Size, field.Alignment));
+			}
+
+			var importedPayloadSize = imported.Representation == UnionRepresentation.Tagged ? checked(imported.PayloadExtent + 1) : imported.PayloadExtent;
+			var importedPadding = new List<TypeLayoutPaddingInfo>();
+
+			if (imported.Size > importedPayloadSize)
+			{
+				importedPadding.Add(new TypeLayoutPaddingInfo(importedPayloadSize, imported.Size - importedPayloadSize, TypeLayoutPaddingKind.Tail));
+			}
+
+			if (imported.Representation == UnionRepresentation.Tagged)
+			{
+				importedMembers.Insert(0, new TypeLayoutMemberInfo("tag", "byte", imported.PayloadExtent, 1, 1));
+			}
+
+			var importedFacts = new UnionLayoutFacts(imported.Representation, imported.PayloadExtent, imported.TagOffset, imported.AlignmentCarrierIndex);
+			return new Node(imported.Size, imported.Alignment, importedPayloadSize, importedMembers.AsReadOnly(), importedPadding.AsReadOnly(), UnionFacts: importedFacts);
+		}
+
 		long maxSize = 0;
 		long maxAlignment = 1;
 		int? alignmentCarrier = null;
@@ -841,7 +944,9 @@ public sealed class TypeLayoutService
 		{
 			var size = AlignUp(maxSize, maxAlignment);
 			if (size > maxSize)
+			{
 				padding.Add(new TypeLayoutPaddingInfo(maxSize, size - maxSize, TypeLayoutPaddingKind.Tail));
+			}
 
 			var facts = new UnionLayoutFacts(UnionRepresentation.Raw, maxSize, null, alignmentCarrier);
 			return new Node(size, maxAlignment, maxSize, members.AsReadOnly(), padding.AsReadOnly(), UnionFacts: facts);
@@ -853,7 +958,9 @@ public sealed class TypeLayoutService
 		var payload = checked(tagOffset + 1);
 		var objectSize = AlignUp(payload, maxAlignment);
 		if (objectSize > payload)
+		{
 			padding.Add(new TypeLayoutPaddingInfo(payload, objectSize - payload, TypeLayoutPaddingKind.Tail));
+		}
 
 		members.Insert(0, new TypeLayoutMemberInfo("tag", "byte", tagOffset, 1, 1));
 		var taggedFacts = new UnionLayoutFacts(UnionRepresentation.Tagged, maxSize, tagOffset, alignmentCarrier);
@@ -868,12 +975,12 @@ public sealed class TypeLayoutService
 	internal abstract record LayoutShape;
 	private sealed record UnknownShape : LayoutShape;
 	private sealed record OpaqueShape(long Size, long Alignment) : LayoutShape;
-	private sealed record NpoShape(long Size, long Alignment) : LayoutShape;
+	private sealed record NpoShape(long Size, long Alignment, UnionLayoutPlan? Imported = null) : LayoutShape;
 	private sealed record EnumShape(LayoutShape Storage) : LayoutShape;
 	private sealed record ArrayShape(int Count, LayoutShape Element) : LayoutShape;
 	private sealed record StructShape(string Name, string TargetDisplay, int PointerBytes, bool IsComplete,
 		bool Sequential, bool RequiresProducerLayout, PackageDeclarationKey? Producer, StructLayoutPlan? Imported, LayoutFields Fields) : LayoutShape;
-	private sealed record UnionShape(bool IsUnsafe, LayoutFields Fields) : LayoutShape;
+	private sealed record UnionShape(bool IsUnsafe, LayoutFields Fields, UnionLayoutPlan? Imported = null) : LayoutShape;
 	private readonly record struct LayoutField(string Name, string TypeDisplay, int DeclarationIndex, LayoutShape Shape);
 
 	/// <summary>

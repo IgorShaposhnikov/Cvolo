@@ -1,6 +1,6 @@
+using System.Numerics;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
-using System.Numerics;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -635,7 +635,7 @@ internal static class ConstantExpressionEvaluator
 	{
 		cancellation.ThrowIfCancellationRequested();
 
-		var width = TypeSymbol.IntegerBitWidth(enumeration.StorageType);
+		var width = context.Target.GetIntegerBitWidth(enumeration.StorageType);
 		var signed = TypeSymbol.IsSignedIntegerType(enumeration.StorageType);
 		var values = new EnumValues(enumeration.Variants.Select(variant => IntegerConstantOperations.Normalize(variant.Value, width, signed)));
 		var requireNonnegative = policy is IntegerConstantPolicy.CheckedExtent or IntegerConstantPolicy.DefaultArgument or IntegerConstantPolicy.EdgeOperand;

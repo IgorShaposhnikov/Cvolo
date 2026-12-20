@@ -1,13 +1,11 @@
-using System.Text;
 using System.Security.Cryptography;
+using System.Text;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
-using Cvolo.Analysis.Semantics;
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
-using Cvolo.Core.Packages;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.Packages;
 
 namespace Cvolo.Packaging;
 
@@ -30,6 +28,11 @@ public sealed record ResolvedPackageArtifacts(
 	IReadOnlyDictionary<string, StructLayoutPlan>? StructLayouts = null,
 	string? ArtifactFingerprint = null)
 {
+	/// <summary>Producer-authored authoritative layouts for imported public unions.</summary>
+	public IReadOnlyDictionary<string, UnionLayoutPlan>? UnionLayouts { get; init; }
+	internal string? ImplementationTriple { get; init; }
+	internal int? ImplementationPointerBytes { get; init; }
+
 	/// <summary>
 	/// SHA-256 of the selected Sector 3 range in the verified archive,
 	/// not of an arbitrary file already present in the extraction cache.
@@ -66,16 +69,18 @@ public sealed record ResolvedPackageArtifacts(
 	}
 
 	internal static PackageArtifactAuthorization CaptureAuthorization(string packageId, string version, string archiveFingerprint,
-		string bitcodeFingerprint, string triple, PackageApiMetadata api)
+		string bitcodeFingerprint, string triple, PackageApiMetadata api, int? pointerBytes = null)
 	{
-		var input = new PackageImplementationInput(packageId, version, archiveFingerprint, bitcodeFingerprint, triple, IntPtr.Size);
-		var contracts = api.GetAbiContracts(triple, IntPtr.Size) ?? new Dictionary<string, string>();
+		var effectivePointerBytes = pointerBytes ?? IntPtr.Size;
+		var input = new PackageImplementationInput(packageId, version, archiveFingerprint, bitcodeFingerprint, triple, effectivePointerBytes);
+		var contracts = api.GetAbiContracts(triple, effectivePointerBytes) ?? new Dictionary<string, string>();
 		var plainCallableKeys = api.Units.SelectMany(unit => unit.Functions
 			.Where(function => function.GenericParameters.Count == 0 && function.Modifier is (null or SafetyTier.Safe)
 				&& !function.IsAssociated && !function.HasUnsafeBody && !function.HasExplicitNoAlias
 				&& function.Parameters.All(parameter => parameter.Default is null && !parameter.HasExplicitNoAlias))
 			.Select(function => BindingContext.CallableAbiContractKey(unit.Namespace, function.Name, function.Parameters.Select(parameter => parameter.Type))));
-		var layouts = api.ResolveStructLayouts(triple, IntPtr.Size);
+		var layouts = api.ResolveStructLayouts(triple, effectivePointerBytes);
+		_ = api.ResolveUnionLayouts(triple, effectivePointerBytes);
 		var structures = new Dictionary<string, PackageStructInterface>(StringComparer.Ordinal);
 		foreach (var unit in api.Units)
 		{
@@ -97,7 +102,7 @@ public sealed record ResolvedPackageArtifacts(
 			}
 		}
 
-		var slice = api.TargetLayouts.SingleOrDefault(entry => entry.Target == triple && entry.PointerBytes == IntPtr.Size);
+		var slice = api.TargetLayouts.SingleOrDefault(entry => entry.Target == triple && entry.PointerBytes == effectivePointerBytes);
 		slice?.ValidateVerifiedClosure();
 		return new PackageArtifactAuthorization(input, Convert.ToHexStringLower(SHA256.HashData(api.Serialize())), contracts, plainCallableKeys, structures,
 			slice?.DeferredSdkContracts, slice?.VerifiedDependencies, slice?.RequiresHostedRuntime);
@@ -116,7 +121,7 @@ public sealed record ResolvedPackageArtifacts(
 			throw new PackageException(PackageDiagnosticIds.ExtractedArtifactMismatch,
 				$"Package '{PackageId}@{Version}' has no verified implementation identity.", BitcodePath);
 
-		return new PackageImplementationInput(PackageId, Version, ArtifactFingerprint, BitcodeFingerprint, TargetTriple.HostTriple(), IntPtr.Size);
+		return new PackageImplementationInput(PackageId, Version, ArtifactFingerprint, BitcodeFingerprint, ImplementationTriple ?? TargetTriple.HostTriple(), ImplementationPointerBytes ?? IntPtr.Size);
 	}
 
 	/// <summary>
@@ -167,8 +172,10 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 	private readonly PackageCache _cache = cache ?? throw new ArgumentNullException(nameof(cache));
 	private readonly PackageInstaller _installer = installer ?? throw new ArgumentNullException(nameof(installer));
 
-	public IReadOnlyList<ResolvedPackageArtifacts> Load(ProjectManifest manifest, LockFile lockFile)
+	public IReadOnlyList<ResolvedPackageArtifacts> Load(ProjectManifest manifest, LockFile lockFile, string? targetTriple = null, int? pointerBytes = null)
 	{
+		var effectiveTarget = targetTriple ?? TargetTriple.HostTriple();
+		var effectivePointerBytes = pointerBytes ?? IntPtr.Size;
 		ArgumentNullException.ThrowIfNull(manifest);
 		ArgumentNullException.ThrowIfNull(lockFile);
 
@@ -197,13 +204,13 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
 			.ThenBy(p => p.Value.Resolved, StringComparer.Ordinal))
 		{
-			artifacts.Add(LoadPackage(extractionRoot, package.Key, package.Value));
+			artifacts.Add(LoadPackage(extractionRoot, package.Key, package.Value, effectiveTarget, effectivePointerBytes));
 		}
 
 		return artifacts;
 	}
 
-	private ResolvedPackageArtifacts LoadPackage(string extractionRoot, string packageId, LockedPackage locked)
+	private ResolvedPackageArtifacts LoadPackage(string extractionRoot, string packageId, LockedPackage locked, string targetTriple, int pointerBytes)
 	{
 		var cacheDirectory = _cache.GetPackageDirectory(packageId, locked.Resolved);
 		if (!File.Exists(Path.Combine(cacheDirectory, ".metadata.json")))
@@ -228,7 +235,7 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			// foreign slice or retaining its sources cannot turn an obsolete package into a
 			// current-format artifact.
 			var apiMetadata = PackageApiMetadata.Read(archive);
-			var triple = TargetTriple.HostTriple();
+			var triple = targetTriple;
 			var slice = archive.Manifest.Slices.SingleOrDefault(s => string.Equals(s.Triple, triple, StringComparison.Ordinal));
 
 			// Normal package builds consume Sector 3. If the host slice cannot provide bitcode,
@@ -256,7 +263,8 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 					packageId, locked.Resolved, null, null, new PackageApiMetadata(), [], [], fallbackUnits, UsesSourceFallback: true, fallbackSourceFiles, ArtifactFingerprint: Convert.ToHexStringLower(archive.MerkleRootHash));
 			}
 
-			var structLayouts = apiMetadata.ResolveStructLayouts(triple, IntPtr.Size);
+			var structLayouts = apiMetadata.ResolveStructLayouts(triple, pointerBytes);
+			var unionLayouts = apiMetadata.ResolveUnionLayouts(triple, pointerBytes);
 			var templateUnits = PackageTemplateSource.Read(archive, packageId, locked.Resolved);
 			var packageDirectory = Path.Combine(extractionRoot, packageId.ToLowerInvariant(), locked.Resolved);
 			Directory.CreateDirectory(packageDirectory);
@@ -279,7 +287,10 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			{
 				BitcodeFingerprint = bitcodeFingerprint,
 				NativeObjectFingerprint = objectFingerprint,
-				Authorization = ResolvedPackageArtifacts.CaptureAuthorization(packageId, locked.Resolved, Convert.ToHexStringLower(archive.MerkleRootHash), bitcodeFingerprint, triple, apiMetadata)
+				UnionLayouts = unionLayouts,
+				ImplementationTriple = triple,
+				ImplementationPointerBytes = pointerBytes,
+				Authorization = ResolvedPackageArtifacts.CaptureAuthorization(packageId, locked.Resolved, Convert.ToHexStringLower(archive.MerkleRootHash), bitcodeFingerprint, triple, apiMetadata, pointerBytes)
 			};
 		}
 		catch (CvlFormatException ex)
@@ -376,8 +387,10 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 		}
 	}
 
-	private static PackageException MissingFromCache(string packageId, string version) =>
-		new(
+	private static PackageException MissingFromCache(string packageId, string version)
+	{
+		return new(
 			PackageDiagnosticIds.LockOutOfSync,
 			$"Locked package '{packageId}@{version}' is missing from the local cache; run 'cvolo pkg install'.");
+	}
 }

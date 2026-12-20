@@ -4,7 +4,7 @@ Specification: Cvolo002123, 0.0.21/02-INC11-v0.5.0/11.1 - Semantic Identity and 
 Implementation checkpoint: 2cc20d2d986a37e3cef9b3746eb70e1419016899.
 Branch: develop/0.0.21-architecture.
 
-Status: implementation checkpoint, acceptance pending. This is not a declaration of full INC 11.1 or M1 completion.
+Status: implementation complete and locally verified (2026-12-20); see the target, layout and ABI verification evidence section below. Cross-increment handoff work remains tracked under Handoff.
 
 ## Recorded execution evidence
 
@@ -105,3 +105,24 @@ D09/P05: retain current ownership transport; full state ABI activation belongs t
 D02 package alias grammar remains a separate assignment.
 
 Full 11.1/M1 acceptance is not established. A green next run is necessary but does not close the G and D entries. No new language behavior, PR or MR is authorized by this report.
+
+## Target, layout and ABI verification evidence - 2026-12-20
+
+Base revision: `a2fbf3a` (branch `develop/0.0.21-architecture`). This section records current implementation evidence and supersedes the earlier "acceptance pending" status where the concrete code gaps below are covered.
+
+Run evidence (Windows, LLVM `C:\Program Files\LLVM\bin` on PATH):
+- Debug build: 0 errors, 215 warnings. Full Debug test run: `Cvolo.Tests.Packages` 69, `Cvolo.Tests.Observability` 85, `Cvolo.Tests.Base` 7, `Cvolo.Tests.Std` 11, `Cvolo.Tests.Packaging` 339 passed / 2 skipped, `Cvolo.Tests.Tooling` 883, `Cvolo.Tests` 4208 passed / 3 failed. All 3 failures were `UnauthorizedAccessException` deleting an isolated `*.exe` directory in `BinaryBindingIntegerEdgeTests.IntegerEdgeBehavior_DoesNotChangeBetweenOptimizationLevels` (`ShiftAboveWidth`, `UnsignedDivideByZero`, `CompoundDivideByZero`), caused by overlapping background test processes holding files; the clean targeted rerun passed 9/9.
+- Release build: 0 errors, 387 warnings. Full Release test run: all seven assemblies reported `Failed: 0` (Packages 69, Observability 85, Base 7, Std 11, Packaging 339 passed / 2 skipped, Tooling 795, Cvolo.Tests 4211 passed). The solution-level command exited 1 only because the test runner reported its 120-second session timeout after the assemblies completed; per-assembly summaries have zero failures.
+
+Concrete gaps closed in this implementation pass:
+- **Union package layout parity:** `PackageUnionLayout` persists target, pointer width, canonical identity, representation (Raw/Tagged/NullPointer), size, alignment, payload extent, tag offset, alignment carrier index, field facts and fingerprint. `PackageApiTargetLayout.FromProducer` and `ResolveUnionLayouts` publish and validate exact concrete public union coverage with target, identity, field-shape and fingerprint checks. `PackageApiMetadata.ResolveUnionLayouts` selects the unique target slice. `TypeLayoutService` registers imported union plans, validates producer field/representation facts before use, and `GetUnionPlan` reattaches consumer target/carrier symbols without recomputing imported layout facts.
+- **Target propagation:** `PackageDependencyLoader.Load` and `ProjectReferenceArtifactLoader.Load` accept explicit target triple and pointer width, resolve layouts/ABI contracts/unions for that slice, persist implementation triple/pointer width in `ResolvedPackageArtifacts`, and `GetImplementationInput` reuses that selected slice. Package scope, project references and tooling consumers register both struct and union imported plans. `BindingContext.Target` already seals the target on first access and rejects later target mutation.
+- **Type-fact status and native widths:** `DelegateTypeHelpers` now exposes `TypeFactStatus`-aware predicates preserving `Dependent`/`Error`/`Unsupported` outcomes and uses cycle-safe traversals. Native integer bit widths require a target context: `TypeSymbol.IntegerBitWidth` rejects `nint`/`nuint`, `ConstantExpressionEvaluator` uses the target for enum metadata, and binary/conversion fallbacks avoid host width substitution.
+- **D09/P05 ABI ownership seam:** existing `AbiSignaturePlan`/`AbiSignatureIdentity`/`AbiExternalContract` include `OwnershipState` in identity/equality/contract encoding; `AbiPlanService` rejects owning-array positions for safe thunks and attaches ownership state only to internal direct-array positions. Existing tests `MirScalarEmissionTests` and `MirOwnershipTests` assert ownership-state extent and identity parity.
+
+Named local tests recorded:
+- `PackageUnionLayoutCompatibilityTests` (4 passed): producer union roundtrip for Windows/Linux x86_64, imported consumer plan registration and authoritative plan fields, representation/fingerprint/target tamper rejection, missing/duplicate/target-mismatch rejection.
+- `TargetAndTypeFactContractTests` (3 passed): 32/64-bit native width selection and targetless native-width rejection; status predicates preserve dependent outcomes; binding target facts cannot mutate after publication.
+- Existing targeted suites after changes: `PackageLayoutCompatibilityTests|TargetSpecificLayoutIntegrationTests|ProjectReferenceIntegrationTests` (40 passed); `TypeLayoutServiceTests|TypeIdentityTests|Abi|DelegateTests` (335 passed).
+
+Retirement/handoff ledger: `CalculateValuePassingSize` remains the documented historical language union value-passing metric, not a layout/ABI authority; `BindingContext`/`TypeLayoutService`/`ClassificationAnalyzer`/LLVM aggregate and native transport paths use canonical type identity and managed layout/ABI plans. 11.2 query/session owns snapshot-scoped identity/target/query invalidation; 11.7 owns D10 full proof/ownership production; 11.8 owns verified-module shared-pipeline receipts and final consumer cutover; D09/P05 runtime state transport/activation remains M4/M5; D02 `package alias` and reflection remain separate assignments.
