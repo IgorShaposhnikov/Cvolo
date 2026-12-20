@@ -418,7 +418,7 @@ internal static class CompletionService
 					continue;
 
 				var expanded = analyzedForCandidates?.BinderContext is { } expansionContext
-					? ObservedBinderLock.Run(project.Observer, expansionContext, "binder_context.lock_wait",
+					? ObservedBinderLock.Run(project.Observer, expansionContext.ResolutionGate, "binder_context.lock_wait",
 						() => ExpandOverloads(expansionContext, candidate.CallableGroupKey, candidate.Label, kind, doc.Text, span))
 					: null;
 				if (expanded is not null)
@@ -555,9 +555,10 @@ internal static class CompletionService
 			return null;
 
 		// Detail and documentation still resolve declaration parameter types
-		// against the shared binder. Serialize them with completion queries,
-		// which temporarily change the active unit and namespace.
-		return ObservedBinderLock.Run<CompletionResolvedInfo?>(snapshot.Observer, context, "binder_context.lock_wait", () =>
+		// against the binding universe. Serialize them with completion queries,
+		// which temporarily install a resolution environment and generic scopes
+		// on the per-context resolution gate.
+		return ObservedBinderLock.Run<CompletionResolvedInfo?>(snapshot.Observer, context.ResolutionGate, "binder_context.lock_wait", () =>
 		{
 			var all = EnumerateAll(context);
 			if ((uint)itemId.Value >= (uint)all.Count)
@@ -956,11 +957,11 @@ internal static class CompletionService
 	private static (AnalysisContext Context, IReadOnlyList<Analysis.Completion.CompletionCandidate> Candidates) RunQuery(
 		ICompilerObserver observer, BindingContext binderContext, CompilationUnitSyntax unit, int position, bool inAggregateInitializerValue = false)
 	{
-		// CompletionQuery temporarily mutates CurrentUnit/CurrentNamespace on the shared binder
-		// context to resolve names from the requesting file's perspective; the lock keeps that
-		// mutation serialized across concurrent completion requests. The observed wrapper records
-		// lock wait/hold without changing lock ordering.
-		return ObservedBinderLock.Run(observer, binderContext, "binder_context.lock_wait", () =>
+		// CompletionQuery installs a per-request resolution environment and pushes generic
+		// parameter scopes on the binding universe; the per-context gate keeps that mutable
+		// lookup state serialized across concurrent completion requests. The observed wrapper
+		// records lock wait/hold without changing lock ordering.
+		return ObservedBinderLock.Run(observer, binderContext.ResolutionGate, "binder_context.lock_wait", () =>
 		{
 			var result = CompletionQuery.Compute(binderContext, unit, position, inAggregateInitializerValue);
 			return (result.Context, result.Candidates);

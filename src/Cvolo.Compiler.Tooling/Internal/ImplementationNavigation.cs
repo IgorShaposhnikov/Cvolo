@@ -63,7 +63,7 @@ internal static class ImplementationNavigation
 		var results = new List<ToolingImplementation>();
 		var seen = new HashSet<(DocumentId, int)>();
 
-		lock (context)
+		lock (context.ResolutionGate)
 		{
 			if (ResolveInterface(context, analysis, interfaceName) is not { } interfaceSymbol)
 			{
@@ -126,7 +126,7 @@ internal static class ImplementationNavigation
 		var results = new List<ToolingImplementation>();
 		var seen = new HashSet<(DocumentId, int)>();
 
-		lock (context)
+		lock (context.ResolutionGate)
 		{
 			if (ResolveInterface(context, analysis, iface.Name) is not { } interfaceSymbol)
 			{
@@ -170,7 +170,7 @@ internal static class ImplementationNavigation
 		var results = new List<ToolingImplementation>();
 		var seen = new HashSet<(DocumentId, int)>();
 
-		lock (context)
+		lock (context.ResolutionGate)
 		{
 			if (ResolveProtocol(context, analysis, protocolName) is not { } protocolSymbol)
 			{
@@ -214,7 +214,7 @@ internal static class ImplementationNavigation
 		var results = new List<ToolingImplementation>();
 		var seen = new HashSet<(DocumentId, int)>();
 
-		lock (context)
+		lock (context.ResolutionGate)
 		{
 			if (ResolveProtocol(context, analysis, protocol.Name) is not { } protocolSymbol)
 			{

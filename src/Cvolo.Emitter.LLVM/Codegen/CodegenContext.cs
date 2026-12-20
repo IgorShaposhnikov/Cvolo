@@ -240,9 +240,11 @@ internal sealed class CodegenContext
 	/// </summary>
 	public CompilationContext? CompilationContext { get; set; }
 	/// <summary>
-	/// Compilation unit whose declarations or bodies are currently being emitted.
+	/// Compilation unit whose declarations or bodies are currently being emitted. The unit is
+	/// derived from the explicit resolution environment installed for the active emission scope,
+	/// so emission never mutates ambient binder state to select debug source context.
 	/// </summary>
-	public CompilationUnitSyntax? CurrentUnit { get; set; }
+	public CompilationUnitSyntax? CurrentUnit => BindingContext?.CurrentResolution.DeclaringUnit;
 	/// <summary>
 	/// Module-wide LLVM function/value registry keyed by the compiler's resolved symbol names.
 	/// </summary>

@@ -1,4 +1,3 @@
-using System.Linq;
 using System.Text;
 using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
@@ -9,7 +8,6 @@ using Cvolo.Compiler.Tooling.SignatureHelp;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
-using Cvolo.Observability;
 using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Compiler.Tooling.Internal;
@@ -76,7 +74,7 @@ internal static class SignatureHelpService
 
 		var source = document.Text.ToString();
 
-		var recovered = ObservedBinderLock.Run(snapshot.Observer, context, "binder_context.lock_wait", () =>
+		var recovered = ObservedBinderLock.Run(snapshot.Observer, context.ResolutionGate, "binder_context.lock_wait", () =>
 		{
 			if (context.ResolvedCalls.TryGetValue(call, out var function))
 				return Build(function, context, call, source, position);

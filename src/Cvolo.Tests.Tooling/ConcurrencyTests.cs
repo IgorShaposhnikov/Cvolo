@@ -186,6 +186,115 @@ public sealed class ConcurrencyTests
 	}
 
 	/// <summary>
+	/// Distinct snapshots own distinct resolution gates, so retaining or acquiring one
+	/// context's gate never blocks semantic work on an independent snapshot.
+	/// </summary>
+	[Fact]
+	public void IndependentSnapshotsUseDistinctResolutionGates()
+	{
+		Timed.Out(() =>
+		{
+			const string baseSource = "namespace First;\npublic int Alpha() { return 1; }\nint main() { return Al|; }\n";
+			const string editedSource = "namespace Second;\npublic int Beta() { return 2; }\nint main() { return Bet|; }\n";
+			var basePosition = baseSource.IndexOf('|');
+			var editedPosition = editedSource.IndexOf('|');
+			using var fixture = TempProject.Create(("Main.cvl", baseSource.Remove(basePosition, 1)));
+			var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+			var original = project.InitialSnapshot;
+			var documentId = project.GetDocumentId("Main.cvl");
+			var edited = original.WithDocument(documentId, SourceText.From(editedSource.Remove(editedPosition, 1)));
+
+			var originalContext = original.GetAnalysis().BinderContext!;
+			var editedContext = edited.GetAnalysis().BinderContext!;
+			Assert.NotSame(originalContext.ResolutionGate, editedContext.ResolutionGate);
+
+			using var held = new ManualResetEventSlim();
+			using var release = new ManualResetEventSlim();
+			var holder = Task.Run(() =>
+			{
+				lock (originalContext.ResolutionGate)
+				{
+					held.Set();
+					release.Wait();
+				}
+			});
+			Assert.True(held.Wait(TimeSpan.FromSeconds(10)));
+			try
+			{
+				var completions = edited.GetDocument(documentId).GetCompletions(editedPosition);
+				Assert.Contains(completions.Candidates, candidate => candidate.Label == "Beta");
+				Assert.DoesNotContain(completions.Candidates, candidate => candidate.Label == "Alpha");
+			}
+			finally
+			{
+				release.Set();
+				Assert.True(holder.Wait(TimeSpan.FromSeconds(10)));
+			}
+
+			GC.KeepAlive(original);
+			GC.KeepAlive(edited);
+		});
+	}
+
+	/// <summary>
+	/// Concurrent old and new snapshots keep completion lexical environments and layout
+	/// targets isolated; no process-wide lock or mutable ambient state crosses revisions.
+	/// </summary>
+	[Fact]
+	public void ConcurrentOldAndNewSnapshotsKeepCompletionAndLayoutIsolated()
+	{
+		Timed.Out(() =>
+		{
+			const string oldSource = "namespace OldScope;\npublic struct OldValue { public nint Size; }\npublic int OldOnly() { return 1; }\nint main() { return Old|; }\n";
+			const string newSource = "namespace NewScope;\npublic struct NewValue { public nint Size; }\npublic int NewOnly() { return 2; }\nint main() { return New|; }\n";
+			var oldPosition = oldSource.IndexOf('|');
+			var newPosition = newSource.IndexOf('|');
+			using var fixture = TempProject.Create(("Main.cvl", oldSource.Remove(oldPosition, 1)));
+			var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+			var original = project.InitialSnapshot;
+			var documentId = project.GetDocumentId("Main.cvl");
+			var document = original.GetDocument(documentId);
+			var edited = ProjectSnapshot.CreateOwned(original.ProjectId,
+				new Dictionary<DocumentId, DocumentSnapshot>
+				{
+					[document.Id] = new DocumentSnapshot(document.Id, document.FilePath, SourceText.From(newSource.Remove(newPosition, 1)), null),
+				},
+				previous: original,
+				target: new WorkspaceSemanticInputs.TargetInput("i686-pc-linux-gnu", 4));
+
+			var oldExpected = original.GetDocument(documentId).GetCompletions(oldPosition);
+			var newExpected = edited.GetDocument(documentId).GetCompletions(newPosition);
+			Assert.Contains(oldExpected.Candidates, candidate => candidate.Label == "OldOnly");
+			Assert.DoesNotContain(oldExpected.Candidates, candidate => candidate.Label == "NewOnly");
+			Assert.Contains(newExpected.Candidates, candidate => candidate.Label == "NewOnly");
+			Assert.DoesNotContain(newExpected.Candidates, candidate => candidate.Label == "OldOnly");
+
+			var oldLayoutName = oldSource.IndexOf("OldValue", StringComparison.Ordinal);
+			var newLayoutName = newSource.IndexOf("NewValue", StringComparison.Ordinal);
+			Parallel.For(0, 64, index =>
+			{
+				var useOld = (index & 1) == 0;
+				var snapshot = useOld ? original : edited;
+				var position = useOld ? oldPosition : newPosition;
+				var expected = useOld ? oldExpected : newExpected;
+				var actual = snapshot.GetDocument(documentId).GetCompletions(position);
+				Assert.True(expected.Candidates.SequenceEqual(actual.Candidates));
+
+				var layout = snapshot.GetTypeLayoutAtPosition(documentId, useOld ? oldLayoutName : newLayoutName);
+				Assert.NotNull(layout);
+			});
+
+			Assert.Equal(IntPtr.Size, original.GetTypeLayoutAtPosition(documentId, oldLayoutName)!.Size);
+			Assert.Equal(4L, edited.GetTypeLayoutAtPosition(documentId, newLayoutName)!.Size);
+			Assert.Contains("OldOnly", original.GetDocument(documentId).Text.ToString());
+			Assert.DoesNotContain("NewOnly", original.GetDocument(documentId).Text.ToString());
+			Assert.Contains("NewOnly", edited.GetDocument(documentId).Text.ToString());
+			GC.KeepAlive(project);
+			GC.KeepAlive(original);
+		});
+	}
+
+	/// <summary>
 	/// Concurrent demands on independently targeted snapshots resolve layout from each
 	/// snapshot's explicit environment without sharing ambient lexical state.
 	/// </summary>

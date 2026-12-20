@@ -117,7 +117,7 @@ internal static class TypeLayoutView
 		if (anchor is not null)
 			type = UnderUnit(context, anchor, () => context.ResolveType(typeName));
 		else
-			lock (context)
+			lock (context.ResolutionGate)
 				type = context.ResolveType(typeName);
 
 		if (type is null || !TryInspect(type, context, out var inspection))
@@ -161,7 +161,7 @@ internal static class TypeLayoutView
 			type = UnderUnit(context, unit, () => context.ResolveType(context.GetMangledName(name, unit.NamespaceDeclaration?.Name))
 				?? context.ResolveType(name));
 		else
-			lock (context)
+			lock (context.ResolutionGate)
 				type = context.ResolveType(name);
 
 		if (type is null)
@@ -190,7 +190,7 @@ internal static class TypeLayoutView
 		// Open field projections and layout capture may consult the mutable
 		// current type universe before the immutable layout query is demanded.
 		// Protect that whole operation, not just the preceding name lookup.
-		lock (context)
+		lock (context.ResolutionGate)
 		{
 			if (DependsOnOpenTypeParameter(type, []))
 				return false;
@@ -466,7 +466,7 @@ internal static class TypeLayoutView
 		}
 		else
 		{
-			lock (context)
+			lock (context.ResolutionGate)
 			{
 				var resolved = context.ResolveType(type.Name);
 				available = resolved is not null && context.LayoutService.TryGetLayout(resolved, out _);
@@ -602,7 +602,7 @@ internal static class TypeLayoutView
 	/// </summary>
 	private static T UnderUnit<T>(BindingContext context, CompilationUnitSyntax unit, Func<T> action)
 	{
-		lock (context)
+		lock (context.ResolutionGate)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);
 			return action();

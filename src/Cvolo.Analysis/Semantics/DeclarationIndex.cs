@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
@@ -13,8 +12,6 @@ namespace Cvolo.Analysis.Semantics;
 /// </summary>
 internal sealed class DeclarationIndex
 {
-	private static readonly ConditionalWeakTable<BindingContext, DeclarationIndex> Cache = new();
-
 	private readonly Dictionary<string, SyntaxNode> _functions = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, SyntaxNode> _types = new(StringComparer.Ordinal);
 
@@ -22,8 +19,21 @@ internal sealed class DeclarationIndex
 	{
 	}
 
-	public static DeclarationIndex For(BindingContext context)
-		=> Cache.GetValue(context, Build);
+	/// <summary>
+	/// Builds an index from the supplied binding universe. Callers obtain the cached
+	/// instance through <see cref="BindingContext.GetDeclarationIndex"/>, which owns the
+	/// per-context resolution gate; building enters each unit's resolution environment.
+	/// </summary>
+	internal static DeclarationIndex Build(BindingContext context)
+	{
+		var index = new DeclarationIndex();
+		foreach (var unit in context.FileContexts.Keys)
+		{
+			index.VisitUnit(context, unit);
+		}
+
+		return index;
+	}
 
 	public SyntaxNode? FindFunction(string mangledName)
 		=> Lookup(_functions, mangledName);
@@ -64,14 +74,6 @@ internal sealed class DeclarationIndex
 			return template;
 
 		return null;
-	}
-
-	private static DeclarationIndex Build(BindingContext context)
-	{
-		var index = new DeclarationIndex();
-		foreach (var unit in context.FileContexts.Keys)
-			index.VisitUnit(context, unit);
-		return index;
 	}
 
 	private void VisitUnit(BindingContext context, CompilationUnitSyntax unit)

@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
@@ -31,13 +33,13 @@ public sealed class CompilerHarness
 
 		var fullPath = TestCases.PathOf(relativePath);
 		var project = CompilationProject.Load(fullPath);
-		var asts = new List<CompilationUnitSyntax>();
 		var parser = new AntlrSyntaxParser();
-		var binder = new Binder();
 
 		var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 		var baseSources = project.BaseSourceFiles.Select(Path.GetFullPath).ToHashSet(pathComparer);
 		var systemSources = project.SystemSourceFiles.Select(Path.GetFullPath).ToHashSet(pathComparer);
+		var parsedUnits = new List<(CompilationUnitSyntax Ast, CompilationContext Context)>();
+		var sourceInputs = new List<CompilationSourceInput>();
 		foreach (var file in project.SourceFiles)
 		{
 			var sourceCode = File.ReadAllText(file);
@@ -51,7 +53,20 @@ public sealed class CompilerHarness
 			if (ast is null)
 				continue;
 
-			asts.Add(ast);
+			parsedUnits.Add((ast, context));
+			sourceInputs.Add(new CompilationSourceInput(sourcePath, sourcePath, sourceCode, context.Origin));
+		}
+
+		var policy = new CompilationSessionPolicy(prepareExecution && project.StrictOption, false,
+			[.. baseSources.OrderBy(path => path, StringComparer.Ordinal)],
+			[.. systemSources.OrderBy(path => path, StringComparer.Ordinal)]);
+		// The returned BindingContext owns the session snapshot reference; the harness has no
+		// disposal surface, so the snapshot stays valid until the returned context is collected.
+		var session = CompilationSession.Create(TargetContext.Create("host", IntPtr.Size), sourceInputs, policy: policy);
+		var binder = session.CreateBinder();
+		var asts = parsedUnits.Select(item => item.Ast).ToList();
+		foreach (var (ast, context) in parsedUnits)
+		{
 			binder.Context.FileContexts[ast] = context;
 		}
 

@@ -28,7 +28,7 @@ internal static class SymbolResolver
 		bool includeDocumentationAndType = true)
 	{
 		var source = unit.Context.Source;
-		var index = DeclarationIndex.For(context);
+		var index = context.GetDeclarationIndex();
 
 		var node = NodeAt(unit, position);
 		if (node is null)

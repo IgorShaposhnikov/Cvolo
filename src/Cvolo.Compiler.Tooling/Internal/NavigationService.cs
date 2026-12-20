@@ -236,7 +236,7 @@ internal sealed class NavigationIndex
 		var binderContext = _binderContext;
 		var resolved = ObservedBinderLock.Run(
 			observer,
-			binderContext,
+			binderContext.ResolutionGate,
 			"binder_context.lock_wait",
 			() => CompletionQuery.ResolveSymbol(binderContext, unit, position));
 
@@ -288,7 +288,7 @@ internal sealed class NavigationIndex
 		if (_binderContext is null || !_analysis.UnitsByDocument.TryGetValue(document, out var unit) || unit is null)
 			return null;
 
-		lock (_binderContext)
+		lock (_binderContext.ResolutionGate)
 		{
 			resolved = CompletionQuery.ResolveSymbol(_binderContext, unit, position, includeDocumentationAndType: false);
 		}
@@ -320,7 +320,7 @@ internal sealed class NavigationIndex
 		if (_binderContext is null || !_analysis.UnitsByDocument.TryGetValue(document, out var unit) || unit is null)
 			return null;
 
-		lock (_binderContext)
+		lock (_binderContext.ResolutionGate)
 		{
 			return CompletionQuery.ResolveSymbol(_binderContext, unit, position)?.ResolvedType;
 		}
@@ -753,7 +753,7 @@ internal sealed class NavigationIndex
 	private InterfaceDeclarationSyntax? ResolveInterfaceDeclaration(CompilationUnitSyntax unit, string conformsTo)
 	{
 		var context = _binderContext!;
-		lock (context)
+		lock (context.ResolutionGate)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);
 			if (context.ResolveType(context.NormalizeGenericName(conformsTo)) is not InterfaceTypeSymbol interfaceSymbol)

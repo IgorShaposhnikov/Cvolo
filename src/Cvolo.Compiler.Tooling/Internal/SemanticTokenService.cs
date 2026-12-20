@@ -48,7 +48,7 @@ internal static class SemanticTokenService
 		var firstUnresolvedPosition = -1;
 		var binderContext = analysis.BinderContext;
 
-		ObservedBinderLock.Run(observer, binderContext, "binder_context.lock_wait", () =>
+		ObservedBinderLock.Run(observer, binderContext.ResolutionGate, "binder_context.lock_wait", () =>
 		{
 			foreach (var node in Descendants(unit))
 			{

@@ -51,7 +51,7 @@ internal static class InlayHintService
 
 		// Resolution and layout projection share the current binder's gate.
 		// The requested document, not the last pass, owns the lexical scope.
-		lock (context)
+		lock (context.ResolutionGate)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);
 			foreach (var (node, parent) in InRange(unit, requestedRange))

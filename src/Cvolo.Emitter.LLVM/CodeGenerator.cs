@@ -202,7 +202,6 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	private string EmitVerifiedCore(CompilationContext context, VerifiedModule module)
 	{
 		_codegen.BindingContext = null;
-		_codegen.CurrentUnit = null;
 		_codegen.PreparedCompilation = null;
 		_codegen.VerifiedPhysicalContracts = module.PhysicalContracts;
 		_codegen.IsVerifiedEmission = true;
@@ -292,7 +291,6 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 			foreach (var definition in functions)
 			{
 				using var resolution = bindingContext.EnterResolutionEnvironment(definition.Unit);
-				_codegen.CurrentUnit = definition.Unit;
 				_functions.EmitBody(definition.Body, definition.EmissionName, definition.SelectedSymbol);
 			}
 		}

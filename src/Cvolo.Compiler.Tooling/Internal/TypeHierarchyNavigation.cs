@@ -264,7 +264,7 @@ internal static class TypeHierarchyNavigation
 
 	private static T UnderUnit<T>(BindingContext context, CompilationUnitSyntax unit, Func<T> action)
 	{
-		lock (context)
+		lock (context.ResolutionGate)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);
 			return action();

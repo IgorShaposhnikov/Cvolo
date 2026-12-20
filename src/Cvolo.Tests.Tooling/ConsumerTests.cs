@@ -72,6 +72,19 @@ public sealed class ConsumerTests
 		}, seconds: 180);
 	}
 
+	[Fact]
+	public void ToolingAssemblyReferencesNoEmitterOrLlmAssembly()
+	{
+		var references = typeof(Cvolo.Compiler.Tooling.CvoloWorkspace).Assembly.GetReferencedAssemblies()
+			.Select(reference => reference.Name)
+			.Where(name => name is not null)
+			.ToArray();
+
+		Assert.DoesNotContain(references, name =>
+			name!.Contains("Emitter", StringComparison.Ordinal)
+			|| name.Contains("LLVM", StringComparison.OrdinalIgnoreCase));
+	}
+
 	private sealed class ConsumerFixture(string dir) : IDisposable
 	{
 		public string Dir { get; } = dir;

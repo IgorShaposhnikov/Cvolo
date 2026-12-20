@@ -1032,6 +1032,35 @@ public sealed partial class BindingContext
 	private ResolutionEnvironment? _resolutionEnvironment;
 
 	/// <summary>
+	/// Per-context synchronization gate for mutable resolution state. Tooling and other
+	/// callers acquire this dedicated object instead of using the binding context instance
+	/// itself as a monitor; independent contexts never share a gate. The gate remains
+	/// necessary until the ambient resolution environment, generic parameter stacks, type
+	/// cache and lookup registries are frozen into explicit per-request state.
+	/// </summary>
+	internal object ResolutionGate { get; } = new();
+
+	private DeclarationIndex? _declarationIndex;
+
+	/// <summary>
+	/// Returns the per-context declaration-name index, building it under the resolution
+	/// gate on first use. The index is local memoization keyed to this binding universe;
+	/// it does not own or replace semantic facts.
+	/// </summary>
+	internal DeclarationIndex GetDeclarationIndex()
+	{
+		if (_declarationIndex is not null)
+		{
+			return _declarationIndex;
+		}
+
+		lock (ResolutionGate)
+		{
+			return _declarationIndex ??= DeclarationIndex.Build(this);
+		}
+	}
+
+	/// <summary>
 	/// Current immutable resolution environment. Legacy ambient setters update this value
 	/// through the scoped entry points below; query evaluators consume explicit key fields.
 	/// </summary>
