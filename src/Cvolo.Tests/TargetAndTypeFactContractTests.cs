@@ -49,4 +49,18 @@ public sealed class TargetAndTypeFactContractTests
 		Assert.Throws<InvalidOperationException>(() => context.NativePointerBytes = 4);
 		Assert.Throws<InvalidOperationException>(() => context.ConfigureTarget(TargetContext.Create("i686-pc-windows-msvc", 4)));
 	}
+
+	/// <summary>
+	/// An unsupported target produces an explicit unsupported layout result rather than a
+	/// fabricated concrete or invalid concrete answer.
+	/// </summary>
+	[Fact]
+	public void UnsupportedTargetReportsUnsupportedLayoutStatus()
+	{
+		var service = new TypeLayoutService(TargetContext.Create("aarch64-unknown-none", 8));
+		var result = service.QueryLayout(new TypeParameterSymbol("T"));
+		Assert.Equal(TypeLayoutStatus.Unsupported, result.Status);
+		Assert.Null(result.Layout);
+		Assert.False(service.TryGetLayout(TypeSymbol.Int, out _));
+	}
 }

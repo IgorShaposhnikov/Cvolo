@@ -514,59 +514,59 @@ internal static class ScalarBodyBindingQueries
 				return CaptureAssignment(context, assignment, binaries, calls);
 
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
-			{
-				var fact = CaptureCall(context, call, binaries, calls, statement: true);
-				return fact is null ? null : new CallStatementFact(fact);
-			}
+				{
+					var fact = CaptureCall(context, call, binaries, calls, statement: true);
+					return fact is null ? null : new CallStatementFact(fact);
+				}
 
 			case ReturnStatementSyntax statementReturn:
-			{
-				if (statementReturn.Expression is null)
-					return new ReturnFact(null);
+				{
+					if (statementReturn.Expression is null)
+						return new ReturnFact(null);
 
-				var value = CaptureValue(context, statementReturn.Expression, binaries, calls);
-				return value is null ? null : new ReturnFact(value);
-			}
+					var value = CaptureValue(context, statementReturn.Expression, binaries, calls);
+					return value is null ? null : new ReturnFact(value);
+				}
 
 			case BlockStatementSyntax block:
 				return CaptureBlock(context, block, scope, binaries, declarations, calls);
 
 			case IfStatementSyntax { ThenStatement: BlockStatementSyntax thenBlock } conditional:
-			{
-				var condition = CaptureValue(context, conditional.Condition, binaries, calls);
-				var then = CaptureBlock(context, thenBlock, scope, binaries, declarations, calls);
-				var otherwise = conditional.ElseClause is null ? null : CaptureBlock(context, conditional.ElseClause.Body, scope, binaries, declarations, calls);
-				if (condition is null || then is null || (conditional.ElseClause is not null && otherwise is null))
-					return null;
+				{
+					var condition = CaptureValue(context, conditional.Condition, binaries, calls);
+					var then = CaptureBlock(context, thenBlock, scope, binaries, declarations, calls);
+					var otherwise = conditional.ElseClause is null ? null : CaptureBlock(context, conditional.ElseClause.Body, scope, binaries, declarations, calls);
+					if (condition is null || then is null || (conditional.ElseClause is not null && otherwise is null))
+						return null;
 
-				return new IfFact(condition, then, otherwise);
-			}
+					return new IfFact(condition, then, otherwise);
+				}
 
 			case WhileStatementSyntax { Label: null, Body: BlockStatementSyntax body } loop:
-			{
-				var condition = CaptureValue(context, loop.Condition, binaries, calls);
-				var block = CaptureBlock(context, body, scope, binaries, declarations, calls);
-				return condition is null || block is null ? null : new WhileFact(condition, block);
-			}
+				{
+					var condition = CaptureValue(context, loop.Condition, binaries, calls);
+					var block = CaptureBlock(context, body, scope, binaries, declarations, calls);
+					return condition is null || block is null ? null : new WhileFact(condition, block);
+				}
 
 			case ForStatementSyntax { Label: null, Body: BlockStatementSyntax body, Increment: BinaryExpressionSyntax increment } loop:
-			{
-				var parentNames = calls.Names;
-				calls.Names = new Dictionary<string, StorageType>(parentNames, StringComparer.Ordinal);
-				try
 				{
-					var initializer = CaptureLocal(context, loop.Initializer, scope, binaries, declarations, calls);
-					var condition = CaptureValue(context, loop.Condition, binaries, calls);
-					var step = CaptureAssignment(context, increment, binaries, calls);
-					var block = CaptureBlock(context, body, scope, binaries, declarations, calls);
-					return initializer is null || condition is null || step is null || block is null
-						? null : new ForFact(initializer, condition, step, block);
+					var parentNames = calls.Names;
+					calls.Names = new Dictionary<string, StorageType>(parentNames, StringComparer.Ordinal);
+					try
+					{
+						var initializer = CaptureLocal(context, loop.Initializer, scope, binaries, declarations, calls);
+						var condition = CaptureValue(context, loop.Condition, binaries, calls);
+						var step = CaptureAssignment(context, increment, binaries, calls);
+						var block = CaptureBlock(context, body, scope, binaries, declarations, calls);
+						return initializer is null || condition is null || step is null || block is null
+							? null : new ForFact(initializer, condition, step, block);
+					}
+					finally
+					{
+						calls.Names = parentNames;
+					}
 				}
-				finally
-				{
-					calls.Names = parentNames;
-				}
-			}
 
 			case BreakStatementSyntax { TargetLabel: null }:
 				return new LoopExitFact(SyntaxKind.BreakStatement);
@@ -737,7 +737,15 @@ internal static class ScalarBodyBindingQueries
 			return Math.Min(limit, StorageBytes(type.Item!) * length);
 
 		if (type.Structure is not { } structure)
-			return TypeSymbol.PrimitiveByteSize(TypeSymbol.FromName(type.Element)!);
+		{
+			if (string.Equals(type.Element, TypeSymbol.Bool.Name, StringComparison.Ordinal))
+				return 1;
+
+			if (string.Equals(type.Element, TypeSymbol.Int.Name, StringComparison.Ordinal))
+				return 4;
+
+			return limit;
+		}
 
 		long size = 0;
 		foreach (var field in structure.Fields.Items)
@@ -1178,9 +1186,12 @@ internal static class ScalarBodyBindingQueries
 		var operand = new IdentifierExpressionSyntax(default, "operand");
 		var syntax = new BinaryExpressionSyntax(default, operand, spelling, operand);
 		var bound = BinaryExpressionBinder.BindScalarBuiltin(syntax, type);
-		if (bound is not { IsSuccess: true, IsUserDefined: false, UseUnsignedIntegerSemantics: false,
-			HasIntegerEdgeGuards: false, LeftConversion.IsIdentity: true, RightConversion.IsIdentity: true,
-			OperationType: { } operation, ResultType: { } result } || !IsScalar(operation) || !IsScalar(result))
+		if (bound is not
+			{
+				IsSuccess: true, IsUserDefined: false, UseUnsignedIntegerSemantics: false,
+				HasIntegerEdgeGuards: false, LeftConversion.IsIdentity: true, RightConversion.IsIdentity: true,
+				OperationType: { } operation, ResultType: { } result
+			} || !IsScalar(operation) || !IsScalar(result))
 			return null;
 
 		return new StorageType(result.Name);

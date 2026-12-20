@@ -182,7 +182,7 @@ public sealed class TypeIdentityTests
 		var unrelated = new TypeSymbol("int");
 		Assert.NotEqual(TypeSymbol.Int, unrelated);
 		Assert.False(TypeSymbol.IsIntegerType(unrelated));
-		Assert.Equal(0, TypeSymbol.PrimitiveByteSize(unrelated));
+		Assert.False(new TypeLayoutService(8).TryGetLayout(unrelated, out _));
 		Assert.True(TypeSymbol.Int.Identity.TryGetExternalKey(out var integer));
 		Assert.True(TypeSymbol.UInt.Identity.TryGetExternalKey(out var unsigned));
 		Assert.NotEqual(integer, unsigned);

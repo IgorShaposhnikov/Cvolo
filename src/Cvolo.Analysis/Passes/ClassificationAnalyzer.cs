@@ -1,7 +1,6 @@
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Analysis.Passes;
@@ -187,23 +186,15 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 	private sealed record FieldPermission(PermissionShape Child, PermissionShape Next) : PermissionShape;
 
 	/// <summary>
-	/// Preserves the existing language-level union value-passing limit. This historical
-	/// payload-based metric is not a physical layout or the D01 copy-classification metric.
+	/// Returns the final physical object size used by the existing union value-passing
+	/// restriction. The reported size matches the selected layout plan including padding;
+	/// unavailable layouts have no fabricated size and are handled by their own diagnostics.
 	/// </summary>
 	public int CalculateValuePassingSize(TypeSymbol type)
 	{
-		return type switch
-		{
-			StructTypeSymbol s => s.Fields.Sum(f => CalculateValuePassingSize(f.Type)),
-			UnionTypeSymbol u => u.IsNpoEligible
-				? 8
-				: 1 + u.Fields.Where(f => !f.IsVoidVariant).Select(f => CalculateValuePassingSize(f.Type)).DefaultIfEmpty(0).Max(),
-			EnumTypeSymbol e => CalculateValuePassingSize(e.StorageType),
-			ArrayTypeSymbol a => CalculateValuePassingSize(a.ElementType) * a.Size,
-			SliceTypeSymbol => 16,
-			PointerTypeSymbol => 8,
-			DelegateTypeSymbol d => d.IsNative ? 8 : DelegateTypeSymbol.SafeDelegateWordCount * 8,
-			_ => TypeSymbol.PrimitiveByteSize(type)
-		};
+		if (!context.LayoutService.TryGetLayout(type, out var layout))
+			return 0;
+
+		return (int)Math.Min(layout.Size, int.MaxValue);
 	}
 }

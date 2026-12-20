@@ -17,7 +17,8 @@ public enum StructLayoutPolicy
 /// <summary>
 /// One source-visible field in an authoritative struct plan. <see cref="DeclarationIndex"/> is the
 /// stable semantic identity; <see cref="PhysicalIndex"/> and <see cref="Offset"/> are physical facts
-/// that may differ after optimization.
+/// that may differ after optimization. <see cref="CanonicalTypeKey"/> distinguishes field types
+/// whose display spellings match; it is excluded from the persisted revision-1 fingerprint.
 /// </summary>
 public readonly record struct StructLayoutField(
 	string Name,
@@ -26,7 +27,8 @@ public readonly record struct StructLayoutField(
 	int PhysicalIndex,
 	long Offset,
 	long Size,
-	long Alignment);
+	long Alignment,
+	string? CanonicalTypeKey = null);
 
 /// <summary>
 /// The authoritative physical layout of one concrete struct on one target. This is the single
@@ -93,8 +95,10 @@ public sealed class StructLayoutPlan
 	public StructLayoutField Field(string name)
 	{
 		foreach (var field in Fields)
+		{
 			if (string.Equals(field.Name, name, StringComparison.Ordinal))
 				return field;
+		}
 
 		throw new KeyNotFoundException($"Field '{name}' not found in struct layout '{TypeName}'.");
 	}

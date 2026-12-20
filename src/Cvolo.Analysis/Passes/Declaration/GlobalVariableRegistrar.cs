@@ -581,8 +581,9 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 	}
 
 	/// <summary>
-	/// Returns whether a global's value representation is wider than one machine word for the
-	/// public-global tearing diagnostic.
+	/// Returns whether a global's authoritative physical representation is wider than one
+	/// target machine word for the public-global tearing diagnostic. Missing concrete layout
+	/// facts cannot authorize the warning from guessed or recursive payload sizes.
 	/// </summary>
 	private bool IsMultiWordContainer(TypeSymbol type)
 	{
@@ -591,46 +592,11 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 			case SliceTypeSymbol or InterfaceTypeSymbol:
 				return true;
 			case StructTypeSymbol or UnionTypeSymbol or EnumTypeSymbol:
-				return ComputeByteSize(type, new HashSet<string>()) > 8;
+				return context.LayoutService.TryGetLayout(type, out var layout)
+					&& layout.Size > context.Target.PointerBytes;
 			default:
 				return false;
 		}
-	}
-
-	/// <summary>
-	/// Computes the existing best-effort recursive byte size used only by the public-global
-	/// multi-word check. Unknown and recursive payloads remain conservatively one word.
-	/// </summary>
-	private int ComputeByteSize(TypeSymbol type, HashSet<string> seen)
-	{
-		if (type is PointerTypeSymbol or SliceTypeSymbol)
-			return type is SliceTypeSymbol ? 16 : 8;
-
-		if (type is ArrayTypeSymbol array)
-			return array.Size == int.MaxValue ? 8 : array.Size * ComputeByteSize(array.ElementType, seen);
-
-		if (type is EnumTypeSymbol enumType)
-			return TypeSymbol.PrimitiveByteSize(enumType.StorageType);
-		if (type is UnionTypeSymbol unionType)
-		{
-			if (!seen.Add(unionType.Name))
-				return 8;
-			var max = 0;
-			foreach (var field in unionType.Fields)
-				max = Math.Max(max, field.IsVoidVariant ? 0 : ComputeByteSize(field.Type, seen));
-			return max;
-		}
-		if (type is StructTypeSymbol structType)
-		{
-			if (!seen.Add(structType.Name))
-				return 8;
-			var total = 0;
-			foreach (var field in structType.Fields)
-				total += ComputeByteSize(field.Type, seen);
-			return total;
-		}
-
-		return TypeSymbol.PrimitiveByteSize(type);
 	}
 
 	/// <summary>

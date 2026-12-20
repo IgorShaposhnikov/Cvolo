@@ -127,15 +127,6 @@ public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable
 		_ => 0,
 	};
 
-	public static int PrimitiveByteSize(TypeSymbol t) => t.Identity.Primitive switch
-	{
-		PrimitiveKind.Bool or PrimitiveKind.SByte or PrimitiveKind.Byte or PrimitiveKind.Char => 1,
-		PrimitiveKind.Short or PrimitiveKind.UShort => 2,
-		PrimitiveKind.Int or PrimitiveKind.UInt or PrimitiveKind.Float => 4,
-		PrimitiveKind.Long or PrimitiveKind.ULong or PrimitiveKind.NInt or PrimitiveKind.NUInt or PrimitiveKind.Double or PrimitiveKind.String => 8,
-		_ => 0,
-	};
-
 	public bool Equals(TypeSymbol? other)
 	{
 		return other is not null && Identity.Equals(other.Identity);

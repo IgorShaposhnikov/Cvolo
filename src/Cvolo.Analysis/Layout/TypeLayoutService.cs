@@ -14,13 +14,15 @@ public readonly record struct TypeLayout(long Size, long Alignment);
 
 /// <summary>
 /// Availability of a physical layout in the current binding snapshot.
-/// Dependent types require substitution; invalid types cannot supply concrete storage.
+/// Dependent types require substitution, invalid types cannot supply concrete storage, and
+/// unsupported targets have no verified representation rather than a host fallback.
 /// </summary>
 public enum TypeLayoutStatus
 {
 	Concrete,
 	Dependent,
-	Invalid
+	Invalid,
+	Unsupported
 }
 
 /// <summary>
@@ -405,6 +407,11 @@ public sealed class TypeLayoutService
 			if (!string.Equals(field.Name, source.Name, StringComparison.Ordinal) || !string.Equals(field.TypeDisplay, source.TypeDisplay, StringComparison.Ordinal))
 				return false;
 
+			if (field.CanonicalTypeKey is { } canonicalKey && !string.Equals(canonicalKey, source.CanonicalTypeKey, StringComparison.Ordinal))
+			{
+				return false;
+			}
+
 			if (layout.IsUnknown || field.Size != layout.Size || field.Alignment != layout.Alignment)
 				return false;
 		}
@@ -443,7 +450,7 @@ public sealed class TypeLayoutService
 				padding.Add(new TypeLayoutPaddingInfo(offset, aligned - offset, TypeLayoutPaddingKind.Internal));
 			}
 
-			fields.Add(new StructLayoutField(field.Name, field.TypeDisplay, field.DeclarationIndex, physical, aligned, layout.Size, layout.Alignment));
+			fields.Add(new StructLayoutField(field.Name, field.TypeDisplay, field.DeclarationIndex, physical, aligned, layout.Size, layout.Alignment, field.CanonicalTypeKey));
 			offset = checked(aligned + layout.Size);
 			payload = checked(payload + layout.Size);
 			alignment = Math.Max(alignment, layout.Alignment);
@@ -484,7 +491,7 @@ public sealed class TypeLayoutService
 			.Select(entry =>
 			{
 				var layout = GetLayout(entry.field.Type);
-				return new UnionLayoutField(entry.field.Name, entry.field.Type.Name, entry.fieldIndex, layout.Size, layout.Alignment);
+				return new UnionLayoutField(entry.field.Name, entry.field.Type.Name, entry.fieldIndex, layout.Size, layout.Alignment, CanonicalFieldTypeKey(entry.field.Type));
 			})
 			.ToArray();
 
@@ -516,15 +523,18 @@ public sealed class TypeLayoutService
 	}
 
 	/// <summary>
-	/// Distinguishes substitution-dependent layout from an invalid concrete representation.
-	/// Uses the same physical computation as inspection and emission.
+	/// Distinguishes an unsupported target, substitution-dependent layout and an invalid
+	/// concrete representation. Uses the same physical computation as inspection and emission.
 	/// </summary>
 	public TypeLayoutResult QueryLayout(TypeSymbol type)
 	{
 		if (TryComputeConcreteNode(type, out var node))
 			return new TypeLayoutResult(TypeLayoutStatus.Concrete, new TypeLayout(node.Size, node.Alignment));
 
-		if (Target.IsLayoutSupported && (type.Identity.IsDependent || type.OpenApplication is not null))
+		if (!Target.IsLayoutSupported)
+			return new TypeLayoutResult(TypeLayoutStatus.Unsupported, null);
+
+		if (type.Identity.IsDependent || type.OpenApplication is not null)
 			return new TypeLayoutResult(TypeLayoutStatus.Dependent, null);
 
 		return new TypeLayoutResult(TypeLayoutStatus.Invalid, null);
@@ -762,7 +772,7 @@ public sealed class TypeLayoutService
 				_importedPlans.TryGetValue(key, out var imported);
 
 				var fields = structType.StorageFields.Select((field, index) =>
-					new LayoutField(field.Name, field.Type.Name, index, CaptureShape(field.Type, active)));
+					new LayoutField(field.Name, field.Type.Name, index, CanonicalFieldTypeKey(field.Type), CaptureShape(field.Type, active)));
 
 				return new StructShape(structType.Name, TargetDisplay, PointerSize, structType.IsLayoutComplete,
 					structType.IsSequentialLayout, structType.RequiresProducerLayout,
@@ -784,7 +794,7 @@ public sealed class TypeLayoutService
 
 				var fields = union.Fields.Select((field, index) => (field, index))
 					.Where(entry => !entry.field.IsVoidVariant)
-					.Select(entry => new LayoutField(entry.field.Name, entry.field.Type.Name, entry.index, CaptureShape(entry.field.Type, active)));
+					.Select(entry => new LayoutField(entry.field.Name, entry.field.Type.Name, entry.index, CanonicalFieldTypeKey(entry.field.Type), CaptureShape(entry.field.Type, active)));
 
 				return new UnionShape(union.IsUnsafe, new LayoutFields(fields), importedUnion);
 			}
@@ -822,6 +832,23 @@ public sealed class TypeLayoutService
 	{
 		var alignment = Target.ScalarAlignment(kind, bits);
 		return new OpaqueShape(AlignUp(bits / 8, alignment), alignment);
+	}
+
+	/// <summary>
+	/// Records a field type's semantic identity alongside its display spelling so imported
+	/// plans cannot be reused by a distinct declaration or qualifier with equal display text.
+	/// Producer types use durable external keys and universe declarations use their stable
+	/// snapshot ordinal; manually detached fixture symbols remain display-validated only.
+	/// </summary>
+	private static string? CanonicalFieldTypeKey(TypeSymbol type)
+	{
+		if (type.Identity.TryGetExternalKey(out var key))
+			return key;
+
+		if (type.Identity.Universe is not null)
+			return "local:" + type.Identity.ToDebugString();
+
+		return null;
 	}
 
 	private Node Compute(TypeSymbol type)
@@ -894,6 +921,12 @@ public sealed class TypeLayoutService
 			{
 				var field = imported.Fields[index];
 				if (field.Name != expected[index].Name || field.TypeDisplay != expected[index].TypeDisplay || field.DeclarationIndex != expected[index].DeclarationIndex)
+				{
+					return Node.Unknown();
+				}
+
+				if (field.CanonicalTypeKey is { } canonicalKey
+					&& !string.Equals(canonicalKey, expected[index].CanonicalTypeKey, StringComparison.Ordinal))
 				{
 					return Node.Unknown();
 				}
@@ -981,7 +1014,7 @@ public sealed class TypeLayoutService
 	private sealed record StructShape(string Name, string TargetDisplay, int PointerBytes, bool IsComplete,
 		bool Sequential, bool RequiresProducerLayout, PackageDeclarationKey? Producer, StructLayoutPlan? Imported, LayoutFields Fields) : LayoutShape;
 	private sealed record UnionShape(bool IsUnsafe, LayoutFields Fields, UnionLayoutPlan? Imported = null) : LayoutShape;
-	private readonly record struct LayoutField(string Name, string TypeDisplay, int DeclarationIndex, LayoutShape Shape);
+	private readonly record struct LayoutField(string Name, string TypeDisplay, int DeclarationIndex, string? CanonicalTypeKey, LayoutShape Shape);
 
 	/// <summary>
 	/// Ordered immutable field shapes compare complete values rather than collection identity

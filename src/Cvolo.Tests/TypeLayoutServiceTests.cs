@@ -1,3 +1,4 @@
+using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols.Base;
@@ -649,6 +650,69 @@ public sealed class TypeLayoutServiceTests
 		// Without the imported plan the inner struct would be optimized to 16 bytes and the outer
 		// object to 24 bytes, so these numbers show the dependency used the producer's plan.
 		Assert.Equal(16, Service().GetStructPlan(inner).Size);
+	}
+
+	/// <summary>
+	/// Imported plan validation compares canonical field type identity, not merely the
+	/// display text. Two distinct declarations named Inner with identical layout remain
+	/// different field types and cannot share the producer plan.
+	/// </summary>
+	[Fact]
+	public void Imported_Plan_With_CanonicalFieldIdentityMismatch_Is_Rejected()
+	{
+		var service = Service();
+		var universe = new TypeUniverse();
+		var firstKey = new PackageDeclarationKey(new PackageModuleKey("Physics", "1.0.0"), NominalDeclarationKind.Struct, "Shared.Inner");
+		var secondKey = new PackageDeclarationKey(new PackageModuleKey("Graphics", "1.0.0"), NominalDeclarationKind.Struct, "Shared.Inner");
+		var firstInner = new StructTypeSymbol("Shared.Inner", [new StructFieldSymbol("Value", TypeSymbol.Int)], identity: TypeIdentity.ForDeclaration(universe, 1, firstKey));
+		var secondInner = new StructTypeSymbol("Shared.Inner", [new StructFieldSymbol("Value", TypeSymbol.Int)], identity: TypeIdentity.ForDeclaration(universe, 2, secondKey));
+		var producer = Struct("Holder", ("Field", firstInner));
+		var imported = service.GetStructPlan(producer);
+		Assert.All(imported.Fields, field => Assert.False(string.IsNullOrWhiteSpace(field.CanonicalTypeKey)));
+		service.RegisterImportedPlan(imported);
+
+		var distinctDeclaration = Struct("Holder", ("Field", secondInner));
+		Assert.Throws<LayoutPlanConflictException>(() => service.GetStructPlan(distinctDeclaration));
+	}
+
+	/// <summary>
+	/// Layout availability distinguishes an unsupported target from a dependent substitution
+	/// and an invalid recursive representation, never collapsing them into one status.
+	/// </summary>
+	[Fact]
+	public void LayoutStatus_DistinguishesUnsupportedFromDependentAndInvalid()
+	{
+		var unsupported = new TypeLayoutService(TargetContext.Create("unknown-pc-linux-gnu", 8));
+		Assert.Equal(TypeLayoutStatus.Unsupported, unsupported.QueryLayout(TypeSymbol.Int).Status);
+		Assert.Null(unsupported.QueryLayout(TypeSymbol.Int).Layout);
+
+		var service = Service();
+		var dependent = new TypeParameterSymbol("T");
+		var cyclic = new StructTypeSymbol("Cycle", []);
+		cyclic.PopulateFields([new StructFieldSymbol("Self", cyclic)]);
+		Assert.Equal(TypeLayoutStatus.Dependent, service.QueryLayout(dependent).Status);
+		Assert.Equal(TypeLayoutStatus.Invalid, service.QueryLayout(cyclic).Status);
+		Assert.Equal(TypeLayoutStatus.Invalid, service.QueryLayout(new TypeSymbol("Unrelated")).Status);
+	}
+
+	/// <summary>
+	/// The language union value-passing size reports the selected physical object size,
+	/// including tag and tail padding, on each supported target.
+	/// </summary>
+	[Theory]
+	[InlineData("x86_64-pc-windows-msvc", 8)]
+	[InlineData("i686-pc-linux-gnu", 4)]
+	public void UnionValuePassingSizeMatchesFinalPhysicalPlan(string triple, int pointerBytes)
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
+		var union = new UnionTypeSymbol("Payload", [
+			new UnionFieldSymbol("Small", TypeSymbol.Byte, false),
+			new UnionFieldSymbol("Wide", TypeSymbol.Long, false)
+		]);
+
+		var layout = context.LayoutService.GetLayout(union);
+		Assert.Equal(layout.Size, context.Classification.CalculateValuePassingSize(union));
 	}
 
 	/// <summary>A self-consistent producer plan cannot lie about the size of a resolved field type.</summary>

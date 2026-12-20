@@ -18,14 +18,16 @@ public enum UnionRepresentation
 
 /// <summary>
 /// One source-visible non-void union field in a producer-authored plan. The field facts
-/// are independent of target recomputation on the consumer.
+/// are independent of target recomputation on the consumer. The optional canonical type key
+/// distinguishes field types with equal display spellings without changing persisted fingerprints.
 /// </summary>
 public sealed record UnionLayoutField(
 	string Name,
 	string TypeDisplay,
 	int DeclarationIndex,
 	long Size,
-	long Alignment);
+	long Alignment,
+	string? CanonicalTypeKey = null);
 
 /// <summary>
 /// The target-bound storage decision for a union. PayloadExtent excludes the tag and

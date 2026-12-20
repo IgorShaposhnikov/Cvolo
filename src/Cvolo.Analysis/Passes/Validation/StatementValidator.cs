@@ -1148,9 +1148,11 @@ internal sealed class StatementValidator(
 
 		resolvedType ??= TypeSymbol.Int;
 
-		// Stack Allocation Guard: block any single local array whose byte size would
-		// exceed the 1 MB safety threshold (spec §5.C.2).
-		if (resolvedType is ArrayTypeSymbol stackArray && StackByteSize(stackArray) > 1_048_576)
+		// Stack Allocation Guard: block any single local array whose authoritative physical
+		// size would exceed the 1 MB safety threshold (spec §5.C.2).
+		if (resolvedType is ArrayTypeSymbol stackArray
+			&& context.LayoutService.TryGetLayout(stackArray, out var stackLayout)
+			&& stackLayout.Size > 1_048_576)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
 			context.Diagnostics.Report(currentFileContext, varDecl.Span, "Array size exceeds stack allocation safety threshold", DiagnosticIds.ArraySizeExceedsStackAllocationSafetyThreshold);
@@ -1187,23 +1189,6 @@ internal sealed class StatementValidator(
 		context.VariableSymbols[declaration] = symbol;
 		return symbol;
 	}
-
-	/// <summary>
-	/// Computes the existing conservative stack-size estimate used by the local-array guard.
-	/// </summary>
-	private static int StackByteSize(TypeSymbol type) => type switch
-	{
-		ArrayTypeSymbol arr => StackByteSize(arr.ElementType) * arr.Size,
-		PointerTypeSymbol => 8,
-		RawPointerTypeSymbol => 8,
-		SliceTypeSymbol => 16,
-		EnumTypeSymbol enumType => StackByteSize(enumType.StorageType),
-		StructTypeSymbol structType => structType.Fields.Sum(f => StackByteSize(f.Type)),
-		UnionTypeSymbol unionType => unionType.IsOption && unionType.IsNpoEligible
-			? 8
-			: 1 + (unionType.Fields.Count == 0 ? 0 : unionType.Fields.Max(f => StackByteSize(f.Type))),
-		_ => TypeSymbol.PrimitiveByteSize(type),
-	};
 
 	/// <summary>
 	/// Validates a return expression against the current function or lambda return type.
