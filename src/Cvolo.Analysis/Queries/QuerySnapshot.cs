@@ -91,9 +91,40 @@ internal sealed record QueryEntry(object? Value, object Stamp, IReadOnlyList<Que
 internal readonly record struct QueryStatistics(long Hits, long Computations, long Reuses, int Entries)
 {
 	public long Evictions { get; init; }
+	public long Invalidations { get; init; }
+	public long ValidationMisses { get; init; }
+	public long Cycles { get; init; }
+	public long Cancellations { get; init; }
+	public long ReleasedEntries { get; init; }
+	public long RetainedBytes { get; init; }
+	public long InFlight { get; init; }
 }
 
-internal readonly record struct QueryFamilyStatistics(long Hits, long Computations, long Reuses);
+internal readonly record struct QueryFamilyStatistics(long Hits, long Computations, long Reuses)
+{
+	/// <summary>Fresh computations are the family's miss and recompute counts until a hit or reuse occurs.</summary>
+	public long Misses => Computations;
+	public long Recomputed => Computations;
+}
+
+/// <summary>
+/// Opt-in runtime observations that are not part of semantic equality evidence.
+/// Duration is reported only through this separate projection so deterministic
+/// statistics stay comparable across equivalent executions.
+/// </summary>
+internal readonly record struct QueryObservabilityStatistics(
+	long Hits,
+	long Computations,
+	long Reuses,
+	long Invalidations,
+	long ValidationMisses,
+	long Cycles,
+	long Cancellations,
+	long Evictions,
+	long ReleasedEntries,
+	long RetainedBytes,
+	long InFlight,
+	long TotalEvaluationTicks);
 
 /// <summary>
 /// Verification modes change retention only, never the semantic evaluator.
@@ -112,11 +143,20 @@ internal enum QueryCacheMode
 /// snapshot; ancestor locks are attempted only to copy an already published candidate.
 /// A busy ancestor is a reuse miss, never a prerequisite for current computation.
 /// </summary>
-internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = null, ICompilerObserver? observer = null, QueryLimits? limits = null, QueryCacheMode? mode = null)
+internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = null, ICompilerObserver? observer = null, QueryLimits? limits = null, QueryCacheMode? mode = null) : IDisposable
 {
 	private readonly object _gate = new();
 	private readonly QueryLimits _limits = limits ?? new QueryLimits();
 	private bool _executing;
+	private bool _disposed;
+	private long _invalidations;
+	private long _validationMisses;
+	private long _cycles;
+	private long _cancellations;
+	private long _releasedEntries;
+	private long _inFlight;
+	private long _totalEvaluationTicks;
+	private long _observedOperations;
 	// A weak ancestor link permits reuse while the previous revision is live without
 	// pinning an unbounded chain of obsolete compilation snapshots.
 	private readonly WeakReference<QuerySnapshot>? _parent = parent is null ? null : new(parent);
@@ -214,6 +254,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	private void InvalidateDependents(object key)
 	{
 		var pending = new Queue<object>();
+		var invalidated = new List<QueryRequest>();
 		pending.Enqueue(key);
 		while (pending.TryDequeue(out var changed))
 		{
@@ -225,6 +266,8 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 				if (!_entries.Remove(request, out var entry))
 					continue;
 
+				_invalidations++;
+				invalidated.Add(request);
 				foreach (var dependency in entry.Dependencies)
 				{
 					if (!_dependents.TryGetValue(dependency.Key, out var readers))
@@ -238,11 +281,65 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 				pending.Enqueue(request);
 			}
 		}
+
+		if (invalidated.Count > 0)
+			ObserveRuntime("semantic.query.invalidated", "invalidated", invalidated.Count, _entries.Count, EstimateRetainedBytes());
 	}
 
 	public QuerySnapshot ApplyChanges(QueryInputs nextInputs, QueryCacheMode? mode = null)
 	{
 		return new QuerySnapshot(nextInputs, this, _observer, _limits, mode);
+	}
+
+	/// <summary>
+	/// Releases retained graph state owned by this revision. Immutable inputs and values already
+	/// returned to consumers remain valid; a later demand transparently recomputes if needed.
+	/// </summary>
+	public void Dispose()
+	{
+		lock (_gate)
+		{
+			if (_disposed)
+				return;
+
+			_disposed = true;
+			ReleaseRetainedEntries(countAsEviction: false);
+		}
+	}
+
+	/// <summary>
+	/// Explicitly drops the current publication graph without changing input stamps. The
+	/// snapshot remains usable and may repopulate; no consumer can observe a partial graph.
+	/// </summary>
+	internal void ReleaseRetainedEntries(bool countAsEviction = false)
+	{
+		var count = _entries.Count;
+		if (count == 0)
+			return;
+
+		if (countAsEviction)
+			_evictions += count;
+		else
+			_releasedEntries += count;
+		_entries.Clear();
+		_dependents.Clear();
+	}
+
+	public bool IsDisposed => _disposed;
+
+	internal long EstimateRetainedBytes()
+	{
+		long bytes = 128;
+		foreach (var pair in _entries)
+		{
+			bytes += 256 + (pair.Key.Key is string key ? key.Length * 2L : 32L);
+			bytes += pair.Value.Dependencies.Count * 32L;
+			bytes += (pair.Value.Value is string value ? value.Length * 2L : 0L);
+			foreach (var diagnostic in pair.Value.Diagnostics)
+				bytes += 64 + diagnostic.FilePath.Length * 2L + diagnostic.Id.Length * 2L + diagnostic.Message.Length * 2L;
+		}
+
+		return bytes;
 	}
 
 	public TResult Get<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key, CancellationToken cancellation = default) where TKey : notnull
@@ -313,6 +410,8 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 				throw new InvalidOperationException("Nested semantic demands must use QueryContext.Require.");
 
 			_executing = true;
+			_inFlight++;
+			var started = System.Diagnostics.Stopwatch.GetTimestamp();
 			try
 			{
 				var execution = new QueryExecution(this, cancellation, _limits, prepared);
@@ -324,9 +423,17 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 				RecordDemand(request, entry);
 				return entry.AsResult<TResult>();
 			}
+			catch (OperationCanceledException)
+			{
+				_cancellations++;
+				ObserveRuntime("semantic.query.cancelled", "cancelled", _cancellations, _entries.Count, EstimateRetainedBytes());
+				throw;
+			}
 			finally
 			{
+				_inFlight--;
 				_executing = false;
+				_totalEvaluationTicks += Math.Max(0, System.Diagnostics.Stopwatch.GetTimestamp() - started);
 				TrimPublishedEntries();
 			}
 		}
@@ -407,8 +514,106 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		{
 			lock (_gate)
 			{
-				return new QueryStatistics(_hits, _computations, _reuses, _entries.Count) { Evictions = _evictions };
+				return new QueryStatistics(_hits, _computations, _reuses, _entries.Count)
+				{
+					Evictions = _evictions,
+					Invalidations = _invalidations,
+					ValidationMisses = _validationMisses,
+					Cycles = _cycles,
+					Cancellations = _cancellations,
+					ReleasedEntries = _releasedEntries,
+					RetainedBytes = EstimateRetainedBytes(),
+					InFlight = _inFlight,
+				};
 			}
+		}
+	}
+
+	public QueryObservabilityStatistics Observability
+	{
+		get
+		{
+			lock (_gate)
+			{
+				return new QueryObservabilityStatistics(_hits, _computations, _reuses, _invalidations, _validationMisses, _cycles,
+					_cancellations, _evictions, _releasedEntries, EstimateRetainedBytes(), _inFlight, _totalEvaluationTicks);
+			}
+		}
+	}
+
+	internal void RecordCycle() => _cycles++;
+
+	internal void RecordValidationMiss()
+	{
+		_validationMisses++;
+		ObserveRuntime("semantic.query.validation-miss", "rejected", _validationMisses, _entries.Count, EstimateRetainedBytes());
+	}
+
+	/// <summary>
+	/// Applies an optional per-family reuse contract to an ancestor candidate before dependency
+	/// validation. A rejected or ambiguous contract remap is a reuse miss and recomputes safely.
+	/// </summary>
+	internal QueryEntry? ApplyReuseContract(QueryRequest request, QueryEntry candidate)
+	{
+		var contract = request.ReuseContract;
+		if (contract is null)
+			return candidate;
+
+		try
+		{
+			if (contract.Validate is not null && !contract.Validate(this, candidate))
+			{
+				RecordValidationMiss();
+				return null;
+			}
+
+			if (contract.Remap is not null)
+			{
+				var remapped = contract.Remap(this, candidate);
+				if (remapped is null)
+				{
+					RecordValidationMiss();
+					return null;
+				}
+
+				return remapped;
+			}
+
+			return candidate;
+		}
+		catch (QueryReuseRejectedException)
+		{
+			RecordValidationMiss();
+			return null;
+		}
+	}
+
+	private void ObserveRuntime(string eventName, string outcome, long count, int entries, long bytes)
+	{
+		try
+		{
+			if (!_observer.IsEnabled(CompilerEventKind.Phase, DiagnosticDetail.L1))
+				return;
+
+			_observer.Emit(new CompilerEvent
+			{
+				Event = eventName,
+				Stage = "semantic.query",
+				Kind = CompilerEventKind.Phase,
+				Detail = DiagnosticDetail.L1,
+				Outcome = outcome,
+				Attributes =
+				[
+					new("count", count.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+					new("entries", entries.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+					new("retainedBytes", bytes.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+					new("inFlight", _inFlight.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				],
+			});
+		}
+		catch (Exception)
+		{
+			// Observation is not part of semantic evaluation.
 		}
 	}
 
@@ -430,12 +635,12 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	/// </summary>
 	private void TrimPublishedEntries()
 	{
-		if (Mode != QueryCacheMode.Uncached && _entries.Count <= _limits.MaxRetainedEntries)
+		if (Mode != QueryCacheMode.Uncached
+			&& _entries.Count <= _limits.MaxRetainedEntries
+			&& EstimateRetainedBytes() <= _limits.MaxRetainedBytes)
 			return;
 
-		_evictions += _entries.Count;
-		_entries.Clear();
-		_dependents.Clear();
+		ReleaseRetainedEntries(countAsEviction: true);
 	}
 
 	public IReadOnlyList<QueryDependency> InspectDependencies<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key) where TKey : notnull
@@ -569,6 +774,8 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 				[
 					new("family", request.Name),
 					new("dependencyCount", dependencies.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+					new("entries", _entries.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+					new("retainedBytes", EstimateRetainedBytes().ToString(System.Globalization.CultureInfo.InvariantCulture)),
 				],
 			});
 		}

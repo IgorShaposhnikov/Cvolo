@@ -140,7 +140,7 @@ internal sealed class QueryBudgetExceededException(string message) : InvalidOper
 /// <summary>
 /// Initial configurable runtime safeguards, not limits on Cvolo type or generic arity.
 /// </summary>
-internal sealed record QueryLimits(int MaxDepth = 512, int MaxWork = 1_000_000, int MaxRetainedEntries = 32768);
+internal sealed record QueryLimits(int MaxDepth = 512, int MaxWork = 1_000_000, int MaxRetainedEntries = 32768, long MaxRetainedBytes = 64L * 1024 * 1024);
 
 /// <summary>
 /// Executes one request chain. Failed validation and failed evaluation never publish
@@ -190,6 +190,7 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 				throw new ValidationCycleException(validating);
 
 			var chain = _active.Skip(index).Select(frame => frame.Request).Append(request);
+			Snapshot.RecordCycle();
 			throw new QueryCycleException(string.Join(" -> ", chain));
 		}
 
@@ -206,12 +207,15 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 		{
 			frame.Validating = true;
 			var candidate = Snapshot.FindCandidate(request);
+			candidate = candidate is null ? null : Snapshot.ApplyReuseContract(request, candidate);
 			if (candidate is not null)
 			{
 				var validationReads = new Dictionary<object, object>();
+				var validated = false;
 				try
 				{
-					if (Validate(candidate, validationReads))
+					validated = Validate(candidate, validationReads);
+					if (validated)
 					{
 						CheckCancellation();
 						return Snapshot.Publish(request, candidate.Value, candidate.Stamp, validationReads, candidate.Status, candidate.Diagnostics, reused: true);
@@ -230,6 +234,11 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 				{
 					// A historical staged producer cannot run against a new builder.
 					// Its consumer must obtain the current result before publication.
+				}
+				finally
+				{
+					if (!validated)
+						Snapshot.RecordValidationMiss();
 				}
 			}
 

@@ -59,6 +59,7 @@ internal static class WorkspaceSemanticInputs
 			{
 				Defaultability = unit.DefaultabilityCertificates?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 				Layouts = unit.StructLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				Unions = unit.UnionLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 				Defaults = unit.CallableDefaults?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 				Abi = unit.AbiContracts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray()
 			});

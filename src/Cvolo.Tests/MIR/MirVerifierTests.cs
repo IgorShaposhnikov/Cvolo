@@ -223,6 +223,8 @@ public sealed class MirVerifierTests : CompilerTestBase
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Choose");
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
-		return (input.Body, Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input)).Body);
+		var result = MirLowerer.Lower(input);
+		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? $"{unavailable.Kind}: {unavailable.Reason}" : "Unexpected lowering result.");
+		return (input.Body, Assert.IsType<MirLoweredBody>(result).Body);
 	}
 }

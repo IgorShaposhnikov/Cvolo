@@ -7,6 +7,7 @@ using System.Xml.Linq;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST;
 using Cvolo.Core.AST.Base;
@@ -140,7 +141,6 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		}
 
 		// 3. Syntactic parsing pass
-		var binder = new Binder();
 		var targetTriple = TargetTriple.HostTriple();
 		var pointerBytes = IntPtr.Size;
 		string? dataLayout = null;
@@ -153,7 +153,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			pointerBytes = TargetLayout.ResolvePointerBits(dataLayout) / 8;
 		}
 
-		binder.Context.ConfigureTarget(TargetContext.Create(targetTriple, pointerBytes, dataLayout));
+		var targetContext = TargetContext.Create(targetTriple, pointerBytes, dataLayout);
 		var asts = new List<CompilationUnitSyntax>();
 		var sourceNativeLibraryUsages = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 		ISyntaxParser parser = new AntlrSyntaxParser();
@@ -164,16 +164,27 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		var systemSourceSet = new HashSet<string>(
 			project.SystemSourceFiles.Select(Path.GetFullPath),
 			OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-
-		foreach (var file in project.SourceFiles)
+		var primarySourceInputs = project.SourceFiles.Select(file =>
 		{
 			var sourceCode = File.ReadAllText(file);
 			var artifactPath = SourcePathRemapper.Map(file, project.ProjectDirectory, project.ProjectReferences);
-			var context = new CompilationContext(sourceCode, artifactPath);
 			var fullPath = Path.GetFullPath(file);
-			context.Origin = baseSourceSet.Contains(fullPath)
+			var origin = baseSourceSet.Contains(fullPath)
 				? SourceOrigin.BaseSdk
 				: systemSourceSet.Contains(fullPath) ? SourceOrigin.SystemSdk : SourceOrigin.Project;
+			return new CompilationSourceInput(file, artifactPath, sourceCode, origin);
+		}).ToList();
+		var externalPackageInputs = universe.ExternalUnits.Select((external, index) => new CompilationPackageInput(
+			external.Kind.ToString(), external.PackageId ?? $"external-{index}", external.PackageVersion ?? "0.0.0",
+			external.ArtifactFingerprint, external.Unit.Context.FilePath, external.Unit.Context.Source, null)).ToList();
+		using var session = CompilationSession.Create(targetContext, primarySourceInputs, externalPackageInputs,
+			new CompilationSessionPolicy(strictOption || project.StrictOption, legacyVisibility,
+				[.. project.BaseSourceFiles.Select(Path.GetFullPath)], [.. project.SystemSourceFiles.Select(Path.GetFullPath)]));
+		var binder = session.CreateBinder();
+
+		foreach (var input in primarySourceInputs)
+		{
+			var context = new CompilationContext(input.Source, input.ArtifactPath) { Origin = input.Origin };
 			firstContext ??= context;
 
 			var ast = parser.Parse(context);

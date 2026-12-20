@@ -3,6 +3,7 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -238,23 +239,30 @@ internal static class PackCompilation
 		}
 
 		// 2. Parse.
-		var binder = new Binder();
-		binder.Context.SetProjectPackageModule(manifest.PackageId, manifest.Version);
-		binder.Context.ConfigureTarget(TargetContext.Create(target, pointerBytes, dataLayout));
+		var targetContext = TargetContext.Create(target, pointerBytes, dataLayout);
 		var asts = new List<CompilationUnitSyntax>();
 		var projectUnits = new HashSet<CompilationUnitSyntax>();
 		var projectFileSet = projectFiles.ToHashSet(StringComparer.OrdinalIgnoreCase);
 		ISyntaxParser parser = new AntlrSyntaxParser();
 		CompilationContext? firstContext = null;
-
-		foreach (var file in sourceFiles)
+		var sourceInputs = sourceFiles.Select(file =>
 		{
 			var artifactPath = SourcePathRemapper.Map(file, manifest.ProjectDirectory);
-			var context = new CompilationContext(File.ReadAllText(file), artifactPath);
+			var sourceCode = File.ReadAllText(file);
 			var fullPath = Path.GetFullPath(file);
-			context.Origin = baseSourceSet.Contains(fullPath)
+			var origin = baseSourceSet.Contains(fullPath)
 				? SourceOrigin.BaseSdk
 				: systemSourceSet.Contains(fullPath) ? SourceOrigin.SystemSdk : SourceOrigin.Project;
+			return new CompilationSourceInput(file, artifactPath, sourceCode, origin);
+		}).ToList();
+		using var session = CompilationSession.Create(targetContext, sourceInputs, null,
+			new CompilationSessionPolicy(manifest.StrictOption, false, [.. baseSourceSet], [.. systemSourceSet]));
+		var binder = session.CreateBinder();
+		binder.Context.SetProjectPackageModule(manifest.PackageId, manifest.Version);
+
+		foreach (var input in sourceInputs)
+		{
+			var context = new CompilationContext(input.Source, input.ArtifactPath) { Origin = input.Origin };
 			firstContext ??= context;
 
 			var ast = parser.Parse(context);
@@ -267,7 +275,7 @@ internal static class PackCompilation
 			}
 
 			asts.Add(ast!);
-			if (projectFileSet.Contains(file))
+			if (projectFileSet.Contains(input.FilePath))
 				projectUnits.Add(ast!);
 			binder.Context.FileContexts[ast!] = context;
 		}
