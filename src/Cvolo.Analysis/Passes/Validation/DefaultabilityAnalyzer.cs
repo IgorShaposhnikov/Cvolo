@@ -1,5 +1,4 @@
 using Cvolo.Analysis.Queries;
-using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -17,7 +16,7 @@ public sealed class DefaultabilityAnalyzer
 	private static readonly QueryDefinition<DefaultShape, DefaultFact> DefaultQuery = new("type.defaultability", Evaluate, revisionIndependent: true);
 
 	public DefaultabilityAnalyzer()
-		: this(new QuerySnapshot(new QueryInputs()))
+		: this(CompilationInputDomain.CreateStandaloneSnapshot())
 	{
 	}
 

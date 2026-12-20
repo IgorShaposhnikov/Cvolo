@@ -259,7 +259,7 @@ internal static class CodeFixRegistry
 				supplied.Add(member.MemberName);
 
 			var declaringUnit = GetDeclaringUnit(context, structType);
-			var analyzer = new DefaultabilityAnalyzer();
+			var analyzer = context.Defaultability;
 			var missing = new List<StructFieldSymbol>();
 
 			foreach (var field in structType.Fields)

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
 using Cvolo.Core.AST.Base;
@@ -53,8 +54,32 @@ internal static class BodyEnvironmentInputs
 				}).ToArray(),
 			BasePaths = context.BaseSourcePaths.OrderBy(path => path, StringComparer.Ordinal).ToArray()
 		});
+		// Standalone or manually constructed binders may not have traversed the shared
+		// input builder. Supply explicit structural fallbacks without overwriting a
+		// managed session's captured session domain.
+		var inputs = context.SemanticQueries.Inputs;
+		if (!inputs.TryRead(CompilationSession.TargetKey, out _))
+		{
+			context.SemanticQueries.SetBindingInput(CompilationSession.TargetKey, new CompilationTargetInput(target.Triple, target.PointerBytes, target.DataLayout));
+		}
+
+		if (!inputs.TryRead(CompilationSession.PolicyKey, out _))
+		{
+			var policy = new CompilationSessionPolicy(context.StrictOption, context.LegacyVisibility,
+				[.. context.BaseSourcePaths.OrderBy(path => path, StringComparer.Ordinal)], []);
+			context.SemanticQueries.SetBindingInput(CompilationSession.PolicyKey, policy);
+		}
+
+		if (!inputs.TryRead(CompilationSession.SourceKeysKey, out _))
+			context.SemanticQueries.SetBindingInput(CompilationSession.SourceKeysKey, ImmutableArray<string>.Empty);
+		if (!inputs.TryRead(CompilationSession.PackageKeysKey, out _))
+			context.SemanticQueries.SetBindingInput(CompilationSession.PackageKeysKey, ImmutableArray<string>.Empty);
+		if (!inputs.TryRead(CompilationSession.ModuleClosureKey, out _))
+			context.SemanticQueries.SetBindingInput(CompilationSession.ModuleClosureKey, "{}");
+
 		context.SemanticQueries.SetBindingInput(TargetAndSdk, environment);
 		context.SemanticQueries.SetBindingInput(RegisteredContracts, context.CaptureRegisteredBodyEnvironment());
+		context.CapturedModuleClosure = CompilationSession.ReadModuleClosure(context.SemanticQueries);
 
 		if (!context.SemanticQueries.Inputs.TryRead(PackageCount, out var packages))
 		{
@@ -80,6 +105,15 @@ internal static class BodyEnvironmentInputs
 		_ = query.Read(TargetAndSdk);
 		_ = query.Read(RegisteredContracts);
 		_ = query.Read(UnverifiedProducer);
+		_ = query.Read(CompilationSession.TargetKey);
+		_ = query.Read(CompilationSession.PolicyKey);
+		_ = query.Read(CompilationSession.SourceKeysKey);
+		var packageKeys = query.Read(CompilationSession.PackageKeysKey);
+		foreach (var packageKey in packageKeys)
+		{
+			_ = query.Read(new QueryInput<CompilationPackageInput>(packageKey));
+		}
+
 		var count = query.Read(PackageCount);
 		for (var index = 0; index < count; index++)
 		{

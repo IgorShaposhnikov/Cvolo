@@ -1,14 +1,14 @@
-using Cvolo.Analysis.Resolution;
 using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Constants;
-using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Contracts;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Ownership;
-using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Queries;
+using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -30,11 +30,14 @@ public sealed partial class BindingContext
 
 	internal QuerySnapshot SemanticQueries => _queries;
 
+	/// <summary>Complete explicit closure observed during the current binding run.</summary>
+	internal string? CapturedModuleClosure { get; set; }
+
 	private DefaultabilityAnalyzer? _defaultability;
 	internal DefaultabilityAnalyzer Defaultability => _defaultability ??= new DefaultabilityAnalyzer(_queries);
 
 	public BindingContext()
-		: this(new QuerySnapshot(new QueryInputs()))
+		: this(CompilationInputDomain.CreateStandaloneSnapshot())
 	{
 	}
 

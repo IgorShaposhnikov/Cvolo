@@ -1,5 +1,3 @@
-using System.Threading;
-
 namespace Cvolo.Analysis.Queries;
 
 /// <summary>
@@ -19,6 +17,24 @@ internal sealed class QueryContext(QueryExecution execution, QueryRequest reques
 			throw new MissingQueryInputException(input.Name);
 		reads[input] = entry.Stamp;
 		return (T)entry.Value!;
+	}
+
+	/// <summary>
+	/// Records an observation only when the canonical input boundary captured the key.
+	/// Direct standalone binders may not have a full workspace domain for every optional key.
+	/// </summary>
+	public bool TryRead<T>(QueryInput<T> input, out T value)
+	{
+		CheckCancellation();
+		if (!execution.Snapshot.Inputs.TryRead(input, out var entry))
+		{
+			value = default!;
+			return false;
+		}
+
+		reads[input] = entry.Stamp;
+		value = (T)entry.Value!;
+		return true;
 	}
 
 	public TResult Require<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key) where TKey : notnull

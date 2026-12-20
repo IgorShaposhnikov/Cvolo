@@ -255,7 +255,58 @@ internal static class PackCompilation
 				: systemSourceSet.Contains(fullPath) ? SourceOrigin.SystemSdk : SourceOrigin.Project;
 			return new CompilationSourceInput(file, artifactPath, sourceCode, origin);
 		}).ToList();
-		using var session = CompilationSession.Create(targetContext, sourceInputs, null,
+		var projectReferenceArtifacts = new List<ResolvedPackageArtifacts>();
+		var projectReferencePackages = new List<(ResolvedPackageArtifacts Artifact, List<CompilationUnitSyntax> ApiUnits)>();
+		if (ProjectGraph.TryLoad(manifest.ProjectPath, out var projectGraph)
+			&& projectGraph is not null
+			&& projectGraph.Nodes.Count > 1)
+		{
+			// Developer ProjectReference builds currently produce host-only artifacts. Never
+			// import their precompiled layouts or bitcode into a different target slice.
+			if (!string.Equals(target, TargetTriple.HostTriple(), StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException($"Cross-target packaging with ProjectReference artifacts is not supported for '{target}'. Build for the host or use target-specific package dependencies.");
+			}
+
+			projectReferenceArtifacts.AddRange(ResolvedPackageSelection.Select(ProjectReferenceArtifactLoader.Load(manifest.ProjectPath, configuration)));
+			foreach (var artifact in projectReferenceArtifacts)
+			{
+				var apiUnits = artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates: artifact.TemplateUnits.Count > 0).ToList();
+				projectReferencePackages.Add((artifact, apiUnits));
+			}
+		}
+
+		var projectReferenceInputs = new List<CompilationPackageInput>();
+		foreach (var (artifact, apiUnits) in projectReferencePackages)
+		{
+			var contracts = CompilationInputDomain.SerializeContracts(
+				artifact.ApiMetadata.GetDefaultabilityCertificates().OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				artifact.StructLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				artifact.UnionLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				artifact.ApiMetadata.GetCallableDefaults().OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				artifact.ApiMetadata.GetAbiContracts(target, pointerBytes)?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());
+			var apiPayload = Convert.ToBase64String(artifact.ApiMetadata.Serialize());
+			var apiSource = string.Join("\n", apiUnits.Select(unit => unit.Context.Source));
+			projectReferenceInputs.Add(new CompilationPackageInput("ExternalPackageApi", artifact.PackageId, artifact.Version,
+				artifact.ArtifactFingerprint, artifact.PackageId, apiSource, contracts)
+			{
+				Api = apiPayload,
+				ImplementationRevision = artifact.BitcodeFingerprint ?? artifact.ArtifactFingerprint
+			});
+			foreach (var templateUnit in artifact.TemplateUnits)
+			{
+				projectReferenceInputs.Add(new CompilationPackageInput("PackageTemplate", artifact.PackageId, artifact.Version,
+					artifact.ArtifactFingerprint, templateUnit.Context.FilePath, templateUnit.Context.Source, contracts)
+				{
+					IsTemplate = true,
+					Api = apiPayload,
+					TemplateClosure = artifact.ArtifactFingerprint ?? apiPayload,
+					ImplementationRevision = artifact.BitcodeFingerprint ?? artifact.ArtifactFingerprint
+				});
+			}
+		}
+
+		using var session = CompilationSession.Create(targetContext, sourceInputs, projectReferenceInputs,
 			new CompilationSessionPolicy(manifest.StrictOption, false, [.. baseSourceSet], [.. systemSourceSet]));
 		var binder = session.CreateBinder();
 		binder.Context.SetProjectPackageModule(manifest.PackageId, manifest.Version);
@@ -283,59 +334,46 @@ internal static class PackCompilation
 		// ProjectReference libraries are consumed through the same language-level package
 		// surface as installed .cvlib dependencies. Their implementations stay in their
 		// own Sector 3 artifacts; this package emits only external declarations for them.
-		if (ProjectGraph.TryLoad(manifest.ProjectPath, out var projectGraph)
-			&& projectGraph is not null
-			&& projectGraph.Nodes.Count > 1)
+		foreach (var (artifact, apiUnits) in projectReferencePackages)
 		{
-			// Developer ProjectReference builds currently produce host-only artifacts. Never
-			// import their precompiled layouts or bitcode into a different target slice.
-			if (!string.Equals(target, TargetTriple.HostTriple(), StringComparison.Ordinal))
+			artifact.RegisterImplementation(binder.Context);
+
+			foreach (var (typeName, cert) in artifact.ApiMetadata.GetDefaultabilityCertificates())
 			{
-				throw new InvalidOperationException($"Cross-target packaging with ProjectReference artifacts is not supported for '{target}'. Build for the host or use target-specific package dependencies.");
+				binder.Context.ImportedDefaultCertificates[typeName] = new ImportedDefaultCertificate(cert.State, cert.Reason, cert.Fingerprint);
 			}
 
-			var projectReferenceArtifacts = ProjectReferenceArtifactLoader.Load(manifest.ProjectPath, configuration);
-			foreach (var artifact in ResolvedPackageSelection.Select(projectReferenceArtifacts))
+			foreach (var (typeName, plan) in artifact.StructLayouts)
 			{
-				artifact.RegisterImplementation(binder.Context);
+				binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(artifact.PackageId, artifact.Version));
+			}
+			if (artifact.UnionLayouts is { } importedUnions)
+			{
+				foreach (var (typeName, plan) in importedUnions)
+					binder.Context.LayoutService.RegisterImportedUnionPlan(plan, new PackageModuleKey(artifact.PackageId, artifact.Version));
+			}
 
-				foreach (var (typeName, cert) in artifact.ApiMetadata.GetDefaultabilityCertificates())
+			foreach (var packageUnit in apiUnits)
+			{
+				asts.Add(packageUnit);
+				binder.Context.FileContexts[packageUnit] = packageUnit.Context;
+				binder.Context.ExternalPackageUnits.Add(packageUnit);
+				if (artifact.PackageId is { } referencePackageId && packageUnit.Context is { } apiContext)
 				{
-					binder.Context.ImportedDefaultCertificates[typeName] = new ImportedDefaultCertificate(cert.State, cert.Reason, cert.Fingerprint);
+					binder.Context.RegisterPackageUnit(apiContext, referencePackageId, artifact.Version, artifact.ArtifactFingerprint, requiresProducerLayout: artifact.StructLayouts.Count > 0 || artifact.UnionLayouts is { Count: > 0 });
+					if (artifact.ApiMetadata.GetAbiContracts(binder.Context.NativeTargetDisplay, binder.Context.NativePointerBytes) is { } contracts)
+						binder.Context.RegisterImportedAbiContracts(apiContext, contracts);
 				}
+			}
 
-				foreach (var (typeName, plan) in artifact.StructLayouts)
+			foreach (var templateUnit in artifact.TemplateUnits)
+			{
+				asts.Add(templateUnit);
+				binder.Context.FileContexts[templateUnit] = templateUnit.Context;
+				binder.Context.PackageTemplateUnits.Add(templateUnit);
+				if (artifact.PackageId is { } templatePackageId && templateUnit.Context is { } templateContext)
 				{
-					binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(artifact.PackageId, artifact.Version));
-				}
-				if (artifact.UnionLayouts is { } importedUnions)
-				{
-					foreach (var (typeName, plan) in importedUnions)
-						binder.Context.LayoutService.RegisterImportedUnionPlan(plan, new PackageModuleKey(artifact.PackageId, artifact.Version));
-				}
-
-				foreach (var packageUnit in artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates: artifact.TemplateUnits.Count > 0))
-				{
-					asts.Add(packageUnit);
-					binder.Context.FileContexts[packageUnit] = packageUnit.Context;
-					binder.Context.ExternalPackageUnits.Add(packageUnit);
-					if (artifact.PackageId is { } referencePackageId && packageUnit.Context is { } apiContext)
-					{
-						binder.Context.RegisterPackageUnit(apiContext, referencePackageId, artifact.Version, artifact.ArtifactFingerprint, requiresProducerLayout: artifact.StructLayouts.Count > 0 || artifact.UnionLayouts is { Count: > 0 });
-						if (artifact.ApiMetadata.GetAbiContracts(binder.Context.NativeTargetDisplay, binder.Context.NativePointerBytes) is { } contracts)
-							binder.Context.RegisterImportedAbiContracts(apiContext, contracts);
-					}
-				}
-
-				foreach (var templateUnit in artifact.TemplateUnits)
-				{
-					asts.Add(templateUnit);
-					binder.Context.FileContexts[templateUnit] = templateUnit.Context;
-					binder.Context.PackageTemplateUnits.Add(templateUnit);
-					if (artifact.PackageId is { } templatePackageId && templateUnit.Context is { } templateContext)
-					{
-						binder.Context.RegisterPackageUnit(templateContext, templatePackageId, artifact.Version, artifact.ArtifactFingerprint);
-					}
+					binder.Context.RegisterPackageUnit(templateContext, templatePackageId, artifact.Version, artifact.ArtifactFingerprint);
 				}
 			}
 		}

@@ -91,7 +91,7 @@ public sealed class TypeLayoutService
 	}
 
 	public TypeLayoutService(TargetContext target)
-		: this(target, new QuerySnapshot(new QueryInputs()))
+		: this(target, CompilationInputDomain.CreateTargetSnapshot(target))
 	{
 	}
 

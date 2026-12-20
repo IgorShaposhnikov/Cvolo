@@ -174,9 +174,21 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				: systemSourceSet.Contains(fullPath) ? SourceOrigin.SystemSdk : SourceOrigin.Project;
 			return new CompilationSourceInput(file, artifactPath, sourceCode, origin);
 		}).ToList();
-		var externalPackageInputs = universe.ExternalUnits.Select((external, index) => new CompilationPackageInput(
-			external.Kind.ToString(), external.PackageId ?? $"external-{index}", external.PackageVersion ?? "0.0.0",
-			external.ArtifactFingerprint, external.Unit.Context.FilePath, external.Unit.Context.Source, null)).ToList();
+		var externalPackageInputs = universe.ExternalUnits.Select(external => new CompilationPackageInput(
+			external.Kind.ToString(), external.PackageId ?? $"external:{external.Unit.Context.FilePath}:{external.Kind}", external.PackageVersion ?? "0.0.0",
+			external.ArtifactFingerprint, external.Unit.Context.FilePath, external.Unit.Context.Source,
+			CompilationInputDomain.SerializeContracts(
+				external.DefaultabilityCertificates?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				external.StructLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				external.UnionLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				external.CallableDefaults?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				external.AbiContracts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray()))
+		{
+			IsTemplate = external.Kind == ExternalSemanticUnitKind.PackageTemplate,
+			Api = external.SerializedApi,
+			TemplateClosure = external.Kind == ExternalSemanticUnitKind.PackageTemplate ? external.ArtifactFingerprint : null,
+			ImplementationRevision = external.ArtifactFingerprint
+		}).ToList();
 		using var session = CompilationSession.Create(targetContext, primarySourceInputs, externalPackageInputs,
 			new CompilationSessionPolicy(strictOption || project.StrictOption, legacyVisibility,
 				[.. project.BaseSourceFiles.Select(Path.GetFullPath)], [.. project.SystemSourceFiles.Select(Path.GetFullPath)]));

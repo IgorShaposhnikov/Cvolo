@@ -1,6 +1,5 @@
-using Cvolo.Core.Diagnostics;
 using System.Collections.Immutable;
-using System.Threading;
+using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Analysis.Queries;
@@ -34,10 +33,50 @@ internal sealed class QueryInputs
 	/// </summary>
 	internal QueryInputs Capture<T>(QueryInput<T> key, T value, QueryInputs? previous)
 	{
-		if (previous is not null && previous.TryRead(key, out var entry) && EqualityComparer<T>.Default.Equals((T)entry.Value!, value))
+		if (previous is not null && previous.TryRead(key, out var entry) && ValuesEqual(entry.Value, value))
 			return WithEntry(key, entry);
 
 		return With(key, value);
+	}
+
+	/// <summary>
+	/// Captures an untyped additional input while preserving its stamp only when the complete
+	/// immutable value is equal to the previous revision's capture.
+	/// </summary>
+	internal QueryInputs CaptureValue(object key, object? value, QueryInputs? previous)
+	{
+		if (previous is not null && previous.TryRead(key, out var entry) && ValuesEqual(entry.Value, value))
+			return WithEntry(key, entry);
+
+		return WithEntry(key, new InputEntry(value, new object()));
+	}
+
+	/// <summary>
+	/// Compares captured input values by their complete semantic content. Immutable arrays do not
+	/// implement structural equality, so session policies and key manifests compare elementwise.
+	/// </summary>
+	internal static bool ValuesEqual(object? left, object? right)
+	{
+		if (ReferenceEquals(left, right))
+			return true;
+
+		if (left is null || right is null)
+			return false;
+
+		if (left is CompilationSessionPolicy leftPolicy && right is CompilationSessionPolicy rightPolicy)
+		{
+			var samePaths = leftPolicy.BaseSourcePaths.SequenceEqual(rightPolicy.BaseSourcePaths, StringComparer.Ordinal);
+			var sameSystemPaths = leftPolicy.SystemSourcePaths.SequenceEqual(rightPolicy.SystemSourcePaths, StringComparer.Ordinal);
+			return leftPolicy.StrictOption == rightPolicy.StrictOption
+				&& leftPolicy.LegacyVisibility == rightPolicy.LegacyVisibility
+				&& samePaths
+				&& sameSystemPaths;
+		}
+
+		if (left is ImmutableArray<string> leftKeys && right is ImmutableArray<string> rightKeys)
+			return leftKeys.SequenceEqual(rightKeys, StringComparer.Ordinal);
+
+		return Equals(left, right);
 	}
 
 	internal QueryInputs WithEntry(object key, InputEntry entry)

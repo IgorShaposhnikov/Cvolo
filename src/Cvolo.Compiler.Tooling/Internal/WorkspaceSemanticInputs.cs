@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
+using Cvolo.Core.Diagnostics;
 using Cvolo.Packaging;
 using Cvolo.Projects;
 
@@ -38,40 +39,98 @@ internal static class WorkspaceSemanticInputs
 		// An ordinary document edit preserves the selected compilation target.
 		// Only a newly created session without an explicit selection uses the host.
 		target ??= previous is not null ? (TargetInput)previous.Read(Target).Value! : new TargetInput(TargetTriple.HostTriple(), IntPtr.Size);
-		var inputs = new QueryInputs().Capture(Target, target, previous);
-		foreach (var (id, document) in documents)
+		var targetContext = TargetContext.Create(target.Triple, target.PointerBytes);
+		var sources = documents.Select(pair => new CompilationSourceInput(pair.Value.FilePath, pair.Value.FilePath,
+			pair.Value.Text.ToString(), SourceOrigin.Project)).ToList();
+		var packages = externalUnits.Select(unit =>
 		{
-			inputs = inputs.Capture(Document(id), new DocumentInput(document.FilePath, document.Text.ToString()), previous);
-		}
-
-		var closure = JsonSerializer.Serialize(new
-		{
-			Documents = documents.Select(pair => new { pair.Key.Value, pair.Value.FilePath }).ToArray(),
-			Packages = externalUnits.Select(unit => new { unit.PackageId, unit.PackageVersion, unit.Kind, unit.Unit.Context.FilePath }).ToArray(),
-			BaseSourceFiles = baseSourceFiles
-		});
-		inputs = inputs.Capture(ModuleClosure, closure, previous);
-		inputs = inputs.Capture(BodyEnvironmentInputs.PackageCount, externalUnits.Count, previous);
-		for (var index = 0; index < externalUnits.Count; index++)
-		{
-			var unit = externalUnits[index];
-			var contracts = JsonSerializer.Serialize(new
+			var contracts = SerializeContracts(unit);
+			var packageId = unit.PackageId ?? $"external:{unit.Unit.Context.FilePath}:{unit.Kind}";
+			return new CompilationPackageInput(unit.Kind.ToString(), packageId, unit.PackageVersion ?? "0.0.0",
+				unit.ArtifactFingerprint, unit.Unit.Context.FilePath, unit.Unit.Context.Source, contracts)
 			{
-				Defaultability = unit.DefaultabilityCertificates?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-				Layouts = unit.StructLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-				Unions = unit.UnionLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-				Defaults = unit.CallableDefaults?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-				Abi = unit.AbiContracts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray()
-			});
-			// Never claim equality for a synthetic declaration without its exact producer data.
-			var unverified = unit.Kind == ExternalSemanticUnitKind.ExternalPackageApi && unit.SerializedApi is null && string.IsNullOrEmpty(unit.Unit.Context.Source)
-				? new object()
-				: null;
-			var value = new BodyEnvironmentInputs.PackageInput(unit.Unit.Context.FilePath, unit.Kind == ExternalSemanticUnitKind.ExternalPackageApi, unit.PackageId, unit.PackageVersion, unit.ArtifactFingerprint, unit.Unit.Context.Source, unit.SerializedApi, contracts, unverified);
-			inputs = inputs.Capture(Package(index), value, previous);
-		}
+				IsTemplate = unit.Kind == ExternalSemanticUnitKind.PackageTemplate,
+				Api = unit.SerializedApi,
+				TemplateClosure = unit.Kind == ExternalSemanticUnitKind.PackageTemplate ? unit.ArtifactFingerprint : null,
+				ImplementationRevision = unit.ArtifactFingerprint
+			};
+		}).ToList();
+		var policy = new CompilationSessionPolicy(false, false, [.. baseSourceFiles], []);
+		return CompilationInputDomain.Capture(targetContext, sources, packages, policy, previous, (captured, prior) =>
+		{
+			var inputs = captured.Capture(Target, target, prior);
+			foreach (var (id, document) in documents)
+			{
+				inputs = inputs.Capture(Document(id), new DocumentInput(document.FilePath, document.Text.ToString()), prior);
+			}
 
-		return inputs;
+			var closure = JsonSerializer.Serialize(new
+			{
+				Documents = documents.Select(pair => new
+				{
+					pair.Key.Value,
+					pair.Value.FilePath,
+					ContentHash = CompilationInputDomain.ContentDigest(pair.Value.Text.ToString())
+				}).ToArray(),
+				Packages = externalUnits.Select(unit => new
+				{
+					unit.PackageId,
+					unit.PackageVersion,
+					unit.Kind,
+					unit.Unit.Context.FilePath,
+					unit.ArtifactFingerprint,
+					unit.SerializedApi,
+					SourceHash = CompilationInputDomain.ContentDigest(unit.Unit.Context.Source),
+					Contracts = SerializeContracts(unit)
+				}).ToArray(),
+				BaseSourceFiles = baseSourceFiles.Select(path => new
+				{
+					Path = path,
+					ContentHash = FileContentDigest(path)
+				}).ToArray()
+			});
+			inputs = inputs.Capture(ModuleClosure, closure, prior);
+			inputs = inputs.Capture(BodyEnvironmentInputs.PackageCount, externalUnits.Count, prior);
+			for (var index = 0; index < externalUnits.Count; index++)
+			{
+				var unit = externalUnits[index];
+				var contracts = SerializeContracts(unit);
+				// Never claim equality for a synthetic declaration without its exact producer data.
+				var unverified = unit.Kind == ExternalSemanticUnitKind.ExternalPackageApi && unit.SerializedApi is null && string.IsNullOrEmpty(unit.Unit.Context.Source)
+					? new object()
+					: null;
+				var value = new BodyEnvironmentInputs.PackageInput(unit.Unit.Context.FilePath, unit.Kind == ExternalSemanticUnitKind.ExternalPackageApi, unit.PackageId, unit.PackageVersion, unit.ArtifactFingerprint, unit.Unit.Context.Source, unit.SerializedApi, contracts, unverified);
+				inputs = inputs.Capture(Package(index), value, prior);
+			}
+
+			return inputs;
+		});
+	}
+
+	private static string SerializeContracts(ExternalSemanticUnit unit)
+	{
+		return CompilationInputDomain.SerializeContracts(
+			unit.DefaultabilityCertificates?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+			unit.StructLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+			unit.UnionLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+			unit.CallableDefaults?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+			unit.AbiContracts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());
+	}
+
+	private static string FileContentDigest(string path)
+	{
+		try
+		{
+			return File.Exists(path) ? CompilationInputDomain.ContentDigest(File.ReadAllText(path)) : "missing";
+		}
+		catch (IOException)
+		{
+			return "unreadable";
+		}
+		catch (UnauthorizedAccessException)
+		{
+			return "unreadable";
+		}
 	}
 
 	internal static BodyEnvironmentInputs.PackageInput ReadPackage(QueryInputs inputs, int index)

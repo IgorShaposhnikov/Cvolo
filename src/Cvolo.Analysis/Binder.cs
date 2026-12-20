@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Declaration;
 using Cvolo.Analysis.Passes.Validation;
@@ -21,7 +20,7 @@ public sealed class Binder
 	private CompilationUnitSyntax[]? _boundUnits;
 
 	public Binder()
-		: this(new QuerySnapshot(new QueryInputs()))
+		: this(CompilationInputDomain.CreateStandaloneSnapshot())
 	{
 	}
 

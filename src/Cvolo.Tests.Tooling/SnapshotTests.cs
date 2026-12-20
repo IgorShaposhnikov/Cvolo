@@ -9,6 +9,7 @@ using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Compiler.Tooling;
 using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Projects;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -272,11 +273,21 @@ public sealed class SnapshotTests
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 			var binding = context.GetBodyBindingReads(function);
 			var flow = context.GetBodyFlowAnalysis(function)!.Reads;
+			var packageKeys = Assert.IsAssignableFrom<IEnumerable<string>>(snapshot.CompilationInputs.Read(CompilationSession.PackageKeysKey).Value);
 			foreach (var reads in new[] { binding, flow })
 			{
 				Assert.Contains(reads, read => Equals(read.Key, BodyEnvironmentInputs.PackageCount));
 				Assert.Contains(reads, read => read.Key is QueryInput<string> { Name: "compilation.body-target-sdk" });
+				Assert.Contains(reads, read => Equals(read.Key, CompilationSession.TargetKey));
+				Assert.Contains(reads, read => Equals(read.Key, CompilationSession.PolicyKey));
+				Assert.Contains(reads, read => Equals(read.Key, CompilationSession.SourceKeysKey));
+				Assert.Contains(reads, read => Equals(read.Key, CompilationSession.PackageKeysKey));
 				Assert.Equal(hasPackage, reads.Any(read => Equals(read.Key, WorkspaceSemanticInputs.Package(0))));
+				Assert.Equal(hasPackage, reads.Any(read => read.Key is QueryInput<CompilationPackageInput>));
+				foreach (var packageKey in packageKeys)
+				{
+					Assert.Contains(reads, read => read.Key is QueryInput<CompilationPackageInput> input && input.Name == packageKey);
+				}
 			}
 
 			Assert.Empty(snapshot.GetDocument(document.Id).GetDiagnostics());
@@ -284,7 +295,7 @@ public sealed class SnapshotTests
 				Assert.Single(flow, read => read.Key is QueryRequest { Name: "body.flow.complete" }));
 		}
 
-		ProjectSnapshot Replace(IReadOnlyList<Cvolo.Projects.ExternalSemanticUnit> units, ProjectSnapshot previous, QueryCacheMode mode)
+		ProjectSnapshot Replace(IReadOnlyList<ExternalSemanticUnit> units, ProjectSnapshot previous, QueryCacheMode mode)
 		{
 			var current = new DocumentSnapshot(document.Id, document.FilePath, document.Text, null);
 			return ProjectSnapshot.CreateOwned(original.ProjectId,

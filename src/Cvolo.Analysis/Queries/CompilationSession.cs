@@ -1,7 +1,5 @@
 using System.Collections.Immutable;
-using System.Text.Json;
 using Cvolo.Analysis.Layout;
-using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Queries;
@@ -11,7 +9,20 @@ public sealed record CompilationSourceInput(string FilePath, string ArtifactPath
 
 /// <summary>One explicitly captured package/external-unit input in the managed session domain.</summary>
 public sealed record CompilationPackageInput(string Kind, string PackageId, string Version, string? ArtifactFingerprint,
-	string FilePath, string Source, string? Contracts);
+	string FilePath, string Source, string? Contracts)
+{
+	/// <summary>Whether this input represents a package template rather than the producer API surface.</summary>
+	public bool IsTemplate { get; init; }
+
+	/// <summary>Serialized producer API payload captured for this package revision, when available.</summary>
+	public string? Api { get; init; }
+
+	/// <summary>Explicit template closure identity captured for this package revision, when available.</summary>
+	public string? TemplateClosure { get; init; }
+
+	/// <summary>Implementation revision identity captured for this package revision, when available.</summary>
+	public string? ImplementationRevision { get; init; }
+}
 
 /// <summary>Explicit policy domain; absence of a policy is not inferred from ambient host state.</summary>
 public sealed record CompilationSessionPolicy(bool StrictOption, bool LegacyVisibility, ImmutableArray<string> BaseSourcePaths,
@@ -27,16 +38,48 @@ public sealed record CompilationTargetInput(string Triple, int PointerBytes, str
 /// </summary>
 public sealed class CompilationSession : IDisposable
 {
-	private static readonly JsonSerializerOptions JsonOptions = new()
-	{
-		WriteIndented = false,
-	};
-
 	internal static readonly QueryInput<CompilationTargetInput> TargetKey = new("compilation.target.session");
 	internal static readonly QueryInput<string> ModuleClosureKey = new("compilation.module-closure.session");
 	internal static readonly QueryInput<CompilationSessionPolicy> PolicyKey = new("compilation.policy.session");
 	internal static readonly QueryInput<CompilationSourceInput> SourceKey = new("compilation.source.session");
 	internal static readonly QueryInput<CompilationPackageInput> PackageKey = new("compilation.package.session");
+	internal static readonly QueryInput<ImmutableArray<string>> SourceKeysKey = new("compilation.source.session.keys");
+	internal static readonly QueryInput<ImmutableArray<string>> PackageKeysKey = new("compilation.package.session.keys");
+
+	/// <summary>
+	/// Production query family consuming the complete explicit module/input closure.
+	/// The closure is deliberately not read by narrow body queries, which depend on their
+	/// own source key plus target/policy/package structure so unrelated edits can reuse results.
+	/// </summary>
+	internal static readonly QueryDefinition<string, string> ModuleClosureQuery = new("compilation.module-closure.read",
+		(query, _) => query.Read(ModuleClosureKey), revisionIndependent: true);
+
+	internal static QueryInput<CompilationSourceInput> SourceInputKey(string artifactPath)
+	{
+		return new(SourceKeyName(artifactPath, 0));
+	}
+
+	internal static string SourceKeyName(string artifactPath, int occurrence)
+	{
+		if (occurrence == 0)
+			return $"{SourceKey.Name}:{artifactPath}";
+
+		return $"{SourceKey.Name}:{artifactPath}#{occurrence.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+	}
+
+	internal static string PackageKeyName(CompilationPackageInput package, int occurrence)
+	{
+		var identity = $"{PackageKey.Name}:{package.Kind}:{package.PackageId}@{package.Version}:{package.FilePath}";
+		if (occurrence == 0)
+			return identity;
+
+		return $"{identity}#{occurrence.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+	}
+
+	internal static string ReadModuleClosure(QuerySnapshot snapshot)
+	{
+		return snapshot.Get(ModuleClosureQuery, "session");
+	}
 
 	private readonly QuerySnapshot _snapshot;
 	private bool _disposed;
@@ -67,40 +110,8 @@ public sealed class CompilationSession : IDisposable
 		var packageList = packages?.ToList() ?? [];
 		var effectivePolicy = policy ?? new CompilationSessionPolicy(false, false, [], []);
 		var previousInputs = previous?._snapshot.Inputs;
-		var inputs = new QueryInputs();
-
-		var targetValue = new CompilationTargetInput(target.Triple, target.PointerBytes, target.DataLayout);
-		inputs = inputs.Capture(TargetKey, targetValue, previousInputs);
-		inputs = inputs.Capture(PolicyKey, effectivePolicy, previousInputs);
-		for (var index = 0; index < sourceList.Count; index++)
-		{
-			var source = sourceList[index];
-			var key = new QueryInput<CompilationSourceInput>($"{SourceKey.Name}:{index}");
-			inputs = inputs.Capture(key, source, previousInputs);
-		}
-
-		for (var index = 0; index < packageList.Count; index++)
-		{
-			var package = packageList[index];
-			var key = new QueryInput<CompilationPackageInput>($"{PackageKey.Name}:{index}");
-			inputs = inputs.Capture(key, package, previousInputs);
-		}
-
-		var closure = JsonSerializer.Serialize(new
-		{
-			Target = targetValue,
-			Policy = effectivePolicy,
-			Sources = sourceList.Select((source, index) => new { Index = index, source.FilePath, source.ArtifactPath, source.Origin, Length = source.Source.Length }),
-			Packages = packageList.Select((package, index) => new { Index = index, package.Kind, package.PackageId, package.Version, package.ArtifactFingerprint, package.FilePath, Length = package.Source.Length, package.Contracts }),
-		}, JsonOptions);
-		inputs = inputs.Capture(ModuleClosureKey, closure, previousInputs);
-		if (additionalInputs is not null)
-		{
-			foreach (var pair in additionalInputs.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-				inputs = inputs.With(new QueryInput<object?>(pair.Key), pair.Value);
-		}
-
-		var snapshot = new QuerySnapshot(inputs, previous?._snapshot);
+		var inputs = CompilationInputDomain.Capture(target, sourceList, packageList, effectivePolicy, previousInputs, additionalInputs: additionalInputs);
+		var snapshot = CompilationInputDomain.CreateSnapshot(inputs, previous?._snapshot);
 		return new CompilationSession(snapshot, target, sourceList.Count, packageList.Count);
 	}
 

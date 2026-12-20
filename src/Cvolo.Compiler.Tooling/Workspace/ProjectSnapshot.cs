@@ -89,7 +89,7 @@ public sealed class ProjectSnapshot
 		_preparsed = preparsed;
 		Observer = observer ?? NoopCompilerObserver.Instance;
 		CompilationInputs = WorkspaceSemanticInputs.Capture(documents, externalUnits, baseSourceFiles, previous?.CompilationInputs, target);
-		SemanticQueries = new QuerySnapshot(CompilationInputs, previous?.SemanticQueries, Observer, mode: queryMode);
+		SemanticQueries = CompilationInputDomain.CreateSnapshot(CompilationInputs, previous?.SemanticQueries, Observer, queryMode);
 		// Preserve eager identity when recording is already enabled; defer it otherwise.
 		var initialSnapshotId = SnapshotId;
 		DocumentIds = [.. documents.Keys];
@@ -150,7 +150,7 @@ public sealed class ProjectSnapshot
 	/// </summary>
 	internal void RestartSemanticQueriesForRecovery()
 	{
-		SemanticQueries = new QuerySnapshot(CompilationInputs, observer: Observer, mode: SemanticQueries.Mode);
+		SemanticQueries = CompilationInputDomain.CreateSnapshot(CompilationInputs, observer: Observer, mode: SemanticQueries.Mode);
 	}
 
 	internal AnalyzedProject GetAnalysis()
