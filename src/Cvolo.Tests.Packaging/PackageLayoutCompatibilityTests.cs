@@ -310,6 +310,87 @@ struct Data
 		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
 	}
 
+	/// <summary>
+	/// A concrete function contract must match the slice revision and target encoded in
+	/// its durable descriptor, not merely begin with an ABI signature prefix.
+	/// </summary>
+	[Theory]
+	[InlineData("revision")]
+	[InlineData("target")]
+	[InlineData("legacy")]
+	public void Resolve_RejectsAbiContractRevisionOrTargetMismatch(string mutation)
+	{
+		var target = TargetTriple.HostTriple();
+		var validContract = $"abi-signature:{AbiSignaturePlan.ContractRevision}:{target.Length}:{target}:";
+		var validMetadata = CreateFunctionMetadata(target, validContract);
+		Assert.Empty(validMetadata.ResolveStructLayouts(target, IntPtr.Size));
+
+		var otherTarget = target + "-other";
+		var tampered = mutation switch
+		{
+			"revision" => $"abi-signature:{AbiSignaturePlan.ContractRevision + 1}:{target.Length}:{target}:",
+			"target" => $"abi-signature:{AbiSignaturePlan.ContractRevision}:{otherTarget.Length}:{otherTarget}:",
+			"legacy" => "abi-signature:3:legacy",
+			_ => throw new ArgumentOutOfRangeException(nameof(mutation))
+		};
+		var baseline = Assert.Single(validMetadata.TargetLayouts);
+		var tamperedMetadata = new PackageApiMetadata
+		{
+			Format = PackageApiMetadata.FormatId,
+			Units = validMetadata.Units,
+			TargetLayouts =
+			[
+				new PackageApiTargetLayout
+				{
+					Target = baseline.Target,
+					PointerBytes = baseline.PointerBytes,
+					LayoutRevision = baseline.LayoutRevision,
+					StructLayouts = baseline.StructLayouts,
+					UnionLayouts = baseline.UnionLayouts,
+					AbiRevision = baseline.AbiRevision,
+					AbiContracts = new Dictionary<string, string>(StringComparer.Ordinal)
+					{
+						[Assert.Single(baseline.AbiContracts).Key] = tampered,
+					},
+					DeferredSdkContracts = baseline.DeferredSdkContracts,
+					VerifiedClosureRevision = baseline.VerifiedClosureRevision,
+					VerifiedDependencies = baseline.VerifiedDependencies,
+					RequiresHostedRuntime = baseline.RequiresHostedRuntime,
+				},
+			],
+		};
+		var persisted = RoundTripThroughArchive(tamperedMetadata, target);
+
+		var exception = Assert.Throws<PackageException>(() => persisted.ResolveStructLayouts(target, IntPtr.Size));
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
+	}
+
+	private static PackageApiMetadata CreateFunctionMetadata(string target, string contract)
+	{
+		var units = new[] { Parse("""
+namespace Layout;
+
+public int Add(int value)
+{
+    return value;
+}
+""") };
+		var key = BindingContext.CallableAbiContractKey("Layout", "Add", ["int"]);
+		var targetLayout = new PackageApiTargetLayout
+		{
+			Target = target,
+			PointerBytes = IntPtr.Size,
+			LayoutRevision = LayoutCompatibility.CurrentRevision,
+			AbiRevision = AbiSignaturePlan.ContractRevision,
+			AbiContracts = new Dictionary<string, string>(StringComparer.Ordinal)
+			{
+				[key] = contract,
+			},
+		};
+
+		return PackageApiMetadata.FromCompilationUnits(units, targetLayouts: [targetLayout]);
+	}
+
 	private static PackageApiMetadata CreateProducerMetadata(string target)
 	{
 		var plan = ProducerPlan(target);

@@ -48,7 +48,6 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 {
 	private readonly CodegenContext _codegen = codegen;
 	private readonly Func<TypeSymbol, LLVMTypeRef> _lowerScalar = lowerScalar;
-	private AbiPlanService Plans => _codegen.BindingContext?.AbiPlans ?? throw new InvalidOperationException("Native ABI emission requires semantic binding.");
 
 	/// <summary>
 	/// Materializes the managed signature. LLVM never selects aggregate transport.
@@ -67,7 +66,7 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 	/// </summary>
 	internal NativeAbiFunctionPlan Build(AbiSignaturePlan semantic)
 	{
-		if (semantic.Kind != AbiSignatureKind.Native || !ReferenceEquals(semantic.Target, _codegen.SemanticTarget))
+		if (semantic.Kind != AbiSignatureKind.Native || !semantic.Target.Equals(_codegen.SemanticTarget))
 			throw new InvalidOperationException("Native ABI receipt belongs to another transport or target.");
 
 		var ret = Lower(semantic.Return);
@@ -81,14 +80,6 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 			throw new InvalidOperationException("LLVM parameter count disagrees with managed ABI signature.");
 
 		return new NativeAbiFunctionPlan(ret, parameters, semantic.HasSRet ? LLVMTypeRef.Void : ret.AbiType, llvmParameters, semantic.HasSRet, semantic.UsesSysVByVal, semantic);
-	}
-
-	public NativeAbiValuePlan Classify(TypeSymbol type, bool isReturn)
-	{
-		if (!Plans.TryGetValue(type, AbiSignatureKind.Native, isReturn, out var plan))
-			throw new InvalidOperationException($"Native aggregate ABI for '{type.Name}' is not in the verified lowering subset.");
-
-		return Lower(plan);
 	}
 
 	/// <summary>

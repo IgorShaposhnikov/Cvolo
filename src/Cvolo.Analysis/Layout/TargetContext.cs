@@ -1,6 +1,6 @@
-using Cvolo.Analysis.Symbols.Base;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.Layout;
 
@@ -21,7 +21,7 @@ public enum NativeAggregateAbiFamily
 /// verified platform profiles; native compilation supplies the actual LLVM data-layout string.
 /// An unrecognized architecture or operating system does not inherit host facts.
 /// </summary>
-public sealed class TargetContext
+public sealed class TargetContext : IEquatable<TargetContext>
 {
 	private readonly Dictionary<(char Kind, int Bits), int> _scalarAlignments = [];
 
@@ -123,6 +123,47 @@ public sealed class TargetContext
 	public bool IsLayoutSupported { get; }
 	public NativeAggregateAbiFamily NativeAggregateFamily { get; }
 	public bool SupportsNativeAggregateAbi => NativeAggregateFamily != NativeAggregateAbiFamily.Unsupported;
+
+	/// <summary>
+	/// Compares the effective immutable target facts so independently rehydrated
+	/// snapshots can share ABI identities without sharing object instances.
+	/// </summary>
+	public bool Equals(TargetContext? other)
+	{
+		if (ReferenceEquals(this, other))
+			return true;
+
+		return other is not null
+			&& string.Equals(Triple, other.Triple, StringComparison.Ordinal)
+			&& PointerBytes == other.PointerBytes
+			&& string.Equals(DataLayout, other.DataLayout, StringComparison.Ordinal)
+			&& string.Equals(Architecture, other.Architecture, StringComparison.Ordinal)
+			&& IsWindows == other.IsWindows
+			&& IsLittleEndian == other.IsLittleEndian
+			&& IsLayoutSupported == other.IsLayoutSupported
+			&& PointerAlignment == other.PointerAlignment
+			&& NativeAggregateFamily == other.NativeAggregateFamily;
+	}
+
+	public override bool Equals(object? obj)
+	{
+		return Equals(obj as TargetContext);
+	}
+
+	public override int GetHashCode()
+	{
+		var hash = new HashCode();
+		hash.Add(Triple, StringComparer.Ordinal);
+		hash.Add(PointerBytes);
+		hash.Add(DataLayout, StringComparer.Ordinal);
+		hash.Add(Architecture, StringComparer.Ordinal);
+		hash.Add(IsWindows);
+		hash.Add(IsLittleEndian);
+		hash.Add(IsLayoutSupported);
+		hash.Add(PointerAlignment);
+		hash.Add(NativeAggregateFamily);
+		return hash.ToHashCode();
+	}
 
 	/// <summary>
 	/// Creates a production target from the selected triple and either a verified managed

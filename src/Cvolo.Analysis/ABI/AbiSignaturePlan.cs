@@ -17,6 +17,17 @@ public enum AbiSignatureKind
 /// Managed physical signature for a concrete callable shape on one immutable target.
 /// Hidden return storage and thunk context are not source-level parameters.
 /// </summary>
+/// <remarks>
+/// The signature contract fields map onto this record as follows: the target key is
+/// <see cref="Target"/>, the callable identity remains the separate declaration identity
+/// rather than a transport key, and convention/variadic policy are
+/// <see cref="CallingConvention"/> and <see cref="IsVariadic"/>. Hidden return and thunk
+/// context pieces are derived once from <see cref="HasSRet"/> and
+/// <see cref="HasHiddenContext"/> through <see cref="PhysicalParameterCount"/> and
+/// <see cref="GetParameterAttributeIndex"/>. Backend attributes are published in
+/// <see cref="Attributes"/> with their final physical indices, and
+/// <see cref="ContractRevision"/> versions the durable encoding.
+/// </remarks>
 public sealed class AbiSignaturePlan
 {
 	internal AbiSignaturePlan(TargetContext target, AbiSignatureKind kind, string? callingConvention, bool isVariadic, AbiValuePlan returnPlan, IReadOnlyList<AbiValuePlan> parameters)

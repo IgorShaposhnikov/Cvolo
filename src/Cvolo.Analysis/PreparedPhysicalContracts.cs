@@ -5,10 +5,9 @@ using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.Layout;
-using Cvolo.Core.AST.Base;
 
 namespace Cvolo.Analysis;
 
@@ -347,7 +346,7 @@ internal sealed class PreparedPhysicalContracts
 		var convention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
 		foreach (var candidate in _abiPlans[(returnType.Identity, kind)])
 		{
-			if (!ReferenceEquals(candidate.Target, Target) || !SameStorageType(candidate.Return.SemanticType, returnType)
+			if (!candidate.Target.Equals(Target) || !SameStorageType(candidate.Return.SemanticType, returnType)
 				|| !string.Equals(candidate.CallingConvention, convention, StringComparison.Ordinal) || candidate.IsVariadic != isVariadic
 				|| candidate.Parameters.Count != parameters.Count
 				|| candidate.Parameters.Where((parameter, index) => !SameStorageType(parameter.SemanticType, parameters[index])).Any())
@@ -542,7 +541,7 @@ internal sealed class PreparedPhysicalContracts
 			try
 			{
 				if (context.AbiPlans.TryGetSignature(returnType, parameters, AbiSignatureKind.Native, null, false, out var abi)
-					&& ReferenceEquals(abi.Target, context.Target))
+					&& abi.Target.Equals(context.Target))
 					plan = abi;
 			}
 			catch (LayoutPlanConflictException)

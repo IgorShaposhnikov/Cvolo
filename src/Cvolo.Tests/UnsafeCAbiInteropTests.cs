@@ -655,6 +655,37 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// An indirect native callback consumes the same bound native transport as the
+	/// callable it addresses, while the safe thunk retains its hidden context.
+	/// </summary>
+	[Fact]
+	public void NativeDelegateCallback_ConsumesBoundPlanTransport()
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		var aggregate = new StructTypeSymbol("CallbackAggregate",
+		[
+			new StructFieldSymbol("A", TypeSymbol.Long),
+			new StructFieldSymbol("B", TypeSymbol.Long),
+			new StructFieldSymbol("C", TypeSymbol.Long),
+		]);
+		TypeSymbol[] parameters = [TypeSymbol.Bool, aggregate];
+		var callable = new FunctionSymbol("Callback", aggregate, [new ParameterSymbol("flag", TypeSymbol.Bool), new ParameterSymbol("payload", aggregate)], isExtern: true);
+
+		Assert.True(service.TryGetSignature(aggregate, parameters, AbiSignatureKind.Native, "C", false, out var direct));
+		Assert.True(service.TryGetSignature(callable.ReturnType, callable.Parameters.Select(parameter => parameter.Type).ToArray(), AbiSignatureKind.Native, callable.CallingConvention ?? "C", false, out var bound));
+		Assert.True(direct.IsCompatibleWith(bound));
+		Assert.True(service.MatchesNativeCallback(callable, aggregate, parameters, "C"));
+		Assert.False(service.MatchesNativeCallback(callable, aggregate, parameters, "system"));
+		Assert.True(direct.HasSRet);
+		Assert.Contains(new AbiAttributePlan(1, AbiAttributeKind.StructureReturn, aggregate), direct.Attributes);
+
+		Assert.True(service.TryGetSignature(aggregate, parameters, AbiSignatureKind.SafeDelegateThunk, "C", false, out var thunk));
+		Assert.True(thunk.HasHiddenContext);
+		Assert.False(direct.IsCompatibleWith(thunk));
+		Assert.False(thunk.IsCompatibleWith(bound));
+	}
+
+	/// <summary>
 	/// Lowering rejects detached recovery symbols even when their spelling matches a primitive.
 	/// </summary>
 	[Theory]

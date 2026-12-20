@@ -68,6 +68,41 @@ public sealed class TypeAbiIdentityEvidenceTests
 	}
 
 	/// <summary>
+	/// Reconstructed target snapshots with identical facts share transport identity
+	/// and can resolve prepared plans across snapshot boundaries.
+	/// </summary>
+	[Fact]
+	public void EqualTargetFactsAcrossSnapshots_ShareAbiIdentity()
+	{
+		var firstTarget = TargetContext.Create("x86_64-pc-linux-gnu", 8, "e-p:64:64-i64:64");
+		var secondTarget = TargetContext.Create("x86_64-pc-linux-gnu", 8, "e-p:64:64-i64:64");
+		var firstService = new AbiPlanService(new TypeLayoutService(firstTarget));
+		var secondService = new AbiPlanService(new TypeLayoutService(secondTarget));
+
+		Assert.True(firstTarget.Equals(secondTarget));
+		Assert.Equal(firstTarget.GetHashCode(), secondTarget.GetHashCode());
+		Assert.True(firstService.TryGetSignature(TypeSymbol.Bool, [TypeSymbol.Int], AbiSignatureKind.Native, "C", false, out var first));
+		Assert.True(secondService.TryGetSignature(TypeSymbol.Bool, [TypeSymbol.Int], AbiSignatureKind.Native, "C", false, out var second));
+		Assert.True(first.Identity.Equals(second.Identity));
+		Assert.Equal(first.Identity.GetHashCode(), second.Identity.GetHashCode());
+		Assert.True(first.IsCompatibleWith(second));
+
+		TypeSymbol? Find(TypeIdentity identity)
+		{
+			return new[] { TypeSymbol.Bool, TypeSymbol.Int }.FirstOrDefault(symbol => symbol.Identity.Equals(identity));
+		}
+
+		var resolved = first.Identity.ResolvePreparedPlan(secondService, Find);
+		Assert.NotNull(resolved);
+		Assert.True(first.IsCompatibleWith(resolved));
+
+		var otherTriple = TargetContext.Create("x86_64-pc-windows-msvc", 8, "e-p:64:64-i64:64");
+		var otherLayout = TargetContext.Create("x86_64-pc-linux-gnu", 8, "e-p:64:64-i64:32");
+		Assert.False(firstTarget.Equals(otherTriple));
+		Assert.False(firstTarget.Equals(otherLayout));
+	}
+
+	/// <summary>
 	/// Unsupported targets reject ABI signature planning explicitly (no fallback).
 	/// </summary>
 	[Fact]

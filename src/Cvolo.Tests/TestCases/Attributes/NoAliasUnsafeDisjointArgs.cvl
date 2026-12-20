@@ -5,6 +5,7 @@
 using System;
 
 [NoAlias]
+[NeverInline]
 unbound void SetBoth(refvar int first, refvar int second)
 {
     first = 20;

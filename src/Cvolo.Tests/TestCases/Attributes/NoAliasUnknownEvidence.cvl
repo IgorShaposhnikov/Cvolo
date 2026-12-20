@@ -1,0 +1,24 @@
+using System;
+
+global var int Shared = 0;
+
+[NoAlias]
+unbound void UnknownBody(refvar int first, refvar int second)
+{
+    if (first == 0)
+    {
+        second = 1;
+    }
+    first = second;
+}
+
+int Main()
+{
+    var int local = 0;
+    unsafe
+    {
+        UnknownBody(refvar local, refvar local);
+        UnknownBody(refvar Shared, refvar Shared);
+    }
+    return 0;
+}

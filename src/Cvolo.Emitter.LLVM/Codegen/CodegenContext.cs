@@ -206,6 +206,25 @@ internal sealed class CodegenContext
 	}
 
 	/// <summary>
+	/// Resolves frozen alias attributes from the shared prepared publication whenever available.
+	/// </summary>
+	/// <remarks>
+	/// The <c>BindingContext.AbiPlans</c> fallback is owned by the transitional source adapter and
+	/// retires at the 11.8 verified-module final cutover. Verified emission never invokes it.
+	/// </remarks>
+	internal IReadOnlyList<AbiNoAliasPlan> GetNoAliasPlans(FunctionSymbol symbol, AbiSignaturePlan? nativeAbi, bool isDefinition)
+	{
+		if (PreparedCompilation is { } preparation && preparation.TryGetPreparedNoAlias(symbol, nativeAbi, isDefinition, out var prepared))
+			return prepared;
+
+		if (IsVerifiedEmission)
+			return [];
+
+		var binding = BindingContext ?? throw new InvalidOperationException("No-alias emission requires semantic binding.");
+		return binding.AbiPlans.GetDefinitionNoAlias(symbol, nativeAbi, isDefinition);
+	}
+
+	/// <summary>
 	/// Managed selections for closure environments and forwarding calls.
 	/// </summary>
 	public PreparedDelegateDemand DelegateDemand { get; set; } = null!;

@@ -1,0 +1,20 @@
+/// <summary>
+/// Feature: suppression removes only the proven-contract warning, never the explicit promise.
+/// </summary>
+[NoAlias]
+unbound void SetValues(refvar int first, refvar int second)
+{
+    first = 20;
+    second = 22;
+}
+
+[SuppressWarning("CVL1016")]
+int main()
+{
+    var int value = 0;
+    unsafe
+    {
+        SetValues(refvar value, refvar value);
+    }
+    return 0;
+}

@@ -1,6 +1,6 @@
 using Cvolo.Analysis.Layout;
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.ABI;
 
@@ -100,7 +100,7 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 			return true;
 
 		return other is not null
-			&& ReferenceEquals(_target, other._target)
+			&& _target.Equals(other._target)
 			&& _kind == other._kind
 			&& string.Equals(_callingConvention, other._callingConvention, StringComparison.Ordinal)
 			&& _isVariadic == other._isVariadic

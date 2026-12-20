@@ -78,6 +78,23 @@ public sealed class UnsafeCAbiFixtureTests : CompilerTestBase
 			$"C callback/foreign-global smoke fixture exited with {programExitCode}.\n{programOutput}");
 	}
 
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NoAliasRestrictPointers_MatchPlatformCCompiler(string opt)
+	{
+		var clang = FindClangOrSkip();
+		var cOutput = CompileAndRunCFixture(clang, "noalias_disjoint.c", opt);
+
+		const string caseFile = "Attributes/NoAliasUnsafeDisjointArgs.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(caseFile, opt);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, caseFile);
+
+		var (runCode, cvoloOutput) = ExecuteBinary("NoAliasUnsafeDisjointArgs", "Attributes");
+		Assert.Equal(0, runCode);
+		Assert.Equal(NormalizeLines(cOutput), NormalizeLines(cvoloOutput));
+	}
+
 	private static string FindClangOrSkip()
 	{
 		var assemblyDir = Path.GetDirectoryName(typeof(UnsafeCAbiFixtureTests).Assembly.Location)!;

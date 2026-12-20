@@ -3,11 +3,13 @@
 /// </summary>
 using System;
 
+[NeverInline]
 void SetValue(refvar int value)
 {
     value = 42;
 }
 
+[NeverInline]
 void CompetingWrites(refvar int first, refvar int second)
 {
     first = 20;

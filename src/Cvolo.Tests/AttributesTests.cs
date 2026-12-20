@@ -466,6 +466,120 @@ public sealed class AttributesTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Explicit noalias attributes must land on each logical parameter at both
+	/// optimization levels, not merely somewhere on the declaration line.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NoAlias_ExplicitParameterAttributePlacement_IsExact(string optimization)
+	{
+		const string fileName = "Attributes/NoAliasUnsafeDisjointArgs.cvl";
+		var (exitCode, ir, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", optimization);
+		AssertCompilationSucceeded(exitCode, ir, stderr, fileName);
+		var definition = Assert.Single(ir.Split('\n'), line => line.TrimStart().StartsWith("define ", StringComparison.Ordinal) && line.Contains("@SetBoth", StringComparison.Ordinal));
+		var parameters = SplitAbiFunctionParameters(definition);
+		Assert.Equal(2, parameters.Count);
+		Assert.StartsWith("ptr noalias ", parameters[0]);
+		Assert.StartsWith("ptr noalias ", parameters[1]);
+	}
+
+	/// <summary>
+	/// Extracts top-level LLVM function parameters while preserving attribute
+	/// argument commas inside nested parentheses.
+	/// </summary>
+	private static IReadOnlyList<string> SplitAbiFunctionParameters(string definition)
+	{
+		var parameters = new List<string>();
+		var open = definition.IndexOf('(');
+		if (open < 0)
+			throw new InvalidOperationException("Function definition has no parameter list: " + definition);
+
+		var depth = 1;
+		var start = open + 1;
+		for (var index = open + 1; index < definition.Length; index++)
+		{
+			var character = definition[index];
+			if (character == '(')
+			{
+				depth++;
+			}
+			else if (character == ')')
+			{
+				depth--;
+				if (depth == 0)
+				{
+					parameters.Add(definition.Substring(start, index - start).Trim());
+					return parameters;
+				}
+			}
+			else if (character == ',' && depth == 1)
+			{
+				parameters.Add(definition.Substring(start, index - start).Trim());
+				start = index + 1;
+			}
+		}
+
+		throw new InvalidOperationException("Function definition has an unterminated parameter list: " + definition);
+	}
+
+	/// <summary>
+	/// The inferred definition attribute is attached to the proven parameter and
+	/// remains absent from a body with competing writes at both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NoAlias_InferredParameterAttributePlacement_IsExact(string optimization)
+	{
+		const string fileName = "Attributes/NoAliasInferredSingleWrite.cvl";
+		var (exitCode, ir, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", optimization);
+		AssertCompilationSucceeded(exitCode, ir, stderr, fileName);
+		var definition = Assert.Single(ir.Split('\n'), line => line.TrimStart().StartsWith("define ", StringComparison.Ordinal) && line.Contains("@SetValue", StringComparison.Ordinal));
+		Assert.Matches(@"@SetValue[^\s(]*\(ptr noalias [^)]+\)", definition);
+		var competing = Assert.Single(ir.Split('\n'), line => line.TrimStart().StartsWith("define ", StringComparison.Ordinal) && line.Contains("@CompetingWrites", StringComparison.Ordinal));
+		Assert.DoesNotContain("noalias", competing);
+	}
+
+	/// <summary>
+	/// Unknown or insufficient bodies, opaque relays, and global-rooted calls
+	/// must not produce a proven-violation warning; the explicit contract remains.
+	/// </summary>
+	[Theory]
+	[InlineData("Attributes/NoAliasUnknownEvidence.cvl", "@UnknownBody")]
+	[InlineData("Attributes/NoAliasMirAccessPaths.cvl", "@SetConditional")]
+	public void NoAlias_UnprovenBoundaries_DoNotWarn(string fileName, string functionName)
+	{
+		var (exitCode, ir, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(exitCode, ir, stderr, fileName);
+		Assert.DoesNotContain("CVL1016", stderr.Replace("\r\n", "\n"));
+		var definition = Assert.Single(ir.Split('\n'), line => line.TrimStart().StartsWith("define ", StringComparison.Ordinal) && line.Contains(functionName, StringComparison.Ordinal));
+		Assert.Contains("noalias", definition);
+	}
+
+	/// <summary>
+	/// Warning configuration can silence the proven-violation diagnostic without
+	/// rejecting the legal unsafe call or removing the explicit attribute.
+	/// </summary>
+	[Fact]
+	public void NoAlias_WarningSuppression_PreservesExplicitContract()
+	{
+		const string flagFixture = "Attributes/NoAliasProvenViolation.cvl";
+		var (flagExit, flagIr, flagStderr) = RunCompiler(flagFixture, "--llvm", "--emit-ir", "-O0", "--nowarn", "CVL1016");
+		AssertCompilationSucceeded(flagExit, flagIr, flagStderr, flagFixture);
+		Assert.DoesNotContain("CVL1016", flagStderr.Replace("\r\n", "\n"));
+		var flagDefinition = Assert.Single(flagIr.Split('\n'), line => line.TrimStart().StartsWith("define ", StringComparison.Ordinal) && line.Contains("@SetValues", StringComparison.Ordinal));
+		Assert.Contains("noalias", flagDefinition);
+
+		const string suppressedFixture = "Attributes/NoAliasSuppressedWarning.cvl";
+		var (suppressedExit, suppressedIr, suppressedStderr) = RunCompiler(suppressedFixture, "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(suppressedExit, suppressedIr, suppressedStderr, suppressedFixture);
+		Assert.DoesNotContain("CVL1016", suppressedStderr.Replace("\r\n", "\n"));
+		var suppressedDefinition = Assert.Single(suppressedIr.Split('\n'), line => line.TrimStart().StartsWith("define ", StringComparison.Ordinal) && line.Contains("@SetValues", StringComparison.Ordinal));
+		Assert.Contains("noalias", suppressedDefinition);
+	}
+
 	[Theory]
 	[InlineData("NoAliasOnFunctionFail", "Attribute '[NoAlias]' cannot be applied in Safe context.")]
 	[InlineData("ParamAttrContextFail", "Attribute '[NoAlias]' cannot be applied in Safe context.")]

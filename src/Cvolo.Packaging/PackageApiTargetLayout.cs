@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis;
@@ -249,11 +250,35 @@ public sealed class PackageApiTargetLayout
 		if (!expected.SetEquals(AbiContracts.Keys))
 			throw Invalid("callable ABI contracts do not cover the concrete package API exactly");
 
+		var revisionPrefix = $"abi-signature:{Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision}:";
 		foreach (var (key, contract) in AbiContracts)
 		{
-			if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(contract) || !contract.StartsWith("abi-signature:", StringComparison.Ordinal))
+			if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(contract)
+				|| !contract.StartsWith(revisionPrefix, StringComparison.Ordinal)
+				|| !ContractTargetsCurrentSlice(contract, revisionPrefix.Length))
 				throw Invalid("invalid callable ABI contract descriptor");
 		}
+	}
+
+	/// <summary>
+	/// Verifies that the durable descriptor names this target slice, not merely that it
+	/// carries a recognizable signature prefix.
+	/// </summary>
+	private bool ContractTargetsCurrentSlice(string contract, int offset)
+	{
+		var separator = contract.IndexOf(':', offset);
+		if (separator < 0)
+			return false;
+
+		var lengthText = contract.AsSpan(offset, separator - offset);
+		if (!int.TryParse(lengthText, NumberStyles.None, CultureInfo.InvariantCulture, out var length))
+			return false;
+
+		var start = separator + 1;
+		if (length <= 0 || contract.Length - start < length)
+			return false;
+
+		return string.Equals(contract.Substring(start, length), Target, StringComparison.Ordinal);
 	}
 
 	/// <summary>

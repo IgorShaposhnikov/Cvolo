@@ -1,5 +1,5 @@
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.ABI;
 
@@ -30,6 +30,17 @@ public enum AbiPassingMode
 /// Object size and alignment describe physical object storage, not register width.
 /// Only a void result has no storage alignment.
 /// </summary>
+/// <remarks>
+/// Logical position is supplied by the containing return or parameter slot rather than
+/// duplicated on each value. <see cref="PassingMode"/> selects the single admitted
+/// physical piece shape: direct scalar transport, an integer register carrying
+/// <see cref="IntegerBits"/> with <see cref="AggregateStorageBits"/> object bytes, or an
+/// indirect pointer. Coercion and boundary conversions are expressed by the producer's
+/// passing mode, width facts and <see cref="AbiScalarConversion"/> rather than a second
+/// mutable conversion pipeline. Signature attributes remain centralized on
+/// <see cref="AbiSignaturePlan.Attributes"/>, and <see cref="OwnershipState"/> is the
+/// explicit runtime-transport seam.
+/// </remarks>
 public sealed record AbiValuePlan(TypeSymbol SemanticType, AbiPassingMode PassingMode, int IntegerBits, int ObjectSize, int RequiredAlignment)
 {
 	/// <summary>
