@@ -340,8 +340,7 @@ internal sealed class DeclarationEmitter(
 
 		foreach (var signature in signatures)
 		{
-			BindingContext.CurrentUnit = signature.Unit;
-			BindingContext.CurrentNamespace = signature.Unit?.NamespaceDeclaration?.Name;
+			using var resolution = BindingContext.EnterResolutionEnvironment(signature.Unit);
 			switch (signature.Declaration)
 			{
 				case ExternDeclarationSyntax external:

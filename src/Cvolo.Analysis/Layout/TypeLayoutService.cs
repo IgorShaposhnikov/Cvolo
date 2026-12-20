@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -269,12 +270,19 @@ public sealed class TypeLayoutService
 	/// </summary>
 	internal string CaptureImportedPlans()
 	{
-		return System.Text.Json.JsonSerializer.Serialize(_importedPlans
+		return System.Text.Json.JsonSerializer.Serialize(CaptureImportedPlanFacts());
+	}
+
+	/// <summary>Captures one full serialized producer-plan fact per registered layout entry.</summary>
+	internal ImmutableArray<string> CaptureImportedPlanFacts()
+	{
+		return _importedPlans
 			.OrderBy(pair => pair.Key.Declaration?.Module.PackageId, StringComparer.Ordinal)
 			.ThenBy(pair => pair.Key.Declaration?.Module.Version, StringComparer.Ordinal)
 			.ThenBy(pair => pair.Key.Declaration?.QualifiedName, StringComparer.Ordinal)
 			.ThenBy(pair => pair.Key.LocalName, StringComparer.Ordinal)
-			.Select(pair => new { pair.Key.Declaration, pair.Key.LocalName, Plan = pair.Value }).ToArray());
+			.Select(pair => System.Text.Json.JsonSerializer.Serialize(new { pair.Key.Declaration, pair.Key.LocalName, Plan = pair.Value }))
+			.ToImmutableArray();
 	}
 
 	public bool TryGetImportedPlan(string typeName, out StructLayoutPlan plan)

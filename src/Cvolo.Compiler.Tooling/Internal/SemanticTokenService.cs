@@ -1,3 +1,4 @@
+using Antlr4.Runtime;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Completion;
 using Cvolo.Analysis.Semantics;
@@ -7,10 +8,7 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Directives;
 using Cvolo.Core.AST.Expressions;
-using Cvolo.Observability;
 using Cvolo.Observability.Abstractions;
-using Cvolo.Syntax.Antlr;
-using Antlr4.Runtime;
 
 namespace Cvolo.Compiler.Tooling.Internal;
 
@@ -158,13 +156,8 @@ internal static class SemanticTokenService
 			.Where(t => t.Channel == Lexer.DefaultTokenChannel && t.Type != TokenConstants.EOF)
 			.ToArray();
 
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		try
+		using var resolution = context.EnterResolutionEnvironment(unit);
 		{
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
-
 			for (var i = 1; i + 1 < visible.Length; i++)
 			{
 				var head = visible[i];
@@ -202,11 +195,6 @@ internal static class SemanticTokenService
 				seen.Add((span.Start, span.Length));
 				tokens.Add(new SemanticTokenInfo(span, TypeKind(type), SemanticTokenModifiers.None));
 			}
-		}
-		finally
-		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
 		}
 	}
 

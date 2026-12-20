@@ -278,7 +278,7 @@ public sealed class SnapshotTests
 			foreach (var reads in new[] { binding, flow })
 			{
 				Assert.Contains(reads, read => Equals(read.Key, BodyEnvironmentInputs.PackageCount));
-				Assert.Contains(reads, read => read.Key is QueryInput<string> { Name: "compilation.body-target-sdk" });
+				Assert.Contains(reads, read => read.Key is QueryInput<BodyEnvironmentInputs.BodyTargetEnvironment> { Name: "compilation.body-target-sdk" });
 				Assert.Contains(reads, read => Equals(read.Key, CompilationSession.TargetKey));
 				Assert.Contains(reads, read => Equals(read.Key, CompilationSession.PolicyKey));
 				Assert.Contains(reads, read => Equals(read.Key, CompilationSession.SourceKeysKey));
@@ -2388,6 +2388,74 @@ public sealed class SnapshotTests
 		Assert.Equal(BodyGraphStatus.Unsupported, result.Status);
 		Assert.Empty(snapshot.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics());
 		GC.KeepAlive(snapshot);
+	}
+
+	/// <summary>
+	/// A package SDK/default change invalidates the unchanged caller that consumes the package
+	/// default while an unrelated local body query keeps its prior result stamp.
+	/// </summary>
+	[Fact]
+	public void PackageDefaultChangeInvalidatesDependentBodyAndPreservesUnrelatedReuse()
+	{
+		const string source = "using QueryProducer; int main() { return QueryRead(); }\nint Unrelated() { return 1; }\n";
+		Cvolo.Packaging.PackageApiMetadata Metadata(string value)
+		{
+			return new Cvolo.Packaging.PackageApiMetadata
+			{
+				Units =
+				[
+					new Cvolo.Packaging.PackageApiUnit
+					{
+						Namespace = "QueryProducer",
+						Functions =
+						[
+							new Cvolo.Packaging.PackageApiFunction
+							{
+								Name = "QueryRead",
+								ReturnType = "int",
+								Parameters = [new Cvolo.Packaging.PackageApiParameter("int", "value", new Cvolo.Packaging.PackageApiParameterDefault("Integer", "int", value))]
+							}
+						]
+					}
+				]
+			};
+		}
+
+		var (original, document) = ExternalPackageToolingFixture.Create(source, Metadata("5"), "QueryProducer");
+		QueryDependency Flow(ProjectSnapshot snapshot, string name)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+			var flow = context.GetBodyFlowAnalysis(declaration);
+			Assert.NotNull(flow);
+			return Assert.Single(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+		}
+
+		ulong DefaultValue(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var call = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "QueryRead");
+			return Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(call.Key))).Value;
+		}
+
+		var originalMain = Flow(original, "main");
+		var originalUnrelated = Flow(original, "Unrelated");
+		Assert.Equal(5UL, DefaultValue(original));
+		var currentDocument = new DocumentSnapshot(document.Id, document.FilePath, document.Text, null);
+		var replacementUnits = ExternalPackageToolingFixture.CreateUnits("QueryProducer", "1.0.0", Metadata("7"));
+		var replaced = ProjectSnapshot.CreateOwned(original.ProjectId,
+			new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = currentDocument },
+			replacementUnits,
+			previous: original);
+		var replacedMain = Flow(replaced, "main");
+		var replacedUnrelated = Flow(replaced, "Unrelated");
+		Assert.Equal(7UL, DefaultValue(replaced));
+		Assert.NotSame(originalMain.Stamp, replacedMain.Stamp);
+		Assert.NotNull(replacedUnrelated);
+		Assert.True(replaced.SemanticQueries.GetFamilyStatistics("body.flow.complete").Computations > 0);
+		Assert.Same(originalUnrelated.Stamp, Flow(original, "Unrelated").Stamp);
+		Assert.Equal(5UL, DefaultValue(original));
+		GC.KeepAlive(original);
 	}
 
 	private static (BodyGraphResult Result, BodyGraphKey Key) ReadBoundBody(ProjectSnapshot snapshot, string name)

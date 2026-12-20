@@ -78,10 +78,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	public ImmutableArray<PreparedFunctionBody> PrepareFunctionBodies(IReadOnlyList<CompilationUnitSyntax> units)
 	{
-		var previousUnit = CurrentUnit;
-		var previousNamespace = CurrentNamespace;
 		var result = ImmutableArray.CreateBuilder<PreparedFunctionBody>();
-		try
 		{
 			// Preserve the existing source and specialization definition order.
 			var emittedFunctionNames = new HashSet<string>();
@@ -93,9 +90,8 @@ public sealed partial class BindingContext
 				if (ExternalPackageUnits.Contains(unit))
 					continue;
 
+				using var resolution = EnterResolutionEnvironment(unit);
 				var ns = unit.NamespaceDeclaration?.Name;
-				CurrentUnit = unit;
-				CurrentNamespace = ns;
 
 				var members = ns != null ? unit.NamespaceDeclaration!.Members : unit.Members;
 				foreach (var member in members)
@@ -226,9 +222,7 @@ public sealed partial class BindingContext
 
 				if (emittedFunctionNames.Add(canonicalName))
 				{
-					CurrentUnit = originalUnit;
-					CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
-
+					using var resolution = EnterResolutionEnvironment(originalUnit);
 					Add(instDecl, instDecl, instDecl.Name, originalUnit, symbol);
 				}
 			}
@@ -248,8 +242,7 @@ public sealed partial class BindingContext
 
 				if (emittedFunctionNames.Add(emitName))
 				{
-					CurrentUnit = originalUnit;
-					CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
+					using var resolution = EnterResolutionEnvironment(originalUnit);
 
 					if (decl is FunctionDeclarationSyntax func)
 					{
@@ -262,11 +255,6 @@ public sealed partial class BindingContext
 				}
 			}
 			return result.ToImmutable();
-		}
-		finally
-		{
-			CurrentUnit = previousUnit;
-			CurrentNamespace = previousNamespace;
 		}
 
 		void Add(SyntaxNode origin, FunctionDeclarationSyntax body, string name, CompilationUnitSyntax unit, FunctionSymbol? symbol = null, FunctionSymbol? dependencySymbol = null)

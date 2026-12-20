@@ -133,6 +133,8 @@ public sealed partial class BindingContext
 			throw new InvalidOperationException("The target is already fixed for this binding snapshot.");
 
 		_target = target;
+		if (_resolutionEnvironment is not null)
+			_resolutionEnvironment = _resolutionEnvironment with { Target = target };
 	}
 
 	private void RequireUnsealedTarget()
@@ -1027,8 +1029,107 @@ public sealed partial class BindingContext
 	/// <summary>True when <paramref name="name"/> is a generic type parameter in an active scope.</summary>
 	public bool IsActiveGenericParameter(string name) => FindGenericParameterScope(name) is not null;
 
-	public CompilationUnitSyntax? CurrentUnit { get; set; }
-	public string? CurrentNamespace { get; set; }
+	private ResolutionEnvironment? _resolutionEnvironment;
+
+	/// <summary>
+	/// Current immutable resolution environment. Legacy ambient setters update this value
+	/// through the scoped entry points below; query evaluators consume explicit key fields.
+	/// </summary>
+	public ResolutionEnvironment CurrentResolution => _resolutionEnvironment ??= CreateResolutionEnvironment(null, null, null, null);
+
+	/// <summary>Legacy projection of the declaring unit in the current resolution environment.</summary>
+	public CompilationUnitSyntax? CurrentUnit
+	{
+		get => CurrentResolution.DeclaringUnit;
+		set
+		{
+			var current = CurrentResolution;
+			_resolutionEnvironment = CreateResolutionEnvironment(value, current.Namespace, current.LexicalOwner, current.Substitution);
+		}
+	}
+
+	/// <summary>Legacy projection of the namespace in the current resolution environment.</summary>
+	public string? CurrentNamespace
+	{
+		get => CurrentResolution.Namespace;
+		set
+		{
+			_resolutionEnvironment = CurrentResolution with { Namespace = value };
+		}
+	}
+
+	/// <summary>
+	/// Captures a complete immutable resolution environment for <paramref name="unit"/>.
+	/// Visibility and extension sets are copied from the current binding universe so a
+	/// memoized evaluator receives an exact value instead of consulting mutable ambient state.
+	/// </summary>
+	public ResolutionEnvironment CreateResolutionEnvironment(CompilationUnitSyntax? unit, string? namespaceName = null,
+		SyntaxNode? lexicalOwner = null, string? substitution = null)
+	{
+		var target = _target ?? TargetContext.Create(_configuredTargetDisplay, _configuredPointerBytes, _configuredDataLayout, _allowNativeAggregates);
+		var policy = new CompilationSessionPolicy(StrictOption, LegacyVisibility,
+			[.. BaseSourcePaths.OrderBy(path => path, StringComparer.Ordinal)], []);
+		var effectiveNamespace = namespaceName ?? unit?.NamespaceDeclaration?.Name;
+		var imports = unit is null
+			? ImmutableArray<string>.Empty
+			: GetActiveUsings(unit).Distinct(StringComparer.Ordinal).ToImmutableArray();
+		var visibility = DeclaredNamespaces.OrderBy(name => name, StringComparer.Ordinal).ToImmutableArray();
+		var extensions = AssociatedFunctions.Keys.Concat(OverloadedFunctions.Keys)
+			.Distinct(StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal).ToImmutableArray();
+		return new ResolutionEnvironment(unit, effectiveNamespace, lexicalOwner, imports, visibility, extensions,
+			substitution, target, policy);
+	}
+
+	/// <summary>
+	/// Installs an explicit resolution environment for the duration of a scoped operation.
+	/// Disposal restores the exact previous environment, including on exceptions.
+	/// </summary>
+	public ResolutionEnvironmentScope EnterResolutionEnvironment(ResolutionEnvironment environment)
+	{
+		ArgumentNullException.ThrowIfNull(environment);
+		return new ResolutionEnvironmentScope(this, CurrentResolution, environment);
+	}
+
+	/// <summary>
+	/// Installs the declaring unit's immutable resolution environment for the duration of a
+	/// scoped operation and restores the previous environment when disposed.
+	/// </summary>
+	public ResolutionEnvironmentScope EnterResolutionEnvironment(CompilationUnitSyntax? unit, string? namespaceName = null,
+		SyntaxNode? lexicalOwner = null, string? substitution = null)
+	{
+		return EnterResolutionEnvironment(CreateResolutionEnvironment(unit, namespaceName, lexicalOwner, substitution));
+	}
+
+	/// <summary>Restores the exact environment captured by <see cref="EnterResolutionEnvironment(ResolutionEnvironment)"/>.</summary>
+	internal void RestoreResolutionEnvironment(ResolutionEnvironment environment)
+	{
+		_resolutionEnvironment = environment;
+	}
+
+	/// <summary>Disposable lexical scope for one explicit resolution environment.</summary>
+	public sealed class ResolutionEnvironmentScope : IDisposable
+	{
+		private readonly BindingContext _context;
+		private readonly ResolutionEnvironment _previous;
+		private bool _disposed;
+
+		internal ResolutionEnvironmentScope(BindingContext context, ResolutionEnvironment previous, ResolutionEnvironment current)
+		{
+			_context = context;
+			_previous = previous;
+			_context._resolutionEnvironment = current;
+		}
+
+		/// <summary>Restores the previous resolution environment once.</summary>
+		public void Dispose()
+		{
+			if (_disposed)
+				return;
+
+			_disposed = true;
+			_context.RestoreResolutionEnvironment(_previous);
+		}
+	}
 
 	/// <summary>
 	/// Synthetic package API units participate in name/type binding but their implementations
@@ -2017,11 +2118,12 @@ public sealed partial class BindingContext
 	/// </summary>
 	private TypeSymbol? ResolveNominalType(string name)
 	{
-		var local = CurrentNamespace is null ? null : GetMangledName(name, CurrentNamespace);
-		var imports = CurrentUnit is null
+		var environment = CurrentResolution;
+		var local = environment.Namespace is null ? null : GetMangledName(name, environment.Namespace);
+		var imports = environment.DeclaringUnit is null
 			? Array.Empty<string>()
-			: GetActiveUsings(CurrentUnit).Select(ns => GetMangledName(name, ns)).ToArray();
-		var key = new NominalLookupKey(local, name, new OrderedLookupNames(imports));
+			: environment.Imports.Select(ns => GetMangledName(name, ns)).ToArray();
+		var key = new NominalLookupKey(local, name, new OrderedLookupNames(imports), environment.Key);
 		var candidates = new Dictionary<string, List<TypeSymbol>>(StringComparer.Ordinal);
 
 		void Capture(string spelling)
@@ -2062,7 +2164,7 @@ public sealed partial class BindingContext
 			candidates.Add(callable);
 	}
 
-	private sealed record NominalLookupKey(string? Local, string Global, OrderedLookupNames Imports);
+	private sealed record NominalLookupKey(string? Local, string Global, OrderedLookupNames Imports, string Environment);
 
 	private static QueryInput<int> NominalBucket(string spelling)
 	{
@@ -2310,12 +2412,13 @@ public sealed partial class BindingContext
 	public VariableSymbol? ResolveGlobalReference(string shortName, SymbolTable? valueScope, out List<string>? ambiguousCandidates)
 	{
 		ambiguousCandidates = null;
-		var canonicalName = ExpandNamespaceAlias(CurrentUnit, shortName, valueScope);
-		var own = string.IsNullOrEmpty(CurrentNamespace) ? null : GetMangledName(shortName, CurrentNamespace);
-		var imports = CurrentUnit is null
+		var environment = CurrentResolution;
+		var canonicalName = ExpandNamespaceAlias(environment.DeclaringUnit, shortName, valueScope);
+		var own = string.IsNullOrEmpty(environment.Namespace) ? null : GetMangledName(shortName, environment.Namespace);
+		var imports = environment.DeclaringUnit is null
 			? Enumerable.Empty<string>()
-			: GetActiveUsings(CurrentUnit).Select(ns => GetMangledName(shortName, ns));
-		var key = new GlobalLookupKey(canonicalName, shortName, own, new OrderedLookupNames(imports));
+			: environment.Imports.Select(ns => GetMangledName(shortName, ns));
+		var key = new GlobalLookupKey(canonicalName, shortName, own, new OrderedLookupNames(imports), environment.Key);
 
 		GlobalsByQualifiedName.TryGetValue(canonicalName, out var qualified);
 		GlobalsByShortName.TryGetValue(shortName, out var candidates);
@@ -2338,7 +2441,7 @@ public sealed partial class BindingContext
 			: null;
 	}
 
-	private sealed record GlobalLookupKey(string Canonical, string ShortName, string? Own, OrderedLookupNames Imports);
+	private sealed record GlobalLookupKey(string Canonical, string ShortName, string? Own, OrderedLookupNames Imports, string Environment);
 	private sealed record GlobalLookupResult(bool Exact, OrderedLookupNames Names);
 
 	private static readonly QueryDefinition<GlobalLookupKey, GlobalLookupResult> GlobalLookup =
@@ -2392,14 +2495,15 @@ public sealed partial class BindingContext
 	/// <param name="valueScope">Optional call-site scope consulted for value-path precedence.</param>
 	public VariableSymbol? ResolveQualifiedGlobal(string namespacePath, string memberName, SymbolTable? valueScope = null)
 	{
-		var resolvedNamespacePath = ResolveNamespacePathAlias(CurrentUnit, namespacePath, valueScope);
+		var environment = CurrentResolution;
+		var resolvedNamespacePath = ResolveNamespacePathAlias(environment.DeclaringUnit, namespacePath, valueScope);
 		var paths = new List<string> { GetMangledName(memberName, resolvedNamespacePath) };
-		if (!string.IsNullOrEmpty(CurrentNamespace))
-			paths.Add(GetMangledName(memberName, GetMangledName(resolvedNamespacePath, CurrentNamespace)));
+		if (!string.IsNullOrEmpty(environment.Namespace))
+			paths.Add(GetMangledName(memberName, GetMangledName(resolvedNamespacePath, environment.Namespace)));
 
-		if (CurrentUnit is not null)
+		if (environment.DeclaringUnit is not null)
 		{
-			foreach (var ns in GetActiveUsings(CurrentUnit))
+			foreach (var ns in environment.Imports)
 			{
 				paths.Add(GetMangledName(memberName, GetMangledName(resolvedNamespacePath, ns)));
 			}
@@ -2410,11 +2514,14 @@ public sealed partial class BindingContext
 			SemanticQueries.SetBindingInput(GlobalExactInput(path), GlobalsByQualifiedName.ContainsKey(path));
 		}
 
-		var selected = SemanticQueries.Get(QualifiedGlobalLookup, new OrderedLookupNames(paths));
+		var key = new QualifiedGlobalLookupKey(new OrderedLookupNames(paths), environment.Key);
+		var selected = SemanticQueries.Get(QualifiedGlobalLookup, key);
 		return selected is null ? null : GlobalsByQualifiedName[selected];
 	}
 
-	private static readonly QueryDefinition<OrderedLookupNames, string?> QualifiedGlobalLookup =
+	private sealed record QualifiedGlobalLookupKey(OrderedLookupNames Paths, string Environment);
+
+	private static readonly QueryDefinition<QualifiedGlobalLookupKey, string?> QualifiedGlobalLookup =
 		new("lookup.global.qualified", EvaluateQualifiedGlobalLookup, revisionIndependent: true);
 
 	/// <summary>
@@ -2422,10 +2529,10 @@ public sealed partial class BindingContext
 	/// successful paths. Only consulted buckets are dependencies; two matches
 	/// are sufficient to establish ambiguity.
 	/// </summary>
-	private static string? EvaluateQualifiedGlobalLookup(QueryContext query, OrderedLookupNames key)
+	private static string? EvaluateQualifiedGlobalLookup(QueryContext query, QualifiedGlobalLookupKey key)
 	{
 		string? selected = null;
-		foreach (var path in key.Names)
+		foreach (var path in key.Paths.Names)
 		{
 			if (!query.Read(GlobalExactInput(path)))
 				continue;
@@ -2518,21 +2625,15 @@ public sealed partial class BindingContext
 			typeArgs = splitArguments;
 		}
 
+		var resolution = CurrentResolution;
 		var names = new List<string>();
-		if (CurrentNamespace is not null)
-			names.Add(GetMangledName(baseName, CurrentNamespace));
+		if (resolution.Namespace is not null)
+			names.Add(GetMangledName(baseName, resolution.Namespace));
 
 		names.Add(baseName);
-		if (CurrentUnit is not null)
-		{
-			foreach (var ns in GetActiveUsings(CurrentUnit))
-				names.Add(GetMangledName(baseName, ns));
-		}
-
-		var localSpelling = CurrentNamespace is null ? null : GetMangledName(baseName, CurrentNamespace);
-		var importedSpellings = CurrentUnit is null
-			? Array.Empty<string>()
-			: GetActiveUsings(CurrentUnit).Select(ns => GetMangledName(baseName, ns)).ToArray();
+		names.AddRange(resolution.Imports.Select(ns => GetMangledName(baseName, ns)));
+		var localSpelling = resolution.Namespace is null ? null : GetMangledName(baseName, resolution.Namespace);
+		var importedSpellings = resolution.Imports.Select(ns => GetMangledName(baseName, ns)).ToArray();
 		var spellings = new List<string>();
 		if (localSpelling is not null)
 			spellings.Add(localSpelling);
@@ -2553,14 +2654,14 @@ public sealed partial class BindingContext
 			SemanticQueries.SetBindingInput(new QueryInput<AliasDeclarationFact?>("lookup.alias.bucket:" + spelling), fact);
 		}
 
-		var environment = new AliasLookupKey(localSpelling, baseName, new OrderedLookupNames(importedSpellings));
-		var selected = SemanticQueries.Get(AliasLookup, environment);
+		var key = new AliasLookupKey(localSpelling, baseName, new OrderedLookupNames(importedSpellings), resolution.Key);
+		var selected = SemanticQueries.Get(AliasLookup, key);
 		return selected is not null ? (selected, TypeAliases[selected]) : null;
 	}
 
 	private sealed record AliasDeclarationFact(string Target, string Parameters, Visibility Visibility);
 
-	private sealed record AliasLookupKey(string? Local, string Global, OrderedLookupNames Imports);
+	private sealed record AliasLookupKey(string? Local, string Global, OrderedLookupNames Imports, string Environment);
 
 	private static readonly QueryDefinition<AliasLookupKey, string?> AliasLookup = new("lookup.type.alias", EvaluateAliasLookup, revisionIndependent: true);
 
@@ -2664,7 +2765,8 @@ public sealed partial class BindingContext
 	/// </summary>
 	private (CompilationUnitSyntax? Unit, string? Namespace, GenericParameterScope? Scope, string Name) TypeCacheKey(string name)
 	{
-		return (CurrentUnit, CurrentNamespace, GenericParameterScopes.TryPeek(out var scope) ? scope : null, name);
+		var environment = CurrentResolution;
+		return (environment.DeclaringUnit, environment.Namespace, GenericParameterScopes.TryPeek(out var scope) ? scope : null, name);
 	}
 
 	private StructTypeSymbol InstantiateGenericStruct(StructDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
@@ -2675,14 +2777,9 @@ public sealed partial class BindingContext
 
 		var instName = $"{templateMangledName}<{string.Join(", ", typeArgs.Select(t => t.Name))}>";
 
-		// Save current active contexts
-		var prevUnit = CurrentUnit;
-		var prevNamespace = CurrentNamespace;
-
-		// Restore the template's original namespace and file context
+		// Restore the template's original namespace and file context through an isolated scope.
 		var originalUnit = SymbolUnits.TryGetValue(templateMangledName, out var u) ? u : null;
-		CurrentUnit = originalUnit;
-		CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
+		using var resolution = EnterResolutionEnvironment(originalUnit);
 
 		// Map placeholders to concrete type arguments (e.g., T -> int)
 		var substitutionMap = new Dictionary<string, TypeSymbol>();
@@ -2744,10 +2841,7 @@ public sealed partial class BindingContext
 
 		instantiatedType.PopulateFields(fields);
 
-		// Restore active contexts back to previous state
-		CurrentUnit = prevUnit;
-		CurrentNamespace = prevNamespace;
-
+		resolution.Dispose();
 		MonomorphizeExtensionsForType(instantiatedType, typeArgs, templateMangledName, StructTypes[templateMangledName].Identity);
 
 		return instantiatedType;
@@ -2766,12 +2860,8 @@ public sealed partial class BindingContext
 
 		var instName = $"{templateMangledName}<{string.Join(", ", typeArgs.Select(t => t.Name))}>";
 
-		var prevUnit = CurrentUnit;
-		var prevNamespace = CurrentNamespace;
-
 		var originalUnit = SymbolUnits.TryGetValue(templateMangledName, out var u) ? u : null;
-		CurrentUnit = originalUnit;
-		CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
+		using var resolution = EnterResolutionEnvironment(originalUnit);
 
 		var placeholder = new DelegateTypeSymbol(
 			instName,
@@ -2790,11 +2880,7 @@ public sealed partial class BindingContext
 		var substitution = CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, typeArgs);
 		var returnType = ResolveType(templateDecl.ReturnType, substitution);
 		if (returnType is null)
-		{
-			CurrentUnit = prevUnit;
-			CurrentNamespace = prevNamespace;
 			return null;
-		}
 
 		if (!DelegateTypeHelpers.IsProvenanceIndependentReturn(returnType))
 		{
@@ -2809,17 +2895,10 @@ public sealed partial class BindingContext
 		{
 			var paramType = ResolveType(p.Type, substitution);
 			if (paramType is null)
-			{
-				CurrentUnit = prevUnit;
-				CurrentNamespace = prevNamespace;
 				return null;
-			}
 
 			parameters.Add(new ParameterSymbol(p.Name, paramType));
 		}
-
-		CurrentUnit = prevUnit;
-		CurrentNamespace = prevNamespace;
 
 		placeholder.CompleteSignature(returnType, parameters);
 		return placeholder;
@@ -2981,23 +3060,8 @@ public sealed partial class BindingContext
 
 	internal TypeSymbol? ResolveDeclaredTypeInUnit(string typeName, CompilationUnitSyntax? unit, GenericSubstitution? substitution = null)
 	{
-		var previousUnit = CurrentUnit;
-		var previousNamespace = CurrentNamespace;
-		try
-		{
-			if (unit is not null)
-			{
-				CurrentUnit = unit;
-				CurrentNamespace = unit.NamespaceDeclaration?.Name;
-			}
-
-			return ResolveType(typeName, substitution);
-		}
-		finally
-		{
-			CurrentUnit = previousUnit;
-			CurrentNamespace = previousNamespace;
-		}
+		using var resolution = unit is null ? null : EnterResolutionEnvironment(unit);
+		return ResolveType(typeName, substitution);
 	}
 
 	/// <summary>
@@ -3271,23 +3335,8 @@ public sealed partial class BindingContext
 	/// </summary>
 	private BoundDefaultArgument? BindGenericExtensionDefault(ParameterSyntax parameter, TypeSymbol parameterType, CompilationUnitSyntax? unit)
 	{
-		var previousUnit = CurrentUnit;
-		var previousNamespace = CurrentNamespace;
-		try
-		{
-			if (unit is not null)
-			{
-				CurrentUnit = unit;
-				CurrentNamespace = unit.NamespaceDeclaration?.Name;
-			}
-
-			return DefaultArgumentBinder.Bind(parameter, parameterType, this);
-		}
-		finally
-		{
-			CurrentUnit = previousUnit;
-			CurrentNamespace = previousNamespace;
-		}
+		using var resolution = unit is null ? null : EnterResolutionEnvironment(unit);
+		return DefaultArgumentBinder.Bind(parameter, parameterType, this);
 	}
 
 	private static string NormalizeTypeNameForMangling(string name)
@@ -3622,12 +3671,8 @@ public sealed partial class BindingContext
 
 		var instName = $"{templateMangledName}<{string.Join(", ", typeArgs.Select(t => t.Name))}>";
 
-		var prevUnit = CurrentUnit;
-		var prevNamespace = CurrentNamespace;
-
 		var originalUnit = SymbolUnits.TryGetValue(templateMangledName, out var u) ? u : null;
-		CurrentUnit = originalUnit;
-		CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
+		using var resolution = EnterResolutionEnvironment(originalUnit);
 
 		var substitutionMap = new Dictionary<string, TypeSymbol>();
 		for (var i = 0; i < templateDecl.GenericParameters.Count; i++)
@@ -3688,8 +3733,7 @@ public sealed partial class BindingContext
 			MustUseMessage = templateSymbol?.MustUseMessage
 		};
 
-		CurrentUnit = prevUnit;
-		CurrentNamespace = prevNamespace;
+		resolution.Dispose();
 
 		// CRITICAL: Register in cache BEFORE calling the monomorphizer to break recursion cycles
 		UnionTypes[instName] = instantiatedType;
@@ -4543,23 +4587,8 @@ public sealed partial class BindingContext
 		CompilationUnitSyntax? definingUnit = null,
 		IReadOnlyList<ProtocolConformanceEvidence>? forwardedEvidence = null)
 	{
-		var previousUnit = CurrentUnit;
-		var previousNamespace = CurrentNamespace;
-		try
-		{
-			if (definingUnit is not null)
-			{
-				CurrentUnit = definingUnit;
-				CurrentNamespace = definingUnit.NamespaceDeclaration?.Name;
-			}
-
-			return EvaluateConstraintCore(paramName, contractText, concreteType, substitutionMap, substitution, forwardedEvidence);
-		}
-		finally
-		{
-			CurrentUnit = previousUnit;
-			CurrentNamespace = previousNamespace;
-		}
+		using var resolution = definingUnit is null ? null : EnterResolutionEnvironment(definingUnit);
+		return EvaluateConstraintCore(paramName, contractText, concreteType, substitutionMap, substitution, forwardedEvidence);
 	}
 
 	/// <summary>
@@ -4664,42 +4693,27 @@ public sealed partial class BindingContext
 		if (extDecl.GenericParameterConstraints.Count == 0)
 			return true;
 
-		var previousUnit = CurrentUnit;
-		var previousNamespace = CurrentNamespace;
-		try
+		using var resolution = extensionUnit is null ? null : EnterResolutionEnvironment(extensionUnit);
+		for (var i = 0; i < genericParams.Count && i < typeArgs.Count; i++)
 		{
-			if (extensionUnit is not null)
-			{
-				CurrentUnit = extensionUnit;
-				CurrentNamespace = extensionUnit.NamespaceDeclaration?.Name;
-			}
+			var paramName = genericParams[i];
+			if (!extDecl.GenericParameterConstraints.TryGetValue(paramName, out var contractNames))
+				continue;
 
-			for (var i = 0; i < genericParams.Count && i < typeArgs.Count; i++)
+			foreach (var contractText in contractNames)
 			{
-				var paramName = genericParams[i];
-				if (!extDecl.GenericParameterConstraints.TryGetValue(paramName, out var contractNames))
+				var contractType = ResolveType(contractText, substitution);
+				if (contractType is null)
+					return false;
+
+				// An open argument carries the enclosing generic's own evidence; it is
+				// re-checked when the enclosing instantiation binds concrete arguments.
+				if (typeArgs[i] is TypeParameterSymbol)
 					continue;
 
-				foreach (var contractText in contractNames)
-				{
-					var contractType = ResolveType(contractText, substitution);
-					if (contractType is null)
-						return false;
-
-					// An open argument carries the enclosing generic's own evidence; it is
-					// re-checked when the enclosing instantiation binds concrete arguments.
-					if (typeArgs[i] is TypeParameterSymbol)
-						continue;
-
-					if (!SatisfiesConstraintConformance(typeArgs[i], contractType))
-						return false;
-				}
+				if (!SatisfiesConstraintConformance(typeArgs[i], contractType))
+					return false;
 			}
-		}
-		finally
-		{
-			CurrentUnit = previousUnit;
-			CurrentNamespace = previousNamespace;
 		}
 
 		return true;

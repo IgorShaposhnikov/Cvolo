@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Cvolo.Compiler.Tooling;
+using Cvolo.Compiler.Tooling.Internal;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -181,6 +182,52 @@ public sealed class ConcurrencyTests
 			Assert.True(expectedB.Candidates.SequenceEqual(afterB.Candidates));
 			Assert.Same(baselineUnit, binderContext.CurrentUnit);
 			Assert.Equal(baselineNamespace, binderContext.CurrentNamespace);
+		});
+	}
+
+	/// <summary>
+	/// Concurrent demands on independently targeted snapshots resolve layout from each
+	/// snapshot's explicit environment without sharing ambient lexical state.
+	/// </summary>
+	[Fact]
+	public void ConcurrentSnapshotsWithDifferentTargetsKeepLayoutStateIsolated()
+	{
+		Timed.Out(() =>
+		{
+			const string source = "namespace First;\npublic struct TargetQuery { public nint Value; }\nint main() { return 0; }\n";
+			using var fixture = TempProject.Create(("Main.cvl", source));
+			var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+			var original = project.InitialSnapshot;
+			var documentId = project.GetDocumentId("Main.cvl");
+			var document = original.GetDocument(documentId);
+			DocumentSnapshot Copy()
+			{
+				return new DocumentSnapshot(document.Id, document.FilePath, document.Text, null);
+			}
+
+			var wide = ProjectSnapshot.CreateOwned(original.ProjectId,
+				new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = Copy() },
+				target: new WorkspaceSemanticInputs.TargetInput("x86_64-pc-linux-gnu", 8));
+			var narrow = ProjectSnapshot.CreateOwned(original.ProjectId,
+				new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = Copy() },
+				previous: wide,
+				target: new WorkspaceSemanticInputs.TargetInput("i686-pc-linux-gnu", 4));
+			var position = source.IndexOf("TargetQuery", StringComparison.Ordinal);
+
+			Parallel.For(0, 64, index =>
+			{
+				var snapshot = (index & 1) == 0 ? wide : narrow;
+				var expected = (index & 1) == 0 ? 8L : 4L;
+				var layout = snapshot.GetTypeLayoutAtPosition(documentId, position);
+				Assert.NotNull(layout);
+				Assert.Equal(expected, layout!.Size);
+			});
+
+			Assert.Equal(8L, wide.GetTypeLayoutAtPosition(documentId, position)!.Size);
+			Assert.Equal(4L, narrow.GetTypeLayoutAtPosition(documentId, position)!.Size);
+			Assert.Null(wide.GetAnalysis().BinderContext!.CurrentUnit);
+			Assert.Null(narrow.GetAnalysis().BinderContext!.CurrentUnit);
+			GC.KeepAlive(original);
 		});
 	}
 

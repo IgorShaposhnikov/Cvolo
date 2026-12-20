@@ -1100,34 +1100,20 @@ internal sealed class OverloadResolver(BindingContext context)
 				continue;
 			}
 
-			var previousUnit = context.CurrentUnit;
-			var previousNamespace = context.CurrentNamespace;
-			try
+			var ownerUnit = context.SymbolUnits.TryGetValue(entry.Key, out var declaredUnit) ? declaredUnit : context.CurrentUnit;
+			using var resolution = ownerUnit is null ? null : context.EnterResolutionEnvironment(ownerUnit);
+			foreach (var constraint in constraints)
 			{
-				if (context.SymbolUnits.TryGetValue(entry.Key, out var ownerUnit))
+				if (!context.TryResolveTypeByLookupName(
+					context.NormalizeGenericName(constraint),
+					context.CurrentUnit,
+					out var bound))
 				{
-					context.CurrentUnit = ownerUnit;
-					context.CurrentNamespace = ownerUnit.NamespaceDeclaration?.Name;
+					continue;
 				}
 
-				foreach (var constraint in constraints)
-				{
-					if (!context.TryResolveTypeByLookupName(
-						context.NormalizeGenericName(constraint),
-						context.CurrentUnit,
-						out var bound))
-					{
-						continue;
-					}
-
-					if (seen.Add(bound.Identity))
-						result.Add(bound);
-				}
-			}
-			finally
-			{
-				context.CurrentUnit = previousUnit;
-				context.CurrentNamespace = previousNamespace;
+				if (seen.Add(bound.Identity))
+					result.Add(bound);
 			}
 		}
 
@@ -1304,48 +1290,34 @@ internal sealed class OverloadResolver(BindingContext context)
 		out FunctionSymbol function)
 	{
 		function = null!;
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
+		var boundUnit = context.SymbolUnits.TryGetValue(boundName, out var declaredUnit) ? declaredUnit : context.CurrentUnit;
+		using var resolution = boundUnit is null ? null : context.EnterResolutionEnvironment(boundUnit);
 
-		try
+		// Resolve the contract signature in the contract declaration's namespace, not in the
+		// caller's namespace. This matters for stdlib contracts whose parameter types are
+		// intentionally written unqualified (Allocator.Alloc(Layout)).
+		var returnType = context.ResolveType(returnTypeName);
+		if (returnType is null)
+			return false;
+
+		var parameters = new List<ParameterSymbol>
 		{
-			// Resolve the contract signature in the contract declaration's namespace, not in the
-			// caller's namespace. This matters for stdlib contracts whose parameter types are
-			// intentionally written unqualified (Allocator.Alloc(Layout)).
-			if (context.SymbolUnits.TryGetValue(boundName, out var boundUnit))
-			{
-				context.CurrentUnit = boundUnit;
-				context.CurrentNamespace = boundUnit.NamespaceDeclaration?.Name;
-			}
+			new("this", new PointerTypeSymbol(parameter, isMutable: receiverIsMutable))
+		};
 
-			var returnType = context.ResolveType(returnTypeName);
-			if (returnType is null)
+		foreach (var written in writtenParameters)
+		{
+			var type = context.ResolveType(written.Type);
+			if (type is null)
 				return false;
-
-			var parameters = new List<ParameterSymbol>
-			{
-				new("this", new PointerTypeSymbol(parameter, isMutable: receiverIsMutable))
-			};
-
-			foreach (var written in writtenParameters)
-			{
-				var type = context.ResolveType(written.Type);
-				if (type is null)
-					return false;
-				parameters.Add(new ParameterSymbol(written.Name, type));
-			}
-
-			function = new FunctionSymbol($"{boundName}.{memberName}", returnType, parameters)
-			{
-				CallableKind = CallableKind.InstanceExtension
-			};
-			return true;
+			parameters.Add(new ParameterSymbol(written.Name, type));
 		}
-		finally
+
+		function = new FunctionSymbol($"{boundName}.{memberName}", returnType, parameters)
 		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
-		}
+			CallableKind = CallableKind.InstanceExtension
+		};
+		return true;
 	}
 
 	/// <summary>

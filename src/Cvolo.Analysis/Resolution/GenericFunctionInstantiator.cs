@@ -216,14 +216,8 @@ internal sealed class GenericFunctionInstantiator(
 
 		// Bind the newly generated function body under the template's original unit so its
 		// namespace imports are visible even when instantiation is triggered from another file.
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		if (context.SymbolUnits.TryGetValue(instName, out var instUnit))
-		{
-			context.CurrentUnit = instUnit;
-			context.CurrentNamespace = instUnit.NamespaceDeclaration?.Name;
-		}
-
+		var instResolutionUnit = context.SymbolUnits.TryGetValue(instName, out var instUnit) ? instUnit : context.CurrentUnit;
+		using var resolution = context.EnterResolutionEnvironment(instResolutionUnit);
 		try
 		{
 			// The body may demand further specializations. Bound that demand (§4.5) so an
@@ -271,8 +265,6 @@ internal sealed class GenericFunctionInstantiator(
 		{
 			if (context.GetMonomorphizationState(instSymbol) == MonomorphizationState.Pending)
 				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Rejected);
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
 		}
 
 		return instSymbol;
@@ -735,14 +727,8 @@ internal sealed class GenericFunctionInstantiator(
 
 		context.SymbolUnits[instName] = templateUnit;
 
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		if (context.SymbolUnits.TryGetValue(instName, out var instUnit))
-		{
-			context.CurrentUnit = instUnit;
-			context.CurrentNamespace = instUnit.NamespaceDeclaration?.Name;
-		}
-
+		var instResolutionUnit = context.SymbolUnits.TryGetValue(instName, out var instUnit) ? instUnit : context.CurrentUnit;
+		using var resolution = context.EnterResolutionEnvironment(instResolutionUnit);
 		try
 		{
 			// The selected signature is ready. Bound further body demands with one
@@ -788,8 +774,6 @@ internal sealed class GenericFunctionInstantiator(
 		{
 			if (context.GetMonomorphizationState(instSymbol) == MonomorphizationState.Pending)
 				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Rejected);
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
 		}
 
 		return instSymbol;
@@ -968,24 +952,9 @@ internal sealed class GenericFunctionInstantiator(
 		{
 			ImportedDefault = parameter.ImportedDefault
 		};
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		try
-		{
-			if (declaringUnit is not null)
-			{
-				context.CurrentUnit = declaringUnit;
-				context.CurrentNamespace = declaringUnit.NamespaceDeclaration?.Name;
-			}
-
-			var boundDefault = DefaultArgumentBinder.Bind(syntax, parameterType, context);
-			return (new ParameterSymbol(parameter.Name, parameterType, boundDefault), syntax);
-		}
-		finally
-		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
-		}
+		using var resolution = declaringUnit is null ? null : context.EnterResolutionEnvironment(declaringUnit);
+		var boundDefault = DefaultArgumentBinder.Bind(syntax, parameterType, context);
+		return (new ParameterSymbol(parameter.Name, parameterType, boundDefault), syntax);
 	}
 
 	/// <summary>
@@ -1035,19 +1004,8 @@ internal sealed class GenericFunctionInstantiator(
 	/// </summary>
 	private TypeSymbol? ResolveDefinitionType(string typeName, CompilationUnitSyntax declaringUnit, BindingContext.GenericSubstitution? substitution = null)
 	{
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		try
-		{
-			context.CurrentUnit = declaringUnit;
-			context.CurrentNamespace = declaringUnit.NamespaceDeclaration?.Name;
-			return context.ResolveType(typeName, substitution);
-		}
-		finally
-		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
-		}
+		using var resolution = context.EnterResolutionEnvironment(declaringUnit);
+		return context.ResolveType(typeName, substitution);
 	}
 
 }

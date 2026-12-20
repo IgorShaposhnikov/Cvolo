@@ -7,7 +7,6 @@ using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
-using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Passes.Declaration;
@@ -140,25 +139,25 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		// whose enumeration order changes between compilation snapshots.
 		foreach (var pending in _pendingStructs.Where(p => p.IsGenericTemplate))
 		{
-			UseUnit(pending.Unit);
+			using var resolution = UseUnit(pending.Unit);
 			CompleteStruct(pending);
 		}
 
 		foreach (var pending in _pendingUnions.Where(p => p.IsGenericTemplate))
 		{
-			UseUnit(pending.Unit);
+			using var resolution = UseUnit(pending.Unit);
 			CompleteUnion(pending);
 		}
 
 		foreach (var pending in _pendingStructs.Where(p => !p.IsGenericTemplate))
 		{
-			UseUnit(pending.Unit);
+			using var resolution = UseUnit(pending.Unit);
 			CompleteStruct(pending);
 		}
 
 		foreach (var pending in _pendingUnions.Where(p => !p.IsGenericTemplate))
 		{
-			UseUnit(pending.Unit);
+			using var resolution = UseUnit(pending.Unit);
 			CompleteUnion(pending);
 		}
 
@@ -187,7 +186,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			if (!ContainsByValueCycle(pending.Symbol, [pending.Symbol.Identity]))
 				continue;
 
-			UseUnit(pending.Unit);
+			using var resolution = UseUnit(pending.Unit);
 			context.Diagnostics.Report(
 				context.FileContexts[context.CurrentUnit!],
 				pending.Declaration.Span,
@@ -200,7 +199,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			if (!ContainsByValueCycle(pending.Symbol, [pending.Symbol.Identity]))
 				continue;
 
-			UseUnit(pending.Unit);
+			using var resolution = UseUnit(pending.Unit);
 			context.Diagnostics.Report(
 				context.FileContexts[context.CurrentUnit!],
 				pending.Declaration.Span,
@@ -273,7 +272,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	{
 		foreach (var pending in _pendingProtocols)
 		{
-			UseUnit(pending.Unit);
+			using var resolution = UseUnit(pending.Unit);
 
 			// Phase-1 structural pre-match: build the canonical member tokens once, resolved in
 			// this protocol's namespace, so conformance checks are O(1) set membership
@@ -286,7 +285,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 		foreach (var pending in _pendingDelegates)
 		{
-			UseUnit(pending.Unit);
+			using var resolution = UseUnit(pending.Unit);
 			CompleteDelegate(pending);
 		}
 
@@ -297,10 +296,9 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// Restores the lexical context of the unit that declared a deferred type so its using
 	/// directives, namespace alias expansions, and namespace scoping apply to its own names.
 	/// </summary>
-	private void UseUnit(CompilationUnitSyntax unit)
+	private BindingContext.ResolutionEnvironmentScope UseUnit(CompilationUnitSyntax unit)
 	{
-		context.CurrentUnit = unit;
-		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		return context.EnterResolutionEnvironment(unit);
 	}
 
 	/// <summary>

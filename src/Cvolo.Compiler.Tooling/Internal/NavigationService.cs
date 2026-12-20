@@ -8,7 +8,6 @@ using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Directives;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
-using Cvolo.Observability;
 using Cvolo.Observability.Abstractions;
 using Cvolo.Projects;
 using Cvolo.Syntax.Antlr;
@@ -756,22 +755,11 @@ internal sealed class NavigationIndex
 		var context = _binderContext!;
 		lock (context)
 		{
-			var previousUnit = context.CurrentUnit;
-			var previousNamespace = context.CurrentNamespace;
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
-			try
-			{
-				if (context.ResolveType(context.NormalizeGenericName(conformsTo)) is not InterfaceTypeSymbol interfaceSymbol)
-					return null;
+			using var resolution = context.EnterResolutionEnvironment(unit);
+			if (context.ResolveType(context.NormalizeGenericName(conformsTo)) is not InterfaceTypeSymbol interfaceSymbol)
+				return null;
 
-				return context.InterfaceTemplates.TryGetValue(interfaceSymbol.Name, out var declaration) ? declaration : null;
-			}
-			finally
-			{
-				context.CurrentUnit = previousUnit;
-				context.CurrentNamespace = previousNamespace;
-			}
+			return context.InterfaceTemplates.TryGetValue(interfaceSymbol.Name, out var declaration) ? declaration : null;
 		}
 	}
 

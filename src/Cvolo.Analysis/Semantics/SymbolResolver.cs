@@ -705,34 +705,22 @@ internal static class SymbolResolver
 		TypeSymbol ownerType,
 		string memberName)
 	{
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		context.CurrentUnit = unit;
-		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
-
-		try
+		using var resolution = context.EnterResolutionEnvironment(unit);
+		foreach (var template in context.GetGenericExtensionMethodTemplates(ownerType, unit, memberName))
 		{
-			foreach (var template in context.GetGenericExtensionMethodTemplates(ownerType, unit, memberName))
-			{
-				if (!template.Method.IsAssociated)
-					continue;
+			if (!template.Method.IsAssociated)
+				continue;
 
-				return new ResolvedSymbol(
-					ResolvedSymbolKind.AssociatedFunction,
-					template.Method.Name,
-					Leaf(ownerType.Name),
-					template.Method.NameSpan,
-					template.Method,
-					Display(template.Method, template.Method.Name));
-			}
+			return new ResolvedSymbol(
+				ResolvedSymbolKind.AssociatedFunction,
+				template.Method.Name,
+				Leaf(ownerType.Name),
+				template.Method.NameSpan,
+				template.Method,
+				Display(template.Method, template.Method.Name));
+		}
 
-			return null;
-		}
-		finally
-		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
-		}
+		return null;
 	}
 
 	private static ResolvedSymbol? ResolveOffsetof(

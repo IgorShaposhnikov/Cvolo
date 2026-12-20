@@ -17,8 +17,7 @@ internal sealed class GenericDefaultCopyValidator(BindingContext context)
 	{
 		foreach (var unit in units)
 		{
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			using var resolution = context.EnterResolutionEnvironment(unit);
 			var members = unit.NamespaceDeclaration is null ? unit.Members : unit.NamespaceDeclaration.Members;
 
 			foreach (var member in members)

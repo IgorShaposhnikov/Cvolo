@@ -28,7 +28,7 @@ internal sealed class NamespaceAliasValidator(BindingContext context)
 
 		foreach (var unit in units)
 		{
-			context.CurrentUnit = unit;
+			using var resolution = context.EnterResolutionEnvironment(unit);
 			var fileContext = context.FileContexts[unit];
 
 			Register(fileContext, unit.Usings);
@@ -45,7 +45,7 @@ internal sealed class NamespaceAliasValidator(BindingContext context)
 	{
 		foreach (var unit in units)
 		{
-			context.CurrentUnit = unit;
+			using var resolution = context.EnterResolutionEnvironment(unit);
 			var fileContext = context.FileContexts[unit];
 
 			foreach (var directive in EnumerateAliases(unit))

@@ -76,27 +76,16 @@ internal sealed class DeclarationIndex
 
 	private void VisitUnit(BindingContext context, CompilationUnitSyntax unit)
 	{
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		context.CurrentUnit = unit;
-		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
-		try
+		using var resolution = context.EnterResolutionEnvironment(unit);
+		var ns = unit.NamespaceDeclaration?.Name;
+		if (unit.NamespaceDeclaration is { } namespaceDeclaration)
 		{
-			var ns = unit.NamespaceDeclaration?.Name;
-			if (unit.NamespaceDeclaration is { } namespaceDeclaration)
-			{
-				foreach (var member in namespaceDeclaration.Members)
-					Visit(context, member, ns);
-			}
-
-			foreach (var member in unit.Members)
+			foreach (var member in namespaceDeclaration.Members)
 				Visit(context, member, ns);
 		}
-		finally
-		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
-		}
+
+		foreach (var member in unit.Members)
+			Visit(context, member, ns);
 	}
 
 	private void Visit(BindingContext context, SyntaxNode node, string? ns)

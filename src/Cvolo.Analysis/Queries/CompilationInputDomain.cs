@@ -65,41 +65,8 @@ internal static class CompilationInputDomain
 
 		inputs = inputs.Capture(CompilationSession.PackageKeysKey, packageKeyNames.ToImmutable(), previous);
 
-		var closure = JsonSerializer.Serialize(new
-		{
-			Version = 2,
-			Target = targetValue,
-			Policy = policy,
-			Sources = sources.Select((source, index) => new
-			{
-				Index = index,
-				source.FilePath,
-				source.ArtifactPath,
-				source.Origin,
-				ContentHash = ContentDigest(source.Source),
-				source.Source.Length
-			}).ToArray(),
-			Packages = packages.Select((package, index) => new
-			{
-				Index = index,
-				package.Kind,
-				package.PackageId,
-				package.Version,
-				package.ArtifactFingerprint,
-				package.FilePath,
-				SourceHash = ContentDigest(package.Source),
-				package.Source.Length,
-				package.Contracts,
-				package.IsTemplate,
-				package.Api,
-				package.TemplateClosure,
-				package.ImplementationRevision
-			}).ToArray(),
-			SourceKeys = sourceNames,
-			PackageKeys = packageKeyNames.ToImmutableArray(),
-			AdditionalInputs = additionalInputs?.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-				.Select(pair => new { pair.Key, Value = pair.Value?.ToString() }).ToArray()
-		}, JsonOptions);
+		var closure = BuildClosure(target, sources, packages, policy, sourceKeyNames.ToImmutable(), packageKeyNames.ToImmutable(),
+			additionalInputs?.Keys.OrderBy(key => key, StringComparer.Ordinal).ToImmutableArray() ?? ImmutableArray<string>.Empty);
 		inputs = inputs.Capture(CompilationSession.ModuleClosureKey, closure, previous);
 
 		if (additionalInputs is not null)
@@ -112,6 +79,34 @@ internal static class CompilationInputDomain
 		}
 
 		return extend is null ? inputs : extend(inputs, previous);
+	}
+
+	internal static CompilationModuleClosure BuildClosure(TargetContext target, IReadOnlyList<CompilationSourceInput> sources,
+		IReadOnlyList<CompilationPackageInput> packages, CompilationSessionPolicy policy, ImmutableArray<string> sourceKeys,
+		ImmutableArray<string> packageKeys, ImmutableArray<string> additionalInputKeys)
+	{
+		var sourceClosures = sources.Select(source => new CompilationSourceClosure(source.FilePath, source.ArtifactPath,
+			source.Origin, ContentDigest(source.Source))).ToImmutableArray();
+		var packageClosures = packages.Select(package => new CompilationPackageClosure(package.Kind, package.PackageId,
+			package.Version, package.ArtifactFingerprint, package.FilePath, ContentDigest(package.Source), package.Contracts,
+			package.IsTemplate, package.Api, package.TemplateClosure, package.ImplementationRevision)).ToImmutableArray();
+		return new CompilationModuleClosure(2, new CompilationTargetInput(target.Triple, target.PointerBytes, target.DataLayout),
+			policy, sourceClosures, packageClosures, sourceKeys, packageKeys, additionalInputKeys);
+	}
+
+	internal static CompilationModuleClosure CreateFallbackClosure(TargetContext target, CompilationSessionPolicy policy)
+	{
+		return BuildClosure(target, [], [], policy, ImmutableArray<string>.Empty, ImmutableArray<string>.Empty, ImmutableArray<string>.Empty);
+	}
+
+	internal static string SerializeClosure(CompilationModuleClosure closure)
+	{
+		return JsonSerializer.Serialize(closure, JsonOptions);
+	}
+
+	internal static string DigestClosure(CompilationModuleClosure closure)
+	{
+		return ContentDigest(SerializeClosure(closure));
 	}
 
 	internal static QuerySnapshot CreateSnapshot(QueryInputs inputs, QuerySnapshot? previous = null, ICompilerObserver? observer = null, QueryCacheMode? mode = null)

@@ -677,6 +677,58 @@ public sealed class TypeLayoutViewTests
 		}
 	}
 
+	/// <summary>
+	/// A package default change invalidates the complete body graph that consumes it while
+	/// an unrelated local aggregate's physical layout is still reused from the previous snapshot.
+	/// </summary>
+	[Fact]
+	public void PackageDefaultChangeInvalidatesBodyGraphButReusesUnrelatedLayout()
+	{
+		const string source = "using Layout;\nstruct Local { int Value; }\nint main() { return Observe(); }\n";
+		PackageApiMetadata Metadata(string value)
+		{
+			return new PackageApiMetadata
+			{
+				Units =
+				[
+					new PackageApiUnit
+					{
+						Namespace = "Layout",
+						Functions =
+						[
+							new PackageApiFunction
+							{
+								Name = "Observe",
+								ReturnType = "int",
+								Parameters = [new PackageApiParameter("int", "value", new PackageApiParameterDefault("Integer", "int", value))]
+							}
+						]
+					}
+				]
+			};
+		}
+
+		var (original, document) = ExternalPackageToolingFixture.Create(source, Metadata("5"), "Layout");
+		var originalLayout = original.GetTypeLayoutBySubject(document.Id, "Local");
+		Assert.NotNull(originalLayout);
+		Assert.Equal(4L, originalLayout!.Size);
+		var originalBody = BindBody(original, "main");
+		var currentDocument = new DocumentSnapshot(document.Id, document.FilePath, document.Text, null);
+		var replacementUnits = ExternalPackageToolingFixture.CreateUnits("Layout", "1.0.0", Metadata("7"));
+		var replaced = ProjectSnapshot.CreateOwned(original.ProjectId,
+			new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = currentDocument },
+			replacementUnits,
+			previous: original,
+			queryMode: QueryCacheMode.Warm);
+		var replacedLayout = replaced.GetTypeLayoutBySubject(document.Id, "Local");
+		Assert.NotNull(replacedLayout);
+		Assert.Equal(originalLayout.Size, replacedLayout!.Size);
+		Assert.True(replaced.SemanticQueries.GetFamilyStatistics("layout").Reuses > 0);
+		var replacedBody = BindBody(replaced, "main");
+		Assert.NotEqual(originalBody.Revision.Graph, replacedBody.Revision.Graph);
+		GC.KeepAlive(original);
+	}
+
 	private static Cvolo.Analysis.BodyGraphResult BindBody(ProjectSnapshot snapshot, string name)
 	{
 		var context = snapshot.GetAnalysis().BinderContext!;

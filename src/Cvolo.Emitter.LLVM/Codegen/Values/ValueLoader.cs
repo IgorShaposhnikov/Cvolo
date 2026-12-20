@@ -53,7 +53,8 @@ internal sealed class ValueLoader(
 			return candidates[0];
 
 		var bindingContext = codegen.BindingContext;
-		var currentNamespace = bindingContext?.CurrentNamespace;
+		var environment = bindingContext?.CurrentResolution;
+		var currentNamespace = environment?.Namespace;
 		if (!string.IsNullOrEmpty(currentNamespace))
 		{
 			var own = $"{currentNamespace}.{shortName}";
@@ -61,7 +62,7 @@ internal sealed class ValueLoader(
 				return own;
 		}
 
-		foreach (var importedNamespace in bindingContext?.GetActiveUsings(bindingContext.CurrentUnit) ?? [])
+		foreach (var importedNamespace in environment?.Imports ?? [])
 		{
 			var candidate = $"{importedNamespace}.{shortName}";
 			if (candidates.Contains(candidate))

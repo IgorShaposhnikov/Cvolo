@@ -1304,4 +1304,32 @@ public sealed class CompletionTests
 		Assert.Null(keyword.InsertionPlan);
 		Assert.Equal(CompletionResolvableFields.None, keyword.ResolvableFields);
 	}
+
+	/// <summary>
+	/// The same incomplete source resolves against each document's own explicit imports and
+	/// namespace. Editing the imported visibility removes the stale candidate from new snapshots
+	/// without mutating the previous revision.
+	/// </summary>
+	[Fact]
+	public void CompletionTracksImportedVisibilityAcrossSnapshots()
+	{
+		const string sourceWithMarker = "namespace App;\nusing Lib;\nint Run() { return Shared|; }\n";
+		var (source, position) = SplitCursor(sourceWithMarker);
+		const string visible = "namespace Lib;\npublic int Shared() { return 1; }\n";
+		const string hidden = "namespace Other;\npublic int Shared() { return 1; }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source), ("Lib.cvl", visible));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var mainId = project.GetDocumentId("Main.cvl");
+		var libraryId = project.GetDocumentId("Lib.cvl");
+		var original = project.InitialSnapshot;
+		var originalResult = original.GetDocument(mainId).GetCompletions(position);
+		Assert.Contains(originalResult.Candidates, candidate => candidate.Label == "Shared" && candidate.Kind == CompletionKind.Function);
+
+		var edited = original.WithDocument(libraryId, SourceText.From(hidden));
+		var editedResult = edited.GetDocument(mainId).GetCompletions(position);
+		Assert.DoesNotContain(editedResult.Candidates, candidate => candidate.Label == "Shared");
+		Assert.Contains(original.GetDocument(mainId).GetCompletions(position).Candidates,
+			candidate => candidate.Label == "Shared" && candidate.Kind == CompletionKind.Function);
+		GC.KeepAlive(original);
+	}
 }

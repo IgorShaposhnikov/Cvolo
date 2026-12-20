@@ -16,8 +16,7 @@ public sealed class OwnershipPass(BindingContext context)
 	{
 		foreach (var unit in units)
 		{
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			using var resolution = context.EnterResolutionEnvironment(unit);
 			var members = context.CurrentNamespace != null ? unit.NamespaceDeclaration!.Members : unit.Members;
 
 			foreach (var member in members)

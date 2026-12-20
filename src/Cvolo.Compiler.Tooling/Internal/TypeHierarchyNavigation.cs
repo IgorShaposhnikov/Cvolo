@@ -266,19 +266,8 @@ internal static class TypeHierarchyNavigation
 	{
 		lock (context)
 		{
-			CompilationUnitSyntax? previousUnit = context.CurrentUnit;
-			string? previousNamespace = context.CurrentNamespace;
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
-			try
-			{
-				return action();
-			}
-			finally
-			{
-				context.CurrentUnit = previousUnit;
-				context.CurrentNamespace = previousNamespace;
-			}
+			using var resolution = context.EnterResolutionEnvironment(unit);
+			return action();
 		}
 	}
 }

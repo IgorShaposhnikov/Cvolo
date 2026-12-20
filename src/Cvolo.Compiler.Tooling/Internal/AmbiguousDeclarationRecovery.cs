@@ -33,65 +33,53 @@ internal static class AmbiguousDeclarationRecovery
 			IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> originalUnits)
 	{
 		var repairs = new Dictionary<DocumentId, Dictionary<int, (string TypeName, bool WasResolvedType)>>();
-		var previousUnit = binding.CurrentUnit;
-		var previousNamespace = binding.CurrentNamespace;
-
-		try
+		foreach (var (documentId, unit) in originalUnits)
 		{
-			foreach (var (documentId, unit) in originalUnits)
+			if (unit is null || !snapshot.TryGetDocument(documentId, out var document))
+				continue;
+
+			var source = document.Text.ToString();
+			using var resolution = binding.EnterResolutionEnvironment(unit);
+
+			// The binder ordinarily enters generic scopes while validating a
+			// function body. Do not misinterpret an in-scope generic type
+			// parameter from a different query context as an unknown type.
+			var genericNames = Descendants(unit)
+				.OfType<FunctionDeclarationSyntax>()
+				.SelectMany(fn => fn.GenericParameters)
+				.ToHashSet(StringComparer.Ordinal);
+			var heads = new Dictionary<int, (string TypeName, bool WasResolvedType)>();
+			foreach (var variable in Descendants(unit).OfType<VariableDeclarationSyntax>())
 			{
-				if (unit is null || !snapshot.TryGetDocument(documentId, out var document))
+				if (!TryGetSplitHead(source, variable, out var headStart, out var nameStart, out var assignment)
+					|| variable.Type is not { } typeName
+					|| genericNames.Contains(typeName))
 					continue;
 
-				var source = document.Text.ToString();
-				binding.CurrentUnit = unit;
-				binding.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+				var typeResolved = binding.ResolveType(typeName) is not null;
 
-				// The binder ordinarily enters generic scopes while validating a
-				// function body. Do not misinterpret an in-scope generic type
-				// parameter from a different query context as an unknown type.
-				var genericNames = Descendants(unit)
-					.OfType<FunctionDeclarationSyntax>()
-					.SelectMany(fn => fn.GenericParameters)
-					.ToHashSet(StringComparer.Ordinal);
-				var heads = new Dictionary<int, (string TypeName, bool WasResolvedType)>();
-				foreach (var variable in Descendants(unit).OfType<VariableDeclarationSyntax>())
+				// 'Begi\ns = value;' must not introduce a second local when 's'
+				// already exists in the lexical scope (including extension fields).
+				// Conversely, 'MissingType\nnewName = value;' may be an intended
+				// multiline declaration: without proof of an existing target
+				// keep its ordinary unknown-type diagnostic.
+				if (assignment)
 				{
-					if (!TryGetSplitHead(source, variable, out var headStart, out var nameStart, out var assignment)
-						|| variable.Type is not { } typeName
-						|| genericNames.Contains(typeName))
+					if (typeResolved
+						|| !HasVisibleAssignableName(binding, unit, nameStart, variable.Name))
 						continue;
-
-					var typeResolved = binding.ResolveType(typeName) is not null;
-
-					// 'Begi\ns = value;' must not introduce a second local when 's'
-					// already exists in the lexical scope (including extension fields).
-					// Conversely, 'MissingType\nnewName = value;' may be an intended
-					// multiline declaration: without proof of an existing target
-					// keep its ordinary unknown-type diagnostic.
-					if (assignment)
-					{
-						if (typeResolved
-							|| !HasVisibleAssignableName(binding, unit, nameStart, variable.Name))
-							continue;
-					}
-					else if (typeResolved && (!BuiltinTypeNames.Contains(typeName)
-						|| !HasVisibleFunction(binding, unit, nameStart, variable.Name)))
-					{
-						continue;
-					}
-
-					heads[headStart] = (typeName, typeResolved);
+				}
+				else if (typeResolved && (!BuiltinTypeNames.Contains(typeName)
+					|| !HasVisibleFunction(binding, unit, nameStart, variable.Name)))
+				{
+					continue;
 				}
 
-				if (heads.Count != 0)
-					repairs.Add(documentId, heads);
+				heads[headStart] = (typeName, typeResolved);
 			}
-		}
-		finally
-		{
-			binding.CurrentUnit = previousUnit;
-			binding.CurrentNamespace = previousNamespace;
+
+			if (heads.Count != 0)
+				repairs.Add(documentId, heads);
 		}
 
 		if (repairs.Count == 0)

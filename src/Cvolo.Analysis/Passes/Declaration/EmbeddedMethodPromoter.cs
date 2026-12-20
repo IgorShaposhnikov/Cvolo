@@ -80,10 +80,7 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 		if (!promotedAny.Add(outerStruct.Identity))
 			return;
 
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		context.CurrentUnit = outerUnit;
-		context.CurrentNamespace = outerUnit.NamespaceDeclaration?.Name;
+		using var outerResolution = context.EnterResolutionEnvironment(outerUnit);
 
 		var outerBaseNamespace = outerUnit.NamespaceDeclaration?.Name;
 
@@ -98,31 +95,29 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 				{
 					// Resolve the embedded method's explicit parameter types against
 					// its declaring unit's context (namespace-sensitive types).
-					var previousUnit2 = context.CurrentUnit;
-					var previousNamespace2 = context.CurrentNamespace;
-					context.CurrentUnit = sourceUnit;
-					context.CurrentNamespace = sourceUnit.NamespaceDeclaration?.Name;
-
 					var parameters = new List<ParameterSymbol>
 					{
 						new("this", new PointerTypeSymbol(outerStruct, isMutable: false))
 					};
 					var paramOk = true;
-					foreach (var param in method.Parameters)
+					TypeSymbol? returnType;
+					using (context.EnterResolutionEnvironment(sourceUnit))
 					{
-						var paramType = context.ResolveType(param.Type);
-						if (paramType is null)
+						foreach (var param in method.Parameters)
 						{
-							paramOk = false;
-							break;
+							var paramType = context.ResolveType(param.Type);
+							if (paramType is null)
+							{
+								paramOk = false;
+								break;
+							}
+
+							parameters.Add(new ParameterSymbol(param.Name, paramType));
 						}
 
-						parameters.Add(new ParameterSymbol(param.Name, paramType));
+						returnType = paramOk ? context.ResolveType(method.ReturnType) : null;
 					}
 
-					var returnType = context.ResolveType(method.ReturnType);
-					context.CurrentUnit = previousUnit2;
-					context.CurrentNamespace = previousNamespace2;
 					if (!paramOk || returnType is null)
 						continue;
 
@@ -160,8 +155,5 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 				}
 			}
 		}
-
-		context.CurrentUnit = previousUnit;
-		context.CurrentNamespace = previousNamespace;
 	}
 }

@@ -243,64 +243,52 @@ internal static class CodeFixRegistry
 		if (initializer is null)
 			return false;
 
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		context.CurrentUnit = unit;
-		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		using var resolution = context.EnterResolutionEnvironment(unit);
+		if (context.ResolveType(context.NormalizeGenericName(initializer.StructTypeName)) is not StructTypeSymbol structType)
+			return false;
 
-		try
+		var supplied = new HashSet<string>(StringComparer.Ordinal);
+
+		foreach (var member in initializer.Initializers)
+			supplied.Add(member.MemberName);
+
+		var declaringUnit = GetDeclaringUnit(context, structType);
+		var analyzer = context.Defaultability;
+		var missing = new List<StructFieldSymbol>();
+
+		foreach (var field in structType.Fields)
 		{
-			if (context.ResolveType(context.NormalizeGenericName(initializer.StructTypeName)) is not StructTypeSymbol structType)
+			if (supplied.Contains(field.Name))
+				continue;
+
+			if (!VisibilityChecker.IsAccessible(field.Visibility, context.CurrentUnit, declaringUnit))
+				continue;
+
+			if (!IsProvenDefaultable(context, analyzer, field.Type))
 				return false;
 
-			var supplied = new HashSet<string>(StringComparer.Ordinal);
-
-			foreach (var member in initializer.Initializers)
-				supplied.Add(member.MemberName);
-
-			var declaringUnit = GetDeclaringUnit(context, structType);
-			var analyzer = context.Defaultability;
-			var missing = new List<StructFieldSymbol>();
-
-			foreach (var field in structType.Fields)
-			{
-				if (supplied.Contains(field.Name))
-					continue;
-
-				if (!VisibilityChecker.IsAccessible(field.Visibility, context.CurrentUnit, declaringUnit))
-					continue;
-
-				if (!IsProvenDefaultable(context, analyzer, field.Type))
-					return false;
-
-				missing.Add(field);
-			}
-
-			if (missing.Count == 0)
-				return false;
-
-			var literal = document.Text.GetText(new TextSpan(initializer.Span.Start, initializer.Span.Length));
-			var closeBrace = literal.LastIndexOf('}');
-
-			if (closeBrace < 0)
-				return false;
-
-			var insertAt = initializer.Span.Start + closeBrace;
-			var separator = initializer.Initializers.Count > 0 ? ", " : " ";
-			var inserted = string.Join(", ", missing.Select(field => $"{field.Name} = default({field.Type.Name})"));
-			var edit = new CodeFixEdit(document.Id, new TextSpan(insertAt, 0), separator + inserted);
-			var title = missing.Count == 1
-				? "Initialize missing field with a default value"
-				: "Initialize missing fields with default values";
-
-			suggestions = [new CodeFixSuggestion(title, [edit])];
-			return true;
+			missing.Add(field);
 		}
-		finally
-		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
-		}
+
+		if (missing.Count == 0)
+			return false;
+
+		var literal = document.Text.GetText(new TextSpan(initializer.Span.Start, initializer.Span.Length));
+		var closeBrace = literal.LastIndexOf('}');
+
+		if (closeBrace < 0)
+			return false;
+
+		var insertAt = initializer.Span.Start + closeBrace;
+		var separator = initializer.Initializers.Count > 0 ? ", " : " ";
+		var inserted = string.Join(", ", missing.Select(field => $"{field.Name} = default({field.Type.Name})"));
+		var edit = new CodeFixEdit(document.Id, new TextSpan(insertAt, 0), separator + inserted);
+		var title = missing.Count == 1
+			? "Initialize missing field with a default value"
+			: "Initialize missing fields with default values";
+
+		suggestions = [new CodeFixSuggestion(title, [edit])];
+		return true;
 	}
 
 	private static bool IsProvenDefaultable(BindingContext context, DefaultabilityAnalyzer analyzer, TypeSymbol type)

@@ -246,8 +246,6 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal void CompleteDestructorChildAuthority()
 	{
-		var previousUnit = CurrentUnit;
-		var previousNamespace = CurrentNamespace;
 		try
 		{
 			if (Diagnostics.HasErrors)
@@ -259,8 +257,7 @@ public sealed partial class BindingContext
 				foreach (var (declaration, wrapper) in _pendingDestructorHir.ToArray())
 				{
 					var callable = FindDeclaredDestructor(declaration)!;
-					CurrentUnit = callable.DeclaringUnit!;
-					CurrentNamespace = CurrentUnit.NamespaceDeclaration?.Name;
+					using var resolution = EnterResolutionEnvironment(callable.DeclaringUnit);
 					if (TryPublishCheckedDestructorHir(declaration, wrapper, callable))
 						_pendingDestructorHir.Remove(declaration);
 				}
@@ -302,8 +299,6 @@ public sealed partial class BindingContext
 		finally
 		{
 			_pendingDestructorHir.Clear();
-			CurrentUnit = previousUnit;
-			CurrentNamespace = previousNamespace;
 		}
 	}
 
@@ -460,27 +455,37 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal string CaptureRegisteredBodyEnvironment()
 	{
-		return JsonSerializer.Serialize(new
-		{
-			ProjectPackage = _projectPackageModule,
+		return JsonSerializer.Serialize(CaptureRegisteredBodyEnvironmentSnapshot());
+	}
+
+	/// <summary>
+	/// Captures the complete typed producer/contract environment registered with this binder.
+	/// Each category is an immutable value list so individual changes preserve their own identity.
+	/// </summary>
+	internal BodyEnvironmentInputs.BodyRegisteredContracts CaptureRegisteredBodyEnvironmentSnapshot()
+	{
+		return new BodyEnvironmentInputs.BodyRegisteredContracts(
+			_projectPackageModule?.PackageId,
+			_projectPackageModule?.Version,
 			LegacyVisibility,
 			StrictOption,
 			// An unchanged API does not imply an unchanged implementation.
 			// Keep the selected slice and archive-issued interface identity in
 			// the same environment that governs body and flow query reuse.
-			Implementations = _packageImplementations.Values.OrderBy(input => input.PackageId, StringComparer.OrdinalIgnoreCase).ToArray(),
-			AuthorizedInterfaces = _packageAuthorizations.Values.OrderBy(receipt => receipt.Input.PackageId, StringComparer.OrdinalIgnoreCase)
-				.Select(receipt => new { receipt.Input, receipt.ApiFingerprint }).ToArray(),
-			Defaultability = ImportedDefaultCertificates.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-			Layouts = LayoutService.CaptureImportedPlans(),
-			Abi = _importedAbiContracts.OrderBy(pair => pair.Key.FilePath, StringComparer.Ordinal)
-				.Select(pair => new
+			_packageImplementations.Values.OrderBy(input => input.PackageId, StringComparer.OrdinalIgnoreCase)
+				.Select(input => JsonSerializer.Serialize(input)).ToImmutableArray(),
+			_packageAuthorizations.Values.OrderBy(receipt => receipt.Input.PackageId, StringComparer.OrdinalIgnoreCase)
+				.Select(receipt => JsonSerializer.Serialize(new { receipt.Input, receipt.ApiFingerprint })).ToImmutableArray(),
+			ImportedDefaultCertificates.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+				.Select(pair => JsonSerializer.Serialize(pair)).ToImmutableArray(),
+			LayoutService.CaptureImportedPlanFacts(),
+			_importedAbiContracts.OrderBy(pair => pair.Key.FilePath, StringComparer.Ordinal)
+				.Select(pair => JsonSerializer.Serialize(new
 				{
 					pair.Key.FilePath,
 					Producer = _packageProducers.GetValueOrDefault(pair.Key),
 					Contracts = pair.Value.OrderBy(contract => contract.Key, StringComparer.Ordinal).ToArray()
-				}).ToArray()
-		});
+				})).ToImmutableArray());
 	}
 
 	/// <summary>
@@ -527,41 +532,30 @@ public sealed partial class BindingContext
 			keys.Add(symbol, key);
 		}
 
-		var previousUnit = CurrentUnit;
-		var previousNamespace = CurrentNamespace;
-		try
+		foreach (var (syntax, symbol) in _generatedFunctionSymbols)
 		{
-			foreach (var (syntax, symbol) in _generatedFunctionSymbols)
+			if (syntax is not FunctionDeclarationSyntax declaration
+				|| GetMonomorphizationState(symbol) != MonomorphizationState.Ready
+				|| symbol.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit))
+				continue;
+
+			var specialization = keys.GetValueOrDefault(symbol);
+			var existing = _hirBodies.ContainsKey(declaration);
+			if (existing && (!ownershipReady || !CanInferHeapReturn(symbol) || HasInferredHeapReturnPlan(declaration)))
+				continue;
+
+			using var resolution = EnterResolutionEnvironment(unit);
+			var owner = FindGeneratedExtensionOwner(declaration);
+			var isDestructor = owner is not null && ReferenceEquals(Destructors.GetValueOrDefault(owner.Identity), symbol);
+			if (existing)
 			{
-				if (syntax is not FunctionDeclarationSyntax declaration
-					|| GetMonomorphizationState(symbol) != MonomorphizationState.Ready
-					|| symbol.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit))
-					continue;
+				if (!isDestructor)
+					TryPublishInferredHeapReturn(declaration, symbol, null, specialization);
 
-				var specialization = keys.GetValueOrDefault(symbol);
-				var existing = _hirBodies.ContainsKey(declaration);
-				if (existing && (!ownershipReady || !CanInferHeapReturn(symbol) || HasInferredHeapReturnPlan(declaration)))
-					continue;
-
-				CurrentUnit = unit;
-				CurrentNamespace = unit.NamespaceDeclaration?.Name;
-				var owner = FindGeneratedExtensionOwner(declaration);
-				var isDestructor = owner is not null && ReferenceEquals(Destructors.GetValueOrDefault(owner.Identity), symbol);
-				if (existing)
-				{
-					if (!isDestructor)
-						TryPublishInferredHeapReturn(declaration, symbol, null, specialization);
-
-					continue;
-				}
-
-				PublishHirBody(declaration, symbol, null, specialization, ownershipReady, isDestructor);
+				continue;
 			}
-		}
-		finally
-		{
-			CurrentUnit = previousUnit;
-			CurrentNamespace = previousNamespace;
+
+			PublishHirBody(declaration, symbol, null, specialization, ownershipReady, isDestructor);
 		}
 	}
 
@@ -576,35 +570,24 @@ public sealed partial class BindingContext
 		if (Diagnostics.HasErrors)
 			return;
 
-		var previousUnit = CurrentUnit;
-		var previousNamespace = CurrentNamespace;
-		try
+		foreach (var declaration in candidates)
 		{
-			foreach (var declaration in candidates)
-			{
-				var callable = DeclaredFunctionSymbols.GetValueOrDefault(declaration) ?? FindDeclaredExtensionSymbol(declaration);
-				if (callable is null || !CanInferHeapReturn(callable)
-					|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit))
-					continue;
+			var callable = DeclaredFunctionSymbols.GetValueOrDefault(declaration) ?? FindDeclaredExtensionSymbol(declaration);
+			if (callable is null || !CanInferHeapReturn(callable)
+				|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit))
+				continue;
 
-				CurrentUnit = unit;
-				CurrentNamespace = unit.NamespaceDeclaration?.Name;
-				DirectHeapReturnPlans.Remove(declaration);
-				if (GetBodyBindingObservation(declaration) is { HasNewErrors: false }
-					&& TryPublishInferredHeapReturn(declaration, callable, null))
-				{
-					_pendingOwnedHeapReturns.Remove(declaration);
-				}
-				else
-				{
-					_pendingOwnedHeapReturns.Add(declaration);
-				}
+			using var resolution = EnterResolutionEnvironment(unit);
+			DirectHeapReturnPlans.Remove(declaration);
+			if (GetBodyBindingObservation(declaration) is { HasNewErrors: false }
+				&& TryPublishInferredHeapReturn(declaration, callable, null))
+			{
+				_pendingOwnedHeapReturns.Remove(declaration);
 			}
-		}
-		finally
-		{
-			CurrentUnit = previousUnit;
-			CurrentNamespace = previousNamespace;
+			else
+			{
+				_pendingOwnedHeapReturns.Add(declaration);
+			}
 		}
 	}
 
@@ -849,34 +832,23 @@ public sealed partial class BindingContext
 		if (Diagnostics.HasErrors)
 			return;
 
-		var previousUnit = CurrentUnit;
-		var previousNamespace = CurrentNamespace;
-		try
+		foreach (var (declaration, callable) in DeclaredFunctionSymbols.Concat(_declaredExtensionSymbols))
 		{
-			foreach (var (declaration, callable) in DeclaredFunctionSymbols.Concat(_declaredExtensionSymbols))
-			{
-				if (!declaration.HasBody || GetBodyBindingObservation(declaration) is not { HasNewErrors: false }
-					|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit)
-					|| callable.CallableKind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension) || callable.IsExtern)
-					continue;
+			if (!declaration.HasBody || GetBodyBindingObservation(declaration) is not { HasNewErrors: false }
+				|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit)
+				|| callable.CallableKind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension) || callable.IsExtern)
+				continue;
 
-				var captured = ResolvedCapturedIndexLoans.Count != 0 && ContainsCapturedLoan(declaration.Body);
-				if (_hirBodies.ContainsKey(declaration) && (!captured || HasInferredHeapReturnPlan(declaration)))
-					continue;
+			var captured = ResolvedCapturedIndexLoans.Count != 0 && ContainsCapturedLoan(declaration.Body);
+			if (_hirBodies.ContainsKey(declaration) && (!captured || HasInferredHeapReturnPlan(declaration)))
+				continue;
 
-				CurrentUnit = unit;
-				CurrentNamespace = unit.NamespaceDeclaration?.Name;
-				// The checked P04 selection may arrive after the first HIR publication.
-				if (captured)
-					RemoveHirPublication(declaration);
+			using var resolution = EnterResolutionEnvironment(unit);
+			// The checked P04 selection may arrive after the first HIR publication.
+			if (captured)
+				RemoveHirPublication(declaration);
 
-				PublishHirBody(declaration, callable, null, ownershipReady: true);
-			}
-		}
-		finally
-		{
-			CurrentUnit = previousUnit;
-			CurrentNamespace = previousNamespace;
+			PublishHirBody(declaration, callable, null, ownershipReady: true);
 		}
 	}
 
@@ -891,9 +863,6 @@ public sealed partial class BindingContext
 		if (Diagnostics.HasErrors)
 			return;
 
-		var previousUnit = CurrentUnit;
-		var previousNamespace = CurrentNamespace;
-
 		try
 		{
 			foreach (var declaration in _pendingOwnedHeapReturns.ToArray())
@@ -904,9 +873,7 @@ public sealed partial class BindingContext
 					|| GetBodyBindingObservation(declaration) is not { HasNewErrors: false })
 					continue;
 
-				CurrentUnit = unit;
-				CurrentNamespace = unit.NamespaceDeclaration?.Name;
-
+				using var resolution = EnterResolutionEnvironment(unit);
 				if (TryPublishInferredHeapReturn(declaration, callable, null))
 				{
 					_pendingOwnedHeapReturns.Remove(declaration);
@@ -916,8 +883,6 @@ public sealed partial class BindingContext
 		finally
 		{
 			_pendingOwnedHeapReturns.Clear();
-			CurrentUnit = previousUnit;
-			CurrentNamespace = previousNamespace;
 		}
 	}
 

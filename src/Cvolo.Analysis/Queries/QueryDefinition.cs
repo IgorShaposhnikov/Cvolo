@@ -1,6 +1,14 @@
 namespace Cvolo.Analysis.Queries;
 
 /// <summary>
+/// Marks an immutable typed input record whose full structural content participates in
+/// revision stamp preservation, including nested immutable arrays.
+/// </summary>
+internal interface IStructuralInputValue
+{
+}
+
+/// <summary>
 /// Identifies an immutable input, including an absent lookup set when absence is meaningful.
 /// Values supplied by the session must remain immutable for the lifetime of a snapshot.
 /// </summary>

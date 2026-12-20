@@ -1,7 +1,7 @@
+using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Analysis.Resolution;
 using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis.Contracts;
@@ -30,19 +30,8 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 			return existing;
 
 		var origin = context.GetProtocolDefaultOrigin(declaration);
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		try
-		{
-			context.CurrentUnit = origin.Unit;
-			context.CurrentNamespace = origin.Unit.NamespaceDeclaration?.Name;
-			return MaterializeDefault(baseType, declaration, origin.Owner);
-		}
-		finally
-		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
-		}
+		using var resolution = context.EnterResolutionEnvironment(origin.Unit);
+		return MaterializeDefault(baseType, declaration, origin.Owner);
 	}
 
 	private FunctionSymbol? MaterializeDefault(TypeSymbol baseType, FunctionDeclarationSyntax declaration, string owner)

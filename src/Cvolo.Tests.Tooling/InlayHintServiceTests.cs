@@ -1,4 +1,5 @@
 using Cvolo.Compiler.Tooling;
+using Cvolo.Compiler.Tooling.Internal;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -493,6 +494,53 @@ public sealed class InlayHintServiceTests
 			await Task.WhenAll(Verify(x.Document, First, 1), Verify(other, Second, 4));
 			Assert.Same(originalUnit, context.CurrentUnit);
 			Assert.Equal(originalNamespace, context.CurrentNamespace);
+		}
+	}
+
+	/// <summary>
+	/// Concurrent layout hints on snapshots with different explicit targets must use each
+	/// snapshot's target facts without leaking resolution state between them.
+	/// </summary>
+	[Fact]
+	public async Task ConcurrentSnapshotsWithDifferentTargetsKeepLayoutStateIsolated()
+	{
+		const string source = "namespace Layout;\npublic struct TargetWide { public nint Value; }\nint main() { return 0; }\n";
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			var original = x.Snapshot;
+			var document = x.Document;
+			DocumentSnapshot Copy(DocumentSnapshot sourceDocument)
+			{
+				return new DocumentSnapshot(sourceDocument.Id, sourceDocument.FilePath, sourceDocument.Text, null);
+			}
+
+			var documents = new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = Copy(document) };
+			var wide = ProjectSnapshot.CreateOwned(original.ProjectId, documents,
+				target: new WorkspaceSemanticInputs.TargetInput("x86_64-pc-linux-gnu", 8));
+			var narrowDocuments = new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = Copy(document) };
+			var narrow = ProjectSnapshot.CreateOwned(original.ProjectId, narrowDocuments,
+				previous: wide, target: new WorkspaceSemanticInputs.TargetInput("i686-pc-linux-gnu", 4));
+			var wideDocument = wide.GetDocument(document.Id);
+			var narrowDocument = narrow.GetDocument(document.Id);
+			var options = ToolingInlayHintOptions.Default with { Layout = true };
+
+			async Task Verify(DocumentSnapshot snapshotDocument, long expectedSize)
+			{
+				await Task.Run(() =>
+				{
+					for (var index = 0; index < 8; index++)
+					{
+						var hint = SingleOfKind(snapshotDocument.GetInlayHints(0, source.Length, options), ToolingInlayHintKind.Layout);
+						Assert.Equal(expectedSize, hint.FieldLayout!.Size);
+					}
+				});
+			}
+
+			await Task.WhenAll(Verify(wideDocument, 8), Verify(narrowDocument, 4));
+			Assert.Equal(8L, wide.GetTypeLayoutBySubject(document.Id, "TargetWide")!.Size);
+			Assert.Equal(4L, narrow.GetTypeLayoutBySubject(document.Id, "TargetWide")!.Size);
+			GC.KeepAlive(original);
 		}
 	}
 

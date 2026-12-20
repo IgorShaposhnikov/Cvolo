@@ -1,8 +1,6 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.MIR;
-using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
@@ -293,8 +291,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		{
 			foreach (var definition in functions)
 			{
-				bindingContext.CurrentUnit = definition.Unit;
-				bindingContext.CurrentNamespace = definition.Unit.NamespaceDeclaration?.Name;
+				using var resolution = bindingContext.EnterResolutionEnvironment(definition.Unit);
 				_codegen.CurrentUnit = definition.Unit;
 				_functions.EmitBody(definition.Body, definition.EmissionName, definition.SelectedSymbol);
 			}

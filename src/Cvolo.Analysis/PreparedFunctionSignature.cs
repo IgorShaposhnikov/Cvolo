@@ -57,17 +57,13 @@ public sealed partial class BindingContext
 	/// </summary>
 	public ImmutableArray<PreparedFunctionSignature> PrepareFunctionSignatures(IReadOnlyList<CompilationUnitSyntax> units)
 	{
-		var previousUnit = CurrentUnit;
-		var previousNamespace = CurrentNamespace;
 		var result = ImmutableArray.CreateBuilder<PreparedFunctionSignature>();
-		try
 		{
 			var declarationUnits = units.Concat(ExternalPackageUnits.Where(unit => !units.Contains(unit)));
 			foreach (var unit in declarationUnits)
 			{
+				using var resolution = EnterResolutionEnvironment(unit);
 				var ns = unit.NamespaceDeclaration?.Name;
-				CurrentUnit = unit;
-				CurrentNamespace = ns;
 				var isExternalPackageUnit = ExternalPackageUnits.Contains(unit);
 				var isSdkUnit = FileContexts.TryGetValue(unit, out var unitContext)
 					&& unitContext.Origin is SourceOrigin.BaseSdk or SourceOrigin.SystemSdk;
@@ -130,8 +126,7 @@ public sealed partial class BindingContext
 
 				var originalUnit = symbol.DeclaringUnit
 					?? throw new InvalidOperationException($"Specialization '{instDecl.Name}' has no declaring unit.");
-				CurrentUnit = originalUnit;
-				CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
+				using var resolution = EnterResolutionEnvironment(originalUnit);
 				var isExternalUnit = originalUnit is not null && ExternalPackageUnits.Contains(originalUnit);
 				var isSdkUnit = originalUnit is not null
 					&& FileContexts.TryGetValue(originalUnit, out var originalContext)
@@ -147,8 +142,7 @@ public sealed partial class BindingContext
 
 				var emitName = symbol.Name;
 				var originalUnit = symbol.DeclaringUnit ?? SymbolUnits.GetValueOrDefault(emitName);
-				CurrentUnit = originalUnit;
-				CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
+				using var resolution = EnterResolutionEnvironment(originalUnit);
 				var isExternalUnit = originalUnit is not null && ExternalPackageUnits.Contains(originalUnit);
 				var isSdkUnit = originalUnit is not null
 					&& FileContexts.TryGetValue(originalUnit, out var originalContext)
@@ -164,11 +158,6 @@ public sealed partial class BindingContext
 				}
 			}
 			return result.ToImmutable();
-		}
-		finally
-		{
-			CurrentUnit = previousUnit;
-			CurrentNamespace = previousNamespace;
 		}
 
 		void Add(SyntaxNode declaration, string emissionName, bool isExternalDeclaration = false, bool forceExternalDefinition = false,

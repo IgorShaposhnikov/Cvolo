@@ -76,6 +76,9 @@ internal sealed class QueryInputs
 		if (left is ImmutableArray<string> leftKeys && right is ImmutableArray<string> rightKeys)
 			return leftKeys.SequenceEqual(rightKeys, StringComparer.Ordinal);
 
+		if (left is IStructuralInputValue && right is IStructuralInputValue && left.GetType() == right.GetType())
+			return QueryValueComparer.ValuesEqual(left, right);
+
 		return Equals(left, right);
 	}
 
@@ -225,13 +228,13 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			if (_executing)
 				throw new InvalidOperationException("Cannot replace semantic inputs during query evaluation.");
 
-			if (Inputs.TryRead(key, out var existing) && EqualityComparer<T>.Default.Equals((T)existing.Value!, value))
+			if (Inputs.TryRead(key, out var existing) && QueryInputs.ValuesEqual(existing.Value, value))
 				return;
 
 			// An ancestor's stamp is reusable only after comparing the complete immutable
 			// input value. An absent input is never inherited without a current capture.
 			var ancestor = FindAncestorInput(key);
-			var entry = ancestor is not null && EqualityComparer<T>.Default.Equals((T)ancestor.Value!, value)
+			var entry = ancestor is not null && QueryInputs.ValuesEqual(ancestor.Value, value)
 				? ancestor
 				: new InputEntry(value, new object());
 			Inputs = Inputs.WithEntry(key, entry);

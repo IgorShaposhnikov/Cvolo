@@ -43,7 +43,7 @@ internal sealed class ExposeUsingValidator(BindingContext context)
 
 		foreach (var unit in units)
 		{
-			context.CurrentUnit = unit;
+			using var resolution = context.EnterResolutionEnvironment(unit);
 			var fileContext = context.FileContexts[unit];
 
 			foreach (var directive in unit.Usings)

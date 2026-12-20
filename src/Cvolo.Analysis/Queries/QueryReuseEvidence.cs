@@ -142,6 +142,9 @@ internal static class QueryValueInspector
 
 	private static bool IsForbiddenNamespace(Type type)
 	{
+		if (type == typeof(CompilationTargetInput) || type == typeof(CompilationSessionPolicy))
+			return false;
+
 		var typeNamespace = type.Namespace ?? string.Empty;
 		foreach (var forbidden in ForbiddenNamespaces)
 		{

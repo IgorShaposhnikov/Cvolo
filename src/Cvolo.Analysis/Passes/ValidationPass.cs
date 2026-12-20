@@ -134,8 +134,7 @@ public sealed class ValidationPass(BindingContext context)
 		_validation.Units = units as IReadOnlyList<CompilationUnitSyntax> ?? units.ToList();
 		foreach (var unit in _validation.Units)
 		{
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			using var resolution = context.EnterResolutionEnvironment(unit);
 
 			var members = context.CurrentNamespace != null ? unit.NamespaceDeclaration!.Members : unit.Members;
 			foreach (var member in members)
@@ -289,12 +288,9 @@ public sealed class ValidationPass(BindingContext context)
 			var declaration = context.MonomorphizedExtensionDecls[index];
 			var symbol = context.GetGeneratedFunctionSymbol(declaration);
 			var owner = context.FindGeneratedExtensionOwner(declaration)!;
-			var previousUnit = context.CurrentUnit;
-			var previousNamespace = context.CurrentNamespace;
 			var unit = symbol.DeclaringUnit ?? context.SymbolUnits.GetValueOrDefault(symbol.Name)
 				?? throw new InvalidOperationException($"Generated extension '{symbol.Name}' has no declaring unit.");
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			using var resolution = context.EnterResolutionEnvironment(unit);
 
 			try
 			{
@@ -336,8 +332,6 @@ public sealed class ValidationPass(BindingContext context)
 			}
 			finally
 			{
-				context.CurrentUnit = previousUnit;
-				context.CurrentNamespace = previousNamespace;
 			}
 		}
 

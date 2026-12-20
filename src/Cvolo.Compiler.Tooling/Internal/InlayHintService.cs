@@ -53,44 +53,33 @@ internal static class InlayHintService
 		// The requested document, not the last pass, owns the lexical scope.
 		lock (context)
 		{
-			var previousUnit = context.CurrentUnit;
-			var previousNamespace = context.CurrentNamespace;
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
-			try
+			using var resolution = context.EnterResolutionEnvironment(unit);
+			foreach (var (node, parent) in InRange(unit, requestedRange))
 			{
-				foreach (var (node, parent) in InRange(unit, requestedRange))
+				switch (node)
 				{
-					switch (node)
-					{
-						case VariableDeclarationSyntax variable when options.Types && variable.Type is null:
-							AddTypeHint(hints, context, source, variable);
-							break;
-						case CallExpressionSyntax call when options.Parameters:
-							AddParameterHints(hints, context, call);
-							break;
-						case FunctionDeclarationSyntax method when options.ReceiverMutability
-							&& method.Receiver == ReceiverContract.None
-							&& !method.IsAssociated
-							&& parent is ExtensionDeclarationSyntax owner:
-							AddReceiverHint(hints, context, source, unit, owner, method);
-							break;
-						case StructFieldSyntax field when options.Layout && parent is StructDeclarationSyntax structDeclaration:
-							AddFieldLayoutHint(hints, field.Name, field.Span, LayoutOf(context, layouts, structDeclaration));
-							break;
-						case UnionFieldSyntax field when options.Layout && parent is UnionDeclarationSyntax unionDeclaration:
-							AddFieldLayoutHint(hints, field.Name, field.Span, LayoutOf(context, layouts, unionDeclaration));
-							break;
-						case EnumVariantDeclarationSyntax variant when options.EnumValues && parent is EnumDeclarationSyntax enumDeclaration:
-							AddEnumValueHint(hints, context, types, variant, enumDeclaration);
-							break;
-					}
+					case VariableDeclarationSyntax variable when options.Types && variable.Type is null:
+						AddTypeHint(hints, context, source, variable);
+						break;
+					case CallExpressionSyntax call when options.Parameters:
+						AddParameterHints(hints, context, call);
+						break;
+					case FunctionDeclarationSyntax method when options.ReceiverMutability
+						&& method.Receiver == ReceiverContract.None
+						&& !method.IsAssociated
+						&& parent is ExtensionDeclarationSyntax owner:
+						AddReceiverHint(hints, context, source, unit, owner, method);
+						break;
+					case StructFieldSyntax field when options.Layout && parent is StructDeclarationSyntax structDeclaration:
+						AddFieldLayoutHint(hints, field.Name, field.Span, LayoutOf(context, layouts, structDeclaration));
+						break;
+					case UnionFieldSyntax field when options.Layout && parent is UnionDeclarationSyntax unionDeclaration:
+						AddFieldLayoutHint(hints, field.Name, field.Span, LayoutOf(context, layouts, unionDeclaration));
+						break;
+					case EnumVariantDeclarationSyntax variant when options.EnumValues && parent is EnumDeclarationSyntax enumDeclaration:
+						AddEnumValueHint(hints, context, types, variant, enumDeclaration);
+						break;
 				}
-			}
-			finally
-			{
-				context.CurrentUnit = previousUnit;
-				context.CurrentNamespace = previousNamespace;
 			}
 		}
 

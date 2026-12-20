@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.Collections.Immutable;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.Diagnostics;
@@ -15,8 +15,16 @@ internal static class WorkspaceSemanticInputs
 {
 	internal sealed record DocumentInput(string FilePath, string Content);
 	internal sealed record TargetInput(string Triple, int PointerBytes);
+	internal sealed record DocumentClosure(int DocumentId, string FilePath, string ContentDigest);
+	internal sealed record PackageClosure(string? PackageId, string? PackageVersion, ExternalSemanticUnitKind Kind,
+		string FilePath, string? ArtifactFingerprint, string? SerializedApi, string SourceDigest, string Contracts);
+	internal sealed record BaseSourceFileClosure(string FilePath, string ContentDigest);
 
-	internal static readonly QueryInput<string> ModuleClosure = new("compilation.module-closure");
+	/// <summary>Typed immutable workspace closure; nested arrays compare by full content.</summary>
+	internal sealed record WorkspaceModuleClosure(ImmutableArray<DocumentClosure> Documents,
+		ImmutableArray<PackageClosure> Packages, ImmutableArray<BaseSourceFileClosure> BaseSourceFiles) : IStructuralInputValue;
+
+	internal static readonly QueryInput<WorkspaceModuleClosure> ModuleClosure = new("compilation.module-closure");
 
 	internal static QueryInput<BodyEnvironmentInputs.PackageInput> Package(int index)
 	{
@@ -64,31 +72,13 @@ internal static class WorkspaceSemanticInputs
 				inputs = inputs.Capture(Document(id), new DocumentInput(document.FilePath, document.Text.ToString()), prior);
 			}
 
-			var closure = JsonSerializer.Serialize(new
-			{
-				Documents = documents.Select(pair => new
-				{
-					pair.Key.Value,
-					pair.Value.FilePath,
-					ContentHash = CompilationInputDomain.ContentDigest(pair.Value.Text.ToString())
-				}).ToArray(),
-				Packages = externalUnits.Select(unit => new
-				{
-					unit.PackageId,
-					unit.PackageVersion,
-					unit.Kind,
-					unit.Unit.Context.FilePath,
-					unit.ArtifactFingerprint,
-					unit.SerializedApi,
-					SourceHash = CompilationInputDomain.ContentDigest(unit.Unit.Context.Source),
-					Contracts = SerializeContracts(unit)
-				}).ToArray(),
-				BaseSourceFiles = baseSourceFiles.Select(path => new
-				{
-					Path = path,
-					ContentHash = FileContentDigest(path)
-				}).ToArray()
-			});
+			var closure = new WorkspaceModuleClosure(
+				documents.Select(pair => new DocumentClosure(pair.Key.Value, pair.Value.FilePath,
+					CompilationInputDomain.ContentDigest(pair.Value.Text.ToString()))).ToImmutableArray(),
+				externalUnits.Select(unit => new PackageClosure(unit.PackageId, unit.PackageVersion, unit.Kind,
+					unit.Unit.Context.FilePath, unit.ArtifactFingerprint, unit.SerializedApi,
+					CompilationInputDomain.ContentDigest(unit.Unit.Context.Source), SerializeContracts(unit))).ToImmutableArray(),
+				baseSourceFiles.Select(path => new BaseSourceFileClosure(path, FileContentDigest(path))).ToImmutableArray());
 			inputs = inputs.Capture(ModuleClosure, closure, prior);
 			inputs = inputs.Capture(BodyEnvironmentInputs.PackageCount, externalUnits.Count, prior);
 			for (var index = 0; index < externalUnits.Count; index++)

@@ -56,19 +56,8 @@ public static class CompletionQuery
 		ArgumentNullException.ThrowIfNull(unit);
 		ArgumentOutOfRangeException.ThrowIfNegative(position);
 
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		context.CurrentUnit = unit;
-		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		using var resolution = context.EnterResolutionEnvironment(unit);
 		var genericScopeDepth = EnterEnclosingGenericScope(context, unit, position);
-
-		// COMPLETION-TIME MUTATION BLOCKER (reported): BindingContext.CurrentUnit/CurrentNamespace are
-		// shared mutable fields read by every resolver (ResolveGlobalReference, ResolveQualifiedGlobal,
-		// ResolveType's using-import, GetActiveUsings, mangling); no unit-parameterized overloads exist,
-		// the compiler's own passes set them per unit, and BindingContext itself save/restores around
-		// scoped operations. Refactoring every resolver/caller to pass context explicitly is a
-		// cross-cutting compiler-API change, so completion keeps the same symmetric save/restore pattern
-		// (try/finally below) and CompletionService serializes concurrent queries via lock(BinderContext).
 
 		try
 		{
@@ -95,8 +84,6 @@ public static class CompletionQuery
 		}
 		finally
 		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
 			ExitEnclosingGenericScope(context, genericScopeDepth);
 		}
 	}
@@ -121,10 +108,7 @@ public static class CompletionQuery
 		ArgumentNullException.ThrowIfNull(unit);
 		ArgumentOutOfRangeException.ThrowIfNegative(position);
 
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		context.CurrentUnit = unit;
-		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		using var resolution = context.EnterResolutionEnvironment(unit);
 		var genericScopeDepth = EnterEnclosingGenericScope(context, unit, position);
 
 		try
@@ -135,8 +119,6 @@ public static class CompletionQuery
 		}
 		finally
 		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
 			ExitEnclosingGenericScope(context, genericScopeDepth);
 		}
 	}

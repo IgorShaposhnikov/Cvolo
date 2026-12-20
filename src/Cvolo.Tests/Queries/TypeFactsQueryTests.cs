@@ -1,20 +1,20 @@
-using Cvolo.Observability.Abstractions;
-using Cvolo.Analysis.Symbols;
-using Cvolo.Analysis.ABI;
-using Cvolo.Analysis.Layout;
-using Cvolo.Analysis.Constants;
-using Cvolo.Core.AST.Expressions;
-using Cvolo.Core.AST.Directives;
-using Cvolo.Syntax.Antlr;
-using Cvolo.Core.AST.Declarations;
-using Cvolo.Core.Diagnostics;
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Constants;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Queries;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Directives;
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.Diagnostics;
+using Cvolo.Observability.Abstractions;
+using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Tests.Queries;
 
@@ -93,7 +93,7 @@ public sealed class TypeFactsQueryTests
 			var flow = context.GetBodyFlowAnalysis(function)!.Reads;
 			foreach (var reads in new[] { binding, flow })
 			{
-				Assert.Contains(reads, read => read.Key is QueryInput<string> { Name: "compilation.body-registered-contracts" });
+				Assert.Contains(reads, read => read.Key is QueryInput<BodyEnvironmentInputs.BodyRegisteredContracts> { Name: "compilation.body-registered-contracts" });
 			}
 
 			return (binder, Assert.Single(binding, read => read.Key is QueryRequest { Name: "body.bind.scalar" }),
@@ -794,7 +794,8 @@ public sealed class TypeFactsQueryTests
 			{
 				context.ResolvedCalls[call] = new FunctionSymbol("Invoke", TypeSymbol.Void, [
 					new ParameterSymbol("this", new PointerTypeSymbol(TypeSymbol.Int, false)), .. parameters
-				]) { CallableKind = CallableKind.InstanceExtension };
+				])
+				{ CallableKind = CallableKind.InstanceExtension };
 			}
 		}
 
@@ -937,5 +938,75 @@ public sealed class TypeFactsQueryTests
 		Assert.False(nativeSafe.IsEligible);
 		var nativeUnsafe = analyzer.GetDefaultPlan(native, GeneralFormationContext.Instance, SafetyTier.Unsafe);
 		Assert.True(nativeUnsafe.IsEligible);
+	}
+
+	/// <summary>
+	/// The same source resolves against each explicit namespace/import environment without
+	/// reusing a winner from another environment, and scoped operations restore the prior state.
+	/// </summary>
+	[Fact]
+	public void ResolutionEnvironmentSeparatesNamespacesAndImports()
+	{
+		var parser = new AntlrSyntaxParser();
+		var firstUnit = parser.Parse(new CompilationContext("namespace First;\nusing Alpha;\nint main() { return 0; }", "First.cvl"))!;
+		var secondUnit = parser.Parse(new CompilationContext("namespace Second;\nusing Beta;\nint main() { return 0; }", "Second.cvl"))!;
+		var context = new BindingContext();
+		var alpha = new StructTypeSymbol("Alpha.Shared", []);
+		var beta = new StructTypeSymbol("Beta.Shared", []);
+		context.StructTypes["Alpha.Shared"] = alpha;
+		context.StructTypes["Beta.Shared"] = beta;
+		context.DeclaredNamespaces.Add("First");
+		context.DeclaredNamespaces.Add("Second");
+
+		var firstEnvironment = context.CreateResolutionEnvironment(firstUnit);
+		var secondEnvironment = context.CreateResolutionEnvironment(secondUnit);
+		Assert.Equal("First", firstEnvironment.Namespace);
+		Assert.Contains("Alpha", firstEnvironment.Imports);
+		Assert.NotEqual(firstEnvironment.Key, secondEnvironment.Key);
+
+		using (context.EnterResolutionEnvironment(firstUnit))
+		{
+			Assert.Same(alpha, context.ResolveType("Shared"));
+			Assert.Equal(firstEnvironment.Key, context.CurrentResolution.Key);
+		}
+
+		using (context.EnterResolutionEnvironment(secondUnit))
+		{
+			Assert.Same(beta, context.ResolveType("Shared"));
+		}
+
+		Assert.Null(context.CurrentUnit);
+		Assert.Null(context.CurrentNamespace);
+	}
+
+	/// <summary>
+	/// Negative imported lookups remain dependencies, and visibility/policy changes alter the
+	/// explicit environment identity captured by later queries.
+	/// </summary>
+	[Fact]
+	public void ResolutionEnvironmentTracksNegativeLookupAndPolicyIdentity()
+	{
+		var unit = new AntlrSyntaxParser().Parse(new CompilationContext(
+			"namespace App;\nusing Alpha;\nint main() { return 0; }", "Negative.cvl"))!;
+		var context = new BindingContext();
+		context.DeclaredNamespaces.Add("App");
+		var initial = context.CreateResolutionEnvironment(unit);
+
+		using (context.EnterResolutionEnvironment(unit))
+		{
+			Assert.Null(context.ResolveType("Missing"));
+			var before = context.SemanticQueries.GetFamilyStatistics("lookup.type.nominal").Computations;
+			var added = new StructTypeSymbol("Alpha.Missing", []);
+			context.StructTypes["Alpha.Missing"] = added;
+			Assert.Same(added, context.ResolveType("Missing"));
+			Assert.True(context.SemanticQueries.GetFamilyStatistics("lookup.type.nominal").Computations > before);
+		}
+
+		context.DeclaredNamespaces.Add("Additional");
+		var visibilityChanged = context.CreateResolutionEnvironment(unit);
+		Assert.NotEqual(initial.Key, visibilityChanged.Key);
+		context.StrictOption = true;
+		var policyChanged = context.CreateResolutionEnvironment(unit);
+		Assert.NotEqual(visibilityChanged.Key, policyChanged.Key);
 	}
 }

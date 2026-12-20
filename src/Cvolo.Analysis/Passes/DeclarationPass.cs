@@ -42,8 +42,7 @@ public sealed class DeclarationPass(BindingContext context)
 		// now; underlying types are validated eagerly in Pass 0a-post (below).
 		foreach (var unit in units)
 		{
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			using var resolution = context.EnterResolutionEnvironment(unit);
 
 			var aliasMembers = context.CurrentNamespace != null ? unit.NamespaceDeclaration!.Members : unit.Members;
 			foreach (var member in aliasMembers)
@@ -59,8 +58,7 @@ public sealed class DeclarationPass(BindingContext context)
 		// signature may name a type declared in any unit, forward or backward.
 		foreach (var unit in units)
 		{
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			using var resolution = context.EnterResolutionEnvironment(unit);
 
 			_types.PredeclareTypes(unit);
 		}
@@ -92,8 +90,7 @@ public sealed class DeclarationPass(BindingContext context)
 		// Pass 1: Register all Function/Extern signatures across all files
 		foreach (var unit in units)
 		{
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			using var resolution = context.EnterResolutionEnvironment(unit);
 
 			var members = unit.NamespaceDeclaration != null ? unit.NamespaceDeclaration.Members : unit.Members;
 			foreach (var member in members)

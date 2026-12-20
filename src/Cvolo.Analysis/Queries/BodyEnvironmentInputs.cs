@@ -17,6 +17,20 @@ internal static class BodyEnvironmentInputs
 	internal sealed record PackageInput(string FilePath, bool IsApi, string? PackageId, string? Version,
 		string? ArtifactFingerprint, string Source, string? Api, string Contracts, object? UnverifiedRevision);
 
+	/// <summary>Explicit unit fact in the body environment, including producer ownership.</summary>
+	internal sealed record BodyUnitEnvironment(string FilePath, SourceOrigin Origin, string Source, bool IsApi,
+		bool IsTemplate, bool IsDeferredImplementation, BindingContext.PackageProducer? Producer);
+
+	/// <summary>Typed sealed target, unit and base-path environment for body queries.</summary>
+	internal sealed record BodyTargetEnvironment(CompilationTargetInput Target, ImmutableArray<BodyUnitEnvironment> Units,
+		ImmutableArray<string> BasePaths) : IStructuralInputValue;
+
+	/// <summary>Typed producer and contract facts registered with the binder.</summary>
+	internal sealed record BodyRegisteredContracts(string? ProjectPackageId, string? ProjectPackageVersion,
+		bool LegacyVisibility, bool StrictOption, ImmutableArray<string> Implementations,
+		ImmutableArray<string> AuthorizedInterfaces, ImmutableArray<string> Defaultability,
+		ImmutableArray<string> Layouts, ImmutableArray<string> Abi) : IStructuralInputValue;
+
 	internal static readonly QueryInput<int> PackageCount = new("compilation.body-package-count");
 	internal static readonly QueryInput<string> TargetRevision = new("compilation.body-target-revision");
 	internal static readonly QueryInput<string> PolicyRevision = new("compilation.body-policy-revision");
@@ -24,8 +38,8 @@ internal static class BodyEnvironmentInputs
 	internal static readonly QueryInput<string> GraphRevision = new("compilation.body-graph-revision");
 	internal static readonly QueryInput<string> EffectRevision = new("compilation.body-effect-revision");
 	internal static readonly QueryInput<string> AbiRevision = new("compilation.body-abi-revision");
-	private static readonly QueryInput<string> TargetAndSdk = new("compilation.body-target-sdk");
-	private static readonly QueryInput<string> RegisteredContracts = new("compilation.body-registered-contracts");
+	private static readonly QueryInput<BodyTargetEnvironment> TargetAndSdk = new("compilation.body-target-sdk");
+	private static readonly QueryInput<BodyRegisteredContracts> RegisteredContracts = new("compilation.body-registered-contracts");
 	private static readonly QueryInput<object?> UnverifiedProducer = new("compilation.body-unverified-producer");
 
 	internal static QueryInput<PackageInput> Package(int index)
@@ -41,34 +55,20 @@ internal static class BodyEnvironmentInputs
 	internal static void Prepare(BindingContext context, IReadOnlyList<CompilationUnitSyntax> units)
 	{
 		var target = context.Target;
-		var environment = JsonSerializer.Serialize(new
-		{
-			Target = new
-			{
-				target.Triple,
-				target.Architecture,
-				target.PointerBytes,
-				target.PointerAlignment,
-				target.DataLayout,
-				target.IsLittleEndian,
-				target.IsLayoutSupported,
-				target.NativeAggregateFamily
-			},
-			Units = units.Where(unit => unit.Context.Origin != SourceOrigin.Project
+		var environment = new BodyTargetEnvironment(
+			new CompilationTargetInput(target.Triple, target.PointerBytes, target.DataLayout),
+			units.Where(unit => unit.Context.Origin != SourceOrigin.Project
 				|| context.ExternalPackageUnits.Contains(unit) || context.PackageTemplateUnits.Contains(unit) || context.IsDeferredImplementation(unit)
 				|| context.TryGetPackageProducer(unit, out _))
-				.Select(unit => new
-				{
+				.Select(unit => new BodyUnitEnvironment(
 					unit.Context.FilePath,
 					unit.Context.Origin,
 					unit.Context.Source,
-					IsApi = context.ExternalPackageUnits.Contains(unit),
-					IsTemplate = context.PackageTemplateUnits.Contains(unit),
-					IsDeferredImplementation = context.IsDeferredImplementation(unit),
-					Producer = context.TryGetPackageProducer(unit, out var producer) ? producer : null
-				}).ToArray(),
-			BasePaths = context.BaseSourcePaths.OrderBy(path => path, StringComparer.Ordinal).ToArray()
-		});
+					context.ExternalPackageUnits.Contains(unit),
+					context.PackageTemplateUnits.Contains(unit),
+					context.IsDeferredImplementation(unit),
+					context.TryGetPackageProducer(unit, out var producer) ? producer : null)).ToImmutableArray(),
+			context.BaseSourcePaths.OrderBy(path => path, StringComparer.Ordinal).ToImmutableArray());
 		// Standalone or manually constructed binders may not have traversed the shared
 		// input builder. Supply explicit structural fallbacks without overwriting a
 		// managed session's captured session domain.
@@ -78,11 +78,16 @@ internal static class BodyEnvironmentInputs
 			context.SemanticQueries.SetBindingInput(CompilationSession.TargetKey, new CompilationTargetInput(target.Triple, target.PointerBytes, target.DataLayout));
 		}
 
-		if (!inputs.TryRead(CompilationSession.PolicyKey, out _))
+		CompilationSessionPolicy policy;
+		if (!inputs.TryRead(CompilationSession.PolicyKey, out var policyEntry))
 		{
-			var policy = new CompilationSessionPolicy(context.StrictOption, context.LegacyVisibility,
+			policy = new CompilationSessionPolicy(context.StrictOption, context.LegacyVisibility,
 				[.. context.BaseSourcePaths.OrderBy(path => path, StringComparer.Ordinal)], []);
 			context.SemanticQueries.SetBindingInput(CompilationSession.PolicyKey, policy);
+		}
+		else
+		{
+			policy = (CompilationSessionPolicy)policyEntry.Value!;
 		}
 
 		if (!inputs.TryRead(CompilationSession.SourceKeysKey, out _))
@@ -90,10 +95,10 @@ internal static class BodyEnvironmentInputs
 		if (!inputs.TryRead(CompilationSession.PackageKeysKey, out _))
 			context.SemanticQueries.SetBindingInput(CompilationSession.PackageKeysKey, ImmutableArray<string>.Empty);
 		if (!inputs.TryRead(CompilationSession.ModuleClosureKey, out _))
-			context.SemanticQueries.SetBindingInput(CompilationSession.ModuleClosureKey, "{}");
+			context.SemanticQueries.SetBindingInput(CompilationSession.ModuleClosureKey, CompilationInputDomain.CreateFallbackClosure(target, policy));
 
 		context.SemanticQueries.SetBindingInput(TargetAndSdk, environment);
-		var registeredContracts = context.CaptureRegisteredBodyEnvironment();
+		var registeredContracts = context.CaptureRegisteredBodyEnvironmentSnapshot();
 		context.SemanticQueries.SetBindingInput(RegisteredContracts, registeredContracts);
 		context.CapturedModuleClosure = CompilationSession.ReadModuleClosure(context.SemanticQueries);
 
@@ -217,10 +222,11 @@ internal static class BodyEnvironmentInputs
 		return builder.ToImmutable();
 	}
 
-	private static void PublishRevisions(BindingContext context, string environment, string registeredContracts)
+	private static void PublishRevisions(BindingContext context, BodyTargetEnvironment environment, BodyRegisteredContracts registeredContracts)
 	{
 		var inputs = context.SemanticQueries.Inputs;
-		var targetRevision = CompilationInputDomain.ContentDigest(environment);
+		var targetRevision = CompilationInputDomain.ContentDigest(JsonSerializer.Serialize(environment));
+		var registeredRevision = CompilationInputDomain.ContentDigest(JsonSerializer.Serialize(registeredContracts));
 		var policyRevision = CompilationInputDomain.ContentDigest(global::System.Text.Json.JsonSerializer.Serialize(new
 		{
 			context.StrictOption,
@@ -258,10 +264,10 @@ internal static class BodyEnvironmentInputs
 		packages.Sort(StringComparer.Ordinal);
 		var packageRevision = CompilationInputDomain.ContentDigest(JsonSerializer.Serialize(packages));
 		var graphRevision = CompilationInputDomain.ContentDigest(
-			$"body-graph-v1\n{targetRevision}\n{policyRevision}\n{packageRevision}\n{registeredContracts}");
+			$"body-graph-v1\n{targetRevision}\n{policyRevision}\n{packageRevision}\n{registeredRevision}");
 		var effectRevision = CompilationInputDomain.ContentDigest($"body-effect-v1\n{graphRevision}");
 		var abiRevision = CompilationInputDomain.ContentDigest(
-			$"body-abi-v1\n{targetRevision}\n{policyRevision}\n{packageRevision}\n{registeredContracts}");
+			$"body-abi-v1\n{targetRevision}\n{policyRevision}\n{packageRevision}\n{registeredRevision}");
 		context.SemanticQueries.SetBindingInput(TargetRevision, targetRevision);
 		context.SemanticQueries.SetBindingInput(PolicyRevision, policyRevision);
 		context.SemanticQueries.SetBindingInput(PackageRevision, packageRevision);

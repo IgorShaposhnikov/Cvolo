@@ -2,10 +2,8 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Core.AST;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
-using CoreTextSpan = Cvolo.Core.Diagnostics.TextSpan;
 
 namespace Cvolo.Compiler.Tooling.Internal;
 
@@ -465,19 +463,8 @@ internal static class ImplementationNavigation
 
 	private static void UnderUnit(BindingContext context, CompilationUnitSyntax unit, Action action)
 	{
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		context.CurrentUnit = unit;
-		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
-		try
-		{
-			action();
-		}
-		finally
-		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
-		}
+		using var resolution = context.EnterResolutionEnvironment(unit);
+		action();
 	}
 
 	private static bool Implements(FunctionDeclarationSyntax method, InterfaceMethodDeclarationSyntax member)

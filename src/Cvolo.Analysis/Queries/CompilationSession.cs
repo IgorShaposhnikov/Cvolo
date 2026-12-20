@@ -32,6 +32,8 @@ public sealed record CompilationSessionPolicy(bool StrictOption, bool LegacyVisi
 /// <summary>Immutable target capture used by the shared semantic session.</summary>
 public sealed record CompilationTargetInput(string Triple, int PointerBytes, string? DataLayout);
 
+
+
 /// <summary>
 /// Common managed input builder for CLI/check/run, package compilation and direct binder sessions.
 /// Every captured value is an explicit input entry; the session never manufactures an empty
@@ -40,7 +42,7 @@ public sealed record CompilationTargetInput(string Triple, int PointerBytes, str
 public sealed class CompilationSession : IDisposable
 {
 	internal static readonly QueryInput<CompilationTargetInput> TargetKey = new("compilation.target.session");
-	internal static readonly QueryInput<string> ModuleClosureKey = new("compilation.module-closure.session");
+	internal static readonly QueryInput<CompilationModuleClosure> ModuleClosureKey = new("compilation.module-closure.session");
 	internal static readonly QueryInput<CompilationSessionPolicy> PolicyKey = new("compilation.policy.session");
 	internal static readonly QueryInput<CompilationSourceInput> SourceKey = new("compilation.source.session");
 	internal static readonly QueryInput<CompilationPackageInput> PackageKey = new("compilation.package.session");
@@ -52,7 +54,7 @@ public sealed class CompilationSession : IDisposable
 	/// The closure is deliberately not read by narrow body queries, which depend on their
 	/// own source key plus target/policy/package structure so unrelated edits can reuse results.
 	/// </summary>
-	internal static readonly QueryDefinition<string, string> ModuleClosureQuery = new("compilation.module-closure.read",
+	internal static readonly QueryDefinition<string, CompilationModuleClosure> ModuleClosureQuery = new("compilation.module-closure.read",
 		(query, _) => query.Read(ModuleClosureKey), revisionIndependent: true);
 
 	internal static QueryInput<CompilationSourceInput> SourceInputKey(string artifactPath)
@@ -77,9 +79,14 @@ public sealed class CompilationSession : IDisposable
 		return $"{identity}#{occurrence.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
 	}
 
-	internal static string ReadModuleClosure(QuerySnapshot snapshot)
+	internal static CompilationModuleClosure ReadModuleClosureValue(QuerySnapshot snapshot)
 	{
 		return snapshot.Get(ModuleClosureQuery, "session");
+	}
+
+	internal static string ReadModuleClosure(QuerySnapshot snapshot)
+	{
+		return CompilationInputDomain.SerializeClosure(ReadModuleClosureValue(snapshot));
 	}
 
 	private readonly QuerySnapshot _snapshot;
