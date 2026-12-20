@@ -28,7 +28,14 @@ internal sealed class TypeAliasValidator(BindingContext context)
 
 		if (!context.TypeAliases.TryAdd(mangledName, aliasDeclaration))
 		{
-			Report(aliasDeclaration, $"Duplicate type alias '{aliasDeclaration.Name}'", DiagnosticIds.DuplicateTypeAlias);
+			var message = $"Duplicate type alias '{aliasDeclaration.Name}'";
+			var conflict = context.DescribeProducerConflict(context.SymbolUnits.GetValueOrDefault(mangledName), context.CurrentUnit);
+			if (conflict is not null)
+			{
+				message += $". Declarations from {conflict} cannot be distinguished by current lookup.";
+			}
+
+			Report(aliasDeclaration, message, DiagnosticIds.DuplicateTypeAlias);
 			return;
 		}
 
@@ -61,9 +68,16 @@ internal sealed class TypeAliasValidator(BindingContext context)
 
 				var mangledName = context.GetMangledName(aliasDeclaration.Name, context.CurrentNamespace);
 
-				if (ResolvesToRealType(aliasDeclaration.Name))
+				if (ResolvesToRealType(aliasDeclaration.Name, out var existingTypeUnit))
 				{
-					Report(aliasDeclaration, $"Type alias '{aliasDeclaration.Name}' conflicts with an existing type name.", DiagnosticIds.TypeAliasConflictsWithAnExistingTypeName);
+					var message = $"Type alias '{aliasDeclaration.Name}' conflicts with an existing type name.";
+					var conflict = context.DescribeProducerConflict(existingTypeUnit, context.CurrentUnit);
+					if (conflict is not null)
+					{
+						message += $" Declarations from {conflict} cannot be distinguished by current lookup.";
+					}
+
+					Report(aliasDeclaration, message, DiagnosticIds.TypeAliasConflictsWithAnExistingTypeName);
 					continue;
 				}
 
@@ -116,10 +130,12 @@ internal sealed class TypeAliasValidator(BindingContext context)
 	}
 
 	/// <summary>
-	/// Returns whether a primitive or registered real type already claims the alias's source name.
+	/// Returns whether a primitive or registered real type already claims the alias's source name,
+	/// retaining the competing declaration unit when one exists so producer collisions can be named.
 	/// </summary>
-	private bool ResolvesToRealType(string name)
+	private bool ResolvesToRealType(string name, out CompilationUnitSyntax? existingUnit)
 	{
+		existingUnit = null;
 		if (TypeSymbol.FromName(name) is not null)
 			return true;
 
@@ -128,19 +144,29 @@ internal sealed class TypeAliasValidator(BindingContext context)
 		{
 			var localMangled = context.GetMangledName(name, context.CurrentNamespace);
 			if (IsRegisteredTypeName(localMangled))
+			{
+				existingUnit = context.SymbolUnits.GetValueOrDefault(localMangled);
 				return true;
+			}
 		}
 
 		if (IsRegisteredTypeName(name))
+		{
+			existingUnit = context.SymbolUnits.GetValueOrDefault(name);
 			return true;
+		}
 
 		if (currentUnit is null)
 			return false;
 
 		foreach (var namespaceName in context.GetActiveUsings(currentUnit))
 		{
-			if (IsRegisteredTypeName(context.GetMangledName(name, namespaceName)))
+			var importedMangled = context.GetMangledName(name, namespaceName);
+			if (IsRegisteredTypeName(importedMangled))
+			{
+				existingUnit = context.SymbolUnits.GetValueOrDefault(importedMangled);
 				return true;
+			}
 		}
 
 		return false;

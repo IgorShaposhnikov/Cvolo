@@ -261,11 +261,17 @@ internal sealed class ExtensionRegistrar(
 			// registry's naked symbols, or a conformer-declared override). First wins.
 			// Instance and associated overload sets are disjoint by construction, so the
 			// same source name may legitimately exist once in each form.
-			if (context.Globals.Lookup(overloadedName) is not null)
+			if (context.Globals.Lookup(overloadedName) is { } existingMethod)
 			{
+				var message = $"Duplicate symbol '{method.Name}' on type '{extDecl.ExtendedTypeName}' in extension blocks.";
+				var conflict = context.DescribeProducerConflict(existingMethod.DeclaringUnit, context.CurrentUnit);
+				if (conflict is not null)
+				{
+					message += $" Declarations from {conflict} cannot be distinguished by current lookup.";
+				}
+
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, method.NameSpan,
-					$"Duplicate symbol '{method.Name}' on type '{extDecl.ExtendedTypeName}' in extension blocks.", DiagnosticIds.DuplicateSymbolOnTypeInExtensionBlocks);
+				context.Diagnostics.Report(currentFileContext, method.NameSpan, message, DiagnosticIds.DuplicateSymbolOnTypeInExtensionBlocks);
 				continue;
 			}
 
@@ -356,11 +362,17 @@ internal sealed class ExtensionRegistrar(
 			// CVL1001 is emitted by the validation pass after the body's unsafe usages are known.
 
 			// COLLISION RULE: duplicate constructor signatures on the same type.
-			if (context.Globals.Lookup(ctorOverloadedName) is not null)
+			if (context.Globals.Lookup(ctorOverloadedName) is { } existingConstructor)
 			{
+				var message = $"Duplicate constructor signature for type '{extDecl.ExtendedTypeName}'.";
+				var conflict = context.DescribeProducerConflict(existingConstructor.DeclaringUnit, context.CurrentUnit);
+				if (conflict is not null)
+				{
+					message += $" Declarations from {conflict} cannot be distinguished by current lookup.";
+				}
+
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, ctorDecl.NameSpan,
-					$"Duplicate constructor signature for type '{extDecl.ExtendedTypeName}'.", DiagnosticIds.DuplicateConstructorSignatureForType);
+				context.Diagnostics.Report(currentFileContext, ctorDecl.NameSpan, message, DiagnosticIds.DuplicateConstructorSignatureForType);
 				continue;
 			}
 

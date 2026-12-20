@@ -1,6 +1,7 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -770,6 +771,88 @@ public sealed class TypeIdentityTests
 		Assert.NotEqual(a1Key, c1Key);
 		Assert.NotSame(a1, b1);
 		Assert.NotSame(a2, b2);
+	}
+
+	/// <summary>
+	/// Existing transparent aliases are compilation-time names for their referent. Generic
+	/// alias applications preserve the ordered argument identity instead of introducing a
+	/// second nominal or constructed type.
+	/// </summary>
+	[Fact]
+	public void TransparentTypeAliasesResolveToReferentIdentity()
+	{
+		var source = new CompilationContext("""
+			struct Box<T> { T Value; }
+			alias IntBox = Box<int>;
+			alias MyBox<T> = Box<T>;
+			int main() { return 0; }
+			""", "alias.cvl");
+
+		var parser = new AntlrSyntaxParser();
+		var unit = parser.Parse(source)!;
+		Assert.False(parser.Diagnostics.HasErrors, string.Join(Environment.NewLine, parser.Diagnostics.Diagnostics));
+		var binder = new Binder();
+		binder.Context.FileContexts.Add(unit, source);
+		binder.Bind([unit]);
+		Assert.False(binder.Context.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Context.Diagnostics.Diagnostics));
+
+		var boxInt = binder.Context.ResolveType("Box<int>");
+		Assert.NotNull(boxInt);
+		Assert.Same(boxInt, binder.Context.ResolveType("IntBox"));
+		Assert.Same(boxInt, binder.Context.ResolveType("MyBox<int>"));
+		Assert.Equal(boxInt.Identity, binder.Context.ResolveType("IntBox")!.Identity);
+
+		var boxBool = binder.Context.ResolveType("MyBox<bool>");
+		Assert.NotNull(boxBool);
+		Assert.NotEqual(boxInt.Identity, boxBool.Identity);
+	}
+
+	/// <summary>
+	/// External type keys encode stable declaration keys and semantic components, not a
+	/// snapshot handle. Equivalent types in independent universes produce the same key, while
+	/// qualifiers and array extents participate in the key.
+	/// </summary>
+	[Fact]
+	public void ExternalTypeKeysRoundTripAcrossUniversesWithoutProcessHandles()
+	{
+		var first = BindPackageType("Physics", "1.0.0", "first-hash", "first.cvl");
+		var second = BindPackageType("PHYSICS", "1.0.0", "replacement-hash", "second.cvl");
+
+		TypeIdentity Wrap(TypeSymbol symbol)
+		{
+			return new ArrayTypeSymbol(new RawPointerTypeSymbol(new PointerTypeSymbol(symbol, false)), 3).Identity;
+		}
+
+		var firstIdentity = Wrap(first);
+		var secondIdentity = Wrap(second);
+		Assert.NotEqual(firstIdentity, secondIdentity);
+		Assert.True(firstIdentity.TryGetExternalKey(out var firstKey));
+		Assert.True(secondIdentity.TryGetExternalKey(out var secondKey));
+		Assert.Equal(firstKey, secondKey);
+		Assert.StartsWith("type-key-v1:", firstKey, StringComparison.Ordinal);
+		Assert.DoesNotContain("#", firstKey, StringComparison.Ordinal);
+
+		Assert.True(TypeIdentity.Parameter(first.Identity, 0).TryGetExternalKey(out var firstParameterKey));
+		Assert.True(TypeIdentity.Parameter(second.Identity, 0).TryGetExternalKey(out var secondParameterKey));
+		Assert.Equal(firstParameterKey, secondParameterKey);
+		Assert.True(TypeIdentity.Parameter(first.Identity, 1).TryGetExternalKey(out var nextParameterKey));
+		Assert.NotEqual(firstParameterKey, nextParameterKey);
+	}
+
+	/// <summary>
+	/// Safe and native delegate declarations remain separate nominal families even when
+	/// their source name and callable signature shape are identical.
+	/// </summary>
+	[Fact]
+	public void NativeAndSafeDelegateFamiliesRemainDistinct()
+	{
+		var safe = new DelegateTypeSymbol("Handler", TypeSymbol.Int, [new ParameterSymbol("value", TypeSymbol.Int)], [], [], isNative: false, callingConvention: null);
+		var native = new DelegateTypeSymbol("Handler", TypeSymbol.Int, [new ParameterSymbol("value", TypeSymbol.Int)], [], [], isNative: true, callingConvention: "C");
+
+		Assert.NotEqual<TypeSymbol>(safe, native);
+		Assert.NotEqual(safe.Identity, native.Identity);
+		Assert.False(safe.IsNative);
+		Assert.True(native.IsNative);
 	}
 
 	private static DelegateTypeSymbol BindPackageDelegate(string packageId, string version, string fingerprint, string path)

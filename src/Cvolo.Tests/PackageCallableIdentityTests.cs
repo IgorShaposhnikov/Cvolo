@@ -109,6 +109,144 @@ public sealed class PackageCallableIdentityTests
 	}
 
 	/// <summary>
+	/// A type alias collision across independent producers must name both package origins
+	/// and retain the first canonical declaration rather than silently replacing it.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void DuplicateAliasAcrossProducersIsDiagnosedInBothImportOrders(bool reverse)
+	{
+		var binder = new Binder();
+		const string source = """
+			namespace Shared;
+			alias Value = int;
+			""";
+		var physics = ParseProducer(binder, source, "Physics.Engine");
+		var graphics = ParseProducer(binder, source, "Graphics.Engine");
+
+		CompilationUnitSyntax[] units = reverse ? [graphics, physics] : [physics, graphics];
+		binder.Bind(units);
+
+		Assert.True(binder.Diagnostics.HasErrors);
+		var diagnostic = Assert.Single(binder.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == DiagnosticIds.DuplicateTypeAlias);
+		Assert.Contains("Value", diagnostic.Message);
+		Assert.Contains("Physics.Engine", diagnostic.Message);
+		Assert.Contains("Graphics.Engine", diagnostic.Message);
+		Assert.Same(units[0].NamespaceDeclaration!.Members.Single(), binder.Context.TypeAliases["Shared.Value"]);
+	}
+
+	/// <summary>
+	/// Foreign fixed-name extern declarations from independent producers cannot silently
+	/// share one binding; the lookup collision is diagnosed with both package IDs.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void DuplicateExternAcrossProducersIsDiagnosedInBothImportOrders(bool reverse)
+	{
+		var binder = new Binder();
+		const string source = """
+			namespace Shared;
+			extern int SharedNative(int value);
+			""";
+		var physics = ParseProducer(binder, source, "Physics.Engine");
+		var graphics = ParseProducer(binder, source, "Graphics.Engine");
+
+		CompilationUnitSyntax[] units = reverse ? [graphics, physics] : [physics, graphics];
+		binder.Bind(units);
+
+		Assert.True(binder.Diagnostics.HasErrors);
+		var diagnostic = Assert.Single(binder.Diagnostics.Diagnostics, diagnostic =>
+			diagnostic.Id == DiagnosticIds.DuplicateDefinitionOf && diagnostic.Message.Contains("SharedNative", StringComparison.Ordinal));
+		Assert.Contains("Physics.Engine", diagnostic.Message);
+		Assert.Contains("Graphics.Engine", diagnostic.Message);
+		Assert.Same(units[0], binder.Context.Globals.Lookup("SharedNative")!.DeclaringUnit);
+	}
+
+	/// <summary>
+	/// Identical ordinary function signatures from independent producers are a diagnosed
+	/// lookup collision, not a replacement or a second canonical definition.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void DuplicateFunctionAcrossProducersIsDiagnosedInBothImportOrders(bool reverse)
+	{
+		var binder = new Binder();
+		const string source = """
+			namespace Shared;
+			int Read(int value) { return value; }
+			""";
+		var physics = ParseProducer(binder, source, "Physics.Engine");
+		var graphics = ParseProducer(binder, source, "Graphics.Engine");
+
+		CompilationUnitSyntax[] units = reverse ? [graphics, physics] : [physics, graphics];
+		binder.Bind(units);
+
+		Assert.True(binder.Diagnostics.HasErrors);
+		var diagnostic = Assert.Single(binder.Diagnostics.Diagnostics, diagnostic =>
+			diagnostic.Id == DiagnosticIds.DuplicateDefinitionOfFunctionWithAMatchingParameterSignature);
+		Assert.Contains("Physics.Engine", diagnostic.Message);
+		Assert.Contains("Graphics.Engine", diagnostic.Message);
+		var retained = Assert.Single(binder.Context.OverloadedFunctions["Shared.Read"]);
+		Assert.Same(units[0], retained.DeclaringUnit);
+	}
+
+	/// <summary>
+	/// Overload candidates with different parameter signatures remain distinct even when
+	/// they originate from independent producers; signature uniqueness is not declared
+	/// globally across unrelated overloads.
+	/// </summary>
+	[Fact]
+	public void DistinctOverloadCandidatesRemainDistinctAcrossProducers()
+	{
+		var binder = new Binder();
+		var physics = ParseProducer(binder, """
+			namespace Shared;
+			int Measure(int value) { return value; }
+			""", "Physics.Engine");
+		var graphics = ParseProducer(binder, """
+			namespace Shared;
+			int Measure(long value) { return 1; }
+			""", "Graphics.Engine");
+
+		binder.Bind([physics, graphics]);
+
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var candidates = binder.Context.OverloadedFunctions["Shared.Measure"];
+		Assert.Equal(2, candidates.Count);
+		Assert.NotSame(candidates[0], candidates[1]);
+		Assert.NotEqual(candidates[0].DeclaringUnit, candidates[1].DeclaringUnit);
+	}
+
+	/// <summary>
+	/// Two imported namespaces exposing the same alias short name are ambiguous. The lookup
+	/// returns no alias instead of selecting one by using-directive order.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void AmbiguousImportedAliasesAreNotSelectedByUsingOrder(bool reverse)
+	{
+		var parser = new AntlrSyntaxParser();
+		var usingBlock = reverse
+			? "using Beta;\nusing Alpha;\n"
+			: "using Alpha;\nusing Beta;\n";
+		var source = new CompilationContext(usingBlock + "int main() { return 0; }", "consumer.cvl");
+		var unit = parser.Parse(source)!;
+		Assert.False(parser.Diagnostics.HasErrors, string.Join(Environment.NewLine, parser.Diagnostics.Diagnostics));
+
+		var context = new BindingContext();
+		context.FileContexts.Add(unit, source);
+		context.CurrentUnit = unit;
+		context.TypeAliases["Alpha.SharedValue"] = new Cvolo.Core.AST.Declarations.TypeAliasDeclarationSyntax(default, "SharedValue", "int", []);
+		context.TypeAliases["Beta.SharedValue"] = new Cvolo.Core.AST.Declarations.TypeAliasDeclarationSyntax(default, "SharedValue", "long", []);
+
+		Assert.Null(context.ResolveType("SharedValue"));
+	}
+
+	/// <summary>
 	/// Parses identical valid source into separate units and binds each to its own verified
 	/// producer identity, rather than deriving a package from its namespace or file name.
 	/// </summary>

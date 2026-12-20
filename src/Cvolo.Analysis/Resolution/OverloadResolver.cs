@@ -3,7 +3,6 @@ using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
@@ -1055,25 +1054,46 @@ internal sealed class OverloadResolver(BindingContext context)
 			ownerLeaf = ownerLeaf[(ownerDot + 1)..];
 
 		var result = new List<TypeSymbol>();
-		var seen = new HashSet<string>(StringComparer.Ordinal);
+		var seen = new HashSet<TypeIdentity>();
 
+		// The active scope already owns the exact generic declaration identity. Prefer the
+		// template carrying that identity so unrelated same-named templates from another
+		// namespace or producer cannot contribute their constraints.
+		var ownerIdentity = activeScope.ExtendedDefinition?.Identity ?? activeScope.OwnerIdentity;
+		var templates = new List<KeyValuePair<string, StructDeclarationSyntax>>();
 		foreach (var entry in context.GenericStructTemplates)
 		{
-			var template = entry.Value;
-			var templateName = context.NormalizeGenericName(template.Name);
-			var keyName = context.NormalizeGenericName(entry.Key);
-			var keyLeaf = keyName;
-			var keyDot = keyLeaf.LastIndexOf('.');
-			if (keyDot >= 0)
-				keyLeaf = keyLeaf[(keyDot + 1)..];
-
-			if (!string.Equals(templateName, ownerLeaf, StringComparison.Ordinal)
-				&& !string.Equals(keyName, ownerDefinition, StringComparison.Ordinal)
-				&& !string.Equals(keyLeaf, ownerLeaf, StringComparison.Ordinal))
+			if (context.StructTypes.TryGetValue(entry.Key, out var ownerSymbol) && ownerSymbol.Identity.Equals(ownerIdentity))
 			{
-				continue;
+				templates.Add(entry);
 			}
+		}
 
+		// Synthetic test contexts may publish templates without a linked nominal symbol.
+		if (templates.Count == 0)
+		{
+			foreach (var entry in context.GenericStructTemplates)
+			{
+				var template = entry.Value;
+				var templateName = context.NormalizeGenericName(template.Name);
+				var keyName = context.NormalizeGenericName(entry.Key);
+				var keyLeaf = keyName;
+				var keyDot = keyLeaf.LastIndexOf('.');
+				if (keyDot >= 0)
+					keyLeaf = keyLeaf[(keyDot + 1)..];
+
+				if (string.Equals(templateName, ownerLeaf, StringComparison.Ordinal)
+					|| string.Equals(keyName, ownerDefinition, StringComparison.Ordinal)
+					|| string.Equals(keyLeaf, ownerLeaf, StringComparison.Ordinal))
+				{
+					templates.Add(entry);
+				}
+			}
+		}
+
+		foreach (var entry in templates)
+		{
+			var template = entry.Value;
 			if (!template.GenericParameters.Contains(parameterName)
 				|| !template.GenericParameterConstraints.TryGetValue(parameterName, out var constraints))
 			{
@@ -1100,7 +1120,7 @@ internal sealed class OverloadResolver(BindingContext context)
 						continue;
 					}
 
-					if (seen.Add(bound.Name))
+					if (seen.Add(bound.Identity))
 						result.Add(bound);
 				}
 			}

@@ -382,14 +382,23 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		var existing = context.Globals.Lookup(ext.Name);
 		if (existing is not null)
 		{
-			// If the existing symbol is also an extern, we can safely ignore the duplicate declaration
-			if (existing is FunctionSymbol existingFunc && existingFunc.IsExtern)
+			var conflict = context.DescribeProducerConflict(existing.DeclaringUnit, context.CurrentUnit);
+
+			// Repeated extern declarations from the same producer retain the existing suppression.
+			// An independent producer cannot silently reuse the foreign symbol binding.
+			if (existing is FunctionSymbol existingFunc && existingFunc.IsExtern && conflict is null)
 			{
 				return;
 			}
 
+			var message = $"Duplicate definition of '{ext.Name}'";
+			if (conflict is not null)
+			{
+				message += $" Declarations from {conflict} cannot be distinguished by current lookup.";
+			}
+
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, ext.Span, $"Duplicate definition of '{ext.Name}'", DiagnosticIds.DuplicateDefinitionOf);
+			context.Diagnostics.Report(currentFileContext, ext.Span, message, DiagnosticIds.DuplicateDefinitionOf);
 			return;
 		}
 
@@ -544,11 +553,22 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		var existing = context.Globals.Lookup(mangledName);
 		if (existing is not null)
 		{
-			// If the existing symbol is also an extern, we can safely ignore the duplicate declaration
-			if (existing is FunctionSymbol existingFunc && existingFunc.IsExtern)
-				return;
+			var conflict = context.DescribeProducerConflict(existing.DeclaringUnit, context.CurrentUnit);
 
-			ReportDeclarationDiagnostic(fn, $"Duplicate definition of '{fn.Name}'", DiagnosticIds.DuplicateDefinitionOf);
+			// Repeated extern declarations from the same producer retain the existing suppression.
+			// An independent producer cannot silently reuse the foreign symbol binding.
+			if (existing is FunctionSymbol existingFunc && existingFunc.IsExtern && conflict is null)
+			{
+				return;
+			}
+
+			var message = $"Duplicate definition of '{fn.Name}'";
+			if (conflict is not null)
+			{
+				message += $" Declarations from {conflict} cannot be distinguished by current lookup.";
+			}
+
+			ReportDeclarationDiagnostic(fn, message, DiagnosticIds.DuplicateDefinitionOf);
 			return;
 		}
 

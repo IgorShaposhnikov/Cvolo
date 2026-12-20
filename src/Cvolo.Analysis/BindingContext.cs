@@ -1992,7 +1992,7 @@ public sealed partial class BindingContext
 
 		public bool Equals(CompoundKey? other)
 		{
-			return other is not null && Kind == other.Kind && Extent == other.Extent && ReferenceEquals(Element, other.Element);
+			return other is not null && Kind == other.Kind && Extent == other.Extent && Element.Identity.Equals(other.Element.Identity);
 		}
 
 		public override bool Equals(object? obj)
@@ -2002,7 +2002,7 @@ public sealed partial class BindingContext
 
 		public override int GetHashCode()
 		{
-			return HashCode.Combine(Kind, System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Element), Extent);
+			return HashCode.Combine(Kind, Element.Identity, Extent);
 		}
 	}
 
@@ -2526,8 +2526,17 @@ public sealed partial class BindingContext
 				names.Add(GetMangledName(baseName, ns));
 		}
 
-		var environment = new OrderedLookupNames(names);
-		foreach (var spelling in names)
+		var localSpelling = CurrentNamespace is null ? null : GetMangledName(baseName, CurrentNamespace);
+		var importedSpellings = CurrentUnit is null
+			? Array.Empty<string>()
+			: GetActiveUsings(CurrentUnit).Select(ns => GetMangledName(baseName, ns)).ToArray();
+		var spellings = new List<string>();
+		if (localSpelling is not null)
+			spellings.Add(localSpelling);
+		spellings.Add(baseName);
+		spellings.AddRange(importedSpellings);
+
+		foreach (var spelling in spellings.Distinct(StringComparer.Ordinal))
 		{
 			AliasDeclarationFact? fact = null;
 			if (TypeAliases.TryGetValue(spelling, out var declaration))
@@ -2541,28 +2550,45 @@ public sealed partial class BindingContext
 			SemanticQueries.SetBindingInput(new QueryInput<AliasDeclarationFact?>("lookup.alias.bucket:" + spelling), fact);
 		}
 
+		var environment = new AliasLookupKey(localSpelling, baseName, new OrderedLookupNames(importedSpellings));
 		var selected = SemanticQueries.Get(AliasLookup, environment);
 		return selected is not null ? (selected, TypeAliases[selected]) : null;
 	}
 
 	private sealed record AliasDeclarationFact(string Target, string Parameters, Visibility Visibility);
 
-	private static readonly QueryDefinition<OrderedLookupNames, string?> AliasLookup = new("lookup.type.alias", EvaluateAliasLookup, revisionIndependent: true);
+	private sealed record AliasLookupKey(string? Local, string Global, OrderedLookupNames Imports);
+
+	private static readonly QueryDefinition<AliasLookupKey, string?> AliasLookup = new("lookup.type.alias", EvaluateAliasLookup, revisionIndependent: true);
 
 	/// <summary>
-	/// Reads ordered declaration buckets only up to the winning alias. An empty bucket
-	/// is a real input; a newly introduced higher-priority alias invalidates the lookup.
-	/// No syntax nodes or generic parameter scopes are retained by this query.
+	/// Reads declaration buckets by the same priority groups as nominal type lookup. Local and
+	/// global aliases shadow imports; two imported aliases at the same priority are ambiguous and
+	/// are never selected by using or file order. Empty buckets remain real query inputs.
 	/// </summary>
-	private static string? EvaluateAliasLookup(QueryContext query, OrderedLookupNames environment)
+	private static string? EvaluateAliasLookup(QueryContext query, AliasLookupKey environment)
 	{
-		foreach (var spelling in environment.Names)
+		if (environment.Local is { } local
+			&& query.Read(new QueryInput<AliasDeclarationFact?>("lookup.alias.bucket:" + local)) is not null)
 		{
-			if (query.Read(new QueryInput<AliasDeclarationFact?>("lookup.alias.bucket:" + spelling)) is not null)
-				return spelling;
+			return local;
 		}
 
-		return null;
+		if (query.Read(new QueryInput<AliasDeclarationFact?>("lookup.alias.bucket:" + environment.Global)) is not null)
+			return environment.Global;
+
+		string? selected = null;
+		var count = 0;
+		foreach (var spelling in environment.Imports.Names)
+		{
+			if (query.Read(new QueryInput<AliasDeclarationFact?>("lookup.alias.bucket:" + spelling)) is null)
+				continue;
+
+			count++;
+			selected = spelling;
+		}
+
+		return count == 1 ? selected : null;
 	}
 
 	internal sealed class OrderedLookupNames(IEnumerable<string> names) : IEquatable<OrderedLookupNames>

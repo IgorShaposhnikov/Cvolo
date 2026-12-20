@@ -110,43 +110,55 @@ internal sealed class DeclarationIndex
 				RegisterExtension(context, extension, ns);
 				break;
 			case ExternDeclarationSyntax externDeclaration:
-				_functions[externDeclaration.Name] = externDeclaration;
+				Register(_functions, externDeclaration.Name, externDeclaration);
 				break;
 			case ExternBlockSyntax externBlock:
 				foreach (var function in externBlock.Functions)
-					_functions[context.GetMangledName(function.Name, ns)] = function;
+					Register(_functions, context.GetMangledName(function.Name, ns), function);
 				break;
 			case StructDeclarationSyntax structDeclaration:
-				_types[context.GetMangledName(structDeclaration.Name, ns)] = structDeclaration;
+				Register(_types, context.GetMangledName(structDeclaration.Name, ns), structDeclaration);
 				break;
 			case UnionDeclarationSyntax unionDeclaration:
-				_types[context.GetMangledName(unionDeclaration.Name, ns)] = unionDeclaration;
+				Register(_types, context.GetMangledName(unionDeclaration.Name, ns), unionDeclaration);
 				break;
 			case EnumDeclarationSyntax enumDeclaration:
-				_types[context.GetMangledName(enumDeclaration.Name, ns)] = enumDeclaration;
+				Register(_types, context.GetMangledName(enumDeclaration.Name, ns), enumDeclaration);
 				break;
 			case InterfaceDeclarationSyntax interfaceDeclaration:
-				_types[context.GetMangledName(interfaceDeclaration.Name, ns)] = interfaceDeclaration;
+				Register(_types, context.GetMangledName(interfaceDeclaration.Name, ns), interfaceDeclaration);
 				break;
 			case ProtocolDeclarationSyntax protocolDeclaration:
-				_types[context.GetMangledName(protocolDeclaration.Name, ns)] = protocolDeclaration;
+				Register(_types, context.GetMangledName(protocolDeclaration.Name, ns), protocolDeclaration);
 				break;
 			case TypeAliasDeclarationSyntax typeAlias:
-				_types[context.GetMangledName(typeAlias.Name, ns)] = typeAlias;
+				Register(_types, context.GetMangledName(typeAlias.Name, ns), typeAlias);
 				break;
 			case DelegateDeclarationSyntax delegateDeclaration:
-				_types[context.GetMangledName(delegateDeclaration.Name, ns)] = delegateDeclaration;
+				Register(_types, context.GetMangledName(delegateDeclaration.Name, ns), delegateDeclaration);
 				break;
 		}
+	}
+
+	/// <summary>
+	/// Retains the first canonical declaration for a mangled lookup key. A duplicate source or
+	/// cross-producer collision is diagnosed during registration and must not replace the
+	/// declaration origin that navigation subsequently follows.
+	/// </summary>
+	private static void Register(Dictionary<string, SyntaxNode> map, string key, SyntaxNode node)
+	{
+		map.TryAdd(key, node);
 	}
 
 	private void RegisterFunction(BindingContext context, FunctionDeclarationSyntax function, string? ns)
 	{
 		var baseName = function.Name is "main" or "Main" ? "main" : context.GetMangledName(function.Name, ns);
-		_functions[baseName] = function;
+		Register(_functions, baseName, function);
 
 		if (TryResolveParameters(context, function.Parameters, out var parameterTypes))
-			_functions[context.GetOverloadedMangledName(baseName, parameterTypes)] = function;
+		{
+			Register(_functions, context.GetOverloadedMangledName(baseName, parameterTypes), function);
+		}
 	}
 
 	private void RegisterExtension(BindingContext context, ExtensionDeclarationSyntax extension, string? ns)
@@ -156,7 +168,7 @@ internal sealed class DeclarationIndex
 		foreach (var method in extension.Methods)
 		{
 			var baseName = context.GetMangledName($"{extension.ExtendedTypeName}.{method.Name}", ns);
-			_functions[baseName] = method;
+			Register(_functions, baseName, method);
 
 			if (extendedType is null || !TryResolveParameters(context, method.Parameters, out var parameterTypes))
 				continue;
@@ -165,7 +177,7 @@ internal sealed class DeclarationIndex
 			// instance form mangles a receiver into its signature.
 			if (method.IsAssociated)
 			{
-				_functions[context.GetOverloadedMangledName(baseName, parameterTypes)] = method;
+				Register(_functions, context.GetOverloadedMangledName(baseName, parameterTypes), method);
 				continue;
 			}
 
@@ -174,18 +186,18 @@ internal sealed class DeclarationIndex
 				new PointerTypeSymbol(extendedType, isMutable: false),
 			};
 			withReceiver.AddRange(parameterTypes);
-			_functions[context.GetOverloadedMangledName(baseName, withReceiver)] = method;
+			Register(_functions, context.GetOverloadedMangledName(baseName, withReceiver), method);
 		}
 
 		foreach (var constructor in extension.Constructors)
 		{
 			var baseName = context.GetMangledName(extension.ExtendedTypeName, ns);
-			_functions[baseName] = constructor;
+			Register(_functions, baseName, constructor);
 
 			if (!TryResolveParameters(context, constructor.Parameters, out var parameterTypes))
 				continue;
 
-			_functions[context.GetOverloadedMangledName(baseName, parameterTypes)] = constructor;
+			Register(_functions, context.GetOverloadedMangledName(baseName, parameterTypes), constructor);
 
 			if (extendedType is not null)
 			{
@@ -194,17 +206,17 @@ internal sealed class DeclarationIndex
 					new PointerTypeSymbol(extendedType, isMutable: true),
 				};
 				withReceiver.AddRange(parameterTypes);
-				_functions[context.GetOverloadedMangledName(baseName, withReceiver)] = constructor;
+				Register(_functions, context.GetOverloadedMangledName(baseName, withReceiver), constructor);
 			}
 		}
 
 		foreach (var destructor in extension.Destructors)
-			_functions[context.GetMangledName($"{extension.ExtendedTypeName}.~{destructor.StructName}", ns)] = destructor;
+			Register(_functions, context.GetMangledName($"{extension.ExtendedTypeName}.~{destructor.StructName}", ns), destructor);
 	}
 
 	private static bool TryResolveParameters(BindingContext context, IReadOnlyList<ParameterSyntax> parameters, out List<TypeSymbol> types)
 	{
-		types = new List<TypeSymbol>(parameters.Count);
+		types = [with(parameters.Count)];
 		foreach (var parameter in parameters)
 		{
 			var type = context.ResolveType(context.NormalizeGenericName(parameter.Type));
