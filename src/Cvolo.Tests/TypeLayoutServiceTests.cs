@@ -696,13 +696,13 @@ public sealed class TypeLayoutServiceTests
 	}
 
 	/// <summary>
-	/// The language union value-passing size reports the selected physical object size,
-	/// including tag and tail padding, on each supported target.
+	/// The historical union value-passing limit keeps its payload-based metric and stays
+	/// independent of the authoritative physical layout and D01 copy classification.
 	/// </summary>
 	[Theory]
 	[InlineData("x86_64-pc-windows-msvc", 8)]
 	[InlineData("i686-pc-linux-gnu", 4)]
-	public void UnionValuePassingSizeMatchesFinalPhysicalPlan(string triple, int pointerBytes)
+	public void HistoricalUnionValuePassingLimitRemainsIndependentOfPhysicalLayout(string triple, int pointerBytes)
 	{
 		var context = new BindingContext();
 		context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
@@ -712,7 +712,9 @@ public sealed class TypeLayoutServiceTests
 		]);
 
 		var layout = context.LayoutService.GetLayout(union);
-		Assert.Equal(layout.Size, context.Classification.CalculateValuePassingSize(union));
+		var passingSize = context.Classification.CalculateValuePassingSize(union);
+		Assert.Equal(9, passingSize);
+		Assert.NotEqual(layout.Size, passingSize);
 	}
 
 	/// <summary>A self-consistent producer plan cannot lie about the size of a resolved field type.</summary>

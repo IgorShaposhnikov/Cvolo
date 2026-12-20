@@ -185,11 +185,13 @@ public sealed class AttributesTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, ir, stderr, fileName);
 
 		Assert.Matches("""!\{!"ReorderedPoint", !\d+, i64 0, !\d+, i64 4, !\d+, i64 5\}""", ir);
+		Assert.Matches("""%ReorderedPoint = type \{ i32, i8, i8 \}""", ir);
 		var (runExitCode, stdout, runStderr) = RunCompiler(fileName);
 		AssertCompilationSucceeded(runExitCode, stdout, runStderr, fileName);
 
 		var (runCode, runStdout) = ExecuteBinary("TbaaReorderedFields", "Attributes/Tbaa");
 		Assert.Equal(0, runCode);
+		Assert.Contains("Layout: 8/4/0/4/5", runStdout);
 		Assert.Contains("Answer: 42", runStdout);
 	}
 

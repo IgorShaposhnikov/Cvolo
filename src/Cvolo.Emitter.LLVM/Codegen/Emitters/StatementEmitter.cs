@@ -306,7 +306,7 @@ internal sealed class StatementEmitter(
 		var types = site.Captures.Select(name => Function.VariableTypes[name]).ToArray();
 		var nodeType = GetDeferNodeType(pointerType, types);
 		var head = GetDeferStackHead(stack, pointerType);
-		var node = memory.AllocateHeap(nodeType, "defer_node");
+		var node = memory.AllocateSyntheticHeap(nodeType, "defer_node");
 		var isNull = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, node, LLVMValueRef.CreateConstPointerNull(pointerType), "defer_alloc_failed");
 		var function = Builder.InsertBlock.Parent;
 		var failed = function.AppendBasicBlock("defer_alloc_failure");

@@ -3,15 +3,15 @@ using System.Globalization;
 using System.Numerics;
 using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
-using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Formatting;
-using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using Cvolo.Core.AST.Base;
+using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
@@ -2242,9 +2242,16 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 	}
 
 	/// <summary>
-	/// Compiler-generated registration storage has no source type.
-	/// Its allocation size comes from the actual target data layout.
+	/// Computes the allocation size of one compiler-generated MIR defer-registration node.
 	/// </summary>
+	/// <remarks>
+	/// The registration node is synthesized from pointer, tag, snapshot, and transferred-state
+	/// types rather than a Cvolo declaration, so no authoritative layout plan exists for it. This
+	/// transitional query reads the module data layout and disposes the borrowed target data. It is
+	/// owned by <c>MirScalarBodyEmitter.PushDefer</c> in the verified MIR emitter and retires at the
+	/// 11.8 physical-contract cutover, when the node is sized from planned capture facts or receives
+	/// an explicit synthetic node layout receipt.
+	/// </remarks>
 	private unsafe ulong AllocationSize(LLVMTypeRef type)
 	{
 		var targetData = LLVMTargetDataRef.FromStringRepresentation(codegen.Module.DataLayout);

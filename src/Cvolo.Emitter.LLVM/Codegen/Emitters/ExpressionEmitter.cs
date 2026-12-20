@@ -2547,8 +2547,8 @@ internal sealed class ExpressionEmitter(
 			throw new InvalidOperationException($"Unsupported heap allocation target '{expr.Expression.Kind}'.");
 		}
 
-		// Allocate using the real LLVM store size, including target padding.
-		var rawPtr = memory.AllocateHeap(LowerType(typeSymbol));
+		// Allocate using the authoritative planned object size, including target padding.
+		var rawPtr = memory.AllocateHeap(codegen.AggregateLayout.GetByteSize(typeSymbol));
 		reserved?.Invoke(rawPtr);
 
 		if (expr.Expression is StructInitializationExpressionSyntax litInit)
@@ -2615,9 +2615,8 @@ internal sealed class ExpressionEmitter(
 	private void EmitHeapArrayAllocationInPlace(HeapArrayAllocationExpressionSyntax expr, TypeSymbol elementType, LLVMTypeRef sliceLayout,
 		LLVMValueRef sliceAlloc, Action? reserved)
 	{
-		var elementLlvmType = LowerType(elementType);
 		var countVal = Emit(expr.CountExpression);
-		var rawPtr = memory.AllocateHeapArray(elementLlvmType, countVal);
+		var rawPtr = memory.AllocateHeapArray(codegen.AggregateLayout.GetByteSize(elementType), countVal);
 
 		// Store ptr
 		var ptrField = Builder.BuildGEP2(sliceLayout, sliceAlloc, new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0) }, "ptr_field");

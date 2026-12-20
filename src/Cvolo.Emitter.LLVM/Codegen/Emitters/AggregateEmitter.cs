@@ -87,7 +87,7 @@ internal sealed class AggregateEmitter(
 			// Raw unions have no active-tag metadata.  Clear the whole backing object before
 			// writing the selected projection so smaller fields do not leave poison/garbage
 			// in the tail bytes that are copied when the union is later moved by value.
-			memory.ZeroMemory(destPtr, memory.GetStoreSize(unionLayout));
+			memory.ZeroMemory(destPtr, codegen.AggregateLayout.GetByteSize(unionType));
 
 			if (!field.IsVoidVariant)
 			{
@@ -404,7 +404,7 @@ internal sealed class AggregateEmitter(
 	{
 		if (TypeIsZeroInitSafe(type))
 		{
-			memory.ZeroMemory(destPtr, memory.GetStoreSize(codegen.Types.Lower(type)));
+			memory.ZeroMemory(destPtr, codegen.AggregateLayout.GetByteSize(type));
 			return;
 		}
 
@@ -452,7 +452,7 @@ internal sealed class AggregateEmitter(
 
 					// Tagged Option-like union: seed the active None tag. Clear the inactive payload bytes
 					// so no stale storage is observed across a later None -> Some transition.
-					memory.ZeroMemory(destPtr, memory.GetStoreSize(unionLayout));
+					memory.ZeroMemory(destPtr, codegen.AggregateLayout.GetByteSize(unionEl));
 					var tagPtr = codegen.GetUnionTagPointer(unionLayout, destPtr, "zero_tag");
 					var noneTag = LLVMValueRef.CreateConstInt(
 						LLVMTypeRef.Int8,
@@ -461,7 +461,7 @@ internal sealed class AggregateEmitter(
 					return;
 				}
 			default:
-				memory.ZeroMemory(destPtr, memory.GetStoreSize(codegen.Types.Lower(type)));
+				memory.ZeroMemory(destPtr, codegen.AggregateLayout.GetByteSize(type));
 				return;
 		}
 	}

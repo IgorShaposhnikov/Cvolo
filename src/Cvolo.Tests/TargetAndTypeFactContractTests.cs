@@ -2,6 +2,7 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Tests;
 
@@ -24,6 +25,45 @@ public sealed class TargetAndTypeFactContractTests
 		var target64 = TargetContext.Create("x86_64-pc-windows-msvc", 8);
 		Assert.Equal(64, target64.GetIntegerBitWidth(TypeSymbol.NInt));
 		Assert.Equal(64, target64.GetIntegerBitWidth(TypeSymbol.NUInt));
+	}
+
+	/// <summary>
+	/// Native integer and enum storage facts follow the selected 32-bit or 64-bit target,
+	/// including natural padding in sequential aggregate plans.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-windows-msvc", 4)]
+	[InlineData("x86_64-pc-windows-msvc", 8)]
+	public void TargetWidthsDriveNativeIntegerEnumAndAggregateStorage(string triple, int pointerBytes)
+	{
+		var target = TargetContext.Create(triple, pointerBytes);
+		var service = new TypeLayoutService(target);
+		var expectedPointerLayout = new TypeLayout(pointerBytes, pointerBytes);
+		var status = new EnumTypeSymbol("Status", [new("Ready", 0), new("Running", 1)], TypeSymbol.NInt);
+		var small = new EnumTypeSymbol("Small", [new("Off", 0), new("On", 1)], TypeSymbol.Int);
+		var padded = new StructTypeSymbol("Padded",
+		[
+			new StructFieldSymbol("Kind", TypeSymbol.Byte),
+			new StructFieldSymbol("Pointer", TypeSymbol.NInt),
+			new StructFieldSymbol("Tail", TypeSymbol.Byte)
+		])
+		{
+			IsSequentialLayout = true
+		};
+
+		Assert.Equal(pointerBytes * 8, target.GetIntegerBitWidth(TypeSymbol.NInt));
+		Assert.Equal(pointerBytes * 8, target.GetIntegerBitWidth(TypeSymbol.NUInt));
+		Assert.Equal(expectedPointerLayout, service.GetLayout(TypeSymbol.NInt));
+		Assert.Equal(expectedPointerLayout, service.GetLayout(TypeSymbol.NUInt));
+		Assert.Equal(expectedPointerLayout, service.GetLayout(status));
+		Assert.Equal(new TypeLayout(4, 4), service.GetLayout(small));
+
+		var plan = service.GetStructPlan(padded);
+		Assert.Equal(pointerBytes == 4 ? 12L : 24L, plan.Size);
+		Assert.Equal(pointerBytes, plan.Alignment);
+		Assert.Equal(0L, plan.Offset("Kind"));
+		Assert.Equal((long)pointerBytes, plan.Offset("Pointer"));
+		Assert.Equal((long)pointerBytes * 2, plan.Offset("Tail"));
 	}
 
 	[Fact]

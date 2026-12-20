@@ -25,6 +25,7 @@ int Sweep()
 
 int main()
 {
+    Console.WriteLine($"Layout: {sizeof<ReorderedPoint>()}/{alignof<ReorderedPoint>()}/{offsetof<ReorderedPoint>(X)}/{offsetof<ReorderedPoint>(Kind)}/{offsetof<ReorderedPoint>(Flags)}");
     Console.WriteLine($"Answer: {Sweep()}");
     return 0;
 }

@@ -1,12 +1,11 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
-using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Ownership;
-using Cvolo.Core.AST.Declarations;
-using Cvolo.Core.AST.Statements;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using LLVMSharp.Interop;
@@ -172,6 +171,12 @@ internal sealed class CodegenContext
 	/// whenever available. The transitional source adapter still has
 	/// unrepresented demand, for which the original service is used.
 	/// </summary>
+	/// <remarks>
+	/// The <c>BindingContext.AbiPlans</c> fallback is owned by transitional source-adapter
+	/// emission through <c>CodeGenerator.EmitCore</c> and the isolated syntax test adapter. It
+	/// retires at the 11.8 verified-module final cutover. Verified emission never invokes it and
+	/// reports a missing prepared signature instead.
+	/// </remarks>
 	internal bool TryGetAbi(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind,
 		string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
 	{

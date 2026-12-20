@@ -372,6 +372,54 @@ public sealed class TypeIdentityTests
 	}
 
 	/// <summary>
+	/// A valid empty object retains its zero-byte copy classification, while inline
+	/// recursion has no concrete storage and cannot be mistaken for zero size.
+	/// </summary>
+	[Fact]
+	public void CopyClassificationDistinguishesEmptyStorageFromInvalidLayout()
+	{
+		var analyzer = new ClassificationAnalyzer(new BindingContext());
+		var empty = new StructTypeSymbol("Empty", []);
+		var recursive = new StructTypeSymbol("Recursive", []);
+		recursive.PopulateFields([new StructFieldSymbol("Self", recursive)]);
+
+		Assert.Equal(CopyKind.TrivialCopy, analyzer.Classify(empty, out var emptySize));
+		Assert.Equal(0L, emptySize);
+		Assert.Equal(CopyKind.Unavailable, analyzer.Classify(recursive, out var recursiveSize));
+		Assert.Null(recursiveSize);
+	}
+
+	/// <summary>
+	/// D01 classifies against the selected target's pointer padding, so the same
+	/// sequential aggregate can cross the trivial-copy threshold between 32-bit and 64-bit targets.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4, 12, CopyKind.TrivialCopy)]
+	[InlineData("x86_64-pc-linux-gnu", 8, 24, CopyKind.LargeCopy)]
+	public void CopyClassificationUsesTargetDependentPhysicalSize(
+		string triple,
+		int pointerBytes,
+		int expectedSize,
+		CopyKind expected)
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
+		var type = new StructTypeSymbol("TargetPadded",
+		[
+			new StructFieldSymbol("Kind", TypeSymbol.Byte),
+			new StructFieldSymbol("Pointer", TypeSymbol.NInt),
+			new StructFieldSymbol("Tail", TypeSymbol.Byte)
+		])
+		{
+			IsSequentialLayout = true
+		};
+		var analyzer = new ClassificationAnalyzer(context);
+
+		Assert.Equal(expected, analyzer.Classify(type, out var physicalSize));
+		Assert.Equal((long)expectedSize, physicalSize);
+	}
+
+	/// <summary>
 	/// Resource ownership takes precedence over the D01 size threshold,
 	/// and an incomplete copyable declaration has no certified copy size.
 	/// </summary>

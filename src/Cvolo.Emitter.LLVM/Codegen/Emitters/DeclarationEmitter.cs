@@ -1,12 +1,11 @@
-using Cvolo.Analysis.Layout;
-using Cvolo.Analysis.ABI;
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
-using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using LLVMSharp.Interop;
 
@@ -195,20 +194,119 @@ internal sealed class DeclarationEmitter(
 
 			foreach (var unionType in unions)
 			{
-
 				var plan = codegen.AggregateLayout.RequireUnionPlan(unionType);
 				var llvmType = codegen.Types.Lower(unionType);
+				VerifyUnionRepresentation(targetData, unionType, llvmType, plan);
 				VerifySizeAndAlignment(targetData, unionType.Name, llvmType, plan.Size, plan.Alignment);
-				if (plan.TagOffset is { } tagOffset && targetData.OffsetOfElement(llvmType, 1) != checked((ulong)tagOffset))
-				{
-					throw new InvalidOperationException($"LLVM layout disagrees with discriminator offset of '{unionType.Name}': expected {tagOffset}.");
-				}
 			}
 		}
 		finally
 		{
 			LLVMSharp.Interop.LLVM.DisposeTargetData(targetData);
 		}
+	}
+
+	/// <summary>
+	/// Verifies that a union's lowered LLVM type matches its physical representation, payload
+	/// extent, discriminator placement, alignment carrier, and full layout receipt.
+	/// </summary>
+	private void VerifyUnionRepresentation(LLVMTargetDataRef targetData, UnionTypeSymbol unionType, LLVMTypeRef llvmType, UnionLayoutPlan plan)
+	{
+		var name = unionType.Name;
+		var expectedRepresentation = unionType.IsUnsafe
+			? UnionRepresentation.Raw
+			: unionType.IsNpoEligible
+				? UnionRepresentation.NullPointer
+				: UnionRepresentation.Tagged;
+
+		if (plan.Representation != expectedRepresentation)
+			throw new InvalidOperationException($"LLVM union '{name}' representation {plan.Representation} disagrees with its declared {expectedRepresentation} storage.");
+
+		if ((plan.AlignmentCarrier is null) != (plan.AlignmentCarrierIndex is null))
+			throw new InvalidOperationException($"LLVM union representation of '{name}' disagrees with its alignment-carrier receipt.");
+
+		if (plan.Fields.Any(field => field.Size < 0 || field.Size > plan.PayloadExtent || field.Alignment <= 0))
+			throw new InvalidOperationException($"LLVM union representation of '{name}' has field facts outside the payload extent {plan.PayloadExtent}.");
+
+		if (plan.AlignmentCarrierIndex is { } carrierIndex && !plan.Fields.Any(field => field.DeclarationIndex == carrierIndex))
+			throw new InvalidOperationException($"LLVM union representation of '{name}' names a carrier outside its field facts.");
+
+		if (plan.Representation == UnionRepresentation.NullPointer)
+		{
+			if (llvmType.Kind != LLVMTypeKind.LLVMPointerTypeKind)
+				throw new InvalidOperationException($"LLVM union '{name}' does not use the selected null-pointer representation.");
+
+			if (plan.TagOffset is not null || plan.AlignmentCarrier is not null || plan.PayloadExtent != plan.Size)
+				throw new InvalidOperationException($"LLVM null-pointer union '{name}' carries incompatible payload, tag, or carrier facts.");
+
+			return;
+		}
+
+		if (llvmType.Kind != LLVMTypeKind.LLVMStructTypeKind)
+			throw new InvalidOperationException($"LLVM union '{name}' does not use the selected {plan.Representation} struct representation.");
+
+		var expectedFieldCount = plan.AlignmentCarrier is null
+			? plan.Representation == UnionRepresentation.Raw ? 1u : 2u
+			: plan.Representation == UnionRepresentation.Raw ? 2u : 3u;
+		if (llvmType.StructElementTypesCount != expectedFieldCount)
+			throw new InvalidOperationException($"LLVM union '{name}' has {llvmType.StructElementTypesCount} storage fields, expected {expectedFieldCount} for {plan.Representation}.");
+
+		if (plan.PayloadExtent > plan.Size)
+			throw new InvalidOperationException($"LLVM union '{name}' has a payload extent larger than its object size.");
+
+		if (plan.Representation == UnionRepresentation.Tagged)
+		{
+			if (plan.TagOffset is not { } declaredTagOffset || declaredTagOffset != plan.PayloadExtent
+				|| plan.Size < checked(plan.PayloadExtent + 1))
+				throw new InvalidOperationException($"LLVM tagged union '{name}' has an invalid discriminator receipt.");
+		}
+		else if (plan.TagOffset is not null)
+		{
+			throw new InvalidOperationException($"LLVM raw union '{name}' unexpectedly carries a discriminator offset.");
+		}
+
+		var payloadExtent = plan.Representation == UnionRepresentation.Raw ? plan.Size : plan.PayloadExtent;
+		VerifyByteArrayField(llvmType.StructGetTypeAtIndex(0), payloadExtent, name, "payload");
+
+		if (plan.Representation == UnionRepresentation.Raw)
+		{
+			if (plan.AlignmentCarrier is { } rawCarrier)
+				VerifyAlignmentCarrierField(llvmType.StructGetTypeAtIndex(1), codegen.Types.Lower(rawCarrier), name);
+
+			return;
+		}
+
+		var tagField = llvmType.StructGetTypeAtIndex(1);
+		if (tagField.Kind != LLVMTypeKind.LLVMIntegerTypeKind || tagField.IntWidth != 8u)
+			throw new InvalidOperationException($"LLVM tagged union '{name}' does not use an i8 discriminator field.");
+
+		var tagOffset = plan.TagOffset ?? throw new InvalidOperationException($"LLVM tagged union '{name}' has no discriminator receipt.");
+		var actualTagOffset = targetData.OffsetOfElement(llvmType, 1);
+		if (actualTagOffset != checked((ulong)tagOffset))
+			throw new InvalidOperationException($"LLVM layout disagrees with discriminator offset of '{name}': expected {tagOffset}, actual {actualTagOffset}.");
+
+		if (plan.AlignmentCarrier is { } taggedCarrier)
+			VerifyAlignmentCarrierField(llvmType.StructGetTypeAtIndex(2), codegen.Types.Lower(taggedCarrier), name);
+	}
+
+	/// <summary>
+	/// Verifies that a union payload field is the exact byte-array extent selected by its plan.
+	/// </summary>
+	private static void VerifyByteArrayField(LLVMTypeRef fieldType, long expectedLength, string unionName, string role)
+	{
+		var expected = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, checked((uint)expectedLength));
+		if (fieldType.Handle != expected.Handle)
+			throw new InvalidOperationException($"LLVM union '{unionName}' {role} storage does not match its planned byte extent {expectedLength}.");
+	}
+
+	/// <summary>
+	/// Verifies that a zero-length carrier field lowers from the exact selected carrier type.
+	/// </summary>
+	private static void VerifyAlignmentCarrierField(LLVMTypeRef fieldType, LLVMTypeRef expectedCarrierType, string unionName)
+	{
+		var expected = LLVMTypeRef.CreateArray(expectedCarrierType, 0);
+		if (fieldType.Handle != expected.Handle)
+			throw new InvalidOperationException($"LLVM union '{unionName}' alignment carrier does not match its selected carrier type.");
 	}
 
 	/// <summary>

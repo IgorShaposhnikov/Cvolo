@@ -50,6 +50,13 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 	/// The verified route uses the selected representation, not a new
 	/// eligibility decision over the mutable union declaration.
 	/// </summary>
+	/// <remarks>
+	/// When no verified physical publication is attached, the legacy source predicate
+	/// <c>UnionTypeSymbol.IsNpoEligible</c> remains the transitional source-adapter decision. That
+	/// fallback is owned by source-adapter emission and the isolated syntax test adapter, and
+	/// retires at the 11.8 verified-module final cutover; verified emission throws on a missing
+	/// union representation receipt instead of falling back.
+	/// </remarks>
 	private bool IsNullPointerUnion(UnionTypeSymbol union)
 	{
 		if (verifiedPhysical?.Invoke() is not { } physical)

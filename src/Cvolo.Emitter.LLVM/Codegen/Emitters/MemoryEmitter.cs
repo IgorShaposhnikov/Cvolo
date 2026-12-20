@@ -20,42 +20,76 @@ internal sealed class MemoryEmitter(CodegenContext codegen)
 	private LLVMBuilderRef Builder => codegen.Builder;
 
 	/// <summary>
-	/// Allocates unmanaged storage large enough for one value of the supplied LLVM type using the
-	/// existing runtime <c>malloc</c> declaration.
+	/// Allocates unmanaged storage large enough for one value using the authoritative planned
+	/// object size.
 	/// </summary>
-	/// <param name="type">LLVM type whose concrete store size determines the allocation size.</param>
+	/// <param name="byteCount">Planned object size in bytes, including target padding.</param>
 	/// <param name="name">IR name assigned to the emitted allocation call.</param>
 	/// <returns>The raw pointer returned by <c>malloc</c>.</returns>
-	public LLVMValueRef AllocateHeap(LLVMTypeRef type, string name = "heap_alloc")
+	public LLVMValueRef AllocateHeap(long byteCount, string name = "heap_alloc")
 	{
-		var byteCount = LLVMValueRef.CreateConstInt(
+		var allocationSize = LLVMValueRef.CreateConstInt(
 			LLVMTypeRef.Int64,
-			(ulong)Math.Max(1, GetStoreSize(type)));
+			(ulong)Math.Max(1, byteCount));
 
 		var mallocFunc = codegen.Globals["malloc"];
 		var mallocType = codegen.FunctionTypes["malloc"];
-		return Builder.BuildCall2(mallocType, mallocFunc, new LLVMValueRef[] { byteCount }, name);
+		return Builder.BuildCall2(mallocType, mallocFunc, new LLVMValueRef[] { allocationSize }, name);
 	}
 
 	/// <summary>
-	/// Allocates unmanaged storage for a runtime number of elements. The element size is resolved
-	/// from the module data layout as a plain integer constant so the total-size multiplication never
-	/// folds into an unsupported LLVM constant expression.
+	/// Allocates unmanaged storage for a runtime number of elements using the authoritative planned
+	/// element size. The element size is materialized as a plain integer constant so the
+	/// total-size multiplication never folds into an unsupported LLVM constant expression.
 	/// </summary>
-	/// <param name="elementType">LLVM element type stored in the allocation.</param>
+	/// <param name="elementByteSize">Planned element size in bytes, including target padding.</param>
 	/// <param name="elementCount">Runtime element count produced by expression emission.</param>
 	/// <param name="name">IR name assigned to the emitted allocation call.</param>
 	/// <returns>The raw pointer returned by <c>malloc</c>.</returns>
-	public LLVMValueRef AllocateHeapArray(LLVMTypeRef elementType, LLVMValueRef elementCount, string name = "heap_arr_alloc")
+	public LLVMValueRef AllocateHeapArray(long elementByteSize, LLVMValueRef elementCount, string name = "heap_arr_alloc")
 	{
 		var count64 = Builder.BuildZExt(elementCount, LLVMTypeRef.Int64, "count_64");
 
-		var elementSize64 = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)GetStoreSize(elementType));
+		var elementSize64 = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)elementByteSize);
 		var totalSize = Builder.BuildMul(count64, elementSize64, "total_alloc_size");
 
 		var mallocFunc = codegen.Globals["malloc"];
 		var mallocType = codegen.FunctionTypes["malloc"];
 		return Builder.BuildCall2(mallocType, mallocFunc, new LLVMValueRef[] { totalSize }, name);
+	}
+
+	/// <summary>
+	/// Allocates storage for a compiler-generated node that has no semantic source type.
+	/// </summary>
+	/// <remarks>
+	/// The defer-registration node built by the legacy source adapter is synthesized from capture
+	/// types and cleanup masks rather than a Cvolo declaration, so it has no authoritative layout
+	/// plan yet. This transitional query reads the module data layout and disposes the borrowed
+	/// target data. It is owned by the source-adapter defer lowering and retires at the 11.8
+	/// verified-module cutover, when the node receives a prepared layout receipt or is sized from
+	/// planned capture facts.
+	/// </remarks>
+	/// <param name="nodeType">Synthetic LLVM type of the compiler-generated node.</param>
+	/// <param name="name">IR name assigned to the emitted allocation call.</param>
+	/// <returns>The raw pointer returned by <c>malloc</c>.</returns>
+	public unsafe LLVMValueRef AllocateSyntheticHeap(LLVMTypeRef nodeType, string name = "synthetic_heap")
+	{
+		var targetData = LLVMTargetDataRef.FromStringRepresentation(codegen.Module.DataLayout);
+		long byteCount;
+		try
+		{
+			byteCount = (long)targetData.StoreSizeOfType(nodeType);
+		}
+		finally
+		{
+			LLVMSharp.Interop.LLVM.DisposeTargetData(targetData);
+		}
+
+		var allocationSize = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)Math.Max(1, byteCount));
+
+		var mallocFunc = codegen.Globals["malloc"];
+		var mallocType = codegen.FunctionTypes["malloc"];
+		return Builder.BuildCall2(mallocType, mallocFunc, new LLVMValueRef[] { allocationSize }, name);
 	}
 
 	/// <summary>
@@ -125,17 +159,5 @@ internal sealed class MemoryEmitter(CodegenContext codegen)
 			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
 			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)byteCount)
 		}, "");
-	}
-
-	/// <summary>
-	/// Returns the target-data store size of an LLVM type, including alignment padding encoded in
-	/// the module data layout.
-	/// </summary>
-	/// <param name="type">LLVM type whose concrete storage size is required.</param>
-	/// <returns>The store size in bytes for the active module data layout.</returns>
-	public long GetStoreSize(LLVMTypeRef type)
-	{
-		var targetData = LLVMTargetDataRef.FromStringRepresentation(codegen.Module.DataLayout);
-		return (long)targetData.StoreSizeOfType(type);
 	}
 }

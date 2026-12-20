@@ -20,6 +20,7 @@ public sealed class TargetSpecificLayoutIntegrationTests : IDisposable
 		Nested: 0/1250
 		Word: 16/8
 		Generic: 8/116
+		Padded: 24/16/24
 		""";
 
 	private readonly string _root = Path.Combine(Path.GetTempPath(), "cvolo-target-layout-" + Guid.NewGuid().ToString("N"));
@@ -103,10 +104,19 @@ public sealed class TargetSpecificLayoutIntegrationTests : IDisposable
 		    public T Value;
 		}
 
+		[SequentialLayout]
+		public struct PaddedCopy
+		{
+		    public byte Kind;
+		    public long Value;
+		    public int Count;
+		}
+
 		public int Sum(Data value) { return value.Kind + value.Value + value.Flags; }
 		public int SumSequenced(Sequenced value) { return value.Kind + value.Value + value.Flags; }
 		public int ReadContainer(Container value) { return value.Tag + value.Item.Value + value.Tail; }
 		public int ReadBox(Box<int> value) { return value.Marker + value.Value; }
+		public int ReadPaddedCopy(PaddedCopy value) { return value.Count; }
 		""");
 
 		var packagePath = Path.Combine(_root, "LayoutAbi.1.0.0.cvlib");
@@ -162,6 +172,13 @@ public sealed class TargetSpecificLayoutIntegrationTests : IDisposable
 			Assert.Equal(12, hostContainer.Size);
 			Assert.Equal(0, FieldOffset(hostContainer, "Item"));
 
+			var hostPaddedCopy = Assert.Single(hostLayout.StructLayouts, layout => layout.Name == "LayoutAbi.PaddedCopy");
+			Assert.Equal("Sequential", hostPaddedCopy.Policy);
+			Assert.Equal(24, hostPaddedCopy.Size);
+			Assert.Equal(0, FieldOffset(hostPaddedCopy, "Kind"));
+			Assert.Equal(8, FieldOffset(hostPaddedCopy, "Value"));
+			Assert.Equal(16, FieldOffset(hostPaddedCopy, "Count"));
+
 			// Generic templates have no single concrete plan; their closed specializations are
 			// computed by the consumer from the same service that consumes imported struct plans.
 			Assert.DoesNotContain(hostLayout.StructLayouts, layout => layout.Name == "LayoutAbi.Box`1");
@@ -196,12 +213,14 @@ public sealed class TargetSpecificLayoutIntegrationTests : IDisposable
 		    val Sequenced sequenced = Sequenced { Kind: (byte)5, Value: 4321, Flags: (byte)11 };
 		    val Container container = Container { Tag: (byte)3, Item: data, Tail: (byte)13 };
 		    val Box<int> box = Box<int> { Marker: (byte)17, Value: 99 };
+		    val PaddedCopy padded = PaddedCopy { Kind: (byte)2, Value: (long)123456789, Count: 24 };
 
 		    Console.WriteLine($"Data: {sizeof<Data>()}/{offsetof<Data>(Kind)}/{offsetof<Data>(Value)}/{Sum(data)}");
 		    Console.WriteLine($"Sequenced: {sizeof<Sequenced>()}/{offsetof<Sequenced>(Kind)}/{SumSequenced(sequenced)}");
 		    Console.WriteLine($"Nested: {offsetof<Container>(Item)}/{ReadContainer(container)}");
 		    Console.WriteLine($"Word: {sizeof<Word>()}/{offsetof<Word>(Pointer)}");
 		    Console.WriteLine($"Generic: {sizeof<Box<int>>()}/{ReadBox(box)}");
+		    Console.WriteLine($"Padded: {sizeof<PaddedCopy>()}/{offsetof<PaddedCopy>(Count)}/{ReadPaddedCopy(padded)}");
 		    return 0;
 		}
 		""");
@@ -224,6 +243,8 @@ public sealed class TargetSpecificLayoutIntegrationTests : IDisposable
 			var (exitCode, buildOutput) = CompileWithCapturedOutput(driver, projectPath, optLevel);
 			Assert.True(exitCode == 0, buildOutput);
 			Assert.True(File.Exists(executable), $"Expected compiler output '{executable}'.");
+			Assert.Single(System.Text.RegularExpressions.Regex.Matches(buildOutput, "CVL1003"));
+			Assert.Contains("is 24 bytes", buildOutput);
 
 			var (runCode, stdout, stderr) = RunExecutable(executable);
 			Assert.Equal(0, runCode);
