@@ -195,6 +195,28 @@ public sealed class MirVerifierTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// Previously unrepresented reusable HIR families lower to structurally
+	/// verified graphs with their selected operations intact.
+	/// </summary>
+	[Theory]
+	[InlineData("Collections/ArrayReplication.cvl", "main")]
+	[InlineData("Optionals/OptionalRefNpo.cvl", "main")]
+	[InlineData("Optionals/OptionalIsPattern.cvl", "main")]
+	[InlineData("NPO/NpoIsPattern.cvl", "main")]
+	[InlineData("Finally/BoundResultCleanupOnExit.cvl", "Compute")]
+	public void ExpandedHirFamiliesLowerToVerifiedGraph(string file, string name)
+	{
+		var (_, context) = AnalyzeProject(file, prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var result = MirLowerer.Lower(input);
+		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
+		var lowered = Assert.IsType<MirLoweredBody>(result);
+		Assert.True(MirStructuralVerifier.IsValid(lowered.Body));
+	}
+
 	private (HirBody Hir, MirBody Mir) LowerChoose()
 	{
 		var (_, context) = AnalyzeProject(File);

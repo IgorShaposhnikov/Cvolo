@@ -4050,8 +4050,12 @@ internal sealed class ExpressionValidator(
 		// Delegate validation can supply an exact already typed value without
 		// rechecking the expression or changing contextual conversion rules.
 		var selectedType = delegateValueType ?? initType;
+		var exactReferenceQualification = field.Type is PointerTypeSymbol { IsMutable: false } immutableReference
+			&& selectedType is PointerTypeSymbol { IsMutable: true } mutableReference
+			&& immutableReference.ReferencedType.Equals(mutableReference.ReferencedType);
 		if (!unionType.Identity.IsDependent
-			&& context.Diagnostics.Diagnostics.Count == diagnosticCount && selectedType is not null && field.Type.Equals(selectedType))
+			&& context.Diagnostics.Diagnostics.Count == diagnosticCount && selectedType is not null
+			&& (field.Type.Equals(selectedType) || exactReferenceQualification))
 		{
 			var ordinal = Array.IndexOf(unionType.Fields.ToArray(), field);
 			if (ordinal >= 0)

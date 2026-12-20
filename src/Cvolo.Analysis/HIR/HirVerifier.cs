@@ -1736,7 +1736,9 @@ internal static class HirVerifier
 					&& (callable.NativeAbi is null || callable.NativeAbi.MatchesNativeSourceSignature(callable.ReturnType, callable.Parameters)),
 				HirFormatterShape => type.IsNominalDeclaration && ReferenceEquals(type.Universe, body.Signature.Callable.Universe),
 				HirReferenceShape reference => type.MatchesReference(reference.Referent, reference.IsMutable)
-					&& body.StorageShapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
+					&& body.StorageShapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape
+					&& (IsScalar(reference.Referent) || reference.Referent.Equals(TypeSymbol.String.Identity)
+						|| body.StorageShapes.ContainsKey(reference.Referent)),
 				_ => false
 			};
 

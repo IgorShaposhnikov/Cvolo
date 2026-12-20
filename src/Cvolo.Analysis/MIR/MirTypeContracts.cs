@@ -1,6 +1,6 @@
 using Cvolo.Analysis.HIR;
-using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 
@@ -64,7 +64,9 @@ internal static class MirTypeContracts
 					&& union.Fields.All(field => Visit(field.Type) && IsNativeObject(field.Type, shapes)),
 				HirSliceShape slice => candidate.MatchesSlice(slice.Element) && ScalarPrimitiveFacts.IsScalar(slice.Element),
 				HirReferenceShape reference => candidate.MatchesReference(reference.Referent, reference.IsMutable)
-					&& shapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
+					&& shapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape
+					&& (ScalarPrimitiveFacts.IsScalar(reference.Referent) || reference.Referent.Equals(TypeSymbol.String.Identity)
+						|| shapes.ContainsKey(reference.Referent)),
 				HirOptionShape option => candidate.MatchesSingleTypeArgument(option.Payload)
 					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal
 					&& option.IsNpo == (shapes.GetValueOrDefault(option.Payload) is HirReferenceShape) && Visit(option.Payload),

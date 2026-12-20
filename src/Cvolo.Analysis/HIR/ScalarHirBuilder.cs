@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
-using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -458,7 +458,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return existing is HirReferenceShape;
 
 		if (type is not PointerTypeSymbol reference
-			|| !(IsScalar(reference.ReferencedType) || reference.ReferencedType.Equals(TypeSymbol.String)
+			|| !(reference.ReferencedType is StructTypeSymbol && _activeShapes.Contains(reference.ReferencedType.Identity)
+				|| IsScalar(reference.ReferencedType) || reference.ReferencedType.Equals(TypeSymbol.String)
 				|| CaptureEnum(reference.ReferencedType) || CaptureFixedArray(reference.ReferencedType)
 				|| CaptureOption(reference.ReferencedType) || CaptureResult(reference.ReferencedType)
 				|| CaptureTaggedUnion(reference.ReferencedType) || CaptureOptionPayload(reference.ReferencedType)
@@ -924,7 +925,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return CaptureFixedArray(type);
 
 		if (type is UnionTypeSymbol union)
-			return !union.IsNpoEligible && (CaptureOption(type) || CaptureResult(type) || CaptureTaggedUnion(type));
+			return union.IsNpoEligible ? union.IsCanonicalOption && CaptureOption(type)
+				: CaptureOption(type) || CaptureResult(type) || CaptureTaggedUnion(type);
 
 		return CaptureNonOwningStruct(type, nativeFields: false);
 	}
@@ -1645,12 +1647,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 							=> BindTargetTypedCallable(initializer, symbol.Type.Identity),
 						ArrayInitializationExpressionSyntax array when _shapes.GetValueOrDefault(symbol.Type.Identity) is HirArrayShape shape
 							=> BindArrayInitializer(array, shape),
+						ArrayReplicationExpressionSyntax replication when _shapes.GetValueOrDefault(symbol.Type.Identity) is HirArrayShape arrayShape
+							=> BindArrayReplication(replication, symbol.Type.Identity, arrayShape.Element, arrayShape.Extent),
 						{ } initializer => BindValue(initializer),
 						_ => null
 					};
 					if (value is not null)
 						value = ApplyBoundaryConversion(declaration, value);
-
 					if (declaration.Initializer is not null && (value is null || !value.Type.Equals(symbol.Type.Identity)))
 						return null;
 
@@ -2426,8 +2429,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			var clause = syntax.CatchClauses[index];
 			var pattern = plan.Catches[index];
-			if (pattern.Origin != Origin(clause) || pattern.Binding != clause.BindingName
-				|| pattern.Error is { } error && !plan.ErrorAlternatives.Contains(error))
+			if (pattern.Origin != Origin(clause) || pattern.Binding != clause.BindingName)
 				return null;
 
 			if (reachableErrors.IsEmpty || pattern.Error is { } selectedError && !reachableErrors.Contains(selectedError))
@@ -3593,7 +3595,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirBorrow? BindBorrow(BorrowExpressionSyntax borrow, TypeIdentity type)
 	{
 		if (_shapes.GetValueOrDefault(type) is not HirReferenceShape shape
-			|| shape.IsMutable != borrow.IsMutable || BindPlace(borrow.Expression) is not { } place)
+			|| shape.IsMutable && !borrow.IsMutable || BindPlace(borrow.Expression) is not { } place)
 			return null;
 
 		// Reborrowing a checked reference binding selects its referent,
@@ -3804,7 +3806,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		var value = expression is ArrayInitializationExpressionSyntax array
 			&& _shapes.GetValueOrDefault(type) is HirArrayShape shape
-			? BindArrayInitializer(array, shape) : BindValue(expression);
+			? BindArrayInitializer(array, shape)
+			: expression is ArrayReplicationExpressionSyntax replication
+				&& _shapes.GetValueOrDefault(type) is HirArrayShape replicated
+				? BindArrayReplication(replication, type, replicated.Element, replicated.Extent)
+				: BindValue(expression);
 		if (value is not null)
 			value = ApplyBoundaryConversion(expression, value);
 
@@ -3859,6 +3865,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			default:
 				return null;
 		}
+	}
+
+	private HirArrayReplication? BindArrayReplication(ArrayReplicationExpressionSyntax replication, TypeIdentity type,
+		TypeIdentity element, int extent)
+	{
+		if (_shapes.GetValueOrDefault(type) is not HirArrayShape shape || shape.Extent != extent
+			|| !shape.Element.Equals(element) || BindValue(replication.Value) is not { } repeated
+			|| !repeated.Type.Equals(element))
+			return null;
+
+		return Add(new HirArrayReplication(NextId(), Origin(replication), type, repeated.Id, extent));
 	}
 
 	/// <summary>
