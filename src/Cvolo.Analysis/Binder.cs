@@ -15,6 +15,7 @@ public sealed class Binder
 {
 	private readonly BindingContext _context;
 	private bool _importsValidated;
+	private bool _deferBoundaryPublication;
 	private CompilationUnitSyntax[]? _loweredUnits;
 	private CompilationUnitSyntax[]? _sourceUnits;
 	private CompilationUnitSyntax[]? _boundUnits;
@@ -157,6 +158,7 @@ public sealed class Binder
 		var delegates = _context.PrepareDelegateDemand(inventory, inspection);
 		var dependencies = _context.InspectExecutableDependencies(functions, signatures, inventory, globals, inspection);
 		var coverage = PreparedModuleCoverage.Inspect(dependencies, functions, signatures, inventory, globals, inspection, _context.Target);
+		BodyGraphBoundary.PublishExecutableBodies(_context, inspection, inventory);
 		return new PreparedExecutableCompilation(units, _context, plans, inventory, globals, definedGlobalNames, functions, signatures, delegates, dependencies, coverage);
 	}
 
@@ -181,10 +183,20 @@ public sealed class Binder
 	/// </summary>
 	public void BindAndValidateImports(IReadOnlyList<CompilationUnitSyntax> units, ICompilerObserver? observer = null, string? parentOperationId = null)
 	{
-		Bind(units, observer ?? NoopCompilerObserver.Instance, parentOperationId);
+		_deferBoundaryPublication = true;
+		try
+		{
+			Bind(units, observer ?? NoopCompilerObserver.Instance, parentOperationId);
+		}
+		finally
+		{
+			_deferBoundaryPublication = false;
+		}
+
 		_context.ValidateImportedAbiContracts();
 		_importsValidated = !_context.Diagnostics.HasErrors;
 		_boundUnits = _importsValidated ? units.ToArray() : null;
+		BodyGraphBoundary.PublishBoundBodies(_context);
 	}
 
 	/// <summary>
@@ -272,5 +284,10 @@ public sealed class Binder
 			_context.FinalizeGeneratedHir();
 			NoAliasAnalyzer.CompleteMir(_context);
 		});
+
+		if (!_deferBoundaryPublication)
+		{
+			BodyGraphBoundary.PublishBoundBodies(_context);
+		}
 	}
 }

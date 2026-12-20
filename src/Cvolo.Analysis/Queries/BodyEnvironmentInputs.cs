@@ -18,6 +18,12 @@ internal static class BodyEnvironmentInputs
 		string? ArtifactFingerprint, string Source, string? Api, string Contracts, object? UnverifiedRevision);
 
 	internal static readonly QueryInput<int> PackageCount = new("compilation.body-package-count");
+	internal static readonly QueryInput<string> TargetRevision = new("compilation.body-target-revision");
+	internal static readonly QueryInput<string> PolicyRevision = new("compilation.body-policy-revision");
+	internal static readonly QueryInput<string> PackageRevision = new("compilation.body-package-revision");
+	internal static readonly QueryInput<string> GraphRevision = new("compilation.body-graph-revision");
+	internal static readonly QueryInput<string> EffectRevision = new("compilation.body-effect-revision");
+	internal static readonly QueryInput<string> AbiRevision = new("compilation.body-abi-revision");
 	private static readonly QueryInput<string> TargetAndSdk = new("compilation.body-target-sdk");
 	private static readonly QueryInput<string> RegisteredContracts = new("compilation.body-registered-contracts");
 	private static readonly QueryInput<object?> UnverifiedProducer = new("compilation.body-unverified-producer");
@@ -37,8 +43,17 @@ internal static class BodyEnvironmentInputs
 		var target = context.Target;
 		var environment = JsonSerializer.Serialize(new
 		{
-			Target = new { target.Triple, target.Architecture, target.PointerBytes, target.PointerAlignment,
-				target.DataLayout, target.IsLittleEndian, target.IsLayoutSupported, target.NativeAggregateFamily },
+			Target = new
+			{
+				target.Triple,
+				target.Architecture,
+				target.PointerBytes,
+				target.PointerAlignment,
+				target.DataLayout,
+				target.IsLittleEndian,
+				target.IsLayoutSupported,
+				target.NativeAggregateFamily
+			},
 			Units = units.Where(unit => unit.Context.Origin != SourceOrigin.Project
 				|| context.ExternalPackageUnits.Contains(unit) || context.PackageTemplateUnits.Contains(unit) || context.IsDeferredImplementation(unit)
 				|| context.TryGetPackageProducer(unit, out _))
@@ -78,7 +93,8 @@ internal static class BodyEnvironmentInputs
 			context.SemanticQueries.SetBindingInput(CompilationSession.ModuleClosureKey, "{}");
 
 		context.SemanticQueries.SetBindingInput(TargetAndSdk, environment);
-		context.SemanticQueries.SetBindingInput(RegisteredContracts, context.CaptureRegisteredBodyEnvironment());
+		var registeredContracts = context.CaptureRegisteredBodyEnvironment();
+		context.SemanticQueries.SetBindingInput(RegisteredContracts, registeredContracts);
 		context.CapturedModuleClosure = CompilationSession.ReadModuleClosure(context.SemanticQueries);
 
 		if (!context.SemanticQueries.Inputs.TryRead(PackageCount, out var packages))
@@ -86,6 +102,8 @@ internal static class BodyEnvironmentInputs
 			context.SemanticQueries.SetBindingInput(PackageCount, 0);
 			packages = context.SemanticQueries.Inputs.Read(PackageCount);
 		}
+
+		PublishRevisions(context, environment, registeredContracts);
 
 		// Standalone clients may supply synthetic AST declarations with no
 		// exact serialized API. Their source and registered contracts alone
@@ -120,4 +138,165 @@ internal static class BodyEnvironmentInputs
 			_ = query.Read(Package(index));
 		}
 	}
+
+	/// <summary>
+	/// Reads the exact graph, effect, ABI, target, policy and package revision
+	/// stamps that later body-graph consumers depend on. The revision inputs are
+	/// published once per binding run from the same environment facts as the
+	/// ordinary body queries.
+	/// </summary>
+	internal static BodyGraphEnvironmentRevisions RequireRevisions(QueryContext query)
+	{
+		Require(query);
+		var target = query.Read(TargetRevision);
+		var policy = query.Read(PolicyRevision);
+		var packages = query.Read(PackageRevision);
+		var graph = query.Read(GraphRevision);
+		var effect = query.Read(EffectRevision);
+		var abi = query.Read(AbiRevision);
+		return new BodyGraphEnvironmentRevisions(target, policy, packages, graph, effect, abi);
+	}
+
+	/// <summary>
+	/// Returns the current revision inputs without mutating a query collector.
+	/// The producer uses these values when it publishes or remaps complete body
+	/// graph results inside the same snapshot.
+	/// </summary>
+	internal static BodyGraphEnvironmentRevisions ReadRevisions(QuerySnapshot snapshot)
+	{
+		return new BodyGraphEnvironmentRevisions(
+			ReadInput(snapshot, TargetRevision),
+			ReadInput(snapshot, PolicyRevision),
+			ReadInput(snapshot, PackageRevision),
+			ReadInput(snapshot, GraphRevision),
+			ReadInput(snapshot, EffectRevision),
+			ReadInput(snapshot, AbiRevision));
+	}
+
+	/// <summary>
+	/// Captures every environment input dependency needed by a prepared body
+	/// graph result. Package revision is derived from package metadata so body
+	/// edits do not invalidate unrelated bodies.
+	/// </summary>
+	internal static ImmutableArray<QueryDependency> CapturePreparedReads(QuerySnapshot snapshot)
+	{
+		var builder = ImmutableArray.CreateBuilder<QueryDependency>();
+
+		AddInputRead(snapshot, TargetAndSdk, builder);
+		AddInputRead(snapshot, RegisteredContracts, builder);
+		AddInputRead(snapshot, UnverifiedProducer, builder);
+		AddInputRead(snapshot, CompilationSession.TargetKey, builder);
+		AddInputRead(snapshot, CompilationSession.PolicyKey, builder);
+		AddInputRead(snapshot, CompilationSession.SourceKeysKey, builder);
+		AddInputRead(snapshot, CompilationSession.PackageKeysKey, builder);
+
+		if (snapshot.Inputs.TryRead(CompilationSession.PackageKeysKey, out var packageKeys) && packageKeys.Value is ImmutableArray<string> keys)
+		{
+			foreach (var packageKey in keys)
+			{
+				AddInputRead(snapshot, new QueryInput<CompilationPackageInput>(packageKey), builder);
+			}
+		}
+
+		AddInputRead(snapshot, PackageCount, builder);
+
+		if (snapshot.Inputs.TryRead(PackageCount, out var countEntry) && countEntry.Value is int count)
+		{
+			for (var index = 0; index < count; index++)
+			{
+				AddInputRead(snapshot, Package(index), builder);
+			}
+		}
+
+		AddInputRead(snapshot, TargetRevision, builder);
+		AddInputRead(snapshot, PolicyRevision, builder);
+		AddInputRead(snapshot, PackageRevision, builder);
+		AddInputRead(snapshot, GraphRevision, builder);
+		AddInputRead(snapshot, EffectRevision, builder);
+		AddInputRead(snapshot, AbiRevision, builder);
+		return builder.ToImmutable();
+	}
+
+	private static void PublishRevisions(BindingContext context, string environment, string registeredContracts)
+	{
+		var inputs = context.SemanticQueries.Inputs;
+		var targetRevision = CompilationInputDomain.ContentDigest(environment);
+		var policyRevision = CompilationInputDomain.ContentDigest(global::System.Text.Json.JsonSerializer.Serialize(new
+		{
+			context.StrictOption,
+			context.LegacyVisibility,
+			BasePaths = context.BaseSourcePaths.OrderBy(path => path, StringComparer.Ordinal).ToArray()
+		}));
+
+		var packages = new List<string>();
+		if (inputs.TryRead(CompilationSession.PackageKeysKey, out var keyEntry) && keyEntry.Value is ImmutableArray<string> packageKeys)
+		{
+			foreach (var packageKey in packageKeys)
+			{
+				if (inputs.TryRead(packageKey, out var packageEntry) && packageEntry.Value is CompilationPackageInput package)
+				{
+					packages.Add(JsonSerializer.Serialize(new
+					{
+						package.Kind,
+						package.PackageId,
+						package.Version,
+						package.ArtifactFingerprint,
+						package.Contracts,
+						package.IsTemplate,
+						package.Api,
+						package.TemplateClosure,
+						package.ImplementationRevision
+					}));
+				}
+				else
+				{
+					packages.Add(packageKey);
+				}
+			}
+		}
+
+		packages.Sort(StringComparer.Ordinal);
+		var packageRevision = CompilationInputDomain.ContentDigest(JsonSerializer.Serialize(packages));
+		var graphRevision = CompilationInputDomain.ContentDigest(
+			$"body-graph-v1\n{targetRevision}\n{policyRevision}\n{packageRevision}\n{registeredContracts}");
+		var effectRevision = CompilationInputDomain.ContentDigest($"body-effect-v1\n{graphRevision}");
+		var abiRevision = CompilationInputDomain.ContentDigest(
+			$"body-abi-v1\n{targetRevision}\n{policyRevision}\n{packageRevision}\n{registeredContracts}");
+		context.SemanticQueries.SetBindingInput(TargetRevision, targetRevision);
+		context.SemanticQueries.SetBindingInput(PolicyRevision, policyRevision);
+		context.SemanticQueries.SetBindingInput(PackageRevision, packageRevision);
+		context.SemanticQueries.SetBindingInput(GraphRevision, graphRevision);
+		context.SemanticQueries.SetBindingInput(EffectRevision, effectRevision);
+		context.SemanticQueries.SetBindingInput(AbiRevision, abiRevision);
+	}
+
+	private static string ReadInput<T>(QuerySnapshot snapshot, QueryInput<T> input)
+	{
+		return snapshot.Inputs.TryRead(input, out var entry) && entry.Value is T value
+			? value.ToString() ?? string.Empty
+			: string.Empty;
+	}
+
+	private static void AddInputRead<T>(QuerySnapshot snapshot, QueryInput<T> input, ImmutableArray<QueryDependency>.Builder builder)
+	{
+		if (snapshot.Inputs.TryRead(input, out var entry))
+		{
+			builder.Add(new QueryDependency(input, entry.Stamp));
+		}
+	}
+
+	private static void AddInputRead<T>(QuerySnapshot snapshot, object input, ImmutableArray<QueryDependency>.Builder builder)
+	{
+		if (snapshot.Inputs.TryRead(input, out var entry))
+		{
+			builder.Add(new QueryDependency(input, entry.Stamp));
+		}
+	}
 }
+
+/// <summary>
+/// Exact environment revision stamps shared by complete body graph queries and
+/// later consumers. The fields are deterministic content digests, not live
+/// compilation object identities.
+/// </summary>
+internal sealed record BodyGraphEnvironmentRevisions(string Target, string Policy, string Package, string Graph, string Effect, string Abi);

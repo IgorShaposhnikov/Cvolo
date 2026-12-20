@@ -616,4 +616,74 @@ public sealed class TypeLayoutViewTests
 			narrowLayout.Members.Select(member => member.Offset));
 		GC.KeepAlive(wideSnapshot);
 	}
+
+	[Fact]
+	public void DeclarationShapeEditUpdatesLayoutAndDependentBodyGraph()
+	{
+		const string source = "public struct Header { public int Length; }\nint Read(Header header) { return header.Length; }\nint main() { return 0; }\n";
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			var original = x.Snapshot;
+			var documentId = x.Document.Id;
+			var originalLayout = original.GetTypeLayoutAtPosition(documentId, At(source, "Header"));
+			var originalBody = BindBody(original, "Read");
+
+			var editedSource = source.Replace("public int Length;", "public int Length; public int Width;", StringComparison.Ordinal);
+			var edited = original.WithDocument(documentId, SourceText.From(editedSource));
+			var editedLayout = edited.GetTypeLayoutAtPosition(documentId, At(editedSource, "Header"));
+			var editedBody = BindBody(edited, "Read");
+
+			Assert.True(editedLayout.Size > originalLayout.Size);
+			Assert.True(edited.SemanticQueries.GetFamilyStatistics("layout").Computations > 0);
+			Assert.Equal(Cvolo.Analysis.BodyGraphStatus.Success, originalBody.Status);
+			Assert.Equal(Cvolo.Analysis.BodyGraphStatus.Success, editedBody.Status);
+			Assert.NotEqual(originalBody.Revision.Graph, editedBody.Revision.Graph);
+			GC.KeepAlive(original);
+		}
+	}
+
+	[Fact]
+	public void TargetEditChangesCompleteBodyRevisionWithoutMutatingPreviousSnapshot()
+	{
+		const string source = "public struct Header { public nint Value; }\nint Read() { return 0; }\nint main() { return 0; }\n";
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			ProjectSnapshot Create(ProjectSnapshot previous, string triple, int bytes)
+			{
+				var document = new DocumentSnapshot(x.Document.Id, x.Document.FilePath, x.Document.Text, null);
+				return ProjectSnapshot.CreateOwned(
+					previous.ProjectId,
+					new Dictionary<DocumentId, DocumentSnapshot>
+					{
+						[document.Id] = document,
+					},
+					previous: previous,
+					queryMode: QueryCacheMode.Warm,
+					target: new WorkspaceSemanticInputs.TargetInput(triple, bytes));
+			}
+
+			var wide = Create(x.Snapshot, "x86_64-pc-linux-gnu", 8);
+			var narrow = Create(wide, "i686-pc-linux-gnu", 4);
+			var wideBody = BindBody(wide, "Read");
+			var narrowBody = BindBody(narrow, "Read");
+
+			Assert.Equal(Cvolo.Analysis.BodyGraphStatus.Success, wideBody.Status);
+			Assert.Equal(Cvolo.Analysis.BodyGraphStatus.Success, narrowBody.Status);
+			Assert.NotEqual(wideBody.Revision.Target, narrowBody.Revision.Target);
+			Assert.NotEqual(wideBody.Revision.Graph, narrowBody.Revision.Graph);
+			GC.KeepAlive(wide);
+		}
+	}
+
+	private static Cvolo.Analysis.BodyGraphResult BindBody(ProjectSnapshot snapshot, string name)
+	{
+		var context = snapshot.GetAnalysis().BinderContext!;
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => string.Equals(function.Name, name, StringComparison.Ordinal));
+		var key = Cvolo.Analysis.BodyGraphBoundary.GetBodyGraphKey(context, declaration);
+		Assert.True(Cvolo.Analysis.BodyGraphBoundary.TryGetPublishedResult(context, Cvolo.Analysis.BodyGraphStage.Bind, key, out var result));
+		Assert.NotNull(result);
+		return result!;
+	}
 }

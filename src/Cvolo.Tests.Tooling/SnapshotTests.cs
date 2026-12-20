@@ -2225,6 +2225,7 @@ public sealed class SnapshotTests
 		}
 
 		var first = Verify(original, 5);
+		var originalBody = ReadBoundBody(original, "main").Result;
 		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
 		{
 			var current = new DocumentSnapshot(document.Id, document.FilePath, document.Text, null);
@@ -2233,6 +2234,9 @@ public sealed class SnapshotTests
 				replacement.ExternalUnits.Select(unit => unit.CreateIndependentUnit() with { ArtifactFingerprint = "replacement" }).ToArray(),
 				previous: original, queryMode: mode);
 			Assert.NotSame(first, Verify(next, 7));
+			var nextBody = ReadBoundBody(next, "main").Result;
+			Assert.Equal(BodyGraphStatus.Success, nextBody.Status);
+			Assert.NotEqual(originalBody.Revision.Graph, nextBody.Revision.Graph);
 			Assert.NotSame(original.CompilationInputs.Read(WorkspaceSemanticInputs.Package(0)).Stamp, next.CompilationInputs.Read(WorkspaceSemanticInputs.Package(0)).Stamp);
 			Assert.True(next.SemanticQueries.GetFamilyStatistics("call.defaults").Computations > 0);
 			Assert.Empty(first.Arguments);
@@ -2240,6 +2244,160 @@ public sealed class SnapshotTests
 		}
 
 		GC.KeepAlive(original);
+	}
+
+	[Theory]
+	[InlineData("Warm")]
+	[InlineData("Cold")]
+	[InlineData("Uncached")]
+	public void CompleteBodyBindingReusesUnaffectedBodiesAndTracksBodyEdits(string cacheMode)
+	{
+		var mode = Enum.Parse<QueryCacheMode>(cacheMode);
+		const string source = "int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var observer = new SemanticQueryEventObserver();
+		var project = CvoloWorkspace.Create(observer).OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var (compute, _) = ReadBoundBody(original, "Compute");
+		var (main, _) = ReadBoundBody(original, "main");
+		Assert.Equal(BodyGraphStatus.Success, compute.Status);
+		Assert.False(string.IsNullOrEmpty(compute.Revision.Graph));
+		Assert.False(string.IsNullOrEmpty(compute.Inventory.HirDigest));
+		var initialComputations = original.SemanticQueries.GetFamilyStatistics(BodyGraphBoundary.Bind.Name).Computations;
+		Assert.True(initialComputations >= 2);
+		var initialReuseEvents = observer.Count(BodyGraphBoundary.Bind.Name, "reuse");
+		var initialComputedEvents = observer.Count(BodyGraphBoundary.Bind.Name, "computed");
+
+		var editedSource = source.Replace("Compute(1)", "Compute(2)", StringComparison.Ordinal);
+		var edited = original.WithDocument(documentId, SourceText.From(editedSource), mode);
+		var (computeAfter, _) = ReadBoundBody(edited, "Compute");
+		var (mainAfter, _) = ReadBoundBody(edited, "main");
+
+		Assert.Equal(BodyGraphStatus.Success, computeAfter.Status);
+		Assert.Equal(compute.Revision, computeAfter.Revision);
+		Assert.Equal(compute.Inventory, computeAfter.Inventory);
+		Assert.Equal(BodyGraphStatus.Success, mainAfter.Status);
+		Assert.NotEqual(main.Revision.Body, mainAfter.Revision.Body);
+		Assert.NotEqual(main.Revision.Graph, mainAfter.Revision.Graph);
+		Assert.NotEqual(main.Inventory.SourceSyntaxDigest, mainAfter.Inventory.SourceSyntaxDigest);
+		var statistics = edited.SemanticQueries.GetFamilyStatistics(BodyGraphBoundary.Bind.Name);
+		if (mode == QueryCacheMode.Warm)
+		{
+			Assert.True(statistics.Reuses > 0);
+			Assert.True(observer.Count(BodyGraphBoundary.Bind.Name, "reuse") > initialReuseEvents);
+		}
+		else
+		{
+			Assert.Equal(0, statistics.Reuses);
+			Assert.True(statistics.Computations > 0);
+			Assert.True(observer.Count(BodyGraphBoundary.Bind.Name, "computed") > initialComputedEvents);
+		}
+
+		GC.KeepAlive(original);
+	}
+
+	[Fact]
+	public void DefaultMetadataEditInvalidatesCallerCompleteBodyResult()
+	{
+		const string mainSource = "int main() { return Read(); }\nint Unrelated() { return 1; }\n";
+		const string librarySource = "int Read(int value = 5) { return value; }\n";
+		using var fixture = TempProject.Create(("Main.cvl", mainSource), ("Lib.cvl", librarySource));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var libraryId = project.GetDocumentId("Lib.cvl");
+		var (caller, _) = ReadBoundBody(original, "main");
+		var (unrelated, _) = ReadBoundBody(original, "Unrelated");
+		Assert.Equal(BodyGraphStatus.Success, caller.Status);
+		Assert.Equal(BodyGraphStatus.Success, unrelated.Status);
+
+		var editedLibrary = librarySource.Replace("value = 5", "value = 7", StringComparison.Ordinal);
+		var edited = original.WithDocument(libraryId, SourceText.From(editedLibrary));
+		var (callerAfter, _) = ReadBoundBody(edited, "main");
+		var (unrelatedAfter, _) = ReadBoundBody(edited, "Unrelated");
+
+		Assert.Equal(BodyGraphStatus.Success, callerAfter.Status);
+		Assert.NotEqual(caller.Revision.Graph, callerAfter.Revision.Graph);
+		Assert.NotEqual(caller.Inventory.DefaultMetadataDigest, callerAfter.Inventory.DefaultMetadataDigest);
+		Assert.True(edited.SemanticQueries.GetFamilyStatistics(BodyGraphBoundary.Bind.Name).Computations > 0);
+		Assert.Equal(unrelated.Revision, unrelatedAfter.Revision);
+		Assert.Equal(unrelated.Inventory, unrelatedAfter.Inventory);
+		GC.KeepAlive(original);
+	}
+
+	[Fact]
+	public void DeclarationShapeEditChangesDependentCompleteBodyRevision()
+	{
+		const string source = "public struct Header { public int Length; }\nint Read(Header header) { return header.Length; }\nint main() { return 0; }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var (before, _) = ReadBoundBody(original, "Read");
+		Assert.Equal(BodyGraphStatus.Success, before.Status);
+
+		var editedSource = source.Replace("public int Length;", "public int Length; public int Width;", StringComparison.Ordinal);
+		var edited = original.WithDocument(documentId, SourceText.From(editedSource));
+		var (after, _) = ReadBoundBody(edited, "Read");
+
+		Assert.Equal(BodyGraphStatus.Success, after.Status);
+		Assert.NotEqual(before.Revision.Graph, after.Revision.Graph);
+		Assert.Equal(before.Revision.Body, after.Revision.Body);
+		GC.KeepAlive(original);
+	}
+
+	[Fact]
+	public void TransitiveBodyEditInvalidatesCallerEffectRevision()
+	{
+		const string source = "int Leaf() { return 1; }\nint Middle() { return Leaf(); }\nint Root() { return Middle(); }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var (leaf, _) = ReadBoundBody(original, "Leaf");
+		var (middle, _) = ReadBoundBody(original, "Middle");
+		var (root, _) = ReadBoundBody(original, "Root");
+		Assert.Equal(BodyGraphStatus.Success, leaf.Status);
+		Assert.Equal(BodyGraphStatus.Success, middle.Status);
+		Assert.Equal(BodyGraphStatus.Success, root.Status);
+
+		var editedSource = source.Replace("return 1;", "return 2;", StringComparison.Ordinal);
+		var edited = original.WithDocument(documentId, SourceText.From(editedSource));
+		var (leafAfter, _) = ReadBoundBody(edited, "Leaf");
+		var (middleAfter, _) = ReadBoundBody(edited, "Middle");
+		var (rootAfter, _) = ReadBoundBody(edited, "Root");
+
+		Assert.Equal(BodyGraphStatus.Success, leafAfter.Status);
+		Assert.Equal(BodyGraphStatus.Success, middleAfter.Status);
+		Assert.Equal(BodyGraphStatus.Success, rootAfter.Status);
+		Assert.NotEqual(leaf.Revision.Graph, leafAfter.Revision.Graph);
+		Assert.NotEqual(middle.Revision.Effect, middleAfter.Revision.Effect);
+		Assert.NotEqual(root.Revision.Effect, rootAfter.Revision.Effect);
+		Assert.True(edited.SemanticQueries.GetFamilyStatistics(BodyGraphBoundary.Bind.Name).Computations > 0);
+		GC.KeepAlive(original);
+	}
+
+	[Fact]
+	public void UnsupportedBodyTransferPublishesUnsupportedCompleteResult()
+	{
+		const string source = "int main() { var size = sizeof<int>(); return 0; }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var (result, _) = ReadBoundBody(snapshot, "main");
+		Assert.Equal(BodyGraphStatus.Unsupported, result.Status);
+		Assert.Empty(snapshot.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics());
+		GC.KeepAlive(snapshot);
+	}
+
+	private static (BodyGraphResult Result, BodyGraphKey Key) ReadBoundBody(ProjectSnapshot snapshot, string name)
+	{
+		var context = snapshot.GetAnalysis().BinderContext!;
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => string.Equals(function.Name, name, StringComparison.Ordinal));
+		var key = BodyGraphBoundary.GetBodyGraphKey(context, declaration);
+		Assert.True(BodyGraphBoundary.TryGetPublishedResult(context, BodyGraphStage.Bind, key, out var result));
+		Assert.NotNull(result);
+		return (result!, key);
 	}
 
 }

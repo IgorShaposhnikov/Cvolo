@@ -1054,6 +1054,41 @@ public sealed class QueryRuntimeTests
 		GC.KeepAlive(previous);
 	}
 
+	[Fact]
+	public void WithdrawnPreparedTransferRemainsUnsupportedAndNeverPublishesSuccess()
+	{
+		var input = new QueryInput<int>("withdrawn.input");
+		var definition = new QueryDefinition<string, int>(
+			"withdrawn.body",
+			(query, key) =>
+			{
+				_ = query.Read(input);
+				return query.ReadPrepared<int>();
+			},
+			revisionIndependent: true);
+		using var snapshot = new QuerySnapshot(new QueryInputs().With(input, 1));
+		IReadOnlyList<QueryDependency> reads;
+		using (var capture = snapshot.BeginReadCapture())
+		{
+			snapshot.ObserveBindingInput(input, 1);
+			reads = capture.Complete();
+		}
+
+		Assert.False(snapshot.TryGetPreparedResult(definition, "body", out _));
+		var published = snapshot.GetPreparedResult(
+			definition,
+			"body",
+			10,
+			QueryResultStatus.Unsupported,
+			reads,
+			TestContext.Current.CancellationToken);
+		Assert.Equal(QueryResultStatus.Unsupported, published.Status);
+		Assert.True(snapshot.TryGetPreparedResult(definition, "body", out var cached));
+		Assert.Equal(QueryResultStatus.Unsupported, cached.Status);
+		var changed = snapshot.ApplyChanges(snapshot.Inputs.With(input, 2));
+		Assert.False(changed.TryGetPreparedResult(definition, "body", out _));
+	}
+
 	private sealed class CancelOnReuseObserver(CancellationTokenSource cancellation, string family) : ICompilerObserver
 	{
 		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)

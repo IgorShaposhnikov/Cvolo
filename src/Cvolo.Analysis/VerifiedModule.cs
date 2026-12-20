@@ -1,12 +1,12 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
-using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols.FFI;
-using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Analysis;
 
@@ -191,6 +191,7 @@ public sealed class VerifiedModule
 		// Guard the transitional live inputs again before publication.
 		preparation.ValidateForEmission();
 		cancellationToken.ThrowIfCancellationRequested();
+		BodyGraphBoundary.PublishVerifiedBodies(preparation, plan, proofs.Values);
 		return new VerifiedModule(preparation, plan, boundaries, sdkProviders, checkedFfiBounds, checkedEntries, packageInputs, publication);
 	}
 

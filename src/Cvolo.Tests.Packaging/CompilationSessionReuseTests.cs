@@ -1,7 +1,10 @@
+using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
+using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Tests.Packaging;
 
@@ -46,6 +49,79 @@ public sealed class CompilationSessionReuseTests
 		Assert.Equal(0, changed.Snapshot.GetFamilyStatistics(family).Reuses);
 		Assert.Equal(1, changed.Snapshot.GetFamilyStatistics(family).Computations);
 		Assert.True(observer.Count(family, "computed") > computedEvents);
+		GC.KeepAlive(first);
+		GC.KeepAlive(unchanged);
+	}
+
+	[Fact]
+	public void CompilationSessionBinderPublishesCompleteBodyGraphAcrossStages()
+	{
+		const string source = "int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n";
+		var target = TargetContext.Create("x86_64-pc-linux-gnu", IntPtr.Size);
+		var policy = new CompilationSessionPolicy(false, false, [], []);
+		var observer = new SemanticQueryEventObserver();
+		var sources = new[]
+		{
+			new CompilationSourceInput("main.cvl", "main.cvl", source, SourceOrigin.Project),
+		};
+
+		static List<BodyGraphResult> Compile(CompilationSession session, string text)
+		{
+			var file = new CompilationContext(text, "main.cvl");
+			var parser = new AntlrSyntaxParser();
+			var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+			var binder = session.CreateBinder();
+			binder.Context.FileContexts.Add(unit, file);
+			var prepared = binder.PrepareExecutableSources([unit], parser, false);
+			binder.BindAndValidateImports(prepared);
+			Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+			var lowered = binder.LowerExecutableSources(prepared);
+			var executable = binder.PrepareEmission(lowered);
+			var verified = executable.GetVerifiedModule();
+			Assert.NotNull(verified);
+			var results = new List<BodyGraphResult>();
+			foreach (var name in new[] { "Compute", "main" })
+			{
+				var declaration = Assert.Single(binder.Context.DeclaredFunctionSymbols.Keys, function => string.Equals(function.Name, name, StringComparison.Ordinal));
+				var key = BodyGraphBoundary.GetBodyGraphKey(binder.Context, declaration);
+				foreach (var stage in new[] { BodyGraphStage.Bind, BodyGraphStage.Lower, BodyGraphStage.Analyze, BodyGraphStage.Verify })
+				{
+					Assert.True(BodyGraphBoundary.TryGetPublishedResult(binder.Context, stage, key, out var result));
+					Assert.NotNull(result);
+					Assert.Equal(BodyGraphStatus.Success, result!.Status);
+					results.Add(result);
+				}
+			}
+
+			return results;
+		}
+
+		using var first = CompilationSession.Create(target, sources, [], policy, observer: observer);
+		var firstResults = Compile(first, source);
+		Assert.Equal(8, firstResults.Count);
+		Assert.True(observer.Count(BodyGraphBoundary.Bind.Name, "computed") > 0);
+		var firstReuseEvents = observer.Count(BodyGraphBoundary.Bind.Name, "reuse");
+
+		using var unchanged = CompilationSession.Create(target, sources, [], policy, previous: first, observer: observer);
+		var unchangedResults = Compile(unchanged, source);
+		Assert.All(unchangedResults.Zip(firstResults), pair =>
+		{
+			Assert.Equal(pair.Second.Revision, pair.First.Revision);
+			Assert.Equal(pair.Second.Inventory, pair.First.Inventory);
+		});
+		Assert.True(unchanged.Snapshot.GetFamilyStatistics(BodyGraphBoundary.Bind.Name).Reuses > 0);
+		Assert.True(observer.Count(BodyGraphBoundary.Bind.Name, "reuse") > firstReuseEvents);
+
+		var changedSource = source.Replace("Compute(1)", "Compute(2)", StringComparison.Ordinal);
+		var changedSources = new[]
+		{
+			new CompilationSourceInput("main.cvl", "main.cvl", changedSource, SourceOrigin.Project),
+		};
+		using var changed = CompilationSession.Create(target, changedSources, [], policy, previous: unchanged, observer: observer);
+		var changedResults = Compile(changed, changedSource);
+		Assert.NotEqual(unchangedResults[4].Revision.Graph, changedResults[4].Revision.Graph);
+		Assert.Equal(unchangedResults[0].Revision, changedResults[0].Revision);
+		Assert.True(changed.Snapshot.GetFamilyStatistics(BodyGraphBoundary.Bind.Name).Computations > 0);
 		GC.KeepAlive(first);
 		GC.KeepAlive(unchanged);
 	}
