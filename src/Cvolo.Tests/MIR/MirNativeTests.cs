@@ -99,7 +99,8 @@ public sealed class MirNativeTests : CompilerTestBase
 	/// <summary>
 	/// Native physical receipts retain the exact frozen ABI identity,
 	/// including the fixed portion of variadic calls and export transport.
-	/// A same-width replacement target cannot resolve that identity.
+	/// Structurally identical target facts resolve that identity across
+	/// snapshots, while a distinct target cannot resolve it.
 	/// </summary>
 	[Theory]
 	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", "Calculate", false)]
@@ -119,9 +120,15 @@ public sealed class MirNativeTests : CompilerTestBase
 
 		Assert.NotEmpty(demand);
 		Assert.Equal(demand.Count, contracts.NativeAbi.Count);
-		var otherTarget = TargetContext.Create(context.Target.Triple, context.Target.PointerBytes,
+		var rebuiltTarget = TargetContext.Create(context.Target.Triple, context.Target.PointerBytes,
 			context.Target.DataLayout, context.Target.SupportsNativeAggregateAbi);
-		var service = new AbiPlanService(new TypeLayoutService(otherTarget));
+		var rebuiltService = new AbiPlanService(new TypeLayoutService(rebuiltTarget));
+		var distinctTriple = context.Target.IsWindows ? "x86_64-pc-linux-gnu" : "x86_64-pc-windows-msvc";
+		var distinctTarget = TargetContext.Create(distinctTriple, context.Target.PointerBytes,
+			context.Target.DataLayout, context.Target.SupportsNativeAggregateAbi);
+		var distinctService = new AbiPlanService(new TypeLayoutService(distinctTarget));
+		Assert.Equal(context.Target, rebuiltTarget);
+		Assert.NotEqual(context.Target, distinctTarget);
 		var types = context.CapturePreparedPhysicalTypes();
 		foreach (var identity in demand)
 		{
@@ -130,7 +137,11 @@ public sealed class MirNativeTests : CompilerTestBase
 			Assert.Equal(AbiSignatureKind.Native, plan.Kind);
 			Assert.Equal(variadic, plan.IsVariadic);
 			Assert.Same(context.Target, plan.Target);
-			Assert.Null(identity.ResolvePreparedPlan(service, type => types[type].SingleOrDefault()));
+			var rebuiltPlan = identity.ResolvePreparedPlan(rebuiltService, type => types[type].SingleOrDefault());
+			Assert.NotNull(rebuiltPlan);
+			Assert.True(plan.IsCompatibleWith(rebuiltPlan));
+			Assert.Equal(rebuiltTarget, rebuiltPlan.Target);
+			Assert.Null(identity.ResolvePreparedPlan(distinctService, type => types[type].SingleOrDefault()));
 			Assert.Null(identity.ResolvePreparedPlan(context.AbiPlans, _ => TypeSymbol.Null));
 		}
 
