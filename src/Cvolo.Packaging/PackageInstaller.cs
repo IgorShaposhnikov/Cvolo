@@ -42,6 +42,7 @@ public sealed class PackageInstaller(PackageCache cache)
 		var unsigned = archive.IsUnsigned;
 		TrustedKeyPolicy.Load(cache).Validate(archive, source);
 		var metadata = PackageMetadata.Read(archive);
+		PackageBackendCompatibility.Validate(archive, metadata.PackageId, metadata.Version);
 		var triple = TargetTriple.HostTriple();
 		var hostSlice = archive.Manifest.Slices.SingleOrDefault(s => string.Equals(s.Triple, triple, StringComparison.Ordinal));
 		var hasSourceFallback = !string.IsNullOrEmpty(archive.ReadSourceBuffer());
@@ -143,6 +144,7 @@ public sealed class PackageInstaller(PackageCache cache)
 			TrustedKeyPolicy.Load(cache).Validate(archive, $"{packageId}@{version}");
 
 			var identity = PackageMetadata.Read(archive);
+			PackageBackendCompatibility.Validate(archive, identity.PackageId, version);
 			if (!string.Equals(identity.PackageId, metadata.PackageId, StringComparison.OrdinalIgnoreCase)
 				|| !string.Equals(identity.Version, version, StringComparison.Ordinal))
 			{

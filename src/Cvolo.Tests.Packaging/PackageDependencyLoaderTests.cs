@@ -1,12 +1,12 @@
 using System.Buffers.Binary;
 using System.Text.Json;
-using Cvolo.Core.Layout;
 using Cvolo.Analysis.ABI;
+using Cvolo.Core.Layout;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
 using Cvolo.Projects;
-using NSec.Cryptography;
 using Cvolo.Tests.Shared;
+using NSec.Cryptography;
 
 namespace Cvolo.Tests.Packaging;
 
@@ -98,6 +98,62 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
 		Assert.Contains("Rebuild the package", exception.Message);
 		Assert.Empty(Directory.EnumerateFiles(Path.Combine(project.ProjectDirectory, ".cvolo", "build"), "*", SearchOption.AllDirectories));
+	}
+
+	/// <summary>
+	/// A cached archive produced for an incompatible backend is rejected before
+	/// source fallback or implementation extraction, even when Sector 5 is available.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void Load_IncompatibleBackendVersion_RequiresRebuild(bool includeSource)
+	{
+		var project = CreateProject("backend-app", [new PackageReference("Foo", "1.0.0")]);
+		var sourceBuffer = includeSource ? TestCases.ReadText("PackageDependencyLoader/SourceFallback/Implementation.cvl") : null;
+		var source = CreateArchive("Foo", "1.0.0", [0x10], sourceBuffer: sourceBuffer, backendVersion: 999);
+		var cache = new PackageCache(Path.Combine(_root, "cache-backend"));
+		using (var archive = CvlArchiveReader.Read(source))
+		{
+			var metadata = PackageMetadata.Read(archive);
+			var directory = cache.GetPackageDirectory(metadata.PackageId, metadata.Version);
+			Directory.CreateDirectory(directory);
+			File.Copy(source, Path.Combine(directory, metadata.PackageId + ".cvlib"));
+			File.WriteAllText(Path.Combine(directory, ".metadata.json"), JsonSerializer.Serialize(
+				new InstalledPackageMetadata(metadata.PackageId, metadata.Version, source, LocalFeed.ComputeHash(source), DateTimeOffset.UtcNow)));
+		}
+
+		var lockFile = WriteLock(project, "Foo", "1.0.0", LocalFeed.ComputeHash(source));
+		var loader = new PackageDependencyLoader(cache, new PackageInstaller(cache));
+
+		var exception = Assert.Throws<PackageException>(() => loader.Load(project, lockFile));
+
+		Assert.Equal(PackageDiagnosticIds.IncompatibleBackendVersion, exception.Code);
+		Assert.Contains("Rebuild the package", exception.Message);
+		Assert.Empty(Directory.EnumerateFiles(Path.Combine(project.ProjectDirectory, ".cvolo", "build"), "*.bc", SearchOption.AllDirectories));
+	}
+
+	/// <summary>
+	/// A consumer target without a published slice and without a source bundle is rejected
+	/// before extracting any implementation artifact.
+	/// </summary>
+	[Fact]
+	public void Load_UnsupportedTargetSlice_WithoutSourceFallback_ReportsMissingTargetSlice()
+	{
+		var project = CreateProject("unsupported-target-app", [new PackageReference("Foo", "1.0.0")]);
+		var source = CreateArchive("Foo", "1.0.0", [0x10]);
+		var cache = new PackageCache(Path.Combine(_root, "cache-unsupported-target"));
+		var installer = new PackageInstaller(cache);
+		installer.InstallFromFile(source);
+		var lockFile = WriteLock(project, "Foo", "1.0.0", LocalFeed.ComputeHash(source));
+		var loader = new PackageDependencyLoader(cache, installer);
+
+		var exception = Assert.Throws<PackageException>(
+			() => loader.Load(project, lockFile, targetTriple: "aarch64-unknown-none", pointerBytes: 8));
+
+		Assert.Equal(CvlFormatDiagnosticIds.MissingTargetSlice, exception.Code);
+		Assert.Contains("no host slice", exception.Message, StringComparison.OrdinalIgnoreCase);
+		Assert.Empty(Directory.EnumerateFiles(Path.Combine(project.ProjectDirectory, ".cvolo", "build"), "*.bc", SearchOption.AllDirectories));
 	}
 
 	[Fact]
@@ -447,7 +503,8 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		byte[]? bitcodeBytes = null,
 		string? sourceBuffer = null,
 		string? triple = null,
-		string apiFormat = PackageApiMetadata.FormatId)
+		string apiFormat = PackageApiMetadata.FormatId,
+		ushort backendVersion = 210)
 	{
 		var path = Path.Combine(_root, $"{id}.{version}.{Guid.NewGuid():N}.cvlib");
 		bitcodeBytes ??= [0x42];
@@ -479,7 +536,7 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		BinaryPrimitives.WriteUInt32LittleEndian(sector1, (uint)json.Length);
 		json.CopyTo(sector1, 4);
 		layoutJson.CopyTo(sector1.AsSpan(4 + json.Length));
-		var writer = new CvlArchiveWriter();
+		var writer = new CvlArchiveWriter { IntendedLlvmBackendVersion = backendVersion };
 		writer.SetSector(1, sector1);
 		writer.SetSector(2, objectBytes);
 		writer.SetSector(3, bitcodeBytes);

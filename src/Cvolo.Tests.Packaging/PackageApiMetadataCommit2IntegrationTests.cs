@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using Cvolo.Analysis.ABI;
+using Cvolo.Core.Layout;
 using Cvolo.Core.Packages;
 using Cvolo.Drivers;
 using Cvolo.Packaging;
@@ -15,8 +17,14 @@ public sealed class PackageApiMetadataCommit2IntegrationTests : IDisposable
 		Directory.CreateDirectory(_root);
 	}
 
-	[Fact]
-	public void PackedProducerCvlib_CanBeConsumedWithNativeDelegateRawUnionAndForeignGlobal()
+	/// <summary>
+	/// Current-format producer archives can be consumed either with or without an embedded
+	/// source bundle; target layout and ABI revisions are validated from persisted metadata.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void PackedProducerCvlib_CanBeConsumedWithNativeDelegateRawUnionAndForeignGlobal(bool stripSource)
 	{
 		RequireClang();
 
@@ -57,7 +65,7 @@ public int Identity(int value) { return value; }
 			OutputPath = packagePath,
 			SigningKeyPath = signingKey,
 			Targets = [TargetTriple.HostTriple()],
-			StripSource = true
+			StripSource = stripSource
 		});
 
 		// Read the API from the physical archive before installing it. This ensures the consumer
@@ -80,6 +88,19 @@ public int Identity(int value) { return value; }
 			Assert.Equal("./libnative_api.so", library.LinuxPath);
 			Assert.Equal("./libnative_api.dylib", library.MacPath);
 			Assert.Equal("./native_api.lib", library.WinPath);
+
+			var targetLayout = Assert.Single(api.TargetLayouts);
+			Assert.Equal(TargetTriple.HostTriple(), targetLayout.Target);
+			Assert.Equal(IntPtr.Size, targetLayout.PointerBytes);
+			Assert.Equal(LayoutCompatibility.CurrentRevision, targetLayout.LayoutRevision);
+			Assert.Equal(AbiSignaturePlan.ContractRevision, targetLayout.AbiRevision);
+			var persistedUnion = Assert.Single(targetLayout.UnionLayouts, layout => layout.Name == "NativeApi.NativeValue");
+			var unionLayout = Assert.Single(
+				api.ResolveUnionLayouts(targetLayout.Target, targetLayout.PointerBytes),
+				entry => entry.Key == "NativeApi.NativeValue");
+			Assert.Equal(persistedUnion.CanonicalIdentity, unionLayout.Value.CanonicalIdentity);
+			Assert.Equal(persistedUnion.Size, unionLayout.Value.Size);
+			Assert.Equal(persistedUnion.Alignment, unionLayout.Value.Alignment);
 		}
 
 		var cache = new PackageCache(Path.Combine(_root, "cache"));

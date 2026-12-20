@@ -145,6 +145,10 @@ struct Data
 	[InlineData("{\"Format\":\"cvolo.package-api.v999\"}")]
 	[InlineData("{\"Format\":\"cvolo.package-api.v7\"}")]
 	[InlineData("{\"Format\":\"" + PackageApiMetadata.FormatId + "\",\"Format\":\"" + PackageApiMetadata.FormatId + "\"}")]
+	[InlineData("{\"Format\":\"cvolo.package-api.v8\",\"Units\":null}")]
+	[InlineData("{\"Format\":\"cvolo.package-api.v8\",\"Units\":[],\"NativeLibraries\":[],\"TargetLayouts\":null}")]
+	[InlineData("{\"Format\":\"cvolo.package-api.v8\",\"Units\":\"invalid\"}")]
+	[InlineData("{\"Format\":\"cvolo.package-api.v8\",\"Units\":[],\"NativeLibraries\":[],\"TargetLayouts\":[}")]
 	public void Read_RejectsMissingMalformedOrObsoleteApiFormat(string metadata)
 	{
 		var target = TargetTriple.HostTriple();
@@ -170,6 +174,22 @@ struct Data
 
 		var pointerMismatch = Assert.Throws<PackageException>(() => metadata.ResolveStructLayouts(target, IntPtr.Size == 8 ? 4 : 8));
 		Assert.Equal(PackageDiagnosticIds.LayoutTargetMismatch, pointerMismatch.Code);
+	}
+
+	/// <summary>
+	/// A consumer target without a matching producer plan is rejected with rebuild guidance
+	/// instead of receiving the host layout or attempting a fallback computation.
+	/// </summary>
+	[Fact]
+	public void Resolve_RejectsUnsupportedConsumerTargetWithoutHostFallback()
+	{
+		var target = TargetTriple.HostTriple();
+		var metadata = CreateProducerMetadata(target);
+
+		var exception = Assert.Throws<PackageException>(() => metadata.ResolveStructLayouts("aarch64-unknown-none", IntPtr.Size));
+
+		Assert.Equal(PackageDiagnosticIds.LayoutTargetMismatch, exception.Code);
+		Assert.Contains("Rebuild the package for the consumer target", exception.Message);
 	}
 
 	/// <summary>The persisted layout must describe the exact canonical API struct shape.</summary>

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Cvolo.Compiler.Tooling;
+using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Core.AST.Base;
 using Cvolo.Packaging;
 using Cvolo.Projects;
@@ -19,7 +20,8 @@ internal static class ExternalPackageToolingFixture
 		string version = "1.0.0",
 		IReadOnlyList<PackageSourceDocument>? packageSources = null,
 		string? targetDisplay = null,
-		int pointerBytes = 0)
+		int pointerBytes = 0,
+		WorkspaceSemanticInputs.TargetInput? target = null)
 	{
 		var session = Guid.NewGuid();
 		var projectId = new ProjectId(session, 0);
@@ -29,7 +31,23 @@ internal static class ExternalPackageToolingFixture
 			Path.Combine(Path.GetTempPath(), $"cvolo-tooling-{Guid.NewGuid():N}.cvl"),
 			SourceText.From(consumerSource),
 			null);
+		var externalUnits = CreateUnits(packageId, version, metadata, targetDisplay, pointerBytes);
+		var snapshot = ProjectSnapshot.CreateOwned(
+			projectId,
+			new Dictionary<DocumentId, DocumentSnapshot> { [documentId] = document },
+			externalUnits,
+			packageSources,
+			target: target);
+		return (snapshot, snapshot.GetDocument(documentId));
+	}
 
+	internal static ExternalSemanticUnit[] CreateUnits(
+		string packageId,
+		string version,
+		PackageApiMetadata metadata,
+		string? targetDisplay = null,
+		int pointerBytes = 0)
+	{
 		// Exercise the serialized package boundary before tooling sees any declarations. This keeps
 		// the fixture honest: hover/completion/signature help consume reconstructed metadata, not
 		// syntax objects shared with the producer side of the test.
@@ -37,7 +55,7 @@ internal static class ExternalPackageToolingFixture
 			?? throw new InvalidOperationException("Package API metadata did not deserialize.");
 		var structLayouts = targetDisplay is null ? null : roundTripped.ResolveStructLayouts(targetDisplay, pointerBytes);
 		var abiContracts = targetDisplay is null ? null : roundTripped.GetAbiContracts(targetDisplay, pointerBytes);
-		var externalUnits = roundTripped.CreateCompilationUnits(packageId, version)
+		return roundTripped.CreateCompilationUnits(packageId, version)
 			.Select((unit, index) => new ExternalSemanticUnit(unit, ExternalSemanticUnitKind.ExternalPackageApi, packageId, version)
 			{
 				StructLayouts = structLayouts,
@@ -46,12 +64,6 @@ internal static class ExternalPackageToolingFixture
 				SyntaxFactory = () => roundTripped.CreateCompilationUnits(packageId, version)[index]
 			})
 			.ToArray();
-		var snapshot = ProjectSnapshot.CreateOwned(
-			projectId,
-			new Dictionary<DocumentId, DocumentSnapshot> { [documentId] = document },
-			externalUnits,
-			packageSources);
-		return (snapshot, snapshot.GetDocument(documentId));
 	}
 
 	internal static PackageApiMetadata NativeSurface() => new()

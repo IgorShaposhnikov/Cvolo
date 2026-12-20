@@ -61,6 +61,8 @@ public static class ProjectReferenceArtifactLoader
 			// Normal developer library builds are intentionally unsigned. Structural and Merkle
 			// verification still run here; only the all-zero signature block is permitted.
 			using var archive = CvlArchiveReader.Read(artifactPath, allowUnsigned: true);
+			PackageBackendCompatibility.Validate(archive, manifest.PackageId, manifest.Version, 
+				$"Rebuild referenced project '{manifest.ProjectPath}' with the current compiler.");
 			if (requireVerifiedModule)
 				ProjectReferenceBuildPipeline.ValidateVerifiedArtifact(archive, artifactPath, manifest);
 

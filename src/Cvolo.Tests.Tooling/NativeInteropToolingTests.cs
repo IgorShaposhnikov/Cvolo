@@ -306,4 +306,77 @@ int main() { return 0; }
 		var symbols = document.GetDocumentSymbols();
 		Assert.Contains(symbols, symbol => symbol.Name == "Counter" && symbol.Kind == ToolingSymbolKind.Global);
 	}
+
+	/// <summary>
+	/// Declarations with the same short name from separate package origins retain their
+	/// package-specific source navigation instead of collapsing into one package's files.
+	/// </summary>
+	[Fact]
+	public void ImportedFunctions_FromDistinctPackages_NavigateToTheirOwnPackageSource()
+	{
+		const string consumer = """
+using AlphaApi = Alpha.Api;
+using BetaApi = Beta.Api;
+int main() { return AlphaApi.Read() + BetaApi.Read(); }
+""";
+		static PackageApiMetadata Api(string @namespace) => new()
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = @namespace,
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "Read",
+							ReturnType = "int",
+							Parameters = []
+						}
+					]
+				}
+			]
+		};
+		var sources = new PackageSourceDocument[]
+		{
+			new("Alpha", "1.0.0", "Alpha.cvl", @"C:\pkg\alpha\Alpha.cvl",
+				"namespace Alpha.Api;\npublic int Read() { return 1; }"),
+			new("Beta", "1.0.0", "Beta.cvl", @"C:\pkg\beta\Beta.cvl",
+				"namespace Beta.Api;\npublic int Read() { return 2; }")
+		};
+		var externalUnits = ExternalPackageToolingFixture.CreateUnits("Alpha", "1.0.0", Api("Alpha.Api"))
+			.Concat(ExternalPackageToolingFixture.CreateUnits("Beta", "1.0.0", Api("Beta.Api")))
+			.ToArray();
+		var session = Guid.NewGuid();
+		var documentId = new DocumentId(session, 0);
+		var document = new DocumentSnapshot(
+			documentId,
+			Path.Combine(Path.GetTempPath(), $"cvolo-tooling-{Guid.NewGuid():N}.cvl"),
+			SourceText.From(consumer),
+			null);
+		var snapshot = ProjectSnapshot.CreateOwned(
+			new ProjectId(session, 0),
+			new Dictionary<DocumentId, DocumentSnapshot> { [documentId] = document },
+			externalUnits,
+			sources);
+		var current = snapshot.GetDocument(documentId);
+		Assert.DoesNotContain(current.GetDiagnostics(), diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+
+		var alphaSymbol = current.GetSymbolAtPosition(At(consumer, "AlphaApi.Read", "AlphaApi.".Length));
+		Assert.NotNull(alphaSymbol);
+		Assert.Equal(ToolingSymbolKind.Function, alphaSymbol!.Kind);
+		Assert.Empty(snapshot.GetDefinitions(alphaSymbol.SymbolId));
+		var alphaDefinition = Assert.Single(snapshot.GetPackageSourceDefinitions(alphaSymbol.SymbolId));
+		Assert.Equal(@"C:\pkg\alpha\Alpha.cvl", alphaDefinition.FilePath);
+		Assert.Contains("namespace Alpha.Api;", alphaDefinition.Source, StringComparison.Ordinal);
+
+		var betaSymbol = current.GetSymbolAtPosition(At(consumer, "BetaApi.Read", "BetaApi.".Length));
+		Assert.NotNull(betaSymbol);
+		Assert.Equal(ToolingSymbolKind.Function, betaSymbol!.Kind);
+		Assert.Empty(snapshot.GetDefinitions(betaSymbol.SymbolId));
+		var betaDefinition = Assert.Single(snapshot.GetPackageSourceDefinitions(betaSymbol.SymbolId));
+		Assert.Equal(@"C:\pkg\beta\Beta.cvl", betaDefinition.FilePath);
+		Assert.Contains("namespace Beta.Api;", betaDefinition.Source, StringComparison.Ordinal);
+	}
 }

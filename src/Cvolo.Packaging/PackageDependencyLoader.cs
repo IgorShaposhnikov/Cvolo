@@ -231,6 +231,7 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			}
 
 			var archive = cached.Archive;
+			PackageBackendCompatibility.Validate(archive, packageId, locked.Resolved);
 			// Validate the API envelope before selecting the implementation path. Thinning a
 			// foreign slice or retaining its sources cannot turn an obsolete package into a
 			// current-format artifact.

@@ -223,8 +223,8 @@ public sealed class PackageApiMetadata
 		{
 			throw new PackageException(
 				PackageDiagnosticIds.LayoutTargetMismatch,
-				$"Package has no layout metadata for target '{targetDisplay}' with {pointerBytes}-byte pointers.",
-				"Rebuild the package for the consumer target.");
+				$"Package has no layout metadata for target '{targetDisplay}' with {pointerBytes}-byte pointers. Rebuild the package for the consumer target.",
+				"Missing a persisted producer layout plan for the selected consumer target.");
 		}
 
 		if (matches.Length > 1)
@@ -249,8 +249,8 @@ public sealed class PackageApiMetadata
 		{
 			throw new PackageException(
 				PackageDiagnosticIds.LayoutTargetMismatch,
-				$"Package has no layout metadata for target '{targetDisplay}' with {pointerBytes}-byte pointers.",
-				"Rebuild the package for the consumer target.");
+				$"Package has no layout metadata for target '{targetDisplay}' with {pointerBytes}-byte pointers. Rebuild the package for the consumer target.",
+				"Missing a persisted producer layout plan for the selected consumer target.");
 		}
 
 		if (matches.Length > 1)

@@ -61,6 +61,9 @@ public static class PackageDiagnosticIds
 	/// <summary>Error: persisted struct layout metadata is structurally invalid or self-inconsistent.</summary>
 	public const string LayoutMetadataInvalid = "CVLP3024";
 
+	/// <summary>Error: the archive was produced for an incompatible LLVM backend version.</summary>
+	public const string IncompatibleBackendVersion = "CVLP3025";
+
 	/// <summary>Error: cvolo.lock.json is out of sync with .cvlproj; run 'cvolo pkg install'.</summary>
 	public const string LockOutOfSync = "CVLP3030";
 

@@ -504,4 +504,116 @@ public sealed class TypeLayoutViewTests
 		GC.KeepAlive(unchanged);
 	}
 
+	/// <summary>
+	/// Imported producer plans follow the session's explicit target selection. Changing the
+	/// target selects the matching persisted plan and leaves the previous snapshot revision intact.
+	/// </summary>
+	[Fact]
+	public void ImportedLayoutPlanFollowsTargetSelection()
+	{
+		const string source = "using Layout; int main() { var Data data; return 0; }";
+		var wide = "x86_64-pc-linux-gnu";
+		var narrow = "i686-pc-linux-gnu";
+		var fields = new[]
+		{
+			new PackageApiStructField("byte", "Kind", Visibility.Public),
+			new PackageApiStructField("nint", "Word", Visibility.Public),
+			new PackageApiStructField("byte", "Flags", Visibility.Public),
+		};
+		var identity = PackageApiMetadata.ComputeStructFingerprint("Data", null, fields, Array.Empty<string>());
+		var widePlan = new StructLayoutPlan("Layout.Data", wide, 8, StructLayoutPolicy.Sequential,
+		[
+			new StructLayoutField("Kind", "byte", 0, 0, 0, 1, 1),
+			new StructLayoutField("Word", "nint", 1, 1, 8, 8, 8),
+			new StructLayoutField("Flags", "byte", 2, 2, 16, 1, 1),
+		], 24, 8, 10,
+		[
+			new TypeLayoutPaddingInfo(1, 7, TypeLayoutPaddingKind.Internal),
+			new TypeLayoutPaddingInfo(17, 7, TypeLayoutPaddingKind.Tail),
+		]);
+		var narrowPlan = new StructLayoutPlan("Layout.Data", narrow, 4, StructLayoutPolicy.Sequential,
+		[
+			new StructLayoutField("Kind", "byte", 0, 0, 0, 1, 1),
+			new StructLayoutField("Word", "nint", 1, 1, 4, 4, 4),
+			new StructLayoutField("Flags", "byte", 2, 2, 8, 1, 1),
+		], 12, 4, 6,
+		[
+			new TypeLayoutPaddingInfo(1, 3, TypeLayoutPaddingKind.Internal),
+			new TypeLayoutPaddingInfo(9, 3, TypeLayoutPaddingKind.Tail),
+		]);
+		var metadata = new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = "Layout",
+					Structs = [new PackageApiStruct { Name = "Data", Fields = fields }]
+				}
+			],
+			TargetLayouts =
+			[
+				new PackageApiTargetLayout
+				{
+					Target = wide,
+					PointerBytes = 8,
+					LayoutRevision = LayoutCompatibility.CurrentRevision,
+					AbiRevision = AbiSignaturePlan.ContractRevision,
+					StructLayouts = [PackageStructLayout.From("Layout.Data", identity, widePlan)]
+				},
+				new PackageApiTargetLayout
+				{
+					Target = narrow,
+					PointerBytes = 4,
+					LayoutRevision = LayoutCompatibility.CurrentRevision,
+					AbiRevision = AbiSignaturePlan.ContractRevision,
+					StructLayouts = [PackageStructLayout.From("Layout.Data", identity, narrowPlan)]
+				}
+			]
+		};
+		var (wideSnapshot, document) = ExternalPackageToolingFixture.Create(
+			source,
+			metadata,
+			"Layout",
+			targetDisplay: wide,
+			pointerBytes: 8,
+			target: new WorkspaceSemanticInputs.TargetInput(wide, 8));
+
+		var wideLayout = wideSnapshot.GetTypeLayoutBySubject(document.Id, "Data");
+		Assert.NotNull(wideLayout);
+		Assert.Equal(wide, wideLayout!.TargetDisplay);
+		Assert.Equal(24L, wideLayout.Size);
+		Assert.Equal(new long[] { 0, 8, 16 }, wideLayout.Members.Select(member => member.Offset));
+
+		var narrowUnits = ExternalPackageToolingFixture.CreateUnits("Layout", "1.0.0", metadata, narrow, 4)
+			.Select(unit => unit with { ArtifactFingerprint = "narrow-layout" })
+			.ToArray();
+		var currentDocument = new DocumentSnapshot(document.Id, document.FilePath, document.Text, null);
+		var narrowSnapshot = ProjectSnapshot.CreateOwned(
+			wideSnapshot.ProjectId,
+			new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = currentDocument },
+			narrowUnits,
+			previous: wideSnapshot,
+			queryMode: QueryCacheMode.Warm,
+			target: new WorkspaceSemanticInputs.TargetInput(narrow, 4));
+
+		var narrowLayout = narrowSnapshot.GetTypeLayoutBySubject(document.Id, "Data");
+		Assert.NotNull(narrowLayout);
+		Assert.Equal(narrow, narrowLayout!.TargetDisplay);
+		Assert.Equal(12L, narrowLayout.Size);
+		Assert.Equal(new long[] { 0, 4, 8 }, narrowLayout.Members.Select(member => member.Offset));
+		Assert.Empty(narrowSnapshot.GetDocument(document.Id).GetDiagnostics());
+		Assert.Equal(24L, wideSnapshot.GetTypeLayoutBySubject(document.Id, "Data")!.Size);
+		Assert.NotSame(
+			wideSnapshot.CompilationInputs.Read(WorkspaceSemanticInputs.Target).Stamp,
+			narrowSnapshot.CompilationInputs.Read(WorkspaceSemanticInputs.Target).Stamp);
+
+		var persisted = Assert.Single(metadata.ResolveStructLayouts(narrow, 4)).Value;
+		Assert.Equal(persisted.Size, narrowLayout.Size);
+		Assert.Equal(persisted.Alignment, narrowLayout.Alignment);
+		Assert.Equal(
+			persisted.Fields.OrderBy(field => field.DeclarationIndex).Select(field => field.Offset),
+			narrowLayout.Members.Select(member => member.Offset));
+		GC.KeepAlive(wideSnapshot);
+	}
 }

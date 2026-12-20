@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Cvolo.Core.Packages;
 using Cvolo.Drivers;
 using Cvolo.Packaging;
 using Cvolo.Projects;
@@ -106,6 +107,49 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 		Assert.Throws<PackageException>(() => ProjectReferenceBuildPipeline.Prepare(graph, plan, verifiedKey,
 			requireVerifiedModule: true));
 		Assert.False(File.Exists(ProjectBuildPlan.GetStatePath(Path.GetDirectoryName(libraryProject)!)));
+	}
+
+	/// <summary>
+	/// A referenced project artifact produced for an incompatible backend is rejected
+	/// before its API metadata or slices are consumed.
+	/// </summary>
+	[Fact]
+	public void ProjectReferenceArtifact_IncompatibleBackend_RequiresRebuild()
+	{
+		RequireClang();
+
+		var libraryProject = CreatePackageReadyLibrary("BackendReference", "VerifiedProjectReference/Library.cvl");
+		var appDirectory = Path.Combine(_root, "BackendReferenceApp");
+		Directory.CreateDirectory(appDirectory);
+		WriteProject(Path.Combine(appDirectory, "App.cvlproj"), "App", libraryProject);
+		TestCases.CopyFile("VerifiedProjectReference/App.cvl", Path.Combine(appDirectory, "Main.cvl"));
+
+		var graph = ProjectBuildGraph.Load(appDirectory);
+		const string buildKey = "build-v2|configuration=Debug|project-reference-backend-test";
+		var prepared = ProjectReferenceBuildPipeline.Prepare(graph, ProjectBuildPlan.Create(graph, buildKey), buildKey);
+		var artifactPath = Assert.Single(prepared.ArtifactPaths);
+		byte[][] sectors;
+		using (var archive = CvlArchiveReader.Read(artifactPath, allowUnsigned: true))
+		{
+			sectors = Enumerable.Range(1, archive.Sectors.Count)
+				.Select(sector => archive.GetSectorPayload(sector).ToArray())
+				.ToArray();
+		}
+		var writer = new CvlArchiveWriter { IntendedLlvmBackendVersion = 999 };
+
+		for (var index = 0; index < sectors.Length; index++)
+		{
+			writer.SetSector(index + 1, sectors[index]);
+		}
+
+		var incompatiblePath = artifactPath + ".incompatible-backend";
+		writer.WriteUnsigned(incompatiblePath);
+		File.Move(incompatiblePath, artifactPath, overwrite: true);
+
+		var exception = Assert.Throws<PackageException>(() => ProjectReferenceArtifactLoader.Load(appDirectory, "Debug"));
+
+		Assert.Equal(PackageDiagnosticIds.IncompatibleBackendVersion, exception.Code);
+		Assert.Contains("Rebuild referenced project", exception.Message);
 	}
 
 	[Fact]
