@@ -155,8 +155,23 @@ public sealed class EventCatalog
 		"documentSessionId" => evt.DocumentSessionId is not null,
 		"documentVersion" => evt.DocumentVersion is not null,
 		"clientActionId" => evt.ClientActionId is not null,
+		"family" or "resultCategory" or "dependencyCount" or "entries" or "retainedBytes" or "count" => HasAttribute(evt, field),
 		_ => true,
 	};
+
+	private static bool HasAttribute(in CompilerEvent evt, string name)
+	{
+		if (evt.Attributes is not { } attributes)
+			return false;
+
+		foreach (var attribute in attributes)
+		{
+			if (string.Equals(attribute.Key, name, StringComparison.Ordinal) && attribute.Value is not null)
+				return true;
+		}
+
+		return false;
+	}
 
 	/// <summary>
 	/// Kernel subset of the canonical §38 dictionary with the outcome/reason sets defined
@@ -834,7 +849,35 @@ public sealed class EventCatalog
 				EventCode = "semantic.query.completed",
 				Component = "compiler",
 				AllowedOutcomes = new HashSet<string>(Outcomes("hit", "reuse", "computed"), StringComparer.Ordinal),
-				RequiredFields = ["stage", "outcome"],
+				RequiredFields = ["stage", "outcome", "family", "resultCategory", "dependencyCount", "entries", "retainedBytes", "elapsedUs"],
+			},
+			new EventDefinition
+			{
+				EventCode = "semantic.query.invalidated",
+				Component = "compiler",
+				AllowedOutcomes = new HashSet<string>(Outcomes("invalidated"), StringComparer.Ordinal),
+				RequiredFields = ["stage", "outcome", "family", "count", "entries", "retainedBytes"],
+			},
+			new EventDefinition
+			{
+				EventCode = "semantic.query.cancelled",
+				Component = "compiler",
+				AllowedOutcomes = new HashSet<string>(Outcomes("cancelled"), StringComparer.Ordinal),
+				RequiredFields = ["stage", "outcome", "family", "count", "entries", "retainedBytes", "elapsedUs"],
+			},
+			new EventDefinition
+			{
+				EventCode = "semantic.query.validation-miss",
+				Component = "compiler",
+				AllowedOutcomes = new HashSet<string>(Outcomes("rejected"), StringComparer.Ordinal),
+				RequiredFields = ["stage", "outcome", "family", "count", "entries", "retainedBytes", "elapsedUs"],
+			},
+			new EventDefinition
+			{
+				EventCode = "semantic.query.cycle",
+				Component = "compiler",
+				AllowedOutcomes = new HashSet<string>(Outcomes("detected"), StringComparer.Ordinal),
+				RequiredFields = ["stage", "outcome", "family", "count", "entries", "retainedBytes", "elapsedUs"],
 			},
 			new EventDefinition
 			{

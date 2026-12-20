@@ -6,8 +6,10 @@ namespace Cvolo.Compiler.Tooling;
 /// <summary>
 /// An opened project in a workspace: a stable <see cref="Id"/>, the canonical absolute
 /// <see cref="ProjectPath"/>, and the immutable <see cref="InitialSnapshot"/> captured at open time.
+/// Each project owns and disposes only its <see cref="InitialSnapshot"/>; a snapshot created by
+/// another project remains independently owned by that project until disposed there.
 /// </summary>
-public sealed class CvoloProject
+public sealed class CvoloProject : IDisposable
 {
 	private readonly CvoloWorkspace _workspace;
 	private readonly IReadOnlyList<string> _libraryPaths;
@@ -43,6 +45,26 @@ public sealed class CvoloProject
 		_libraryPaths = libraryPaths ?? [];
 		_packageCache = packageCache;
 		_documentIds = documentIds ?? CreateDocumentIdMap(initialSnapshot, null);
+	}
+
+	/// <summary>
+	/// Whether this project owner has released its <see cref="InitialSnapshot"/>.
+	/// </summary>
+	public bool IsDisposed { get; private set; }
+
+	/// <summary>
+	/// Releases this project owner's reference to <see cref="InitialSnapshot"/> and disposes it.
+	/// Other snapshots branched or advanced from this project are owned by their respective
+	/// creators and are not disposed here; live pin leases defer snapshot graph release until
+	/// their consumers release them.
+	/// </summary>
+	public void Dispose()
+	{
+		if (IsDisposed)
+			return;
+
+		IsDisposed = true;
+		InitialSnapshot.Dispose();
 	}
 
 	/// <summary>

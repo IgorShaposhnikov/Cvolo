@@ -210,6 +210,57 @@ public sealed partial class QuerySessionContractTests
 		Assert.Equal(7, snapshot.Get(query, 0, TestContext.Current.CancellationToken));
 	}
 
+	/// <summary>
+	/// A live pin defers bounded eviction and snapshot-owner graph release until the consumer
+	/// releases every lease. Releasing is idempotent, new pins are rejected after disposal,
+	/// and an unpinned disposed snapshot still recomputes transparently.
+	/// </summary>
+	[Fact]
+	public void LivePinsDeferEvictionAndDisposalUntilConsumersRelease()
+	{
+		var query = new QueryDefinition<int, int>("pinned", (_, _) => 7);
+		var snapshot = new QuerySnapshot(new QueryInputs(), limits: new QueryLimits(MaxRetainedEntries: 0));
+		var first = snapshot.Pin();
+		var second = snapshot.Pin();
+		Assert.True(snapshot.IsPinned);
+		Assert.Equal(7, snapshot.Get(query, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(1, snapshot.Statistics.Entries);
+		Assert.Equal(0, snapshot.Statistics.Evictions);
+
+		snapshot.Dispose();
+		Assert.True(snapshot.IsDisposed);
+		first.Dispose();
+		Assert.True(snapshot.IsPinned);
+		Assert.Equal(1, snapshot.Statistics.Entries);
+		Assert.Equal(0, snapshot.Statistics.ReleasedEntries);
+		Assert.Throws<ObjectDisposedException>(() => snapshot.Pin());
+
+		second.Dispose();
+		second.Dispose();
+		Assert.False(snapshot.IsPinned);
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		Assert.Equal(1, snapshot.Statistics.ReleasedEntries);
+		Assert.Equal(7, snapshot.Get(query, 0, TestContext.Current.CancellationToken));
+	}
+
+	[Fact]
+	public void ReleasingPinsEvictsOnlyAfterLastConsumerLeaves()
+	{
+		var query = new QueryDefinition<int, int>("pin-budget", (_, _) => 3);
+		var snapshot = new QuerySnapshot(new QueryInputs(), limits: new QueryLimits(MaxRetainedEntries: 0));
+		var first = snapshot.Pin();
+		var second = snapshot.Pin();
+		Assert.Equal(3, snapshot.Get(query, 0, TestContext.Current.CancellationToken));
+		first.Dispose();
+		Assert.Equal(1, snapshot.Statistics.Entries);
+		Assert.Equal(0, snapshot.Statistics.Evictions);
+
+		second.Dispose();
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		Assert.Equal(1, snapshot.Statistics.Evictions);
+		Assert.Equal(0, snapshot.Statistics.ReleasedEntries);
+	}
+
 	[Fact]
 	public void RetainedByteBudgetEvictsCompleteGraphSafely()
 	{

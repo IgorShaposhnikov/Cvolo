@@ -146,15 +146,87 @@ public sealed class SnapshotTests
 	}
 
 	[Fact]
-	public void Snapshots_AreNotDisposable()
+	public void ProjectSnapshotsAreDisposableOwnersWhileDocumentSnapshotsRemainValues()
 	{
 		var snapshotType = typeof(ProjectSnapshot);
-		Assert.False(typeof(IDisposable).IsAssignableFrom(snapshotType));
+		Assert.True(typeof(IDisposable).IsAssignableFrom(snapshotType));
 		Assert.False(typeof(IAsyncDisposable).IsAssignableFrom(snapshotType));
 
 		var documentType = typeof(DocumentSnapshot);
 		Assert.False(typeof(IDisposable).IsAssignableFrom(documentType));
 		Assert.False(typeof(IAsyncDisposable).IsAssignableFrom(documentType));
+	}
+
+	/// <summary>
+	/// A live pin holds a snapshot's retained semantic query entries across owner disposal and
+	/// releases them only when the consumer returns the lease. New pins after disposal fail.
+	/// </summary>
+	[Fact]
+	public void ProjectSnapshotPinDefersRetentionReleaseAcrossOwnerDisposal()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", OriginalText));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		Assert.Empty(snapshot.GetDocument(documentId).GetDiagnostics());
+		var retainedBeforeDispose = snapshot.SemanticQueries.Statistics.Entries;
+		Assert.True(retainedBeforeDispose > 0);
+		Assert.Equal(OriginalText, snapshot.GetDocument(documentId).Text.ToString());
+
+		var pin = snapshot.Pin();
+		Assert.True(snapshot.IsPinned);
+		project.Dispose();
+		Assert.True(project.IsDisposed);
+		Assert.True(snapshot.IsDisposed);
+		Assert.Equal(retainedBeforeDispose, snapshot.SemanticQueries.Statistics.Entries);
+		Assert.Equal(0, snapshot.SemanticQueries.Statistics.ReleasedEntries);
+		Assert.Empty(snapshot.GetDocument(documentId).GetDiagnostics());
+		Assert.Throws<ObjectDisposedException>(() => snapshot.Pin());
+
+		pin.Dispose();
+		pin.Dispose();
+		Assert.False(snapshot.IsPinned);
+		Assert.Equal(0, snapshot.SemanticQueries.Statistics.Entries);
+		Assert.True(snapshot.SemanticQueries.Statistics.ReleasedEntries >= retainedBeforeDispose);
+		Assert.Equal(OriginalText, snapshot.GetDocument(documentId).Text.ToString());
+	}
+
+	/// <summary>
+	/// Snapshot ownership is per creator: disposing a project releases only its initial snapshot,
+	/// while an edited branch or advanced project keeps its own independently owned snapshot.
+	/// </summary>
+	[Fact]
+	public void SnapshotDisposalOwnershipIsPerOwner()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", OriginalText));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var branch = original.WithDocument(documentId, SourceText.From(EditedText));
+		Assert.Empty(branch.GetDocument(documentId).GetDiagnostics());
+
+		project.Dispose();
+		Assert.True(original.IsDisposed);
+		Assert.False(branch.IsDisposed);
+		Assert.Equal(EditedText, branch.GetDocument(documentId).Text.ToString());
+		Assert.Empty(branch.GetDocument(documentId).GetDiagnostics());
+		branch.Dispose();
+		Assert.True(branch.IsDisposed);
+
+		var advancedProject = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var advancedDocumentId = advancedProject.GetDocumentId("Main.cvl");
+		var originalMainPath = original.GetDocument(documentId).FilePath;
+		var advanced = advancedProject.Advance(new Dictionary<string, string>
+		{
+			[originalMainPath] = EditedText,
+		});
+		advancedProject.Dispose();
+		Assert.True(advancedProject.InitialSnapshot.IsDisposed);
+		Assert.False(advanced.InitialSnapshot.IsDisposed);
+		Assert.Equal(EditedText, advanced.InitialSnapshot.GetDocument(advancedDocumentId).Text.ToString());
+		Assert.Empty(advanced.InitialSnapshot.GetDocument(advancedDocumentId).GetDiagnostics());
+		advanced.Dispose();
+		Assert.True(advanced.InitialSnapshot.IsDisposed);
 	}
 
 	/// <summary>

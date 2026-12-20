@@ -40,10 +40,11 @@ public sealed class SemanticQueryMeasurementTests(ITestOutputHelper output)
 		Assert.Equal(4L, baseline.GetTypeLayoutBySubject(mainId, "QueryMeasureHeader")!.Size);
 		Assert.Empty(baseline.GetDocument(mainId).GetDiagnostics());
 
+		var variant = new Dictionary<QueryCacheMode, WorkEvidence>();
 		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
 		{
 			var result = Measure(baseline, mainId, libId, main, library, mode);
-			output.WriteLine($"{mode}: revisions={Revisions}, elapsed_ms={result.ElapsedMilliseconds:F3}, allocated_bytes={result.AllocatedBytes}, retained_heap_delta_bytes={result.RetainedBytes}, computations={result.Computations}, reuses={result.Reuses}, hits={result.Hits}, entries={result.Entries}, evictions={result.Evictions}, layout_computations={result.LayoutComputations}, layout_reuses={result.LayoutReuses}");
+			output.WriteLine($"{mode}: revisions={Revisions}, live_revisions={Revisions}, elapsed_ms={result.ElapsedMilliseconds:F3}, allocated_bytes={result.AllocatedBytes}, retained_heap_delta_bytes={result.RetainedBytes}, query_retained_bytes={result.QueryRetainedBytes}, computations={result.Computations}, reuses={result.Reuses}, hits={result.Hits}, entries={result.Entries}, evictions={result.Evictions}, layout_computations={result.LayoutComputations}, layout_reuses={result.LayoutReuses}");
 			if (mode == QueryCacheMode.Warm)
 				Assert.True(result.LayoutReuses > 0);
 			else
@@ -51,8 +52,29 @@ public sealed class SemanticQueryMeasurementTests(ITestOutputHelper output)
 
 			if (mode == QueryCacheMode.Uncached)
 				Assert.Equal(0, result.Entries);
+
+			Assert.True(result.QueryRetainedBytes > 0);
+			variant[mode] = result.Evidence;
 		}
 
+		// Disabled observation must leave the measured work and reuse profile unchanged.
+		var disabledObserver = new DisabledMeasurementObserver();
+		var disabledProject = CvoloWorkspace.Create(disabledObserver).OpenProject(fixture.ProjectFilePath);
+		var disabledBaseline = disabledProject.InitialSnapshot;
+		var disabledMainId = disabledProject.GetDocumentId("Main.cvl");
+		var disabledLibId = disabledProject.GetDocumentId("Lib.cvl");
+		Assert.Equal(4L, disabledBaseline.GetTypeLayoutBySubject(disabledMainId, "QueryMeasureHeader")!.Size);
+		Assert.Empty(disabledBaseline.GetDocument(disabledMainId).GetDiagnostics());
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var neutral = Measure(disabledBaseline, disabledMainId, disabledLibId, main, library, mode);
+			output.WriteLine($"disabled-observer/{mode}: revisions={Revisions}, live_revisions={Revisions}, elapsed_ms={neutral.ElapsedMilliseconds:F3}, allocated_bytes={neutral.AllocatedBytes}, retained_heap_delta_bytes={neutral.RetainedBytes}, query_retained_bytes={neutral.QueryRetainedBytes}, computations={neutral.Computations}, reuses={neutral.Reuses}, hits={neutral.Hits}, entries={neutral.Entries}, evictions={neutral.Evictions}, layout_computations={neutral.LayoutComputations}, layout_reuses={neutral.LayoutReuses}");
+			Assert.Equal(variant[mode], neutral.Evidence);
+		}
+
+		Assert.Equal(0, disabledObserver.EmitCount);
+		Assert.True(disabledObserver.GateChecks > 0);
+		disabledProject.Dispose();
 		Assert.Equal(4L, baseline.GetTypeLayoutBySubject(mainId, "QueryMeasureHeader")!.Size);
 		GC.KeepAlive(baseline);
 	}
@@ -88,13 +110,52 @@ public sealed class SemanticQueryMeasurementTests(ITestOutputHelper output)
 		var statistics = retained.Select(snapshot => snapshot.SemanticQueries.Statistics).ToArray();
 		var layouts = retained.Select(snapshot => snapshot.SemanticQueries.GetFamilyStatistics("layout")).ToArray();
 		var result = new Measurement(timer.Elapsed.TotalMilliseconds, allocated, afterHeap - beforeHeap,
+			statistics.Sum(value => value.RetainedBytes),
 			statistics.Sum(value => value.Computations), statistics.Sum(value => value.Reuses),
 			statistics.Sum(value => value.Hits), statistics.Sum(value => value.Entries), statistics.Sum(value => value.Evictions),
-			layouts.Sum(value => value.Computations), layouts.Sum(value => value.Reuses));
+			layouts.Sum(value => value.Computations), layouts.Sum(value => value.Reuses),
+			new WorkEvidence(statistics.Sum(value => value.Computations), statistics.Sum(value => value.Reuses),
+				statistics.Sum(value => value.Hits), statistics.Sum(value => value.Entries), statistics.Sum(value => value.Evictions),
+				layouts.Sum(value => value.Computations), layouts.Sum(value => value.Reuses)));
+		foreach (var snapshot in retained)
+			snapshot.Dispose();
 		GC.KeepAlive(retained);
 		return result;
 	}
 
-	private sealed record Measurement(double ElapsedMilliseconds, long AllocatedBytes, long RetainedBytes,
-		long Computations, long Reuses, long Hits, int Entries, long Evictions, long LayoutComputations, long LayoutReuses);
+	private sealed record WorkEvidence(long Computations, long Reuses, long Hits, int Entries, long Evictions,
+		long LayoutComputations, long LayoutReuses);
+
+	private sealed record Measurement(double ElapsedMilliseconds, long AllocatedBytes, long RetainedBytes, long QueryRetainedBytes,
+		long Computations, long Reuses, long Hits, int Entries, long Evictions, long LayoutComputations, long LayoutReuses,
+		WorkEvidence Evidence);
+
+	private sealed class DisabledMeasurementObserver : Cvolo.Observability.Abstractions.ICompilerObserver
+	{
+		public int GateChecks { get; private set; }
+		public int EmitCount { get; private set; }
+
+		public bool IsEnabled(Cvolo.Observability.Abstractions.CompilerEventKind kind, Cvolo.Observability.Abstractions.DiagnosticDetail detail)
+		{
+			GateChecks++;
+			return false;
+		}
+
+		public Cvolo.Observability.Abstractions.IOperationScope BeginOperation(in Cvolo.Observability.Abstractions.OperationStart start)
+		{
+			return Cvolo.Observability.Abstractions.NoopCompilerObserver.Instance.BeginOperation(start);
+		}
+
+		public void Emit(in Cvolo.Observability.Abstractions.CompilerEvent value)
+		{
+			EmitCount++;
+			throw new InvalidOperationException("disabled observer sink");
+		}
+
+		public void EmitLifecycle(in Cvolo.Observability.Abstractions.CompilerEvent value)
+		{
+			EmitCount++;
+			throw new InvalidOperationException("disabled observer lifecycle");
+		}
+	}
 }

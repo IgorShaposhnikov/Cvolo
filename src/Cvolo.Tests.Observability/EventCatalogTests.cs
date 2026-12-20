@@ -159,4 +159,60 @@ public class EventCatalogTests
 		Assert.Equal(1, catalog.MissingFields);
 		Assert.Equal(0, catalog.UnknownReasons);
 	}
+
+	[Fact]
+	public void Semantic_query_events_validate_outcomes_and_required_work_attributes()
+	{
+		var catalog = EventCatalog.CreateKernelCatalog();
+		var completed = new CompilerEvent
+		{
+			Event = "semantic.query.completed",
+			Kind = CompilerEventKind.Phase,
+			Detail = DiagnosticDetail.L1,
+			Priority = EventPriority.P1,
+			Stage = "semantic.query",
+			Outcome = "hit",
+			ElapsedUs = 12,
+			Attributes =
+			[
+				new("family", "layout"),
+				new("count", "1"),
+				new("resultCategory", "success"),
+				new("dependencyCount", "2"),
+				new("entries", "1"),
+				new("retainedBytes", "128"),
+			],
+		};
+		Assert.Empty(catalog.Validate(completed));
+		Assert.Contains(catalog.Validate(completed with { Outcome = "bogus" }),
+			violation => violation == "unknown_outcome:semantic.query.completed:bogus");
+		var withoutFamily = completed with
+		{
+			Attributes = completed.Attributes!.Where(pair => pair.Key != "family").ToArray(),
+		};
+		Assert.Contains(catalog.Validate(withoutFamily),
+			violation => violation == "missing_field:semantic.query.completed:family");
+		Assert.Contains(catalog.Validate(completed with { ElapsedUs = null }),
+			violation => violation == "missing_field:semantic.query.completed:elapsedUs");
+		Assert.Contains(catalog.Validate(completed with
+		{
+			Attributes = completed.Attributes!.Where(pair => pair.Key != "resultCategory").ToArray(),
+		}), violation => violation == "missing_field:semantic.query.completed:resultCategory");
+
+		foreach (var (eventCode, outcome) in new[]
+		{
+			("semantic.query.invalidated", "invalidated"),
+			("semantic.query.cancelled", "cancelled"),
+			("semantic.query.validation-miss", "rejected"),
+			("semantic.query.cycle", "detected"),
+		})
+		{
+			Assert.True(catalog.TryGet(eventCode, out var definition));
+			Assert.Equal("compiler", definition.Component);
+			var evt = completed with { Event = eventCode, Outcome = outcome };
+			if (eventCode == "semantic.query.invalidated")
+				evt = evt with { ElapsedUs = null };
+			Assert.Empty(catalog.Validate(evt));
+		}
+	}
 }

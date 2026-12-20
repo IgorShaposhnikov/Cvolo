@@ -145,6 +145,14 @@ internal readonly record struct QueryStatistics(long Hits, long Computations, lo
 
 internal readonly record struct QueryFamilyStatistics(long Hits, long Computations, long Reuses)
 {
+	/// <summary>Invalidations recorded for demands of this family in the owning snapshot.</summary>
+	public long Invalidations { get; init; }
+	/// <summary>Dependency cycles detected while demanding this family.</summary>
+	public long Cycles { get; init; }
+	/// <summary>Cancelled root demands of this family.</summary>
+	public long Cancellations { get; init; }
+	/// <summary>Reuse candidates rejected for this family.</summary>
+	public long ValidationMisses { get; init; }
 	/// <summary>Fresh computations are the family's miss and recompute counts until a hit or reuse occurs.</summary>
 	public long Misses => Computations;
 	public long Recomputed => Computations;
@@ -207,10 +215,14 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	private readonly Dictionary<QueryRequest, QueryEntry> _entries = new();
 	private readonly Dictionary<object, HashSet<QueryRequest>> _dependents = new();
 	private readonly Dictionary<int, QueryReadCapture> _captures = new();
+	private readonly LinkedList<QueryRequest> _retentionOrder = new();
+	private readonly Dictionary<QueryRequest, LinkedListNode<QueryRequest>> _retentionNodes = new();
 	private long _hits;
 	private long _computations;
 	private long _reuses;
 	private long _evictions;
+	private long _pinCount;
+	private long _operationStarted;
 	private readonly Dictionary<string, QueryFamilyStatistics> _families = new(StringComparer.Ordinal);
 
 	internal QueryInputs Inputs { get; private set; } = inputs;
@@ -310,6 +322,9 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 					continue;
 
 				_invalidations++;
+				RemoveRetention(request);
+				var family = _families.GetValueOrDefault(request.Name);
+				_families[request.Name] = family with { Invalidations = family.Invalidations + 1 };
 				invalidated.Add(request);
 				foreach (var dependency in entry.Dependencies)
 				{
@@ -325,8 +340,11 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			}
 		}
 
-		if (invalidated.Count > 0)
-			ObserveRuntime("semantic.query.invalidated", "invalidated", invalidated.Count, _entries.Count, EstimateRetainedBytes());
+		if (invalidated.Count == 0)
+			return;
+
+		foreach (var group in invalidated.GroupBy(request => request.Name, StringComparer.Ordinal))
+			ObserveRuntime("semantic.query.invalidated", "invalidated", group.Key, group.Count());
 	}
 
 	public QuerySnapshot ApplyChanges(QueryInputs nextInputs, QueryCacheMode? mode = null)
@@ -337,6 +355,8 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	/// <summary>
 	/// Releases retained graph state owned by this revision. Immutable inputs and values already
 	/// returned to consumers remain valid; a later demand transparently recomputes if needed.
+	/// Disposing while a pin lease is live marks the snapshot disposed and defers graph release
+	/// until the last lease is returned, so live pinned consumers keep their retained results.
 	/// </summary>
 	public void Dispose()
 	{
@@ -346,7 +366,58 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 				return;
 
 			_disposed = true;
-			ReleaseRetainedEntries(countAsEviction: false);
+			if (_pinCount == 0)
+				ReleaseRetainedEntries(countAsEviction: false);
+		}
+	}
+
+	/// <summary>
+	/// Pins this snapshot's retained publication graph against bounded eviction and deferred
+	/// disposal. The returned lease is idempotent; disposing it when the owner has already been
+	/// disposed completes the deferred release. New pins are rejected after owner disposal.
+	/// </summary>
+	internal IDisposable Pin()
+	{
+		lock (_gate)
+		{
+			if (_disposed)
+				throw new ObjectDisposedException(nameof(QuerySnapshot));
+
+			_pinCount++;
+			return new PinLease(this);
+		}
+	}
+
+	internal bool IsPinned
+	{
+		get
+		{
+			lock (_gate)
+			{
+				return _pinCount > 0;
+			}
+		}
+	}
+
+	private void ReleasePin()
+	{
+		lock (_gate)
+		{
+			if (_pinCount <= 0)
+				return;
+
+			_pinCount--;
+			if (_pinCount != 0)
+				return;
+
+			if (_disposed)
+			{
+				ReleaseRetainedEntries(countAsEviction: false);
+			}
+			else
+			{
+				TrimPublishedEntries();
+			}
 		}
 	}
 
@@ -366,9 +437,33 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			_releasedEntries += count;
 		_entries.Clear();
 		_dependents.Clear();
+		_retentionOrder.Clear();
+		_retentionNodes.Clear();
 	}
 
-	public bool IsDisposed => _disposed;
+	public bool IsDisposed
+	{
+		get
+		{
+			lock (_gate)
+			{
+				return _disposed;
+			}
+		}
+	}
+
+	private sealed class PinLease(QuerySnapshot snapshot) : IDisposable
+	{
+		private int _disposed;
+
+		public void Dispose()
+		{
+			if (Interlocked.Exchange(ref _disposed, 1) == 0)
+			{
+				snapshot.ReleasePin();
+			}
+		}
+	}
 
 	internal long EstimateRetainedBytes()
 	{
@@ -455,6 +550,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			_executing = true;
 			_inFlight++;
 			var started = System.Diagnostics.Stopwatch.GetTimestamp();
+			_operationStarted = started;
 			try
 			{
 				var execution = new QueryExecution(this, cancellation, _limits, prepared);
@@ -469,7 +565,9 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			catch (OperationCanceledException)
 			{
 				_cancellations++;
-				ObserveRuntime("semantic.query.cancelled", "cancelled", _cancellations, _entries.Count, EstimateRetainedBytes());
+				var family = _families.GetValueOrDefault(request.Name);
+				_families[request.Name] = family with { Cancellations = family.Cancellations + 1 };
+				ObserveRuntime("semantic.query.cancelled", "cancelled", request.Name, 1);
 				throw;
 			}
 			finally
@@ -584,12 +682,20 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		}
 	}
 
-	internal void RecordCycle() => _cycles++;
+	internal void RecordCycle(QueryRequest request)
+	{
+		_cycles++;
+		var family = _families.GetValueOrDefault(request.Name);
+		_families[request.Name] = family with { Cycles = family.Cycles + 1 };
+		ObserveRuntime("semantic.query.cycle", "detected", request.Name, 1);
+	}
 
-	internal void RecordValidationMiss()
+	internal void RecordValidationMiss(QueryRequest request)
 	{
 		_validationMisses++;
-		ObserveRuntime("semantic.query.validation-miss", "rejected", _validationMisses, _entries.Count, EstimateRetainedBytes());
+		var family = _families.GetValueOrDefault(request.Name);
+		_families[request.Name] = family with { ValidationMisses = family.ValidationMisses + 1 };
+		ObserveRuntime("semantic.query.validation-miss", "rejected", request.Name, 1);
 	}
 
 	/// <summary>
@@ -603,7 +709,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		var contract = request.ReuseContract;
 		if (contract is null || !HasVerifiedEvidence(candidate))
 		{
-			RecordValidationMiss();
+			RecordValidationMiss(request);
 			return null;
 		}
 
@@ -611,7 +717,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		{
 			if (contract.Validate is not null && !contract.Validate(this, candidate))
 			{
-				RecordValidationMiss();
+				RecordValidationMiss(request);
 				return null;
 			}
 
@@ -621,13 +727,13 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 				var remapped = contract.Remap(this, current);
 				if (remapped is null)
 				{
-					RecordValidationMiss();
+					RecordValidationMiss(request);
 					return null;
 				}
 
 				if (!QueryValueInspector.IsImmutableValueOnly(remapped.Value, out _))
 				{
-					RecordValidationMiss();
+					RecordValidationMiss(request);
 					return null;
 				}
 
@@ -641,7 +747,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			{
 				if (!request.DiagnosticsRevisionIndependent || contract.RemapDiagnostic is null)
 				{
-					RecordValidationMiss();
+					RecordValidationMiss(request);
 					return null;
 				}
 
@@ -651,7 +757,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 					var remappedDiagnostic = contract.RemapDiagnostic(this, request, diagnostic);
 					if (remappedDiagnostic is null)
 					{
-						RecordValidationMiss();
+						RecordValidationMiss(request);
 						return null;
 					}
 
@@ -665,7 +771,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		}
 		catch (QueryReuseRejectedException)
 		{
-			RecordValidationMiss();
+			RecordValidationMiss(request);
 			return null;
 		}
 	}
@@ -723,18 +829,91 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	}
 
 	/// <summary>
-	/// Applies a coarse retention limit only between root demands. A complete graph is
-	/// discarded together, so no surviving result refers to an evicted dependency stamp.
-	/// Input versions and previously returned immutable values remain unchanged.
+	/// Applies bounded retention only between root demands and only when no live pin holds the
+	/// snapshot's results. Warm and Cold modes evict the oldest unreferenced roots first, then
+	/// their now-unreferenced dependencies, until entry and byte budgets are met. A surviving
+	/// entry therefore never refers to an evicted dependency stamp. Uncached mode still drops
+	/// the complete one-transaction graph after each root, and input versions plus previously
+	/// returned immutable values remain unchanged in every mode.
 	/// </summary>
 	private void TrimPublishedEntries()
 	{
-		if (Mode != QueryCacheMode.Uncached
-			&& _entries.Count <= _limits.MaxRetainedEntries
+		if (_pinCount > 0)
+		{
+			return;
+		}
+
+		if (Mode == QueryCacheMode.Uncached)
+		{
+			ReleaseRetainedEntries(countAsEviction: true);
+			return;
+		}
+
+		if (_entries.Count <= _limits.MaxRetainedEntries
 			&& EstimateRetainedBytes() <= _limits.MaxRetainedBytes)
+		{
+			return;
+		}
+
+		while (_entries.Count > _limits.MaxRetainedEntries
+			|| EstimateRetainedBytes() > _limits.MaxRetainedBytes)
+		{
+			if (!EvictOldestUnreferencedRoot())
+				break;
+		}
+	}
+
+	private bool EvictOldestUnreferencedRoot()
+	{
+		for (var node = _retentionOrder.First; node is not null; node = node.Next)
+		{
+			var request = node.Value;
+			if (_dependents.TryGetValue(request, out var readers) && readers.Count > 0)
+				continue;
+
+			EvictEntry(request);
+			return true;
+		}
+
+		return false;
+	}
+
+	private void EvictEntry(QueryRequest request)
+	{
+		if (!_entries.Remove(request, out var entry))
 			return;
 
-		ReleaseRetainedEntries(countAsEviction: true);
+		RemoveRetention(request);
+		foreach (var dependency in entry.Dependencies)
+		{
+			if (!_dependents.TryGetValue(dependency.Key, out var readers))
+				continue;
+
+			readers.Remove(request);
+			if (readers.Count == 0)
+			{
+				_dependents.Remove(dependency.Key);
+			}
+		}
+
+		_evictions++;
+	}
+
+	private void TouchRetention(QueryRequest request)
+	{
+		if (!_retentionNodes.TryGetValue(request, out var node))
+			return;
+
+		_retentionOrder.Remove(node);
+		_retentionOrder.AddLast(node);
+	}
+
+	private void RemoveRetention(QueryRequest request)
+	{
+		if (!_retentionNodes.Remove(request, out var node))
+			return;
+
+		_retentionOrder.Remove(node);
 	}
 
 	public IReadOnlyList<QueryDependency> InspectDependencies<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key) where TKey : notnull
@@ -769,9 +948,10 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			return false;
 
 		_hits++;
+		TouchRetention(request);
 		var statistics = _families.GetValueOrDefault(request.Name);
 		_families[request.Name] = statistics with { Hits = statistics.Hits + 1 };
-		Observe(request, "hit", entry.Dependencies.Count);
+		Observe(request, "hit", entry, entry.Dependencies.Count);
 		return true;
 	}
 
@@ -818,6 +998,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		var evidence = request.Reusable ? QueryResultEvidence.Create(value) : null;
 		var entry = new QueryEntry(value, stamp, reads, status, Array.AsReadOnly(diagnostics.Distinct().ToArray()), evidence);
 		_entries.Add(request, entry);
+		_retentionNodes.Add(request, _retentionOrder.AddLast(request));
 		foreach (var read in reads)
 		{
 			if (!_dependents.TryGetValue(read.Key, out var readers))
@@ -843,35 +1024,80 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 
 		_families[request.Name] = statistics;
 
-		Observe(request, reused ? "reuse" : "computed", reads.Count);
+		Observe(request, reused ? "reuse" : "computed", entry, reads.Count);
 		return entry;
 	}
 
+	private static string GetResultCategory(QueryResultStatus status) => status switch
+	{
+		QueryResultStatus.Success => "success",
+		QueryResultStatus.Dependent => "dependent",
+		QueryResultStatus.SemanticError => "semantic_error",
+		QueryResultStatus.Unsupported => "unsupported",
+		_ => "unknown",
+	};
+
+	private static long ElapsedMicroseconds(long started)
+	{
+		var ticks = Math.Max(0, System.Diagnostics.Stopwatch.GetTimestamp() - started);
+		return ticks * 1_000_000 / System.Diagnostics.Stopwatch.Frequency;
+	}
+
 	/// <summary>
-	/// Emits only family and work counts, never source text or query keys.
-	/// A defective observer cannot affect query publication or semantic output.
+	/// Emits only family, work counters, result category and retention counts, never source text
+	/// or query keys. Disabled observers cause no payload construction and a defective observer
+	/// cannot affect query publication or semantic output.
 	/// </summary>
-	private void Observe(QueryRequest request, string outcome, int dependencies)
+	private void Observe(QueryRequest request, string outcome, QueryEntry entry, int dependencies)
+	{
+		ObserveRuntime("semantic.query.completed", outcome, request.Name, 1, GetResultCategory(entry.Status), dependencies);
+	}
+
+	private void ObserveRuntime(string eventName, string outcome, string family, long count,
+		string? resultCategory = null, int? dependencyCount = null)
 	{
 		try
 		{
 			if (!_observer.IsEnabled(CompilerEventKind.Phase, DiagnosticDetail.L1))
 				return;
 
+			var stats = _families.GetValueOrDefault(family);
+			var attributes = new List<KeyValuePair<string, string>>(15)
+			{
+				new("family", family),
+				new("count", count.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				new("entries", _entries.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				new("retainedBytes", EstimateRetainedBytes().ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				new("inFlight", _inFlight.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				new("familyHits", stats.Hits.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				new("familyMisses", stats.Misses.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				new("familyRecomputes", stats.Recomputed.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				new("familyReuses", stats.Reuses.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				new("familyInvalidations", stats.Invalidations.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				new("familyCycles", stats.Cycles.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				new("familyCancellations", stats.Cancellations.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				new("familyValidationMisses", stats.ValidationMisses.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+			};
+
+			if (resultCategory is not null)
+			{
+				attributes.Add(new("resultCategory", resultCategory));
+			}
+
+			if (dependencyCount is int dependencies)
+			{
+				attributes.Add(new("dependencyCount", dependencies.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+			}
+
 			_observer.Emit(new CompilerEvent
 			{
-				Event = "semantic.query.completed",
+				Event = eventName,
 				Stage = "semantic.query",
 				Kind = CompilerEventKind.Phase,
 				Detail = DiagnosticDetail.L1,
 				Outcome = outcome,
-				Attributes =
-				[
-					new("family", request.Name),
-					new("dependencyCount", dependencies.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-					new("entries", _entries.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-					new("retainedBytes", EstimateRetainedBytes().ToString(System.Globalization.CultureInfo.InvariantCulture)),
-				],
+				ElapsedUs = _executing ? ElapsedMicroseconds(_operationStarted) : null,
+				Attributes = attributes,
 			});
 		}
 		catch (Exception)

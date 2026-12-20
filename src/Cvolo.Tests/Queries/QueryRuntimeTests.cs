@@ -1,5 +1,6 @@
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Observability;
 using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Tests.Queries;
@@ -217,8 +218,9 @@ public sealed class QueryRuntimeTests
 	}
 
 	/// <summary>
-	/// Eviction removes complete dependency graphs without changing their meaning or input
-	/// versions. A later demand may recompute, but cannot reuse an orphaned dependency.
+	/// Bounded eviction removes the oldest unreferenced dependency graphs until the retention
+	/// budget is met, without changing their meaning or input versions. Surviving entries never
+	/// refer to an evicted dependency stamp, and a later demand recomputes transparently.
 	/// </summary>
 	[Fact]
 	public void RetentionLimitEvictsCompletedGraphsWithoutChangingResults()
@@ -231,14 +233,53 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(11, snapshot.Get(root, 0, cancellation));
 		Assert.Equal(11, snapshot.Get(root, 0, cancellation));
 		Assert.Equal(12, snapshot.Get(root, 1, cancellation));
-		Assert.Equal(0, snapshot.Statistics.Entries);
-		Assert.Equal(4, snapshot.Statistics.Evictions);
+		Assert.Equal(2, snapshot.Statistics.Entries);
+		Assert.Equal(2, snapshot.Statistics.Evictions);
 		Assert.Equal(11, snapshot.Get(root, 0, cancellation));
+		Assert.Equal(2, snapshot.Statistics.Entries);
+		Assert.Equal(4, snapshot.Statistics.Evictions);
 		Assert.Equal(3, snapshot.GetFamilyStatistics("retention.root").Computations);
 		Assert.Equal(1, snapshot.GetFamilyStatistics("retention.root").Hits);
 
 		snapshot.SetBindingInput(input, 20);
 		Assert.Equal(21, snapshot.Get(root, 0, cancellation));
+	}
+
+	/// <summary>
+	/// A live consumer can evict unpinned results, recompute the same facts on a later revision,
+	/// and dispose the old owner without any retained entry or validation reaching the disposed
+	/// parent snapshot.
+	/// </summary>
+	[Fact]
+	public void CacheEvictionAndRecompute()
+	{
+		var input = new QueryInput<int>("evict.input");
+		var leaf = new QueryDefinition<int, int>("evict.leaf", (query, key) => query.Read(input) + key, revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("evict.root", (query, key) => query.Require(leaf, key) + 1, revisionIndependent: true);
+		var inputs = new QueryInputs().With(input, 4);
+		var previous = new QuerySnapshot(inputs, limits: new QueryLimits(MaxRetainedEntries: 2));
+		var cancellation = TestContext.Current.CancellationToken;
+		Assert.Equal(5, previous.Get(root, 0, cancellation));
+
+		var current = previous.ApplyChanges(inputs);
+		Assert.Equal(5, current.Get(root, 0, cancellation));
+		Assert.Equal(1, current.GetFamilyStatistics("evict.root").Reuses);
+		Assert.Equal(6, current.Get(root, 1, cancellation));
+		Assert.Equal(2, current.Statistics.Entries);
+		Assert.Equal(2, current.Statistics.Evictions);
+
+		previous.Dispose();
+		Assert.True(previous.IsDisposed);
+		Assert.Equal(0, previous.Statistics.Entries);
+		Assert.Equal(2, current.Statistics.Entries);
+		var computationsBeforeRecompute = current.GetFamilyStatistics("evict.root").Computations;
+		var evictionsBeforeRecompute = current.Statistics.Evictions;
+		Assert.Equal(5, current.Get(root, 0, cancellation));
+		Assert.Equal(computationsBeforeRecompute + 1, current.GetFamilyStatistics("evict.root").Computations);
+		Assert.Equal(2, current.Statistics.Entries);
+		Assert.Equal(evictionsBeforeRecompute + 2, current.Statistics.Evictions);
+		Assert.Equal(5, current.Get(root, 0, cancellation));
+		Assert.Equal(1, current.GetFamilyStatistics("evict.root").Hits);
 	}
 
 	/// <summary>
@@ -988,6 +1029,243 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(0, current.Statistics.Computations);
 		Assert.True(observer.Attempts > 0);
 		GC.KeepAlive(previous);
+	}
+
+	/// <summary>
+	/// Disabled and throwing observers produce the same results, dependency edges, family
+	/// counters and bounded-retention statistics as the no-op observer through a consumer that
+	/// exercises hits, reuse, eviction, invalidation and cancellation.
+	/// </summary>
+	[Fact]
+	public void ObserverNeutralityThroughConsumer()
+	{
+		var reference = RunConsumer(null);
+		var disabledObserver = new DisabledQueryObserver();
+		var disabled = RunConsumer(disabledObserver);
+		var failingGate = new FailingQueryObserver(failGate: true);
+		var gate = RunConsumer(failingGate);
+		var failingSink = new FailingQueryObserver(failGate: false);
+		var sink = RunConsumer(failingSink);
+
+		Assert.Equal(reference, disabled);
+		Assert.Equal(reference, gate);
+		Assert.Equal(reference, sink);
+		Assert.Equal(0, disabledObserver.EmitCount);
+		Assert.True(disabledObserver.GateChecks > 0);
+		Assert.True(failingGate.Attempts > 0);
+		Assert.True(failingSink.Attempts > 0);
+	}
+
+	private static ConsumerOutcome RunConsumer(ICompilerObserver? observer)
+	{
+		var input = new QueryInput<int>("observer.consumer.input");
+		var leaf = new QueryDefinition<int, int>("observer.consumer.leaf", (query, key) => query.Read(input) + key, revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("observer.consumer.root", (query, key) => query.Require(leaf, key) + 1, revisionIndependent: true);
+		var inputs = new QueryInputs().With(input, 4);
+		var cancellation = TestContext.Current.CancellationToken;
+		var previous = new QuerySnapshot(inputs, observer: observer, limits: new QueryLimits(MaxRetainedEntries: 3));
+		Assert.Equal(5, previous.Get(root, 0, cancellation));
+		Assert.Equal(5, previous.Get(root, 0, cancellation));
+		Assert.Equal(6, previous.Get(root, 1, cancellation));
+
+		var current = previous.ApplyChanges(inputs);
+		var results = new List<int>
+		{
+			current.Get(root, 0, cancellation),
+			current.Get(root, 0, cancellation),
+			current.Get(root, 1, cancellation),
+		};
+		current.SetBindingInput(input, 9);
+		results.Add(current.Get(root, 0, cancellation));
+		using var cancelled = new CancellationTokenSource();
+		cancelled.Cancel();
+		try
+		{
+			_ = current.Get(root, 2, cancelled.Token);
+			results.Add(0);
+		}
+		catch (OperationCanceledException)
+		{
+			results.Add(-1);
+		}
+
+		var outcome = new ConsumerOutcome(
+			string.Join(",", results),
+			current.Statistics,
+			current.GetFamilyStatistics("observer.consumer.root"),
+			current.GetFamilyStatistics("observer.consumer.leaf"),
+			string.Join("|", current.InspectDependencies(leaf, 0).Select(dependency => dependency.Key is QueryRequest request ? request.ToString() : dependency.Key.ToString())),
+			string.Join("|", current.InspectDependencies(root, 0).Select(dependency => dependency.Key is QueryRequest request ? request.ToString() : dependency.Key.ToString())));
+		GC.KeepAlive(previous);
+		return outcome;
+	}
+
+	private sealed record ConsumerOutcome(
+		string Results,
+		QueryStatistics Statistics,
+		QueryFamilyStatistics RootFamily,
+		QueryFamilyStatistics LeafFamily,
+		string LeafDependencies,
+		string RootDependencies);
+
+	/// <summary>
+	/// Opt-in semantic query events cover hits, reuse, recomputation, invalidation, cycle,
+	/// cancellation and validation rejection with per-family counters, result category,
+	/// dependency counts, retained bytes and durations. Every emitted event satisfies the kernel
+	/// event catalog schema.
+	/// </summary>
+	[Fact]
+	public void SemanticQueryObservabilityReportsFamilyWorkAndCatalogFields()
+	{
+		var observer = new RecordingQueryObserver();
+		var catalog = EventCatalog.CreateKernelCatalog();
+		var input = new QueryInput<int>("observed.input");
+		var leaf = new QueryDefinition<int, int>("observed.leaf", (query, key) => query.Read(input) + key, revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("observed.root", (query, key) => query.Require(leaf, key) + 1, revisionIndependent: true);
+		var inputs = new QueryInputs().With(input, 4);
+		var previous = new QuerySnapshot(inputs, observer: observer);
+		var cancellation = TestContext.Current.CancellationToken;
+		Assert.Equal(5, previous.Get(root, 0, cancellation));
+		Assert.Equal(5, previous.Get(root, 0, cancellation));
+
+		var current = previous.ApplyChanges(inputs);
+		Assert.Equal(5, current.Get(root, 0, cancellation));
+		current.SetBindingInput(input, 9);
+		Assert.Equal(10, current.Get(root, 0, cancellation));
+
+		var rejected = new QueryDefinition<int, int>("observed.rejected", (query, _) => query.Read(input),
+			revisionIndependent: true, reuseContract: new QueryReuseContract(Validate: (_, _) => false));
+		var rejectedPrevious = new QuerySnapshot(inputs, observer: observer);
+		Assert.Equal(4, rejectedPrevious.Get(rejected, 0, cancellation));
+		var rejectedCurrent = rejectedPrevious.ApplyChanges(inputs);
+		Assert.Equal(4, rejectedCurrent.Get(rejected, 0, cancellation));
+		Assert.True(rejectedCurrent.GetFamilyStatistics("observed.rejected").ValidationMisses >= 1);
+
+		QueryDefinition<int, int> cycle = null!;
+		cycle = new QueryDefinition<int, int>("observed.cycle", (query, key) => query.Require(cycle, key), revisionIndependent: true);
+		Assert.Throws<QueryCycleException>(() => current.Get(cycle, 0, cancellation));
+
+		using var cancelSource = new CancellationTokenSource();
+		var cancelled = new QueryDefinition<int, int>("observed.cancel", (query, _) =>
+		{
+			cancelSource.Cancel();
+			query.CheckCancellation();
+			return 1;
+		});
+		Assert.Throws<OperationCanceledException>(() => current.Get(cancelled, 0, cancelSource.Token));
+
+		var events = observer.Snapshot();
+		foreach (var value in events)
+		{
+			Assert.Empty(catalog.Validate(value));
+		}
+
+		Assert.Contains(events, value => value.Event == "semantic.query.completed" && value.Outcome == "hit"
+			&& HasPositiveAttribute(value, "familyHits"));
+		Assert.Contains(events, value => value.Event == "semantic.query.completed" && value.Outcome == "reuse"
+			&& HasPositiveAttribute(value, "familyReuses"));
+		Assert.Contains(events, value => value.Event == "semantic.query.completed" && value.Outcome == "computed"
+			&& HasPositiveAttribute(value, "familyMisses") && HasPositiveAttribute(value, "familyRecomputes"));
+		Assert.Contains(events, value => value.Event == "semantic.query.invalidated"
+			&& HasPositiveAttribute(value, "count") && HasPositiveAttribute(value, "familyInvalidations"));
+		Assert.Contains(events, value => value.Event == "semantic.query.validation-miss"
+			&& HasPositiveAttribute(value, "familyValidationMisses"));
+		Assert.Contains(events, value => value.Event == "semantic.query.cycle"
+			&& HasPositiveAttribute(value, "familyCycles"));
+		Assert.Contains(events, value => value.Event == "semantic.query.cancelled"
+			&& HasPositiveAttribute(value, "familyCancellations"));
+
+		foreach (var completed in events.Where(value => value.Event == "semantic.query.completed"))
+		{
+			Assert.NotNull(completed.ElapsedUs);
+			Assert.NotNull(Attribute(completed, "family"));
+			Assert.NotNull(Attribute(completed, "resultCategory"));
+			Assert.NotNull(Attribute(completed, "dependencyCount"));
+			Assert.NotNull(Attribute(completed, "entries"));
+			Assert.NotNull(Attribute(completed, "retainedBytes"));
+		}
+	}
+
+	private static string? Attribute(CompilerEvent value, string name)
+	{
+		return value.Attributes?.FirstOrDefault(pair => pair.Key == name).Value;
+	}
+
+	private static bool HasPositiveAttribute(CompilerEvent value, string name)
+	{
+		var text = Attribute(value, name);
+		return long.TryParse(text, out var number) && number > 0;
+	}
+
+	private sealed class RecordingQueryObserver : ICompilerObserver
+	{
+		private readonly List<CompilerEvent> _events = [];
+
+		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
+		{
+			return true;
+		}
+
+		public IOperationScope BeginOperation(in OperationStart start)
+		{
+			return NoopCompilerObserver.Instance.BeginOperation(start);
+		}
+
+		public void Emit(in CompilerEvent value)
+		{
+			if (value.Event == "semantic.query.completed"
+				|| value.Event == "semantic.query.invalidated"
+				|| value.Event == "semantic.query.cancelled"
+				|| value.Event == "semantic.query.validation-miss"
+				|| value.Event == "semantic.query.cycle")
+			{
+				lock (_events)
+				{
+					_events.Add(value);
+				}
+			}
+		}
+
+		public void EmitLifecycle(in CompilerEvent value)
+		{
+		}
+
+		public List<CompilerEvent> Snapshot()
+		{
+			lock (_events)
+			{
+				return [.. _events];
+			}
+		}
+	}
+
+	private sealed class DisabledQueryObserver : ICompilerObserver
+	{
+		public int GateChecks { get; private set; }
+		public int EmitCount { get; private set; }
+
+		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
+		{
+			GateChecks++;
+			return false;
+		}
+
+		public IOperationScope BeginOperation(in OperationStart start)
+		{
+			throw new InvalidOperationException("disabled observer operation");
+		}
+
+		public void Emit(in CompilerEvent value)
+		{
+			EmitCount++;
+			throw new InvalidOperationException("disabled observer sink");
+		}
+
+		public void EmitLifecycle(in CompilerEvent value)
+		{
+			EmitCount++;
+			throw new InvalidOperationException("disabled observer lifecycle");
+		}
 	}
 
 	private sealed class FailingQueryObserver(bool failGate) : ICompilerObserver

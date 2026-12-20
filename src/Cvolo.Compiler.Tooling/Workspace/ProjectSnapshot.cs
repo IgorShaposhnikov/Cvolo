@@ -10,10 +10,15 @@ namespace Cvolo.Compiler.Tooling;
 /// <summary>
 /// An immutable snapshot of a project's documents at a point in time.
 /// Snapshots support concurrent reads and branching via <see cref="WithDocument"/>;
-/// analysis is lazy and computed once per snapshot.
+/// analysis is lazy and computed once per snapshot. Each snapshot owns its semantic query store:
+/// callers dispose snapshots they own, or hold a <see cref="Pin"/> lease on a snapshot whose live
+/// results must stay retained while an owner disposes it. Branching never transfers ownership.
 /// </summary>
-public sealed class ProjectSnapshot
+public sealed class ProjectSnapshot : IDisposable
 {
+	private readonly object _ownershipGate = new();
+	private readonly HashSet<PinLease> _activePins = [];
+	private bool _disposed;
 	private readonly IReadOnlyDictionary<DocumentId, DocumentSnapshot> _documents;
 	private readonly IReadOnlyList<ExternalSemanticUnit> _externalUnits;
 	private readonly IReadOnlyList<PackageSourceDocument> _packageSources;
@@ -116,7 +121,9 @@ public sealed class ProjectSnapshot
 		var snapshot = new ProjectSnapshot(projectId, documents, externalUnits ?? [], packageSources ?? [], baseSourceFiles ?? [], preparsed, observer, previous, queryMode, target);
 
 		foreach (var document in snapshot.Documents.Values)
+		{
 			document.OwningSnapshot = snapshot;
+		}
 
 		return snapshot;
 	}
@@ -143,14 +150,89 @@ public sealed class ProjectSnapshot
 	}
 
 	/// <summary>
+	/// Pins this snapshot's retained semantic results against bounded eviction and defers
+	/// disposal of those results until the returned lease is disposed. The lease is independent
+	/// of the snapshot owner's lifetime: disposing it after the owner disposes the snapshot
+	/// completes the deferred release. New pin requests after owner disposal are rejected.
+	/// </summary>
+	public IDisposable Pin()
+	{
+		lock (_ownershipGate)
+		{
+			if (_disposed)
+				throw new ObjectDisposedException(nameof(ProjectSnapshot));
+
+			var lease = new PinLease(this, SemanticQueries.Pin());
+			_activePins.Add(lease);
+			return lease;
+		}
+	}
+
+	/// <summary>
+	/// Whether this snapshot owner has been disposed. Disposal may still be waiting for the
+	/// final live pin lease to release its retained semantic results.
+	/// </summary>
+	public bool IsDisposed
+	{
+		get
+		{
+			lock (_ownershipGate)
+			{
+				return _disposed;
+			}
+		}
+	}
+
+	internal bool IsPinned
+	{
+		get
+		{
+			lock (_ownershipGate)
+			{
+				return _activePins.Count > 0;
+			}
+		}
+	}
+
+	/// <summary>
+	/// Releases this snapshot's owned semantic query store. Immutable documents and values already
+	/// returned to consumers remain valid, and a later demand on an unpinned snapshot recomputes
+	/// transparently. A live pin lease defers graph release until that consumer releases it.
+	/// </summary>
+	public void Dispose()
+	{
+		lock (_ownershipGate)
+		{
+			if (_disposed)
+				return;
+
+			_disposed = true;
+			SemanticQueries.Dispose();
+		}
+	}
+
+	/// <summary>
 	/// Discards the provisional binding store before the recovery pass.
 	/// Called only by the single lazy-analysis producer; the recovered
 	/// universe must not inherit local handles or staged results from the
 	/// rejected parse. Frozen document and producer inputs stay unchanged.
+	/// The replaced store is disposed after any live pin lease is transferred
+	/// to the replacement store, so pinned consumers retain both safely.
 	/// </summary>
 	internal void RestartSemanticQueriesForRecovery()
 	{
-		SemanticQueries = CompilationInputDomain.CreateSnapshot(CompilationInputs, observer: Observer, mode: SemanticQueries.Mode);
+		lock (_ownershipGate)
+		{
+			var previous = SemanticQueries;
+			var replacement = CompilationInputDomain.CreateSnapshot(CompilationInputs, observer: Observer, mode: previous.Mode);
+			foreach (var lease in _activePins)
+			{
+				lease.AddStorePin(replacement.Pin());
+			}
+
+			SemanticQueries = replacement;
+			previous.Dispose();
+		}
 	}
 
 	internal AnalyzedProject GetAnalysis()
@@ -464,5 +546,48 @@ public sealed class ProjectSnapshot
 
 		var externalUnits = _externalUnits.Select(unit => unit.CreateIndependentUnit()).ToArray();
 		return CreateOwned(ProjectId, newDocuments, externalUnits, _packageSources, BaseSourceFiles, observer: Observer, previous: this, queryMode: queryMode);
+	}
+
+	private void ReleasePin(PinLease lease)
+	{
+		List<IDisposable> storePins;
+		lock (_ownershipGate)
+		{
+			if (!_activePins.Remove(lease))
+				return;
+
+			storePins = [.. lease.TakeStorePins()];
+		}
+
+		foreach (var storePin in storePins)
+		{
+			storePin.Dispose();
+		}
+	}
+
+	private sealed class PinLease(ProjectSnapshot owner, IDisposable firstStorePin) : IDisposable
+	{
+		private readonly List<IDisposable> _storePins = [firstStorePin];
+		private int _disposed;
+
+		public void AddStorePin(IDisposable storePin)
+		{
+			_storePins.Add(storePin);
+		}
+
+		public List<IDisposable> TakeStorePins()
+		{
+			var pins = new List<IDisposable>(_storePins);
+			_storePins.Clear();
+			return pins;
+		}
+
+		public void Dispose()
+		{
+			if (Interlocked.Exchange(ref _disposed, 1) == 0)
+			{
+				owner.ReleasePin(this);
+			}
+		}
 	}
 }

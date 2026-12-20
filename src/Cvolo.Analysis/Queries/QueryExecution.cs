@@ -206,7 +206,7 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 				throw new ValidationCycleException(validating);
 
 			var chain = _active.Skip(index).Select(frame => frame.Request).Append(request);
-			Snapshot.RecordCycle();
+			Snapshot.RecordCycle(request);
 			throw new QueryCycleException(string.Join(" -> ", chain));
 		}
 
@@ -260,7 +260,7 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 				finally
 				{
 					if (!validated)
-						Snapshot.RecordValidationMiss();
+						Snapshot.RecordValidationMiss(request);
 				}
 			}
 
