@@ -101,7 +101,10 @@ public sealed record CapturedCallableDefault(
 	string Kind,
 	string TypeName,
 	string Value,
-	string? EnumTypeName = null);
+	string? EnumTypeName = null,
+	string? FloatingBits = null,
+	string? EnumIdentity = null,
+	string? EnumBits = null);
 
 /// <summary>
 /// One fully materialized package source document inside a frozen capture.
@@ -136,7 +139,7 @@ public sealed record FrozenUniverseCapture(
 	/// <summary>
 	/// The capture schema version understood by this build of the tooling.
 	/// </summary>
-	public const int CurrentSchemaVersion = 3;
+	public const int CurrentSchemaVersion = 4;
 }
 
 /// <summary>

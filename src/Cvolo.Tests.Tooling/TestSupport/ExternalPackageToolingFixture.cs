@@ -55,9 +55,11 @@ internal static class ExternalPackageToolingFixture
 			?? throw new InvalidOperationException("Package API metadata did not deserialize.");
 		var structLayouts = targetDisplay is null ? null : roundTripped.ResolveStructLayouts(targetDisplay, pointerBytes);
 		var abiContracts = targetDisplay is null ? null : roundTripped.GetAbiContracts(targetDisplay, pointerBytes);
+		var callableDefaults = roundTripped.GetCallableDefaults();
 		return roundTripped.CreateCompilationUnits(packageId, version)
 			.Select((unit, index) => new ExternalSemanticUnit(unit, ExternalSemanticUnitKind.ExternalPackageApi, packageId, version)
 			{
+				CallableDefaults = callableDefaults,
 				StructLayouts = structLayouts,
 				AbiContracts = abiContracts,
 				SerializedApi = Convert.ToBase64String(roundTripped.Serialize()),

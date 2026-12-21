@@ -129,8 +129,19 @@ internal static class ConstantExpressionEvaluator
 			CharacterLiteralExpressionSyntax character => new CharacterConstant(character.Value),
 			StringLiteralExpressionSyntax text => new StringConstant(text.Value),
 			DoubleLiteralExpressionSyntax => Evaluate(expression, context, IntegerConstantPolicy.NumericProbe),
+			_ when IsSignedFloatingLiteral(expression) => Evaluate(expression, context, IntegerConstantPolicy.NumericProbe),
 			_ => Evaluate(expression, context, IntegerConstantPolicy.DefaultArgument)
 		};
+	}
+
+	private static bool IsSignedFloatingLiteral(ExpressionSyntax expression)
+	{
+		while (expression is UnaryExpressionSyntax unary && unary.Operator is "-" or "+")
+		{
+			expression = unary.Operand;
+		}
+
+		return expression is DoubleLiteralExpressionSyntax;
 	}
 
 	/// <summary>

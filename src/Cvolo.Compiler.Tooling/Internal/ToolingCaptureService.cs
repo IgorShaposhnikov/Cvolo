@@ -3,6 +3,8 @@ using System.Text;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Core.AST;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Packaging;
 using Cvolo.Projects;
@@ -74,7 +76,7 @@ internal static class ToolingCaptureService
 					u.CallableDefaults is { Count: > 0 } callableDefaults
 						? callableDefaults.ToDictionary(
 							pair => pair.Key,
-							pair => new CapturedCallableDefault(pair.Value.Kind.ToString(), pair.Value.TypeName, pair.Value.Value, pair.Value.EnumTypeName),
+							pair => CaptureCallableDefault(u.Unit.Context.FilePath, pair.Key, pair.Value),
 							StringComparer.Ordinal)
 						: null))
 				.ToArray();
@@ -150,6 +152,24 @@ internal static class ToolingCaptureService
 			var kind = external.Kind == CapturedExternalUnitKind.ExternalPackageApi
 				? ExternalSemanticUnitKind.ExternalPackageApi
 				: ExternalSemanticUnitKind.PackageTemplate;
+
+			Dictionary<string, BoundDefaultArgument>? restoredDefaults = null;
+			if (external.CallableDefaults is { Count: > 0 } callableDefaults)
+			{
+				try
+				{
+					ValidateCallableDefaultsTrailing(external.FilePath, unit, callableDefaults);
+					restoredDefaults = callableDefaults.ToDictionary(
+						pair => pair.Key,
+						pair => RestoreCallableDefault(external.FilePath, pair.Key, pair.Value),
+						StringComparer.Ordinal);
+				}
+				catch (InvalidDataException ex)
+				{
+					return new BuildResult.Failed(ex.Message, capture.CaptureDigest);
+				}
+			}
+
 			externalUnits.Add(new ExternalSemanticUnit(
 				unit,
 				kind,
@@ -169,12 +189,7 @@ internal static class ToolingCaptureService
 				external.StructLayouts is { Count: > 0 } layouts
 					? layouts.ToDictionary(pair => pair.Key, pair => RestoreLayout(pair.Value), StringComparer.Ordinal)
 					: null,
-				external.CallableDefaults is { Count: > 0 } callableDefaults
-					? callableDefaults
-						.Select(pair => (pair.Key, Value: RestoreCallableDefault(pair.Value)))
-						.Where(pair => pair.Value is not null)
-						.ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.Ordinal)
-					: null));
+				restoredDefaults));
 		}
 
 		var packageSources = capture.PackageSources
@@ -263,12 +278,103 @@ internal static class ToolingCaptureService
 		return restored;
 	}
 
-	private static BoundDefaultArgument? RestoreCallableDefault(CapturedCallableDefault value)
+	private static CapturedCallableDefault CaptureCallableDefault(string filePath, string key, BoundDefaultArgument value)
 	{
-		if (!Enum.TryParse<BoundDefaultArgumentKind>(value.Kind, ignoreCase: false, out var kind) || !Enum.IsDefined(kind))
-			return null;
+		var captured = new CapturedCallableDefault(
+			value.Kind.ToString(),
+			value.TypeName,
+			value.Value,
+			value.EnumTypeName,
+			value.FloatingBits,
+			value.EnumIdentity,
+			value.EnumBits);
+		RestoreCallableDefault(filePath, key, captured);
+		return captured;
+	}
 
-		return new BoundDefaultArgument(kind, value.TypeName, value.Value, value.EnumTypeName);
+	private static BoundDefaultArgument RestoreCallableDefault(string filePath, string key, CapturedCallableDefault value)
+	{
+		var validKind = Enum.TryParse<BoundDefaultArgumentKind>(value.Kind, ignoreCase: false, out var kind)
+			&& Enum.IsDefined(kind);
+		if (!validKind)
+		{
+			throw new InvalidDataException($"Captured callable default '{key}' in '{filePath}' has an unknown kind '{value.Kind}'.");
+		}
+
+		var restored = new BoundDefaultArgument(kind, value.TypeName, value.Value, value.EnumTypeName)
+		{
+			FloatingBits = value.FloatingBits,
+			EnumIdentity = value.EnumIdentity,
+			EnumBits = value.EnumBits,
+		};
+
+		if (!restored.HasValidPayload())
+		{
+			throw new InvalidDataException($"Captured callable default '{key}' in '{filePath}' has an invalid canonical payload.");
+		}
+
+		return restored;
+	}
+
+	private static void ValidateCallableDefaultsTrailing(
+		string filePath,
+		CompilationUnitSyntax unit,
+		IReadOnlyDictionary<string, CapturedCallableDefault> defaults)
+	{
+		if (defaults.Count == 0)
+			return;
+
+		var ns = unit.NamespaceDeclaration;
+		var members = ns is null ? unit.Members : ns.Members;
+		var parameterCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+		foreach (var function in members.OfType<FunctionDeclarationSyntax>())
+		{
+			var parameterTypes = function.Parameters.Select(parameter => parameter.Type).ToArray();
+			var prefix = DefaultKeyPrefix(ns?.Name, function.Name, parameterTypes);
+			parameterCounts[prefix] = function.Parameters.Count;
+		}
+
+		var indicesByFunction = new Dictionary<string, SortedSet<int>>(StringComparer.Ordinal);
+		foreach (var key in defaults.Keys)
+		{
+			var lastSeparator = key.LastIndexOf('|');
+			var index = -1;
+			var hasIndex = lastSeparator >= 0
+				&& int.TryParse(key[(lastSeparator + 1)..], out index);
+			var prefix = hasIndex ? key[..(lastSeparator + 1)] : string.Empty;
+			if (!hasIndex
+				|| !parameterCounts.TryGetValue(prefix, out var parameterCount)
+				|| index < 0
+				|| index >= parameterCount)
+			{
+				throw new InvalidDataException(
+					$"Captured callable default '{key}' in '{filePath}' does not match a declared parameter.");
+			}
+
+			if (!indicesByFunction.TryGetValue(prefix, out var indices))
+			{
+				indices = [];
+				indicesByFunction[prefix] = indices;
+			}
+
+			indices.Add(index);
+		}
+
+		foreach (var (prefix, indices) in indicesByFunction)
+		{
+			var parameterCount = parameterCounts[prefix];
+			var expected = Enumerable.Range(parameterCount - indices.Count, indices.Count);
+			if (!indices.SequenceEqual(expected))
+			{
+				throw new InvalidDataException(
+					$"Captured callable defaults in '{filePath}' are not a trailing parameter sequence.");
+			}
+		}
+	}
+
+	private static string DefaultKeyPrefix(string? namespaceName, string functionName, IReadOnlyList<string> parameterTypes)
+	{
+		return $"{namespaceName ?? string.Empty}|{functionName}|{string.Join(",", parameterTypes)}|";
 	}
 
 	private static CapturedSourceOrigin MapOrigin(SourceOrigin origin)
@@ -397,6 +503,12 @@ internal static class ToolingCaptureService
 						.Append(defaultArgument.Value)
 						.Append('|')
 						.Append(defaultArgument.EnumTypeName)
+						.Append('|')
+						.Append(defaultArgument.FloatingBits)
+						.Append('|')
+						.Append(defaultArgument.EnumIdentity)
+						.Append('|')
+						.Append(defaultArgument.EnumBits)
 						.Append('\n');
 				}
 			}

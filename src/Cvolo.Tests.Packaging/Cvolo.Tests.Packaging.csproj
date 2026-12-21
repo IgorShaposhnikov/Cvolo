@@ -24,6 +24,7 @@
 
 	<ItemGroup>
 		<ProjectReference Include="..\Cvolo.CLI.Packages\Cvolo.CLI.Packages.csproj" />
+		<ProjectReference Include="..\Cvolo.Compiler.Tooling\Cvolo.Compiler.Tooling.csproj" />
 		<ProjectReference Include="..\Cvolo.Tests.Shared\Cvolo.Tests.Shared.csproj" />
 		<ProjectReference Include="..\Cvolo.Packaging\Cvolo.Packaging.csproj" />
 		<ProjectReference Include="..\Cvolo\Cvolo.csproj" />

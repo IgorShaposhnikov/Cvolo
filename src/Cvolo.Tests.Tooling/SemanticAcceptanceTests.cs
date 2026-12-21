@@ -10,7 +10,6 @@ using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Layout;
 using Cvolo.Observability.Abstractions;
 using Cvolo.Packaging;
-using Cvolo.Projects;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -327,6 +326,125 @@ public sealed class SemanticAcceptanceTests
 		Assert.Equal("5", ReadCaller(original, "5").Default.Value.Value);
 		Assert.Empty(original.GetDocument(libraryId).GetDiagnostics());
 		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// Changing canonical floating bits or enum identity in imported default
+	/// metadata invalidates the caller body graph and default metadata digest.
+	/// </summary>
+	[Fact]
+	public void CanonicalDefaultMetadataChangesInvalidateCallerDigestAndBodyGraph()
+	{
+		const string consumer = "using Defaults;\nint main() { return TakeFloat() + TakeMode(); }\n";
+		var legacy = ExternalPackageToolingFixture.Create(consumer, DefaultMetadata("-0", "80000000", enumIdentity: null), "Defaults", "1.0.0");
+		var enumIdentity = EnumIdentityOf(legacy.Snapshot);
+		var originalMetadata = DefaultMetadata("-0", "80000000", enumIdentity);
+		var (original, document) = ExternalPackageToolingFixture.Create(consumer, originalMetadata, "Defaults", "1.0.0");
+		var initialBody = ReadBoundBody(original, "main");
+
+		var changedFloatMetadata = DefaultMetadata("0", "00000000", enumIdentity);
+		var changedFloat = RebuildWithMetadata(original, document, changedFloatMetadata, "1.0.0");
+		var changedFloatBody = ReadBoundBody(changedFloat, "main");
+		Assert.NotEqual(initialBody.Revision.Graph, changedFloatBody.Revision.Graph);
+		Assert.NotEqual(initialBody.Inventory.DefaultMetadataDigest, changedFloatBody.Inventory.DefaultMetadataDigest);
+
+		var legacyNext = ExternalPackageToolingFixture.Create(consumer, DefaultMetadata("-0", "80000000", enumIdentity: null), "Defaults", "2.0.0");
+		var nextIdentity = EnumIdentityOf(legacyNext.Snapshot);
+		Assert.NotEqual(enumIdentity, nextIdentity);
+		var changedEnumMetadata = DefaultMetadata("-0", "80000000", nextIdentity);
+		var changedEnum = RebuildWithMetadata(original, document, changedEnumMetadata, "2.0.0");
+		var changedEnumBody = ReadBoundBody(changedEnum, "main");
+		Assert.NotEqual(initialBody.Revision.Graph, changedEnumBody.Revision.Graph);
+		Assert.NotEqual(initialBody.Inventory.DefaultMetadataDigest, changedEnumBody.Inventory.DefaultMetadataDigest);
+		GC.KeepAlive(original);
+		GC.KeepAlive(legacy.Snapshot);
+		GC.KeepAlive(legacyNext.Snapshot);
+	}
+
+	private static ProjectSnapshot RebuildWithMetadata(
+		ProjectSnapshot original,
+		DocumentSnapshot document,
+		PackageApiMetadata metadata,
+		string version)
+	{
+		var (fresh, _) = ExternalPackageToolingFixture.Create(document.Text.ToString(), metadata, "Defaults", version);
+		return ProjectSnapshot.CreateOwned(
+			original.ProjectId,
+			new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = document },
+			fresh.ExternalUnits.ToArray(),
+			previous: original,
+			queryMode: QueryCacheMode.Warm);
+	}
+
+	private static string EnumIdentityOf(ProjectSnapshot snapshot)
+	{
+		var context = snapshot.GetAnalysis().BinderContext!;
+		var enumType = context.EnumTypes["Defaults.Mode"];
+		Assert.True(enumType.Identity.TryGetExternalKey(out var identity));
+		return identity;
+	}
+
+	private static PackageApiMetadata DefaultMetadata(string floatValue, string floatBits, string? enumIdentity)
+	{
+		return new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = "Defaults",
+					Enums =
+					[
+						new PackageApiEnum
+						{
+							Name = "Mode",
+							StorageType = "ulong",
+							Variants =
+							[
+								new PackageApiEnumVariant
+								{
+									Name = "High",
+									Value = new PackageApiEnumExpression
+									{
+										Kind = "integer",
+										IntegerValue = 9223372036854775808UL,
+										IntegerType = "ulong"
+									}
+								}
+							]
+						}
+					],
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "TakeFloat",
+							ReturnType = "int",
+							Parameters =
+							[
+								new PackageApiParameter("float", "value", new PackageApiParameterDefault("Floating", "float", floatValue)
+								{
+									FloatingBits = floatBits
+								})
+							]
+						},
+						new PackageApiFunction
+						{
+							Name = "TakeMode",
+							ReturnType = "int",
+							Parameters =
+							[
+								new PackageApiParameter("Defaults.Mode", "value", new PackageApiParameterDefault("EnumValue", "Defaults.Mode", "High", "Defaults.Mode")
+								{
+									EnumIdentity = enumIdentity,
+									EnumBits = enumIdentity is null ? null : "8000000000000000"
+								})
+							]
+						}
+					]
+				}
+			]
+		};
 	}
 
 	/// <summary>

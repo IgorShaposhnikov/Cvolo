@@ -18,6 +18,7 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="Cvolo.Tests.Tooling" />
+		<InternalsVisibleTo Include="Cvolo.Tests.Packaging" />
 	</ItemGroup>
 
 	<!-- Ship the standard library beside the tooling so the loader can resolve stdlib APIs,

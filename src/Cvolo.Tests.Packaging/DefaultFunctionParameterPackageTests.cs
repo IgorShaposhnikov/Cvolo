@@ -3,6 +3,7 @@ using System.Text.Json;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
+using Cvolo.Compiler.Tooling;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Packages;
 using Cvolo.Drivers;
@@ -208,6 +209,163 @@ int main()
 
 		AssertPrivateEnumDefault(packagePath, "2");
 		AssertPrivateEnumDefault(rebuiltPackagePath, "3");
+	}
+
+	/// <summary>
+	/// Source declarations, stripped package metadata, and the tooling capture
+	/// consumer agree on canonical floating bits, enum identity/variant bits,
+	/// and private-enum lowering.
+	/// </summary>
+	[Fact]
+	public void SourceStrippedPackageAndToolingCaptureAgreeOnCanonicalDefaults()
+	{
+		RequireClang();
+
+		var producerDirectory = Path.Combine(_root, "parity-producer");
+		Directory.CreateDirectory(producerDirectory);
+		File.WriteAllText(Path.Combine(producerDirectory, "Parity.cvlproj"), """
+<Project Sdk="Cvolo.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Parity</AssemblyName>
+    <PackageId>Parity</PackageId>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+</Project>
+""");
+		File.WriteAllText(Path.Combine(producerDirectory, "Parity.cvl"), """
+namespace Parity;
+
+public float NegativeZero(float value = -0.0f)
+{
+    return value;
+}
+
+public double NegativeZeroDouble(double value = -0.0)
+{
+    return value;
+}
+
+public enum Mode : ulong
+{
+    High = 9223372036854775808UL
+}
+
+public Mode Select(Mode value = Mode.High)
+{
+    return value;
+}
+
+enum HiddenMode : byte
+{
+    First,
+    Second
+}
+
+public int CountModes(int value = HiddenMode.Count)
+{
+    return value;
+}
+""");
+		var signingKey = Path.Combine(_root, "parity.key");
+		File.WriteAllBytes(signingKey, Enumerable.Range(96, 32).Select(value => (byte)value).ToArray());
+		var packagePath = Path.Combine(_root, "Parity.1.0.0.cvlib");
+		PackPipeline.Execute(producerDirectory, new PackOptions
+		{
+			OutputPath = packagePath,
+			SigningKeyPath = signingKey,
+			Targets = [TargetTriple.HostTriple()],
+			StripSource = true
+		});
+
+		var sourceProject = CvoloWorkspace.Create().OpenProject(producerDirectory);
+		var sourceDefaults = ReadSourceDefaults(sourceProject.InitialSnapshot, "Parity");
+		PackageApiMetadata api;
+		using (var archive = CvlArchiveReader.Read(packagePath))
+		{
+			api = PackageApiMetadata.Read(archive);
+		}
+
+		var packageDefaults = api.GetCallableDefaults();
+		Assert.Equal(packageDefaults.Count, sourceDefaults.Count);
+		foreach (var (key, packageDefault) in packageDefaults)
+		{
+			var sourceDefault = sourceDefaults[key];
+			Assert.Equal(packageDefault.Kind, sourceDefault.Kind);
+			Assert.Equal(packageDefault.TypeName, sourceDefault.TypeName);
+			Assert.Equal(packageDefault.Value, sourceDefault.Value);
+			Assert.Equal(packageDefault.EnumTypeName, sourceDefault.EnumTypeName);
+			Assert.Equal(packageDefault.FloatingBits, sourceDefault.FloatingBits);
+			Assert.Equal(packageDefault.EnumBits, sourceDefault.EnumBits);
+			Assert.Equal(packageDefault.DisplayText, sourceDefault.DisplayText);
+			Assert.True(sourceDefault.EnumIdentity is null || sourceDefault.EnumIdentity == packageDefault.EnumIdentity);
+		}
+
+		var consumerDirectory = Path.Combine(_root, "parity-consumer");
+		Directory.CreateDirectory(consumerDirectory);
+		var consumerProject = Path.Combine(consumerDirectory, "Consumer.cvlproj");
+		File.WriteAllText(consumerProject, """
+<Project Sdk="Cvolo.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Consumer</AssemblyName>
+    <PackageId>Consumer</PackageId>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+</Project>
+""");
+		File.WriteAllText(Path.Combine(consumerDirectory, "Main.cvl"), "using Parity;\nint main() { return 0; }\n");
+		File.Delete(consumerProject);
+		var workspace = CvoloWorkspace.Create();
+		var capture = Assert.IsType<CaptureResult.Captured>(
+			workspace.CaptureUniverseV1(
+				new ToolingCaptureRequest(consumerDirectory, LibraryPaths: [packagePath]),
+				FileSystemCompilerInputReader.Instance));
+		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(capture.Capture));
+		var external = Assert.Single(ready.Snapshot.ExternalUnits, unit => unit.PackageId == "Parity");
+		var capturedDefaults = external.CallableDefaults;
+		Assert.NotNull(capturedDefaults);
+		Assert.Equal(packageDefaults.Count, capturedDefaults!.Count);
+		foreach (var (key, packageDefault) in packageDefaults)
+		{
+			Assert.Equal(packageDefault, capturedDefaults[key]);
+		}
+
+		var floatDefault = Assert.Single(packageDefaults, pair => pair.Value.TypeName == "float").Value;
+		Assert.Equal("-0", floatDefault.Value);
+		Assert.Equal("80000000", floatDefault.FloatingBits);
+		var doubleDefault = Assert.Single(packageDefaults, pair => pair.Value.TypeName == "double").Value;
+		Assert.Equal("-0", doubleDefault.Value);
+		Assert.Equal("8000000000000000", doubleDefault.FloatingBits);
+		var enumDefault = Assert.Single(packageDefaults, pair => pair.Value.Kind == BoundDefaultArgumentKind.EnumValue).Value;
+		Assert.StartsWith("type-key-v1:", enumDefault.EnumIdentity);
+		Assert.Equal("8000000000000000", enumDefault.EnumBits);
+		var hiddenDefault = Assert.Single(packageDefaults, pair => pair.Key.Contains("CountModes", StringComparison.Ordinal)).Value;
+		Assert.Equal(BoundDefaultArgumentKind.Integer, hiddenDefault.Kind);
+		Assert.Equal("2", hiddenDefault.Value);
+	}
+
+	private static IReadOnlyDictionary<string, BoundDefaultArgument> ReadSourceDefaults(ProjectSnapshot snapshot, string namespaceName)
+	{
+		var context = snapshot.GetAnalysis().BinderContext!;
+		var result = new Dictionary<string, BoundDefaultArgument>(StringComparer.Ordinal);
+		foreach (var (declaration, symbol) in context.DeclaredFunctionSymbols)
+		{
+			var parameters = declaration.Parameters;
+			var parameterTypes = parameters.Select(parameter => parameter.Type).ToArray();
+			for (var index = 0; index < parameters.Count; index++)
+			{
+				var parameter = symbol.DeclaredParameters[index];
+				if (parameter.DefaultArgument is not { } defaultArgument)
+				{
+					continue;
+				}
+
+				result[PackageApiMetadata.DefaultArgumentKey(namespaceName, declaration.Name, parameterTypes, index)] = defaultArgument;
+			}
+		}
+
+		return result;
 	}
 
 	/// <summary>

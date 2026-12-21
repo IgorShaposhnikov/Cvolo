@@ -1,4 +1,10 @@
+using System.Buffers.Binary;
+using System.Text;
+using System.Text.Json;
 using Cvolo.Compiler.Tooling;
+using Cvolo.Compiler.Tooling.Internal;
+using Cvolo.Core.Packages;
+using Cvolo.Packaging;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -67,6 +73,19 @@ public sealed class CaptureTests
 		Assert.Equal(MainSource, ready.Snapshot.GetDocument(mainId).Text.ToString());
 		Assert.DoesNotContain(ready.Snapshot.GetDocument(mainId).GetDiagnostics(),
 			d => d.Severity == DiagnosticSeverity.Error);
+
+		using var canonicalFixture = TempProject.Create(("Main.cvl", MainSource));
+		var canonicalWorkspace = CvoloWorkspace.Create();
+		var canonical = CaptureWithLibrary(canonicalWorkspace, canonicalFixture, CanonicalDefaultsMetadata());
+		File.Delete(canonicalFixture.GetPath("Main.cvl"));
+		File.Delete(Path.Combine(canonicalFixture.GetPath("libs"), "Defaults.cvlib"));
+
+		var restored = Assert.IsType<BuildResult.Ready>(canonicalWorkspace.BuildSnapshotFromCaptureV1(canonical.Capture));
+		var restoredDefaults = Assert.Single(restored.Snapshot.ExternalUnits, unit => unit.PackageId == "Defaults").CallableDefaults;
+		Assert.NotNull(restoredDefaults);
+		Assert.Equal("80000000", restoredDefaults["Defaults|ReadFloat|float|0"].FloatingBits);
+		Assert.Equal("type-key-v1:producer", restoredDefaults["Defaults|ReadMode|Defaults.Mode|0"].EnumIdentity);
+		Assert.Equal("8000000000000000", restoredDefaults["Defaults|ReadMode|Defaults.Mode|0"].EnumBits);
 	}
 
 	[Fact]
@@ -142,6 +161,20 @@ public sealed class CaptureTests
 			workspace.CaptureUniverseV1(new ToolingCaptureRequest(fixture.ProjectFilePath), FileSystemCompilerInputReader.Instance));
 
 		Assert.Equal(first.Capture.CaptureDigest, second.Capture.CaptureDigest);
+
+		using var canonicalFixture = TempProject.Create(("Main.cvl", MainSource));
+		var canonical = CaptureWithLibrary(workspace, canonicalFixture, CanonicalDefaultsMetadata());
+		var repeated = CaptureWithLibrary(CvoloWorkspace.Create(), canonicalFixture, CanonicalDefaultsMetadata());
+		Assert.Equal(canonical.Capture.CaptureDigest, repeated.Capture.CaptureDigest);
+
+		var changedBits = CaptureWithLibrary(CvoloWorkspace.Create(), canonicalFixture, CanonicalDefaultsMetadata(nanBits: "7FC00001"));
+		Assert.NotEqual(canonical.Capture.CaptureDigest, changedBits.Capture.CaptureDigest);
+
+		var changedIdentity = CaptureWithLibrary(CvoloWorkspace.Create(), canonicalFixture, CanonicalDefaultsMetadata(enumIdentity: "type-key-v1:other"));
+		Assert.NotEqual(canonical.Capture.CaptureDigest, changedIdentity.Capture.CaptureDigest);
+
+		var changedEnumBits = CaptureWithLibrary(CvoloWorkspace.Create(), canonicalFixture, CanonicalDefaultsMetadata(enumBits: "0000000000000001"));
+		Assert.NotEqual(canonical.Capture.CaptureDigest, changedEnumBits.Capture.CaptureDigest);
 	}
 
 	[Fact]
@@ -193,5 +226,314 @@ public sealed class CaptureTests
 		var handle = project.InitialSnapshot.PrepareAnalysisV1();
 
 		Assert.Same(project.InitialSnapshot, handle.Snapshot);
+	}
+
+	[Fact]
+	public void CaptureRoundTrip_PreservesCanonicalFloatingAndEnumDefaultPayloads()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", MainSource));
+		var workspace = CvoloWorkspace.Create();
+		var captured = CaptureWithLibrary(workspace, fixture, CanonicalDefaultsMetadata());
+
+		var external = Assert.Single(captured.Capture.ExternalUnits, unit => unit.PackageId == "Defaults");
+		Assert.NotNull(external.CallableDefaults);
+		var capturedDefaults = external.CallableDefaults!;
+		Assert.Equal("-0", capturedDefaults["Defaults|ReadFloat|float|0"].Value);
+		Assert.Equal("80000000", capturedDefaults["Defaults|ReadFloat|float|0"].FloatingBits);
+		Assert.Equal("16777216", capturedDefaults["Defaults|ReadDouble|double|0"].Value);
+		Assert.Equal("4170000000000000", capturedDefaults["Defaults|ReadDouble|double|0"].FloatingBits);
+		Assert.Equal("7FC00000", capturedDefaults["Defaults|ReadNaN|float|0"].FloatingBits);
+		Assert.Equal("type-key-v1:producer", capturedDefaults["Defaults|ReadMode|Defaults.Mode|0"].EnumIdentity);
+		Assert.Equal("8000000000000000", capturedDefaults["Defaults|ReadMode|Defaults.Mode|0"].EnumBits);
+		Assert.Equal("2", capturedDefaults["Defaults|ReadHidden|int|0"].Value);
+
+		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var closure = Assert.IsType<WorkspaceSemanticInputs.WorkspaceModuleClosure>(
+			ready.Snapshot.CompilationInputs.Read(WorkspaceSemanticInputs.ModuleClosure).Value);
+		var packageClosure = Assert.Single(closure.Packages, package => package.PackageId == "Defaults");
+		Assert.Contains("\"FloatingBits\":\"80000000\"", packageClosure.Contracts, StringComparison.Ordinal);
+		Assert.Contains("\"EnumIdentity\":\"type-key-v1:producer\"", packageClosure.Contracts, StringComparison.Ordinal);
+		Assert.Contains("\"EnumBits\":\"8000000000000000\"", packageClosure.Contracts, StringComparison.Ordinal);
+		var restoredDefaults = Assert.Single(ready.Snapshot.ExternalUnits, unit => unit.PackageId == "Defaults").CallableDefaults;
+		Assert.NotNull(restoredDefaults);
+		Assert.Equal(capturedDefaults.Count, restoredDefaults!.Count);
+		foreach (var (key, capturedDefault) in capturedDefaults)
+		{
+			var restored = restoredDefaults[key];
+			Assert.Equal(capturedDefault.Kind, restored.Kind.ToString());
+			Assert.Equal(capturedDefault.TypeName, restored.TypeName);
+			Assert.Equal(capturedDefault.Value, restored.Value);
+			Assert.Equal(capturedDefault.EnumTypeName, restored.EnumTypeName);
+			Assert.Equal(capturedDefault.FloatingBits, restored.FloatingBits);
+			Assert.Equal(capturedDefault.EnumIdentity, restored.EnumIdentity);
+			Assert.Equal(capturedDefault.EnumBits, restored.EnumBits);
+		}
+	}
+
+	[Fact]
+	public void CaptureDigest_ChangesWhenCanonicalDefaultBitsChange()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", MainSource));
+		var original = CaptureWithLibrary(CvoloWorkspace.Create(), fixture, CanonicalDefaultsMetadata());
+
+		var nanBits = CaptureWithLibrary(CvoloWorkspace.Create(), fixture, CanonicalDefaultsMetadata(nanBits: "7FC00001"));
+		var enumIdentity = CaptureWithLibrary(CvoloWorkspace.Create(), fixture, CanonicalDefaultsMetadata(enumIdentity: "type-key-v1:other"));
+		var enumBits = CaptureWithLibrary(CvoloWorkspace.Create(), fixture, CanonicalDefaultsMetadata(enumBits: "0000000000000001"));
+
+		Assert.NotEqual(original.Capture.CaptureDigest, nanBits.Capture.CaptureDigest);
+		Assert.NotEqual(original.Capture.CaptureDigest, enumIdentity.Capture.CaptureDigest);
+		Assert.NotEqual(original.Capture.CaptureDigest, enumBits.Capture.CaptureDigest);
+	}
+
+	[Fact]
+	public void CaptureSnapshot_RestoresCanonicalDefaultDisplayText()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", MainSource));
+		var workspace = CvoloWorkspace.Create();
+		var captured = CaptureWithLibrary(workspace, fixture, CanonicalDefaultsMetadata());
+		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+
+		var defaults = Assert.Single(ready.Snapshot.ExternalUnits, unit => unit.PackageId == "Defaults").CallableDefaults;
+		Assert.NotNull(defaults);
+		Assert.Equal("-0", defaults!["Defaults|ReadFloat|float|0"].DisplayText);
+		Assert.Equal("16777216", defaults["Defaults|ReadDouble|double|0"].DisplayText);
+		Assert.Equal("NaN", defaults["Defaults|ReadNaN|float|0"].DisplayText);
+		Assert.Equal("Defaults.Mode.High", defaults["Defaults|ReadMode|Defaults.Mode|0"].DisplayText);
+		Assert.Equal("2", defaults["Defaults|ReadHidden|int|0"].DisplayText);
+	}
+
+	[Fact]
+	public void Build_RejectsCorruptCallableDefaultPayload_NoSilentDrop()
+	{
+		var capture = CreateCaptureWithDefaults(new Dictionary<string, CapturedCallableDefault>
+		{
+			["Defaults|Read|float|0"] = new("Floating", "float", "-0", FloatingBits: "00000000")
+		});
+
+		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(capture));
+
+		Assert.Contains("Defaults|Read|float|0", failed.Reason, StringComparison.Ordinal);
+		Assert.Contains("invalid canonical payload", failed.Reason, StringComparison.Ordinal);
+		Assert.Equal("test-digest", failed.CaptureDigest);
+	}
+
+	[Fact]
+	public void Build_RejectsUnknownDefaultKind()
+	{
+		var capture = CreateCaptureWithDefaults(new Dictionary<string, CapturedCallableDefault>
+		{
+			["Defaults|Read|float|0"] = new("Mystery", "float", "0")
+		});
+
+		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(capture));
+
+		Assert.Contains("unknown kind 'Mystery'", failed.Reason, StringComparison.Ordinal);
+		Assert.Equal("test-digest", failed.CaptureDigest);
+	}
+
+	[Fact]
+	public void Build_RejectsMissingCanonicalFloatingOrEnumFields_FromLegacySchemaAsPolicyRequires()
+	{
+		var legacy = CreateCaptureWithDefaults(
+			new Dictionary<string, CapturedCallableDefault>
+			{
+				["Defaults|Read|float|0"] = new("Floating", "float", "-0")
+			},
+			schemaVersion: 3);
+		var unavailable = Assert.IsType<BuildResult.Unavailable>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(legacy));
+		Assert.Contains("schema version 3", unavailable.Reason, StringComparison.Ordinal);
+
+		var missingEnumBits = CreateCaptureWithDefaults(new Dictionary<string, CapturedCallableDefault>
+		{
+			["Defaults|Read|float|0"] = new("EnumValue", "Defaults.Mode", "High", "Defaults.Mode")
+			{
+				EnumIdentity = "type-key-v1:producer"
+			}
+		});
+		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(missingEnumBits));
+		Assert.Contains("invalid canonical payload", failed.Reason, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void Build_RejectsNontrailingCapturedDefaults()
+	{
+		const string source = "namespace Defaults;\npublic float Read(float first, float second) { return first; }\n";
+		var capture = CreateCaptureWithDefaults(
+			new Dictionary<string, CapturedCallableDefault>
+			{
+				["Defaults|Read|float,float|0"] = new("Floating", "float", "0", FloatingBits: "00000000")
+			},
+			source: source);
+
+		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(capture));
+
+		Assert.Contains("trailing", failed.Reason, StringComparison.Ordinal);
+	}
+
+	private static PackageApiMetadata CanonicalDefaultsMetadata(
+		string nanBits = "7FC00000",
+		string enumIdentity = "type-key-v1:producer",
+		string enumBits = "8000000000000000")
+	{
+		return new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = "Defaults",
+					Enums =
+					[
+						new PackageApiEnum
+						{
+							Name = "Mode",
+							StorageType = "ulong",
+							Variants =
+							[
+								new PackageApiEnumVariant
+								{
+									Name = "High",
+									Value = new PackageApiEnumExpression
+									{
+										Kind = "integer",
+										IntegerValue = 9223372036854775808UL,
+										IntegerType = "ulong"
+									}
+								}
+							]
+						}
+					],
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "ReadFloat",
+							ReturnType = "float",
+							Parameters =
+							[
+								new PackageApiParameter("float", "value", new PackageApiParameterDefault("Floating", "float", "-0")
+								{
+									FloatingBits = "80000000"
+								})
+							]
+						},
+						new PackageApiFunction
+						{
+							Name = "ReadDouble",
+							ReturnType = "double",
+							Parameters =
+							[
+								new PackageApiParameter("double", "value", new PackageApiParameterDefault("Floating", "double", "16777216")
+								{
+									FloatingBits = "4170000000000000"
+								})
+							]
+						},
+						new PackageApiFunction
+						{
+							Name = "ReadNaN",
+							ReturnType = "float",
+							Parameters =
+							[
+								new PackageApiParameter("float", "value", new PackageApiParameterDefault("Floating", "float", "NaN")
+								{
+									FloatingBits = nanBits
+								})
+							]
+						},
+						new PackageApiFunction
+						{
+							Name = "ReadMode",
+							ReturnType = "Defaults.Mode",
+							Parameters =
+							[
+								new PackageApiParameter("Defaults.Mode", "value", new PackageApiParameterDefault("EnumValue", "Defaults.Mode", "High", "Defaults.Mode")
+								{
+									EnumIdentity = enumIdentity,
+									EnumBits = enumBits
+								})
+							]
+						},
+						new PackageApiFunction
+						{
+							Name = "ReadHidden",
+							ReturnType = "int",
+							Parameters =
+							[
+								new PackageApiParameter("int", "value", new PackageApiParameterDefault("Integer", "int", "2"))
+							]
+						}
+					]
+				}
+			]
+		};
+	}
+
+	private static CaptureResult.Captured CaptureWithLibrary(
+		CvoloWorkspace workspace,
+		TempProject fixture,
+		PackageApiMetadata metadata)
+	{
+		var libraries = fixture.GetPath("libs");
+		Directory.CreateDirectory(libraries);
+		WriteLibrary(Path.Combine(libraries, "Defaults.cvlib"), metadata);
+		File.Delete(fixture.ProjectFilePath);
+		return Assert.IsType<CaptureResult.Captured>(
+			workspace.CaptureUniverseV1(
+				new ToolingCaptureRequest(Path.GetDirectoryName(fixture.ProjectFilePath)!, LibraryPaths: [libraries]),
+				FileSystemCompilerInputReader.Instance));
+	}
+
+	private static void WriteLibrary(string path, PackageApiMetadata metadata)
+	{
+		if (File.Exists(path))
+		{
+			File.Delete(path);
+		}
+
+		var manifestJson = JsonSerializer.Serialize(new
+		{
+			Format = "cvlib.slice-manifest.v1",
+			PackageId = "Defaults",
+			Version = "1.0.0",
+			Dependencies = Array.Empty<object>(),
+			Slices = Array.Empty<object>(),
+		});
+
+		var manifestBytes = Encoding.UTF8.GetBytes(manifestJson);
+		var api = metadata.Serialize();
+		var sector1 = new byte[4 + manifestBytes.Length + api.Length];
+		BinaryPrimitives.WriteUInt32LittleEndian(sector1, (uint)manifestBytes.Length);
+		manifestBytes.CopyTo(sector1, 4);
+		api.CopyTo(sector1, 4 + manifestBytes.Length);
+
+		var writer = new CvlArchiveWriter();
+		writer.SetSector(1, sector1);
+		writer.WriteUnsigned(path);
+	}
+
+	private static FrozenUniverseCapture CreateCaptureWithDefaults(
+		IReadOnlyDictionary<string, CapturedCallableDefault> defaults,
+		int schemaVersion = FrozenUniverseCapture.CurrentSchemaVersion,
+		string? source = null)
+	{
+		const string DefaultSource = "namespace Defaults;\npublic float Read(float value) { return value; }\n";
+		var external = new CapturedExternalUnit(
+			"<package:Defaults@1.0.0:0>",
+			source ?? DefaultSource,
+			CapturedExternalUnitKind.ExternalPackageApi,
+			"Defaults",
+			"1.0.0",
+			CallableDefaults: defaults);
+		return new FrozenUniverseCapture(
+			schemaVersion,
+			"C:\\\\test\\\\Fixture.cvlproj",
+			"host",
+			[],
+			[],
+			[external],
+			[],
+			[],
+			"test-digest");
 	}
 }
