@@ -4,7 +4,6 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Passes.Validation;
-using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -305,6 +304,58 @@ public sealed class GlobalsTests : CompilerTestBase
 		Assert.StartsWith("Add", relocation.FunctionName, StringComparison.Ordinal);
 	}
 
+	/// <summary>
+	/// Named static-global scenarios preserve typed scalar values, target layout
+	/// facts, omitted aggregate defaults, arrays, tags and relocations at O0/O3.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void StaticPlanNamedScenarios(string optimization)
+	{
+		const string matrixFile = "Globals/Folding/StaticFormationMatrix.cvl";
+		var (matrixExit, matrixStdout, matrixStderr) = RunCompiler(matrixFile, optimization);
+		AssertCompilationSucceeded(matrixExit, matrixStdout, matrixStderr, matrixFile);
+		var (matrixRun, _) = ExecuteBinary("StaticFormationMatrix", "Globals/Folding");
+		Assert.Equal(0, matrixRun);
+
+		var omittedFile = "Globals/Folding/OmittedFieldDefault.cvl";
+		var (omittedExit, omittedStdout, omittedStderr) = RunCompiler(omittedFile, optimization);
+		AssertCompilationSucceeded(omittedExit, omittedStdout, omittedStderr, omittedFile);
+		var (omittedRun, _) = ExecuteBinary("OmittedFieldDefault", "Globals/Folding");
+		Assert.Equal(0, omittedRun);
+
+		var (_, context) = AnalyzeProject(matrixFile);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var holder = context.ResolveType("Holder");
+		Assert.Equal(0, context.LayoutService.TryGetFieldOffset(holder, ["Count"]));
+		Assert.Equal(4, context.LayoutService.TryGetFieldOffset(holder, ["Weight"]));
+		Assert.Equal(8, context.LayoutService.TryGetFieldOffset(holder, ["Precision"]));
+		Assert.Equal(16, context.LayoutService.TryGetFieldOffset(holder, ["Selected"]));
+		Assert.Equal(42UL, Assert.IsType<StaticIntegerInitializer>(context.GlobalsByQualifiedName["Scalar"].StaticInitializer!.Value.Value).Bits);
+		Assert.Equal(0x80000000UL, Assert.IsType<StaticFloatingInitializer>(context.GlobalsByQualifiedName["NegativeZeroSingle"].StaticInitializer!.Value.Value).Bits);
+		Assert.Equal(0x8000000000000000UL, Assert.IsType<StaticFloatingInitializer>(context.GlobalsByQualifiedName["NegativeZeroWide"].StaticInitializer!.Value.Value).Bits);
+		Assert.Equal(200UL, Assert.IsType<StaticIntegerInitializer>(context.GlobalsByQualifiedName["Chosen"].StaticInitializer!.Value.Value).Bits);
+
+		var aggregate = Assert.IsType<StaticAggregateInitializer>(context.GlobalsByQualifiedName["Value"].StaticInitializer!.Value.Value);
+		Assert.Equal(3UL, Assert.IsType<StaticIntegerInitializer>(aggregate.Fields["Count"].Value).Bits);
+		Assert.Equal(0x3FC00000UL, Assert.IsType<StaticFloatingInitializer>(aggregate.Fields["Weight"].Value).Bits);
+		Assert.Equal(0x4004000000000000UL, Assert.IsType<StaticFloatingInitializer>(aggregate.Fields["Precision"].Value).Bits);
+		var nested = Assert.IsType<StaticAggregateInitializer>(aggregate.Fields["Item"].Value);
+		Assert.Equal(4UL, Assert.IsType<StaticIntegerInitializer>(nested.Fields["Id"].Value).Bits);
+		Assert.Equal("None", Assert.IsType<StaticTaggedInitializer>(nested.Fields["Maybe"].Value).Variant);
+
+		var array = Assert.IsType<StaticArrayInitializer>(context.GlobalsByQualifiedName["Slots"].StaticInitializer!.Value.Value);
+		Assert.Equal("None", Assert.IsType<StaticTaggedInitializer>(Assert.IsType<StaticAggregateInitializer>(array.Element.Value).Fields["Maybe"].Value).Variant);
+		Assert.StartsWith("Add", Assert.IsType<StaticFunctionInitializer>(context.GlobalsByQualifiedName["Handler"].StaticInitializer!.Value.Value).FunctionName, StringComparison.Ordinal);
+
+		var (_, omittedContext) = AnalyzeProject(omittedFile);
+		Assert.False(omittedContext.Diagnostics.HasErrors);
+		var omittedAggregate = Assert.IsType<StaticAggregateInitializer>(omittedContext.GlobalsByQualifiedName["Value"].StaticInitializer!.Value.Value);
+		Assert.Equal(9UL, Assert.IsType<StaticIntegerInitializer>(omittedAggregate.Fields["Count"].Value).Bits);
+		Assert.Equal("None", Assert.IsType<StaticTaggedInitializer>(omittedAggregate.Fields["Maybe"].Value).Variant);
+	}
+
 	[Fact]
 	public void StaticPlan_ZeroRecipeIsOnlyStorageNotSemanticDefault()
 	{
@@ -462,7 +513,7 @@ public sealed class GlobalsTests : CompilerTestBase
 		Assert.Null(planner.Build(safe, new DefaultExpressionSyntax(default, null)));
 
 		var analyzer = new DefaultabilityAnalyzer();
-		var plan = analyzer.GetDefaultPlan(safe, GeneralFormationContext.Instance, SafetyTier.Safe);
+		var plan = analyzer.GetDefaultPlan(safe, GeneralFormationContext.Instance, SafetyTier.Safe, cancellation: TestContext.Current.CancellationToken);
 		Assert.False(plan.IsEligible);
 		Assert.Contains("non-null", plan.Reason!, StringComparison.OrdinalIgnoreCase);
 	}

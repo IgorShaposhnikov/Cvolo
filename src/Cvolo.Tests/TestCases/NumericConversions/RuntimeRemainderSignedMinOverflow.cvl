@@ -1,0 +1,15 @@
+/// <summary>
+/// Feature: Dynamic signed minimum remainder by negative one traps at runtime
+/// rather than being rejected during constant evaluation.
+/// </summary>
+
+int Remainder(int left, int right)
+{
+    return left % right;
+}
+
+int main()
+{
+    val int result = Remainder(-2147483647 - 1, -1);
+    return result;
+}

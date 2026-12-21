@@ -364,4 +364,44 @@ public sealed class EnumsTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Distinct enum identities retain equal underlying bit patterns without
+	/// nominal collapse, and enum defaults reject a variant from another enum.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void EnumUnderlyingIdentityDistinguishesEqualBits(string optimization)
+	{
+		const string fileName = $"{Category}/EnumUnderlyingIdentity.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+		var (runCode, _) = ExecuteBinary("EnumUnderlyingIdentity", Category);
+		Assert.Equal(0, runCode);
+
+		var (_, context) = AnalyzeProject(fileName);
+		Assert.False(context.Diagnostics.HasErrors);
+		var alpha = Assert.IsType<EnumTypeSymbol>(context.ResolveType("Alpha"));
+		var beta = Assert.IsType<EnumTypeSymbol>(context.ResolveType("Beta"));
+		Assert.NotEqual(alpha.Identity, beta.Identity);
+		Assert.Equal(1L, alpha.FindVariant("One")!.Value);
+		Assert.Equal(2L, alpha.FindVariant("Two")!.Value);
+		Assert.Equal(alpha.FindVariant("One")!.Value, beta.FindVariant("One")!.Value);
+		Assert.Equal(alpha.FindVariant("Two")!.Value, beta.FindVariant("Two")!.Value);
+
+		var alphaOne = new MemberAccessExpressionSyntax(
+			default,
+			new IdentifierExpressionSyntax(default, "Alpha"),
+			"One");
+		var alphaResult = ConstantExpressionEvaluator.EvaluateDefaultArgument(alphaOne, alpha, context);
+		var alphaConstant = Assert.IsType<EnumConstant>(alphaResult.Value);
+		Assert.Equal(alpha.Identity, alphaConstant.Type);
+		Assert.Equal("One", alphaConstant.Variant);
+		Assert.Equal(1L, alphaConstant.Value);
+
+		var betaResult = ConstantExpressionEvaluator.EvaluateDefaultArgument(alphaOne, beta, context);
+		var invalid = Assert.IsType<ConstantInvalid>(betaResult.Value);
+		Assert.Equal(DiagnosticIds.DefaultParameterConversionInvalid, invalid.DiagnosticId);
+	}
+
 }

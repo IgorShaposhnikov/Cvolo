@@ -3,8 +3,8 @@ using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
@@ -173,6 +173,37 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, _) = ExecuteBinary("DelegatingConstructorConstantConversionParity", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Named scenario defaults match canonical values and explicit calls at
+	/// both optimization levels without sharing an evaluator helper.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NamedScenario_DefaultsMatchCanonicalValues(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/NamedScenarioDefaults.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("NamedScenarioDefaults", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Caller locals cannot shadow or alter declaration-scoped default values.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DefaultsIgnoreCallerLocalShadowing(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/CallerShadowingDefaults.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("CallerShadowingDefaults", "DefaultFunctionParameters");
 		Assert.Equal(0, runCode);
 	}
 

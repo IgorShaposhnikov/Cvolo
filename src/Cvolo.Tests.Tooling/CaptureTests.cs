@@ -335,6 +335,48 @@ public sealed class CaptureTests
 		Assert.Equal("2", defaults["Defaults|ReadHidden|int|0"].DisplayText);
 	}
 
+	/// <summary>
+	/// Tooling capture and restore expose the same canonical defaults, payload
+	/// fields, and display text as the source package metadata without rebinding
+	/// by consumer-visible names.
+	/// </summary>
+	[Fact]
+	public void ToolingAndPackageDefaultsMatchSource()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", MainSource));
+		var workspace = CvoloWorkspace.Create();
+		var metadata = CanonicalDefaultsMetadata();
+		var captured = CaptureWithLibrary(workspace, fixture, metadata);
+		var ready = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var restoredDefaults = Assert.Single(ready.Snapshot.ExternalUnits, unit => unit.PackageId == "Defaults").CallableDefaults;
+		Assert.NotNull(restoredDefaults);
+
+		var packageDefaults = metadata.GetCallableDefaults();
+		Assert.Equal(packageDefaults.Count, restoredDefaults!.Count);
+		foreach (var (key, packageDefault) in packageDefaults)
+		{
+			var restored = restoredDefaults[key];
+			Assert.Equal(packageDefault.Kind.ToString(), restored.Kind.ToString());
+			Assert.Equal(packageDefault.TypeName, restored.TypeName);
+			Assert.Equal(packageDefault.Value, restored.Value);
+			Assert.Equal(packageDefault.EnumTypeName, restored.EnumTypeName);
+			Assert.Equal(packageDefault.FloatingBits, restored.FloatingBits);
+			Assert.Equal(packageDefault.EnumIdentity, restored.EnumIdentity);
+			Assert.Equal(packageDefault.EnumBits, restored.EnumBits);
+			Assert.Equal(packageDefault.DisplayText, restored.DisplayText);
+		}
+
+		Assert.Equal("-0", restoredDefaults["Defaults|ReadFloat|float|0"].DisplayText);
+		Assert.Equal("80000000", restoredDefaults["Defaults|ReadFloat|float|0"].FloatingBits);
+		Assert.Equal("16777216", restoredDefaults["Defaults|ReadDouble|double|0"].DisplayText);
+		Assert.Equal("4170000000000000", restoredDefaults["Defaults|ReadDouble|double|0"].FloatingBits);
+		Assert.Equal("NaN", restoredDefaults["Defaults|ReadNaN|float|0"].DisplayText);
+		Assert.Equal("7FC00000", restoredDefaults["Defaults|ReadNaN|float|0"].FloatingBits);
+		Assert.Equal("Defaults.Mode.High", restoredDefaults["Defaults|ReadMode|Defaults.Mode|0"].DisplayText);
+		Assert.Equal("8000000000000000", restoredDefaults["Defaults|ReadMode|Defaults.Mode|0"].EnumBits);
+		Assert.Equal("2", restoredDefaults["Defaults|ReadHidden|int|0"].DisplayText);
+	}
+
 	[Fact]
 	public void Build_RejectsCorruptCallableDefaultPayload_NoSilentDrop()
 	{

@@ -58,6 +58,26 @@ public sealed class ConstantExpressionTests : CompilerTestBase
 		Assert.Equal(results["-O0"].Stdout, results["-O3"].Stdout);
 	}
 
+	/// <summary>
+	/// Array extents combine layout terms with ordinary precedence and reject
+	/// checked extent overflow with the extent-specific diagnostic.
+	/// </summary>
+	[Fact]
+	public void NamedScenario_ArrayExtentPrecedence_UsesLayoutTermsAndRejectsOverflow()
+	{
+		const string precedenceFile = $"{Category}/LayoutTermPrecedence.cvl";
+		var (precedenceExit, precedenceStdout, precedenceStderr) = RunCompiler(precedenceFile);
+		AssertCompilationSucceeded(precedenceExit, precedenceStdout, precedenceStderr, precedenceFile);
+		var (precedenceRun, precedenceRunStdout) = ExecuteBinary("LayoutTermPrecedence", Category);
+		Assert.Equal(0, precedenceRun);
+		Assert.Equal("bytes=11", precedenceRunStdout.Replace("\r\n", "\n").Trim());
+
+		const string overflowFile = $"{Category}/ExtentAdditionOverflowReject.cvl";
+		var (overflowExit, _, overflowStderr) = RunCompiler(overflowFile);
+		Assert.NotEqual(0, overflowExit);
+		Assert.Contains("CVL4023", overflowStderr, StringComparison.Ordinal);
+	}
+
 	[Theory]
 	[InlineData("DivisionByZeroReject")]
 	[InlineData("RemainderByZeroReject")]

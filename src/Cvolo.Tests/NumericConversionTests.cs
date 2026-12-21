@@ -1074,6 +1074,229 @@ public sealed class NumericConversionTests : CompilerTestBase
 		Assert.Equal(intUnsignedNative, BinaryExpressionBinder.Bind(context, mixedNativeInt, TypeSymbol.Int, TypeSymbol.NUInt).OperationType!.Name);
 	}
 
+	/// <summary>
+	/// Invalid constant division and remainder fail before arithmetic with
+	/// deterministic diagnostics for zero divisors and signed minimum overflow.
+	/// </summary>
+	[Theory]
+	[InlineData("/", "zero", "CVL4210")]
+	[InlineData("%", "zero", "CVL4210")]
+	[InlineData("/", "int", "CVL4211")]
+	[InlineData("%", "int", "CVL4211")]
+	[InlineData("/", "long", "CVL4211")]
+	[InlineData("%", "long", "CVL4211")]
+	public void NamedScenario_InvalidConstantDivision_RejectsEachInvalidEdge(string op, string shape, string expectedDiagnostic)
+	{
+		ExpressionSyntax left;
+		ExpressionSyntax right;
+		if (shape == "zero")
+		{
+			left = new IntegerLiteralExpressionSyntax(default, 1);
+			right = new IntegerLiteralExpressionSyntax(default, 0);
+		}
+		else if (shape == "int")
+		{
+			left = new BinaryExpressionSyntax(
+				default,
+				new UnaryExpressionSyntax(default, "-", new IntegerLiteralExpressionSyntax(default, 2147483647)),
+				"-",
+				new IntegerLiteralExpressionSyntax(default, 1));
+			right = new UnaryExpressionSyntax(default, "-", new IntegerLiteralExpressionSyntax(default, 1));
+		}
+		else
+		{
+			left = new BinaryExpressionSyntax(
+				default,
+				new UnaryExpressionSyntax(default, "-", new IntegerLiteralExpressionSyntax(default, 9223372036854775807UL, "long")),
+				"-",
+				new IntegerLiteralExpressionSyntax(default, 1UL, "long"));
+			right = new UnaryExpressionSyntax(default, "-", new IntegerLiteralExpressionSyntax(default, 1UL, "long"));
+		}
+
+		var expression = new BinaryExpressionSyntax(default, left, op, right);
+		var result = ConstantExpressionEvaluator.Evaluate(expression, null, IntegerConstantPolicy.NumericProbe);
+		var invalid = Assert.IsType<ConstantInvalid>(result.Value);
+		Assert.Equal(expectedDiagnostic, invalid.DiagnosticId);
+	}
+
+	/// <summary>
+	/// Edge-operand constant shifts reject counts outside the selected width, and
+	/// floating-to-integer constants reject nonfinite and out-of-range operands.
+	/// </summary>
+	[Fact]
+	public void NamedScenario_InvalidShiftCountsAndFloatConversions_AreInvalid()
+	{
+		foreach (var op in new[] { "<<", ">>" })
+		{
+			foreach (var count in new[] { 32, -1 })
+			{
+				ExpressionSyntax countExpression = count < 0
+					? new UnaryExpressionSyntax(default, "-", new IntegerLiteralExpressionSyntax(default, 1))
+					: new IntegerLiteralExpressionSyntax(default, (ulong)count);
+				var shift = new BinaryExpressionSyntax(default, new IntegerLiteralExpressionSyntax(default, 1), op, countExpression);
+				var shiftResult = ConstantExpressionEvaluator.Evaluate(shift, null, IntegerConstantPolicy.EdgeOperand, TestContext.Current.CancellationToken);
+				var shiftInvalid = Assert.IsType<ConstantInvalid>(shiftResult.Value);
+				Assert.Equal(DiagnosticIds.InvalidShiftCountConstant, shiftInvalid.DiagnosticId);
+			}
+		}
+
+		foreach (var value in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity, 2147483648.0, -2147483649.0 })
+		{
+			var cast = new UnaryExpressionSyntax(
+				default,
+				"(int)",
+				new DoubleLiteralExpressionSyntax(default, value));
+			var conversionResult = ConstantExpressionEvaluator.Evaluate(cast, new BindingContext(), IntegerConstantPolicy.NumericProbe, TestContext.Current.CancellationToken);
+			var conversionInvalid = Assert.IsType<ConstantInvalid>(conversionResult.Value);
+			Assert.Equal(DiagnosticIds.FloatingToIntegerConstantOutOfRange, conversionInvalid.DiagnosticId);
+		}
+	}
+
+	/// <summary>
+	/// Native constant values and layout widths follow each binding target and
+	/// recompute after a target change without reusing the prior target's value.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4, 0UL, -1L, 4)]
+	[InlineData("x86_64-pc-linux-gnu", 8, 4294967296UL, 4294967295L, 8)]
+	public void NamedScenario_NativeSizedConstant_FollowsTargetWidth(
+		string triple,
+		int pointerBytes,
+		ulong expectedUnsigned,
+		long expectedSigned,
+		long expectedLayout)
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
+
+		var unsignedCast = new UnaryExpressionSyntax(
+			default,
+			"(nuint)",
+			new IntegerLiteralExpressionSyntax(default, 4294967296UL, "ulong"));
+		var unsignedResult = Assert.IsType<IntegerConstant>(
+			ConstantExpressionEvaluator.Evaluate(unsignedCast, context, IntegerConstantPolicy.NumericProbe, TestContext.Current.CancellationToken).Value);
+		Assert.Equal(new BigInteger(expectedUnsigned), unsignedResult.Value);
+		Assert.Equal(pointerBytes * 8, unsignedResult.Width);
+
+		var signedCast = new UnaryExpressionSyntax(
+			default,
+			"(nint)",
+			new IntegerLiteralExpressionSyntax(default, 4294967295UL, "ulong"));
+		var signedResult = Assert.IsType<IntegerConstant>(
+			ConstantExpressionEvaluator.Evaluate(signedCast, context, IntegerConstantPolicy.NumericProbe, TestContext.Current.CancellationToken).Value);
+		Assert.Equal(new BigInteger(expectedSigned), signedResult.Value);
+		Assert.Equal(pointerBytes * 8, signedResult.Width);
+
+		var layoutResult = Assert.IsType<IntegerConstant>(
+			ConstantExpressionEvaluator.EvaluateLayout(new SizeofExpressionSyntax(default, "nuint"), context, TypeSymbol.NUInt, TestContext.Current.CancellationToken).Value);
+		Assert.Equal(new BigInteger(expectedLayout), layoutResult.Value);
+		Assert.Equal(TypeSymbol.NUInt.Identity, layoutResult.Type.Identity);
+
+		var otherTriple = pointerBytes == 4 ? "x86_64-pc-linux-gnu" : "i686-pc-linux-gnu";
+		var otherBytes = pointerBytes == 4 ? 8 : 4;
+		var otherContext = new BindingContext();
+		otherContext.ConfigureTarget(TargetContext.Create(otherTriple, otherBytes));
+		var otherResult = Assert.IsType<IntegerConstant>(
+			ConstantExpressionEvaluator.Evaluate(unsignedCast, otherContext, IntegerConstantPolicy.NumericProbe, TestContext.Current.CancellationToken).Value);
+		Assert.Equal(new BigInteger(pointerBytes == 4 ? 4294967296UL : 0UL), otherResult.Value);
+		Assert.Equal(otherBytes * 8, otherResult.Width);
+	}
+
+	/// <summary>
+	/// Dynamic integer edge failures compile and trap at runtime rather than
+	/// producing compile-time constant diagnostics.
+	/// </summary>
+	[Theory]
+	[InlineData("RuntimeDivisionByZero", "-O0")]
+	[InlineData("RuntimeDivisionByZero", "-O3")]
+	[InlineData("RuntimeRemainderByZero", "-O0")]
+	[InlineData("RuntimeRemainderByZero", "-O3")]
+	[InlineData("RuntimeDivisionSignedMinOverflow", "-O0")]
+	[InlineData("RuntimeDivisionSignedMinOverflow", "-O3")]
+	[InlineData("RuntimeRemainderSignedMinOverflow", "-O0")]
+	[InlineData("RuntimeRemainderSignedMinOverflow", "-O3")]
+	[InlineData("RuntimeShiftCountTooLarge", "-O0")]
+	[InlineData("RuntimeShiftCountTooLarge", "-O3")]
+	[InlineData("RuntimeShiftCountNegative", "-O0")]
+	[InlineData("RuntimeShiftCountNegative", "-O3")]
+	public void NamedScenario_RuntimeIntegerEdgeTraps(string caseName, string optimization)
+	{
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, $"{fileName} ({optimization})");
+		var (runCode, _) = ExecuteBinary(caseName, Category);
+		Assert.NotEqual(0, runCode);
+	}
+
+	/// <summary>
+	/// Evaluation budget exhaustion is an explicit resource outcome and a later
+	/// independent evaluation succeeds without retaining partial state.
+	/// </summary>
+	[Fact]
+	public void NamedScenario_ResourceExhaustionRemainsExplicitAndRetryWorks()
+	{
+		var deep = DeepUnary(512);
+		var exhausted = ConstantExpressionEvaluator.Evaluate(deep, null, IntegerConstantPolicy.NumericProbe, TestContext.Current.CancellationToken);
+		Assert.IsType<ConstantResourceLimit>(exhausted.Value);
+
+		var retry = ConstantExpressionEvaluator.Evaluate(new IntegerLiteralExpressionSyntax(default, 7), null, IntegerConstantPolicy.NumericProbe, TestContext.Current.CancellationToken);
+		Assert.Equal(new BigInteger(7), Assert.IsType<IntegerConstant>(retry.Value).Value);
+	}
+
+	/// <summary>
+	/// A provisional numeric probe neither publishes binary bindings nor mutates
+	/// diagnostics; final evaluation still requires an explicit published binding.
+	/// </summary>
+	[Fact]
+	public void NamedScenario_ConstantProbeIsolation_DoesNotMutateBindingState()
+	{
+		var context = new BindingContext();
+		var left = new IntegerLiteralExpressionSyntax(default, 2147483647);
+		var right = new IntegerLiteralExpressionSyntax(default, 1);
+		var sum = new BinaryExpressionSyntax(default, left, "+", right);
+
+		var probe = ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.NumericProbe);
+		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(probe.Value).Value);
+		Assert.Empty(context.ResolvedBinaryExpressions);
+		Assert.False(context.Diagnostics.HasErrors);
+
+		var missing = ConstantExpressionEvaluator.Evaluate(
+			sum,
+			context,
+			IntegerConstantPolicy.GlobalInitializer,
+			requirePublishedBinaryBindings: true);
+		Assert.IsType<ConstantUnsupported>(missing.Value);
+		Assert.Empty(context.ResolvedBinaryExpressions);
+
+		var binding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
+		Assert.True(binding.IsSuccess);
+		context.ResolvedBinaryExpressions.Add(sum, binding);
+		var published = ConstantExpressionEvaluator.Evaluate(
+			sum,
+			context,
+			IntegerConstantPolicy.GlobalInitializer,
+			requirePublishedBinaryBindings: true);
+		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(published.Value).Value);
+	}
+
+	/// <summary>
+	/// A binary32 literal rounds at its source precision before widening to the
+	/// default destination binary64 value.
+	/// </summary>
+	[Fact]
+	public void NamedScenario_FloatingLiteralSourcePrecision()
+	{
+		var literal = new DoubleLiteralExpressionSyntax(default, 16777217, isFloat: true);
+		var parameter = new Cvolo.Core.AST.Declarations.ParameterSyntax(default, "double", "value", defaultValue: literal);
+		var bound = Cvolo.Analysis.Constants.DefaultArgumentBinder.Bind(parameter, TypeSymbol.Double, new BindingContext());
+		Assert.NotNull(bound);
+		Assert.Equal(Cvolo.Analysis.Symbols.BoundDefaultArgumentKind.Floating, bound.Kind);
+		Assert.Equal("double", bound.TypeName);
+		Assert.Equal("16777216", bound.Value);
+		Assert.Equal("4170000000000000", bound.FloatingBits);
+		Assert.Equal("16777216", bound.DisplayText);
+	}
+
 	private static ExpressionSyntax DeepUnary(int depth)
 	{
 		ExpressionSyntax expression = new IntegerLiteralExpressionSyntax(default, 1);

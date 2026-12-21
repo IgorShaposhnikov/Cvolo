@@ -1,0 +1,15 @@
+/// <summary>
+/// Feature: Dynamic remainder by zero remains a runtime trap instead of a
+/// compile-time constant rejection.
+/// </summary>
+
+int Remainder(int left, int right)
+{
+    return left % right;
+}
+
+int main()
+{
+    val int result = Remainder(1, 0);
+    return result;
+}

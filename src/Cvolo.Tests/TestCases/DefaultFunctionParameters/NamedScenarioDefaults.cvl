@@ -1,0 +1,95 @@
+/// <summary>
+/// Feature: Named default-argument scenarios preserve selected-width arithmetic,
+/// destination conversion and floating source precision independently of the
+/// explicit call spelling.
+/// </summary>
+
+ulong Maximum(ulong value = 18446744073709551615UL)
+{
+    return value;
+}
+
+ulong Half(ulong value = 18446744073709551615UL / 2UL)
+{
+    return value;
+}
+
+long Widen(long value = 2147483647 + 1)
+{
+    return value;
+}
+
+byte Narrow(byte value = 200 + 100)
+{
+    return value;
+}
+
+double Widened(double value = 16777217.0f)
+{
+    return value;
+}
+
+int Sum(int seed, int offset = 2, int bias = 3)
+{
+    return seed + offset + bias;
+}
+
+int main()
+{
+    if (Maximum() != 18446744073709551615UL)
+    {
+        return 1;
+    }
+
+    if (Half() != 9223372036854775807UL)
+    {
+        return 2;
+    }
+
+    if (Widen() != -2147483648L)
+    {
+        return 3;
+    }
+
+    if (Narrow() != (byte)44)
+    {
+        return 4;
+    }
+
+    if (Widened() != 16777216.0)
+    {
+        return 5;
+    }
+
+    if (Sum(1) != 6 || Sum(1, 2, 3) != 6)
+    {
+        return 6;
+    }
+
+    if (Maximum() != Maximum(18446744073709551615UL))
+    {
+        return 7;
+    }
+
+    if (Half() != Half(18446744073709551615UL / 2UL))
+    {
+        return 8;
+    }
+
+    if (Widen() != Widen(2147483647 + 1))
+    {
+        return 9;
+    }
+
+    if (Narrow() != Narrow(200 + 100))
+    {
+        return 10;
+    }
+
+    if (Widened() != Widened(16777217.0f))
+    {
+        return 11;
+    }
+
+    return 0;
+}

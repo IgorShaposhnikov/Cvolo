@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
@@ -473,6 +474,69 @@ public int CountModes(int value = HiddenMode.Count)
 			Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
 		else
 			Assert.Contains(binder.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == "CVL4227");
+	}
+
+	/// <summary>
+	/// A default derived from a producer-private enum is serialized as its
+	/// canonical scalar value, binds without the private declaration, and a
+	/// corrupted range is rejected at metadata binding time.
+	/// </summary>
+	[Fact]
+	public void PrivateEnumConstantDefaultSurvivesStrippedConsumer()
+	{
+		var metadata = BuildPrivateEnumDefaultMetadata("9");
+		var bytes = metadata.Serialize();
+		var json = Encoding.UTF8.GetString(bytes);
+		Assert.DoesNotContain("HiddenMode", json, StringComparison.Ordinal);
+
+		var restored = JsonSerializer.Deserialize<PackageApiMetadata>(bytes)!;
+		var argument = Assert.Single(restored.GetCallableDefaults().Values);
+		Assert.Equal(BoundDefaultArgumentKind.Integer, argument.Kind);
+		Assert.Equal("byte", argument.TypeName);
+		Assert.Equal("9", argument.Value);
+
+		var valid = BindPackage(restored);
+		Assert.False(valid.Diagnostics.HasErrors, string.Join(Environment.NewLine, valid.Diagnostics.Diagnostics));
+		Assert.Equal("9", Assert.Single(restored.GetCallableDefaults().Values).Value);
+
+		var corrupt = BuildPrivateEnumDefaultMetadata("256");
+		var exception = Assert.Throws<PackageException>(() => BindPackage(corrupt));
+		Assert.Contains("CVLP3024", exception.Message, StringComparison.Ordinal);
+	}
+
+	private static PackageApiMetadata BuildPrivateEnumDefaultMetadata(string defaultValue)
+	{
+		return new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = "DefaultApi",
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "CountModes",
+							ReturnType = "byte",
+							Parameters = [new PackageApiParameter("byte", "value", new PackageApiParameterDefault("Integer", "byte", defaultValue))]
+						}
+					]
+				}
+			]
+		};
+	}
+
+	private static Binder BindPackage(PackageApiMetadata metadata)
+	{
+		var unit = Assert.Single(metadata.CreateCompilationUnits("DefaultApi", "1.0.0"));
+		var binder = new Binder();
+		binder.Context.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		binder.Context.FileContexts[unit] = unit.Context;
+		binder.Context.ExternalPackageUnits.Add(unit);
+		binder.Context.RegisterPackageUnit(unit.Context, "DefaultApi", "1.0.0", artifactFingerprint: null);
+		binder.Bind([unit]);
+		return binder;
 	}
 
 	/// <summary>

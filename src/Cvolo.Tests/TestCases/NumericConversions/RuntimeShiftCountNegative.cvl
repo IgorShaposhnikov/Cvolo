@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: Dynamic negative shift counts trap at runtime.
+/// </summary>
+
+int Shift(int value, int count)
+{
+    return value >> count;
+}
+
+int main()
+{
+    val int result = Shift(1, -1);
+    return result;
+}
