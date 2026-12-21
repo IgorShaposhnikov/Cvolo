@@ -23,10 +23,11 @@ internal static class ToolingCaptureService
 {
 	private const string HostTarget = "host";
 
-	public static CaptureResult Capture(CvoloWorkspace workspace, ToolingCaptureRequest request, ICompilerInputReader reader)
+	public static CaptureResult Capture(CvoloWorkspace workspace, ToolingCaptureRequest request, ICompilerInputReader reader, CancellationToken cancellation = default)
 	{
 		ArgumentNullException.ThrowIfNull(request);
 		ArgumentNullException.ThrowIfNull(reader);
+		cancellation.ThrowIfCancellationRequested();
 
 		if (!IsSupportedTarget(request.RequestedTarget))
 			return new CaptureResult.Unavailable(CaptureUnavailableReason.UnsupportedTarget, [request.RequestedTarget!]);
@@ -102,6 +103,10 @@ internal static class ToolingCaptureService
 
 			return new CaptureResult.Captured(capture);
 		}
+		catch (OperationCanceledException)
+		{
+			throw;
+		}
 		catch (IOException ex)
 		{
 			return new CaptureResult.Failed(CaptureFailureReason.ReadFailed, ex.Message);
@@ -116,9 +121,10 @@ internal static class ToolingCaptureService
 		}
 	}
 
-	public static BuildResult Build(CvoloWorkspace workspace, FrozenUniverseCapture capture, CvoloProject? priorProject)
+	public static BuildResult Build(CvoloWorkspace workspace, FrozenUniverseCapture capture, CvoloProject? priorProject, CancellationToken cancellation = default)
 	{
 		ArgumentNullException.ThrowIfNull(capture);
+		cancellation.ThrowIfCancellationRequested();
 
 		if (capture.SchemaVersion != FrozenUniverseCapture.CurrentSchemaVersion)
 			return new BuildResult.Unavailable($"Unsupported capture schema version {capture.SchemaVersion}.");
@@ -135,6 +141,7 @@ internal static class ToolingCaptureService
 		var documents = new Dictionary<DocumentId, DocumentSnapshot>(capture.Sources.Count);
 		foreach (var source in capture.Sources)
 		{
+			cancellation.ThrowIfCancellationRequested();
 			var docId = priorIds.TryGetValue(source.Path, out var existing)
 				? existing
 				: workspace.AllocateDocumentId();
@@ -144,10 +151,11 @@ internal static class ToolingCaptureService
 		var externalUnits = new List<ExternalSemanticUnit>(capture.ExternalUnits.Count);
 		foreach (var external in capture.ExternalUnits)
 		{
+			cancellation.ThrowIfCancellationRequested();
 			var context = new CompilationContext(external.SourceText, external.FilePath);
 			var unit = new AntlrSyntaxParser().Parse(context);
 			if (unit is null)
-				continue;
+				return new BuildResult.Failed($"Captured external unit '{external.FilePath}' could not be parsed.", capture.CaptureDigest);
 
 			var kind = external.Kind == CapturedExternalUnitKind.ExternalPackageApi
 				? ExternalSemanticUnitKind.ExternalPackageApi
@@ -161,7 +169,7 @@ internal static class ToolingCaptureService
 					ValidateCallableDefaultsTrailing(external.FilePath, unit, callableDefaults);
 					restoredDefaults = callableDefaults.ToDictionary(
 						pair => pair.Key,
-						pair => RestoreCallableDefault(external.FilePath, pair.Key, pair.Value),
+						pair => RestoreCallableDefault(external.FilePath, pair.Key, pair.Value, cancellation),
 						StringComparer.Ordinal);
 				}
 				catch (InvalidDataException ex)
@@ -292,8 +300,9 @@ internal static class ToolingCaptureService
 		return captured;
 	}
 
-	private static BoundDefaultArgument RestoreCallableDefault(string filePath, string key, CapturedCallableDefault value)
+	private static BoundDefaultArgument RestoreCallableDefault(string filePath, string key, CapturedCallableDefault value, CancellationToken cancellation = default)
 	{
+		cancellation.ThrowIfCancellationRequested();
 		var validKind = Enum.TryParse<BoundDefaultArgumentKind>(value.Kind, ignoreCase: false, out var kind)
 			&& Enum.IsDefined(kind);
 		if (!validKind)

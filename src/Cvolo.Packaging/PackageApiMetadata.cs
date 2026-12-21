@@ -601,10 +601,11 @@ public sealed class PackageApiMetadata
 	/// Rejects malformed defaults before any synthetic declaration can lose an
 	/// optional parameter or acquire a value with an incompatible representation.
 	/// </summary>
-	private void ValidateCallableDefaults()
+	private void ValidateCallableDefaults(CancellationToken cancellation = default)
 	{
 		foreach (var unit in Units)
 		{
+			cancellation.ThrowIfCancellationRequested();
 			foreach (var function in unit.Functions)
 			{
 				var seenDefault = false;
@@ -627,12 +628,14 @@ public sealed class PackageApiMetadata
 		}
 	}
 
-	public IReadOnlyList<CompilationUnitSyntax> CreateCompilationUnits(string packageId, string version, bool skipGenericTemplates = false)
+	public IReadOnlyList<CompilationUnitSyntax> CreateCompilationUnits(string packageId, string version, bool skipGenericTemplates = false, CancellationToken cancellation = default)
 	{
-		ValidateCallableDefaults();
+		cancellation.ThrowIfCancellationRequested();
+		ValidateCallableDefaults(cancellation);
 		var result = new List<CompilationUnitSyntax>(Units.Count);
 		for (var i = 0; i < Units.Count; i++)
 		{
+			cancellation.ThrowIfCancellationRequested();
 			var unit = Units[i];
 			var span = new TextSpan(0, 0);
 			var filePath = $"<package:{packageId}@{version}:{i}>";

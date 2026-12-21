@@ -34,9 +34,9 @@ internal static class ConstantExpressionEvaluator
 	/// <summary>
 	/// Projects the checked extent policy to the legacy array resolver.
 	/// </summary>
-	public static bool TryEvaluateInteger(ExpressionSyntax expression, BindingContext context, out long value)
+	public static bool TryEvaluateInteger(ExpressionSyntax expression, BindingContext context, out long value, CancellationToken cancellation = default)
 	{
-		if (Evaluate(expression, context, IntegerConstantPolicy.CheckedExtent) is IntegerConstant integer)
+		if (Evaluate(expression, context, IntegerConstantPolicy.CheckedExtent, cancellation) is IntegerConstant integer)
 		{
 			value = (long)integer.Value;
 			return true;
@@ -50,9 +50,10 @@ internal static class ConstantExpressionEvaluator
 	/// Compatibility projection for integer-only consumers. The result model
 	/// remains authoritative, including failure and resource-limit outcomes.
 	/// </summary>
-	public static bool TryEvaluateTypedInteger(ExpressionSyntax expression, BindingContext? context, out BigInteger value, out TypeSymbol type, IntegerConstantPolicy policy = IntegerConstantPolicy.DefaultArgument)
+	public static bool TryEvaluateTypedInteger(ExpressionSyntax expression, BindingContext? context, out BigInteger value, out TypeSymbol type,
+		IntegerConstantPolicy policy = IntegerConstantPolicy.DefaultArgument, CancellationToken cancellation = default)
 	{
-		if (Evaluate(expression, context, policy) is IntegerConstant integer)
+		if (Evaluate(expression, context, policy, cancellation) is IntegerConstant integer)
 		{
 			value = integer.Value;
 			type = integer.Type;
@@ -67,9 +68,9 @@ internal static class ConstantExpressionEvaluator
 	/// <summary>
 	/// Compatibility projection for floating-only consumers.
 	/// </summary>
-	internal static bool TryEvaluateFloating(ExpressionSyntax expression, BindingContext? context, out FloatingConstant value)
+	internal static bool TryEvaluateFloating(ExpressionSyntax expression, BindingContext? context, out FloatingConstant value, CancellationToken cancellation = default)
 	{
-		if (Evaluate(expression, context, IntegerConstantPolicy.NumericProbe) is FloatingConstant floating)
+		if (Evaluate(expression, context, IntegerConstantPolicy.NumericProbe, cancellation) is FloatingConstant floating)
 		{
 			value = floating;
 			return true;
@@ -106,8 +107,9 @@ internal static class ConstantExpressionEvaluator
 	/// categories share the typed result model; arbitrary floating arithmetic
 	/// and string concatenation are not added to the existing default grammar.
 	/// </summary>
-	internal static ConstantResult EvaluateDefaultArgument(ExpressionSyntax expression, TypeSymbol target, BindingContext context)
+	internal static ConstantResult EvaluateDefaultArgument(ExpressionSyntax expression, TypeSymbol target, BindingContext context, CancellationToken cancellation = default)
 	{
+		cancellation.ThrowIfCancellationRequested();
 		if (target is EnumTypeSymbol enumeration)
 		{
 			if (TryGetDottedName(expression, out var dottedName))
@@ -128,9 +130,9 @@ internal static class ConstantExpressionEvaluator
 			BooleanLiteralExpressionSyntax boolean => new BooleanConstant(boolean.Value),
 			CharacterLiteralExpressionSyntax character => new CharacterConstant(character.Value),
 			StringLiteralExpressionSyntax text => new StringConstant(text.Value),
-			DoubleLiteralExpressionSyntax => Evaluate(expression, context, IntegerConstantPolicy.NumericProbe),
-			_ when IsSignedFloatingLiteral(expression) => Evaluate(expression, context, IntegerConstantPolicy.NumericProbe),
-			_ => Evaluate(expression, context, IntegerConstantPolicy.DefaultArgument)
+			DoubleLiteralExpressionSyntax => Evaluate(expression, context, IntegerConstantPolicy.NumericProbe, cancellation),
+			_ when IsSignedFloatingLiteral(expression) => Evaluate(expression, context, IntegerConstantPolicy.NumericProbe, cancellation),
+			_ => Evaluate(expression, context, IntegerConstantPolicy.DefaultArgument, cancellation)
 		};
 	}
 
@@ -149,10 +151,11 @@ internal static class ConstantExpressionEvaluator
 	/// variants are supplied by the declaring enum, not lexical name lookup.
 	/// Every discriminant is checked in the selected enum storage domain.
 	/// </summary>
-	internal static ConstantResult EvaluateEnumInitializer(ExpressionSyntax expression, TypeSymbol storage, Func<string, BigInteger?> variantLookup)
+	internal static ConstantResult EvaluateEnumInitializer(ExpressionSyntax expression, TypeSymbol storage, Func<string, BigInteger?> variantLookup, CancellationToken cancellation = default)
 	{
-		var bound = new BoundConstantRequest(BindCore(expression, null, IntegerConstantPolicy.EnumInitializer, new EvaluationBudget(default, variantLookup, storage), 0), null);
-		return EvaluateBoundConstant(bound, null);
+		cancellation.ThrowIfCancellationRequested();
+		var bound = new BoundConstantRequest(BindCore(expression, null, IntegerConstantPolicy.EnumInitializer, new EvaluationBudget(cancellation, variantLookup, storage), 0), null);
+		return EvaluateBoundConstant(bound, null, cancellation);
 	}
 
 	/// <summary>
@@ -556,9 +559,10 @@ internal static class ConstantExpressionEvaluator
 	/// Projects a concrete layout value to the legacy layout callers.
 	/// Offset zero is a successful value, not a missing-value marker.
 	/// </summary>
-	internal static bool TryEvaluateLayout(ExpressionSyntax expression, BindingContext context, out long value)
+	internal static bool TryEvaluateLayout(ExpressionSyntax expression, BindingContext context, out long value, CancellationToken cancellation = default)
 	{
-		if (EvaluateLayout(expression, context, default) is IntegerConstant integer && integer.Value <= long.MaxValue)
+		cancellation.ThrowIfCancellationRequested();
+		if (EvaluateLayout(expression, context, default, cancellation) is IntegerConstant integer && integer.Value <= long.MaxValue)
 		{
 			value = (long)integer.Value;
 			return true;
@@ -707,7 +711,12 @@ internal static class ConstantExpressionEvaluator
 		{
 			return new ConstantResourceLimit(exception.Message);
 		}
+		catch (QueryCycleException exception)
+		{
+			return new ConstantInvalid($"Cyclic enum dependency: {exception.Message}");
+		}
 
+		cancellation.ThrowIfCancellationRequested();
 		if (result is not { } constant)
 			return new ConstantInvalid("Enum metadata is not available under the selected constant policy.");
 

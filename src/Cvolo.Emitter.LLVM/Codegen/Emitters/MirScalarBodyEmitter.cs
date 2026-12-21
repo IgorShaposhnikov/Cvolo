@@ -2388,8 +2388,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				_ => throw new InvalidOperationException("Unsupported scalar MIR floating arithmetic.")
 			},
 			BuiltinBinaryOperatorKind.FloatingComparison => Builder.BuildFCmp(FloatingComparison(binary.Operator), left, right),
-			BuiltinBinaryOperatorKind.IntegerComparison or BuiltinBinaryOperatorKind.BooleanComparison =>
-				Builder.BuildICmp(Comparison(binary.Operator, unsigned), left, right),
+			BuiltinBinaryOperatorKind.IntegerComparison =>
+				Builder.BuildICmp(Comparison(binary.Operator, IsUnsignedIntegerComparison(binary.OperationType)), left, right),
+			BuiltinBinaryOperatorKind.BooleanComparison => Builder.BuildICmp(Comparison(binary.Operator, false), left, right),
 			BuiltinBinaryOperatorKind.IntegerBitwise => binary.Operator switch
 			{
 				"&" => Builder.BuildAnd(left, right),
@@ -2432,6 +2433,16 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 	private LLVMValueRef InBounds(LLVMValueRef index, int extent)
 	{
 		return Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, LLVMValueRef.CreateConstInt(index.TypeOf, (ulong)extent));
+	}
+
+	/// <summary>
+	/// Integer comparisons order by the canonical common operation type, not
+	/// by whether either source operand is unsigned.
+	/// </summary>
+	private static bool IsUnsignedIntegerComparison(TypeIdentity operationType)
+	{
+		return operationType.Primitive is PrimitiveKind.Byte or PrimitiveKind.UShort
+			or PrimitiveKind.UInt or PrimitiveKind.ULong or PrimitiveKind.NUInt;
 	}
 
 	private static LLVMIntPredicate Comparison(string operation, bool unsigned)

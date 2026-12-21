@@ -2242,8 +2242,9 @@ public sealed partial class BindingContext
 	/// Returns null when the extent is not a compile-time integer, so the caller treats the type as
 	/// unresolvable rather than inventing a value.
 	/// </summary>
-	private long? TryEvaluateArrayExtent(string typeName, string sizeText, GenericSubstitution? substitution)
+	internal long? TryEvaluateArrayExtent(string typeName, string sizeText, GenericSubstitution? substitution, CancellationToken cancellation = default)
 	{
+		cancellation.ThrowIfCancellationRequested();
 		if (FindArrayExtentExpression(typeName) is { } extent)
 		{
 			// The parsed expression is authoritative. An invalid source extent
@@ -2252,7 +2253,7 @@ public sealed partial class BindingContext
 			_extentTypeSubstitution = substitution;
 			try
 			{
-				return Constants.ConstantExpressionEvaluator.TryEvaluateInteger(extent, this, out var evaluated)
+				return Constants.ConstantExpressionEvaluator.TryEvaluateInteger(extent, this, out var evaluated, cancellation)
 					? evaluated
 					: null;
 			}

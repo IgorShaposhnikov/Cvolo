@@ -1,0 +1,32 @@
+global bool FoldNIntUIntLess = -5 < 1U;
+global bool FoldNUIntIntGreater = 4000000000U > -1;
+global nint FoldNIntDivide = -12 / 2U;
+global nuint FoldNUIntMultiply = (nuint)4000000000U * 2;
+
+int main()
+{
+    int fails = 0;
+
+    val nint nativeSigned = -12;
+    val uint unsignedSmall = 2U;
+    val nuint nativeUnsigned = 4000000000U;
+    val int signedSmall = -1;
+
+    if (!(nativeSigned < unsignedSmall)) fails++;
+    if (nativeSigned > unsignedSmall) fails++;
+    if (!(nativeSigned / unsignedSmall == (nint)9223372036854775802)) fails++;
+    if (!(nativeSigned % 5U == (nint)4)) fails++;
+    if (!(nativeUnsigned > signedSmall)) fails++;
+    if (nativeUnsigned < signedSmall) fails++;
+    if (!(nativeUnsigned + 1U == 4000000001)) fails++;
+    if (!(nativeUnsigned >> 1 == 2000000000)) fails++;
+    if (!(nativeUnsigned >>> 1 == 2000000000)) fails++;
+    if (!((nint)-5 >> 1U == (nint)-3)) fails++;
+    if (!((nint)-5 >>> 1U == (nint)9223372036854775805)) fails++;
+
+    if (!FoldNIntUIntLess || FoldNUIntIntGreater) fails++;
+    if (!(FoldNIntDivide == (nint)9223372036854775802)) fails++;
+    if (!(FoldNUIntMultiply == (nuint)8000000000)) fails++;
+
+    return fails;
+}

@@ -88,6 +88,39 @@ public sealed class CaptureTests
 		Assert.Equal("8000000000000000", restoredDefaults["Defaults|ReadMode|Defaults.Mode|0"].EnumBits);
 	}
 
+	/// <summary>
+	/// Cancellation during capture discovery or restore is external to capture and
+	/// build results; it throws instead of reporting a failure or publishing partial
+	/// restored callable defaults, and a later uncancelled restore succeeds fully.
+	/// </summary>
+	[Fact]
+	public void CaptureAndRestore_PreserveCancellationWithoutPartialDefaults()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", MainSource));
+		var workspace = CvoloWorkspace.Create();
+		using var cancellation = new CancellationTokenSource();
+		cancellation.Cancel();
+
+		Assert.Throws<OperationCanceledException>(() => workspace.CaptureUniverseV1(
+			new ToolingCaptureRequest(fixture.ProjectFilePath),
+			FileSystemCompilerInputReader.Instance,
+			cancellation.Token));
+
+		using var canonicalFixture = TempProject.Create(("Main.cvl", MainSource));
+		var canonicalWorkspace = CvoloWorkspace.Create();
+		var captured = CaptureWithLibrary(canonicalWorkspace, canonicalFixture, CanonicalDefaultsMetadata());
+
+		Assert.Throws<OperationCanceledException>(() => canonicalWorkspace.BuildSnapshotFromCaptureV1(
+			captured.Capture,
+			cancellation: cancellation.Token));
+
+		var restored = Assert.IsType<BuildResult.Ready>(canonicalWorkspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var defaults = Assert.Single(restored.Snapshot.ExternalUnits, unit => unit.PackageId == "Defaults").CallableDefaults;
+		Assert.NotNull(defaults);
+		Assert.Equal("80000000", defaults["Defaults|ReadFloat|float|0"].FloatingBits);
+		Assert.Equal("8000000000000000", defaults["Defaults|ReadMode|Defaults.Mode|0"].EnumBits);
+	}
+
 	[Fact]
 	public void Build_AppliesSourceOverrides()
 	{

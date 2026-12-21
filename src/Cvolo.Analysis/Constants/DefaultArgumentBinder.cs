@@ -20,8 +20,9 @@ namespace Cvolo.Analysis.Constants;
 /// </summary>
 internal static class DefaultArgumentBinder
 {
-	public static BoundDefaultArgument? Bind(ParameterSyntax parameter, TypeSymbol targetType, BindingContext context)
+	public static BoundDefaultArgument? Bind(ParameterSyntax parameter, TypeSymbol targetType, BindingContext context, CancellationToken cancellation = default)
 	{
+		cancellation.ThrowIfCancellationRequested();
 		if (parameter.DefaultValue is not { } expression)
 			return null;
 
@@ -32,17 +33,18 @@ internal static class DefaultArgumentBinder
 			return null;
 		}
 
-		if (parameter.ImportedDefault is { } imported && !ValidateImportedDefault(imported, targetType, context))
+		if (parameter.ImportedDefault is { } imported && !ValidateImportedDefault(imported, targetType, context, cancellation))
 		{
 			Report(context, span, $"Imported default for parameter '{parameter.Name}' does not match its declared type or target range.", DiagnosticIds.DefaultParameterConversionInvalid);
 			return null;
 		}
 
 		if (expression is DefaultExpressionSyntax defaultExpression && targetType is not EnumTypeSymbol)
-			return BindDefaultExpression(defaultExpression, targetType, parameter.Name, context);
+			return BindDefaultExpression(defaultExpression, targetType, parameter.Name, context, cancellation);
 
-		var result = ConstantExpressionEvaluator.EvaluateDefaultArgument(expression, targetType, context);
-		if (BindValue(result, targetType, context) is { } bound)
+		var result = ConstantExpressionEvaluator.EvaluateDefaultArgument(expression, targetType, context, cancellation);
+		cancellation.ThrowIfCancellationRequested();
+		if (BindValue(result, targetType, context, cancellation) is { } bound)
 		{
 			if (parameter.ImportedDefault is { EnumBits: { } expectedBits }
 				&& !string.Equals(bound.EnumBits, expectedBits, StringComparison.OrdinalIgnoreCase))
@@ -88,8 +90,9 @@ internal static class DefaultArgumentBinder
 	/// the synthetic literal or cast can narrow an invalid native payload.
 	/// Nominal types must resolve to the same declaration, not merely storage.
 	/// </summary>
-	private static bool ValidateImportedDefault(ImportedDefaultContract imported, TypeSymbol target, BindingContext context)
+	private static bool ValidateImportedDefault(ImportedDefaultContract imported, TypeSymbol target, BindingContext context, CancellationToken cancellation)
 	{
+		cancellation.ThrowIfCancellationRequested();
 		var producerType = TypeSymbol.FromName(imported.TypeName) ?? context.ResolveType(imported.TypeName);
 		if (producerType is null || !producerType.Equals(target))
 			return false;
@@ -126,8 +129,10 @@ internal static class DefaultArgumentBinder
 		DefaultExpressionSyntax expression,
 		TypeSymbol targetType,
 		string parameterName,
-		BindingContext context)
+		BindingContext context,
+		CancellationToken cancellation)
 	{
+		cancellation.ThrowIfCancellationRequested();
 		if (expression.TypeName is { } writtenType)
 		{
 			var resolved = context.ResolveType(writtenType);
@@ -144,6 +149,7 @@ internal static class DefaultArgumentBinder
 			SafetyTier.Safe,
 			isImportedType: null,
 			type => new ClassificationAnalyzer(context).Classify(type));
+		cancellation.ThrowIfCancellationRequested();
 		if (!plan.IsEligible)
 		{
 			Report(context, expression.Span, $"Type '{targetType.Name}' has no legal default value for parameter '{parameterName}'.", DiagnosticIds.DefaultParameterConversionInvalid);
@@ -157,8 +163,9 @@ internal static class DefaultArgumentBinder
 	/// Applies the destination conversion to an already evaluated value.
 	/// No expression is reinterpreted for serialization or exactness proof.
 	/// </summary>
-	private static BoundDefaultArgument? BindValue(ConstantResult result, TypeSymbol target, BindingContext context)
+	private static BoundDefaultArgument? BindValue(ConstantResult result, TypeSymbol target, BindingContext context, CancellationToken cancellation)
 	{
+		cancellation.ThrowIfCancellationRequested();
 		switch (result)
 		{
 			case EnumConstant variant when target.Identity.Equals(variant.Type):

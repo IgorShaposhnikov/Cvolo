@@ -19,10 +19,11 @@ namespace Cvolo.Analysis.Constants;
 /// rules before a recipe is produced. No second AST arithmetic is performed,
 /// and this planner forms finite static storage rather than a compile-time heap.
 /// </summary>
-internal sealed class StaticInitializerPlanner(BindingContext context)
+internal sealed class StaticInitializerPlanner(BindingContext context, CancellationToken cancellation = default)
 {
 	internal StaticInitializerPlan? Build(TypeSymbol target, ExpressionSyntax? expression)
 	{
+		cancellation.ThrowIfCancellationRequested();
 		if (expression is null)
 			return BuildImplicitStorageDefault(target, default);
 
@@ -41,7 +42,7 @@ internal sealed class StaticInitializerPlanner(BindingContext context)
 			return null;
 		}
 
-		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
+		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, cancellation, requirePublishedBinaryBindings: true);
 		return BuildScalar(target, result, expression.Span);
 	}
 
@@ -223,6 +224,7 @@ internal sealed class StaticInitializerPlanner(BindingContext context)
 	/// </summary>
 	private StaticInitializerPlan? BuildAggregate(StructTypeSymbol structure, StructInitializationExpressionSyntax initializer)
 	{
+		cancellation.ThrowIfCancellationRequested();
 		var storageFields = structure.StorageFields.ToArray();
 		var members = new Dictionary<string, ExpressionSyntax>(StringComparer.Ordinal);
 		var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -296,7 +298,7 @@ internal sealed class StaticInitializerPlanner(BindingContext context)
 			return null;
 		}
 
-		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
+		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, cancellation, requirePublishedBinaryBindings: true);
 		return BuildScalar(target, result, expression.Span);
 	}
 

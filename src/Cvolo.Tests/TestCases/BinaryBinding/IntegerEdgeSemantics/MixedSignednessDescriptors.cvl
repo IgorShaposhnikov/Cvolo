@@ -1,0 +1,31 @@
+// Binder-level fixture comparing runtime-shaped and constant expression
+// descriptors for mixed signedness and shift selection. Analyzed in-process.
+void Probe()
+{
+    val int signedValue = -5;
+    val uint unsignedValue = 1U;
+    val long wideSigned = 10;
+    val byte small = 5;
+
+    bool runtimeSignedLeftComparison = signedValue < unsignedValue;
+    bool constantSignedLeftComparison = -5 < 1U;
+    bool runtimeUnsignedLeftComparison = unsignedValue > signedValue;
+    bool constantUnsignedLeftComparison = 1U > -5;
+
+    int runtimeSignedLeftDivide = signedValue / unsignedValue;
+    int constantSignedLeftDivide = -5 / 1U;
+    long runtimeWidenedDivide = wideSigned / unsignedValue;
+    long constantWidenedDivide = (long)10 / 1U;
+
+    long runtimeArithmeticShift = wideSigned >> signedValue;
+    long constantArithmeticShift = (long)10 >> 1;
+
+    uint runtimeLogicalShift = unsignedValue >>> signedValue;
+    uint constantLogicalShift = 1U >>> 1;
+
+    int runtimeLeftShift = signedValue << unsignedValue;
+    int constantLeftShift = -5 << 1U;
+
+    uint runtimeSmallShift = small >> unsignedValue;
+    uint constantSmallShift = (byte)5 >> 1U;
+}

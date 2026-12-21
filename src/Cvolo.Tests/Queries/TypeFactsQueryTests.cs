@@ -555,6 +555,31 @@ public sealed class TypeFactsQueryTests
 		}
 	}
 
+	private sealed class CancelFamilyReuseObserver(CancellationTokenSource cancellation, string family) : ICompilerObserver
+	{
+		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
+		{
+			return true;
+		}
+
+		public IOperationScope BeginOperation(in OperationStart start)
+		{
+			return NoopCompilerObserver.Instance.BeginOperation(start);
+		}
+
+		public void Emit(in CompilerEvent value)
+		{
+			if (value.Outcome == "reuse" && value.Attributes?.Any(pair => pair.Key == "family" && pair.Value == family) == true)
+			{
+				cancellation.Cancel();
+			}
+		}
+
+		public void EmitLifecycle(in CompilerEvent value)
+		{
+		}
+	}
+
 	/// <summary>
 	/// ABI transport is recomputed when either storage shape or integer-class evidence
 	/// changes, while unchanged revisions reuse physical transport without old symbols.
@@ -1008,5 +1033,126 @@ public sealed class TypeFactsQueryTests
 		context.StrictOption = true;
 		var policyChanged = context.CreateResolutionEnvironment(unit);
 		Assert.NotEqual(visibilityChanged.Key, policyChanged.Key);
+	}
+
+	/// <summary>
+	/// Layout and enum constants retain value-only facts across snapshots and
+	/// recompute when their declarations change, with independent expectations.
+	/// </summary>
+	[Fact]
+	public void ConstantFactsReuseAcrossSnapshotsOnlyForMatchingDeclarations()
+	{
+		var inputs = new QueryInputs();
+		var first = new QuerySnapshot(inputs);
+		var firstContext = new BindingContext(first);
+		var enumVariants = new List<EnumVariantSymbol>
+		{
+			new("Low", 2),
+			new("High", 5),
+		};
+		var enumeration = new EnumTypeSymbol("RevisionEnum", enumVariants, TypeSymbol.Int);
+		firstContext.EnumTypes[enumeration.Name] = enumeration;
+		var storage = new StructTypeSymbol("RevisionStorage", [new StructFieldSymbol("Value", TypeSymbol.Int)]);
+		firstContext.StructTypes[storage.Name] = storage;
+
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(
+			new SizeofExpressionSyntax(new TextSpan(0, 0), storage.Name), firstContext, out var firstSize));
+		Assert.Equal(4L, firstSize);
+		var enumAccess = new MemberAccessExpressionSyntax(
+			new TextSpan(0, 0), new IdentifierExpressionSyntax(new TextSpan(0, 0), enumeration.Name), "Max");
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(enumAccess, firstContext, out var firstMax));
+		Assert.Equal(5L, firstMax);
+
+		var second = first.ApplyChanges(inputs);
+		var secondContext = new BindingContext(second);
+		var reusedEnum = new EnumTypeSymbol("RevisionEnum",
+			[new EnumVariantSymbol("Low", 2), new EnumVariantSymbol("High", 5)], TypeSymbol.Int);
+		secondContext.EnumTypes[reusedEnum.Name] = reusedEnum;
+		var reusedStorage = new StructTypeSymbol("RevisionStorage", [new StructFieldSymbol("Value", TypeSymbol.Int)]);
+		secondContext.StructTypes[reusedStorage.Name] = reusedStorage;
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(
+			new SizeofExpressionSyntax(new TextSpan(0, 0), reusedStorage.Name), secondContext, out var reusedSize));
+		Assert.Equal(4L, reusedSize);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(
+			new MemberAccessExpressionSyntax(
+				new TextSpan(0, 0), new IdentifierExpressionSyntax(new TextSpan(0, 0), reusedEnum.Name), "Max"),
+			secondContext, out var reusedMax));
+		Assert.Equal(5L, reusedMax);
+		Assert.True(second.GetFamilyStatistics("constant.storage").Reuses > 0);
+		Assert.True(second.GetFamilyStatistics("constant.enum.metadata").Reuses > 0);
+
+		var third = second.ApplyChanges(inputs);
+		var thirdContext = new BindingContext(third);
+		var changedEnum = new EnumTypeSymbol("RevisionEnum",
+			[new EnumVariantSymbol("Low", 2), new EnumVariantSymbol("High", 8)], TypeSymbol.Int);
+		thirdContext.EnumTypes[changedEnum.Name] = changedEnum;
+		var changedStorage = new StructTypeSymbol("RevisionStorage", [new StructFieldSymbol("Value", TypeSymbol.Long)]);
+		thirdContext.StructTypes[changedStorage.Name] = changedStorage;
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(
+			new SizeofExpressionSyntax(new TextSpan(0, 0), changedStorage.Name), thirdContext, out var changedSize));
+		Assert.Equal(8L, changedSize);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(
+			new MemberAccessExpressionSyntax(
+				new TextSpan(0, 0), new IdentifierExpressionSyntax(new TextSpan(0, 0), changedEnum.Name), "Max"),
+			thirdContext, out var changedMax));
+		Assert.Equal(8L, changedMax);
+		Assert.True(third.GetFamilyStatistics("constant.storage").Computations > 0);
+		Assert.True(third.GetFamilyStatistics("constant.enum.metadata").Computations > 0);
+		GC.KeepAlive(firstContext);
+		GC.KeepAlive(secondContext);
+		GC.KeepAlive(thirdContext);
+	}
+
+	/// <summary>
+	/// Cancellation during a dependent constant query reuse abandons the
+	/// whole root rather than publishing a partial or default result.
+	/// </summary>
+	[Fact]
+	public void CancellationDuringEnumMetadataReuseAbandonsDependentRoot()
+	{
+		using var cancellation = new CancellationTokenSource();
+		var first = new QuerySnapshot(new QueryInputs(), observer: new CancelFamilyReuseObserver(cancellation, "constant.enum.metadata"));
+		var firstContext = new BindingContext(first);
+		var enumeration = new EnumTypeSymbol("CancelEnum", [new EnumVariantSymbol("First", 1)], TypeSymbol.Int);
+		firstContext.EnumTypes[enumeration.Name] = enumeration;
+		var member = new MemberAccessExpressionSyntax(
+			new TextSpan(0, 0), new IdentifierExpressionSyntax(new TextSpan(0, 0), enumeration.Name), "Max");
+		Assert.IsType<IntegerConstant>(
+			ConstantExpressionEvaluator.EvaluateEnumMetadata(enumeration, "Max", firstContext, IntegerConstantPolicy.GlobalInitializer).Value);
+
+		var second = first.ApplyChanges(new QueryInputs());
+		var secondContext = new BindingContext(second);
+		var reused = new EnumTypeSymbol("CancelEnum", [new EnumVariantSymbol("First", 1)], TypeSymbol.Int);
+		secondContext.EnumTypes[reused.Name] = reused;
+		Assert.Throws<OperationCanceledException>(() =>
+			ConstantExpressionEvaluator.EvaluateEnumMetadata(reused, "Max", secondContext,
+				IntegerConstantPolicy.GlobalInitializer, cancellation.Token));
+		Assert.True(second.GetFamilyStatistics("constant.enum.metadata").Reuses > 0);
+		Assert.Equal(0, second.GetFamilyStatistics("constant.enum.metadata").Computations);
+		GC.KeepAlive(firstContext);
+		GC.KeepAlive(member);
+	}
+
+	/// <summary>
+	/// Defaultability resource limits and external cancellation remain explicit
+	/// failures rather than producing an eligible default plan.
+	/// </summary>
+	[Fact]
+	public void DefaultabilityBudgetAndCancellationStayExternal()
+	{
+		var type = new StructTypeSymbol("BudgetDefault", [new StructFieldSymbol("Field", TypeSymbol.Int)]);
+		var exhausted = new QuerySnapshot(new QueryInputs(), limits: new QueryLimits(MaxWork: 0));
+		var analyzer = new DefaultabilityAnalyzer(exhausted);
+		Assert.Throws<QueryBudgetExceededException>(() =>
+			analyzer.GetDefaultPlan(type, GeneralFormationContext.Instance, SafetyTier.Unsafe));
+
+		using var cancellation = new CancellationTokenSource();
+		cancellation.Cancel();
+		var canceled = new QuerySnapshot(new QueryInputs());
+		var canceledAnalyzer = new DefaultabilityAnalyzer(canceled);
+		Assert.Throws<OperationCanceledException>(() =>
+			canceledAnalyzer.GetDefaultPlan(type, GeneralFormationContext.Instance, SafetyTier.Unsafe,
+				cancellation: cancellation.Token));
+		Assert.Equal(0, canceled.GetFamilyStatistics("type.defaultability").Computations);
 	}
 }

@@ -107,9 +107,9 @@ public sealed class CvoloWorkspace
 	/// built into a snapshot with <see cref="BuildSnapshotFromCaptureV1"/> without any further input
 	/// reads. Discovery (membership, packages, standard library) happens here, never during a build.
 	/// </summary>
-	public CaptureResult CaptureUniverseV1(ToolingCaptureRequest request, ICompilerInputReader reader)
+	public CaptureResult CaptureUniverseV1(ToolingCaptureRequest request, ICompilerInputReader reader, CancellationToken cancellation = default)
 	{
-		return ToolingCaptureService.Capture(this, request, reader);
+		return ToolingCaptureService.Capture(this, request, reader, cancellation);
 	}
 
 	/// <summary>
@@ -118,9 +118,9 @@ public sealed class CvoloWorkspace
 	/// live AST object with any other generation. Document ids are preserved from
 	/// <paramref name="priorProject"/> when the paths are unchanged.
 	/// </summary>
-	public BuildResult BuildSnapshotFromCaptureV1(FrozenUniverseCapture capture, CvoloProject? priorProject = null)
+	public BuildResult BuildSnapshotFromCaptureV1(FrozenUniverseCapture capture, CvoloProject? priorProject = null, CancellationToken cancellation = default)
 	{
-		return ToolingCaptureService.Build(this, capture, priorProject);
+		return ToolingCaptureService.Build(this, capture, priorProject, cancellation);
 	}
 
 	private CvoloProject OpenProjectCore(string projectPath, IReadOnlyList<string> libraryPaths, PackageCache? packageCache)

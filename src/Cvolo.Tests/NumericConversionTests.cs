@@ -5,9 +5,12 @@ using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Packaging;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
@@ -818,4 +821,267 @@ public sealed class NumericConversionTests : CompilerTestBase
 		Assert.Equal(new BigInteger(expected), Assert.IsType<IntegerConstant>(result.Value).Value);
 	}
 
+	/// <summary>
+	/// Independently constructed targets with the same effective layout and policy
+	/// compare and hash by value, while any effective difference stays distinct.
+	/// </summary>
+	[Fact]
+	public void TargetContextUsesEffectiveValueEquality()
+	{
+		var first = TargetContext.Create("x86_64-pc-linux-gnu", 8, "e-m:e-p:64:64");
+		var second = TargetContext.Create("x86_64-pc-linux-gnu", 8, "e-m:e-p:64:64");
+		Assert.Equal(first, second);
+		Assert.Equal(first.GetHashCode(), second.GetHashCode());
+		Assert.NotEqual(first, TargetContext.Create("x86_64-pc-windows-msvc", 8, "e-m:e-p:64:64"));
+		Assert.NotEqual(first, TargetContext.Create("i686-pc-linux-gnu", 4, "e-m:e-p:32:32"));
+		Assert.NotEqual(first, TargetContext.Create("x86_64-pc-linux-gnu", 8, "e-m:e-p:64:64", allowNativeAggregates: false));
+	}
+
+	/// <summary>
+	/// Snapshot-local constant operations never inherit cached results across a target
+	/// or declaration revision, even when scalar values and operation shapes repeat.
+	/// </summary>
+	[Fact]
+	public void ConstantOperationQueries_DoesNotReuseAcrossTargetOrDeclarationRevision()
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create("i686-pc-linux-gnu", 4));
+		var cast = new BoundConstantUnaryOperation(ConstantUnaryOperationKind.ConvertInteger, TypeSymbol.ULong, TypeSymbol.NInt);
+		var maximum = new IntegerConstant(TypeSymbol.ULong, new BigInteger(4294967295UL), 64);
+		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, context, default).Value).Value);
+
+		var targetRevision = new BindingContext(context.SemanticQueries.ApplyChanges(new QueryInputs()));
+		targetRevision.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		Assert.Equal(new BigInteger(4294967295UL), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, targetRevision, default).Value).Value);
+		Assert.Equal(0L, targetRevision.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Reuses);
+		Assert.Equal(1L, targetRevision.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
+
+		var literal = new IntegerLiteralExpressionSyntax(default, 1);
+		var sum = new BinaryExpressionSyntax(default, literal, "+", literal);
+		var parentBinding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
+		context.ResolvedBinaryExpressions.Add(sum, parentBinding);
+		var operand = new IntegerConstant(TypeSymbol.Int, BigInteger.One, 32);
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(parentBinding, operand, operand, context, default).Value).Value);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
+
+		var declarationRevision = new BindingContext(context.SemanticQueries.ApplyChanges(new QueryInputs()));
+		var freshLiteral = new IntegerLiteralExpressionSyntax(default, 1);
+		var freshSum = new BinaryExpressionSyntax(default, freshLiteral, "+", freshLiteral);
+		var freshBinding = BinaryExpressionBinder.Bind(declarationRevision, freshSum, TypeSymbol.Int, TypeSymbol.Int);
+		declarationRevision.ResolvedBinaryExpressions.Add(freshSum, freshBinding);
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(freshBinding, operand, operand, declarationRevision, default).Value).Value);
+		Assert.Equal(0L, declarationRevision.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Reuses);
+		Assert.Equal(1L, declarationRevision.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
+	}
+
+	/// <summary>
+	/// Local snapshot reuse is keyed by canonical scalar values and type identity, so
+	/// abrupt equal operands hit while a value or type mismatch computes separately.
+	/// </summary>
+	[Fact]
+	public void ConstantOperationQueries_CanonicalReuseOnlyWhenValueAndTypeIdentityMatch()
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		var cast = new BoundConstantUnaryOperation(ConstantUnaryOperationKind.ConvertInteger, TypeSymbol.ULong, TypeSymbol.NInt);
+		var first = new IntegerConstant(TypeSymbol.ULong, BigInteger.One, 64);
+		var sameValue = new IntegerConstant(TypeSymbol.ULong, BigInteger.One, 64);
+		var otherValue = new IntegerConstant(TypeSymbol.ULong, new BigInteger(2), 64);
+		var otherType = new IntegerConstant(TypeSymbol.Long, BigInteger.One, 64);
+
+		Assert.Equal(BigInteger.One, Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, first, context, default).Value).Value);
+		Assert.Equal(BigInteger.One, Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, sameValue, context, default).Value).Value);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Hits);
+
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, otherValue, context, default).Value).Value);
+		Assert.IsType<ConstantUnsupported>(ConstantOperationQueries.EvaluateUnary(cast, otherType, context, default).Value);
+		Assert.Equal(3L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
+	}
+
+	/// <summary>
+	/// Nested constant evaluation records the definition, target, storage, and enum
+	/// queries it reads so reuse validation observes every contributing family.
+	/// </summary>
+	[Fact]
+	public void ConstantDependencies_RecordDefinitionTargetAndConstantReferences()
+	{
+		var context = new BindingContext();
+		var structure = new StructTypeSymbol("DependencyLayout", [new StructFieldSymbol("Value", TypeSymbol.Long)]);
+		context.StructTypes[structure.Name] = structure;
+		using var reads = context.SemanticQueries.BeginReadCapture();
+		var size = ConstantExpressionEvaluator.EvaluateLayout(
+			new SizeofExpressionSyntax(default, "DependencyLayout"), context, structure);
+		Assert.Equal(new BigInteger(8), Assert.IsType<IntegerConstant>(size.Value).Value);
+		var layoutDependencies = reads.Complete();
+		Assert.Contains(layoutDependencies, dependency => dependency.Key is QueryRequest { Name: "constant.storage" });
+		Assert.Contains(layoutDependencies, dependency => dependency.Key is QueryRequest { Name: "layout.concrete" });
+
+		var enumeration = new EnumTypeSymbol("DependencyEnum",
+			[new EnumVariantSymbol("Value", 3)], TypeSymbol.Int);
+		context.EnumTypes[enumeration.Name] = enumeration;
+		using var enumReads = context.SemanticQueries.BeginReadCapture();
+		var metadata = ConstantExpressionEvaluator.EvaluateEnumMetadata(
+			enumeration, "Max", context, IntegerConstantPolicy.GlobalInitializer);
+		Assert.Equal(new BigInteger(3), Assert.IsType<IntegerConstant>(metadata.Value).Value);
+		var enumDependencies = enumReads.Complete();
+		Assert.Contains(enumDependencies, dependency => dependency.Key is QueryRequest { Name: "constant.enum.metadata" });
+		Assert.All(enumDependencies.OfType<QueryDependency>().Where(dependency => dependency.Key is QueryRequest),
+			dependency => Assert.True(((QueryRequest)dependency.Key).Reusable));
+
+		var literal = new IntegerLiteralExpressionSyntax(default, 1);
+		var cast = new UnaryExpressionSyntax(default, "(long)", literal);
+		using var operationReads = context.SemanticQueries.BeginReadCapture();
+		Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(cast, context, IntegerConstantPolicy.NumericProbe).Value);
+		var operationDependencies = operationReads.Complete();
+		Assert.DoesNotContain(operationDependencies, dependency => dependency.Key is QueryRequest { Name: "constant.operation.unary", Reusable: true });
+	}
+
+	/// <summary>
+	/// Enum constant facts recompute when variant values, flags interpretation, or
+	/// nonnegative policy changes, while unchanged shapes reuse their stored result.
+	/// </summary>
+	[Fact]
+	public void ConstantInvalidation_OnEnumValuesFlagsShapePolicyRevision()
+	{
+		var variants = new List<EnumVariantSymbol>
+		{
+			new("A", 1),
+			new("B", 3),
+		};
+		var enumeration = new EnumTypeSymbol("RevisableEnum", variants, TypeSymbol.Int);
+		var context = new BindingContext();
+		context.EnumTypes[enumeration.Name] = enumeration;
+		var max = new MemberAccessExpressionSyntax(default, new IdentifierExpressionSyntax(default, enumeration.Name), "Max");
+		var count = new MemberAccessExpressionSyntax(default, new IdentifierExpressionSyntax(default, enumeration.Name), "Count");
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(max, context, out var initialMax));
+		Assert.Equal(3L, initialMax);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out var initialCount));
+		Assert.Equal(2L, initialCount);
+
+		enumeration.IsFlags = true;
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(max, context, out var flaggedMax));
+		Assert.Equal(3L, flaggedMax);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out var flaggedCount));
+		Assert.Equal(1L, flaggedCount);
+
+		variants[1] = new EnumVariantSymbol("B", 8);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(max, context, out var revisedMax));
+		Assert.Equal(8L, revisedMax);
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("constant.enum.metadata").Computations >= 3);
+
+		var next = new BindingContext(context.SemanticQueries.ApplyChanges(new QueryInputs()));
+		var fresh = new EnumTypeSymbol("RevisableEnum", [new EnumVariantSymbol("A", 1), new EnumVariantSymbol("B", 8)], TypeSymbol.Int)
+		{
+			IsFlags = true,
+		};
+		next.EnumTypes[fresh.Name] = fresh;
+		var freshMax = new MemberAccessExpressionSyntax(default, new IdentifierExpressionSyntax(default, fresh.Name), "Max");
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(freshMax, next, out var reusedMax));
+		Assert.Equal(8L, reusedMax);
+		Assert.True(next.SemanticQueries.GetFamilyStatistics("constant.enum.metadata").Reuses > 0);
+	}
+
+	/// <summary>
+	/// Consumer entry points propagate external cancellation instead of converting it,
+	/// and resource exhaustion remains an explicit failure rather than a zero value.
+	/// </summary>
+	[Fact]
+	public void ConstantConsumerEntryPointsPreserveCancellationAndResourceLimits()
+	{
+		using var cancellation = new CancellationTokenSource();
+		cancellation.Cancel();
+		var context = new BindingContext();
+		var literal = new IntegerLiteralExpressionSyntax(default, 1);
+		var parameter = new ParameterSyntax(default, "int", "value", defaultValue: literal);
+		Assert.Throws<OperationCanceledException>(() => DefaultArgumentBinder.Bind(parameter, TypeSymbol.Int, context, cancellation.Token));
+		Assert.Throws<OperationCanceledException>(() => ConstantExpressionEvaluator.EvaluateDefaultArgument(literal, TypeSymbol.Int, context, cancellation.Token));
+		Assert.Throws<OperationCanceledException>(() => ConstantExpressionEvaluator.EvaluateEnumInitializer(literal, TypeSymbol.Int, _ => null, cancellation.Token));
+		Assert.Throws<OperationCanceledException>(() => ConstantExpressionEvaluator.TryEvaluateLayout(new SizeofExpressionSyntax(default, "int"), context, out _, cancellation.Token));
+		Assert.Throws<OperationCanceledException>(() => context.TryEvaluateArrayExtent("int[]", "not-a-number", null, cancellation.Token));
+		Assert.Throws<OperationCanceledException>(() => new StaticInitializerPlanner(context, cancellation.Token).Build(TypeSymbol.Int, literal));
+		Assert.Throws<OperationCanceledException>(() => new PackageApiMetadata().CreateCompilationUnits("P", "1.0.0", cancellation: cancellation.Token));
+
+		Assert.Null(context.TryEvaluateArrayExtent("int[]", "not-a-number", null));
+		Assert.Equal(4L, context.TryEvaluateArrayExtent("int[4]", "4", null));
+
+		var deep = DeepUnary(512);
+		Assert.Null(DefaultArgumentBinder.Bind(
+			new ParameterSyntax(default, "int", "value", defaultValue: deep), TypeSymbol.Int, context));
+		Assert.Null(new StaticInitializerPlanner(context).Build(TypeSymbol.Int, deep));
+
+		var budgetSnapshot = new QuerySnapshot(new QueryInputs(), limits: new QueryLimits(1, 100));
+		var budgetContext = new BindingContext(budgetSnapshot);
+		var exhaustedLayout = ConstantExpressionEvaluator.EvaluateLayout(
+			new SizeofExpressionSyntax(default, "int"), budgetContext, TypeSymbol.Int);
+		Assert.IsType<ConstantResourceLimit>(exhaustedLayout.Value);
+	}
+
+	/// <summary>
+	/// Mixed signed and unsigned constant operations agree with runtime execution
+	/// at every optimization level for literals, variables, and globals.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void MixedSignedUnsignedConstantOperationsMatchRuntime(string optimization)
+	{
+		const string caseName = "MixedSignedUnsignedParity";
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		var (runCode, _) = ExecuteBinary(caseName, Category);
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Native-width constant comparisons and type selection follow the selected
+	/// target rather than a host width, matching the binder's canonical common type.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4, "nint", "nuint", "int")]
+	[InlineData("x86_64-pc-linux-gnu", 8, "nint", "nuint", "nuint")]
+	public void MixedNativeConstantComparisonMatchesRuntime(string triple, int pointerBytes, string nativeMixed, string unsignedNativeMixed, string intUnsignedNative)
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
+		var signedFive = new UnaryExpressionSyntax(default, "-",
+			new IntegerLiteralExpressionSyntax(default, 5UL, "nint"));
+		var oneUnsigned = new IntegerLiteralExpressionSyntax(default, 1, "uint");
+		var less = new BinaryExpressionSyntax(default, signedFive, "<", oneUnsigned);
+		Assert.True(Assert.IsType<BooleanConstant>(
+			ConstantExpressionEvaluator.Evaluate(less, context, IntegerConstantPolicy.GlobalInitializer).Value).Value);
+
+		var largeUnsigned = new IntegerLiteralExpressionSyntax(default, 4000000000UL, "uint");
+		var nativeNegativeOne = new UnaryExpressionSyntax(default, "-",
+			new IntegerLiteralExpressionSyntax(default, 1UL, "nint"));
+		var greater = new BinaryExpressionSyntax(default, largeUnsigned, ">", nativeNegativeOne);
+		var expected = pointerBytes == 8;
+		Assert.Equal(expected, Assert.IsType<BooleanConstant>(
+			ConstantExpressionEvaluator.Evaluate(greater, context, IntegerConstantPolicy.GlobalInitializer).Value).Value);
+
+		var intUnsigned = new BinaryExpressionSyntax(default, new IntegerLiteralExpressionSyntax(default, 1), "+", new IntegerLiteralExpressionSyntax(default, 1UL, "uint"));
+		var unsignedInt = new BinaryExpressionSyntax(default, new IntegerLiteralExpressionSyntax(default, 1UL, "uint"), "+", new IntegerLiteralExpressionSyntax(default, 1));
+		var nativeUnsigned = new BinaryExpressionSyntax(default, new UnaryExpressionSyntax(default, "(nint)", new IntegerLiteralExpressionSyntax(default, 1)), "+", new IntegerLiteralExpressionSyntax(default, 1UL, "uint"));
+		var unsignedNative = new BinaryExpressionSyntax(default, new UnaryExpressionSyntax(default, "(nuint)", new IntegerLiteralExpressionSyntax(default, 1)), "+", new IntegerLiteralExpressionSyntax(default, 1UL, "uint"));
+		Assert.Equal("int", BinaryExpressionBinder.Bind(context, intUnsigned, TypeSymbol.Int, TypeSymbol.UInt).OperationType!.Name);
+		Assert.Equal("uint", BinaryExpressionBinder.Bind(context, unsignedInt, TypeSymbol.UInt, TypeSymbol.Int).OperationType!.Name);
+		Assert.Equal(nativeMixed, BinaryExpressionBinder.Bind(context, nativeUnsigned, TypeSymbol.NInt, TypeSymbol.UInt).OperationType!.Name);
+		Assert.Equal(unsignedNativeMixed, BinaryExpressionBinder.Bind(context, unsignedNative, TypeSymbol.NUInt, TypeSymbol.UInt).OperationType!.Name);
+		var mixedNativeInt = new BinaryExpressionSyntax(default, new IntegerLiteralExpressionSyntax(default, 1), "+",
+			new UnaryExpressionSyntax(default, "(nuint)", new IntegerLiteralExpressionSyntax(default, 1)));
+		Assert.Equal(intUnsignedNative, BinaryExpressionBinder.Bind(context, mixedNativeInt, TypeSymbol.Int, TypeSymbol.NUInt).OperationType!.Name);
+	}
+
+	private static ExpressionSyntax DeepUnary(int depth)
+	{
+		ExpressionSyntax expression = new IntegerLiteralExpressionSyntax(default, 1);
+		for (var i = 0; i < depth; i++)
+		{
+			expression = new UnaryExpressionSyntax(default, "+", expression);
+		}
+
+		return expression;
+	}
 }

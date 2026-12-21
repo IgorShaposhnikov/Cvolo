@@ -30,10 +30,10 @@ public sealed class DefaultabilityAnalyzer
 		return tier == SafetyTier.Unsafe || context.Kind == FormationContextKind.Embedded;
 	}
 
-	public DefaultPlan GetDefaultPlan(TypeSymbol type, IFormationContext context, SafetyTier tier, Func<TypeSymbol, bool>? isImportedType = null, Func<TypeSymbol, CopyKind>? classify = null)
+	public DefaultPlan GetDefaultPlan(TypeSymbol type, IFormationContext context, SafetyTier tier, Func<TypeSymbol, bool>? isImportedType = null, Func<TypeSymbol, CopyKind>? classify = null, CancellationToken cancellation = default)
 	{
-		var shape = Capture(type, context.Kind, tier, isImportedType, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
-		var fact = _queries.Get(DefaultQuery, shape);
+		var shape = Capture(type, context.Kind, tier, isImportedType, [with(ReferenceEqualityComparer.Instance)]);
+		var fact = _queries.Get(DefaultQuery, shape, cancellation);
 		return new DefaultPlan
 		{
 			Type = type ?? TypeSymbol.Int,
@@ -52,7 +52,7 @@ public sealed class DefaultabilityAnalyzer
 	/// </summary>
 	internal string? GetImplicitGlobalStorageFailure(TypeSymbol type)
 	{
-		return FindImplicitDelegate(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+		return FindImplicitDelegate(type, [with(ReferenceEqualityComparer.Instance)]);
 	}
 
 	/// <summary>
