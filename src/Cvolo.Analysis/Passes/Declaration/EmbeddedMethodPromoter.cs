@@ -22,6 +22,7 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 		var extensionsByType = new Dictionary<TypeIdentity, List<(CompilationUnitSyntax Unit, ExtensionDeclarationSyntax Decl)>>();
 		foreach (var unit in units)
 		{
+			using var resolution = context.EnterResolutionEnvironment(unit);
 			var members = unit.NamespaceDeclaration is not null ? unit.NamespaceDeclaration.Members : unit.Members;
 			foreach (var member in members)
 			{
@@ -43,6 +44,7 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 		var promotedAny = new HashSet<TypeIdentity>();
 		foreach (var unit in units)
 		{
+			using var resolution = context.EnterResolutionEnvironment(unit);
 			var members = unit.NamespaceDeclaration is not null ? unit.NamespaceDeclaration.Members : unit.Members;
 			foreach (var member in members)
 			{

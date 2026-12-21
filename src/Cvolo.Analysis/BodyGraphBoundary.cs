@@ -1266,7 +1266,10 @@ internal static partial class BodyGraphBoundary
 
 		var valueType = value.GetType();
 		var valueNamespace = valueType.Namespace;
-		if (valueNamespace is not null && valueNamespace.StartsWith("Cvolo.Analysis.Symbols", StringComparison.Ordinal))
+		var isSymbolReference = value is not Cvolo.Analysis.Symbols.BoundDefaultArgument
+			&& valueNamespace is not null
+			&& valueNamespace.StartsWith("Cvolo.Analysis.Symbols", StringComparison.Ordinal);
+		if (isSymbolReference)
 		{
 			var nameProperty = valueType.GetProperty("Name", BindingFlags.Public | BindingFlags.Instance);
 			return "symbol:" + valueType.Name + ":" + (nameProperty?.GetValue(value) as string ?? string.Empty);

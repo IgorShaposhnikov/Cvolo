@@ -123,11 +123,15 @@ public sealed class GlobalsTests : CompilerTestBase
 	[Fact]
 	public void BindingContext_TracksSameShortNameAcrossNamespaces()
 	{
-		var (_, context) = AnalyzeProject("Globals/FQ/SameNameDifferentNamespaces");
+		var (ast, context) = AnalyzeProject("Globals/FQ/SameNameDifferentNamespaces");
+		Assert.NotNull(ast);
+		var mainUnit = Assert.Single(ast!, unit =>
+			unit.Context.FilePath.EndsWith(Path.Combine("SameNameDifferentNamespaces", "Main.cvl"), StringComparison.OrdinalIgnoreCase));
 
 		Assert.True(context.GlobalsByQualifiedName.ContainsKey("Alpha.Value"));
 		Assert.True(context.GlobalsByQualifiedName.ContainsKey("Beta.Value"));
 
+		using var resolution = context.EnterResolutionEnvironment(mainUnit);
 		var bare = context.ResolveGlobalReference("Value", out var ambiguousCandidates);
 		Assert.Null(bare);
 		Assert.NotNull(ambiguousCandidates);

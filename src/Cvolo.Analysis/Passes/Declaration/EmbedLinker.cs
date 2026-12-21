@@ -22,24 +22,24 @@ internal sealed class EmbedLinker(BindingContext context)
 	/// <param name="units">Compilation units whose raw struct symbols were already registered.</param>
 	public void Link(IEnumerable<CompilationUnitSyntax> units)
 	{
-		var structDecls = new Dictionary<string, StructDeclarationSyntax>();
+		var structDecls = new Dictionary<string, (CompilationUnitSyntax Unit, StructDeclarationSyntax Declaration)>();
 		foreach (var unit in units)
 		{
 			var members = unit.NamespaceDeclaration is not null ? unit.NamespaceDeclaration.Members : unit.Members;
 			foreach (var member in members)
 			{
 				if (member is StructDeclarationSyntax structDecl)
-					structDecls[context.GetMangledName(structDecl.Name, unit.NamespaceDeclaration?.Name)] = structDecl;
+					structDecls[context.GetMangledName(structDecl.Name, unit.NamespaceDeclaration?.Name)] = (unit, structDecl);
 			}
 		}
 
 		var flattened = new Dictionary<string, List<StructFieldSymbol>>();
-		foreach (var (mangledName, decl) in structDecls)
+		foreach (var (mangledName, entry) in structDecls)
 		{
-			if (decl.EmbeddedType is null)
+			if (entry.Declaration.EmbeddedType is null)
 				continue;
 
-			FlattenStructFields(mangledName, decl, structDecls, flattened, new HashSet<string>());
+			FlattenStructFields(mangledName, entry.Unit, entry.Declaration, structDecls, flattened, new HashSet<string>());
 		}
 	}
 
@@ -49,14 +49,16 @@ internal sealed class EmbedLinker(BindingContext context)
 	/// </summary>
 	private List<StructFieldSymbol> FlattenStructFields(
 		string mangledName,
+		CompilationUnitSyntax unit,
 		StructDeclarationSyntax decl,
-		Dictionary<string, StructDeclarationSyntax> structDecls,
+		Dictionary<string, (CompilationUnitSyntax Unit, StructDeclarationSyntax Declaration)> structDecls,
 		Dictionary<string, List<StructFieldSymbol>> flattened,
 		HashSet<string> stack)
 	{
 		if (flattened.TryGetValue(mangledName, out var cached))
 			return cached;
 
+		using var resolution = context.EnterResolutionEnvironment(unit);
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 
 		var ownFields = context.StructTypes[mangledName].Fields.ToList();
@@ -96,8 +98,8 @@ internal sealed class EmbedLinker(BindingContext context)
 			return ownFields;
 		}
 
-		var baseDecl = structDecls[baseType.Name];
-		var baseFields = FlattenStructFields(baseType.Name, baseDecl, structDecls, flattened, stack);
+		var (baseUnit, baseDecl) = structDecls[baseType.Name];
+		var baseFields = FlattenStructFields(baseType.Name, baseUnit, baseDecl, structDecls, flattened, stack);
 		stack.Remove(baseType.Name);
 
 		var conflict = ownFields.FirstOrDefault(f => baseFields.Any(b => b.Name == f.Name));
