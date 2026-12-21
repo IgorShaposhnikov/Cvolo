@@ -1,5 +1,4 @@
 using Cvolo.Compiler.Tooling;
-using Xunit;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -64,4 +63,23 @@ public sealed class GenericCallValidationTests
 		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Definitions.QueryRead<", StringComparison.Ordinal));
 	}
 
+	/// <summary>
+	/// The historical source specialization declaration is rejected with the D03
+	/// migration diagnostic while the following main declaration still parses.
+	/// </summary>
+	[Fact]
+	public void InvalidGenericSpecialization_ReportsMigrationDiagnosticAndRecovers()
+	{
+		using var fixture = TempProject.Create(
+			("Legacy.cvl", """
+int Read<T>(T value, int offset = 2) { return offset; }
+int Read<int>(int value, int offset = 2) { return value + offset; }
+int main() { return Read(1); }
+"""));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var diagnostics = snapshot.GetDocument(project.GetDocumentId("Legacy.cvl")).GetDiagnostics();
+		Assert.Contains(diagnostics, diagnostic => diagnostic.Id == "CVL4230");
+		Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Id == "CVL0000");
+	}
 }

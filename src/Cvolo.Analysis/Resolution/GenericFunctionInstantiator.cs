@@ -55,10 +55,14 @@ internal sealed class GenericFunctionInstantiator(
 		IReadOnlyList<BindingContext.GenericConstraintEvaluation> Constraints,
 		BindingContext.GenericConstraintEvaluation? Failure,
 		IReadOnlyList<Diagnostic> Diagnostics,
-		bool Cached);
+		bool Cached,
+		IReadOnlyList<GenericArgumentOrigin>? GenericArgumentOrigins = null,
+		int WrittenArgumentCount = 0,
+		EffectiveCallable? Effective = null);
 
 	internal GenericCandidate PrepareGenericFunction(FunctionDeclarationSyntax declaration, IReadOnlyList<TypeSymbol> typeArgs, string templateName,
-		CallExpressionSyntax call, SymbolTable scope)
+		CallExpressionSyntax? call, SymbolTable? scope,
+		IReadOnlyList<GenericArgumentOrigin>? genericArgumentOrigins = null, int writtenArgumentCount = 0, string policyRevision = "")
 	{
 		var unit = context.RequireFunctionTemplateUnit(declaration);
 		var substitution = context.CreateGenericSubstitution(declaration, declaration.GenericParameters, typeArgs);
@@ -66,7 +70,9 @@ internal sealed class GenericFunctionInstantiator(
 		var initialKey = context.GetFunctionSpecializationKey(declaration, typeArgs);
 		var baseName = context.NormalizeGenericName(MonomorphizationIdentity.For(templateName, typeArgs.Select(type => type.Name)).CanonicalKey);
 		var diagnosticStart = context.Diagnostics.Diagnostics.Count;
-		var forwarded = CollectForwardedGenericEvidence(declaration, call, scope);
+		var forwarded = call is null || scope is null
+			? new Dictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>(StringComparer.Ordinal)
+			: CollectForwardedGenericEvidence(declaration, call, scope);
 		var constraints = context.ProbeGenericConstraints(declaration.GenericParameters, declaration.GenericParameterConstraints, typeArgs, substitution, unit, forwarded);
 		var failure = constraints.Where(result => !result.Passed).Select(result => (BindingContext.GenericConstraintEvaluation?)result).FirstOrDefault();
 		var evidence = constraints.Select(result => result.ConstraintEvidence).OfType<ConstraintEvidence>().ToArray();
@@ -113,7 +119,90 @@ internal sealed class GenericFunctionInstantiator(
 		if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
 			symbol = null;
 
-		return new GenericCandidate(declaration, unit, key, symbol, parameters.AsReadOnly(), arguments, substitution, constraints, failure, diagnostics, cached);
+		var origins = genericArgumentOrigins ?? Enumerable.Repeat(GenericArgumentOrigin.Explicit, typeArgs.Count).ToArray();
+		var effective = BuildEffectiveCallable(declaration, unit, typeArgs, origins, substitution, symbol, constraints, policyRevision);
+		return new GenericCandidate(declaration, unit, key, symbol, parameters.AsReadOnly(), arguments, substitution, constraints, failure, diagnostics, cached,
+			origins, writtenArgumentCount, effective);
+	}
+
+	/// <summary>
+	/// Produces the pure effective-callable view for the requested concrete generic arguments.
+	/// Preparing the view never registers a specialization or demands a body.
+	/// </summary>
+	internal EffectiveCallable? QueryEffectiveCallable(FunctionDeclarationSyntax definition, IReadOnlyList<TypeSymbol> orderedEffectiveGenericArguments,
+		ResolutionEnvironment selectionEnvironment, string policyRevision)
+	{
+		ArgumentNullException.ThrowIfNull(selectionEnvironment);
+		var unit = context.RequireFunctionTemplateUnit(definition);
+		var candidate = PrepareGenericFunction(definition, orderedEffectiveGenericArguments, definition.Name, null, null,
+			Enumerable.Repeat(GenericArgumentOrigin.Explicit, orderedEffectiveGenericArguments.Count).ToArray(), 0, policyRevision ?? string.Empty);
+		return candidate.Effective;
+	}
+
+	/// <summary>
+	/// Captures declaration identity, definition environment, substituted signature, arity,
+	/// defaults and obligations without publishing executable state.
+	/// </summary>
+	private EffectiveCallable BuildEffectiveCallable(FunctionDeclarationSyntax declaration, CompilationUnitSyntax unit,
+		IReadOnlyList<TypeSymbol> typeArgs, IReadOnlyList<GenericArgumentOrigin> origins, BindingContext.GenericSubstitution substitution,
+		FunctionSymbol? symbol, IReadOnlyList<BindingContext.GenericConstraintEvaluation> constraints, string policyRevision)
+	{
+		ResolutionEnvironment definitionEnvironment;
+		using (context.EnterResolutionEnvironment(unit))
+		{
+			definitionEnvironment = context.CurrentResolution;
+		}
+
+		var parameters = symbol?.DeclaredParameters.ToArray() ?? [];
+		var defaults = new List<EffectiveParameterDefault>();
+		if (symbol is not null)
+		{
+			for (var ordinal = 0; ordinal < parameters.Length; ordinal++)
+			{
+				var parameter = parameters[ordinal];
+				if (parameter.DefaultArgument is { } defaultArgument)
+				{
+					defaults.Add(new EffectiveParameterDefault(ordinal, parameter.Name, defaultArgument, parameter.Type,
+						$"{declaration.Name}#{ordinal}", false, unit));
+				}
+			}
+		}
+		else
+		{
+			for (var ordinal = 0; ordinal < declaration.Parameters.Count; ordinal++)
+			{
+				var parameter = declaration.Parameters[ordinal];
+				if (parameter.DefaultValue is null)
+					continue;
+
+				var parameterType = substitution.TryGetArgument(parameter.Type, out var substituted) && substituted is not null
+					? substituted
+					: context.ResolveType(parameter.Type);
+				defaults.Add(new EffectiveParameterDefault(ordinal, parameter.Name, null, parameterType,
+					$"{declaration.Name}#{ordinal}", true, unit));
+			}
+		}
+
+		var requiredArity = symbol?.RequiredParameterCount ?? 0;
+		if (symbol is null)
+		{
+			foreach (var parameter in declaration.Parameters)
+			{
+				if (parameter.DefaultValue is not null)
+					break;
+
+				requiredArity++;
+			}
+		}
+
+		var totalArity = symbol?.TotalDeclaredParameterCount ?? declaration.Parameters.Count;
+		var declarationIdentity = symbol is not null
+			? context.GetSelectedCallableIdentity(symbol).ToDebugString()
+			: context.CreateStableDeclarationToken(declaration) ?? declaration.Name;
+		var selectedBody = symbol is not null && declaration.HasBody ? symbol : null;
+		return new EffectiveCallable(declaration, unit, declarationIdentity, definitionEnvironment, typeArgs.ToArray(),
+			origins.ToArray(), substitution, parameters, symbol?.ReturnType, requiredArity, totalArity,
+			defaults, constraints, selectedBody, policyRevision);
 	}
 
 	/// <summary>
@@ -359,10 +448,15 @@ internal sealed class GenericFunctionInstantiator(
 		IReadOnlyDictionary<TypeIdentity, TypeSymbol> Substitution,
 		BindingContext.GenericSubstitution BoundSubstitution,
 		IReadOnlyList<BindingContext.GenericConstraintEvaluation> Constraints,
+		BindingContext.GenericConstraintEvaluation? Failure,
 		IReadOnlyList<Diagnostic> Diagnostics,
-		bool Cached);
+		bool Cached,
+		IReadOnlyList<GenericArgumentOrigin>? GenericArgumentOrigins = null,
+		int WrittenArgumentCount = 0,
+		EffectiveCallable? Effective = null);
 
-	internal ExtensionCandidate PrepareGenericExtensionMethod(GenericExtensionMethodTemplate template, IReadOnlyList<TypeSymbol> typeArgs, CallExpressionSyntax call, SymbolTable scope)
+	internal ExtensionCandidate PrepareGenericExtensionMethod(GenericExtensionMethodTemplate template, IReadOnlyList<TypeSymbol> typeArgs, CallExpressionSyntax? call, SymbolTable? scope,
+		IReadOnlyList<GenericArgumentOrigin>? genericArgumentOrigins = null, int writtenArgumentCount = 0, string policyRevision = "")
 	{
 		var method = template.Method;
 		var unit = template.DeclaringUnit ?? context.RequireFunctionTemplateUnit(method);
@@ -370,13 +464,11 @@ internal sealed class GenericFunctionInstantiator(
 		var substitution = template.OwnerSubstitution?.WithInner(methodSubstitution) ?? methodSubstitution;
 		var arguments = substitution.GetParameterArguments();
 		var diagnosticStart = context.Diagnostics.Diagnostics.Count;
-		var forwarded = CollectForwardedGenericEvidence(method, call, scope);
+		var forwarded = call is null || scope is null
+			? new Dictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>(StringComparer.Ordinal)
+			: CollectForwardedGenericEvidence(method, call, scope);
 		var constraints = context.ProbeGenericConstraints(method.GenericParameters, method.GenericParameterConstraints, typeArgs, substitution, unit, forwarded);
-		foreach (var failure in constraints.Where(result => !result.Passed))
-		{
-			context.ReportConstraintFailure(failure, unit, method.Span);
-		}
-
+		var failure = constraints.Where(result => !result.Passed).Select(result => (BindingContext.GenericConstraintEvaluation?)result).FirstOrDefault();
 		var evidence = constraints.Where(result => result.Passed).Select(result => result.ConstraintEvidence).OfType<ConstraintEvidence>().ToArray();
 		var key = context.GetFunctionSpecializationKey(method, [template.OwnerType, .. typeArgs], evidence);
 		var name = context.NormalizeGenericName(MonomorphizationIdentity.For(template.BaseMangledName, typeArgs.Select(type => type.Name)).CanonicalKey);
@@ -443,7 +535,10 @@ internal sealed class GenericFunctionInstantiator(
 		if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
 			symbol = null;
 
-		return new ExtensionCandidate(template, key, unit, symbol, syntax.AsReadOnly(), arguments, substitution, constraints, diagnostics, cached);
+		var origins = genericArgumentOrigins ?? Enumerable.Repeat(GenericArgumentOrigin.Explicit, typeArgs.Count).ToArray();
+		var effective = BuildEffectiveCallable(method, unit, typeArgs, origins, substitution, symbol, constraints, policyRevision);
+		return new ExtensionCandidate(template, key, unit, symbol, syntax.AsReadOnly(), arguments, substitution, constraints, failure, diagnostics, cached,
+			origins, writtenArgumentCount, effective);
 	}
 
 	/// <summary>

@@ -1,0 +1,215 @@
+using System.Globalization;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.Structs;
+
+namespace Cvolo.Analysis.Resolution;
+
+/// <summary>
+/// Unifies written generic parameter type shapes against concrete canonical type symbols.
+/// The walker recognises reference, raw-pointer, array, slice and constructed forms without
+/// rewriting source text or binding a second substitution environment.
+/// </summary>
+internal static class GenericTypeInference
+{
+	/// <summary>
+	/// Infers every generic parameter mentioned by a written parameter type. Non-inferential
+	/// concrete type shapes leave the binding array unchanged and still report compatibility.
+	/// </summary>
+	internal static bool TryInfer(
+		string parameterType,
+		TypeSymbol argument,
+		IReadOnlyList<string> genericParameters,
+		IList<TypeSymbol?> inferred,
+		IReadOnlyCollection<int>? explicitSlots = null)
+	{
+		if (inferred.Count != genericParameters.Count)
+			throw new ArgumentException("Inference slots must match the declaration's generic parameters.", nameof(inferred));
+
+		return TryInferCore(parameterType.Trim(), argument, genericParameters, inferred, explicitSlots);
+	}
+
+	/// <summary>
+	/// Reports whether a parameter type spelling mentions any generic parameter of the declaration.
+	/// </summary>
+	internal static bool ReferencesParameter(string parameterType, IEnumerable<string> genericParameters)
+	{
+		var text = parameterType;
+		foreach (var parameter in genericParameters)
+		{
+			var index = 0;
+			while ((index = text.IndexOf(parameter, index, StringComparison.Ordinal)) >= 0)
+			{
+				var before = index == 0 || !IsIdentifierCharacter(text[index - 1]);
+				var afterIndex = index + parameter.Length;
+				var after = afterIndex >= text.Length || !IsIdentifierCharacter(text[afterIndex]);
+				if (before && after)
+					return true;
+
+				index += parameter.Length;
+			}
+		}
+
+		return false;
+	}
+
+	private static bool TryInferCore(string parameterType, TypeSymbol argument, IReadOnlyList<string> genericParameters, IList<TypeSymbol?> inferred, IReadOnlyCollection<int>? explicitSlots)
+	{
+		if (parameterType.StartsWith("refvar ", StringComparison.Ordinal))
+			return TryInferReference(parameterType[7..].Trim(), argument, genericParameters, inferred, explicitSlots);
+
+		if (parameterType.StartsWith("ref ", StringComparison.Ordinal))
+			return TryInferReference(parameterType[4..].Trim(), argument, genericParameters, inferred, explicitSlots);
+
+		if (parameterType.EndsWith('*'))
+		{
+			if (argument is not RawPointerTypeSymbol pointer)
+				return false;
+
+			return TryInferCore(parameterType[..^1].Trim(), pointer.ElementType, genericParameters, inferred, explicitSlots);
+		}
+
+		if (parameterType.EndsWith("[]", StringComparison.Ordinal))
+		{
+			if (argument is not SliceTypeSymbol slice)
+				return false;
+
+			return TryInferCore(parameterType[..^2].Trim(), slice.ElementType, genericParameters, inferred, explicitSlots);
+		}
+
+		if (TryGetArrayExtent(parameterType, out var extentText, out var elementText))
+		{
+			if (argument is not ArrayTypeSymbol array)
+				return false;
+
+			if (!long.TryParse(extentText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var extent) || array.Size != extent)
+				return false;
+
+			return TryInferCore(elementText, array.ElementType, genericParameters, inferred, explicitSlots);
+		}
+
+		if (TrySplitConstructedType(parameterType, out var head, out var writtenArguments))
+		{
+			var actualArguments = GetConstructedArguments(argument);
+			if (actualArguments.Count != writtenArguments.Count)
+				return false;
+
+			for (var index = 0; index < writtenArguments.Count; index++)
+			{
+				if (!TryInferCore(writtenArguments[index], actualArguments[index], genericParameters, inferred, explicitSlots))
+					return false;
+			}
+
+			return true;
+		}
+
+		var parameterIndex = -1;
+		for (var index = 0; index < genericParameters.Count; index++)
+		{
+			if (string.Equals(genericParameters[index], parameterType, StringComparison.Ordinal))
+			{
+				parameterIndex = index;
+				break;
+			}
+		}
+
+		if (parameterIndex < 0)
+			return true;
+
+		if (explicitSlots is not null && explicitSlots.Contains(parameterIndex))
+			return true;
+
+		if (inferred[parameterIndex] is { } existing && !existing.Equals(argument))
+			return false;
+
+		inferred[parameterIndex] = argument;
+		return true;
+	}
+
+	private static bool TryInferReference(string referentText, TypeSymbol argument, IReadOnlyList<string> genericParameters, IList<TypeSymbol?> inferred, IReadOnlyCollection<int>? explicitSlots)
+	{
+		if (argument is not PointerTypeSymbol pointer)
+			return false;
+
+		return TryInferCore(referentText, pointer.ReferencedType, genericParameters, inferred, explicitSlots);
+	}
+
+	private static bool TryGetArrayExtent(string text, out string extent, out string element)
+	{
+		extent = string.Empty;
+		element = string.Empty;
+		if (!text.EndsWith(']'))
+			return false;
+
+		var open = text.LastIndexOf('[');
+		if (open < 0 || open >= text.Length - 2)
+			return false;
+
+		var extentText = text[(open + 1)..^1];
+		if (extentText.Length == 0 || !extentText.All(char.IsDigit))
+			return false;
+
+		extent = extentText;
+		element = text[..open].Trim();
+		return element.Length > 0;
+	}
+
+	private static bool TrySplitConstructedType(string text, out string head, out IReadOnlyList<string> arguments)
+	{
+		head = string.Empty;
+		arguments = [];
+		if (!text.EndsWith('>'))
+			return false;
+
+		var depth = 0;
+		var open = -1;
+		for (var index = 0; index < text.Length; index++)
+		{
+			var character = text[index];
+			if (character == '<')
+			{
+				if (depth == 0)
+					open = index;
+				depth++;
+			}
+			else if (character == '>')
+			{
+				depth--;
+				if (depth < 0)
+					return false;
+
+				if (depth == 0 && index != text.Length - 1)
+					return false;
+			}
+		}
+
+		if (open <= 0 || depth != 0)
+			return false;
+
+		var inner = text[(open + 1)..^1];
+		if (!BindingContext.TrySplitTypeArguments(inner, out var split) || split.Count == 0)
+			return false;
+
+		head = text[..open].Trim();
+		arguments = split;
+		return head.Length > 0;
+	}
+
+	private static IReadOnlyList<TypeSymbol> GetConstructedArguments(TypeSymbol symbol)
+	{
+		return symbol switch
+		{
+			StructTypeSymbol structure => structure.GenericTypeArguments.Count > 0 ? structure.GenericTypeArguments : structure.OpenApplication?.Arguments ?? [],
+			UnionTypeSymbol union => union.GenericTypeArguments.Count > 0 ? union.GenericTypeArguments : union.OpenApplication?.Arguments ?? [],
+			DelegateTypeSymbol delegateType => delegateType.GenericTypeArguments,
+			InterfaceTypeSymbol interfaceType => interfaceType.TypeArguments,
+			ProtocolTypeSymbol protocol => protocol.BoundTypeArguments ?? protocol.OpenApplication?.Arguments ?? [],
+			_ => []
+		};
+	}
+
+	private static bool IsIdentifierCharacter(char character)
+	{
+		return char.IsLetterOrDigit(character) || character == '_';
+	}
+}

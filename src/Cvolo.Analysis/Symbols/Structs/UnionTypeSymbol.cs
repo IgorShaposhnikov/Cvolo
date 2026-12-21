@@ -11,6 +11,12 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 	/// </summary>
 	internal Func<IReadOnlyList<UnionFieldSymbol>>? ProjectOpenFields { get; init; }
 
+	/// <summary>
+	/// Ordered effective type arguments for an open or concrete generic application.
+	/// Empty on the uninstantiated definition and on ordinary non-generic unions.
+	/// </summary>
+	internal IReadOnlyList<TypeSymbol> GenericTypeArguments { get; init; } = [];
+
 	public IReadOnlyList<UnionFieldSymbol> Fields => ProjectOpenFields is null ? _fields : ProjectOpenFields();
 
 	/// <summary>

@@ -216,6 +216,41 @@ public int ReadValue<T>(T value) where T : IReadable
 		Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "ReadValue" });
 	}
 
+	/// <summary>
+	/// The installed template closure retains private producer declarations used by
+	/// a generic body so consumer imports cannot alter definition-scope lookup.
+	/// </summary>
+	[Fact]
+	public void PackageTemplatePrivateClosure()
+	{
+		var archive = BuildArchive("""
+namespace Lib;
+
+enum InternalChoice
+{
+    Zero,
+    One
+}
+
+int PrivateHelper()
+{
+    return 7;
+}
+
+public int ReadChoice<T>(T value, InternalChoice choice = InternalChoice.One)
+{
+    return choice == InternalChoice.One ? PrivateHelper() : 0;
+}
+""");
+
+		var units = PackageTemplateSource.Read(archive, "Lib", "1.0.0");
+		var unit = Assert.Single(units);
+		var members = unit.NamespaceDeclaration!.Members;
+		Assert.Contains(members, member => member is EnumDeclarationSyntax { Name: "InternalChoice" });
+		Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "PrivateHelper" });
+		Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "ReadChoice" });
+	}
+
 	private CvlArchive BuildArchive(string librarySource)
 	{
 		var libraryDirectory = Path.Combine(_root, "lib-" + Guid.NewGuid().ToString("N"));

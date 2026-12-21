@@ -470,6 +470,7 @@ public sealed partial class BindingContext
 			var open = new StructTypeSymbol(name, [], identity: identity)
 			{
 				OpenApplication = application,
+				GenericTypeArguments = Array.AsReadOnly(arguments.ToArray()),
 				Visibility = structure.Visibility,
 				IsStrictMutability = structure.IsStrictMutability,
 				IsDeclaredError = structure.IsDeclaredError,
@@ -486,6 +487,7 @@ public sealed partial class BindingContext
 			var open = new UnionTypeSymbol(name, [], identity)
 			{
 				OpenApplication = application,
+				GenericTypeArguments = Array.AsReadOnly(arguments.ToArray()),
 				Visibility = union.Visibility,
 				IsUnsafe = union.IsUnsafe,
 				IsErrorUnion = union.IsErrorUnion,
@@ -521,6 +523,7 @@ public sealed partial class BindingContext
 			result = new ProtocolTypeSymbol(name, [], protocol.GenericParameters, protocol.Constraint, new HashSet<string>(), identity: identity)
 			{
 				OpenApplication = application,
+				BoundTypeArguments = Array.AsReadOnly(arguments.ToArray()),
 				Visibility = protocol.Visibility,
 				ProjectOpenMembers = () => protocol.Members,
 				ProjectOpenCanonicalMembers = () => GetEffectiveProtocolShape(protocol.Name, arguments.Select(argument => argument.Name).ToList(), ProtocolTemplates[protocol.Name]).CanonicalMembers

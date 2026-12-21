@@ -415,4 +415,30 @@ public sealed class InterfacesTests : CompilerTestBase
 		Assert.Equal(ConstraintResultKind.Unsatisfied, evaluation.Result.Kind);
 		Assert.Null(evaluation.ConstraintEvidence);
 	}
+
+	/// <summary>
+	/// Constructed interface bounds match every ordered argument, not only the head
+	/// name. A mismatched second argument remains unsatisfied and supplies no evidence.
+	/// </summary>
+	[Fact]
+	public void ConstructedInterfaceBoundsRequireExactArguments()
+	{
+		var (units, context) = AnalyzeProject("Interfaces/ConstraintEvidence.cvl");
+		Assert.NotNull(units);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var intParser = context.StructTypes["IntParser"];
+		var textParser = context.StructTypes["TextParser"];
+
+		var positive = context.EvaluateConstraint("T", "IParser<int, bool>", intParser, null, units![0]);
+		Assert.Equal(ConstraintResultKind.Satisfied, positive.Result.Kind);
+		Assert.NotNull(positive.ConstraintEvidence);
+
+		var wrongSecond = context.EvaluateConstraint("T", "IParser<int, string>", intParser, null, units[0]);
+		Assert.Equal(ConstraintResultKind.Unsatisfied, wrongSecond.Result.Kind);
+		Assert.Null(wrongSecond.ConstraintEvidence);
+
+		var crossed = context.EvaluateConstraint("T", "IParser<int, bool>", textParser, null, units[0]);
+		Assert.Equal(ConstraintResultKind.Unsatisfied, crossed.Result.Kind);
+		Assert.Null(crossed.ConstraintEvidence);
+	}
 }

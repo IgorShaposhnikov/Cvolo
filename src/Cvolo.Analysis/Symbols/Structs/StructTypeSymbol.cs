@@ -25,6 +25,12 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 	internal Func<List<StructFieldSymbol>>? ProjectOpenFields { get; init; }
 
 	/// <summary>
+	/// Ordered effective type arguments for an open or concrete generic application.
+	/// Empty on the uninstantiated definition and on ordinary non-generic structs.
+	/// </summary>
+	internal IReadOnlyList<TypeSymbol> GenericTypeArguments { get; init; } = [];
+
+	/// <summary>
 	/// Compiler-owned storage slots are separate from source-visible members.
 	/// Formatter's empty source declaration describes an opaque sink carrier,
 	/// not a zero-sized runtime object.

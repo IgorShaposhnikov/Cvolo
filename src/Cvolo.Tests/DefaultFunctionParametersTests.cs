@@ -1,10 +1,13 @@
+using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
@@ -37,6 +40,7 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 	[InlineData("ExplicitGenericSpecializationDefaults", "CVL4230")]
 	[InlineData("NonTrailingDefaultFail", "CVL4225")]
 	[InlineData("UnusedGenericNonTrailingDefaultFail", "CVL4225")]
+	[InlineData("UnusedInvalidGenericDefaultFail", "CVL1040")]
 	[InlineData("DelegatingConstructorAmbiguousDefaultsFail", "CVL1303")]
 	[InlineData("DelegatingConstructorIncomparableConversionsFail", "CVL1303")]
 	[InlineData("ExternDefaultFail", "CVL4223")]
@@ -222,6 +226,127 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 
 		var optionPlan = analyzer.GetDefaultPlan(option, GeneralFormationContext.Instance, SafetyTier.Safe);
 		Assert.True(optionPlan.IsEligible);
+	}
+
+	/// <summary>
+	/// Ordinary and generic declarations retain their own selected defaults, and the
+	/// effective-callable query exposes that metadata without demanding a body.
+	/// </summary>
+	[Fact]
+	public void SelectedDeclarationDefaults()
+	{
+		var (_, context) = AnalyzeProject("DefaultFunctionParameters/IndependentGenericOverloadDefaults.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var readCalls = context.ResolvedCalls
+			.Where(entry => entry.Key is CallExpressionSyntax call && call.FunctionName == "Read")
+			.Select(entry => entry.Key as CallExpressionSyntax)
+			.OfType<CallExpressionSyntax>()
+			.ToArray();
+		Assert.Equal(4, readCalls.Length);
+		var selections = readCalls.Select(call => Assert.IsType<HirCallSelection>(context.GetCallSelection(call))).ToArray();
+		Assert.Equal(2, selections.Count(selection => selection.Signature.Parameters[1].Default?.Value == "2"));
+		Assert.Equal(2, selections.Count(selection => selection.Signature.Parameters[1].Default?.Value == "7"));
+
+		var template = context.GenericFunctionTemplates.Values.Single(declaration => declaration.Name == "Read");
+		var interfaces = new InterfaceConformance(context);
+		var instantiator = new GenericFunctionInstantiator(
+			context,
+			interfaces,
+			new ProtocolConformance(context, interfaces),
+			new ProtocolDefaultMaterializer(context),
+			(_, _, _) => { });
+		var effective = instantiator.QueryEffectiveCallable(template, [TypeSymbol.Int], context.CurrentResolution, "policy-r1");
+		Assert.NotNull(effective);
+		Assert.Same(template, effective.Declaration);
+		Assert.Equal(1, effective.RequiredOrdinaryArity);
+		Assert.Equal(3, effective.TotalOrdinaryArity);
+		Assert.Equal([GenericArgumentOrigin.Explicit], effective.GenericArgumentOrigins);
+		Assert.Equal(2, effective.Defaults.Count);
+		Assert.Equal(["2", "0"], effective.Defaults.Select(item => item.Value?.Value).ToArray());
+		Assert.All(effective.Defaults, item => Assert.StartsWith("Read#", item.DeclarationOrigin, StringComparison.Ordinal));
+		Assert.Equal("policy-r1", effective.PolicyRevision);
+		Assert.All(effective.DeclarationUnit.Members, member => Assert.NotNull(member));
+		Assert.Equal(TypeSymbol.Int.Identity, effective.Parameters[0].Type.Identity);
+	}
+
+	/// <summary>
+	/// A declaration-scoped enum default is bound in the producer environment and
+	/// cannot be redirected by a caller-local type with the same spelling.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GenericDefaultDeclarationScope(string optimization)
+	{
+		const string folder = "DefaultFunctionParameters/GenericDefaultDeclarationScope";
+		var (asts, context) = AnalyzeProject(folder);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		CallExpressionSyntax? call = null;
+		foreach (var unit in asts!)
+		{
+			var pending = new Stack<SyntaxNode>();
+			pending.Push(unit);
+			while (pending.TryPop(out var node))
+			{
+				if (node is CallExpressionSyntax candidate && candidate.FunctionName.Contains("Pick", StringComparison.Ordinal))
+					call = candidate;
+
+				foreach (var child in node.GetChildren())
+					pending.Push(child);
+			}
+		}
+
+		Assert.NotNull(call);
+		Assert.Equal("On", Assert.Single(context.GetSelectedCallDefaults(call!)).Value);
+
+		var (exitCode, stdout, stderr) = RunCompiler(folder, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, folder);
+		var (runCode, output) = ExecuteBinary("GenericDefaultDeclarationScope", folder);
+		Assert.Equal(0, runCode);
+		Assert.Equal("5", output.Trim());
+	}
+
+	/// <summary>
+	/// An unused generic declaration with a non-trivial type default is rejected
+	/// during declaration validation, without requiring a call site.
+	/// </summary>
+	[Fact]
+	public void UnusedInvalidGenericDefault()
+	{
+		var (_, context) = AnalyzeProject("DefaultFunctionParameters/UnusedInvalidGenericDefaultFail.cvl");
+		Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == "CVL1040");
+		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys,
+			key => key.StartsWith("Read<", StringComparison.Ordinal));
+	}
+
+	/// <summary>
+	/// A losing generic candidate cannot leak diagnostics, body demand, or generated
+	/// lambda thunks; only the selected ordinary overload contextually binds the lambda.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ContextualLambdaCandidateIsolation(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/ContextualLambdaCandidateIsolation.cvl";
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var call = Assert.Single(context.ResolvedCalls.Keys.OfType<CallExpressionSyntax>(),
+			candidate => candidate.FunctionName == "Apply");
+		var selected = context.ResolvedCalls[call];
+		Assert.DoesNotContain("<", selected.Name, StringComparison.Ordinal);
+		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys,
+			key => key.StartsWith("Apply<", StringComparison.Ordinal));
+		var selection = Assert.IsType<HirCallSelection>(context.GetCallSelection(call));
+		Assert.True(selection.IsValid());
+		Assert.Equal(2, selection.WrittenArgumentCount);
+
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("ContextualLambdaCandidateIsolation", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+		Assert.Equal("6", output.Trim());
 	}
 
 }

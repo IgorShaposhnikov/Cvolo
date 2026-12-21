@@ -1,0 +1,17 @@
+using System;
+using Producer;
+
+namespace Consumer;
+
+enum Choice : int
+{
+    Off = 9,
+    On = 9
+}
+
+int main()
+{
+    var result = Producer.Pick<int>(1);
+    Console.WriteLine(result);
+    return result == 5 ? 0 : 1;
+}

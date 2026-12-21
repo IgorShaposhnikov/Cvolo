@@ -608,9 +608,24 @@ internal sealed class ExpressionValidator(
 					// existing validation and emission, not additional written operands.
 					var omittedDefaults = CallDefaultQueries.Get(context.SemanticQueries, func, call.WrittenArgumentCount);
 					var insertedArguments = omittedDefaults.Select(argument => argument.CreateExpression(call.ArgumentListSpan)).ToArray();
-					foreach (var insertedArgument in insertedArguments)
+					IDisposable? defaultResolution = null;
+					var defaultScope = scope;
+					if (func.DeclaringUnit is { } declaringUnit)
 					{
-						Check(insertedArgument, scope);
+						defaultResolution = context.EnterResolutionEnvironment(declaringUnit);
+						defaultScope = new SymbolTable(context.Globals);
+					}
+
+					try
+					{
+						foreach (var insertedArgument in insertedArguments)
+						{
+							Check(insertedArgument, defaultScope);
+						}
+					}
+					finally
+					{
+						defaultResolution?.Dispose();
 					}
 
 					context.PublishSelectedCall(call, func, omittedDefaults, insertedArguments, argTypes);
@@ -1725,7 +1740,7 @@ internal sealed class ExpressionValidator(
 			return false;
 
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
-		var eligible = templates.Where(template => template.Method.GenericParameters.Count == call.TypeArguments.Count).ToList();
+		var eligible = templates.Where(template => call.TypeArguments.Count <= template.Method.GenericParameters.Count).ToList();
 		if (eligible.Count == 0)
 		{
 			var expected = templates.Min(t => t.Method.GenericParameters.Count);
@@ -1735,7 +1750,7 @@ internal sealed class ExpressionValidator(
 			return true;
 		}
 
-		var typeArgs = new List<TypeSymbol>(call.TypeArguments.Count);
+		var explicitArgs = new List<TypeSymbol>(call.TypeArguments.Count);
 		foreach (var writtenTypeArg in call.TypeArguments)
 		{
 			if (context.ResolveType(writtenTypeArg) is not TypeSymbol resolvedTypeArg)
@@ -1745,7 +1760,83 @@ internal sealed class ExpressionValidator(
 				return true;
 			}
 
-			typeArgs.Add(resolvedTypeArg);
+			explicitArgs.Add(resolvedTypeArg);
+		}
+
+		var preparedArguments = new List<(GenericExtensionMethodTemplate Template, List<TypeSymbol> TypeArguments, GenericArgumentOrigin[] Origins)>();
+		var hasOpenArguments = explicitArgs.Any(ContainsTypeParameter);
+		foreach (var template in eligible)
+		{
+			var method = template.Method;
+			var genericParams = method.GenericParameters.ToList();
+			var inferred = new TypeSymbol?[genericParams.Count];
+			var defaulted = new bool[genericParams.Count];
+			for (var index = 0; index < explicitArgs.Count; index++)
+				inferred[index] = explicitArgs[index];
+
+			var compatible = true;
+			var writtenCount = Math.Min(method.Parameters.Count, argTypes.Count);
+			if (explicitArgs.Count < genericParams.Count)
+			{
+				var explicitSlots = Enumerable.Range(0, explicitArgs.Count).ToArray();
+				for (var index = 0; index < writtenCount; index++)
+				{
+					if (!Resolution.GenericTypeInference.TryInfer(method.Parameters[index].Type, argTypes[index], genericParams, inferred, explicitSlots))
+					{
+						compatible = false;
+						break;
+					}
+				}
+			}
+
+			if (!compatible)
+				continue;
+
+			var definingUnit = context.RequireFunctionTemplateUnit(method);
+			for (var index = 0; index < inferred.Length; index++)
+			{
+				if (inferred[index] is not null)
+					continue;
+
+				if (!method.GenericParameterDefaults.TryGetValue(genericParams[index], out var defaultTypeName))
+				{
+					compatible = false;
+					break;
+				}
+
+				var resolvedPrefix = inferred.Take(index).OfType<TypeSymbol>().ToArray();
+				inferred[index] = context.ResolveGenericDefaultType(method, method.GenericParameters, resolvedPrefix, defaultTypeName, definingUnit);
+				if (inferred[index] is null)
+				{
+					compatible = false;
+					break;
+				}
+
+				defaulted[index] = true;
+			}
+
+			if (!compatible)
+				continue;
+
+			var typeArgs = inferred.Select(static type => type!).ToList();
+			if (typeArgs.Any(ContainsTypeParameter))
+			{
+				hasOpenArguments = true;
+				continue;
+			}
+
+			var origins = new GenericArgumentOrigin[typeArgs.Count];
+			for (var index = 0; index < origins.Length; index++)
+			{
+				if (index < explicitArgs.Count)
+					origins[index] = GenericArgumentOrigin.Explicit;
+				else
+					origins[index] = defaulted[index]
+						? GenericArgumentOrigin.Defaulted
+						: GenericArgumentOrigin.Inferred;
+			}
+
+			preparedArguments.Add((template, typeArgs, origins));
 		}
 
 		// Template binding is not monomorphization. `Layout.FromType<T>()` inside an open generic
@@ -1755,10 +1846,12 @@ internal sealed class ExpressionValidator(
 		// `sizeof<T>()` / `alignof<T>()`. Keep the call deferred until a concrete call-site supplies
 		// concrete type arguments; generic-scope validation intentionally suppresses the unresolved
 		// concrete-overload diagnostic for that open call.
-		if (typeArgs.Any(ContainsTypeParameter))
+		if (hasOpenArguments)
 			return true;
 
-		var candidates = eligible.Select(template => Generics.PrepareGenericExtensionMethod(template, typeArgs, call, scope)).ToList();
+		var candidates = preparedArguments
+			.Select(entry => Generics.PrepareGenericExtensionMethod(entry.Template, entry.TypeArguments, call, scope, entry.Origins, call.WrittenArgumentCount))
+			.ToList();
 		var symbols = candidates.Select(candidate => candidate.Symbol).OfType<FunctionSymbol>().ToList();
 		var winner = Overloads.SelectExplicitExtensionCandidate(call, argTypes, scope, ownerType, symbols, out var ambiguous);
 		if (winner is null)
@@ -1768,9 +1861,19 @@ internal sealed class ExpressionValidator(
 				context.Diagnostics.Report(currentFileContext, call.ArgumentListSpan,
 					$"Call to '{call.FunctionName}' is ambiguous between multiple overloads.", DiagnosticIds.AmbiguousFunctionConversion);
 			}
-			else if (symbols.Count == 0 && candidates.FirstOrDefault(candidate => candidate.Diagnostics.Count > 0) is { } failed)
+			else if (symbols.Count == 0 && candidates.FirstOrDefault(candidate => candidate.Diagnostics.Count > 0 || candidate.Failure is not null) is { } failed)
 			{
+				if (failed.Failure is { } failure)
+					context.ReportConstraintFailure(failure, failed.Unit, failed.Template.Method.Span);
+
 				context.Diagnostics.AddDiagnostics(failed.Diagnostics);
+			}
+			else if (symbols.Count == 0 && candidates.Count == 0)
+			{
+				var expected = eligible.Min(template => template.Method.GenericParameters.Count);
+				var expectedArgs = expected == 1 ? "argument" : "arguments";
+				context.Diagnostics.Report(currentFileContext, call.Span,
+					$"Function '{call.FunctionName}' expects {expected} type {expectedArgs} but received {call.TypeArguments.Count}", DiagnosticIds.FunctionExpectsTypeButReceived);
 			}
 			else
 			{
@@ -1794,7 +1897,10 @@ internal sealed class ExpressionValidator(
 	private FunctionSymbol? ResolveExplicitGenericCandidate(CallExpressionSyntax call, FunctionDeclarationSyntax declaration,
 		IReadOnlyList<TypeSymbol> typeArguments, string templateName, IReadOnlyList<TypeSymbol> argumentTypes, SymbolTable scope)
 	{
-		var candidate = Generics.PrepareGenericFunction(declaration, typeArguments, templateName, call, scope);
+		var origins = typeArguments.Select((_, index) => index < call.TypeArguments.Count
+			? GenericArgumentOrigin.Explicit
+			: GenericArgumentOrigin.Defaulted).ToArray();
+		var candidate = Generics.PrepareGenericFunction(declaration, typeArguments, templateName, call, scope, origins, call.WrittenArgumentCount);
 		if (candidate.Failure is { } failure)
 		{
 			context.ReportConstraintFailure(failure, candidate.Unit, declaration.Span);
@@ -1866,29 +1972,14 @@ internal sealed class ExpressionValidator(
 		var inferred = new TypeSymbol?[genericParams.Count];
 		for (var i = 0; i < writtenCount; i++)
 		{
-			var typeText = templateDecl.Parameters[i].Type;
-			TypeSymbol effectiveArg = writtenTypes[i];
-			if (typeText.StartsWith("refvar ", StringComparison.Ordinal) || typeText.StartsWith("ref ", StringComparison.Ordinal))
-			{
-				if (writtenTypes[i] is not PointerTypeSymbol pointer)
-					return null;
-				effectiveArg = pointer.ReferencedType;
-				typeText = typeText.StartsWith("refvar ", StringComparison.Ordinal) ? typeText[7..] : typeText[4..];
-			}
-
-			var paramIndex = genericParams.IndexOf(typeText);
-			if (paramIndex < 0)
-			{
-				// A non-inferential slot participates in effective-signature conversion ranking.
-				// This does not infer a type parameter from an omitted value default.
-				continue;
-			}
-
-			if (inferred[paramIndex] is { } existing && !existing.Equals(effectiveArg))
+			// Structural unification covers wrapped, nested and constructed parameter shapes.
+			// A non-inferential slot still participates in effective-signature conversion ranking,
+			// and an omitted ordinary value default never supplies generic inference evidence.
+			if (!Resolution.GenericTypeInference.TryInfer(templateDecl.Parameters[i].Type, writtenTypes[i], genericParams, inferred))
 				return null;
-			inferred[paramIndex] = effectiveArg;
 		}
 
+		var defaulted = new bool[inferred.Length];
 		for (var i = 0; i < inferred.Length; i++)
 		{
 			if (inferred[i] is not null)
@@ -1902,13 +1993,21 @@ internal sealed class ExpressionValidator(
 			inferred[i] = context.ResolveGenericDefaultType(templateDecl, templateDecl.GenericParameters, resolvedPrefix, defaultTypeName, definingUnit);
 			if (inferred[i] is null)
 				return null;
+
+			defaulted[i] = true;
+		}
+
+		var origins = new GenericArgumentOrigin[inferred.Length];
+		foreach (var i in Enumerable.Range(0, inferred.Length))
+		{
+			origins[i] = defaulted[i] ? GenericArgumentOrigin.Defaulted : GenericArgumentOrigin.Inferred;
 		}
 
 		var typeArgs = inferred.Select(static type => type!).ToList();
 		if (typeArgs.Any(ContainsTypeParameter))
 			return null;
 
-		return Generics.PrepareGenericFunction(templateDecl, typeArgs, templateName, call, scope);
+		return Generics.PrepareGenericFunction(templateDecl, typeArgs, templateName, call, scope, origins, call.WrittenArgumentCount);
 	}
 
 	/// <summary>

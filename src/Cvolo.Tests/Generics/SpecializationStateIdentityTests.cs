@@ -287,4 +287,36 @@ public sealed class SpecializationStateIdentityTests : CompilerTestBase
 		Assert.True(MonomorphizationStateProjection.IsFailed(context.GetSpecializationLifecycle(caller)));
 	}
 
+	/// <summary>
+	/// Finite recursive generic signatures are published independently from their
+	/// bodies so mutual calls can resolve against ready instances exactly once.
+	/// </summary>
+	[Fact]
+	public void GenericFunctionRecursiveSignature()
+	{
+		var (_, context) = AnalyzeProject("Generics/Templates/FiniteDeferredRecursion.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		Assert.Equal(MonomorphizationState.Ready, context.MonomorphizationStates["Box.Even<int>"]);
+		Assert.Equal(MonomorphizationState.Ready, context.MonomorphizationStates["Box.Odd<int>"]);
+		Assert.Single(context.MonomorphizedExtensionDecls,
+			declaration => context.GetGeneratedFunctionSymbol(declaration).Name == "Box.Even<int>");
+		Assert.Single(context.MonomorphizedExtensionDecls,
+			declaration => context.GetGeneratedFunctionSymbol(declaration).Name == "Box.Odd<int>");
+	}
+
+	/// <summary>
+	/// Expanding recursive type demand is bounded with the deterministic budget
+	/// diagnostic while unrelated finite instances remain ready.
+	/// </summary>
+	[Fact]
+	public void RecursiveGenericTypeDemand()
+	{
+		var (_, context) = AnalyzeProject("Generics/Templates/ExpandingDeferredMethodDemandFail.cvl");
+		Assert.Contains(context.Diagnostics.Diagnostics,
+			diagnostic => diagnostic.Id == Cvolo.Core.Diagnostics.DiagnosticIds.GenericSpecializationBudgetExceeded);
+		Assert.Equal(MonomorphizationState.Rejected, context.MonomorphizationStates["InvokeExpand<int>"]);
+		Assert.Equal(MonomorphizationState.Ready, context.MonomorphizationStates["Identity<int>"]);
+		Assert.DoesNotContain(context.MonomorphizationStates.Values, state => state == MonomorphizationState.Pending);
+	}
+
 }

@@ -2869,6 +2869,7 @@ public sealed partial class BindingContext
 		// re-enters this method for the same type argument while still in progress).
 		var instantiatedType = new StructTypeSymbol(instName, Array.Empty<StructFieldSymbol>(), identity: identity)
 		{
+			GenericTypeArguments = Array.AsReadOnly(typeArgs.ToArray()),
 			Visibility = effectiveVisibility,
 			IsStrictMutability = isStrictMut,
 			IsDeclaredError = StructTypes[templateMangledName].IsDeclaredError,
@@ -3762,6 +3763,7 @@ public sealed partial class BindingContext
 		var templateSymbol = UnionTypes.TryGetValue(templateMangledName, out var ts) ? ts : null;
 		var instantiatedType = new UnionTypeSymbol(instName, fields, identity)
 		{
+			GenericTypeArguments = Array.AsReadOnly(typeArgs.ToArray()),
 			Visibility = effectiveVisibility,
 			// Carry the template's semantic identity: [Error] try/catch error unions and the
 			// Base-SDK canonical Option keep their default-recipe eligibility after substitution
