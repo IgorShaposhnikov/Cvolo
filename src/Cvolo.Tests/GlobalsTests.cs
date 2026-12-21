@@ -8,7 +8,9 @@ using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
 using Cvolo.Emitter.LLVM.Codegen;
 using Cvolo.Emitter.LLVM.Codegen.Emitters;
@@ -111,6 +113,67 @@ public sealed class GlobalsTests : CompilerTestBase
 
 		Assert.Equal(1, exitCode);
 		Assert.Contains(expectedMessage, stderr);
+	}
+
+	/// <summary>
+	/// The registrar admission gate reports the same concrete or rejected outcome
+	/// as the shared evaluator for scalar, enum, layout, aggregate and runtime
+	/// initializer forms.
+	/// </summary>
+	[Fact]
+	public void LegacyShapeGateMatchesCommonEvaluatorDiagnostics()
+	{
+		const string nonConstantFile = "Globals/GlobalNonConstFail.cvl";
+		var (nonConstantExit, _, nonConstantStderr) = RunCompiler(nonConstantFile);
+		Assert.Equal(1, nonConstantExit);
+		Assert.Contains("CVL2405", nonConstantStderr);
+		Assert.Contains("must be initialized with a compile-time constant", nonConstantStderr);
+		var (nonConstantAst, nonConstantContext) = AnalyzeProject(nonConstantFile);
+		var nonConstantInitializer = Assert.Single(
+			nonConstantAst!.SelectMany(unit => unit.Members).OfType<GlobalVariableDeclarationSyntax>(),
+			declaration => declaration.Name == "Bad").Initializer!;
+		Assert.IsType<ConstantUnsupported>(
+			ConstantExpressionEvaluator.Evaluate(nonConstantInitializer, nonConstantContext, IntegerConstantPolicy.GlobalInitializer, TestContext.Current.CancellationToken).Value);
+
+		const string divisionFile = "Globals/Folding/RejectsIntegerDivZero.cvl";
+		var (divisionExit, _, divisionStderr) = RunCompiler(divisionFile);
+		Assert.Equal(1, divisionExit);
+		Assert.Contains("CVL2404", divisionStderr);
+		var (divisionAst, divisionContext) = AnalyzeProject(divisionFile);
+		var divisionInitializer = Assert.Single(
+			divisionAst!.SelectMany(unit => unit.Members).OfType<GlobalVariableDeclarationSyntax>(),
+			declaration => declaration.Name == "x").Initializer!;
+		var invalidDivision = Assert.IsType<ConstantInvalid>(
+			ConstantExpressionEvaluator.Evaluate(divisionInitializer, divisionContext, IntegerConstantPolicy.GlobalInitializer, TestContext.Current.CancellationToken).Value);
+		Assert.Equal(DiagnosticIds.DivisionByZeroConstant, invalidDivision.DiagnosticId);
+
+		const string aggregateFile = "Globals/Folding/InvalidAggregateMemberFail.cvl";
+		var (aggregateExit, _, aggregateStderr) = RunCompiler(aggregateFile);
+		Assert.Equal(1, aggregateExit);
+		Assert.Contains("CVL2405", aggregateStderr);
+		var (aggregateAst, aggregateContext) = AnalyzeProject(aggregateFile);
+		var aggregateInitializer = Assert.IsType<StructInitializationExpressionSyntax>(Assert.Single(
+			aggregateAst!.SelectMany(unit => unit.Members).OfType<GlobalVariableDeclarationSyntax>(),
+			declaration => declaration.Name == "Value").Initializer);
+		var runtimeMember = Assert.Single(aggregateInitializer.Initializers, member => member.MemberName == "Y").Expression;
+		Assert.IsType<ConstantUnsupported>(
+			ConstantExpressionEvaluator.Evaluate(runtimeMember, aggregateContext, IntegerConstantPolicy.GlobalInitializer, TestContext.Current.CancellationToken).Value);
+
+		const string compatibilityFile = "Globals/Folding/TypedGlobalCompatibility.cvl";
+		var (compatibilityAst, compatibilityContext) = AnalyzeProject(compatibilityFile);
+		Assert.False(compatibilityContext.Diagnostics.HasErrors);
+		var acceptedDeclarations = compatibilityAst!.SelectMany(unit => unit.Members)
+			.OfType<GlobalVariableDeclarationSyntax>()
+			.Where(declaration => declaration.Name is "Character" or "Compared" or "Size" or "Cast" or "NativeSum")
+			.ToArray();
+		Assert.Equal(5, acceptedDeclarations.Length);
+		foreach (var declaration in acceptedDeclarations)
+		{
+			var result = ConstantExpressionEvaluator.Evaluate(declaration.Initializer!, compatibilityContext, IntegerConstantPolicy.GlobalInitializer, TestContext.Current.CancellationToken).Value;
+			Assert.True(
+				result is IntegerConstant or FloatingConstant or BooleanConstant or EnumConstant,
+				$"{declaration.Name} evaluated to {result.GetType().Name}.");
+		}
 	}
 
 	/// <summary>

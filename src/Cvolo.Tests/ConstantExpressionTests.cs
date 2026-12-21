@@ -1,3 +1,11 @@
+using System.Reflection;
+using Cvolo.Analysis;
+using Cvolo.Analysis.Constants;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.Diagnostics;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
@@ -93,5 +101,94 @@ public sealed class ConstantExpressionTests : CompilerTestBase
 		var (exitCode, _, stderr) = RunCompiler(fileName);
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains("CVL4023", stderr);
+	}
+
+	/// <summary>
+	/// Compatibility projections keep their documented failure defaults while
+	/// the shared evaluator result remains explicit about the failure cause.
+	/// </summary>
+	[Fact]
+	public void ProjectionFailures_AreExplicitAndNeverInventSuccessfulZero()
+	{
+		var context = new BindingContext();
+		var runtimeValue = new IdentifierExpressionSyntax(default, "value");
+		var zero = new IntegerLiteralExpressionSyntax(default, 0);
+		var divisionByZero = new BinaryExpressionSyntax(default,
+			new IntegerLiteralExpressionSyntax(default, 1),
+			"/",
+			new IntegerLiteralExpressionSyntax(default, 0));
+
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(zero, context, out var validZero));
+		Assert.Equal(0L, validZero);
+		Assert.False(ConstantExpressionEvaluator.TryEvaluateInteger(runtimeValue, context, out var failedInteger));
+		Assert.Equal(0L, failedInteger);
+		Assert.False(ConstantExpressionEvaluator.TryEvaluateInteger(divisionByZero, context, out var failedDivision));
+		Assert.Equal(0L, failedDivision);
+
+		var invalid = Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(divisionByZero, context, IntegerConstantPolicy.CheckedExtent).Value);
+		Assert.Equal(DiagnosticIds.DivisionByZeroConstant, invalid.DiagnosticId);
+		Assert.IsType<ConstantNotConstant>(ConstantExpressionEvaluator.Evaluate(runtimeValue, context, IntegerConstantPolicy.CheckedExtent).Value);
+
+		Assert.False(NumericConversionSemantics.TryEvaluateIntegerConstant(runtimeValue, context, out var projectedInteger, out var projectedType));
+		Assert.Equal(System.Numerics.BigInteger.Zero, projectedInteger);
+		Assert.Null(projectedType);
+		Assert.False(NumericConversionSemantics.TryGetBooleanConstant(runtimeValue, context, out var projectedBoolean));
+		Assert.False(projectedBoolean);
+		Assert.False(NumericConversionSemantics.TryGetFloatingConstant(runtimeValue, TypeSymbol.Double, context, out var projectedFloating));
+		Assert.Equal(0d, projectedFloating);
+	}
+
+	/// <summary>
+	/// Guards retirement of duplicate projections and keeps constant, conversion,
+	/// edge and emitter production code free of host native-width fallbacks or a
+	/// second evaluator call site.
+	/// </summary>
+	[Fact]
+	public void RemovedLegacyProjection_HasNoCallersOrFailsExplicitly()
+	{
+		const BindingFlags members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+		Assert.Null(typeof(ConstantExpressionEvaluator).GetMethod("TryEvaluateTypedInteger", members));
+		Assert.Null(typeof(ConstantExpressionEvaluator).GetMethod("TryEvaluateFloating", members));
+		Assert.Null(typeof(ConstantExpressionEvaluator).GetMethod("TryEvaluateLayout", members));
+		Assert.Null(typeof(IntegerEdgeSemantics).GetMethod("TryEvaluateIntegerConstant", members));
+		Assert.DoesNotContain(
+			typeof(ResolvedBinaryExpression).GetMethods(members),
+			method => method.Name == nameof(ResolvedBinaryExpression.GetIntegerEdgeValueBitWidth) && method.GetParameters().Length == 0);
+		Assert.NotNull(typeof(ResolvedBinaryExpression).GetMethod(
+			nameof(ResolvedBinaryExpression.GetIntegerEdgeValueBitWidth), members, [typeof(TargetContext)]));
+
+		var sourceRoot = FindSourceRoot();
+		var emitterRoot = Path.Combine(sourceRoot, "Cvolo.Emitter.LLVM");
+		var fixedWidthFiles = new List<string>(Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories));
+		fixedWidthFiles.AddRange(Directory.EnumerateFiles(Path.Combine(sourceRoot, "Cvolo.Analysis", "Constants"), "*.cs"));
+		fixedWidthFiles.Add(Path.Combine(sourceRoot, "Cvolo.Analysis", "Semantics", "NumericConversionSemantics.cs"));
+		fixedWidthFiles.Add(Path.Combine(sourceRoot, "Cvolo.Analysis", "Semantics", "IntegerEdgeSemantics.cs"));
+		fixedWidthFiles.Add(Path.Combine(sourceRoot, "Cvolo.Analysis", "Semantics", "ResolvedBinaryExpression.cs"));
+		fixedWidthFiles.Add(Path.Combine(sourceRoot, "Cvolo.Analysis", "Semantics", "BinaryExpressionBinder.cs"));
+		fixedWidthFiles.Add(Path.Combine(sourceRoot, "Cvolo.Analysis", "Passes", "Declaration", "GlobalVariableRegistrar.cs"));
+
+		var hostWidthOffenders = fixedWidthFiles
+			.Where(file => File.ReadAllText(file).Contains("IntPtr.Size", StringComparison.Ordinal))
+			.Select(file => Path.GetRelativePath(sourceRoot, file))
+			.ToArray();
+		Assert.Empty(hostWidthOffenders);
+
+		var evaluatorOffenders = Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories)
+			.Where(file => File.ReadAllText(file).Contains("ConstantExpressionEvaluator", StringComparison.Ordinal))
+			.Select(file => Path.GetRelativePath(sourceRoot, file))
+			.ToArray();
+		Assert.Empty(evaluatorOffenders);
+	}
+
+	private static string FindSourceRoot()
+	{
+		var directory = new DirectoryInfo(AppContext.BaseDirectory);
+		while (directory is not null && !Directory.Exists(Path.Combine(directory.FullName, "src")))
+		{
+			directory = directory.Parent;
+		}
+
+		Assert.NotNull(directory);
+		return Path.Combine(directory!.FullName, "src");
 	}
 }

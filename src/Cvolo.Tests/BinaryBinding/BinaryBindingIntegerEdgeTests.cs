@@ -1,3 +1,4 @@
+using System.Reflection;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Semantics;
@@ -268,8 +269,26 @@ public sealed class BinaryBindingIntegerEdgeTests : BinaryBindingTestBase
 
 		Assert.Null(BinaryExpressionBinder.BindNumericBuiltin(binary, TypeSymbol.NInt, TypeSymbol.NInt));
 		Assert.Null(BinaryExpressionBinder.BindScalarBuiltin(binary, TypeSymbol.NInt));
-		var result = ConstantExpressionEvaluator.Evaluate(binary, null, IntegerConstantPolicy.NumericProbe);
+		var result = ConstantExpressionEvaluator.Evaluate(binary, null, IntegerConstantPolicy.NumericProbe, TestContext.Current.CancellationToken);
 		Assert.True(result.Value is ConstantUnsupported or ConstantDependent, $"Unexpected result {result.Value.GetType().Name}.");
+	}
+
+	/// <summary>
+	/// Verifies that context-free native edge and evaluation projections were
+	/// retired rather than retained as a legacy overload.
+	/// </summary>
+	[Fact]
+	public void RemovedContextlessNativeProjectionsAreAbsent()
+	{
+		const BindingFlags members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+		Assert.NotNull(typeof(ResolvedBinaryExpression).GetMethod(
+			nameof(ResolvedBinaryExpression.GetIntegerEdgeValueBitWidth), members, [typeof(TargetContext)]));
+		Assert.DoesNotContain(
+			typeof(ResolvedBinaryExpression).GetMethods(members),
+			method => method.Name == nameof(ResolvedBinaryExpression.GetIntegerEdgeValueBitWidth) && method.GetParameters().Length == 0);
+		Assert.DoesNotContain(
+			typeof(IntegerEdgeSemantics).GetMethods(members),
+			method => method.Name == "TryEvaluateIntegerConstant");
 	}
 
 	[Fact]

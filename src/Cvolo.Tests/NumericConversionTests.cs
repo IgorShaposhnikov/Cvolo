@@ -241,6 +241,50 @@ public sealed class NumericConversionTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Compatibility projections report the shared evaluator result for each
+	/// selected target and never guess a host width for a context-free native
+	/// expression.
+	/// </summary>
+	[Fact]
+	public void CompatibilityProjectionsStillUseSharedKernelAndDoNotAcceptNativeHostWidth()
+	{
+		var cast = new UnaryExpressionSyntax(default, "(nint)", new IntegerLiteralExpressionSyntax(default, 4294967295UL, "ulong"));
+		var results = new Dictionary<int, BigInteger>();
+		foreach (var (triple, pointerBytes) in new[] { ("i686-pc-linux-gnu", 4), ("x86_64-pc-linux-gnu", 8) })
+		{
+			var context = new BindingContext();
+			context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
+			var shared = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(cast, context, IntegerConstantPolicy.NumericProbe, TestContext.Current.CancellationToken).Value);
+			Assert.Equal(pointerBytes * 8, shared.Width);
+			Assert.True(NumericConversionSemantics.TryEvaluateIntegerConstant(cast, context, out var value, out var typedSource));
+			Assert.Equal(shared.Value, value);
+			Assert.Equal(shared.Type, typedSource);
+			results[pointerBytes] = value;
+		}
+
+		Assert.Equal(new BigInteger(-1), results[4]);
+		Assert.Equal(new BigInteger(4294967295UL), results[8]);
+		Assert.False(NumericConversionSemantics.TryEvaluateIntegerConstant(cast, null, out var contextFreeValue, out var contextFreeType));
+		Assert.Equal(BigInteger.Zero, contextFreeValue);
+		Assert.Null(contextFreeType);
+
+		var comparisonContext = new BindingContext();
+		comparisonContext.ConfigureTarget(TargetContext.Create("i686-pc-linux-gnu", 4));
+		var comparison = new BinaryExpressionSyntax(default,
+			cast,
+			">",
+			new IntegerLiteralExpressionSyntax(default, 0UL, "int"));
+		var sharedBoolean = Assert.IsType<BooleanConstant>(ConstantExpressionEvaluator.Evaluate(comparison, comparisonContext, IntegerConstantPolicy.GlobalInitializer, TestContext.Current.CancellationToken).Value);
+		Assert.True(NumericConversionSemantics.TryGetBooleanConstant(comparison, comparisonContext, out var projectedBoolean));
+		Assert.Equal(sharedBoolean.Value, projectedBoolean);
+
+		var floatingExpression = new DoubleLiteralExpressionSyntax(default, 16777217, isFloat: true);
+		var sharedFloating = Assert.IsType<FloatingConstant>(ConstantExpressionEvaluator.Evaluate(floatingExpression, comparisonContext, IntegerConstantPolicy.NumericProbe, TestContext.Current.CancellationToken).Value);
+		Assert.True(NumericConversionSemantics.TryGetFloatingConstant(floatingExpression, TypeSymbol.Double, comparisonContext, out var projectedFloating));
+		Assert.Equal(sharedFloating.Value, projectedFloating);
+	}
+
+	/// <summary>
 	/// Declaration probes do not publish provisional operations. Final
 	/// storage evaluation consumes the operation supplied by validation.
 	/// </summary>
@@ -997,7 +1041,7 @@ public sealed class NumericConversionTests : CompilerTestBase
 		Assert.Throws<OperationCanceledException>(() => DefaultArgumentBinder.Bind(parameter, TypeSymbol.Int, context, cancellation.Token));
 		Assert.Throws<OperationCanceledException>(() => ConstantExpressionEvaluator.EvaluateDefaultArgument(literal, TypeSymbol.Int, context, cancellation.Token));
 		Assert.Throws<OperationCanceledException>(() => ConstantExpressionEvaluator.EvaluateEnumInitializer(literal, TypeSymbol.Int, _ => null, cancellation.Token));
-		Assert.Throws<OperationCanceledException>(() => ConstantExpressionEvaluator.TryEvaluateLayout(new SizeofExpressionSyntax(default, "int"), context, out _, cancellation.Token));
+		Assert.Throws<OperationCanceledException>(() => ConstantExpressionEvaluator.EvaluateLayout(new SizeofExpressionSyntax(default, "int"), context, TypeSymbol.Int, cancellation.Token));
 		Assert.Throws<OperationCanceledException>(() => context.TryEvaluateArrayExtent("int[]", "not-a-number", null, cancellation.Token));
 		Assert.Throws<OperationCanceledException>(() => new StaticInitializerPlanner(context, cancellation.Token).Build(TypeSymbol.Int, literal));
 		Assert.Throws<OperationCanceledException>(() => new PackageApiMetadata().CreateCompilationUnits("P", "1.0.0", cancellation: cancellation.Token));

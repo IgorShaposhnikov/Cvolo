@@ -47,40 +47,6 @@ internal static class ConstantExpressionEvaluator
 	}
 
 	/// <summary>
-	/// Compatibility projection for integer-only consumers. The result model
-	/// remains authoritative, including failure and resource-limit outcomes.
-	/// </summary>
-	public static bool TryEvaluateTypedInteger(ExpressionSyntax expression, BindingContext? context, out BigInteger value, out TypeSymbol type,
-		IntegerConstantPolicy policy = IntegerConstantPolicy.DefaultArgument, CancellationToken cancellation = default)
-	{
-		if (Evaluate(expression, context, policy, cancellation) is IntegerConstant integer)
-		{
-			value = integer.Value;
-			type = integer.Type;
-			return true;
-		}
-
-		value = BigInteger.Zero;
-		type = TypeSymbol.Int;
-		return false;
-	}
-
-	/// <summary>
-	/// Compatibility projection for floating-only consumers.
-	/// </summary>
-	internal static bool TryEvaluateFloating(ExpressionSyntax expression, BindingContext? context, out FloatingConstant value, CancellationToken cancellation = default)
-	{
-		if (Evaluate(expression, context, IntegerConstantPolicy.NumericProbe, cancellation) is FloatingConstant floating)
-		{
-			value = floating;
-			return true;
-		}
-
-		value = default;
-		return false;
-	}
-
-	/// <summary>
 	/// Binds the admitted static expression before executing its selected
 	/// operations. The bound tree is request-local and is never retained in
 	/// a query key or published as an ordinary expression binding.
@@ -553,23 +519,6 @@ internal static class ConstantExpressionEvaluator
 	public static BigInteger Normalize(BigInteger value, TypeSymbol type, BindingContext context)
 	{
 		return IntegerConstantOperations.Normalize(value, context.Target.GetIntegerBitWidth(type), TypeSymbol.IsSignedIntegerType(type));
-	}
-
-	/// <summary>
-	/// Projects a concrete layout value to the legacy layout callers.
-	/// Offset zero is a successful value, not a missing-value marker.
-	/// </summary>
-	internal static bool TryEvaluateLayout(ExpressionSyntax expression, BindingContext context, out long value, CancellationToken cancellation = default)
-	{
-		cancellation.ThrowIfCancellationRequested();
-		if (EvaluateLayout(expression, context, default, cancellation) is IntegerConstant integer && integer.Value <= long.MaxValue)
-		{
-			value = (long)integer.Value;
-			return true;
-		}
-
-		value = 0;
-		return false;
 	}
 
 	/// <summary>

@@ -653,52 +653,24 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 	}
 
 	/// <summary>
-	/// Returns whether an expression is a pure constant-string spine (a literal or `+` concatenation
-	/// of literals). String comparisons are not foldable, so they are kept out of the compile-time
-	/// constant gate to avoid silently lowering to the zero constant.
-	/// </summary>
-	private static bool IsConstantStringExpression(ExpressionSyntax expr)
-		=> expr switch
-		{
-			StringLiteralExpressionSyntax => true,
-			BinaryExpressionSyntax { Operator: "+" } bin => IsConstantStringExpression(bin.Left) && IsConstantStringExpression(bin.Right),
-			_ => false
-		};
-
-	/// <summary>
-	/// Returns whether an initializer is one of the compile-time constant forms accepted for
-	/// global storage by the existing declaration rules.
+	/// Relays initializer admission to the shared typed constant evaluator so
+	/// scalar arithmetic, casts, enum variants and layout terms have the same
+	/// admission as declaration compatibility and static planning. Structural
+	/// null, default and aggregate forms stay outside the scalar result domain.
 	/// </summary>
 	private bool IsCompileTimeConstant(ExpressionSyntax? expr)
 	{
 		if (expr is null)
 			return true; // zero-initialized
 
-		return expr switch
-		{
-			IntegerLiteralExpressionSyntax or DoubleLiteralExpressionSyntax or BooleanLiteralExpressionSyntax or CharacterLiteralExpressionSyntax or NullLiteralExpressionSyntax => true,
-			MemberAccessExpressionSyntax => ResolveEnumConstantType(expr) is not null,
-			UnaryExpressionSyntax { Operator: "+" or "-" } unary => IsCompileTimeConstant(unary.Operand),
-			// An explicit cast of a constant expression is itself a compile-time constant; the
-			// cast target's type compatibility is checked separately by IsInitializerCompatible.
-			UnaryExpressionSyntax cast when NumericConversionSemantics.TryParseCastOperator(cast.Operator, out _) => IsCompileTimeConstant(cast.Operand),
-			BinaryExpressionSyntax { Operator: "+" or "-" or "*" or "/" or "%" } bin
-				=> IsCompileTimeConstant(bin.Left) && IsCompileTimeConstant(bin.Right),
-			// Relational and equality comparisons become legal compile-time constants so that
-			// integer/float global constants can participate in constant conditions. String spines
-			// are excluded: their comparisons cannot be folded and must keep failing the gate
-			// instead of silently lowering to the zero constant.
-			BinaryExpressionSyntax { Operator: "==" or "!=" or "<" or "<=" or ">" or ">=" } bin
-				=> !IsConstantStringExpression(bin.Left) && !IsConstantStringExpression(bin.Right)
-					&& IsCompileTimeConstant(bin.Left) && IsCompileTimeConstant(bin.Right),
-			StructInitializationExpressionSyntax structInit => structInit.Initializers.All(member => IsCompileTimeConstant(member.Expression)),
-			SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax => true,
-			// default(T) is a compile-time constant (zero/None materialization). Bare defaults
-			// survive only inside global struct-literal field slots, where validation binds
-			// them target-typed to the field; misuse elsewhere is rejected (CVL4018).
-			DefaultExpressionSyntax => true,
-			_ => false
-		};
+		if (expr is NullLiteralExpressionSyntax or DefaultExpressionSyntax)
+			return true;
+
+		if (expr is StructInitializationExpressionSyntax structInit)
+			return structInit.Initializers.All(member => IsCompileTimeConstant(member.Expression));
+
+		var result = ConstantExpressionEvaluator.Evaluate(expr, context, IntegerConstantPolicy.GlobalInitializer);
+		return result is IntegerConstant or FloatingConstant or BooleanConstant or EnumConstant;
 	}
 
 	/// <summary>
