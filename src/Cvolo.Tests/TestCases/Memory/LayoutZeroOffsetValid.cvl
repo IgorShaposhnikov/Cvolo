@@ -1,0 +1,13 @@
+using System;
+
+struct Header
+{
+    int First;
+    int Second;
+}
+
+int main()
+{
+    Console.WriteLine(offsetof<Header>(First));
+    return offsetof<Header>(First) == 0 ? 0 : 1;
+}

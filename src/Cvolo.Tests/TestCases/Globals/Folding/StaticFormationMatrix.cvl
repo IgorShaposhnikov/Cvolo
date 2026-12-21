@@ -1,0 +1,53 @@
+using System;
+
+enum Mode : byte
+{
+    Zero = 0,
+    High = 200
+}
+
+struct Slot
+{
+    int Id;
+    int? Maybe;
+}
+
+struct Holder
+{
+    int Count;
+    float Weight;
+    double Precision;
+    Mode Selected;
+    Slot Item;
+}
+
+delegate int Transform(int value);
+
+global int Scalar = 42;
+global char Character = 'A';
+global float NegativeZeroSingle = -0.0f;
+global double NegativeZeroWide = -0.0;
+global Mode Chosen = Mode.High;
+global Holder Value = Holder
+{
+    Count: 3,
+    Weight: 1.5f,
+    Precision: 2.5,
+    Selected: Mode.High,
+    Item: Slot { Id: 4 }
+};
+global Slot[2] Slots = default(Slot[2]);
+global Transform Handler = Add;
+
+int Add(int value)
+{
+    return value + 1;
+}
+
+int main()
+{
+    return Scalar == 42 && (int)Character == 65 && (int)Chosen == 200
+        && Value.Count == 3 && Value.Item.Id == 4
+        && Slots[0].Id == 0 && Slots[1].Id == 0
+        && Handler(40) == 41 ? 0 : 1;
+}

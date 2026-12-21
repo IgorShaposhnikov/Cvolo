@@ -240,7 +240,13 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 				if (member.Expression is DefaultExpressionSyntax { TypeName: null })
 					continue;
 				var field = structType.FindField(member.MemberName);
-				if (field is null || !IsInitializerCompatible(field.Type, member.Expression))
+				// Unknown and duplicate member names are diagnosed deterministically
+				// by global formation planning; keep declaration compatibility focused
+				// on the known field types.
+				if (field is null)
+					continue;
+
+				if (!IsInitializerCompatible(field.Type, member.Expression))
 					return false;
 			}
 
@@ -266,6 +272,13 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 			return defaultExpression.TypeName is null ? null : context.ResolveType(defaultExpression.TypeName);
 		}
 
+		if (initializer is UnaryExpressionSyntax enumCast
+			&& NumericConversionSemantics.TryParseCastOperator(enumCast.Operator, out var enumCastName)
+			&& context.ResolveType(enumCastName) is EnumTypeSymbol enumCastType)
+		{
+			return enumCastType;
+		}
+
 		var result = ConstantExpressionEvaluator.Evaluate(initializer, context, IntegerConstantPolicy.GlobalInitializer);
 		if (result is IntegerConstant integer)
 		{
@@ -280,6 +293,11 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 		if (result is BooleanConstant)
 		{
 			return TypeSymbol.Bool;
+		}
+
+		if (result is EnumConstant enumConstant)
+		{
+			return ResolveEnumConstantType(initializer) ?? context.ResolveType(enumConstant.TypeName);
 		}
 
 		// Non-scalar structural operands around default/null are not part of
@@ -600,6 +618,41 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 	}
 
 	/// <summary>
+	/// Resolves a scoped enum variant path such as <c>Status.Active</c> using the
+	/// same enum syntax the shared constant evaluator admits.
+	/// </summary>
+	private EnumTypeSymbol? ResolveEnumConstantType(ExpressionSyntax expression)
+	{
+		if (!TryGetDottedName(expression, out var dottedName))
+			return null;
+
+		var dot = dottedName.LastIndexOf('.');
+		if (dot <= 0 || dot == dottedName.Length - 1)
+			return null;
+
+		if (context.ResolveType(dottedName[..dot]) is not EnumTypeSymbol enumeration)
+			return null;
+
+		return enumeration.FindVariant(dottedName[(dot + 1)..]) is not null ? enumeration : null;
+	}
+
+	private static bool TryGetDottedName(ExpressionSyntax expression, out string name)
+	{
+		switch (expression)
+		{
+			case IdentifierExpressionSyntax identifier:
+				name = identifier.Name;
+				return true;
+			case MemberAccessExpressionSyntax memberAccess when TryGetDottedName(memberAccess.Expression, out var inner):
+				name = $"{inner}.{memberAccess.MemberName}";
+				return true;
+			default:
+				name = string.Empty;
+				return false;
+		}
+	}
+
+	/// <summary>
 	/// Returns whether an expression is a pure constant-string spine (a literal or `+` concatenation
 	/// of literals). String comparisons are not foldable, so they are kept out of the compile-time
 	/// constant gate to avoid silently lowering to the zero constant.
@@ -616,7 +669,7 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 	/// Returns whether an initializer is one of the compile-time constant forms accepted for
 	/// global storage by the existing declaration rules.
 	/// </summary>
-	private static bool IsCompileTimeConstant(ExpressionSyntax? expr)
+	private bool IsCompileTimeConstant(ExpressionSyntax? expr)
 	{
 		if (expr is null)
 			return true; // zero-initialized
@@ -624,6 +677,7 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 		return expr switch
 		{
 			IntegerLiteralExpressionSyntax or DoubleLiteralExpressionSyntax or BooleanLiteralExpressionSyntax or CharacterLiteralExpressionSyntax or NullLiteralExpressionSyntax => true,
+			MemberAccessExpressionSyntax => ResolveEnumConstantType(expr) is not null,
 			UnaryExpressionSyntax { Operator: "+" or "-" } unary => IsCompileTimeConstant(unary.Operand),
 			// An explicit cast of a constant expression is itself a compile-time constant; the
 			// cast target's type compatibility is checked separately by IsInitializerCompatible.
@@ -637,7 +691,7 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 			BinaryExpressionSyntax { Operator: "==" or "!=" or "<" or "<=" or ">" or ">=" } bin
 				=> !IsConstantStringExpression(bin.Left) && !IsConstantStringExpression(bin.Right)
 					&& IsCompileTimeConstant(bin.Left) && IsCompileTimeConstant(bin.Right),
-			StructInitializationExpressionSyntax structInit => structInit.Initializers.All(static m => IsCompileTimeConstant(m.Expression)),
+			StructInitializationExpressionSyntax structInit => structInit.Initializers.All(member => IsCompileTimeConstant(member.Expression)),
 			SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax => true,
 			// default(T) is a compile-time constant (zero/None materialization). Bare defaults
 			// survive only inside global struct-literal field slots, where validation binds

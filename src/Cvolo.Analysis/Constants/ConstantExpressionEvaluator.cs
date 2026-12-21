@@ -218,7 +218,10 @@ internal static class ConstantExpressionEvaluator
 				return new BoundValue(layout);
 
 			case MemberAccessExpressionSyntax member:
-				if (policy is not (IntegerConstantPolicy.NumericProbe or IntegerConstantPolicy.GlobalInitializer or IntegerConstantPolicy.EnumInitializer) && context is not null)
+				if (policy == IntegerConstantPolicy.GlobalInitializer && context is not null)
+					return BindEnumVariant(member, context);
+
+				if (policy is not (IntegerConstantPolicy.NumericProbe or IntegerConstantPolicy.EnumInitializer) && context is not null)
 					return new BoundValue(EvaluateEnumMetadata(member, context, policy, budget.Cancellation));
 
 				return new BoundValue(new ConstantNotConstant("Member is not admitted static enum metadata."));
@@ -304,6 +307,10 @@ internal static class ConstantExpressionEvaluator
 			{
 				operation = new BoundConstantUnaryOperation(ConstantUnaryOperationKind.ConvertInteger, type, target);
 			}
+			else if (policy == IntegerConstantPolicy.GlobalInitializer && target is EnumTypeSymbol enumeration)
+			{
+				operation = new BoundConstantUnaryOperation(ConstantUnaryOperationKind.ConvertInteger, type, enumeration.StorageType);
+			}
 			else if (TypeSymbol.IsFloatingPointType(target) && policy != IntegerConstantPolicy.DefaultArgument)
 			{
 				operation = new BoundConstantUnaryOperation(ConstantUnaryOperationKind.ConvertFloating, type, target);
@@ -386,8 +393,14 @@ internal static class ConstantExpressionEvaluator
 			case BoundValue value:
 				return value.Value;
 
+			case BoundEnumValue enumValue:
+				return enumValue.Value;
+
 			case BoundUnary unary:
 				var operand = EvaluateBoundCore(unary.Operand, context, cancellation);
+				if (operand is EnumConstant)
+					return new ConstantUnsupported("Enum values do not participate in scalar unary operations.");
+
 				if (operand is not (IntegerConstant or FloatingConstant or BooleanConstant))
 					return operand;
 
@@ -402,10 +415,16 @@ internal static class ConstantExpressionEvaluator
 
 			case BoundBinary binary:
 				var left = EvaluateBoundCore(binary.Left, context, cancellation);
+				if (left is EnumConstant)
+					return new ConstantUnsupported("Enum values do not participate in scalar binary operations.");
+
 				if (left is not (IntegerConstant or FloatingConstant or BooleanConstant))
 					return left;
 
 				var right = EvaluateBoundCore(binary.Right, context, cancellation);
+				if (right is EnumConstant)
+					return new ConstantUnsupported("Enum values do not participate in scalar binary operations.");
+
 				if (right is not (IntegerConstant or FloatingConstant or BooleanConstant))
 					return right;
 
@@ -424,12 +443,18 @@ internal static class ConstantExpressionEvaluator
 
 			case BoundRejected rejected:
 				var first = EvaluateBoundCore(rejected.Left, context, cancellation);
+				if (first is EnumConstant)
+					return rejected.Failure;
+
 				if (first is not (IntegerConstant or FloatingConstant or BooleanConstant))
 					return first;
 
 				if (rejected.Right is { } secondOperand)
 				{
 					var second = EvaluateBoundCore(secondOperand, context, cancellation);
+					if (second is EnumConstant)
+						return rejected.Failure;
+
 					if (second is not (IntegerConstant or FloatingConstant or BooleanConstant))
 						return second;
 				}
@@ -463,6 +488,8 @@ internal static class ConstantExpressionEvaluator
 		BooleanConstant => TypeSymbol.Bool,
 		_ => null
 	});
+
+	private sealed record BoundEnumValue(EnumTypeSymbol Enumeration, EnumConstant Value) : BoundConstantExpression(Enumeration);
 
 	private sealed record BoundUnary(BoundConstantUnaryOperation Operation, BoundConstantExpression Operand) : BoundConstantExpression(Operation.ResultType);
 	private sealed record BoundBinary(ResolvedBinaryExpression Operation, BoundConstantExpression Left, BoundConstantExpression Right) : BoundConstantExpression(Operation.ResultType);
@@ -625,6 +652,26 @@ internal static class ConstantExpressionEvaluator
 	/// Selects the enum declaration in the current lexical environment before
 	/// requesting its immutable metadata facts.
 	/// </summary>
+	private static BoundConstantExpression BindEnumVariant(MemberAccessExpressionSyntax memberAccess, BindingContext context)
+	{
+		if (!TryGetDottedName(memberAccess, out var dottedName))
+			return new BoundValue(new ConstantNotConstant("Member is not admitted static enum metadata."));
+
+		var dot = dottedName.LastIndexOf('.');
+		if (dot <= 0 || dot == dottedName.Length - 1 || context.ResolveType(dottedName[..dot]) is not EnumTypeSymbol enumeration)
+			return new BoundValue(new ConstantNotConstant("Member is not admitted static enum metadata."));
+
+		var variantName = dottedName[(dot + 1)..];
+		if (enumeration.FindVariant(variantName) is not { } variant)
+		{
+			return new BoundValue(new ConstantInvalid(
+				$"Enum '{enumeration.Name}' does not contain variant '{variantName}'.",
+				DiagnosticIds.EnumDoesNotContainVariant));
+		}
+
+		return new BoundEnumValue(enumeration, new EnumConstant(enumeration.Identity, enumeration.Name, variant.Name, variant.Value));
+	}
+
 	private static ConstantResult EvaluateEnumMetadata(MemberAccessExpressionSyntax memberAccess, BindingContext context, IntegerConstantPolicy policy, CancellationToken cancellation)
 	{
 		if (!TryGetDottedName(memberAccess, out var dottedName))

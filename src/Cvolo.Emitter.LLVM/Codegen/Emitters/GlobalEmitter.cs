@@ -4,7 +4,6 @@ using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Core.AST.Base;
 using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using LLVMSharp.Interop;
 
@@ -115,9 +114,9 @@ internal sealed class GlobalEmitter
 	{
 		return plan switch
 		{
-			StaticZeroInitializer => LLVMValueRef.CreateConstNull(llvmType),
-			StaticIntegerInitializer integer => LLVMValueRef.CreateConstInt(llvmType, integer.Bits),
-			StaticFloatingInitializer floating => LLVMValueRef.CreateConstReal(llvmType, floating.Value),
+			StaticZeroInitializer when SupportsZeroStorage(type) => LLVMValueRef.CreateConstNull(llvmType),
+			StaticIntegerInitializer integer when SupportsIntegerStorage(type) => LLVMValueRef.CreateConstInt(llvmType, integer.Bits),
+			StaticFloatingInitializer floating when SupportsFloatingStorage(type, floating) => LLVMValueRef.CreateConstReal(llvmType, floating.Value),
 			StaticAggregateInitializer aggregate when type is StructTypeSymbol structure && structure.Identity.Equals(aggregate.Type)
 				=> EncodeAggregate(structure, aggregate),
 			StaticFunctionInitializer relocation when type is DelegateTypeSymbol delegateType && delegateType.Identity.Equals(relocation.DelegateType)
@@ -126,9 +125,29 @@ internal sealed class GlobalEmitter
 				=> EncodeArrayDefault(array, repeated),
 			StaticTaggedInitializer tagged when type is UnionTypeSymbol union && union.Identity.Equals(tagged.Type)
 				=> EncodeTaggedDefault(union, tagged, llvmType),
-			StaticAggregateInitializer or StaticFunctionInitializer or StaticArrayInitializer or StaticTaggedInitializer or null
-				=> throw new InvalidOperationException("Static initializer plan does not match the selected storage.")
+			_ => throw new InvalidOperationException("Static initializer plan does not match the selected storage.")
 		};
+	}
+
+	private static bool SupportsZeroStorage(TypeSymbol type)
+	{
+		if (type.Equals(TypeSymbol.Void))
+			return false;
+
+		if (type is DelegateTypeSymbol { IsNative: false })
+			return false;
+
+		return type is not UnionTypeSymbol { IsCanonicalOption: true };
+	}
+
+	private static bool SupportsIntegerStorage(TypeSymbol type)
+	{
+		return type.Equals(TypeSymbol.Bool) || TypeSymbol.IsIntegerType(type) || type is EnumTypeSymbol;
+	}
+
+	private static bool SupportsFloatingStorage(TypeSymbol type, StaticFloatingInitializer floating)
+	{
+		return floating.IsSingle ? type.Equals(TypeSymbol.Float) : type.Equals(TypeSymbol.Double);
 	}
 
 	/// <summary>
@@ -136,8 +155,16 @@ internal sealed class GlobalEmitter
 	/// </summary>
 	private LLVMValueRef EncodeAggregate(StructTypeSymbol structure, StaticAggregateInitializer aggregate)
 	{
+		var physicalFields = _codegen.AggregateLayout.GetPhysicalFields(structure).ToArray();
+		var physicalNames = physicalFields.Select(field => field.Name).ToHashSet(StringComparer.Ordinal);
+		foreach (var key in aggregate.Fields.Keys)
+		{
+			if (!physicalNames.Contains(key))
+				throw new InvalidOperationException($"Unexpected static field plan for '{structure.Name}.{key}'.");
+		}
+
 		var fields = new List<LLVMValueRef>();
-		foreach (var field in _codegen.AggregateLayout.GetPhysicalFields(structure))
+		foreach (var field in physicalFields)
 		{
 			if (!aggregate.Fields.TryGetValue(field.Name, out var plan))
 				throw new InvalidOperationException($"Missing static field plan for '{structure.Name}.{field.Name}'.");
@@ -164,6 +191,9 @@ internal sealed class GlobalEmitter
 	/// </summary>
 	private LLVMValueRef EncodeTaggedDefault(UnionTypeSymbol union, StaticTaggedInitializer tagged, LLVMTypeRef llvmType)
 	{
+		if (!union.IsCanonicalOption || union.IsNpoEligible || union.NoneVariant is not { } none || tagged.Variant != none.Name)
+			throw new InvalidOperationException("Static tagged initializer requires the canonical Option None variant.");
+
 		var layout = _codegen.AggregateLayout.RequireUnionPlan(union);
 		var payload = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, checked((uint)layout.PayloadExtent));
 		var discriminator = _codegen.AggregateLayout.GetFieldIndex(union, tagged.Variant);

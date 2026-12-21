@@ -4,8 +4,12 @@ using Cvolo.Analysis.Symbols.Base;
 namespace Cvolo.Analysis.Constants;
 
 /// <summary>
-/// Immutable, declaration-bound static storage formation. The backend
-/// encodes these values and never interprets numeric initializer syntax.
+/// Immutable typed formation-plan authority for global storage, including
+/// aggregate, array, tagged-option and function-relocation storage. Scalar
+/// leaf values come from the shared <see cref="ConstantResult"/> evaluator;
+/// aggregate and relocation formation belongs here rather than in the scalar
+/// value domain. The backend encodes these plans and never interprets
+/// initializer syntax, and no plan authorizes a general compile-time heap.
 /// </summary>
 public union StaticInitializerPlan(StaticZeroInitializer, StaticIntegerInitializer, StaticFloatingInitializer, StaticAggregateInitializer, StaticFunctionInitializer, StaticArrayInitializer, StaticTaggedInitializer);
 

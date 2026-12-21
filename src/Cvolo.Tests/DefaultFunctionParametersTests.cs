@@ -1,6 +1,10 @@
 using Cvolo.Analysis.HIR;
-using Cvolo.Core.AST.Declarations;
+using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Base;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
@@ -170,6 +174,23 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, _) = ExecuteBinary("DelegatingConstructorConstantConversionParity", "DefaultFunctionParameters");
 		Assert.Equal(0, runCode);
+	}
+
+	[Fact]
+	public void SafeDelegateDefaultIsNotZeroInitializableWhileOptionalNoneIsDefaultable()
+	{
+		var safe = new DelegateTypeSymbol("Handler", TypeSymbol.Int, [new ParameterSymbol("value", TypeSymbol.Int)], [], [], isNative: false, callingConvention: null);
+		var option = new UnionTypeSymbol("Option<Handler>", [new UnionFieldSymbol("None", TypeSymbol.Void, true), new UnionFieldSymbol("Some", safe, false)]);
+		option.IsCanonicalOption = true;
+		var analyzer = new DefaultabilityAnalyzer();
+
+		var delegatePlan = analyzer.GetDefaultPlan(safe, GeneralFormationContext.Instance, SafetyTier.Safe);
+		Assert.False(delegatePlan.IsEligible);
+		Assert.Equal(DefaultabilityState.Ineligible, delegatePlan.State);
+		Assert.Contains("non-null", delegatePlan.Reason!, StringComparison.OrdinalIgnoreCase);
+
+		var optionPlan = analyzer.GetDefaultPlan(option, GeneralFormationContext.Instance, SafetyTier.Safe);
+		Assert.True(optionPlan.IsEligible);
 	}
 
 }

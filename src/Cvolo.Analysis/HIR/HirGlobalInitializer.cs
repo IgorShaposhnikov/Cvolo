@@ -14,9 +14,14 @@ internal enum HirGlobalInitializerKind
 }
 
 /// <summary>
-/// Static storage formation has no executable function frame. The existing
-/// immutable constant plan remains the sole value authority; the HIR entry
-/// adds declaration identity, origin and selected relocation identity.
+/// Declaration-bound global storage formation has no executable function
+/// frame. The immutable <see cref="StaticInitializerPlan"/> is the sole typed
+/// formation authority for scalar leaves, aggregates, arrays, tagged options
+/// and function relocations; <see cref="ConstantResult"/> remains the scalar
+/// evaluation result. The HIR entry adds declaration identity, origin, the
+/// implicit-storage/explicit-default/explicit-value distinction and selected
+/// callable identity. A zero recipe is storage authorization, never proof of
+/// semantic defaultability or an invalid-member recovery value.
 /// </summary>
 internal sealed record HirGlobalInitializer(HirGlobalStorage Storage, HirOrigin Origin,
 	HirGlobalInitializerKind Kind, StaticInitializerPlan Plan, TypeIdentity? Callable)
@@ -58,10 +63,12 @@ internal sealed record HirGlobalInitializer(HirGlobalStorage Storage, HirOrigin 
 		switch (plan)
 		{
 			case StaticZeroInitializer:
-				return !type.Equals(TypeSymbol.Void);
+				return CanUseZeroStorage(type, nativeBits);
 
 			case StaticIntegerInitializer integer:
-				var width = type.Equals(TypeSymbol.Bool) ? 1 : ScalarPrimitiveFacts.IntegerWidth(type.Identity, nativeBits);
+				var width = type.Equals(TypeSymbol.Bool) ? 1
+					: type is EnumTypeSymbol enumeration ? ScalarPrimitiveFacts.IntegerWidth(enumeration.StorageType.Identity, nativeBits)
+					: ScalarPrimitiveFacts.IntegerWidth(type.Identity, nativeBits);
 				return width > 0 && (width == 64 || integer.Bits < (1UL << width));
 
 			case StaticFloatingInitializer floating:
@@ -86,5 +93,32 @@ internal sealed record HirGlobalInitializer(HirGlobalStorage Storage, HirOrigin 
 			default:
 				return false;
 		}
+	}
+
+	/// <summary>
+	/// Zero storage cannot stand in for a semantic default of a safe delegate
+	/// or a storage shape that contains one.
+	/// </summary>
+	private static bool CanUseZeroStorage(TypeSymbol type, int nativeBits)
+	{
+		if (type.Equals(TypeSymbol.Void))
+			return false;
+
+		if (type is DelegateTypeSymbol { IsNative: false })
+			return false;
+
+		if (type is UnionTypeSymbol { IsCanonicalOption: true })
+			return false;
+
+		if (type is ArrayTypeSymbol array)
+			return CanUseZeroStorage(array.ElementType, nativeBits);
+
+		if (type is StructTypeSymbol structure)
+			return structure.StorageFields.All(field => CanUseZeroStorage(field.Type, nativeBits));
+
+		if (type is EnumTypeSymbol enumeration)
+			return ScalarPrimitiveFacts.IntegerWidth(enumeration.StorageType.Identity, nativeBits) > 0;
+
+		return !type.Identity.IsDependent;
 	}
 }

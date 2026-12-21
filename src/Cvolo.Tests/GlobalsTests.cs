@@ -1,7 +1,20 @@
+using System.Collections.Immutable;
+using System.Reflection;
+using Cvolo.Analysis;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Emitter.LLVM;
+using Cvolo.Emitter.LLVM.Codegen;
+using Cvolo.Emitter.LLVM.Codegen.Emitters;
 using Cvolo.Tests.Core;
+using LLVMSharp.Interop;
 
 namespace Cvolo.Tests;
 
@@ -265,4 +278,242 @@ public sealed class GlobalsTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	[Fact]
+	public void StaticPlan_CoversScalarFloatingEnumAggregateArrayTaggedAndFunctionRelocation()
+	{
+		const string fileName = "Globals/Folding/StaticFormationMatrix.cvl";
+		var (_, context) = AnalyzeProject(fileName);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		Assert.Equal(42UL, Assert.IsType<StaticIntegerInitializer>(context.GlobalsByQualifiedName["Scalar"].StaticInitializer!.Value.Value).Bits);
+		Assert.Equal(65UL, Assert.IsType<StaticIntegerInitializer>(context.GlobalsByQualifiedName["Character"].StaticInitializer!.Value.Value).Bits);
+		Assert.Equal(200UL, Assert.IsType<StaticIntegerInitializer>(context.GlobalsByQualifiedName["Chosen"].StaticInitializer!.Value.Value).Bits);
+
+		var aggregate = Assert.IsType<StaticAggregateInitializer>(context.GlobalsByQualifiedName["Value"].StaticInitializer!.Value.Value);
+		Assert.Equal(3UL, Assert.IsType<StaticIntegerInitializer>(aggregate.Fields["Count"].Value).Bits);
+		Assert.True(Assert.IsType<StaticFloatingInitializer>(aggregate.Fields["Weight"].Value).IsSingle);
+		Assert.False(Assert.IsType<StaticFloatingInitializer>(aggregate.Fields["Precision"].Value).IsSingle);
+		Assert.Equal(200UL, Assert.IsType<StaticIntegerInitializer>(aggregate.Fields["Selected"].Value).Bits);
+		var nested = Assert.IsType<StaticAggregateInitializer>(aggregate.Fields["Item"].Value);
+		Assert.Equal("None", Assert.IsType<StaticTaggedInitializer>(nested.Fields["Maybe"].Value).Variant);
+
+		var array = Assert.IsType<StaticArrayInitializer>(context.GlobalsByQualifiedName["Slots"].StaticInitializer!.Value.Value);
+		var element = Assert.IsType<StaticAggregateInitializer>(array.Element.Value);
+		Assert.Equal("None", Assert.IsType<StaticTaggedInitializer>(element.Fields["Maybe"].Value).Variant);
+
+		var relocation = Assert.IsType<StaticFunctionInitializer>(context.GlobalsByQualifiedName["Handler"].StaticInitializer!.Value.Value);
+		Assert.StartsWith("Add", relocation.FunctionName, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void StaticPlan_ZeroRecipeIsOnlyStorageNotSemanticDefault()
+	{
+		var (_, implicitContext) = AnalyzeProject("Globals/GlobalZeroInit.cvl");
+		Assert.False(implicitContext.Diagnostics.HasErrors);
+		var (implicitDeclaration, implicitSymbol) = Assert.Single(implicitContext.GlobalVariables, entry => entry.Symbol.QualifiedGlobalName == "Unset");
+		var implicitInitializer = Assert.IsType<HirGlobalInitializer>(implicitContext.GetHirGlobalInitializer(implicitDeclaration));
+		Assert.Equal(HirGlobalInitializerKind.ImplicitStorage, implicitInitializer.Kind);
+		Assert.IsType<StaticZeroInitializer>(implicitInitializer.Plan.Value);
+		Assert.True(implicitInitializer.MatchesStorage(implicitSymbol.Type, implicitContext.Target.PointerBytes * 8));
+
+		var (_, explicitContext) = AnalyzeProject("ContextualDefault/GlobalDefaultStruct.cvl");
+		Assert.False(explicitContext.Diagnostics.HasErrors);
+		var (explicitDeclaration, explicitSymbol) = Assert.Single(explicitContext.GlobalVariables, entry => entry.Symbol.QualifiedGlobalName == "origin");
+		var explicitInitializer = Assert.IsType<HirGlobalInitializer>(explicitContext.GetHirGlobalInitializer(explicitDeclaration));
+		Assert.Equal(HirGlobalInitializerKind.ExplicitDefault, explicitInitializer.Kind);
+		Assert.IsType<StaticZeroInitializer>(explicitInitializer.Plan.Value);
+		Assert.True(explicitInitializer.MatchesStorage(explicitSymbol.Type, explicitContext.Target.PointerBytes * 8));
+	}
+
+	[Fact]
+	public void StaticPlan_RejectsMissingOrMismatchedPlanAtEmitter()
+	{
+		AssertEmitterRejectsInvalidPlans();
+	}
+
+	[Fact]
+	public void GlobalFloatNegativeZeroPlanPreservesBits()
+	{
+		const string fileName = "Globals/Folding/StaticFormationMatrix.cvl";
+		var (_, context) = AnalyzeProject(fileName);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var single = Assert.IsType<StaticFloatingInitializer>(context.GlobalsByQualifiedName["NegativeZeroSingle"].StaticInitializer!.Value.Value);
+		Assert.True(single.IsSingle);
+		Assert.Equal(0x80000000UL, single.Bits);
+		Assert.Equal(-0.0f, BitConverter.Int32BitsToSingle(unchecked((int)single.Bits)));
+
+		var wide = Assert.IsType<StaticFloatingInitializer>(context.GlobalsByQualifiedName["NegativeZeroWide"].StaticInitializer!.Value.Value);
+		Assert.False(wide.IsSingle);
+		Assert.Equal(0x8000000000000000UL, wide.Bits);
+		Assert.Equal(-0.0d, BitConverter.Int64BitsToDouble(unchecked((long)wide.Bits)));
+	}
+
+	[Fact]
+	public void GlobalEnumPlanPreservesExplicitUnderlyingValue()
+	{
+		const string fileName = "Globals/Folding/StaticFormationMatrix.cvl";
+		var (_, context) = AnalyzeProject(fileName);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var selected = context.GlobalsByQualifiedName["Chosen"];
+		var plan = Assert.IsType<StaticIntegerInitializer>(selected.StaticInitializer!.Value.Value);
+		Assert.Equal(200UL, plan.Bits);
+		var chosenEntry = Assert.Single(context.GlobalVariables, candidate => candidate.Symbol.QualifiedGlobalName == "Chosen");
+		var initializer = Assert.IsType<HirGlobalInitializer>(context.GetHirGlobalInitializer(chosenEntry.Node));
+		Assert.True(initializer.MatchesStorage(selected.Type, context.Target.PointerBytes * 8));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GlobalArrayTaggedFunctionPlansMatchEmission(string optimization)
+	{
+		const string fileName = "Globals/Folding/StaticFormationMatrix.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, $"{fileName} ({optimization})");
+
+		var (runCode, _) = ExecuteBinary("StaticFormationMatrix", "Globals/Folding");
+		Assert.Equal(0, runCode);
+
+		var (_, context) = AnalyzeProject(fileName);
+		Assert.False(context.Diagnostics.HasErrors);
+		Assert.IsType<StaticArrayInitializer>(context.GlobalsByQualifiedName["Slots"].StaticInitializer!.Value.Value);
+		Assert.IsType<StaticFunctionInitializer>(context.GlobalsByQualifiedName["Handler"].StaticInitializer!.Value.Value);
+		Assert.IsType<StaticAggregateInitializer>(context.GlobalsByQualifiedName["Value"].StaticInitializer!.Value.Value);
+
+		var (irExitCode, ir, irStderr) = RunCompiler(fileName, "-O0", "--llvm", "--emit-ir");
+		AssertCompilationSucceeded(irExitCode, ir, irStderr, $"{fileName} (IR oracle)");
+		Assert.Contains("@Value", ir);
+		Assert.Contains("@Slots", ir);
+		Assert.Contains("@Handler", ir);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GlobalAggregateOmittedFieldUsesValidatedDefault(string optimization)
+	{
+		const string fileName = "Globals/Folding/OmittedFieldDefault.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, $"{fileName} ({optimization})");
+
+		var (runCode, _) = ExecuteBinary("OmittedFieldDefault", "Globals/Folding");
+		Assert.Equal(0, runCode);
+
+		var (_, context) = AnalyzeProject(fileName);
+		Assert.False(context.Diagnostics.HasErrors);
+		var aggregate = Assert.IsType<StaticAggregateInitializer>(context.GlobalsByQualifiedName["Value"].StaticInitializer!.Value.Value);
+		Assert.Equal(9UL, Assert.IsType<StaticIntegerInitializer>(aggregate.Fields["Count"].Value).Bits);
+		Assert.Equal("None", Assert.IsType<StaticTaggedInitializer>(aggregate.Fields["Maybe"].Value).Variant);
+	}
+
+	[Theory]
+	[InlineData("DuplicateFieldFail", "CVL4050", "Duplicate initializer for field 'X'")]
+	[InlineData("UnknownFieldFail", "CVL4093", "Struct 'Pair' does not contain field 'Z'")]
+	public void GlobalAggregateDuplicateAndUnknownMembersRejected(string caseName, string diagnosticId, string message)
+	{
+		var fileName = $"Globals/Folding/{caseName}.cvl";
+		var (exitCode, _, stderr) = RunCompiler(fileName);
+		Assert.Equal(1, exitCode);
+		Assert.Contains(diagnosticId, stderr);
+		Assert.Contains(message, stderr);
+
+		var (_, context) = AnalyzeProject(fileName);
+		Assert.DoesNotContain(context.GlobalVariables, entry => entry.Symbol.QualifiedGlobalName == "Value" && entry.Symbol.StaticInitializer is not null);
+	}
+
+	[Fact]
+	public void GlobalNonConstantDependentInvalidMemberProducesDiagnosticWithoutPlan()
+	{
+		const string fileName = "Globals/Folding/InvalidAggregateMemberFail.cvl";
+		var (exitCode, _, stderr) = RunCompiler(fileName);
+		Assert.Equal(1, exitCode);
+		Assert.Contains("CVL2405", stderr);
+
+		var (_, context) = AnalyzeProject(fileName);
+		Assert.True(context.Diagnostics.HasErrors);
+		Assert.DoesNotContain(context.GlobalVariables, entry => entry.Symbol.QualifiedGlobalName == "Value" && entry.Symbol.StaticInitializer is not null);
+	}
+
+	[Theory]
+	[InlineData("GlobalDelegateDefaultFail", "CVL4196")]
+	[InlineData("GlobalDelegateNullFail", "CVL1326")]
+	public void GlobalSafeDelegateDefaultAndNullRejected(string caseName, string diagnosticId)
+	{
+		var fileName = $"Globals/Folding/{caseName}.cvl";
+		var (exitCode, _, stderr) = RunCompiler(fileName);
+		Assert.Equal(1, exitCode);
+		Assert.Contains(diagnosticId, stderr);
+
+		var (_, context) = AnalyzeProject(fileName);
+		Assert.DoesNotContain(context.GlobalVariables, entry => entry.Symbol.QualifiedGlobalName == "Handler" && entry.Symbol.StaticInitializer is not null);
+	}
+
+	[Fact]
+	public void StaticInitializerPlanner_RejectsUnvalidatedSafeDelegateZero()
+	{
+		var context = new BindingContext();
+		var safe = new DelegateTypeSymbol("Handler", TypeSymbol.Int, [new ParameterSymbol("value", TypeSymbol.Int)], [], [], isNative: false, callingConvention: null);
+		var planner = new StaticInitializerPlanner(context);
+
+		Assert.Null(planner.Build(safe, null));
+		Assert.Null(planner.Build(safe, new DefaultExpressionSyntax(default, "Handler")));
+		Assert.Null(planner.Build(safe, new DefaultExpressionSyntax(default, null)));
+
+		var analyzer = new DefaultabilityAnalyzer();
+		var plan = analyzer.GetDefaultPlan(safe, GeneralFormationContext.Instance, SafetyTier.Safe);
+		Assert.False(plan.IsEligible);
+		Assert.Contains("non-null", plan.Reason!, StringComparison.OrdinalIgnoreCase);
+	}
+
+	[Fact]
+	public void GlobalEmitter_RejectsMissingFieldAndMismatchedPlan()
+	{
+		AssertEmitterRejectsInvalidPlans();
+	}
+
+	private void AssertEmitterRejectsInvalidPlans()
+	{
+		const string fileName = "Globals/Folding/StaticFormationMatrix.cvl";
+		var (_, context) = AnalyzeProject(fileName);
+		Assert.False(context.Diagnostics.HasErrors);
+		var holder = Assert.IsType<StructTypeSymbol>(context.GlobalsByQualifiedName["Value"].Type);
+
+		var llvm = LLVMContextRef.Global;
+		var module = llvm.CreateModuleWithName("global_plan_rejection");
+		var builder = llvm.CreateBuilder();
+		try
+		{
+			module.DataLayout = "e-p:64:64";
+			var codegen = new CodegenContext(llvm, module, builder, new TargetLayout())
+			{
+				BindingContext = context
+			};
+			codegen.LlvmStructTypes[holder.Identity] = llvm.CreateNamedStruct(holder.Name);
+			var emitter = new GlobalEmitter(codegen, null);
+			var encode = typeof(GlobalEmitter).GetMethod("EncodeInitializer", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+			var missingPlan = new StaticInitializerPlan(new StaticAggregateInitializer(holder.Identity, ImmutableDictionary<string, StaticInitializerPlan>.Empty));
+			var missing = Assert.Throws<TargetInvocationException>(() => encode.Invoke(emitter, [holder, missingPlan, codegen.LlvmStructTypes[holder.Identity], null]));
+			Assert.Contains("Missing static field plan", missing.InnerException!.Message);
+
+			var extraBuilder = ImmutableDictionary.CreateBuilder<string, StaticInitializerPlan>(StringComparer.Ordinal);
+			foreach (var field in holder.StorageFields)
+				extraBuilder.Add(field.Name, new StaticZeroInitializer());
+
+			extraBuilder.Add("Unknown", new StaticZeroInitializer());
+			var extraPlan = new StaticInitializerPlan(new StaticAggregateInitializer(holder.Identity, extraBuilder.ToImmutable()));
+			var extra = Assert.Throws<TargetInvocationException>(() => encode.Invoke(emitter, [holder, extraPlan, codegen.LlvmStructTypes[holder.Identity], null]));
+			Assert.Contains("Unexpected static field plan", extra.InnerException!.Message);
+
+			var mismatched = Assert.Throws<TargetInvocationException>(() => encode.Invoke(emitter, [TypeSymbol.Double, new StaticInitializerPlan(new StaticIntegerInitializer(1)), LLVMTypeRef.Double, null]));
+			Assert.Contains("does not match", mismatched.InnerException!.Message);
+		}
+		finally
+		{
+			builder.Dispose();
+			module.Dispose();
+		}
+	}
 }

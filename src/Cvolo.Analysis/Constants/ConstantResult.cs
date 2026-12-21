@@ -13,9 +13,14 @@ internal readonly record struct IntegerConstant(TypeSymbol Type, BigInteger Valu
 }
 
 /// <summary>
-/// A concrete numeric value or an explicit non-value outcome. No failure
-/// can accidentally expose a default integer or floating value. Cancellation
-/// remains an exception outside this semantic result.
+/// Scalar typed constant evaluation result shared by all static consumers.
+/// Concrete scalar values and explicit non-value outcomes are distinct; no
+/// failure can expose a default integer or floating value. Aggregate, array,
+/// tagged and relocation storage is not represented here: those formations
+/// are owned by <see cref="StaticInitializerPlan"/> and
+/// <see cref="StaticInitializerPlanner"/>, so a scalar result is never used as
+/// a general compile-time heap or a second storage representation.
+/// Cancellation remains an exception outside this semantic result.
 /// </summary>
 internal union ConstantResult(IntegerConstant, FloatingConstant, BooleanConstant, CharacterConstant, StringConstant, EnumConstant, ConstantDependent, ConstantNotConstant, ConstantInvalid, ConstantUnsupported, ConstantResourceLimit);
 

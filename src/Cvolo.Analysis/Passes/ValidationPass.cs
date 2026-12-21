@@ -348,10 +348,17 @@ public sealed class ValidationPass(BindingContext context)
 	/// </summary>
 	private StaticInitializerPlan? BindStaticFunctionInitializer(DelegateTypeSymbol delegateType, IdentifierExpressionSyntax group)
 	{
-		var fileContext = context.FileContexts[context.CurrentUnit!];
+		CompilationContext? fileContext = null;
+		if (context.CurrentUnit is { } unit && context.FileContexts.TryGetValue(unit, out var current))
+			fileContext = current;
+		else
+			fileContext = context.FileContexts.Values.FirstOrDefault();
+
 		if (delegateType.IsNative)
 		{
-			context.Diagnostics.Report(fileContext, group.Span, "A native delegate global requires executable explicit function-address initialization.", DiagnosticIds.InvalidFunctionConversion);
+			if (fileContext is not null)
+				context.Diagnostics.Report(fileContext, group.Span, "A native delegate global requires executable explicit function-address initialization.", DiagnosticIds.InvalidFunctionConversion);
+
 			return null;
 		}
 
@@ -362,7 +369,9 @@ public sealed class ValidationPass(BindingContext context)
 		if (selected.IsNativeAbi || selected.IsExtern || selected.IntrinsicName is not null
 			|| selected.SafetyTier != SafetyTier.Safe || selected.Parameters.Any(parameter => parameter.Name == "this"))
 		{
-			context.Diagnostics.Report(fileContext, group.Span, "A static safe delegate must refer to a context-free safe internal function.", DiagnosticIds.InvalidFunctionConversion);
+			if (fileContext is not null)
+				context.Diagnostics.Report(fileContext, group.Span, "A static safe delegate must refer to a context-free safe internal function.", DiagnosticIds.InvalidFunctionConversion);
+
 			return null;
 		}
 
