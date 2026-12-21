@@ -113,12 +113,14 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		DeclarationKey = declarationKey;
 		_components = components.ToArray();
 		Universe = universe ?? ResolveUniverse(_components);
+
 		if (kind == Kind.Declaration && Universe is null)
 		{
 			// Public symbol constructors also support standalone layout fixtures and recovery
 			// sentinels. Detached identities are unique but never become durable producer keys.
 			_detachedDeclaration = new object();
 		}
+
 		IsDependent = kind == Kind.Parameter || _components.Any(component => component.IsDependent);
 
 		var hash = new HashCode();

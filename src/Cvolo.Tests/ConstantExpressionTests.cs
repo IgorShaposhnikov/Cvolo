@@ -125,9 +125,9 @@ public sealed class ConstantExpressionTests : CompilerTestBase
 		Assert.False(ConstantExpressionEvaluator.TryEvaluateInteger(divisionByZero, context, out var failedDivision));
 		Assert.Equal(0L, failedDivision);
 
-		var invalid = Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(divisionByZero, context, IntegerConstantPolicy.CheckedExtent).Value);
+		var invalid = Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(divisionByZero, context, IntegerConstantPolicy.CheckedExtent, TestContext.Current.CancellationToken).Value);
 		Assert.Equal(DiagnosticIds.DivisionByZeroConstant, invalid.DiagnosticId);
-		Assert.IsType<ConstantNotConstant>(ConstantExpressionEvaluator.Evaluate(runtimeValue, context, IntegerConstantPolicy.CheckedExtent).Value);
+		Assert.IsType<ConstantNotConstant>(ConstantExpressionEvaluator.Evaluate(runtimeValue, context, IntegerConstantPolicy.CheckedExtent, TestContext.Current.CancellationToken).Value);
 
 		Assert.False(NumericConversionSemantics.TryEvaluateIntegerConstant(runtimeValue, context, out var projectedInteger, out var projectedType));
 		Assert.Equal(System.Numerics.BigInteger.Zero, projectedInteger);
