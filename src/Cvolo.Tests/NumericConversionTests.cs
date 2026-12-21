@@ -1,13 +1,13 @@
 using System.Numerics;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Constants;
-using Cvolo.Core.Diagnostics;
-using Cvolo.Core.AST.Base;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.Diagnostics;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
@@ -170,6 +170,74 @@ public sealed class NumericConversionTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Native comparisons use the selected target width and signedness; the
+	/// same cast compares differently on 32-bit and 64-bit targets.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4, "nint", 4294967295UL, false)]
+	[InlineData("x86_64-pc-linux-gnu", 8, "nint", 4294967295UL, true)]
+	[InlineData("i686-pc-linux-gnu", 4, "nuint", 4294967295UL, true)]
+	[InlineData("x86_64-pc-linux-gnu", 8, "nuint", 4294967295UL, true)]
+	public void NativeIntegerComparisonsFollowBindingTarget(string triple, int pointerBytes, string typeName, ulong magnitude, bool expected)
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
+		var cast = new UnaryExpressionSyntax(default,
+			$"({typeName})",
+			new IntegerLiteralExpressionSyntax(default, magnitude, "ulong"));
+		var comparison = new BinaryExpressionSyntax(default,
+			cast,
+			">",
+			new IntegerLiteralExpressionSyntax(default, 0UL, "int"));
+
+		Assert.True(NumericConversionSemantics.TryGetBooleanConstant(comparison, context, out var actual));
+		Assert.Equal(expected, actual);
+	}
+
+	/// <summary>
+	/// Native shift edge classification reads the target width rather than a
+	/// context-free 64-bit assumption.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4, IntegerEdgeConstantFailure.InvalidShiftCount)]
+	[InlineData("x86_64-pc-linux-gnu", 8, IntegerEdgeConstantFailure.None)]
+	public void NativeIntegerShiftEdgeClassificationFollowsBindingTarget(string triple, int pointerBytes, IntegerEdgeConstantFailure expected)
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
+		var nativeValue = new UnaryExpressionSyntax(default,
+			"(nint)",
+			new IntegerLiteralExpressionSyntax(default, 1UL, "int"));
+		var shift = new BinaryExpressionSyntax(default, nativeValue, "<<", new IntegerLiteralExpressionSyntax(default, 32UL));
+		var binding = BinaryExpressionBinder.Bind(context, shift, TypeSymbol.NInt, TypeSymbol.Int);
+
+		Assert.True(binding.IsSuccess);
+		Assert.Equal(pointerBytes * 8, binding.GetIntegerEdgeValueBitWidth(context.Target));
+		Assert.Equal(expected, IntegerEdgeSemantics.ClassifyConstantEdge(binding, context));
+	}
+
+	/// <summary>
+	/// Context-free native probes return an explicit failure or no descriptor,
+	/// never a fixed-width value or host width.
+	/// </summary>
+	[Fact]
+	public void ContextFreeNativeProbeReportsUnsupportedWithoutHostWidth()
+	{
+		var native = new IntegerLiteralExpressionSyntax(default, 1UL, "nint");
+		var binary = new BinaryExpressionSyntax(default, native, "+", native);
+
+		Assert.IsType<ConstantDependent>(
+			ConstantExpressionEvaluator.Evaluate(native, null, IntegerConstantPolicy.NumericProbe, TestContext.Current.CancellationToken).Value);
+		var binaryResult = ConstantExpressionEvaluator.Evaluate(binary, null, IntegerConstantPolicy.NumericProbe, TestContext.Current.CancellationToken).Value;
+		Assert.True(binaryResult is ConstantUnsupported or ConstantDependent, $"Unexpected result {binaryResult.GetType().Name}.");
+		Assert.False(NumericConversionSemantics.TryEvaluateIntegerConstant(binary, null, out var value, out var typedSource));
+		Assert.Equal(BigInteger.Zero, value);
+		Assert.Null(typedSource);
+		Assert.Null(BinaryExpressionBinder.BindNumericBuiltin(binary, TypeSymbol.NInt, TypeSymbol.NInt));
+		Assert.Null(BinaryExpressionBinder.BindScalarBuiltin(binary, TypeSymbol.NInt));
+	}
+
+	/// <summary>
 	/// Declaration probes do not publish provisional operations. Final
 	/// storage evaluation consumes the operation supplied by validation.
 	/// </summary>
@@ -182,7 +250,7 @@ public sealed class NumericConversionTests : CompilerTestBase
 		var sum = new BinaryExpressionSyntax(default, left, "+", right);
 		var expression = new UnaryExpressionSyntax(default, "+", sum);
 
-		var preliminary = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer);
+		var preliminary = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, TestContext.Current.CancellationToken);
 		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(preliminary.Value).Value);
 		Assert.Empty(context.ResolvedBinaryExpressions);
 

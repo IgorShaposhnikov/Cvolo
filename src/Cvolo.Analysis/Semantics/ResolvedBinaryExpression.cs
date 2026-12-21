@@ -181,26 +181,14 @@ public sealed class ResolvedBinaryExpression
 		&& !IsUserDefined;
 
 	/// <summary>
-	/// Semantic bit width against which edge validity is measured. For division/remainder this is the
-	/// width of the canonical common integer type. For shifts it is the width of the bound left-value
-	/// contract (a <c>byte</c> operand stays 8 bits wide even when a backend temporarily widens it).
-	/// Returns 0 when no integer-edge guard applies.
-	/// </summary>
-	public int IntegerEdgeValueBitWidth =>
-		IntegerEdgeCheckShiftCountDomain
-			? LeftConversion is { } shiftConversion
-				? TypeSymbol.IntegerBitWidth(shiftConversion.ValueType)
-				: 0
-			: IntegerEdgeCheckDivisorNonZero && OperationType is { } edgeType
-				? TypeSymbol.IntegerBitWidth(edgeType)
-				: 0;
-
-	/// <summary>
-	/// Returns the edge domain on the actual target, preserving the bound left-value
-	/// contract for shifts independently of temporary LLVM widening.
+	/// Returns the semantic bit width against which edge validity is measured on the actual target.
+	/// For division/remainder this is the width of the canonical common integer type. For shifts it
+	/// is the width of the bound left-value contract (a <c>byte</c> operand stays 8 bits wide even
+	/// when a backend temporarily widens it). Returns 0 when no integer-edge guard applies.
 	/// </summary>
 	public int GetIntegerEdgeValueBitWidth(TargetContext target)
 	{
+		ArgumentNullException.ThrowIfNull(target);
 		if (IntegerEdgeCheckShiftCountDomain && LeftConversion is { } shiftConversion)
 			return target.GetIntegerBitWidth(shiftConversion.ValueType);
 

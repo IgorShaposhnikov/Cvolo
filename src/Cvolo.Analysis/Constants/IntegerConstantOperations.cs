@@ -38,7 +38,14 @@ internal static class IntegerConstantOperations
 	/// </summary>
 	internal static ConstantResult FormEnumInteger(BigInteger value, TypeSymbol storage)
 	{
-		var width = TypeSymbol.IntegerBitWidth(storage);
+		var width = GetWidth(storage, null);
+		if (width == 0)
+		{
+			return new ConstantInvalid(
+				$"Enum underlying storage '{storage.Name}' requires a fixed-width integer type.",
+				DiagnosticIds.InvalidUnderlyingStorageTypeForEnumAllowedStorageTypesIntUin);
+		}
+
 		var signed = TypeSymbol.IsSignedIntegerType(storage);
 		var limit = BigInteger.One << (signed ? width - 1 : width);
 		if (value < (signed ? -limit : BigInteger.Zero) || value >= limit)

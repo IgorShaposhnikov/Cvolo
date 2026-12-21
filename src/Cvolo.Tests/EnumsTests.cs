@@ -1,8 +1,8 @@
 using System.Numerics;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
 using Cvolo.Syntax.Antlr;
@@ -202,6 +202,18 @@ public sealed class EnumsTests : CompilerTestBase
 		var (exitCode, stdout, stderr) = RunCompiler($"{Category}/{caseName}");
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains(expectedError, stderr);
+	}
+
+	[Fact]
+	public void EnumNativeStorage_IsRejectedExplicitly()
+	{
+		var fileName = $"{Category}/EnumNativeStorageFail.cvl";
+		var (exitCode, _, stderr) = RunCompiler(fileName);
+
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains(DiagnosticIds.InvalidUnderlyingStorageTypeForEnumAllowedStorageTypesIntUin, stderr, StringComparison.Ordinal);
+		Assert.Contains("Invalid underlying storage type 'nint' for enum", stderr, StringComparison.Ordinal);
+		Assert.Contains("Invalid underlying storage type 'nuint' for enum", stderr, StringComparison.Ordinal);
 	}
 
 	[Theory]

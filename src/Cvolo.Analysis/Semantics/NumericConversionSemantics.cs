@@ -214,26 +214,4 @@ public static class NumericConversionSemantics
 		return false;
 	}
 
-	/// <summary>
-	/// Applies an explicit cast's defined wrapping semantics: truncate to the target integer width
-	/// and reinterpret the bit pattern under the target's signedness (§8.2.1).
-	/// </summary>
-	public static BigInteger TruncateIntegerToType(BigInteger value, TypeSymbol type)
-	{
-		return TruncateIntegerToType(value, type, null);
-	}
-
-	/// <summary>
-	/// Normalizes bound integer constants using the compilation target for native integers.
-	/// The context-free overload retains its existing behavior until its callers are migrated.
-	/// </summary>
-	private static BigInteger TruncateIntegerToType(BigInteger value, TypeSymbol type, BindingContext? context)
-	{
-		if (context is null && (type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt)))
-			throw new InvalidOperationException("Native integer conversion requires a target context.");
-		var width = context is null ? TypeSymbol.IntegerBitWidth(type) : context.Target.GetIntegerBitWidth(type);
-
-		return IntegerConstantOperations.Normalize(value, width, TypeSymbol.IsSignedIntegerType(type));
-	}
-
 }

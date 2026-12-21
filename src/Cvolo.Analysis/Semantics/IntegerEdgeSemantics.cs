@@ -1,6 +1,5 @@
 using System.Numerics;
 using Cvolo.Analysis.Constants;
-using Cvolo.Core.AST.Base;
 
 namespace Cvolo.Analysis.Semantics;
 
@@ -44,22 +43,5 @@ public static class IntegerEdgeSemantics
 		}
 
 		return IntegerConstantOperations.ClassifyEdge(resolved, left, right.Value, context?.Target);
-	}
-
-	/// <summary>
-	/// Compatibility projection for fixed-width constant operands. The shared
-	/// evaluator determines the value before its bits are projected to long.
-	/// Native values require a binding context and cannot use this projection.
-	/// </summary>
-	public static bool TryEvaluateIntegerConstant(ExpressionSyntax expression, out long value)
-	{
-		if (ConstantExpressionEvaluator.Evaluate(expression, null, IntegerConstantPolicy.EdgeOperand) is IntegerConstant integer)
-		{
-			value = (long)IntegerConstantOperations.Normalize(integer.Value, 64, true);
-			return true;
-		}
-
-		value = 0;
-		return false;
 	}
 }

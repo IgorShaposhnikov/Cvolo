@@ -100,8 +100,9 @@ public sealed record BoundDefaultArgument(
 	}
 
 	/// <summary>
-	/// Checks canonical decimal integer text and its declared fixed-width range.
-	/// The actual native target may impose a narrower range after import.
+	/// Checks canonical decimal integer text against the fixed-width range or the portable
+	/// 64-bit transport range for native integer payloads. The destination binding validates
+	/// native values against the selected target width, including narrower 32-bit targets.
 	/// </summary>
 	private bool IsValidInteger()
 	{

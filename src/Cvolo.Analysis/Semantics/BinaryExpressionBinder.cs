@@ -317,6 +317,11 @@ internal static class BinaryExpressionBinder
 		if (!arithmetic && !comparison && !bitwise && !shift)
 			return null;
 
+		// A context-free probe has no target to resolve native integer widths, so it must not
+		// fabricate a fixed-width descriptor or guess a host width.
+		if (target is null && (IsNativeInteger(left) || IsNativeInteger(right)))
+			return null;
+
 		TypeSymbol operationType;
 		if (leftFloat || rightFloat)
 		{
@@ -326,10 +331,9 @@ internal static class BinaryExpressionBinder
 		}
 		else
 		{
-			// Concrete binding uses the actual target width, while the
-			// context-free probe cannot materialize native constant values.
-			int Width(TypeSymbol type) => target is not null ? target.GetIntegerBitWidth(type)
-				: type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt) ? 0 : TypeSymbol.IntegerBitWidth(type);
+			// Concrete binding uses the actual target width. Context-free binding rejects native
+			// operands above, so only fixed-width primitive widths remain here.
+			int Width(TypeSymbol type) => target is not null ? target.GetIntegerBitWidth(type) : TypeSymbol.IntegerBitWidth(type);
 			var leftWidth = Width(left);
 			var rightWidth = Width(right);
 			operationType = rightWidth > leftWidth ? right : left;
@@ -383,6 +387,9 @@ internal static class BinaryExpressionBinder
 
 		return new BinaryOperandConversion(source, value, target, dereference, numeric);
 	}
+
+	private static bool IsNativeInteger(TypeSymbol type)
+		=> type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt);
 
 	private static BinaryOperandConversion? IdentityOrNull(TypeSymbol? type)
 		=> type is null ? null : new BinaryOperandConversion(type, ValueOperand(type), type, false, BinaryNumericConversionKind.None);

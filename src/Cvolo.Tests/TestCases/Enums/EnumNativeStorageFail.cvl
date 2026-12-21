@@ -1,0 +1,14 @@
+enum BadSigned : nint
+{
+    One
+}
+
+enum BadUnsigned : nuint
+{
+    One
+}
+
+int main()
+{
+    return 0;
+}

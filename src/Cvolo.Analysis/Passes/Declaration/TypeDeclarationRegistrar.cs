@@ -76,7 +76,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// </summary>
 	private static readonly HashSet<string> AllowedEnumStorageTypes =
 	[
-		"int", "uint", "short", "ushort", "long", "ulong", "char", "byte", "sbyte", "nint", "nuint"
+		"int", "uint", "short", "ushort", "long", "ulong", "char", "byte", "sbyte"
 	];
 
 	/// <summary>

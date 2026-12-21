@@ -432,10 +432,13 @@ public int CountModes(int value = HiddenMode.Count)
 	[Theory]
 	[InlineData("int", "long", "5", 8, false)]
 	[InlineData("byte", "int", "256", 8, false)]
+	[InlineData("nuint", "nuint", "4294967295", 4, true)]
 	[InlineData("nuint", "nuint", "4294967296", 4, false)]
 	[InlineData("nuint", "nuint", "4294967296", 8, true)]
 	[InlineData("nint", "nint", "-2147483649", 4, false)]
 	[InlineData("nint", "nint", "-2147483648", 4, true)]
+	[InlineData("nint", "nint", "2147483648", 4, false)]
+	[InlineData("nint", "nint", "4294967295", 8, true)]
 	public void ImportedDefaultChecksDestinationAndNativeWidth(string parameterType, string payloadType, string value, int pointerBytes, bool valid)
 	{
 		var metadata = new PackageApiMetadata

@@ -1,8 +1,11 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Tests;
 
@@ -25,6 +28,14 @@ public sealed class TargetAndTypeFactContractTests
 		var target64 = TargetContext.Create("x86_64-pc-windows-msvc", 8);
 		Assert.Equal(64, target64.GetIntegerBitWidth(TypeSymbol.NInt));
 		Assert.Equal(64, target64.GetIntegerBitWidth(TypeSymbol.NUInt));
+
+		var expression = new BinaryExpressionSyntax(default,
+			new IntegerLiteralExpressionSyntax(default, 1, "nint"),
+			"+",
+			new IntegerLiteralExpressionSyntax(default, 1, "nint"));
+		Assert.Null(BinaryExpressionBinder.BindNumericBuiltin(expression, TypeSymbol.NInt, TypeSymbol.NInt));
+		var result = ConstantExpressionEvaluator.Evaluate(expression, null, IntegerConstantPolicy.NumericProbe);
+		Assert.True(result.Value is ConstantUnsupported or ConstantDependent, $"Unexpected result {result.Value.GetType().Name}.");
 	}
 
 	/// <summary>
