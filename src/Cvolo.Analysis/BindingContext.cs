@@ -3261,6 +3261,7 @@ public sealed partial class BindingContext
 		}
 
 		_pendingInterfaceConformanceKeys.Add(key);
+		RegisterInterfaceConformanceExtension(owner, iface, extDecl, unit, ownerSubstitution);
 		_pendingInterfaceConformances.Add(new PendingInterfaceConformance(owner, iface, extDecl, unit, ownerSubstitution));
 	}
 
@@ -4506,21 +4507,33 @@ public sealed partial class BindingContext
 	private ContractService Contracts => _contractService ??= new ContractService(this);
 
 	/// <summary>
-	/// The verdict for one substituted generic-parameter bound, carried through constraint-aware
-	/// overload applicability so a failed bound can be surfaced as the primary diagnostic only
-	/// after no viable candidate remains (Inc - Generic Constraint Semantic Parity §11.1).
+	/// Compatibility envelope around a typed <see cref="ConstraintResult"/> carrying the
+	/// declaration parameter and display names used for diagnostics.
 	/// </summary>
-	internal readonly record struct GenericConstraintEvaluation(
-		bool Passed,
-		bool Deferred,
-		bool UnknownContract,
-		string? SubstitutedText,
-		string? ParamName,
-		string? TypeName)
+	internal sealed record GenericConstraintEvaluation(
+		string ParamName,
+		string TypeName,
+		string SubstitutedText,
+		ConstraintResult Result)
 	{
-		internal TypeIdentity? Requirement { get; init; }
-		internal TypeIdentity? Subject { get; init; }
-		internal ProtocolConformanceEvidence? ProtocolEvidence { get; init; }
+		internal bool Passed => Result.IsAccepted;
+		internal bool Deferred => Result.IsDependent;
+		internal bool UnknownContract => Result.IsInvalid;
+		internal TypeIdentity? Requirement => Result.Requirement;
+		internal TypeIdentity? Subject => Result.Subject;
+		internal ProtocolConformanceEvidence? ProtocolEvidence => Result.Evidence?.Protocol;
+		internal InterfaceConformanceEvidence? InterfaceEvidence => Result.Evidence?.Interface;
+		internal ConstraintEvidence? ConstraintEvidence => Result.Evidence;
+		internal IReadOnlyList<ConstraintDependency> Dependencies => Result.Dependencies;
+	}
+
+	/// <summary>
+	/// Aggregates independently probed constraints into one typed proof carrying
+	/// combined predicate, protocol and interface evidence.
+	/// </summary>
+	internal ConstraintResult AggregateConstraintResults(IEnumerable<GenericConstraintEvaluation> evaluations)
+	{
+		return ConstraintResult.Combine(evaluations.Select(evaluation => evaluation.Result).ToArray());
 	}
 
 	/// <summary>
@@ -4595,7 +4608,7 @@ public sealed partial class BindingContext
 	internal void ReportConstraintFailure(GenericConstraintEvaluation result, CompilationUnitSyntax unit, TextSpan span)
 	{
 		var file = FileContexts[unit];
-		if (result.UnknownContract)
+		if (result.Result.Kind == ConstraintResultKind.Invalid)
 		{
 			Diagnostics.Report(file, span,
 				$"Unknown contract '{result.SubstitutedText}' in constraint for parameter '{result.ParamName}'.",
@@ -4635,49 +4648,218 @@ public sealed partial class BindingContext
 	private GenericConstraintEvaluation EvaluateConstraintCore(string paramName, string contractText, TypeSymbol concreteType,
 		GenericSubstitution? substitution, CompilationUnitSyntax? definingUnit, IReadOnlyList<ProtocolConformanceEvidence>? forwardedEvidence)
 	{
+		var environmentKey = CurrentResolution.Key;
+		var substitutionKey = substitution?.GetParameterIdentityKey() ?? string.Empty;
 		var contractType = ResolveType(contractText, substitution);
 		var substitutedText = contractType?.Name ?? contractText;
 		if (contractType is null)
 		{
 			// A bound referencing an enclosing generic scope (e.g. `where T : IThing<U>`
 			// inside an outer generic declaration) is deferred: the outer concrete
-			// instantiation re-validates the same evidence (INC §12 evidence propagation).
+			// instantiation discharges the recorded obligation.
 			if (substitution is null && ContainsActiveGenericParameter(substitutedText))
-				return new GenericConstraintEvaluation(Passed: true, Deferred: true, UnknownContract: false, substitutedText, paramName, concreteType.Name);
-
-			return new GenericConstraintEvaluation(Passed: false, Deferred: false, UnknownContract: true, substitutedText, paramName, concreteType.Name);
-		}
-
-		// A type-parameter argument is evidence-satisfied by the enclosing generic's own
-		// declared bounds; concrete re-validation happens at the outer instantiation.
-		if (concreteType.Identity.IsDependent || contractType.Identity.IsDependent)
-			return new GenericConstraintEvaluation(Passed: true, Deferred: true, UnknownContract: false, substitutedText, paramName, concreteType.Name)
 			{
-				Requirement = contractType.Identity,
-				Subject = concreteType.Identity
-			};
+				var obligation = new ConstraintObligation(paramName, substitutedText, concreteType.Identity, null,
+					substitutionKey, environmentKey);
+				var deferred = new ConstraintResult(ConstraintResultKind.Dependent, substitutedText, substitutedText,
+					null, concreteType.Identity, substitutionKey, environmentKey, null, [obligation],
+					"Enclosing generic obligation");
 
-		ProtocolConformanceEvidence? evidence = null;
-		bool satisfied;
-		if (contractType is ProtocolTypeSymbol protocol && ProtocolConformance.TryFindForwardedEvidence(concreteType, protocol, forwardedEvidence, out evidence))
-		{
-			satisfied = evidence is { IsAmbiguous: false };
-		}
-		else if (contractType is ProtocolTypeSymbol { GenericParameters.Count: > 0 } constructed)
-		{
-			satisfied = Contracts.TryResolveProtocolEvidence(concreteType, constructed, out evidence, enforceWidthLock: false);
-		}
-		else
-		{
-			satisfied = SatisfiesConstraintConformance(concreteType, contractType, definingUnit);
+				return new GenericConstraintEvaluation(paramName, concreteType.Name, substitutedText, deferred);
+			}
+
+			var invalid = new ConstraintResult(ConstraintResultKind.Invalid, substitutedText, substitutedText,
+				null, concreteType.Identity, substitutionKey, environmentKey, null, [],
+				$"Unknown contract '{substitutedText}'", DiagnosticIds.UnknownContractInConstraintForParameter);
+
+			return new GenericConstraintEvaluation(paramName, concreteType.Name, substitutedText, invalid);
 		}
 
-		return new GenericConstraintEvaluation(Passed: satisfied, Deferred: false, UnknownContract: false, substitutedText, paramName, concreteType.Name)
+		// A type-parameter argument carries its enclosing generic's obligations rather than
+		// asserting a concrete proof.
+		if (concreteType.Identity.IsDependent || contractType.Identity.IsDependent)
 		{
-			Requirement = contractType.Identity,
-			Subject = concreteType.Identity,
-			ProtocolEvidence = evidence
+			var obligation = new ConstraintObligation(paramName, contractText, concreteType.Identity, contractType.Identity,
+				substitutionKey, environmentKey);
+			var requirementSignature = ConstraintSignature.Describe(contractType);
+			var deferred = new ConstraintResult(ConstraintResultKind.Dependent, substitutedText, requirementSignature,
+				contractType.Identity, concreteType.Identity, substitutionKey, environmentKey, null, [obligation],
+				"Dependent subject or requirement");
+
+			return new GenericConstraintEvaluation(paramName, concreteType.Name, substitutedText, deferred);
+		}
+
+		var result = EvaluateContractProof(concreteType, contractType, substitutedText, substitutionKey, environmentKey,
+			forwardedEvidence, recordLegacyPresence: true);
+
+		return new GenericConstraintEvaluation(paramName, concreteType.Name, substitutedText, result);
+	}
+
+	/// <summary>
+	/// Evaluates one concrete contract proof and builds typed evidence. Protocol proofs
+	/// retain selected witnesses, interface proofs retain selected member bindings,
+	/// and scalar nominal bounds record pure predicate facts instead of runtime slots.
+	/// </summary>
+	private ConstraintResult EvaluateContractProof(TypeSymbol concreteType, TypeSymbol contractType,
+		string requirementText, string substitutionKey, string environmentKey,
+		IReadOnlyList<ProtocolConformanceEvidence>? forwardedEvidence, bool recordLegacyPresence)
+	{
+		var requirementSignature = ConstraintSignature.Describe(contractType);
+		var subject = concreteType;
+		var baseType = concreteType is PointerTypeSymbol pointer ? pointer.ReferencedType : concreteType;
+		if (contractType is ProtocolTypeSymbol protocol)
+		{
+			if (recordLegacyPresence && protocol.GenericParameters.Count == 0)
+			{
+				// Preserve the historical name-presence query family as a dependency while
+				// the selected-member proof below remains the authoritative capability.
+				_ = SatisfiesProtocolMemberPresence(baseType, protocol, CurrentResolution.DeclaringUnit);
+			}
+
+			ProtocolConformanceEvidence? proof = null;
+			var forwarded = ProtocolConformance.TryFindForwardedEvidence(concreteType, protocol, forwardedEvidence, out proof);
+			if (!forwarded)
+			{
+				proof = null;
+				_ = Contracts.TryResolveProtocolEvidence(concreteType, protocol, out proof, enforceWidthLock: false);
+			}
+
+			if (proof is null)
+			{
+				return new ConstraintResult(ConstraintResultKind.Unsatisfied, requirementText, requirementSignature,
+					contractType.Identity, concreteType.Identity, substitutionKey, environmentKey, null, [],
+					"Type does not structurally conform to protocol");
+			}
+
+			if (proof.IsAmbiguous)
+			{
+				return new ConstraintResult(ConstraintResultKind.Unsatisfied, requirementText, requirementSignature,
+					contractType.Identity, concreteType.Identity, substitutionKey, environmentKey, null, [],
+					"Ambiguous protocol member witness");
+			}
+
+			var facts = new List<ConstraintProofFact>();
+			foreach (var witness in proof.Members)
+			{
+				var selected = witness.Implementation?.Name ?? witness.Default?.Name ?? witness.Requirement.Name;
+				facts.Add(new ConstraintProofFact("protocol.member", witness.Requirement.Name + ":" + selected,
+					"selected " + (witness.Default is not null ? "default" : "implementation")));
+			}
+
+			var dependencies = (proof.Dependencies ?? []).Concat([
+				new ConstraintDependency(ConstraintDependencyKind.ResolutionEnvironment,
+					proof.EnvironmentKey.Length > 0 ? proof.EnvironmentKey : environmentKey, true, "protocol.requirement"),
+				new ConstraintDependency(ConstraintDependencyKind.PositiveLookup,
+					"protocol.requirement:" + requirementSignature, true, forwarded ? "forwarded" : "structural"),
+			]).Distinct().ToArray();
+
+			var evidence = new ConstraintEvidence(contractType.Identity, concreteType.Identity,
+				proof.RequirementSignature.Length > 0 ? proof.RequirementSignature : requirementSignature,
+				proof.RequirementSignature.Length > 0 ? proof.RequirementSignature : requirementSignature,
+				substitutionKey, proof.EnvironmentKey.Length > 0 ? proof.EnvironmentKey : environmentKey,
+				environmentKey, forwarded ? "forwarded.use-site" : "protocol.declaration",
+				forwarded ? "forwarded.witness" : "structural.protocol",
+				facts.AsReadOnly(), dependencies, ["identity"], proof, null, []);
+
+			return new ConstraintResult(ConstraintResultKind.Satisfied, requirementText, requirementSignature,
+				contractType.Identity, concreteType.Identity, substitutionKey, environmentKey, evidence, []);
+		}
+
+		if (contractType is InterfaceTypeSymbol interfaceType)
+		{
+			var resolved = Contracts.TryResolveInterfaceEvidence(concreteType, interfaceType, out var proof);
+			if (!resolved)
+			{
+				var reason = proof is { IsAmbiguous: true }
+					? "Ambiguous interface member witness"
+					: Contracts.ConformsToInterface(concreteType, interfaceType)
+						? "Missing selected interface member witness"
+						: "Type does not nominally conform to interface";
+				return new ConstraintResult(ConstraintResultKind.Unsatisfied, requirementText, requirementSignature,
+					contractType.Identity, concreteType.Identity, substitutionKey, environmentKey, null, [], reason);
+			}
+
+			if (proof is null)
+			{
+				return new ConstraintResult(ConstraintResultKind.Unsatisfied, requirementText, requirementSignature,
+					contractType.Identity, concreteType.Identity, substitutionKey, environmentKey, null, [],
+					"Missing selected interface member witness");
+			}
+
+			var facts = proof.Members.Select(member =>
+				new ConstraintProofFact("interface.member", member.Requirement.Name + ":" + (member.Symbol?.Name ?? member.Implementation.Name),
+					member.ExactSignature)).ToArray();
+
+			var dependencies = proof.Dependencies.Concat([
+				new ConstraintDependency(ConstraintDependencyKind.PositiveLookup,
+					"interface.requirement:" + requirementSignature, true, "nominal"),
+			]).Distinct().ToArray();
+
+			var evidence = new ConstraintEvidence(contractType.Identity, concreteType.Identity,
+				requirementSignature, proof.ExactConstructedSignature, substitutionKey,
+				proof.EnvironmentKey, environmentKey, "interface.declaration", "nominal.interface",
+				facts, dependencies, ["identity"], null, proof, []);
+
+			return new ConstraintResult(ConstraintResultKind.Satisfied, requirementText, requirementSignature,
+				contractType.Identity, concreteType.Identity, substitutionKey, environmentKey, evidence, []);
+		}
+
+		var scalar = EvaluateScalarContractProof(concreteType, contractType, requirementText, requirementSignature,
+			substitutionKey, environmentKey);
+		return scalar;
+	}
+
+	/// <summary>
+	/// Evaluates nominal scalar and embedding bounds with pure proof facts. No selected
+	/// runtime witness is invented for a compile-time predicate.
+	/// </summary>
+	private ConstraintResult EvaluateScalarContractProof(TypeSymbol concreteType, TypeSymbol contractType,
+		string requirementText, string requirementSignature, string substitutionKey, string environmentKey)
+	{
+		var baseType = concreteType is PointerTypeSymbol pointer ? pointer.ReferencedType : concreteType;
+		var facts = new List<ConstraintProofFact>();
+		var kind = string.Empty;
+		if (baseType.Identity.Equals(contractType.Identity))
+		{
+			kind = "identity";
+			facts.Add(new ConstraintProofFact("scalar.identity", requirementSignature + "=" + baseType.Name,
+				"concrete identity matches the requirement"));
+		}
+		else if (contractType is StructTypeSymbol contractStruct)
+		{
+			for (var current = baseType; current is StructTypeSymbol currentStruct && currentStruct.EmbeddedType is not null; current = currentStruct.EmbeddedType)
+			{
+				if (currentStruct.EmbeddedType.Identity.Equals(contractStruct.Identity))
+				{
+					kind = "embedding";
+					facts.Add(new ConstraintProofFact("scalar.embedding", contractType.Name + "<-" + baseType.Name,
+						"transitive embedded type matches the requirement"));
+					break;
+				}
+			}
+		}
+
+		if (kind.Length == 0)
+		{
+			return new ConstraintResult(ConstraintResultKind.Unsatisfied, requirementText, requirementSignature,
+				contractType.Identity, concreteType.Identity, substitutionKey, environmentKey, null, [],
+				"Type does not satisfy the scalar or nominal constraint");
+		}
+
+		facts.Add(new ConstraintProofFact("representability", contractType.Name, "value-representable"));
+		var copyKind = Classification.Classify(concreteType);
+		facts.Add(new ConstraintProofFact("default-copy", copyKind.ToString(), "copy classification"));
+		var dependencies = new List<ConstraintDependency>
+		{
+			new(ConstraintDependencyKind.TypeFact, "scalar:" + requirementSignature + ":" + ConstraintSignature.Describe(concreteType), true, kind),
+			new(ConstraintDependencyKind.ResolutionEnvironment, environmentKey, true, "scalar.requirement"),
 		};
+		var evidence = new ConstraintEvidence(contractType.Identity, concreteType.Identity,
+			requirementSignature, requirementSignature, substitutionKey, environmentKey, environmentKey,
+			"scalar.predicate", "compile-time.predicate", facts.AsReadOnly(), dependencies.AsReadOnly(),
+			[kind], null, null, []);
+		return new ConstraintResult(ConstraintResultKind.Satisfied, requirementText, requirementSignature,
+			contractType.Identity, concreteType.Identity, substitutionKey, environmentKey, evidence, []);
 	}
 
 	/// <summary>True when the substituted constraint text still names an active generic parameter.</summary>
@@ -4699,22 +4881,12 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal bool SatisfiesConstraintConformance(TypeSymbol type, TypeSymbol contract, CompilationUnitSyntax? environmentUnit = null)
 	{
-		if (contract is InterfaceTypeSymbol iface)
-			return Contracts.ConformsToInterface(type, iface);
-
-		if (contract is ProtocolTypeSymbol proto)
-		{
-			if (proto.GenericParameters.Count == 0)
-				return TypeSatisfiesContract(type, contract, environmentUnit);
-
-			// `where`-bound conformance is a compile-time capability check: the caller has already
-			// substituted the bound's type arguments, and the monomorphized body calls through the
-			// substituted type directly — no dispatch slot is written, so the protocol width-lock
-			// (layout safety for protocol-typed parameters/refvars, WidthLockFail) does not gate it.
-			return Contracts.TryResolveProtocolEvidence(type, proto, out _, enforceWidthLock: false);
-		}
-
-		return TypeSatisfiesContract(type, contract, environmentUnit);
+		using var resolution = environmentUnit is null ? null : EnterResolutionEnvironment(environmentUnit);
+		var environments = CurrentResolution.Key;
+		var substitutionKey = CurrentResolution.Substitution.Key;
+		var result = EvaluateContractProof(type, contract, contract.Name, substitutionKey, environments,
+			forwardedEvidence: null, recordLegacyPresence: true);
+		return result.IsSatisfied;
 	}
 
 	/// <summary>

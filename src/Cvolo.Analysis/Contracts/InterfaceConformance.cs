@@ -22,4 +22,13 @@ internal sealed class InterfaceConformance(BindingContext context)
 		var baseType = type is PointerTypeSymbol pointer ? pointer.ReferencedType : type;
 		return context.HasInterfaceConformance(baseType, interfaceType);
 	}
+
+	/// <summary>
+	/// Resolves the exact selected extension methods for a published nominal
+	/// conformance. Conflicting selected methods produce ambiguous evidence.
+	/// </summary>
+	internal bool TryResolveEvidence(TypeSymbol type, InterfaceTypeSymbol interfaceType, out InterfaceConformanceEvidence? evidence)
+	{
+		return context.TryResolveInterfaceConformanceEvidence(type, interfaceType, out evidence);
+	}
 }

@@ -1,0 +1,29 @@
+/// <summary>
+/// Feature: A nested constrained parameter rejects a concrete subject without a selected witness.
+/// </summary>
+protocol IReadable
+{
+    int Read();
+}
+
+struct Other
+{
+    public int Value;
+}
+
+struct Box<T>
+{
+    public T Value;
+}
+
+int ReadBox<T>(Box<T> box) where T : IReadable
+{
+    return 0;
+}
+
+int main()
+{
+    Other other(Value: 1);
+    Box<Other> box(Value: other);
+    return ReadBox<Other>(box);
+}

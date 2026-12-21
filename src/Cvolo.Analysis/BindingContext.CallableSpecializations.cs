@@ -102,24 +102,73 @@ public sealed partial class BindingContext
 	/// arguments in this universe. Neither its display name nor its signature is its identity.
 	/// Reuse the owner handle already allocated for the declaration's generic parameters.
 	/// </summary>
-	internal TypeIdentity GetFunctionSpecializationKey(FunctionDeclarationSyntax declaration, IReadOnlyList<TypeSymbol> arguments, IReadOnlyList<ProtocolConformanceEvidence>? evidence = null)
+	internal TypeIdentity GetFunctionSpecializationKey(FunctionDeclarationSyntax declaration, IReadOnlyList<TypeSymbol> arguments, IReadOnlyList<ConstraintEvidence>? evidence = null)
 	{
 		var instance = TypeIdentity.Constructed(GetGenericOwner(declaration), arguments);
-		if (evidence is null || evidence.All(proof => proof.Members.Count == 0))
+		if (evidence is null || evidence.Count == 0)
 			return instance;
 
 		var proofs = new List<TypeIdentity>();
 		foreach (var proof in evidence)
 		{
-			if (proof.IsAmbiguous)
+			if (proof.Protocol is { IsAmbiguous: true } || proof.Interface is { IsAmbiguous: true })
 				throw new InvalidOperationException("Ambiguous evidence cannot identify a specialization.");
 
-			var members = proof.Members.Select(witness => TypeIdentity.WithEvidence(GetGenericOwner(witness.Requirement),
-				[witness.Default is { } fallback ? GetGenericOwner(fallback) : GetSelectedCallableIdentity(witness.Implementation!)]));
-			proofs.Add(TypeIdentity.WithEvidence(proof.Subject, [proof.Requirement, .. members]));
+			var tokens = new List<TypeIdentity>
+			{
+				GetEvidenceKeyToken("requirement:" + proof.CanonicalRequirementId),
+				GetEvidenceKeyToken("signature:" + proof.ExactConstructedSignature),
+				GetEvidenceKeyToken("origin:" + proof.ProofOrigin),
+			};
+
+			if (proof.Requirement is { } requirement)
+				tokens.Add(requirement);
+			if (proof.Subject is { } subject)
+				tokens.Add(subject);
+
+			if (proof.Protocol is { } protocol)
+			{
+				foreach (var witness in protocol.Members)
+				{
+					var selected = witness.Default is { } fallback
+						? GetGenericOwner(fallback)
+						: GetSelectedCallableIdentity(witness.Implementation!);
+					tokens.Add(TypeIdentity.WithEvidence(GetGenericOwner(witness.Requirement), [selected]));
+					tokens.Add(GetEvidenceKeyToken("member:" + witness.Requirement.Name + ":" + witness.Requirement.ReturnType + "(" +
+						string.Join(",", witness.Requirement.Parameters.Select(parameter => parameter.Type)) + ")"));
+				}
+			}
+
+			if (proof.Interface is { } interfaceProof)
+			{
+				foreach (var member in interfaceProof.Members)
+				{
+					tokens.Add(TypeIdentity.WithEvidence(GetGenericOwner(member.Implementation), [member.ImplementationIdentity]));
+					tokens.Add(GetEvidenceKeyToken("member:" + member.ExactSignature));
+				}
+			}
+
+			proofs.Add(TypeIdentity.WithEvidence(proof.Subject ?? instance, tokens));
 		}
 
 		return TypeIdentity.WithEvidence(instance, proofs);
+	}
+
+	private readonly Dictionary<string, TypeIdentity> _evidenceKeyTokens = new(StringComparer.Ordinal);
+
+	/// <summary>
+	/// Interns stable textual evidence components as snapshot identities so they can
+	/// participate in semantic specialization keys without using arena ordinals as text.
+	/// </summary>
+	private TypeIdentity GetEvidenceKeyToken(string key)
+	{
+		if (!_evidenceKeyTokens.TryGetValue(key, out var token))
+		{
+			token = _typeUniverse.AllocateDeclaration();
+			_evidenceKeyTokens.Add(key, token);
+		}
+
+		return token;
 	}
 
 	/// <summary>

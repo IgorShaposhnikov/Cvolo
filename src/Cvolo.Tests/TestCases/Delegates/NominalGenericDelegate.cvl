@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: Distinct generic delegate declarations remain distinct nominal types after instantiation.
+/// </summary>
+delegate int First<T>(T value);
+delegate int Second<T>(T value);
+
+int Identity(int value)
+{
+    return value;
+}
+
+int main()
+{
+    First<int> first = Identity;
+    Second<int> second = Identity;
+    return first(1) + second(2) - 3;
+}

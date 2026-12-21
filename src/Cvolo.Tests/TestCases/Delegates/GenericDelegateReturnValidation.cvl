@@ -1,0 +1,15 @@
+/// <summary>
+/// Feature: A generic delegate template is valid while its dependent return stays deferred, and a scalar substitution stays valid.
+/// </summary>
+delegate T Mapper<T>(T value);
+
+int Identity(int value)
+{
+    return value;
+}
+
+int main()
+{
+    Mapper<int> mapper = Identity;
+    return mapper(42) - 42;
+}

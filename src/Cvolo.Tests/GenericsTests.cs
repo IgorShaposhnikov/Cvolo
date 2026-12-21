@@ -1,3 +1,6 @@
+using Cvolo.Analysis.Contracts;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
@@ -354,5 +357,113 @@ public sealed class GenericsTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("Generics/ConstructedConstraintArityFail.cvl");
 		Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == DiagnosticIds.UnknownContractInConstraintForParameter);
+	}
+
+	/// <summary>
+	/// A dependent concrete argument records concrete obligations instead of
+	/// pretending the constraint is already satisfied.
+	/// </summary>
+	[Fact]
+	public void DependentGenericConstraintCarriesConcreteObligations()
+	{
+		var (units, context) = AnalyzeProject("Generics/StructuredDefaults.cvl");
+		Assert.NotNull(units);
+		var template = Assert.Single(context.GenericStructTemplates.Values, candidate => candidate.Name == "Box");
+		var dependent = new TypeParameterSymbol("U");
+		var substitution = context.CreateGenericSubstitution(template, template.GenericParameters, [dependent, dependent]);
+		var evaluations = context.ProbeGenericConstraints(template.GenericParameters, template.GenericParameterConstraints,
+			[dependent, dependent], substitution, units![0]);
+		var evaluation = Assert.Single(evaluations);
+		Assert.Equal(ConstraintResultKind.Dependent, evaluation.Result.Kind);
+		Assert.True(evaluation.Result.IsDependent);
+		Assert.False(evaluation.Result.IsSatisfied);
+		Assert.Null(evaluation.ConstraintEvidence);
+		var obligation = Assert.Single(evaluation.Result.Obligations);
+		Assert.Equal("T", obligation.ParameterName);
+		Assert.Equal(dependent.Identity, obligation.Subject);
+		Assert.NotNull(obligation.Requirement);
+		Assert.NotEmpty(obligation.SubstitutionKey);
+		Assert.NotEmpty(obligation.EnvironmentKey);
+	}
+
+	/// <summary>
+	/// A constrained constructed parameter binds selected witnesses to the concrete
+	/// nested subject on the parameter symbol and preserves them in HIR receiver evidence.
+	/// </summary>
+	[Fact]
+	public void NestedConstraintParameterEvidenceBindsConstructedSubjectAndHir()
+	{
+		var (_, context) = AnalyzeProject("Generics/NestedParameterForwardEvidence.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.MonomorphizedFunctions.Values, symbol => symbol.Name.StartsWith("ReadBox<Counter>", StringComparison.Ordinal));
+		var parameter = Assert.Single(function.Parameters);
+		var boxType = Assert.IsType<StructTypeSymbol>(parameter.Type);
+		Assert.Equal(context.ResolveType("Box<Counter>")!.Identity, boxType.Identity);
+		var proof = Assert.Single(parameter.ProtocolProofs);
+		var expectedSubject = context.StructTypes["Counter"];
+		Assert.Equal(expectedSubject.Identity, proof.Subject);
+		var witness = Assert.Single(parameter.ProtocolWitnesses);
+		Assert.Equal("Read", witness.Member);
+		Assert.StartsWith("Counter.Read", witness.Implementation.Name, StringComparison.Ordinal);
+		var declaration = Assert.Single(context.MonomorphizedFunctionDecls,
+			candidate => ReferenceEquals(context.GetGeneratedFunctionSymbol(candidate), function));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(boxType.Identity, Assert.Single(body.Signature.Parameters).Type);
+	}
+
+	/// <summary>
+	/// A nested constrained parameter retains the selected inherited protocol
+	/// default and materializes it for the concrete nested subject.
+	/// </summary>
+	[Fact]
+	public void NestedConstraintParameterDefaultWitnessMaterializes()
+	{
+		const string file = "Generics/NestedDefaultConstraintEvidence.cvl";
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.MonomorphizedFunctions.Values, symbol => symbol.Name.StartsWith("ReadBox<Counter>", StringComparison.Ordinal));
+		var parameter = Assert.Single(function.Parameters);
+		var proof = Assert.Single(parameter.ProtocolProofs);
+		Assert.Equal(context.StructTypes["Counter"].Identity, proof.Subject);
+		var member = Assert.Single(proof.Members);
+		Assert.NotNull(member.Default);
+		var implementation = Assert.Single(parameter.ProtocolWitnesses);
+		Assert.Equal("Read", implementation.Member);
+		Assert.NotNull(implementation.Implementation);
+
+		var (exitCode, stdout, stderr) = RunCompiler(file);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("NestedDefaultConstraintEvidence", "Generics");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// A nested constrained parameter still reports the constraint failure for a
+	/// concrete subject without a selected witness.
+	/// </summary>
+	[Fact]
+	public void NestedConstraintParameterMismatchReportsDiagnostic()
+	{
+		var (_, context) = AnalyzeProject("Generics/NestedConstraintParameterEvidenceFail.cvl");
+		Assert.Contains(context.Diagnostics.Diagnostics,
+			diagnostic => diagnostic.Id == DiagnosticIds.TypeDoesNotSatisfyConstraintOfGenericParameter);
+		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys,
+			name => name.StartsWith("ReadBox<Other>", StringComparison.Ordinal));
+	}
+
+	/// <summary>
+	/// A dependent generic capture defers, while substitution with a mutable
+	/// slice-bearing value rejects the capture; a readonly aggregate remains valid.
+	/// </summary>
+	[Fact]
+	public void GenericCaptureCapability()
+	{
+		var (_, positive) = AnalyzeProject("Generics/GenericCaptureCapability.cvl");
+		Assert.False(positive.Diagnostics.HasErrors, string.Join(Environment.NewLine, positive.Diagnostics.Diagnostics));
+
+		var (exitCode, _, stderr) = RunCompiler("Generics/GenericCaptureCapabilityFail.cvl");
+		Assert.Equal(1, exitCode);
+		Assert.Contains("CVL1307", stderr);
 	}
 }

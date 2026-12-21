@@ -156,4 +156,19 @@ public sealed class SafetyTests : CompilerTestBase
 		Assert.Contains("20", runStdout);
 		Assert.Contains("30", runStdout);
 	}
+
+	/// <summary>
+	/// A delegate parameter exposed through a reference, view or aggregate
+	/// destination cannot escape into that destination.
+	/// </summary>
+	[Theory]
+	[InlineData("GenericDelegateParameterEscape")]
+	[InlineData("GenericDelegateParameterEscapeReadOnly")]
+	public void GenericParameterDelegateEscape(string caseName)
+	{
+		var file = $"Delegates/{caseName}.cvl";
+		var (exitCode, _, stderr) = RunCompiler(file);
+		Assert.Equal(1, exitCode);
+		Assert.Contains("CVL1319", stderr);
+	}
 }

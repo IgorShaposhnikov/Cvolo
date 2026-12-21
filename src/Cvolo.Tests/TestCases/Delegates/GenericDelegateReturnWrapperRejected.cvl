@@ -1,0 +1,19 @@
+/// <summary>
+/// Feature: A substituted generic delegate return is checked transitively through wrapper aggregates.
+/// </summary>
+struct Wrapper<T>
+{
+    public T Value;
+}
+
+delegate Wrapper<T> Wrapped<T>();
+
+int Use(Wrapped<int[]> mapper)
+{
+    return 0;
+}
+
+int main()
+{
+    return 0;
+}

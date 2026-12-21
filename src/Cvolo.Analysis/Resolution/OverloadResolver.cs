@@ -704,6 +704,9 @@ internal sealed class OverloadResolver(BindingContext context)
 				return true;
 			}
 
+			if (TryResolveMemberReceiver(prefix, dottedName[(dot + 1)..], scope, out receiver))
+				return true;
+
 			var nextDot = prefix.LastIndexOf('.');
 			dot = nextDot;
 		}
@@ -712,6 +715,47 @@ internal sealed class OverloadResolver(BindingContext context)
 			return false;
 
 		receiver = new DottedReceiver(false, null, memberName, false, null);
+		return true;
+	}
+
+	/// <summary>
+	/// Resolves a value receiver that reaches a protocol-constrained subject through
+	/// aggregate fields while retaining the rooted variable that carries evidence.
+	/// </summary>
+	private bool TryResolveMemberReceiver(string prefix, string memberName, SymbolTable scope, out DottedReceiver receiver)
+	{
+		receiver = default;
+		var firstDot = prefix.IndexOf('.');
+		if (firstDot <= 0)
+			return false;
+
+		var rootName = prefix[..firstDot];
+		if (scope.Lookup(rootName) is not VariableSymbol root)
+			return false;
+
+		var current = root.Type;
+		var mutable = root.IsMutable;
+		foreach (var segment in prefix[(firstDot + 1)..].Split('.'))
+		{
+			if (current is PointerTypeSymbol pointer)
+			{
+				current = pointer.ReferencedType;
+				mutable = pointer.IsMutable;
+			}
+
+			TypeSymbol? next = current switch
+			{
+				StructTypeSymbol structure => structure.FindField(segment)?.Type,
+				UnionTypeSymbol union => union.FindField(segment)?.Type,
+				_ => null
+			};
+			if (next is null)
+				return false;
+
+			current = next;
+		}
+
+		receiver = new DottedReceiver(true, current, memberName, mutable, root);
 		return true;
 	}
 

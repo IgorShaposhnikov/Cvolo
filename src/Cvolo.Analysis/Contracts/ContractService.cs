@@ -49,6 +49,14 @@ public sealed class ContractService
 	}
 
 	/// <summary>
+	/// Resolves exact selected member bindings for a nominal interface conformance.
+	/// </summary>
+	internal bool TryResolveInterfaceEvidence(TypeSymbol type, InterfaceTypeSymbol interfaceType, out InterfaceConformanceEvidence? evidence)
+	{
+		return _interfaces.TryResolveEvidence(type, interfaceType, out evidence);
+	}
+
+	/// <summary>
 	/// Whether more than one distinct method on the type could satisfy a protocol member, so the
 	/// caller can report every legitimate candidate rather than silently picking one.
 	/// </summary>

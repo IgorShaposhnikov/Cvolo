@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Text;
 using System.Text.Json;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -174,6 +173,47 @@ struct Ordinary
 		Assert.Contains(members, member => member is ProtocolDeclarationSyntax { Name: "HiddenContract" });
 		Assert.Contains(members, member => member is TypeAliasDeclarationSyntax { Name: "HiddenAlias" });
 		Assert.DoesNotContain(members, member => member is StructDeclarationSyntax { Name: "Ordinary" });
+	}
+
+	/// <summary>
+	/// A generic template body that relies on a private structural protocol and
+	/// private witness extension must retain both declarations in the producer closure.
+	/// </summary>
+	[Fact]
+	public void TemplateSource_BundlesPrivateProtocolWitnessForGenericDispatch()
+	{
+		var archive = BuildArchive("""
+namespace Lib;
+
+protocol IReadable
+{
+    int Read();
+}
+
+struct Point
+{
+    public int Value;
+}
+
+extension Point
+{
+    int Read()
+    {
+        return Value;
+    }
+}
+
+public int ReadValue<T>(T value) where T : IReadable
+{
+    return value.Read();
+}
+""");
+
+		var unit = Assert.Single(PackageTemplateSource.Read(archive, "Lib", "1.0.0"));
+		var members = unit.NamespaceDeclaration!.Members;
+		Assert.Contains(members, member => member is ProtocolDeclarationSyntax { Name: "IReadable" });
+		Assert.Contains(members, member => member is ExtensionDeclarationSyntax { ExtendedTypeName: "Point" });
+		Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "ReadValue" });
 	}
 
 	private CvlArchive BuildArchive(string librarySource)

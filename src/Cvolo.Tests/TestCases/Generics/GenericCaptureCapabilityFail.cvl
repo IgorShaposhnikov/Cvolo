@@ -1,0 +1,20 @@
+/// <summary>
+/// Feature: Capture of a substituted slice-bearing generic value is rejected.
+/// </summary>
+delegate void Action();
+
+int Capture<T>(T value)
+{
+    Action act = () => { var copy = value; };
+    return 0;
+}
+
+int UseSlice(int[] view)
+{
+    return Capture<int[]>(view);
+}
+
+int main()
+{
+    return 0;
+}

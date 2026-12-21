@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Contracts;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
 using Cvolo.Syntax.Antlr;
@@ -265,5 +266,131 @@ public sealed class InterfacesTests : CompilerTestBase
 		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.nominal").Hits > before.Hits);
 		var unrelated = new Cvolo.Analysis.Symbols.Structs.StructTypeSymbol(owner.Name, []);
 		Assert.False(context.HasInterfaceConformance(unrelated, contract));
+	}
+
+	/// <summary>
+	/// Closed nominal interface constraints carry exact ordered requirement identities
+	/// and selected member bindings; a wrong specialization is never satisfied.
+	/// </summary>
+	[Fact]
+	public void InterfaceConstraintEvidenceRetainsOrderedRequirementAndSelectedMembers()
+	{
+		var (units, context) = AnalyzeProject("Interfaces/ConstraintEvidence.cvl");
+		Assert.NotNull(units);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var intParser = context.StructTypes["IntParser"];
+		var textParser = context.StructTypes["TextParser"];
+		var intRequirement = Assert.IsType<Cvolo.Analysis.Symbols.Structs.InterfaceTypeSymbol>(context.ResolveType("IParser<int, bool>"));
+		var stringRequirement = Assert.IsType<Cvolo.Analysis.Symbols.Structs.InterfaceTypeSymbol>(context.ResolveType("IParser<string, bool>"));
+		Assert.NotEqual(intRequirement.Identity, stringRequirement.Identity);
+
+		var intEvaluation = context.EvaluateConstraint("T", "IParser<int, bool>", intParser, null, units![0]);
+		Assert.Equal(ConstraintResultKind.Satisfied, intEvaluation.Result.Kind);
+		var intEvidence = intEvaluation.ConstraintEvidence;
+		Assert.NotNull(intEvidence);
+		Assert.NotNull(intEvidence!.Interface);
+		var selected = Assert.Single(intEvidence.Interface!.Members);
+		Assert.Equal("Accept", selected.Requirement.Name);
+		Assert.Equal("Accept", selected.Implementation.Name);
+		Assert.Contains("int", intEvidence.ExactConstructedSignature, StringComparison.Ordinal);
+
+		var stringEvaluation = context.EvaluateConstraint("T", "IParser<string, bool>", textParser, null, units[0]);
+		Assert.Equal(ConstraintResultKind.Satisfied, stringEvaluation.Result.Kind);
+		var stringEvidence = stringEvaluation.ConstraintEvidence!;
+		Assert.NotEqual(intEvidence.CanonicalRequirementId, stringEvidence.CanonicalRequirementId);
+		Assert.NotEqual(intEvidence.Requirement, stringEvidence.Requirement);
+
+		var mismatch = context.EvaluateConstraint("T", "IParser<int, bool>", textParser, null, units[0]);
+		Assert.Equal(ConstraintResultKind.Unsatisfied, mismatch.Result.Kind);
+		Assert.Null(mismatch.ConstraintEvidence);
+	}
+
+	/// <summary>
+	/// An interface member's selected implementation identity is retained and replacing
+	/// that implementation changes dependent proof and specialization identity.
+	/// </summary>
+	[Fact]
+	public void InterfaceEvidenceSelectedMemberIdentityChangesProof()
+	{
+		var (units, context) = AnalyzeProject("Interfaces/ConstraintEvidence.cvl");
+		Assert.NotNull(units);
+		var parser = context.StructTypes["IntParser"];
+		var declaration = context.GenericFunctionTemplates.Values.First(function => function.Name == "ReadInt");
+		var before = context.EvaluateConstraint("T", "IParser<int, bool>", parser, null, units![0]);
+		Assert.Equal(ConstraintResultKind.Satisfied, before.Result.Kind);
+		var beforeMember = Assert.Single(before.InterfaceEvidence!.Members);
+		var beforeKey = context.GetFunctionSpecializationKey(declaration, [parser], [before.ConstraintEvidence!]);
+		var original = Assert.Single(context.OverloadedFunctions["IntParser.Accept"]);
+		var replacement = new Cvolo.Analysis.Symbols.FunctionSymbol(original.Name, original.ReturnType, original.Parameters)
+		{
+			DeclaringUnit = original.DeclaringUnit,
+			CallableKind = original.CallableKind,
+			Visibility = original.Visibility
+		};
+		context.OverloadedFunctions["IntParser.Accept"] = [replacement];
+
+		var after = context.EvaluateConstraint("T", "IParser<int, bool>", parser, null, units[0]);
+		Assert.Equal(ConstraintResultKind.Satisfied, after.Result.Kind);
+		var afterMember = Assert.Single(after.InterfaceEvidence!.Members);
+		Assert.NotEqual(beforeMember.ImplementationIdentity, afterMember.ImplementationIdentity);
+		var afterKey = context.GetFunctionSpecializationKey(declaration, [parser], [after.ConstraintEvidence!]);
+		Assert.NotEqual(beforeKey, afterKey);
+	}
+
+	/// <summary>
+	/// Scalar, protocol and interface bounds for one parameter aggregate into one
+	/// combined evidence object instead of independent boolean verdicts.
+	/// </summary>
+	[Fact]
+	public void CombinedScalarProtocolInterfaceEvidenceAggregates()
+	{
+		var (units, context) = AnalyzeProject("Generics/CombinedConstraintEvidence.cvl");
+		Assert.NotNull(units);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var template = Assert.Single(context.GenericStructTemplates.Values, candidate => candidate.Name == "Combined");
+		var counter = context.StructTypes["Counter"];
+		var substitution = context.CreateGenericSubstitution(template, template.GenericParameters, [counter]);
+		var evaluations = context.ProbeGenericConstraints(template.GenericParameters, template.GenericParameterConstraints,
+			[counter], substitution, units![0]);
+		Assert.Equal(3, evaluations.Count);
+		Assert.All(evaluations, evaluation => Assert.Equal(ConstraintResultKind.Satisfied, evaluation.Result.Kind));
+		Assert.Contains(evaluations, evaluation => evaluation.InterfaceEvidence is not null);
+		Assert.Contains(evaluations, evaluation => evaluation.ProtocolEvidence is not null);
+		Assert.Contains(evaluations, evaluation => evaluation.ConstraintEvidence!.ProofFacts.Any(fact => fact.Kind == "scalar.identity"));
+
+		var combined = context.AggregateConstraintResults(evaluations);
+		Assert.Equal(ConstraintResultKind.Satisfied, combined.Kind);
+		Assert.NotNull(combined.Evidence);
+		Assert.Equal(3, combined.Evidence!.Nested.Count);
+		Assert.Contains(combined.Evidence.ProofFacts, fact => fact.Kind == "scalar.identity");
+		Assert.Contains(combined.Evidence.ProofFacts, fact => fact.Kind == "protocol.member");
+		Assert.Contains(combined.Evidence.ProofFacts, fact => fact.Kind == "interface.member");
+		Assert.Contains(combined.Dependencies, dependency => dependency.Kind == ConstraintDependencyKind.InterfaceConformance);
+	}
+
+	/// <summary>
+	/// A constraint naming a contract that is not visible from the declaration
+	/// never becomes a satisfied constraint.
+	/// </summary>
+	[Fact]
+	public void InterfaceConstraintVisibilityMismatchNeverSatisfies()
+	{
+		var (units, context) = AnalyzeProject("Interfaces/ConstraintEvidence.cvl");
+		Assert.NotNull(units);
+		var parser = context.StructTypes["IntParser"];
+		var before = context.EvaluateConstraint("T", "IParser<int, bool>", parser, null, units![0]);
+		Assert.Equal(ConstraintResultKind.Satisfied, before.Result.Kind);
+		var original = Assert.Single(context.OverloadedFunctions["IntParser.Accept"]);
+		var hidden = new Cvolo.Analysis.Symbols.FunctionSymbol(original.Name, original.ReturnType, original.Parameters)
+		{
+			DeclaringUnit = original.DeclaringUnit,
+			CallableKind = original.CallableKind,
+			Visibility = Cvolo.Core.AST.Base.Visibility.Private
+		};
+		context.OverloadedFunctions["IntParser.Accept"] = [hidden];
+
+		var evaluation = context.EvaluateConstraint("T", "IParser<int, bool>", parser, null, units[0]);
+		Assert.Equal(ConstraintResultKind.Unsatisfied, evaluation.Result.Kind);
+		Assert.Null(evaluation.ConstraintEvidence);
 	}
 }

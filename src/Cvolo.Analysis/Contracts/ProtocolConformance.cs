@@ -116,6 +116,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 		var environmentKey = context.CurrentResolution.Key;
 		var requirements = new List<RequirementKey>();
 		var witnesses = new List<ProtocolMemberWitness>();
+		var dependencies = new List<ConstraintDependency>();
 		var ambiguous = false;
 		foreach (var member in protocol.Members)
 		{
@@ -130,6 +131,12 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 				{
 					matches.Add(candidate);
 				}
+				else
+				{
+					dependencies.Add(new ConstraintDependency(ConstraintDependencyKind.NegativeLookup,
+						"protocol.member:" + member.Name + ":" + candidate.Name + ":" + candidate.ReturnType.Name,
+						false, "member match rejected"));
+				}
 			}
 
 			IReadOnlyList<FunctionDeclarationSyntax> defaults = [];
@@ -137,10 +144,15 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			if (matches.Count == 1)
 			{
 				witnesses.Add(new ProtocolMemberWitness(member, matches[0], null));
+				dependencies.Add(new ConstraintDependency(ConstraintDependencyKind.SelectedImplementation,
+					"protocol.member:" + member.Name + ":" + matches[0].Name + ":" + ConstraintSignature.Describe(matches[0].ReturnType),
+					true, "selected implementation"));
 			}
 			else if (matches.Count == 0 && defaults.Count == 1)
 			{
 				witnesses.Add(new ProtocolMemberWitness(member, null, defaults[0]));
+				dependencies.Add(new ConstraintDependency(ConstraintDependencyKind.SelectedImplementation,
+					"protocol.default:" + member.Name + ":" + defaults[0].Name, true, "selected default"));
 			}
 			else if (matches.Count > 1 || defaults.Count > 1)
 			{
@@ -152,11 +164,14 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 				break;
 		}
 
+		dependencies.Add(new ConstraintDependency(ConstraintDependencyKind.ResolutionEnvironment, environmentKey, true,
+			"protocol.conformance"));
 		var key = new ConformanceKey(baseType.Identity, protocol.Identity, enforceWidthLock, protocol.Members.Count, new EvidenceList<RequirementKey>(requirements), environmentKey);
 		if (!context.SemanticQueries.Get(StructuralConformance, key))
 			return false;
 
-		evidence = new ProtocolConformanceEvidence(baseType.Identity, protocol.Identity, witnesses.AsReadOnly(), ambiguous);
+		evidence = new ProtocolConformanceEvidence(baseType.Identity, protocol.Identity, witnesses.AsReadOnly(), ambiguous,
+			environmentKey, ConstraintSignature.Describe(protocol), dependencies.AsReadOnly());
 		return true;
 	}
 
@@ -606,5 +621,14 @@ internal sealed record ProtocolMemberWitness(ProtocolMethodDeclarationSyntax Req
 
 /// <summary>
 /// Complete structural proof; ambiguous evidence cannot authorize a constrained instance.
+/// Environment, exact requirement signature and dependency records participate in
+/// specialization identity and invalidation.
 /// </summary>
-internal sealed record ProtocolConformanceEvidence(TypeIdentity Subject, TypeIdentity Requirement, IReadOnlyList<ProtocolMemberWitness> Members, bool IsAmbiguous);
+internal sealed record ProtocolConformanceEvidence(
+	TypeIdentity Subject,
+	TypeIdentity Requirement,
+	IReadOnlyList<ProtocolMemberWitness> Members,
+	bool IsAmbiguous,
+	string EnvironmentKey = "",
+	string RequirementSignature = "",
+	IReadOnlyList<ConstraintDependency>? Dependencies = null);

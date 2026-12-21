@@ -1,5 +1,4 @@
 using Cvolo.Analysis.Symbols;
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -23,6 +22,24 @@ internal sealed class LambdaCaptureAnalyzer(
 	Action<ExpressionSyntax, SymbolTable> checkExpressionSafety,
 	Action<BlockStatementSyntax, SymbolTable, FunctionDeclarationSyntax> checkBlockSafety)
 {
+	/// <summary>
+	/// Selects the active file context, falling back to the current compilation unit
+	/// or any recorded unit when a generated specialization reports during a pass.
+	/// </summary>
+	private CompilationContext CurrentContext
+	{
+		get
+		{
+			if (context.CurrentUnit is { } unit && context.FileContexts.TryGetValue(unit, out var file))
+				return file;
+
+			if (context.CurrentUnit?.Context is { } current)
+				return current;
+
+			return context.FileContexts.Values.First();
+		}
+	}
+
 	private readonly LambdaBodySafetyValidator _bodySafety = new(
 		context,
 		unsafeContext,
@@ -56,14 +73,15 @@ internal sealed class LambdaCaptureAnalyzer(
 			if (capturedSym.Type is PointerTypeSymbol)
 			{
 				// §8.8 borrowed-ref lexical bindings are never capture sources in any mode.
-				context.Diagnostics.Report(context.CurrentUnit!.Context, lambda.Span,
+				context.Diagnostics.Report(CurrentContext, lambda.Span,
 					$"Cannot capture reference binding '{name}' in a lambda; capture sources must be by-value locals and parameters.",
 					DiagnosticIds.RefBindingCaptureUnsupported);
 			}
-			else if (DelegateTypeHelpers.ContainsMutableBorrowCapability(capturedSym.Type))
+			else if (DelegateTypeHelpers.ContainsMutableBorrowCapabilityStatus(capturedSym.Type) == TypeFactStatus.True)
 			{
-				// §8.9 the captured value carries a mutable-borrow capability.
-				context.Diagnostics.Report(context.CurrentUnit!.Context, lambda.Span,
+				// §8.9 the captured value carries a concrete mutable-borrow capability.
+				// Dependent generic values defer until concrete substitution.
+				context.Diagnostics.Report(CurrentContext, lambda.Span,
 					$"Cannot capture '{name}' of type '{capturedSym.Type.Name}': the type carries a mutable-borrow capability (refvar/slice/aggregate) which may not be captured.",
 					DiagnosticIds.MutableBorrowCapabilityCapture);
 			}
@@ -71,7 +89,7 @@ internal sealed class LambdaCaptureAnalyzer(
 					 && moves.IsMoveOnly(capturedSym.Type))
 			{
 				// §8.2 default mode copies a snapshot; move-only values cannot be copied.
-				context.Diagnostics.Report(context.CurrentUnit!.Context, lambda.Span,
+				context.Diagnostics.Report(CurrentContext, lambda.Span,
 					$"Cannot capture '{name}' in default mode: '{capturedSym.Type.Name}' is move-only and cannot be copied; use 'move' or 'ref' capture.",
 					DiagnosticIds.DefaultModeCaptureOfMoveOnly);
 			}

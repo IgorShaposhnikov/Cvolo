@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Contracts;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
 using Cvolo.Syntax.Antlr;
@@ -355,6 +356,146 @@ public sealed class ProtocolsTests : CompilerTestBase
 		var (runCode, output) = ExecuteBinary("SelectedWitnessIdentity", folder);
 		Assert.Equal(0, runCode);
 		Assert.Equal("11:22:11", output.Trim());
+	}
+
+	/// <summary>
+	/// A satisfied structural constraint carries typed evidence with selected member
+	/// bindings, exact requirement signature, environment identity and dependencies.
+	/// </summary>
+	[Fact]
+	public void ProtocolConstraintEvidenceRetainsSelectedMembers()
+	{
+		var (units, context) = AnalyzeProject("Protocols/ValueDispatch.cvl");
+		Assert.NotNull(units);
+		var point = context.StructTypes["Point"];
+		var protocol = context.ProtocolTypes["IWidget"];
+		var evaluation = context.EvaluateConstraint("T", "IWidget", point, null, units![0]);
+
+		Assert.Equal(ConstraintResultKind.Satisfied, evaluation.Result.Kind);
+		var evidence = evaluation.ConstraintEvidence;
+		Assert.NotNull(evidence);
+		Assert.Equal(protocol.Identity, evidence!.Requirement);
+		Assert.Equal(point.Identity, evidence.Subject);
+		Assert.NotNull(evidence.Protocol);
+		Assert.Contains(evidence.Protocol!.Members, witness => witness.Requirement.Name == "Contains" && witness.Implementation is not null);
+		Assert.NotEmpty(evidence.CanonicalRequirementId);
+		Assert.Equal(evidence.CanonicalRequirementId, evidence.ExactConstructedSignature);
+		Assert.NotEmpty(evidence.EnvironmentKey);
+		Assert.Contains(evidence.Dependencies, dependency => dependency.Kind == ConstraintDependencyKind.ResolutionEnvironment);
+		Assert.Contains(evidence.Dependencies, dependency => dependency.Kind == ConstraintDependencyKind.SelectedImplementation && dependency.Positive);
+	}
+
+	/// <summary>
+	/// Two matching structural implementations make the constraint unsatisfied,
+	/// never success by registration order.
+	/// </summary>
+	[Fact]
+	public void GenericConstraintAmbiguity()
+	{
+		var (units, context) = AnalyzeProject("Protocols/ValueDispatch.cvl");
+		Assert.NotNull(units);
+		var point = context.StructTypes["Point"];
+		var original = Assert.Single(context.OverloadedFunctions["Point.Contains"]);
+		var duplicate = new Cvolo.Analysis.Symbols.FunctionSymbol(original.Name, original.ReturnType, original.Parameters)
+		{
+			DeclaringUnit = original.DeclaringUnit,
+			CallableKind = original.CallableKind,
+			Visibility = original.Visibility
+		};
+		context.OverloadedFunctions["Point.Contains"] = [original, duplicate];
+
+		var evaluation = context.EvaluateConstraint("T", "IWidget", point, null, units![0]);
+		Assert.Equal(ConstraintResultKind.Unsatisfied, evaluation.Result.Kind);
+		Assert.Contains("Ambiguous", evaluation.Result.Reason, StringComparison.Ordinal);
+		Assert.Null(evaluation.ConstraintEvidence);
+		Assert.False(evaluation.Result.IsSatisfied);
+	}
+
+	/// <summary>
+	/// Removing and restoring a visible implementation invalidates the typed
+	/// constraint result and its selected evidence.
+	/// </summary>
+	[Fact]
+	public void ConstraintVisibilityInvalidation()
+	{
+		var (units, context) = AnalyzeProject("Protocols/ValueDispatch.cvl");
+		Assert.NotNull(units);
+		var point = context.StructTypes["Point"];
+		var before = context.EvaluateConstraint("T", "IWidget", point, null, units![0]);
+		Assert.Equal(ConstraintResultKind.Satisfied, before.Result.Kind);
+		var original = context.OverloadedFunctions["Point.Contains"];
+		context.OverloadedFunctions.Remove("Point.Contains");
+
+		var missing = context.EvaluateConstraint("T", "IWidget", point, null, units[0]);
+		Assert.Equal(ConstraintResultKind.Unsatisfied, missing.Result.Kind);
+		Assert.Null(missing.ConstraintEvidence);
+
+		context.OverloadedFunctions["Point.Contains"] = original;
+		var restored = context.EvaluateConstraint("T", "IWidget", point, null, units[0]);
+		Assert.Equal(ConstraintResultKind.Satisfied, restored.Result.Kind);
+		Assert.NotNull(restored.ConstraintEvidence);
+		Assert.Equal(before.ConstraintEvidence!.ExactConstructedSignature, restored.ConstraintEvidence!.ExactConstructedSignature);
+	}
+
+	/// <summary>
+	/// Forwarded witness proofs retain their exact environment and dependencies across
+	/// forwarding stages and separate different selected implementations.
+	/// </summary>
+	[Fact]
+	public void ForwardedEvidenceRetainsEnvironmentAndDependencies()
+	{
+		var (_, context) = AnalyzeProject("Protocols/SelectedWitnessIdentity");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var locals = context.VariableSymbols.Values.Where(symbol => symbol.Name == "localForward" && symbol.ProtocolProofs.Count != 0).ToArray();
+		Assert.Equal(2, locals.Length);
+		var proofs = locals.Select(symbol => Assert.Single(symbol.ProtocolProofs)).ToArray();
+		Assert.All(proofs, proof =>
+		{
+			Assert.NotEmpty(proof.EnvironmentKey);
+			Assert.Contains("IWorker", proof.RequirementSignature, StringComparison.Ordinal);
+			Assert.Contains(proof.Dependencies!, dependency => dependency.Kind == ConstraintDependencyKind.SelectedImplementation && dependency.Positive);
+			Assert.Contains(proof.Dependencies!, dependency => dependency.Kind == ConstraintDependencyKind.ResolutionEnvironment);
+		});
+		var implementationKeys = proofs
+			.SelectMany(proof => proof.Dependencies!)
+			.Where(dependency => dependency.Kind == ConstraintDependencyKind.SelectedImplementation)
+			.Select(dependency => dependency.Key)
+			.Distinct(StringComparer.Ordinal)
+			.ToArray();
+		Assert.Equal(2, implementationKeys.Length);
+	}
+
+	/// <summary>
+	/// Replacing the selected implementation produces different evidence and a
+	/// different specialization identity while keeping the requirement stable.
+	/// </summary>
+	[Fact]
+	public void TransitiveImplementationRevisionInvalidatesEvidence()
+	{
+		var (units, context) = AnalyzeProject("Protocols/ValueDispatch.cvl");
+		Assert.NotNull(units);
+		var point = context.StructTypes["Point"];
+		var declaration = context.ProtocolFunctionTemplates.Values.First(function => function.Name == "Draw");
+		var before = context.EvaluateConstraint("T", "IWidget", point, null, units![0]);
+		Assert.Equal(ConstraintResultKind.Satisfied, before.Result.Kind);
+		var beforeKey = context.GetFunctionSpecializationKey(declaration, [point], [before.ConstraintEvidence!]);
+		var original = Assert.Single(context.OverloadedFunctions["Point.Contains"]);
+		var replacement = new Cvolo.Analysis.Symbols.FunctionSymbol(original.Name, original.ReturnType, original.Parameters)
+		{
+			DeclaringUnit = original.DeclaringUnit,
+			CallableKind = original.CallableKind,
+			Visibility = original.Visibility
+		};
+		context.OverloadedFunctions["Point.Contains"] = [replacement];
+
+		var after = context.EvaluateConstraint("T", "IWidget", point, null, units[0]);
+		Assert.Equal(ConstraintResultKind.Satisfied, after.Result.Kind);
+		var afterKey = context.GetFunctionSpecializationKey(declaration, [point], [after.ConstraintEvidence!]);
+		Assert.NotEqual(before.ConstraintEvidence!.ExactConstructedSignature, string.Empty);
+		Assert.NotEqual(beforeKey, afterKey);
+		Assert.NotEqual(
+			context.GetSelectedCallableIdentity(original),
+			context.GetSelectedCallableIdentity(replacement));
 	}
 
 }

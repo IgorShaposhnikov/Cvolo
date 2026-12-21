@@ -1,5 +1,6 @@
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
@@ -128,10 +129,17 @@ internal sealed class SafeDelegateEscapeValidator(
 		if (dest.IsGlobal) return true;
 		if (dest.Origin == OriginKind.Parameter)
 		{
-			// Optional reference parameters and writable aggregate parameters with a delegate in their
-			// projection are escaping destinations; a by-value non-delegate parameter may be a store.
-			return DelegateTypeHelpers.ContainsSafeDelegate(dest.Type);
+			// A parameter that exposes a delegate directly, through a read-only or mutable
+			// reference, or through a slice/view destination can outlive the local value.
+			// Value aggregates that contain a delegate inline are also escaping destinations.
+			if (dest.Type is DelegateTypeSymbol)
+				return true;
+			if (dest.Type is PointerTypeSymbol or SliceTypeSymbol)
+				return DelegateTypeHelpers.MayExposeSafeDelegate(dest.Type);
+
+			return DelegateTypeHelpers.ContainsSafeDelegate(dest.Type) || DelegateTypeHelpers.MayExposeSafeDelegate(dest.Type);
 		}
+
 		return false;
 	}
 }
