@@ -10,6 +10,69 @@ public sealed partial class BindingContext
 	// Only the active constant extent evaluation may resolve its written type operands
 	// against this substitution; nested declaration resolution must not inherit it.
 	private GenericSubstitution? _extentTypeSubstitution;
+	private readonly Stack<GenericSubstitution> _activeGenericSubstitutions = [];
+	private readonly Dictionary<SyntaxNode, GenericSubstitution> _generatedGenericSubstitutions = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// The structured substitution owned by the generated callable body currently being bound.
+	/// </summary>
+	internal GenericSubstitution? ActiveGenericSubstitution
+	{
+		get
+		{
+			return _activeGenericSubstitutions.Count == 0 ? null : _activeGenericSubstitutions.Peek();
+		}
+	}
+
+	/// <summary>
+	/// Installs a structured substitution for one generated callable body and restores the
+	/// previous binding when disposed. The scope is builder-local and never rewrites syntax.
+	/// </summary>
+	internal IDisposable EnterGenericSubstitution(GenericSubstitution substitution)
+	{
+		ArgumentNullException.ThrowIfNull(substitution);
+		_activeGenericSubstitutions.Push(substitution);
+		return new GenericSubstitutionScope(this);
+	}
+
+	/// <summary>
+	/// Restores the previous structured substitution for a generated callable body.
+	/// </summary>
+	private sealed class GenericSubstitutionScope(BindingContext context) : IDisposable
+	{
+		private readonly BindingContext _context = context;
+		private bool _disposed;
+
+		public void Dispose()
+		{
+			if (_disposed)
+				return;
+
+			_disposed = true;
+			_context._activeGenericSubstitutions.Pop();
+		}
+	}
+
+	/// <summary>
+	/// Records the structured substitution that owns a generated declaration's written template
+	/// type names. Consumers enter it instead of reinterpreting rendered display names.
+	/// </summary>
+	internal void RegisterGeneratedGenericSubstitution(SyntaxNode declaration, GenericSubstitution substitution)
+	{
+		ArgumentNullException.ThrowIfNull(declaration);
+		ArgumentNullException.ThrowIfNull(substitution);
+		_generatedGenericSubstitutions.Add(declaration, substitution);
+	}
+
+	/// <summary>
+	/// Enters the substitution recorded for a generated declaration, when one exists.
+	/// </summary>
+	internal IDisposable? EnterGeneratedGenericSubstitution(SyntaxNode declaration)
+	{
+		return _generatedGenericSubstitutions.TryGetValue(declaration, out var substitution)
+			? EnterGenericSubstitution(substitution)
+			: null;
+	}
 
 	/// <summary>
 	/// Creates an immutable substitution for the lexical parameter slots of one declaration.
@@ -22,15 +85,22 @@ public sealed partial class BindingContext
 
 	/// <summary>
 	/// Owner-scoped type arguments. This mapping belongs to the active binding context
-	/// and is never shared across compilation universes.
+	/// and is never shared across compilation universes. Written names are resolved through
+	/// declaration identity slots; they never own the argument mapping directly.
 	/// </summary>
 	internal sealed class GenericSubstitution
 	{
-		private readonly Dictionary<string, TypeIdentity> _parameters = new(StringComparer.Ordinal);
-		private readonly Dictionary<TypeIdentity, TypeSymbol> _arguments = [];
+		private sealed record LexicalScope(TypeIdentity Owner, IReadOnlyList<string> ParameterNames);
+
+		private readonly List<LexicalScope> _scopes;
+		private readonly Dictionary<TypeIdentity, TypeSymbol> _arguments;
+		private readonly Dictionary<TypeIdentity, TypeSymbol> _boundTypes;
 
 		private GenericSubstitution()
 		{
+			_scopes = [];
+			_arguments = [];
+			_boundTypes = [];
 		}
 
 		internal GenericSubstitution(TypeIdentity owner, IReadOnlyList<string> parameters, IReadOnlyList<TypeSymbol> arguments)
@@ -38,50 +108,66 @@ public sealed partial class BindingContext
 			if (parameters.Count != arguments.Count)
 				throw new ArgumentException("Generic argument count must match the declaration's parameters.", nameof(arguments));
 
+			_scopes = [new LexicalScope(owner, Array.AsReadOnly(parameters.ToArray()))];
+			_arguments = [];
+			_boundTypes = [];
 			for (var ordinal = 0; ordinal < parameters.Count; ordinal++)
 			{
 				var parameter = TypeIdentity.Parameter(owner, ordinal);
-				_parameters[parameters[ordinal]] = parameter;
 				_arguments.Add(parameter, arguments[ordinal]);
 			}
 		}
 
 		/// <summary>
 		/// Combines owner and method environments without merging their parameter identities.
-		/// The innermost spelling is only the lexical lookup slot.
+		/// Lexical lookup checks the innermost declaration scope first, while structured lookup
+		/// still addresses every owner parameter by its own identity.
 		/// </summary>
 		internal GenericSubstitution WithInner(GenericSubstitution inner)
 		{
 			var result = new GenericSubstitution();
-			foreach (var (name, parameter) in _parameters)
-			{
-				result._parameters.Add(name, parameter);
-			}
-
-			foreach (var (parameter, argument) in _arguments)
-			{
-				result._arguments.Add(parameter, argument);
-			}
-
-			foreach (var (name, parameter) in inner._parameters)
-			{
-				result._parameters[name] = parameter;
-			}
-
-			foreach (var (parameter, argument) in inner._arguments)
-			{
-				result._arguments.Add(parameter, argument);
-			}
-
+			result._scopes.AddRange(_scopes);
+			result._scopes.AddRange(inner._scopes);
+			CopyArguments(_arguments, result._arguments);
+			CopyArguments(inner._arguments, result._arguments);
+			CopyBoundTypes(_boundTypes, result._boundTypes);
+			CopyBoundTypes(inner._boundTypes, result._boundTypes);
 			return result;
 		}
 
 		/// <summary>
-		/// Provides spellings for compatibility syntax clones, never for semantic equality.
+		/// Adds a concrete replacement for a resolved declaration or contract identity. Interface
+		/// and protocol dispatch use this for concrete owner types so written contract annotations
+		/// do not require textual rewriting.
+		/// </summary>
+		internal GenericSubstitution WithBoundType(TypeIdentity subject, TypeSymbol replacement)
+		{
+			var result = new GenericSubstitution();
+			result._scopes.AddRange(_scopes);
+			CopyArguments(_arguments, result._arguments);
+			CopyBoundTypes(_boundTypes, result._boundTypes);
+			result._boundTypes[subject] = replacement;
+			return result;
+		}
+
+		/// <summary>
+		/// Provides spellings for diagnostic and compatibility callers, never for semantic equality.
+		/// The innermost declaration scope wins for duplicate written names.
 		/// </summary>
 		internal Dictionary<string, TypeSymbol> GetLexicalArguments()
 		{
-			return _parameters.ToDictionary(pair => pair.Key, pair => _arguments[pair.Value], StringComparer.Ordinal);
+			var result = new Dictionary<string, TypeSymbol>(StringComparer.Ordinal);
+			foreach (var scope in _scopes)
+			{
+				for (var ordinal = 0; ordinal < scope.ParameterNames.Count; ordinal++)
+				{
+					var parameter = TypeIdentity.Parameter(scope.Owner, ordinal);
+					if (_arguments.TryGetValue(parameter, out var argument))
+						result[scope.ParameterNames[ordinal]] = argument;
+				}
+			}
+
+			return result;
 		}
 
 		/// <summary>
@@ -93,13 +179,134 @@ public sealed partial class BindingContext
 		}
 
 		/// <summary>
-		/// Resolves a written parameter without substituting into the argument's own spelling.
+		/// Resolves a written parameter through its declaring scope's parameter identity without
+		/// substituting into the argument's own spelling.
 		/// </summary>
 		internal bool TryGetArgument(string name, out TypeSymbol? argument)
 		{
 			argument = null;
-			return _parameters.TryGetValue(name, out var parameter) && _arguments.TryGetValue(parameter, out argument);
+			for (var scopeIndex = _scopes.Count - 1; scopeIndex >= 0; scopeIndex--)
+			{
+				var scope = _scopes[scopeIndex];
+				var ordinal = -1;
+				for (var index = 0; index < scope.ParameterNames.Count; index++)
+				{
+					if (string.Equals(scope.ParameterNames[index], name, StringComparison.Ordinal))
+					{
+						ordinal = index;
+						break;
+					}
+				}
+
+				if (ordinal < 0)
+					continue;
+
+				var parameter = TypeIdentity.Parameter(scope.Owner, ordinal);
+				if (_arguments.TryGetValue(parameter, out argument))
+					return true;
+			}
+
+			return false;
 		}
+
+		/// <summary>
+		/// Resolves a resolved declaration identity to its concrete owner replacement.
+		/// </summary>
+		internal bool TryGetBoundType(TypeIdentity subject, out TypeSymbol? replacement)
+		{
+			return _boundTypes.TryGetValue(subject, out replacement);
+		}
+
+		/// <summary>
+		/// Copies parameter-identity argument entries into a composed immutable substitution.
+		/// </summary>
+		private static void CopyArguments(Dictionary<TypeIdentity, TypeSymbol> source, Dictionary<TypeIdentity, TypeSymbol> destination)
+		{
+			foreach (var (parameter, argument) in source)
+				destination[parameter] = argument;
+		}
+
+		/// <summary>
+		/// Copies resolved contract-owner replacements into a composed immutable substitution.
+		/// </summary>
+		private static void CopyBoundTypes(Dictionary<TypeIdentity, TypeSymbol> source, Dictionary<TypeIdentity, TypeSymbol> destination)
+		{
+			foreach (var (subject, replacement) in source)
+				destination[subject] = replacement;
+		}
+	}
+
+	/// <summary>
+	/// Substitutes a bound semantic type tree by declaration parameter identity. This is the
+	/// structured counterpart to textual type rewriting: every component, qualifier, array
+	/// extent and nested open application keeps canonical identity.
+	/// </summary>
+	internal TypeSymbol SubstituteType(TypeSymbol type, GenericSubstitution substitution)
+	{
+		ArgumentNullException.ThrowIfNull(type);
+		ArgumentNullException.ThrowIfNull(substitution);
+
+		if (substitution.TryGetArgument(type.Identity, out var argument) && argument is not null)
+			return argument;
+
+		if (substitution.TryGetBoundType(type.Identity, out var bound) && bound is not null)
+			return bound;
+
+		if (type.OpenApplication is { } application)
+		{
+			var arguments = application.Arguments.Select(argument => SubstituteType(argument, substitution)).ToList();
+			if (arguments.SequenceEqual(application.Arguments))
+				return type;
+
+			if (arguments.Any(argument => argument.Identity.IsDependent || argument.OpenApplication is not null))
+				return GetOrCreateOpenApplication(application.Definition, arguments);
+
+			return InstantiateConcreteApplication(application.Definition, arguments);
+		}
+
+		if (type is PointerTypeSymbol reference)
+		{
+			var referent = SubstituteType(reference.ReferencedType, substitution);
+			return referent.Equals(reference.ReferencedType) ? type : new PointerTypeSymbol(referent, reference.IsMutable);
+		}
+
+		if (type is RawPointerTypeSymbol pointer)
+		{
+			var element = SubstituteType(pointer.ElementType, substitution);
+			return element.Equals(pointer.ElementType) ? type : new RawPointerTypeSymbol(element);
+		}
+
+		if (type is ArrayTypeSymbol array)
+		{
+			var element = SubstituteType(array.ElementType, substitution);
+			return element.Equals(array.ElementType) ? type : new ArrayTypeSymbol(element, array.Size);
+		}
+
+		if (type is SliceTypeSymbol slice)
+		{
+			var element = SubstituteType(slice.ElementType, substitution);
+			return element.Equals(slice.ElementType) ? type : new SliceTypeSymbol(element);
+		}
+
+		return type;
+	}
+
+	/// <summary>
+	/// Materializes a fully concrete substituted generic application through the existing
+	/// canonical struct, union, delegate, interface or protocol instantiation path.
+	/// </summary>
+	private TypeSymbol InstantiateConcreteApplication(TypeSymbol definition, IReadOnlyList<TypeSymbol> arguments)
+	{
+		var typeArguments = arguments.ToList();
+		return definition switch
+		{
+			StructTypeSymbol => InstantiateGenericStruct(GenericStructTemplates[definition.Name], definition.Name, typeArguments),
+			UnionTypeSymbol => InstantiateGenericUnion(GenericUnionTemplates[definition.Name], definition.Name, typeArguments),
+			DelegateTypeSymbol => InstantiateGenericDelegate(GenericDelegateTemplates[definition.Name], definition.Name, typeArguments) ?? throw new InvalidOperationException("Dependent delegate substitution has no valid signature."),
+			InterfaceTypeSymbol interfaceType => InstantiateGenericInterface(interfaceType, InterfaceTemplates[interfaceType.Name], typeArguments),
+			ProtocolTypeSymbol => InstantiateGenericProtocol(ProtocolTemplates[definition.Name], definition.Name, typeArguments),
+			_ => throw new InvalidOperationException("A generic definition is required.")
+		};
 	}
 
 	/// <summary>

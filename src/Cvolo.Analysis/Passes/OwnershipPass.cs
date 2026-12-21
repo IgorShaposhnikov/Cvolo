@@ -61,11 +61,13 @@ public sealed class OwnershipPass(BindingContext context)
 
 		foreach (var instDecl in context.MonomorphizedFunctionDecls)
 		{
+			using var substitutionScope = context.EnterGeneratedGenericSubstitution(instDecl);
 			_analyzer.Analyze(instDecl);
 		}
 
 		foreach (var decl in context.MonomorphizedExtensionDecls)
 		{
+			using var substitutionScope = context.EnterGeneratedGenericSubstitution(decl);
 			if (decl is FunctionDeclarationSyntax func)
 			{
 				_analyzer.Analyze(func);

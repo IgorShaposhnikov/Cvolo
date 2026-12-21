@@ -51,6 +51,7 @@ internal sealed class GenericFunctionInstantiator(
 		FunctionSymbol? Symbol,
 		IReadOnlyList<ParameterSyntax> Parameters,
 		Dictionary<string, TypeSymbol> Substitution,
+		BindingContext.GenericSubstitution BoundSubstitution,
 		IReadOnlyList<BindingContext.GenericConstraintEvaluation> Constraints,
 		BindingContext.GenericConstraintEvaluation? Failure,
 		IReadOnlyList<Diagnostic> Diagnostics,
@@ -91,7 +92,7 @@ internal sealed class GenericFunctionInstantiator(
 					if (type is null)
 						break;
 
-					var bound = SubstituteParameter(parameter, type, arguments, unit);
+					var bound = SubstituteParameter(parameter, type, substitution, unit);
 					symbols.Add(bound.Symbol);
 					parameters.Add(bound.Syntax);
 				}
@@ -112,7 +113,7 @@ internal sealed class GenericFunctionInstantiator(
 		if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
 			symbol = null;
 
-		return new GenericCandidate(declaration, unit, key, symbol, parameters.AsReadOnly(), arguments, constraints, failure, diagnostics, cached);
+		return new GenericCandidate(declaration, unit, key, symbol, parameters.AsReadOnly(), arguments, substitution, constraints, failure, diagnostics, cached);
 	}
 
 	/// <summary>
@@ -206,10 +207,11 @@ internal sealed class GenericFunctionInstantiator(
 		// Provisional registration. Promoted to Ready/Rejected after body validation.
 		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
 
-		var instBody = new GenericSyntaxSpecializer(substitutionMap).RewriteBlock(templateDecl.Body);
+		var instBody = new GenericSyntaxCloner().RewriteBlock(templateDecl.Body);
 		var instDecl = new FunctionDeclarationSyntax(templateDecl.Span, returnType.Name, instName, [], instParameters, instBody, modifier: templateDecl.Modifier, visibility: templateDecl.Visibility, bindingKind: templateDecl.BindingKind);
 
 		context.RegisterGeneratedFunction(instDecl, instSymbol);
+		context.RegisterGeneratedGenericSubstitution(instDecl, candidate.BoundSubstitution);
 
 		// Map the monomorphized instance to the template's original file unit
 		context.SymbolUnits[instName] = templateUnit;
@@ -230,6 +232,7 @@ internal sealed class GenericFunctionInstantiator(
 
 			try
 			{
+				using var substitutionScope = context.EnterGenericSubstitution(candidate.BoundSubstitution);
 				var localScope = new SymbolTable(context.Globals);
 				foreach (var p in parameters)
 				{
@@ -324,6 +327,7 @@ internal sealed class GenericFunctionInstantiator(
 		FunctionSymbol? Symbol,
 		IReadOnlyList<ParameterSyntax> Parameters,
 		Dictionary<string, TypeSymbol> Substitution,
+		BindingContext.GenericSubstitution BoundSubstitution,
 		IReadOnlyList<BindingContext.GenericConstraintEvaluation> Constraints,
 		IReadOnlyList<Diagnostic> Diagnostics,
 		bool Cached);
@@ -378,7 +382,7 @@ internal sealed class GenericFunctionInstantiator(
 					if (type is null)
 						break;
 
-					var bound = SubstituteParameter(parameter, type, arguments, unit);
+					var bound = SubstituteParameter(parameter, type, substitution, unit);
 					parameters.Add(bound.Symbol);
 					syntax.Add(bound.Syntax);
 				}
@@ -409,7 +413,7 @@ internal sealed class GenericFunctionInstantiator(
 		if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
 			symbol = null;
 
-		return new ExtensionCandidate(template, key, unit, symbol, syntax.AsReadOnly(), arguments, constraints, diagnostics, cached);
+		return new ExtensionCandidate(template, key, unit, symbol, syntax.AsReadOnly(), arguments, substitution, constraints, diagnostics, cached);
 	}
 
 	/// <summary>
@@ -442,7 +446,7 @@ internal sealed class GenericFunctionInstantiator(
 		}
 
 		candidates.Add(symbol);
-		var body = new GenericSyntaxSpecializer(candidate.Substitution).RewriteBlock(method.Body);
+		var body = new GenericSyntaxCloner().RewriteBlock(method.Body);
 		var declaration = new FunctionDeclarationSyntax(
 			method.Span,
 			symbol.ReturnType.Name,
@@ -460,6 +464,7 @@ internal sealed class GenericFunctionInstantiator(
 			method.BindingKind);
 
 		context.RegisterGeneratedExtension(declaration, symbol, template.OwnerType);
+		context.RegisterGeneratedGenericSubstitution(declaration, candidate.BoundSubstitution);
 		return symbol;
 	}
 
@@ -686,8 +691,14 @@ internal sealed class GenericFunctionInstantiator(
 		// specializations are never promoted to Ready.
 		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
 
-		var scalarSubstitution = scalarTypeArguments is null ? null : context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, scalarTypeArguments);
-		var returnType = ResolveDispatchSignatureType(templateDecl.ReturnType, scalarSubstitution, ownerBindings, templateUnit, templateDecl.NameSpan);
+		IReadOnlyList<TypeSymbol> scalarArguments = scalarTypeArguments ?? [];
+		var boundSubstitution = context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, scalarArguments);
+		foreach (var (subject, replacement) in ownerBindings)
+		{
+			boundSubstitution = boundSubstitution.WithBoundType(subject, replacement);
+		}
+
+		var returnType = ResolveDispatchSignatureType(templateDecl.ReturnType, boundSubstitution, templateUnit, templateDecl.NameSpan);
 		if (returnType is null)
 			return null;
 
@@ -697,11 +708,11 @@ internal sealed class GenericFunctionInstantiator(
 		for (var index = 0; index < templateDecl.Parameters.Count; index++)
 		{
 			var param = templateDecl.Parameters[index];
-			var paramType = ResolveDispatchSignatureType(param.Type, scalarSubstitution, ownerBindings, templateUnit, param.Span);
+			var paramType = ResolveDispatchSignatureType(param.Type, boundSubstitution, templateUnit, param.Span);
 			if (paramType is null)
 				return null;
 
-			var substituted = SubstituteParameter(param, paramType, substitutionMap, templateUnit);
+			var substituted = SubstituteParameter(param, paramType, boundSubstitution, templateUnit);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
 		}
@@ -713,17 +724,18 @@ internal sealed class GenericFunctionInstantiator(
 		};
 
 		instSymbol.DeclaringUnit = templateUnit;
-		if (scalarConstraints is not null && !TryBindParameterEvidence(templateDecl, instSymbol, scalarSubstitution!.GetLexicalArguments(), scalarConstraints, templateUnit))
+		if (scalarConstraints is not null && !TryBindParameterEvidence(templateDecl, instSymbol, boundSubstitution.GetLexicalArguments(), scalarConstraints, templateUnit))
 			return null;
 
 		context.RegisterFunctionSpecialization(key, instSymbol);
 		// Provisional registration. Promoted to Ready/Rejected after body validation.
 		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
 
-		var instBody = SubstituteBlockGenerics(templateDecl.Body, substitutionMap);
+		var instBody = new GenericSyntaxCloner().RewriteBlock(templateDecl.Body);
 		var instDecl = new FunctionDeclarationSyntax(templateDecl.Span, returnType.Name, instName, [], instParameters, instBody, modifier: templateDecl.Modifier, visibility: templateDecl.Visibility, bindingKind: templateDecl.BindingKind);
 
 		context.RegisterGeneratedFunction(instDecl, instSymbol);
+		context.RegisterGeneratedGenericSubstitution(instDecl, boundSubstitution);
 
 		context.SymbolUnits[instName] = templateUnit;
 
@@ -741,6 +753,7 @@ internal sealed class GenericFunctionInstantiator(
 
 			try
 			{
+				using var substitutionScope = context.EnterGenericSubstitution(boundSubstitution);
 				var localScope = new SymbolTable(context.Globals);
 				foreach (var p in parameters)
 				{
@@ -923,26 +936,18 @@ internal sealed class GenericFunctionInstantiator(
 	}
 
 	/// <summary>
-	/// Clones a block while substituting generic or contract type tokens throughout contained statements.
-	/// </summary>
-	private BlockStatementSyntax SubstituteBlockGenerics(BlockStatementSyntax block, Dictionary<string, TypeSymbol> substitutionMap)
-	{
-		return new GenericSyntaxSpecializer(substitutionMap).RewriteBlock(block);
-	}
-
-	/// <summary>
 	/// Materializes one parameter for a concrete specialization, including its declaration-bound
-	/// canonical default after generic type-token substitution.
+	/// canonical default bound under the structured substitution of the selected declaration.
 	/// </summary>
 	private (ParameterSymbol Symbol, ParameterSyntax Syntax) SubstituteParameter(
 		ParameterSyntax parameter,
 		TypeSymbol parameterType,
-		Dictionary<string, TypeSymbol> substitutionMap,
+		BindingContext.GenericSubstitution substitution,
 		CompilationUnitSyntax? declaringUnit)
 	{
 		var defaultExpression = parameter.DefaultValue is null
 			? null
-			: new GenericSyntaxSpecializer(substitutionMap).RewriteExpression(parameter.DefaultValue);
+			: new GenericSyntaxCloner().RewriteExpression(parameter.DefaultValue);
 		var syntax = new ParameterSyntax(
 			parameter.Span,
 			parameterType.Name,
@@ -953,6 +958,7 @@ internal sealed class GenericFunctionInstantiator(
 			ImportedDefault = parameter.ImportedDefault
 		};
 		using var resolution = declaringUnit is null ? null : context.EnterResolutionEnvironment(declaringUnit);
+		using var substitutionScope = context.EnterGenericSubstitution(substitution);
 		var boundDefault = DefaultArgumentBinder.Bind(syntax, parameterType, context);
 		return (new ParameterSymbol(parameter.Name, parameterType, boundDefault), syntax);
 	}
@@ -974,12 +980,12 @@ internal sealed class GenericFunctionInstantiator(
 	}
 
 	/// <summary>
-	/// Binds the written signature with the declaration's scalar substitution first,
-	/// then projects direct contract parameters to their selected concrete owners.
-	/// Reference qualifiers survive the projection without resolving rendered names.
+	/// Binds the written signature with the declaration's structured substitution, including
+	/// selected concrete contract owners. Reference qualifiers survive the projection without
+	/// resolving rendered names.
 	/// </summary>
-	private TypeSymbol? ResolveDispatchSignatureType(string typeName, BindingContext.GenericSubstitution? substitution,
-		IReadOnlyDictionary<TypeIdentity, TypeSymbol> ownerBindings, CompilationUnitSyntax declaringUnit, TextSpan span)
+	private TypeSymbol? ResolveDispatchSignatureType(string typeName, BindingContext.GenericSubstitution substitution,
+		CompilationUnitSyntax declaringUnit, TextSpan span)
 	{
 		var type = ResolveDefinitionType(typeName, declaringUnit, substitution);
 		if (type is null)
@@ -988,12 +994,6 @@ internal sealed class GenericFunctionInstantiator(
 				$"Cannot resolve type '{typeName}'.", DiagnosticIds.CannotResolveType);
 			return null;
 		}
-
-		if (ownerBindings.TryGetValue(type.Identity, out var owner))
-			return owner;
-
-		if (type is PointerTypeSymbol reference && ownerBindings.TryGetValue(reference.ReferencedType.Identity, out owner))
-			return context.GetReferenceType(owner, reference.IsMutable);
 
 		return type;
 	}

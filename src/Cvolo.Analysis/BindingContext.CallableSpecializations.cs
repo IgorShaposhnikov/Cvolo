@@ -197,6 +197,9 @@ public sealed partial class BindingContext
 		if (_declaredExtensionSymbols.TryGetValue(original, out var extension))
 			_declaredExtensionSymbols.Add(lowered, extension);
 
+		if (_generatedGenericSubstitutions.TryGetValue(original, out var generatedSubstitution))
+			_generatedGenericSubstitutions.Add(lowered, generatedSubstitution);
+
 		if (DirectHeapReturnPlans.TryGetValue(original, out var backings))
 			DirectHeapReturnPlans.Add(lowered, backings);
 

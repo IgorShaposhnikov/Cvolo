@@ -156,7 +156,8 @@ internal static class DefaultArgumentBinder
 			return null;
 		}
 
-		return new BoundDefaultArgument(BoundDefaultArgumentKind.DefaultValue, targetType.Name, expression.TypeName ?? "default");
+		var display = expression.TypeName is null ? "default" : targetType.Name;
+		return new BoundDefaultArgument(BoundDefaultArgumentKind.DefaultValue, targetType.Name, display);
 	}
 
 	/// <summary>

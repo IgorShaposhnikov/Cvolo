@@ -281,4 +281,59 @@ public sealed class GenericsTests : CompilerTestBase
 		Assert.NotSame(first.Expression, second.Expression);
 	}
 
+	/// <summary>
+	/// Alias-equivalent, explicit and defaulted type arguments converge on one canonical
+	/// generic type identity and one callable specialization without duplicate emission.
+	/// </summary>
+	[Fact]
+	public void CanonicalInstanceReuse()
+	{
+		var (_, context) = AnalyzeProject("Generics/CanonicalInstanceReuse.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var explicitBox = context.ResolveType("Box<int>");
+		var aliasBox = context.ResolveType("IntBox");
+		Assert.NotNull(explicitBox);
+		Assert.NotNull(aliasBox);
+		Assert.Equal(explicitBox!.Identity, aliasBox!.Identity);
+
+		var identityKeys = context.MonomorphizedFunctions.Keys.Where(key => key.StartsWith("Identity<", StringComparison.Ordinal)).ToList();
+		Assert.Single(identityKeys);
+		Assert.Contains("MallocAllocator", identityKeys[0], StringComparison.Ordinal);
+		Assert.Equal(Cvolo.Analysis.MonomorphizationState.Ready, context.MonomorphizationStates[identityKeys[0]]);
+
+		foreach (var optimization in new[] { "-O0", "-O3" })
+		{
+			var (exitCode, stdout, stderr) = RunCompiler("Generics/CanonicalInstanceReuse.cvl", optimization);
+			AssertCompilationSucceeded(exitCode, stdout, stderr, "Generics/CanonicalInstanceReuse.cvl");
+			var (runCode, output) = ExecuteBinary("CanonicalInstanceReuse", "Generics");
+			Assert.Equal(0, runCode);
+			Assert.Equal("42:7:42:42:42", output.Trim());
+		}
+	}
+
+	/// <summary>
+	/// Same-spelled owner and method type parameters substitute independently in a generic
+	/// extension receiver, method signature, default expression and body.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GenericReceiverAndMethodSubstitution(string optimization)
+	{
+		const string file = "Generics/GenericReceiverAndMethodSubstitution.cvl";
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var specialization = context.MonomorphizedFunctions.Values
+			.Single(symbol => symbol.Name.StartsWith("Outer<int>.Map<", StringComparison.Ordinal));
+		Assert.Equal("long", specialization.ReturnType.Name);
+		Assert.Equal("long", Assert.Single(specialization.Parameters.Where(parameter => parameter.Name != "this")).Type.Name);
+		Assert.Equal(Cvolo.Analysis.MonomorphizationState.Ready, context.GetMonomorphizationState(specialization));
+
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("GenericReceiverAndMethodSubstitution", "Generics");
+		Assert.Equal(0, runCode);
+		Assert.Equal("42:7:0", output.Trim());
+	}
 }

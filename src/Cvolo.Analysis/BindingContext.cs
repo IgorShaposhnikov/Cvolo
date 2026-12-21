@@ -1659,7 +1659,7 @@ public sealed partial class BindingContext
 		_extentTypeSubstitution = null;
 		try
 		{
-			return ResolveType(name, substitution);
+			return ResolveType(name, substitution ?? ActiveGenericSubstitution);
 		}
 		finally
 		{
@@ -1677,19 +1677,37 @@ public sealed partial class BindingContext
 			return null;
 
 		if (!name.Contains('<'))
-			return ResolveTypeCore(name, substitution);
+			return ApplySubstitutionReplacement(ResolveTypeCore(name, substitution), substitution);
 
 		if (!TryEnterGenericTypeResolution(name))
 			return null;
 
 		try
 		{
-			return ResolveTypeCore(name, substitution);
+			return ApplySubstitutionReplacement(ResolveTypeCore(name, substitution), substitution);
 		}
 		finally
 		{
 			ExitGenericDemand();
 		}
+	}
+
+	/// <summary>
+	/// Applies the substituted parameter argument or selected concrete contract owner to a
+	/// resolved type identity without consulting rendered names.
+	/// </summary>
+	private TypeSymbol? ApplySubstitutionReplacement(TypeSymbol? type, GenericSubstitution? substitution)
+	{
+		if (type is null || substitution is null)
+			return type;
+
+		if (substitution.TryGetArgument(type.Identity, out var argument) && argument is not null)
+			return argument;
+
+		if (substitution.TryGetBoundType(type.Identity, out var replacement) && replacement is not null)
+			return replacement;
+
+		return type;
 	}
 
 	/// <summary>
@@ -1700,7 +1718,7 @@ public sealed partial class BindingContext
 		if (string.IsNullOrEmpty(name))
 			return null;
 
-		// Lexical parameter references are bound before nominal lookup.
+		// Written parameter names bind to their declaring parameter identity before nominal lookup.
 		if (substitution is not null && substitution.TryGetArgument(name, out var argument))
 			return argument;
 
@@ -3361,11 +3379,13 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Binds a materialized extension default in the member's own declaration environment.
+	/// Binds a materialized extension default in the member's own declaration environment
+	/// under the structured substitution of the instantiated owner.
 	/// </summary>
-	private BoundDefaultArgument? BindGenericExtensionDefault(ParameterSyntax parameter, TypeSymbol parameterType, CompilationUnitSyntax? unit)
+	private BoundDefaultArgument? BindGenericExtensionDefault(ParameterSyntax parameter, TypeSymbol parameterType, CompilationUnitSyntax? unit, GenericSubstitution substitution)
 	{
 		using var resolution = unit is null ? null : EnterResolutionEnvironment(unit);
+		using var substitutionScope = EnterGenericSubstitution(substitution);
 		return DefaultArgumentBinder.Bind(parameter, parameterType, this);
 	}
 
@@ -3406,23 +3426,22 @@ public sealed partial class BindingContext
 		}
 
 		var ownerSubstitution = CreateGenericSubstitution(ownerDeclaration, genericParams, typeArgs);
-		var substitutionMap = ownerSubstitution.GetLexicalArguments();
 		CompilationUnitSyntax? extensionResolutionUnit = null;
 		TypeSymbol? ResolveSubstitutedType(string typeName)
 		{
 			return ResolveDeclaredTypeInUnit(typeName, extensionResolutionUnit, ownerSubstitution);
 		}
 
-		var syntax = new GenericSyntaxSpecializer(substitutionMap);
+		var cloner = new GenericSyntaxCloner();
 
-		BlockStatementSyntax SubstituteBlockGenerics(BlockStatementSyntax block)
+		BlockStatementSyntax CloneBlock(BlockStatementSyntax block)
 		{
-			return syntax.RewriteBlock(block);
+			return cloner.RewriteBlock(block);
 		}
 
-		ExpressionSyntax SubstituteExpressionGenerics(ExpressionSyntax expression)
+		ExpressionSyntax CloneExpression(ExpressionSyntax expression)
 		{
-			return syntax.RewriteExpression(expression);
+			return cloner.RewriteExpression(expression);
 		}
 
 		foreach (var extDecl in templates)
@@ -3448,7 +3467,7 @@ public sealed partial class BindingContext
 				&& ResolveSubstitutedType(extDecl.ConformsTo) is InterfaceTypeSymbol closedInterface
 				&& closedInterface.IsClosed)
 			{
-				QueueInterfaceConformance(instantiatedType, closedInterface, extDecl, originalUnit, substitutionMap);
+				QueueInterfaceConformance(instantiatedType, closedInterface, extDecl, originalUnit, ownerSubstitution.GetLexicalArguments());
 			}
 
 			// Monomorphize Methods & Destructors
@@ -3503,14 +3522,14 @@ public sealed partial class BindingContext
 
 					var defaultExpression = param.DefaultValue is null
 						? null
-						: SubstituteExpressionGenerics(param.DefaultValue);
+						: CloneExpression(param.DefaultValue);
 					var substitutedParam = new ParameterSyntax(
 						param.Span,
 						paramType.Name,
 						param.Name,
 						param.Attributes,
 						defaultExpression);
-					var boundDefault = BindGenericExtensionDefault(substitutedParam, paramType, extensionResolutionUnit);
+					var boundDefault = BindGenericExtensionDefault(substitutedParam, paramType, extensionResolutionUnit, ownerSubstitution);
 					parameters.Add(new ParameterSymbol(param.Name, paramType, boundDefault));
 					instParams.Add(substitutedParam);
 				}
@@ -3561,7 +3580,7 @@ public sealed partial class BindingContext
 					RegisterDestructor(instantiatedType, newSymbol);
 				}
 
-				var instBody = SubstituteBlockGenerics(method.Body);
+				var instBody = CloneBlock(method.Body);
 				var instDecl = new FunctionDeclarationSyntax(
 					method.Span,
 					returnType.Name,
@@ -3579,6 +3598,7 @@ public sealed partial class BindingContext
 					method.BindingKind);
 
 				RegisterGeneratedExtension(instDecl, newSymbol, instantiatedType);
+				RegisterGeneratedGenericSubstitution(instDecl, ownerSubstitution);
 			}
 
 			// Monomorphize Constructors
@@ -3603,14 +3623,14 @@ public sealed partial class BindingContext
 
 					var defaultExpression = param.DefaultValue is null
 						? null
-						: SubstituteExpressionGenerics(param.DefaultValue);
+						: CloneExpression(param.DefaultValue);
 					var substitutedParam = new ParameterSyntax(
 						param.Span,
 						paramType.Name,
 						param.Name,
 						param.Attributes,
 						defaultExpression);
-					var boundDefault = BindGenericExtensionDefault(substitutedParam, paramType, extensionResolutionUnit);
+					var boundDefault = BindGenericExtensionDefault(substitutedParam, paramType, extensionResolutionUnit, ownerSubstitution);
 					ctorParameters.Add(new ParameterSymbol(param.Name, paramType, boundDefault));
 					instParams.Add(substitutedParam);
 				}
@@ -3660,15 +3680,16 @@ public sealed partial class BindingContext
 
 				registeredCtors.Add(ctorSymbol);
 
-				var instBody = SubstituteBlockGenerics(ctorDecl.Body);
+				var instBody = CloneBlock(ctorDecl.Body);
 
-				// Propagate a delegating ': this(...)' initializer, substituting generic args in its arguments.
+				// Propagate a delegating ': this(...)' initializer value arguments under the same
+				// structured owner substitution used by the generated body.
 				IReadOnlyList<ExpressionSyntax>? instCtorArgs = null;
 				TextSpan? instCtorInitSpan = ctorDecl.ConstructorInitializerSpan;
 				if (ctorDecl.HasConstructorInitializer)
 				{
 					instCtorArgs = ctorDecl.ConstructorArguments!
-						.Select(a => SubstituteExpressionGenerics(a))
+						.Select(a => CloneExpression(a))
 						.ToList();
 				}
 
@@ -3684,6 +3705,7 @@ public sealed partial class BindingContext
 					writtenConstructorArgumentCount: ctorDecl.WrittenConstructorArgumentCount);
 
 				RegisterGeneratedExtension(instDecl, ctorSymbol, instantiatedType);
+				RegisterGeneratedGenericSubstitution(instDecl, ownerSubstitution);
 			}
 
 			extensionResolutionUnit = null;

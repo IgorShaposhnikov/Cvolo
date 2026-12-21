@@ -80,7 +80,7 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 			overloadedName,
 			[],
 			declaration.Parameters,
-			new GenericSyntaxSpecializer(new Dictionary<string, TypeSymbol>()).RewriteBlock(declaration.Body),
+			new GenericSyntaxCloner().RewriteBlock(declaration.Body),
 			declaration.Attributes,
 			declaration.Modifier,
 			visibility: declaration.Visibility);

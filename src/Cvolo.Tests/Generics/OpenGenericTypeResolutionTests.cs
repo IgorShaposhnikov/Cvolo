@@ -1,6 +1,7 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
@@ -405,6 +406,152 @@ public sealed class OpenGenericTypeResolutionTests
 		Assert.NotNull(nested);
 		Assert.Empty(context.ReportedAliasCycles);
 		Assert.Same(nested, context.ResolveType("Box<Box<int>>"));
+	}
+
+	/// <summary>
+	/// Same-spelled parameters owned by an enclosing generic type and a method remain distinct
+	/// through scope lookup, combined substitution and composite type substitution.
+	/// </summary>
+	[Fact]
+	public void NestedGenericParameterIdentity()
+	{
+		var context = new BindingContext();
+		var span = new TextSpan(0, 0);
+		var ownerDeclaration = new StructDeclarationSyntax(span, "Outer", ["T"], [new StructFieldSyntax(span, "T", "Value")]);
+		var ownerDefinition = new StructTypeSymbol("Outer", []);
+		context.GenericStructTemplates["Outer"] = ownerDeclaration;
+		context.StructTypes["Outer"] = ownerDefinition;
+		var methodDeclaration = new FunctionDeclarationSyntax(span, "T", "Map", ["T"], [], null!);
+		var pairDeclaration = new StructDeclarationSyntax(span, "Pair", ["T", "U"],
+			[new StructFieldSyntax(span, "T", "First"), new StructFieldSyntax(span, "U", "Second")]);
+		var pairDefinition = new StructTypeSymbol("Pair", []);
+		context.GenericStructTemplates["Pair"] = pairDeclaration;
+		context.StructTypes["Pair"] = pairDefinition;
+
+		context.PushGenericScope("struct", "Outer", ["T"], ownerDeclaration);
+		var ownerParameter = context.ResolveType("T")!;
+		context.PopGenericScope();
+		context.PushGenericScope("method", "Map", ["T"], methodDeclaration);
+		var methodParameter = context.ResolveType("T")!;
+		context.PopGenericScope();
+
+		Assert.NotEqual(ownerParameter.Identity, methodParameter.Identity);
+
+		var ownerSubstitution = context.CreateGenericSubstitution(ownerDeclaration, ownerDeclaration.GenericParameters, [TypeSymbol.Int]);
+		var methodSubstitution = context.CreateGenericSubstitution(methodDeclaration, methodDeclaration.GenericParameters, [TypeSymbol.Long]);
+		var combined = ownerSubstitution.WithInner(methodSubstitution);
+
+		Assert.True(combined.TryGetArgument(ownerParameter.Identity, out var ownerArgument));
+		Assert.True(combined.TryGetArgument(methodParameter.Identity, out var methodArgument));
+		Assert.Same(TypeSymbol.Int, ownerArgument);
+		Assert.Same(TypeSymbol.Long, methodArgument);
+		Assert.Same(TypeSymbol.Long, context.ResolveType("T", combined));
+
+		var pairSubstitution = context.CreateGenericSubstitution(pairDeclaration, pairDeclaration.GenericParameters, [ownerParameter, methodParameter]);
+		var pair = Assert.IsType<StructTypeSymbol>(context.ResolveType("Pair<T, U>", pairSubstitution));
+		Assert.Same(ownerParameter, pair.OpenApplication!.Arguments[0]);
+		Assert.Same(methodParameter, pair.OpenApplication.Arguments[1]);
+
+		var substituted = Assert.IsType<StructTypeSymbol>(context.SubstituteType(pair, combined));
+		Assert.Equal(context.ResolveType("Pair<int, long>")!.Identity, substituted.Identity);
+		Assert.Same(TypeSymbol.Int, substituted.FindField("First")!.Type);
+		Assert.Same(TypeSymbol.Long, substituted.FindField("Second")!.Type);
+
+		Assert.Same(methodParameter, context.SubstituteType(methodParameter, ownerSubstitution));
+		var partiallySubstituted = Assert.IsType<StructTypeSymbol>(context.SubstituteType(pair, ownerSubstitution));
+		Assert.Same(TypeSymbol.Int, partiallySubstituted.OpenApplication!.Arguments[0]);
+		Assert.Equal(methodParameter.Identity, partiallySubstituted.OpenApplication.Arguments[1].Identity);
+	}
+
+	/// <summary>
+	/// Structured substitution preserves nested constructed arguments, aliases and every
+	/// pointer, reference, array and slice qualifier without textual type tokens.
+	/// </summary>
+	[Fact]
+	public void StructuredSubstitution_CoversNestedFormsAndQualifiers()
+	{
+		var context = new BindingContext();
+		var span = new TextSpan(0, 0);
+		var boxDeclaration = new StructDeclarationSyntax(span, "Box", ["T"], [new StructFieldSyntax(span, "T", "Value")]);
+		var boxDefinition = new StructTypeSymbol("Box", []);
+		context.GenericStructTemplates["Box"] = boxDeclaration;
+		context.StructTypes["Box"] = boxDefinition;
+		var pairDeclaration = new StructDeclarationSyntax(span, "Pair", ["T", "U"],
+			[new StructFieldSyntax(span, "T", "First"), new StructFieldSyntax(span, "U", "Second")]);
+		var pairDefinition = new StructTypeSymbol("Pair", []);
+		context.GenericStructTemplates["Pair"] = pairDeclaration;
+		context.StructTypes["Pair"] = pairDefinition;
+		context.TypeAliases["IntBox"] = new TypeAliasDeclarationSyntax(span, "IntBox", "Box<int>", []);
+
+		var substitution = context.CreateGenericSubstitution(pairDeclaration, ["T", "U"], [TypeSymbol.Int, TypeSymbol.String]);
+		var boxInt = context.ResolveType("Box<int>")!;
+		var boxString = context.ResolveType("Box<string>")!;
+		var aliasIntBox = context.ResolveType("IntBox")!;
+		Assert.Equal(boxInt.Identity, aliasIntBox.Identity);
+		Assert.Equal(boxInt.Identity, context.ResolveType("Box<T>", substitution)!.Identity);
+
+		var nested = Assert.IsType<StructTypeSymbol>(context.ResolveType("Pair<Box<T>, Box<U>>", substitution));
+		Assert.Equal(boxInt.Identity, nested.FindField("First")!.Type.Identity);
+		Assert.Equal(boxString.Identity, nested.FindField("Second")!.Type.Identity);
+		Assert.NotEqual(nested.FindField("First")!.Type.Identity, nested.FindField("Second")!.Type.Identity);
+
+		var mutableReference = Assert.IsType<PointerTypeSymbol>(context.ResolveType("refvar Box<T>", substitution));
+		Assert.True(mutableReference.IsMutable);
+		Assert.Equal(boxInt.Identity, mutableReference.ReferencedType.Identity);
+		var readonlyReference = Assert.IsType<PointerTypeSymbol>(context.ResolveType("ref Box<T>", substitution));
+		Assert.False(readonlyReference.IsMutable);
+		Assert.Equal(boxInt.Identity, readonlyReference.ReferencedType.Identity);
+		var rawPointer = Assert.IsType<RawPointerTypeSymbol>(context.ResolveType("Box<T>*", substitution));
+		Assert.Equal(boxInt.Identity, rawPointer.ElementType.Identity);
+		var slice = Assert.IsType<SliceTypeSymbol>(context.ResolveType("Box<T>[]", substitution));
+		Assert.Equal(boxInt.Identity, slice.ElementType.Identity);
+		var array = Assert.IsType<ArrayTypeSymbol>(context.ResolveType("Box<T>[2]", substitution));
+		Assert.Equal(2, array.Size);
+		Assert.Equal(boxInt.Identity, array.ElementType.Identity);
+
+		context.PushGenericScope("struct", "Pair", pairDeclaration.GenericParameters, pairDeclaration);
+		var ownerFirst = context.ResolveType("T")!;
+		var ownerSecond = context.ResolveType("U")!;
+		context.PopGenericScope();
+		var openSubstitution = context.CreateGenericSubstitution(pairDeclaration, ["T", "U"], [ownerFirst, ownerSecond]);
+		var openPair = Assert.IsType<StructTypeSymbol>(context.ResolveType("Pair<Box<T>, Box<U>>", openSubstitution));
+		var concretePair = Assert.IsType<StructTypeSymbol>(context.SubstituteType(openPair, substitution));
+		Assert.Equal(context.ResolveType("Pair<Box<int>, Box<string>>")!.Identity, concretePair.Identity);
+		Assert.Equal(boxInt.Identity, concretePair.FindField("First")!.Type.Identity);
+		Assert.Equal(boxString.Identity, concretePair.FindField("Second")!.Type.Identity);
+	}
+
+	/// <summary>
+	/// Open applications with distinct dependent arguments remain distinct from each other and
+	/// from the bare definition without demanding concrete layout or materialization.
+	/// </summary>
+	[Fact]
+	public void OpenTypeDistinctArguments()
+	{
+		var context = new BindingContext();
+		var span = new TextSpan(0, 0);
+		var declaration = new StructDeclarationSyntax(span, "Box", ["T"], []);
+		var definition = new StructTypeSymbol("Box", []);
+		context.GenericStructTemplates["Box"] = declaration;
+		context.StructTypes["Box"] = definition;
+
+		context.PushGenericScope("struct", "FirstOwner", ["T"]);
+		var first = Assert.IsType<StructTypeSymbol>(context.ResolveType("Box<T>"));
+		context.PushGenericScope("struct", "SecondOwner", ["T"]);
+		var second = Assert.IsType<StructTypeSymbol>(context.ResolveType("Box<T>"));
+
+		Assert.NotEqual(definition.Identity, first.Identity);
+		Assert.NotEqual(definition.Identity, second.Identity);
+		Assert.NotEqual(first.Identity, second.Identity);
+		Assert.NotSame(first, second);
+		Assert.NotEqual(first.OpenApplication!.Arguments[0].Identity, second.OpenApplication!.Arguments[0].Identity);
+		Assert.Single(context.StructTypes);
+		Assert.Empty(context.MonomorphizedExtensionDecls);
+		Assert.False(context.LayoutService.TryGetLayout(first, out _));
+		Assert.False(context.LayoutService.TryGetLayout(second, out _));
+
+		context.PopGenericScope();
+		context.PopGenericScope();
 	}
 
 }

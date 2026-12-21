@@ -302,6 +302,7 @@ public sealed class ValidationPass(BindingContext context)
 
 				try
 				{
+					using var substitutionScope = context.EnterGeneratedGenericSubstitution(declaration);
 					var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 					if (declaration is FunctionDeclarationSyntax method)
 					{

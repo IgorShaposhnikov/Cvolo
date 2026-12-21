@@ -291,6 +291,10 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 			foreach (var definition in functions)
 			{
 				using var resolution = bindingContext.EnterResolutionEnvironment(definition.Unit);
+				using var sourceSubstitution = bindingContext.EnterGeneratedGenericSubstitution(definition.Source);
+				using var bodySubstitution = ReferenceEquals(definition.Body, definition.Source)
+					? null
+					: bindingContext.EnterGeneratedGenericSubstitution(definition.Body);
 				_functions.EmitBody(definition.Body, definition.EmissionName, definition.SelectedSymbol);
 			}
 		}

@@ -60,11 +60,13 @@ public sealed class SafetyPass(BindingContext context)
 		// Enforce safety pass on all monomorphized generic functions and extension methods!
 		foreach (var instDecl in context.MonomorphizedFunctionDecls)
 		{
+			using var substitutionScope = context.EnterGeneratedGenericSubstitution(instDecl);
 			Services.FunctionSafety.Check(instDecl);
 		}
 
 		foreach (var decl in context.MonomorphizedExtensionDecls)
 		{
+			using var substitutionScope = context.EnterGeneratedGenericSubstitution(decl);
 			if (decl is FunctionDeclarationSyntax func)
 			{
 				Services.FunctionSafety.Check(func);

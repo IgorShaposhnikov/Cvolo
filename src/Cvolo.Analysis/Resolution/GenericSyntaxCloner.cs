@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
@@ -8,44 +6,32 @@ using Cvolo.Core.AST.Statements;
 namespace Cvolo.Analysis.Resolution;
 
 /// <summary>
-/// Materializes compatibility syntax for the current validation and emission pipeline.
-/// The bound substitution owns the arguments; rendering never defines instance identity.
+/// Clones source syntax for one concrete generic instance while preserving every written
+/// type name. Semantic binding uses the structured substitution context recorded for the
+/// generated declaration; this rewriter never decides type identity or display replacement.
 /// </summary>
-internal sealed class GenericSyntaxSpecializer(IReadOnlyDictionary<string, TypeSymbol> arguments) : AstRewriterBase
+internal sealed class GenericSyntaxCloner : AstRewriterBase
 {
 	/// <summary>
-	/// Renders every written type slot in one simultaneous pass, so a concrete
-	/// replacement cannot be captured by another parameter, including a composite
-	/// generic contract annotation and its scalar argument.
+	/// Clones a block with fresh syntax nodes so semantic facts stay instance-local.
 	/// </summary>
-	private string Render(string text)
-	{
-		return RenderType(text, arguments);
-	}
-
-	/// <summary>
-	/// Renders written type slots simultaneously without capturing a qualified
-	/// name component or a name introduced by an earlier substitution.
-	/// </summary>
-	internal static string RenderType(string text, IReadOnlyDictionary<string, TypeSymbol> arguments)
-	{
-		if (arguments.Count == 0)
-			return text;
-
-		var pattern = string.Join("|", arguments.Keys.OrderByDescending(key => key.Length).Select(key => $@"(?<![\w.]){Regex.Escape(key)}(?![\w.])"));
-		return Regex.Replace(text, pattern, match => arguments[match.Value].Name);
-	}
-
 	internal BlockStatementSyntax RewriteBlock(BlockStatementSyntax block)
 	{
 		return (BlockStatementSyntax)Rewrite(block);
 	}
 
+	/// <summary>
+	/// Clones an expression with fresh syntax nodes while keeping its written type names.
+	/// </summary>
 	internal ExpressionSyntax RewriteExpression(ExpressionSyntax expression)
 	{
 		return (ExpressionSyntax)Rewrite(expression);
 	}
 
+	/// <summary>
+	/// Recreates every supported node, including leaves, because mutable semantic facts may
+	/// attach to any concrete body instance.
+	/// </summary>
 	public override SyntaxNode Rewrite(SyntaxNode node)
 	{
 		switch (node)
@@ -77,7 +63,7 @@ internal sealed class GenericSyntaxSpecializer(IReadOnlyDictionary<string, TypeS
 				return new VoidLiteralExpressionSyntax(empty.Span);
 
 			case TypeofExpressionSyntax type:
-				return new TypeofExpressionSyntax(type.Span, Render(type.TypeName));
+				return new TypeofExpressionSyntax(type.Span, type.TypeName);
 
 			case NameofExpressionSyntax name:
 				return new NameofExpressionSyntax(name.Span, RewriteExpression(name.Argument));
@@ -86,30 +72,29 @@ internal sealed class GenericSyntaxSpecializer(IReadOnlyDictionary<string, TypeS
 				return new ArrayReplicationExpressionSyntax(replication.Span, RewriteExpression(replication.Value), RewriteExpression(replication.Count));
 
 			case HeapArrayAllocationExpressionSyntax heapArray:
-				return new HeapArrayAllocationExpressionSyntax(heapArray.Span, Render(heapArray.ElementTypeName), RewriteExpression(heapArray.CountExpression));
+				return new HeapArrayAllocationExpressionSyntax(heapArray.Span, heapArray.ElementTypeName, RewriteExpression(heapArray.CountExpression));
 
 			case ParenthesizedStructInitializerExpressionSyntax contextual:
 				return new ParenthesizedStructInitializerExpressionSyntax(contextual.Span,
 					contextual.Initializers.Select(member => new MemberInitializerSyntax(member.Span, member.MemberName, RewriteExpression(member.Expression))).ToList());
 
 			case VariableDeclarationSyntax variable:
-				return new VariableDeclarationSyntax(variable.Span, variable.IsMutable, variable.Type is null ? null : Render(variable.Type), variable.Name,
+				return new VariableDeclarationSyntax(variable.Span, variable.IsMutable, variable.Type, variable.Name,
 					variable.Initializer is null ? null : RewriteExpression(variable.Initializer), variable.IsExplicitVal);
 
 			case ForEachStatementSyntax loop:
-				return new ForEachStatementSyntax(loop.Span, loop.BindingKind, loop.ExplicitItemType is null ? null : Render(loop.ExplicitItemType),
+				return new ForEachStatementSyntax(loop.Span, loop.BindingKind, loop.ExplicitItemType,
 					loop.ItemName, RewriteExpression(loop.Collection), RewriteBlock(loop.Body), loop.Label);
 
 			case UnaryExpressionSyntax unary:
-				var operation = unary.Operator.StartsWith('(') && unary.Operator.EndsWith(')') ? Render(unary.Operator) : unary.Operator;
-				return new UnaryExpressionSyntax(unary.Span, operation, RewriteExpression(unary.Operand));
+				return new UnaryExpressionSyntax(unary.Span, unary.Operator, RewriteExpression(unary.Operand));
 
 			case CallExpressionSyntax call:
-				return new CallExpressionSyntax(call.Span, call.FunctionName, call.TypeArguments.Select(Render).ToList(),
+				return new CallExpressionSyntax(call.Span, call.FunctionName, call.TypeArguments.ToList(),
 					call.Arguments.Select(RewriteExpression).ToList(), call.ArgumentListSpan, call.WrittenArgumentCount);
 
 			case StructInitializationExpressionSyntax initialization:
-				return new StructInitializationExpressionSyntax(initialization.Span, Render(initialization.StructTypeName),
+				return new StructInitializationExpressionSyntax(initialization.Span, initialization.StructTypeName,
 					initialization.Initializers.Select(member => new MemberInitializerSyntax(member.Span, member.MemberName, RewriteExpression(member.Expression))).ToList());
 
 			case MemberAccessExpressionSyntax member:
@@ -128,20 +113,20 @@ internal sealed class GenericSyntaxSpecializer(IReadOnlyDictionary<string, TypeS
 				return new ArrayInitializationExpressionSyntax(array.Span, array.Elements.Select(RewriteExpression).ToList());
 
 			case DefaultExpressionSyntax value:
-				return new DefaultExpressionSyntax(value.Span, value.TypeName is null ? null : Render(value.TypeName));
+				return new DefaultExpressionSyntax(value.Span, value.TypeName);
 
 			case SizeofExpressionSyntax size:
-				return new SizeofExpressionSyntax(size.Span, Render(size.TypeName));
+				return new SizeofExpressionSyntax(size.Span, size.TypeName);
 
 			case AlignofExpressionSyntax alignment:
-				return new AlignofExpressionSyntax(alignment.Span, Render(alignment.TypeName));
+				return new AlignofExpressionSyntax(alignment.Span, alignment.TypeName);
 
 			case OffsetofExpressionSyntax offset:
-				return new OffsetofExpressionSyntax(offset.Span, Render(offset.TypeName), offset.Members);
+				return new OffsetofExpressionSyntax(offset.Span, offset.TypeName, offset.Members);
 
 			case LambdaExpressionSyntax lambda:
 				var parameters = lambda.Parameters.Select(parameter => new LambdaParameterSyntax(parameter.Span, parameter.Name,
-					parameter.ExplicitType is null ? null : Render(parameter.ExplicitType))).ToList();
+					parameter.ExplicitType)).ToList();
 				return new LambdaExpressionSyntax(lambda.Span, lambda.CaptureMode, parameters, lambda.BodyKind,
 					lambda.ExpressionBody is null ? null : RewriteExpression(lambda.ExpressionBody),
 					lambda.BlockBody is null ? null : RewriteBlock(lambda.BlockBody));

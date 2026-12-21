@@ -545,6 +545,7 @@ public sealed partial class BindingContext
 				continue;
 
 			using var resolution = EnterResolutionEnvironment(unit);
+			using var substitutionScope = EnterGeneratedGenericSubstitution(declaration);
 			var owner = FindGeneratedExtensionOwner(declaration);
 			var isDestructor = owner is not null && ReferenceEquals(Destructors.GetValueOrDefault(owner.Identity), symbol);
 			if (existing)
