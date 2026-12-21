@@ -529,7 +529,8 @@ public sealed partial class BindingContext
 		var keys = new Dictionary<FunctionSymbol, TypeIdentity>(ReferenceEqualityComparer.Instance);
 		foreach (var (key, symbol) in _functionSpecializations)
 		{
-			keys.Add(symbol, key);
+			// One symbol can be reached by equivalent keys only after an explicit retry.
+			keys.TryAdd(symbol, key);
 		}
 
 		foreach (var (syntax, symbol) in _generatedFunctionSymbols)

@@ -19,6 +19,12 @@ public sealed partial class BindingContext
 	private readonly Dictionary<SyntaxNode, TypeSymbol> _generatedExtensionOwners = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, DeferredDemand> _deferredExtensionDemands = new(ReferenceEqualityComparer.Instance);
 
+	/// <summary>
+	/// Test seam invoked immediately before a generated body is validated. Production code leaves
+	/// it null; failure-isolation tests use it to simulate cancellation or a transient fault.
+	/// </summary>
+	internal Action<FunctionSymbol>? SpecializationBodyValidationObserver { get; set; }
+
 	private sealed record DeferredDemand(int Depth, string? Root);
 	/// <summary>
 	/// Records the lexical context of the selected declaration, independently of the shared
@@ -157,14 +163,14 @@ public sealed partial class BindingContext
 	private readonly Dictionary<string, TypeIdentity> _evidenceKeyTokens = new(StringComparer.Ordinal);
 
 	/// <summary>
-	/// Interns stable textual evidence components as snapshot identities so they can
+	/// Interns stable textual evidence components as detached token identities so they can
 	/// participate in semantic specialization keys without using arena ordinals as text.
 	/// </summary>
 	private TypeIdentity GetEvidenceKeyToken(string key)
 	{
 		if (!_evidenceKeyTokens.TryGetValue(key, out var token))
 		{
-			token = _typeUniverse.AllocateDeclaration();
+			token = TypeIdentity.ForStableToken(key);
 			_evidenceKeyTokens.Add(key, token);
 		}
 
@@ -180,10 +186,18 @@ public sealed partial class BindingContext
 	{
 		if (_functionSpecializations.TryGetValue(key, out symbol))
 		{
+			var lifecycle = GetSpecializationLifecycle(symbol);
+			if (lifecycle == MonomorphizationState.Cancelled)
+			{
+				DiscardFunctionSpecialization(key, name, symbol);
+				symbol = null;
+				return false;
+			}
+
 			// A recursive hit can be provisional. Record the exact current
 			// readiness in the caller's ledger without changing recursion or
 			// promoting the specialization to a completed body.
-			_ = GetMonomorphizationState(symbol);
+			_ = lifecycle;
 			return true;
 		}
 
@@ -211,8 +225,91 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal void RegisterFunctionSpecialization(TypeIdentity key, FunctionSymbol symbol)
 	{
+		if (_functionSpecializations.TryGetValue(key, out var existing))
+		{
+			if (ReferenceEquals(existing, symbol))
+				return;
+
+			throw new InvalidOperationException($"Specialization key for '{symbol.Name}' is already bound to a different symbol.");
+		}
+
+		if (MonomorphizedFunctions.TryGetValue(symbol.Name, out var named) && !ReferenceEquals(named, symbol))
+			throw new InvalidOperationException($"Specialization linkage '{symbol.Name}' is already bound to a different symbol.");
+
 		_functionSpecializations.Add(key, symbol);
-		MonomorphizedFunctions.Add(symbol.Name, symbol);
+		if (!MonomorphizedFunctions.ContainsKey(symbol.Name))
+			MonomorphizedFunctions.Add(symbol.Name, symbol);
+	}
+
+	/// <summary>
+	/// Removes only the exact provisional publication of a cancelled or faulted instance
+	/// so a later demand can retry without poisoning the semantic or name caches.
+	/// </summary>
+	internal void DiscardFunctionSpecialization(TypeIdentity key, string? name, FunctionSymbol symbol)
+	{
+		if (_functionSpecializations.TryGetValue(key, out var keyed) && ReferenceEquals(keyed, symbol))
+			_functionSpecializations.Remove(key);
+
+		if (name is not null && MonomorphizedFunctions.TryGetValue(name, out var named) && ReferenceEquals(named, symbol))
+			MonomorphizedFunctions.Remove(name);
+
+		foreach (var (declaration, generated) in _generatedFunctionSymbols.ToArray())
+		{
+			if (!ReferenceEquals(generated, symbol))
+				continue;
+
+			_generatedFunctionSymbols.Remove(declaration);
+			if (declaration is FunctionDeclarationSyntax function)
+				MonomorphizedFunctionDecls.Remove(function);
+			MonomorphizedExtensionDecls.Remove(declaration);
+		}
+	}
+
+	/// <summary>
+	/// Exposes the canonical semantic key and stable external encoding for an already
+	/// registered specialization. This is the export boundary used by packages and tooling.
+	/// </summary>
+	public bool TryGetSpecializationExternalKey(FunctionSymbol symbol, out string key)
+	{
+		foreach (var (candidate, registered) in _functionSpecializations)
+		{
+			if (!ReferenceEquals(registered, symbol))
+				continue;
+
+			return candidate.TryGetExternalKey(out key);
+		}
+
+		key = string.Empty;
+		return false;
+	}
+
+	/// <summary>
+	/// Captures stable external identities for evidence-specialized instances for package
+	/// export. Unstable local declarations are omitted rather than serialized with ordinals.
+	/// </summary>
+	public IReadOnlyList<(string SymbolKey, string ExternalKey)> GetSpecializationEvidenceKeys()
+	{
+		var result = new List<(string SymbolKey, string ExternalKey)>();
+		var seen = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var (key, symbol) in _functionSpecializations)
+		{
+			if (!key.IsEvidenceKey || !key.TryGetExternalKey(out var external))
+				continue;
+
+			var identity = symbol.Name + "\0" + external;
+			if (seen.Add(identity))
+			{
+				result.Add((symbol.Name, external));
+			}
+		}
+
+		result.Sort((left, right) =>
+		{
+			var symbolOrder = StringComparer.Ordinal.Compare(left.SymbolKey, right.SymbolKey);
+			return symbolOrder != 0 ? symbolOrder : StringComparer.Ordinal.Compare(left.ExternalKey, right.ExternalKey);
+		});
+
+		return result;
 	}
 
 	/// <summary>
@@ -269,8 +366,17 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal void RegisterGeneratedFunction(FunctionDeclarationSyntax declaration, FunctionSymbol symbol)
 	{
+		if (_generatedFunctionSymbols.TryGetValue(declaration, out var existing))
+		{
+			if (ReferenceEquals(existing, symbol))
+				return;
+
+			throw new InvalidOperationException($"Generated declaration '{declaration.Name}' is already bound to a different symbol.");
+		}
+
 		_generatedFunctionSymbols.Add(declaration, symbol);
-		MonomorphizedFunctionDecls.Add(declaration);
+		if (!MonomorphizedFunctionDecls.Contains(declaration))
+			MonomorphizedFunctionDecls.Add(declaration);
 	}
 
 	/// <summary>
@@ -297,13 +403,22 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal void RegisterGeneratedExtension(SyntaxNode declaration, FunctionSymbol symbol, TypeSymbol ownerType)
 	{
+		if (_generatedFunctionSymbols.TryGetValue(declaration, out var existing))
+		{
+			if (ReferenceEquals(existing, symbol))
+				return;
+
+			throw new InvalidOperationException($"Generated extension '{symbol.Name}' is already bound to a different symbol.");
+		}
+
 		_generatedFunctionSymbols.Add(declaration, symbol);
-		MonomorphizedExtensionDecls.Add(declaration);
+		if (!MonomorphizedExtensionDecls.Contains(declaration))
+			MonomorphizedExtensionDecls.Add(declaration);
 		MonomorphizedExtensionNames[declaration] = symbol.Name;
 		MonomorphizedExtensionExtendedTypes[symbol.Name] = ownerType.Name;
 		_generatedExtensionOwners.Add(declaration, ownerType);
 		_deferredExtensionDemands.Add(declaration, new DeferredDemand(_genericDemandDepth, _genericDemandRoot));
-		SetMonomorphizationState(symbol, MonomorphizationState.Pending);
+		SetMonomorphizationState(symbol, MonomorphizationState.SignatureReady);
 	}
 
 	/// <summary>
@@ -353,6 +468,14 @@ public sealed partial class BindingContext
 	/// </summary>
 	public MonomorphizationState GetMonomorphizationState(FunctionSymbol symbol)
 	{
+		return MonomorphizationStateProjection.ToCompatibility(GetSpecializationLifecycle(symbol));
+	}
+
+	/// <summary>
+	/// Returns the detailed per-fact lifecycle state for the bound specialization symbol.
+	/// </summary>
+	internal MonomorphizationState GetSpecializationLifecycle(FunctionSymbol symbol)
+	{
 		var key = new SpecializationStateKey(_specializationQueryScope, symbol);
 		var input = SpecializationStateInput(key);
 		if (!_monomorphizationStates.ContainsKey(symbol))
@@ -362,8 +485,8 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Updates the body state of the exact specialization, not any other callable with
-	/// the same emitted name.
+	/// Updates the detailed lifecycle state of the exact specialization, not any other callable
+	/// with the same emitted name. Compatibility probes project the published value.
 	/// </summary>
 	internal void SetMonomorphizationState(FunctionSymbol symbol, MonomorphizationState state)
 	{
@@ -406,7 +529,7 @@ public sealed partial class BindingContext
 		}
 
 		var failed = new Queue<FunctionSymbol>(_monomorphizationStates
-			.Where(entry => entry.Value == MonomorphizationState.Rejected)
+			.Where(entry => MonomorphizationStateProjection.IsFailed(entry.Value))
 			.Select(entry => entry.Key));
 		while (failed.TryDequeue(out var target))
 		{
@@ -415,12 +538,34 @@ public sealed partial class BindingContext
 
 			foreach (var caller in dependents)
 			{
-				if (GetMonomorphizationState(caller) != MonomorphizationState.Ready)
+				var callerState = _monomorphizationStates.GetValueOrDefault(caller, MonomorphizationState.Absent);
+				if (!IsDependentCallerState(callerState))
 					continue;
 
-				SetMonomorphizationState(caller, MonomorphizationState.Rejected);
+				SetMonomorphizationState(caller, MonomorphizationState.Failed);
 				failed.Enqueue(caller);
 			}
+		}
+	}
+
+	private static bool IsDependentCallerState(MonomorphizationState state)
+	{
+		return state is MonomorphizationState.Ready or MonomorphizationState.Verified
+			or MonomorphizationState.BodyBound or MonomorphizationState.Pending
+			or MonomorphizationState.BodyComputing or MonomorphizationState.SignatureReady
+			or MonomorphizationState.SignatureComputing or MonomorphizationState.DefinitionRegistered;
+	}
+
+	/// <summary>
+	/// Promotes validated generated bodies to the verified publication state after dependency
+	/// closure and before HIR/emission publication.
+	/// </summary>
+	internal void PromoteValidatedSpecializations()
+	{
+		foreach (var (symbol, state) in _monomorphizationStates.ToArray())
+		{
+			if (state == MonomorphizationState.BodyBound)
+				SetMonomorphizationState(symbol, MonomorphizationState.Verified);
 		}
 	}
 
@@ -478,7 +623,8 @@ public sealed partial class BindingContext
 			return _monomorphizationStates
 				.GroupBy(entry => entry.Key.Name, StringComparer.Ordinal)
 				.Where(group => group.Count() == 1)
-				.ToDictionary(group => group.Key, group => group.Single().Value, StringComparer.Ordinal);
+				.ToDictionary(group => group.Key,
+					group => MonomorphizationStateProjection.ToCompatibility(group.Single().Value), StringComparer.Ordinal);
 		}
 	}
 

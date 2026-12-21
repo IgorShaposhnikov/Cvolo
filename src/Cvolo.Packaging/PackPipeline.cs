@@ -159,7 +159,8 @@ public sealed class PackPipeline
 					primary.ProjectUnits,
 					primary.DefaultabilityCertificates,
 					targetLayouts,
-					primary.CallableDefaults)
+					primary.CallableDefaults,
+					primary.SpecializationEvidence)
 				.Serialize();
 
 			var sector1 = new byte[4 + manifestBytes.Length + layoutMetadata.Length];

@@ -58,6 +58,27 @@ public sealed class GenericExtensionIdentityTests : CompilerTestBase
 		Assert.Single(context.MonomorphizedFunctions.Keys.Where(name => name.StartsWith("Box.Read<int>", StringComparison.Ordinal)));
 	}
 
+	/// <summary>
+	/// Overloaded generic extension siblings receive deterministic linkage discrimination
+	/// and stable external identity across independent analyses.
+	/// </summary>
+	[Fact]
+	public void ExtensionOverloadSiblingIdentityIsDeterministic()
+	{
+		const string file = "Generics/Templates/GenericMemberCandidateRanking.cvl";
+		var (_, first) = AnalyzeProject(file);
+		var (_, second) = AnalyzeProject(file);
+		Assert.False(first.Diagnostics.HasErrors, string.Join(Environment.NewLine, first.Diagnostics.Diagnostics));
+		Assert.False(second.Diagnostics.HasErrors, string.Join(Environment.NewLine, second.Diagnostics.Diagnostics));
+		var firstName = Assert.Single(first.MonomorphizedFunctions.Keys, name => name.StartsWith("Box.Read<int>", StringComparison.Ordinal));
+		var secondName = Assert.Single(second.MonomorphizedFunctions.Keys, name => name.StartsWith("Box.Read<int>", StringComparison.Ordinal));
+		Assert.Equal(firstName, secondName);
+		Assert.Contains("$overload$", firstName);
+		Assert.True(first.TryGetSpecializationExternalKey(first.MonomorphizedFunctions[firstName], out var firstKey));
+		Assert.True(second.TryGetSpecializationExternalKey(second.MonomorphizedFunctions[secondName], out var secondKey));
+		Assert.Equal(firstKey, secondKey);
+	}
+
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]

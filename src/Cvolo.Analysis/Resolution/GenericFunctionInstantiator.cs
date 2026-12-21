@@ -212,9 +212,10 @@ internal sealed class GenericFunctionInstantiator(
 		if (!TryBindParameterEvidence(templateDecl, instSymbol, candidate.BoundSubstitution, candidate.Constraints, templateUnit))
 			return null;
 
+		context.SetMonomorphizationState(instSymbol, MonomorphizationState.DefinitionRegistered);
 		context.RegisterFunctionSpecialization(key, instSymbol);
-		// Provisional registration. Promoted to Ready/Rejected after body validation.
-		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
+		// The signature is complete and committed, but no body fact is claimed yet.
+		context.SetMonomorphizationState(instSymbol, MonomorphizationState.SignatureReady);
 
 		var instBody = new GenericSyntaxCloner().RewriteBlock(templateDecl.Body);
 		var instDecl = new FunctionDeclarationSyntax(templateDecl.Span, returnType.Name, instName, [], instParameters, instBody, modifier: templateDecl.Modifier, visibility: templateDecl.Visibility, bindingKind: templateDecl.BindingKind);
@@ -235,13 +236,15 @@ internal sealed class GenericFunctionInstantiator(
 			// expanding identity chain stops with a diagnostic instead of a stack overflow.
 			if (!context.TryEnterGenericBodyInstantiation(instName, templateDecl.Span))
 			{
-				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Rejected);
+				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Failed);
 				return instSymbol;
 			}
 
 			try
 			{
 				using var substitutionScope = context.EnterGenericSubstitution(candidate.BoundSubstitution);
+				context.SetMonomorphizationState(instSymbol, MonomorphizationState.BodyComputing);
+				context.SpecializationBodyValidationObserver?.Invoke(instSymbol);
 				var localScope = new SymbolTable(context.Globals);
 				foreach (var p in parameters)
 				{
@@ -256,11 +259,11 @@ internal sealed class GenericFunctionInstantiator(
 
 				validateBlock(instBody, localScope, instDecl);
 				// Complete the transaction. A body whose substituted default sites (or
-				// any other rule) produced new errors is rejected; otherwise the specialization is Ready
-				// and may be emitted.
+				// any other rule) produced new errors is rejected; otherwise the body is bound
+				// and dependency closure later promotes it to Verified.
 				var state = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
-					? MonomorphizationState.Rejected
-					: MonomorphizationState.Ready;
+					? MonomorphizationState.Failed
+					: MonomorphizationState.BodyBound;
 				context.SetMonomorphizationState(instSymbol, state);
 			}
 			finally
@@ -270,13 +273,22 @@ internal sealed class GenericFunctionInstantiator(
 		}
 		catch (OperationCanceledException)
 		{
-			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Invalidated);
+			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Cancelled);
+			context.DiscardFunctionSpecialization(key, instName, instSymbol);
+			throw;
+		}
+		catch (Exception exception) when (exception is not InvalidOperationException)
+		{
+			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Failed);
+			context.DiscardFunctionSpecialization(key, instName, instSymbol);
 			throw;
 		}
 		finally
 		{
-			if (context.GetMonomorphizationState(instSymbol) == MonomorphizationState.Pending)
-				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Rejected);
+			var lifecycle = context.GetSpecializationLifecycle(instSymbol);
+			if (lifecycle is MonomorphizationState.DefinitionRegistered or MonomorphizationState.SignatureComputing
+				or MonomorphizationState.SignatureReady or MonomorphizationState.BodyComputing)
+				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Failed);
 		}
 
 		return instSymbol;
@@ -527,7 +539,8 @@ internal sealed class GenericFunctionInstantiator(
 
 		// Canonical closed-contract identities bind each interface owner to its single
 		// concrete representation; no written annotation spelling is used as a key.
-		var ownerBindings = new Dictionary<TypeIdentity, TypeSymbol>();
+		var ownerBindings = new List<(TypeIdentity Owner, TypeSymbol Concrete)>();
+		var ownerValues = new Dictionary<TypeIdentity, TypeSymbol>();
 		for (var i = 0; i < templateDecl.Parameters.Count; i++)
 		{
 			var param = templateDecl.Parameters[i];
@@ -570,14 +583,18 @@ internal sealed class GenericFunctionInstantiator(
 			// aliased references agree; rewriting still uses the written spelling because generic
 			// annotation keys are substituted by exact text match.
 			var canonicalKey = iface.Identity;
-			if (ownerBindings.TryGetValue(canonicalKey, out var existing) && !existing.Equals(concrete))
+			if (ownerValues.TryGetValue(canonicalKey, out var existing) && !existing.Equals(concrete))
 			{
 				context.Diagnostics.Report(currentFileContext, call.Span,
 					$"Interface parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed", DiagnosticIds.InterfaceParameterRequiresASingleConcreteTypeButBothAndWereP);
 				return null;
 			}
 
-			ownerBindings[canonicalKey] = concrete;
+			if (!ownerValues.ContainsKey(canonicalKey))
+			{
+				ownerValues.Add(canonicalKey, concrete);
+				ownerBindings.Add((canonicalKey, concrete));
+			}
 		}
 
 		if (ownerBindings.Count == 0)
@@ -600,7 +617,8 @@ internal sealed class GenericFunctionInstantiator(
 		SymbolTable scope)
 	{
 		var callSpan = call.Span;
-		var ownerBindings = new Dictionary<TypeIdentity, TypeSymbol>();
+		var ownerBindings = new List<(TypeIdentity Owner, TypeSymbol Concrete)>();
+		var ownerValues = new Dictionary<TypeIdentity, TypeSymbol>();
 		var scalarSubstitution = context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, scalarTypeArguments);
 		var definingUnit = context.RequireFunctionTemplateUnit(templateDecl);
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -634,14 +652,18 @@ internal sealed class GenericFunctionInstantiator(
 			}
 
 			var canonicalKey = iface.Identity;
-			if (ownerBindings.TryGetValue(canonicalKey, out var existing) && !existing.Equals(concrete))
+			if (ownerValues.TryGetValue(canonicalKey, out var existing) && !existing.Equals(concrete))
 			{
 				context.Diagnostics.Report(currentFileContext, callSpan,
 					$"Interface parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed", DiagnosticIds.InterfaceParameterRequiresASingleConcreteTypeButBothAndWereP);
 				return null;
 			}
 
-			ownerBindings[canonicalKey] = concrete;
+			if (!ownerValues.ContainsKey(canonicalKey))
+			{
+				ownerValues.Add(canonicalKey, concrete);
+				ownerBindings.Add((canonicalKey, concrete));
+			}
 		}
 
 		// Resolve obligations before publishing the selected signature or demanding a body.
@@ -669,18 +691,17 @@ internal sealed class GenericFunctionInstantiator(
 	/// Registers, substitutes, and validates the shared monomorphized body used by interface and protocol dispatch.
 	/// </summary>
 	private FunctionSymbol? InstantiateDispatchFunction(FunctionDeclarationSyntax templateDecl, string templateMangledName,
-		IReadOnlyDictionary<TypeIdentity, TypeSymbol> ownerBindings, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null,
+		IReadOnlyList<(TypeIdentity Owner, TypeSymbol Concrete)> ownerBindings, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null,
 		IReadOnlyList<ConstraintEvidence>? evidence = null, IReadOnlyDictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>? parameterWitnesses = null,
 		IReadOnlyDictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>? parameterProofs = null,
 		IReadOnlyList<BindingContext.GenericConstraintEvaluation>? scalarConstraints = null)
 	{
-		// Key the specialization by ordered scalar parameters followed by structured owner
-		// identities so equal annotation spellings and different binding paths share one key.
+		// Key the specialization by ordered scalar parameters followed by owner bindings
+		// in declared parameter appearance order. Canonical owner identities distinguish
+		// same-spelled annotations while retaining explicit/inferred/alias convergence.
 		IReadOnlyList<TypeSymbol> scalarArguments = scalarTypeArguments ?? [];
 		var orderedIdentityArguments = scalarArguments
-			.Concat(ownerBindings
-				.OrderBy(entry => entry.Key.ToDebugString(), StringComparer.Ordinal)
-				.Select(entry => entry.Value))
+			.Concat(ownerBindings.Select(entry => entry.Concrete))
 			.ToArray();
 		var key = context.GetFunctionSpecializationKey(templateDecl, orderedIdentityArguments, evidence);
 		var baseName = context.NormalizeGenericName(MonomorphizationIdentity.For(templateMangledName, orderedIdentityArguments.Select(t => t.Name)).CanonicalKey);
@@ -729,9 +750,10 @@ internal sealed class GenericFunctionInstantiator(
 		if (scalarConstraints is not null && !TryBindParameterEvidence(templateDecl, instSymbol, boundSubstitution, scalarConstraints, templateUnit))
 			return null;
 
+		context.SetMonomorphizationState(instSymbol, MonomorphizationState.DefinitionRegistered);
 		context.RegisterFunctionSpecialization(key, instSymbol);
-		// Provisional registration. Promoted to Ready/Rejected after body validation.
-		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
+		// Signature publication is separate from body validation and verification.
+		context.SetMonomorphizationState(instSymbol, MonomorphizationState.SignatureReady);
 
 		var instBody = new GenericSyntaxCloner().RewriteBlock(templateDecl.Body);
 		var instDecl = new FunctionDeclarationSyntax(templateDecl.Span, returnType.Name, instName, [], instParameters, instBody, modifier: templateDecl.Modifier, visibility: templateDecl.Visibility, bindingKind: templateDecl.BindingKind);
@@ -749,13 +771,15 @@ internal sealed class GenericFunctionInstantiator(
 			// balanced budget frame.
 			if (!context.TryEnterGenericBodyInstantiation(instName, templateDecl.Span))
 			{
-				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Rejected);
+				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Failed);
 				return instSymbol;
 			}
 
 			try
 			{
 				using var substitutionScope = context.EnterGenericSubstitution(boundSubstitution);
+				context.SetMonomorphizationState(instSymbol, MonomorphizationState.BodyComputing);
+				context.SpecializationBodyValidationObserver?.Invoke(instSymbol);
 				var localScope = new SymbolTable(context.Globals);
 				foreach (var p in parameters)
 				{
@@ -771,8 +795,8 @@ internal sealed class GenericFunctionInstantiator(
 				validateBlock(instBody, localScope, instDecl);
 				// Complete the transaction for the dispatch specialization.
 				var state = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
-					? MonomorphizationState.Rejected
-					: MonomorphizationState.Ready;
+					? MonomorphizationState.Failed
+					: MonomorphizationState.BodyBound;
 				context.SetMonomorphizationState(instSymbol, state);
 			}
 			finally
@@ -782,13 +806,22 @@ internal sealed class GenericFunctionInstantiator(
 		}
 		catch (OperationCanceledException)
 		{
-			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Invalidated);
+			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Cancelled);
+			context.DiscardFunctionSpecialization(key, instName, instSymbol);
+			throw;
+		}
+		catch (Exception)
+		{
+			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Failed);
+			context.DiscardFunctionSpecialization(key, instName, instSymbol);
 			throw;
 		}
 		finally
 		{
-			if (context.GetMonomorphizationState(instSymbol) == MonomorphizationState.Pending)
-				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Rejected);
+			var lifecycle = context.GetSpecializationLifecycle(instSymbol);
+			if (lifecycle is MonomorphizationState.DefinitionRegistered or MonomorphizationState.SignatureComputing
+				or MonomorphizationState.SignatureReady or MonomorphizationState.BodyComputing)
+				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Failed);
 		}
 
 		return instSymbol;
@@ -837,7 +870,8 @@ internal sealed class GenericFunctionInstantiator(
 		// before the body is validated (so inherited-member calls resolve).
 		var selectedEvidence = new List<(string Parameter, TypeSymbol Subject, ProtocolConformanceEvidence Proof)>();
 		var definingUnit = context.RequireFunctionTemplateUnit(templateDecl);
-		var ownerBindings = new Dictionary<TypeIdentity, TypeSymbol>();
+		var ownerBindings = new List<(TypeIdentity Owner, TypeSymbol Concrete)>();
+		var ownerValues = new Dictionary<TypeIdentity, TypeSymbol>();
 
 		// Each protocol-typed parameter binds its canonical protocol owner to the selected concrete type.
 		for (var i = 0; i < templateDecl.Parameters.Count; i++)
@@ -894,14 +928,19 @@ internal sealed class GenericFunctionInstantiator(
 				return null;
 			}
 
-			if (ownerBindings.TryGetValue(proto.Identity, out var existing) && !existing.Equals(concrete))
+			if (ownerValues.TryGetValue(proto.Identity, out var existing) && !existing.Equals(concrete))
 			{
 				context.Diagnostics.Report(currentFileContext, call.Span,
 					$"Protocol parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed", DiagnosticIds.ProtocolParameterRequiresASingleConcreteTypeButBothAndWerePa);
 				return null;
 			}
 
-			ownerBindings[proto.Identity] = concrete;
+			if (!ownerValues.ContainsKey(proto.Identity))
+			{
+				ownerValues.Add(proto.Identity, concrete);
+				ownerBindings.Add((proto.Identity, concrete));
+			}
+
 			selectedEvidence.Add((param.Name, concrete, proof));
 		}
 

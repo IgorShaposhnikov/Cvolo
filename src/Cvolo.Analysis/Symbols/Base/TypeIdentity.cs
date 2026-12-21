@@ -19,10 +19,12 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		Array = 6,
 		Slice = 7,
 		Primitive = 8,
-		Evidence = 9
+		Evidence = 9,
+		Token = 10
 	}
 
 	private readonly object? _detachedDeclaration;
+	private readonly string? _stableToken;
 
 	/// <summary>
 	/// Null for shared primitives and detached descriptors created outside a binder. Production
@@ -63,6 +65,11 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	internal TypeIdentity? ConstructedDefinition => _kind == Kind.Constructed ? _components[0] : null;
 
 	internal bool IsNominalDeclaration => _kind == Kind.Declaration;
+
+	/// <summary>
+	/// True when this key carries selected witness evidence around an instance identity.
+	/// </summary>
+	internal bool IsEvidenceKey => _kind == Kind.Evidence;
 
 	/// <summary>
 	/// Checks the argument of a closed single-parameter nominal application.
@@ -106,11 +113,12 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		return _kind == Kind.Reference && _value == (isMutable ? 1 : 0) && _components[0].Equals(referent);
 	}
 
-	private TypeIdentity(Kind kind, long value, IEnumerable<TypeIdentity> components, PackageDeclarationKey? declarationKey = null, TypeUniverse? universe = null)
+	private TypeIdentity(Kind kind, long value, IEnumerable<TypeIdentity> components, PackageDeclarationKey? declarationKey = null, TypeUniverse? universe = null, string? stableToken = null)
 	{
 		_kind = kind;
 		_value = value;
 		DeclarationKey = declarationKey;
+		_stableToken = stableToken;
 		_components = components.ToArray();
 		Universe = universe ?? ResolveUniverse(_components);
 
@@ -128,6 +136,7 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		hash.Add(value);
 		hash.Add(Universe);
 		hash.Add(_detachedDeclaration);
+		hash.Add(_stableToken, StringComparer.Ordinal);
 		foreach (var component in _components)
 		{
 			hash.Add(component);
@@ -144,9 +153,21 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		return new TypeIdentity(Kind.Declaration, 0, []);
 	}
 
-	internal static TypeIdentity ForDeclaration(TypeUniverse universe, long ordinal, PackageDeclarationKey? declarationKey)
+	internal static TypeIdentity ForDeclaration(TypeUniverse universe, long ordinal, PackageDeclarationKey? declarationKey, string? stableToken = null)
 	{
-		return new TypeIdentity(Kind.Declaration, ordinal, [], declarationKey, universe);
+		return new TypeIdentity(Kind.Declaration, ordinal, [], declarationKey, universe, stableToken);
+	}
+
+	/// <summary>
+	/// Interns a stable textual evidence component without exposing a snapshot-local ordinal.
+	/// Token equality is textual, so keys built from them survive package and tooling roundtrips.
+	/// </summary>
+	internal static TypeIdentity ForStableToken(string token)
+	{
+		if (string.IsNullOrEmpty(token))
+			throw new ArgumentException("A stable token cannot be empty.", nameof(token));
+
+		return new TypeIdentity(Kind.Token, 0, [], stableToken: token);
 	}
 
 	/// <summary>
@@ -271,6 +292,9 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 			case Kind.Slice:
 				builder.Append("slice(").Append(_components[0].ToDebugString()).Append(')');
 				break;
+			case Kind.Token:
+				builder.Append("token(").Append(_stableToken).Append(')');
+				break;
 			case Kind.Evidence:
 				builder.Append("evidence(");
 				for (var index = 0; index < _components.Length; index++)
@@ -303,19 +327,32 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 
 	private bool AppendExternalKey(StringBuilder builder)
 	{
-		if (_kind == Kind.Evidence)
-			return false;
-
 		AppendNumber(builder, (int)_kind);
-		if (_kind == Kind.Declaration)
+		if (_kind == Kind.Token)
 		{
-			if (DeclarationKey is not { } declaration)
+			if (_stableToken is not { Length: > 0 } token)
 				return false;
 
-			AppendString(builder, declaration.Module.PackageId);
-			AppendString(builder, declaration.Module.Version);
-			AppendNumber(builder, (int)declaration.Kind);
-			AppendString(builder, declaration.QualifiedName);
+			AppendString(builder, token);
+			return true;
+		}
+
+		if (_kind == Kind.Declaration)
+		{
+			if (DeclarationKey is { } declaration)
+			{
+				AppendString(builder, declaration.Module.PackageId);
+				AppendString(builder, declaration.Module.Version);
+				AppendNumber(builder, (int)declaration.Kind);
+				AppendString(builder, declaration.QualifiedName);
+				return true;
+			}
+
+			if (_stableToken is not { Length: > 0 } stable)
+				return false;
+
+			AppendString(builder, "@stable");
+			AppendString(builder, stable);
 			return true;
 		}
 
@@ -349,7 +386,156 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		return other is not null && _kind == other._kind && _value == other._value
 			&& ReferenceEquals(Universe, other.Universe)
 			&& ReferenceEquals(_detachedDeclaration, other._detachedDeclaration)
+			&& string.Equals(_stableToken, other._stableToken, StringComparison.Ordinal)
 			&& _components.SequenceEqual(other._components);
+	}
+
+	/// <summary>
+	/// Validates an external key produced by <see cref="TryGetExternalKey"/> without allocating
+	/// a binder universe. Metadata readers use this to reject malformed or hand-written keys.
+	/// </summary>
+	public static bool TryValidateExternalKey(string? key, out string? error)
+	{
+		error = null;
+		if (string.IsNullOrEmpty(key))
+		{
+			error = "The external type key is empty.";
+			return false;
+		}
+
+		const string prefix = "type-key-v1:";
+		if (!key.StartsWith(prefix, StringComparison.Ordinal))
+		{
+			error = "The external type key has an unsupported version prefix.";
+			return false;
+		}
+
+		var position = prefix.Length;
+		if (!ReadKind(key, ref position, out var kind, out error) || !ReadNodeBody(key, ref position, kind, out error))
+			return false;
+
+		if (position != key.Length)
+		{
+			error = "The external type key has trailing data.";
+			return false;
+		}
+
+		return true;
+	}
+
+	private static bool ReadNodeBody(string text, ref int position, int kind, out string? error)
+	{
+		error = null;
+		if (kind is < 1 or > 10)
+		{
+			error = "The external type key has an unknown kind.";
+			return false;
+		}
+
+		if (kind == 10)
+		{
+			return ReadNonEmptyString(text, ref position, out error);
+		}
+
+		if (kind == 1)
+		{
+			if (!ReadString(text, ref position, out var first, out error))
+				return false;
+
+			if (string.Equals(first, "@stable", StringComparison.Ordinal))
+				return ReadNonEmptyString(text, ref position, out error);
+
+			if (first.Length == 0)
+			{
+				error = "The declaration package identifier is empty.";
+				return false;
+			}
+
+			if (!ReadString(text, ref position, out _, out error) || !ReadNumber(text, ref position, out _, out error))
+				return false;
+
+			return ReadNonEmptyString(text, ref position, out error);
+		}
+
+		if (!ReadNumber(text, ref position, out _, out error) || !ReadNumber(text, ref position, out var count, out error)
+			|| count < 0 || count > 100000)
+			return false;
+
+		for (var index = 0; index < count; index++)
+		{
+			if (!ReadKind(text, ref position, out var childKind, out error) || !ReadNodeBody(text, ref position, childKind, out error))
+				return false;
+		}
+
+		return true;
+	}
+
+	private static bool ReadKind(string text, ref int position, out int kind, out string? error)
+	{
+		if (!ReadNumber(text, ref position, out var value, out error))
+		{
+			kind = 0;
+			return false;
+		}
+
+		kind = (int)value;
+		return true;
+	}
+
+	private static bool ReadNumber(string text, ref int position, out long value, out string? error)
+	{
+		error = null;
+		var separator = text.IndexOf(':', position);
+		if (separator <= position)
+		{
+			value = 0;
+			error = "The external type key has a malformed number.";
+			return false;
+		}
+
+		var slice = text[position..separator];
+		if (!long.TryParse(slice, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value))
+		{
+			error = "The external type key has a malformed number.";
+			return false;
+		}
+
+		position = separator + 1;
+		return true;
+	}
+
+	private static bool ReadString(string text, ref int position, out string value, out string? error)
+	{
+		if (!ReadNumber(text, ref position, out var length, out error) || length < 0 || length > int.MaxValue)
+		{
+			value = string.Empty;
+			return false;
+		}
+
+		if (length > text.Length - position)
+		{
+			value = string.Empty;
+			error = "The external type key has a truncated string.";
+			return false;
+		}
+
+		value = text.Substring(position, (int)length);
+		position += (int)length;
+		return true;
+	}
+
+	private static bool ReadNonEmptyString(string text, ref int position, out string? error)
+	{
+		if (!ReadString(text, ref position, out var value, out error))
+			return false;
+
+		if (value.Length == 0)
+		{
+			error = "The external type key has an empty required identifier.";
+			return false;
+		}
+
+		return true;
 	}
 
 	public override bool Equals(object? obj)

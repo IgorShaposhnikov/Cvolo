@@ -303,6 +303,8 @@ public sealed class ValidationPass(BindingContext context)
 				try
 				{
 					using var substitutionScope = context.EnterGeneratedGenericSubstitution(declaration);
+					context.SetMonomorphizationState(symbol, MonomorphizationState.BodyComputing);
+					context.SpecializationBodyValidationObserver?.Invoke(symbol);
 					var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 					if (declaration is FunctionDeclarationSyntax method)
 					{
@@ -317,8 +319,8 @@ public sealed class ValidationPass(BindingContext context)
 					}
 
 					var state = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore
-						? MonomorphizationState.Rejected
-						: MonomorphizationState.Ready;
+						? MonomorphizationState.Failed
+						: MonomorphizationState.BodyBound;
 					context.SetMonomorphizationState(symbol, state);
 				}
 				finally
@@ -328,15 +330,25 @@ public sealed class ValidationPass(BindingContext context)
 			}
 			catch (OperationCanceledException)
 			{
-				context.SetMonomorphizationState(symbol, MonomorphizationState.Invalidated);
+				context.SetMonomorphizationState(symbol, MonomorphizationState.Cancelled);
+				throw;
+			}
+			catch (Exception exception) when (exception is not OperationCanceledException)
+			{
+				context.SetMonomorphizationState(symbol, MonomorphizationState.Failed);
 				throw;
 			}
 			finally
 			{
+				var lifecycle = context.GetSpecializationLifecycle(symbol);
+				if (lifecycle is MonomorphizationState.DefinitionRegistered or MonomorphizationState.SignatureComputing
+					or MonomorphizationState.SignatureReady or MonomorphizationState.BodyComputing)
+					context.SetMonomorphizationState(symbol, MonomorphizationState.Failed);
 			}
 		}
 
 		context.RejectSpecializationsWithFailedDependencies();
+		context.PromoteValidatedSpecializations();
 		context.PublishReadyGeneratedHir();
 		context.PublishValidatedConstructorHir();
 		_validation.NoAlias.Complete(context);

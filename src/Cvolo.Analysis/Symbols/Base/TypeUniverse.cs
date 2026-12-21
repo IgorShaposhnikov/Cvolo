@@ -14,9 +14,9 @@ internal sealed class TypeUniverse
 	/// Allocates a declaration shell identity without depending on its fields or signature.
 	/// The binder publishes the identity before computing dependent facts.
 	/// </summary>
-	public TypeIdentity AllocateDeclaration(PackageDeclarationKey? declarationKey = null)
+	public TypeIdentity AllocateDeclaration(PackageDeclarationKey? declarationKey = null, string? stableToken = null)
 	{
-		return TypeIdentity.ForDeclaration(this, checked(++_nextDeclaration), declarationKey);
+		return TypeIdentity.ForDeclaration(this, checked(++_nextDeclaration), declarationKey, stableToken);
 	}
 
 	/// <summary>

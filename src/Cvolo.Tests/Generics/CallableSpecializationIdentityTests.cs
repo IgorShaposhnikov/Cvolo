@@ -61,6 +61,60 @@ public sealed class CallableSpecializationIdentityTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Evidence-specialized keys use stable external encodings, so independent snapshots
+	/// and repeated query order reproduce the same key without exposing transient ids.
+	/// </summary>
+	[Fact]
+	public void StableSpecializationArtifactKey()
+	{
+		var (_, first) = AnalyzeProject(Folder);
+		var (_, second) = AnalyzeProject(Folder);
+		var firstSymbol = first.MonomorphizedFunctions["Alpha.Read<int>"];
+		var secondSymbol = second.MonomorphizedFunctions["Alpha.Read<int>"];
+		Assert.True(first.TryGetSpecializationExternalKey(firstSymbol, out var firstKey));
+		Assert.True(second.TryGetSpecializationExternalKey(secondSymbol, out var secondKey));
+		Assert.Equal(firstKey, secondKey);
+		Assert.StartsWith("type-key-v1:", firstKey);
+		Assert.DoesNotContain("#", firstKey);
+		Assert.True(Cvolo.Analysis.Symbols.Base.TypeIdentity.TryValidateExternalKey(firstKey, out var error), error);
+
+		var (_, protocol) = AnalyzeProject("Protocols/SelectedWitnessIdentity");
+		var evidenceSymbols = protocol.MonomorphizedFunctions.Values
+			.Where(symbol => symbol.Name.Contains("$evidence$", StringComparison.Ordinal))
+			.ToArray();
+		Assert.NotEmpty(evidenceSymbols);
+		foreach (var symbol in evidenceSymbols)
+		{
+			Assert.True(protocol.TryGetSpecializationExternalKey(symbol, out var key), symbol.Name);
+			Assert.StartsWith("type-key-v1:", key);
+			Assert.True(Cvolo.Analysis.Symbols.Base.TypeIdentity.TryValidateExternalKey(key, out var validation), validation);
+		}
+
+		Assert.False(Cvolo.Analysis.Symbols.Base.TypeIdentity.TryValidateExternalKey("type-key-v1:99:0:", out _));
+		Assert.False(Cvolo.Analysis.Symbols.Base.TypeIdentity.TryValidateExternalKey("type-key-v1:1:2:@s:", out _));
+	}
+
+	/// <summary>
+	/// Same type arguments with legally different selected protocol witnesses keep distinct
+	/// bodies and externally distinct specialization keys.
+	/// </summary>
+	[Fact]
+	public void EvidenceSpecializationsKeepDistinctExternalKeys()
+	{
+		var (_, context) = AnalyzeProject("Protocols/SelectedWitnessIdentity");
+		var useInstances = context.MonomorphizedFunctions.Values
+			.Where(symbol => symbol.Name.StartsWith("Use<", StringComparison.Ordinal) && symbol.Name.Contains("$evidence$", StringComparison.Ordinal))
+			.ToArray();
+		Assert.True(useInstances.Length >= 2, string.Join(", ", context.MonomorphizedFunctions.Keys));
+		var keys = useInstances.Select(symbol =>
+		{
+			Assert.True(context.TryGetSpecializationExternalKey(symbol, out var key));
+			return key;
+		}).ToArray();
+		Assert.Equal(keys.Length, keys.Distinct(StringComparer.Ordinal).Count());
+	}
+
+	/// <summary>
 	/// Template lookup observes both the absence of a definition and replacement
 	/// by a distinct declaration under the same spelling.
 	/// </summary>

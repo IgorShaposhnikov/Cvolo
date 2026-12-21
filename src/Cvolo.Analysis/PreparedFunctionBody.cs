@@ -205,6 +205,7 @@ public sealed partial class BindingContext
 				}
 			}
 
+			var emittedSpecializationSymbols = new HashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance);
 			foreach (var instDecl in MonomorphizedFunctionDecls)
 			{
 				// Pending, Rejected and Invalidated bodies must not be emitted. Explicit
@@ -212,6 +213,9 @@ public sealed partial class BindingContext
 				var symbol = GetGeneratedFunctionSymbol(instDecl);
 				var state = GetMonomorphizationState(symbol);
 				if (state is not (MonomorphizationState.Absent or MonomorphizationState.Ready))
+					continue;
+
+				if (!emittedSpecializationSymbols.Add(symbol))
 					continue;
 
 				var canonicalName = NormalizeGenericName(instDecl.Name);
@@ -232,6 +236,9 @@ public sealed partial class BindingContext
 			{
 				var symbol = GetGeneratedFunctionSymbol(decl);
 				if (GetMonomorphizationState(symbol) != MonomorphizationState.Ready)
+					continue;
+
+				if (!emittedSpecializationSymbols.Add(symbol))
 					continue;
 
 				var emitName = symbol.Name;

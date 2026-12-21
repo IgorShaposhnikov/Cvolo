@@ -13,12 +13,12 @@ namespace Cvolo.Analysis;
 
 public sealed partial class BindingContext
 {
-	private readonly Dictionary<FunctionSymbol, TypeIdentity> _selectedCallableIdentities = new(ReferenceEqualityComparer.Instance);
-	private readonly Dictionary<FunctionDeclarationSyntax, TypeIdentity> _selectedDeclarationIdentities = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<FunctionSymbol, TypeIdentity> _selectedCallableIdentities = [with(ReferenceEqualityComparer.Instance)];
+	private readonly Dictionary<FunctionDeclarationSyntax, TypeIdentity> _selectedDeclarationIdentities = [with(ReferenceEqualityComparer.Instance)];
 	private readonly List<InterfaceConformanceExtension> _interfaceConformanceExtensions = [];
-	private readonly Dictionary<FunctionDeclarationSyntax, (string Owner, CompilationUnitSyntax Unit)> _protocolDefaultOrigins = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<FunctionDeclarationSyntax, (string Owner, CompilationUnitSyntax Unit)> _protocolDefaultOrigins = [with(ReferenceEqualityComparer.Instance)];
 	private readonly Dictionary<(TypeIdentity Subject, FunctionDeclarationSyntax Declaration), FunctionSymbol> _protocolDefaultImplementations = [];
-	private readonly HashSet<FunctionSymbol> _materializedProtocolImplementations = new(ReferenceEqualityComparer.Instance);
+	private readonly HashSet<FunctionSymbol> _materializedProtocolImplementations = [with(ReferenceEqualityComparer.Instance)];
 
 	/// <summary>
 	/// Retains the exact selected callable, even when two symbols share a display signature.
@@ -28,11 +28,67 @@ public sealed partial class BindingContext
 	{
 		if (!_selectedCallableIdentities.TryGetValue(implementation, out var identity))
 		{
-			identity = _typeUniverse.AllocateDeclaration();
+			identity = _typeUniverse.AllocateDeclaration(stableToken: CreateStableCallableToken(implementation));
 			_selectedCallableIdentities.Add(implementation, identity);
 		}
 
 		return identity;
+	}
+
+	/// <summary>
+	/// Derives a deterministic producer-scoped token for a selected callable. Names alone are not
+	/// enough when overloads coexist, so the full declared signature participates.
+	/// </summary>
+	internal string CreateStableCallableToken(FunctionSymbol implementation)
+	{
+		var prefix = CreateStableProducerPrefix(implementation.DeclaringUnit, string.Empty);
+		var signature = string.Join(",", implementation.Parameters.Select(parameter => parameter.Type.Name));
+		return prefix + ":callable:" + implementation.CallableKind + ":" + implementation.Name
+			+ ":" + implementation.ReturnType.Name + "(" + signature + ")";
+	}
+
+	/// <summary>
+	/// Encodes either the resolved package producer or the source namespace as a stable prefix.
+	/// No file path, allocation ordinal or process hash enters the token.
+	/// </summary>
+	internal string CreateStableProducerPrefix(CompilationUnitSyntax? unit, string qualifiedName)
+	{
+		if (TryGetPackageProducer(unit, out var producer))
+			return "package:" + producer.PackageId + "@" + producer.Version;
+
+		var unitNamespace = unit?.NamespaceDeclaration?.Name ?? string.Empty;
+		var qualified = qualifiedName.Length > 0 ? qualifiedName : unitNamespace;
+
+		return "namespace:" + unitNamespace + ":" + qualified;
+	}
+
+	/// <summary>
+	/// Builds a stable declaration token for templates and declarations that lack a package key.
+	/// </summary>
+	internal string? CreateStableDeclarationToken(SyntaxNode declaration)
+	{
+		if (declaration is FunctionDeclarationSyntax function)
+		{
+			var unit = CurrentUnit ?? (_functionTemplateUnits.TryGetValue(function, out var templateUnit) ? templateUnit : null);
+			var prefix = TryGetPackageProducer(unit, out var producer)
+				? "package:" + producer.PackageId + "@" + producer.Version
+				: "namespace:" + (unit?.NamespaceDeclaration?.Name ?? string.Empty);
+			var parameters = string.Join(",", function.Parameters.Select(parameter => parameter.Type));
+
+			return prefix + ":function:" + function.Name + "`" + function.GenericParameters.Count
+				+ ":" + function.ReturnType + "(" + parameters + ")";
+		}
+
+		if (declaration is ProtocolMethodDeclarationSyntax protocolMethod)
+		{
+			var prefix = TryGetPackageProducer(CurrentUnit, out var producer)
+				? "package:" + producer.PackageId + "@" + producer.Version
+				: "namespace:" + (CurrentUnit?.NamespaceDeclaration?.Name ?? string.Empty);
+			var parameters = string.Join(",", protocolMethod.Parameters.Select(parameter => parameter.Type));
+			return prefix + ":protocol.member:" + protocolMethod.Name + ":" + protocolMethod.ReturnType + "(" + parameters + ")";
+		}
+
+		return null;
 	}
 
 	/// <summary>
@@ -43,7 +99,11 @@ public sealed partial class BindingContext
 	{
 		if (!_selectedDeclarationIdentities.TryGetValue(declaration, out var identity))
 		{
-			identity = _typeUniverse.AllocateDeclaration();
+			var token = CreateStableDeclarationToken(declaration)
+				?? "namespace:" + (RequireFunctionTemplateUnit(declaration).NamespaceDeclaration?.Name ?? string.Empty)
+					+ ":declaration:" + declaration.Name + ":" + declaration.ReturnType + "("
+					+ string.Join(",", declaration.Parameters.Select(parameter => parameter.Type)) + ")";
+			identity = _typeUniverse.AllocateDeclaration(stableToken: token);
 			_selectedDeclarationIdentities.Add(declaration, identity);
 		}
 
@@ -320,6 +380,7 @@ public sealed partial class BindingContext
 					}
 
 					AppendProducer(text, member.Symbol?.DeclaringUnit ?? member.OriginUnit);
+					AppendStableIdentity(text, member.ImplementationIdentity);
 				}
 			}
 		}
@@ -353,6 +414,7 @@ public sealed partial class BindingContext
 				AppendLinkageComponent(text, parameter.Type);
 
 			AppendProducer(text, origin.Unit);
+			AppendStableIdentity(text, GetGenericOwner(fallback));
 		}
 		else
 		{
@@ -366,6 +428,19 @@ public sealed partial class BindingContext
 			}
 
 			AppendProducer(text, implementation.DeclaringUnit);
+			AppendStableIdentity(text, GetSelectedCallableIdentity(implementation));
+		}
+	}
+
+	/// <summary>
+	/// Adds a stable external identity when the evidence participant has producer/declaration
+	/// tokens. This keeps different selected witnesses distinct even when names coincide.
+	/// </summary>
+	private static void AppendStableIdentity(StringBuilder text, TypeIdentity? identity)
+	{
+		if (identity is not null && identity.TryGetExternalKey(out var key))
+		{
+			AppendLinkageComponent(text, "key:" + key);
 		}
 	}
 

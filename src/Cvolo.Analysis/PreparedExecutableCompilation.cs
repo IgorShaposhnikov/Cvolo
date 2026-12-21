@@ -1,15 +1,15 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Analysis.Layout;
-using Cvolo.Analysis.Ownership;
-using Cvolo.Analysis.Passes.Validation;
-using Cvolo.Core.Diagnostics;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis;
 
@@ -338,6 +338,8 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public VerifiedModule GetVerifiedModule(bool checkedFfiBounds, CancellationToken cancellationToken = default)
 	{
+		Context.RejectSpecializationsWithFailedDependencies();
+		Context.PromoteValidatedSpecializations();
 		return VerifiedModule.Verify(this, checkedFfiBounds, cancellationToken);
 	}
 

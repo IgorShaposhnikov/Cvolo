@@ -22,6 +22,62 @@ namespace Cvolo.Tests.Tooling;
 public sealed class SemanticAcceptanceTests
 {
 	/// <summary>
+	/// Captured external units fail closed when specialization evidence has a stale schema
+	/// or a malformed external key, rather than silently admitting the package snapshot.
+	/// </summary>
+	[Fact]
+	public void CapturedSpecializationEvidenceFailsClosed()
+	{
+		var validKey = MakeEvidenceKey();
+		Assert.True(Cvolo.Analysis.Symbols.Base.TypeIdentity.TryValidateExternalKey(validKey, out var error), error);
+
+		var invalid = CreateCaptureWithEvidence(new Dictionary<string, string> { ["Demo.Use<int>"] = "type-key-v1:99:0:" }, 1);
+		var failed = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(invalid));
+		Assert.Contains("invalid specialization evidence", failed.Reason, StringComparison.Ordinal);
+
+		var stale = CreateCaptureWithEvidence(new Dictionary<string, string> { ["Demo.Use<int>"] = validKey }, 2);
+		var staleResult = Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(stale));
+		Assert.Contains("specialization evidence schema version", staleResult.Reason, StringComparison.Ordinal);
+
+		var accepted = CreateCaptureWithEvidence(new Dictionary<string, string> { ["Demo.Use<int>"] = validKey }, 1);
+		Assert.IsType<BuildResult.Ready>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(accepted));
+	}
+
+	private static string MakeEvidenceKey()
+	{
+		var universe = new Cvolo.Analysis.Symbols.Base.TypeUniverse();
+		var definition = universe.AllocateDeclaration(stableToken: "namespace:Demo:declaration:function:Identity");
+		var instance = Cvolo.Analysis.Symbols.Base.TypeIdentity.Constructed(definition, [Cvolo.Analysis.Symbols.Base.TypeSymbol.Int]);
+		var evidence = Cvolo.Analysis.Symbols.Base.TypeIdentity.WithEvidence(instance,
+			[Cvolo.Analysis.Symbols.Base.TypeIdentity.ForStableToken("requirement:Demo.IValue")]);
+		Assert.True(evidence.TryGetExternalKey(out var key));
+		return key;
+	}
+
+	private static FrozenUniverseCapture CreateCaptureWithEvidence(IReadOnlyDictionary<string, string> keys, int schemaVersion)
+	{
+		const string source = "namespace Demo;\npublic int Identity<T>(T value) { return 0; }\n";
+		var external = new CapturedExternalUnit(
+			"<package:Demo@1.0.0:0>",
+			source,
+			CapturedExternalUnitKind.ExternalPackageApi,
+			"Demo",
+			"1.0.0",
+			SpecializationEvidenceKeys: keys,
+			SpecializationEvidenceSchemaVersion: schemaVersion);
+		return new FrozenUniverseCapture(
+			FrozenUniverseCapture.CurrentSchemaVersion,
+			"C:\\test\\Fixture.cvlproj",
+			"host",
+			[],
+			[],
+			[external],
+			[],
+			[],
+			"test-digest");
+	}
+
+	/// <summary>
 	/// Editing a shared leaf in a real call diamond invalidates every transitive
 	/// caller, preserves an unrelated body revision, and reports reuse and
 	/// computation events for the complete body graph.

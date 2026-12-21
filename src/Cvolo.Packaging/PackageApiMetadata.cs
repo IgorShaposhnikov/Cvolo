@@ -2,6 +2,7 @@ using System.Text.Json;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -10,6 +11,12 @@ using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Packaging;
+
+/// <summary>
+/// Versioned external identity for one evidence-specialized package instance. The schema
+/// version gates stale proof layouts; the key uses stable producer/evidence encodings only.
+/// </summary>
+public sealed record PackageSpecializationEvidence(string SymbolKey, string ExternalKey, int SchemaVersion = 1);
 
 /// <summary>
 /// Language-level public API carried in Sector 1 layout metadata. This is compiler metadata,
@@ -35,6 +42,18 @@ public sealed class PackageApiMetadata
 	public IReadOnlyList<PackageApiTargetLayout> TargetLayouts { get; init; } = [];
 
 	/// <summary>
+	/// Schema version of <see cref="SpecializationEvidence"/>. Older or newer proof layouts
+	/// must be rebuilt rather than reinterpreted.
+	/// </summary>
+	public int EvidenceSchemaVersion { get; init; } = 1;
+
+	/// <summary>
+	/// Stable external keys exported for evidence-specialized instances. Declarations without
+	/// stable producer identities are never exported.
+	/// </summary>
+	public IReadOnlyList<PackageSpecializationEvidence> SpecializationEvidence { get; init; } = [];
+
+	/// <summary>
 	/// Stable identity for one callable parameter's default value. The key uses only the public
 	/// declaration surface, so it can be computed independently by producer and consumer.
 	/// </summary>
@@ -45,7 +64,8 @@ public sealed class PackageApiMetadata
 		IEnumerable<CompilationUnitSyntax> units,
 		IReadOnlyDictionary<string, PackageApiDefaultability>? defaultability = null,
 		IReadOnlyList<PackageApiTargetLayout>? targetLayouts = null,
-		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = null)
+		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = null,
+		IReadOnlyList<PackageSpecializationEvidence>? specializationEvidence = null)
 	{
 		var compilationUnits = units.ToArray();
 		var sourceBackedContractNames = PackageTemplateSource.CollectPublicContractNames(compilationUnits);
@@ -186,7 +206,8 @@ public sealed class PackageApiMetadata
 			NativeLibraries = CollectNativeLibraries(compilationUnits),
 			TargetLayouts = (targetLayouts ?? [])
 				.Select(entry => PackageApiTargetLayout.FromProducer(normalizedUnits, entry))
-				.ToArray()
+				.ToArray(),
+			SpecializationEvidence = specializationEvidence?.ToArray() ?? []
 		};
 	}
 
@@ -572,17 +593,47 @@ public sealed class PackageApiMetadata
 			}
 
 			var api = root.Deserialize<PackageApiMetadata>();
-			if (api is null || api.Units is null || api.NativeLibraries is null || api.TargetLayouts is null)
+			if (api is null || api.Units is null || api.NativeLibraries is null || api.TargetLayouts is null
+				|| api.SpecializationEvidence is null)
 			{
 				throw InvalidApiMetadata("The API metadata envelope contains invalid declaration or layout collections.");
 			}
 
 			api.ValidateCallableDefaults();
+			api.ValidateSpecializationEvidence();
 			return api;
 		}
 		catch (JsonException exception)
 		{
 			throw InvalidApiMetadata($"Malformed API metadata: {exception.Message}");
+		}
+	}
+
+	/// <summary>
+	/// Rejects stale or malformed evidence identities before any package declaration consumes them.
+	/// </summary>
+	internal void ValidateSpecializationEvidence()
+	{
+		if (EvidenceSchemaVersion != 1)
+			throw InvalidApiMetadata($"Unsupported specialization evidence schema version {EvidenceSchemaVersion}; rebuild the package.");
+
+		var symbols = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var entry in SpecializationEvidence)
+		{
+			if (entry is null)
+				throw InvalidApiMetadata("A specialization evidence entry is null.");
+
+			if (entry.SchemaVersion != 1)
+				throw InvalidApiMetadata($"Specialization '{entry.SymbolKey}' uses stale or incompatible evidence schema version {entry.SchemaVersion}.");
+
+			if (string.IsNullOrWhiteSpace(entry.SymbolKey))
+				throw InvalidApiMetadata("A specialization evidence entry has an empty symbol key.");
+
+			if (!TypeIdentity.TryValidateExternalKey(entry.ExternalKey, out var error))
+				throw InvalidApiMetadata($"Specialization '{entry.SymbolKey}' has an invalid external evidence key: {error}");
+
+			if (!symbols.Add(entry.SymbolKey))
+				throw InvalidApiMetadata($"Specialization '{entry.SymbolKey}' has duplicate evidence metadata.");
 		}
 	}
 

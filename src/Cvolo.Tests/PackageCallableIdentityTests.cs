@@ -1,6 +1,8 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Packaging;
 using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Tests;
@@ -13,6 +15,53 @@ namespace Cvolo.Tests;
 /// </summary>
 public sealed class PackageCallableIdentityTests
 {
+	/// <summary>
+	/// Evidence keys use stable producer and declaration tokens and validate across
+	/// serialized package metadata without any arena ordinal.
+	/// </summary>
+	[Fact]
+	public void StableExternalSpecializationKeyRoundtripAndValidation()
+	{
+		var universe = new TypeUniverse();
+		var definition = universe.AllocateDeclaration(stableToken: "namespace:Demo:declaration:struct:Box");
+		var instance = TypeIdentity.Constructed(definition, [TypeSymbol.Int]);
+		var evidence = TypeIdentity.WithEvidence(instance, [TypeIdentity.ForStableToken("requirement:Demo.IValue")]);
+		Assert.True(instance.TryGetExternalKey(out var instanceKey));
+		Assert.True(evidence.TryGetExternalKey(out var evidenceKey));
+		Assert.NotEqual(instanceKey, evidenceKey);
+		Assert.True(TypeIdentity.ForStableToken("requirement:Demo.IValue").TryGetExternalKey(out var tokenKey));
+		Assert.EndsWith(tokenKey, "type-key-v1:" + tokenKey);
+		Assert.Contains("10:23:requirement:Demo.IValue", evidenceKey);
+		Assert.True(TypeIdentity.TryValidateExternalKey(evidenceKey, out var error), error);
+		Assert.DoesNotContain("#", evidenceKey);
+		Assert.StartsWith("type-key-v1:", evidenceKey);
+
+		var metadata = new PackageApiMetadata
+		{
+			Units = [],
+			SpecializationEvidence = [new PackageSpecializationEvidence("Demo.Use<int>", evidenceKey)]
+		};
+		metadata.ValidateSpecializationEvidence();
+		Assert.Contains("\"SpecializationEvidence\"", System.Text.Encoding.UTF8.GetString(metadata.Serialize()));
+
+		var stale = new PackageApiMetadata
+		{
+			EvidenceSchemaVersion = 2,
+			SpecializationEvidence = [new PackageSpecializationEvidence("Demo.Use<int>", evidenceKey)]
+		};
+		Assert.Throws<PackageException>(() => stale.ValidateSpecializationEvidence());
+		var incompatible = new PackageApiMetadata
+		{
+			SpecializationEvidence = [new PackageSpecializationEvidence("Demo.Use<int>", evidenceKey, SchemaVersion: 0)]
+		};
+		Assert.Throws<PackageException>(() => incompatible.ValidateSpecializationEvidence());
+		var malformed = new PackageApiMetadata
+		{
+			SpecializationEvidence = [new PackageSpecializationEvidence("Demo.Use<int>", "type-key-v1:99:0:")]
+		};
+		Assert.Throws<PackageException>(() => malformed.ValidateSpecializationEvidence());
+	}
+
 	/// <summary>
 	/// Reversing the import order must not turn an ambiguous callable into a successful
 	/// lookup or replace the first published declaration before reporting the error.

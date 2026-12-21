@@ -32,7 +32,8 @@ public sealed class PackCompileResult : IDisposable
 		IReadOnlyDictionary<string, string>? abiContracts = null,
 		IReadOnlyDictionary<string, string>? deferredSdkContracts = null,
 		IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null,
-		IReadOnlyDictionary<string, UnionLayoutPlan>? unionLayouts = null)
+		IReadOnlyDictionary<string, UnionLayoutPlan>? unionLayouts = null,
+		IReadOnlyList<PackageSpecializationEvidence>? specializationEvidence = null)
 	{
 		LlIr = llIr;
 		LlFilePath = llFilePath;
@@ -43,6 +44,7 @@ public sealed class PackCompileResult : IDisposable
 		StructLayouts = structLayouts ?? new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
 		UnionLayouts = unionLayouts ?? new Dictionary<string, UnionLayoutPlan>(StringComparer.Ordinal);
 		CallableDefaults = callableDefaults ?? new Dictionary<string, BoundDefaultArgument>(StringComparer.Ordinal);
+		SpecializationEvidence = specializationEvidence ?? [];
 		LayoutTarget = layoutTarget ?? "host";
 		LayoutPointerBytes = layoutPointerBytes ?? IntPtr.Size;
 		AbiContracts = abiContracts ?? new Dictionary<string, string>(StringComparer.Ordinal);
@@ -84,6 +86,11 @@ public sealed class PackCompileResult : IDisposable
 	/// package metadata never has to re-evaluate a producer expression or expose private symbols.
 	/// </summary>
 	public IReadOnlyDictionary<string, BoundDefaultArgument> CallableDefaults { get; }
+
+	/// <summary>
+	/// Stable external identities of evidence-specialized instances produced by this pack.
+	/// </summary>
+	public IReadOnlyList<PackageSpecializationEvidence> SpecializationEvidence { get; }
 
 	/// <summary>Target triple and pointer width used for <see cref="StructLayouts"/>.</summary>
 	public string LayoutTarget { get; }
@@ -400,6 +407,10 @@ internal static class PackCompilation
 		binder.ConfigurePackageDefinitionScope(asts, projectUnits);
 		binder.BindAndValidateImports(asts);
 
+		var specializationEvidence = binder.Context.GetSpecializationEvidenceKeys()
+			.Select(entry => new PackageSpecializationEvidence(entry.SymbolKey, entry.ExternalKey))
+			.ToArray();
+
 		// Capture callable defaults before AST-cloning lowering passes replace declaration nodes;
 		// the bound symbols are keyed by these post-rewrite, pre-foreach declarations.
 		var defaultRequests = CaptureCallableDefaultRequests(binder.Context, asts.Where(projectUnits.Contains));
@@ -521,7 +532,8 @@ internal static class PackCompilation
 			verified?.DeferredSdkContracts,
 			verified is null ? null : verified.PackageDependencies,
 			verified?.RequiresHostedRuntime,
-			unionLayouts);
+			unionLayouts,
+			specializationEvidence);
 	}
 
 	/// <summary>

@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Contracts;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
 using Cvolo.Syntax.Antlr;
@@ -220,6 +221,27 @@ public sealed class InterfacesTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, folder);
 		var (runCode, _) = ExecuteBinary("CombinedQualifiedSignature", folder);
 		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Combined scalar and contract dispatch arguments retain declaration order, and
+	/// different orders produce distinct order-sensitive semantic keys.
+	/// </summary>
+	[Fact]
+	public void DispatchIdentityArgumentsAreOrderedByDeclarationSlot()
+	{
+		const string folder = "Interfaces/CombinedQualifiedSignature";
+		var (_, context) = AnalyzeProject(folder);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var template = Assert.Single(context.InterfaceFunctionTemplates.Values, declaration => declaration.Name == "Read");
+		var reader = context.StructTypes["Reader"];
+		var forward = context.GetFunctionSpecializationKey(template, [TypeSymbol.Int, reader]);
+		var reversed = context.GetFunctionSpecializationKey(template, [reader, TypeSymbol.Int]);
+		Assert.NotEqual(forward, reversed);
+		Assert.True(forward.TryGetExternalKey(out var forwardKey));
+		Assert.True(reversed.TryGetExternalKey(out var reversedKey));
+		Assert.NotEqual(forwardKey, reversedKey);
+		Assert.StartsWith("Read<", context.MonomorphizedFunctions.Keys.Single(name => name.StartsWith("Read<", StringComparison.Ordinal)));
 	}
 
 	/// <summary>

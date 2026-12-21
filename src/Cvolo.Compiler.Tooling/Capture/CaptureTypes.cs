@@ -56,7 +56,9 @@ public sealed record CapturedExternalUnit(
 	string? PackageVersion,
 	IReadOnlyDictionary<string, CapturedDefaultabilityCertificate>? DefaultabilityCertificates = null,
 	IReadOnlyDictionary<string, CapturedStructLayout>? StructLayouts = null,
-	IReadOnlyDictionary<string, CapturedCallableDefault>? CallableDefaults = null);
+	IReadOnlyDictionary<string, CapturedCallableDefault>? CallableDefaults = null,
+	IReadOnlyDictionary<string, string>? SpecializationEvidenceKeys = null,
+	int SpecializationEvidenceSchemaVersion = 1);
 
 /// <summary>
 /// Tooling-owned projection of an imported type's defaultability certificate. Mirrors the producer

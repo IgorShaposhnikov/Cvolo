@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -152,6 +153,9 @@ internal static class ToolingCaptureService
 		foreach (var external in capture.ExternalUnits)
 		{
 			cancellation.ThrowIfCancellationRequested();
+			if (!ValidateSpecializationEvidence(external, out var evidenceError))
+				return new BuildResult.Failed(evidenceError!, capture.CaptureDigest);
+
 			var context = new CompilationContext(external.SourceText, external.FilePath);
 			var unit = new AntlrSyntaxParser().Parse(context);
 			if (unit is null)
@@ -220,6 +224,36 @@ internal static class ToolingCaptureService
 		var project = new CvoloProject(workspace, projectId, capture.ProjectPath, snapshot);
 
 		return new BuildResult.Ready(project, snapshot, capture.CaptureDigest, capture.CaptureDigest);
+	}
+
+	/// <summary>
+	/// Fails closed when captured specialization evidence uses an unsupported schema or malformed
+	/// external key. Tooling never reinterprets stale proof layouts as current identities.
+	/// </summary>
+	private static bool ValidateSpecializationEvidence(CapturedExternalUnit external, out string? error)
+	{
+		error = null;
+		if (external.SpecializationEvidenceSchemaVersion != 1)
+		{
+			error = $"Captured external unit '{external.FilePath}' uses unsupported specialization evidence schema version {external.SpecializationEvidenceSchemaVersion}.";
+			return false;
+		}
+
+		if (external.SpecializationEvidenceKeys is not { Count: > 0 } keys)
+			return true;
+
+		foreach (var (symbol, key) in keys)
+		{
+			string? keyError = null;
+			var valid = !string.IsNullOrWhiteSpace(symbol) && TypeIdentity.TryValidateExternalKey(key, out keyError);
+			if (!valid)
+			{
+				error = $"Captured external unit '{external.FilePath}' has invalid specialization evidence for '{symbol}': {keyError ?? "empty symbol key"}";
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	private static CapturedStructLayout CaptureLayout(StructLayoutPlan plan) => new(

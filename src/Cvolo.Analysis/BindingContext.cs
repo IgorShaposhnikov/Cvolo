@@ -995,7 +995,7 @@ public sealed partial class BindingContext
 	{
 		if (!_genericOwners.TryGetValue(declaration, out var identity))
 		{
-			identity = _typeUniverse.AllocateDeclaration();
+			identity = _typeUniverse.AllocateDeclaration(stableToken: CreateStableDeclarationToken(declaration));
 			_genericOwners.Add(declaration, identity);
 		}
 
@@ -1287,7 +1287,10 @@ public sealed partial class BindingContext
 		}
 
 		var key = module is null ? null : new PackageDeclarationKey(module, kind, qualifiedName);
-		var identity = _typeUniverse.AllocateDeclaration(key);
+		var stableToken = key is null
+			? CreateStableProducerPrefix(CurrentUnit, qualifiedName) + ":declaration:" + kind + ":" + qualifiedName
+			: null;
+		var identity = _typeUniverse.AllocateDeclaration(key, stableToken);
 		if (key is not null && !_packageDeclarationIdentities.TryAdd(key, identity))
 			throw new InvalidOperationException($"Duplicate registered producer declaration '{qualifiedName}' in '{key.Module.PackageId}'.");
 
