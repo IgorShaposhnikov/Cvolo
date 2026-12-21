@@ -2,6 +2,7 @@ using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis.Contracts;
@@ -111,17 +112,19 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			return false;
 		}
 
+		var environmentUnit = context.CurrentResolution.DeclaringUnit;
+		var environmentKey = context.CurrentResolution.Key;
 		var requirements = new List<RequirementKey>();
 		var witnesses = new List<ProtocolMemberWitness>();
 		var ambiguous = false;
 		foreach (var member in protocol.Members)
 		{
-			var candidates = context.GetExtensionMethodCandidates(baseType, context.CurrentUnit, member.Name, out var lookup);
+			var candidates = context.GetExtensionMethodCandidates(baseType, environmentUnit, member.Name, out var lookup);
 			var probes = new List<MemberMatchKey>();
 			var matches = new List<FunctionSymbol>();
 			foreach (var candidate in candidates.Select(entry => entry.Function).Where(candidate => !context.IsMaterializedProtocolImplementation(candidate)).Distinct())
 			{
-				var probe = CaptureMemberMatch(member, candidate, protocol, baseType);
+				var probe = CaptureMemberMatch(member, candidate, protocol, baseType, environmentUnit);
 				probes.Add(probe);
 				if (context.SemanticQueries.Get(MemberMatch, probe))
 				{
@@ -130,7 +133,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			}
 
 			IReadOnlyList<FunctionDeclarationSyntax> defaults = [];
-			var defaultKey = matches.Count > 0 ? null : CaptureDefault(member, protocol, baseType, out defaults);
+			var defaultKey = matches.Count > 0 ? null : CaptureDefault(member, protocol, baseType, environmentUnit, out defaults);
 			if (matches.Count == 1)
 			{
 				witnesses.Add(new ProtocolMemberWitness(member, matches[0], null));
@@ -149,7 +152,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 				break;
 		}
 
-		var key = new ConformanceKey(baseType.Identity, protocol.Identity, enforceWidthLock, protocol.Members.Count, new EvidenceList<RequirementKey>(requirements));
+		var key = new ConformanceKey(baseType.Identity, protocol.Identity, enforceWidthLock, protocol.Members.Count, new EvidenceList<RequirementKey>(requirements), environmentKey);
 		if (!context.SemanticQueries.Get(StructuralConformance, key))
 			return false;
 
@@ -162,7 +165,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// fallback defaults. Incomplete requirement prefixes can only represent failure.
 	/// The owner and contract identities are local to the current semantic universe.
 	/// </summary>
-	private sealed record ConformanceKey(TypeIdentity Subject, TypeIdentity Protocol, bool WidthLock, int RequirementCount, EvidenceList<RequirementKey> Requirements);
+	private sealed record ConformanceKey(TypeIdentity Subject, TypeIdentity Protocol, bool WidthLock, int RequirementCount, EvidenceList<RequirementKey> Requirements, string EnvironmentKey);
 
 	private sealed record RequirementKey(BindingContext.MemberLookupKey Lookup, EvidenceList<MemberMatchKey> Candidates, DefaultMatchKey? Default);
 
@@ -238,9 +241,10 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// </summary>
 	public bool TryFindAmbiguousMember(TypeSymbol concrete, ProtocolTypeSymbol protocol, out string? memberName)
 	{
+		var environmentUnit = context.CurrentResolution.DeclaringUnit;
 		foreach (var member in protocol.Members)
 		{
-			var matches = context.GetExtensionMethodCandidates(concrete, context.CurrentUnit, member.Name)
+			var matches = context.GetExtensionMethodCandidates(concrete, environmentUnit, member.Name)
 				.Select(candidate => candidate.Function)
 				.Where(candidate => !context.IsMaterializedProtocolImplementation(candidate))
 				.Where(candidate => MemberMatches(member, candidate, protocol, concrete))
@@ -262,7 +266,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// Returns whether the protocol or the owning base protocol supplies a canonical default
 	/// implementation for the requested member.
 	/// </summary>
-	private DefaultMatchKey CaptureDefault(ProtocolMethodDeclarationSyntax member, ProtocolTypeSymbol protocol, TypeSymbol subject, out IReadOnlyList<FunctionDeclarationSyntax> matches)
+	private DefaultMatchKey CaptureDefault(ProtocolMethodDeclarationSyntax member, ProtocolTypeSymbol protocol, TypeSymbol subject, CompilationUnitSyntax? environmentUnit, out IReadOnlyList<FunctionDeclarationSyntax> matches)
 	{
 		var selected = new List<FunctionDeclarationSyntax>();
 		matches = selected.AsReadOnly();
@@ -296,7 +300,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 				if (defaultName != member.Name || context.FindDeclaredExtensionSymbol(declaration) is not { } symbol)
 					continue;
 
-				var probe = CaptureMemberMatch(member, symbol, protocol, subject);
+				var probe = CaptureMemberMatch(member, symbol, protocol, subject, environmentUnit);
 				if (!probe.HasBoundRequirement)
 					continue;
 
@@ -357,7 +361,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// </summary>
 	private bool MemberMatches(ProtocolMethodDeclarationSyntax member, FunctionSymbol candidate, ProtocolTypeSymbol protocol, TypeSymbol baseType)
 	{
-		return context.SemanticQueries.Get(MemberMatch, CaptureMemberMatch(member, candidate, protocol, baseType));
+		return context.SemanticQueries.Get(MemberMatch, CaptureMemberMatch(member, candidate, protocol, baseType, context.CurrentResolution.DeclaringUnit));
 	}
 
 	private sealed record TypeComparison(TypeIdentity? Required, TypeIdentity Actual, bool AllowUnresolved);
@@ -384,7 +388,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// the first mismatch as before; a speculative candidate must not resolve
 	/// further types or introduce unrelated diagnostics.
 	/// </summary>
-	private MemberMatchKey CaptureMemberMatch(ProtocolMethodDeclarationSyntax member, FunctionSymbol candidate, ProtocolTypeSymbol protocol, TypeSymbol baseType)
+	private MemberMatchKey CaptureMemberMatch(ProtocolMethodDeclarationSyntax member, FunctionSymbol candidate, ProtocolTypeSymbol protocol, TypeSymbol baseType, CompilationUnitSyntax? environmentUnit)
 	{
 		if (candidate.Parameters.Count == 0 || candidate.Parameters[0].Name != "this" || candidate.Parameters.Count - 1 != member.Parameters.Count)
 			return new MemberMatchKey(null, false, new EvidenceList<TypeComparison>([]));
@@ -423,17 +427,18 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 		if (matchesSelf)
 			return new MemberMatchKey(canonical, true, new EvidenceList<TypeComparison>([]));
 
+		var protocolUnit = context.SymbolUnits.GetValueOrDefault(protocol.TemplateName) ?? environmentUnit;
 		var comparisons = new List<TypeComparison>();
 		for (var i = 0; i < member.Parameters.Count; i++)
 		{
-			var required = ResolveMemberType(member.Parameters[i].Type, baseType, protocol);
+			var required = ResolveMemberType(member.Parameters[i].Type, baseType, protocol, protocolUnit);
 			var actual = candidate.Parameters[i + 1].Type;
 			comparisons.Add(new TypeComparison(required?.Identity, actual.Identity, false));
 			if (required is null || !required.Equals(actual))
 				return new MemberMatchKey(canonical, false, new EvidenceList<TypeComparison>(comparisons));
 		}
 
-		var returnType = ResolveMemberType(member.ReturnType, baseType, protocol);
+		var returnType = ResolveMemberType(member.ReturnType, baseType, protocol, protocolUnit);
 		comparisons.Add(new TypeComparison(returnType?.Identity, candidate.ReturnType.Identity, true));
 		return new MemberMatchKey(canonical, false, new EvidenceList<TypeComparison>(comparisons));
 	}
@@ -478,7 +483,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// Resolves a protocol member type for deferred semantic matching, substituting <c>Self</c> and
 	/// instantiated protocol type parameters while preserving ref/refvar wrappers.
 	/// </summary>
-	private TypeSymbol? ResolveMemberType(string typeText, TypeSymbol baseType, ProtocolTypeSymbol protocol)
+	private TypeSymbol? ResolveMemberType(string typeText, TypeSymbol baseType, ProtocolTypeSymbol protocol, CompilationUnitSyntax? protocolUnit)
 	{
 		var typeToken = typeText.Trim();
 		var prefix = "";
@@ -512,12 +517,12 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 				if (typeToken != protocol.GenericParameters[i])
 					continue;
 
-				var argumentType = context.ResolveType(protocol.GenericTypeArguments[i]);
+				var argumentType = context.ResolveDeclaredTypeInUnit(protocol.GenericTypeArguments[i], protocolUnit);
 				return argumentType is null ? null : WrapReference(argumentType, prefix);
 			}
 		}
 
-		return context.ResolveType(typeText);
+		return context.ResolveDeclaredTypeInUnit(typeText, protocolUnit);
 	}
 
 	/// <summary>

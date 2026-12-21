@@ -375,7 +375,8 @@ internal sealed class ExpressionValidator(
 									var paramName = declaringTemplate.GenericParameters[i];
 									if (declaringTemplate.GenericParameterDefaults.TryGetValue(paramName, out var defaultTypeName))
 									{
-										var defaultType = context.ResolveDeclaredTypeInUnit(defaultTypeName, definingUnit);
+										var resolvedPrefix = resolvedWrittenTypeArgs.OfType<TypeSymbol>().ToArray();
+										var defaultType = context.ResolveGenericDefaultType(declaringTemplate, declaringTemplate.GenericParameters, resolvedPrefix, defaultTypeName, definingUnit);
 										if (defaultType is null)
 											return;
 
@@ -1897,7 +1898,8 @@ internal sealed class ExpressionValidator(
 				return null;
 
 			var definingUnit = context.RequireFunctionTemplateUnit(templateDecl);
-			inferred[i] = context.ResolveDeclaredTypeInUnit(defaultTypeName, definingUnit);
+			var resolvedPrefix = inferred.Take(i).OfType<TypeSymbol>().ToArray();
+			inferred[i] = context.ResolveGenericDefaultType(templateDecl, templateDecl.GenericParameters, resolvedPrefix, defaultTypeName, definingUnit);
 			if (inferred[i] is null)
 				return null;
 		}

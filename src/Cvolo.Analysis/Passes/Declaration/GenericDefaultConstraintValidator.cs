@@ -27,27 +27,37 @@ internal sealed class GenericDefaultConstraintValidator(BindingContext context)
 			{
 				IReadOnlyDictionary<string, List<string>> constraints;
 				IReadOnlyDictionary<string, string> defaults;
+				IReadOnlyList<string> genericParameters;
+				SyntaxNode declaration;
 				TextSpan span;
 				switch (member)
 				{
 					case StructDeclarationSyntax structDecl:
 						constraints = structDecl.GenericParameterConstraints;
 						defaults = structDecl.GenericParameterDefaults;
+						genericParameters = structDecl.GenericParameters;
+						declaration = structDecl;
 						span = structDecl.Span;
 						break;
 					case UnionDeclarationSyntax unionDecl:
 						constraints = unionDecl.GenericParameterConstraints;
 						defaults = unionDecl.GenericParameterDefaults;
+						genericParameters = unionDecl.GenericParameters;
+						declaration = unionDecl;
 						span = unionDecl.Span;
 						break;
 					case FunctionDeclarationSyntax functionDecl:
 						constraints = functionDecl.GenericParameterConstraints;
 						defaults = functionDecl.GenericParameterDefaults;
+						genericParameters = functionDecl.GenericParameters;
+						declaration = functionDecl;
 						span = functionDecl.Span;
 						break;
 					case ExtensionDeclarationSyntax extensionDecl:
 						constraints = extensionDecl.GenericParameterConstraints;
 						defaults = extensionDecl.GenericParameterDefaults;
+						genericParameters = extensionDecl.GenericParameters;
+						declaration = extensionDecl;
 						span = extensionDecl.Span;
 						break;
 					default:
@@ -57,37 +67,25 @@ internal sealed class GenericDefaultConstraintValidator(BindingContext context)
 				if (defaults.Count == 0 && constraints.Count == 0)
 					continue;
 
-				var currentFileContext = context.FileContexts[context.CurrentUnit!];
+				var currentFileContext = context.FileContexts[unit];
+				var substitution = context.CreateDeclarationSubstitution(declaration, genericParameters);
 
-				// A constraint name is checked in its own right, independent of whether the
-				// parameter also declares a default. Previously a constrained parameter with
-				// no default was skipped entirely, so an unresolved contract vanished without
-				// any diagnostic and left the parameter silently unbound.
+				// Every constraint is resolved in full with the declaration's parameter
+				// identities. Unknown contracts, malformed constructed bounds and missing
+				// arguments report here even when the parameter has no default.
 				foreach (var (paramName, contractNames) in constraints)
 				{
 					foreach (var constraintName in contractNames)
 					{
-						var openBracket = constraintName.IndexOf('<');
-						if (openBracket > 0)
+						var constraintType = context.ResolveType(constraintName, substitution);
+						if (constraintType is null)
 						{
-							// Constructed bound: only the contract head is resolvable before
-							// instantiation — its arguments may name this declaration's own
-							// generic parameters (e.g. `where T : Comparable<T>`), and resolving
-							// the full text would emit a spurious "unknown type argument" finding.
-							// Conformance of the substituted bound is checked at instantiation.
-							if (context.ResolveType(constraintName[..openBracket]) is not null)
-								continue;
+							context.Diagnostics.Report(
+								currentFileContext,
+								span,
+								$"Unknown contract '{constraintName}' in constraint for parameter '{paramName}'.",
+								DiagnosticIds.UnknownContractInConstraintForParameter);
 						}
-						else if (context.ResolveType(constraintName) is not null)
-						{
-							continue;
-						}
-
-						context.Diagnostics.Report(
-							currentFileContext,
-							span,
-							$"Unknown contract '{constraintName}' in constraint for parameter '{paramName}'.",
-							DiagnosticIds.UnknownContractInConstraintForParameter);
 					}
 				}
 
@@ -95,9 +93,8 @@ internal sealed class GenericDefaultConstraintValidator(BindingContext context)
 				{
 					// An unresolved name must never be swallowed. Report a stable id so the
 					// diagnostic survives from the binder to the editor instead of silently
-					// leaving the generic parameter unbound (which is what hid the failure
-					// behind an unrelated overload error, or no error at all).
-					var defaultType = context.ResolveType(defaultTypeName);
+					// leaving the generic parameter unbound.
+					var defaultType = context.ResolveType(defaultTypeName, substitution);
 					if (defaultType is null)
 					{
 						context.Diagnostics.Report(
@@ -108,22 +105,25 @@ internal sealed class GenericDefaultConstraintValidator(BindingContext context)
 						continue;
 					}
 
+					// A default naming an earlier generic parameter carries a deferred
+					// obligation; concrete conformance is checked at instantiation.
+					if (defaultType.Identity.IsDependent)
+						continue;
+
 					if (!constraints.TryGetValue(paramName, out var contractNames))
 						continue;
 
 					foreach (var constraintName in contractNames)
 					{
-						if (context.ResolveType(constraintName) is not { } constraintType)
+						var evaluation = context.EvaluateConstraint(paramName, constraintName, defaultType, substitution, unit);
+						if (evaluation.Passed || evaluation.UnknownContract)
 							continue;
 
-						if (!context.SatisfiesConstraintConformance(defaultType, constraintType))
-						{
-							context.Diagnostics.Report(
-								currentFileContext,
-								span,
-								$"Default type '{defaultTypeName}' does not satisfy constraint '{constraintName}' of generic parameter '{paramName}'.",
-								DiagnosticIds.DefaultTypeConstraintMismatch);
-						}
+						context.Diagnostics.Report(
+							currentFileContext,
+							span,
+							$"Default type '{defaultTypeName}' does not satisfy constraint '{constraintName}' of generic parameter '{paramName}'.",
+							DiagnosticIds.DefaultTypeConstraintMismatch);
 					}
 				}
 			}

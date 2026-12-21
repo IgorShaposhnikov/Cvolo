@@ -18,7 +18,7 @@ public sealed record ResolutionEnvironment(
 	ImmutableArray<string> Imports,
 	ImmutableArray<string> VisibilitySet,
 	ImmutableArray<string> ExtensionSet,
-	string? Substitution,
+	GenericSubstitutionIdentity Substitution,
 	TargetContext Target,
 	CompilationSessionPolicy Policy)
 {
@@ -42,7 +42,7 @@ public sealed record ResolutionEnvironment(
 			AppendSequence(builder, Imports);
 			AppendSequence(builder, VisibilitySet);
 			AppendSequence(builder, ExtensionSet);
-			Append(builder, Substitution);
+			Append(builder, Substitution.Key);
 			Append(builder, Target.Triple);
 			Append(builder, Target.PointerBytes.ToString(System.Globalization.CultureInfo.InvariantCulture));
 			Append(builder, Target.DataLayout);
@@ -71,6 +71,53 @@ public sealed record ResolutionEnvironment(
 			return;
 		}
 
+		builder.Append(value.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(':').Append(value);
+	}
+}
+
+/// <summary>
+/// One parameter-identity binding used as explicit resolution evidence. The parameter
+/// identity is the declaration-scoped slot, not a presentation spelling.
+/// </summary>
+public sealed record GenericParameterBinding(string ParameterIdentity, string ArgumentIdentity, string Label);
+
+/// <summary>
+/// Immutable structured substitution snapshot captured by a resolution environment.
+/// Parameter-identity bindings and bound owner replacements are both part of the key.
+/// </summary>
+public sealed record GenericSubstitutionIdentity(
+	ImmutableArray<GenericParameterBinding> Parameters,
+	ImmutableArray<GenericParameterBinding> BoundTypes)
+{
+	/// <summary>An environment with no active structured substitution.</summary>
+	public static GenericSubstitutionIdentity Empty { get; } = new([], []);
+
+	/// <summary>Deterministic ordered serialization of all structured bindings.</summary>
+	public string Key
+	{
+		get
+		{
+			var builder = new StringBuilder();
+			Append(builder, Parameters);
+			builder.Append('|');
+			Append(builder, BoundTypes);
+			return builder.ToString();
+		}
+	}
+
+	private static void Append(StringBuilder builder, ImmutableArray<GenericParameterBinding> values)
+	{
+		builder.Append(values.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(':');
+		foreach (var binding in values)
+		{
+			AppendField(builder, binding.ParameterIdentity);
+			AppendField(builder, binding.ArgumentIdentity);
+			AppendField(builder, binding.Label);
+		}
+	}
+
+	private static void AppendField(StringBuilder builder, string value)
+	{
 		builder.Append(value.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(':').Append(value);
 	}
 }

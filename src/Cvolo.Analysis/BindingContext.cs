@@ -877,7 +877,7 @@ public sealed partial class BindingContext
 		InterfaceTypeSymbol Interface,
 		ExtensionDeclarationSyntax Extension,
 		CompilationUnitSyntax? Unit,
-		IReadOnlyDictionary<string, TypeSymbol> OwnerSubstitution);
+		GenericSubstitution? OwnerSubstitution);
 
 	private readonly List<PendingInterfaceConformance> _pendingInterfaceConformances = [];
 	private readonly HashSet<(TypeIdentity Owner, TypeIdentity Interface)> _pendingInterfaceConformanceKeys = [];
@@ -1073,7 +1073,7 @@ public sealed partial class BindingContext
 		set
 		{
 			var current = CurrentResolution;
-			_resolutionEnvironment = CreateResolutionEnvironment(value, current.Namespace, current.LexicalOwner, current.Substitution);
+			_resolutionEnvironment = CreateResolutionEnvironment(value, current.Namespace, current.LexicalOwner, null);
 		}
 	}
 
@@ -1093,7 +1093,7 @@ public sealed partial class BindingContext
 	/// memoized evaluator receives an exact value instead of consulting mutable ambient state.
 	/// </summary>
 	public ResolutionEnvironment CreateResolutionEnvironment(CompilationUnitSyntax? unit, string? namespaceName = null,
-		SyntaxNode? lexicalOwner = null, string? substitution = null)
+		SyntaxNode? lexicalOwner = null, GenericSubstitution? substitution = null)
 	{
 		var target = _target ?? TargetContext.Create(_configuredTargetDisplay, _configuredPointerBytes, _configuredDataLayout, _allowNativeAggregates);
 		var policy = new CompilationSessionPolicy(StrictOption, LegacyVisibility,
@@ -1105,8 +1105,9 @@ public sealed partial class BindingContext
 		var visibility = DeclaredNamespaces.OrderBy(name => name, StringComparer.Ordinal).ToImmutableArray();
 		var extensions = AssociatedFunctions.Keys.Concat(OverloadedFunctions.Keys)
 			.Distinct(StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal).ToImmutableArray();
+		var substitutionIdentity = substitution?.GetEnvironmentIdentity() ?? Resolution.GenericSubstitutionIdentity.Empty;
 		return new ResolutionEnvironment(unit, effectiveNamespace, lexicalOwner, imports, visibility, extensions,
-			substitution, target, policy);
+			substitutionIdentity, target, policy);
 	}
 
 	/// <summary>
@@ -1124,7 +1125,7 @@ public sealed partial class BindingContext
 	/// scoped operation and restores the previous environment when disposed.
 	/// </summary>
 	public ResolutionEnvironmentScope EnterResolutionEnvironment(CompilationUnitSyntax? unit, string? namespaceName = null,
-		SyntaxNode? lexicalOwner = null, string? substitution = null)
+		SyntaxNode? lexicalOwner = null, GenericSubstitution? substitution = null)
 	{
 		return EnterResolutionEnvironment(CreateResolutionEnvironment(unit, namespaceName, lexicalOwner, substitution));
 	}
@@ -1923,19 +1924,22 @@ public sealed partial class BindingContext
 				// Fill in default generic arguments for missing trailing args
 				if (typeArgs.Count < templateDecl.GenericParameters.Count)
 				{
+					var declaringUnit = SymbolUnits.GetValueOrDefault(baseStruct.Name);
 					for (var i = typeArgs.Count; i < templateDecl.GenericParameters.Count; i++)
 					{
 						var paramName = templateDecl.GenericParameters[i];
 						if (templateDecl.GenericParameterDefaults.TryGetValue(paramName, out var defaultTypeName))
 						{
-							var defaultType = ResolveDeclaredTypeInUnit(defaultTypeName, SymbolUnits.GetValueOrDefault(baseStruct.Name));
+							var defaultType = ResolveGenericDefaultType(templateDecl, templateDecl.GenericParameters, typeArgs, defaultTypeName, declaringUnit);
 							if (defaultType is null)
 								return null;
+
+							defaultType = SubstituteType(defaultType, substitution ?? ActiveGenericSubstitution ?? CreateDeclarationSubstitution(templateDecl, templateDecl.GenericParameters));
 							if (defaultType is StructTypeSymbol or UnionTypeSymbol
 								&& Classification.Classify(defaultType) is CopyKind.LargeCopy or CopyKind.ResourceMove)
 							{
-								var currentFileContext = FileContexts[CurrentUnit!];
-								Diagnostics.Report(currentFileContext, new TextSpan(0, 0), $"Default value for generic parameter '{paramName}' must be a Trivial Copy Type", DiagnosticIds.DefaultMustBeTrivialCopy);
+								if (declaringUnit is not null)
+									Diagnostics.Report(FileContexts[declaringUnit], new TextSpan(0, 0), $"Default value for generic parameter '{paramName}' must be a Trivial Copy Type", DiagnosticIds.DefaultMustBeTrivialCopy);
 								return null;
 							}
 
@@ -1943,8 +1947,8 @@ public sealed partial class BindingContext
 						}
 						else
 						{
-							var currentFileContext = FileContexts[CurrentUnit!];
-							Diagnostics.Report(currentFileContext, new TextSpan(0, 0), $"Generic parameter '{paramName}' does not have a default value and must be specified", DiagnosticIds.GenericParameterDoesNotHaveADefaultValueAndMustBeSpecified);
+							if (declaringUnit is not null)
+								Diagnostics.Report(FileContexts[declaringUnit], new TextSpan(0, 0), $"Generic parameter '{paramName}' does not have a default value and must be specified", DiagnosticIds.GenericParameterDoesNotHaveADefaultValueAndMustBeSpecified);
 							return null;
 						}
 					}
@@ -1973,19 +1977,22 @@ public sealed partial class BindingContext
 
 				if (unionTypeArgs.Count < unionTemplateDecl.GenericParameters.Count)
 				{
+					var declaringUnit = SymbolUnits.GetValueOrDefault(baseUnion.Name);
 					for (var i = unionTypeArgs.Count; i < unionTemplateDecl.GenericParameters.Count; i++)
 					{
 						var paramName = unionTemplateDecl.GenericParameters[i];
 						if (unionTemplateDecl.GenericParameterDefaults.TryGetValue(paramName, out var defaultTypeName))
 						{
-							var defaultType = ResolveDeclaredTypeInUnit(defaultTypeName, SymbolUnits.GetValueOrDefault(baseUnion.Name));
+							var defaultType = ResolveGenericDefaultType(unionTemplateDecl, unionTemplateDecl.GenericParameters, unionTypeArgs, defaultTypeName, declaringUnit);
 							if (defaultType is null)
 								return null;
+
+							defaultType = SubstituteType(defaultType, substitution ?? ActiveGenericSubstitution ?? CreateDeclarationSubstitution(unionTemplateDecl, unionTemplateDecl.GenericParameters));
 							if (defaultType is StructTypeSymbol or UnionTypeSymbol
 								&& Classification.Classify(defaultType) is CopyKind.LargeCopy or CopyKind.ResourceMove)
 							{
-								var currentFileContext = FileContexts[CurrentUnit!];
-								Diagnostics.Report(currentFileContext, new TextSpan(0, 0), $"Default value for generic parameter '{paramName}' must be a Trivial Copy Type", DiagnosticIds.DefaultMustBeTrivialCopy);
+								if (declaringUnit is not null)
+									Diagnostics.Report(FileContexts[declaringUnit], new TextSpan(0, 0), $"Default value for generic parameter '{paramName}' must be a Trivial Copy Type", DiagnosticIds.DefaultMustBeTrivialCopy);
 								return null;
 							}
 
@@ -1993,8 +2000,8 @@ public sealed partial class BindingContext
 						}
 						else
 						{
-							var currentFileContext = FileContexts[CurrentUnit!];
-							Diagnostics.Report(currentFileContext, new TextSpan(0, 0), $"Generic parameter '{paramName}' does not have a default value and must be specified", DiagnosticIds.GenericParameterDoesNotHaveADefaultValueAndMustBeSpecified);
+							if (declaringUnit is not null)
+								Diagnostics.Report(FileContexts[declaringUnit], new TextSpan(0, 0), $"Generic parameter '{paramName}' does not have a default value and must be specified", DiagnosticIds.GenericParameterDoesNotHaveADefaultValueAndMustBeSpecified);
 							return null;
 						}
 					}
@@ -2837,7 +2844,7 @@ public sealed partial class BindingContext
 		}
 
 		var substitution = CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, typeArgs);
-		ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitutionMap, templateDecl.Span, substitution);
+		ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitution, originalUnit, templateDecl.Span);
 
 		var fields = new List<StructFieldSymbol>();
 
@@ -3022,17 +3029,6 @@ public sealed partial class BindingContext
 		return new CallableSignaturePlan(result, parameters.AsReadOnly());
 	}, revisionIndependent: true);
 
-	private static string SubstituteTypeString(string typeName, IReadOnlyDictionary<string, TypeSymbol> substitutionMap)
-	{
-		var result = typeName;
-		foreach (var pair in substitutionMap)
-		{
-			result = Regex.Replace(result, $@"\b{Regex.Escape(pair.Key)}\b", pair.Value.Name);
-		}
-
-		return result;
-	}
-
 	private sealed record SignatureSubstitutionKey(string Text, OrderedLookupNames Arguments, bool MatchConstructedTokens);
 
 	private static readonly QueryDefinition<SignatureSubstitutionKey, string> SignatureSubstitution = new("signature.substitution", (query, key) =>
@@ -3074,22 +3070,6 @@ public sealed partial class BindingContext
 
 	private InterfaceDeclarationSyntax? GetInterfaceDeclaration(InterfaceTypeSymbol iface)
 		=> iface.Declaration ?? (InterfaceTemplates.TryGetValue(iface.TemplateName, out var decl) ? decl : null);
-
-	private IReadOnlyDictionary<string, TypeSymbol> GetInterfaceSubstitution(InterfaceTypeSymbol iface)
-	{
-		var result = new Dictionary<string, TypeSymbol>();
-		var decl = GetInterfaceDeclaration(iface);
-		if (decl is null)
-			return result;
-
-		for (var i = 0; i < decl.GenericParameters.Count; i++)
-		{
-			var name = decl.GenericParameters[i];
-			result[name] = i < iface.TypeArguments.Count ? iface.TypeArguments[i] : new TypeParameterSymbol(name, TypeIdentity.Parameter(GetGenericOwner(decl), i));
-		}
-
-		return result;
-	}
 
 	/// <summary>
 	/// Binds the interface's own parameter slots to its actual ordered arguments,
@@ -3257,13 +3237,13 @@ public sealed partial class BindingContext
 		InterfaceTypeSymbol iface,
 		ExtensionDeclarationSyntax extDecl,
 		CompilationUnitSyntax? unit,
-		IReadOnlyDictionary<string, TypeSymbol> ownerSubstitution)
+		GenericSubstitution? ownerSubstitution)
 	{
 		var key = ConformanceKey(owner, iface);
 		if (_publishedInterfaceConformanceKeys.Contains(key) || _pendingInterfaceConformanceKeys.Contains(key))
 			return;
 
-		var substitution = CreateGenericSubstitution(extDecl, ownerSubstitution.Keys.ToArray(), ownerSubstitution.Values.ToArray());
+		var substitution = ownerSubstitution ?? CreateEmptyGenericSubstitution(extDecl);
 		var provided = extDecl.Methods.Where(method => !method.IsAssociated && method.GenericParameters.Count == 0)
 			.Select(method => BindInterfaceMember(new InterfaceMethodDeclarationSyntax(method.Span, method.ReturnType, method.Name, method.Parameters), unit, substitution)).ToArray();
 
@@ -3329,7 +3309,7 @@ public sealed partial class BindingContext
 			// protocol dispatch slot. Preserve legacy non-generic requires semantics;
 			// constructed requirements must check substituted signatures without width-lock.
 			ProtocolTypeSymbol requiredProtocol when requiredProtocol.GenericTypeArguments is not null
-				=> SatisfiesConstraintConformance(pending.Owner, requiredProtocol),
+				=> SatisfiesConstraintConformance(pending.Owner, requiredProtocol, pending.Unit),
 			ProtocolTypeSymbol requiredProtocol when requiredProtocol.GenericParameters.Count == 0
 				=> TypeSatisfiesContract(pending.Owner, requiredProtocol),
 			_ => false
@@ -3339,9 +3319,14 @@ public sealed partial class BindingContext
 	private void ReportInterfaceRequiresFailure(PendingInterfaceConformance pending)
 	{
 		var decl = GetInterfaceDeclaration(pending.Interface);
-		var constraintText = decl?.Constraint is null
-			? ""
-			: SubstituteTypeString(decl.Constraint, GetInterfaceSubstitution(pending.Interface));
+		var constraintText = decl?.Constraint is null ? "" : decl.Constraint;
+		if (decl?.Constraint is not null)
+		{
+			var substitution = BindInterfaceArguments(pending.Interface, decl, pending.Owner);
+			var interfaceUnit = SymbolUnits.TryGetValue(pending.Interface.TemplateName, out var declaredUnit) ? declaredUnit : pending.Unit;
+			constraintText = ResolveDeclaredTypeInUnit(decl.Constraint, interfaceUnit, substitution)?.Name ?? constraintText;
+		}
+
 		var fileContext = pending.Unit is not null && FileContexts.TryGetValue(pending.Unit, out var fc) ? fc : FileContexts[CurrentUnit!];
 		Diagnostics.Report(fileContext, pending.Extension.Span,
 			$"Type '{pending.Owner.Name}' does not satisfy the requires-clause '{constraintText}' of interface '{pending.Interface.Name}'.",
@@ -3467,7 +3452,7 @@ public sealed partial class BindingContext
 				&& ResolveSubstitutedType(extDecl.ConformsTo) is InterfaceTypeSymbol closedInterface
 				&& closedInterface.IsClosed)
 			{
-				QueueInterfaceConformance(instantiatedType, closedInterface, extDecl, originalUnit, ownerSubstitution.GetLexicalArguments());
+				QueueInterfaceConformance(instantiatedType, closedInterface, extDecl, originalUnit, ownerSubstitution);
 			}
 
 			// Monomorphize Methods & Destructors
@@ -3733,7 +3718,7 @@ public sealed partial class BindingContext
 		}
 
 		var substitution = CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, typeArgs);
-		ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitutionMap, templateDecl.Span, substitution);
+		ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitution, originalUnit, templateDecl.Span);
 
 		var fields = new List<UnionFieldSymbol>();
 		foreach (var field in templateDecl.Fields)
@@ -4068,7 +4053,8 @@ public sealed partial class BindingContext
 	private IReadOnlyList<(string MemberName, FunctionSymbol Function)> GetMemberCandidates(
 		List<string> prefixes, string? memberName, Dictionary<string, List<FunctionSymbol>> table, bool associated, Func<FunctionSymbol, bool> accepts, out MemberLookupKey lookup)
 	{
-		var key = new MemberLookupKey(associated, new OrderedLookupNames(prefixes), memberName);
+		var environmentKey = CurrentResolution.Key;
+		var key = new MemberLookupKey(associated, new OrderedLookupNames(prefixes), memberName, environmentKey);
 		var bucketNames = new List<string>();
 		if (memberName is not null)
 		{
@@ -4114,7 +4100,7 @@ public sealed partial class BindingContext
 		return results;
 	}
 
-	internal sealed record MemberLookupKey(bool Associated, OrderedLookupNames Prefixes, string? MemberName);
+	internal sealed record MemberLookupKey(bool Associated, OrderedLookupNames Prefixes, string? MemberName, string EnvironmentKey = "");
 
 	private static QueryInput<MemberBucketEvidence> MemberBucket(bool associated, string name)
 	{
@@ -4551,25 +4537,26 @@ public sealed partial class BindingContext
 		IReadOnlyDictionary<string, TypeSymbol> substitutionMap,
 		TextSpan reportSpan)
 	{
-		ValidateGenericConstraints(genericParameters, constraints, typeArgs, substitutionMap, reportSpan, null);
+		var substitution = CreateAnonymousGenericSubstitution(genericParameters, typeArgs);
+		ValidateGenericConstraints(genericParameters, constraints, typeArgs, substitution, CurrentUnit, reportSpan);
 	}
 
 	/// <summary>
-	/// Validates bounds using the selected declaration's bound arguments. The spelling map
-	/// is retained for diagnostic presentation and compatibility callers only.
+	/// Validates concrete type arguments against constraints resolved through the selected
+	/// declaration's structured substitution and explicit defining unit.
 	/// </summary>
 	internal void ValidateGenericConstraints(
 		IReadOnlyList<string> genericParameters,
 		IReadOnlyDictionary<string, List<string>> constraints,
 		IReadOnlyList<TypeSymbol> typeArgs,
-		IReadOnlyDictionary<string, TypeSymbol> substitutionMap,
-		TextSpan reportSpan,
-		GenericSubstitution? substitution)
+		GenericSubstitution substitution,
+		CompilationUnitSyntax? definingUnit,
+		TextSpan reportSpan)
 	{
-		foreach (var result in ProbeGenericConstraints(genericParameters, constraints, typeArgs, substitutionMap, substitution))
+		foreach (var result in ProbeGenericConstraints(genericParameters, constraints, typeArgs, substitution, definingUnit))
 		{
 			if (!result.Passed)
-				ReportConstraintFailure(result, CurrentUnit!, reportSpan);
+				ReportConstraintFailure(result, definingUnit ?? CurrentUnit!, reportSpan);
 		}
 	}
 
@@ -4581,7 +4568,6 @@ public sealed partial class BindingContext
 		IReadOnlyList<string> genericParameters,
 		IReadOnlyDictionary<string, List<string>> constraints,
 		IReadOnlyList<TypeSymbol> typeArgs,
-		IReadOnlyDictionary<string, TypeSymbol> substitutionMap,
 		GenericSubstitution? substitution,
 		CompilationUnitSyntax? definingUnit = null,
 		IReadOnlyDictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>? forwardedEvidence = null)
@@ -4595,7 +4581,7 @@ public sealed partial class BindingContext
 
 			foreach (var contract in contracts)
 			{
-				results.Add(EvaluateConstraint(name, contract, typeArgs[index], substitutionMap, substitution, definingUnit,
+				results.Add(EvaluateConstraint(name, contract, typeArgs[index], substitution, definingUnit,
 					forwardedEvidence?.GetValueOrDefault(name)));
 			}
 		}
@@ -4634,13 +4620,12 @@ public sealed partial class BindingContext
 		string paramName,
 		string contractText,
 		TypeSymbol concreteType,
-		IReadOnlyDictionary<string, TypeSymbol> substitutionMap,
-		GenericSubstitution? substitution = null,
+		GenericSubstitution? substitution,
 		CompilationUnitSyntax? definingUnit = null,
 		IReadOnlyList<ProtocolConformanceEvidence>? forwardedEvidence = null)
 	{
 		using var resolution = definingUnit is null ? null : EnterResolutionEnvironment(definingUnit);
-		return EvaluateConstraintCore(paramName, contractText, concreteType, substitutionMap, substitution, forwardedEvidence);
+		return EvaluateConstraintCore(paramName, contractText, concreteType, substitution, definingUnit, forwardedEvidence);
 	}
 
 	/// <summary>
@@ -4648,10 +4633,10 @@ public sealed partial class BindingContext
 	/// Dependent identities carry obligations rather than concrete proof.
 	/// </summary>
 	private GenericConstraintEvaluation EvaluateConstraintCore(string paramName, string contractText, TypeSymbol concreteType,
-		IReadOnlyDictionary<string, TypeSymbol> substitutionMap, GenericSubstitution? substitution, IReadOnlyList<ProtocolConformanceEvidence>? forwardedEvidence)
+		GenericSubstitution? substitution, CompilationUnitSyntax? definingUnit, IReadOnlyList<ProtocolConformanceEvidence>? forwardedEvidence)
 	{
-		var contractType = substitution is null ? ResolveType(QuerySubstitutedSignature(contractText, substitutionMap)) : ResolveType(contractText, substitution);
-		var substitutedText = contractType?.Name ?? QuerySubstitutedSignature(contractText, substitutionMap);
+		var contractType = ResolveType(contractText, substitution);
+		var substitutedText = contractType?.Name ?? contractText;
 		if (contractType is null)
 		{
 			// A bound referencing an enclosing generic scope (e.g. `where T : IThing<U>`
@@ -4666,7 +4651,11 @@ public sealed partial class BindingContext
 		// A type-parameter argument is evidence-satisfied by the enclosing generic's own
 		// declared bounds; concrete re-validation happens at the outer instantiation.
 		if (concreteType.Identity.IsDependent || contractType.Identity.IsDependent)
-			return new GenericConstraintEvaluation(Passed: true, Deferred: true, UnknownContract: false, substitutedText, paramName, concreteType.Name);
+			return new GenericConstraintEvaluation(Passed: true, Deferred: true, UnknownContract: false, substitutedText, paramName, concreteType.Name)
+			{
+				Requirement = contractType.Identity,
+				Subject = concreteType.Identity
+			};
 
 		ProtocolConformanceEvidence? evidence = null;
 		bool satisfied;
@@ -4680,7 +4669,7 @@ public sealed partial class BindingContext
 		}
 		else
 		{
-			satisfied = SatisfiesConstraintConformance(concreteType, contractType);
+			satisfied = SatisfiesConstraintConformance(concreteType, contractType, definingUnit);
 		}
 
 		return new GenericConstraintEvaluation(Passed: satisfied, Deferred: false, UnknownContract: false, substitutedText, paramName, concreteType.Name)
@@ -4708,7 +4697,7 @@ public sealed partial class BindingContext
 	/// full signature-aware structural conformance with substituted generic arguments; nominal
 	/// interface bounds use the registered interface-conformance relation.
 	/// </summary>
-	internal bool SatisfiesConstraintConformance(TypeSymbol type, TypeSymbol contract)
+	internal bool SatisfiesConstraintConformance(TypeSymbol type, TypeSymbol contract, CompilationUnitSyntax? environmentUnit = null)
 	{
 		if (contract is InterfaceTypeSymbol iface)
 			return Contracts.ConformsToInterface(type, iface);
@@ -4716,7 +4705,7 @@ public sealed partial class BindingContext
 		if (contract is ProtocolTypeSymbol proto)
 		{
 			if (proto.GenericParameters.Count == 0)
-				return TypeSatisfiesContract(type, contract);
+				return TypeSatisfiesContract(type, contract, environmentUnit);
 
 			// `where`-bound conformance is a compile-time capability check: the caller has already
 			// substituted the bound's type arguments, and the monomorphized body calls through the
@@ -4725,7 +4714,7 @@ public sealed partial class BindingContext
 			return Contracts.TryResolveProtocolEvidence(type, proto, out _, enforceWidthLock: false);
 		}
 
-		return TypeSatisfiesContract(type, contract);
+		return TypeSatisfiesContract(type, contract, environmentUnit);
 	}
 
 	/// <summary>
@@ -4763,7 +4752,7 @@ public sealed partial class BindingContext
 				if (typeArgs[i] is TypeParameterSymbol)
 					continue;
 
-				if (!SatisfiesConstraintConformance(typeArgs[i], contractType))
+				if (!SatisfiesConstraintConformance(typeArgs[i], contractType, extensionUnit))
 					return false;
 			}
 		}
@@ -4771,7 +4760,7 @@ public sealed partial class BindingContext
 		return true;
 	}
 
-	public bool TypeSatisfiesContract(TypeSymbol type, TypeSymbol contract)
+	public bool TypeSatisfiesContract(TypeSymbol type, TypeSymbol contract, CompilationUnitSyntax? environmentUnit = null)
 	{
 		var baseType = type is PointerTypeSymbol ptr ? ptr.ReferencedType : type;
 
@@ -4796,7 +4785,7 @@ public sealed partial class BindingContext
 
 		// 2. Structural Protocol Check
 		if (contract is ProtocolTypeSymbol proto)
-			return SatisfiesProtocolMemberPresence(baseType, proto);
+			return SatisfiesProtocolMemberPresence(baseType, proto, environmentUnit);
 
 		return false;
 	}
@@ -4806,26 +4795,28 @@ public sealed partial class BindingContext
 	/// Each requirement records the consulted buckets, including empty buckets,
 	/// and the receiver-filtered candidates from this semantic universe.
 	/// </summary>
-	private bool SatisfiesProtocolMemberPresence(TypeSymbol subject, ProtocolTypeSymbol protocol)
+	private bool SatisfiesProtocolMemberPresence(TypeSymbol subject, ProtocolTypeSymbol protocol, CompilationUnitSyntax? environmentUnit)
 	{
+		var lookupUnit = environmentUnit ?? CurrentUnit;
 		var requirements = new List<PresenceRequirement>();
 		var members = protocol.Members;
 		foreach (var member in members)
 		{
-			var candidates = GetExtensionMethodCandidates(subject, CurrentUnit, member.Name, out var lookup);
+			var candidates = GetExtensionMethodCandidates(subject, lookupUnit, member.Name, out var lookup);
 			var evidence = new MemberBucketEvidence(candidates.Select(candidate => CallableLookupEvidence.Capture(candidate.Function)));
 			requirements.Add(new PresenceRequirement(lookup, evidence));
 			if (evidence.Count == 0)
 				break;
 		}
 
-		var key = new ProtocolPresenceKey(subject.Identity, protocol.Identity, members.Count, new PresenceRequirements(requirements));
+		var environmentKey = lookupUnit is null ? string.Empty : CreateResolutionEnvironment(lookupUnit).Key;
+		var key = new ProtocolPresenceKey(subject.Identity, protocol.Identity, members.Count, new PresenceRequirements(requirements), environmentKey);
 		return SemanticQueries.Get(ProtocolPresence, key);
 	}
 
 	private sealed record PresenceRequirement(MemberLookupKey Lookup, MemberBucketEvidence Candidates);
 
-	private sealed record ProtocolPresenceKey(TypeIdentity Subject, TypeIdentity Protocol, int Count, PresenceRequirements Requirements);
+	private sealed record ProtocolPresenceKey(TypeIdentity Subject, TypeIdentity Protocol, int Count, PresenceRequirements Requirements, string EnvironmentKey);
 
 	private sealed class PresenceRequirements(IEnumerable<PresenceRequirement> requirements) : IEquatable<PresenceRequirements>
 	{

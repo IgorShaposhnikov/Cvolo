@@ -67,7 +67,7 @@ public sealed partial class BindingContext
 		}
 
 		names.Add(name);
-		var key = new TemplateLookupKey(kind, new OrderedLookupNames(names.Distinct(StringComparer.Ordinal)));
+		var key = new TemplateLookupKey(kind, new OrderedLookupNames(names.Distinct(StringComparer.Ordinal)), CurrentResolution.Key);
 		foreach (var candidate in key.Candidates.Names)
 		{
 			var identity = templates.TryGetValue(candidate, out var declaration) ? GetGenericOwner(declaration) : null;
@@ -79,7 +79,7 @@ public sealed partial class BindingContext
 		return SemanticQueries.Get(TemplateLookup, key);
 	}
 
-	private sealed record TemplateLookupKey(CallableTemplateKind Kind, OrderedLookupNames Candidates);
+	private sealed record TemplateLookupKey(CallableTemplateKind Kind, OrderedLookupNames Candidates, string EnvironmentKey);
 
 	private static QueryInput<TypeIdentity?> TemplateBucket(CallableTemplateKind kind, string name)
 	{

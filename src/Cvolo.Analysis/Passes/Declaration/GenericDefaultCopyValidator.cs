@@ -25,13 +25,16 @@ internal sealed class GenericDefaultCopyValidator(BindingContext context)
 				switch (member)
 				{
 					case StructDeclarationSyntax declaration:
-						ValidateDefaults(declaration.GenericParameterDefaults, declaration);
+						ValidateDefaults(declaration.GenericParameterDefaults, declaration, unit, context.CreateDeclarationSubstitution(declaration, declaration.GenericParameters));
 						break;
 					case UnionDeclarationSyntax declaration:
-						ValidateDefaults(declaration.GenericParameterDefaults, declaration);
+						ValidateDefaults(declaration.GenericParameterDefaults, declaration, unit, context.CreateDeclarationSubstitution(declaration, declaration.GenericParameters));
 						break;
 					case ExtensionDeclarationSyntax declaration:
-						ValidateDefaults(declaration.GenericParameterDefaults, declaration);
+						ValidateDefaults(declaration.GenericParameterDefaults, declaration, unit, context.CreateDeclarationSubstitution(declaration, declaration.GenericParameters));
+						break;
+					case FunctionDeclarationSyntax declaration:
+						ValidateDefaults(declaration.GenericParameterDefaults, declaration, unit, context.CreateDeclarationSubstitution(declaration, declaration.GenericParameters));
 						break;
 				}
 			}
@@ -43,15 +46,15 @@ internal sealed class GenericDefaultCopyValidator(BindingContext context)
 	/// <see cref="CopyKind.TrivialCopy"/>. Unknown types are left to the existing
 	/// type-resolution diagnostics, preserving the previous declaration behavior.
 	/// </summary>
-	private void ValidateDefaults(IReadOnlyDictionary<string, string> defaults, SyntaxNode declaration)
+	private void ValidateDefaults(IReadOnlyDictionary<string, string> defaults, SyntaxNode declaration, CompilationUnitSyntax unit, BindingContext.GenericSubstitution substitution)
 	{
 		foreach (var (parameterName, defaultTypeName) in defaults)
 		{
-			var defaultType = context.ResolveType(defaultTypeName);
-			if (defaultType is null || context.Classification.Classify(defaultType) is CopyKind.TrivialCopy or CopyKind.Unavailable)
+			var defaultType = context.ResolveType(defaultTypeName, substitution);
+			if (defaultType is null || defaultType.Identity.IsDependent || context.Classification.Classify(defaultType) is CopyKind.TrivialCopy or CopyKind.Unavailable)
 				continue;
 
-			var currentFileContext = context.FileContexts[context.CurrentUnit!];
+			var currentFileContext = context.FileContexts[unit];
 			context.Diagnostics.Report(
 				currentFileContext,
 				declaration.Span,

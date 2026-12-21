@@ -336,4 +336,23 @@ public sealed class GenericsTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("42:7:0", output.Trim());
 	}
+
+	[Fact]
+	public void DependentGenericDefaultsResolveEarlierParameterIdentities()
+	{
+		const string file = "Generics/StructuredDefaults.cvl";
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var box = Assert.IsType<StructTypeSymbol>(context.ResolveType("Box<Counter>"));
+		Assert.Equal("Counter", Assert.Single(box.Fields.Where(field => field.Name == "Second")).Type.Name);
+		Assert.Contains(context.MonomorphizedFunctions.Values, symbol => symbol.Name.StartsWith("ReadDefault<Counter", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public void ConstructedConstraintArityIsReportedAtDeclaration()
+	{
+		var (_, context) = AnalyzeProject("Generics/ConstructedConstraintArityFail.cvl");
+		Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == DiagnosticIds.UnknownContractInConstraintForParameter);
+	}
 }

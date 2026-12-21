@@ -569,6 +569,6 @@ internal sealed class ExtensionRegistrar(
 
 		// Members are validated before any evidence is published; the requires-clause is
 		// resolved later so forward-declared conformances are order-independent.
-		context.QueueInterfaceConformance(extendedType, interfaceSymbol, extDecl, extensionUnit, new Dictionary<string, TypeSymbol>());
+		context.QueueInterfaceConformance(extendedType, interfaceSymbol, extDecl, extensionUnit, null);
 	}
 }

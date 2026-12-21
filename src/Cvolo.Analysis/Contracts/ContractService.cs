@@ -9,7 +9,7 @@ namespace Cvolo.Analysis.Contracts;
 /// the shape of a declaration, so callers ask here instead of matching member names by hand.
 /// <para>
 /// Conformance depends on the extension methods visible from a compilation unit, so a caller must
-/// enter <see cref="BindingContext.EnterResolutionEnvironment(Cvolo.Core.AST.Base.CompilationUnitSyntax?, string?, Cvolo.Core.AST.Base.SyntaxNode?, string?)"/>
+/// enter <see cref="BindingContext.EnterResolutionEnvironment(Cvolo.Core.AST.Base.CompilationUnitSyntax?, string?, Cvolo.Core.AST.Base.SyntaxNode?, BindingContext.GenericSubstitution?)"/>
 /// for the unit that should see the candidate methods instead of mutating ambient state by hand.
 /// </para>
 /// </summary>

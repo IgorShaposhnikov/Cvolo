@@ -821,7 +821,7 @@ internal sealed class OverloadResolver(BindingContext context)
 
 		// The stable lookup identity is the ordered list of searched spellings.
 		// Bucket contents are revisioned inputs, not part of the logical query key.
-		var shape = new LookupShape(buckets.Select(bucket => bucket.Name));
+		var shape = new LookupShape(buckets.Select(bucket => bucket.Name), context.CurrentResolution.Key);
 		var input = new QueryInput<LookupContents>(shape.InputName);
 		context.SemanticQueries.SetBindingInput(input, new LookupContents(buckets));
 		var selected = context.SemanticQueries.Get(LookupQuery, shape);
@@ -924,10 +924,10 @@ internal sealed class OverloadResolver(BindingContext context)
 	/// Length-prefixed spellings preserve exact ordered lookup identity without hash collisions.
 	/// The input is scoped to this query family and records empty as well as populated buckets.
 	/// </summary>
-	private sealed record LookupShape(string InputName)
+	private sealed record LookupShape(string InputName, string EnvironmentKey = "")
 	{
-		public LookupShape(IEnumerable<string> names)
-			: this("lookup.overload:" + string.Concat(names.Select(name => name.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + name)))
+		public LookupShape(IEnumerable<string> names, string environmentKey)
+			: this("lookup.overload:" + string.Concat(names.Select(name => name.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + name)), environmentKey)
 		{
 		}
 	}
@@ -1100,14 +1100,13 @@ internal sealed class OverloadResolver(BindingContext context)
 				continue;
 			}
 
-			var ownerUnit = context.SymbolUnits.TryGetValue(entry.Key, out var declaredUnit) ? declaredUnit : context.CurrentUnit;
+			var ownerUnit = context.SymbolUnits.TryGetValue(entry.Key, out var declaredUnit) ? declaredUnit : context.CurrentResolution.DeclaringUnit;
 			using var resolution = ownerUnit is null ? null : context.EnterResolutionEnvironment(ownerUnit);
+			var substitution = context.CreateDeclarationSubstitution(template, template.GenericParameters);
 			foreach (var constraint in constraints)
 			{
-				if (!context.TryResolveTypeByLookupName(
-					context.NormalizeGenericName(constraint),
-					context.CurrentUnit,
-					out var bound))
+				var bound = context.ResolveType(context.NormalizeGenericName(constraint), substitution);
+				if (bound is null)
 				{
 					continue;
 				}

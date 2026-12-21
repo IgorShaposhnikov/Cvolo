@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -88,7 +89,7 @@ public sealed partial class BindingContext
 	/// and is never shared across compilation universes. Written names are resolved through
 	/// declaration identity slots; they never own the argument mapping directly.
 	/// </summary>
-	internal sealed class GenericSubstitution
+	public sealed class GenericSubstitution
 	{
 		private sealed record LexicalScope(TypeIdentity Owner, IReadOnlyList<string> ParameterNames);
 
@@ -168,6 +169,72 @@ public sealed partial class BindingContext
 			}
 
 			return result;
+		}
+
+		/// <summary>
+		/// Captures the structured parameter-identity and bound-owner environment for
+		/// resolution caching. Display spellings remain labels, never identity slots.
+		/// </summary>
+		internal Resolution.GenericSubstitutionIdentity GetEnvironmentIdentity()
+		{
+			var labels = new Dictionary<TypeIdentity, string>();
+			foreach (var scope in _scopes)
+			{
+				for (var ordinal = 0; ordinal < scope.ParameterNames.Count; ordinal++)
+				{
+					var parameter = TypeIdentity.Parameter(scope.Owner, ordinal);
+					labels[parameter] = scope.ParameterNames[ordinal];
+				}
+			}
+
+			var parameters = _arguments
+				.OrderBy(entry => entry.Key.ToDebugString(), StringComparer.Ordinal)
+				.Select(entry => new Resolution.GenericParameterBinding(
+					entry.Key.ToDebugString(), entry.Value.Identity.ToDebugString(),
+					labels.TryGetValue(entry.Key, out var label) ? label : string.Empty))
+				.ToImmutableArray();
+			var boundTypes = _boundTypes
+				.OrderBy(entry => entry.Key.ToDebugString(), StringComparer.Ordinal)
+				.Select(entry => new Resolution.GenericParameterBinding(
+					entry.Key.ToDebugString(), entry.Value.Identity.ToDebugString(), string.Empty))
+				.ToImmutableArray();
+			return new Resolution.GenericSubstitutionIdentity(parameters, boundTypes);
+		}
+
+		/// <summary>
+		/// Returns the authoritative parameter-identity bindings without collapsing equal
+		/// spellings from nested declarations into one lexical name.
+		/// </summary>
+		internal IReadOnlyDictionary<TypeIdentity, TypeSymbol> GetParameterArguments()
+		{
+			return new Dictionary<TypeIdentity, TypeSymbol>(_arguments);
+		}
+
+		/// <summary>
+		/// Returns a deterministic identity for the complete parameter and bound-type
+		/// environment. Callers use this as semantic evidence and cache-key input.
+		/// </summary>
+		internal string GetParameterIdentityKey()
+		{
+			var builder = new System.Text.StringBuilder();
+			foreach (var pair in _arguments.OrderBy(entry => entry.Key.ToDebugString(), StringComparer.Ordinal))
+			{
+				builder.Append(pair.Key.ToDebugString())
+					.Append("=>")
+					.Append(pair.Value.Identity.ToDebugString())
+					.Append(';');
+			}
+
+			builder.Append('|');
+			foreach (var pair in _boundTypes.OrderBy(entry => entry.Key.ToDebugString(), StringComparer.Ordinal))
+			{
+				builder.Append(pair.Key.ToDebugString())
+					.Append("=>")
+					.Append(pair.Value.Identity.ToDebugString())
+					.Append(';');
+			}
+
+			return builder.ToString();
 		}
 
 		/// <summary>
@@ -314,6 +381,51 @@ public sealed partial class BindingContext
 	/// The receiver of an open extension is an application of the owner to the bound owner parameters.
 	/// A method's own parameter scope must not capture the receiver's arguments.
 	/// </summary>
+	internal GenericSubstitution CreateEmptyGenericSubstitution(SyntaxNode declaration)
+	{
+		return new GenericSubstitution(GetGenericOwner(declaration), [], []);
+	}
+
+	internal GenericSubstitution CreateAnonymousGenericSubstitution(IReadOnlyList<string> parameters, IReadOnlyList<TypeSymbol> arguments)
+	{
+		return new GenericSubstitution(_typeUniverse.AllocateDeclaration(), parameters, arguments);
+	}
+
+	/// <summary>
+	/// Builds an open declaration substitution whose parameter slots map to their own
+	/// dependent identities. Declaration-time validation resolves bounds structurally
+	/// through these identities and defers only genuinely dependent obligations.
+	/// </summary>
+	internal GenericSubstitution CreateDeclarationSubstitution(SyntaxNode declaration, IReadOnlyList<string> parameters)
+	{
+		var owner = GetGenericOwner(declaration);
+		var arguments = parameters
+			.Select((name, ordinal) => (TypeSymbol)new TypeParameterSymbol(name, TypeIdentity.Parameter(owner, ordinal)))
+			.ToArray();
+		return new GenericSubstitution(owner, parameters, arguments);
+	}
+
+	/// <summary>
+	/// Resolves a declared default generic argument in the template's defining unit with
+	/// earlier parameter slots bound to their structured concrete arguments. Dependent
+	/// defaults keep the placeholder identities of later parameters.
+	/// </summary>
+	internal TypeSymbol? ResolveGenericDefaultType(SyntaxNode declaration, IReadOnlyList<string> parameters,
+		IReadOnlyList<TypeSymbol> resolvedPrefix, string defaultTypeName, CompilationUnitSyntax? definingUnit)
+	{
+		var owner = GetGenericOwner(declaration);
+		var arguments = new TypeSymbol[parameters.Count];
+		for (var ordinal = 0; ordinal < parameters.Count; ordinal++)
+		{
+			arguments[ordinal] = ordinal < resolvedPrefix.Count
+				? resolvedPrefix[ordinal]
+				: new TypeParameterSymbol(parameters[ordinal], TypeIdentity.Parameter(owner, ordinal));
+		}
+
+		var substitution = new GenericSubstitution(owner, parameters, arguments);
+		return ResolveDeclaredTypeInUnit(defaultTypeName, definingUnit, substitution);
+	}
+
 	internal TypeSymbol? ResolveExtensionBodyOwner(string name)
 	{
 		var definition = ResolveType(name);
