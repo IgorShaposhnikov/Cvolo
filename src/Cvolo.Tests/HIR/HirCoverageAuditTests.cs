@@ -12,90 +12,114 @@ namespace Cvolo.Tests.HIR;
 /// </summary>
 public sealed class HirCoverageAuditTests(ITestOutputHelper output) : CompilerTestBase
 {
+	/// <summary>
+	/// Every fixture recorded by the source-kind and generated-body coverage
+	/// manifests, plus the established baseline executable HIR fixtures.
+	/// </summary>
+	public static IEnumerable<object[]> SupportedFixtures()
+	{
+		var fixtures = new Dictionary<string, bool>(StringComparer.Ordinal);
+		foreach (var (file, prepareExecution) in BaselineFixtures)
+			fixtures[file] = prepareExecution;
+		foreach (var entry in HirSyntaxCoverageManifest.SyntaxKinds)
+			fixtures.TryAdd(entry.PositiveFixture, true);
+		foreach (var entry in HirGeneratedBodyLedger.Entries)
+			fixtures.TryAdd(entry.PositiveFixture, true);
+
+		return fixtures
+			.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+			.Select(pair => new object[] { pair.Key, pair.Value });
+	}
+
+	private static readonly (string File, bool PrepareExecution)[] BaselineFixtures =
+	[
+		("DefaultFunctionParameters/ScalarBoundBody.cvl", false),
+		("Typeof/BoundTypeof.cvl", false),
+		("Objects/BoundExtensionBodies.cvl", false),
+		("Objects/BoundConstructorCalls.cvl", false),
+		("Objects/BoundResourceConstructor.cvl", false),
+		("Generics/GenericConstructor.cvl", true),
+		("Generics/BoundGeneratedDestructor.cvl", false),
+		("Provenance/BoundNestedReferenceReturn.cvl", false),
+		("DefiniteAssignment/BoundReferenceAssignments.cvl", false),
+		("Objects/BoundGlobalPlaces.cvl", false),
+		("Provenance/ReassignedRefParamReturn.cvl", false),
+		("Provenance/GlobalOriginReturn.cvl", false),
+		("Provenance/ParamOriginReturn.cvl", false),
+		("Lifecycle/BoundDestructorBody.cvl", false),
+		("BinaryBinding/Operators/BoundOperatorBody.cvl", false),
+		("Generics/BoundGenericBodies.cvl", false),
+		("Generics/BoundGenericOwnership.cvl", false),
+		("Generics/BoundConstraintWitness.cvl", false),
+		("Delegates/BoundDelegateCalls.cvl", false),
+		("Delegates/BoundMethodHir.cvl", false),
+		("Delegates/BoundLambdaBodies.cvl", false),
+		("Delegates/BoundNativeDelegate.cvl", false),
+		("TryCatch/BoundTryRegions.cvl", false),
+		("TryCatch/BoundCatchExpression.cvl", false),
+		("OptionalChaining/BoundChain/BoundChain.cvl", false),
+		("Coalesce/BoundFallback/BoundFallback.cvl", false),
+		("OwnershipMovePaths/BoundOwnedTransfer.cvl", false),
+		("OwnershipMovePaths/BoundDynamicOwnedArray.cvl", false),
+		("OwnershipMovePaths/BoundOwnedTagged.cvl", false),
+		("ForEach/BoundForeachBody.cvl", false),
+		("ForEach/BoundStructuralForeach.cvl", false),
+		("ForEach/BoundOwnedEnumerator.cvl", false),
+		("ForEach/BoundProjectedForeach.cvl", false),
+		("ForEach/SliceParam.cvl", false),
+		("ForEach/ValRefCurrent.cvl", false),
+		("ForEach/VarRefCurrent.cvl", false),
+		("ForEach/RefVarEnumerator.cvl", false),
+		("FormattingContracts/BoundConsoleInterpolation.cvl", true),
+		("FormattingContracts/FormatterNoPrintf.cvl", true),
+		("Strings/StringInterpolation.cvl", true),
+		("ExposeExtern/ExposeLinkage.cvl", false),
+		("UnsafeCAbi/BoundNativeCalls.cvl", false),
+		("Asm/BoundInlineAsm.cvl", false),
+		("Memory/BoundHeapBody.cvl", false),
+		("Collections/ArrayReplication.cvl", true),
+		("Collections/BoundSlicePlaces.cvl", true),
+		("Collections/ArrayInit.cvl", true),
+		("ContextualDefault/BoundAggregateArray.cvl", true),
+		("ContextualDefault/BoundDefaultFormation.cvl", true),
+		("Defer/BoundCountedTargetedDefer.cvl", true),
+		("Defer/BoundDeferRegistration.cvl", true),
+		("Defer/BoundDeferTargets.cvl", true),
+		("Defer/BoundLocalForDefer.cvl", true),
+		("Defer/BoundMirTargetedCleanup.cvl", true),
+		("Defer/BoundScalarDeferSnapshots.cvl", true),
+		("Defer/BoundStackedTargetedDefer.cvl", true),
+		("Defer/BoundTargetedDeferArrays.cvl", true),
+		("Finally/BoundMirCleanupReturn.cvl", true),
+		("Finally/BoundResultCleanupOnExit.cvl", true),
+		("Finally/BoundResultErrorDefers.cvl", true),
+		("Finally/BoundResultTargetedDefers.cvl", true),
+		("Flow/BoundConditionalValues.cvl", true),
+		("Flow/TernaryString.cvl", true),
+		("LabeledLoops/LabeledBreak.cvl", true),
+		("LabeledLoops/LabeledContinue.cvl", true),
+		("LabeledLoops/DeferSplice.cvl", true),
+		("NPO/BoundNullablePatterns.cvl", true),
+		("NPO/NpoIsPattern.cvl", true),
+		("Optionals/OptionalInterior.cvl", true),
+		("Optionals/OptionalIsPattern.cvl", true),
+		("Optionals/OptionalRefNpo.cvl", true),
+		("Unions/BoundReferenceSwitch.cvl", true),
+		("Unions/BoundUnionDispatch.cvl", true),
+		("Unions/BoundUnionPayload.cvl", true),
+		("Enums/BoundUnaryAndCompound.cvl", true),
+		("Overloading/OverloadPrimitives.cvl", true),
+		("Overloading/OverloadReferences.cvl", true),
+		("Strings/BoundStringBody.cvl", true),
+		("IncrementDecrement/BoundProjectedMutation.cvl", true),
+		("NumericConversions/BoundMirNumericDomains.cvl", true),
+		("NumericConversions/BoundNumericBoundaries.cvl", true),
+		("UnsafeCAbi/BoundForeignRawPointer.cvl", true),
+		("UnsafeCAbi/BoundVariadicCalls.cvl", true)
+	];
+
 	[Theory]
-	[InlineData("DefaultFunctionParameters/ScalarBoundBody.cvl", false)]
-	[InlineData("Typeof/BoundTypeof.cvl", false)]
-	[InlineData("Objects/BoundExtensionBodies.cvl", false)]
-	[InlineData("Objects/BoundConstructorCalls.cvl", false)]
-	[InlineData("Objects/BoundResourceConstructor.cvl", false)]
-	[InlineData("Generics/GenericConstructor.cvl", true)]
-	[InlineData("Generics/BoundGeneratedDestructor.cvl", false)]
-	[InlineData("Provenance/BoundNestedReferenceReturn.cvl", false)]
-	[InlineData("DefiniteAssignment/BoundReferenceAssignments.cvl", false)]
-	[InlineData("Objects/BoundGlobalPlaces.cvl", false)]
-	[InlineData("Provenance/ReassignedRefParamReturn.cvl", false)]
-	[InlineData("Provenance/GlobalOriginReturn.cvl", false)]
-	[InlineData("Provenance/ParamOriginReturn.cvl", false)]
-	[InlineData("Lifecycle/BoundDestructorBody.cvl", false)]
-	[InlineData("BinaryBinding/Operators/BoundOperatorBody.cvl", false)]
-	[InlineData("Generics/BoundGenericBodies.cvl", false)]
-	[InlineData("Generics/BoundGenericOwnership.cvl", false)]
-	[InlineData("Generics/BoundConstraintWitness.cvl", false)]
-	[InlineData("Delegates/BoundDelegateCalls.cvl", false)]
-	[InlineData("Delegates/BoundMethodHir.cvl", false)]
-	[InlineData("Delegates/BoundLambdaBodies.cvl", false)]
-	[InlineData("Delegates/BoundNativeDelegate.cvl", false)]
-	[InlineData("TryCatch/BoundTryRegions.cvl", false)]
-	[InlineData("TryCatch/BoundCatchExpression.cvl", false)]
-	[InlineData("OptionalChaining/BoundChain/BoundChain.cvl", false)]
-	[InlineData("Coalesce/BoundFallback/BoundFallback.cvl", false)]
-	[InlineData("OwnershipMovePaths/BoundOwnedTransfer.cvl", false)]
-	[InlineData("OwnershipMovePaths/BoundDynamicOwnedArray.cvl", false)]
-	[InlineData("OwnershipMovePaths/BoundOwnedTagged.cvl", false)]
-	[InlineData("ForEach/BoundForeachBody.cvl", false)]
-	[InlineData("ForEach/BoundStructuralForeach.cvl", false)]
-	[InlineData("ForEach/BoundOwnedEnumerator.cvl", false)]
-	[InlineData("ForEach/BoundProjectedForeach.cvl", false)]
-	[InlineData("ForEach/SliceParam.cvl", false)]
-	[InlineData("ForEach/ValRefCurrent.cvl", false)]
-	[InlineData("ForEach/VarRefCurrent.cvl", false)]
-	[InlineData("ForEach/RefVarEnumerator.cvl", false)]
-	[InlineData("FormattingContracts/BoundConsoleInterpolation.cvl", true)]
-	[InlineData("FormattingContracts/FormatterNoPrintf.cvl", true)]
-	[InlineData("Strings/StringInterpolation.cvl", true)]
-	[InlineData("ExposeExtern/ExposeLinkage.cvl", false)]
-	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", false)]
-	[InlineData("Asm/BoundInlineAsm.cvl", false)]
-	[InlineData("Memory/BoundHeapBody.cvl", false)]
-	[InlineData("Collections/ArrayReplication.cvl", true)]
-	[InlineData("Collections/BoundSlicePlaces.cvl", true)]
-	[InlineData("Collections/ArrayInit.cvl", true)]
-	[InlineData("ContextualDefault/BoundAggregateArray.cvl", true)]
-	[InlineData("ContextualDefault/BoundDefaultFormation.cvl", true)]
-	[InlineData("Defer/BoundCountedTargetedDefer.cvl", true)]
-	[InlineData("Defer/BoundDeferRegistration.cvl", true)]
-	[InlineData("Defer/BoundDeferTargets.cvl", true)]
-	[InlineData("Defer/BoundLocalForDefer.cvl", true)]
-	[InlineData("Defer/BoundMirTargetedCleanup.cvl", true)]
-	[InlineData("Defer/BoundScalarDeferSnapshots.cvl", true)]
-	[InlineData("Defer/BoundStackedTargetedDefer.cvl", true)]
-	[InlineData("Defer/BoundTargetedDeferArrays.cvl", true)]
-	[InlineData("Finally/BoundMirCleanupReturn.cvl", true)]
-	[InlineData("Finally/BoundResultCleanupOnExit.cvl", true)]
-	[InlineData("Finally/BoundResultErrorDefers.cvl", true)]
-	[InlineData("Finally/BoundResultTargetedDefers.cvl", true)]
-	[InlineData("Flow/BoundConditionalValues.cvl", true)]
-	[InlineData("Flow/TernaryString.cvl", true)]
-	[InlineData("LabeledLoops/LabeledBreak.cvl", true)]
-	[InlineData("LabeledLoops/LabeledContinue.cvl", true)]
-	[InlineData("LabeledLoops/DeferSplice.cvl", true)]
-	[InlineData("NPO/BoundNullablePatterns.cvl", true)]
-	[InlineData("NPO/NpoIsPattern.cvl", true)]
-	[InlineData("Optionals/OptionalInterior.cvl", true)]
-	[InlineData("Optionals/OptionalIsPattern.cvl", true)]
-	[InlineData("Optionals/OptionalRefNpo.cvl", true)]
-	[InlineData("Unions/BoundReferenceSwitch.cvl", true)]
-	[InlineData("Unions/BoundUnionDispatch.cvl", true)]
-	[InlineData("Unions/BoundUnionPayload.cvl", true)]
-	[InlineData("Enums/BoundUnaryAndCompound.cvl", true)]
-	[InlineData("Overloading/OverloadPrimitives.cvl", true)]
-	[InlineData("Overloading/OverloadReferences.cvl", true)]
-	[InlineData("Strings/BoundStringBody.cvl", true)]
-	[InlineData("IncrementDecrement/BoundProjectedMutation.cvl", true)]
-	[InlineData("NumericConversions/BoundMirNumericDomains.cvl", true)]
-	[InlineData("NumericConversions/BoundNumericBoundaries.cvl", true)]
-	[InlineData("UnsafeCAbi/BoundForeignRawPointer.cvl", true)]
-	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", true)]
+	[MemberData(nameof(SupportedFixtures))]
 	public void ExistingExecutableCasesExposeBodyCoverage(string file, bool prepareExecution)
 	{
 		var (units, context) = AnalyzeProject(file, prepareExecution);

@@ -1184,6 +1184,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return WrittenOrigin(syntax.Span);
 	}
 
+	/// <summary>
+	/// Rejects a syntax node whose kind has no manifest row before any
+	/// operation binding fallback can run. The failure is an internal
+	/// dispatch invariant, never a source diagnostic or type guess.
+	/// </summary>
+	internal static void RequireKnownExecutableSyntax(SyntaxNode syntax, string producer)
+	{
+		HirSyntaxCoverageManifest.Require(syntax, producer);
+	}
+
 	private HirWrittenOrigin WrittenOrigin(TextSpan span)
 	{
 		return context.WrittenOrigin(filePath, span);
@@ -1679,8 +1689,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		};
 	}
 
-	private HirOperationId? BindStatement(SyntaxNode statement)
+	internal HirOperationId? BindStatement(SyntaxNode statement)
 	{
+		RequireKnownExecutableSyntax(statement, nameof(BindStatement));
 		var discardedCatch = statement switch
 		{
 			ExpressionStatementSyntax { Expression: CatchExpressionSyntax discarded } => discarded,
@@ -3530,6 +3541,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirPlace? BindPlace(ExpressionSyntax expression)
 	{
+		RequireKnownExecutableSyntax(expression, nameof(BindPlace));
 		if (context.ResolvedReceiverFields.TryGetValue(expression, out var receiverField))
 			return BindReceiverField(expression, receiverField);
 
@@ -4101,6 +4113,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private HirValue? BindValue(ExpressionSyntax expression)
 	{
+		RequireKnownExecutableSyntax(expression, nameof(BindValue));
 		switch (expression)
 		{
 			case DefaultExpressionSyntax formation:
