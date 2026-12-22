@@ -57,6 +57,15 @@ internal sealed class StatementValidator(
 	}
 
 	private readonly Dictionary<(FunctionDeclarationSyntax Function, DeferSite Site), StackedDeferBinding> _stackedDeferBindings = [];
+	private SelectedExecutionProjector? _projector;
+
+	private SelectedExecutionProjector Projector => _projector ??= new SelectedExecutionProjector(
+		context,
+		_validation,
+		(declaration, scope, function) => CheckVariableDeclaration(declaration, scope, function),
+		(statement, scope, function) => CheckStatement(statement, scope, function),
+		(block, scope, function) => CheckBlock(block, scope, function, null, 0),
+		ReportDiagnostics);
 
 	/// <summary>Delegates expression validation to the shared expression validator.</summary>
 	private void CheckExpression(ExpressionSyntax expression, SymbolTable scope, TypeSymbol? expectedType = null)
@@ -693,56 +702,7 @@ internal sealed class StatementValidator(
 	/// </summary>
 	private void BindCatchExpression(SyntaxNode statement, CatchExpressionSyntax catcher, SymbolTable scope, FunctionDeclarationSyntax function)
 	{
-		context.PublishCatchExpression(statement, catcher, null, null);
-		var file = context.FileContexts[context.CurrentUnit!];
-		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-		var execution = new TryCatchRewriter(context.Diagnostics, file, declarationIndex: null).LowerSelectedCatch(statement, catcher);
-		CheckVariableDeclaration(execution.Temporary, scope, function);
-		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore)
-			return;
-
-		var temporary = context.VariableSymbols.GetValueOrDefault(execution.Temporary);
-		var shape = temporary?.Type is UnionTypeSymbol result ? HirResultShape.Capture(result) : null;
-		var selection = catcher.Operand is CallExpressionSyntax call ? context.GetCallSelection(call) : null;
-		if (shape is null || catcher.Operand is CallExpressionSyntax && (selection is null || !selection.Signature.ReturnType.Equals(shape.Type)))
-		{
-			ReportDiagnostics(catcher.Span, "The `catch` operator requires a valid left-hand expression yielding a Result shape.", DiagnosticIds.CatchRequiresResult);
-			return;
-		}
-
-		if (catcher.Lambda is not null && temporary?.Type is UnionTypeSymbol errorResult
-			&& errorResult.FindField("Err") is { } error && OwnershipTypeFacts.NeedsDestruction(error.Type, context)
-			&& ResultTryBinder.IsWholeErrorPayload(error.Type, context))
-			execution = TryCatchRewriter.BindSelectedCatchOwner(execution);
-
-		if (statement is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax target } }
-			&& target.Name != "_" && scope.Lookup(target.Name) is VariableSymbol destination)
-		{
-			if (catcher.Lambda is not null)
-				execution = TryCatchRewriter.StageSelectedCatchHandlerTail(execution, destination.Type.Name);
-
-			if (!destination.IsGlobal && destination.IsMutable
-				&& temporary?.Type is UnionTypeSymbol ownerResult && ownerResult.FindField("Ok") is { Type: StructTypeSymbol success }
-				&& destination.Type.Identity.Equals(success.Identity) && OwnershipTypeFacts.HasUserDestructor(success, context)
-				&& ResultTryBinder.IsWholeErrorPayload(success, context))
-				execution = TryCatchRewriter.StageSelectedCatchAssignment(execution, success.Name, target.Name);
-		}
-
-		foreach (var operation in execution.Statements.Skip(1))
-			CheckStatement(operation, scope, function);
-
-		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore)
-			return;
-
-		var seam = statement switch
-		{
-			VariableDeclarationSyntax => HirCatchSeam.Declaration,
-			ReturnStatementSyntax => HirCatchSeam.Return,
-			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax { Name: not "_" } } } => HirCatchSeam.Assignment,
-			_ => HirCatchSeam.Discard
-		};
-		var plan = new HirCatchExpressionPlan(new HirOrigin(file.FilePath, catcher.Span), shape, selection, seam, catcher.Lambda is not null);
-		context.PublishCatchExpression(statement, catcher, plan, execution);
+		Projector.BindCatchExpression(statement, catcher, scope, function);
 	}
 
 	/// <summary>
@@ -752,41 +712,7 @@ internal sealed class StatementValidator(
 	/// </summary>
 	private void BindTryExecution(TryStatementSyntax statement, SelectedTryLowering selected, SymbolTable scope, FunctionDeclarationSyntax function)
 	{
-		var file = context.FileContexts[context.CurrentUnit!];
-		var lowered = new TryCatchRewriter(context.Diagnostics, file, declarationIndex: null).LowerSelectedTry(statement, selected);
-		var oldStatements = _validation.ReusedTryStatements;
-		var oldCalls = _validation.ReusedTryCalls;
-		_validation.ReusedTryStatements = new HashSet<SyntaxNode>(statement.Body.Statements.Concat(
-			statement.CatchClauses.SelectMany(clause => clause.Body.Statements)).Concat(
-			statement.FinallyBody?.Statements ?? []), ReferenceEqualityComparer.Instance);
-		var reusedCalls = new HashSet<CallExpressionSyntax>(ReferenceEqualityComparer.Instance);
-		var pending = new Stack<SyntaxNode>();
-		pending.Push(statement);
-		while (pending.TryPop(out var node))
-		{
-			if (node is CallExpressionSyntax call)
-				reusedCalls.Add(call);
-
-			foreach (var child in node.GetChildren())
-				pending.Push(child);
-		}
-
-		_validation.ReusedTryCalls = reusedCalls;
-		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-		try
-		{
-			CheckBlock(lowered.Body, new SymbolTable(scope), function);
-		}
-		finally
-		{
-			_validation.ReusedTryStatements = oldStatements;
-			_validation.ReusedTryCalls = oldCalls;
-		}
-
-		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) == errorsBefore)
-			context.PublishExecutableTry(statement, lowered);
-		else
-			context.PublishTryPlan(statement, null);
+		Projector.BindTryExecution(statement, selected, scope, function);
 	}
 
 	/// <summary>

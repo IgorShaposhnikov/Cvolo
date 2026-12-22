@@ -349,4 +349,30 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		Assert.Equal("6", output.Trim());
 	}
 
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DelegatingConstructorConversionRankingParityUsesApplicabilityAndRanking(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/DelegatingConstructorConversionRankingParity.cvl";
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var binding = Assert.Single(context.ConstructorDelegationTargets,
+			pair => pair.Key.StartsWith("ValueBox", StringComparison.Ordinal));
+		var chain = Assert.IsType<CallExpressionSyntax>(context.GetConstructorDelegationCall(binding.Key));
+		Assert.Same(binding.Value, context.ResolvedCalls[chain]);
+		Assert.Equal(TypeSymbol.Int, binding.Value.DeclaredParameters[0].Type);
+		Assert.Equal(TypeSymbol.Int, binding.Value.DeclaredParameters[1].Type);
+		var selection = Assert.IsType<HirCallSelection>(context.GetCallSelection(chain));
+		Assert.True(selection.IsValid());
+		Assert.Equal(1, selection.WrittenArgumentCount);
+		Assert.Equal(2, selection.Arguments.Length);
+		Assert.Equal("7", Assert.Single(context.GetSelectedCallDefaults(chain)).Value);
+
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("DelegatingConstructorConversionRankingParity", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+	}
+
 }

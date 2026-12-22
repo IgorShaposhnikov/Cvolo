@@ -1,4 +1,3 @@
-using Cvolo.Core.AST;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
@@ -8,51 +7,21 @@ using Cvolo.Core.Diagnostics;
 namespace Cvolo.Syntax.Rewriters;
 
 /// <summary>
-/// Lowers every <c>try</c> statement and <c>catch</c> expression into the state-flag framework
-/// described in <c>problems/Inc - Non-Allocating State-Flag Try-Catch and Catch-Expressions
-/// Framework.md</c>. Runs BEFORE the defer rewriter so defers written inside try/catch bodies are
-/// expanded on their final, post-lowering positions.
+/// Projects already selected try and catch plans into the compatibility syntax
+/// consumed by the legacy source emitter.
 /// </summary>
 /// <remarks>
-/// Try lowering (per <c>try { ... } catch (E.V) {...}</c>):
-/// — A <c>try</c> block becomes a labeled block with a compiler-generated label
-///   (<c>__try_N: { ... }</c>). An error exit is a <c>break __try_N;</c> carrying the payload
-///   through three kinds of state declared in front of the block: a fail flag
-///   (<c>bool __try_failed_N</c>), a small integer discriminator (<c>int __try_tag_N</c>), and
-///   one payload slot (<c>var E __try_err_N = default(E);</c>) per distinct error type.
-/// — Every <c>Result</c>-producing step is lowered linearly inside the labeled block; no
-///   if-gate cascade is emitted because a failing step <c>break</c>s out of the block.
-///   <c>int x = F();</c> becomes <c>int x = default(int); var __try_res_N = F(); if
-///   (__try_res_N is Err) { __try_err_E = __try_res_N.Err; __try_tag_N = i; __try_failed_N =
-///   true; break __try_N; } x = __try_res_N.Ok;</c>.
-/// — After the block, <c>if (__try_failed_N) { ... }</c> dispatches on <c>__try_tag_N</c> against
-///   the clauses in source order; value patterns additionally compare the payload slot.
-///   A type pattern with a binding reads the slot into the bound name. A bare <c>catch</c>
-///   becomes the trailing else.
-/// — Clauses must cover every error type the block can emit (CVL1057); no implicit bubbling is
-///   performed. Duplicate clauses are CVL1053, subsumed clauses CVL1054, non-<c>[Error]</c>
-///   pattern types CVL1059, and value patterns over non-<c>enum</c> types CVL1067.
-/// — <c>defer</c> declared inside the <c>try</c> binds to the labeled block and runs exactly once
-///   on its single exit (fallthrough, error break, user break/continue, or return) via the
-///   existing defer machinery.
-/// Catch-expression lowering (only at statement seams — a whole initializer, a whole assignment
-/// right-hand side, a whole return operand, or a whole expression statement):
-///   <c>var __catch_res_N = X; if (__catch_res_N is Err e) { handler } else { dst = __catch_res_N.Ok; }</c>
-/// where the handler either evaluates the literal fallback or runs the arrow lambda. A lambda
-/// body must end with an explicit <c>return</c> (CVL1058); that return yields the recovered value.
-/// Nested catch expressions anywhere else are rejected with CVL1051. The pass is idempotent
-/// (its output contains no try/catch nodes).
+/// Semantic validation, overload selection, Result Ok/Err identity and catch
+/// coverage are owned by the binder's plan. The syntax traversal is a no-op;
+/// the selected projection helpers only materialize nodes from that plan and
+/// never consult a declaration index or predict a callable from spelling.
 /// </remarks>
 public sealed class TryCatchRewriter(
 	DiagnosticBag diagnostics,
-	CompilationContext fileContext,
-	DeclarationIndex? declarationIndex, bool preserveBoundTry = false) : AstRewriterBase
+	CompilationContext fileContext) : AstRewriterBase
 {
 	private readonly DiagnosticBag _diagnostics = diagnostics;
 	private readonly CompilationContext _fileContext = fileContext;
-	private readonly DeclarationIndex? _declarationIndex = declarationIndex;
-	private readonly HashSet<TryStatementSyntax> _deferredTries = new(ReferenceEqualityComparer.Instance);
-	private readonly HashSet<SyntaxNode> _deferredCatchSeams = new(ReferenceEqualityComparer.Instance);
 	private int? _catchSourceStart;
 	private SelectedTryLowering? _selected;
 	private readonly Dictionary<IsPatternExpressionSyntax, string> _selectedGuards = new(ReferenceEqualityComparer.Instance);
@@ -68,51 +37,14 @@ public sealed class TryCatchRewriter(
 	private const string CatchLambdaMissingReturnMessage =
 		"Lambda catch body must end with a `return` statement.";
 
+	/// <summary>
+	/// Syntax-only rewriter entry. Semantic try/catch selection is owned by
+	/// analysis and the selected planner; this pass never predicts a callable
+	/// or a Result payload from declaration names or arities.
+	/// </summary>
 	public override SyntaxNode Rewrite(SyntaxNode node)
 	{
-		if (node is CompilationUnitSyntax unit && preserveBoundTry)
-		{
-			foreach (var function in (unit.NamespaceDeclaration?.Members ?? unit.Members).OfType<FunctionDeclarationSyntax>())
-			{
-				if (CanDeferToBinding(function))
-					_deferredTries.UnionWith(Descendants(function.Body).OfType<TryStatementSyntax>());
-
-				_deferredCatchSeams.UnionWith(SelectDeferredCatchSeams(function));
-			}
-		}
-
-		if (node is BlockStatementSyntax block)
-			return RewriteBlock(block);
-
-		if (node is TryStatementSyntax tryStmt)
-		{
-			if (!_deferredTries.Contains(tryStmt))
-				return LowerTryStatement(tryStmt);
-
-			foreach (var attempt in Descendants(tryStmt).OfType<TryStatementSyntax>())
-			{
-				if (attempt.FinallyBody is { } cleanup)
-					ValidateFinallyBody(cleanup);
-			}
-
-			return tryStmt;
-		}
-
-		if (_deferredCatchSeams.Contains(node))
-			return node;
-
-		// Statement-seam catch expressions are consumed here; a catch reaching the generic
-		// rewrite path below is nested inside a larger expression and is not supported.
-		if (TryBuildSeamRewriter(node) is { } seam)
-			return seam;
-
-		if (node is CatchExpressionSyntax nestedCatcher)
-		{
-			Report(nestedCatcher.Span, CatchRequiresResultMessage, DiagnosticIds.CatchRequiresResult);
-			return node;
-		}
-
-		return base.Rewrite(node);
+		return node;
 	}
 
 	/// <summary>
@@ -134,6 +66,7 @@ public sealed class TryCatchRewriter(
 			&& (function.ReturnType.StartsWith("ref ", StringComparison.Ordinal)
 				|| function.ReturnType.StartsWith("refvar ", StringComparison.Ordinal))
 			&& nodes.Any(node => node is HeapAllocationExpressionSyntax);
+
 		if (!IsClosedScalar(function.ReturnType) && !heapReferenceReturn)
 			return false;
 
@@ -231,7 +164,7 @@ public sealed class TryCatchRewriter(
 			.Where(statement => GetCatchSeam(statement) is not null).ToArray();
 		if (seams.Length == 0 || nodes.OfType<CatchExpressionSyntax>().Count() != seams.Length
 			|| seams.Any(statement => statement is ExpressionStatementSyntax
-				{ Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax, Left: not IdentifierExpressionSyntax } })
+			{ Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax, Left: not IdentifierExpressionSyntax } })
 			|| seams.Any(statement => Descendants(GetCatchSeam(statement)!).OfType<CatchExpressionSyntax>().Skip(1).Any()))
 			return [];
 
@@ -387,6 +320,10 @@ public sealed class TryCatchRewriter(
 
 	private SyntaxNode LowerTryStatement(TryStatementSyntax tryStmt)
 	{
+		if (_selected is null)
+			throw new InvalidOperationException("Try lowering requires a completed selected Result plan.");
+
+		var selected = _selected;
 		var span = tryStmt.Span;
 		var failName = Fresh("__try_failed_");
 		var tagName = Fresh("__try_tag_");
@@ -395,48 +332,12 @@ public sealed class TryCatchRewriter(
 		var tagIndices = new Dictionary<string, int>(StringComparer.Ordinal);
 		var slotDecls = new List<string>();
 
-		var patterns = _selected is null ? AnalyzePatterns(tryStmt, span)
-			: _selected.Catches.Select(pattern => new ClausePattern(pattern.Clause, pattern.ErrorKey, pattern.Variant,
-				pattern.Clause.BindingName, pattern.Clause.IsBare, true, pattern.CoversError)).ToList();
+		var patterns = selected.Catches.Select(pattern => new ClausePattern(pattern.Clause, pattern.ErrorKey, pattern.Variant,
+			pattern.Clause.BindingName, pattern.Clause.IsBare, true, pattern.CoversError)).ToList();
 		if (patterns.Count == 0)
 		{
-			// No usable clause; report. A `finally` (grammar currently allows it without a
-			// catch) still lowers to a cleanup scope so its semantics are not silently dropped.
 			Report(span, CatchRequiresResultMessage, DiagnosticIds.CatchRequiresResult);
-			var bodyOnly = new BlockStatementSyntax(span, [RewriteBlock(tryStmt.Body)]);
-			return tryStmt.FinallyBody is { } finallyOnlyBody
-				? WrapInFinallyScope(span, bodyOnly, finallyOnlyBody)
-				: bodyOnly;
-		}
-
-		// 1. Coverage: every error type the steps can emit must appear in a clause (CVL1057).
-		var emitted = new HashSet<string>(StringComparer.Ordinal);
-		var emittedSpans = new Dictionary<string, TextSpan>(StringComparer.Ordinal);
-		foreach (var rawStmt in tryStmt.Body.Statements)
-		{
-			if (TryGetStepCall(rawStmt, out var stepCall) && ResolveStepErrorType(stepCall) is { } err)
-			{
-				emitted.Add(err);
-				emittedSpans.TryAdd(err, rawStmt.Span);
-			}
-		}
-
-		var coveredTypes = new HashSet<string>(StringComparer.Ordinal);
-		foreach (var pattern in patterns)
-		{
-			if (pattern.ErrorType is { } pt)
-				coveredTypes.Add(pt);
-		}
-
-		var reported = new HashSet<string>(StringComparer.Ordinal);
-		foreach (var err in emitted)
-		{
-			if (_selected is null && reported.Add(err) && !patterns.Any(p => p.IsBare) && !coveredTypes.Contains(err))
-			{
-				Report(emittedSpans[err],
-					$"Error type `{err}` emitted inside this `try` block has no matching `catch` clause.",
-					DiagnosticIds.CatchUnhandledErrorType);
-			}
+			return new BlockStatementSyntax(span, [tryStmt.Body]);
 		}
 
 		// 2. One payload slot + one tag index per distinct error type.
@@ -445,8 +346,11 @@ public sealed class TryCatchRewriter(
 			if (pattern.ErrorType is { } t)
 				EnsureTypeSlot(t, slotNames, tagIndices, slotDecls);
 		}
-		foreach (var err in emitted)
-			EnsureTypeSlot(err, slotNames, tagIndices, slotDecls);
+		foreach (var step in selected.Steps.Values)
+		{
+			if (!step.IsRaw)
+				EnsureTypeSlot(step.ErrorKey, slotNames, tagIndices, slotDecls);
+		}
 
 		// 3. State scalars declared in front of the labeled block.
 		var scalarDecls = new List<SyntaxNode>
@@ -456,7 +360,7 @@ public sealed class TryCatchRewriter(
 		};
 		foreach (var errType in slotDecls)
 		{
-			var slotType = _selected is null ? errType : $"Option<{ErrorTypeName(errType)}>";
+			var slotType = $"Option<{ErrorTypeName(errType)}>";
 			scalarDecls.Add(new VariableDeclarationSyntax(span, true, slotType, slotNames[errType], new DefaultExpressionSyntax(span, slotType)));
 		}
 
@@ -473,33 +377,22 @@ public sealed class TryCatchRewriter(
 		dispatchStatements.Add(labeledBlock);
 		dispatchStatements.Add(cascade);
 
-		if (_selected is not null)
+		// The defer pass already spliced cleanup for explicit source exits.
+		// The generated error break reaches dispatch, then this fallthrough
+		// cleanup site. It does not exit the enclosing callable or loop.
+		if (tryStmt.FinallyBody is { } cleanup)
+			dispatchStatements.Add(cleanup);
+
+		var executionBody = new BlockStatementSyntax(span, dispatchStatements);
+		_execution = new SelectedTryExecution(executionBody,
+			new Dictionary<IsPatternExpressionSyntax, string>(_selectedGuards, ReferenceEqualityComparer.Instance),
+			scalarDecls.ToArray(), labeledBlock.Body, _selectedHandlers.ToArray(), tryStmt.FinallyBody)
 		{
-			// The defer pass already spliced cleanup for explicit source exits.
-			// The generated error break reaches dispatch, then this fallthrough
-			// cleanup site. It does not exit the enclosing callable or loop.
-			if (tryStmt.FinallyBody is { } cleanup)
-				dispatchStatements.Add(cleanup);
-
-			var executionBody = new BlockStatementSyntax(span, dispatchStatements);
-			_execution = new SelectedTryExecution(executionBody,
-				new Dictionary<IsPatternExpressionSyntax, string>(_selectedGuards, ReferenceEqualityComparer.Instance),
-				scalarDecls.ToArray(), labeledBlock.Body, _selectedHandlers.ToArray(), tryStmt.FinallyBody)
-			{
-				ErrorExits = _selectedErrorExits.Values.ToArray(),
-				ErrorExitsByCall = new Dictionary<CallExpressionSyntax, BreakStatementSyntax>(_selectedErrorExits, ReferenceEqualityComparer.Instance),
-				ConsumedPayloads = new Dictionary<MemberAccessExpressionSyntax, string>(_selectedConsumedPayloads, ReferenceEqualityComparer.Instance)
-			};
-			return executionBody;
-		}
-
-		// Lower a finally block as a compiler-internal defer anchored to an outer scope that
-		// encloses the whole dispatch site (spec §4.1). Error `break __try_N;` exits only the
-		// inner labeled block, so the cleanup runs after catch dispatch has completed; returns
-		// crossing the outer scope splice it through the defer rewriter's LIFO registry.
-		return tryStmt.FinallyBody is { } finallyBody
-			? WrapInFinallyScope(span, new BlockStatementSyntax(span, dispatchStatements), finallyBody)
-			: new BlockStatementSyntax(span, dispatchStatements);
+			ErrorExits = _selectedErrorExits.Values.ToArray(),
+			ErrorExitsByCall = new Dictionary<CallExpressionSyntax, BreakStatementSyntax>(_selectedErrorExits, ReferenceEqualityComparer.Instance),
+			ConsumedPayloads = new Dictionary<MemberAccessExpressionSyntax, string>(_selectedConsumedPayloads, ReferenceEqualityComparer.Instance)
+		};
+		return executionBody;
 	}
 
 	/// <summary>
@@ -586,93 +479,6 @@ public sealed class TryCatchRewriter(
 	}
 
 	/// <summary>
-	/// Analyzes the clause patterns: classification, CVL1053/1054/1059/1067 checks.
-	/// </summary>
-	private List<ClausePattern> AnalyzePatterns(TryStatementSyntax tryStmt, TextSpan span)
-	{
-		var patterns = new List<ClausePattern>();
-		var seenKeys = new HashSet<string>(StringComparer.Ordinal);
-		var coveredTypes = new HashSet<string>(StringComparer.Ordinal);
-		var bareSeen = false;
-
-		foreach (var clause in tryStmt.CatchClauses)
-		{
-			string? errorType = null;
-			string? variant = null;
-
-			if (!clause.IsBare)
-			{
-				var text = clause.ErrorTypeName!;
-				var segments = text.Split('.');
-				if (clause.BindingName is null && segments.Length >= 2
-					&& _declarationIndex!.TryGetTypeKind(string.Join('.', segments[..^1]), out var kind))
-				{
-					var receiver = string.Join('.', segments[..^1]);
-					errorType = receiver;
-					variant = segments[^1];
-					if (kind != "enum")
-					{
-						Report(clause.Span,
-							$"Value-pattern `catch ({receiver}.{segments[^1]})` requires `{receiver}` to be an `enum`; `{receiver}` is a `{kind}`.",
-							DiagnosticIds.CatchValuePatternOnNonEnum);
-					}
-					else if (!_declarationIndex!.HasErrorAttribute(receiver))
-					{
-						Report(clause.Span,
-							$"`catch` pattern references type `{receiver}` which is not marked `[Error]`.",
-							DiagnosticIds.CatchPatternNotErrorAttribute);
-					}
-				}
-				else
-				{
-					errorType = text;
-					if (_declarationIndex!.TryGetTypeKind(text, out _) && !_declarationIndex!.HasErrorAttribute(text))
-					{
-						Report(clause.Span,
-							$"`catch` pattern references type `{text}` which is not marked `[Error]`.",
-							DiagnosticIds.CatchPatternNotErrorAttribute);
-					}
-				}
-			}
-
-			// Duplicate pattern check (CVL1053).
-			var key = clause.IsBare ? "__bare__"
-				: variant is not null ? $"V:{errorType}.{variant}"
-				: $"T:{errorType}";
-			if (!seenKeys.Add(key))
-			{
-				Report(clause.Span,
-					$"Duplicate `catch` block clause detected for pattern `{FormatPattern(clause, errorType, variant)}` within this try statement scope.",
-					DiagnosticIds.DuplicateCatchClause);
-			}
-
-			// Unreachable clause check (CVL1054): a new clause covered by an earlier one.
-			var unreachable = bareSeen || (!clause.IsBare && errorType is { } et && coveredTypes.Contains(et));
-			if (unreachable)
-			{
-				Report(clause.Span,
-					$"`catch` clause `{FormatPattern(clause, errorType, variant)}` is unreachable: an earlier clause already covers it.",
-					DiagnosticIds.CatchUnreachableClause);
-			}
-
-			if (clause.IsBare)
-				bareSeen = true;
-			else if (variant is null && errorType is { } coveredType)
-				coveredTypes.Add(coveredType);
-
-			patterns.Add(new ClausePattern(clause, errorType, variant, clause.BindingName, clause.IsBare, !unreachable));
-		}
-
-		return patterns;
-	}
-
-	private static string FormatPattern(CatchClauseSyntax clause, string? errorType, string? variant) =>
-		clause.IsBare ? "{ }"
-		: clause.BindingName is not null ? $"{errorType} {clause.BindingName}"
-		: variant is not null ? $"{errorType}.{variant}"
-		: $"{errorType}";
-
-	/// <summary>
 	/// Returns true when <paramref name="stmt"/> is shaped like a Result-producing step.
 	/// </summary>
 	internal static bool TryGetStepCall(SyntaxNode stmt, out CallExpressionSyntax? stepCall)
@@ -695,24 +501,21 @@ public sealed class TryCatchRewriter(
 	}
 
 	/// <summary>
-	/// Looks up the Result type arguments of a call in the index.
+	/// Reads the selected step for a call from the bound Result plan. The
+	/// rewriter never predicts a callable or a Result payload from declaration
+	/// names, arities or a declaration index.
 	/// </summary>
 	private (string OkType, string ErrorType)? ResolveStepResultTypes(CallExpressionSyntax call)
 	{
-		if (_selected is not null)
-		{
-			return _selected.Steps.TryGetValue(call, out var step) && !step.IsRaw
-				? (step.OkType, step.ErrorKey) : null;
-		}
+		if (_selected is null)
+			return null;
 
-		var name = call.FunctionName;
-		var writtenArguments = call.WrittenArgumentCount;
-		return _declarationIndex!.ResultTypes(name, writtenArguments, call.TypeArguments)
-			?? _declarationIndex!.ResultTypes(name.Split('.').Last(), writtenArguments, call.TypeArguments);
+		return _selected.Steps.TryGetValue(call, out var step) && !step.IsRaw
+			? (step.OkType, step.ErrorKey) : null;
 	}
 
 	/// <summary>
-	/// Looks up the error type of a <c>Result&lt;T, E&gt;</c>-returning call in the index.
+	/// Looks up the error type of a <c>Result&lt;T, E&gt;</c>-returning call in the bound plan.
 	/// </summary>
 	private string? ResolveStepErrorType(CallExpressionSyntax call) =>
 		ResolveStepResultTypes(call)?.ErrorType;
@@ -750,62 +553,27 @@ public sealed class TryCatchRewriter(
 				{
 					var resolved = ResolveStepResultTypes(call);
 					if (resolved is not { } types)
-						return [_selected is null ? Rewrite(vd) : vd];
+						return [vd];
 
-					if (_selected is not null)
-						return ResultStep(span, tryLabel, failName, tagName, slotNames, tagIndices, call, types.ErrorType, null, vd);
-
-					var dstType = vd.Type;
-					if (dstType is null)
-					{
-						// "var x = F();" infers the Ok type from the indexed Result signature.
-						dstType = types.OkType;
-						if (string.IsNullOrEmpty(dstType))
-						{
-							// Result step without a usable Ok type: dispatch-only, skip the binding.
-							return ResultStep(span, tryLabel, failName, tagName, slotNames, tagIndices, call, types.ErrorType, null);
-						}
-					}
-
-					return ResultStepTargetedDecl(span, tryLabel, failName, tagName, slotNames, tagIndices, dstType, vd.Name, call, types.ErrorType);
+					return ResultStep(span, tryLabel, failName, tagName, slotNames, tagIndices, call, types.ErrorType, null, vd);
 				}
 			case ExpressionStatementSyntax es when es.Expression is CallExpressionSyntax stepCall:
 				{
 					var exprErr = ResolveStepErrorType(stepCall);
 					return exprErr is { }
 						? ResultStep(span, tryLabel, failName, tagName, slotNames, tagIndices, stepCall, exprErr, null)
-						: [_selected is null ? Rewrite(es) : es];
+						: [es];
 				}
 			case ExpressionStatementSyntax es when es.Expression is BinaryExpressionSyntax { Operator: "=", Right: CallExpressionSyntax assignCall } bin:
 				{
 					var assignErr = ResolveStepErrorType(assignCall);
 					return assignErr is { }
-						? ResultStep(span, tryLabel, failName, tagName, slotNames, tagIndices, assignCall, assignErr, _selected is not null && bin.Left is IdentifierExpressionSyntax { Name: "_" } ? null : bin.Left)
-						: [_selected is null ? Rewrite(es) : es];
+						? ResultStep(span, tryLabel, failName, tagName, slotNames, tagIndices, assignCall, assignErr, bin.Left is IdentifierExpressionSyntax { Name: "_" } ? null : bin.Left)
+						: [es];
 				}
 			default:
-				return [_selected is null ? Rewrite(rawStmt) : rawStmt];
+				return [rawStmt];
 		}
-	}
-
-	private List<SyntaxNode> ResultStepTargetedDecl(
-		TextSpan span,
-		string tryLabel,
-		string failName,
-		string tagName,
-		Dictionary<string, string> slotNames,
-		Dictionary<string, int> tagIndices,
-		string dstType,
-		string dstName,
-		ExpressionSyntax operand,
-		string errType)
-	{
-		var statements = new List<SyntaxNode>
-		{
-			new VariableDeclarationSyntax(span, true, dstType, dstName, new DefaultExpressionSyntax(span, dstType)),
-		};
-		statements.AddRange(ResultStep(span, tryLabel, failName, tagName, slotNames, tagIndices, operand, errType, Identifier(span, dstName)));
-		return statements;
 	}
 
 	/// <summary>
@@ -824,44 +592,43 @@ public sealed class TryCatchRewriter(
 		string errType,
 		ExpressionSyntax? dst, VariableDeclarationSyntax? declaration = null)
 	{
+		var selected = _selected ?? throw new InvalidOperationException("Selected Result step lowering requires a completed plan.");
 		var resName = Fresh("__try_res_");
 		var slotName = slotNames[errType];
 		var tagIndex = tagIndices[errType];
 
-		var errorPayload = MemberField(resName, "Err", _selected is null ? null : operand.Span);
-		if (_selected is not null && operand is CallExpressionSyntax errorCall
-			&& _selected.Steps.TryGetValue(errorCall, out var errorStep) && errorStep.ConsumeOwnedError)
+		var errorPayload = MemberField(resName, "Err", operand.Span);
+		if (operand is CallExpressionSyntax errorCall
+			&& selected.Steps.TryGetValue(errorCall, out var errorStep) && errorStep.ConsumeOwnedError)
 			_selectedConsumedPayloads.Add(errorPayload, resName);
 
 		var errorStatements = new List<SyntaxNode>
 		{
-			_selected is null ? AssignStatement(span, slotName, errorPayload)
-				: new ExpressionStatementSyntax(span, new BinaryExpressionSyntax(span, MemberField(slotName, "Some", operand.Span), "=", errorPayload)),
+			new ExpressionStatementSyntax(span, new BinaryExpressionSyntax(span, MemberField(slotName, "Some", operand.Span), "=", errorPayload)),
 			AssignStatement(span, tagName, new IntegerLiteralExpressionSyntax(span, (ulong)tagIndex, "int")),
 			AssignStatement(span, failName, new BooleanLiteralExpressionSyntax(span, true)),
 		};
 
-		if (_selected is not null && operand is CallExpressionSyntax call
-			&& _selected.Steps.TryGetValue(call, out var step) && step.ErrorCleanup is { } cleanup)
+		if (operand is CallExpressionSyntax call
+			&& selected.Steps.TryGetValue(call, out var step) && step.ErrorCleanup is { } cleanup)
 			errorStatements.Add(cleanup);
 
 		var errorExit = new BreakStatementSyntax(span, tryLabel);
 		errorStatements.Add(errorExit);
-		if (_selected is not null && operand is CallExpressionSyntax selectedCall)
+		if (operand is CallExpressionSyntax selectedCall)
 			_selectedErrorExits.Add(selectedCall, errorExit);
 
 		ElseClauseSyntax? elseClause = null;
 		MemberAccessExpressionSyntax? successPayload = null;
 		if (dst is not null)
 		{
-			successPayload = MemberField(resName, "Ok", _selected is null ? null : operand.Span);
+			successPayload = MemberField(resName, "Ok", operand.Span);
 			var okAssign = new ExpressionStatementSyntax(span, new BinaryExpressionSyntax(span, dst, "=", successPayload));
 			elseClause = new ElseClauseSyntax(span, new BlockStatementSyntax(span, [okAssign]));
 		}
 
 		var guard = new IsPatternExpressionSyntax(span, Identifier(resName), "Err", null);
-		if (_selected is not null)
-			_selectedGuards.Add(guard, errType);
+		_selectedGuards.Add(guard, errType);
 
 		var statements = new List<SyntaxNode>
 		{
@@ -878,15 +645,15 @@ public sealed class TryCatchRewriter(
 				successPayload, declaration.IsExplicitVal));
 		}
 
-		if (successPayload is not null && operand is CallExpressionSyntax checkedCall && _selected is not null
-			&& _selected.Steps.TryGetValue(checkedCall, out var checkedStep) && checkedStep.ConsumeOwnedSuccess)
+		if (successPayload is not null && operand is CallExpressionSyntax checkedCall
+			&& selected.Steps.TryGetValue(checkedCall, out var checkedStep) && checkedStep.ConsumeOwnedSuccess)
 			_selectedConsumedPayloads.Add(successPayload, resName);
 
 		// Keep a discarded owning Result in its own full-expression
 		// scope. On Ok it is destroyed before the next step; on Err the
 		// existing labeled exit still reaches the selected dispatch.
-		if (operand is CallExpressionSyntax discardedCall && _selected is not null
-			&& _selected.Steps.TryGetValue(discardedCall, out var discardedStep) && discardedStep.DiscardOwnedResult)
+		if (operand is CallExpressionSyntax discardedCall
+			&& selected.Steps.TryGetValue(discardedCall, out var discardedStep) && discardedStep.DiscardOwnedResult)
 			return [new BlockStatementSyntax(span, statements)];
 
 		return statements;
@@ -905,14 +672,14 @@ public sealed class TryCatchRewriter(
 		Dictionary<string, int> tagIndices,
 		List<ClausePattern> patterns)
 	{
+		var selected = _selected ?? throw new InvalidOperationException("Selected try cascade lowering requires a completed plan.");
 		BlockStatementSyntax? bareBody = null;
 		foreach (var pattern in patterns)
 		{
 			if (pattern.IsBare)
 			{
-				bareBody = _selected is null ? RewriteBlock(pattern.Clause.Body) : pattern.Clause.Body;
-				if (_selected is not null)
-					bareBody = DiscardUnboundErrors(bareBody, slotNames, _selected.Steps.Values.Where(step => step.ConsumeOwnedError).Select(step => step.ErrorKey).Distinct());
+				bareBody = pattern.Clause.Body;
+				bareBody = DiscardUnboundErrors(bareBody, slotNames, selected.Steps.Values.Where(step => step.ConsumeOwnedError).Select(step => step.ErrorKey).Distinct());
 
 				break;
 			}
@@ -935,15 +702,11 @@ public sealed class TryCatchRewriter(
 				: new BinaryExpressionSyntax(pattern.Clause.Span, Identifier(tagName), "==",
 					new IntegerLiteralExpressionSyntax(pattern.Clause.Span, (ulong)tagIndices[pattern.ErrorType!], "int"));
 
-			if (_selected is not null)
-			{
-				var hasPayload = new IsPatternExpressionSyntax(pattern.Clause.Span, Identifier(slotNames[pattern.ErrorType!]), "Some");
-				cond = new BinaryExpressionSyntax(pattern.Clause.Span, hasPayload, "&&", cond);
-			}
+			var hasPayload = new IsPatternExpressionSyntax(pattern.Clause.Span, Identifier(slotNames[pattern.ErrorType!]), "Some");
+			cond = new BinaryExpressionSyntax(pattern.Clause.Span, hasPayload, "&&", cond);
 
 			var body = BuildClauseBody(pattern, slotNames);
-			if (_selected is not null)
-				_selectedHandlers.Insert(0, new SelectedTryHandler(pattern.ErrorType, pattern.CoversError, cond, body));
+			_selectedHandlers.Insert(0, new SelectedTryHandler(pattern.ErrorType, pattern.CoversError, cond, body));
 
 			chain = new IfStatementSyntax(pattern.Clause.Span, cond, body,
 				chain is null
@@ -951,7 +714,7 @@ public sealed class TryCatchRewriter(
 					: new ElseClauseSyntax(pattern.Clause.Span, new BlockStatementSyntax(pattern.Clause.Span, [chain])));
 		}
 
-		if (_selected is not null && bareBody is not null)
+		if (bareBody is not null)
 			_selectedHandlers.Add(new SelectedTryHandler(null, true, null, bareBody));
 
 		if (chain is null)
@@ -962,13 +725,14 @@ public sealed class TryCatchRewriter(
 
 	private BlockStatementSyntax BuildClauseBody(ClausePattern pattern, Dictionary<string, string> slotNames)
 	{
-		var body = _selected is null ? RewriteBlock(pattern.Clause.Body) : pattern.Clause.Body;
+		var selected = _selected ?? throw new InvalidOperationException("Selected try handler lowering requires a completed plan.");
+		var body = pattern.Clause.Body;
 		if (pattern.Binding is { } binding)
 		{
 			var slot = slotNames[pattern.ErrorType!];
 			var payload = ErrorPayload(slot, pattern.Clause.Span);
-			if (payload is MemberAccessExpressionSyntax member && _selected is not null
-				&& _selected.Catches.Any(handler => ReferenceEquals(handler.Clause, pattern.Clause) && handler.ConsumeOwnedBinding))
+			if (payload is MemberAccessExpressionSyntax member
+				&& selected.Catches.Any(handler => ReferenceEquals(handler.Clause, pattern.Clause) && handler.ConsumeOwnedBinding))
 				_selectedConsumedPayloads.Add(member, slot);
 
 			var statements = new List<SyntaxNode>
@@ -979,7 +743,7 @@ public sealed class TryCatchRewriter(
 			return new BlockStatementSyntax(pattern.Clause.Span, statements);
 		}
 
-		if (_selected is not null && pattern.ErrorType is { } error && _selected.Steps.Values.Any(step => step.ConsumeOwnedError && step.ErrorKey == error))
+		if (pattern.ErrorType is { } error && selected.Steps.Values.Any(step => step.ConsumeOwnedError && step.ErrorKey == error))
 			return DiscardUnboundErrors(body, slotNames, [error]);
 
 		return body;
@@ -1009,12 +773,12 @@ public sealed class TryCatchRewriter(
 
 	private ExpressionSyntax ErrorPayload(string slot, TextSpan span)
 	{
-		return _selected is null ? Identifier(slot) : MemberField(slot, "Some", span);
+		return MemberField(slot, "Some", span);
 	}
 
 	private string ErrorTypeName(string key)
 	{
-		return _selected is null ? key : _selected.ErrorTypes[key];
+		return (_selected ?? throw new InvalidOperationException("Selected try lowering requires a completed plan.")).ErrorTypes[key];
 	}
 
 	private static ExpressionSyntax VariantPathExpression(TextSpan span, string[] segments)
@@ -1127,7 +891,7 @@ public sealed class TryCatchRewriter(
 			|| cleanup.Statements.Count == 0
 			|| !cleanup.Statements.All(statement => statement is BlockStatementSyntax { DeferredAction: not null, IsDeferRegistration: false })
 			|| handler.Statements[^1] is not ExpressionStatementSyntax
-				{ Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax destination } tail })
+			{ Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax destination } tail })
 			return execution;
 
 		var stage = execution.Temporary.Name + "_handler_value";
@@ -1278,7 +1042,7 @@ public sealed class TryCatchRewriter(
 		Func<ExpressionSyntax, SyntaxNode> tailTransform,
 		bool dropTail)
 	{
-		var cloned = new List<SyntaxNode>(_catchSourceStart is null ? body.Statements.Select(Rewrite) : body.Statements);
+		var cloned = new List<SyntaxNode>(body.Statements);
 		if (cloned.Count == 0 || cloned[^1] is not ReturnStatementSyntax { Expression: { } tailExpr })
 		{
 			Report(body.Span, CatchLambdaMissingReturnMessage, DiagnosticIds.CatchLambdaMissingReturn);

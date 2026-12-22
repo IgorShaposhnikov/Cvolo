@@ -184,4 +184,115 @@ public sealed class TryCatchTests : CompilerTestBase
 		Assert.Contains("CVL1051", stderr);
 	}
 
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TryCatchPrefersBetterConversionOverFewerDefaults(string optimization)
+	{
+		const string file = "TryCatch/TryCatchPrefersBetterConversionOverFewerDefaults.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("TryCatchPrefersBetterConversionOverFewerDefaults", "TryCatch");
+		Assert.Equal(0, runCode);
+		Assert.Equal("10", output.Replace("\r\n", "\n").Trim());
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TryCatchUsesResolvedGenericErrorType(string optimization)
+	{
+		const string file = "TryCatch/TryCatchUsesResolvedGenericErrorType.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("TryCatchUsesResolvedGenericErrorType", "TryCatch");
+		Assert.Equal(0, runCode);
+		Assert.Equal("33", output.Replace("\r\n", "\n").Trim());
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TryCatchSequentialGenericStep(string optimization)
+	{
+		const string file = "TryCatch/TryCatchSequentialGenericStep.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("TryCatchSequentialGenericStep", "TryCatch");
+		Assert.Equal(0, runCode);
+		Assert.Equal("42", output.Replace("\r\n", "\n").Trim());
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TryCatchRawAndCheckedSameCallable(string optimization)
+	{
+		const string file = "TryCatch/TryCatchRawAndCheckedSameCallable.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("TryCatchRawAndCheckedSameCallable", "TryCatch");
+		Assert.Equal(0, runCode);
+		Assert.Equal("7\n9\n2", output.Replace("\r\n", "\n").Trim());
+	}
+
+	[Fact]
+	public void ExecutableBindingHasNoDeclarationIndexResultPrediction()
+	{
+		var root = FindRepositoryRoot();
+		var files = new[]
+		{
+			"src/Cvolo.Analysis/Binder.cs",
+			"src/Cvolo.Analysis/BindingContext.cs",
+			"src/Cvolo.Analysis/BindingContext.BodyAnalysis.cs",
+			"src/Cvolo.Analysis/BindingContext.CallArguments.cs",
+			"src/Cvolo.Analysis/BindingContext.TryBinding.cs",
+			"src/Cvolo.Analysis/Passes/Validation/ResultTryBinder.cs",
+			"src/Cvolo.Analysis/Passes/Validation/StatementValidator.cs",
+			"src/Cvolo.Analysis/Passes/Validation/SelectedExecutionProjector.cs",
+			"src/Cvolo.Syntax/Rewriters/TryCatchRewriter.cs"
+		};
+		foreach (var relativePath in files)
+		{
+			var source = File.ReadAllText(Path.Combine(root, relativePath));
+			Assert.DoesNotContain("DeclarationIndex.ResultTypes", source, StringComparison.Ordinal);
+			Assert.DoesNotContain(".ResultTypes(", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("ResultErrorType", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("ResultOkType", source, StringComparison.Ordinal);
+		}
+
+		var declarationIndexType = typeof(Cvolo.Syntax.DeclarationIndex);
+		Assert.Null(declarationIndexType.GetMethod("ResultTypes"));
+		Assert.Null(declarationIndexType.GetMethod("ResultErrorType"));
+		Assert.Null(declarationIndexType.GetMethod("ResultOkType"));
+	}
+
+	[Fact]
+	public void TryCatchRewriterLegacyPathCannotSelectOverloadOrResult()
+	{
+		const string file = "TryCatch/TryCatchPrefersBetterConversionOverFewerDefaults.cvl";
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors);
+		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var syntax = Assert.Single(main.Body!.Statements.OfType<Cvolo.Core.AST.Statements.TryStatementSyntax>());
+		var plan = Assert.IsType<Cvolo.Analysis.HIR.HirTryPlan>(context.GetTryPlan(syntax));
+		var step = Assert.Single(plan.Steps);
+		Assert.Single(plan.ErrorAlternatives);
+		Assert.NotNull(step.Selection);
+	}
+
+	private static string FindRepositoryRoot()
+	{
+		var current = new DirectoryInfo(AppContext.BaseDirectory);
+		while (current is not null)
+		{
+			if (Directory.Exists(Path.Combine(current.FullName, "docs")))
+				return current.FullName;
+
+			current = current.Parent;
+		}
+
+		throw new InvalidOperationException("Could not locate repository root.");
+	}
+
 }

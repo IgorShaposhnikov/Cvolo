@@ -1,0 +1,76 @@
+using System;
+
+[Error]
+enum GenericFailure : int
+{
+	Failed = 1
+}
+
+[Error]
+enum OtherFailure : int
+{
+	Failed = 2
+}
+
+struct Box
+{
+	int Value;
+}
+
+Result<int, TError> Read<TError>(int value, TError error)
+{
+	if (value < 0)
+		return Result<int, TError> { Err: error };
+
+	return Result<int, TError> { Ok: value };
+}
+
+extension Box
+{
+	Result<int, GenericFailure> ReadBox(int value)
+	{
+		if (value < 0)
+			return Result<int, GenericFailure> { Err: GenericFailure.Failed };
+
+		return Result<int, GenericFailure> { Ok: value + Value };
+	}
+}
+
+int main()
+{
+	var int result = 0;
+	Box box = Box { Value: 5 };
+
+	try
+	{
+		var int first = Read<GenericFailure>(-1, GenericFailure.Failed);
+		result = first;
+	}
+	catch (GenericFailure.Failed)
+	{
+		result = result + 10;
+	}
+
+	try
+	{
+		var int second = Read<OtherFailure>(-1, OtherFailure.Failed);
+		result = second;
+	}
+	catch (OtherFailure.Failed)
+	{
+		result = result + 20;
+	}
+
+	try
+	{
+		var int third = box.ReadBox(-1);
+		result = third;
+	}
+	catch (GenericFailure.Failed)
+	{
+		result = result + 3;
+	}
+
+	Console.WriteLine(result);
+	return result == 33 ? 0 : 1;
+}

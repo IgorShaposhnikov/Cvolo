@@ -129,6 +129,11 @@ internal sealed class ExpressionValidator(
 	{
 		switch (expr)
 		{
+			case CatchExpressionSyntax catcher:
+				context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], catcher.Span,
+					"The `catch` operator requires a valid left-hand expression or a `try` block yielding a `Result` shape.",
+					DiagnosticIds.CatchRequiresResult);
+				break;
 			case IdentifierExpressionSyntax id:
 				{
 					var symbol = scope.Lookup(id.Name);

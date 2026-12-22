@@ -1,8 +1,8 @@
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Core.AST.Statements;
-using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Statements;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.HIR;
@@ -250,4 +250,108 @@ public sealed class BoundTryTests : CompilerTestBase
 		Assert.IsType<HirCall>(body.GetOperation(handler.Value));
 	}
 
+	[Fact]
+	public void TryPlanPrefersBetterConversionOverFewerDefaults()
+	{
+		var (_, context) = AnalyzeProject("TryCatch/TryCatchPrefersBetterConversionOverFewerDefaults.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var syntax = Assert.Single(main.Body!.Statements.OfType<TryStatementSyntax>());
+		var plan = Assert.IsType<HirTryPlan>(context.GetTryPlan(syntax));
+		var step = Assert.Single(plan.Steps);
+		Assert.Equal(context.EnumTypes["FirstError"].Identity, Assert.Single(plan.ErrorAlternatives));
+		Assert.Equal(context.EnumTypes["FirstError"].Identity, step.Shape.Err.Payload);
+		Assert.Equal(TypeSymbol.Int.Identity, step.Shape.Ok.Payload);
+		Assert.Equal(TypeSymbol.Int.Identity, step.Destination);
+		Assert.Equal(1, step.WrittenArgumentCount);
+		Assert.Equal("5", Assert.Single(step.Defaults).Value);
+
+		var body = Assert.IsType<HirBody>(context.GetHirBody(main));
+		Assert.True(HirVerifier.IsValid(body));
+		var attempt = Assert.Single(body.Operations.OfType<HirTry>());
+		Assert.Equal(plan.ErrorAlternatives, attempt.ErrorAlternatives);
+		var selectedStep = Assert.Single(body.Operations.OfType<HirTryStep>());
+		Assert.Same(step.Selection, selectedStep.Selection.Selection);
+		var dump = HirDump.Write(context.GetHirBodyResult(main));
+		Assert.Equal(dump, HirDump.Write(context.GetHirBodyResult(main)));
+		Assert.Contains("HirTry", dump, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void GenericAndExtensionErrorPlansUseActualResolvedTypes()
+	{
+		var (_, context) = AnalyzeProject("TryCatch/TryCatchUsesResolvedGenericErrorType.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var tries = main.Body!.Statements.OfType<TryStatementSyntax>().ToArray();
+		Assert.Equal(3, tries.Length);
+		var plans = tries.Select(attempt => Assert.IsType<HirTryPlan>(context.GetTryPlan(attempt))).ToArray();
+		Assert.Equal(context.EnumTypes["GenericFailure"].Identity, Assert.Single(plans[0].ErrorAlternatives));
+		Assert.Equal(context.EnumTypes["OtherFailure"].Identity, Assert.Single(plans[1].ErrorAlternatives));
+		Assert.Equal(context.EnumTypes["GenericFailure"].Identity, Assert.Single(plans[2].ErrorAlternatives));
+		Assert.All(plans, plan =>
+		{
+			var step = Assert.Single(plan.Steps);
+			Assert.Equal(step.Selection.Signature.ReturnType, step.Shape.Type);
+			Assert.Equal(step.Shape.Err.Payload, Assert.Single(plan.ErrorAlternatives));
+		});
+
+		var body = Assert.IsType<HirBody>(context.GetHirBody(main));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(3, body.Operations.OfType<HirTry>().Count());
+		Assert.Equal(3, body.Operations.OfType<HirTryStep>().Count());
+		var dump = HirDump.Write(context.GetHirBodyResult(main));
+		Assert.Equal(dump, HirDump.Write(context.GetHirBodyResult(main)));
+		Assert.Contains("HirTry", dump, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void SequentialGenericStepConsumesActualEarlierSuccessType()
+	{
+		var (_, context) = AnalyzeProject("TryCatch/TryCatchSequentialGenericStep.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var syntax = Assert.Single(main.Body!.Statements.OfType<TryStatementSyntax>());
+		var plan = Assert.IsType<HirTryPlan>(context.GetTryPlan(syntax));
+		Assert.Equal(2, plan.Steps.Length);
+		Assert.Equal(TypeSymbol.Int.Identity, plan.Steps[0].Shape.Ok.Payload);
+		Assert.Equal(TypeSymbol.Int.Identity, plan.Steps[0].Destination);
+		Assert.Equal(TypeSymbol.Int.Identity, plan.Steps[1].Shape.Ok.Payload);
+		Assert.Equal(TypeSymbol.Int.Identity, plan.Steps[1].Destination);
+		Assert.Equal(plan.Steps[0].Shape.Ok.Payload, Assert.Single(plan.Steps[1].Selection.Arguments).ParameterType);
+		var first = Assert.Single(context.VariableSymbols, pair => pair.Key.Name == "first");
+		Assert.Equal(plan.Steps[0].Shape.Ok.Payload, first.Value.Type.Identity);
+		var value = Assert.Single(context.VariableSymbols, pair => pair.Key.Name == "value");
+		Assert.Equal(plan.Steps[1].Shape.Ok.Payload, value.Value.Type.Identity);
+
+		var body = Assert.IsType<HirBody>(context.GetHirBody(main));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Single(body.Operations.OfType<HirTry>());
+		Assert.Equal(2, body.Operations.OfType<HirTryStep>().Count());
+		Assert.Contains("Step", HirDump.Write(context.GetHirBodyResult(main)), StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void RawErrRetainedAndCheckedErrDispatchedFromSameCallable()
+	{
+		var (_, context) = AnalyzeProject("TryCatch/TryCatchRawAndCheckedSameCallable.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var syntax = Assert.Single(main.Body!.Statements.OfType<TryStatementSyntax>());
+		var plan = Assert.IsType<HirTryPlan>(context.GetTryPlan(syntax));
+		var step = Assert.Single(plan.Steps);
+		Assert.Equal(HirResultDisposition.CheckedValue, step.Disposition);
+		Assert.Equal(context.EnumTypes["PairError"].Identity, step.Shape.Err.Payload);
+		Assert.Equal(TypeSymbol.Int.Identity, step.Shape.Ok.Payload);
+		Assert.Equal(TypeSymbol.Int.Identity, step.Destination);
+		Assert.Equal(step.Signature.ReturnType, step.Shape.Type);
+
+		var body = Assert.IsType<HirBody>(context.GetHirBody(main));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Single(body.Operations.OfType<HirTry>());
+		Assert.Single(body.Operations.OfType<HirTryStep>());
+		var dump = HirDump.Write(context.GetHirBodyResult(main));
+		Assert.Equal(dump, HirDump.Write(context.GetHirBodyResult(main)));
+		Assert.Contains("HirTry", dump, StringComparison.Ordinal);
+	}
 }

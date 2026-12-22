@@ -1,13 +1,12 @@
+using Cvolo.Analysis.Execution;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Declaration;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Queries;
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
 using Cvolo.Syntax;
-using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Analysis;
 
@@ -45,42 +44,7 @@ public sealed class Binder
 	public List<CompilationUnitSyntax> PrepareExecutableSources(IReadOnlyList<CompilationUnitSyntax> units, ISyntaxParser parser, bool strictOption, ISet<CompilationUnitSyntax>? trackedUnits = null)
 	{
 		_context.EnableBoundTryExecution = true;
-		var declarations = DeclarationIndex.Build(units);
-		var prepared = new List<CompilationUnitSyntax>(units.Count);
-		foreach (var unit in units)
-		{
-			if (_context.ExternalPackageUnits.Contains(unit))
-			{
-				prepared.Add(unit);
-				continue;
-			}
-
-			var rewritten = unit;
-			if (_context.FileContexts.TryGetValue(unit, out var file))
-			{
-				rewritten = (CompilationUnitSyntax)new TryCatchRewriter(Diagnostics, file, declarations, preserveBoundTry: true).Rewrite(rewritten);
-				rewritten = (CompilationUnitSyntax)new DeferRewriter(Diagnostics, file).Rewrite(rewritten);
-			}
-
-			rewritten = (CompilationUnitSyntax)new StringInterpolationRewriter(parser).Rewrite(rewritten);
-			if (_context.FileContexts.TryGetValue(unit, out file))
-			{
-				rewritten = (CompilationUnitSyntax)new OptionalSyntaxRewriter(strictOption, Diagnostics, file).Rewrite(rewritten);
-				_context.FileContexts[rewritten] = file;
-				if (!ReferenceEquals(rewritten, unit))
-					_context.FileContexts.Remove(unit);
-			}
-
-			if (trackedUnits?.Remove(unit) == true)
-				trackedUnits.Add(rewritten);
-
-			if (_context.PackageTemplateUnits.Remove(unit))
-				_context.PackageTemplateUnits.Add(rewritten);
-
-			prepared.Add(rewritten);
-		}
-
-		return prepared;
+		return ExecutableSourceProjection.Prepare(units, parser, strictOption, _context, trackedUnits);
 	}
 
 	/// <summary>
@@ -93,36 +57,7 @@ public sealed class Binder
 	/// </summary>
 	public List<CompilationUnitSyntax> LowerExecutableSources(IReadOnlyList<CompilationUnitSyntax> units, ISet<CompilationUnitSyntax>? trackedUnits = null)
 	{
-		var rewriter = new ForeachLoweringRewriter(binary =>
-			_context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
-			_context.TransferLoweredCallableBinding, _context.TransferLoweredConstructorBinding, _context.GetExecutableTry, _context.GetExecutableCatchStatements, _context.RecordExecutionDeclaration);
-		var lowered = new List<CompilationUnitSyntax>(units.Count);
-		foreach (var unit in units)
-		{
-			if (_context.ExternalPackageUnits.Contains(unit))
-			{
-				lowered.Add(unit);
-				continue;
-			}
-
-			var expanded = (CompilationUnitSyntax)rewriter.Rewrite(unit);
-			if (_context.FileContexts.TryGetValue(unit, out var file))
-			{
-				// Bound declarations, specialization origins and HIR continue to
-				// refer to the checked source unit. Keep its exact registration
-				// alongside the compatibility execution view.
-				_context.FileContexts[expanded] = file;
-			}
-
-			if (trackedUnits?.Remove(unit) == true)
-				trackedUnits.Add(expanded);
-
-			if (_context.PackageTemplateUnits.Remove(unit))
-				_context.PackageTemplateUnits.Add(expanded);
-
-			lowered.Add(expanded);
-		}
-
+		var lowered = ExecutableSourceProjection.Lower(units, _context, trackedUnits);
 		_sourceUnits = units.ToArray();
 		_loweredUnits = lowered.ToArray();
 		return lowered;

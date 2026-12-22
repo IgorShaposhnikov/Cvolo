@@ -1,0 +1,43 @@
+using System;
+
+[Error]
+enum StepError : int
+{
+	Failed = 1
+}
+
+struct Counter
+{
+	int Value;
+}
+
+Result<int, StepError> Step<T>(T ignored, int value)
+{
+	return Result<int, StepError> { Ok: value };
+}
+
+Result<int, StepError> Next(int value)
+{
+	if (value < 0)
+		return Result<int, StepError> { Err: StepError.Failed };
+
+	return Result<int, StepError> { Ok: value + 1 };
+}
+
+int main()
+{
+	var int result = 0;
+	try
+	{
+		var int first = Step<bool>(true, 41);
+		var int value = Next(first);
+		result = value;
+	}
+	catch (StepError.Failed)
+	{
+		result = -1;
+	}
+
+	Console.WriteLine(result);
+	return result == 42 ? 0 : 1;
+}
