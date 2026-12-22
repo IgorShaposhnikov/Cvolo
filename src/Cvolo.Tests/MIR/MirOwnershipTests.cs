@@ -3405,6 +3405,17 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.NotEqual(abiPlans[0].Return.ObjectSize, abiPlans[1].Return.ObjectSize);
 	}
 
+	[Fact]
+	public void DuplicateDestroyPhaseRejected()
+	{
+		var (_, graph) = Lower("BoundOwnedReplacement", "Calculate");
+		var block = graph.Blocks.First(candidate => candidate.Instructions.OfType<MirBeginReplacement>().Any());
+		var destroy = block.Instructions.OfType<MirDestroyOld>().First();
+		var ordinal = block.Instructions.IndexOf(destroy);
+		var invalid = block with { Instructions = block.Instructions.Insert(ordinal + 1, destroy) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, invalid) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

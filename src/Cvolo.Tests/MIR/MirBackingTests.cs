@@ -2741,7 +2741,9 @@ public sealed class MirBackingTests : CompilerTestBase
 		var elaborated = new MirCleanupElaboration(symbolic).Elaborate();
 		var finalReceipts = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
 		Assert.True(MirStructuralVerifier.IsValid(elaborated, null, finalReceipts));
-		Assert.Equal(disposition, Assert.Single(finalReceipts[site]));
+		var finalDisposition = Assert.Single(finalReceipts[new MirExitSite(elaborated.Blocks[site.Source.Ordinal].Id,
+			site.Target is { } target ? elaborated.Blocks[target.Ordinal].Id : null)]);
+		Assert.Equal(disposition with { Reservation = finalDisposition.Reservation }, finalDisposition);
 		var terminator = elaborated.Blocks[join.Ordinal].Terminator;
 		var operations = terminator is MirReturn returned ? returned.CleanupOperations : Assert.IsType<MirGoto>(terminator).Edge.CleanupOperations;
 		var destructor = Assert.Single(operations, step => step.Step.Kind == MirDropStepKind.InvokeDestructor);

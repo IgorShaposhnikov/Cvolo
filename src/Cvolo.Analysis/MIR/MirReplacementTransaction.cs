@@ -14,14 +14,9 @@ namespace Cvolo.Analysis.MIR;
 internal sealed record MirReplacementTransaction(MirBlockId Block, int BeginOrdinal, MirPlaceId Destination, HirOrigin Origin,
 	MirValueId? Staged, HirCallSelection? Constructor, ImmutableArray<MirValueId> Arguments, DestinationCleanupPlan Cleanup)
 {
-	private enum Phase
-	{
-		PendingOld,
-		OldDischarged,
-		Installed
-	}
-
-	private Phase CurrentPhase { get; init; }
+	private MirReplacementPhase CurrentPhase { get; init; } = MirReplacementPhase.Replacing;
+	internal MirReplacementPhase Phase => CurrentPhase;
+	internal MirReplacementOtherDisposition OtherDisposition { get; init; } = MirReplacementOtherDisposition.None;
 
 	/// <summary>
 	/// Checks the actual instruction stream in the activation traversal,
@@ -63,28 +58,28 @@ internal sealed record MirReplacementTransaction(MirBlockId Block, int BeginOrdi
 
 		switch (current.CurrentPhase)
 		{
-			case Phase.PendingOld when instruction is MirDestroyOld destroy && destroy.Destination == current.Destination:
+			case MirReplacementPhase.Replacing when instruction is MirDestroyOld destroy && destroy.Destination == current.Destination:
 				// Elaboration may omit the old drop only for an explicitly
 				// selected no-owner disposition. The bound recipe is
 				// independently reconstructed by MirCleanupElaboration.
 				if (current.Cleanup == DestinationCleanupPlan.None && !destroy.Operations.IsDefaultOrEmpty)
 					return false;
 
-				transaction = current with { CurrentPhase = Phase.OldDischarged };
+				transaction = current with { CurrentPhase = MirReplacementPhase.OldDischarged };
 				return true;
 
-			case Phase.OldDischarged when instruction is MirInstallReplacement install
+			case MirReplacementPhase.OldDischarged when instruction is MirInstallReplacement install
 				&& current.Staged == install.Staged && current.Destination == install.Destination && current.Constructor is null:
-				transaction = current with { CurrentPhase = Phase.Installed };
+				transaction = current with { CurrentPhase = MirReplacementPhase.Installed };
 				return true;
 
-			case Phase.OldDischarged when instruction is MirConstructInto construct
+			case MirReplacementPhase.OldDischarged when instruction is MirConstructInto construct
 				&& current.Staged is null && current.Destination == construct.Destination
 				&& ReferenceEquals(current.Constructor, construct.Selection) && current.Arguments.SequenceEqual(construct.Arguments):
-				transaction = current with { CurrentPhase = Phase.Installed };
+				transaction = current with { CurrentPhase = MirReplacementPhase.Installed };
 				return true;
 
-			case Phase.Installed when instruction is MirPublishReplacement publish && publish.Destination == current.Destination:
+			case MirReplacementPhase.Installed when instruction is MirPublishReplacement publish && publish.Destination == current.Destination:
 				transaction = null;
 				return true;
 

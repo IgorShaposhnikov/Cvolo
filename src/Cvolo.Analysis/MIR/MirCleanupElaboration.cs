@@ -15,6 +15,11 @@ internal sealed record MirBoundCleanupStep(MirDropStep Step, HirRegionId Scope, 
 	HirLocalId? Local = null, MirPlaceId? Place = null, MirValueId? Value = null, MirPlaceId? Reservation = null,
 	HirLocalId? Receiver = null);
 
+internal sealed record MirCleanupEffect(MirBlockId Block, int InstructionOrdinal, int EdgeOrdinal);
+
+internal sealed record MirCleanupReceipt(MirGraphRevision ElaboratedRevision, MirBodyInstanceId? ElaboratedInstance,
+	ImmutableArray<MirCleanupEffect> Effects);
+
 /// <summary>
 /// Binds canonical recipes to actual exit edges and consuming instruction
 /// sites before the graph is published. Edge programs execute only on the
@@ -46,7 +51,39 @@ internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effect
 		}).ToImmutableArray();
 		var elaborated = body with { Blocks = blocks };
 		var remapped = MirGraphRemap.RemapRevision(elaborated);
-		return remapped with { GraphState = MirGraphState.CleanupElaborated };
+		var final = remapped with { GraphState = MirGraphState.CleanupElaborated };
+		var inserted = CollectEffects(final);
+		return final with { CleanupReceipt = new MirCleanupReceipt(final.Revision, final.BodyInstanceId, inserted) };
+	}
+
+	internal static ImmutableArray<MirCleanupEffect> CollectEffects(MirBody graph)
+	{
+		var result = ImmutableArray.CreateBuilder<MirCleanupEffect>();
+		foreach (var block in graph.Blocks.OrderBy(block => block.Id.Ordinal))
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				var instruction = block.Instructions[ordinal];
+				var inserted = instruction is MirDestroyOld destroy && !destroy.Operations.IsDefaultOrEmpty
+					|| instruction is MirDiscardOwner discard && !discard.Operations.IsDefaultOrEmpty;
+				if (inserted)
+					result.Add(new MirCleanupEffect(block.Id, ordinal, -1));
+			}
+
+			if (block.Terminator is MirReturn returned && !returned.CleanupOperations.IsDefaultOrEmpty)
+				result.Add(new MirCleanupEffect(block.Id, -1, -1));
+
+			var edgeOrdinal = 0;
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				if (!edge.CleanupOperations.IsDefaultOrEmpty)
+					result.Add(new MirCleanupEffect(block.Id, -1, edgeOrdinal));
+
+				edgeOrdinal++;
+			}
+		}
+
+		return result.ToImmutable();
 	}
 
 	/// <summary>
@@ -56,6 +93,12 @@ internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effect
 	/// </summary>
 	internal bool IsValid()
 	{
+		if (body.CleanupReceipt is not { } receipt
+			|| !ReferenceEquals(receipt.ElaboratedRevision, body.Revision)
+			|| !Equals(receipt.ElaboratedInstance, body.BodyInstanceId)
+			|| !receipt.Effects.SequenceEqual(CollectEffects(body)))
+			return false;
+
 		foreach (var block in body.Blocks)
 		{
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)

@@ -722,6 +722,7 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 	internal MirBodyInstanceId? BodyInstanceId { get; init; }
 	internal MirEnvironmentId? EnvironmentId { get; init; }
 	internal MirGraphState GraphState { get; init; } = MirGraphState.Built;
+	internal MirCleanupReceipt? CleanupReceipt { get; init; }
 }
 
 internal abstract record MirLoweringResult;

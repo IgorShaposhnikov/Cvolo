@@ -1030,6 +1030,18 @@ public sealed class MirCleanupTests : CompilerTestBase
 		}
 	}
 
+	[Fact]
+	public void StaleCleanupReceiptRejected()
+	{
+		var (_, graph) = Lower("Finally/BoundMirCleanupReturn.cvl", "Compute");
+		Assert.NotNull(graph.CleanupReceipt);
+		var stale = graph with
+		{
+			CleanupReceipt = graph.CleanupReceipt! with { ElaboratedRevision = new MirGraphRevision() }
+		};
+		Assert.False(MirStructuralVerifier.IsValid(stale));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);
