@@ -2827,6 +2827,11 @@ public sealed partial class BindingContext
 		return (environment.DeclaringUnit, environment.Namespace, GenericParameterScopes.TryPeek(out var scope) ? scope : null, name);
 	}
 
+	private bool IsSourceStrippedImportedTemplate(CompilationUnitSyntax? originalUnit)
+	{
+		return originalUnit is not null && ExternalPackageUnits.Contains(originalUnit) && string.IsNullOrWhiteSpace(originalUnit.Context.Source);
+	}
+
 	private StructTypeSymbol InstantiateGenericStruct(StructDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
 	{
 		var identity = TypeIdentity.Constructed(StructTypes[templateMangledName].Identity, typeArgs);
@@ -2838,6 +2843,22 @@ public sealed partial class BindingContext
 		// Restore the template's original namespace and file context through an isolated scope.
 		var originalUnit = SymbolUnits.TryGetValue(templateMangledName, out var u) ? u : null;
 		using var resolution = EnterResolutionEnvironment(originalUnit);
+		if (IsSourceStrippedImportedTemplate(originalUnit))
+		{
+			Diagnostics.Report(FileContexts[CurrentUnit!], templateDecl.Span,
+				$"Imported generic struct '{templateDecl.Name}' has no source template body. Rebuild the package with its generic template source.",
+				DiagnosticIds.ImportedGenericTemplateBodyUnavailable);
+			var missing = new StructTypeSymbol(instName, Array.Empty<StructFieldSymbol>(), identity: identity)
+			{
+				GenericTypeArguments = Array.AsReadOnly(typeArgs.ToArray()),
+				Visibility = templateDecl.Visibility,
+				IsDeclaredError = StructTypes[templateMangledName].IsDeclaredError
+			};
+			missing.MarkLayoutIncomplete();
+			StructTypes[instName] = missing;
+			_constructedTypes.Add(identity, missing);
+			return missing;
+		}
 
 		// Map placeholders to concrete type arguments (e.g., T -> int)
 		var substitutionMap = new Dictionary<string, TypeSymbol>();
@@ -3715,6 +3736,26 @@ public sealed partial class BindingContext
 
 		var originalUnit = SymbolUnits.TryGetValue(templateMangledName, out var u) ? u : null;
 		using var resolution = EnterResolutionEnvironment(originalUnit);
+		if (IsSourceStrippedImportedTemplate(originalUnit))
+		{
+			Diagnostics.Report(FileContexts[CurrentUnit!], templateDecl.Span,
+				$"Imported generic union '{templateDecl.Name}' has no source template body. Rebuild the package with its generic template source.",
+				DiagnosticIds.ImportedGenericTemplateBodyUnavailable);
+			var strippedTemplateSymbol = UnionTypes.TryGetValue(templateMangledName, out var strippedTemplate) ? strippedTemplate : null;
+			var missing = new UnionTypeSymbol(instName, Array.Empty<UnionFieldSymbol>(), identity)
+			{
+				GenericTypeArguments = Array.AsReadOnly(typeArgs.ToArray()),
+				Visibility = templateDecl.Visibility,
+				IsErrorUnion = strippedTemplateSymbol?.IsErrorUnion ?? false,
+				IsDeclaredResult = strippedTemplateSymbol?.IsDeclaredResult ?? false,
+				IsCanonicalOption = strippedTemplateSymbol?.IsCanonicalOption ?? false,
+				IsMustUse = strippedTemplateSymbol?.IsMustUse ?? false,
+				MustUseMessage = strippedTemplateSymbol?.MustUseMessage
+			};
+			UnionTypes[instName] = missing;
+			_constructedTypes.Add(identity, missing);
+			return missing;
+		}
 
 		var substitutionMap = new Dictionary<string, TypeSymbol>();
 		for (var i = 0; i < templateDecl.GenericParameters.Count; i++)

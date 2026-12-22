@@ -165,20 +165,62 @@ public static class PackageTemplateSource
 
 	internal static bool ReferencesContract(string typeText, IReadOnlySet<string> contractNames)
 	{
-		var text = typeText.Trim();
-		if (text.StartsWith("refvar ", StringComparison.Ordinal))
-			text = text[7..].Trim();
-		else if (text.StartsWith("ref ", StringComparison.Ordinal))
-			text = text[4..].Trim();
+		if (string.IsNullOrWhiteSpace(typeText) || contractNames.Count == 0)
+			return false;
 
-		var genericStart = text.IndexOf('<');
-		if (genericStart >= 0)
-			text = text[..genericStart].Trim();
+		// Scan the type spelling as identifier/qualified-name tokens, including nested generic
+		// arguments and pointer/slice/array wrappers, instead of truncating at the first generic
+		// argument or stripping only one outer qualifier.
+		var index = 0;
+		while (index < typeText.Length)
+		{
+			if (!IsTypeIdentifierStart(typeText[index]))
+			{
+				index++;
+				continue;
+			}
 
-		var namespaceSeparator = text.LastIndexOf('.');
-		if (namespaceSeparator >= 0)
-			text = text[(namespaceSeparator + 1)..].Trim();
+			var start = index;
+			index++;
+			while (index < typeText.Length && IsTypeIdentifierPart(typeText[index]))
+				index++;
 
-		return contractNames.Contains(text);
+			var qualified = new System.Text.StringBuilder(typeText[start..index]);
+			while (index < typeText.Length)
+			{
+				var probe = index;
+				while (probe < typeText.Length && char.IsWhiteSpace(typeText[probe]))
+					probe++;
+				if (probe >= typeText.Length || typeText[probe] != '.')
+					break;
+
+				probe++;
+				while (probe < typeText.Length && char.IsWhiteSpace(typeText[probe]))
+					probe++;
+				if (probe >= typeText.Length || !IsTypeIdentifierStart(typeText[probe]))
+					break;
+
+				var segmentStart = probe;
+				probe++;
+				while (probe < typeText.Length && IsTypeIdentifierPart(typeText[probe]))
+					probe++;
+				qualified.Append('.').Append(typeText.AsSpan(segmentStart, probe - segmentStart));
+				index = probe;
+			}
+
+			var candidate = qualified.ToString();
+			var simpleStart = candidate.LastIndexOf('.');
+			var simple = simpleStart >= 0 ? candidate[(simpleStart + 1)..] : candidate;
+			if (contractNames.Contains(candidate) || contractNames.Contains(simple))
+				return true;
+		}
+
+		return false;
 	}
+
+	private static bool IsTypeIdentifierStart(char value)
+		=> char.IsLetter(value) || value == '_';
+
+	private static bool IsTypeIdentifierPart(char value)
+		=> char.IsLetterOrDigit(value) || value == '_';
 }

@@ -313,6 +313,24 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Projects the stable evidence components selected for a concrete specialization so tooling
+	/// can display the chosen witnesses without reconstructing identities from linkage names.
+	/// </summary>
+	public string? GetSpecializationEvidenceDisplay(FunctionSymbol symbol)
+	{
+		foreach (var (candidate, registered) in _functionSpecializations)
+		{
+			if (!ReferenceEquals(registered, symbol) || !candidate.IsEvidenceKey)
+				continue;
+
+			var terms = candidate.GetEvidenceDisplayTerms();
+			return terms.Count == 0 ? null : string.Join(", ", terms);
+		}
+
+		return null;
+	}
+
+	/// <summary>
 	/// Retains the concrete source extension declaration's own symbol, independent
 	/// of any other overloads or later generic instances under the same member name.
 	/// </summary>

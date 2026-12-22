@@ -27,7 +27,8 @@ public sealed record SignatureCandidateInfo(
 	string Label,
 	string? Documentation,
 	IReadOnlyList<SignatureParameterInfo> Parameters,
-	int? ActiveParameter);
+	int? ActiveParameter,
+	string? EvidenceDisplay = null);
 
 /// <summary>
 /// Signature-help response for a call at the cursor position. When the resolved callable belongs to an

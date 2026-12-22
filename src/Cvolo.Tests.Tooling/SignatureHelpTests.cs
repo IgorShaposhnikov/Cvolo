@@ -174,6 +174,66 @@ public sealed class SignatureHelpTests
 	}
 
 	[Fact]
+	public void ExplicitGenericCall_DisplaysSubstitutedConcreteSignature()
+	{
+		const string source = "public int Identity<T>(T value) { return 0; }\n"
+			+ "int main() { return Identity<int>(21); }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+
+		var help = document.GetSignatureHelp(At(source, "Identity<int>(21)", "Identity<int>(21".Length));
+
+		Assert.NotNull(help);
+		var signature = Assert.Single(help!.Signatures);
+		Assert.Equal("int Identity<int>(int value)", signature.Label);
+		Assert.DoesNotContain("Identity<T>", signature.Label, StringComparison.Ordinal);
+		Assert.DoesNotContain(" T value", signature.Label, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void OpenGenericTemplateSignature_RemainsDependent()
+	{
+		const string source = "public int Identity<T>(T value) { return 0; }\n"
+			+ "int Use<T>(T value) { return Identity<T>(value); }\n"
+			+ "int main() { return 0; }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+
+		var help = document.GetSignatureHelp(At(source, "Identity<T>(value)", "Identity<T>(value".Length));
+
+		Assert.NotNull(help);
+		var signature = Assert.Single(help!.Signatures);
+		Assert.StartsWith("int Identity<T>(T value", signature.Label, StringComparison.Ordinal);
+		Assert.DoesNotContain("Identity<int>", signature.Label, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void ProtocolDispatch_DisplaysSelectedWitnessEvidence()
+	{
+		const string source = "protocol IWorker { int Work(); }\n"
+			+ "public struct Alpha { public int Value; }\n"
+			+ "public extension Alpha { public int Work() { return Value; } }\n"
+			+ "int Run(IWorker worker) { return worker.Work(); }\n"
+			+ "int main() { var a = Alpha { Value = 1 }; return Run(a); }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+		Assert.DoesNotContain(document.GetDiagnostics(), d => d.Severity == Cvolo.Compiler.Tooling.DiagnosticSeverity.Error);
+
+		var help = document.GetSignatureHelp(At(source, "Run(a)", "Run(a".Length));
+
+		Assert.NotNull(help);
+		var signature = Assert.Single(help!.Signatures);
+		Assert.Contains("Run", signature.Label, StringComparison.Ordinal);
+		Assert.Contains("Alpha worker", signature.Label, StringComparison.Ordinal);
+		Assert.DoesNotContain("$evidence$", signature.Label, StringComparison.Ordinal);
+		Assert.NotNull(signature.EvidenceDisplay);
+		Assert.Contains("Work", signature.EvidenceDisplay, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void NonCallableKeywordOpener_StillHasNoSignatureHelp()
 	{
 		const string source = "int Main() { if () {} return 0; }\n";

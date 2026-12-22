@@ -182,7 +182,8 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				external.StructLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 				external.UnionLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 				external.CallableDefaults?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-				external.AbiContracts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray()))
+				external.AbiContracts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				external.SpecializationEvidenceKeys?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray()))
 		{
 			IsTemplate = external.Kind == ExternalSemanticUnitKind.PackageTemplate,
 			Api = external.SerializedApi,

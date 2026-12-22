@@ -161,7 +161,20 @@ internal static class SignatureHelpService
 		// current namespace, global, then imported namespaces. In particular,
 		// OpenGL.Clear() must not be looked up only as App.Clear().
 		if (!TryFindVisibleGroup(context, unit, call.FunctionName, out var group) || group.Count == 0)
-			return null;
+		{
+			var template = FindVisibleGenericTemplate(context, call.FunctionName);
+			if (template is null)
+				return null;
+
+			var templateSignature = BuildTemplateSignature(template);
+			var templateActiveCount = template.Parameters.Count;
+			var templateActive = templateActiveCount == 0
+				? null
+				: (int?)ActiveParameter(call, source, position, templateActiveCount);
+			return new SignatureHelpInfo(
+				[templateSignature with { ActiveParameter = templateActive }],
+				0);
+		}
 
 		var signatures = new SignatureCandidateInfo[group.Count];
 		var applicable = new List<(int Index, int OmittedDefaults)>();
@@ -204,12 +217,13 @@ internal static class SignatureHelpService
 			? null
 			: (int?)ActiveParameter(call, source, position, activeParameterCount);
 
+		var evidenceDisplay = context.GetSpecializationEvidenceDisplay(function);
 		var signatures = new SignatureCandidateInfo[group.Count];
 		for (var index = 0; index < group.Count; index++)
 		{
 			var candidate = BuildStandardSignature(context, group[index], index == resolvedIndex ? signature : null);
 			signatures[index] = index == resolvedIndex
-				? candidate with { ActiveParameter = activeParameter }
+				? candidate with { ActiveParameter = activeParameter, EvidenceDisplay = evidenceDisplay }
 				: candidate;
 		}
 
@@ -247,6 +261,52 @@ internal static class SignatureHelpService
 			0);
 	}
 
+	private static FunctionDeclarationSyntax? FindVisibleGenericTemplate(BindingContext context, string functionName)
+	{
+		var leaf = Leaf(functionName);
+		return context.GenericFunctionTemplates.Values
+			.FirstOrDefault(declaration => string.Equals(declaration.Name, leaf, StringComparison.Ordinal));
+	}
+
+	/// <summary>
+	/// Presents an uninstantiated generic template as a dependent signature. Its type
+	/// parameters and parameter types stay dependent instead of acquiring concrete substitutes.
+	/// </summary>
+	private static SignatureCandidateInfo BuildTemplateSignature(FunctionDeclarationSyntax declaration)
+	{
+		var genericParameters = declaration.GenericParameters.Count == 0
+			? string.Empty
+			: $"<{string.Join(", ", declaration.GenericParameters)}>";
+		var builder = new StringBuilder(declaration.ReturnType)
+			.Append(' ')
+			.Append(declaration.Name)
+			.Append(genericParameters)
+			.Append('(');
+		var parameters = new SignatureParameterInfo[declaration.Parameters.Count];
+		for (var index = 0; index < declaration.Parameters.Count; index++)
+		{
+			if (index > 0)
+				builder.Append(", ");
+
+			var start = builder.Length;
+			var parameter = declaration.Parameters[index];
+			var text = $"{parameter.Type} {parameter.Name}";
+			builder.Append(text);
+			parameters[index] = new SignatureParameterInfo(new SignatureLabelSpan(start, text.Length));
+		}
+
+		builder.Append(')');
+		foreach (var parameter in declaration.GenericParameters)
+		{
+			if (declaration.GenericParameterConstraints.TryGetValue(parameter, out var bounds) && bounds.Count > 0)
+				builder.Append(" where ").Append(parameter).Append(" : ").Append(string.Join(", ", bounds));
+			if (declaration.GenericParameterDefaults.TryGetValue(parameter, out var defaultValue) && !string.IsNullOrWhiteSpace(defaultValue))
+				builder.Append(" where default ").Append(parameter).Append(" : ").Append(defaultValue);
+		}
+
+		return new SignatureCandidateInfo(builder.ToString(), null, parameters, null);
+	}
+
 	/// <summary>
 	/// Formats a selected signature with its frozen parameter defaults. Symbol
 	/// names and documentation remain presentation data for the editor.
@@ -268,7 +328,10 @@ internal static class SignatureHelpService
 			_ => [],
 		};
 
-		var builder = new StringBuilder(function.ReturnType.Name).Append(' ').Append(SourceName(context, function)).Append('(');
+		var returnTypeDisplay = signature is not null && TryDisplayIdentity(context, signature.ReturnType, out var selectedReturn)
+			? selectedReturn
+			: function.ReturnType.Name;
+		var builder = new StringBuilder(returnTypeDisplay).Append(' ').Append(SourceName(context, function)).Append('(');
 		var infos = new SignatureParameterInfo[parameters.Count];
 		for (var index = 0; index < parameters.Count; index++)
 		{
@@ -277,7 +340,12 @@ internal static class SignatureHelpService
 
 			var start = builder.Length;
 			var parameter = parameters[index];
-			var text = $"{parameter.Type.Name} {parameter.Name}";
+			var parameterTypeDisplay = signature is not null
+				&& index < signature.Parameters.Length
+				&& TryDisplayIdentity(context, signature.Parameters[index].Type, out var selectedParameter)
+				? selectedParameter
+				: parameter.Type.Name;
+			var text = $"{parameterTypeDisplay} {parameter.Name}";
 			var defaultArgument = signature is null ? parameter.DefaultArgument : signature.Parameters[index].Default;
 			if (defaultArgument is not null)
 			{
@@ -303,6 +371,50 @@ internal static class SignatureHelpService
 
 		builder.Append(')');
 		return new SignatureCandidateInfo(builder.ToString(), documentation, infos, null);
+	}
+
+	private static readonly TypeSymbol[] PrimitiveTypes =
+	[
+		TypeSymbol.Void, TypeSymbol.Int, TypeSymbol.UInt, TypeSymbol.Long, TypeSymbol.ULong,
+		TypeSymbol.Short, TypeSymbol.UShort, TypeSymbol.Byte, TypeSymbol.SByte, TypeSymbol.NInt,
+		TypeSymbol.NUInt, TypeSymbol.Float, TypeSymbol.Double, TypeSymbol.Bool, TypeSymbol.String,
+		TypeSymbol.Char, TypeSymbol.Null,
+	];
+
+	/// <summary>
+	/// Resolves a selected concrete identity to its display spelling without substituting open
+	/// dependent parameters: open templates stay dependent instead of acquiring a fake primitive.
+	/// </summary>
+	private static bool TryDisplayIdentity(BindingContext context, TypeIdentity identity, out string display)
+	{
+		display = string.Empty;
+		if (identity.IsDependent)
+			return false;
+
+		foreach (var primitive in PrimitiveTypes)
+		{
+			if (identity.Equals(primitive.Identity))
+			{
+				display = primitive.Name;
+				return true;
+			}
+		}
+
+		foreach (var symbol in context.StructTypes.Values
+			.Concat<TypeSymbol>(context.UnionTypes.Values)
+			.Concat(context.EnumTypes.Values)
+			.Concat(context.DelegateTypes.Values)
+			.Concat(context.InterfaceTypes.Values)
+			.Concat(context.ProtocolTypes.Values))
+		{
+			if (identity.Equals(symbol.Identity))
+			{
+				display = symbol.Name;
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/// <summary>
@@ -685,6 +797,13 @@ internal static class SignatureHelpService
 			return constructor.StructName;
 
 		var name = Leaf(function.Name);
+		foreach (var suffixMarker in new[] { "$evidence$", "$overload$" })
+		{
+			var marker = name.IndexOf(suffixMarker, StringComparison.Ordinal);
+			if (marker >= 0)
+				name = name[..marker];
+		}
+
 		var nonThis = function.Parameters.Where(parameter => parameter.Name != "this").ToList();
 		var suffix = string.Concat(nonThis.Select(parameter => "_" + MangleTypeName(parameter.Type.Name)));
 		if (suffix.Length == 0)

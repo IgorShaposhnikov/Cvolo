@@ -128,7 +128,7 @@ internal static class CompilationInputDomain
 		return CreateSnapshot(inputs, observer: observer);
 	}
 
-	internal static string SerializeContracts(object? defaultability, object? layouts, object? unions, object? defaults, object? abi)
+	internal static string SerializeContracts(object? defaultability, object? layouts, object? unions, object? defaults, object? abi, object? evidence = null)
 	{
 		return JsonSerializer.Serialize(new
 		{
@@ -136,7 +136,8 @@ internal static class CompilationInputDomain
 			Layouts = layouts,
 			Unions = unions,
 			Defaults = defaults,
-			Abi = abi
+			Abi = abi,
+			Evidence = evidence
 		}, JsonOptions);
 	}
 

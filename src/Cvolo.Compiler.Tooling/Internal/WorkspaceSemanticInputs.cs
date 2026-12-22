@@ -104,7 +104,8 @@ internal static class WorkspaceSemanticInputs
 			unit.StructLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 			unit.UnionLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 			unit.CallableDefaults?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-			unit.AbiContracts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());
+			unit.AbiContracts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+			unit.SpecializationEvidenceKeys?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());
 	}
 
 	private static string FileContentDigest(string path)

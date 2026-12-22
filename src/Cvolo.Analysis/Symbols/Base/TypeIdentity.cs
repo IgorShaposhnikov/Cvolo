@@ -253,6 +253,44 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		return builder.ToString();
 	}
 
+	/// <summary>
+	/// Projects stable human-readable evidence components for tooling display. Only producer-stable
+	/// tokens and declaration names are exposed; arena ordinals never become presentation text.
+	/// </summary>
+	internal IReadOnlyList<string> GetEvidenceDisplayTerms()
+	{
+		var terms = new List<string>();
+		var seen = new HashSet<string>(StringComparer.Ordinal);
+		CollectEvidenceDisplayTerms(this, terms, seen);
+		return terms;
+	}
+
+	private static void CollectEvidenceDisplayTerms(TypeIdentity identity, List<string> terms, HashSet<string> seen)
+	{
+		if (identity._kind == Kind.Token && identity._stableToken is { Length: > 0 } token)
+		{
+			if ((token.StartsWith("requirement:", StringComparison.Ordinal)
+				|| token.StartsWith("member:", StringComparison.Ordinal))
+				&& seen.Add(token))
+			{
+				terms.Add(token);
+			}
+
+			return;
+		}
+
+		if (identity._kind == Kind.Declaration)
+		{
+			var name = identity.DeclarationKey?.QualifiedName ?? identity._stableToken;
+			if (!string.IsNullOrWhiteSpace(name) && seen.Add(name))
+				terms.Add(name);
+			return;
+		}
+
+		foreach (var component in identity._components)
+			CollectEvidenceDisplayTerms(component, terms, seen);
+	}
+
 	private void AppendDebugString(StringBuilder builder)
 	{
 		switch (_kind)

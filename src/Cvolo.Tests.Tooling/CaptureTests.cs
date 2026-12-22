@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Cvolo.Compiler.Tooling;
 using Cvolo.Compiler.Tooling.Internal;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
 
@@ -585,6 +586,188 @@ public sealed class CaptureTests
 		var writer = new CvlArchiveWriter();
 		writer.SetSector(1, sector1);
 		writer.WriteUnsigned(path);
+	}
+
+	[Fact]
+	public void CaptureRestore_PreservesGenericConstraintsDefaultsAndPrintsClauses()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", MainSource));
+		var workspace = CvoloWorkspace.Create();
+		var captured = CaptureWithLibrary(workspace, fixture, GenericTemplateMetadata("IValue", "int"));
+		var external = Assert.Single(captured.Capture.ExternalUnits, unit => unit.PackageId == "Defaults");
+		Assert.NotNull(external.GenericMetadata);
+		Assert.Equal("function|GenericPkg|Identity|T,A|T", Assert.Single(external.GenericMetadata!.Keys, key => key.StartsWith("function|", StringComparison.Ordinal)));
+
+		File.Delete(fixture.GetPath("Main.cvl"));
+		File.Delete(Path.Combine(fixture.GetPath("libs"), "Defaults.cvlib"));
+		var restored = Assert.IsType<BuildResult.Ready>(workspace.BuildSnapshotFromCaptureV1(captured.Capture));
+		var unit = Assert.Single(restored.Snapshot.ExternalUnits, candidate => candidate.PackageId == "Defaults");
+		Assert.Contains("where T : IValue", unit.Unit.Context.Source, StringComparison.Ordinal);
+		Assert.Contains("where default A : int", unit.Unit.Context.Source, StringComparison.Ordinal);
+		Assert.Contains("struct Box<T>", unit.Unit.Context.Source, StringComparison.Ordinal);
+		Assert.Contains("where T : IValue", unit.Unit.Context.Source, StringComparison.Ordinal);
+
+		using var changedFixture = TempProject.Create(("Main.cvl", MainSource));
+		var changed = CaptureWithLibrary(CvoloWorkspace.Create(), changedFixture, GenericTemplateMetadata("IOther", "long"));
+		Assert.NotEqual(captured.Capture.CaptureDigest, changed.Capture.CaptureDigest);
+	}
+
+	[Fact]
+	public void Build_RejectsCorruptMissingAndUnknownGenericMetadata()
+	{
+		const string source = "namespace GenericPkg;\npublic int Identity<T>(T value) where T : IValue { return 0; }\n";
+		var valid = new CapturedGenericMetadata(
+			"function|GenericPkg|Identity|T|T",
+			"function",
+			"GenericPkg",
+			"Identity",
+			["T"],
+			new Dictionary<string, IReadOnlyList<string>> { ["T"] = ["IValue"] },
+			new Dictionary<string, string>());
+
+		var corruptSchema = CreateCaptureWithGenericMetadata(source, valid, schemaVersion: 2);
+		Assert.Contains("generic metadata schema version", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(corruptSchema)).Reason, StringComparison.Ordinal);
+
+		var missing = CreateCaptureWithGenericMetadata(source, null);
+		Assert.Contains("missing generic metadata", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(missing)).Reason, StringComparison.Ordinal);
+
+		var unknownParameter = valid with { Defaults = new Dictionary<string, string> { ["U"] = "int" } };
+		Assert.Contains("invalid generic metadata", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(CreateCaptureWithGenericMetadata(source, unknownParameter))).Reason, StringComparison.Ordinal);
+
+		var changedConstraint = valid with { Constraints = new Dictionary<string, IReadOnlyList<string>> { ["T"] = ["IOther"] } };
+		Assert.Contains("does not match declaration", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(CreateCaptureWithGenericMetadata(source, changedConstraint))).Reason, StringComparison.Ordinal);
+
+		var extra = CreateCaptureWithGenericMetadata("namespace GenericPkg;\npublic int Identity(int value) { return value; }\n", valid);
+		Assert.Contains("unknown declaration", Assert.IsType<BuildResult.Failed>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(extra)).Reason, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void CaptureRestore_PreservesEvidenceKeysAndInvalidatesDigestWhenWitnessChanges()
+	{
+		var firstKey = MakeEvidenceKey("requirement:Demo.IAlpha");
+		var secondKey = MakeEvidenceKey("requirement:Demo.IBeta");
+		Assert.NotEqual(firstKey, secondKey);
+
+		using var firstFixture = TempProject.Create(("Main.cvl", MainSource));
+		var firstCapture = CaptureWithLibrary(CvoloWorkspace.Create(), firstFixture, EvidenceMetadata(firstKey));
+		var firstExternal = Assert.Single(firstCapture.Capture.ExternalUnits, unit => unit.PackageId == "Defaults");
+		Assert.Equal(firstKey, firstExternal.SpecializationEvidenceKeys!["Demo.Use<int>"]);
+
+		using var secondFixture = TempProject.Create(("Main.cvl", MainSource));
+		var secondCapture = CaptureWithLibrary(CvoloWorkspace.Create(), secondFixture, EvidenceMetadata(secondKey));
+		Assert.NotEqual(firstCapture.Capture.CaptureDigest, secondCapture.Capture.CaptureDigest);
+
+		File.Delete(firstFixture.GetPath("Main.cvl"));
+		File.Delete(Path.Combine(firstFixture.GetPath("libs"), "Defaults.cvlib"));
+		var restored = Assert.IsType<BuildResult.Ready>(CvoloWorkspace.Create().BuildSnapshotFromCaptureV1(firstCapture.Capture));
+		var restoredUnit = Assert.Single(restored.Snapshot.ExternalUnits, unit => unit.PackageId == "Defaults");
+		Assert.Equal(firstKey, restoredUnit.SpecializationEvidenceKeys!["Demo.Use<int>"]);
+	}
+
+	private static string MakeEvidenceKey(string requirementToken)
+	{
+		var universe = new Cvolo.Analysis.Symbols.Base.TypeUniverse();
+		var definition = universe.AllocateDeclaration(stableToken: "namespace:Demo:declaration:function:Use");
+		var instance = Cvolo.Analysis.Symbols.Base.TypeIdentity.Constructed(definition, [Cvolo.Analysis.Symbols.Base.TypeSymbol.Int]);
+		var evidence = Cvolo.Analysis.Symbols.Base.TypeIdentity.WithEvidence(instance,
+			[Cvolo.Analysis.Symbols.Base.TypeIdentity.ForStableToken(requirementToken)]);
+		Assert.True(evidence.TryGetExternalKey(out var key));
+		return key;
+	}
+
+	private static PackageApiMetadata EvidenceMetadata(string externalKey)
+	{
+		return new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = "Defaults",
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "Use",
+							ReturnType = "int",
+							Parameters = []
+						}
+					]
+				}
+			],
+			SpecializationEvidence = [new PackageSpecializationEvidence("Demo.Use<int>", externalKey)]
+		};
+	}
+
+	private static PackageApiMetadata GenericTemplateMetadata(string bound, string defaultType)
+	{
+		return new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = "GenericPkg",
+					Structs =
+					[
+						new PackageApiStruct
+						{
+							Name = "Box",
+							GenericParameters = ["T"],
+							GenericParameterConstraints = new Dictionary<string, List<string>> { ["T"] = [bound] },
+							Fields = [new PackageApiStructField("T", "Value", Visibility.Public)]
+						}
+					],
+					Unions =
+					[
+						new PackageApiUnion
+						{
+							Name = "Choice",
+							GenericParameters = ["T"],
+							GenericParameterDefaults = new Dictionary<string, string> { ["T"] = defaultType },
+							Fields = [new PackageApiUnionField("T", "Value", Visibility.Public)]
+						}
+					],
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "Identity",
+							ReturnType = "T",
+							GenericParameters = ["T", "A"],
+							GenericParameterConstraints = new Dictionary<string, List<string>> { ["T"] = [bound] },
+							GenericParameterDefaults = new Dictionary<string, string> { ["A"] = defaultType },
+							Parameters = [new PackageApiParameter("T", "value")]
+						}
+					]
+				}
+			]
+		};
+	}
+
+	private static FrozenUniverseCapture CreateCaptureWithGenericMetadata(
+		string source,
+		CapturedGenericMetadata? metadata,
+		int schemaVersion = 1)
+	{
+		var external = new CapturedExternalUnit(
+			"<package:GenericPkg@1.0.0:0>",
+			source,
+			CapturedExternalUnitKind.ExternalPackageApi,
+			"GenericPkg",
+			"1.0.0",
+			GenericMetadata: metadata is null ? null : new Dictionary<string, CapturedGenericMetadata> { [metadata.DeclarationKey] = metadata },
+			GenericMetadataSchemaVersion: schemaVersion);
+		return new FrozenUniverseCapture(
+			FrozenUniverseCapture.CurrentSchemaVersion,
+			"C:\\test\\Fixture.cvlproj",
+			"host",
+			[],
+			[],
+			[external],
+			[],
+			[],
+			"test-digest");
 	}
 
 	private static FrozenUniverseCapture CreateCaptureWithDefaults(

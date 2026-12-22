@@ -295,6 +295,131 @@ public sealed class PackageCallableIdentityTests
 		Assert.Null(context.ResolveType("SharedValue"));
 	}
 
+	[Fact]
+	public void GenericMetadataValidationRejectsMalformedAndConflictingDeclarations()
+	{
+		var valid = new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = "Demo",
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "Identity",
+							ReturnType = "T",
+							GenericParameters = ["T"],
+							GenericParameterDefaults = new Dictionary<string, string> { ["T"] = "int" },
+							Parameters = [new PackageApiParameter("T", "value")]
+						}
+					]
+				}
+			]
+		};
+		Assert.Single(valid.CreateCompilationUnits("Demo", "1.0.0"));
+
+		var unknownDefault = new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "Bad",
+							GenericParameters = ["T"],
+							GenericParameterDefaults = new Dictionary<string, string> { ["U"] = "int" },
+							Parameters = []
+						}
+					]
+				}
+			]
+		};
+		var exception = Assert.Throws<PackageException>(() => unknownDefault.CreateCompilationUnits("Demo", "1.0.0"));
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
+
+		var conflicting = new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = "Demo",
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "Identity",
+							ReturnType = "T",
+							GenericParameters = ["T"],
+							GenericParameterConstraints = new Dictionary<string, List<string>> { ["T"] = ["IValue"] },
+							Parameters = [new PackageApiParameter("T", "value")]
+						}
+					]
+				},
+				new PackageApiUnit
+				{
+					Namespace = "Demo",
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "Identity",
+							ReturnType = "T",
+							GenericParameters = ["T"],
+							GenericParameterConstraints = new Dictionary<string, List<string>> { ["T"] = ["IOther"] },
+							Parameters = [new PackageApiParameter("T", "value")]
+						}
+					]
+				}
+			]
+		};
+		Assert.Throws<PackageException>(() => conflicting.CreateCompilationUnits("Demo", "1.0.0"));
+	}
+
+	[Fact]
+	public void TemplateReferencesMatchNestedContractArguments()
+	{
+		var contracts = new HashSet<string>(StringComparer.Ordinal) { "IProto", "Outer.IProto" };
+
+		Assert.False(PackageTemplateSource.ReferencesContract("Box<int>", contracts));
+		Assert.True(PackageTemplateSource.ReferencesContract("Box<refvar Outer.IProto>", contracts));
+		Assert.True(PackageTemplateSource.ReferencesContract("IProto*", contracts));
+		Assert.True(PackageTemplateSource.ReferencesContract("refvar Box<Box<IProto>>", contracts));
+	}
+
+	[Fact]
+	public void SameTypeArgumentsWithDifferentWitnessesHaveDistinctEvidenceKeys()
+	{
+		var universe = new TypeUniverse();
+		var definition = universe.AllocateDeclaration(stableToken: "namespace:Demo:declaration:function:Use");
+		var instance = TypeIdentity.Constructed(definition, [TypeSymbol.Int]);
+		var first = TypeIdentity.WithEvidence(instance, [TypeIdentity.ForStableToken("requirement:Demo.IAlpha")]);
+		var second = TypeIdentity.WithEvidence(instance, [TypeIdentity.ForStableToken("requirement:Demo.IBeta")]);
+
+		Assert.True(first.TryGetExternalKey(out var firstKey));
+		Assert.True(second.TryGetExternalKey(out var secondKey));
+		Assert.NotEqual(firstKey, secondKey);
+		Assert.True(TypeIdentity.TryValidateExternalKey(firstKey, out var firstError), firstError);
+		Assert.True(TypeIdentity.TryValidateExternalKey(secondKey, out var secondError), secondError);
+
+		var metadata = new PackageApiMetadata
+		{
+			SpecializationEvidence =
+			[
+				new PackageSpecializationEvidence("Demo.Use<int>#alpha", firstKey),
+				new PackageSpecializationEvidence("Demo.Use<int>#beta", secondKey),
+			]
+		};
+		metadata.ValidateSpecializationEvidence();
+		Assert.Equal(2, metadata.GetSpecializationEvidenceKeys().Count);
+	}
+
 	/// <summary>
 	/// Parses identical valid source into separate units and binds each to its own verified
 	/// producer identity, rather than deriving a package from its namespace or file name.

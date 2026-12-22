@@ -64,7 +64,18 @@ public sealed class SemanticAcceptanceTests
 			"Demo",
 			"1.0.0",
 			SpecializationEvidenceKeys: keys,
-			SpecializationEvidenceSchemaVersion: schemaVersion);
+			SpecializationEvidenceSchemaVersion: schemaVersion,
+			GenericMetadata: new Dictionary<string, CapturedGenericMetadata>
+			{
+				["function|Demo|Identity|T|T"] = new CapturedGenericMetadata(
+					"function|Demo|Identity|T|T",
+					"function",
+					"Demo",
+					"Identity",
+					["T"],
+					new Dictionary<string, IReadOnlyList<string>>(),
+					new Dictionary<string, string>()),
+			});
 		return new FrozenUniverseCapture(
 			FrozenUniverseCapture.CurrentSchemaVersion,
 			"C:\\test\\Fixture.cvlproj",

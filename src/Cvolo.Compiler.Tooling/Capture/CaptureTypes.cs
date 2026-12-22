@@ -58,7 +58,23 @@ public sealed record CapturedExternalUnit(
 	IReadOnlyDictionary<string, CapturedStructLayout>? StructLayouts = null,
 	IReadOnlyDictionary<string, CapturedCallableDefault>? CallableDefaults = null,
 	IReadOnlyDictionary<string, string>? SpecializationEvidenceKeys = null,
-	int SpecializationEvidenceSchemaVersion = 1);
+	int SpecializationEvidenceSchemaVersion = 1,
+	IReadOnlyDictionary<string, CapturedGenericMetadata>? GenericMetadata = null,
+	int GenericMetadataSchemaVersion = 1);
+
+/// <summary>
+/// Tooling-owned projection of a generic declaration's parameter, constraint, and default metadata.
+/// The syntax source carries the printable declaration; this frozen metadata is verified against
+/// the freshly parsed syntax during restore so stale or corrupt generic contracts fail closed.
+/// </summary>
+public sealed record CapturedGenericMetadata(
+	string DeclarationKey,
+	string Kind,
+	string Namespace,
+	string Name,
+	IReadOnlyList<string> GenericParameters,
+	IReadOnlyDictionary<string, IReadOnlyList<string>> Constraints,
+	IReadOnlyDictionary<string, string> Defaults);
 
 /// <summary>
 /// Tooling-owned projection of an imported type's defaultability certificate. Mirrors the producer

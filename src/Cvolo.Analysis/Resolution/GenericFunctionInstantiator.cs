@@ -268,6 +268,21 @@ internal sealed class GenericFunctionInstantiator(
 			: [];
 	}
 
+	private void ReportImportedTemplateBodyUnavailable(
+		Cvolo.Core.Diagnostics.TextSpan span,
+		CompilationUnitSyntax templateUnit,
+		string kind,
+		string name)
+	{
+		var reportUnit = context.CurrentUnit ?? templateUnit;
+		context.Diagnostics.Report(context.FileContexts[reportUnit], span,
+			$"Imported generic {kind} '{name}' has no source template body. Rebuild the package with its generic template source.",
+			DiagnosticIds.ImportedGenericTemplateBodyUnavailable);
+	}
+
+	private static string CallableDisplayName(FunctionDeclarationSyntax templateDecl, string templateMangledName)
+		=> string.IsNullOrWhiteSpace(templateDecl.Name) ? templateMangledName : templateDecl.Name;
+
 	/// <summary>
 	/// Commits precisely the signature that participated in ranking, then demands its body.
 	/// </summary>
@@ -555,6 +570,12 @@ internal sealed class GenericFunctionInstantiator(
 
 		var template = candidate.Template;
 		var method = template.Method;
+		if (!method.HasBody && context.ExternalPackageUnits.Contains(candidate.Unit))
+		{
+			ReportImportedTemplateBodyUnavailable(method.NameSpan, candidate.Unit, "extension method", method.Name);
+			return null;
+		}
+
 		if (!TryBindParameterEvidence(method, symbol, candidate.BoundSubstitution, candidate.Constraints, candidate.Unit))
 			return null;
 
@@ -805,6 +826,11 @@ internal sealed class GenericFunctionInstantiator(
 			return existing;
 
 		var templateUnit = context.RequireFunctionTemplateUnit(templateDecl);
+		if (!templateDecl.HasBody && context.ExternalPackageUnits.Contains(templateUnit))
+		{
+			ReportImportedTemplateBodyUnavailable(templateDecl.NameSpan, templateUnit, "dispatch function", CallableDisplayName(templateDecl, templateMangledName));
+			return null;
+		}
 
 		// Capture the diagnostic baseline before signature/body work so failed dispatch
 		// specializations are never promoted to Ready.

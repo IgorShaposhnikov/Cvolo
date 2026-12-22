@@ -198,7 +198,8 @@ using GenericLib;
 
 int main()
 {
-    return Identity<int>(21) - 21;
+    Box<int> box = Box<int> { Value: 21 };
+    return Identity<int>(box.Value) - 21;
 }
 """ : """
 using GenericLib;

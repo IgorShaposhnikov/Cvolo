@@ -32,7 +32,9 @@ public sealed record ExternalSemanticUnit(
 	IReadOnlyDictionary<string, BoundDefaultArgument>? CallableDefaults = null,
 	string? ArtifactFingerprint = null,
 	IReadOnlyDictionary<string, string>? AbiContracts = null,
-	IReadOnlyDictionary<string, UnionLayoutPlan>? UnionLayouts = null)
+	IReadOnlyDictionary<string, UnionLayoutPlan>? UnionLayouts = null,
+	IReadOnlyDictionary<string, string>? SpecializationEvidenceKeys = null,
+	int SpecializationEvidenceSchemaVersion = 1)
 {
 	/// <summary>
 	/// Recreates synthetic API syntax from its producer metadata without a lossy source round trip.
@@ -201,6 +203,7 @@ public static class ProjectUniverseLoader
 
 			var certificates = artifact.ApiMetadata.GetDefaultabilityCertificates();
 			var callableDefaults = artifact.ApiMetadata.GetCallableDefaults();
+			var specializationEvidenceKeys = artifact.ApiMetadata.GetSpecializationEvidenceKeys();
 			var skipGenericTemplates = artifact.TemplateUnits.Count > 0;
 			var serializedApi = Convert.ToBase64String(artifact.ApiMetadata.Serialize());
 			var packageUnits = artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates);
@@ -217,7 +220,9 @@ public static class ProjectUniverseLoader
 					callableDefaults,
 					artifact.ArtifactFingerprint,
 					artifact.ApiMetadata.GetAbiContracts(TargetTriple.HostTriple(), IntPtr.Size),
-					artifact.UnionLayouts)
+					artifact.UnionLayouts,
+					specializationEvidenceKeys.Count > 0 ? specializationEvidenceKeys : null,
+					artifact.ApiMetadata.EvidenceSchemaVersion)
 				{
 					SerializedApi = serializedApi,
 					SyntaxFactory = () => artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates)[unitIndex]
@@ -225,7 +230,7 @@ public static class ProjectUniverseLoader
 			}
 
 			foreach (var templateUnit in artifact.TemplateUnits)
-				externalUnits.Add(new ExternalSemanticUnit(templateUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version, ArtifactFingerprint: artifact.ArtifactFingerprint));
+				externalUnits.Add(new ExternalSemanticUnit(templateUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version, ArtifactFingerprint: artifact.ArtifactFingerprint, SpecializationEvidenceKeys: specializationEvidenceKeys.Count > 0 ? specializationEvidenceKeys : null, SpecializationEvidenceSchemaVersion: artifact.ApiMetadata.EvidenceSchemaVersion));
 		}
 
 		return new ProjectUniverse(project, artifacts, externalUnits);

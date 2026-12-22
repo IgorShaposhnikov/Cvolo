@@ -496,6 +496,26 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		return ProjectManifest.Load(directory);
 	}
 
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void Load_StaleSpecializationEvidenceSchema_RequiresRebuild(bool includeSource)
+	{
+		var project = CreateProject("stale-evidence-app", [new PackageReference("Foo", "1.0.0")]);
+		var sourceBuffer = includeSource ? TestCases.ReadText("PackageDependencyLoader/SourceFallback/Implementation.cvl") : null;
+		var source = CreateArchive("Foo", "1.0.0", [0x10], sourceBuffer: sourceBuffer, evidenceSchemaVersion: 2);
+		var cache = new PackageCache(Path.Combine(_root, "cache-stale-evidence"));
+		var installer = new PackageInstaller(cache);
+		installer.InstallFromFile(source);
+		var lockFile = WriteLock(project, "Foo", "1.0.0", LocalFeed.ComputeHash(source));
+		var loader = new PackageDependencyLoader(cache, installer);
+
+		var exception = Assert.Throws<PackageException>(() => loader.Load(project, lockFile));
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
+		Assert.Contains("evidence schema version", exception.Message + exception.Detail, StringComparison.OrdinalIgnoreCase);
+		Assert.Empty(Directory.EnumerateFiles(Path.Combine(project.ProjectDirectory, ".cvolo", "build"), "*", SearchOption.AllDirectories));
+	}
+
 	private string CreateArchive(
 		string id,
 		string version,
@@ -504,7 +524,8 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		string? sourceBuffer = null,
 		string? triple = null,
 		string apiFormat = PackageApiMetadata.FormatId,
-		ushort backendVersion = 210)
+		ushort backendVersion = 210,
+		int evidenceSchemaVersion = 1)
 	{
 		var path = Path.Combine(_root, $"{id}.{version}.{Guid.NewGuid():N}.cvlib");
 		bitcodeBytes ??= [0x42];
@@ -521,6 +542,7 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		var layoutJson = new PackageApiMetadata
 		{
 			Format = apiFormat,
+			EvidenceSchemaVersion = evidenceSchemaVersion,
 			TargetLayouts =
 			[
 				new PackageApiTargetLayout

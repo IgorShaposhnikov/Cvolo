@@ -520,6 +520,18 @@ public sealed class PackageApiMetadata
 	/// Projects serialized canonical callable defaults back into the stable declaration-scope key
 	/// used by tooling capture and package rehydration.
 	/// </summary>
+	/// <summary>
+	/// Projects the validated stable evidence keys into the declaration-keyed surface used by
+	/// imported package units and tooling capture.
+	/// </summary>
+	public IReadOnlyDictionary<string, string> GetSpecializationEvidenceKeys()
+	{
+		var result = new Dictionary<string, string>(StringComparer.Ordinal);
+		foreach (var entry in SpecializationEvidence)
+			result[entry.SymbolKey] = entry.ExternalKey;
+		return result;
+	}
+
 	public IReadOnlyDictionary<string, BoundDefaultArgument> GetCallableDefaults()
 	{
 		var result = new Dictionary<string, BoundDefaultArgument>(StringComparer.Ordinal);
@@ -601,6 +613,7 @@ public sealed class PackageApiMetadata
 
 			api.ValidateCallableDefaults();
 			api.ValidateSpecializationEvidence();
+			api.ValidateGenericMetadata();
 			return api;
 		}
 		catch (JsonException exception)
@@ -679,10 +692,154 @@ public sealed class PackageApiMetadata
 		}
 	}
 
+	/// <summary>
+	/// Rejects malformed or conflicting generic declarations before any consumer reconstructs
+	/// templates or accepts imported generic contracts. Generic metadata is producer-owned and
+	/// cannot be repaired by normalizing conflicting duplicates.
+	/// </summary>
+	internal void ValidateGenericMetadata(CancellationToken cancellation = default)
+	{
+		var functions = new Dictionary<string, string>(StringComparer.Ordinal);
+		var aggregates = new Dictionary<string, string>(StringComparer.Ordinal);
+		foreach (var unit in Units)
+		{
+			cancellation.ThrowIfCancellationRequested();
+			if (unit is null)
+				throw InvalidApiMetadata("The API metadata contains a null unit.");
+
+			var namespaceName = unit.Namespace ?? string.Empty;
+			foreach (var function in unit.Functions)
+			{
+				if (function is null)
+					throw InvalidApiMetadata("The API metadata contains a null function declaration.");
+
+				var genericSignature = ValidateGenericDeclaration(
+					"function",
+					function.Name,
+					function.GenericParameters,
+					function.GenericParameterConstraints,
+					function.GenericParameterDefaults);
+				if (function.GenericParameters.Count == 0)
+					continue;
+
+				var key = $"{namespaceName}|function|{function.Name}|{string.Join("\u001f", function.GenericParameters)}|{string.Join("\u001f", function.Parameters.Select(parameter => parameter?.Type ?? "<null>"))}|{function.IsAssociated}|{function.Modifier}";
+				var bodySignature = $"{function.ReturnType}|{genericSignature}|{string.Join("\u001f", function.Parameters.Select(parameter => $"{parameter?.Type}:{parameter?.Name}:{parameter?.Default?.Kind}:{parameter?.Default?.TypeName}:{parameter?.Default?.Value}"))}";
+				RecordDeclaration(functions, key, bodySignature, "function", function.Name);
+			}
+
+			foreach (var type in unit.Structs)
+			{
+				if (type is null)
+					throw InvalidApiMetadata("The API metadata contains a null struct declaration.");
+
+				var genericSignature = ValidateGenericDeclaration(
+					"struct",
+					type.Name,
+					type.GenericParameters,
+					type.GenericParameterConstraints,
+					type.GenericParameterDefaults);
+				if (type.GenericParameters.Count == 0)
+					continue;
+
+				var key = $"{namespaceName}|struct|{type.Name}";
+				var bodySignature = $"{genericSignature}|{type.EmbeddedType}|{string.Join("\u001f", type.Fields.Select(field => $"{field?.Type}:{field?.Name}"))}";
+				RecordDeclaration(aggregates, key, bodySignature, "struct", type.Name);
+			}
+
+			foreach (var type in unit.Unions)
+			{
+				if (type is null)
+					throw InvalidApiMetadata("The API metadata contains a null union declaration.");
+
+				var genericSignature = ValidateGenericDeclaration(
+					"union",
+					type.Name,
+					type.GenericParameters,
+					type.GenericParameterConstraints,
+					type.GenericParameterDefaults);
+				if (type.GenericParameters.Count == 0)
+					continue;
+
+				var key = $"{namespaceName}|union|{type.Name}";
+				var bodySignature = $"{genericSignature}|{type.IsUnsafe}|{string.Join("\u001f", type.Fields.Select(field => $"{field?.Type}:{field?.Name}"))}";
+				RecordDeclaration(aggregates, key, bodySignature, "union", type.Name);
+			}
+		}
+	}
+
+	private static void RecordDeclaration(
+		Dictionary<string, string> seen,
+		string key,
+		string signature,
+		string kind,
+		string name)
+	{
+		if (seen.TryGetValue(key, out var existing) && !string.Equals(existing, signature, StringComparison.Ordinal))
+			throw InvalidApiMetadata($"Conflicting duplicate generic {kind} declaration '{name}'.");
+
+		seen[key] = signature;
+	}
+
+	private static string ValidateGenericDeclaration(
+		string kind,
+		string name,
+		IReadOnlyList<string>? genericParameters,
+		IReadOnlyDictionary<string, List<string>>? constraints,
+		IReadOnlyDictionary<string, string>? defaults)
+	{
+		if (genericParameters is null || constraints is null || defaults is null)
+			throw InvalidApiMetadata($"Generic metadata collections are missing on {kind} '{name}'.");
+
+		if (genericParameters.Count == 0)
+		{
+			if (constraints.Count > 0 || defaults.Count > 0)
+				throw InvalidApiMetadata($"Non-generic {kind} '{name}' carries generic constraints or defaults.");
+
+			return string.Empty;
+		}
+
+		var parameters = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var parameter in genericParameters)
+		{
+			if (string.IsNullOrWhiteSpace(parameter))
+				throw InvalidApiMetadata($"Generic {kind} '{name}' has an empty parameter name.");
+
+			if (!parameters.Add(parameter))
+				throw InvalidApiMetadata($"Generic {kind} '{name}' has duplicate parameter '{parameter}'.");
+		}
+
+		foreach (var (parameter, bounds) in constraints)
+		{
+			if (!parameters.Contains(parameter))
+				throw InvalidApiMetadata($"Generic {kind} '{name}' constrains unknown parameter '{parameter}'.");
+
+			if (bounds is null || bounds.Count == 0 || bounds.Any(string.IsNullOrWhiteSpace))
+				throw InvalidApiMetadata($"Generic {kind} '{name}' has an invalid constraint list for '{parameter}'.");
+		}
+
+		foreach (var (parameter, value) in defaults)
+		{
+			if (!parameters.Contains(parameter))
+				throw InvalidApiMetadata($"Generic {kind} '{name}' defaults unknown parameter '{parameter}'.");
+
+			if (string.IsNullOrWhiteSpace(value))
+				throw InvalidApiMetadata($"Generic {kind} '{name}' has an empty default for '{parameter}'.");
+		}
+
+		var constraintText = string.Join("\u001d", constraints
+			.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+			.Select(pair => $"{pair.Key}={string.Join(",", pair.Value)}"));
+		var defaultText = string.Join("\u001d", defaults
+			.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+			.Select(pair => $"{pair.Key}={pair.Value}"));
+		return $"{string.Join(",", genericParameters)}|{constraintText}|{defaultText}";
+	}
+
 	public IReadOnlyList<CompilationUnitSyntax> CreateCompilationUnits(string packageId, string version, bool skipGenericTemplates = false, CancellationToken cancellation = default)
 	{
 		cancellation.ThrowIfCancellationRequested();
 		ValidateCallableDefaults(cancellation);
+		ValidateGenericMetadata(cancellation);
 		var result = new List<CompilationUnitSyntax>(Units.Count);
 		for (var i = 0; i < Units.Count; i++)
 		{

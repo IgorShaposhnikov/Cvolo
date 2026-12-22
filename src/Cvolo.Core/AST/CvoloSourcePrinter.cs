@@ -76,7 +76,8 @@ public sealed class CvoloSourcePrinter
 					: f.Modifier is not null ? $"{f.Modifier.ToString()!.ToLowerInvariant()} " : "";
 				var fBuiltin = f.IsBuiltin ? "builtin " : "";
 				var fDot = f.IsAssociated ? "." : " ";
-				return $"{fAttrs}\n{ind}{fBuiltin}{fPrefix}{f.ReturnType}{fDot}{f.Name}{fGenerics}({fParms}){fBody}";
+				var fWhere = WhereClauses(f.GenericParameters, f.GenericParameterConstraints, f.GenericParameterDefaults);
+				return $"{fAttrs}\n{ind}{fBuiltin}{fPrefix}{f.ReturnType}{fDot}{f.Name}{fGenerics}({fParms}){fWhere}{fBody}";
 
 			case ExternDeclarationSyntax ed:
 				var edParms = string.Join(", ", ed.Parameters.Select(PrintNode)) + (ed.IsVariadic ? ", ..." : "");
@@ -92,7 +93,7 @@ public sealed class CvoloSourcePrinter
 			case ExtensionDeclarationSyntax ext:
 				var extGenerics = Generics(ext.GenericParameters);
 				var extConform = ext.ConformsTo != null ? $" : {ext.ConformsTo}" : "";
-				var extWhere = WhereClauses(ext.GenericParameterConstraints);
+				var extWhere = WhereClauses(ext.GenericParameters, ext.GenericParameterConstraints, ext.GenericParameterDefaults);
 				var extConstructors = string.Join("\n", ext.Constructors.Select(c => PrintNode(c, indent + 1)));
 				var extDestructors = string.Join("\n", ext.Destructors.Select(d => PrintNode(d, indent + 1)));
 				var extOperators = string.Join("\n", ext.Operators.Select(o => PrintNode(o, indent + 1)));
@@ -102,7 +103,8 @@ public sealed class CvoloSourcePrinter
 
 			case StructDeclarationSyntax st:
 				var stFields = string.Join("", st.Fields.Select(f => $"{ind}    {PrintNode(f)}"));
-				return $"{PrintAttributes(st.Attributes, indent)}\n{ind}{(st.IsBuiltin ? "builtin " : "")}struct {st.Name}{Generics(st.GenericParameters)}{(st.EmbeddedType != null ? $" : {st.EmbeddedType}" : "")} {{\n{stFields}{ind}}}\n";
+				var stWhere = WhereClauses(st.GenericParameters, st.GenericParameterConstraints, st.GenericParameterDefaults);
+				return $"{PrintAttributes(st.Attributes, indent)}\n{ind}{(st.IsBuiltin ? "builtin " : "")}struct {st.Name}{Generics(st.GenericParameters)}{(st.EmbeddedType != null ? $" embed {st.EmbeddedType}" : "")}{stWhere} {{\n{stFields}{ind}}}\n";
 
 			case ProtocolDeclarationSyntax proto:
 				var protoMembers = string.Join("", proto.Members.Select(pm => $"{ind}    {pm.ReturnType} {pm.Name}({string.Join(", ", pm.Parameters.Select(PrintNode))});\n"));
@@ -293,7 +295,8 @@ public sealed class CvoloSourcePrinter
 
 			case UnionDeclarationSyntax ud:
 				var udFields = string.Join("", ud.Fields.Select(uf => $"{ind}    {PrintNode(uf)}"));
-				return $"{PrintAttributes(ud.Attributes, indent)}\n{ind}{(ud.IsBuiltin ? "builtin " : "")}{(ud.IsUnsafe ? "unsafe " : "")}union {ud.Name}{Generics(ud.GenericParameters)} {{\n{udFields}{ind}}}\n";
+				var udWhere = WhereClauses(ud.GenericParameters, ud.GenericParameterConstraints, ud.GenericParameterDefaults);
+				return $"{PrintAttributes(ud.Attributes, indent)}\n{ind}{(ud.IsBuiltin ? "builtin " : "")}{(ud.IsUnsafe ? "unsafe " : "")}union {ud.Name}{Generics(ud.GenericParameters)}{udWhere} {{\n{udFields}{ind}}}\n";
 
 			case UnionFieldSyntax uf:
 				return $"{uf.Type} {uf.Name};\n";
@@ -433,11 +436,20 @@ public sealed class CvoloSourcePrinter
 		return $"<{string.Join(", ", parameters)}>";
 	}
 
-	private static string WhereClauses(IReadOnlyDictionary<string, List<string>> constraints)
+	private static string WhereClauses(
+		IReadOnlyList<string> parameters,
+		IReadOnlyDictionary<string, List<string>> constraints,
+		IReadOnlyDictionary<string, string> defaults)
 	{
-		if (constraints.Count == 0) return "";
-		return string.Join(" ", constraints
-			.Where(entry => entry.Value.Count > 0)
-			.Select(entry => $" where {entry.Key} : {string.Join(", ", entry.Value)}"));
+		var clauses = new List<string>();
+		foreach (var parameter in parameters)
+		{
+			if (constraints.TryGetValue(parameter, out var bounds) && bounds.Count > 0)
+				clauses.Add($" where {parameter} : {string.Join(", ", bounds)}");
+			if (defaults.TryGetValue(parameter, out var defaultValue) && !string.IsNullOrWhiteSpace(defaultValue))
+				clauses.Add($" where default {parameter} : {defaultValue}");
+		}
+
+		return string.Concat(clauses);
 	}
 }

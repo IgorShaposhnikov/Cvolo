@@ -80,7 +80,12 @@ internal static class ToolingCaptureService
 							pair => pair.Key,
 							pair => CaptureCallableDefault(u.Unit.Context.FilePath, pair.Key, pair.Value),
 							StringComparer.Ordinal)
-						: null))
+						: null,
+					u.SpecializationEvidenceKeys is { Count: > 0 } evidenceKeys
+						? evidenceKeys.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
+						: null,
+					u.SpecializationEvidenceSchemaVersion,
+					CaptureGenericMetadata(u.Unit)))
 				.ToArray();
 
 			var capturedPackageSources = packageSources
@@ -156,10 +161,16 @@ internal static class ToolingCaptureService
 			if (!ValidateSpecializationEvidence(external, out var evidenceError))
 				return new BuildResult.Failed(evidenceError!, capture.CaptureDigest);
 
+			if (!ValidateGenericMetadataSchema(external, out var genericSchemaError))
+				return new BuildResult.Failed(genericSchemaError!, capture.CaptureDigest);
+
 			var context = new CompilationContext(external.SourceText, external.FilePath);
 			var unit = new AntlrSyntaxParser().Parse(context);
 			if (unit is null)
 				return new BuildResult.Failed($"Captured external unit '{external.FilePath}' could not be parsed.", capture.CaptureDigest);
+
+			if (!ValidateGenericMetadata(external, unit, out var genericError))
+				return new BuildResult.Failed(genericError!, capture.CaptureDigest);
 
 			var kind = external.Kind == CapturedExternalUnitKind.ExternalPackageApi
 				? ExternalSemanticUnitKind.ExternalPackageApi
@@ -201,7 +212,11 @@ internal static class ToolingCaptureService
 				external.StructLayouts is { Count: > 0 } layouts
 					? layouts.ToDictionary(pair => pair.Key, pair => RestoreLayout(pair.Value), StringComparer.Ordinal)
 					: null,
-				restoredDefaults));
+				restoredDefaults,
+				SpecializationEvidenceKeys: external.SpecializationEvidenceKeys is { Count: > 0 } evidenceKeys
+					? evidenceKeys.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
+					: null,
+				SpecializationEvidenceSchemaVersion: external.SpecializationEvidenceSchemaVersion));
 		}
 
 		var packageSources = capture.PackageSources
@@ -251,6 +266,301 @@ internal static class ToolingCaptureService
 				error = $"Captured external unit '{external.FilePath}' has invalid specialization evidence for '{symbol}': {keyError ?? "empty symbol key"}";
 				return false;
 			}
+		}
+
+		return true;
+	}
+
+	private static IReadOnlyDictionary<string, CapturedGenericMetadata>? CaptureGenericMetadata(CompilationUnitSyntax unit)
+	{
+		var entries = new List<CapturedGenericMetadata>();
+		var namespaceName = unit.NamespaceDeclaration?.Name ?? string.Empty;
+		var members = unit.NamespaceDeclaration?.Members ?? unit.Members;
+
+		void Add(string kind, string name, string signature, IReadOnlyList<string> parameters,
+			IReadOnlyDictionary<string, List<string>> constraints, IReadOnlyDictionary<string, string> defaults)
+		{
+			if (parameters.Count == 0)
+				return;
+
+			var declarations = entries.Where(entry => string.Equals(entry.Kind, kind, StringComparison.Ordinal)
+				&& string.Equals(entry.Namespace, namespaceName, StringComparison.Ordinal)
+				&& string.Equals(entry.Name, name, StringComparison.Ordinal)
+				&& string.Equals(entry.DeclarationKey, BuildGenericDeclarationKey(kind, namespaceName, name, signature, parameters, 0), StringComparison.Ordinal)).Count();
+			var key = BuildGenericDeclarationKey(kind, namespaceName, name, signature, parameters, declarations);
+			entries.Add(new CapturedGenericMetadata(
+				key,
+				kind,
+				namespaceName,
+				name,
+				parameters.ToArray(),
+				constraints.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<string>)pair.Value.ToArray(), StringComparer.Ordinal),
+				defaults.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)));
+		}
+
+		foreach (var member in members)
+		{
+			switch (member)
+			{
+				case FunctionDeclarationSyntax function:
+					Add("function", function.Name, string.Join(",", function.Parameters.Select(parameter => parameter.Type)),
+						function.GenericParameters, function.GenericParameterConstraints, function.GenericParameterDefaults);
+					break;
+
+				case StructDeclarationSyntax structure:
+					Add("struct", structure.Name, string.Empty, structure.GenericParameters, structure.GenericParameterConstraints, structure.GenericParameterDefaults);
+					break;
+
+				case UnionDeclarationSyntax union:
+					Add("union", union.Name, string.Empty, union.GenericParameters, union.GenericParameterConstraints, union.GenericParameterDefaults);
+					break;
+
+				case ExtensionDeclarationSyntax extension:
+					Add("extension", extension.ExtendedTypeName, string.Empty, extension.GenericParameters,
+						extension.GenericParameterConstraints, extension.GenericParameterDefaults);
+					foreach (var method in extension.Methods)
+					{
+						Add("extension-method", $"{extension.ExtendedTypeName}.{method.Name}",
+							string.Join(",", method.Parameters.Select(parameter => parameter.Type)),
+							method.GenericParameters, method.GenericParameterConstraints, method.GenericParameterDefaults);
+					}
+					break;
+
+				case DelegateDeclarationSyntax @delegate:
+					Add("delegate", @delegate.Name, string.Empty, @delegate.GenericParameters,
+						new Dictionary<string, List<string>>(), new Dictionary<string, string>());
+					break;
+
+				case InterfaceDeclarationSyntax @interface:
+					Add("interface", @interface.Name, string.Empty, @interface.GenericParameters,
+						new Dictionary<string, List<string>>(), new Dictionary<string, string>());
+					break;
+
+				case ProtocolDeclarationSyntax protocol:
+					Add("protocol", protocol.Name, string.Empty, protocol.GenericParameters,
+						new Dictionary<string, List<string>>(), new Dictionary<string, string>());
+					break;
+
+				case TypeAliasDeclarationSyntax alias:
+					Add("alias", alias.Name, string.Empty, alias.GenericParameters,
+						new Dictionary<string, List<string>>(), new Dictionary<string, string>());
+					break;
+			}
+		}
+
+		if (entries.Count == 0)
+			return null;
+
+		return entries
+			.OrderBy(entry => entry.DeclarationKey, StringComparer.Ordinal)
+			.ToDictionary(entry => entry.DeclarationKey, StringComparer.Ordinal);
+	}
+
+	private static string BuildGenericDeclarationKey(string kind, string namespaceName, string name, string signature,
+		IReadOnlyList<string> parameters, int occurrence)
+	{
+		var key = $"{kind}|{namespaceName}|{name}|{string.Join(",", parameters)}|{signature}";
+		return occurrence == 0 ? key : $"{key}#{occurrence}";
+	}
+
+	private static bool ValidateGenericMetadataSchema(CapturedExternalUnit external, out string? error)
+	{
+		error = null;
+		if (external.GenericMetadataSchemaVersion != 1)
+		{
+			error = $"Captured external unit '{external.FilePath}' uses unsupported generic metadata schema version {external.GenericMetadataSchemaVersion}.";
+			return false;
+		}
+
+		return true;
+	}
+
+	private static bool ValidateGenericMetadata(CapturedExternalUnit external, CompilationUnitSyntax unit, out string? error)
+	{
+		error = null;
+		var actual = external.GenericMetadata ?? new Dictionary<string, CapturedGenericMetadata>();
+		foreach (var metadata in actual.Values)
+		{
+			if (!ValidateGenericMetadataShape(metadata, out var shapeError))
+			{
+				error = $"Captured external unit '{external.FilePath}' has invalid generic metadata for '{metadata?.DeclarationKey ?? "<null>"}': {shapeError}";
+				return false;
+			}
+		}
+
+		var expected = CaptureGenericMetadata(unit) ?? new Dictionary<string, CapturedGenericMetadata>();
+		if (expected.Count == 0 && actual.Count == 0)
+			return true;
+
+		if (expected.Count > 0 && actual.Count == 0)
+		{
+			var first = expected.Keys.OrderBy(key => key, StringComparer.Ordinal).First();
+			error = $"Captured external unit '{external.FilePath}' is missing generic metadata for declaration '{first}'.";
+			return false;
+		}
+
+		if (expected.Count == 0)
+		{
+			var first = actual.Keys.OrderBy(key => key, StringComparer.Ordinal).First();
+			error = $"Captured external unit '{external.FilePath}' has generic metadata for unknown declaration '{first}'.";
+			return false;
+		}
+
+		foreach (var key in expected.Keys.Union(actual.Keys).OrderBy(key => key, StringComparer.Ordinal))
+		{
+			if (!expected.TryGetValue(key, out var wanted))
+			{
+				error = $"Captured external unit '{external.FilePath}' has generic metadata for unknown declaration '{key}'.";
+				return false;
+			}
+
+			if (!actual.TryGetValue(key, out var captured))
+			{
+				error = $"Captured external unit '{external.FilePath}' is missing generic metadata for declaration '{key}'.";
+				return false;
+			}
+
+			if (!GenericMetadataEquals(wanted, captured))
+			{
+				error = $"Captured external unit '{external.FilePath}' has generic metadata that does not match declaration '{key}'.";
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static bool ValidateGenericMetadataShape(CapturedGenericMetadata? metadata, out string? error)
+	{
+		error = null;
+		if (metadata is null)
+		{
+			error = "metadata entry is null";
+			return false;
+		}
+
+		if (string.IsNullOrWhiteSpace(metadata.DeclarationKey)
+			|| string.IsNullOrWhiteSpace(metadata.Kind)
+			|| string.IsNullOrWhiteSpace(metadata.Name))
+		{
+			error = "declaration key, kind, and name must be non-empty";
+			return false;
+		}
+
+		var parameters = metadata.GenericParameters;
+		if (parameters is null || parameters.Count == 0)
+		{
+			error = "generic parameters must be a non-empty list";
+			return false;
+		}
+
+		var distinct = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var parameter in parameters)
+		{
+			if (string.IsNullOrWhiteSpace(parameter))
+			{
+				error = "generic parameter names must be non-empty";
+				return false;
+			}
+
+			if (!distinct.Add(parameter))
+			{
+				error = $"duplicate generic parameter '{parameter}'";
+				return false;
+			}
+		}
+
+		if (metadata.Constraints is null)
+		{
+			error = "constraints must be a dictionary";
+			return false;
+		}
+
+		foreach (var (parameter, bounds) in metadata.Constraints)
+		{
+			if (!distinct.Contains(parameter))
+			{
+				error = $"constraint references unknown generic parameter '{parameter}'";
+				return false;
+			}
+
+			if (bounds is null || bounds.Count == 0 || bounds.Any(string.IsNullOrWhiteSpace))
+			{
+				error = $"constraint for '{parameter}' must list non-empty bounds";
+				return false;
+			}
+		}
+
+		if (metadata.Defaults is null)
+		{
+			error = "defaults must be a dictionary";
+			return false;
+		}
+
+		foreach (var (parameter, value) in metadata.Defaults)
+		{
+			if (!distinct.Contains(parameter))
+			{
+				error = $"default references unknown generic parameter '{parameter}'";
+				return false;
+			}
+
+			if (string.IsNullOrWhiteSpace(value))
+			{
+				error = $"default for '{parameter}' must be non-empty";
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static bool GenericMetadataEquals(CapturedGenericMetadata expected, CapturedGenericMetadata actual)
+	{
+		if (!string.Equals(expected.Kind, actual.Kind, StringComparison.Ordinal)
+			|| !string.Equals(expected.Namespace, actual.Namespace, StringComparison.Ordinal)
+			|| !string.Equals(expected.Name, actual.Name, StringComparison.Ordinal)
+			|| !expected.GenericParameters.SequenceEqual(actual.GenericParameters, StringComparer.Ordinal))
+		{
+			return false;
+		}
+
+		if (!DictionaryOfListsEquals(expected.Constraints, actual.Constraints)
+			|| !DictionaryEquals(expected.Defaults, actual.Defaults))
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+	private static bool DictionaryOfListsEquals(
+		IReadOnlyDictionary<string, IReadOnlyList<string>> expected,
+		IReadOnlyDictionary<string, IReadOnlyList<string>> actual)
+	{
+		if (expected.Count != actual.Count)
+			return false;
+
+		foreach (var (key, values) in expected)
+		{
+			if (!actual.TryGetValue(key, out var other) || !values.SequenceEqual(other, StringComparer.Ordinal))
+				return false;
+		}
+
+		return true;
+	}
+
+	private static bool DictionaryEquals(
+		IReadOnlyDictionary<string, string> expected,
+		IReadOnlyDictionary<string, string> actual)
+	{
+		if (expected.Count != actual.Count)
+			return false;
+
+		foreach (var (key, value) in expected)
+		{
+			if (!actual.TryGetValue(key, out var other) || !string.Equals(value, other, StringComparison.Ordinal))
+				return false;
 		}
 
 		return true;
@@ -492,7 +802,7 @@ internal static class ToolingCaptureService
 
 		foreach (var external in externalUnits.OrderBy(e => e.FilePath, StringComparer.Ordinal))
 		{
-			builder.Append("ext:").Append(external.FilePath).Append('|').Append(external.Kind).Append('|').Append(external.PackageId).Append('|').Append(external.PackageVersion).Append('|').Append(external.SourceText).Append('\n');
+			builder.Append("ext:").Append(external.FilePath).Append('|').Append(external.Kind).Append('|').Append(external.PackageId).Append('|').Append(external.PackageVersion).Append('|').Append(external.GenericMetadataSchemaVersion).Append('|').Append(external.SpecializationEvidenceSchemaVersion).Append('|').Append(external.SourceText).Append('\n');
 
 			// imported defaultability certificates are part of the frozen universe — a
 			// capture that drops them would silently downgrade certified defaults to Unverified. Fold
@@ -525,6 +835,60 @@ internal static class ToolingCaptureService
 						.Append(plan.PointerBytes)
 						.Append('\n');
 
+				}
+			}
+
+			if (external.GenericMetadata is { Count: > 0 } genericMetadata)
+			{
+				foreach (var (key, metadata) in genericMetadata.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+				{
+					builder.Append("extgeneric:")
+						.Append(external.FilePath)
+						.Append('|')
+						.Append(key)
+						.Append('|')
+						.Append(metadata?.Kind)
+						.Append('|')
+						.Append(metadata?.Namespace)
+						.Append('|')
+						.Append(metadata?.Name)
+						.Append('|')
+						.Append(metadata?.GenericParameters is { } parameters ? string.Join(",", parameters) : string.Empty)
+						.Append('|');
+
+					if (metadata?.Constraints is { } constraints)
+					{
+						foreach (var (parameter, bounds) in constraints.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+						{
+							builder.Append(parameter).Append('=').Append(bounds is null ? string.Empty : string.Join(",", bounds)).Append(';');
+						}
+					}
+
+					builder.Append('|');
+
+					if (metadata?.Defaults is { } defaults)
+					{
+						foreach (var (parameter, value) in defaults.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+						{
+							builder.Append(parameter).Append('=').Append(value).Append(';');
+						}
+					}
+
+					builder.Append('\n');
+				}
+			}
+
+			if (external.SpecializationEvidenceKeys is { Count: > 0 } evidenceKeys)
+			{
+				foreach (var (symbol, externalKey) in evidenceKeys.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+				{
+					builder.Append("extevidence:")
+						.Append(external.FilePath)
+						.Append('|')
+						.Append(symbol)
+						.Append('|')
+						.Append(externalKey)
+						.Append('\n');
 				}
 			}
 

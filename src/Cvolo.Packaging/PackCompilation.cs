@@ -291,7 +291,8 @@ internal static class PackCompilation
 				artifact.StructLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 				artifact.UnionLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 				artifact.ApiMetadata.GetCallableDefaults().OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
-				artifact.ApiMetadata.GetAbiContracts(target, pointerBytes)?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());
+				artifact.ApiMetadata.GetAbiContracts(target, pointerBytes)?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				artifact.ApiMetadata.GetSpecializationEvidenceKeys().OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());
 			var apiPayload = Convert.ToBase64String(artifact.ApiMetadata.Serialize());
 			var apiSource = string.Join("\n", apiUnits.Select(unit => unit.Context.Source));
 			projectReferenceInputs.Add(new CompilationPackageInput("ExternalPackageApi", artifact.PackageId, artifact.Version,

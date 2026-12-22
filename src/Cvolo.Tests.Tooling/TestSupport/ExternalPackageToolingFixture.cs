@@ -57,7 +57,9 @@ internal static class ExternalPackageToolingFixture
 		var abiContracts = targetDisplay is null ? null : roundTripped.GetAbiContracts(targetDisplay, pointerBytes);
 		var callableDefaults = roundTripped.GetCallableDefaults();
 		return roundTripped.CreateCompilationUnits(packageId, version)
-			.Select((unit, index) => new ExternalSemanticUnit(unit, ExternalSemanticUnitKind.ExternalPackageApi, packageId, version)
+			.Select((unit, index) => new ExternalSemanticUnit(unit, ExternalSemanticUnitKind.ExternalPackageApi, packageId, version,
+				SpecializationEvidenceKeys: roundTripped.GetSpecializationEvidenceKeys().Count > 0 ? roundTripped.GetSpecializationEvidenceKeys() : null,
+				SpecializationEvidenceSchemaVersion: roundTripped.EvidenceSchemaVersion)
 			{
 				CallableDefaults = callableDefaults,
 				StructLayouts = structLayouts,

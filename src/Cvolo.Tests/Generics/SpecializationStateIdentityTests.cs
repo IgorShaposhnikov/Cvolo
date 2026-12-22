@@ -271,6 +271,26 @@ public sealed class SpecializationStateIdentityTests : CompilerTestBase
 		throw new InvalidOperationException("No call expression was found in the fixture.");
 	}
 
+	[Fact]
+	public void SemanticSpecializationCacheUsesTypeIdentityKeyNotLinkageName()
+	{
+		var context = new BindingContext();
+		var firstKey = TypeIdentity.Constructed(TypeIdentity.NewDeclaration(), [TypeSymbol.Int]);
+		var secondKey = TypeIdentity.Constructed(TypeIdentity.NewDeclaration(), [TypeSymbol.Int]);
+		var first = new FunctionSymbol("First.Read<int>", TypeSymbol.Int, []);
+		var second = new FunctionSymbol("Second.Read<int>", TypeSymbol.Int, []);
+		context.RegisterFunctionSpecialization(firstKey, first);
+		context.RegisterFunctionSpecialization(secondKey, second);
+
+		var template = new Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax(
+			default, "int", "Read", ["T"], [], new Cvolo.Core.AST.Statements.BlockStatementSyntax(default, []));
+		Assert.True(context.TryGetFunctionSpecialization(firstKey, "UnrelatedName<int>", template, out var selectedFirst));
+		Assert.Same(first, selectedFirst);
+		Assert.True(context.TryGetFunctionSpecialization(secondKey, "UnrelatedName<int>", template, out var selectedSecond));
+		Assert.Same(second, selectedSecond);
+		Assert.NotSame(selectedFirst, selectedSecond);
+	}
+
 	/// <summary>
 	/// A failed callee invalidates its verified caller before module verification can admit it.
 	/// </summary>
