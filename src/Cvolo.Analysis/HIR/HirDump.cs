@@ -203,8 +203,42 @@ internal static class HirDump
 
 	private static string FormatOrigin(HirOrigin origin)
 	{
-		var span = origin.Span;
-		return $"origin({JsonSerializer.Serialize(origin.FilePath)}:{span.Start}+{span.Length}"
-			+ (origin.DefaultParameter is { } parameter ? $",default={parameter}" : string.Empty) + ")";
+		return FormatOrigin(origin, new HashSet<HirOrigin>(ReferenceEqualityComparer.Instance));
+	}
+
+	private static string FormatOrigin(HirOrigin origin, HashSet<HirOrigin> active)
+	{
+		if (!active.Add(origin))
+			return "<cycle>";
+
+		try
+		{
+			var span = origin.Span;
+			var prefix = $"origin({JsonSerializer.Serialize(origin.FilePath)}:{span.Start}+{span.Length}";
+			switch (origin)
+			{
+				case HirWrittenOrigin:
+					return prefix + ")";
+				case HirGeneratedOrigin generated:
+					return prefix + $",generated={generated.Purpose}/{generated.Role},trigger={FormatOrigin(generated.TriggerOrigin, active)})";
+				case HirInstantiatedOrigin instantiated:
+					return prefix
+						+ $",instantiated={JsonSerializer.Serialize(instantiated.InstanceKey.ToDebugString())}"
+						+ $",definition={FormatOrigin(instantiated.Definition, active)}"
+						+ (instantiated.DemandOrigin is { } demand ? $",demand={FormatOrigin(demand, active)}" : string.Empty)
+						+ ")";
+				case HirDefaultedOrigin defaulted:
+					return prefix
+						+ $",default={defaulted.ParameterOrdinal}"
+						+ $",parameter={FormatOrigin(defaulted.ParameterOrigin, active)}"
+						+ $",call={FormatOrigin(defaulted.CallOrigin, active)})";
+				default:
+					return prefix + ")";
+			}
+		}
+		finally
+		{
+			active.Remove(origin);
+		}
 	}
 }

@@ -553,7 +553,9 @@ internal sealed class StatementValidator(
 		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) == errorsBefore)
 		{
 			var element = enumerator is not null && itemType is PointerTypeSymbol reference ? reference.ReferencedType : itemType;
-			var origin = new HirOrigin(context.FileContexts[context.CurrentUnit!].FilePath, forEach.Span);
+			var file = context.FileContexts[context.CurrentUnit!];
+			var origin = HirOrigin.Generated(context.WrittenOrigin(file.FilePath, forEach.Span),
+				HirGeneratedPurpose.ForeachLowering, HirGeneratedRole.LoopControl);
 			context.ResolvedForeachPlans[forEach] = new HirForeachPlan(origin, collectionType.Identity, element.Identity,
 				symbolType.Identity, forEach.BindingKind, isRefBinding, currentReturnsRef,
 				underlyingType is ArrayTypeSymbol fixedArray ? fixedArray.Size : null, enumerator);

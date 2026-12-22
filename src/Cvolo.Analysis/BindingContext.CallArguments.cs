@@ -87,19 +87,27 @@ public sealed partial class BindingContext
 			&& call.Arguments.Count == call.WrittenArgumentCount)
 		{
 			var operands = ImmutableArray.CreateBuilder<HirCallArgument>(arguments.Length);
+			var callOrigin = WrittenOrigin(file.FilePath, call.Span);
+			var defaultCallOrigin = WrittenOrigin(file.FilePath, call.ArgumentListSpan);
 			for (var index = 0; index < arguments.Length; index++)
 			{
 				var parameter = index < signature.Parameters.Length ? signature.Parameters[index] : null;
+				var declaredParameter = index < parameters.Count ? parameters[index] : null;
 				var omitted = index >= call.WrittenArgumentCount;
 				int? parameterOrdinal = parameter is null ? null : receiverCount + index;
-				var origin = new HirOrigin(file.FilePath, omitted ? call.ArgumentListSpan : arguments[index].Span, omitted ? parameterOrdinal : null);
+				HirOrigin origin = omitted
+					? HirOrigin.Defaulted(
+						ParameterOrigin(target, declaredParameter, defaultCallOrigin),
+						defaultCallOrigin,
+						parameterOrdinal ?? 0)
+					: WrittenOrigin(file.FilePath, arguments[index].Span);
 				var defaultArgument = omitted ? defaults[index - call.WrittenArgumentCount] : null;
 				var conversion = CaptureArgumentConversion(index, arguments[index], parameter is null ? null : parameters[index].Type, defaultArgument, argumentTypes);
 				operands.Add(new HirCallArgument(parameterOrdinal, parameter?.Type, parameter?.PassingMode ?? HirPassingMode.Variadic, origin, defaultArgument, conversion));
 			}
 
 			var receiver = receiverParameter is null ? null : new HirReceiver(receiverParameter.Identity, PassingMode(receiverParameter),
-				new HirOrigin(file.FilePath, call.Span), receiverSource ?? new HirReceiverSource(HirReceiverKind.Unclassified, null, null, null));
+				callOrigin, receiverSource ?? new HirReceiverSource(HirReceiverKind.Unclassified, null, null, null));
 			var candidate = new HirCallSelection(signature, kind, receiverCount, isDelegate, isNative, isVariadic, call.WrittenArgumentCount, operands.MoveToImmutable(), receiver)
 			{
 				DelegateGlobal = delegateGlobal,
@@ -113,6 +121,27 @@ public sealed partial class BindingContext
 		}
 
 		return new SelectedInvocation(target, selection, [.. defaults], arguments, [.. parameters.Select(parameter => parameter.Type)]);
+	}
+
+	/// <summary>
+	/// Locates the written declaration parameter that supplied an omitted
+	/// ordinary default. The declaration span belongs to the selected
+	/// callable's defining unit, not the caller's lexical position.
+	/// </summary>
+	private HirWrittenOrigin ParameterOrigin(object target, ParameterSymbol? parameter, HirWrittenOrigin callOrigin)
+	{
+		if (parameter?.DeclarationSpan is { } span)
+		{
+			if (target is Symbol { DeclaringUnit: { } declaringUnit }
+				&& FileContexts.TryGetValue(declaringUnit, out var declaringFile))
+				return WrittenOrigin(declaringFile.FilePath, span);
+
+			if (CurrentUnit is not null && FileContexts.TryGetValue(CurrentUnit, out var currentFile)
+				&& span.Start >= 0 && span.End <= currentFile.Source.Length)
+				return WrittenOrigin(currentFile.FilePath, span);
+		}
+
+		return callOrigin;
 	}
 
 	/// <summary>

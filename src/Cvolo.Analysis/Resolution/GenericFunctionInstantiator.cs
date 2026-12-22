@@ -117,7 +117,14 @@ internal sealed class GenericFunctionInstantiator(
 
 		var diagnostics = context.Diagnostics.TakeSince(diagnosticStart);
 		if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+		{
 			symbol = null;
+		}
+
+		if (symbol is not null)
+		{
+			context.RecordSpecializationDemand(symbol, call);
+		}
 
 		var origins = genericArgumentOrigins ?? Enumerable.Repeat(GenericArgumentOrigin.Explicit, typeArgs.Count).ToArray();
 		var effective = BuildEffectiveCallable(declaration, unit, typeArgs, origins, substitution, symbol, constraints, policyRevision);
@@ -549,6 +556,8 @@ internal sealed class GenericFunctionInstantiator(
 		var diagnostics = context.Diagnostics.TakeSince(diagnosticStart);
 		if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
 			symbol = null;
+		if (symbol is not null)
+			context.RecordSpecializationDemand(symbol, call);
 
 		var origins = genericArgumentOrigins ?? Enumerable.Repeat(GenericArgumentOrigin.Explicit, typeArgs.Count).ToArray();
 		var effective = BuildEffectiveCallable(method, unit, typeArgs, origins, substitution, symbol, constraints, policyRevision);
@@ -1121,7 +1130,7 @@ internal sealed class GenericFunctionInstantiator(
 		using var resolution = declaringUnit is null ? null : context.EnterResolutionEnvironment(declaringUnit);
 		using var substitutionScope = context.EnterGenericSubstitution(substitution);
 		var boundDefault = DefaultArgumentBinder.Bind(syntax, parameterType, context);
-		return (new ParameterSymbol(parameter.Name, parameterType, boundDefault), syntax);
+		return (new ParameterSymbol(parameter.Name, parameterType, boundDefault) { DeclarationSpan = parameter.Span }, syntax);
 	}
 
 	/// <summary>

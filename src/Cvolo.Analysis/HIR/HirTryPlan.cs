@@ -47,7 +47,7 @@ internal enum HirCatchSeam
 /// runs only on Err; no second invocation is selected for the fallback.
 /// </summary>
 internal sealed record HirCatchExpressionPlan(HirOrigin Origin, HirResultShape Shape, HirCallSelection? Selection,
-	HirCatchSeam Seam, bool HasHandlerBinding);
+HirCatchSeam Seam, bool HasHandlerBinding);
 
 internal enum HirResultDisposition
 {

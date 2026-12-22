@@ -1,8 +1,7 @@
 using System.Collections.Immutable;
-using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Core.AST.Base;
 
 namespace Cvolo.Analysis.HIR;
 
@@ -114,7 +113,8 @@ internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kin
 		if (Receiver is { } receiver)
 		{
 			var source = receiver.Source;
-			if (receiver.Origin.DefaultParameter is not null || receiver.PassingMode == HirPassingMode.Variadic
+			if (receiver.Origin is not (HirWrittenOrigin or HirGeneratedOrigin) || receiver.Origin.DefaultParameter is not null
+				|| receiver.PassingMode == HirPassingMode.Variadic
 				|| (source.Kind == HirReceiverKind.Unclassified) != (source.Type is null)
 				|| (source.Type is null) != (source.IsMutable is null)
 				|| (source.Kind is HirReceiverKind.ExplicitValue or HirReceiverKind.ImplicitThis) != (source.StoragePath is not null)
@@ -145,7 +145,7 @@ internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kin
 			{
 				if (!IsVariadic || index >= WrittenArgumentCount || argument.PassingMode != HirPassingMode.Variadic
 					|| argument.ParameterOrdinal is not null || argument.ParameterType is not null
-					|| argument.Default is not null || argument.Origin.DefaultParameter is not null)
+					|| argument.Default is not null || argument.Origin is not (HirWrittenOrigin or HirGeneratedOrigin))
 					return false;
 
 				continue;
@@ -158,11 +158,16 @@ internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kin
 
 			if (index < WrittenArgumentCount)
 			{
-				if (argument.Default is not null || argument.Origin.DefaultParameter is not null)
+				if (argument.Default is not null || argument.Origin is not (HirWrittenOrigin or HirGeneratedOrigin))
 					return false;
 			}
 			else if (argument.Default is null || argument.Default != parameter.Default || !argument.Default.HasValidPayload()
-				|| argument.Origin.DefaultParameter != argument.ParameterOrdinal)
+				|| argument.Origin is not HirDefaultedOrigin defaulted
+				|| defaulted.ParameterOrdinal != argument.ParameterOrdinal
+				|| defaulted.ParameterOrdinal < 0
+				|| defaulted.ParameterOrigin is not HirWrittenOrigin
+				|| defaulted.CallOrigin is not HirWrittenOrigin
+				|| Equals(defaulted.ParameterOrigin, defaulted.CallOrigin))
 			{
 				return false;
 			}

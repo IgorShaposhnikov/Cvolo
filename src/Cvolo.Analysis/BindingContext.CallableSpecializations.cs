@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Contracts;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -18,6 +19,26 @@ public sealed partial class BindingContext
 	private readonly Dictionary<FunctionSymbol, MonomorphizationState> _monomorphizationStates = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, TypeSymbol> _generatedExtensionOwners = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, DeferredDemand> _deferredExtensionDemands = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<FunctionSymbol, HirOrigin> _specializationDemandOrigins = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Retains the first written call origin that demanded a concrete
+	/// specialization. A later call reuses the instance without replacing the
+	/// primary source demand already recorded for its generated body.
+	/// </summary>
+	internal void RecordSpecializationDemand(FunctionSymbol symbol, CallExpressionSyntax? call)
+	{
+		if (call is null || _specializationDemandOrigins.ContainsKey(symbol) || CurrentUnit is not { } unit
+			|| !FileContexts.TryGetValue(unit, out var file))
+			return;
+
+		_specializationDemandOrigins.Add(symbol, WrittenOrigin(file.FilePath, call.Span));
+	}
+
+	internal HirOrigin? GetSpecializationDemandOrigin(FunctionSymbol symbol)
+	{
+		return _specializationDemandOrigins.GetValueOrDefault(symbol);
+	}
 
 	/// <summary>
 	/// Test seam invoked immediately before a generated body is validated. Production code leaves

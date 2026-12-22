@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
@@ -44,7 +43,7 @@ internal sealed class PreparedExecutableSourceSnapshot
 
 			var definition = root.Definition;
 			declarations.Add(graph, new MirDebugDeclaration(definition.Body.Name,
-				new HirOrigin(definition.Unit.Context.FilePath, definition.Body.NameSpan)));
+				context.WrittenOrigin(definition.Unit.Context.FilePath, definition.Body.NameSpan)));
 		}
 
 		_declarations = declarations.ToImmutable();

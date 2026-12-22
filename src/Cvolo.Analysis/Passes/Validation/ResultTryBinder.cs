@@ -266,7 +266,7 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 
 	private HirOrigin Origin(SyntaxNode node)
 	{
-		return new HirOrigin(_file.FilePath, node.Span);
+		return context.WrittenOrigin(_file.FilePath, node.Span);
 	}
 
 	private void Report(TextSpan span, string message, string id)

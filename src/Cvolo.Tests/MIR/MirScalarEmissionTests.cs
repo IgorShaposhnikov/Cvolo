@@ -1788,11 +1788,12 @@ public sealed class MirScalarEmissionTests
 		const string path = "debug-origin.cvl";
 		var source = new CompilationContext("first\nsecond\n", path);
 		var map = new Cvolo.Analysis.MIR.MirDebugSources([source]);
-		var origin = new Cvolo.Analysis.HIR.HirOrigin(path, new TextSpan(7, 2));
+		var revision = new Cvolo.Analysis.HIR.HirSnapshotRevision(new object());
+		var origin = Cvolo.Analysis.HIR.HirOrigin.Written(path, revision, new TextSpan(7, 2));
 		Assert.True(map.TryResolve(origin, out var location));
 		Assert.Equal(2u, location.Line);
 		Assert.Equal(2u, location.Column);
-		Assert.False(map.TryResolve(origin with { Span = new TextSpan(100, 0) }, out _));
+		Assert.False(map.TryResolve(Cvolo.Analysis.HIR.HirOrigin.Written(path, revision, new TextSpan(100, 0)), out _));
 		var ambiguous = new Cvolo.Analysis.MIR.MirDebugSources([source, new CompilationContext("other", path)]);
 		Assert.False(ambiguous.TryResolve(origin, out _));
 		Assert.True(map.TryResolve(origin, out var repeated));

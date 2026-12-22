@@ -26,12 +26,219 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
+	/// A generated operation must use a known purpose and semantic role pair,
+	/// and every primary written origin must fall inside the body's source
+	/// extent in the same snapshot revision. Related default-parameter and
+	/// demand origins remain valid in other documents of that revision.
+	/// </summary>
+	private static bool VerifyBodyOrigins(HirBody body)
+	{
+		if (body.SourceExtent is not { } extent || extent.Span.Length <= 0)
+			return false;
+
+		var active = new HashSet<HirOrigin>(ReferenceEqualityComparer.Instance);
+		if (!VerifyOriginChain(extent, extent.Revision, primaryExtent: null, active, primary: false))
+			return false;
+
+		var revision = extent.Revision;
+		bool Valid(HirOrigin origin)
+		{
+			return VerifyOriginChain(origin, revision, extent, active, primary: true);
+		}
+
+		if (!Valid(body.Root.Origin))
+			return false;
+		if (body.LambdaOrigin is { } lambdaOrigin
+			&& (lambdaOrigin is not HirGeneratedOrigin
+				{
+					Purpose: HirGeneratedPurpose.LambdaBody,
+					Role: HirGeneratedRole.ClosureBody
+				}
+				|| !Valid(lambdaOrigin)))
+			return false;
+
+		foreach (var local in body.Locals)
+		{
+			if (!Valid(local.Origin))
+				return false;
+		}
+
+		foreach (var operation in body.Operations)
+		{
+			if (!Valid(operation.Origin) || !VerifyOperationOrigins(operation, Valid, ValidateSelectionArgument))
+				return false;
+		}
+
+		if (body.ForwardingThunk is not null
+			&& body.Root.Origin is not HirGeneratedOrigin
+			{
+				Purpose: HirGeneratedPurpose.ForwardingThunk,
+				Role: HirGeneratedRole.ForwardingAdapter
+			})
+			return false;
+		if (body.ConstructorOwner is not null
+			&& !MatchesGeneratedBodyRoot(body.Root.Origin, HirGeneratedPurpose.ConstructorBody, HirGeneratedRole.ConstructorBody))
+			return false;
+		if (body.DestructorOwner is not null
+			&& !MatchesGeneratedBodyRoot(body.Root.Origin, HirGeneratedPurpose.DestructorBody, HirGeneratedRole.DestructorBody))
+			return false;
+
+		return true;
+
+		bool ValidateSelectionArgument(HirCallArgument argument)
+		{
+			if (!Valid(argument.Origin))
+				return false;
+
+			return argument.Origin is not HirDefaultedOrigin defaulted
+				|| (defaulted.ParameterOrdinal == argument.ParameterOrdinal
+					&& defaulted.ParameterOrdinal >= 0
+					&& defaulted.ParameterOrigin is HirWrittenOrigin
+					&& defaulted.CallOrigin is HirWrittenOrigin
+					&& !Equals(defaulted.ParameterOrigin, defaulted.CallOrigin));
+		}
+	}
+
+	private static bool VerifyOperationOrigins(HirOperation operation, Func<HirOrigin, bool> validateOrigin,
+		Func<HirCallArgument, bool> validateArgument)
+	{
+		switch (operation)
+		{
+			case HirCall call:
+				return VerifySelectionOrigins(call.Selection, validateOrigin, validateArgument);
+			case HirOptionalChain { Member: HirOptionalDelegate optional }:
+				return VerifySelectionOrigins(optional.Selection, validateOrigin, validateArgument);
+			case HirTryStep step:
+				return step.Selection.Origin is HirWrittenOrigin
+					&& VerifySelectionOrigins(step.Selection.Selection, validateOrigin, validateArgument)
+					&& step.Selection.ErrorCleanup.All(origin => origin is HirWrittenOrigin);
+			default:
+				return true;
+		}
+	}
+
+	private static bool VerifySelectionOrigins(HirCallSelection selection, Func<HirOrigin, bool> validateOrigin,
+		Func<HirCallArgument, bool> validateArgument)
+	{
+		if (selection.Receiver is { } receiver && !validateOrigin(receiver.Origin))
+			return false;
+
+		return selection.Arguments.All(validateArgument);
+	}
+
+	private static bool PrimaryOriginIsValid(HirBody body, HirOrigin origin)
+	{
+		return body.SourceExtent is { } extent
+			&& VerifyOriginChain(origin, extent.Revision, extent,
+				new HashSet<HirOrigin>(ReferenceEqualityComparer.Instance), primary: true);
+	}
+
+	private static bool VerifyOriginChain(HirOrigin? origin, HirSnapshotRevision revision,
+		HirWrittenOrigin? primaryExtent, HashSet<HirOrigin> active, bool primary)
+	{
+		if (origin is null || !active.Add(origin))
+			return false;
+
+		try
+		{
+			switch (origin)
+			{
+				case HirWrittenOrigin written:
+					if (!written.Revision.IsSame(revision) || string.IsNullOrWhiteSpace(written.DocumentId.FilePath)
+						|| written.Span.Start < 0 || written.Span.Length < 0
+						|| written.Span.Length == 0 && !IsMetadataDocument(written.DocumentId.FilePath))
+						return false;
+
+					if (primary && primaryExtent is not null
+						&& (written.Span.Length == 0
+							|| !string.Equals(written.DocumentId.FilePath, primaryExtent.DocumentId.FilePath, StringComparison.Ordinal)
+							|| written.Span.Start < primaryExtent.Span.Start
+							|| written.Span.End > primaryExtent.Span.End))
+						return false;
+
+					return true;
+
+				case HirGeneratedOrigin generated:
+					return IsKnownGeneratedPair(generated.Purpose, generated.Role)
+						&& generated.TriggerOrigin is not null
+						&& VerifyOriginChain(generated.TriggerOrigin, revision, primaryExtent, active, primary);
+
+				case HirInstantiatedOrigin instantiated:
+					return !instantiated.InstanceKey.IsDependent
+						&& instantiated.Definition is not null
+						&& VerifyOriginChain(instantiated.Definition, revision, primaryExtent, active, primary)
+						&& (instantiated.DemandOrigin is null
+							|| VerifyOriginChain(instantiated.DemandOrigin, revision, primaryExtent, active, primary: false));
+
+				case HirDefaultedOrigin defaulted:
+					return defaulted.ParameterOrdinal >= 0
+						&& defaulted.ParameterOrigin is HirWrittenOrigin parameterOrigin
+						&& defaulted.CallOrigin is HirWrittenOrigin callOrigin
+						&& !Equals(parameterOrigin, callOrigin)
+						&& VerifyOriginChain(callOrigin, revision, primaryExtent, active, primary)
+						&& VerifyOriginChain(parameterOrigin, revision, primaryExtent, active, primary: false);
+
+				default:
+					return false;
+			}
+		}
+		finally
+		{
+			active.Remove(origin);
+		}
+	}
+
+	private static bool IsInsideOrigin(HirOrigin parent, HirWrittenOrigin child)
+	{
+		return string.Equals(child.DocumentId.FilePath, parent.FilePath, StringComparison.Ordinal)
+			&& child.Span.Start >= parent.Span.Start
+			&& child.Span.End <= parent.Span.End;
+	}
+
+	private static bool IsMetadataDocument(string filePath)
+	{
+		return filePath.StartsWith("<package:", StringComparison.Ordinal);
+	}
+
+	private static bool IsKnownGeneratedPair(HirGeneratedPurpose purpose, HirGeneratedRole role)
+	{
+		return (purpose, role) switch
+		{
+			(HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody) => true,
+			(HirGeneratedPurpose.ForwardingThunk, HirGeneratedRole.ForwardingAdapter) => true,
+			(HirGeneratedPurpose.ConstructorBody, HirGeneratedRole.ConstructorBody) => true,
+			(HirGeneratedPurpose.DestructorBody, HirGeneratedRole.DestructorBody) => true,
+			(HirGeneratedPurpose.OperatorBody, HirGeneratedRole.OperatorBody) => true,
+			(HirGeneratedPurpose.GlobalInitializer, HirGeneratedRole.StaticInitializer) => true,
+			(HirGeneratedPurpose.ForeachLowering, HirGeneratedRole.LoopControl) => true,
+			(HirGeneratedPurpose.FormattingLowering, HirGeneratedRole.FormattingOperation) => true,
+			(HirGeneratedPurpose.DefaultInsertion, HirGeneratedRole.DefaultValue) => true,
+			(HirGeneratedPurpose.Specialization, HirGeneratedRole.SpecializedBody) => true,
+			(HirGeneratedPurpose.GeneratedBody, HirGeneratedRole.GeneratedBody) => true,
+			_ => false
+		};
+	}
+
+	private static bool MatchesGeneratedBodyRoot(HirOrigin origin, HirGeneratedPurpose purpose, HirGeneratedRole role)
+	{
+		return origin switch
+		{
+			HirGeneratedOrigin generated => generated.Purpose == purpose && generated.Role == role,
+			HirInstantiatedOrigin => true,
+			_ => false
+		};
+	}
+
+	/// <summary>
 	/// The provisional direct-reference return is a typed operand, not
 	/// a lifetime proof. Only the unpublished inference path can defer
 	/// its backing check; ordinary HIR publication remains strict.
 	/// </summary>
 	internal static bool IsValid(HirBody body, bool inferBackingTransfers)
 	{
+		if (!VerifyBodyOrigins(body))
+			return false;
+
 		if (body.NativeIntegerBits is not (32 or 64) || !VerifyStorageShapes(body) || body.Signature.Callable.IsDependent
 			|| !(IsReturnStorage(body, body.Signature.ReturnType)
 				|| body.LambdaOrigin is null && body.ForwardingThunk is null
@@ -135,8 +342,8 @@ internal static class HirVerifier
 		{
 			var operation = body.Operations[index];
 			if (operation.Id != new HirOperationId(body.Revision, index)
-				|| operation.Origin.FilePath != body.Root.Origin.FilePath
-				|| (operation is HirDefault) != operation.Origin.DefaultParameter.HasValue)
+				|| !PrimaryOriginIsValid(body, operation.Origin)
+				|| (operation is HirDefault) != (operation.Origin is HirDefaultedOrigin))
 				return false;
 
 			if (operation is HirPlace sinkPlace && IsFormatterStorage(body, sinkPlace.Type)
@@ -609,7 +816,13 @@ internal static class HirVerifier
 					{
 						var implementation = lambda.Implementation;
 						if (body.StorageShapes.GetValueOrDefault(lambda.Type) is not HirDelegateShape { NativeAbi: null } lambdaShape
-							|| implementation.LambdaOrigin != lambda.Origin || ReferenceEquals(body.Revision, implementation.Revision)
+							|| implementation.LambdaOrigin is not HirGeneratedOrigin
+							{
+								Purpose: HirGeneratedPurpose.LambdaBody,
+								Role: HirGeneratedRole.ClosureBody
+							} lambdaOrigin
+							|| lambdaOrigin.TriggerOrigin != lambda.Origin
+							|| ReferenceEquals(body.Revision, implementation.Revision)
 							|| !ReferenceEquals(body.Signature.Callable.Universe, implementation.Signature.Callable.Universe)
 							|| !MatchesDelegateSignature(lambdaShape, implementation.Signature)
 							|| lambda.Captures.Length != implementation.CaptureSlots.Length || !IsValid(implementation))
@@ -772,7 +985,12 @@ internal static class HirVerifier
 									return false;
 							}
 							else if (argument is not HirDefault omitted || omitted.Value != parameter.Default
-								|| omitted.Origin.DefaultParameter != argumentIndex + call.Selection.ReceiverParameterCount || selected?.Kind != CallArgumentConversionKind.DefaultMaterialization)
+								|| omitted.Origin is not HirDefaultedOrigin defaultOrigin
+								|| defaultOrigin.ParameterOrdinal != argumentIndex + call.Selection.ReceiverParameterCount
+								|| defaultOrigin.ParameterOrigin is not HirWrittenOrigin
+								|| defaultOrigin.CallOrigin is not HirWrittenOrigin defaultCallOrigin
+								|| !IsInsideOrigin(call.Origin, defaultCallOrigin)
+								|| selected?.Kind != CallArgumentConversionKind.DefaultMaterialization)
 							{
 								return false;
 							}
@@ -1374,7 +1592,13 @@ internal static class HirVerifier
 					{
 						var selection = loop.Selection;
 						if (!ReferenceEquals(loop.LoopScope.Revision, body.Revision) || loop.LoopScope.Ordinal < 0
-							|| !regionIds.Add(loop.LoopScope) || selection.Origin != loop.Origin
+							|| !regionIds.Add(loop.LoopScope)
+							|| selection.Origin is not HirGeneratedOrigin
+							{
+								Purpose: HirGeneratedPurpose.ForeachLowering,
+								Role: HirGeneratedRole.LoopControl
+							}
+							|| selection.Origin != loop.Origin
 							|| Use(loop.Collection) is not HirPlace collection || !collection.Type.Equals(selection.Collection)
 							|| !MatchesForeachCollection(body, collection.Type, selection) || !MatchesForeachItem(body, selection)
 							|| !MatchesForeachIterator(body, loop)
@@ -1471,6 +1695,11 @@ internal static class HirVerifier
 				case HirFormatterWrite write:
 					{
 						if (Local(write.Receiver) is not { } receiver || !IsFormatterStorage(body, receiver.Type)
+							|| write.Origin is not HirGeneratedOrigin
+							{
+								Purpose: HirGeneratedPurpose.FormattingLowering,
+								Role: HirGeneratedRole.FormattingOperation
+							}
 							|| write.Segments.IsDefaultOrEmpty)
 							return false;
 
@@ -1493,6 +1722,11 @@ internal static class HirVerifier
 
 				case HirConsoleFormat formatting:
 					if (formatting.Context is not (FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine)
+						|| formatting.Origin is not HirGeneratedOrigin
+						{
+							Purpose: HirGeneratedPurpose.FormattingLowering,
+							Role: HirGeneratedRole.FormattingOperation
+						}
 						|| Operand(formatting.Value) is not { } formatted || !formatted.Type.Equals(formatting.Selection.Type)
 						|| !IsValidFormatting(body, formatting.Selection))
 						return false;
@@ -1597,7 +1831,7 @@ internal static class HirVerifier
 		bool CheckRegion(HirRegion region, int owner, ImmutableArray<HirLocalId> incomingOwners = default)
 		{
 			if (!ReferenceEquals(region.Id.Revision, body.Revision) || region.Id.Ordinal < 0 || !regionIds.Add(region.Id)
-				|| region.Origin.FilePath != body.Root.Origin.FilePath || region.Origin.DefaultParameter is not null)
+				|| !PrimaryOriginIsValid(body, region.Origin) || region.Origin.DefaultParameter is not null)
 				return false;
 
 			var previous = -1;
@@ -2272,7 +2506,13 @@ internal static class HirVerifier
 	{
 		return !ReferenceEquals(parent.Revision, child.Revision)
 			&& ReferenceEquals(parent.Signature.Callable.Universe, child.Signature.Callable.Universe)
-			&& child.Root.Origin == origin && child.ForwardingThunk is { } thunk
+			&& child.Root.Origin is HirGeneratedOrigin
+			{
+				Purpose: HirGeneratedPurpose.ForwardingThunk,
+				Role: HirGeneratedRole.ForwardingAdapter
+			} generated
+			&& generated.TriggerOrigin == origin
+			&& child.ForwardingThunk is { } thunk
 			&& thunk.DelegateType.Equals(type) && SameSignature(thunk.Target, target)
 			&& thunk.ContextReceiver.HasValue == bound && IsValid(child);
 	}

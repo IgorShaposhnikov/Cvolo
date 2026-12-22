@@ -105,7 +105,10 @@ public sealed partial class BindingContext
 			|| !ReferenceEquals(callable.DeclaringUnit, CurrentUnit))
 			return;
 
-		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath);
+		var filePath = FileContexts[CurrentUnit].FilePath;
+		var bodyOrigin = HirOrigin.Generated(WrittenOrigin(filePath, declaration.Span),
+			HirGeneratedPurpose.OperatorBody, HirGeneratedRole.OperatorBody);
+		var builder = new ScalarHirBuilder(this, filePath, bodyOrigin: bodyOrigin);
 		if (builder.Build(wrapper, callable) is { } publication)
 			RegisterHirPublication(declaration, publication);
 	}
@@ -228,7 +231,10 @@ public sealed partial class BindingContext
 	/// </summary>
 	private bool TryPublishCheckedDestructorHir(DestructorDeclarationSyntax declaration, FunctionDeclarationSyntax wrapper, FunctionSymbol callable)
 	{
-		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath);
+		var filePath = FileContexts[CurrentUnit!].FilePath;
+		var bodyOrigin = HirOrigin.Generated(WrittenOrigin(filePath, declaration.Span),
+			HirGeneratedPurpose.DestructorBody, HirGeneratedRole.DestructorBody);
+		var builder = new ScalarHirBuilder(this, filePath, bodyOrigin: bodyOrigin);
 		if (builder.Build(wrapper, callable, isDestructor: true) is not { } publication)
 			return false;
 
@@ -428,7 +434,8 @@ public sealed partial class BindingContext
 				forwardingBody = new ScalarHirBuilder(this, file.FilePath).BuildStaticForwardingThunk(expression, delegateType, selected);
 		}
 
-		var origin = new HirOrigin(file.FilePath, declaration.Initializer?.Span ?? declaration.Span);
+		var writtenOrigin = WrittenOrigin(file.FilePath, declaration.Initializer?.Span ?? declaration.Span);
+		var origin = HirOrigin.Generated(writtenOrigin, HirGeneratedPurpose.GlobalInitializer, HirGeneratedRole.StaticInitializer);
 		var initializer = new HirGlobalInitializer(storage, origin, kind, plan, callable)
 		{
 			ForwardingBody = forwardingBody
@@ -608,7 +615,16 @@ public sealed partial class BindingContext
 			&& TryPublishInferredHeapReturn(declaration, callable, aggregateInputs, specialization))
 			return;
 
-		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady);
+		var filePath = FileContexts[CurrentUnit!].FilePath;
+		HirOrigin? bodyOrigin = null;
+		if (specialization is null && FindGeneratedFunctionSymbol(declaration) is not null)
+		{
+			var purpose = isDestructor ? HirGeneratedPurpose.DestructorBody : HirGeneratedPurpose.GeneratedBody;
+			var role = isDestructor ? HirGeneratedRole.DestructorBody : HirGeneratedRole.GeneratedBody;
+			bodyOrigin = HirOrigin.Generated(WrittenOrigin(filePath, declaration.Span), purpose, role);
+		}
+
+		var builder = new ScalarHirBuilder(this, filePath, aggregateInputs, ownershipReady, bodyOrigin: bodyOrigin);
 		// The second capture may succeed using ownership facts even when
 		// the body contains no heap allocation or explicit destructor.
 		// Publication depends on the checked body, not on the presence
@@ -618,7 +634,13 @@ public sealed partial class BindingContext
 
 		if (specialization is not null)
 		{
-			var body = publication.Body with { Specialization = specialization };
+			var definitionOrigin = WrittenOrigin(filePath, declaration.Span);
+			var demandOrigin = GetSpecializationDemandOrigin(callable);
+			var root = publication.Body.Root with
+			{
+				Origin = HirOrigin.Instantiated(definitionOrigin, specialization, demandOrigin)
+			};
+			var body = publication.Body with { Root = root, Specialization = specialization };
 			if (!HirVerifier.IsValid(body))
 				return;
 
@@ -716,7 +738,17 @@ public sealed partial class BindingContext
 				|| !provisional.Body.Locals.Any(local => local.IsHeapAllocated))
 				return null;
 
-			var body = specialization is null ? provisional.Body : provisional.Body with { Specialization = specialization };
+			var body = specialization is null ? provisional.Body : provisional.Body with
+			{
+				Root = provisional.Body.Root with
+				{
+					Origin = HirOrigin.Instantiated(
+						WrittenOrigin(FileContexts[CurrentUnit!].FilePath, declaration.Span),
+						specialization,
+						GetSpecializationDemandOrigin(callable))
+				},
+				Specialization = specialization
+			};
 			// Structural foreach carries its selected calls in the iteration
 			// plan rather than as separate HirCall operations.
 			if (body.Operations.Any(operation => operation is HirCall or HirForeach { Selection.Enumerator: not null }))
@@ -786,7 +818,10 @@ public sealed partial class BindingContext
 				|| !HasValidDelegationChain(declaration, symbol, declarations) || _hirBodies.ContainsKey(declaration))
 				continue;
 
-			var builder = new ScalarHirBuilder(this, file.FilePath, ownershipReady: ownershipReady);
+			var filePath = file.FilePath;
+			var bodyOrigin = HirOrigin.Generated(WrittenOrigin(filePath, declaration.Span),
+				HirGeneratedPurpose.ConstructorBody, HirGeneratedRole.ConstructorBody);
+			var builder = new ScalarHirBuilder(this, filePath, ownershipReady: ownershipReady, bodyOrigin: bodyOrigin);
 			var delegation = GetConstructorDelegationCall(declaration);
 			if (builder.Build(declaration.ToFunctionDeclaration(), symbol, isConstructor: true, delegation: delegation) is not { } publication)
 				continue;
@@ -962,7 +997,7 @@ public sealed partial class BindingContext
 				_sourceBodyUnits[declaration] = unit;
 				var diagnostics = errors[file.FilePath]
 					.Where(diagnostic => diagnostic.Span.Start >= declaration.Span.Start && diagnostic.Span.End <= declaration.Span.End)
-					.Select(diagnostic => new HirRecoveryDiagnostic(new HirOrigin(file.FilePath, diagnostic.Span), diagnostic.Id, diagnostic.Message))
+					.Select(diagnostic => new HirRecoveryDiagnostic(WrittenOrigin(file.FilePath, diagnostic.Span), diagnostic.Id, diagnostic.Message))
 					.ToImmutableArray();
 
 				if (!diagnostics.IsEmpty)
@@ -978,7 +1013,7 @@ public sealed partial class BindingContext
 				var status = !diagnostics.IsEmpty ? HirUnavailableBodyKind.Recovery
 					: dependent ? HirUnavailableBodyKind.Dependent : HirUnavailableBodyKind.Unrepresented;
 				_unavailableHirBodies[declaration] = new HirUnavailableBody(new HirBodyRevision(),
-					new HirOrigin(file.FilePath, declaration.Span), status, diagnostics);
+					WrittenOrigin(file.FilePath, declaration.Span), status, diagnostics);
 			}
 		}
 	}
@@ -1000,14 +1035,14 @@ public sealed partial class BindingContext
 				if (symbol.DeclaringUnit is { } unit && FileContexts.TryGetValue(unit, out var file))
 				{
 					_unavailableHirBodies[declaration] = new HirUnavailableBody(new HirBodyRevision(),
-						new HirOrigin(file.FilePath, declaration.Span), HirUnavailableBodyKind.RejectedSpecialization, []);
+						WrittenOrigin(file.FilePath, declaration.Span), HirUnavailableBodyKind.RejectedSpecialization, []);
 				}
 			}
 			else if (state == MonomorphizationState.Ready && !_hirBodies.ContainsKey(declaration)
 				&& symbol.DeclaringUnit is { } readyUnit && FileContexts.TryGetValue(readyUnit, out var readyFile))
 			{
 				_unavailableHirBodies[declaration] = new HirUnavailableBody(new HirBodyRevision(),
-					new HirOrigin(readyFile.FilePath, declaration.Span), HirUnavailableBodyKind.Unrepresented, []);
+					WrittenOrigin(readyFile.FilePath, declaration.Span), HirUnavailableBodyKind.Unrepresented, []);
 			}
 		}
 	}

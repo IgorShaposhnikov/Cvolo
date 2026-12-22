@@ -70,7 +70,7 @@ internal sealed class SelectedExecutionProjector(
 			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax { Name: not "_" } } } => HirCatchSeam.Assignment,
 			_ => HirCatchSeam.Discard
 		};
-		var plan = new HirCatchExpressionPlan(new HirOrigin(file.FilePath, catcher.Span), shape, selection, seam, catcher.Lambda is not null);
+		var plan = new HirCatchExpressionPlan(context.WrittenOrigin(file.FilePath, catcher.Span), shape, selection, seam, catcher.Lambda is not null);
 		context.PublishCatchExpression(statement, catcher, plan, execution);
 	}
 

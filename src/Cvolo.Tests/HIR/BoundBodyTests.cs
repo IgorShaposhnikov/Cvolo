@@ -1,12 +1,12 @@
-using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.HIR;
@@ -14,6 +14,18 @@ namespace Cvolo.Tests.HIR;
 public sealed class BoundBodyTests : CompilerTestBase
 {
 	private const string File = "DefaultFunctionParameters/ScalarBoundBody.cvl";
+
+	private static bool ContainsGeneratedOrigin(HirOrigin? origin, HirGeneratedPurpose purpose, HirGeneratedRole role)
+	{
+		return origin switch
+		{
+			HirGeneratedOrigin generated => generated.Purpose == purpose && generated.Role == role
+				|| ContainsGeneratedOrigin(generated.TriggerOrigin, purpose, role),
+			HirInstantiatedOrigin instantiated => ContainsGeneratedOrigin(instantiated.Definition, purpose, role)
+				|| ContainsGeneratedOrigin(instantiated.DemandOrigin, purpose, role),
+			_ => false
+		};
+	}
 
 	/// <summary>
 	/// A returned aggregate reference retains the exact parameter identity
@@ -143,6 +155,9 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var symbol = context.GetGeneratedFunctionSymbol(declaration);
 		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
 		Assert.True(HirVerifier.IsValid(body));
+		Assert.True(ContainsGeneratedOrigin(body.Root.Origin,
+			HirGeneratedPurpose.ConstructorBody, HirGeneratedRole.ConstructorBody));
+		Assert.Equal(declaration.Span, body.SourceExtent!.Span);
 		Assert.Equal(context.GetSelectedCallableIdentity(symbol), body.Signature.Callable);
 		Assert.Equal(symbol.ReturnType.Identity, body.ConstructorOwner);
 		var owner = Assert.IsType<HirStructShape>(body.StorageShapes[body.ConstructorOwner!]);
@@ -165,6 +180,8 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var callable = context.GetGeneratedFunctionSymbol(generated);
 		var body = Assert.IsType<HirBody>(context.GetHirBody(generated));
 		Assert.True(HirVerifier.IsValid(body));
+		Assert.True(ContainsGeneratedOrigin(body.Root.Origin,
+			HirGeneratedPurpose.DestructorBody, HirGeneratedRole.DestructorBody));
 		Assert.Equal(context.GetSelectedCallableIdentity(callable), body.Signature.Callable);
 		Assert.NotNull(body.DestructorOwner);
 		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[body.DestructorOwner!]);
@@ -190,6 +207,11 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var omitted = Assert.IsType<HirDefault>(body.GetOperation(call.Arguments[1]));
 		Assert.Equal("5", omitted.Value.Value);
 		Assert.Equal(1, omitted.Origin.DefaultParameter);
+		var omittedOrigin = Assert.IsType<HirDefaultedOrigin>(omitted.Origin);
+		Assert.IsType<HirWrittenOrigin>(omittedOrigin.ParameterOrigin);
+		Assert.IsType<HirWrittenOrigin>(omittedOrigin.CallOrigin);
+		Assert.NotEqual(omittedOrigin.ParameterOrigin.Span, omittedOrigin.CallOrigin.Span);
+		Assert.Equal(call.Selection.Arguments[1].Origin, omitted.Origin);
 		Assert.Equal(TypeSymbol.Int.Identity, call.Type);
 		Assert.Equal(2, body.Locals.Length);
 		Assert.True(body.Locals[0].IsParameter);
@@ -225,7 +247,11 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, wrongCall) }));
 
 		var omitted = Assert.IsType<HirDefault>(body.GetOperation(call.Arguments[1]));
-		var wrongDefault = omitted with { Origin = omitted.Origin with { DefaultParameter = null } };
+		var defaultOrigin = Assert.IsType<HirDefaultedOrigin>(omitted.Origin);
+		var wrongDefault = omitted with
+		{
+			Origin = HirOrigin.Defaulted(defaultOrigin.ParameterOrigin, defaultOrigin.CallOrigin, defaultOrigin.ParameterOrdinal + 1)
+		};
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(omitted.Id.Ordinal, wrongDefault) }));
 		var wrongSelection = call.Selection with
 		{
@@ -1441,8 +1467,17 @@ public sealed class BoundBodyTests : CompilerTestBase
 
 		var missing = call with { Selection = call.Selection with { Receiver = receiver with { Source = receiver.Source with { ConstraintWitnesses = [] } } } };
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, missing) }));
-		var wrong = call with { Selection = call.Selection with { Receiver = receiver with { Source = receiver.Source with
-			{ ConstraintWitnesses = [evidence with { Implementation = body.Signature.Callable }] } } } };
+		var wrong = call with
+		{
+			Selection = call.Selection with
+			{
+				Receiver = receiver with
+				{
+					Source = receiver.Source with
+					{ ConstraintWitnesses = [evidence with { Implementation = body.Signature.Callable }] }
+				}
+			}
+		};
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, wrong) }));
 	}
 
@@ -1649,6 +1684,10 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var target = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Increment").Value;
 		Assert.Equal(context.GetSelectedCallableIdentity(target), creation.Target.Callable);
 		Assert.True(HirVerifier.IsValid(creation.Thunk));
+		Assert.True(HirOrigin.IsGeneratedFrom(creation.Thunk.Root.Origin, creation.Origin,
+			HirGeneratedPurpose.ForwardingThunk, HirGeneratedRole.ForwardingAdapter));
+		Assert.Contains(creation.Thunk.Operations, operation =>
+			operation.Origin is HirGeneratedOrigin { Purpose: HirGeneratedPurpose.ForwardingThunk, Role: HirGeneratedRole.ForwardingAdapter });
 		Assert.NotSame(body.Revision, creation.Thunk.Revision);
 		Assert.NotEqual(creation.Target.Callable, creation.Thunk.Signature.Callable);
 		Assert.Null(creation.Thunk.ForwardingThunk!.ContextReceiver);
@@ -1709,6 +1748,8 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(formation.Target.Parameters[0].Type, borrow.Type);
 		Assert.Equal(HirPassingMode.ReadOnlyReference, formation.Target.Parameters[0].PassingMode);
 		Assert.True(HirVerifier.IsValid(formation.Thunk));
+		Assert.True(HirOrigin.IsGeneratedFrom(formation.Thunk.Root.Origin, formation.Origin,
+			HirGeneratedPurpose.ForwardingThunk, HirGeneratedRole.ForwardingAdapter));
 		Assert.NotSame(body.Revision, formation.Thunk.Revision);
 		var contextReceiver = formation.Thunk.ForwardingThunk!.ContextReceiver;
 		Assert.NotNull(contextReceiver);
@@ -1774,6 +1815,8 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var implementation = lambda.Implementation;
 		Assert.NotSame(body.Revision, implementation.Revision);
 		Assert.True(HirVerifier.IsValid(implementation));
+		Assert.True(HirOrigin.IsGeneratedFrom(implementation.LambdaOrigin, lambda.Origin,
+			HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody));
 		Assert.Single(implementation.Signature.Parameters);
 		Assert.Equal(count, implementation.CaptureSlots.Length);
 		Assert.Equal(count, lambda.Captures.Length);
@@ -2260,6 +2303,8 @@ public sealed class BoundBodyTests : CompilerTestBase
 			var source = Assert.Single(extension.Operators, candidate => candidate.Operator == invocation.Operator);
 			var operatorBody = Assert.IsType<HirBody>(context.GetHirBody(source));
 			Assert.True(HirVerifier.IsValid(operatorBody));
+			Assert.True(ContainsGeneratedOrigin(operatorBody.Root.Origin,
+				HirGeneratedPurpose.OperatorBody, HirGeneratedRole.OperatorBody));
 			Assert.Equal(invocation.Signature.Callable, operatorBody.Signature.Callable);
 			Assert.Equal(invocation.Signature.ReturnType, operatorBody.Signature.ReturnType);
 		}

@@ -1,11 +1,18 @@
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Symbols;
 
 public sealed class ParameterSymbol(string name, TypeSymbol type, BoundDefaultArgument? defaultArgument = null) : Symbol(name)
 {
 	public TypeSymbol Type { get; internal set; } = type;
+
+	/// <summary>
+	/// Span of the written parameter declaration in its defining source unit.
+	/// Defaulted origins use this related span when an argument is omitted.
+	/// </summary>
+	internal TextSpan? DeclarationSpan { get; init; }
 
 	/// <summary>
 	/// Selected constraint proofs and their materialized members for this concrete

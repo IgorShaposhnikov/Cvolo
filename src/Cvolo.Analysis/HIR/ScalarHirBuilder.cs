@@ -13,6 +13,7 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
+using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.HIR;
 
@@ -21,7 +22,7 @@ namespace Cvolo.Analysis.HIR;
 /// Only completed ordinary binding or its validated replay may enter here.
 /// This adapter does not select overloads or infer types for unsupported nodes.
 /// </summary>
-internal sealed class ScalarHirBuilder(BindingContext context, string filePath, HirAggregateBindings? aggregates = null, bool ownershipReady = false, bool inferBackingTransfers = false, bool splitConditionalReturns = false, bool splitPredecessorReturns = false)
+internal sealed class ScalarHirBuilder(BindingContext context, string filePath, HirAggregateBindings? aggregates = null, bool ownershipReady = false, bool inferBackingTransfers = false, bool splitConditionalReturns = false, bool splitPredecessorReturns = false, HirOrigin? bodyOrigin = null)
 {
 	private readonly HirBodyRevision _revision = new();
 	private readonly List<HirOperation> _operations = [];
@@ -195,12 +196,18 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (root is null)
 			return null;
 
+		if (bodyOrigin is not null)
+		{
+			root = root with { Origin = bodyOrigin };
+		}
+
 		var signature = Signature(callable);
 		if (isConstructor)
 			signature = signature with { ReturnType = TypeSymbol.Void.Identity };
 
 		var body = new HirBody(_revision, signature, [.. _locals], root, [.. _operations])
 		{
+			SourceExtent = WrittenOrigin(declaration.Span),
 			StorageShapes = _shapes.ToImmutable(),
 			GlobalStorage = _globals.ToImmutable(),
 			NativeExport = nativeExport,
@@ -601,7 +608,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				|| OwnershipTypeFacts.NeedsDestruction(parameter.Type, context)))
 			return null;
 
-		var origin = Origin(expression);
+		var writtenOrigin = WrittenOrigin(expression.Span);
+		var origin = HirOrigin.Generated(writtenOrigin, HirGeneratedPurpose.ForwardingThunk, HirGeneratedRole.ForwardingAdapter);
 		var targetSignature = Signature(target);
 		var parameters = targetSignature.Parameters.RemoveRange(0, target.DeclaredParameterStart);
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
@@ -652,6 +660,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var root = new HirRegion(NewRegion(), origin, [statement.Id]);
 		var body = new HirBody(_revision, signature, [.. _locals], root, [.. _operations])
 		{
+			SourceExtent = writtenOrigin,
 			StorageShapes = _shapes.ToImmutable(),
 			ForwardingThunk = new HirForwardingThunk(delegateType, targetSignature, contextReceiver),
 			NativeIntegerBits = context.Target.PointerBytes * 8
@@ -777,9 +786,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var signature = new HirSignature(context.GetLambdaIdentity(lambda), "lambda", binding.ReturnType.Identity, parameters.ToImmutable());
 		return Freeze(new HirBody(_revision, signature, [.. _locals], root, [.. _operations])
 		{
+			SourceExtent = WrittenOrigin(lambda.Span),
 			StorageShapes = _shapes.ToImmutable(),
 			GlobalStorage = _globals.ToImmutable(),
-			LambdaOrigin = Origin(lambda),
+			LambdaOrigin = HirOrigin.Generated(Origin(lambda), HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody),
 			CaptureSlots = slots.ToImmutable(),
 			NativeIntegerBits = context.Target.PointerBytes * 8
 		});
@@ -1141,7 +1151,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private HirOrigin Origin(SyntaxNode syntax)
 	{
-		return new HirOrigin(filePath, syntax.Span);
+		return WrittenOrigin(syntax.Span);
+	}
+
+	private HirWrittenOrigin WrittenOrigin(TextSpan span)
+	{
+		return context.WrittenOrigin(filePath, span);
+	}
+
+	private HirOrigin GeneratedOrigin(SyntaxNode syntax, HirGeneratedPurpose purpose, HirGeneratedRole role)
+	{
+		return HirOrigin.Generated(Origin(syntax), purpose, role);
 	}
 
 	private HirOperationId NextId()
@@ -1160,9 +1180,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return AddLocal(name, type.Identity, syntax, isParameter, isMutable, out local);
 	}
 
-	private bool AddLocal(string name, TypeIdentity type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local, bool isHeapAllocated = false, bool isDeferInvocationSlot = false)
+	private bool AddLocal(string name, TypeIdentity type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local, bool isHeapAllocated = false, bool isDeferInvocationSlot = false, HirOrigin? origin = null)
 	{
-		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type, Origin(syntax), isParameter, isMutable)
+		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type, origin ?? Origin(syntax), isParameter, isMutable)
 		{
 			IsHeapAllocated = isHeapAllocated,
 			AllowsProjectionWrite = !isMutable && !isHeapAllocated
@@ -2214,7 +2234,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| BindValue(call.Arguments[0]) is not { } value || !value.Type.Equals(selection.Type))
 			return null;
 
-		return Add(new HirConsoleFormat(NextId(), Origin(call), value.Id, operation.Context, selection)).Id;
+		return Add(new HirConsoleFormat(NextId(), GeneratedOrigin(call, HirGeneratedPurpose.FormattingLowering, HirGeneratedRole.FormattingOperation), value.Id, operation.Context, selection)).Id;
 	}
 
 	/// <summary>
@@ -2250,7 +2270,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| BindFormatterSegment(call.Arguments[0], operation) is not { } value)
 			return null;
 
-		return Add(new HirFormatterWrite(NextId(), Origin(call), receiver.Id, [value])).Id;
+		return Add(new HirFormatterWrite(NextId(), GeneratedOrigin(call, HirGeneratedPurpose.FormattingLowering, HirGeneratedRole.FormattingOperation), receiver.Id, [value])).Id;
 	}
 
 	/// <summary>
@@ -2281,7 +2301,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			segments.Add(value);
 		}
 
-		return Add(new HirFormatterWrite(NextId(), Origin(call), receiver.Id, segments.ToImmutable())).Id;
+		return Add(new HirFormatterWrite(NextId(), GeneratedOrigin(call, HirGeneratedPurpose.FormattingLowering, HirGeneratedRole.FormattingOperation), receiver.Id, segments.ToImmutable())).Id;
 	}
 
 	/// <summary>
@@ -2536,7 +2556,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirOperationId? BindForeach(ForEachStatementSyntax syntax)
 	{
-		if (!context.ResolvedForeachPlans.TryGetValue(syntax, out var plan) || plan.Origin != Origin(syntax)
+		var origin = GeneratedOrigin(syntax, HirGeneratedPurpose.ForeachLowering, HirGeneratedRole.LoopControl);
+		if (!context.ResolvedForeachPlans.TryGetValue(syntax, out var plan) || plan.Origin != origin
 			|| BindPlace(syntax.Collection) is not { } collection
 			|| !collection.Type.Equals(plan.Collection) || !CaptureForeachItem(plan))
 			return null;
@@ -2560,7 +2581,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (plan.Enumerator is { } selection)
 		{
 			var type = selection.GetEnumerator.ReturnType;
-			var storage = new HirLocal(new HirLocalId(_revision, _locals.Count), type, Origin(syntax), false, true);
+			var storage = new HirLocal(new HirLocalId(_revision, _locals.Count), type, origin, false, true);
 			_locals.Add(storage);
 			iterator = storage.Id;
 			requiresCleanup = IsOwnedStorage(type);
@@ -2569,11 +2590,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 		try
 		{
-			if (!AddLocal(syntax.ItemName, plan.Binding, syntax, false, plan.BindingKind is ForEachVariableKind.Var or ForEachVariableKind.RefVar, out var item)
+			if (!AddLocal(syntax.ItemName, plan.Binding, syntax, false, plan.BindingKind is ForEachVariableKind.Var or ForEachVariableKind.RefVar, out var item, origin: origin)
 				|| BindTarget(syntax.Body, syntax.Label, true) is not { } body)
 				return null;
 
-			var operation = Add(new HirForeach(NextId(), Origin(syntax), loopScope, plan, collection.Id, item.Id, body)
+			var operation = Add(new HirForeach(NextId(), origin, loopScope, plan, collection.Id, item.Id, body)
 			{
 				Iterator = iterator,
 				RequiresIteratorCleanup = requiresCleanup
@@ -4893,7 +4914,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (omitted != parameter.DefaultArgument)
 					return null;
 
-				var origin = new HirOrigin(filePath, call.ArgumentListSpan, index + selected.DeclaredParameterStart);
+				var origin = selection.Arguments[index].Origin;
 				argument = Add(new HirDefault(NextId(), origin, parameter.Type.Identity, omitted));
 			}
 

@@ -1020,7 +1020,11 @@ public sealed class MirBackingTests : CompilerTestBase
 				Step = original[dischargeIndex].Step with { Parent = dischargeIndex }
 			}),
 			"scope" => original.SetItem(selected.index, selected.step with { Scope = new HirRegionId(new HirBodyRevision(), 0) }),
-			"origin" => original.SetItem(selected.index, selected.step with { Origin = selected.step.Origin with { FilePath = "forged.cvl" } }),
+			"origin" => original.SetItem(selected.index, selected.step with
+			{
+				Origin = Cvolo.Analysis.HIR.HirOrigin.Written("forged.cvl",
+					new Cvolo.Analysis.HIR.HirSnapshotRevision(new object()), selected.step.Origin.Span)
+			}),
 			"type" => original.SetItem(selected.index, selected.step with { Step = selected.step.Step with { Type = TypeSymbol.Int.Identity } }),
 			"value" => original.SetItem(selected.index, selected.step with { Value = new MirValueId(selected.step.Reservation!.Value.Block, selected.step.Reservation.Value.Ordinal) }),
 			"missing-discharge" => original.RemoveAt(dischargeIndex),
@@ -1039,7 +1043,11 @@ public sealed class MirBackingTests : CompilerTestBase
 			"all-scopes" => original.Select((operation, ordinal) => ordinal is >= 0 && ordinal <= 2
 				? operation with { Scope = new HirRegionId(new HirBodyRevision(), 0) } : operation).ToImmutableArray(),
 			"all-origins" => original.Select((operation, ordinal) => ordinal is >= 0 && ordinal <= 2
-				? operation with { Origin = operation.Origin with { FilePath = "other.cvl" } } : operation).ToImmutableArray(),
+				? operation with
+				{
+					Origin = Cvolo.Analysis.HIR.HirOrigin.Written("other.cvl",
+						new Cvolo.Analysis.HIR.HirSnapshotRevision(new object()), operation.Origin.Span)
+				} : operation).ToImmutableArray(),
 			_ => original
 		};
 		Assert.False(MirScalarModulePlan.SupportsCleanup(graph, changed));
@@ -1679,10 +1687,13 @@ public sealed class MirBackingTests : CompilerTestBase
 		var registrationBlock = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(register));
 		var first = register.Snapshots[0];
 		var forged = register with { Snapshots = register.Snapshots.SetItem(0, first with { FieldStateCount = fields + 1 }) };
-		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(registrationBlock.Id.Ordinal, registrationBlock with
+		Assert.False(MirStructuralVerifier.IsValid(graph with
 		{
-			Instructions = registrationBlock.Instructions.SetItem(registrationBlock.Instructions.IndexOf(register), forged)
-		}) }));
+			Blocks = graph.Blocks.SetItem(registrationBlock.Id.Ordinal, registrationBlock with
+			{
+				Instructions = registrationBlock.Instructions.SetItem(registrationBlock.Instructions.IndexOf(register), forged)
+			})
+		}));
 	}
 
 	/// <summary>
@@ -2454,8 +2465,11 @@ public sealed class MirBackingTests : CompilerTestBase
 		if (fault == "missing-publication")
 		{
 			var publication = entry.Instructions.OfType<MirHeapPublish>().First();
-			entry = entry with { Instructions = entry.Instructions.SetItem(entry.Instructions.IndexOf(publication),
-				new MirIntegerConstant(publication.Origin, TypeSymbol.Int.Identity, 0)) };
+			entry = entry with
+			{
+				Instructions = entry.Instructions.SetItem(entry.Instructions.IndexOf(publication),
+				new MirIntegerConstant(publication.Origin, TypeSymbol.Int.Identity, 0))
+			};
 		}
 		else
 		{

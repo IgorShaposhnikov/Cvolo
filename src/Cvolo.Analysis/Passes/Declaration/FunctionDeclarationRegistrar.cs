@@ -340,7 +340,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 			return null;
 
 		var defaultArgument = allowDefault ? DefaultArgumentBinder.Bind(param, paramType, context) : null;
-		var symbol = new ParameterSymbol(param.Name, paramType, defaultArgument);
+		var symbol = new ParameterSymbol(param.Name, paramType, defaultArgument) { DeclarationSpan = param.Span };
 		var paramSuppressedWarnings = new List<string>();
 		if (_attributes.Verify(param.Attributes, "Parameter", paramSuppressedWarnings, safetyTier).Contains("NoAlias"))
 			symbol.IsNoAlias = true;

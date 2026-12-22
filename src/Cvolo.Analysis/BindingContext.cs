@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Contracts;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Passes;
@@ -30,6 +31,28 @@ public sealed partial class BindingContext
 
 	internal QuerySnapshot SemanticQueries => _queries;
 
+	/// <summary>
+	/// Snapshot identity attached to every written origin created by this
+	/// binding run. A new analysis revision allocates a distinct token.
+	/// </summary>
+	internal HirSnapshotRevision SnapshotRevision { get; }
+
+	/// <summary>
+	/// Creates a written source origin tied to this binding snapshot revision.
+	/// </summary>
+	internal HirWrittenOrigin WrittenOrigin(string filePath, TextSpan span)
+	{
+		return HirOrigin.Written(filePath, SnapshotRevision, span);
+	}
+
+	/// <summary>
+	/// Creates a written source origin for one exact source syntax occurrence.
+	/// </summary>
+	internal HirWrittenOrigin WrittenOrigin(string filePath, SyntaxNode syntax)
+	{
+		return WrittenOrigin(filePath, syntax.Span);
+	}
+
 	/// <summary>Complete explicit closure observed during the current binding run.</summary>
 	internal string? CapturedModuleClosure { get; set; }
 
@@ -44,6 +67,7 @@ public sealed partial class BindingContext
 	internal BindingContext(QuerySnapshot queries)
 	{
 		_queries = queries;
+		SnapshotRevision = new HirSnapshotRevision(queries.RevisionIdentity);
 	}
 
 	private readonly Dictionary<CompilationContext, IReadOnlyDictionary<string, string>> _importedAbiContracts = new(ReferenceEqualityComparer.Instance);
@@ -3541,7 +3565,7 @@ public sealed partial class BindingContext
 						param.Attributes,
 						defaultExpression);
 					var boundDefault = BindGenericExtensionDefault(substitutedParam, paramType, extensionResolutionUnit, ownerSubstitution);
-					parameters.Add(new ParameterSymbol(param.Name, paramType, boundDefault));
+					parameters.Add(new ParameterSymbol(param.Name, paramType, boundDefault) { DeclarationSpan = param.Span });
 					instParams.Add(substitutedParam);
 				}
 
@@ -3642,7 +3666,7 @@ public sealed partial class BindingContext
 						param.Attributes,
 						defaultExpression);
 					var boundDefault = BindGenericExtensionDefault(substitutedParam, paramType, extensionResolutionUnit, ownerSubstitution);
-					ctorParameters.Add(new ParameterSymbol(param.Name, paramType, boundDefault));
+					ctorParameters.Add(new ParameterSymbol(param.Name, paramType, boundDefault) { DeclarationSpan = param.Span });
 					instParams.Add(substitutedParam);
 				}
 

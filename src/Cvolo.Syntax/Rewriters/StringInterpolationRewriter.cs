@@ -36,12 +36,12 @@ public sealed class StringInterpolationRewriter(ISyntaxParser parser) : AstRewri
 	/// </summary>
 	private void PopulateSegments(InterpolatedStringExpressionSyntax interpolated)
 	{
-		foreach (var (text, isExpression) in ParseInterpolatedString(interpolated.RawText))
+		foreach (var (text, isExpression, offset) in ParseInterpolatedString(interpolated.RawText))
 		{
 			interpolated.Segments.Add(new InterpolatedStringSegment(
 				text,
 				isExpression,
-				isExpression ? ParseExpressionSegment(text) : null));
+				isExpression ? ParseExpressionSegment(text, interpolated.Span.Start + offset) : null));
 		}
 	}
 
@@ -76,12 +76,12 @@ public sealed class StringInterpolationRewriter(ISyntaxParser parser) : AstRewri
 		};
 	}
 
-	private List<(string text, bool isExpression)> ParseInterpolatedString(string raw)
+	private List<(string Text, bool IsExpression, int Offset)> ParseInterpolatedString(string raw)
 	{
 		var isRaw = raw.StartsWith("@$\"") || raw.StartsWith("$@\"");
 		var prefixLength = isRaw ? 3 : 2;
 		var content = raw.Substring(prefixLength, raw.Length - prefixLength - 1);
-		var list = new List<(string text, bool isExpression)>();
+		var list = new List<(string Text, bool IsExpression, int Offset)>();
 
 		var i = 0;
 		var start = 0;
@@ -97,7 +97,7 @@ public sealed class StringInterpolationRewriter(ISyntaxParser parser) : AstRewri
 
 				if (i > start)
 				{
-					list.Add((NormalizeText(content.Substring(start, i - start), isRaw), false));
+					list.Add((NormalizeText(content.Substring(start, i - start), isRaw), false, prefixLength + start));
 				}
 
 				var depth = 1;
@@ -111,7 +111,7 @@ public sealed class StringInterpolationRewriter(ISyntaxParser parser) : AstRewri
 				}
 
 				var exprText = content.Substring(exprStart, i - exprStart - 1);
-				list.Add((exprText, true));
+				list.Add((exprText, true, prefixLength + exprStart));
 				start = i;
 			}
 			else if (content[i] == '}')
@@ -132,7 +132,7 @@ public sealed class StringInterpolationRewriter(ISyntaxParser parser) : AstRewri
 
 		if (start < content.Length)
 		{
-			list.Add((NormalizeText(content.Substring(start), isRaw), false));
+			list.Add((NormalizeText(content.Substring(start), isRaw), false, prefixLength + start));
 		}
 
 		return list;
@@ -141,10 +141,13 @@ public sealed class StringInterpolationRewriter(ISyntaxParser parser) : AstRewri
 	private static string NormalizeText(string text, bool isRaw)
 		=> isRaw ? text.Replace("\"\"", "\"") : text;
 
-	private ExpressionSyntax ParseExpressionSegment(string source)
+	private ExpressionSyntax ParseExpressionSegment(string source, int sourceStart)
 	{
-		// Wrap the expression segment inside a dummy method body to parse cleanly
-		var dummySource = $"void dummy() {{ {source}; }}";
+		// Pad the wrapper so every parsed token keeps its absolute source offset
+		// in the original unit instead of a synthetic segment-local position.
+		const string wrapper = "int f(){";
+		var padding = Math.Max(0, sourceStart - wrapper.Length);
+		var dummySource = new string(' ', padding) + wrapper + source + ";}";
 		var segmentContext = new CompilationContext(dummySource, "interpolated_segment");
 
 		var unit = parser.Parse(segmentContext);

@@ -159,6 +159,52 @@ public sealed class SemanticAcceptanceTests
 	}
 
 	/// <summary>
+	/// Editing one document creates a distinct HIR snapshot revision while
+	/// the old snapshot keeps its validated origin chain and dump. Remapping
+	/// the old written origin produces a new chain without mutating the old one.
+	/// </summary>
+	[Fact]
+	public void SnapshotEditKeepsHirOriginRevisionsIsolatedAndRemappable()
+	{
+		const string source = "int Add(int value, int step = 2) { return value + step; }\nint main() { return Add(1) - 3; }\n";
+		const string editedSource = "int Add(int value, int step = 4) { return value + step; }\nint main() { return Add(1) - 5; }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var originalContext = original.GetAnalysis().BinderContext!;
+		var originalMain = Assert.Single(originalContext.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var originalBody = Assert.IsType<HirBody>(originalContext.GetHirBody(originalMain));
+		Assert.True(HirVerifier.IsValid(originalBody));
+		var originalWritten = Assert.IsType<HirWrittenOrigin>(originalBody.SourceExtent);
+		Assert.NotEmpty(original.GetHirDump(documentId));
+
+		var edited = original.WithDocument(documentId, SourceText.From(editedSource), QueryCacheMode.Warm);
+		var editedContext = edited.GetAnalysis().BinderContext!;
+		var editedMain = Assert.Single(editedContext.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var editedBody = Assert.IsType<HirBody>(editedContext.GetHirBody(editedMain));
+		Assert.True(HirVerifier.IsValid(editedBody));
+		var editedWritten = Assert.IsType<HirWrittenOrigin>(editedBody.SourceExtent);
+		Assert.False(originalContext.SnapshotRevision.IsSame(editedContext.SnapshotRevision));
+		Assert.False(originalWritten.Revision.IsSame(editedWritten.Revision));
+		Assert.False(HirVerifier.IsValid(editedBody with
+		{
+			Root = editedBody.Root with { Origin = originalBody.Root.Origin }
+		}));
+
+		var remapped = Assert.IsType<HirWrittenOrigin>(originalWritten.Remap(
+			originalContext.SnapshotRevision, editedContext.SnapshotRevision));
+		Assert.Equal(originalWritten.DocumentId, remapped.DocumentId);
+		Assert.Equal(originalWritten.Span, remapped.Span);
+		Assert.True(remapped.Revision.IsSame(editedContext.SnapshotRevision));
+		Assert.True(originalWritten.Revision.IsSame(originalContext.SnapshotRevision));
+		Assert.Null(originalWritten.Remap(editedContext.SnapshotRevision, originalContext.SnapshotRevision));
+		Assert.NotEmpty(original.GetHirDump(documentId));
+		Assert.NotEmpty(edited.GetHirDump(documentId));
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
 	/// Replacing a selected call target in a real workspace removes the old
 	/// callee from invalidation: a later edit to the old callee leaves the new
 	/// caller body revision and inventory reused.

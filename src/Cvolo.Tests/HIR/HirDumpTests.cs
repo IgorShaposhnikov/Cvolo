@@ -25,6 +25,28 @@ public sealed class HirDumpTests : CompilerTestBase
 	}
 
 	[Fact]
+	public void DumpRendersTypedOriginChainsDeterministically()
+	{
+		var generated = DumpConcrete("Delegates/BoundDelegateCalls.cvl", "Calculate");
+		Assert.Equal(generated, DumpConcrete("Delegates/BoundDelegateCalls.cvl", "Calculate"));
+		Assert.Contains("generated=ForwardingThunk/ForwardingAdapter", generated, StringComparison.Ordinal);
+		Assert.Contains("trigger=origin(", generated, StringComparison.Ordinal);
+
+		var defaulted = DumpConcrete("DefaultFunctionParameters/ScalarBoundBody.cvl", "Calculate");
+		Assert.Equal(defaulted, DumpConcrete("DefaultFunctionParameters/ScalarBoundBody.cvl", "Calculate"));
+		Assert.Contains("default=1", defaulted, StringComparison.Ordinal);
+		Assert.Contains("parameter=origin(", defaulted, StringComparison.Ordinal);
+		Assert.Contains("call=origin(", defaulted, StringComparison.Ordinal);
+
+		var instantiated = DumpSpecialized("Generics/BoundGenericBodies.cvl", "Calculate");
+		Assert.Equal(instantiated, DumpSpecialized("Generics/BoundGenericBodies.cvl", "Calculate"));
+		Assert.Contains("instantiated=", instantiated, StringComparison.Ordinal);
+		Assert.Contains("definition=origin(", instantiated, StringComparison.Ordinal);
+		Assert.Contains("demand=origin(", instantiated, StringComparison.Ordinal);
+		Assert.DoesNotContain("rev=", generated + defaulted + instantiated, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void RecoveryDumpRetainsDiagnosticsWithoutExecutableOperations()
 	{
 		var (_, context) = AnalyzeProject("Generics/BoundRecoveryBodies.cvl");
@@ -53,5 +75,20 @@ public sealed class HirDumpTests : CompilerTestBase
 		var concrete = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
 		Assert.True(HirVerifier.IsValid(concrete.Body));
 		return HirDump.Write(concrete);
+	}
+
+	private string DumpSpecialized(string file, string function)
+	{
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var caller = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		var call = caller.Operations.OfType<HirCall>().First();
+		var generated = Assert.Single(context.MonomorphizedFunctionDecls, candidate =>
+			context.GetSelectedCallableIdentity(context.GetGeneratedFunctionSymbol(candidate))
+				.Equals(call.Signature.Callable));
+		var specialized = Assert.IsType<HirBody>(context.GetHirBody(generated));
+		Assert.True(HirVerifier.IsValid(specialized));
+		return HirDump.Write(new HirConcreteBody(specialized));
 	}
 }

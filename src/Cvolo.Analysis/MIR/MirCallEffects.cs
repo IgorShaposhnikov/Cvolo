@@ -482,7 +482,8 @@ internal sealed class MirCallEffects
 		if (resolved.Formation is MirLambda lambda)
 		{
 			var implementation = lambda.Implementation;
-			return implementation.LambdaOrigin == lambda.Origin
+			return HirOrigin.IsGeneratedFrom(implementation.LambdaOrigin, lambda.Origin,
+					HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody)
 				&& MirStructuralVerifier.IsValid(implementation)
 				&& MatchesCaptureContext(caller, callback, lambda, origins)
 				&& IsCandidate(implementation, allowLambda: true)
@@ -1739,7 +1740,8 @@ internal sealed class MirCallEffects
 			var implementation = lambda.Implementation;
 			return HasDetachedSnapshotCaptures(caller, lambda)
 				&& MatchesCaptureContext(caller, callback, lambda, origins)
-				&& implementation.LambdaOrigin == lambda.Origin && MirStructuralVerifier.IsValid(implementation)
+				&& HirOrigin.IsGeneratedFrom(implementation.LambdaOrigin, lambda.Origin,
+					HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody) && MirStructuralVerifier.IsValid(implementation)
 				&& IsCandidate(implementation, allowLambda: true)
 				&& implementation.Blocks.SelectMany(block => block.Instructions).All(instruction => instruction switch
 				{
@@ -1780,7 +1782,8 @@ internal sealed class MirCallEffects
 		var child = lambda.Implementation;
 		var slots = child.CaptureSlots;
 		if (lambda.Captures.IsDefault || slots.IsDefault || slots.Length != lambda.Captures.Length
-			|| child.LambdaOrigin != lambda.Origin || child.AllowsUnsafe || child.NativeExport is not null
+			|| !HirOrigin.IsGeneratedFrom(child.LambdaOrigin, lambda.Origin,
+				HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody) || child.AllowsUnsafe || child.NativeExport is not null
 			|| child.Scopes.Any(scope => scope.IsUnsafe) || !MirStructuralVerifier.IsValid(child))
 			return null;
 

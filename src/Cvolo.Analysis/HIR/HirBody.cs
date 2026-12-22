@@ -1,14 +1,14 @@
 using System.Collections.Immutable;
-using Cvolo.Analysis.Semantics;
-using Cvolo.Analysis.Formatting;
-using Cvolo.Analysis.Symbols;
-using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Core.Diagnostics;
-using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.HIR;
 
@@ -24,11 +24,234 @@ internal readonly record struct HirOperationId(HirBodyRevision Revision, int Ord
 internal readonly record struct HirLocalId(HirBodyRevision Revision, int Ordinal);
 internal readonly record struct HirRegionId(HirBodyRevision Revision, int Ordinal);
 
+internal enum HirOriginKind
+{
+	Written,
+	Generated,
+	Instantiated,
+	Defaulted
+}
+
 /// <summary>
-/// Origins refer to the current source revision. Inserted arguments retain the
-/// triggering call span and the exact declaration parameter that supplied them.
+/// Purpose recorded for a compiler-generated origin chain entry. The value
+/// identifies the selected semantic transformation rather than display text.
 /// </summary>
-internal sealed record HirOrigin(string FilePath, TextSpan Span, int? DefaultParameter = null);
+internal enum HirGeneratedPurpose
+{
+	LambdaBody,
+	ForwardingThunk,
+	ConstructorBody,
+	DestructorBody,
+	OperatorBody,
+	GlobalInitializer,
+	ForeachLowering,
+	FormattingLowering,
+	DefaultInsertion,
+	Specialization,
+	GeneratedBody
+}
+
+/// <summary>
+/// Semantic role recorded alongside a generated purpose. The verifier admits
+/// only known purpose/role pairs so a generated body cannot claim an unrelated
+/// origin role.
+/// </summary>
+internal enum HirGeneratedRole
+{
+	ClosureBody,
+	ForwardingAdapter,
+	ConstructorBody,
+	DestructorBody,
+	OperatorBody,
+	StaticInitializer,
+	LoopControl,
+	FormattingOperation,
+	DefaultValue,
+	SpecializedBody,
+	GeneratedBody
+}
+
+/// <summary>
+/// Identity of one analyzed snapshot revision. The token is compared by
+/// reference so edits and remapped snapshots cannot reuse stale origins.
+/// </summary>
+internal sealed class HirSnapshotRevision(object identity)
+{
+	internal object Identity { get; } = identity;
+
+	internal bool IsSame(HirSnapshotRevision? other)
+	{
+		return other is not null && ReferenceEquals(Identity, other.Identity);
+	}
+}
+
+internal readonly record struct HirDocumentId(string FilePath);
+
+/// <summary>
+/// Typed source-origin chain for a bound fact. Written origins name one exact
+/// document revision and span. Generated, instantiated and defaulted origins
+/// retain their trigger or related origins instead of flattening provenance to
+/// a synthetic source position.
+/// </summary>
+internal abstract record HirOrigin
+{
+	public abstract HirOriginKind Kind { get; }
+	public abstract string FilePath { get; }
+	public abstract TextSpan Span { get; }
+	public virtual int? DefaultParameter => null;
+	public virtual HirOrigin? Trigger => null;
+
+	internal static HirWrittenOrigin Written(string filePath, HirSnapshotRevision revision, TextSpan span)
+	{
+		return new HirWrittenOrigin(new HirDocumentId(filePath), revision, span);
+	}
+
+	internal static HirGeneratedOrigin Generated(HirOrigin trigger, HirGeneratedPurpose purpose, HirGeneratedRole role)
+	{
+		return new HirGeneratedOrigin(trigger, purpose, role);
+	}
+
+	internal static HirInstantiatedOrigin Instantiated(HirOrigin definition, TypeIdentity instanceKey, HirOrigin? demandOrigin = null)
+	{
+		return new HirInstantiatedOrigin(definition, instanceKey, demandOrigin);
+	}
+
+	internal static HirDefaultedOrigin Defaulted(HirOrigin parameterOrigin, HirOrigin callOrigin, int parameterOrdinal)
+	{
+		return new HirDefaultedOrigin(parameterOrigin, callOrigin, parameterOrdinal);
+	}
+
+	/// <summary>
+	/// Checks that a generated origin has the expected purpose, role and exact
+	/// written trigger without comparing unrelated flattened source positions.
+	/// </summary>
+	internal static bool IsGeneratedFrom(HirOrigin? origin, HirOrigin? trigger, HirGeneratedPurpose purpose,
+		HirGeneratedRole role)
+	{
+		return origin is HirGeneratedOrigin generated
+			&& generated.Purpose == purpose
+			&& generated.Role == role
+			&& Equals(generated.TriggerOrigin, trigger);
+	}
+
+	/// <summary>
+	/// Produces a new origin chain for another snapshot revision without
+	/// changing the original chain. Returns null when a cycle is present or a
+	/// written origin does not belong to the expected source revision.
+	/// </summary>
+	internal HirOrigin? Remap(HirSnapshotRevision from, HirSnapshotRevision to,
+		Func<HirDocumentId, HirDocumentId>? remapDocument = null)
+	{
+		return RemapCore(from, to, remapDocument, new HashSet<HirOrigin>(ReferenceEqualityComparer.Instance));
+	}
+
+	private HirOrigin? RemapCore(HirSnapshotRevision from, HirSnapshotRevision to,
+		Func<HirDocumentId, HirDocumentId>? remapDocument, HashSet<HirOrigin> active)
+	{
+		if (!active.Add(this))
+			return null;
+
+		try
+		{
+			switch (this)
+			{
+				case HirWrittenOrigin written when written.Revision.IsSame(from):
+					var document = remapDocument is null ? written.DocumentId : remapDocument(written.DocumentId);
+					return new HirWrittenOrigin(document, to, written.Span);
+				case HirGeneratedOrigin generated:
+					var trigger = generated.TriggerOrigin?.RemapCore(from, to, remapDocument, active);
+					return trigger is null ? null : new HirGeneratedOrigin(trigger, generated.Purpose, generated.Role);
+				case HirInstantiatedOrigin instantiated:
+					var definition = instantiated.Definition?.RemapCore(from, to, remapDocument, active);
+					var demand = instantiated.DemandOrigin?.RemapCore(from, to, remapDocument, active);
+					if (definition is null || instantiated.DemandOrigin is not null && demand is null)
+						return null;
+					return new HirInstantiatedOrigin(definition, instantiated.InstanceKey, demand);
+				case HirDefaultedOrigin defaulted:
+					var parameter = defaulted.ParameterOrigin?.RemapCore(from, to, remapDocument, active);
+					var call = defaulted.CallOrigin?.RemapCore(from, to, remapDocument, active);
+					if (parameter is null || call is null)
+						return null;
+					return new HirDefaultedOrigin(parameter, call, defaulted.ParameterOrdinal);
+				default:
+					return null;
+			}
+		}
+		finally
+		{
+			active.Remove(this);
+		}
+	}
+}
+
+internal sealed record HirWrittenOrigin : HirOrigin
+{
+	internal HirWrittenOrigin(HirDocumentId documentId, HirSnapshotRevision revision, TextSpan span)
+	{
+		DocumentId = documentId;
+		Revision = revision;
+		Span = span;
+	}
+
+	public HirDocumentId DocumentId { get; }
+	public HirSnapshotRevision Revision { get; }
+	public override HirOriginKind Kind => HirOriginKind.Written;
+	public override string FilePath => DocumentId.FilePath;
+	public override TextSpan Span { get; }
+}
+
+internal sealed record HirGeneratedOrigin : HirOrigin
+{
+	internal HirGeneratedOrigin(HirOrigin trigger, HirGeneratedPurpose purpose, HirGeneratedRole role)
+	{
+		TriggerOrigin = trigger;
+		Purpose = purpose;
+		Role = role;
+	}
+
+	public HirOrigin TriggerOrigin { get; }
+	public HirGeneratedPurpose Purpose { get; }
+	public HirGeneratedRole Role { get; }
+	public override HirOriginKind Kind => HirOriginKind.Generated;
+	public override string FilePath => TriggerOrigin?.FilePath ?? string.Empty;
+	public override TextSpan Span => TriggerOrigin?.Span ?? default;
+	public override HirOrigin? Trigger => TriggerOrigin;
+}
+
+internal sealed record HirInstantiatedOrigin : HirOrigin
+{
+	internal HirInstantiatedOrigin(HirOrigin definition, TypeIdentity instanceKey, HirOrigin? demandOrigin = null)
+	{
+		Definition = definition;
+		InstanceKey = instanceKey;
+		DemandOrigin = demandOrigin;
+	}
+
+	public HirOrigin Definition { get; }
+	public TypeIdentity InstanceKey { get; }
+	public HirOrigin? DemandOrigin { get; }
+	public override HirOriginKind Kind => HirOriginKind.Instantiated;
+	public override string FilePath => Definition?.FilePath ?? string.Empty;
+	public override TextSpan Span => Definition?.Span ?? default;
+}
+
+internal sealed record HirDefaultedOrigin : HirOrigin
+{
+	internal HirDefaultedOrigin(HirOrigin parameterOrigin, HirOrigin callOrigin, int parameterOrdinal)
+	{
+		ParameterOrigin = parameterOrigin;
+		CallOrigin = callOrigin;
+		ParameterOrdinal = parameterOrdinal;
+	}
+
+	public HirOrigin ParameterOrigin { get; }
+	public HirOrigin CallOrigin { get; }
+	public int ParameterOrdinal { get; }
+	public override HirOriginKind Kind => HirOriginKind.Defaulted;
+	public override string FilePath => CallOrigin?.FilePath ?? string.Empty;
+	public override TextSpan Span => CallOrigin?.Span ?? default;
+	public override int? DefaultParameter => ParameterOrdinal;
+}
 
 internal sealed record HirParameter(TypeIdentity Type, BoundDefaultArgument? Default, HirPassingMode PassingMode = HirPassingMode.Value)
 {
@@ -851,6 +1074,13 @@ internal sealed record HirRegion(HirRegionId Id, HirOrigin Origin, ImmutableArra
 internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature, ImmutableArray<HirLocal> Locals,
 	HirRegion Root, ImmutableArray<HirOperation> Operations)
 {
+	/// <summary>
+	/// The written declaration extent that owns primary source origins in this
+	/// body. Related origins for a default parameter or specialization demand
+	/// may reference another source location in the same snapshot revision.
+	/// </summary>
+	internal HirWrittenOrigin? SourceExtent { get; init; }
+
 	/// <summary>
 	/// Native export entry contract selected from the registered callable.
 	/// The source body retains its ordinary callable identity.

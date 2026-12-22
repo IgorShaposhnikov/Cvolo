@@ -618,6 +618,7 @@ public sealed partial class BindingContext
 		{
 			result.Add(new Symbols.ParameterSymbol(parameter.Name, SubstituteOpenType(parameter.Type, substitutions), parameter.DefaultArgument)
 			{
+				DeclarationSpan = parameter.DeclarationSpan,
 				IsNoAlias = parameter.IsNoAlias
 			});
 		}

@@ -229,6 +229,13 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	internal QueryCacheMode Mode { get; } = mode ?? parent?.Mode ?? QueryCacheMode.Warm;
 
 	/// <summary>
+	/// Identity token for this exact analyzed revision. Input stamps track
+	/// query reuse while origin chains use this snapshot identity to reject
+	/// origins from another edit or remapped revision.
+	/// </summary>
+	internal object RevisionIdentity { get; } = new();
+
+	/// <summary>
 	/// Updates a binding-stage input before demand. Previously published entries are
 	/// invalidated transitively within this builder; ancestor revisions remain untouched.
 	/// Only immutable values may be supplied. Equal values retain the original stamp.

@@ -20,6 +20,47 @@ public sealed class SnapshotTests
 	private const string EditedText = "int main() {\n    val int x = 10;\n    return x;\n}\n";
 
 	[Fact]
+	public void WithDocument_HirOriginRevisionsRemainIsolatedAndRecoverable()
+	{
+		const string source = "int main() { return 1; }\n";
+		const string editedSource = "int main() { return 2; }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var originalContext = original.GetAnalysis().BinderContext!;
+		var originalMain = Assert.Single(originalContext.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var originalBody = Assert.IsType<HirBody>(originalContext.GetHirBody(originalMain));
+		Assert.True(HirVerifier.IsValid(originalBody));
+		var originalWritten = Assert.IsType<HirWrittenOrigin>(originalBody.SourceExtent);
+		var originalDump = original.GetHirDump(documentId);
+		Assert.NotEmpty(originalDump);
+
+		var edited = original.WithDocument(documentId, SourceText.From(editedSource), QueryCacheMode.Warm);
+		var editedContext = edited.GetAnalysis().BinderContext!;
+		var editedMain = Assert.Single(editedContext.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var editedBody = Assert.IsType<HirBody>(editedContext.GetHirBody(editedMain));
+		Assert.True(HirVerifier.IsValid(editedBody));
+		var editedWritten = Assert.IsType<HirWrittenOrigin>(editedBody.SourceExtent);
+		Assert.False(originalContext.SnapshotRevision.IsSame(editedContext.SnapshotRevision));
+		Assert.False(originalWritten.Revision.IsSame(editedWritten.Revision));
+
+		var remapped = Assert.IsType<HirWrittenOrigin>(originalWritten.Remap(
+			originalContext.SnapshotRevision, editedContext.SnapshotRevision));
+		Assert.Equal(originalWritten.DocumentId, remapped.DocumentId);
+		Assert.Equal(originalWritten.Span, remapped.Span);
+		Assert.True(remapped.Revision.IsSame(editedContext.SnapshotRevision));
+		Assert.True(originalWritten.Revision.IsSame(originalContext.SnapshotRevision));
+		Assert.False(HirVerifier.IsValid(editedBody with
+		{
+			Root = editedBody.Root with { Origin = originalBody.Root.Origin }
+		}));
+		Assert.NotEmpty(original.GetHirDump(documentId));
+		Assert.NotEmpty(edited.GetHirDump(documentId));
+		GC.KeepAlive(original);
+	}
+
+	[Fact]
 	public void WithDocument_DoesNotMutateBaseSnapshot()
 	{
 		using var fixture = TempProject.Create(("Main.cvl", OriginalText), ("Lib.cvl", "int Helper() { return 42; }\n"));

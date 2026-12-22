@@ -1,13 +1,13 @@
-using Cvolo.Analysis.Formatting;
-using Cvolo.Analysis.ABI;
-using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Expressions;
 using System.Collections.Immutable;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Analysis.MIR;
 
@@ -1063,6 +1063,11 @@ internal static class MirStructuralVerifier
 
 		if (body.CaptureSlots.IsDefault || body.LambdaOrigin is null && !body.CaptureSlots.IsEmpty
 			|| body.LambdaOrigin is not null && (body.ForwardingThunk is not null || body.NativeExport is not null
+				|| body.LambdaOrigin is not HirGeneratedOrigin
+				{
+					Purpose: HirGeneratedPurpose.LambdaBody,
+					Role: HirGeneratedRole.ClosureBody
+				}
 				|| body.AllowsUnsafe || body.Receiver is not null || body.ConstructorOwner is not null || body.DestructorOwner is not null
 				|| body.LambdaOrigin.FilePath != root.Origin.FilePath)
 			|| body.ForwardingThunk is { } forwarding && (body.AllowsUnsafe || body.NativeExport is not null
@@ -2983,7 +2988,9 @@ internal static class MirStructuralVerifier
 					|| thunk.ForwardingThunk is not { } forwarding || !forwarding.DelegateType.Equals(type)
 					|| !forwarding.Target.Callable.Equals(target.Callable) || !forwarding.Target.ReturnType.Equals(target.ReturnType)
 					|| !forwarding.Target.Parameters.SequenceEqual(target.Parameters) || forwarding.ContextReceiver.HasValue != bound
-					|| thunk.Scopes.IsDefaultOrEmpty || thunk.Scopes[0].Origin != origin || !IsValid(thunk))
+					|| thunk.Scopes.IsDefaultOrEmpty
+					|| !HirOrigin.IsGeneratedFrom(thunk.Scopes[0].Origin, origin,
+						HirGeneratedPurpose.ForwardingThunk, HirGeneratedRole.ForwardingAdapter) || !IsValid(thunk))
 					return false;
 
 				if (bound && target.Parameters.IsDefaultOrEmpty)
@@ -3004,7 +3011,8 @@ internal static class MirStructuralVerifier
 			{
 				var child = lambda.Implementation;
 				if (body.StorageShapes.GetValueOrDefault(lambda.Type) is not HirDelegateShape { NativeAbi: null } shape
-					|| child.LambdaOrigin != lambda.Origin || ReferenceEquals(child.Revision, body.Revision)
+					|| !HirOrigin.IsGeneratedFrom(child.LambdaOrigin, lambda.Origin,
+						HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody) || ReferenceEquals(child.Revision, body.Revision)
 					|| ReferenceEquals(child.SourceRevision, body.SourceRevision)
 					|| !ReferenceEquals(child.Signature.Callable.Universe, body.Signature.Callable.Universe)
 					|| !MirTypeContracts.MatchesDelegateSignature(shape, child.Signature)

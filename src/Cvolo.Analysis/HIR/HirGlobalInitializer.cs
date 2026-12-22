@@ -41,6 +41,11 @@ internal sealed record HirGlobalInitializer(HirGlobalStorage Storage, HirOrigin 
 	internal bool MatchesStorage(TypeSymbol type, int nativeBits)
 	{
 		if (Storage.IsForeign || Storage.Identity.IsDependent || !Storage.Type.Equals(type.Identity)
+			|| Origin is not HirGeneratedOrigin
+			{
+				Purpose: HirGeneratedPurpose.GlobalInitializer,
+				Role: HirGeneratedRole.StaticInitializer
+			}
 			|| Origin.DefaultParameter is not null || string.IsNullOrEmpty(Origin.FilePath)
 			|| nativeBits is not (32 or 64)
 			|| Kind is not (HirGlobalInitializerKind.ImplicitStorage or HirGlobalInitializerKind.ExplicitDefault or HirGlobalInitializerKind.ExplicitValue))
