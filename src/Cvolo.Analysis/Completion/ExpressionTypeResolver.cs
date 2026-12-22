@@ -8,9 +8,9 @@ using Cvolo.Core.AST.Expressions;
 namespace Cvolo.Analysis.Completion;
 
 /// <summary>
-/// Resolves expression types for completion from compiler-owned semantic state. Binary expressions
-/// are deliberately cache-only consumers of <see cref="BindingContext.ResolvedBinaryExpressions"/>;
-/// tooling must never recreate operator applicability or numeric-promotion rules.
+/// Resolves expression types for completion from compiler-owned semantic state. Call selections
+/// come from published HIR, and operations without a canonical binding return no type instead of
+/// fabricating an executable candidate for recovery.
 /// </summary>
 internal static class ExpressionTypeResolver
 {
@@ -22,30 +22,28 @@ internal static class ExpressionTypeResolver
 			IdentifierExpressionSyntax identifier =>
 				(visible.TryGetValue(identifier.Name, out var local) ? local.Type : null)
 				?? context.ResolveGlobalReference(identifier.Name, out _)?.Type,
-			IntegerLiteralExpressionSyntax integer => integer.LiteralType switch
-			{
-				"uint" => TypeSymbol.UInt,
-				"long" => TypeSymbol.Long,
-				"ulong" => TypeSymbol.ULong,
-				_ => integer.Value <= int.MaxValue ? TypeSymbol.Int : TypeSymbol.Long,
-			},
+			IntegerLiteralExpressionSyntax integer => TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType),
 			DoubleLiteralExpressionSyntax doubleLiteral => doubleLiteral.IsFloat ? TypeSymbol.Float : TypeSymbol.Double,
 			BooleanLiteralExpressionSyntax => TypeSymbol.Bool,
 			NullLiteralExpressionSyntax => TypeSymbol.Null,
 			StringLiteralExpressionSyntax => TypeSymbol.String,
 			CharacterLiteralExpressionSyntax => TypeSymbol.Char,
-			CallExpressionSyntax call => context.ResolvedCalls.TryGetValue(call, out var resolved) ? resolved.ReturnType : null,
+			CallExpressionSyntax call => ResolveCall(context, call),
 			MemberAccessExpressionSyntax memberAccess => ResolveMember(context, visible, memberAccess),
-			BorrowExpressionSyntax borrow => new PointerTypeSymbol(Resolve(context, visible, borrow.Expression) ?? TypeSymbol.Int, borrow.IsMutable),
+			BorrowExpressionSyntax borrow => Resolve(context, visible, borrow.Expression) is { } borrowed
+				? new PointerTypeSymbol(borrowed, borrow.IsMutable)
+				: null,
 			StructInitializationExpressionSyntax structInit => ResolveTypeOrNull(context, structInit.StructTypeName),
 			HeapAllocationExpressionSyntax heapAllocation => Resolve(context, visible, heapAllocation.Expression),
 			HeapArrayAllocationExpressionSyntax arrayAllocation => ResolveTypeOrNull(context, arrayAllocation.ElementTypeName) is { } element
 				? new SliceTypeSymbol(element)
 				: null,
-			IndexExpressionSyntax index => (Resolve(context, visible, index.Left) as ArrayTypeSymbol)?.ElementType,
+			IndexExpressionSyntax index => ResolveIndex(context, visible, index),
 			ArrayInitializationExpressionSyntax arrayInit => arrayInit.Elements.Count == 0
 				? null
-				: new ArrayTypeSymbol(Resolve(context, visible, arrayInit.Elements[0]) ?? TypeSymbol.Int, arrayInit.Elements.Count),
+				: Resolve(context, visible, arrayInit.Elements[0]) is { } elementType
+					? new ArrayTypeSymbol(elementType, arrayInit.Elements.Count)
+					: null,
 			ArrayReplicationExpressionSyntax arrayReplication => ResolveArrayReplication(context, visible, arrayReplication),
 			ParenthesizedStructInitializerExpressionSyntax parenthesized => parenthesized.ResolvedStructTypeName is not null
 				? ResolveTypeOrNull(context, parenthesized.ResolvedStructTypeName)
@@ -59,13 +57,50 @@ internal static class ExpressionTypeResolver
 				: null,
 			VoidLiteralExpressionSyntax => TypeSymbol.Void,
 			DefaultExpressionSyntax defaultExpression => defaultExpression.TypeName is not null ? ResolveTypeOrNull(context, defaultExpression.TypeName) : null,
-			UnaryExpressionSyntax unary => ResolveUnary(context, visible, unary),
-			AsmExpressionSyntax asm => asm.ResultType is not null ? ResolveTypeOrNull(context, asm.ResultType) : TypeSymbol.Void,
+			UnaryExpressionSyntax unary => ResolveUnary(context, unary),
+			AsmExpressionSyntax asm => context.ResolvedInlineAsm.TryGetValue(asm, out var inlineAsm) ? inlineAsm.Result : null,
 			NameofExpressionSyntax => TypeSymbol.String,
 			TypeofExpressionSyntax => ResolveTypeOrNull(context, "Type"),
 			SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax => TypeSymbol.NUInt,
 			IsPatternExpressionSyntax => TypeSymbol.Bool,
-			BinaryExpressionSyntax binary => ResolveBinary(context, visible, binary),
+			BinaryExpressionSyntax binary => ResolveBinary(context, binary),
+			_ => null,
+		};
+	}
+
+	private static TypeSymbol? ResolveCall(BindingContext context, CallExpressionSyntax call)
+	{
+		if (context.GetHirCall(call)?.Selection is not { } selection || !selection.IsValid())
+		{
+			return null;
+		}
+
+		return context.ResolveTypeIdentity(selection.Signature.ReturnType);
+	}
+
+	private static TypeSymbol? ResolveIndex(BindingContext context, Dictionary<string, ScopedVariable> visible, IndexExpressionSyntax index)
+	{
+		if (context.ResolvedArrayPlaces.TryGetValue(index, out var arrayPlace))
+		{
+			return context.ResolveTypeIdentity(arrayPlace.Element);
+		}
+
+		if (context.ResolvedSlicePlaces.TryGetValue(index, out var slicePlace))
+		{
+			return context.ResolveTypeIdentity(slicePlace.Element);
+		}
+
+		if (context.ResolvedRawPointerPlaces.TryGetValue(index, out var pointerPlace))
+		{
+			return context.ResolveTypeIdentity(pointerPlace.Element);
+		}
+
+		return Resolve(context, visible, index.Left) switch
+		{
+			ArrayTypeSymbol array => array.ElementType,
+			SliceTypeSymbol slice => slice.ElementType,
+			PointerTypeSymbol pointer => pointer.ReferencedType,
+			RawPointerTypeSymbol rawPointer => rawPointer.ElementType,
 			_ => null,
 		};
 	}
@@ -83,36 +118,47 @@ internal static class ExpressionTypeResolver
 		};
 	}
 
-	private static TypeSymbol? ResolveUnary(BindingContext context, Dictionary<string, ScopedVariable> visible, UnaryExpressionSyntax unary)
+	private static TypeSymbol? ResolveUnary(BindingContext context, UnaryExpressionSyntax unary)
 	{
-		var @operator = unary.Operator;
-		if (@operator == "&")
+		if (context.ResolvedUserUnaryExpressions.TryGetValue(unary, out var user))
 		{
-			var operandType = Resolve(context, visible, unary.Operand);
-			return operandType is not null ? new RawPointerTypeSymbol(operandType) : null;
+			return user.Target.ReturnType;
 		}
 
-		if (@operator == "*")
-			return Resolve(context, visible, unary.Operand) switch
-			{
-				RawPointerTypeSymbol raw => raw.ElementType,
-				PointerTypeSymbol pointer => pointer.ReferencedType,
-				_ => null,
-			};
-		if (@operator.Length >= 3 && @operator.StartsWith("(", StringComparison.Ordinal) && @operator.EndsWith(")", StringComparison.Ordinal))
-			return ResolveTypeOrNull(context, @operator[1..^1]);
-		return Resolve(context, visible, unary.Operand);
+		if (context.ResolvedEnumUnaryExpressions.TryGetValue(unary, out var enumeration))
+		{
+			return enumeration.Result;
+		}
+
+		if (context.ResolvedRawUnaryExpressions.TryGetValue(unary, out var raw))
+		{
+			return raw.Result;
+		}
+
+		if (context.ResolvedScalarUnaryExpressions.TryGetValue(unary, out var selected))
+		{
+			return context.ResolveTypeIdentity(selected.ResultType);
+		}
+
+		return null;
 	}
 
 	private static TypeSymbol? ResolveArrayReplication(BindingContext context, Dictionary<string, ScopedVariable> visible, ArrayReplicationExpressionSyntax arrayReplication)
 	{
-		var valueType = Resolve(context, visible, arrayReplication.Value) ?? TypeSymbol.Int;
-		return arrayReplication.Count is IntegerLiteralExpressionSyntax countLiteral
-			? new ArrayTypeSymbol(valueType, unchecked((int)countLiteral.Value))
-			: new ArrayTypeSymbol(valueType, 0);
+		if (arrayReplication.Count is not IntegerLiteralExpressionSyntax countLiteral)
+		{
+			return null;
+		}
+
+		if (Resolve(context, visible, arrayReplication.Value) is not { } valueType)
+		{
+			return null;
+		}
+
+		return new ArrayTypeSymbol(valueType, unchecked((int)countLiteral.Value));
 	}
 
-	private static TypeSymbol? ResolveBinary(BindingContext context, Dictionary<string, ScopedVariable> visible, BinaryExpressionSyntax binary)
+	private static TypeSymbol? ResolveBinary(BindingContext context, BinaryExpressionSyntax binary)
 	{
 		// Tooling is a consumer of the compiler-owned semantic operation. Never recreate
 		// arithmetic/flags/promotion rules here: an absent binding is genuinely unknown.
@@ -126,6 +172,15 @@ internal static class ExpressionTypeResolver
 	{
 		if (TryResolveNamespaceGlobal(context, memberAccess, out var nsGlobal) && nsGlobal is not null)
 			return nsGlobal;
+
+		if (context.ResolvedSliceLengths.TryGetValue(memberAccess, out var sliceLength))
+			return context.ResolveTypeIdentity(sliceLength);
+
+		if (TryResolvePlace(context, memberAccess, out var placeType))
+			return placeType;
+
+		if (context.ResolvedEnumVariants.TryGetValue(memberAccess, out var variant))
+			return context.ResolveTypeIdentity(variant.Type.Identity);
 
 		var memberName = memberAccess.MemberName;
 		if (GetDottedName(memberAccess.Expression) is { } dotted && context.ResolveType(dotted) is EnumTypeSymbol enumType)
@@ -143,7 +198,7 @@ internal static class ExpressionTypeResolver
 		var leftType = Resolve(context, visible, memberAccess.Expression);
 		if (leftType is PointerTypeSymbol pointer)
 			leftType = pointer.ReferencedType;
-		if (leftType?.Name.EndsWith("[]", StringComparison.Ordinal) == true && memberName == "Length")
+		if (leftType is SliceTypeSymbol && memberName == "Length")
 			return TypeSymbol.Int;
 		return leftType switch
 		{
@@ -151,6 +206,30 @@ internal static class ExpressionTypeResolver
 			StructTypeSymbol structType => structType.FindField(memberName)?.Type,
 			_ => null,
 		};
+	}
+
+	private static bool TryResolvePlace(BindingContext context, MemberAccessExpressionSyntax memberAccess, out TypeSymbol? type)
+	{
+		if (context.ResolvedFieldPlaces.TryGetValue(memberAccess, out var field))
+		{
+			type = context.ResolveTypeIdentity(field.Type);
+			return type is not null;
+		}
+
+		if (context.ResolvedUnionPlaces.TryGetValue(memberAccess, out var union))
+		{
+			type = context.ResolveTypeIdentity(union.Type);
+			return type is not null;
+		}
+
+		if (context.ResolvedRawUnionPlaces.TryGetValue(memberAccess, out var rawUnion))
+		{
+			type = context.ResolveTypeIdentity(rawUnion.Type);
+			return type is not null;
+		}
+
+		type = null;
+		return false;
 	}
 
 	private static bool TryResolveNamespaceGlobal(BindingContext context, MemberAccessExpressionSyntax memberAccess, out TypeSymbol? type)

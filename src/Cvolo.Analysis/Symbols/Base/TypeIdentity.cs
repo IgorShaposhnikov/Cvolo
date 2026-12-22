@@ -72,6 +72,41 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	internal bool IsEvidenceKey => _kind == Kind.Evidence;
 
 	/// <summary>
+	/// Pointee identity of a safe reference, or null for every other key kind.
+	/// </summary>
+	internal TypeIdentity? ReferenceReferent => _kind == Kind.Reference ? _components[0] : null;
+
+	/// <summary>
+	/// Whether a safe reference key carries mutable access capability.
+	/// </summary>
+	internal bool ReferenceIsMutable => _kind == Kind.Reference && _value != 0;
+
+	/// <summary>
+	/// Element identity of a raw pointer, array, or slice key, or null otherwise.
+	/// </summary>
+	internal TypeIdentity? ElementIdentity => _kind is Kind.RawPointer or Kind.Array or Kind.Slice ? _components[0] : null;
+
+	/// <summary>
+	/// Declared extent of a fixed-array identity. Non-array keys have no extent.
+	/// </summary>
+	internal int ArrayExtent => _kind == Kind.Array ? checked((int)_value) : 0;
+
+	/// <summary>
+	/// True when this key denotes a raw pointer rather than a safe reference.
+	/// </summary>
+	internal bool IsRawPointer => _kind == Kind.RawPointer;
+
+	/// <summary>
+	/// True when this key denotes a fixed-size array.
+	/// </summary>
+	internal bool IsArray => _kind == Kind.Array;
+
+	/// <summary>
+	/// True when this key denotes a slice.
+	/// </summary>
+	internal bool IsSlice => _kind == Kind.Slice;
+
+	/// <summary>
 	/// Checks the argument of a closed single-parameter nominal application.
 	/// The declaration identity remains part of the enclosing type key.
 	/// </summary>

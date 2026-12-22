@@ -129,8 +129,11 @@ internal sealed class ExpressionEmitter(
 					// A bare 'default' that reached codegen is a bound field-slot default whose target
 					// type was recorded during validation.
 					var targetType = d.TypeName is not null
-						? BindingContext.ResolveType(d.TypeName)!
-						: BindingContext.ContextualDefaultTypes.GetValueOrDefault(d) ?? TypeSymbol.Int;
+						? BindingContext.ResolveType(d.TypeName)
+							?? throw new InvalidOperationException($"Default expression requires unresolved target type '{d.TypeName}'.")
+						: BindingContext.ContextualDefaultTypes.TryGetValue(d, out var contextualDefault)
+							? contextualDefault
+							: throw new InvalidOperationException("Bare default expression reached emission without a selected target type.");
 					// never infer correctness from the fact that CreateConstNull can
 					// null-fill any LLVM type. When the target is an aggregate whose all-zero image is
 					// not a proven equivalent of the language-defined empty value (e.g. a struct or
@@ -568,7 +571,7 @@ internal sealed class ExpressionEmitter(
 		if (bin.Operator == "=")
 			return EmitAssignment(bin);
 
-		if (!BindingContext.ResolvedBinaryExpressions.TryGetValue(bin, out var resolved)
+		if (!BindingContext.TryGetEmitterBinaryExpression(bin, out var resolved)
 			|| resolved.State != BinaryBindingState.Success)
 		{
 			throw new InvalidOperationException(
@@ -844,7 +847,7 @@ internal sealed class ExpressionEmitter(
 		if (TryEmitStructOwnerReplacement(bin) is { } structPayload)
 			return structPayload;
 
-		if (BindingContext.ResolvedAssignments.TryGetValue(bin, out var selected)
+		if (BindingContext.TryGetEmitterAssignment(bin, out var selected)
 			&& selected.DestinationType is ArrayTypeSymbol array
 			&& selected.SourceMovePath is { Depth: 0 } source && selected.DestinationMovePath is { Depth: 0 } destination
 			&& selected.MovePathRelation == MovePathRelation.Disjoint && cleanup.TypeRequiresDestruction(array))
@@ -856,7 +859,7 @@ internal sealed class ExpressionEmitter(
 			return payload;
 		}
 
-		if (BindingContext.ResolvedAssignments.TryGetValue(bin, out var callReplacement)
+		if (BindingContext.TryGetEmitterAssignment(bin, out var callReplacement)
 			&& callReplacement.DestinationType is ArrayTypeSymbol resultArray
 			&& callReplacement.DestinationMovePath is { Depth: 0 } resultDestination
 			&& (bin.Right is CallExpressionSyntax || BindingContext.GetResolvedConditionalArrayResult(bin.Right)?.Equals(resultArray) == true)
@@ -888,7 +891,7 @@ internal sealed class ExpressionEmitter(
 	/// </summary>
 	private LLVMValueRef? TryEmitStructOwnerReplacement(BinaryExpressionSyntax bin)
 	{
-		if (!BindingContext.ResolvedAssignments.TryGetValue(bin, out var selected)
+		if (!BindingContext.TryGetEmitterAssignment(bin, out var selected)
 			|| selected.DestinationType is not StructTypeSymbol structure || cleanup.GetStructFieldStateCount(structure) == 0
 			|| selected.MovePathRelation != MovePathRelation.Disjoint
 			|| selected.SourceMovePath is not { } source || selected.DestinationMovePath is not { } destination
@@ -922,7 +925,7 @@ internal sealed class ExpressionEmitter(
 	/// </summary>
 	private LLVMValueRef EmitCompoundStore(BinaryExpressionSyntax bin, BinaryExpressionSyntax compound)
 	{
-		if (!BindingContext.ResolvedBinaryExpressions.TryGetValue(compound, out var resolved)
+		if (!BindingContext.TryGetEmitterBinaryExpression(compound, out var resolved)
 			|| resolved.State != BinaryBindingState.Success
 			|| resolved.OperatorOverload is not null)
 		{
@@ -1031,7 +1034,7 @@ internal sealed class ExpressionEmitter(
 		var rTy = expressionTypes.Resolve(bin.Right);
 
 		if (bin.Left is MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax receiver } variant
-			&& BindingContext.ResolvedAssignments.TryGetValue(bin, out var variantPlan)
+			&& BindingContext.TryGetEmitterAssignment(bin, out var variantPlan)
 			&& variantPlan.ReplacementKind == ReplacementKind.TagAwareUnionReplace
 			&& variantPlan.DestinationMovePath is { Depth: 0 } variantPath && variantPath.Root == receiver.Name
 			&& variantPlan.DestinationType is UnionTypeSymbol taggedOwner
@@ -1162,7 +1165,7 @@ internal sealed class ExpressionEmitter(
 		LLVMValueRef? stagedIndex = null;
 		(LLVMValueRef ptr, TypeSymbol type, bool valueProvenance, LLVMValueRef? tbaa)? stagedElement = null;
 		if (bin.Left is IndexExpressionSyntax selectedIndex
-			&& BindingContext.ResolvedAssignments.TryGetValue(bin, out var selectedAssignment)
+			&& BindingContext.TryGetEmitterAssignment(bin, out var selectedAssignment)
 			&& selectedAssignment.DestinationOwnershipRegion is { } selectedRegion)
 		{
 			stagedIndex = Emit(selectedRegion.IndexExpression);
@@ -1552,7 +1555,7 @@ internal sealed class ExpressionEmitter(
 	/// </summary>
 	private void EmitOwnershipPreStoreCleanup(BinaryExpressionSyntax bin, LLVMValueRef destinationPtr, TypeSymbol destinationType, string name)
 	{
-		if (!BindingContext.ResolvedAssignments.TryGetValue(bin, out var operation))
+		if (!BindingContext.TryGetEmitterAssignment(bin, out var operation))
 			return;
 
 		// The analyzer resolves the effective destination type, including assignment through a
@@ -2330,7 +2333,7 @@ internal sealed class ExpressionEmitter(
 						$"{payloadName}.{expr.MemberName}",
 						[],
 						expr.Arguments!.ToList());
-					BindingContext.ResolvedCalls[synthesizedCall] = resolved.Method!;
+					codegen.RegisterSynthesizedCall(synthesizedCall, resolved.Method!);
 					member = synthesizedCall;
 					break;
 				}
@@ -2344,7 +2347,7 @@ internal sealed class ExpressionEmitter(
 						payloadName,
 						[],
 						expr.Arguments!.ToList());
-					BindingContext.ResolvedDelegateCalls[synthesizedCall] = resolved.DelegateType!;
+					codegen.RegisterSynthesizedDelegateCall(synthesizedCall, resolved.DelegateType!);
 					member = synthesizedCall;
 					break;
 				}
@@ -2362,8 +2365,7 @@ internal sealed class ExpressionEmitter(
 		{
 			if (synthesizedCall is not null)
 			{
-				BindingContext.ResolvedCalls.Remove(synthesizedCall);
-				BindingContext.ResolvedDelegateCalls.Remove(synthesizedCall);
+				codegen.UnregisterSynthesizedCall(synthesizedCall);
 			}
 		}
 	}

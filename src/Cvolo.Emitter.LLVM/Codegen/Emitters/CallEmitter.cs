@@ -7,7 +7,6 @@ using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using Cvolo.Emitter.LLVM.Codegen.Values;
@@ -138,17 +137,17 @@ internal sealed class CallEmitter(
 
 		// Safe delegates are represented as { invoke thunk, context }. Invocation is uniform
 		// regardless of whether the value originated from a free function, bound method, or closure.
-		if (BindingContext.ResolvedDelegateCalls.TryGetValue(call, out var delegateType))
+		if (codegen.TryGetDelegateCallTarget(call, out var delegateType))
 			return EmitDelegateInvocation(call, delegateType);
 
-		if (BindingContext.ResolvedCalls.TryGetValue(call, out var intrinsicFunc)
+		if (codegen.TryGetCallTarget(call, out var intrinsicFunc)
 			&& !string.IsNullOrEmpty(intrinsicFunc.IntrinsicName))
 		{
 			return EmitIntrinsicCall(call, intrinsicFunc);
 		}
 
 		// Synthesized enum Name() lowers to a select chain over compile-time string constants.
-		if (BindingContext.ResolvedCalls.TryGetValue(call, out var nameFunc)
+		if (codegen.TryGetCallTarget(call, out var nameFunc)
 			&& nameFunc.Name.StartsWith("$Name$", StringComparison.Ordinal))
 		{
 			var receiverName = call.FunctionName[..call.FunctionName.IndexOf('.')];
@@ -174,7 +173,7 @@ internal sealed class CallEmitter(
 		}
 
 		// Synthesized [Flags] HasFlag lowers inline to (value & flag) == flag.
-		if (BindingContext.ResolvedCalls.TryGetValue(call, out var hasFlagFunc)
+		if (codegen.TryGetCallTarget(call, out var hasFlagFunc)
 			&& hasFlagFunc.Name.StartsWith("$HasFlag$", StringComparison.Ordinal))
 		{
 			var receiverName = call.FunctionName[..call.FunctionName.IndexOf('.')];
@@ -190,7 +189,7 @@ internal sealed class CallEmitter(
 		}
 
 		string emitName;
-		if (BindingContext.ResolvedCalls.TryGetValue(call, out var resolvedFunc))
+		if (codegen.TryGetCallTarget(call, out var resolvedFunc))
 		{
 			emitName = resolvedFunc.Name;
 		}
@@ -224,7 +223,7 @@ internal sealed class CallEmitter(
 			args.Add(nativeSRetStorage.Value);
 		}
 
-		BindingContext.ResolvedCalls.TryGetValue(call, out var resolvedExt);
+		codegen.TryGetCallTarget(call, out var resolvedExt);
 		var receiverCount = BindingContext.GetSelectedCallReceiverCount(call);
 		var isExtensionCall = receiverCount is not null ? receiverCount == 1
 			: resolvedExt is not null && resolvedExt.DeclaredParameterStart == 1;
@@ -570,7 +569,10 @@ internal sealed class CallEmitter(
 
 		var retTypeSymbol = codegen.FunctionReturnTypes.TryGetValue(emitName, out var ret)
 			? ret
-			: (resolvedFunc is { ReturnType: not null } resolvedFn ? resolvedFn.ReturnType : TypeSymbol.Int);
+			: resolvedFunc is { ReturnType: not null } resolvedFn
+				? resolvedFn.ReturnType
+				: throw new InvalidOperationException(
+					$"Call '{call.FunctionName}' reached emission without a canonical return type.");
 		var instName = (nativePlan?.HasSRet == true || retTypeSymbol.Equals(TypeSymbol.Void)) ? "" : "call_val";
 
 		// Constructor replacement enters the destructive interval only after

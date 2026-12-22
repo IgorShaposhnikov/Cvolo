@@ -5,6 +5,7 @@ using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Emitter.LLVM.Codegen.Values;
 
@@ -12,9 +13,9 @@ namespace Cvolo.Emitter.LLVM.Codegen.Values;
 /// Resolves the semantic type produced by already-bound Cvolo expressions during LLVM emission.
 /// </summary>
 /// <remarks>
-/// Semantic validation and overload resolution happen before code generation. For binary expressions
-/// this resolver reads only the canonical descriptor stored in <see cref="BindingContext.ResolvedBinaryExpressions"/>;
-/// operator applicability, conversions, and result typing are never re-derived during emission.
+/// Semantic validation, overload resolution and type selection happen before code generation.
+/// This resolver consumes canonical HIR selections and binder-owned operation facts; it never
+/// re-selects callables, re-derives operator meanings from syntax or fabricates fallback types.
 /// </remarks>
 /// <remarks>
 /// Creates an expression-type resolver over the module-level semantic state and the function
@@ -58,13 +59,7 @@ internal sealed class ExpressionTypeResolver(CodegenContext codegen, Func<Functi
 
 		return expression switch
 		{
-			IntegerLiteralExpressionSyntax intLit => intLit.LiteralType switch
-			{
-				"uint" => TypeSymbol.UInt,
-				"long" => TypeSymbol.Long,
-				"ulong" => TypeSymbol.ULong,
-				_ => intLit.Value <= (ulong)int.MaxValue ? TypeSymbol.Int : TypeSymbol.Long,
-			},
+			IntegerLiteralExpressionSyntax intLit => TypeSymbol.IntegerLiteralType(intLit.Value, intLit.LiteralType),
 			DoubleLiteralExpressionSyntax dblLit => dblLit.IsFloat ? TypeSymbol.Float : TypeSymbol.Double,
 			BooleanLiteralExpressionSyntax => TypeSymbol.Bool,
 			StringLiteralExpressionSyntax => TypeSymbol.String,
@@ -72,46 +67,94 @@ internal sealed class ExpressionTypeResolver(CodegenContext codegen, Func<Functi
 			IdentifierExpressionSyntax id => ResolveIdentifier(id),
 			MemberAccessExpressionSyntax member => ResolveMemberAccess(member),
 			IndexExpressionSyntax index => ResolveIndex(index),
-			StructInitializationExpressionSyntax init => BindingContext.ResolveType(init.StructTypeName)!,
+			StructInitializationExpressionSyntax init => BindingContext.ResolveType(init.StructTypeName)
+				?? throw Unresolved(init.Span, $"struct initialization '{init.StructTypeName}'"),
 			UnaryExpressionSyntax unary => ResolveUnary(unary),
 			AsmExpressionSyntax asm => ResolveAsm(asm),
 			NameofExpressionSyntax => TypeSymbol.String,
-			TypeofExpressionSyntax => BindingContext.ResolveType("Type") ?? TypeSymbol.String,
+			TypeofExpressionSyntax => BindingContext.ResolveType("Type")
+				?? throw new InvalidOperationException("Cannot resolve the canonical System.Type descriptor type."),
 			SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax => TypeSymbol.NUInt,
 			TernaryExpressionSyntax ternary => Resolve(ternary.ThenExpression),
-			CoalesceExpressionSyntax coalesce => BindingContext.ResolvedCoalesceExpressions.TryGetValue(coalesce, out var resolved)
-				? resolved.ResultType ?? TypeSymbol.Int
-				: TypeSymbol.Int,
-			OptionalChainExpressionSyntax optionalChain => BindingContext.ResolvedOptionalChains.TryGetValue(optionalChain, out var resolvedChain)
-				? resolvedChain.ResultType ?? TypeSymbol.Int
-				: TypeSymbol.Int,
+			IsPatternExpressionSyntax => TypeSymbol.Bool,
+			CoalesceExpressionSyntax coalesce => ResolveCoalesce(coalesce),
+			OptionalChainExpressionSyntax optionalChain => ResolveOptionalChain(optionalChain),
 			CallExpressionSyntax call => ResolveCallReturn(call),
 			BinaryExpressionSyntax binary => ResolveBinary(binary),
 			HeapAllocationExpressionSyntax heap => Resolve(heap.Expression),
 			HeapArrayAllocationExpressionSyntax heapArray =>
-				new SliceTypeSymbol(BindingContext.ResolveType(heapArray.ElementTypeName)!),
-			ArrayInitializationExpressionSyntax array =>
-				new ArrayTypeSymbol(array.Elements.Count > 0 ? Resolve(array.Elements[0]) : TypeSymbol.Int, array.Elements.Count),
-			DefaultExpressionSyntax defaultExpr =>
-				defaultExpr.TypeName is null ? TypeSymbol.Int : BindingContext.ResolveType(defaultExpr.TypeName) ?? TypeSymbol.Int,
-			_ => TypeSymbol.Int,
+				new SliceTypeSymbol(BindingContext.ResolveType(heapArray.ElementTypeName)
+					?? throw Unresolved(heapArray.Span, $"heap array element '{heapArray.ElementTypeName}'")),
+			ArrayInitializationExpressionSyntax array => ResolveArrayInitialization(array),
+			ArrayReplicationExpressionSyntax replication => ResolveArrayReplication(replication),
+			DefaultExpressionSyntax defaultExpr => defaultExpr.TypeName is null
+				? throw Unresolved(defaultExpr.Span, "untyped default expression")
+				: BindingContext.ResolveType(defaultExpr.TypeName)
+					?? throw Unresolved(defaultExpr.Span, $"default type '{defaultExpr.TypeName}'"),
+			_ => throw Unresolved(expression.Span, expression.GetType().Name),
 		};
 	}
 
+	private TypeSymbol ResolveArrayReplication(ArrayReplicationExpressionSyntax replication)
+	{
+		if (replication.Count is not IntegerLiteralExpressionSyntax countLiteral)
+		{
+			throw Unresolved(replication.Span, "array replication count");
+		}
+
+		var elementType = Resolve(replication.Value);
+		return new ArrayTypeSymbol(elementType, checked((int)countLiteral.Value));
+	}
+
+	private static InvalidOperationException Unresolved(TextSpan span, string construct)
+	{
+		return new InvalidOperationException(
+			$"Expression '{construct}' at offset {span.Start} reached LLVM emission without a canonical bound type.");
+	}
+
+	private TypeSymbol ResolveCoalesce(CoalesceExpressionSyntax coalesce)
+	{
+		if (BindingContext.ResolvedCoalesceExpressions.TryGetValue(coalesce, out var resolved)
+			&& resolved.ResultType is { } resultType)
+		{
+			return resultType;
+		}
+
+		throw Unresolved(coalesce.Span, "coalesce");
+	}
+
+	private TypeSymbol ResolveOptionalChain(OptionalChainExpressionSyntax optionalChain)
+	{
+		if (BindingContext.ResolvedOptionalChains.TryGetValue(optionalChain, out var resolved)
+			&& resolved.ResultType is { } resultType)
+		{
+			return resultType;
+		}
+
+		throw Unresolved(optionalChain.Span, "optional chain");
+	}
+
+	private TypeSymbol ResolveArrayInitialization(ArrayInitializationExpressionSyntax array)
+	{
+		if (array.Elements.Count == 0)
+		{
+			throw Unresolved(array.Span, "empty array initializer");
+		}
+
+		return new ArrayTypeSymbol(Resolve(array.Elements[0]), array.Elements.Count);
+	}
+
 	/// <summary>
-	/// Returns the semantic result type of an inline-assembly expression.
+	/// Returns the canonical result type of an inline-assembly expression.
 	/// </summary>
-	/// <remarks>
-	/// An explicit result type wins. Otherwise the first output operand determines the result type;
-	/// an asm expression without either form produces <c>void</c>.
-	/// </remarks>
 	public TypeSymbol ResolveAsm(AsmExpressionSyntax asm)
 	{
-		if (asm.ResultType is not null && BindingContext.ResolveType(asm.ResultType) is { } resultType)
-			return resultType;
+		if (BindingContext.ResolvedInlineAsm.TryGetValue(asm, out var inlineAsm))
+		{
+			return inlineAsm.Result;
+		}
 
-		var output = asm.Operands.FirstOrDefault(operand => operand.IsOutput);
-		return output is not null ? Resolve(output.Expression) : TypeSymbol.Void;
+		throw Unresolved(asm.Span, "inline assembly");
 	}
 
 	/// <summary>
@@ -143,7 +186,7 @@ internal sealed class ExpressionTypeResolver(CodegenContext codegen, Func<Functi
 			return false;
 		}
 
-		return BindingContext.ResolvedCalls.TryGetValue(call, out var resolved)
+		return codegen.TryGetCallTarget(call, out var resolved)
 			&& resolved.Parameters.Count > 0
 			&& resolved.Parameters[0].Name == "this";
 	}
@@ -197,128 +240,211 @@ internal sealed class ExpressionTypeResolver(CodegenContext codegen, Func<Functi
 			return field.Type;
 		}
 
-		return TypeSymbol.Int;
+		if (BindingContext.ResolvedReceiverFields.TryGetValue(identifier, out var receiverField)
+			&& BindingContext.ResolveTypeIdentity(receiverField.Type) is { } receiverFieldType)
+		{
+			return receiverFieldType;
+		}
+
+		throw Unresolved(identifier.Span, $"identifier '{identifier.Name}'");
 	}
 
 	/// <summary>
-	/// Resolves unary-expression result types, including raw-pointer dereference/address-of and the
-	/// safe-zone integer-to-enum cast representation.
+	/// Resolves unary-expression result types from the canonical operation selected during validation.
 	/// </summary>
 	private TypeSymbol ResolveUnary(UnaryExpressionSyntax unary)
 	{
-		// A declared operator overload (spec §14) answers before the builtin meanings of '*', '&',
-		// the explicit cast, and the operand's own type.
-		if (BindingContext.FindOperatorOverload(unary.Operator, Resolve(unary.Operand)) is { } overloaded)
-			return overloaded.ReturnType;
-
-		if (unary.Operator == "*")
+		if (BindingContext.ResolvedUserUnaryExpressions.TryGetValue(unary, out var user))
 		{
-			var operandType = Resolve(unary.Operand);
-			return operandType is RawPointerTypeSymbol rawPointer ? rawPointer.ElementType : TypeSymbol.Int;
+			return user.Target.ReturnType;
 		}
 
-		if (unary.Operator == "&")
-			return new RawPointerTypeSymbol(Resolve(unary.Operand));
-
-		if (unary.Operator.StartsWith("(") && unary.Operator.EndsWith(')'))
+		if (BindingContext.ResolvedEnumUnaryExpressions.TryGetValue(unary, out var enumeration))
 		{
-			var typeName = unary.Operator[1..^1];
-			var result = BindingContext.ResolveType(typeName)!;
-			if (result is EnumTypeSymbol castEnum && Function.UnsafeDepth == 0)
-			{
-				var operandType = Resolve(unary.Operand);
-				if (operandType is not EnumTypeSymbol && TypeSymbol.IsIntegerType(operandType))
-					return BindingContext.ResolveType($"Option<{castEnum.Name}>") ?? result;
-			}
-
-			return result;
+			return enumeration.Result;
 		}
 
-		return Resolve(unary.Operand);
+		if (BindingContext.ResolvedRawUnaryExpressions.TryGetValue(unary, out var raw))
+		{
+			return raw.Result;
+		}
+
+		if (BindingContext.ResolvedScalarUnaryExpressions.TryGetValue(unary, out var selected)
+			&& BindingContext.ResolveTypeIdentity(selected.ResultType) is { } scalarResult)
+		{
+			return scalarResult;
+		}
+
+		throw Unresolved(unary.Span, $"unary '{unary.Operator}'");
 	}
 
 	/// <summary>
-	/// Resolves a call result from binder-owned call/delegate resolution and preserves the legacy
-	/// mangled-name registry fallback for unresolved synthetic paths.
+	/// Resolves a call result from the published HIR selection or emitter-local synthesized target.
 	/// </summary>
 	private TypeSymbol ResolveCallReturn(CallExpressionSyntax call)
 	{
-		if (BindingContext.ResolvedDelegateCalls.TryGetValue(call, out var delegateCallType))
+		if (BindingContext.GetHirCall(call)?.Selection is { } selection
+			&& selection.IsValid()
+			&& BindingContext.ResolveTypeIdentity(selection.Signature.ReturnType) is { } hirResult)
+		{
+			return hirResult;
+		}
+
+		if (codegen.TryGetDelegateCallTarget(call, out var delegateCallType))
+		{
 			return delegateCallType.ReturnType;
+		}
 
-		if (BindingContext.ResolvedCalls.TryGetValue(call, out var resolvedFunction))
+		if (codegen.TryGetCallTarget(call, out var resolvedFunction))
+		{
 			return resolvedFunction.ReturnType;
+		}
 
-		var mangledName = ResolveFunctionName(call.FunctionName, codegen.CurrentUnit!);
-		if (call.TypeArguments.Count > 0)
-			mangledName = $"{mangledName}<{string.Join(", ", call.TypeArguments)}>";
-
-		return codegen.FunctionReturnTypes.TryGetValue(mangledName, out var type)
-			? type
-			: TypeSymbol.Int;
+		throw Unresolved(call.Span, $"call '{call.FunctionName}'");
 	}
 
 	/// <summary>Returns the result type owned by the canonical binary-expression binding.</summary>
 	private TypeSymbol ResolveBinary(BinaryExpressionSyntax binary)
 	{
-		if (BindingContext.ResolvedBinaryExpressions.TryGetValue(binary, out var resolved)
-			&& resolved.ResultType is { } resultType)
+		if (BindingContext.TryGetEmitterBinaryExpression(binary, out var resolved)
+			&& resolved?.ResultType is { } resultType)
 		{
 			return resultType;
 		}
 
-		throw new InvalidOperationException(
-			$"Binary expression '{binary.Operator}' reached code generation without a successful canonical semantic binding.");
+		throw Unresolved(binary.Span, $"binary '{binary.Operator}'");
 	}
 
 	/// <summary>
-	/// Resolves member-access result types for enum metaprogramming, slices, structs, and unions.
+	/// Resolves member-access result types from binder-owned field, slice and enum facts.
 	/// </summary>
 	private TypeSymbol ResolveMemberAccess(MemberAccessExpressionSyntax member)
 	{
+		if (BindingContext.ResolvedTargetTypedOptionNone.TryGetValue(member, out var optionNoneType)
+			&& optionNoneType is not null)
+		{
+			return optionNoneType;
+		}
+
+		if (BindingContext.ResolvedSliceLengths.TryGetValue(member, out var sliceLength)
+			&& BindingContext.ResolveTypeIdentity(sliceLength) is { } lengthType)
+		{
+			return lengthType;
+		}
+
+		if (TryGetMemberPlaceType(member, out var placeType))
+		{
+			return placeType;
+		}
+
 		if (TryResolveEnumTypeReceiver(member) is { } enumType)
 		{
 			if (enumType.FindVariant(member.MemberName) is not null)
+			{
 				return enumType;
+			}
+
 			if (member.MemberName == "Values")
+			{
 				return new SliceTypeSymbol(enumType);
+			}
+
 			if (member.MemberName is "Min" or "Max" or "Count")
+			{
 				return TypeSymbol.Int;
-			return enumType;
+			}
+
+			throw Unresolved(member.Span, $"enum member '{enumType.Name}.{member.MemberName}'");
 		}
 
 		var parentType = Resolve(member.Expression);
 		if (parentType is PointerTypeSymbol pointer)
+		{
 			parentType = pointer.ReferencedType;
+		}
 
 		if (parentType is SliceTypeSymbol && member.MemberName == "Length")
+		{
 			return TypeSymbol.Int;
+		}
 
 		if (parentType is StructTypeSymbol structType && structType.FindField(member.MemberName) is { } structField)
+		{
 			return structField.Type;
+		}
 
 		if (parentType is UnionTypeSymbol unionType && unionType.FindField(member.MemberName) is { } unionField)
+		{
 			return unionField.Type;
+		}
 
-		return TypeSymbol.Int;
+		throw Unresolved(member.Span, $"member '{member.MemberName}'");
+	}
+
+	private bool TryGetMemberPlaceType(MemberAccessExpressionSyntax member, out TypeSymbol type)
+	{
+		if (BindingContext.ResolvedFieldPlaces.TryGetValue(member, out var field)
+			&& BindingContext.ResolveTypeIdentity(field.Type) is { } fieldType)
+		{
+			type = fieldType;
+			return true;
+		}
+
+		if (BindingContext.ResolvedUnionPlaces.TryGetValue(member, out var union)
+			&& BindingContext.ResolveTypeIdentity(union.Type) is { } unionType)
+		{
+			type = unionType;
+			return true;
+		}
+
+		if (BindingContext.ResolvedRawUnionPlaces.TryGetValue(member, out var rawUnion)
+			&& BindingContext.ResolveTypeIdentity(rawUnion.Type) is { } rawUnionType)
+		{
+			type = rawUnionType;
+			return true;
+		}
+
+		if (BindingContext.ResolvedEnumVariants.TryGetValue(member, out var variant)
+			&& BindingContext.ResolveTypeIdentity(variant.Type.Identity) is { } enumType)
+		{
+			type = enumType;
+			return true;
+		}
+
+		type = null!;
+		return false;
 	}
 
 	/// <summary>
 	/// Resolves the element type produced by indexing an array, slice, or raw pointer.
 	/// </summary>
-	/// <remarks>
-	/// <c>T*[i]</c> yields <c>T</c>, matching validation. The <c>int</c> fallback stays reserved
-	/// for bases that are not indexable at all; a resolved raw pointer must never degrade to it.
-	/// </remarks>
 	private TypeSymbol ResolveIndex(IndexExpressionSyntax index)
 	{
+		if (BindingContext.ResolvedArrayPlaces.TryGetValue(index, out var arrayPlace)
+			&& BindingContext.ResolveTypeIdentity(arrayPlace.Element) is { } arrayElement)
+		{
+			return arrayElement;
+		}
+
+		if (BindingContext.ResolvedSlicePlaces.TryGetValue(index, out var slicePlace)
+			&& BindingContext.ResolveTypeIdentity(slicePlace.Element) is { } sliceElement)
+		{
+			return sliceElement;
+		}
+
+		if (BindingContext.ResolvedRawPointerPlaces.TryGetValue(index, out var pointerPlace)
+			&& BindingContext.ResolveTypeIdentity(pointerPlace.Element) is { } pointerElement)
+		{
+			return pointerElement;
+		}
+
 		var parentType = Resolve(index.Left);
 		return parentType switch
 		{
 			ArrayTypeSymbol arrayType => arrayType.ElementType,
 			SliceTypeSymbol sliceType => sliceType.ElementType,
 			RawPointerTypeSymbol rawPointerType => rawPointerType.ElementType,
-			_ => TypeSymbol.Int,
+			_ => throw Unresolved(index.Span, "index"),
 		};
 	}
 
@@ -347,31 +473,4 @@ internal sealed class ExpressionTypeResolver(CodegenContext codegen, Func<Functi
 
 		return null;
 	}
-
-	/// <summary>
-	/// Resolves a source function name against the active namespace and expanded using directives.
-	/// </summary>
-	private string ResolveFunctionName(string name, CompilationUnitSyntax activeUnit)
-	{
-		if (name is "main" or "Main")
-			return "main";
-
-		if (codegen.Globals.ContainsKey(name) || BindingContext.GenericFunctionTemplates.ContainsKey(name))
-			return name;
-
-		var currentNamespace = activeUnit.NamespaceDeclaration?.Name;
-		var localMangled = string.IsNullOrEmpty(currentNamespace) ? name : $"{currentNamespace}.{name}";
-		if (codegen.Globals.ContainsKey(localMangled) || BindingContext.GenericFunctionTemplates.ContainsKey(localMangled))
-			return localMangled;
-
-		foreach (var importedNamespace in BindingContext.GetActiveUsings(activeUnit))
-		{
-			var candidate = $"{importedNamespace}.{name}";
-			if (codegen.Globals.ContainsKey(candidate) || BindingContext.GenericFunctionTemplates.ContainsKey(candidate))
-				return candidate;
-		}
-
-		return name;
-	}
-
 }

@@ -76,11 +76,18 @@ internal static class SignatureHelpService
 
 		var recovered = ObservedBinderLock.Run(snapshot.Observer, context.ResolutionGate, "binder_context.lock_wait", () =>
 		{
-			if (context.ResolvedCalls.TryGetValue(call, out var function))
-				return Build(function, context, call, source, position);
+			var selection = context.GetHirCall(call)?.Selection;
+			if (selection is { IsDelegate: false } && selection.IsValid()
+				&& context.FindSelectedFunction(selection.Signature.Callable) is { } function)
+			{
+				return Build(function, context, selection, call, source, position);
+			}
 
-			if (context.ResolvedDelegateCalls.TryGetValue(call, out var delegateType))
-				return Build(delegateType, call, source, position);
+			if (selection is { IsDelegate: true } && selection.IsValid()
+				&& context.ResolveTypeIdentity(selection.Signature.Callable) is DelegateTypeSymbol delegateType)
+			{
+				return Build(delegateType, selection, call, source, position);
+			}
 
 			return RecoverBySyntax(context, unit, call, source, position);
 		});
@@ -147,9 +154,10 @@ internal static class SignatureHelpService
 	}
 
 	/// <summary>
-	/// Recovers signature help for incomplete/nested call sites that the binder did not retain in
-	/// <see cref="BindingContext.ResolvedCalls"/>. The compiler's overload table remains the source
-	/// of callable identity; the language-server layer never reconstructs overloads from text.
+	/// Pure syntax recovery for incomplete or malformed call sites that have no published HIR
+	/// selection. The compiler's overload table remains the source of callable candidate identity;
+	/// the language-server layer never reconstructs overloads from text and never invents an
+	/// executable body or a resolved call selection.
 	/// </summary>
 	private static SignatureHelpInfo? RecoverBySyntax(BindingContext context, CompilationUnitSyntax unit, CallExpressionSyntax call, string source, int position)
 	{
@@ -203,11 +211,11 @@ internal static class SignatureHelpService
 		return new SignatureHelpInfo(signatures, resolvedIndex);
 	}
 
-	private static SignatureHelpInfo Build(FunctionSymbol function, BindingContext context, CallExpressionSyntax call, string source, int position)
+	private static SignatureHelpInfo Build(FunctionSymbol function, BindingContext context, HirCallSelection selection, CallExpressionSyntax call, string source, int position)
 	{
 		var (group, resolvedIndex) = ResolveOverloadGroup(context, function);
-		var selection = context.GetHirCall(call)?.Selection ?? context.GetCallSelection(call);
-		var signature = selection is { IsDelegate: false } && selection.IsValid()
+		var signature = selection.IsValid()
+			&& !selection.IsDelegate
 			&& selection.Signature.Callable.Equals(context.GetSelectedCallableIdentity(function))
 			&& selection.Signature.Parameters.Length == function.TotalDeclaredParameterCount
 			? selection.Signature
@@ -230,16 +238,29 @@ internal static class SignatureHelpService
 		return new SignatureHelpInfo(signatures, resolvedIndex);
 	}
 
-	private static SignatureHelpInfo Build(DelegateTypeSymbol delegateType, CallExpressionSyntax call, string source, int position)
+	private static SignatureHelpInfo Build(DelegateTypeSymbol delegateType, HirCallSelection selection, CallExpressionSyntax call, string source, int position)
 	{
+		var signature = selection.IsValid() && selection.IsDelegate ? selection.Signature : null;
 		var parameters = delegateType.Parameters
-			.Select(parameter => $"{parameter.Type.Name} {parameter.Name}")
+			.Select((parameter, index) =>
+			{
+				var parameterType = signature is not null
+					&& index < signature.Parameters.Length
+					&& TryDisplayIdentityForTooling(delegateType, signature.Parameters[index].Type, out var selectedType)
+					? selectedType
+					: parameter.Type.Name;
+				return $"{parameterType} {parameter.Name}";
+			})
 			.ToArray();
 		var nativePrefix = delegateType.IsNative
 			? $"unsafe \"{delegateType.CallingConvention ?? "C"}\" "
 			: string.Empty;
 
-		var builder = new StringBuilder(nativePrefix).Append("delegate ").Append(delegateType.ReturnType.Name)
+		var returnType = signature is not null
+			&& TryDisplayIdentityForTooling(delegateType, signature.ReturnType, out var selectedReturn)
+			? selectedReturn
+			: delegateType.ReturnType.Name;
+		var builder = new StringBuilder(nativePrefix).Append("delegate ").Append(returnType)
 			.Append(' ').Append(Leaf(delegateType.Name)).Append('(');
 		var infos = new SignatureParameterInfo[parameters.Length];
 		for (var index = 0; index < parameters.Length; index++)
@@ -259,6 +280,30 @@ internal static class SignatureHelpService
 		return new SignatureHelpInfo(
 			[new SignatureCandidateInfo(builder.ToString(), null, infos, activeParameter)],
 			0);
+	}
+
+	private static bool TryDisplayIdentityForTooling(DelegateTypeSymbol delegateType, TypeIdentity identity, out string display)
+	{
+		display = string.Empty;
+		if (identity.IsDependent)
+		{
+			return false;
+		}
+
+		if (delegateType.ReturnType.Identity.Equals(identity))
+		{
+			display = delegateType.ReturnType.Name;
+			return true;
+		}
+
+		var parameter = delegateType.Parameters.FirstOrDefault(item => item.Type.Identity.Equals(identity));
+		if (parameter?.Type is { } parameterType)
+		{
+			display = parameterType.Name;
+			return true;
+		}
+
+		return false;
 	}
 
 	private static FunctionDeclarationSyntax? FindVisibleGenericTemplate(BindingContext context, string functionName)

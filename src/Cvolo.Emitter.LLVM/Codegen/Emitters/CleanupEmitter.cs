@@ -3,10 +3,10 @@ using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
-using LLVMSharp.Interop;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
+using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 
@@ -292,7 +292,7 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 			return Builder.BuildLoad2(first.TypeOf, slot, "array_owner_selected");
 		}
 
-		if (expression is CallExpressionSyntax call && BindingContext.ResolvedCalls.TryGetValue(call, out var target)
+		if (expression is CallExpressionSyntax call && codegen.TryGetCallTarget(call, out var target)
 			&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && target.ReturnType.Equals(type))
 		{
 			var result = emit(expression);

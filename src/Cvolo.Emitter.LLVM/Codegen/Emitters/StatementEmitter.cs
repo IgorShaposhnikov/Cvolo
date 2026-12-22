@@ -630,7 +630,9 @@ internal sealed class StatementEmitter(
 		if (expression is not null)
 		{
 			// 1. Handle Null Returns on Options (Lowers null to Option.None)
-			var expectedType = codegen.FunctionReturnTypes.TryGetValue(Builder.InsertBlock.Parent.Name, out var et) ? et : TypeSymbol.Int;
+			var expectedType = codegen.FunctionReturnTypes.TryGetValue(Builder.InsertBlock.Parent.Name, out var et)
+				? et
+				: throw new InvalidOperationException($"Return emission lost the selected LLVM return type for '{Builder.InsertBlock.Parent.Name}'.");
 
 			if (Function.NativeAbiPlan is null && expectedType is ArrayTypeSymbol ownerArray && BindingContext.AbiPlans.GetOwnershipArrayState(ownerArray) is not null)
 			{
@@ -843,7 +845,7 @@ internal sealed class StatementEmitter(
 			return;
 		}
 
-		if (discarded is CallExpressionSyntax call && BindingContext.ResolvedCalls.TryGetValue(call, out var target)
+		if (discarded is CallExpressionSyntax call && codegen.TryGetCallTarget(call, out var target)
 			&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && cleanup.TypeRequiresDestruction(target.ReturnType))
 		{
 			var value = emitExpression(call);
@@ -893,7 +895,7 @@ internal sealed class StatementEmitter(
 		{
 			returnedArray = BindingContext.GetResolvedConditionalArrayResult(result);
 			if (returnedArray is null && result is CallExpressionSyntax returnedCall
-				&& BindingContext.ResolvedCalls.TryGetValue(returnedCall, out var returnedFunction)
+				&& codegen.TryGetCallTarget(returnedCall, out var returnedFunction)
 				&& !returnedFunction.IsExtern && !returnedFunction.IsExported && !returnedFunction.IsNativeAbi)
 				returnedArray = returnedFunction.ReturnType as ArrayTypeSymbol;
 		}
@@ -1357,7 +1359,15 @@ internal sealed class StatementEmitter(
 		}
 
 		var itemTypeName = fe.ItemTypeName;
-		var itemType = itemTypeName is not null ? BindingContext.ResolveType(itemTypeName) ?? TypeSymbol.Int : TypeSymbol.Int;
+		var itemType = itemTypeName is not null
+			? BindingContext.ResolveType(itemTypeName)
+				?? throw new InvalidOperationException($"Foreach emission requires unresolved item type '{itemTypeName}'.")
+			: underlyingCollectionType switch
+			{
+				ArrayTypeSymbol collectionArray => collectionArray.ElementType,
+				SliceTypeSymbol collectionSlice => collectionSlice.ElementType,
+				_ => throw new InvalidOperationException($"Foreach emission requires an item type for collection '{underlyingCollectionType.Name}'."),
+			};
 
 		var currentFunc = Builder.InsertBlock.Parent;
 		var prefix = !string.IsNullOrEmpty(fe.Label) ? fe.Label + "." : "";

@@ -136,32 +136,43 @@ internal static class InlayHintService
 	/// <summary>
 	/// §29-32: the resolved callable's parameter name in front of each argument. A receiver is never
 	/// hinted (the synthetic parameter-0 "this" is an ABI parameter, not a source argument), and an
-	/// argument that already spells the parameter name is left alone.
+	/// argument that already spells the parameter name is left alone. Only a published HIR selection
+	/// supplies parameter identities; unavailable or recovery calls contribute no hint.
 	/// </summary>
 	private static void AddParameterHints(List<ToolingInlayHint> hints, BindingContext context, CallExpressionSyntax call)
 	{
-		if (!context.ResolvedCalls.TryGetValue(call, out var target) || target.Parameters.Count == 0)
-			return;
-
-		var selection = context.GetHirCall(call)?.Selection ?? context.GetCallSelection(call);
-		if (selection is not null && (!selection.IsValid() || selection.IsDelegate
-			|| !selection.Signature.Callable.Equals(context.GetSelectedCallableIdentity(target))))
-			return;
-
-		var writtenCount = selection?.WrittenArgumentCount ?? call.WrittenArgumentCount;
-		for (var i = 0; i < writtenCount && i < call.Arguments.Count; i++)
+		var selection = context.GetHirCall(call)?.Selection;
+		if (selection is null || !selection.IsValid() || selection.IsDelegate)
 		{
-			int? ordinal = selection is null ? target.DeclaredParameterStart + i : selection.Arguments[i].ParameterOrdinal;
+			return;
+		}
+
+		var target = context.FindSelectedFunction(selection.Signature.Callable);
+		if (target is null || target.Parameters.Count == 0)
+		{
+			return;
+		}
+
+		var writtenCount = Math.Min(selection.WrittenArgumentCount, call.Arguments.Count);
+		for (var i = 0; i < writtenCount && i < selection.Arguments.Length; i++)
+		{
+			int? ordinal = selection.Arguments[i].ParameterOrdinal;
 			if (ordinal is not { } index || index < target.DeclaredParameterStart || index >= target.Parameters.Count)
+			{
 				continue;
+			}
 
 			var name = target.Parameters[index].Name;
 			if (string.IsNullOrEmpty(name) || name == "this")
+			{
 				continue;
+			}
 
 			var argument = call.Arguments[i];
 			if (argument is IdentifierExpressionSyntax identifier && identifier.Name == name)
+			{
 				continue;
+			}
 
 			hints.Add(new ToolingInlayHint(
 				argument.Span.Start,

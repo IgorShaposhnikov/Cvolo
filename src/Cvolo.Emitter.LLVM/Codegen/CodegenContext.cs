@@ -1,11 +1,14 @@
+using System.Diagnostics.CodeAnalysis;
 using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using LLVMSharp.Interop;
@@ -290,4 +293,74 @@ internal sealed class CodegenContext
 	/// Shared aggregate layout helpers used by emitters for field indices and the current byte-size rules.
 	/// </summary>
 	public AggregateLayout AggregateLayout { get; }
+
+	private readonly Dictionary<CallExpressionSyntax, FunctionSymbol> _synthesizedCalls = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<CallExpressionSyntax, DelegateTypeSymbol> _synthesizedDelegateCalls = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Registers an emitter-synthesized direct call target without mutating the semantic binding context.
+	/// </summary>
+	public void RegisterSynthesizedCall(CallExpressionSyntax call, FunctionSymbol target)
+	{
+		_synthesizedCalls[call] = target;
+		_synthesizedDelegateCalls.Remove(call);
+	}
+
+	/// <summary>
+	/// Registers an emitter-synthesized delegate invocation target without mutating the semantic binding context.
+	/// </summary>
+	public void RegisterSynthesizedDelegateCall(CallExpressionSyntax call, DelegateTypeSymbol target)
+	{
+		_synthesizedDelegateCalls[call] = target;
+		_synthesizedCalls.Remove(call);
+	}
+
+	/// <summary>
+	/// Removes any synthesized invocation target registered for a temporary call node.
+	/// </summary>
+	public void UnregisterSynthesizedCall(CallExpressionSyntax call)
+	{
+		_synthesizedCalls.Remove(call);
+		_synthesizedDelegateCalls.Remove(call);
+	}
+
+	/// <summary>
+	/// Resolves a direct call target from the emitter overlay or the canonical published binding facts.
+	/// </summary>
+	public bool TryGetCallTarget(CallExpressionSyntax call, [NotNullWhen(true)] out FunctionSymbol? target)
+	{
+		if (_synthesizedCalls.TryGetValue(call, out var synthesized))
+		{
+			target = synthesized;
+			return true;
+		}
+
+		if (BindingContext is not null && BindingContext.TryGetEmitterCallTarget(call, out target))
+		{
+			return true;
+		}
+
+		target = null;
+		return false;
+	}
+
+	/// <summary>
+	/// Resolves a delegate invocation target from the emitter overlay or the canonical published binding facts.
+	/// </summary>
+	public bool TryGetDelegateCallTarget(CallExpressionSyntax call, [NotNullWhen(true)] out DelegateTypeSymbol? target)
+	{
+		if (_synthesizedDelegateCalls.TryGetValue(call, out var synthesized))
+		{
+			target = synthesized;
+			return true;
+		}
+
+		if (BindingContext is not null && BindingContext.TryGetEmitterDelegateCallTarget(call, out target))
+		{
+			return true;
+		}
+
+		target = null;
+		return false;
+	}
 }
