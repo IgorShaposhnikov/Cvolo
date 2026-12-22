@@ -175,13 +175,13 @@ internal sealed record BodyGraphInput(
 	string Abi);
 
 /// <summary>
-/// Canonical complete body/graph query boundary around the existing ordinary
-/// Binder producer. The boundary never re-validates a body: it records the
-/// outputs and exact graph/effect/ABI dependencies of the authoritative
-/// producer, and publishes a complete reusable result only when the ordinary
-/// producer supplied a concrete accepted body. Rejected, dependent or
-/// unsupported bodies publish non-success statuses and always fall back to the
-/// ordinary producer.
+/// Immutable query and receipt adapter for the INC 11.5/11.6 authoritative
+/// body pipeline (bound HIR, typed MIR, cleanup elaboration, verification and
+/// the verified-module gate). The boundary never runs a second lowering
+/// producer and never treats legacy syntax emission or a provisional graph as
+/// verified. It publishes Success only when the authoritative producer supplied
+/// the exact checked proof and graph revision for the requested stage; every
+/// unavailable, stale or unverified result remains non-success.
 /// </summary>
 internal static partial class BodyGraphBoundary
 {
@@ -270,7 +270,7 @@ internal static partial class BodyGraphBoundary
 				proofLookup: null,
 				verifiedGraphs: null);
 			var reads = ComposePreparedReads(snapshot, BodyGraphStage.Bind, key, seeds);
-			RecordPublishedResult(context, BodyGraphStage.Bind, key, result);
+			RecordPublishedResult(context, BodyGraphStage.Bind, key, declaration, input, result);
 			snapshot.GetPreparedResult(Bind, key, result, ToQueryStatus(result.Status), reads);
 		}
 	}
@@ -363,7 +363,7 @@ internal static partial class BodyGraphBoundary
 			proofLookup,
 			verifiedGraphs);
 		var reads = ComposePreparedReads(snapshot, stage, key, seeds: null);
-		RecordPublishedResult(context, stage, key, result);
+		RecordPublishedResult(context, stage, key, declaration, input, result);
 		snapshot.GetPreparedResult(Definition(stage), key, result, ToQueryStatus(result.Status), reads);
 	}
 
@@ -417,7 +417,35 @@ internal static partial class BodyGraphBoundary
 			_ = query.Require(parent, key);
 		}
 
+		if (!MatchesStageInput(stage, key, result, input, revisions))
+		{
+			query.SetStatus(QueryResultStatus.Unsupported);
+			return CreateUnsupportedResult(stage, key, revisions, "stale-stage-revision");
+		}
+
 		return result;
+	}
+
+	private static bool MatchesStageInput(
+		BodyGraphStage stage,
+		BodyGraphKey key,
+		BodyGraphResult result,
+		BodyGraphInput input,
+		BodyGraphEnvironmentRevisions revisions)
+	{
+		return result.Key == key
+			&& result.Stage == stage
+			&& result.Revision.Stage == stage.ToString()
+			&& result.Revision.Body == input.BodyDigest
+			&& result.Revision.Target == input.Target
+			&& result.Revision.Policy == input.Policy
+			&& result.Revision.Package == input.Package
+			&& result.Revision.Abi == input.Abi
+			&& input.Target == revisions.Target
+			&& input.Policy == revisions.Policy
+			&& input.Package == revisions.Package
+			&& input.Abi == revisions.Abi
+			&& !string.IsNullOrEmpty(result.Revision.Graph);
 	}
 
 	private static QueryInput<BodyGraphInput?> Input(BodyGraphStage stage, BodyGraphKey key)
@@ -853,15 +881,15 @@ internal static partial class BodyGraphBoundary
 			return BodyGraphStatus.Unsupported;
 		}
 
-		if (stage == BodyGraphStage.Lower)
-		{
-			return BodyGraphStatus.Success;
-		}
-
 		var proofValid = proof is not null && proof.MatchesGraph();
 		if (!proofValid)
 		{
 			return BodyGraphStatus.Unsupported;
+		}
+
+		if (stage == BodyGraphStage.Lower)
+		{
+			return BodyGraphStatus.Success;
 		}
 
 		if (stage == BodyGraphStage.Analyze)

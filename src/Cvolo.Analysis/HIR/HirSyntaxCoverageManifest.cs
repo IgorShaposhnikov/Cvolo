@@ -42,6 +42,11 @@ internal sealed record HirSyntaxKindCoverage(
 /// </summary>
 internal static class HirSyntaxCoverageManifest
 {
+	/// <summary>
+	/// INC 11.6 owns typed MIR lowering, structural/semantic verification and
+	/// cleanup elaboration. It does not retire legacy syntax lowering or source
+	/// emission consumers, which remain gated until the INC 11.8 cutover.
+	/// </summary>
 	private static readonly ImmutableArray<HirSyntaxKindCoverage> Rows = Build();
 	private static readonly ImmutableDictionary<SyntaxKind, HirSyntaxKindCoverage> ByKind =
 		Rows.ToImmutableDictionary(row => row.Kind);
@@ -532,10 +537,12 @@ internal sealed record HirResolvedMapLedgerEntry(
 /// <summary>
 /// Explicit classification of every mutable resolved map currently exposed by
 /// the binding context. This is a retirement ledger, not a parallel authority.
+/// Its owner/stage records the INC 11.8 verified-module emitter and tooling
+/// cutover; INC 11.6 owns the MIR semantic authority, not syntax retirement.
 /// </summary>
 internal static class HirResolvedMapLedger
 {
-	private const string Gate = "INC 11.6-11.8 final MIR/emitter/tooling cutover";
+	private const string Gate = "INC 11.8 verified-module emitter and tooling cutover";
 
 	internal static readonly ImmutableArray<HirResolvedMapLedgerEntry> Entries =
 	[

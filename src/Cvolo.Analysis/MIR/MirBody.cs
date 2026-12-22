@@ -1,14 +1,13 @@
-using Cvolo.Analysis.Formatting;
-using Cvolo.Analysis.ABI;
-using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Expressions;
 using System.Collections.Immutable;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Analysis.MIR;
 
@@ -677,9 +676,12 @@ internal sealed record MirLocalCleanup(HirLocalId Local, bool ReleasesBacking)
 internal sealed record MirBlock(MirBlockId Id, HirRegionId Scope, ImmutableArray<MirInstruction> Instructions, MirTerminator Terminator);
 
 /// <summary>
-/// Frozen symbolic CFG, not an executable verification capability.
-/// Ownership, definite assignment, effects and cleanup still require the
-/// analyses and final verification specified by INC 11.7 and 11.8.
+/// INC 11.6 semantic authority for one normalized executable body: the typed
+/// CFG, explicit effects and cleanup obligations admitted only after structural
+/// and semantic verification. Emitters may realize this graph only through a
+/// VerifiedModule gate; legacy syntax emission never authorizes a MIR proof.
+/// Final ownership/effect proof receipts belong to INC 11.7 and the complete
+/// emitter/tooling cutover belongs to INC 11.8.
 /// </summary>
 internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision SourceRevision, HirSignature Signature,
 	int NativeIntegerBits, ImmutableArray<HirLocal> Locals, HirRegionId RootScope, ImmutableArray<MirScope> Scopes,
