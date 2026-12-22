@@ -2,8 +2,6 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
-using Cvolo.Analysis.Symbols;
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 
 namespace Cvolo.Analysis;
@@ -94,6 +92,11 @@ internal sealed record PreparedMirProof(TargetContext Target, HirBody Source, Mi
 	internal bool MatchesGraph()
 	{
 		return ReferenceEquals(Source.Revision, Graph.SourceRevision) && ReferenceEquals(Source.Signature, Graph.Signature)
+			&& Graph.BodyInstanceId is { } instance && instance.Source.Equals(Source.BodyInstanceId)
+			&& ReferenceEquals(instance.Revision, Graph.Revision)
+			&& Source.EnvironmentId is not null && Graph.EnvironmentId is { } environment
+			&& environment.Source.Equals(Source.EnvironmentId)
+			&& Graph.GraphState == MirGraphState.Verified
 			&& Graph.NativeIntegerBits == Target.PointerBytes * 8
 			&& (Effects is null || Effects.AppliesTo(Source))
 			&& MirBackingReceipts.Matches(Graph, Dispositions);

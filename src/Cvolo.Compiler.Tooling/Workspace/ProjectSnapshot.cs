@@ -407,6 +407,20 @@ public sealed class ProjectSnapshot : IDisposable
 		return HirDumpService.GetHirDump(this, document);
 	}
 
+	/// <summary>
+	/// Returns deterministic developer MIR inspection dumps for the source
+	/// declarations in <paramref name="document"/>. Verified and elaborated
+	/// graphs remain distinct from explicit unavailable lowering results.
+	/// This managed inspection surface does not reference or require LLVM.
+	/// </summary>
+	public IReadOnlyList<ToolingMirDump> GetMirDump(DocumentId document)
+	{
+		if (!_documents.ContainsKey(document))
+			throw new KeyNotFoundException($"Document {document} not found in this snapshot.");
+
+		return MirDumpService.GetMirDump(this, document);
+	}
+
 	public IReadOnlyList<ToolingCodeLensInfo> GetCodeLenses(DocumentId document, ToolingCodeLensOptions? options = null)
 	{
 		if (!_documents.ContainsKey(document))

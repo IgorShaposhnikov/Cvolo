@@ -44,7 +44,9 @@ internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effect
 			}).ToImmutableArray(),
 			Terminator = ElaborateTerminator(block)
 		}).ToImmutableArray();
-		return body with { Blocks = blocks };
+		var elaborated = body with { Blocks = blocks };
+		var remapped = MirGraphRemap.RemapRevision(elaborated);
+		return remapped with { GraphState = MirGraphState.CleanupElaborated };
 	}
 
 	/// <summary>

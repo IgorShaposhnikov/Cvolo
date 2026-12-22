@@ -714,6 +714,14 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 	internal ImmutableArray<HirCaptureSlot> CaptureSlots { get; init; } = [];
 	internal HirForwardingThunk? ForwardingThunk { get; init; }
 	internal ImmutableDictionary<TypeIdentity, HirGlobalStorage> GlobalStorage { get; init; } = ImmutableDictionary<TypeIdentity, HirGlobalStorage>.Empty;
+
+	/// <summary>
+	/// Exact body instance identity and graph lifecycle state stamped by the
+	/// builder. Publication handoff consumes only the exact revision/state.
+	/// </summary>
+	internal MirBodyInstanceId? BodyInstanceId { get; init; }
+	internal MirEnvironmentId? EnvironmentId { get; init; }
+	internal MirGraphState GraphState { get; init; } = MirGraphState.Built;
 }
 
 internal abstract record MirLoweringResult;

@@ -30,6 +30,11 @@ internal static class MirStructuralVerifier
 	internal static bool IsValid(MirBody body, MirCallEffects? effects,
 		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
 	{
+		if (body.BodyInstanceId is null || body.EnvironmentId is null
+			|| body.GraphState is not (MirGraphState.CleanupElaborated or MirGraphState.Verified)
+			|| MirFunction.Create(body) is not { } function || !function.MatchesRevision(body.Revision))
+			return false;
+
 		var checkedDispositions = backingDispositions is null ? null : new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
 		if (!TryVerifySymbolic(body, out var expected, elaborated: true, effects: effects, backingDispositions: checkedDispositions)
 			|| body.ExitCleanup is null || expected.Count != body.ExitCleanup.Count
@@ -1033,7 +1038,12 @@ internal static class MirStructuralVerifier
 		bool privateRelease, Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
-		if (body.NativeIntegerBits is not (32 or 64) || body.Signature.Callable.IsDependent
+		if (body.BodyInstanceId is not { } instance || !ReferenceEquals(instance.Revision, body.Revision)
+			|| instance.Source.Snapshot is null || instance.Source.Ordinal < 0
+			|| body.EnvironmentId is not { } environment || environment.Source.Snapshot is null
+			|| string.IsNullOrWhiteSpace(environment.Source.ResolutionKey)
+			|| environment.Source.SubstitutionKey is null
+			|| body.NativeIntegerBits is not (32 or 64) || body.Signature.Callable.IsDependent
 			|| !MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes) || body.Blocks.IsDefaultOrEmpty || body.Scopes.IsDefaultOrEmpty
 			|| body.Locals.IsDefault || body.Locals.Length < body.Signature.Parameters.Length
 			|| !IsBlock(body.Entry))
@@ -1157,7 +1167,11 @@ internal static class MirStructuralVerifier
 		for (var index = 0; index < body.Blocks.Length; index++)
 		{
 			var block = body.Blocks[index];
-			if (block.Id != new MirBlockId(body.Revision, index) || !scopes.ContainsKey(block.Scope) || block.Instructions.IsDefault)
+			if (block.Id != new MirBlockId(body.Revision, index) || !scopes.ContainsKey(block.Scope) || block.Instructions.IsDefault
+				|| !MirInstructionSchema.IsAdmitted(block.Terminator))
+				return false;
+
+			if (block.Instructions.Any(instruction => !MirInstructionSchema.IsAdmitted(instruction)))
 				return false;
 
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)

@@ -77,8 +77,169 @@ internal sealed class MirBuilder(HirBody source)
 		_current = draft;
 	}
 
+	/// <summary>
+	/// Completes body metadata without synthesizing missing publication or
+	/// environment identities. Sealing stamps the built graph state.
+	/// </summary>
+	internal MirBodyInstanceId? BodyInstanceId
+	{
+		get
+		{
+			return source.BodyInstanceId.Snapshot is not null && source.BodyInstanceId.Ordinal >= 0
+				? new MirBodyInstanceId(source.BodyInstanceId, _revision) : null;
+		}
+	}
+
+	internal MirEnvironmentId? EnvironmentId
+	{
+		get
+		{
+			return source.EnvironmentId is { } environment ? new MirEnvironmentId(environment) : null;
+		}
+	}
+
+	internal void BeginBody()
+	{
+		RequireMutable();
+	}
+
+	internal void EnterScope(HirRegion region, HirRegionId? parent, bool isUnsafe = false)
+	{
+		AddScope(region, parent, isUnsafe);
+	}
+
+	internal MirEdge LeaveScopeObligation(HirRegionId scope, MirBlockId target)
+	{
+		RequireMutable();
+		if (!_scopes.ContainsKey(scope))
+			throw new InvalidOperationException("Unknown MIR lexical scope.");
+
+		return Edge(target);
+	}
+
+	internal MirBlockId CreateBlock(HirRegionId scope, ImmutableArray<MirBlockParameter> parameters)
+	{
+		RequireMutable();
+		var block = CreateBlock(scope);
+		if (parameters.IsDefault)
+			throw new ArgumentException("Typed block parameters must be explicit.", nameof(parameters));
+
+		foreach (var parameter in parameters)
+		{
+			if (parameter is null || parameter.Type is null || parameter.Type.IsDependent
+				|| !MirTypeContracts.SupportsValue(parameter.Type, source.StorageShapes))
+				throw new InvalidOperationException("Typed MIR block parameter is not admitted.");
+
+			_blocks[block.Ordinal].Instructions.Add(parameter);
+		}
+
+		return block;
+	}
+
+	internal void SetInsertionBlock(MirBlockId block)
+	{
+		SelectBlock(block);
+	}
+
+	/// <summary>
+	/// Emits one schema-admitted operation and returns its typed result or
+	/// continuation placeholder. No instruction may be emitted after a
+	/// terminator because no block remains open for insertion.
+	/// </summary>
+	internal MirContinuationResult EmitOperation(MirInstruction instruction)
+	{
+		RequireCurrent();
+		if (!MirInstructionSchema.IsAdmitted(instruction))
+			throw new InvalidOperationException($"Unknown MIR operation schema: {instruction.GetType().Name}.");
+
+		if (instruction is MirValueInstruction value)
+		{
+			var id = AppendValue(value);
+			if (value is MirBlockParameter)
+				throw new InvalidOperationException("Typed block parameters are created with their block.");
+
+			return new MirContinuationResult(false, Value: id);
+		}
+
+		if (instruction is MirPlaceInstruction place)
+		{
+			var id = AppendPlace(place);
+			return new MirContinuationResult(false, Place: id);
+		}
+
+		if (instruction is MirFormatSink sink)
+		{
+			var id = AppendFormatSink(sink);
+			return new MirContinuationResult(false, FormatSink: id);
+		}
+
+		Append(instruction);
+		return new MirContinuationResult(false);
+	}
+
+	internal MirBody SealGraph(MirBlockId entry)
+	{
+		if (!ValidateTypedMergeInputs(entry))
+			throw new InvalidOperationException("Typed MIR block parameters require matching incoming edge arguments.");
+
+		return Freeze(entry);
+	}
+
+	private bool ValidateTypedMergeInputs(MirBlockId entry)
+	{
+		if (GetBlock(entry).Terminator is null)
+			return false;
+
+		foreach (var draft in _blocks)
+		{
+			if (draft.Terminator is null)
+				return false;
+
+			var parameters = draft.Instructions.TakeWhile(instruction => instruction is MirBlockParameter)
+				.Cast<MirBlockParameter>().ToArray();
+			foreach (var instruction in draft.Instructions.Skip(parameters.Length))
+			{
+				if (instruction is MirBlockParameter)
+					return false;
+			}
+
+			if (parameters.Length > 0 && draft.Id == entry && draft.Scope == source.Root.Id)
+				return false;
+		}
+
+		foreach (var draft in _blocks)
+		{
+			foreach (var edge in MirControlFlow.Successors(draft.Terminator!))
+			{
+				if (!ReferenceEquals(edge.Target.Revision, _revision) || edge.Target.Ordinal < 0 || edge.Target.Ordinal >= _blocks.Count)
+					return false;
+
+				var targetParameters = _blocks[edge.Target.Ordinal].Instructions.TakeWhile(instruction => instruction is MirBlockParameter)
+					.Cast<MirBlockParameter>().ToArray();
+				if (edge.Arguments.Length != targetParameters.Length)
+					return false;
+
+				for (var index = 0; index < targetParameters.Length; index++)
+				{
+					var argument = edge.Arguments[index];
+					if (!ReferenceEquals(argument.Block.Revision, _revision) || argument.Block.Ordinal != draft.Id.Ordinal
+						|| argument.Ordinal < 0 || argument.Ordinal >= draft.Instructions.Count
+						|| draft.Instructions[argument.Ordinal] is not MirValueInstruction value
+						|| !value.Type.Equals(targetParameters[index].Type))
+						return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
 	internal MirValueId AppendValue(MirValueInstruction instruction)
 	{
+		RequireCurrent();
+		if (!MirInstructionSchema.IsAdmitted(instruction))
+			throw new InvalidOperationException($"Unknown MIR operation schema: {instruction.GetType().Name}.");
+
 		var block = RequireCurrent();
 		var id = new MirValueId(block.Id, block.Instructions.Count);
 		block.Instructions.Add(instruction);
@@ -87,6 +248,10 @@ internal sealed class MirBuilder(HirBody source)
 
 	internal MirPlaceId AppendPlace(MirPlaceInstruction instruction)
 	{
+		RequireCurrent();
+		if (!MirInstructionSchema.IsAdmitted(instruction))
+			throw new InvalidOperationException($"Unknown MIR operation schema: {instruction.GetType().Name}.");
+
 		var block = RequireCurrent();
 		var id = new MirPlaceId(block.Id, block.Instructions.Count);
 		block.Instructions.Add(instruction);
@@ -95,6 +260,10 @@ internal sealed class MirBuilder(HirBody source)
 
 	internal MirFormatSinkId AppendFormatSink(MirFormatSink instruction)
 	{
+		RequireCurrent();
+		if (!MirInstructionSchema.IsAdmitted(instruction))
+			throw new InvalidOperationException($"Unknown MIR operation schema: {instruction.GetType().Name}.");
+
 		var block = RequireCurrent();
 		var id = new MirFormatSinkId(block.Id, block.Instructions.Count);
 		block.Instructions.Add(instruction);
@@ -103,6 +272,10 @@ internal sealed class MirBuilder(HirBody source)
 
 	internal void Append(MirInstruction instruction)
 	{
+		RequireCurrent();
+		if (!MirInstructionSchema.IsAdmitted(instruction))
+			throw new InvalidOperationException($"Unknown MIR operation schema: {instruction.GetType().Name}.");
+
 		RequireCurrent().Instructions.Add(instruction);
 	}
 
@@ -118,6 +291,10 @@ internal sealed class MirBuilder(HirBody source)
 
 	internal void Terminate(MirTerminator terminator)
 	{
+		RequireMutable();
+		if (!MirInstructionSchema.IsAdmitted(terminator))
+			throw new InvalidOperationException($"Unknown MIR terminator schema: {terminator.GetType().Name}.");
+
 		RequireCurrent().Terminator = terminator;
 		_current = null;
 	}
@@ -150,7 +327,10 @@ internal sealed class MirBuilder(HirBody source)
 			NativeExport = source.NativeExport,
 			LambdaOrigin = source.LambdaOrigin,
 			CaptureSlots = source.CaptureSlots,
-			ForwardingThunk = source.ForwardingThunk
+			ForwardingThunk = source.ForwardingThunk,
+			BodyInstanceId = BodyInstanceId,
+			EnvironmentId = EnvironmentId,
+			GraphState = MirGraphState.Built
 		};
 	}
 

@@ -117,8 +117,9 @@ internal sealed class MirLowerer
 			if (!MirStructuralVerifier.TryVerifySymbolic(graph, out var exitCleanup, effects: effects))
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Lowered graph failed structural verification.");
 
-			graph = graph with { ExitCleanup = exitCleanup, DropRecipes = MirDropRecipes.Create(graph, effects) };
+			graph = graph with { ExitCleanup = exitCleanup, DropRecipes = MirDropRecipes.Create(graph, effects), GraphState = MirGraphState.StructurallyValid };
 			graph = new MirCleanupElaboration(graph, effects).Elaborate();
+			graph = graph with { GraphState = MirGraphState.Verified };
 			if (!MirStructuralVerifier.IsValid(graph, effects, backingDispositions))
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Elaborated graph failed structural verification.");
 
@@ -393,7 +394,8 @@ internal sealed class MirLowerer
 
 	private MirBody Build()
 	{
-		_builder.AddScope(_source.Root, null);
+		_builder.BeginBody();
+		_builder.EnterScope(_source.Root, null);
 		var entry = _builder.CreateBlock(_source.Root.Id);
 		_builder.SelectBlock(entry);
 		LowerRegion(_source.Root);
@@ -406,7 +408,7 @@ internal sealed class MirLowerer
 			_builder.Terminate(new MirReturn(_source.Root.Origin, null, _builder.ExitPath()));
 		}
 
-		return _builder.Freeze(entry);
+		return _builder.SealGraph(entry);
 	}
 
 	private MirValueId? LowerRegion(HirRegion region, TryFrame? attempt = null, HirOperationId? result = null)

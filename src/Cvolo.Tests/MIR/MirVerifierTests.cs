@@ -217,6 +217,134 @@ public sealed class MirVerifierTests : CompilerTestBase
 		Assert.True(MirStructuralVerifier.IsValid(lowered.Body));
 	}
 
+	/// <summary>
+	/// No instruction can be appended or emitted after a terminator, and
+	/// terminated blocks cannot be reopened for insertion.
+	/// </summary>
+	[Fact]
+	public void BuilderRejectsTerminatedBlockEmission()
+	{
+		var (hir, _) = LowerChoose();
+		var builder = new MirBuilder(hir);
+		builder.BeginBody();
+		builder.AddScope(hir.Root, null);
+		var entry = builder.CreateBlock(hir.Root.Id);
+		builder.SetInsertionBlock(entry);
+		var constant = builder.EmitOperation(new MirIntegerConstant(hir.Root.Origin, TypeSymbol.Int.Identity, 1));
+		Assert.False(constant.Terminated);
+		Assert.NotNull(constant.Value);
+		builder.Terminate(new MirReturn(hir.Root.Origin, constant.Value, builder.ExitPath()));
+
+		Assert.Throws<InvalidOperationException>(() =>
+			builder.EmitOperation(new MirIntegerConstant(hir.Root.Origin, TypeSymbol.Int.Identity, 2)));
+		Assert.Throws<InvalidOperationException>(() =>
+			builder.Append(new MirIntegerConstant(hir.Root.Origin, TypeSymbol.Int.Identity, 3)));
+		Assert.Throws<InvalidOperationException>(() => builder.SetInsertionBlock(entry));
+		Assert.Throws<InvalidOperationException>(() =>
+			builder.Terminate(new MirTrap(hir.Root.Origin, MirTrapKind.Bounds)));
+	}
+
+	/// <summary>
+	/// Typed block parameters require an incoming edge argument of the exact
+	/// parameter type; the builder never invents a zero/default merge input.
+	/// </summary>
+	[Fact]
+	public void BuilderRequiresTypedMergeInputs()
+	{
+		var (hir, _) = LowerChoose();
+		var parameter = new MirBlockParameter(hir.Root.Origin, TypeSymbol.Int.Identity);
+		var missing = new MirBuilder(hir);
+		missing.AddScope(hir.Root, null);
+		var missingEntry = missing.CreateBlock(hir.Root.Id);
+		var missingMerge = missing.CreateBlock(hir.Root.Id, [parameter]);
+		missing.SelectBlock(missingMerge);
+		missing.Terminate(new MirReturn(hir.Root.Origin, new MirValueId(missingMerge, 0), missing.ExitPath()));
+		missing.SelectBlock(missingEntry);
+		missing.AppendValue(new MirIntegerConstant(hir.Root.Origin, TypeSymbol.Int.Identity, 1));
+		missing.Terminate(new MirGoto(hir.Root.Origin, missing.Edge(missingMerge)));
+		Assert.Throws<InvalidOperationException>(() => missing.SealGraph(missingEntry));
+
+		var wrongType = new MirBuilder(hir);
+		wrongType.AddScope(hir.Root, null);
+		var wrongEntry = wrongType.CreateBlock(hir.Root.Id);
+		var wrongMerge = wrongType.CreateBlock(hir.Root.Id, [parameter]);
+		wrongType.SelectBlock(wrongMerge);
+		wrongType.Terminate(new MirReturn(hir.Root.Origin, new MirValueId(wrongMerge, 0), wrongType.ExitPath()));
+		wrongType.SelectBlock(wrongEntry);
+		var wrongValue = wrongType.AppendValue(new MirBooleanConstant(hir.Root.Origin, TypeSymbol.Bool.Identity, true));
+		wrongType.Terminate(new MirGoto(hir.Root.Origin, wrongType.Edge(wrongMerge) with { Arguments = [wrongValue] }));
+		Assert.Throws<InvalidOperationException>(() => wrongType.SealGraph(wrongEntry));
+
+		var valid = new MirBuilder(hir);
+		valid.AddScope(hir.Root, null);
+		var entry = valid.CreateBlock(hir.Root.Id);
+		var merge = valid.CreateBlock(hir.Root.Id, [parameter]);
+		valid.SelectBlock(merge);
+		valid.Terminate(new MirReturn(hir.Root.Origin, new MirValueId(merge, 0), valid.ExitPath()));
+		valid.SelectBlock(entry);
+		var value = valid.AppendValue(new MirIntegerConstant(hir.Root.Origin, TypeSymbol.Int.Identity, 1));
+		valid.Terminate(new MirGoto(hir.Root.Origin, valid.Edge(merge) with { Arguments = [value] }));
+		var graph = valid.SealGraph(entry);
+		Assert.Equal(MirGraphState.Built, graph.GraphState);
+	}
+
+	/// <summary>
+	/// A sealed graph is immutable, keeps exact body/environment identity,
+	/// and a revision remap cannot alias the old graph or its IDs.
+	/// </summary>
+	[Fact]
+	public void SealedGraphIsImmutableAcrossRevisions()
+	{
+		var (hir, _) = LowerChoose();
+		var builder = new MirBuilder(hir);
+		builder.AddScope(hir.Root, null);
+		var entry = builder.CreateBlock(hir.Root.Id);
+		builder.SelectBlock(entry);
+		var value = builder.AppendValue(new MirIntegerConstant(hir.Root.Origin, TypeSymbol.Int.Identity, 1));
+		builder.Terminate(new MirReturn(hir.Root.Origin, value, builder.ExitPath()));
+		var graph = builder.SealGraph(entry);
+
+		Assert.Equal(MirGraphState.Built, graph.GraphState);
+		Assert.NotNull(graph.BodyInstanceId);
+		Assert.Same(graph.Revision, graph.BodyInstanceId!.Revision);
+		Assert.Equal(hir.BodyInstanceId, graph.BodyInstanceId.Source);
+		Assert.NotNull(graph.EnvironmentId);
+		Assert.Equal(hir.EnvironmentId, graph.EnvironmentId!.Source);
+		Assert.Null(MirFunction.Create(graph));
+		Assert.Throws<InvalidOperationException>(() => builder.SealGraph(entry));
+		Assert.Throws<InvalidOperationException>(() =>
+			builder.Append(new MirBooleanConstant(hir.Root.Origin, TypeSymbol.Bool.Identity, false)));
+
+		var remapped = MirGraphRemap.RemapRevision(graph);
+		Assert.NotSame(graph.Revision, remapped.Revision);
+		Assert.NotSame(graph.BodyInstanceId, remapped.BodyInstanceId);
+		Assert.Same(remapped.Revision, remapped.BodyInstanceId!.Revision);
+		Assert.Equal(graph.BodyInstanceId.Source, remapped.BodyInstanceId.Source);
+		Assert.Equal(graph.Blocks.Length, remapped.Blocks.Length);
+		Assert.Same(graph.Revision, graph.Blocks[0].Id.Revision);
+		Assert.Same(remapped.Revision, remapped.Blocks[0].Id.Revision);
+	}
+
+	/// <summary>
+	/// Deterministic MIR inspection text is stable across independent
+	/// rebuilds and reports the verified lifecycle state.
+	/// </summary>
+	[Fact]
+	public void DeterministicMirDumpStableAcrossRebuilds()
+	{
+		var (_, first) = LowerChoose();
+		var (_, second) = LowerChoose();
+		var firstDump = MirDump.Write(first);
+		var secondDump = MirDump.Write(second);
+
+		Assert.Equal(firstDump, secondDump);
+		Assert.Contains("MIR body ", firstDump, StringComparison.Ordinal);
+		Assert.Contains("state=Verified", firstDump, StringComparison.Ordinal);
+		Assert.Contains("blocks [", firstDump, StringComparison.Ordinal);
+		Assert.Contains("origin(", firstDump, StringComparison.Ordinal);
+		Assert.DoesNotContain("System.Object", firstDump, StringComparison.Ordinal);
+	}
+
 	private (HirBody Hir, MirBody Mir) LowerChoose()
 	{
 		var (_, context) = AnalyzeProject(File);
