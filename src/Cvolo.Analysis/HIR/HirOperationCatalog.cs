@@ -39,7 +39,18 @@ internal sealed record HirOperationDescriptor(
 	string LoweringHandler,
 	string StructuralVerifier,
 	ImmutableArray<HirObligationKind> RequiredObligations,
-	HirDischargePhase DischargePhase);
+	HirDischargePhase DischargePhase)
+{
+	/// <summary>
+	/// Closed rule identity that must construct this operation during MIR lowering.
+	/// </summary>
+	internal string MirConstructionRule { get; init; } = string.Empty;
+
+	/// <summary>
+	/// Analysis obligation that must be discharged before this operation is executable.
+	/// </summary>
+	internal string RequiredAnalysisObligation { get; init; } = string.Empty;
+}
 
 /// <summary>
 /// Closed operation vocabulary registry. Unknown concrete operation types,
@@ -71,11 +82,19 @@ internal static class HirOperationCatalog
 
 	internal static bool IsWellFormed(HirOperationDescriptor? descriptor)
 	{
-		if (descriptor is null || descriptor.OperationType is null
-			|| descriptor.OperationType == typeof(HirOperation) || !descriptor.OperationType.IsSubclassOf(typeof(HirOperation))
+		if (descriptor is null || descriptor.OperationType is null)
+			return false;
+
+		var typeName = descriptor.OperationType.Name;
+		if (descriptor.OperationType == typeof(HirOperation) || !descriptor.OperationType.IsSubclassOf(typeof(HirOperation))
+			|| string.IsNullOrWhiteSpace(typeName)
 			|| descriptor.ResultCategory == HirValueCategory.Unset || descriptor.ChildRoles.IsDefault
-			|| descriptor.PayloadFields.IsDefault || string.IsNullOrWhiteSpace(descriptor.LoweringHandler)
-			|| string.IsNullOrWhiteSpace(descriptor.StructuralVerifier) || descriptor.RequiredObligations.IsDefaultOrEmpty
+			|| descriptor.PayloadFields.IsDefault
+			|| !string.Equals(descriptor.LoweringHandler, $"mir.lower.{typeName}", StringComparison.Ordinal)
+			|| !string.Equals(descriptor.StructuralVerifier, $"hir.verify.{typeName}", StringComparison.Ordinal)
+			|| !string.Equals(descriptor.MirConstructionRule, $"mir.construct.{typeName}", StringComparison.Ordinal)
+			|| !string.Equals(descriptor.RequiredAnalysisObligation, $"analysis.hir.{typeName}", StringComparison.Ordinal)
+			|| descriptor.RequiredObligations.IsDefaultOrEmpty
 			|| descriptor.DischargePhase == HirDischargePhase.Unset)
 			return false;
 
@@ -269,7 +288,11 @@ internal static class HirOperationCatalog
 			obligations.Add(HirObligationKind.ControlClosed);
 
 		return new HirOperationDescriptor(type, category, children.ToImmutable(), payload.ToImmutable(),
-			$"mir.lower.{type.Name}", $"hir.verify.{type.Name}", obligations.ToImmutable(), phase);
+			$"mir.lower.{type.Name}", $"hir.verify.{type.Name}", obligations.ToImmutable(), phase)
+		{
+			MirConstructionRule = $"mir.construct.{type.Name}",
+			RequiredAnalysisObligation = $"analysis.hir.{type.Name}"
+		};
 	}
 
 	private static bool TryGetChildSpec(PropertyInfo property, out HirOperandRoleSpec spec)

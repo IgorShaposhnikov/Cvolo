@@ -102,8 +102,8 @@ internal sealed class MirLowerer
 		if (effects is not null && !effects.AppliesTo(body))
 			effects = null;
 
-		if (!HirVerifier.IsValid(body))
-			return new MirUnavailableBody(MirUnavailableKind.InvalidHir, body.Root.Origin, "Invalid concrete HIR.");
+		if (!HirVerifier.TryValidate(body, inferBackingTransfers: false, out var failure))
+			return new MirUnavailableBody(MirUnavailableKind.InvalidHir, body.Root.Origin, failure?.ToString() ?? "Invalid concrete HIR.");
 
 		if (!MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes)
 			|| body.Locals.Any(local => !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes)))
@@ -2480,7 +2480,10 @@ internal sealed class MirLowerer
 		}
 
 		var selection = new HirCallSelection(signature, CallableKind.Associated, 0, false, false, false,
-			operands.Length, effective.MoveToImmutable());
+			operands.Length, effective.MoveToImmutable())
+		{
+			QueryRevision = _source.SourceExtent?.Revision
+		};
 		return _builder.AppendValue(new MirInvoke(origin, signature.ReturnType, selection, arguments.MoveToImmutable()));
 	}
 

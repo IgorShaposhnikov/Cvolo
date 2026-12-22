@@ -20,9 +20,90 @@ namespace Cvolo.Analysis.HIR;
 /// </summary>
 internal static class HirVerifier
 {
+	internal sealed record HirVerifierFailure(
+		string BodyCallable,
+		string Revision,
+		string OperationType,
+		string OperationId,
+		string OperationOrigin,
+		string Stage)
+	{
+		/// <summary>
+		/// Deterministic compiler-invariant diagnostic naming the body, operation and origin.
+		/// </summary>
+		public override string ToString()
+		{
+			return $"HIR verification failed at {Stage}: body='{BodyCallable}' revision='{Revision}' operation='{OperationType}' id='{OperationId}' origin='{OperationOrigin}'.";
+		}
+	}
+
+	private sealed class ValidationTrace
+	{
+		internal HirOperation? Operation { get; private set; }
+		internal string Stage { get; private set; } = "origins";
+
+		internal void BeginOperation(HirOperation operation, string stage = "operations")
+		{
+			Operation = operation;
+			Stage = stage;
+		}
+
+		internal void BeginStage(string stage)
+		{
+			Operation = null;
+			Stage = stage;
+		}
+
+		internal void BeginSchedule()
+		{
+			Stage = "schedule";
+		}
+
+		internal void BeginScope()
+		{
+			Stage = "scope";
+		}
+
+		internal HirVerifierFailure ToFailure(HirBody body)
+		{
+			var operation = Operation;
+			var origin = operation?.Origin ?? body.Root?.Origin;
+			return new HirVerifierFailure(
+				body.Signature?.Callable?.ToString() ?? "<unknown>",
+				body.SourceExtent?.Revision.Identity?.ToString() ?? "<unknown>",
+				operation?.GetType().Name ?? body.Root?.GetType().Name ?? "<unknown>",
+				operation is null ? "<none>" : operation.Id.ToString(),
+				origin?.ToString() ?? "<none>",
+				Stage);
+		}
+	}
+
 	internal static bool IsValid(HirBody body)
 	{
 		return IsValid(body, inferBackingTransfers: false);
+	}
+
+	/// <summary>
+	/// Verifies a frozen body and reports an explicit compiler-invariant failure
+	/// naming the operation, body and origin at the earliest failed boundary.
+	/// </summary>
+	internal static bool TryValidate(HirBody body, bool inferBackingTransfers, out HirVerifierFailure? failure)
+	{
+		if (body is null)
+		{
+			failure = new HirVerifierFailure("<unknown>", "<unknown>", "<unknown>", "<none>", "<none>", "body");
+			return false;
+		}
+
+		var trace = new ValidationTrace();
+		if (ValidateCore(body, inferBackingTransfers, trace))
+		{
+			failure = null;
+			return true;
+		}
+
+		failure = trace.ToFailure(body);
+		return false;
 	}
 
 	/// <summary>
@@ -31,7 +112,7 @@ internal static class HirVerifier
 	/// extent in the same snapshot revision. Related default-parameter and
 	/// demand origins remain valid in other documents of that revision.
 	/// </summary>
-	private static bool VerifyBodyOrigins(HirBody body)
+	private static bool VerifyBodyOrigins(HirBody body, ValidationTrace? trace)
 	{
 		if (body.SourceExtent is not { } extent || extent.Span.Length <= 0)
 			return false;
@@ -50,10 +131,10 @@ internal static class HirVerifier
 			return false;
 		if (body.LambdaOrigin is { } lambdaOrigin
 			&& (lambdaOrigin is not HirGeneratedOrigin
-				{
-					Purpose: HirGeneratedPurpose.LambdaBody,
-					Role: HirGeneratedRole.ClosureBody
-				}
+			{
+				Purpose: HirGeneratedPurpose.LambdaBody,
+				Role: HirGeneratedRole.ClosureBody
+			}
 				|| !Valid(lambdaOrigin)))
 			return false;
 
@@ -65,7 +146,9 @@ internal static class HirVerifier
 
 		foreach (var operation in body.Operations)
 		{
-			if (!Valid(operation.Origin) || !VerifyOperationOrigins(operation, Valid, ValidateSelectionArgument))
+			trace?.BeginOperation(operation, "origins");
+			if (!Valid(operation.Origin) || !VerifyOperationOrigins(operation, Valid, ValidateSelectionArgument)
+				|| !MatchesSelectionQueryRevision(body, operation))
 				return false;
 		}
 
@@ -105,8 +188,9 @@ internal static class HirVerifier
 	/// closed operation catalog metadata and non-executable publication status.
 	/// Missing, duplicate or foreign identities are rejected before lowering.
 	/// </summary>
-	private static bool VerifyCanonicalBodyMetadata(HirBody body)
+	private static bool VerifyCanonicalBodyMetadata(HirBody body, ValidationTrace? trace)
 	{
+		trace?.BeginStage("metadata");
 		if (body.ScopeTree.IsDefaultOrEmpty || body.SourceMap.IsDefault || body.Parameters.IsDefault
 			|| body.DiagnosticReferences.IsDefault || body.GeneratedBodyRequests.IsDefault
 			|| !Equals(body.Status, HirBodyStatus.ValidConcrete) || !body.DiagnosticReferences.IsEmpty
@@ -134,6 +218,7 @@ internal static class HirVerifier
 		for (var index = 0; index < body.Operations.Length; index++)
 		{
 			var operation = body.Operations[index];
+			trace?.BeginOperation(operation, "metadata");
 			var entry = body.SourceMap[index];
 			var operationId = new HirOperationId(body.Revision, index);
 			var originId = new HirSourceOriginId(body.Revision, index);
@@ -191,7 +276,7 @@ internal static class HirVerifier
 			|| scope.Locals.IsDefault || scope.Parameters.IsDefault
 			|| scope.Region is { } region && (region.Revision != body.Revision || region.Ordinal < 0)
 			|| scopeIndex > 0 && (scope.Kind is HirScopeKind.Body or HirScopeKind.Lambda or HirScopeKind.Forwarding))
-			return false;
+				return false;
 
 			var scopeLocals = new HashSet<HirLocalId>();
 			foreach (var localId in scope.Locals)
@@ -250,6 +335,27 @@ internal static class HirVerifier
 			default:
 				return true;
 		}
+	}
+
+	/// <summary>
+	/// Rejects missing or stale overload-query provenance on every selected
+	/// call occurrence. The selection must belong to the body's exact snapshot
+	/// revision; source type inference never rewrites a stale selection.
+	/// </summary>
+	private static bool MatchesSelectionQueryRevision(HirBody body, HirOperation operation)
+	{
+		if (body.SourceExtent is not { } extent)
+			return false;
+
+		HirCallSelection? selection = operation switch
+		{
+			HirCall call => call.Selection,
+			HirOptionalChain { Member: HirOptionalDelegate optional } => optional.Selection,
+			HirTryStep step => step.Selection.Selection,
+			_ => null
+		};
+		return selection is null
+			|| selection.QueryRevision is { } revision && revision.IsSame(extent.Revision);
 	}
 
 	private static bool VerifySelectionOrigins(HirCallSelection selection, Func<HirOrigin, bool> validateOrigin,
@@ -371,10 +477,15 @@ internal static class HirVerifier
 	/// </summary>
 	internal static bool IsValid(HirBody body, bool inferBackingTransfers)
 	{
-		if (!VerifyBodyOrigins(body))
+		return ValidateCore(body, inferBackingTransfers, null);
+	}
+
+	private static bool ValidateCore(HirBody body, bool inferBackingTransfers, ValidationTrace? trace)
+	{
+		if (!VerifyBodyOrigins(body, trace))
 			return false;
 
-		if (!VerifyCanonicalBodyMetadata(body))
+		if (!VerifyCanonicalBodyMetadata(body, trace))
 			return false;
 
 		if (body.NativeIntegerBits is not (32 or 64) || !VerifyStorageShapes(body) || body.Signature.Callable.IsDependent
@@ -479,6 +590,7 @@ internal static class HirVerifier
 		for (var index = 0; index < body.Operations.Length; index++)
 		{
 			var operation = body.Operations[index];
+			trace?.BeginOperation(operation);
 			if (operation.Id != new HirOperationId(body.Revision, index)
 				|| !PrimaryOriginIsValid(body, operation.Origin)
 				|| (operation is HirDefault) != (operation.Origin is HirDefaultedOrigin))
@@ -1898,9 +2010,11 @@ internal static class HirVerifier
 			}
 		}
 
+		trace?.BeginSchedule();
 		if (!CheckRegion(body.Root, body.Operations.Length) || uses.Any(count => count != 1) || !Enumerable.Range(0, regionIds.Count).All(index => regionIds.Contains(new HirRegionId(body.Revision, index))))
 			return false;
 
+		trace?.BeginScope();
 		return VerifyLexicalScope(body) && VerifyForwardingBody(body);
 
 		/// <summary>

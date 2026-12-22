@@ -147,6 +147,8 @@ public sealed class HirBodyPublicationIdentityTests : CompilerTestBase
 		Assert.False(HirOperationCatalog.IsWellFormed(descriptor with { RequiredObligations = [] }));
 		Assert.False(HirOperationCatalog.IsWellFormed(descriptor with { LoweringHandler = " " }));
 		Assert.False(HirOperationCatalog.IsWellFormed(descriptor with { StructuralVerifier = null! }));
+		Assert.False(HirOperationCatalog.IsWellFormed(descriptor with { MirConstructionRule = " " }));
+		Assert.False(HirOperationCatalog.IsWellFormed(descriptor with { RequiredAnalysisObligation = "" }));
 	}
 
 	[Fact]

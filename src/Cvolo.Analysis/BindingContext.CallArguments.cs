@@ -113,6 +113,7 @@ public sealed partial class BindingContext
 				DelegateGlobal = delegateGlobal,
 				IsSafeExportCall = target is FunctionSymbol { IsExported: true, IsExtern: false, IsNativeAbi: false } exported
 					&& exported.SafetyTier != SafetyTier.Unsafe,
+				QueryRevision = SnapshotRevision,
 				Intrinsic = target is FunctionSymbol { IntrinsicName: { } operation } intrinsic
 					? new HirIntrinsicSelection(identity, operation, intrinsic.SafetyTier) : null
 			};

@@ -99,6 +99,12 @@ internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kin
 	/// </summary>
 	internal bool IsSafeExportCall { get; init; }
 
+	/// <summary>
+	/// Snapshot revision of the overload query that produced this selection.
+	/// The publication boundary rejects missing or stale query evidence.
+	/// </summary>
+	internal HirSnapshotRevision? QueryRevision { get; init; }
+
 	internal bool IsValid()
 	{
 		if (ReceiverParameterCount is < 0 or > 1 || IsDelegate && ReceiverParameterCount != 0

@@ -132,10 +132,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private Publication? Freeze(HirBody body)
 	{
-		if (body.DestructorOwner is not null && _cleanupDeclarations.Count != 0 && !_hasUniqueCleanupNames
-			|| !HirVerifier.IsValid(body, inferBackingTransfers))
+		if (body.DestructorOwner is not null && _cleanupDeclarations.Count != 0 && !_hasUniqueCleanupNames)
 		{
-			CaptureFailure ??= "Frozen HIR failed structural verification.";
+			CaptureFailure ??= "Frozen HIR failed destructor cleanup name verification.";
+			return null;
+		}
+
+		if (!HirVerifier.TryValidate(body, inferBackingTransfers, out var failure))
+		{
+			CaptureFailure ??= failure?.ToString() ?? "Frozen HIR failed structural verification.";
 			return null;
 		}
 
@@ -679,7 +684,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 
 		var selection = new HirCallSelection(targetSignature with { Parameters = parameters }, target.CallableKind,
-			target.DeclaredParameterStart, false, false, false, parameters.Length, selected.ToImmutable(), receiver);
+			target.DeclaredParameterStart, false, false, false, parameters.Length, selected.ToImmutable(), receiver)
+		{
+			QueryRevision = context.SnapshotRevision
+		};
 		var call = Add(new HirCall(NextId(), origin, targetSignature.ReturnType, selection, arguments.ToImmutable(), receiverPlace));
 		var statement = target.ReturnType.Equals(TypeSymbol.Void)
 			? (HirOperation)Add(new HirExpressionStatement(NextId(), origin, call.Id))
@@ -4358,7 +4366,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			var signature = new HirSignature(target.Identity, target.Name, target.ReturnType.Identity, parameters.MoveToImmutable());
 			member = new HirOptionalDelegate(new HirCallSelection(signature, CallableKind.Free, 0, true, false, false,
-				delegateArguments.Count, effective.MoveToImmutable()));
+				delegateArguments.Count, effective.MoveToImmutable())
+			{
+				QueryRevision = context.SnapshotRevision
+			});
 		}
 		else
 		{
