@@ -70,6 +70,41 @@ internal sealed class LambdaCaptureAnalyzer(
 			if (scope.Lookup(name) is not VariableSymbol capturedSym)
 				continue;
 
+			if (capturedSym.ReceiverField is not null)
+			{
+				if (scope.Lookup("this") is VariableSymbol receiver && receiver.Type is PointerTypeSymbol receiverPointer)
+				{
+					if (receiverPointer.IsMutable)
+					{
+						context.Diagnostics.Report(CurrentContext, lambda.Span,
+							$"Cannot capture receiver field '{name}': a lambda may not capture receiver state from a 'refvar this' method.",
+							DiagnosticIds.RefvarThisFieldCapture);
+					}
+					else if (lambda.CaptureMode == LambdaCaptureMode.Ref)
+					{
+						RegisterRefCaptureLock("this", lambda.Span);
+					}
+				}
+
+				continue;
+			}
+
+			if (ReferenceEquals(scope.Lookup("this"), capturedSym) && capturedSym.Type is PointerTypeSymbol receiverType)
+			{
+				if (receiverType.IsMutable)
+				{
+					context.Diagnostics.Report(CurrentContext, lambda.Span,
+						$"Cannot capture receiver '{name}': a lambda may not capture the receiver from a 'refvar this' method.",
+						DiagnosticIds.RefvarThisFieldCapture);
+				}
+				else if (lambda.CaptureMode == LambdaCaptureMode.Ref)
+				{
+					RegisterRefCaptureLock("this", lambda.Span);
+				}
+
+				continue;
+			}
+
 			if (capturedSym.Type is PointerTypeSymbol)
 			{
 				// §8.8 borrowed-ref lexical bindings are never capture sources in any mode.

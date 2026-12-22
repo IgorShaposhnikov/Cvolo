@@ -1,0 +1,28 @@
+/// <summary>
+/// Feature: A bound-method delegate receiver does not outlive a local owner across a return boundary.
+/// </summary>
+delegate int Getter();
+
+struct Box
+{
+    int Value;
+}
+
+extension Box
+{
+    int Read(ref this)
+    {
+        return Value;
+    }
+}
+
+Getter Store()
+{
+    Box box = Box { Value: 5 };
+    return box.Read;
+}
+
+int main()
+{
+    return 0;
+}

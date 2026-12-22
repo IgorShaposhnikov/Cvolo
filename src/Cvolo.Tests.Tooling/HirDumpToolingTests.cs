@@ -43,6 +43,54 @@ public sealed class HirDumpToolingTests
 	}
 
 	[Fact]
+	public void GetHirDump_ShowsCheckedResultSelectionAndCanonicalDefault()
+	{
+		const string source = """
+			[Error]
+			enum Failure : int
+			{
+			    Failed = 1
+			}
+
+			Result<int, Failure> Read(int value, int mode = 5)
+			{
+			    return Result<int, Failure> { Err: Failure.Failed };
+			}
+
+			int main()
+			{
+			    var int result = 0;
+			    try
+			    {
+			        var int value = Read(1);
+			        result = value;
+			    }
+			    catch (Failure.Failed)
+			    {
+			        result = 7;
+			    }
+
+			    return result;
+			}
+			""";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var first = snapshot.GetHirDump(documentId);
+		var second = snapshot.GetHirDump(documentId);
+
+		Assert.Equal(2, first.Count);
+		Assert.Equal(["Read", "main"], first.Select(entry => entry.DisplayName));
+		Assert.Equal(first.Select(entry => entry.Text), second.Select(entry => entry.Text));
+		var main = Assert.Single(first, entry => entry.DisplayName == "main");
+		Assert.Contains("HirTry", main.Text, StringComparison.Ordinal);
+		Assert.Contains("HirTryStep", main.Text, StringComparison.Ordinal);
+		Assert.Contains("default=1", main.Text, StringComparison.Ordinal);
+		Assert.Contains("origin(", main.Text, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void GetHirDump_UnknownDocumentThrows()
 	{
 		using var fixture = TempProject.Create(("Main.cvl", "int main() { return 0; }\n"));

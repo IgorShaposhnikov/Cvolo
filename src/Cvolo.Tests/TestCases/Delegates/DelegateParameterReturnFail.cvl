@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: A safe delegate parameter is non-escaping and cannot be returned.
+/// </summary>
+delegate int Callback();
+
+Callback Return(Callback callback)
+{
+    return callback;
+}
+
+int main()
+{
+    return 0;
+}

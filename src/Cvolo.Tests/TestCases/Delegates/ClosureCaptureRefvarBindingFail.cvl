@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: A direct refvar lexical binding is never a lambda capture source in any mode.
+/// </summary>
+delegate int UnaryInt(int value);
+
+int Capture()
+{
+    int value = 5;
+    refvar borrowed = refvar value;
+    UnaryInt operation = (x) => x + borrowed;
+    return operation(2);
+}
+
+int main()
+{
+    return Capture();
+}

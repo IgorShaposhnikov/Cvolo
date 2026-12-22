@@ -1,5 +1,4 @@
 using Cvolo.Analysis;
-using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
@@ -384,7 +383,9 @@ internal sealed class DelegateEmitter(
 		// duration of the body and restore it once the caller's frame is reactivated.
 		var savedLocation = Builder.CurrentDebugLocation;
 		if (codegen.Debug is { } debug)
+		{
 			debug.ClearLocation(Builder);
+		}
 
 		for (var i = 0; i < visibleParameters.Count; i++)
 		{
@@ -396,14 +397,21 @@ internal sealed class DelegateEmitter(
 			Function.VariableTypes[parameterName] = visibleParameters[i].Type;
 		}
 
-		emitBody(function.GetParam(0));
+		try
+		{
+			emitBody(function.GetParam(0));
+		}
+		finally
+		{
+			// With debug emission off no location was ever set, so only the debug path needs to restore.
+			if (codegen.Debug is { } restoreDebug)
+			{
+				restoreDebug.RestoreLocation(Builder, savedLocation);
+			}
 
-		// With debug emission off no location was ever set, so only the debug path needs to restore.
-		if (codegen.Debug is { } restoreDebug)
-			restoreDebug.RestoreLocation(Builder, savedLocation);
-
-		Builder.PositionAtEnd(savedBlock);
-		setFunction(savedFunction);
+			Builder.PositionAtEnd(savedBlock);
+			setFunction(savedFunction);
+		}
 
 		return function;
 	}

@@ -62,6 +62,7 @@ internal sealed class ExpressionTypeResolver(CodegenContext codegen, Func<Functi
 			IntegerLiteralExpressionSyntax intLit => TypeSymbol.IntegerLiteralType(intLit.Value, intLit.LiteralType),
 			DoubleLiteralExpressionSyntax dblLit => dblLit.IsFloat ? TypeSymbol.Float : TypeSymbol.Double,
 			BooleanLiteralExpressionSyntax => TypeSymbol.Bool,
+			NullLiteralExpressionSyntax => TypeSymbol.Null,
 			StringLiteralExpressionSyntax => TypeSymbol.String,
 			CharacterLiteralExpressionSyntax => TypeSymbol.Char,
 			IdentifierExpressionSyntax id => ResolveIdentifier(id),
@@ -69,6 +70,10 @@ internal sealed class ExpressionTypeResolver(CodegenContext codegen, Func<Functi
 			IndexExpressionSyntax index => ResolveIndex(index),
 			StructInitializationExpressionSyntax init => BindingContext.ResolveType(init.StructTypeName)
 				?? throw Unresolved(init.Span, $"struct initialization '{init.StructTypeName}'"),
+			ParenthesizedStructInitializerExpressionSyntax parenthesized => parenthesized.ResolvedStructTypeName is not null
+				? BindingContext.ResolveType(parenthesized.ResolvedStructTypeName)
+					?? throw Unresolved(parenthesized.Span, $"parenthesized initializer '{parenthesized.ResolvedStructTypeName}'")
+				: throw Unresolved(parenthesized.Span, "unresolved parenthesized initializer"),
 			UnaryExpressionSyntax unary => ResolveUnary(unary),
 			AsmExpressionSyntax asm => ResolveAsm(asm),
 			NameofExpressionSyntax => TypeSymbol.String,
@@ -136,6 +141,11 @@ internal sealed class ExpressionTypeResolver(CodegenContext codegen, Func<Functi
 
 	private TypeSymbol ResolveArrayInitialization(ArrayInitializationExpressionSyntax array)
 	{
+		if (BindingContext.BoundArrayInitializerTypes.TryGetValue(array, out var contextualType))
+		{
+			return contextualType;
+		}
+
 		if (array.Elements.Count == 0)
 		{
 			throw Unresolved(array.Span, "empty array initializer");
@@ -254,6 +264,11 @@ internal sealed class ExpressionTypeResolver(CodegenContext codegen, Func<Functi
 	/// </summary>
 	private TypeSymbol ResolveUnary(UnaryExpressionSyntax unary)
 	{
+		if (BindingContext.BoundExplicitCastTypes.TryGetValue(unary, out var castResult))
+		{
+			return castResult;
+		}
+
 		if (BindingContext.ResolvedUserUnaryExpressions.TryGetValue(unary, out var user))
 		{
 			return user.Target.ReturnType;
@@ -330,6 +345,12 @@ internal sealed class ExpressionTypeResolver(CodegenContext codegen, Func<Functi
 			&& BindingContext.ResolveTypeIdentity(sliceLength) is { } lengthType)
 		{
 			return lengthType;
+		}
+
+		if (BindingContext.ResolvedGlobalPlaces.TryGetValue(member, out var qualifiedGlobal)
+			&& BindingContext.ResolveTypeIdentity(qualifiedGlobal.Type.Identity) is { } qualifiedGlobalType)
+		{
+			return qualifiedGlobalType;
 		}
 
 		if (TryGetMemberPlaceType(member, out var placeType))

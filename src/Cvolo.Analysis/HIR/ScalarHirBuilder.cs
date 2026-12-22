@@ -767,11 +767,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Captures the exact finite value shape for both sides of a closure
-	/// environment. References inside a copied value and owned payloads
-	/// need a different provenance or cleanup contract.
+	/// environment, including safe delegate values and the read-only receiver
+	/// reference captured by a lambda in a ref-receiver method. References
+	/// inside a copied owned value still need a separate provenance or cleanup
+	/// contract.
 	/// </summary>
 	private bool CaptureLambdaValue(TypeSymbol type)
 	{
+		if (type is DelegateTypeSymbol { IsNative: false } delegateType)
+		{
+			return CaptureDelegate(delegateType) && HirCopyableCallValue.SupportsDetachedStorage(type.Identity, _shapes);
+		}
+
+		if (type is PointerTypeSymbol { IsMutable: false })
+		{
+			return CaptureReference(type);
+		}
+
 		return CaptureOptionPayload(type) && HirCopyableCallValue.SupportsDetachedStorage(type.Identity, _shapes);
 	}
 
@@ -3708,7 +3720,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirFieldPlace? BindEnclosingField(HirOrigin origin, (TypeIdentity Owner, TypeIdentity Type, int Ordinal) field)
 	{
-		if (FindLocal("this") is not { IsParameter: true } local || local.Id.Ordinal != 0
+		if (FindLocal("this") is not { IsParameter: true } local
 			|| _shapes.GetValueOrDefault(local.Type) is not HirReferenceShape reference || !reference.Referent.Equals(field.Owner))
 			return null;
 

@@ -52,16 +52,49 @@ internal sealed class ExpressionValidator(
 	/// A capture is a reference to the actual selected outer binding, not
 	/// merely a matching spelling. Lambda parameters and shadowed locals
 	/// therefore cannot accidentally claim an outer environment field.
+	/// Receiver fields captured from a read-only ref receiver are recorded as
+	/// a receiver-relative readonly capture; refvar receiver captures are
+	/// rejected before publication.
 	/// </summary>
-	private void RecordLambdaCapture(IdentifierExpressionSyntax syntax, VariableSymbol? variable)
+	private void RecordLambdaCapture(IdentifierExpressionSyntax syntax, VariableSymbol? variable, SymbolTable scope)
 	{
-		if (variable is null || variable.IsGlobal)
+		if (_lambdaCaptures.Count == 0 || variable is null || variable.IsGlobal)
 			return;
+
+		if (variable.ReceiverField is not null)
+		{
+			if (scope.Lookup("this") is not VariableSymbol receiver || receiver.Type is not PointerTypeSymbol receiverPointer)
+			{
+				return;
+			}
+
+			if (receiverPointer.IsMutable)
+			{
+				var currentFileContext = context.FileContexts[context.CurrentUnit!];
+				context.Diagnostics.Report(currentFileContext, syntax.Span,
+					$"Cannot capture receiver field '{syntax.Name}': a lambda may not capture receiver state from a 'refvar this' method.",
+					DiagnosticIds.RefvarThisFieldCapture);
+				return;
+			}
+
+			var receiverSource = new LambdaCaptureSource(new IdentifierExpressionSyntax(syntax.Span, "this"), receiverPointer);
+			foreach (var frame in _lambdaCaptures)
+			{
+				if (ReferenceEquals(frame.Outer.Lookup("this"), receiver))
+				{
+					frame.Captures.TryAdd("this", receiverSource);
+				}
+			}
+
+			return;
+		}
 
 		foreach (var frame in _lambdaCaptures)
 		{
 			if (ReferenceEquals(frame.Outer.Lookup(syntax.Name), variable))
+			{
 				frame.Captures.TryAdd(syntax.Name, new LambdaCaptureSource(syntax, variable.Type));
+			}
 		}
 	}
 	private DefaultabilityAnalyzer Defaultability => context.Defaultability;
@@ -139,7 +172,7 @@ internal sealed class ExpressionValidator(
 					var symbol = scope.Lookup(id.Name);
 					RecordGlobalPlace(id, symbol as VariableSymbol);
 					CaptureReceiverField(id, symbol as VariableSymbol);
-					RecordLambdaCapture(id, symbol as VariableSymbol);
+					RecordLambdaCapture(id, symbol as VariableSymbol, scope);
 					if (symbol is null)
 					{
 						var resolvedGlobal = context.ResolveGlobalReference(id.Name, out var ambiguousCandidates);
@@ -229,6 +262,10 @@ internal sealed class ExpressionValidator(
 
 				break;
 			case ArrayInitializationExpressionSyntax arrInit:
+				if (expectedType is ArrayTypeSymbol expectedArray)
+					context.BoundArrayInitializerTypes[arrInit] = expectedArray;
+				else
+					context.BoundArrayInitializerTypes.Remove(arrInit);
 				foreach (var el in arrInit.Elements)
 					Check(el, scope);
 				break;
@@ -823,6 +860,12 @@ internal sealed class ExpressionValidator(
 									$"Implicit conversion between distinct native delegate types '{assignedDelegate.Name}' and '{assignmentDelegate.Name}' is not allowed.",
 									DiagnosticIds.InvalidFunctionConversion);
 							}
+							else if (!assignmentDelegate.IsNative && !assignmentDelegate.Equals(assignedDelegate))
+							{
+								context.Diagnostics.Report(currentFileContext, bin.Right.Span,
+									$"Implicit conversion between distinct safe delegate types '{assignedDelegate.Name}' and '{assignmentDelegate.Name}' is not allowed.",
+									DiagnosticIds.NominalDelegateConversion);
+							}
 						}
 
 						// 2. Evaluate the left-hand side second (re-initialization happens here)
@@ -1007,6 +1050,17 @@ internal sealed class ExpressionValidator(
 				CaptureScalarUnary(unary, unaryOperandType, scope);
 				CaptureRawUnary(unary, unaryOperandType);
 				CaptureEnumUnary(unary, unaryOperandType);
+				var isCastOperator = unary.Operator.Length >= 3
+					&& unary.Operator[0] == '(' && unary.Operator[^1] == ')';
+				if (isCastOperator)
+				{
+					var castType = GetUnaryExpressionType(unary, scope);
+					if (castType is not null)
+					{
+						context.BoundExplicitCastTypes[unary] = castType;
+					}
+				}
+
 				break;
 			case IsPatternExpressionSyntax isPat:
 				CheckIsPatternExpression(isPat, scope);
@@ -1279,6 +1333,18 @@ internal sealed class ExpressionValidator(
 	{
 		if (!Calls.TryResolveDelegateInvocation(call, scope, out var delegateType, out var global) || delegateType is null)
 			return false;
+
+		var calleeName = call.FunctionName;
+		var separator = calleeName.IndexOf('.', StringComparison.Ordinal);
+		if (separator > 0)
+		{
+			calleeName = calleeName[..separator];
+		}
+
+		if (scope.Lookup(calleeName) is VariableSymbol calleeVariable && !calleeVariable.IsGlobal)
+		{
+			RecordLambdaCapture(new IdentifierExpressionSyntax(call.Span, calleeName), calleeVariable, scope);
+		}
 
 		context.PublishSelectedDelegateCall(call, delegateType, argumentTypes, global);
 
@@ -4018,6 +4084,12 @@ internal sealed class ExpressionValidator(
 					context.Diagnostics.Report(currentFileContext, expr.Span,
 						$"Implicit conversion between distinct native delegate types '{actualDelegate.Name}' and '{delegateType.Name}' is not allowed.",
 						DiagnosticIds.InvalidFunctionConversion);
+				}
+				else if (!delegateType.IsNative && !actualDelegate.Equals(delegateType))
+				{
+					context.Diagnostics.Report(currentFileContext, expr.Span,
+						$"Implicit conversion between distinct safe delegate types '{actualDelegate.Name}' and '{delegateType.Name}' is not allowed.",
+						DiagnosticIds.NominalDelegateConversion);
 				}
 			}
 		}

@@ -1,0 +1,18 @@
+/// <summary>
+/// Feature: A value transitively carrying a mutable borrow capability cannot be captured.
+/// </summary>
+delegate void Action();
+
+int Capture(int[] view)
+{
+    Action action = () =>
+    {
+        var copy = view;
+    };
+    return 0;
+}
+
+int main()
+{
+    return 0;
+}

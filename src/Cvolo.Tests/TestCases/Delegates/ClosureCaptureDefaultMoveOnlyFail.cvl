@@ -1,0 +1,28 @@
+/// <summary>
+/// Feature: Default capture copies a snapshot; a move-only resource cannot be copied.
+/// </summary>
+delegate void Action();
+
+struct Resource
+{
+    int Handle;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+    }
+}
+
+int Capture()
+{
+    Resource resource = Resource { Handle: 1 };
+    Action action = () => { var copy = resource; };
+    return 0;
+}
+
+int main()
+{
+    return Capture();
+}

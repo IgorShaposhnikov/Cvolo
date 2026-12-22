@@ -1098,7 +1098,9 @@ internal sealed class StatementEmitter(
 					}
 					else
 					{
-						var initializerType = expressionTypes.Resolve(varDecl.Initializer!) ?? typeSymbol;
+						var initializerType = varDecl.Initializer is NullLiteralExpressionSyntax
+							? typeSymbol
+							: expressionTypes.Resolve(varDecl.Initializer!) ?? typeSymbol;
 						coerced = coercion.CoerceIntegerToFloating(coerced, initializerType, typeSymbol, "store_int_to_fp");
 						coerced = coercion.CoerceIntegerWidth(coerced, initializerType, typeSymbol);
 						coerced = coercion.CoerceFloatWidth(coerced, initializerType, typeSymbol);

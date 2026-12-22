@@ -54,12 +54,12 @@ internal static class InlayHintService
 		lock (context.ResolutionGate)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);
-			foreach (var (node, parent) in InRange(unit, requestedRange))
+			foreach (var (node, parent, enclosingFunction) in InRange(unit, requestedRange))
 			{
 				switch (node)
 				{
 					case VariableDeclarationSyntax variable when options.Types && variable.Type is null:
-						AddTypeHint(hints, context, source, variable);
+						AddTypeHint(hints, context, source, variable, enclosingFunction);
 						break;
 					case CallExpressionSyntax call when options.Parameters:
 						AddParameterHints(hints, context, call);
@@ -87,12 +87,15 @@ internal static class InlayHintService
 	}
 
 	/// <summary>
-	/// §28: an inferred local type, shown only where the source omitted the type. The text is the
-	/// bound variable's own type, never a reconstruction of the type name from the initializer.
+	/// §28: an inferred local type, shown only where the source omitted the type and the
+	/// enclosing function has a published concrete HIR body. The text is the bound variable's
+	/// own type, never a reconstruction of the type name from the initializer or a recovered body.
 	/// </summary>
-	private static void AddTypeHint(List<ToolingInlayHint> hints, BindingContext context, string source, VariableDeclarationSyntax variable)
+	private static void AddTypeHint(List<ToolingInlayHint> hints, BindingContext context, string source, VariableDeclarationSyntax variable,
+		FunctionDeclarationSyntax? enclosingFunction)
 	{
-		if (!context.VariableSymbols.TryGetValue(variable, out var symbol))
+		if (enclosingFunction is null || context.GetHirBody(enclosingFunction) is null
+			|| !context.VariableSymbols.TryGetValue(variable, out var symbol))
 			return;
 
 		var typeName = symbol.Type.Name;
@@ -340,12 +343,14 @@ internal static class InlayHintService
 	/// request is neither reported nor descended into, so a viewport-sized request never costs a
 	/// whole-file semantic walk. A zero-length range is the caret, so only nodes containing it match.
 	/// </summary>
-	private static IEnumerable<(SyntaxNode Node, SyntaxNode? Parent)> InRange(SyntaxNode root, TextSpan range)
+	private static IEnumerable<(SyntaxNode Node, SyntaxNode? Parent, FunctionDeclarationSyntax? EnclosingFunction)> InRange(
+		SyntaxNode root, TextSpan range, FunctionDeclarationSyntax? enclosingFunction = null)
 	{
 		if (!Contains(root.Span, range))
 			yield break;
 
-		yield return (root, null);
+		var currentFunction = root as FunctionDeclarationSyntax ?? enclosingFunction;
+		yield return (root, null, currentFunction);
 
 		foreach (var child in root.GetChildren())
 		{
@@ -355,8 +360,8 @@ internal static class InlayHintService
 				continue;
 			// The recursion already knows each node's own parent; only a direct child, which the
 			// recursion reported without one, is attributed to this frame.
-			foreach (var entry in InRange(child, range))
-				yield return (entry.Node, entry.Parent ?? root);
+			foreach (var entry in InRange(child, range, currentFunction))
+				yield return (entry.Node, entry.Parent ?? root, entry.EnclosingFunction);
 		}
 	}
 

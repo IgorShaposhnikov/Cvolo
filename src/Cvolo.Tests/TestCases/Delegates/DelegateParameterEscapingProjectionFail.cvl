@@ -1,0 +1,25 @@
+/// <summary>
+/// Feature: A delegate parameter stored through nested field projections is rejected as long-lived storage.
+/// </summary>
+delegate int Callback();
+
+struct Inner
+{
+    public Callback Run;
+}
+
+struct Holder
+{
+    public Inner Nested;
+}
+
+int Install(ref Holder target, Callback callback)
+{
+    target.Nested.Run = callback;
+    return 0;
+}
+
+int main()
+{
+    return 0;
+}

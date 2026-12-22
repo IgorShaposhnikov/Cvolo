@@ -1,0 +1,25 @@
+/// <summary>
+/// Feature: A lambda in a read-only ref receiver method captures the receiver field
+/// as a read-only receiver projection rather than a synthetic lexical variable.
+/// </summary>
+delegate int UnaryInt(int value);
+
+struct Counter
+{
+    int Value;
+}
+
+extension Counter
+{
+    int Capture(ref this)
+    {
+        UnaryInt operation = (x) => x + Value;
+        return operation(2);
+    }
+}
+
+int main()
+{
+    var Counter counter = Counter { Value: 3 };
+    return counter.Capture() - 5;
+}

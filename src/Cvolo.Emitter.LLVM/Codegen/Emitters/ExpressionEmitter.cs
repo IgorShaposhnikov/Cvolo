@@ -1032,6 +1032,10 @@ internal sealed class ExpressionEmitter(
 		}
 
 		var rTy = expressionTypes.Resolve(bin.Right);
+		if (bin.Right is NullLiteralExpressionSyntax)
+		{
+			rTy = expressionTypes.Resolve(bin.Left);
+		}
 
 		if (bin.Left is MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax receiver } variant
 			&& BindingContext.TryGetEmitterAssignment(bin, out var variantPlan)
@@ -1355,7 +1359,10 @@ internal sealed class ExpressionEmitter(
 			// A write to any variant of a resource-owning tagged union is a whole-root
 			// replacement: the previously active payload must be destroyed (tag-aware)
 			// before the new variant is installed and its tag published.
-			if (expressionTypes.Resolve(m.Expression) is UnionTypeSymbol resourceUnion
+			// A namespace-qualified global is a direct module slot, never a value
+			// receiver union; its alias/path prefix must not be typed as an expression.
+			var isQualifiedGlobal = BindingContext.ResolvedGlobalPlaces.ContainsKey(m);
+			if (!isQualifiedGlobal && expressionTypes.Resolve(m.Expression) is UnionTypeSymbol resourceUnion
 				&& cleanup.UnionNeedsTagCheckedCleanup(resourceUnion))
 			{
 				var (unionRootPtr, _, _, _) = aggregates.GetFieldPointer(m.Expression);
@@ -1363,7 +1370,7 @@ internal sealed class ExpressionEmitter(
 			}
 
 			// Set active variant tag when assigning a union variant (e.g. 'this.Some = value')
-			if (expressionTypes.Resolve(m.Expression) is UnionTypeSymbol unionType && !unionType.IsNpoEligible && !unionType.IsUnsafe)
+			if (!isQualifiedGlobal && expressionTypes.Resolve(m.Expression) is UnionTypeSymbol unionType && !unionType.IsNpoEligible && !unionType.IsUnsafe)
 			{
 				var (unionPtr, _, _, _) = aggregates.GetFieldPointer(m.Expression);
 				var variantIndex = codegen.AggregateLayout.GetFieldIndex(unionType, m.MemberName);

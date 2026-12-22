@@ -381,6 +381,21 @@ public sealed partial class BindingContext
 	/// Selected unary overload and its argument adjustment, captured before
 	/// builtin unary classification can take place.
 	/// </summary>
+	/// <summary>
+	/// Selected explicit cast result types (numeric, enum, reference and raw-pointer
+	/// casts) recorded by validation, including contextual enum Option results.
+	/// </summary>
+	internal Dictionary<UnaryExpressionSyntax, TypeSymbol> BoundExplicitCastTypes { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Contextual fixed-array types for array initializers, including empty
+	/// initializers whose element type is supplied by the declaration target.
+	/// </summary>
+	internal Dictionary<ArrayInitializationExpressionSyntax, TypeSymbol> BoundArrayInitializerTypes { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Selected callable/evidence state for unary operator overloads.
+	/// </summary>
 	internal Dictionary<UnaryExpressionSyntax, (FunctionSymbol Target, BinaryOperandConversion Conversion)> ResolvedUserUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>

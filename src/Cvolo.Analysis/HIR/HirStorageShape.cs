@@ -126,6 +126,16 @@ internal static class HirCopyableCallValue
 	}
 
 	/// <summary>
+	/// Closure capture storage admits detached values and the read-only
+	/// receiver reference captured by a lambda in a ref-receiver method.
+	/// </summary>
+	internal static bool SupportsCaptureStorage(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return SupportsDetachedStorage(type, shapes)
+			|| shapes.GetValueOrDefault(type) is HirReferenceShape { IsMutable: false };
+	}
+
+	/// <summary>
 	/// Describes finite readonly reference-bearing value storage. This
 	/// predicate is only a representation contract: origin, liveness,
 	/// escape and backing transfer still require the exact checked body.
@@ -216,6 +226,8 @@ internal static class HirCopyableCallValue
 				HirResultShape result when includeTaggedStorage => result.Type.Equals(candidate)
 					&& (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || Visit(result.Ok.Payload))
 					&& Visit(result.Err.Payload),
+				HirDelegateShape { NativeAbi: null } delegateShape when includeTaggedStorage
+					=> delegateShape.Type.Equals(candidate),
 				HirUnionShape union when includeTaggedStorage => union.Type.Equals(candidate)
 					&& !union.Variants.IsDefaultOrEmpty && union.Variants.All(variant =>
 						variant.Type.Equals(TypeSymbol.Void.Identity) || Visit(variant.Type)),

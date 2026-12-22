@@ -1,0 +1,25 @@
+/// <summary>
+/// Feature: Optional delegate storage may still use the approved None formation.
+/// </summary>
+using System;
+
+delegate int Handler(int value);
+
+int Increment(int value)
+{
+    return value + 1;
+}
+
+int main()
+{
+    var Option<Handler> absent = Option.None;
+    if (!(absent is None))
+    {
+        return 1;
+    }
+
+    Handler handler = Increment;
+    var Option<Handler> present = Option<Handler> { Some: handler };
+    int result = present?.Invoke(4) ?? -1;
+    return result == 5 ? 0 : 1;
+}

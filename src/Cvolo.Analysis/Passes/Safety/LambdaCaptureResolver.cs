@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 
@@ -27,6 +28,38 @@ internal sealed class LambdaCaptureResolver
 				continue;
 			if (scope.Lookup(id.Name) is VariableSymbol v && !v.IsGlobal)
 				captured.Add(id.Name);
+		}
+
+		foreach (var call in EnumerateNodes<CallExpressionSyntax>(body))
+		{
+			var calleeName = call.FunctionName;
+			var separator = calleeName.IndexOf('.', StringComparison.Ordinal);
+			if (separator > 0)
+			{
+				calleeName = calleeName[..separator];
+			}
+
+			if (captured.Contains(calleeName))
+			{
+				continue;
+			}
+
+			if (scope.Lookup(calleeName) is not VariableSymbol delegateVariable)
+			{
+				continue;
+			}
+
+			if (delegateVariable.IsGlobal)
+			{
+				continue;
+			}
+
+			if (delegateVariable.Type is not DelegateTypeSymbol)
+			{
+				continue;
+			}
+
+			captured.Add(calleeName);
 		}
 
 		return captured;

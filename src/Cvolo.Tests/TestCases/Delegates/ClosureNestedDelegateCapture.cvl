@@ -1,0 +1,28 @@
+/// <summary>
+/// Feature: Nested delegate values may be captured into a closure environment
+/// and invoked through the environment while that delegate's own context stays live.
+/// </summary>
+using System;
+
+delegate int Inner(int value);
+delegate int Outer(int value);
+
+int Increment(int value)
+{
+    return value + 1;
+}
+
+int Run(int value)
+{
+    int offset = 2;
+    Inner inner = (x) => x + offset;
+    Outer outer = (x) => inner(x) + 1;
+    return outer(value);
+}
+
+int main()
+{
+    int result = Run(4);
+    Console.WriteLine(result);
+    return result == 7 ? 0 : 1;
+}
