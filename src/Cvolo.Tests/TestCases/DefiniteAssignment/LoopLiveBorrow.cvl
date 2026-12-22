@@ -1,0 +1,29 @@
+/// <summary>
+/// Feature: A borrowed reference remains live across a bounded loop with
+/// no early return, retaining its evaluated origin through the backedge.
+/// </summary>
+struct Pair
+{
+    int X;
+    int Y;
+}
+
+int Calculate(int limit)
+{
+    var Pair pair(X: 2, Y: 3);
+    ref cursor = ref pair;
+    var int total = 0;
+    var int index = 0;
+    while (index < limit)
+    {
+        total = total + cursor.X;
+        index = index + 1;
+    }
+
+    return total;
+}
+
+int main()
+{
+    return Calculate(3) - 6;
+}

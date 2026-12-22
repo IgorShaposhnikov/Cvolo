@@ -222,10 +222,15 @@ internal sealed class MirBuilder(HirBody source)
 				for (var index = 0; index < targetParameters.Length; index++)
 				{
 					var argument = edge.Arguments[index];
-					if (!ReferenceEquals(argument.Block.Revision, _revision) || argument.Block.Ordinal != draft.Id.Ordinal
-						|| argument.Ordinal < 0 || argument.Ordinal >= draft.Instructions.Count
-						|| draft.Instructions[argument.Ordinal] is not MirValueInstruction value
+					if (!ReferenceEquals(argument.Block.Revision, _revision)
+						|| argument.Block.Ordinal < 0 || argument.Block.Ordinal >= _blocks.Count
+						|| argument.Ordinal < 0
+						|| argument.Ordinal >= _blocks[argument.Block.Ordinal].Instructions.Count
+						|| _blocks[argument.Block.Ordinal].Instructions[argument.Ordinal] is not MirValueInstruction value
 						|| !value.Type.Equals(targetParameters[index].Type))
+						return false;
+
+					if (argument.Block.Ordinal == draft.Id.Ordinal && argument.Ordinal >= draft.Instructions.Count)
 						return false;
 				}
 			}

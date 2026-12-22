@@ -1,0 +1,30 @@
+/// <summary>
+/// Feature: A selected enum switch evaluates its subject once and routes
+/// each arm to its bound region before the shared continuation.
+/// </summary>
+enum Choice : byte
+{
+    First,
+    Second
+}
+
+int Calculate(Choice choice)
+{
+    var int value;
+    switch (choice)
+    {
+        case First:
+            value = 10;
+            break;
+        case Second:
+            value = 20;
+            break;
+    }
+
+    return value;
+}
+
+int main()
+{
+    return Calculate(Choice.First) + Calculate(Choice.Second) - 30;
+}

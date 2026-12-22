@@ -149,12 +149,12 @@ public sealed class MirScalarControlTests : CompilerTestBase
 				break;
 
 			case "wrong-shift-width":
-			{
-				var checks = guard.Checks with { ValueBitWidth = 64 };
-				block = block with { Terminator = guard with { Checks = checks } };
-				success = success with { Instructions = success.Instructions.SetItem(0, operation with { EdgeChecks = checks }) };
-				break;
-			}
+				{
+					var checks = guard.Checks with { ValueBitWidth = 64 };
+					block = block with { Terminator = guard with { Checks = checks } };
+					success = success with { Instructions = success.Instructions.SetItem(0, operation with { EdgeChecks = checks }) };
+					break;
+				}
 
 			case "different-operand":
 				block = block with { Terminator = guard with { Right = guard.Left } };
@@ -457,6 +457,86 @@ public sealed class MirScalarControlTests : CompilerTestBase
 		Assert.Empty(graph.CleanupActions);
 		Assert.Equal(hir.Operations.OfType<HirDeclaration>().Count(),
 			graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStorageBegin>().Count());
+	}
+
+	/// <summary>
+	/// Switch dispatch evaluates its selected subject once and routes each
+	/// case to its actual arm scope with a separate unmatched continuation.
+	/// </summary>
+	[Fact]
+	public void SwitchCaseEvaluatesTagOnce()
+	{
+		var (hir, graph) = Lower("DefiniteAssignment/SwitchBoundControl.cvl", "Calculate");
+		var source = Assert.Single(hir.Operations.OfType<HirSwitch>());
+		var dispatch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirSwitch>());
+		Assert.Equal(source.SubjectType, dispatch.Owner);
+		Assert.NotNull(Value(graph, dispatch.Subject));
+		Assert.Equal(1, graph.Blocks.Count(block => block.Terminator is MirSwitch));
+		Assert.Equal(source.Arms.Length, dispatch.Cases.Length);
+		Assert.Equal(source.Arms.Select(arm => arm.VariantOrdinal!.Value), dispatch.Cases.Select(item => item.VariantOrdinal));
+		Assert.Equal(dispatch.Cases.Select(item => item.Edge.Target).Distinct().Count(), dispatch.Cases.Length);
+		var successorTargets = MirControlFlow.Successors(dispatch).Select(edge => edge.Target).ToHashSet();
+		Assert.Contains(dispatch.Otherwise.Target, successorTargets);
+		foreach (var item in dispatch.Cases)
+			Assert.Contains(item.Edge.Target, successorTargets);
+		Assert.All(dispatch.Cases, item => Assert.Equal(source.Arms[dispatch.Cases.IndexOf(item)].Body.Id,
+			graph.Blocks[item.Edge.Target.Ordinal].Scope));
+	}
+
+	/// <summary>
+	/// A definite transfer prunes dead statements; an arbitrary orphan
+	/// block remains structurally rejected rather than treated as reachable.
+	/// </summary>
+	[Fact]
+	public void UnreachableBlockIsExplicitlyPrunedOrRejected()
+	{
+		var (_, graph) = Lower("DefiniteAssignment/BoundUnreachableSuffix.cvl", "Direct");
+		var flow = Assert.IsType<MirControlFlow>(MirControlFlow.Create(graph));
+		Assert.All(graph.Blocks, block => Assert.True(flow.IsReachable(block.Id)));
+		var orphan = new MirBlock(new MirBlockId(graph.Revision, graph.Blocks.Length), graph.RootScope, [],
+			new MirReturn(graph.Blocks[0].Terminator.Origin, null, [graph.RootScope]));
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.Add(orphan) }));
+	}
+
+	/// <summary>
+	/// A short-circuited optional chain evaluates no right-arm invocation
+	/// or payload on the absent path; only the Some path carries its calls.
+	/// </summary>
+	[Fact]
+	public void OptionalShortCircuitNeverEvaluatesRightArm()
+	{
+		var (_, graph) = Lower("OptionalChaining/BoundAggregateChain/BoundAggregateChain.cvl", "ReadOptionalBox");
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+		var some = graph.Blocks[branch.Some.Target.Ordinal];
+		var none = graph.Blocks[branch.None.Target.Ordinal];
+		Assert.Single(some.Instructions.OfType<MirOptionalInvoke>());
+		Assert.Empty(none.Instructions.OfType<MirInvoke>());
+		Assert.Empty(none.Instructions.OfType<MirOptionalInvoke>());
+		Assert.Empty(none.Instructions.OfType<MirOptionPayload>());
+		Assert.DoesNotContain(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirInvoke>(),
+			invoke => none.Instructions.Contains(invoke));
+		Assert.All(none.Instructions, instruction => Assert.IsNotType<MirOptionalInvoke>(instruction));
+		var noneEdge = Assert.IsType<MirGoto>(none.Terminator).Edge;
+		Assert.Equal(Assert.IsType<MirGoto>(some.Terminator).Edge.Target, noneEdge.Target);
+	}
+
+	/// <summary>
+	/// A join parameter requires one explicitly typed transfer on every
+	/// incoming edge; removing an edge value cannot manufacture a default.
+	/// </summary>
+	[Fact]
+	public void JoinWithoutIncomingValueIsRejected()
+	{
+		var (_, graph) = Lower("Flow/BoundConditionalValues.cvl", "ChoosePoint");
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var then = graph.Blocks[branch.WhenTrue.Target.Ordinal];
+		var joinEdge = Assert.IsType<MirGoto>(then.Terminator).Edge;
+		Assert.Single(joinEdge.Arguments);
+		Assert.IsType<MirBlockParameter>(graph.Blocks[joinEdge.Target.Ordinal].Instructions[0]);
+		var invalid = then with { Terminator = new MirGoto(then.Terminator.Origin, joinEdge with { Arguments = [] }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(then.Id.Ordinal, invalid) }));
+		Assert.DoesNotContain(graph.Blocks.SelectMany(block => block.Instructions),
+			instruction => instruction is MirFormDefault or MirDefaultConstant);
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
