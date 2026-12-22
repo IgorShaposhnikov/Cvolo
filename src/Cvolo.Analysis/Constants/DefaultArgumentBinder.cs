@@ -170,9 +170,13 @@ internal static class DefaultArgumentBinder
 		switch (result)
 		{
 			case EnumConstant variant when target.Identity.Equals(variant.Type):
+				// Serialized default metadata carries producer package identities only. A
+				// stable source token is not comparable with the import-time package key.
+				var enumIdentity = variant.Type.DeclarationKey is not null
+					&& variant.Type.TryGetExternalKey(out var identity) ? identity : null;
 				return new BoundDefaultArgument(BoundDefaultArgumentKind.EnumValue, variant.TypeName, variant.Variant, variant.TypeName)
 				{
-					EnumIdentity = variant.Type.TryGetExternalKey(out var identity) ? identity : null,
+					EnumIdentity = enumIdentity,
 					EnumBits = unchecked((ulong)variant.Value).ToString("X16", CultureInfo.InvariantCulture)
 				};
 
