@@ -99,6 +99,141 @@ internal static class HirVerifier
 		}
 	}
 
+	/// <summary>
+	/// Verifies the explicit immutable body identity, environment,
+	/// substitution, lexical scope tree, parameter table, canonical source map,
+	/// closed operation catalog metadata and non-executable publication status.
+	/// Missing, duplicate or foreign identities are rejected before lowering.
+	/// </summary>
+	private static bool VerifyCanonicalBodyMetadata(HirBody body)
+	{
+		if (body.ScopeTree.IsDefaultOrEmpty || body.SourceMap.IsDefault || body.Parameters.IsDefault
+			|| body.DiagnosticReferences.IsDefault || body.GeneratedBodyRequests.IsDefault
+			|| !Equals(body.Status, HirBodyStatus.ValidConcrete) || !body.DiagnosticReferences.IsEmpty
+			|| body.BodyInstanceId is not { Snapshot: not null } instance || instance.Ordinal < 0)
+			return false;
+
+		if (body.EnvironmentId is not { Snapshot: not null } environment || environment.Snapshot is null
+			|| string.IsNullOrWhiteSpace(environment.ResolutionKey) || environment.SubstitutionKey is null
+			|| !environment.Snapshot.IsSame(instance.Snapshot)
+			|| body.DeclarationEnvironment is not { } declarationEnvironment || declarationEnvironment.FilePath is null
+			|| declarationEnvironment.Substitution is null || body.Substitution is null
+			|| !string.Equals(environment.SubstitutionKey, body.Substitution.Key, StringComparison.Ordinal)
+			|| !string.Equals(declarationEnvironment.Substitution.Key, body.Substitution.Key, StringComparison.Ordinal))
+			return false;
+
+		if (!VerifyScopeTree(body, instance.Snapshot))
+			return false;
+
+		if (!VerifyBodyRequests(body, instance))
+			return false;
+
+		if (body.SourceMap.Length != body.Operations.Length)
+			return false;
+
+		for (var index = 0; index < body.Operations.Length; index++)
+		{
+			var operation = body.Operations[index];
+			var entry = body.SourceMap[index];
+			var operationId = new HirOperationId(body.Revision, index);
+			var originId = new HirSourceOriginId(body.Revision, index);
+			if (operation is null || entry is null || !HirOperationCatalog.TryGetDescriptor(operation.GetType(), out var descriptor)
+				|| !HirOperationCatalog.IsWellFormed(descriptor) || operation.ValueCategory != descriptor.ResultCategory
+				|| operation.SafetyContext != (body.AllowsUnsafe ? HirSafetyContext.CheckedUnsafe : HirSafetyContext.CheckedSafe)
+				|| operation.RequiredObligations.IsDefault
+				|| !operation.RequiredObligations.SequenceEqual(descriptor.RequiredObligations)
+				|| operation.DischargePhase != descriptor.DischargePhase || operation.OriginId != originId
+				|| entry.Id != originId || entry.Operation != operationId
+				|| !ReferenceEquals(entry.Origin, operation.Origin))
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Verifies the frozen directed scope tree: sequential scope identities,
+	/// acyclic earlier parents, single local ownership and exact parameter
+	/// table projection.
+	/// </summary>
+	private static bool VerifyScopeTree(HirBody body, HirSnapshotRevision snapshot)
+	{
+		var scopes = body.ScopeTree;
+		var root = scopes[0];
+		if (root is null || root.Id != new HirScopeId(body.Revision, 0) || root.Parent is not null
+			|| root.Kind is not (HirScopeKind.Body or HirScopeKind.Lambda or HirScopeKind.Forwarding)
+			|| root.Region != body.Root.Id)
+			return false;
+
+		if (body.LambdaOrigin is not null && root.Kind != HirScopeKind.Lambda
+			|| body.ForwardingThunk is not null && root.Kind != HirScopeKind.Forwarding
+			|| body.LambdaOrigin is null && body.ForwardingThunk is null && root.Kind != HirScopeKind.Body)
+			return false;
+
+		if (body.Locals.IsDefault || body.Parameters.IsDefault
+			|| body.Parameters.Length != body.Signature.Parameters.Length || !root.Parameters.SequenceEqual(body.Parameters))
+			return false;
+
+		for (var index = 0; index < body.Parameters.Length; index++)
+		{
+			var parameter = body.Parameters[index];
+			if (parameter != new HirLocalId(body.Revision, index) || !body.Locals[index].IsParameter)
+				return false;
+		}
+
+		var seenLocals = new HashSet<HirLocalId>();
+		for (var scopeIndex = 0; scopeIndex < scopes.Length; scopeIndex++)
+		{
+			var scope = scopes[scopeIndex];
+			if (scope is null || scope.Id != new HirScopeId(body.Revision, scopeIndex)
+			|| scopeIndex > 0 && (scope.Parent is not { } parent || parent.Revision != body.Revision
+				|| parent.Ordinal < 0 || parent.Ordinal >= scopeIndex)
+			|| scope.Locals.IsDefault || scope.Parameters.IsDefault
+			|| scope.Region is { } region && (region.Revision != body.Revision || region.Ordinal < 0)
+			|| scopeIndex > 0 && (scope.Kind is HirScopeKind.Body or HirScopeKind.Lambda or HirScopeKind.Forwarding))
+			return false;
+
+			var scopeLocals = new HashSet<HirLocalId>();
+			foreach (var localId in scope.Locals)
+			{
+				if (localId.Revision != body.Revision || localId.Ordinal < 0 || localId.Ordinal >= body.Locals.Length
+					|| !scopeLocals.Add(localId) || !seenLocals.Add(localId))
+					return false;
+			}
+
+			foreach (var parameterId in scope.Parameters)
+			{
+				if (!scopeLocals.Contains(parameterId) || parameterId.Revision != body.Revision
+					|| parameterId.Ordinal < 0 || parameterId.Ordinal >= body.Locals.Length
+					|| !body.Locals[parameterId.Ordinal].IsParameter)
+					return false;
+			}
+		}
+
+		return seenLocals.Count == body.Locals.Length
+			&& body.Locals.All(local => local.Id.Revision == body.Revision);
+	}
+
+	/// <summary>
+	/// Verifies generated nested body requests reference existing snapshot
+	/// instances with matching typed generated origins and no self or duplicate
+	/// request identities.
+	/// </summary>
+	private static bool VerifyBodyRequests(HirBody body, HirBodyInstanceId instance)
+	{
+		var seen = new HashSet<HirBodyInstanceId>();
+		foreach (var request in body.GeneratedBodyRequests)
+		{
+			if (request is null || request.InstanceId is not { Snapshot: not null } nested
+				|| !instance.Snapshot.IsSame(nested.Snapshot) || nested == instance || nested.Ordinal < 0
+				|| request.Callable is null || request.Origin is not HirGeneratedOrigin generated
+				|| generated.Purpose != request.Purpose || generated.Role != request.Role || !seen.Add(request.InstanceId))
+				return false;
+		}
+
+		return true;
+	}
+
 	private static bool VerifyOperationOrigins(HirOperation operation, Func<HirOrigin, bool> validateOrigin,
 		Func<HirCallArgument, bool> validateArgument)
 	{
@@ -237,6 +372,9 @@ internal static class HirVerifier
 	internal static bool IsValid(HirBody body, bool inferBackingTransfers)
 	{
 		if (!VerifyBodyOrigins(body))
+			return false;
+
+		if (!VerifyCanonicalBodyMetadata(body))
 			return false;
 
 		if (body.NativeIntegerBits is not (32 or 64) || !VerifyStorageShapes(body) || body.Signature.Callable.IsDependent

@@ -3,6 +3,7 @@ using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -25,13 +26,20 @@ namespace Cvolo.Analysis.HIR;
 internal sealed class ScalarHirBuilder(BindingContext context, string filePath, HirAggregateBindings? aggregates = null, bool ownershipReady = false, bool inferBackingTransfers = false, bool splitConditionalReturns = false, bool splitPredecessorReturns = false, HirOrigin? bodyOrigin = null)
 {
 	private readonly HirBodyRevision _revision = new();
+	private readonly HirBodyInstanceId _bodyInstanceId = context.AllocateHirBodyInstance();
+	private readonly GenericSubstitutionIdentity _substitution = context.CurrentHirSubstitution();
+	private readonly HirEnvironmentId _environmentId = context.CaptureHirEnvironmentId();
+	private readonly HirDeclarationEnvironment _declarationEnvironment = context.CaptureHirDeclarationEnvironment();
 	private readonly List<HirOperation> _operations = [];
 	private readonly List<HirLocal> _locals = [];
 	private readonly Stack<Dictionary<string, HirLocal>> _scopes = new();
+	private readonly List<ScopeDraft> _scopeDrafts = [];
+	private readonly Stack<HirScopeId> _scopeIds = new();
 	private readonly Stack<(HirRegionId Region, string? Label, bool IsLoop)> _targets = new();
 	private readonly Stack<HirRegionId> _switchTargets = new();
 	private readonly Dictionary<DeferSite, BlockStatementSyntax> _deferActions = new(ReferenceEqualityComparer.Instance);
 	private readonly HashSet<DeferSite> _boundDefers = new(ReferenceEqualityComparer.Instance);
+	private bool _allowsUnsafe;
 	private int _regionCount;
 	private TypeIdentity? _referenceReturn;
 	private TypeIdentity? _destructorOwner;
@@ -70,6 +78,25 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	internal sealed record HeapReturnSite(ReturnStatementSyntax Syntax, HeapReturnArm Arm, IReadOnlyList<SyntaxNode>? PredecessorStatements = null);
+
+	/// <summary>
+	/// Mutable construction draft for one lexical scope. It is frozen into an
+	/// immutable <see cref="HirScope"/> only when the completed body is built.
+	/// </summary>
+	private sealed class ScopeDraft(HirScopeId id, HirScopeId? parent, HirScopeKind kind)
+	{
+		internal HirScopeId Id { get; } = id;
+		internal HirScopeId? Parent { get; } = parent;
+		internal HirScopeKind Kind { get; } = kind;
+		internal HirRegionId? Region { get; set; }
+		internal List<HirLocalId> Locals { get; } = [];
+		internal List<HirLocalId> Parameters { get; } = [];
+
+		internal HirScope Freeze()
+		{
+			return new HirScope(Id, Parent, Kind, Region, [.. Locals], [.. Parameters]);
+		}
+	}
 
 	internal sealed record Publication(HirBody Body, ImmutableDictionary<CallExpressionSyntax, HirOperationId> Calls,
 		ImmutableDictionary<LambdaExpressionSyntax, Publication> NestedBodies)
@@ -157,6 +184,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		_destructorOwner = isDestructor ? ((PointerTypeSymbol)callable.Parameters[0].Type).ReferencedType.Identity : null;
+		_allowsUnsafe = callable.IsUnsafeBody || callable.SafetyTier == SafetyTier.Unsafe;
 
 		HirNativeExport? nativeExport = null;
 		if (callable.IsExported)
@@ -171,12 +199,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			nativeExport = new HirNativeExport(linkage, exportPlan.Identity);
 		}
 
-		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		PushScope(HirScopeKind.Body);
 		for (var index = 0; index < callable.Parameters.Count; index++)
 		{
 			var parameter = callable.Parameters[index];
 			var origin = index < receiverCount ? (SyntaxNode)declaration : declaration.Parameters[index - receiverCount];
-			if (!AddLocal(parameter.Name, parameter.Type, origin, true, false, out _))
+			if (!AddLocal(parameter.Name, parameter.Type, origin, true, false, out _, isSignatureParameter: true))
 				return null;
 		}
 
@@ -215,10 +243,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			ConstructorOwner = isConstructor ? callable.ReturnType.Identity : null,
 			DestructorOwner = _destructorOwner,
 			Delegation = initializer,
-			AllowsUnsafe = callable.IsUnsafeBody || callable.SafetyTier == SafetyTier.Unsafe,
+			AllowsUnsafe = _allowsUnsafe,
 			NativeIntegerBits = context.Target.PointerBytes * 8
 		};
-		return Freeze(body);
+		return Freeze(CompleteBody(body));
 	}
 
 	/// <summary>
@@ -612,10 +640,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var origin = HirOrigin.Generated(writtenOrigin, HirGeneratedPurpose.ForwardingThunk, HirGeneratedRole.ForwardingAdapter);
 		var targetSignature = Signature(target);
 		var parameters = targetSignature.Parameters.RemoveRange(0, target.DeclaredParameterStart);
-		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		PushScope(HirScopeKind.Forwarding);
 		for (var index = 0; index < parameters.Length; index++)
 		{
-			if (!AddLocal($"arg{index}", parameters[index].Type, expression, true, false, out _))
+			if (!AddLocal($"arg{index}", parameters[index].Type, expression, true, false, out _, isSignatureParameter: true))
 				return null;
 		}
 
@@ -658,6 +686,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			: Add(new HirReturn(NextId(), origin, call.Id));
 		var signature = new HirSignature(context.AllocateThunkIdentity(), "delegate forwarder", targetSignature.ReturnType, parameters);
 		var root = new HirRegion(NewRegion(), origin, [statement.Id]);
+		SetCurrentScopeRegion(root.Id);
 		var body = new HirBody(_revision, signature, [.. _locals], root, [.. _operations])
 		{
 			SourceExtent = writtenOrigin,
@@ -665,6 +694,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			ForwardingThunk = new HirForwardingThunk(delegateType, targetSignature, contextReceiver),
 			NativeIntegerBits = context.Target.PointerBytes * 8
 		};
+		body = CompleteBody(body);
 		return HirVerifier.IsValid(body) ? body : null;
 	}
 
@@ -742,13 +772,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (lambda.Parameters.Count != binding.ParameterTypes.Count || !IsReturnStorage(binding.ReturnType))
 			return null;
 
-		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		PushScope(HirScopeKind.Lambda);
 		var parameters = ImmutableArray.CreateBuilder<HirParameter>();
 		for (var index = 0; index < lambda.Parameters.Count; index++)
 		{
 			var parameter = lambda.Parameters[index];
 			var type = binding.ParameterTypes[index];
-			if (!CaptureDelegateValue(type, native: false) || !AddLocal(parameter.Name, type, parameter, true, false, out _))
+			if (!CaptureDelegateValue(type, native: false) || !AddLocal(parameter.Name, type, parameter, true, false, out _, isSignatureParameter: true))
 				return null;
 
 			parameters.Add(new HirParameter(type.Identity, null));
@@ -773,6 +803,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				? (HirOperation)Add(new HirExpressionStatement(NextId(), Origin(expression), result.Id))
 				: Add(new HirReturn(NextId(), Origin(expression), result.Id));
 			root = new HirRegion(NewRegion(), Origin(lambda), [statement.Id]);
+			SetCurrentScopeRegion(root.Id);
 		}
 		else
 		{
@@ -784,7 +815,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		var signature = new HirSignature(context.GetLambdaIdentity(lambda), "lambda", binding.ReturnType.Identity, parameters.ToImmutable());
-		return Freeze(new HirBody(_revision, signature, [.. _locals], root, [.. _operations])
+		return Freeze(CompleteBody(new HirBody(_revision, signature, [.. _locals], root, [.. _operations])
 		{
 			SourceExtent = WrittenOrigin(lambda.Span),
 			StorageShapes = _shapes.ToImmutable(),
@@ -792,7 +823,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			LambdaOrigin = HirOrigin.Generated(Origin(lambda), HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody),
 			CaptureSlots = slots.ToImmutable(),
 			NativeIntegerBits = context.Target.PointerBytes * 8
-		});
+		}));
 	}
 
 	private HirValue? BindTargetTypedCallable(ExpressionSyntax expression, TypeIdentity type)
@@ -1140,8 +1171,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| enumeration.IsFlags && ScalarPrimitiveFacts.IsSignedInteger(storage))
 			return false;
 
-		_shapes.Add(type.Identity, new HirEnumShape(type.Identity, storage,
-			[.. enumeration.Variants.Select(variant => variant.Value)])
+		_shapes.Add(type.Identity, new HirEnumShape(type.Identity, storage, [.. enumeration.Variants.Select(variant => variant.Value)])
 		{
 			IsFlags = enumeration.IsFlags,
 			HasExplicitStorageType = enumeration.HasExplicitStorageType
@@ -1171,16 +1201,90 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private T Add<T>(T operation) where T : HirOperation
 	{
-		_operations.Add(operation);
-		return operation;
+		if (!HirOperationCatalog.TryGetDescriptor(operation.GetType(), out var descriptor) || !HirOperationCatalog.IsWellFormed(descriptor))
+			throw new InvalidOperationException($"HIR operation '{operation.GetType().Name}' has no well-formed catalog descriptor.");
+
+		var annotated = ((HirOperation)operation) with
+		{
+			ValueCategory = descriptor.ResultCategory,
+			SafetyContext = _allowsUnsafe ? HirSafetyContext.CheckedUnsafe : HirSafetyContext.CheckedSafe,
+			RequiredObligations = descriptor.RequiredObligations,
+			DischargePhase = descriptor.DischargePhase,
+			OriginId = new HirSourceOriginId(_revision, _operations.Count)
+		};
+		_operations.Add(annotated);
+		return (T)annotated;
 	}
 
-	private bool AddLocal(string name, TypeSymbol type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local)
+	/// <summary>
+	/// Pushes one lexical scope onto the builder stack and records its parent
+	/// in the immutable scope tree draft.
+	/// </summary>
+	private ScopeDraft PushScope(HirScopeKind kind = HirScopeKind.Block)
 	{
-		return AddLocal(name, type.Identity, syntax, isParameter, isMutable, out local);
+		var ordinal = _scopeDrafts.Count;
+		var parent = _scopeIds.Count == 0 ? (HirScopeId?)null : _scopeIds.Peek();
+		var id = new HirScopeId(_revision, ordinal);
+		var draft = new ScopeDraft(id, parent, kind);
+		_scopeDrafts.Add(draft);
+		_scopeIds.Push(id);
+		_scopes.Push([with(StringComparer.Ordinal)]);
+		return draft;
 	}
 
-	private bool AddLocal(string name, TypeIdentity type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local, bool isHeapAllocated = false, bool isDeferInvocationSlot = false, HirOrigin? origin = null)
+	private void PopScope()
+	{
+		_scopeIds.Pop();
+		_scopes.Pop();
+	}
+
+	private void SetCurrentScopeRegion(HirRegionId region)
+	{
+		_scopeDrafts[_scopeIds.Peek().Ordinal].Region = region;
+	}
+
+	/// <summary>
+	/// Completes a frozen body with its explicit identity, environment,
+	/// substitution, scope tree, source map and generated-body requests before
+	/// structural verification. No syntax keyed dictionary defines identity.
+	/// </summary>
+	private HirBody CompleteBody(HirBody body)
+	{
+		var scopeTree = _scopeDrafts.Select(draft => draft.Freeze()).ToImmutableArray();
+		var parameters = _scopeDrafts.Count == 0 ? [] : _scopeDrafts[0].Parameters.ToImmutableArray();
+		var sourceMap = body.Operations.Select((operation, index) =>
+			new HirSourceMapEntry(new HirSourceOriginId(_revision, index), operation.Origin, operation.Id)).ToImmutableArray();
+		var requests = ImmutableArray.CreateBuilder<HirGeneratedBodyRequest>();
+		foreach (var publication in _nestedBodies.Values)
+		{
+			var nested = publication.Body;
+			var origin = nested.LambdaOrigin ?? nested.Root.Origin;
+			var purpose = origin is HirGeneratedOrigin generated ? generated.Purpose : HirGeneratedPurpose.GeneratedBody;
+			var role = origin is HirGeneratedOrigin generatedRole ? generatedRole.Role : HirGeneratedRole.GeneratedBody;
+			requests.Add(new HirGeneratedBodyRequest(nested.BodyInstanceId, nested.Signature.Callable, purpose, role, origin));
+		}
+
+		return body with
+		{
+			BodyInstanceId = _bodyInstanceId,
+			EnvironmentId = _environmentId,
+			DeclarationEnvironment = _declarationEnvironment,
+			Substitution = _substitution,
+			Parameters = parameters,
+			ScopeTree = scopeTree,
+			SourceMap = sourceMap,
+			Status = HirBodyStatus.ValidConcrete,
+			DiagnosticReferences = [],
+			GeneratedBodyRequests = requests.ToImmutable()
+		};
+	}
+
+	private bool AddLocal(string name, TypeSymbol type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local, bool isSignatureParameter = false)
+	{
+		return AddLocal(name, type.Identity, syntax, isParameter, isMutable, out local, isSignatureParameter: isSignatureParameter);
+	}
+
+	private bool AddLocal(string name, TypeIdentity type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local, bool isHeapAllocated = false, bool isDeferInvocationSlot = false, HirOrigin? origin = null, bool isSignatureParameter = false)
 	{
 		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type, origin ?? Origin(syntax), isParameter, isMutable)
 		{
@@ -1208,8 +1312,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return false;
 
 		_locals.Add(local);
+		var scope = _scopeDrafts[_scopeIds.Peek().Ordinal];
+		scope.Locals.Add(local.Id);
+		if (isSignatureParameter)
+		{
+			scope.Parameters.Add(local.Id);
+		}
+
 		if (syntax is VariableDeclarationSyntax declaration && (isHeapAllocated || IsOwnedStorage(type)))
+		{
 			_cleanupDeclarations.Add(local.Id, declaration);
+		}
 
 		return true;
 	}
@@ -1321,7 +1434,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			if (!slots.Select(slot => slot.Name).SequenceEqual(site.Captures))
 				return null;
 
-			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+			PushScope();
 			try
 			{
 				for (var index = 0; index < slots.Length; index++)
@@ -1342,7 +1455,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			}
 			finally
 			{
-				_scopes.Pop();
+				PopScope();
 			}
 		}
 		else
@@ -1391,7 +1504,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirRegion? BindRegion(BlockStatementSyntax block, HirRegionId id, bool nested = true, HirOperationId? prefix = null)
 	{
 		if (nested)
-			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		{
+			PushScope();
+		}
+
+		SetCurrentScopeRegion(id);
 
 		try
 		{
@@ -1461,7 +1578,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		finally
 		{
 			if (nested)
-				_scopes.Pop();
+			{
+				PopScope();
+			}
 		}
 	}
 
@@ -2026,7 +2145,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		HirRegion? AppendReturn(HirRegion region, IReadOnlyList<VariableDeclarationSyntax> backings, HeapReturnArm arm)
 		{
-			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+			PushScope();
 			try
 			{
 				var statements = region.Statements.ToBuilder();
@@ -2063,7 +2182,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			finally
 			{
 				_replayingHeapReturnSuffix = false;
-				_scopes.Pop();
+				PopScope();
 			}
 		}
 	}
@@ -2129,7 +2248,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (!context.ResolvedSwitchCases.TryGetValue(arm, out var selected) || !selected.Owner.Equals(subjectType.Identity))
 					return null;
 
-				_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+				PushScope();
 				try
 				{
 					HirLocalId? binding = null;
@@ -2150,7 +2269,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				}
 				finally
 				{
-					_scopes.Pop();
+					PopScope();
 				}
 			}
 		}
@@ -2190,7 +2309,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		HirRegion? thenRegion;
 		HirLocal local;
-		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		PushScope();
 		try
 		{
 			if (!AddLocal(name, type, pattern, false, true, out local))
@@ -2200,7 +2319,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 		finally
 		{
-			_scopes.Pop();
+			PopScope();
 		}
 
 		if (thenRegion is null)
@@ -2371,7 +2490,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var controlScope = NewRegion();
 		var bodyId = NewRegion();
 		var statements = ImmutableArray.CreateBuilder<HirOperationId>();
-		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		PushScope();
 		try
 		{
 			for (var index = 0; index < syntax.Body.Statements.Count; index++)
@@ -2423,7 +2542,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 		finally
 		{
-			_scopes.Pop();
+			PopScope();
 		}
 
 		// The checked branch remains executable even when its Err cannot
@@ -2455,7 +2574,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			if (reachableErrors.IsEmpty || pattern.Error is { } selectedError && !reachableErrors.Contains(selectedError))
 				continue;
 
-			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+			PushScope();
 			try
 			{
 				HirLocalId? binding = null;
@@ -2477,7 +2596,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			}
 			finally
 			{
-				_scopes.Pop();
+				PopScope();
 			}
 		}
 
@@ -2583,11 +2702,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			var type = selection.GetEnumerator.ReturnType;
 			var storage = new HirLocal(new HirLocalId(_revision, _locals.Count), type, origin, false, true);
 			_locals.Add(storage);
+			_scopeDrafts[_scopeIds.Peek().Ordinal].Locals.Add(storage.Id);
 			iterator = storage.Id;
 			requiresCleanup = IsOwnedStorage(type);
 		}
 
-		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		PushScope();
 		try
 		{
 			if (!AddLocal(syntax.ItemName, plan.Binding, syntax, false, plan.BindingKind is ForEachVariableKind.Var or ForEachVariableKind.RefVar, out var item, origin: origin)
@@ -2606,7 +2726,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 		finally
 		{
-			_scopes.Pop();
+			PopScope();
 		}
 	}
 
@@ -2713,7 +2833,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirOperationId? BindFor(ForStatementSyntax loop)
 	{
 		var initializerScope = NewRegion();
-		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		PushScope();
 		try
 		{
 			if (BindStatement(loop.Initializer) is not { } initializer
@@ -2726,7 +2846,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 		finally
 		{
-			_scopes.Pop();
+			PopScope();
 		}
 	}
 
@@ -4344,7 +4464,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (expression is null)
 			return null;
 
-		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		PushScope();
 		try
 		{
 			if (!BindCatchHandlerLocal(lambda.ErrorName, shape, guard, handler, out var error, out var skip)
@@ -4364,7 +4484,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 		finally
 		{
-			_scopes.Pop();
+			PopScope();
 		}
 	}
 
@@ -4413,7 +4533,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (syntax.Lambda is not { } lambda)
 			return null;
 
-		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		PushScope();
 		try
 		{
 			if (!BindCatchHandlerLocal(lambda.ErrorName, shape, guard, handler, out var error, out var skip)
@@ -4428,7 +4548,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 		finally
 		{
-			_scopes.Pop();
+			PopScope();
 		}
 	}
 

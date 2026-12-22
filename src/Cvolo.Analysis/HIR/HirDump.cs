@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
 
@@ -48,6 +49,12 @@ internal static class HirDump
 	{
 		builder.Append("HIR body ").Append(JsonSerializer.Serialize(body.Signature.DisplayName))
 			.Append(" callable=").Append(body.Signature.Callable.ToDebugString()).AppendLine();
+		builder.Append("  status=").Append(body.Status).AppendLine();
+		WriteLabeled(builder, "  body-instance", body.BodyInstanceId);
+		WriteLabeled(builder, "  environment", body.EnvironmentId);
+		WriteLabeled(builder, "  declaration-environment", body.DeclarationEnvironment);
+		WriteLabeled(builder, "  substitution", body.Substitution);
+		WriteLabeled(builder, "  parameters", body.Parameters);
 		WriteLabeled(builder, "  signature", body.Signature);
 		WriteLabeled(builder, "  native-export", body.NativeExport);
 		WriteLabeled(builder, "  receiver", body.Receiver);
@@ -86,6 +93,10 @@ internal static class HirDump
 		}
 
 		WriteLabeled(builder, "  root", body.Root);
+		WriteLabeled(builder, "  scope-tree", body.ScopeTree);
+		WriteLabeled(builder, "  source-map", body.SourceMap);
+		WriteLabeled(builder, "  generated-body-requests", body.GeneratedBodyRequests);
+		WriteLabeled(builder, "  diagnostic-references", body.DiagnosticReferences);
 		builder.Append("  operations [").Append(body.Operations.Length).AppendLine("]");
 		for (var index = 0; index < body.Operations.Length; index++)
 		{
@@ -126,6 +137,27 @@ internal static class HirDump
 				return;
 			case HirLocalId localId:
 				builder.Append('L').Append(localId.Ordinal);
+				return;
+			case HirBodyInstanceId instanceId:
+				builder.Append("body#").Append(instanceId.Ordinal);
+				return;
+			case HirEnvironmentId environmentId:
+				builder.Append("environment(").Append(environmentId.ResolutionKey).Append('|')
+					.Append(environmentId.SubstitutionKey).Append(')');
+				return;
+			case HirDeclarationEnvironment environment:
+				builder.Append("declaration-environment(").Append(JsonSerializer.Serialize(environment.FilePath)).Append(',')
+					.Append(JsonSerializer.Serialize(environment.Namespace)).Append(',')
+					.Append(environment.Substitution.Key).Append(')');
+				return;
+			case GenericSubstitutionIdentity substitution:
+				builder.Append("substitution(").Append(substitution.Key).Append(')');
+				return;
+			case HirScopeId scopeId:
+				builder.Append('S').Append(scopeId.Ordinal);
+				return;
+			case HirSourceOriginId sourceOriginId:
+				builder.Append('O').Append(sourceOriginId.Ordinal);
 				return;
 			case HirRegionId regionId:
 				builder.Append('R').Append(regionId.Ordinal);

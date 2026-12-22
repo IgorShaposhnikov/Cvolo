@@ -30,4 +30,17 @@ internal sealed record HirRecoveryDiagnostic(HirOrigin Origin, string Id, string
 /// unrepresented denotes an incomplete migration rather than a language error.
 /// </summary>
 internal sealed record HirUnavailableBody(HirBodyRevision Revision, HirOrigin Origin, HirUnavailableBodyKind Kind,
-	ImmutableArray<HirRecoveryDiagnostic> Diagnostics) : HirBodyResult;
+	ImmutableArray<HirRecoveryDiagnostic> Diagnostics) : HirBodyResult
+{
+	/// <summary>
+	/// Publication status corresponding to the unavailable body kind.
+	/// </summary>
+	internal HirBodyStatus Status => Kind switch
+	{
+		HirUnavailableBodyKind.Recovery => HirBodyStatus.Recovery,
+		HirUnavailableBodyKind.Dependent => HirBodyStatus.Dependent,
+		HirUnavailableBodyKind.Unrepresented => HirBodyStatus.Unrepresented,
+		HirUnavailableBodyKind.RejectedSpecialization => HirBodyStatus.RejectedSpecialization,
+		_ => HirBodyStatus.Recovery
+	};
+}

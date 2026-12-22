@@ -392,7 +392,7 @@ public sealed partial class BindingContext
 			_privateReleaseInputs.Add(lowered, privateReleases);
 
 		var source = _loweredOrdinaryCleanupSources.GetValueOrDefault(original, original);
-		if (_hirBodies.TryGetValue(source, out var publication) && !publication.HeapOwners.IsEmpty
+		if (_hirPublications.TryGetValue(source, out var publication) && !publication.HeapOwners.IsEmpty
 			&& GetDirectHeapReturnPlan(source) is null && !_privateReleaseInputs.ContainsKey(source))
 			_loweredOrdinaryCleanupSources.Add(lowered, source);
 	}

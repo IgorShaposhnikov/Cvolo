@@ -5,6 +5,7 @@ using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Queries;
+using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -63,7 +64,69 @@ internal sealed record SourceBodyIdentity(string FilePath, string CallableName)
 public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyBindingObservation> _bodyBindingObservations = new(ReferenceEqualityComparer.Instance);
-	private readonly Dictionary<SyntaxNode, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
+	private HirPublicationCatalog _hirPublications = HirPublicationCatalog.Empty;
+	private long _nextHirBodyInstanceOrdinal;
+	private ImmutableDictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies =
+		ImmutableDictionary.Create<SyntaxNode, HirUnavailableBody>(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Allocates a body product identity within this binding snapshot.
+	/// </summary>
+	internal HirBodyInstanceId AllocateHirBodyInstance()
+	{
+		return new HirBodyInstanceId(SnapshotRevision, _nextHirBodyInstanceOrdinal++);
+	}
+
+	/// <summary>
+	/// Captures the active structured generic substitution, falling back to
+	/// the explicit resolution environment substitution when no scoped
+	/// generated substitution is active.
+	/// </summary>
+	internal GenericSubstitutionIdentity CurrentHirSubstitution()
+	{
+		return ActiveGenericSubstitution?.GetEnvironmentIdentity() ?? CurrentResolution.Substitution;
+	}
+
+	/// <summary>
+	/// Captures the exact immutable environment identity for a HIR body.
+	/// </summary>
+	internal HirEnvironmentId CaptureHirEnvironmentId()
+	{
+		return HirEnvironmentId.Capture(SnapshotRevision, CurrentResolution, CurrentHirSubstitution());
+	}
+
+	/// <summary>
+	/// Captures the environment fields retained by the frozen body.
+	/// </summary>
+	internal HirDeclarationEnvironment CaptureHirDeclarationEnvironment()
+	{
+		return new HirDeclarationEnvironment(CurrentResolution.DeclaringFilePath, CurrentResolution.Namespace,
+			CurrentHirSubstitution());
+	}
+
+	/// <summary>
+	/// Assigns a fresh body product identity and current environment to a
+	/// transformed body before it is republished.
+	/// </summary>
+	internal HirBody RefreshHirBodyIdentity(HirBody body)
+	{
+		return body with
+		{
+			BodyInstanceId = AllocateHirBodyInstance(),
+			EnvironmentId = CaptureHirEnvironmentId(),
+			DeclarationEnvironment = CaptureHirDeclarationEnvironment(),
+			Substitution = CurrentHirSubstitution(),
+			Status = HirBodyStatus.ValidConcrete,
+			DiagnosticReferences = []
+		};
+	}
+
+	/// <summary>
+	/// Current immutable publication catalog. Exposed internally so tests can
+	/// assert identity and compatibility-view provenance without a mutable
+	/// dictionary becoming publication authority.
+	/// </summary>
+	internal HirPublicationCatalog HirPublicationState => _hirPublications;
 
 	/// <summary>
 	/// Shares effect-independent lowering only within this binding universe.
@@ -80,7 +143,6 @@ public sealed partial class BindingContext
 	// Execution containers refer to the original frozen publication.
 	// They are not additional HIR bodies or call-effect identities.
 	private readonly Dictionary<FunctionDeclarationSyntax, FunctionDeclarationSyntax> _loweredOrdinaryCleanupSources = new(ReferenceEqualityComparer.Instance);
-	private readonly Dictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, CompilationUnitSyntax> _sourceBodyUnits = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
 	private readonly HashSet<FunctionSymbol> _checkedDestructorChildren = new(ReferenceEqualityComparer.Instance);
@@ -297,7 +359,7 @@ public sealed partial class BindingContext
 			// when its whole receiver preservation proof did not close.
 			foreach (var declaration in GetPublishedDestructorDeclarations().ToArray())
 			{
-				if (!_hirBodies[declaration].DestructorReplacements.IsEmpty
+				if (!_hirPublications.GetValueOrDefault(declaration)!.DestructorReplacements.IsEmpty
 					&& FindDeclaredDestructor(declaration) is { } callable && !_destructorChildPlans.ContainsKey(callable))
 					RemoveHirPublication(declaration);
 			}
@@ -315,7 +377,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	private void PublishDestructorReplacements(DestructorDeclarationSyntax declaration, HirBody body)
 	{
-		foreach (var (syntax, id) in _hirBodies[declaration].DestructorReplacements)
+		foreach (var (syntax, id) in _hirPublications.GetValueOrDefault(declaration)!.DestructorReplacements)
 		{
 			var replacement = (HirOwnedReplace)body.GetOperation(id);
 			var field = (HirFieldPlace)body.GetOperation(replacement.Place);
@@ -339,32 +401,17 @@ public sealed partial class BindingContext
 	/// </summary>
 	private void RegisterHirPublication(SyntaxNode declaration, ScalarHirBuilder.Publication publication)
 	{
-		_hirBodies.Add(declaration, publication);
-		foreach (var (syntax, id) in publication.Calls)
-		{
-			_hirCalls[syntax] = (HirCall)publication.Body.GetOperation(id);
-		}
-
-		foreach (var (lambda, nested) in publication.NestedBodies)
-		{
-			RegisterHirPublication(lambda, nested);
-		}
+		_hirPublications = _hirPublications.PublishTree(declaration, publication);
 	}
 
 	private void RemoveHirPublication(SyntaxNode declaration)
 	{
-		if (!_hirBodies.Remove(declaration, out var previous))
-			return;
+		_hirPublications = _hirPublications.RemoveTree(declaration, out _);
+	}
 
-		foreach (var call in previous.Calls.Keys)
-		{
-			_hirCalls.Remove(call);
-		}
-
-		foreach (var lambda in previous.NestedBodies.Keys)
-		{
-			RemoveHirPublication(lambda);
-		}
+	private bool HasHirPublication(SyntaxNode declaration)
+	{
+		return _hirPublications.Contains(declaration);
 	}
 
 	/// <summary>
@@ -451,7 +498,7 @@ public sealed partial class BindingContext
 
 	internal Dictionary<FunctionDeclarationSyntax, HirAggregateBindings> HirAggregateInputs { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<ForEachStatementSyntax, HirForeachPlan> ResolvedForeachPlans { get; } = new(ReferenceEqualityComparer.Instance);
-	private readonly Dictionary<CallExpressionSyntax, HirCall> _hirCalls = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<BorrowExpressionSyntax, HirOperationId> _capturedLoans = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyFlowAnalysisResult> _bodyFlowResults = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
@@ -548,7 +595,7 @@ public sealed partial class BindingContext
 				continue;
 
 			var specialization = keys.GetValueOrDefault(symbol);
-			var existing = _hirBodies.ContainsKey(declaration);
+			var existing = HasHirPublication(declaration);
 			if (existing && (!ownershipReady || !CanInferHeapReturn(symbol) || HasInferredHeapReturnPlan(declaration)))
 				continue;
 
@@ -640,7 +687,7 @@ public sealed partial class BindingContext
 			{
 				Origin = HirOrigin.Instantiated(definitionOrigin, specialization, demandOrigin)
 			};
-			var body = publication.Body with { Root = root, Specialization = specialization };
+			var body = RefreshHirBodyIdentity(publication.Body with { Root = root, Specialization = specialization });
 			if (!HirVerifier.IsValid(body))
 				return;
 
@@ -738,7 +785,7 @@ public sealed partial class BindingContext
 				|| !provisional.Body.Locals.Any(local => local.IsHeapAllocated))
 				return null;
 
-			var body = specialization is null ? provisional.Body : provisional.Body with
+			var body = specialization is null ? provisional.Body : RefreshHirBodyIdentity(provisional.Body with
 			{
 				Root = provisional.Body.Root with
 				{
@@ -748,7 +795,7 @@ public sealed partial class BindingContext
 						GetSpecializationDemandOrigin(callable))
 				},
 				Specialization = specialization
-			};
+			});
 			// Structural foreach carries its selected calls in the iteration
 			// plan rather than as separate HirCall operations.
 			if (body.Operations.Any(operation => operation is HirCall or HirForeach { Selection.Enumerator: not null }))
@@ -793,7 +840,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal bool HasInferredHeapReturnPlan(FunctionDeclarationSyntax declaration)
 	{
-		return _hirBodies.GetValueOrDefault(declaration)?.HasInferredHeapReturns == true;
+		return _hirPublications.GetValueOrDefault(declaration)?.HasInferredHeapReturns == true;
 	}
 
 	/// <summary>
@@ -815,7 +862,7 @@ public sealed partial class BindingContext
 		foreach (var (declaration, symbol) in _validatedConstructors)
 		{
 			if (symbol.DeclaringUnit is not { } unit || !FileContexts.TryGetValue(unit, out var file)
-				|| !HasValidDelegationChain(declaration, symbol, declarations) || _hirBodies.ContainsKey(declaration))
+				|| !HasValidDelegationChain(declaration, symbol, declarations) || HasHirPublication(declaration))
 				continue;
 
 			var filePath = file.FilePath;
@@ -877,7 +924,7 @@ public sealed partial class BindingContext
 				continue;
 
 			var captured = ResolvedCapturedIndexLoans.Count != 0 && ContainsCapturedLoan(declaration.Body);
-			if (_hirBodies.ContainsKey(declaration) && (!captured || HasInferredHeapReturnPlan(declaration)))
+			if (HasHirPublication(declaration) && (!captured || HasInferredHeapReturnPlan(declaration)))
 				continue;
 
 			using var resolution = EnterResolutionEnvironment(unit);
@@ -1004,16 +1051,16 @@ public sealed partial class BindingContext
 				{
 					RemoveHirPublication(declaration);
 				}
-				else if (_hirBodies.ContainsKey(declaration))
+				else if (HasHirPublication(declaration))
 				{
-					_unavailableHirBodies.Remove(declaration);
+					_unavailableHirBodies = _unavailableHirBodies.Remove(declaration);
 					return;
 				}
 
 				var status = !diagnostics.IsEmpty ? HirUnavailableBodyKind.Recovery
 					: dependent ? HirUnavailableBodyKind.Dependent : HirUnavailableBodyKind.Unrepresented;
-				_unavailableHirBodies[declaration] = new HirUnavailableBody(new HirBodyRevision(),
-					WrittenOrigin(file.FilePath, declaration.Span), status, diagnostics);
+				_unavailableHirBodies = _unavailableHirBodies.SetItem(declaration, new HirUnavailableBody(new HirBodyRevision(),
+					WrittenOrigin(file.FilePath, declaration.Span), status, diagnostics));
 			}
 		}
 	}
@@ -1034,15 +1081,17 @@ public sealed partial class BindingContext
 				RemoveHirPublication(declaration);
 				if (symbol.DeclaringUnit is { } unit && FileContexts.TryGetValue(unit, out var file))
 				{
-					_unavailableHirBodies[declaration] = new HirUnavailableBody(new HirBodyRevision(),
-						WrittenOrigin(file.FilePath, declaration.Span), HirUnavailableBodyKind.RejectedSpecialization, []);
+					_unavailableHirBodies = _unavailableHirBodies.SetItem(declaration,
+						new HirUnavailableBody(new HirBodyRevision(),
+							WrittenOrigin(file.FilePath, declaration.Span), HirUnavailableBodyKind.RejectedSpecialization, []));
 				}
 			}
-			else if (state == MonomorphizationState.Ready && !_hirBodies.ContainsKey(declaration)
+			else if (state == MonomorphizationState.Ready && !HasHirPublication(declaration)
 				&& symbol.DeclaringUnit is { } readyUnit && FileContexts.TryGetValue(readyUnit, out var readyFile))
 			{
-				_unavailableHirBodies[declaration] = new HirUnavailableBody(new HirBodyRevision(),
-					WrittenOrigin(readyFile.FilePath, declaration.Span), HirUnavailableBodyKind.Unrepresented, []);
+				_unavailableHirBodies = _unavailableHirBodies.SetItem(declaration,
+					new HirUnavailableBody(new HirBodyRevision(),
+						WrittenOrigin(readyFile.FilePath, declaration.Span), HirUnavailableBodyKind.Unrepresented, []));
 			}
 		}
 	}
@@ -1086,11 +1135,11 @@ public sealed partial class BindingContext
 			GetDirectHeapReturnPlan(declaration) is not null).ToArray();
 		var ordinaryCandidates = GetPublishedFunctionDeclarations()
 			.Select(declaration => (Execution: declaration, Source: declaration))
-			.Concat(_loweredOrdinaryCleanupSources.Where(pair => !_hirBodies.ContainsKey(pair.Key))
+			.Concat(_loweredOrdinaryCleanupSources.Where(pair => !HasHirPublication(pair.Key))
 				.Select(pair => (Execution: pair.Key, Source: pair.Value)))
 			.Where(candidate => GetDirectHeapReturnPlan(candidate.Execution) is null
 				&& !_privateReleaseInputs.ContainsKey(candidate.Execution)
-				&& _hirBodies.TryGetValue(candidate.Source, out var publication)
+				&& _hirPublications.TryGetValue(candidate.Source, out var publication)
 				&& CanProjectOrdinaryHeapCleanup(publication))
 			.ToArray();
 		if (Diagnostics.HasErrors || candidates.Length == 0 && ordinaryCandidates.Length == 0 && _privateReleaseInputs.Count == 0)
@@ -1102,7 +1151,7 @@ public sealed partial class BindingContext
 		foreach (var declaration in candidates)
 		{
 			var plan = GetDirectHeapReturnPlan(declaration)!;
-			var publication = _hirBodies[declaration];
+			var publication = _hirPublications.GetValueOrDefault(declaration)!;
 			var inspected = inspection.Lower(publication.Body);
 			var projectedExits = new HashSet<MirExitSite>();
 			if (inspected.Result is MirLoweredBody lowered
@@ -1167,7 +1216,7 @@ public sealed partial class BindingContext
 		var ordinaryGraphs = new Dictionary<FunctionDeclarationSyntax, MirBody?>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, source) in ordinaryCandidates)
 		{
-			var publication = _hirBodies[source];
+			var publication = _hirPublications.GetValueOrDefault(source)!;
 			if (!ordinaryGraphs.TryGetValue(source, out var graph))
 			{
 				var inspected = inspection.Lower(publication.Body);
@@ -2469,7 +2518,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal HirBodyResult? GetHirBodyResult(SyntaxNode declaration)
 	{
-		if (_hirBodies.TryGetValue(declaration, out var publication))
+		if (_hirPublications.TryGetValue(declaration, out var publication))
 			return new HirConcreteBody(publication.Body);
 
 		return _unavailableHirBodies.GetValueOrDefault(declaration);
@@ -2482,7 +2531,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal IEnumerable<FunctionDeclarationSyntax> GetPublishedFunctionDeclarations()
 	{
-		return _hirBodies.Keys.OfType<FunctionDeclarationSyntax>();
+		return _hirPublications.Declarations.OfType<FunctionDeclarationSyntax>();
 	}
 
 	/// <summary>
@@ -2492,7 +2541,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal IEnumerable<DestructorDeclarationSyntax> GetPublishedDestructorDeclarations()
 	{
-		return _hirBodies.Keys.OfType<DestructorDeclarationSyntax>();
+		return _hirPublications.Declarations.OfType<DestructorDeclarationSyntax>();
 	}
 
 	internal HirBody? GetHirBody(SyntaxNode declaration)
@@ -2502,7 +2551,7 @@ public sealed partial class BindingContext
 
 	internal HirCall? GetHirCall(CallExpressionSyntax call)
 	{
-		return _hirCalls.GetValueOrDefault(call);
+		return _hirPublications.GetCall(call);
 	}
 
 	internal BodyBindingObservation? GetBodyBindingObservation(FunctionDeclarationSyntax declaration)

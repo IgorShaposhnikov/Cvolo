@@ -3,6 +3,7 @@ using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -23,6 +24,138 @@ internal sealed class HirBodyRevision
 internal readonly record struct HirOperationId(HirBodyRevision Revision, int Ordinal);
 internal readonly record struct HirLocalId(HirBodyRevision Revision, int Ordinal);
 internal readonly record struct HirRegionId(HirBodyRevision Revision, int Ordinal);
+internal readonly record struct HirSourceOriginId(HirBodyRevision Revision, int Ordinal);
+internal readonly record struct HirScopeId(HirBodyRevision Revision, int Ordinal);
+
+/// <summary>
+/// Identity of one published body product inside its binding snapshot. A
+/// rebuilt or transformed body allocates a new ordinal even when its callable
+/// signature is unchanged.
+/// </summary>
+internal sealed record HirBodyInstanceId(HirSnapshotRevision Snapshot, long Ordinal);
+
+/// <summary>
+/// Exact declaration environment identity used to publish a body product.
+/// The key includes both the immutable resolution environment and the active
+/// structured substitution so bodies from different specializations cannot
+/// alias by callable spelling.
+/// </summary>
+internal sealed record HirEnvironmentId(HirSnapshotRevision Snapshot, string ResolutionKey, string SubstitutionKey)
+{
+	internal static HirEnvironmentId Capture(HirSnapshotRevision snapshot, ResolutionEnvironment resolution, GenericSubstitutionIdentity substitution)
+	{
+		return new HirEnvironmentId(snapshot, resolution.Key, substitution.Key);
+	}
+}
+
+/// <summary>
+/// Frozen environment description retained by a body after publication.
+/// Mutable syntax owners and ambient binder state are never retained here.
+/// </summary>
+internal sealed record HirDeclarationEnvironment(string FilePath, string? Namespace,
+	GenericSubstitutionIdentity Substitution);
+
+/// <summary>
+/// Publication state of a body product. Only valid concrete bodies may expose
+/// executable operations; recovery and dependent bodies remain non-executable.
+/// </summary>
+internal enum HirBodyStatus
+{
+	ValidConcrete,
+	Dependent,
+	Recovery,
+	Unrepresented,
+	RejectedSpecialization
+}
+
+/// <summary>
+/// Lexical scope category recorded in the immutable body scope tree.
+/// </summary>
+internal enum HirScopeKind
+{
+	Body,
+	Block,
+	Loop,
+	Catch,
+	Lambda,
+	Forwarding,
+	Switch
+}
+
+/// <summary>
+/// One lexical scope in the frozen body scope tree. Locals belong to exactly
+/// one scope; parameters are ordered signature slots at the body root.
+/// </summary>
+internal sealed record HirScope(HirScopeId Id, HirScopeId? Parent, HirScopeKind Kind, HirRegionId? Region,
+	ImmutableArray<HirLocalId> Locals, ImmutableArray<HirLocalId> Parameters);
+
+/// <summary>
+/// Canonical source-to-operation entry. The source origin id is local to the
+/// body revision and addresses one verified operation ordinal.
+/// </summary>
+internal sealed record HirSourceMapEntry(HirSourceOriginId Id, HirOrigin Origin, HirOperationId Operation);
+
+/// <summary>
+/// Request for one compiler-generated nested body retained by a parent body.
+/// The request records the exact generated instance instead of a syntax key
+/// that could be confused with identity.
+/// </summary>
+internal sealed record HirGeneratedBodyRequest(HirBodyInstanceId InstanceId, TypeIdentity Callable,
+	HirGeneratedPurpose Purpose, HirGeneratedRole Role, HirOrigin Origin);
+
+/// <summary>
+/// Result category of a catalog operation. Every concrete operation carries
+/// exactly one category; unset is rejected by structural verification.
+/// </summary>
+internal enum HirValueCategory
+{
+	Unset,
+	Value,
+	Place,
+	Update,
+	Control,
+	Storage,
+	Cleanup
+}
+
+/// <summary>
+/// Safety context under which an operation was bound. The verifier rejects
+/// unset or body-inconsistent contexts.
+/// </summary>
+internal enum HirSafetyContext
+{
+	Unset,
+	CheckedSafe,
+	CheckedUnsafe
+}
+
+/// <summary>
+/// Obligation discharged before an operation can enter executable lowering.
+/// </summary>
+internal enum HirObligationKind
+{
+	OperandDefined,
+	ResultTyped,
+	OriginBound,
+	ScopeValid,
+	TransferChecked,
+	CleanupScheduled,
+	ControlClosed,
+	SafetyChecked
+}
+
+/// <summary>
+/// Phase that must discharge the operation's required obligations.
+/// </summary>
+internal enum HirDischargePhase
+{
+	Unset,
+	Selection,
+	Structure,
+	Flow,
+	Ownership,
+	Completion
+}
 
 internal enum HirOriginKind
 {
@@ -288,7 +421,23 @@ internal sealed record HirLocal(HirLocalId Id, TypeIdentity Type, HirOrigin Orig
 /// Closed, typed operation vocabulary for values, places and structured control.
 /// Operation references address this body revision, not source syntax nodes.
 /// </summary>
-internal abstract record HirOperation(HirOperationId Id, HirOrigin Origin);
+internal abstract record HirOperation(HirOperationId Id, HirOrigin Origin)
+{
+	/// <summary>Catalog result category projected onto this frozen operation.</summary>
+	internal HirValueCategory ValueCategory { get; init; }
+
+	/// <summary>Safety context under which this operation was bound.</summary>
+	internal HirSafetyContext SafetyContext { get; init; }
+
+	/// <summary>Obligations required before executable lowering may consume this operation.</summary>
+	internal ImmutableArray<HirObligationKind> RequiredObligations { get; init; }
+
+	/// <summary>Phase responsible for discharging the required obligations.</summary>
+	internal HirDischargePhase DischargePhase { get; init; }
+
+	/// <summary>Canonical source-map entry projected for this operation.</summary>
+	internal HirSourceOriginId OriginId { get; init; }
+}
 
 internal abstract record HirValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type) : HirOperation(Id, Origin);
 
@@ -1074,6 +1223,66 @@ internal sealed record HirRegion(HirRegionId Id, HirOrigin Origin, ImmutableArra
 internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature, ImmutableArray<HirLocal> Locals,
 	HirRegion Root, ImmutableArray<HirOperation> Operations)
 {
+	/// <summary>
+	/// Explicit publication identity allocated for this exact frozen body
+	/// product. It is independent of the syntax declaration and display name.
+	/// </summary>
+	internal HirBodyInstanceId BodyInstanceId { get; init; } = new(new HirSnapshotRevision(new object()), -1);
+
+	/// <summary>
+	/// Exact resolution and substitution environment used to produce this body.
+	/// </summary>
+	internal HirEnvironmentId? EnvironmentId { get; init; }
+
+	/// <summary>
+	/// Frozen declaration environment summary retained for provenance checks.
+	/// </summary>
+	internal HirDeclarationEnvironment? DeclarationEnvironment { get; init; }
+
+	/// <summary>
+	/// Active structured generic substitution captured for this body product.
+	/// </summary>
+	internal GenericSubstitutionIdentity Substitution { get; init; } = GenericSubstitutionIdentity.Empty;
+
+	/// <summary>
+	/// Ordered signature parameter local identities at the body root.
+	/// Captures and forwarding context slots remain marked parameter-like
+	/// locals but are not source signature parameters.
+	/// </summary>
+	internal ImmutableArray<HirLocalId> Parameters { get; init; } = [];
+
+	/// <summary>
+	/// Frozen directed lexical ownership tree for all body scopes.
+	/// </summary>
+	internal ImmutableArray<HirScope> ScopeTree { get; init; } = [];
+
+	/// <summary>
+	/// Canonical source-to-operation index aligned with operation ordinals.
+	/// </summary>
+	internal ImmutableArray<HirSourceMapEntry> SourceMap { get; init; } = [];
+
+	/// <summary>
+	/// Publication status of this body product. Concrete bodies are always
+	/// <see cref="HirBodyStatus.ValidConcrete"/>.
+	/// </summary>
+	internal HirBodyStatus Status { get; init; } = HirBodyStatus.Recovery;
+
+	/// <summary>
+	/// Non-executable diagnostics retained on a body product. Concrete bodies
+	/// carry none; unavailable results retain their diagnostic list separately.
+	/// </summary>
+	internal ImmutableArray<HirRecoveryDiagnostic> DiagnosticReferences { get; init; } = [];
+
+	/// <summary>
+	/// Generated nested body requests retained by this body publication.
+	/// </summary>
+	internal ImmutableArray<HirGeneratedBodyRequest> GeneratedBodyRequests { get; init; } = [];
+
+	/// <summary>
+	/// Primary origin chain of this body product, projected from the root region.
+	/// </summary>
+	internal HirOrigin BodyOrigin => Root.Origin;
+
 	/// <summary>
 	/// The written declaration extent that owns primary source origins in this
 	/// body. Related origins for a default parameter or specialization demand
