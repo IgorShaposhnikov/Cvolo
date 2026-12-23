@@ -9,10 +9,15 @@ namespace Cvolo.Packaging;
 /// <summary>
 /// Rehydrates source-backed generic templates from Sector 5. Generic bodies cannot be represented
 /// by Sector 1 ABI metadata: they must be monomorphized in the consuming compilation after concrete
-/// type arguments are known.
+/// type arguments are known. Parsed source is conservatively lowered in the consumer and is never
+/// accepted as a prebuilt MIR proof or producer semantic authority.
 /// </summary>
 public static class PackageTemplateSource
 {
+	/// <summary>
+	/// Parses the package source buffer into fresh template declarations. No
+	/// producer MIR graph, revision receipt, or proof is transferred here.
+	/// </summary>
 	public static IReadOnlyList<CompilationUnitSyntax> Read(CvlArchive archive, string packageId, string version)
 	{
 		var parsedUnits = ParseAll(archive, packageId, version);
@@ -55,6 +60,10 @@ public static class PackageTemplateSource
 	private static IReadOnlyList<SyntaxNode> GetMembers(CompilationUnitSyntax unit) =>
 		unit.NamespaceDeclaration is null ? unit.Members : unit.NamespaceDeclaration.Members;
 
+	/// <summary>
+	/// Reparses every Sector 5 source file for conservative consumer
+	/// re-admission when a host implementation slice is unavailable.
+	/// </summary>
 	public static IReadOnlyList<CompilationUnitSyntax> ReadAll(CvlArchive archive, string packageId, string version) =>
 		ParseAll(archive, packageId, version).Select(item => item.Unit).ToArray();
 

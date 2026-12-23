@@ -19,35 +19,48 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal static class MirDump
 {
-	internal static string Write(MirLoweringResult result)
+	internal static string Write(MirLoweringResult result, SourceOrigin? sourceOrigin = null, string? filePath = null, TextSpan? declarationSpan = null)
 	{
 		return result switch
 		{
-			MirLoweredBody lowered => Write(lowered.Body),
-			MirUnavailableBody unavailable => WriteUnavailable(unavailable),
-			_ => "MIR unavailable kind=Unknown reason=\"Unrecognized lowering result.\"" + Environment.NewLine
+			MirLoweredBody lowered => Write(lowered.Body, sourceOrigin, filePath, declarationSpan),
+			MirUnavailableBody unavailable => WriteUnavailable(unavailable, sourceOrigin, filePath, declarationSpan),
+			_ => "MIR unavailable kind=Unknown origin=\"Unrecognized lowering result.\"" + Environment.NewLine
 		};
 	}
 
-	internal static string Write(MirBody body)
+	internal static string Write(MirBody body, SourceOrigin? sourceOrigin = null, string? filePath = null, TextSpan? declarationSpan = null)
 	{
-		var builder = new StringBuilder();
 		if (body.BodyInstanceId is not { } instance || instance.Revision != body.Revision
 			|| body.EnvironmentId is not { } environment || body.GraphState == MirGraphState.Built)
 		{
-			builder.Append("MIR unavailable kind=InvalidGraph reason=\"Graph lacks sealed publication identity.\"").AppendLine();
-			return builder.ToString();
+			return "MIR unavailable kind=InvalidGraph reason=\"Graph lacks sealed publication identity.\"" + Environment.NewLine;
 		}
 
+		var bodyText = new StringBuilder();
+		WriteBodyContent(bodyText, body);
+		var graphRevision = VerifiedPublicationBoundary.Hash(bodyText.ToString());
+		var builder = new StringBuilder();
 		builder.Append("MIR body ").Append(JsonSerializer.Serialize(body.Signature.DisplayName))
 			.Append(" callable=").Append(body.Signature.Callable.ToDebugString()).AppendLine();
 		builder.Append("  state=").Append(body.GraphState)
 			.Append(" body-instance=body#").Append(instance.Source.Ordinal)
 			.Append(" environment=environment(").Append(environment.Source.ResolutionKey).Append('|')
-			.Append(environment.Source.SubstitutionKey).Append(')').AppendLine();
+			.Append(environment.Source.SubstitutionKey).Append(')')
+			.Append(" graph-revision=").Append(graphRevision).AppendLine();
+		WriteSourceOrigin(builder, sourceOrigin, filePath, declarationSpan);
 		builder.Append("  entry=B").Append(body.Entry.Ordinal).Append(" root=").Append(body.RootScope.Ordinal)
-			.Append(" revision=current").AppendLine();
+			.Append(" revision=").Append(graphRevision).AppendLine();
+		builder.Append(bodyText);
+		return builder.ToString();
+	}
 
+	/// <summary>
+	/// Renders the exact deterministic graph content whose digest identifies
+	/// this graph revision. No runtime object identity enters the text.
+	/// </summary>
+	private static void WriteBodyContent(StringBuilder builder, MirBody body)
+	{
 		builder.Append("  locals [").Append(body.Locals.Length).AppendLine("]");
 		foreach (var local in body.Locals)
 		{
@@ -96,16 +109,40 @@ internal static class MirDump
 			WriteValue(builder, action, []);
 			builder.AppendLine();
 		}
-
-		return builder.ToString();
 	}
 
-	private static string WriteUnavailable(MirUnavailableBody unavailable)
+	/// <summary>
+	/// Records the exact source provenance supplied by the tooling snapshot
+	/// when that caller has it; direct analysis dumps remain unchanged.
+	/// </summary>
+	private static void WriteSourceOrigin(StringBuilder builder, SourceOrigin? sourceOrigin, string? filePath, TextSpan? declarationSpan)
+	{
+		if (sourceOrigin is null)
+		{
+			return;
+		}
+
+		builder.Append("  source-origin=").Append(sourceOrigin.Value);
+		if (!string.IsNullOrEmpty(filePath))
+		{
+			builder.Append(" file=").Append(JsonSerializer.Serialize(filePath));
+		}
+
+		if (declarationSpan is { } span)
+		{
+			builder.Append(" span=").Append(span.Start).Append('+').Append(span.Length);
+		}
+
+		builder.AppendLine();
+	}
+
+	private static string WriteUnavailable(MirUnavailableBody unavailable, SourceOrigin? sourceOrigin, string? filePath, TextSpan? declarationSpan)
 	{
 		var builder = new StringBuilder();
 		builder.Append("MIR unavailable kind=").Append(unavailable.Kind)
 			.Append(" origin=").Append(FormatOrigin(unavailable.Origin))
 			.Append(" reason=").Append(JsonSerializer.Serialize(unavailable.Reason)).AppendLine();
+		WriteSourceOrigin(builder, sourceOrigin, filePath, declarationSpan);
 		return builder.ToString();
 	}
 

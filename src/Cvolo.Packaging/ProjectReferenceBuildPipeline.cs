@@ -129,7 +129,10 @@ public static class ProjectReferenceBuildPipeline
 
 		if (!string.Equals(metadata.PackageId, manifest.PackageId, StringComparison.OrdinalIgnoreCase)
 			|| !string.Equals(metadata.Version, manifest.Version, StringComparison.Ordinal)
-			|| slice is null || slice.VerifiedClosureRevision != PackageApiTargetLayout.CurrentVerifiedClosureRevision
+			|| slice is null || slice.PublicationMode != PackageApiTargetLayout.VerifiedPublicationMode
+			|| slice.VerifiedClosureRevision != PackageApiTargetLayout.CurrentVerifiedClosureRevision
+			|| slice.VerifiedContractRevision != PackageApiTargetLayout.CurrentVerifiedContractRevision
+			|| slice.VerifiedEffectRevision != PackageApiTargetLayout.CurrentVerifiedEffectRevision
 			|| slice.VerifiedDependencies is null || slice.RequiresHostedRuntime is null
 			|| slice.DeferredSdkContracts is null)
 		{

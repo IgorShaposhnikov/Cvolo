@@ -114,7 +114,15 @@ public sealed class PackCompileResult : IDisposable
 	internal IReadOnlyList<PackageImplementationInput>? VerifiedDependencies { get; }
 	internal bool? RequiresHostedRuntime { get; }
 
-	/// <summary>The scratch workspace directory (cleaned up on Dispose).</summary>
+	/// <summary>
+	/// Whether this compilation produced its publication facts from an
+	/// admitted verified module rather than the gated legacy source route.
+	/// </summary>
+	internal bool IsVerifiedPublication => VerifiedDependencies is not null;
+
+	/// <summary>
+	/// The scratch workspace directory (cleaned up on Dispose).
+	/// </summary>
 	public string WorkingDirectory { get; }
 
 	/// <summary>
@@ -503,11 +511,14 @@ internal static class PackCompilation
 		// Capture archive metadata from the admitted revision before
 		// starting physical emission. A missing strict receipt is a
 		// preparation failure, never a request for legacy layout inference.
+		// The preliminary source path is only the explicitly gated
+		// non-cutover branch (`requireVerifiedModule == false`).
 		IReadOnlyDictionary<string, PackageApiDefaultability> certificates = publication is null
 			? ComputeDefaultabilityCertificates(binder.Context, packagedProjectUnits) : publication.DefaultabilityCertificates;
 		IReadOnlyDictionary<string, StructLayoutPlan> structLayouts = publication is null
 			? ComputeStructLayouts(binder.Context, packagedProjectUnits) : publication.StructLayouts;
-		var unionLayouts = ComputeUnionLayouts(binder.Context, packagedProjectUnits);
+		IReadOnlyDictionary<string, UnionLayoutPlan> unionLayouts = publication is null
+			? ComputeUnionLayouts(binder.Context, packagedProjectUnits) : publication.UnionLayouts;
 		verified?.ValidateForLink();
 
 		var ir = verified is null ? emitter.Emit(executable, emitContext) : emitter.Emit(verified, emitContext);

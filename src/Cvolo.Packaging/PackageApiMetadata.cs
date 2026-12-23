@@ -614,6 +614,19 @@ public sealed class PackageApiMetadata
 			api.ValidateCallableDefaults();
 			api.ValidateSpecializationEvidence();
 			api.ValidateGenericMetadata();
+			api.ValidatePublishedTargetBoundaries();
+			if (api.HasPublishedBoundary())
+			{
+				var manifestMetadata = PackageMetadata.Read(archive);
+				if (manifestMetadata.MetadataSchemaVersion != PackageMetadata.CurrentSchemaVersion)
+				{
+					throw new PackageException(
+						PackageDiagnosticIds.MetadataRevisionMismatch,
+						"Package metadata schema revision is missing or incompatible.",
+						$"Verified publication metadata requires manifest schema revision {PackageMetadata.CurrentSchemaVersion} but found {manifestMetadata.MetadataSchemaVersion?.ToString() ?? "missing"}. Rebuild the package.");
+				}
+			}
+
 			return api;
 		}
 		catch (JsonException exception)
@@ -690,6 +703,39 @@ public sealed class PackageApiMetadata
 				}
 			}
 		}
+	}
+
+	/// <summary>
+	/// Validates every target slice's explicit verified publication boundary
+	/// before declarations or layout facts can be consumed. Transitional and
+	/// legacy slices without verified contracts remain readable under their
+	/// existing compatibility contracts.
+	/// </summary>
+	internal void ValidatePublishedTargetBoundaries()
+	{
+		foreach (var layout in TargetLayouts)
+		{
+			if (layout is null)
+			{
+				throw InvalidApiMetadata("The API metadata contains a null target layout.");
+			}
+
+			layout.ValidatePublishedBoundary(requireDigests: true);
+		}
+	}
+
+	/// <summary>
+	/// Reports whether any target slice carries an explicit publication mode or
+	/// versioned verified contract facts. Such metadata must match the manifest
+	/// schema revision even though no serialized MIR proof is accepted.
+	/// </summary>
+	internal bool HasPublishedBoundary()
+	{
+		return TargetLayouts.Any(layout => layout is not null && (layout.PublicationMode is not null
+			|| layout.VerifiedClosureRevision is not null || layout.VerifiedDependencies is not null
+			|| layout.RequiresHostedRuntime is not null || layout.VerifiedContractRevision is not null
+			|| layout.VerifiedEffectRevision is not null || layout.VerifiedTargetDigest is not null
+			|| layout.VerifiedAbiDigest is not null || layout.VerifiedEffectDigest is not null));
 	}
 
 	/// <summary>

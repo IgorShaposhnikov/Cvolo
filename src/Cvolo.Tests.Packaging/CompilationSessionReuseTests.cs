@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
@@ -137,6 +138,124 @@ public sealed class CompilationSessionReuseTests
 		Assert.True(changed.Snapshot.GetFamilyStatistics(BodyGraphBoundary.Bind.Name).Computations > 0);
 		GC.KeepAlive(first);
 		GC.KeepAlive(unchanged);
+	}
+
+	/// <summary>
+	/// A package consumer recomputes body graph revisions from the exact
+	/// package metadata input digest rather than reusing producer graph state.
+	/// Changing only the package implementation revision changes the package,
+	/// graph, effect, and ABI revision stamps while identical input can reuse.
+	/// </summary>
+	[Fact]
+	public void PackageConsumerRecomputesBodyGraphWithExactDigests()
+	{
+		const string source = "int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n";
+		var target = TargetContext.Create("x86_64-pc-linux-gnu", IntPtr.Size);
+		var policy = new CompilationSessionPolicy(false, false, [], []);
+		var observer = new SemanticQueryEventObserver();
+		var sources = new[]
+		{
+			new CompilationSourceInput("main.cvl", "main.cvl", source, SourceOrigin.Project),
+		};
+		var firstPackage = PackageInput("implementation-a");
+		var changedPackage = PackageInput("implementation-b");
+
+		Dictionary<(string Name, BodyGraphStage Stage), BodyGraphResult> Compile(CompilationSession session)
+		{
+			var file = new CompilationContext(source, "main.cvl");
+			var parser = new AntlrSyntaxParser();
+			var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+			var binder = session.CreateBinder();
+			binder.Context.FileContexts.Add(unit, file);
+			var prepared = binder.PrepareExecutableSources([unit], parser, false);
+			binder.BindAndValidateImports(prepared);
+			Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+			var lowered = binder.LowerExecutableSources(prepared);
+			var executable = binder.PrepareEmission(lowered);
+			Assert.NotNull(executable.GetVerifiedModule());
+			var results = new Dictionary<(string Name, BodyGraphStage Stage), BodyGraphResult>();
+			foreach (var name in new[] { "Compute", "main" })
+			{
+				var declaration = Assert.Single(binder.Context.DeclaredFunctionSymbols.Keys,
+					function => string.Equals(function.Name, name, StringComparison.Ordinal));
+				var key = BodyGraphBoundary.GetBodyGraphKey(binder.Context, declaration);
+				foreach (var stage in new[] { BodyGraphStage.Bind, BodyGraphStage.Lower, BodyGraphStage.Analyze, BodyGraphStage.Verify })
+				{
+					Assert.True(BodyGraphBoundary.TryGetPublishedResult(binder.Context, stage, key, out var result));
+					Assert.NotNull(result);
+					results[(name, stage)] = result!;
+				}
+			}
+
+			return results;
+		}
+
+		static string ExpectedPackageDigest(CompilationPackageInput package)
+		{
+			var entry = JsonSerializer.Serialize(new
+			{
+				package.Kind,
+				package.PackageId,
+				package.Version,
+				package.ArtifactFingerprint,
+				package.Contracts,
+				package.IsTemplate,
+				package.Api,
+				package.TemplateClosure,
+				package.ImplementationRevision,
+			});
+			return CompilationInputDomain.ContentDigest(JsonSerializer.Serialize(new[] { entry }));
+		}
+
+		using var first = CompilationSession.Create(target, sources, [firstPackage], policy, observer: observer);
+		var firstResults = Compile(first);
+		var firstMain = firstResults[("main", BodyGraphStage.Bind)];
+		Assert.All(firstResults.Values, result => Assert.Equal(BodyGraphStatus.Success, result.Status));
+		Assert.Equal(ExpectedPackageDigest(firstPackage), firstMain.Revision.Package);
+		Assert.Equal(64, firstMain.Revision.Graph.Length);
+		Assert.Equal(64, firstMain.Revision.Effect.Length);
+		Assert.Equal(64, firstMain.Revision.Abi.Length);
+		Assert.False(string.IsNullOrEmpty(firstMain.Inventory.MirDigest));
+		Assert.False(string.IsNullOrEmpty(firstMain.Inventory.ProofDigest));
+
+		using var unchanged = CompilationSession.Create(target, sources, [firstPackage], policy, previous: first, observer: observer);
+		var unchangedResults = Compile(unchanged);
+		foreach (var pair in firstResults)
+		{
+			Assert.Equal(pair.Value.Revision, unchangedResults[pair.Key].Revision);
+			Assert.Equal(pair.Value.Inventory, unchangedResults[pair.Key].Inventory);
+		}
+
+		Assert.True(observer.Count(BodyGraphBoundary.Bind.Name, "reuse") > 0);
+		var computedBefore = observer.Count(BodyGraphBoundary.Bind.Name, "computed");
+		using var changed = CompilationSession.Create(target, sources, [changedPackage], policy, previous: unchanged, observer: observer);
+		var changedResults = Compile(changed);
+		var changedMain = changedResults[("main", BodyGraphStage.Bind)];
+		Assert.Equal(ExpectedPackageDigest(changedPackage), changedMain.Revision.Package);
+		Assert.NotEqual(firstMain.Revision.Package, changedMain.Revision.Package);
+		Assert.NotEqual(firstMain.Revision.Graph, changedMain.Revision.Graph);
+		Assert.NotEqual(firstMain.Revision.Effect, changedMain.Revision.Effect);
+		Assert.NotEqual(firstMain.Revision.Abi, changedMain.Revision.Abi);
+		Assert.True(observer.Count(BodyGraphBoundary.Bind.Name, "computed") > computedBefore);
+		Assert.True(changed.Snapshot.GetFamilyStatistics(BodyGraphBoundary.Bind.Name).Computations > 0);
+		GC.KeepAlive(first);
+		GC.KeepAlive(unchanged);
+	}
+
+	private static CompilationPackageInput PackageInput(string implementationRevision)
+	{
+		return new CompilationPackageInput(
+			"ExternalPackageApi",
+			"DependencyApi",
+			"1.0.0",
+			new string('a', 64),
+			"<package:DependencyApi@1.0.0>",
+			string.Empty,
+			"{}")
+		{
+			Api = "cvolo.package-api.v8",
+			ImplementationRevision = implementationRevision,
+		};
 	}
 
 	private sealed class SemanticQueryEventObserver : ICompilerObserver

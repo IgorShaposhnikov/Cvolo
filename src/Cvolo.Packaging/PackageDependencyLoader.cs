@@ -231,11 +231,9 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			}
 
 			var archive = cached.Archive;
-			PackageBackendCompatibility.Validate(archive, packageId, locked.Resolved);
-			// Validate the API envelope before selecting the implementation path. Thinning a
-			// foreign slice or retaining its sources cannot turn an obsolete package into a
-			// current-format artifact.
-			var apiMetadata = PackageApiMetadata.Read(archive);
+			// Validate backend, identity, schema, and verified contract
+			// revisions before selecting any host slice or thinning path.
+			PackageBackendCompatibility.ValidateDependencyMetadata(archive, packageId, locked.Resolved, null, out var apiMetadata);
 			var triple = targetTriple;
 			var slice = archive.Manifest.Slices.SingleOrDefault(s => string.Equals(s.Triple, triple, StringComparison.Ordinal));
 

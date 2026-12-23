@@ -5,8 +5,9 @@ namespace Cvolo.Analysis;
 /// <summary>
 /// The compiled package closure admitted for one executable product.
 /// It retains exact archive receipts and implementation identities, not
-/// source registrations or a mutable binding context. A linker still
-/// has to validate the bytes and interfaces of its actual artifact inputs.
+/// source registrations, local MIR proofs, implementation effects, or a
+/// mutable binding context. A linker still has to validate the bytes and
+/// interfaces of its actual artifact inputs.
 /// </summary>
 internal sealed class VerifiedPackageInputs
 {

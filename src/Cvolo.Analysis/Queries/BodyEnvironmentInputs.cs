@@ -239,7 +239,8 @@ internal static class BodyEnvironmentInputs
 		{
 			foreach (var packageKey in packageKeys)
 			{
-				if (inputs.TryRead(packageKey, out var packageEntry) && packageEntry.Value is CompilationPackageInput package)
+				var packageInput = new QueryInput<CompilationPackageInput>(packageKey);
+				if (inputs.TryRead(packageInput, out var packageEntry) && packageEntry.Value is CompilationPackageInput package)
 				{
 					packages.Add(JsonSerializer.Serialize(new
 					{

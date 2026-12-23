@@ -6,6 +6,8 @@ namespace Cvolo.Packaging;
 /// Loads developer-built ProjectReference .cvlib artifacts as ordinary Cvolo module inputs.
 /// These artifacts bypass the package cache/lock file because their lifetime is the local
 /// project graph, but they still use the same Sector 1 API metadata and Sector 3 bitcode model.
+/// Metadata supplies only external interface and layout facts; the consuming compilation
+/// conservatively re-admits its own MIR rather than accepting producer proof state.
 /// </summary>
 public static class ProjectReferenceArtifactLoader
 {
@@ -61,7 +63,7 @@ public static class ProjectReferenceArtifactLoader
 			// Normal developer library builds are intentionally unsigned. Structural and Merkle
 			// verification still run here; only the all-zero signature block is permitted.
 			using var archive = CvlArchiveReader.Read(artifactPath, allowUnsigned: true);
-			PackageBackendCompatibility.Validate(archive, manifest.PackageId, manifest.Version, 
+			PackageBackendCompatibility.Validate(archive, manifest.PackageId, manifest.Version,
 				$"Rebuild referenced project '{manifest.ProjectPath}' with the current compiler.");
 			if (requireVerifiedModule)
 				ProjectReferenceBuildPipeline.ValidateVerifiedArtifact(archive, artifactPath, manifest);

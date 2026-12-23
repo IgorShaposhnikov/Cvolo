@@ -64,6 +64,9 @@ public static class PackageDiagnosticIds
 	/// <summary>Error: the archive was produced for an incompatible LLVM backend version.</summary>
 	public const string IncompatibleBackendVersion = "CVLP3025";
 
+	/// <summary>Error: persisted verified metadata carries a stale or unsupported contract, effect, closure, or schema revision, or a digest that does not match its recorded boundary.</summary>
+	public const string MetadataRevisionMismatch = "CVLP3026";
+
 	/// <summary>Error: cvolo.lock.json is out of sync with .cvlproj; run 'cvolo pkg install'.</summary>
 	public const string LockOutOfSync = "CVLP3030";
 

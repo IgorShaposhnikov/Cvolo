@@ -105,6 +105,32 @@ public sealed class PackPipelineTests : IDisposable
 	}
 
 	/// <summary>
+	/// Verified selection rejects an executable whose admitted MIR coverage
+	/// cannot be closed, before any legacy path can emit or publish it.
+	/// </summary>
+	[Fact]
+	public void PackVerifiedSelectionRejectsUnsupportedMirCoverage()
+	{
+		RequireClang();
+		var projectDir = CreateProject(Fixture("verified-unsupported-coverage"));
+		File.Copy(TestCases.PathOf("VerifiedPackage/ForeignNestedBooleanStorage.cvl"), Path.Combine(projectDir, "Main.cvl"));
+		var outputPath = Fixture(Path.Combine("out", "verified-unsupported-coverage.cvlib"));
+		var options = new PackOptions
+		{
+			Targets = [TargetTriple.HostTriple()],
+			OutputPath = outputPath,
+			NoSign = true,
+			RequireVerifiedModule = true,
+		};
+
+		var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
+
+		Assert.Equal("ANALYSIS", error.Code);
+		Assert.Contains("verification", error.Detail, StringComparison.OrdinalIgnoreCase);
+		Assert.False(File.Exists(outputPath));
+	}
+
+	/// <summary>
 	/// Verified package admission rejects a MIR body whose contract is not
 	/// verified and must not fall back to the legacy source emitter.
 	/// </summary>

@@ -17,11 +17,13 @@ namespace Cvolo.Packaging;
 /// </summary>
 internal sealed record PackageTypePublicationRequests(
 	ImmutableDictionary<string, StructTypeSymbol> Structures,
-	ImmutableDictionary<string, TypeSymbol> Defaultability)
+	ImmutableDictionary<string, TypeSymbol> Defaultability,
+	ImmutableDictionary<string, UnionTypeSymbol>? Unions = null)
 {
 	internal static PackageTypePublicationRequests Capture(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
 	{
 		var structures = ImmutableDictionary.CreateBuilder<string, StructTypeSymbol>(StringComparer.Ordinal);
+		var unions = ImmutableDictionary.CreateBuilder<string, UnionTypeSymbol>(StringComparer.Ordinal);
 		var defaultability = ImmutableDictionary.CreateBuilder<string, TypeSymbol>(StringComparer.Ordinal);
 		foreach (var unit in projectUnits)
 		{
@@ -42,16 +44,19 @@ internal sealed record PackageTypePublicationRequests(
 
 			foreach (var declaration in members.OfType<UnionDeclarationSyntax>())
 			{
-				if (declaration.GenericParameters.Count > 0 || declaration.Visibility != Visibility.Public)
+				if (declaration.GenericParameters.Count > 0)
 					continue;
 
 				var key = context.GetMangledName(declaration.Name, ns?.Name);
-				if (!context.UnionTypes.TryGetValue(key, out var symbol) || !defaultability.TryAdd(key, symbol))
+				if (!context.UnionTypes.TryGetValue(key, out var symbol) || !unions.TryAdd(key, symbol))
 					throw new PackageException("ANALYSIS", $"Package union '{key}' has no unique bound declaration.");
+
+				if (declaration.Visibility == Visibility.Public && !defaultability.TryAdd(key, symbol))
+					throw new PackageException("ANALYSIS", $"Duplicate package type publication '{key}'.");
 			}
 		}
 
-		return new PackageTypePublicationRequests(structures.ToImmutable(), defaultability.ToImmutable());
+		return new PackageTypePublicationRequests(structures.ToImmutable(), defaultability.ToImmutable(), unions.ToImmutable());
 	}
 }
 
@@ -65,17 +70,19 @@ internal sealed class VerifiedPackagePublication
 {
 	private VerifiedPackagePublication(ImmutableSortedDictionary<string, string> abiContracts,
 		ImmutableDictionary<string, BoundDefaultArgument> callableDefaults, ImmutableDictionary<string, StructLayoutPlan> structLayouts,
-		ImmutableDictionary<string, PackageApiDefaultability> defaultabilityCertificates)
+		ImmutableDictionary<string, UnionLayoutPlan> unionLayouts, ImmutableDictionary<string, PackageApiDefaultability> defaultabilityCertificates)
 	{
 		AbiContracts = abiContracts;
 		CallableDefaults = callableDefaults;
 		StructLayouts = structLayouts;
+		UnionLayouts = unionLayouts;
 		DefaultabilityCertificates = defaultabilityCertificates;
 	}
 
 	internal ImmutableSortedDictionary<string, string> AbiContracts { get; }
 	internal ImmutableDictionary<string, BoundDefaultArgument> CallableDefaults { get; }
 	internal ImmutableDictionary<string, StructLayoutPlan> StructLayouts { get; }
+	internal ImmutableDictionary<string, UnionLayoutPlan> UnionLayouts { get; }
 	internal ImmutableDictionary<string, PackageApiDefaultability> DefaultabilityCertificates { get; }
 
 	/// <summary>
@@ -118,6 +125,15 @@ internal sealed class VerifiedPackagePublication
 			structLayouts.Add(key, plan);
 		}
 
+		var unionLayouts = ImmutableDictionary.CreateBuilder<string, UnionLayoutPlan>(StringComparer.Ordinal);
+		foreach (var (key, symbol) in types.Unions ?? ImmutableDictionary<string, UnionTypeSymbol>.Empty)
+		{
+			if (!module.PhysicalContracts.TryGetUnionPlan(symbol, out var plan))
+				throw new PackageException("ANALYSIS", $"Package union '{key}' has no admitted layout receipt.");
+
+			unionLayouts.Add(key, plan);
+		}
+
 		var certificates = ImmutableDictionary.CreateBuilder<string, PackageApiDefaultability>(StringComparer.Ordinal);
 		foreach (var (key, symbol) in types.Defaultability)
 		{
@@ -128,7 +144,8 @@ internal sealed class VerifiedPackagePublication
 		}
 
 		module.ValidateForLink();
-		return new VerifiedPackagePublication(abiContracts.ToImmutable(), callableDefaults.ToImmutable(), structLayouts.ToImmutable(), certificates.ToImmutable());
+		return new VerifiedPackagePublication(abiContracts.ToImmutable(), callableDefaults.ToImmutable(),
+			structLayouts.ToImmutable(), unionLayouts.ToImmutable(), certificates.ToImmutable());
 	}
 
 	/// <summary>

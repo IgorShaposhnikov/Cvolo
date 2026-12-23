@@ -6,6 +6,17 @@ namespace Cvolo.Packaging;
 
 public sealed record PackageMetadata(string PackageId, string Version, IReadOnlyList<PackageReference> Dependencies)
 {
+	/// <summary>
+	/// Current schema revision of the Sector 1 slice manifest metadata envelope.
+	/// </summary>
+	public const int CurrentSchemaVersion = 1;
+
+	/// <summary>
+	/// Optional manifest schema revision. Archives produced before the explicit
+	/// verified publication boundary omit it; verified package metadata requires it.
+	/// </summary>
+	public int? MetadataSchemaVersion { get; init; }
+
 	public static PackageMetadata Read(CvlArchive archive)
 	{
 		var payload = archive.GetSectorPayload(1);
@@ -13,9 +24,21 @@ public sealed record PackageMetadata(string PackageId, string Version, IReadOnly
 		var metadata = JsonSerializer.Deserialize<PackageMetadata>(payload.Slice(4, length))
 			?? throw new InvalidDataException("Package metadata is missing. Repack the project.");
 		ValidateIdentity(metadata.PackageId, metadata.Version);
+		if (metadata.MetadataSchemaVersion is { } schemaVersion && schemaVersion != CurrentSchemaVersion)
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.MetadataRevisionMismatch,
+				"Package metadata schema revision is incompatible.",
+				$"Archive manifest records schema revision {schemaVersion}; this compiler supports {CurrentSchemaVersion}. Rebuild the package.");
+		}
+
 		return metadata;
 	}
 
+	/// <summary>
+	/// Validates identity values before they enter cache directories or
+	/// archive comparisons.
+	/// </summary>
 	public static void ValidateIdentity(string id, string version)
 	{
 		if (string.IsNullOrEmpty(id) || !char.IsAsciiLetterOrDigit(id[0]) ||

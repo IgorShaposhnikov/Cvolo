@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis;
@@ -57,7 +58,60 @@ public sealed class PackageApiTargetLayout
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	public bool? RequiresHostedRuntime { get; init; }
 
-	internal const int CurrentVerifiedClosureRevision = 1;
+	/// <summary>
+	/// Explicit publication contract authority. Verified MIR metadata uses
+	/// <see cref="VerifiedPublicationMode"/>; the preliminary source route
+	/// stamps <see cref="LegacyPublicationMode"/> so consumers can distinguish
+	/// its non-cutover status. Transitional archives may omit the field.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public string? PublicationMode { get; init; }
+
+	/// <summary>
+	/// Revision of the external publication contract metadata schema.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public int? VerifiedContractRevision { get; init; }
+	/// <summary>
+	/// Revision of the external effect-closure metadata schema.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public int? VerifiedEffectRevision { get; init; }
+	/// <summary>
+	/// Digest of the exact target, layout, and ABI envelope persisted in this slice.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public string? VerifiedTargetDigest { get; init; }
+	/// <summary>
+	/// Digest of the persisted callable ABI revision and contract dictionary.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public string? VerifiedAbiDigest { get; init; }
+	/// <summary>
+	/// Digest of the exact persisted dependency and SDK effect closure.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public string? VerifiedEffectDigest { get; init; }
+	/// <summary>
+	/// Publication authority stamped by a verified MIR producer.
+	/// </summary>
+	public const string VerifiedPublicationMode = VerifiedPublicationBoundary.VerifiedMode;
+	/// <summary>
+	/// Publication authority stamped by the gated legacy source producer.
+	/// </summary>
+	public const string LegacyPublicationMode = VerifiedPublicationBoundary.LegacyMode;
+	/// <summary>
+	/// Current verified closure inventory revision.
+	/// </summary>
+	public const int CurrentVerifiedClosureRevision = 1;
+	/// <summary>
+	/// Current verified external contract metadata revision.
+	/// </summary>
+	public const int CurrentVerifiedContractRevision = VerifiedPublicationBoundary.ContractRevision;
+	/// <summary>
+	/// Current verified effect-closure metadata revision.
+	/// </summary>
+	public const int CurrentVerifiedEffectRevision = VerifiedPublicationBoundary.EffectRevision;
 
 	/// <summary>
 	/// Producer-side plans. Never persisted; the projected DTOs above are.
@@ -79,7 +133,7 @@ public sealed class PackageApiTargetLayout
 
 		source.ValidateAbiContracts(units);
 		source.ValidateSdkContracts();
-		source.ValidateVerifiedClosure();
+		source.ValidatePublishedBoundary(requireDigests: false);
 
 		var result = new List<PackageStructLayout>();
 		var unionResult = new List<PackageUnionLayout>();
@@ -112,7 +166,8 @@ public sealed class PackageApiTargetLayout
 			}
 		}
 
-		return new PackageApiTargetLayout
+		var verifiedPublication = source.PublicationMode == VerifiedPublicationMode;
+		var published = new PackageApiTargetLayout
 		{
 			Target = source.Target,
 			PointerBytes = source.PointerBytes,
@@ -125,7 +180,23 @@ public sealed class PackageApiTargetLayout
 			VerifiedClosureRevision = source.VerifiedClosureRevision,
 			VerifiedDependencies = source.VerifiedDependencies?.ToArray(),
 			RequiresHostedRuntime = source.RequiresHostedRuntime,
+			PublicationMode = source.PublicationMode,
+			VerifiedContractRevision = source.VerifiedContractRevision,
+			VerifiedEffectRevision = source.VerifiedEffectRevision,
+			VerifiedTargetDigest = verifiedPublication
+				? ComputeVerifiedTargetDigest(source.Target, source.PointerBytes, source.LayoutRevision, source.AbiRevision, result, unionResult)
+				: source.VerifiedTargetDigest,
+			VerifiedAbiDigest = verifiedPublication
+				? ComputeVerifiedAbiDigest(source.AbiRevision, source.AbiContracts)
+				: source.VerifiedAbiDigest,
+			VerifiedEffectDigest = verifiedPublication
+				? ComputeVerifiedEffectDigest(source.VerifiedClosureRevision, source.VerifiedContractRevision,
+					source.VerifiedEffectRevision, source.RequiresHostedRuntime, source.VerifiedDependencies,
+					source.DeferredSdkContracts)
+				: source.VerifiedEffectDigest,
 		};
+		published.ValidatePublishedBoundary(requireDigests: verifiedPublication);
+		return published;
 	}
 
 	/// <summary>
@@ -303,12 +374,65 @@ public sealed class PackageApiTargetLayout
 	/// </summary>
 	internal void ValidateVerifiedClosure()
 	{
-		if (VerifiedClosureRevision is null && VerifiedDependencies is null && RequiresHostedRuntime is null)
-			return;
+		ValidatePublishedBoundary(requireDigests: true);
+	}
 
-		if (VerifiedClosureRevision != CurrentVerifiedClosureRevision || VerifiedDependencies is null
-			|| RequiresHostedRuntime is null || DeferredSdkContracts is null)
-			throw Invalid("missing or unsupported verified package closure inventory");
+	/// <summary>
+	/// Validates the explicit external publication boundary. Transitional
+	/// metadata without verification fields remains readable, while any
+	/// claimed verified contract requires complete compatible revisions,
+	/// closure inventory, and digests. Metadata never stands in for a local
+	/// MIR graph proof.
+	/// </summary>
+	internal void ValidatePublishedBoundary(bool requireDigests)
+	{
+		if (PublicationMode == LegacyPublicationMode)
+		{
+			if (HasVerifiedRevisionFields || DeferredSdkContracts is not null)
+			{
+				throw Invalid("legacy publication metadata carries verified revision or effect fields");
+			}
+
+			return;
+		}
+
+		if (PublicationMode is null && !HasVerifiedRevisionFields)
+		{
+			return;
+		}
+
+		if (PublicationMode != VerifiedPublicationMode)
+		{
+			throw RevisionMismatch($"unsupported publication mode '{PublicationMode ?? "<missing>"}'");
+		}
+
+		if (string.IsNullOrWhiteSpace(Target) || PointerBytes <= 0)
+		{
+			throw Invalid("verified target metadata has no target triple or invalid pointer width");
+		}
+
+		if (VerifiedClosureRevision != CurrentVerifiedClosureRevision)
+		{
+			throw RevisionMismatch(
+				$"stale verified closure revision {FormatRevision(VerifiedClosureRevision)}; expected {CurrentVerifiedClosureRevision}");
+		}
+
+		if (VerifiedContractRevision != CurrentVerifiedContractRevision)
+		{
+			throw RevisionMismatch(
+				$"stale verified contract revision {FormatRevision(VerifiedContractRevision)}; expected {CurrentVerifiedContractRevision}");
+		}
+
+		if (VerifiedEffectRevision != CurrentVerifiedEffectRevision)
+		{
+			throw RevisionMismatch(
+				$"stale verified effect revision {FormatRevision(VerifiedEffectRevision)}; expected {CurrentVerifiedEffectRevision}");
+		}
+
+		if (VerifiedDependencies is null || RequiresHostedRuntime is null || DeferredSdkContracts is null)
+		{
+			throw RevisionMismatch("verified publication metadata is missing its dependency, runtime, or SDK closure inventory");
+		}
 
 		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		foreach (var dependency in VerifiedDependencies)
@@ -316,8 +440,97 @@ public sealed class PackageApiTargetLayout
 			if (dependency is null || string.IsNullOrWhiteSpace(dependency.PackageId) || string.IsNullOrWhiteSpace(dependency.Version)
 				|| !seen.Add(dependency.PackageId) || dependency.TargetTriple != Target || dependency.PointerBytes != PointerBytes
 				|| !IsDigest(dependency.ArchiveFingerprint) || !IsDigest(dependency.BitcodeFingerprint))
+			{
 				throw Invalid("invalid compiled dependency identity in verified package closure");
+			}
 		}
+
+		if (!requireDigests)
+		{
+			return;
+		}
+
+		if (!VerifiedPublicationBoundary.IsDigest(VerifiedTargetDigest))
+		{
+			throw RevisionMismatch("missing or malformed verified target contract digest");
+		}
+
+		if (!VerifiedPublicationBoundary.IsDigest(VerifiedAbiDigest))
+		{
+			throw RevisionMismatch("missing or malformed verified ABI contract digest");
+		}
+
+		if (!VerifiedPublicationBoundary.IsDigest(VerifiedEffectDigest))
+		{
+			throw RevisionMismatch("missing or malformed verified effect contract digest");
+		}
+
+		var expectedTarget = ComputeVerifiedTargetDigest(Target, PointerBytes, LayoutRevision, AbiRevision, StructLayouts, UnionLayouts);
+		if (!string.Equals(VerifiedTargetDigest, expectedTarget, StringComparison.Ordinal))
+		{
+			throw RevisionMismatch("verified target contract digest does not match the persisted target and layout metadata");
+		}
+
+		var expectedAbi = ComputeVerifiedAbiDigest(AbiRevision, AbiContracts);
+		if (!string.Equals(VerifiedAbiDigest, expectedAbi, StringComparison.Ordinal))
+		{
+			throw RevisionMismatch("verified ABI contract digest does not match the persisted ABI revision and contracts");
+		}
+
+		var expectedEffect = ComputeVerifiedEffectDigest(VerifiedClosureRevision, VerifiedContractRevision,
+			VerifiedEffectRevision, RequiresHostedRuntime, VerifiedDependencies, DeferredSdkContracts);
+		if (!string.Equals(VerifiedEffectDigest, expectedEffect, StringComparison.Ordinal))
+		{
+			throw RevisionMismatch("verified effect contract digest does not match the persisted dependency and SDK closure");
+		}
+	}
+
+	private bool HasVerifiedRevisionFields => VerifiedClosureRevision is not null
+		|| VerifiedDependencies is not null || RequiresHostedRuntime is not null
+		|| VerifiedContractRevision is not null || VerifiedEffectRevision is not null
+		|| VerifiedTargetDigest is not null || VerifiedAbiDigest is not null || VerifiedEffectDigest is not null;
+
+	/// <summary>
+	/// Computes the canonical digest binding the target ABI and persisted
+	/// layout DTOs so stale or substituted metadata cannot match another slice.
+	/// </summary>
+	private static string ComputeVerifiedTargetDigest(string target, int pointerBytes, int? layoutRevision, int? abiRevision,
+		IReadOnlyList<PackageStructLayout> structLayouts, IReadOnlyList<PackageUnionLayout> unionLayouts)
+	{
+		var canonical = JsonSerializer.Serialize(new
+		{
+			Target = target,
+			PointerBytes = pointerBytes,
+			LayoutRevision = layoutRevision,
+			AbiRevision = abiRevision,
+			StructLayouts = structLayouts.OrderBy(layout => layout.Name, StringComparer.Ordinal).ToArray(),
+			UnionLayouts = unionLayouts.OrderBy(layout => layout.Name, StringComparer.Ordinal).ToArray(),
+		});
+
+		return VerifiedPublicationBoundary.Hash(canonical);
+	}
+
+	private static string ComputeVerifiedAbiDigest(int? abiRevision, IReadOnlyDictionary<string, string>? abiContracts)
+	{
+		return VerifiedPublicationBoundary.ComputeAbiContractDigest(abiRevision ?? 0, abiContracts ?? new Dictionary<string, string>());
+	}
+
+	private static string ComputeVerifiedEffectDigest(int? closureRevision, int? contractRevision, int? effectRevision,
+		bool? requiresHostedRuntime, IReadOnlyList<PackageImplementationInput>? dependencies,
+		IReadOnlyDictionary<string, string>? deferredSdkContracts)
+	{
+		return VerifiedPublicationBoundary.ComputeEffectContractDigest(closureRevision ?? 0, contractRevision ?? 0,
+			effectRevision ?? 0, requiresHostedRuntime, dependencies, deferredSdkContracts);
+	}
+
+	private static string FormatRevision(int? revision)
+	{
+		return revision?.ToString(CultureInfo.InvariantCulture) ?? "missing";
+	}
+
+	private static PackageException RevisionMismatch(string detail)
+	{
+		return new(PackageDiagnosticIds.MetadataRevisionMismatch, "Verified package metadata revision is incompatible.", detail);
 	}
 
 	private static bool IsDigest(string? digest)

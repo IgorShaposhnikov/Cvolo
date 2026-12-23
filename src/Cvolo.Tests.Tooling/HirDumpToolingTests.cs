@@ -91,6 +91,45 @@ public sealed class HirDumpToolingTests
 	}
 
 	[Fact]
+	public void HirDumpRemainsUnchangedWhileMirDumpIsVerifiedOnly()
+	{
+		const string validSource = "int Value() { return 7; }\nint main() { return Value(); }\n";
+		using (var fixture = TempProject.Create(("Main.cvl", validSource)))
+		{
+			var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+			var snapshot = project.InitialSnapshot;
+			var documentId = project.GetDocumentId("Main.cvl");
+			var hir = snapshot.GetHirDump(documentId);
+			var mir = snapshot.GetMirDump(documentId);
+
+			Assert.Equal(["Value", "main"], hir.Select(entry => entry.DisplayName));
+			Assert.All(hir, entry =>
+			{
+				Assert.Contains("HIR body ", entry.Text, StringComparison.Ordinal);
+				Assert.DoesNotContain("MIR body ", entry.Text, StringComparison.Ordinal);
+				Assert.DoesNotContain("graph-revision=", entry.Text, StringComparison.Ordinal);
+			});
+			Assert.Equal(["Value", "main"], mir.Select(entry => entry.DisplayName));
+			Assert.All(mir, entry => Assert.Contains("state=Verified", entry.Text, StringComparison.Ordinal));
+		}
+
+		const string invalidSource = "int main() { return missing; }\n";
+		using (var fixture = TempProject.Create(("Main.cvl", invalidSource)))
+		{
+			var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+			var snapshot = project.InitialSnapshot;
+			var documentId = project.GetDocumentId("Main.cvl");
+			var hir = Assert.Single(snapshot.GetHirDump(documentId));
+			var mir = Assert.Single(snapshot.GetMirDump(documentId));
+
+			Assert.Contains("HIR unavailable kind=Recovery", hir.Text, StringComparison.Ordinal);
+			Assert.DoesNotContain("HIR body ", hir.Text, StringComparison.Ordinal);
+			Assert.Contains("MIR unavailable kind=UnavailableHir", mir.Text, StringComparison.Ordinal);
+			Assert.DoesNotContain("MIR body ", mir.Text, StringComparison.Ordinal);
+		}
+	}
+
+	[Fact]
 	public void GetHirDump_UnknownDocumentThrows()
 	{
 		using var fixture = TempProject.Create(("Main.cvl", "int main() { return 0; }\n"));

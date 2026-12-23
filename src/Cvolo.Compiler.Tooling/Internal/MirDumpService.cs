@@ -36,7 +36,7 @@ internal static class MirDumpService
 				: input is HirUnavailableBody unavailable
 					? new MirUnavailableBody(MirUnavailableKind.UnavailableHir, unavailable.Origin, unavailable.Kind.ToString(), unavailable)
 					: new MirUnavailableBody(MirUnavailableKind.UnavailableHir, default!, "Missing HIR publication.");
-			var dump = MirDump.Write(lowered);
+			var dump = MirDump.Write(lowered, unit.Context.Origin, unit.Context.FilePath, declaration.Span);
 			result.Add(new ToolingMirDump(name, declaration is FunctionDeclarationSyntax function ? function.Name : name, dump));
 		}
 

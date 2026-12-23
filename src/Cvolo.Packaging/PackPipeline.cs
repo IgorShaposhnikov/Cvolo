@@ -122,6 +122,7 @@ public sealed class PackPipeline
 			var manifestJson = JsonSerializer.Serialize(new
 			{
 				Format = FormatId,
+				MetadataSchemaVersion = PackageMetadata.CurrentSchemaVersion,
 				manifest.PackageId,
 				manifest.Version,
 				manifest.Dependencies,
@@ -147,10 +148,15 @@ public sealed class PackPipeline
 					ProducerUnionPlans = compile.UnionLayouts,
 					AbiRevision = Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision,
 					AbiContracts = compile.AbiContracts,
-					DeferredSdkContracts = compile.DeferredSdkContracts,
-					VerifiedClosureRevision = compile.VerifiedDependencies is null ? null : PackageApiTargetLayout.CurrentVerifiedClosureRevision,
-					VerifiedDependencies = compile.VerifiedDependencies,
-					RequiresHostedRuntime = compile.RequiresHostedRuntime,
+					PublicationMode = compile.IsVerifiedPublication
+						? PackageApiTargetLayout.VerifiedPublicationMode
+						: PackageApiTargetLayout.LegacyPublicationMode,
+					DeferredSdkContracts = compile.IsVerifiedPublication ? compile.DeferredSdkContracts : null,
+					VerifiedClosureRevision = compile.IsVerifiedPublication ? PackageApiTargetLayout.CurrentVerifiedClosureRevision : null,
+					VerifiedDependencies = compile.IsVerifiedPublication ? compile.VerifiedDependencies : null,
+					RequiresHostedRuntime = compile.IsVerifiedPublication ? compile.RequiresHostedRuntime : null,
+					VerifiedContractRevision = compile.IsVerifiedPublication ? PackageApiTargetLayout.CurrentVerifiedContractRevision : null,
+					VerifiedEffectRevision = compile.IsVerifiedPublication ? PackageApiTargetLayout.CurrentVerifiedEffectRevision : null,
 				})
 				.ToArray();
 
