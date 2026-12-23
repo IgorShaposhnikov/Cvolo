@@ -563,7 +563,28 @@ public sealed partial class BindingContext
 	/// </summary>
 	public ArrayTypeSymbol? GetResolvedConditionalArrayResult(ExpressionSyntax expression)
 	{
+		RequireLegacySourceResolution("Legacy conditional-array ownership lookup");
 		return ResolvedConditionalArrayResults.GetValueOrDefault(expression);
+	}
+
+	/// <summary>
+	/// Explicit legacy compatibility lookup for a checked conditional-array
+	/// transport. Verified emission never calls this projection.
+	/// </summary>
+	internal bool TryGetCompatibilityConditionalArrayResult(ExpressionSyntax expression, out ArrayTypeSymbol? result)
+	{
+		RequireLegacySourceResolution("Legacy conditional-array ownership lookup");
+		return ResolvedConditionalArrayResults.TryGetValue(expression, out result);
+	}
+
+	/// <summary>
+	/// Returns whether the selected conditional-array transport matches the
+	/// requested array type on the explicit compatibility route.
+	/// </summary>
+	internal bool IsCompatibilityConditionalArrayResult(ExpressionSyntax expression, ArrayTypeSymbol type)
+	{
+		RequireLegacySourceResolution("Legacy conditional-array ownership lookup");
+		return ResolvedConditionalArrayResults.TryGetValue(expression, out var selected) && selected.Equals(type);
 	}
 
 	/// <summary>
@@ -578,7 +599,64 @@ public sealed partial class BindingContext
 	/// </summary>
 	public MovePath? GetResolvedWholeOwnerMove(ExpressionSyntax expression)
 	{
+		RequireLegacySourceResolution("Legacy whole-owner ownership lookup");
 		return ResolvedWholeOwnerMoves.GetValueOrDefault(expression);
+	}
+
+	/// <summary>
+	/// Explicit legacy compatibility lookup for a whole-owner transfer
+	/// selected by source ownership analysis.
+	/// </summary>
+	internal bool TryGetCompatibilityWholeOwnerMove(ExpressionSyntax expression, out MovePath? move)
+	{
+		RequireLegacySourceResolution("Legacy whole-owner ownership lookup");
+		return ResolvedWholeOwnerMoves.TryGetValue(expression, out move);
+	}
+
+	/// <summary>
+	/// Explicit legacy compatibility lookup for a declaration initializer
+	/// selected as a source move.
+	/// </summary>
+	internal bool TryGetCompatibilityDeclarationMove(VariableDeclarationSyntax declaration, out MovePath? move)
+	{
+		RequireLegacySourceResolution("Legacy declaration ownership lookup");
+		return ResolvedDeclarationMoves.TryGetValue(declaration, out move);
+	}
+
+	/// <summary>
+	/// Explicit legacy compatibility lookup for a captured direct array loan.
+	/// </summary>
+	internal bool TryGetCompatibilityCapturedIndexLoan(BorrowExpressionSyntax borrow, out CapturedIndexLoan? loan)
+	{
+		RequireLegacySourceResolution("Legacy captured-loan ownership lookup");
+		return ResolvedCapturedIndexLoans.TryGetValue(borrow, out loan);
+	}
+
+	/// <summary>
+	/// Explicit legacy compatibility lookup for a runtime-indexed array move.
+	/// </summary>
+	internal bool TryGetCompatibilityDynamicMove(IndexExpressionSyntax index, out DynamicOwnershipMove? move)
+	{
+		RequireLegacySourceResolution("Legacy dynamic ownership lookup");
+		return ResolvedDynamicMoves.TryGetValue(index, out move);
+	}
+
+	/// <summary>
+	/// Explicit legacy compatibility lookup for the compiler-owned IsLive query.
+	/// </summary>
+	internal bool TryGetCompatibilityIsLiveQuery(CallExpressionSyntax call, out IsLiveQuery? query)
+	{
+		RequireLegacySourceResolution("Legacy liveness query lookup");
+		return ResolvedIsLiveQueries.TryGetValue(call, out query);
+	}
+
+	/// <summary>
+	/// Explicit legacy compatibility lookup for a reference-rebind assignment.
+	/// </summary>
+	internal bool IsCompatibilityReferenceRebind(BinaryExpressionSyntax assignment)
+	{
+		RequireLegacySourceResolution("Legacy reference-rebind ownership lookup");
+		return ResolvedReferenceRebinds.Contains(assignment);
 	}
 
 	/// <summary>
@@ -600,7 +678,17 @@ public sealed partial class BindingContext
 	/// </summary>
 	public MovePath? GetResolvedOwnedProjectionMove(ExpressionSyntax expression)
 	{
+		RequireLegacySourceResolution("Legacy owned-projection ownership lookup");
 		return ResolvedOwnedProjectionMoves.GetValueOrDefault(expression);
+	}
+
+	/// <summary>
+	/// Explicit legacy compatibility lookup for a checked consuming projection.
+	/// </summary>
+	internal bool TryGetCompatibilityOwnedProjectionMove(ExpressionSyntax expression, out MovePath? move)
+	{
+		RequireLegacySourceResolution("Legacy owned-projection ownership lookup");
+		return ResolvedOwnedProjectionMoves.TryGetValue(expression, out move);
 	}
 
 	/// <summary>

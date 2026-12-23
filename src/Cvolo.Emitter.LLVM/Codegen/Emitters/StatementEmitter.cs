@@ -688,11 +688,11 @@ internal sealed class StatementEmitter(
 			// A returned whole owner is already selected as consumed by
 			// ownership analysis. Transfer it before exiting the scope so
 			// cleanup cannot destroy the caller's newly acquired resource.
-			if (BindingContext.GetResolvedWholeOwnerMove(expression) is { Depth: 0 } returnedOwner)
+			if (BindingContext.TryGetCompatibilityWholeOwnerMove(expression, out var movedOwner) && movedOwner is { Depth: 0 } returnedOwner)
 			{
 				cleanup.SetLiveFlag(Function, returnedOwner.Root, false);
 			}
-			else if (BindingContext.GetResolvedOwnedProjectionMove(expression)?.ToFieldPathString() is { } returnedField)
+			else if (BindingContext.TryGetCompatibilityOwnedProjectionMove(expression, out var projectionMove) && projectionMove?.ToFieldPathString() is { } returnedField)
 			{
 				cleanup.MarkFieldMoved(Function, returnedField);
 			}
@@ -783,7 +783,7 @@ internal sealed class StatementEmitter(
 	{
 		if (releasedBackings is null)
 		{
-			cleanup.EmitScopeCleanup(Function, Function.SelectCompatibilityCleanupOwners(Function.Locals.Keys));
+			cleanup.EmitScopeCleanup(Function, Function.Locals.Keys);
 			return;
 		}
 
@@ -879,8 +879,8 @@ internal sealed class StatementEmitter(
 	{
 		// A whole fixed-array owner carries its actual slot state, including
 		// holes. Handle it before ordinary value loading or move bookkeeping.
-		if (BindingContext.ResolvedDeclarationMoves.TryGetValue(varDecl, out var arrayMove)
-			&& arrayMove.Depth == 0 && Function.VariableTypes.TryGetValue(arrayMove.Root, out var arraySource)
+		if (BindingContext.TryGetCompatibilityDeclarationMove(varDecl, out var arrayMove)
+			&& arrayMove is not null && arrayMove.Depth == 0 && Function.VariableTypes.TryGetValue(arrayMove.Root, out var arraySource)
 			&& arraySource is ArrayTypeSymbol arrayType && cleanup.TypeRequiresDestruction(arrayType))
 		{
 			var (payload, state) = cleanup.StageArrayOwner(Function, arrayMove.Root, arrayType);
@@ -893,7 +893,8 @@ internal sealed class StatementEmitter(
 		ArrayTypeSymbol? returnedArray = null;
 		if (varDecl.Initializer is { } result)
 		{
-			returnedArray = BindingContext.GetResolvedConditionalArrayResult(result);
+			if (BindingContext.TryGetCompatibilityConditionalArrayResult(result, out var conditionalArray))
+				returnedArray = conditionalArray;
 			if (returnedArray is null && result is CallExpressionSyntax returnedCall
 				&& codegen.TryGetCallTarget(returnedCall, out var returnedFunction)
 				&& !returnedFunction.IsExtern && !returnedFunction.IsExported && !returnedFunction.IsNativeAbi)
@@ -913,7 +914,8 @@ internal sealed class StatementEmitter(
 
 		// Direct local struct moves, including invocation snapshots, must
 		// retain field state rather than copy unavailable subobject bytes.
-		if (BindingContext.ResolvedDeclarationMoves.TryGetValue(varDecl, out var structMove)
+		if (BindingContext.TryGetCompatibilityDeclarationMove(varDecl, out var structMove)
+			&& structMove is not null
 			&& varDecl.Initializer is IdentifierExpressionSyntax or MemberAccessExpressionSyntax
 			&& structMove.Equals(MovePathBuilder.TryBuild(varDecl.Initializer))
 			&& structMove.ToFieldPathString() is { } structPath
@@ -931,7 +933,7 @@ internal sealed class StatementEmitter(
 		}
 
 		// Record field-level source moves so projection-aware cleanup skips the moved-from field.
-		if (BindingContext.ResolvedDeclarationMoves.TryGetValue(varDecl, out var declarationMove))
+		if (BindingContext.TryGetCompatibilityDeclarationMove(varDecl, out var declarationMove) && declarationMove is not null)
 		{
 			if (declarationMove.Depth == 0)
 			{
@@ -1546,7 +1548,7 @@ internal sealed class StatementEmitter(
 		}
 
 		var requiresDestruction = cleanup.TypeRequiresDestruction(enumeratorType);
-		if ((Function.HasCompleteOrdinaryHeapCleanup || Function.HasCompleteExactHeapCleanup || Function.StructuralIterators is { Count: > 0 })
+		if (Function.StructuralIterators is { Count: > 0 }
 			&& (Function.StructuralIterators?.GetValueOrDefault(requiresDestruction ? fe : fe.ExecutionOrigin ?? fe) is not { } contract
 				|| !contract.MatchesSelection(fe) || !contract.Type.Equals(enumeratorType.Identity)
 				|| contract.RequiresDestruction != requiresDestruction))
@@ -1658,7 +1660,7 @@ internal sealed class StatementEmitter(
 		var completion = identities.Select(owner => plans?.GetValueOrDefault(owner)).FirstOrDefault(plan => plan is not null);
 		if (plans is null || completion is null)
 		{
-			cleanup.EmitScopeCleanup(Function, Function.SelectCompatibilityCleanupOwners(locals));
+			cleanup.EmitScopeCleanup(Function, locals);
 			return;
 		}
 
@@ -1736,7 +1738,7 @@ internal sealed class StatementEmitter(
 			return;
 		}
 
-		cleanup.EmitScopeCleanup(Function, Function.SelectCompatibilityCleanupOwners(owners));
+		cleanup.EmitScopeCleanup(Function, owners);
 	}
 
 	/// <summary>

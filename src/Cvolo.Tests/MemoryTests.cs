@@ -1398,25 +1398,18 @@ public sealed class MemoryTests : CompilerTestBase
 	/// mapped exits. Neither it nor unresolved compatibility suppresses
 	/// the separate ordinary value cleanup.
 	/// </summary>
-	[Theory]
-	[InlineData(false, false, false, false, true)]
-	[InlineData(true, false, false, false, false)]
-	[InlineData(false, true, false, false, true)]
-	[InlineData(false, false, true, false, false)]
-	[InlineData(false, false, false, true, false)]
-	[InlineData(false, true, false, true, false)]
-	public void UnprojectedCleanupCannotAddVerifiedHeapReleases(bool complete, bool unresolved, bool exact, bool partial, bool releasesHeap)
+	[Fact]
+	public void UnprojectedCleanupCannotAddVerifiedHeapReleases()
 	{
-		var context = new FunctionCodegenContext
-		{
-			HasCompleteOrdinaryHeapCleanup = complete,
-			HasCompleteExactHeapCleanup = exact,
-			HasCompletePartialHeapCleanup = partial,
-			OwnershipTransferFunction = unresolved
-		};
-		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "heap", null));
-		var selected = context.SelectCompatibilityCleanupOwners(new[] { "heap", "stack" }).ToArray();
-		Assert.Equal(releasesHeap ? new[] { "heap", "stack" } : new[] { "stack" }, selected);
+		var context = new FunctionCodegenContext();
+		Assert.Null(typeof(FunctionCodegenContext).GetProperty("OwnershipTransferFunction"));
+		Assert.Null(typeof(FunctionCodegenContext).GetMethod("SelectCompatibilityCleanupOwners"));
+		var heap = new VariableDeclarationSyntax(default, true, "Point", "heap", null);
+		context.RegisterHeapOwner(heap);
+		context.HasVerifiedCleanupProjection = true;
+
+		Assert.True(context.MatchesHeapOwner(heap));
+		Assert.Contains("heap", context.HeapAllocatedVars);
 	}
 
 	/// <summary>
@@ -1426,10 +1419,14 @@ public sealed class MemoryTests : CompilerTestBase
 	[Fact]
 	public void CompatibilityTransferHintNeverSuppressesHeapOwnerCleanup()
 	{
-		var context = new FunctionCodegenContext { OwnershipTransferFunction = true };
-		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "heap", null));
-		var selected = context.SelectCompatibilityCleanupOwners(new[] { "heap", "stack" }).ToArray();
-		Assert.Equal(new[] { "heap", "stack" }, selected);
+		var context = new FunctionCodegenContext();
+		Assert.Null(typeof(FunctionCodegenContext).GetProperty("OwnershipTransferFunction"));
+		Assert.Null(typeof(FunctionCodegenContext).GetMethod("SelectCompatibilityCleanupOwners"));
+		var heap = new VariableDeclarationSyntax(default, true, "Point", "heap", null);
+		context.RegisterHeapOwner(heap);
+
+		Assert.True(context.MatchesHeapOwner(heap));
+		Assert.Contains("heap", context.HeapAllocatedVars);
 	}
 
 	/// <summary>

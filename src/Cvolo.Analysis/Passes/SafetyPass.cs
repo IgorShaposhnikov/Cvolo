@@ -15,6 +15,7 @@ public sealed class SafetyPass(BindingContext context)
 
 	public void Process(IEnumerable<CompilationUnitSyntax> units)
 	{
+		context.RequireLegacySourceResolution("Legacy source safety analysis");
 		foreach (var unit in units)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);

@@ -65,9 +65,7 @@ internal sealed class FunctionEmitter(
 
 		setFunction(CreateFunctionContext(mangledName, selectedSymbol));
 		var verifiedHeapCleanup = codegen.VerifiedHeapCleanupPlans.GetValueOrDefault(function);
-		Function.HasCompleteOrdinaryHeapCleanup = verifiedHeapCleanup?.IsCompleteOrdinaryCleanup == true;
-		Function.HasCompleteExactHeapCleanup = verifiedHeapCleanup?.IsCompleteExactCleanup == true;
-		Function.HasCompletePartialHeapCleanup = verifiedHeapCleanup?.IsCompletePartialCleanup == true;
+		Function.HasVerifiedCleanupProjection = verifiedHeapCleanup is not null;
 		Function.StructuralIterators = verifiedHeapCleanup?.StructuralIterators;
 		Function.PartialHeapReturnReleases = verifiedHeapCleanup?.PartialTerminalReleases;
 		Function.PartialHeapReturnUnresolved = verifiedHeapCleanup?.PartialTerminalUnresolved;
@@ -78,8 +76,6 @@ internal sealed class FunctionEmitter(
 		Function.DirectHeapJumpUnresolved = verifiedHeapCleanup?.PartialDirectJumpUnresolved;
 		Function.NormalHeapScopeReleases = verifiedHeapCleanup?.NormalScopeReleases;
 		Function.RoutedHeapReleases = verifiedHeapCleanup?.RoutedReleases;
-		if (Function.DirectHeapReturnPlan is null && BindingContext.GetDirectHeapReturnPlan(function) is not null)
-			throw new InvalidOperationException("Heap return selection is missing its verified MIR projection.");
 
 		BeginDebugScope(function, mangledName, llvmFunction);
 		SeedVisibleGlobals();
@@ -143,7 +139,7 @@ internal sealed class FunctionEmitter(
 					// value owners (including parameters) need the epilogue.
 					var owners = verifiedHeapCleanup?.HasVerifiedVoidFallthrough == true
 						? Function.Locals.Keys.Where(name => !Function.HeapAllocatedVars.Contains(name))
-						: Function.SelectCompatibilityCleanupOwners(Function.Locals.Keys);
+						: Function.Locals.Keys;
 					cleanup.EmitScopeCleanup(Function, owners);
 					if (Function.DestructorEpilogue is { } target)
 						Builder.BuildBr(target);

@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
@@ -19,27 +20,46 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal static class MirDump
 {
-	internal static string Write(MirLoweringResult result, SourceOrigin? sourceOrigin = null, string? filePath = null, TextSpan? declarationSpan = null)
+	internal static string Write(MirLoweringResult result, SourceOrigin? sourceOrigin = null, string? filePath = null, TextSpan? declarationSpan = null,
+		MirCallEffects? effects = null)
 	{
 		return result switch
 		{
-			MirLoweredBody lowered => Write(lowered.Body, sourceOrigin, filePath, declarationSpan),
+			MirLoweredBody lowered => Write(lowered.Body, sourceOrigin, filePath, declarationSpan, effects),
 			MirUnavailableBody unavailable => WriteUnavailable(unavailable, sourceOrigin, filePath, declarationSpan),
 			_ => "MIR unavailable kind=Unknown origin=\"Unrecognized lowering result.\"" + Environment.NewLine
 		};
 	}
 
-	internal static string Write(MirBody body, SourceOrigin? sourceOrigin = null, string? filePath = null, TextSpan? declarationSpan = null)
+	internal static string Write(MirBody body, SourceOrigin? sourceOrigin = null, string? filePath = null, TextSpan? declarationSpan = null,
+		MirCallEffects? effects = null)
 	{
 		if (body.BodyInstanceId is not { } instance || instance.Revision != body.Revision
-			|| body.EnvironmentId is not { } environment || body.GraphState == MirGraphState.Built)
+			|| body.EnvironmentId is not { } environment || body.GraphState != MirGraphState.Verified
+			|| body.CleanupReceipt is not { } cleanup || !ReferenceEquals(cleanup.ElaboratedRevision, body.Revision)
+			|| !Equals(cleanup.ElaboratedInstance, body.BodyInstanceId)
+			|| body.CleanupFacts is not { } cleanupFacts || !cleanupFacts.Matches(body)
+			|| !MirCleanupPlanner.Validate(body, cleanupFacts, out _)
+			|| MirOwnershipFlowFacts.Capture(body, effects) is not { } flow
+			|| !flow.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision))
 		{
-			return "MIR unavailable kind=InvalidGraph reason=\"Graph lacks sealed publication identity.\"" + Environment.NewLine;
+			return "MIR unavailable kind=InvalidGraph reason=\"Graph has no sealed verified ownership and effect facts.\"" + Environment.NewLine;
 		}
 
 		var bodyText = new StringBuilder();
 		WriteBodyContent(bodyText, body);
 		var graphRevision = VerifiedPublicationBoundary.Hash(bodyText.ToString());
+		var cleanupText = new StringBuilder();
+		WriteCleanupFacts(cleanupText, body, cleanupFacts);
+		var cleanupRevision = VerifiedPublicationBoundary.Hash(cleanupText.ToString());
+		var ownershipRevision = VerifiedPublicationBoundary.Hash(
+			MirOwnershipFlowFacts.SemanticPolicyRevision + "|" + graphRevision + "|" + cleanupRevision + "|"
+			+ string.Join(",", flow.DependencyVersions.Keys.OrderBy(key => key, StringComparer.Ordinal)));
+		var outcomes = MirFinalFactProducer.FeasibleOutcomes(body);
+		var effectRevision = VerifiedPublicationBoundary.Hash(
+			cleanupRevision + "|" + MirFinalFactProducer.FinalPolicyRevision + "|"
+			+ EffectTrustEvidence.CurrentSchemaRevision.ToString(CultureInfo.InvariantCulture) + "|"
+			+ string.Join(",", outcomes));
 		var builder = new StringBuilder();
 		builder.Append("MIR body ").Append(JsonSerializer.Serialize(body.Signature.DisplayName))
 			.Append(" callable=").Append(body.Signature.Callable.ToDebugString()).AppendLine();
@@ -51,7 +71,20 @@ internal static class MirDump
 		WriteSourceOrigin(builder, sourceOrigin, filePath, declarationSpan);
 		builder.Append("  entry=B").Append(body.Entry.Ordinal).Append(" root=").Append(body.RootScope.Ordinal)
 			.Append(" revision=").Append(graphRevision).AppendLine();
+		builder.Append("  ownership-policy=").Append(flow.PolicyRevision)
+			.Append(" ownership-revision=").Append(ownershipRevision)
+			.Append(" cleanup-revision=").Append(cleanupRevision).AppendLine();
+		builder.Append("  effect-schema=").Append(EffectTrustEvidence.CurrentSchemaRevision.ToString(CultureInfo.InvariantCulture))
+			.Append(" final-policy=").Append(MirFinalFactProducer.FinalPolicyRevision)
+			.Append(" effect-revision=").Append(effectRevision).AppendLine();
 		builder.Append(bodyText);
+		builder.Append(cleanupText);
+		builder.Append("  outcomes [").Append(outcomes.Length).AppendLine("]");
+		foreach (var outcome in outcomes.OrderBy(outcome => outcome, StringComparer.Ordinal))
+		{
+			builder.Append("    ").Append(outcome).AppendLine();
+		}
+
 		return builder.ToString();
 	}
 
@@ -108,6 +141,72 @@ internal static class MirDump
 			builder.Append("    ");
 			WriteValue(builder, action, []);
 			builder.AppendLine();
+		}
+	}
+
+	/// <summary>
+	/// Renders canonical ownership obligations, allocations and ordered exit
+	/// cleanup plans for one exact verified graph revision. The text is stable
+	/// across processes and never includes object identity or map order.
+	/// </summary>
+	private static void WriteCleanupFacts(StringBuilder builder, MirBody body, MirCleanupFactSnapshot facts)
+	{
+		var owners = facts.Owners.Values.OrderBy(owner => owner.Id.Value, StringComparer.Ordinal).ToArray();
+		builder.Append("  obligations [").Append(owners.Length).AppendLine("]");
+		foreach (var owner in owners)
+		{
+			builder.Append("    owner=").Append(owner.Id.Value)
+				.Append(" local=").Append(owner.Local is { } local ? $"L{local.Ordinal}" : "none")
+				.Append(" scope=R").Append(owner.Scope.Ordinal)
+				.Append(" type=").Append(owner.Type.ToDebugString())
+				.Append(" disposition=").Append(owner.Disposition)
+				.Append(" conditional=").Append(owner.IsConditional ? "true" : "false")
+				.Append(" unavailable=").Append(owner.MayBeUnavailable ? "true" : "false")
+				.Append(" place=").Append(owner.Place is { } place ? $"P(B{place.Block.Ordinal},{place.Ordinal})" : "none")
+				.Append(" reservation=").Append(owner.Reservation is { } reservation ? $"P(B{reservation.Block.Ordinal},{reservation.Ordinal})" : "none")
+				.Append(" children=[")
+				.Append(string.Join(",", owner.ChildCoverage.OrderBy(child => child.Value, StringComparer.Ordinal).Select(child => child.Value)))
+				.AppendLine("]");
+		}
+
+		var allocations = facts.Allocations.Values.OrderBy(allocation => allocation.Id.Value, StringComparer.Ordinal).ToArray();
+		builder.Append("  allocations [").Append(allocations.Length).AppendLine("]");
+		foreach (var allocation in allocations)
+		{
+			builder.Append("    allocation=").Append(allocation.Id.Value)
+				.Append(" owner=").Append(allocation.Owner.Value)
+				.Append(" type=").Append(allocation.Type.ToDebugString())
+				.Append(" provider=").Append(allocation.Provider)
+				.Append(" allocator=").Append(allocation.AllocatorIdentity ?? "none")
+				.Append(" bytes=").Append(allocation.ByteLength.ToString(CultureInfo.InvariantCulture))
+				.Append(" elements=").Append(allocation.ElementCount.ToString(CultureInfo.InvariantCulture))
+				.Append(" element-size=").Append(allocation.ElementSize.ToString(CultureInfo.InvariantCulture))
+				.Append(" release-through-provider=").Append(allocation.RequiresProviderCall ? "true" : "false").AppendLine();
+		}
+
+		builder.Append("  cleanup-plans [").Append(facts.Plans.Count).AppendLine("]");
+		var plans = facts.Plans.Values
+			.OrderBy(plan => plan.Edge.Source.Ordinal)
+			.ThenBy(plan => plan.Edge.Target?.Ordinal ?? -1)
+			.ToArray();
+		foreach (var plan in plans)
+		{
+			builder.Append("    exit(B").Append(plan.Edge.Source.Ordinal).Append("->")
+				.Append(plan.Edge.Target is { } target ? $"B{target.Ordinal}" : "end")
+				.Append(") continuation=")
+				.Append(plan.Continuation is { } continuation ? $"B{continuation.Ordinal}" : "none")
+				.Append(" actions=[").Append(plan.OrderedActions.Length).AppendLine("]");
+			foreach (var action in plan.OrderedActions.OrderBy(action => action.Ordinal))
+			{
+				builder.Append("      ").Append(action.ActionId)
+					.Append(':').Append(action.Kind)
+					.Append('/').Append(action.Condition)
+					.Append(" owner=").Append(action.Owner.Value)
+					.Append(" disposition=").Append(action.RequiredDisposition)
+					.Append(" reason=").Append(action.Reason)
+					.Append(" local=").Append(action.Local is { } actionLocal ? $"L{actionLocal.Ordinal}" : "none")
+					.Append(" allocation=").Append(action.Allocation?.Value ?? "none").AppendLine();
+			}
 		}
 	}
 

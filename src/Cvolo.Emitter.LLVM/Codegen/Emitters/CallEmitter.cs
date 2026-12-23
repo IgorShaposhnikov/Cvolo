@@ -132,7 +132,7 @@ internal sealed class CallEmitter(
 		// The compiler-owned IsLive query has no callable symbol. It reads the runtime
 		// per-element ownership flag attached to the receiver's storage, yielding false
 		// for an out-of-range index instead of reading metadata outside the flag array.
-		if (BindingContext.ResolvedIsLiveQueries.TryGetValue(call, out var isLiveQuery))
+		if (BindingContext.TryGetCompatibilityIsLiveQuery(call, out var isLiveQuery) && isLiveQuery is not null)
 			return EmitIsLiveQuery(isLiveQuery);
 
 		// Safe delegates are represented as { invoke thunk, context }. Invocation is uniform

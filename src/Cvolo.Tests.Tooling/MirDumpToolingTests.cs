@@ -65,6 +65,52 @@ public sealed class MirDumpToolingTests
 	}
 
 	[Fact]
+	public void GetMirDump_ReportsExactOwnershipAndEffectRevisionFacts()
+	{
+		const string source = "int main() { return 0; }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var entry = Assert.Single(project.InitialSnapshot.GetMirDump(project.GetDocumentId("Main.cvl")));
+
+		Assert.Contains("ownership-policy=mir.ownership-flow.v1", entry.Text, StringComparison.Ordinal);
+		Assert.Contains("final-policy=mir.final-facts.v1", entry.Text, StringComparison.Ordinal);
+		Assert.Contains("effect-schema=1", entry.Text, StringComparison.Ordinal);
+		Assert.Matches(@"\bownership-revision=[0-9a-f]{64}", entry.Text);
+		Assert.Matches(@"\bcleanup-revision=[0-9a-f]{64}", entry.Text);
+		Assert.Matches(@"\beffect-revision=[0-9a-f]{64}", entry.Text);
+	}
+
+	[Fact]
+	public void GetMirDump_ShowsObligationDischargeAndOutcomeSummary()
+	{
+		const string source = "int main() { int value = 1; return value; }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var entry = Assert.Single(project.InitialSnapshot.GetMirDump(project.GetDocumentId("Main.cvl")));
+
+		Assert.Contains("obligations [", entry.Text, StringComparison.Ordinal);
+		Assert.Contains("cleanup-plans [", entry.Text, StringComparison.Ordinal);
+		Assert.Contains("allocations [", entry.Text, StringComparison.Ordinal);
+		Assert.Contains("outcomes [", entry.Text, StringComparison.Ordinal);
+		Assert.Contains("NormalReturn", entry.Text, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void GetMirDump_RejectsDraftOrUnverifiedFacts()
+	{
+		const string source = "int main() { return missing; }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var entry = Assert.Single(project.InitialSnapshot.GetMirDump(project.GetDocumentId("Main.cvl")));
+
+		Assert.Contains("MIR unavailable kind=", entry.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain("MIR body ", entry.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain("state=Verified", entry.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain("ownership-policy=", entry.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain("effect-revision=", entry.Text, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void GetMirDump_DoesNotLeakUnstableIdentity()
 	{
 		const string source = "int Add(int left, int right) { return left + right; }\n";

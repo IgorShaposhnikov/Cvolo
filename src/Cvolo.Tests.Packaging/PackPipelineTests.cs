@@ -131,6 +131,32 @@ public sealed class PackPipelineTests : IDisposable
 	}
 
 	/// <summary>
+	/// Verified selection rejects unsupported ownership coverage before any
+	/// legacy source fallback can publish verified effect or package facts.
+	/// </summary>
+	[Fact]
+	public void PackVerifiedSelectionRejectsUnsupportedOwnershipCoverage()
+	{
+		RequireClang();
+		var projectDir = CreateProject(Fixture("verified-unsupported-ownership"));
+		File.Copy(TestCases.PathOf("VerifiedPackage/ForeignNestedBooleanStorage.cvl"), Path.Combine(projectDir, "Main.cvl"));
+		var outputPath = Fixture(Path.Combine("out", "verified-unsupported-ownership.cvlib"));
+		var options = new PackOptions
+		{
+			Targets = [TargetTriple.HostTriple()],
+			OutputPath = outputPath,
+			NoSign = true,
+			RequireVerifiedModule = true,
+		};
+
+		var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
+
+		Assert.Equal("ANALYSIS", error.Code);
+		Assert.Contains("verification", error.Detail, StringComparison.OrdinalIgnoreCase);
+		Assert.False(File.Exists(outputPath));
+	}
+
+	/// <summary>
 	/// Verified package admission rejects a MIR body whose contract is not
 	/// verified and must not fall back to the legacy source emitter.
 	/// </summary>

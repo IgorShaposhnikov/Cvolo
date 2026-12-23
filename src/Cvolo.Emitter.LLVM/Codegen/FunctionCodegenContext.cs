@@ -119,53 +119,17 @@ internal sealed class FunctionCodegenContext
 	/// </summary>
 	public int UnsafeDepth { get; set; }
 	/// <summary>
-	/// Retains only compatibility diagnostics about a source-level heap
-	/// transfer. It is never a transfer receipt and never selects or
-	/// suppresses the physical cleanup of any owner.
+	/// Reports that a checked per-owner cleanup projection was supplied for
+	/// the current function. This is a contract check only; it never selects
+	/// owners or suppresses their cleanup.
 	/// </summary>
-	public bool OwnershipTransferFunction { get; set; }
-
-	/// <summary>
-	/// A complete ordinary plan already accounts for every backing release
-	/// on the verified executable graph. Compatibility edges cannot add
-	/// heap obligations to this program.
-	/// </summary>
-	internal bool HasCompleteOrdinaryHeapCleanup { get; set; }
-
-	/// <summary>
-	/// A checked exact-transfer program covers all physical backing
-	/// releases. Its additional compatibility exits have no authority
-	/// to destroy heap owners.
-	/// </summary>
-	internal bool HasCompleteExactHeapCleanup { get; set; }
-
-	/// <summary>
-	/// A mapped release-only program accounts for every active reservation
-	/// even when some dispositions remain unresolved. No unmapped exit
-	/// may invent another physical release.
-	/// </summary>
-	internal bool HasCompletePartialHeapCleanup { get; set; }
-
-	internal bool HasCompleteHeapCleanup => HasCompleteOrdinaryHeapCleanup || HasCompleteExactHeapCleanup || HasCompletePartialHeapCleanup;
+	internal bool HasVerifiedCleanupProjection { get; set; }
 
 	/// <summary>
 	/// The verified hidden storage contract for each structural loop
 	/// in a complete ordinary source plan.
 	/// </summary>
 	internal IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>? StructuralIterators { get; set; }
-
-	/// <summary>
-	/// Selects cleanup candidates for each source exit independently.
-	/// Only a complete verified projection excludes heap owners from the
-	/// compatibility edge; the function-level transfer hint never removes
-	/// an owner's release.
-	/// </summary>
-	public IEnumerable<string> SelectCompatibilityCleanupOwners(IEnumerable<string> candidates)
-	{
-		return HasCompleteHeapCleanup
-			? candidates.Where(name => !HeapAllocatedVars.Contains(name))
-			: candidates;
-	}
 
 	/// <summary>
 	/// Shared normal exit for an admitted destructor's remaining children.

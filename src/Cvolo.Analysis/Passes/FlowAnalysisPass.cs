@@ -39,6 +39,7 @@ public sealed class FlowAnalysisPass
 	/// </summary>
 	public void Process(IEnumerable<CompilationUnitSyntax> units)
 	{
+		context.RequireLegacySourceResolution("Legacy source flow analysis");
 		foreach (var unit in units)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);

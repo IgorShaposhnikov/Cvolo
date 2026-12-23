@@ -245,7 +245,7 @@ internal static class MirFinalFactProducer
 			Add(records, graph, MirFactDomain.Termination, "terminator:" + block.Id.Ordinal, termination);
 		}
 
-		var outcomes = graph.Blocks.SelectMany(block => Outcomes(graph, block)).Distinct(StringComparer.Ordinal).ToImmutableArray();
+		var outcomes = FeasibleOutcomes(graph);
 		var borrowCount = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirBorrow>().Count();
 		Add(records, graph, MirFactDomain.Borrow, "borrows", borrowCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
 		Add(records, graph, MirFactDomain.TargetAbi, "target", $"{target.Triple}|{target.PointerBytes}");
@@ -257,6 +257,15 @@ internal static class MirFinalFactProducer
 		var closure = new MirFinalFactClosure(graph.Revision, instance, FinalPolicyRevision, graph.Signature.Callable.ToDebugString(),
 			target.Triple, target.PointerBytes, dependencies, orderedFacts, outcomes, dispositions.ToImmutable(), facts, string.Empty);
 		return closure with { ClosureDigest = MirFinalFactClosure.DeterministicDigest(closure) };
+	}
+
+	/// <summary>
+	/// Derives the stable feasible outcome summary from verified terminator
+	/// shapes without consulting runtime state or source syntax.
+	/// </summary>
+	internal static ImmutableArray<string> FeasibleOutcomes(MirBody graph)
+	{
+		return graph.Blocks.SelectMany(block => Outcomes(graph, block)).Distinct(StringComparer.Ordinal).ToImmutableArray();
 	}
 
 	private static bool TerminatesInvoke(MirBody graph, MirInvoke invoke)

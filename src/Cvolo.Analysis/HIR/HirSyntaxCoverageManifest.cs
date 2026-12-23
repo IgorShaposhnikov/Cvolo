@@ -544,6 +544,25 @@ internal static class HirResolvedMapLedger
 {
 	private const string Gate = "INC 11.8 verified-module emitter and tooling cutover";
 
+	/// <summary>
+	/// Resolved maps whose values carry ownership, transfer, liveness or cleanup
+	/// decisions. Every one remains behind an explicit retirement gate and is
+	/// never authoritative for verified MIR emission.
+	/// </summary>
+	internal static readonly ImmutableHashSet<string> OwnershipMapNames =
+	[
+		"ResolvedIsLiveQueries",
+		"ResolvedCapturedIndexLoans",
+		"ResolvedDynamicMoves",
+		"ResolvedOwnedInitializers",
+		"ResolvedAssignments",
+		"ResolvedReferenceRebinds",
+		"ResolvedDeclarationMoves",
+		"ResolvedWholeOwnerMoves",
+		"ResolvedConditionalArrayResults",
+		"ResolvedOwnedProjectionMoves"
+	];
+
 	internal static readonly ImmutableArray<HirResolvedMapLedgerEntry> Entries =
 	[
 		Entry("ResolvedCalls", "HirCall and HirCallSelection", Gate),
@@ -601,5 +620,17 @@ internal static class HirResolvedMapLedger
 	private static HirResolvedMapLedgerEntry Entry(string name, string replacement, string owner)
 	{
 		return new HirResolvedMapLedgerEntry(name, HirResolvedMapDisposition.RetirementGate, replacement, owner);
+	}
+
+	/// <summary>
+	/// Reports whether an ownership-classified map has an explicit retirement
+	/// gate, replacement and owner instead of remaining a silent authority.
+	/// </summary>
+	internal static bool IsOwnershipMapRetirementGated(HirResolvedMapLedgerEntry entry)
+	{
+		return OwnershipMapNames.Contains(entry.Name)
+			&& entry.Disposition == HirResolvedMapDisposition.RetirementGate
+			&& !string.IsNullOrWhiteSpace(entry.HirReplacement)
+			&& !string.IsNullOrWhiteSpace(entry.Owner);
 	}
 }

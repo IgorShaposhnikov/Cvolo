@@ -400,6 +400,138 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		Assert.Null(layout.VerifiedEffectDigest);
 	}
 
+	[Fact]
+	public void PackageCarriesExactVerifiedEffectAndOwnershipFacts()
+	{
+		RequireClang();
+		var package = PackLibrary("VerifiedFactsApi", PublicEchoSource, requireVerified: true);
+		using var archive = CvlArchiveReader.Read(package);
+		var metadata = PackageMetadata.Read(archive);
+		var api = PackageApiMetadata.Read(archive);
+		var layout = Assert.Single(api.TargetLayouts);
+
+		Assert.Equal(PackageMetadata.CurrentSchemaVersion, metadata.MetadataSchemaVersion);
+		Assert.Equal(PackageApiTargetLayout.VerifiedPublicationMode, layout.PublicationMode);
+		Assert.Equal(PackageApiTargetLayout.CurrentVerifiedClosureRevision, layout.VerifiedClosureRevision);
+		Assert.Equal(PackageApiTargetLayout.CurrentVerifiedContractRevision, layout.VerifiedContractRevision);
+		Assert.Equal(PackageApiTargetLayout.CurrentVerifiedEffectRevision, layout.VerifiedEffectRevision);
+		Assert.True(IsDigest(layout.VerifiedEffectDigest));
+		var summary = Assert.Single(layout.VerifiedEffectSummaries!);
+		Assert.Equal(PackageApiTargetLayout.CurrentSemanticPolicyRevision, summary.SemanticPolicyRevision);
+		Assert.Equal(PackageApiTargetLayout.CurrentOwnershipPolicyRevision, summary.OwnershipPolicyRevision);
+		Assert.Equal(EffectTrustEvidence.CurrentSchemaRevision, summary.EffectSchemaRevision);
+		Assert.True(IsDigest(summary.ProofDigest));
+		Assert.NotEmpty(summary.Outcomes);
+		Assert.Equal(layout.VerifiedDependencies!.Select(dependency => dependency.PackageId),
+			summary.Dependencies.Select(dependency => dependency.PackageId));
+	}
+
+	[Fact]
+	public void PackageReadRejectsStaleOwnershipPolicyOrEffectSchema()
+	{
+		RequireClang();
+		var package = PackLibrary("StalePolicyApi", PublicEchoSource, requireVerified: true);
+		var target = TargetTriple.HostTriple();
+
+		var staleOwnership = MutateApi(ReadApi(package), root =>
+		{
+			root["TargetLayouts"]![0]!["VerifiedEffectSummaries"]![0]!["OwnershipPolicyRevision"] = "stale.ownership.policy.v0";
+		});
+		var ownershipArchive = WriteRawArchive("StalePolicyApi", target, staleOwnership);
+		using (var archive = CvlArchiveReader.Read(ownershipArchive, verifySignature: false))
+		{
+			var error = Assert.Throws<PackageException>(() => PackageApiMetadata.Read(archive));
+			Assert.Equal(PackageDiagnosticIds.MetadataRevisionMismatch, error.Code);
+			Assert.Contains("policy", error.Detail, StringComparison.OrdinalIgnoreCase);
+		}
+
+		var staleSchema = MutateApi(ReadApi(package), root =>
+		{
+			root["TargetLayouts"]![0]!["VerifiedEffectSummaries"]![0]!["EffectSchemaRevision"] = 999;
+		});
+		var schemaArchive = WriteRawArchive("StalePolicyApi", target, staleSchema);
+		using (var archive = CvlArchiveReader.Read(schemaArchive, verifySignature: false))
+		{
+			var error = Assert.Throws<PackageException>(() => PackageApiMetadata.Read(archive));
+			Assert.Equal(PackageDiagnosticIds.MetadataRevisionMismatch, error.Code);
+			Assert.Contains("schema", error.Detail, StringComparison.OrdinalIgnoreCase);
+		}
+	}
+
+	[Fact]
+	public void PackageReadRejectsForeignArtifactOrDependencyProof()
+	{
+		RequireClang();
+		var package = PackLibrary("ForeignProofApi", PublicEchoSource, requireVerified: true);
+		var target = TargetTriple.HostTriple();
+
+		var foreignArtifact = MutateApi(ReadApi(package), root =>
+		{
+			var summary = root["TargetLayouts"]![0]!["VerifiedEffectSummaries"]![0]!;
+			summary["ArchiveFingerprint"] = new string('f', 64);
+			summary["ProofDigest"] = new string('f', 64);
+		});
+		var artifactArchive = WriteRawArchive("ForeignProofApi", target, foreignArtifact);
+		using (var archive = CvlArchiveReader.Read(artifactArchive, verifySignature: false))
+		{
+			var error = Assert.Throws<PackageException>(() => PackageApiMetadata.Read(archive));
+			Assert.Equal(PackageDiagnosticIds.MetadataRevisionMismatch, error.Code);
+		}
+
+		var foreignDependency = MutateApi(ReadApi(package), root =>
+		{
+			var summary = root["TargetLayouts"]![0]!["VerifiedEffectSummaries"]![0]!;
+			summary["Dependencies"] = JsonNode.Parse("""
+				[
+				  {
+				    "PackageId": "ForeignDependency",
+				    "Version": "1.0.0",
+				    "ArchiveFingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+				    "BitcodeFingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+				    "TargetTriple": "x86_64-unknown-linux-gnu",
+				    "PointerBytes": 8,
+				    "ImplementationRevision": "foreign-revision",
+				    "EffectSchemaRevision": 1
+				  }
+				]
+				""");
+		});
+		var dependencyArchive = WriteRawArchive("ForeignProofApi", target, foreignDependency);
+		using (var archive = CvlArchiveReader.Read(dependencyArchive, verifySignature: false))
+		{
+			var error = Assert.Throws<PackageException>(() => PackageApiMetadata.Read(archive));
+			Assert.Equal(PackageDiagnosticIds.MetadataRevisionMismatch, error.Code);
+			Assert.Contains("closure", error.Detail, StringComparison.OrdinalIgnoreCase);
+		}
+	}
+
+	[Fact]
+	public void PackageConsumerRecomputesBodyGraphWithExactDigests()
+	{
+		RequireClang();
+		var package = PackLibrary("ConsumerDigestApi", PublicEchoSource, requireVerified: true);
+		var loaded = LoadPackage(package, "ConsumerDigestApi");
+		var api = ReadApi(package);
+		var layout = Assert.Single(api.TargetLayouts);
+		var summary = Assert.Single(layout.VerifiedEffectSummaries!);
+		Assert.True(IsDigest(layout.VerifiedTargetDigest));
+		Assert.True(IsDigest(layout.VerifiedAbiDigest));
+		Assert.True(IsDigest(layout.VerifiedEffectDigest));
+		Assert.True(IsDigest(summary.ProofDigest));
+		Assert.NotEqual(layout.VerifiedEffectDigest, summary.ProofDigest);
+
+		var (_, executable) = PrepareConsumer(loaded.Artifact.ApiMetadata, "ConsumerDigestApi", "1.0.0",
+			"using BoundaryApi;\nint Call() { return Echo(1) == 1 ? 0 : 1; }\n", loaded.Artifact, registerImplementation: true);
+		var module = executable.GetVerifiedModule();
+		var local = Assert.Single(module.Plan.Bodies);
+		Assert.NotNull(local.EffectRevision);
+		Assert.True(local.EffectRevision!.Matches(local.Graph));
+		var closure = local.EffectRevision.FinalFacts;
+		Assert.NotNull(closure);
+		Assert.True(IsDigest(closure!.ClosureDigest));
+		Assert.Equal(PackageApiTargetLayout.CurrentOwnershipPolicyRevision, summary.OwnershipPolicyRevision);
+	}
+
 	private const string PublicEchoSource = """
 		namespace BoundaryApi;
 

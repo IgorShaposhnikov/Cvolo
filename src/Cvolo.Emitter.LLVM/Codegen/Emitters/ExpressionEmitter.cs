@@ -351,8 +351,11 @@ internal sealed class ExpressionEmitter(
 					// for both addressing and metadata; re-emitting it here would double side effects.
 					LLVMValueRef? moveIndex = null;
 					DynamicOwnershipMove? move = null;
-					if (BindingContext.ResolvedDynamicMoves.TryGetValue(idx, out move))
+					if (BindingContext.TryGetCompatibilityDynamicMove(idx, out var selectedMove) && selectedMove is not null)
+					{
+						move = selectedMove;
 						moveIndex = Emit(move.Index);
+					}
 
 					var (ptr, type, _, tbaa) = aggregates.GetFieldPointer(idx, moveIndex);
 					var instr = Builder.BuildLoad2(LowerType(type), ptr, "index_val");
@@ -362,7 +365,8 @@ internal sealed class ExpressionEmitter(
 					{
 						cleanup.SetElementFlagByValue(Function, move.ArrayName, move.ArraySize, moveIndex.Value, false);
 					}
-					else if (BindingContext.GetResolvedOwnedProjectionMove(idx) is { Depth: 1 } fixedMove
+					else if (BindingContext.TryGetCompatibilityOwnedProjectionMove(idx, out var fixedProjection)
+						&& fixedProjection is { Depth: 1 } fixedMove
 						&& fixedMove.Steps[0].Kind == ProjectionStepKind.FixedIndex
 						&& Function.VariableTypes.TryGetValue(fixedMove.Root, out var rootType)
 						&& rootType is ArrayTypeSymbol fixedArray)
@@ -862,7 +866,7 @@ internal sealed class ExpressionEmitter(
 		if (BindingContext.TryGetEmitterAssignment(bin, out var callReplacement)
 			&& callReplacement.DestinationType is ArrayTypeSymbol resultArray
 			&& callReplacement.DestinationMovePath is { Depth: 0 } resultDestination
-			&& (bin.Right is CallExpressionSyntax || BindingContext.GetResolvedConditionalArrayResult(bin.Right)?.Equals(resultArray) == true)
+			&& (bin.Right is CallExpressionSyntax || BindingContext.IsCompatibilityConditionalArrayResult(bin.Right, resultArray))
 			&& BindingContext.AbiPlans.GetOwnershipArrayState(resultArray) is { } resultPlan)
 		{
 			var transport = cleanup.StageArrayTransport(Function, resultArray, bin.Right, Emit);
@@ -1237,9 +1241,8 @@ internal sealed class ExpressionEmitter(
 					// A reference local is rebound (not dereferenced) when the assignment was bound as a
 					// reference rebind (§17.1) or the source is itself a reference expression; all other
 					// assignments write the referent value through the reference.
-					if (BindingContext.ResolvedReferenceRebinds.Contains(bin)
-						|| bin.Right is BorrowExpressionSyntax
-						|| (rTy is PointerTypeSymbol rhsRef && cleanup.TypeEscapesHeap(rhsRef.ReferencedType)))
+					if (BindingContext.IsCompatibilityReferenceRebind(bin)
+						|| bin.Right is BorrowExpressionSyntax)
 					{
 						Builder.BuildStore(right, ptr);
 					}
@@ -1988,7 +1991,7 @@ internal sealed class ExpressionEmitter(
 	/// </summary>
 	private LLVMValueRef EmitBorrowExpression(BorrowExpressionSyntax expr)
 	{
-		if (BindingContext.ResolvedCapturedIndexLoans.TryGetValue(expr, out var loan))
+		if (BindingContext.TryGetCompatibilityCapturedIndexLoan(expr, out var loan) && loan is not null)
 		{
 			if (loan.Place.Left is not IdentifierExpressionSyntax backing
 				|| Function.VariableTypes[backing.Name] is not ArrayTypeSymbol array)
@@ -2102,7 +2105,7 @@ internal sealed class ExpressionEmitter(
 		void StoreArm(ExpressionSyntax arm)
 		{
 			var value = Emit(arm);
-			if (BindingContext.GetResolvedWholeOwnerMove(arm) is { Depth: 0 } source)
+			if (BindingContext.TryGetCompatibilityWholeOwnerMove(arm, out var armMove) && armMove is { Depth: 0 } source)
 				cleanup.SetLiveFlag(Function, source.Root, false);
 
 			// Inline aggregate formation may return its storage address;

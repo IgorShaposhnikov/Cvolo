@@ -59,6 +59,7 @@ public sealed class PackageApiTargetLayout
 		public int AbiRevision { get; init; }
 		public int EffectSchemaRevision { get; init; }
 		public string SemanticPolicyRevision { get; init; } = string.Empty;
+		public string OwnershipPolicyRevision { get; init; } = string.Empty;
 		public string TrustAuthority { get; init; } = string.Empty;
 		public string ProofDigest { get; init; } = string.Empty;
 		public bool OutcomesExhaustive { get; init; }
@@ -75,7 +76,8 @@ public sealed class PackageApiTargetLayout
 			&& VerifiedPublicationBoundary.IsDigest(BitcodeFingerprint)
 			&& !string.IsNullOrWhiteSpace(TargetTriple) && PointerBytes > 0 && AbiRevision > 0
 			&& EffectSchemaRevision == EffectTrustEvidence.CurrentSchemaRevision
-			&& !string.IsNullOrWhiteSpace(SemanticPolicyRevision)
+			&& string.Equals(SemanticPolicyRevision, CurrentSemanticPolicyRevision, StringComparison.Ordinal)
+			&& string.Equals(OwnershipPolicyRevision, CurrentOwnershipPolicyRevision, StringComparison.Ordinal)
 			&& Enum.TryParse<EffectTrustAuthority>(TrustAuthority, ignoreCase: false, out var authority)
 			&& authority is not EffectTrustAuthority.Unverified
 			&& VerifiedPublicationBoundary.IsDigest(ProofDigest)
@@ -189,6 +191,8 @@ public sealed class PackageApiTargetLayout
 	/// Current verified effect-closure metadata revision.
 	/// </summary>
 	public const int CurrentVerifiedEffectRevision = VerifiedPublicationBoundary.EffectRevision;
+	public const string CurrentSemanticPolicyRevision = "inc11.7.effect-summary.v1";
+	public const string CurrentOwnershipPolicyRevision = "mir.ownership-flow.v1";
 
 	/// <summary>
 	/// Producer-side plans. Never persisted; the projected DTOs above are.
@@ -595,7 +599,7 @@ public sealed class PackageApiTargetLayout
 		foreach (var summary in VerifiedEffectSummaries)
 		{
 			if (summary is null || !summary.IsClosed)
-				throw RevisionMismatch("verified effect summary record is incomplete or has an incompatible schema revision");
+				throw RevisionMismatch("verified effect summary record is incomplete, has stale policy, or has an incompatible schema revision");
 			if (!string.Equals(summary.TargetTriple, Target, StringComparison.Ordinal) || summary.PointerBytes != PointerBytes)
 				throw RevisionMismatch("verified effect summary target or pointer width differs from its target slice");
 			if (summary.AbiRevision != AbiRevision)
@@ -603,6 +607,9 @@ public sealed class PackageApiTargetLayout
 			if (summary.EffectSchemaRevision != CurrentVerifiedEffectRevision
 				|| summary.RecordVersion != EffectTrustEvidence.CurrentRecordVersion)
 				throw RevisionMismatch("verified effect summary schema revision is stale or unsupported");
+			if (!string.Equals(summary.SemanticPolicyRevision, CurrentSemanticPolicyRevision, StringComparison.Ordinal)
+				|| !string.Equals(summary.OwnershipPolicyRevision, CurrentOwnershipPolicyRevision, StringComparison.Ordinal))
+				throw RevisionMismatch("verified effect summary ownership or semantic policy revision is stale");
 			if (!subjects.Add(summary.SubjectImplementation))
 				throw RevisionMismatch("verified effect summary subject is duplicated in one target slice");
 

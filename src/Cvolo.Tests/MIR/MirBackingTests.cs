@@ -3017,11 +3017,18 @@ public sealed class MirBackingTests : CompilerTestBase
 	[Fact]
 	public void CompatibilityHintNeverSuppressesExactPerOwnerReleases()
 	{
-		var context = new Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext { OwnershipTransferFunction = true };
-		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "returned", null));
-		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "unrelated", null));
-		var selected = context.SelectCompatibilityCleanupOwners(new[] { "returned", "unrelated", "stack" }).ToArray();
-		Assert.Equal(new[] { "returned", "unrelated", "stack" }, selected);
+		Assert.Null(typeof(Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext).GetProperty("OwnershipTransferFunction"));
+		Assert.Null(typeof(Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext).GetMethod("SelectCompatibilityCleanupOwners"));
+		var context = new Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext();
+		var returned = new VariableDeclarationSyntax(default, true, "Point", "returned", null);
+		var unrelated = new VariableDeclarationSyntax(default, true, "Point", "unrelated", null);
+		context.RegisterHeapOwner(returned);
+		context.RegisterHeapOwner(unrelated);
+
+		Assert.True(context.MatchesHeapOwner(returned));
+		Assert.True(context.MatchesHeapOwner(unrelated));
+		Assert.Contains("returned", context.HeapAllocatedVars);
+		Assert.Contains("unrelated", context.HeapAllocatedVars);
 	}
 
 	/// <summary>

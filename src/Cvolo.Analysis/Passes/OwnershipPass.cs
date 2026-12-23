@@ -14,6 +14,7 @@ public sealed class OwnershipPass(BindingContext context)
 
 	public void Process(IEnumerable<CompilationUnitSyntax> units)
 	{
+		context.RequireLegacySourceResolution("Legacy source ownership analysis");
 		foreach (var unit in units)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);
