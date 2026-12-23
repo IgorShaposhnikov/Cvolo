@@ -65,7 +65,7 @@ public sealed class CompilationSessionReuseTests
 			new CompilationSourceInput("main.cvl", "main.cvl", source, SourceOrigin.Project),
 		};
 
-		static List<BodyGraphResult> Compile(CompilationSession session, string text)
+		List<BodyGraphResult> Compile(CompilationSession session, string text)
 		{
 			var file = new CompilationContext(text, "main.cvl");
 			var parser = new AntlrSyntaxParser();
@@ -93,6 +93,19 @@ public sealed class CompilationSessionReuseTests
 				}
 			}
 
+			var computedAfterPublication = observer.Count(BodyGraphBoundary.Bind.Name, "computed");
+			foreach (var name in new[] { "Compute", "main" })
+			{
+				var declaration = Assert.Single(binder.Context.DeclaredFunctionSymbols.Keys, function => string.Equals(function.Name, name, StringComparison.Ordinal));
+				var key = BodyGraphBoundary.GetBodyGraphKey(binder.Context, declaration);
+				foreach (var stage in new[] { BodyGraphStage.Bind, BodyGraphStage.Lower, BodyGraphStage.Analyze, BodyGraphStage.Verify })
+				{
+					Assert.True(BodyGraphBoundary.TryGetPublishedResult(binder.Context, stage, key, out var result));
+					Assert.Equal(BodyGraphStatus.Success, result!.Status);
+				}
+			}
+
+			Assert.Equal(computedAfterPublication, observer.Count(BodyGraphBoundary.Bind.Name, "computed"));
 			return results;
 		}
 

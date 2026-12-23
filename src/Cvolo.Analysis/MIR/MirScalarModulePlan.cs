@@ -59,6 +59,19 @@ internal sealed class MirScalarModulePlan
 		/// </summary>
 		internal ImmutableDictionary<MirInstruction, MirPlaceId> WholeLiveReplacements { get; init; }
 			= ImmutableDictionary.Create<MirInstruction, MirPlaceId>(ReferenceEqualityComparer.Instance);
+
+		/// <summary>
+		/// Ownership/effect revision receipt issued for this exact graph. The
+		/// emitter consumes this composed contract and never chooses a
+		/// different cleanup or effect authority.
+		/// </summary>
+		internal MirEffectRevisionReceipt? EffectRevision { get; init; }
+		/// <summary>
+		/// Exact effect evidence bound to the same revision as the graph and
+		/// receipt; retained so consumers can revalidate the cleanup contract
+		/// without consulting source maps.
+		/// </summary>
+		internal MirCallEffects? Effects { get; init; }
 	}
 	internal sealed record NativeTarget(string Name, AbiSignaturePlan Abi);
 	internal sealed record ImportedTarget(PreparedFunctionSignature Declaration, AbiSignaturePlan Abi, PackageArtifactAuthorization? Authorization, SdkInterfaceReceipt? Sdk = null);
@@ -215,7 +228,12 @@ internal sealed class MirScalarModulePlan
 				throw new InvalidOperationException("Native export has no exact verified declaration and ABI.");
 
 			var debug = compilation.SourceSnapshot.CaptureDebug(graph);
-			bodies.Add(new Body(name, graph, abi, debug, control) { WholeLiveReplacements = wholeLiveReplacements });
+			bodies.Add(new Body(name, graph, abi, debug, control)
+			{
+				WholeLiveReplacements = wholeLiveReplacements,
+				EffectRevision = proof.Proof!.EffectRevision,
+				Effects = proof.Effects
+			});
 		}
 
 		foreach (var global in compilation.VerifiedDemand.Globals)
@@ -576,7 +594,10 @@ internal sealed class MirScalarModulePlan
 		{
 			var graph = node.Graph;
 			var proof = proofs[graph];
-			if (!ReferenceEquals(proof.Target, compilation.Target) || proof.Proof is null || !proof.MatchesGraph())
+			if (proof.Proof is not { } finalProof
+				|| !ReferenceEquals(finalProof.Target, compilation.Target)
+				|| !proof.MatchesGraph()
+				|| !MirEffectRevisionBoundary.MatchesCleanupContract(graph, proof.Effects, finalProof.EffectRevision))
 				throw new InvalidOperationException("Executable verification requires an exact revision-scoped proof receipt.");
 
 			if (graph.GraphState != MirGraphState.Verified || graph.CleanupReceipt is null

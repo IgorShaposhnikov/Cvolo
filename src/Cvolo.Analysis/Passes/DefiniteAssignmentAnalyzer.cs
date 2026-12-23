@@ -1,6 +1,7 @@
-using Cvolo.Analysis.Queries;
 using System.Runtime.CompilerServices;
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -29,6 +30,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	private IReadOnlyDictionary<string, TypeSymbol>? _closedResolvedTypes;
 	private IReadOnlyDictionary<string, VariableSymbol?>? _closedGlobals;
 	private QueryContext? _closedQuery;
+	private IMirOwnershipFlowFacts? _graphFacts;
 	private IReadOnlyDictionary<LambdaExpressionSyntax, IReadOnlyList<TypeSymbol>>? _closedLambdas;
 
 	// Maps a live 'ref'/'refvar' local name to the move path of the storage it references, so
@@ -52,9 +54,9 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	/// <summary>
 	/// Analyzes a concrete function body, seeding its local scope with initialized parameters.
 	/// </summary>
-	public BodyFlowAnalysisResult Analyze(FunctionDeclarationSyntax func)
+	public BodyFlowAnalysisResult Analyze(FunctionDeclarationSyntax func, IMirOwnershipFlowFacts? graphFacts = null)
 	{
-		return Analyze(func, allowReuse: true);
+		return Analyze(func, allowReuse: true, graphFacts);
 	}
 
 	/// <summary>
@@ -63,13 +65,15 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	/// </summary>
 	internal BodyFlowAnalysisResult AnalyzeRevisionLocal(FunctionDeclarationSyntax func)
 	{
-		return Analyze(func, allowReuse: false);
+		return Analyze(func, allowReuse: false, graphFacts: null);
 	}
 
-	private BodyFlowAnalysisResult Analyze(FunctionDeclarationSyntax func, bool allowReuse)
+	private BodyFlowAnalysisResult Analyze(FunctionDeclarationSyntax func, bool allowReuse, IMirOwnershipFlowFacts? graphFacts)
 	{
 		if (!func.HasBody)
 			return new BodyFlowAnalysisResult([], []);
+
+		_graphFacts = graphFacts;
 
 		using var reads = Context.SemanticQueries.BeginReadCapture();
 		if (allowReuse && ClosedBodyFlowQueries.TryAnalyze(Context, func, out var closed))
@@ -342,6 +346,15 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		}
 
 		scope.Declare(symbol);
+
+		if (_graphFacts is not null && _graphFacts.IsMovedAt(v.Span) && v.Initializer is not null)
+		{
+			// A verified MIR graph that observed a move leaves the empty local
+			// storage available only for reinitialization; do not re-infer a
+			// different move state from syntax alone.
+			state = AnalyzeExpression(v.Initializer, scope, state);
+			return state;
+		}
 
 		var declaresReference = v.Type is "ref" or "refvar"
 			|| (v.Type is { } typeName

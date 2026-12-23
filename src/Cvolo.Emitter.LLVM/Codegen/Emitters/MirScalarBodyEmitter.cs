@@ -53,6 +53,14 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 	internal void Emit()
 	{
+		foreach (var body in plan.Bodies)
+		{
+			if (body.EffectRevision is not { } effect
+				|| !effect.Matches(body.Graph)
+				|| !MirEffectRevisionBoundary.MatchesCleanupContract(body.Graph, body.Effects, effect))
+				throw new InvalidOperationException("MIR body cleanup plan does not match the admitted effect revision; the emitter cannot override it.");
+		}
+
 		if (plan.Formatter is { } formatter)
 			calls.Formatting.UsePreparedFormatter(formatter);
 
@@ -2161,7 +2169,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					Kind: MirCallableAbiKind.SafeUniformContext, HasContextSlot: true,
 					ContextMayBeNull: false, ContextType: not null, NativeAbi: null
 				} descriptor
-				|| !MirDelegatePlanValidator.IsValidSafeDescriptor(descriptor, formation.Target)
+				|| graph.StorageShapes.GetValueOrDefault(formation.Type) is not HirDelegateShape shape
+				|| !MirDelegatePlanValidator.MatchesFormationShape(descriptor, shape, formation.Target, bound: true, closure: false)
 				|| formation.ReceiverPlan is not { BorrowsReadonly: true, CopiesReceiver: false } receiverPlan
 				|| !receiverPlan.Type.Equals(descriptor.ContextType))
 				throw new InvalidOperationException("MIR bound delegate has no valid borrowed receiver descriptor.");

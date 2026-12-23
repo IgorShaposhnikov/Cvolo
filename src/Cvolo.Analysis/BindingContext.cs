@@ -28,6 +28,43 @@ namespace Cvolo.Analysis;
 public sealed partial class BindingContext
 {
 	private readonly QuerySnapshot _queries;
+	private bool _legacySourceResolutionEnabled = true;
+
+	/// <summary>
+	/// Migration gate for the legacy source-resolution compatibility route.
+	/// Verified MIR emission never reads the resolved maps; legacy emitters
+	/// must be explicitly permitted while the final cutover is pending.
+	/// </summary>
+	internal bool LegacySourceResolutionEnabled => _legacySourceResolutionEnabled;
+
+	/// <summary>
+	/// Explicitly opts out of legacy source-resolution consumers so any
+	/// remaining source-map fallback fails instead of acting as authority.
+	/// </summary>
+	internal void DisableLegacySourceResolution()
+	{
+		_legacySourceResolutionEnabled = false;
+	}
+
+	/// <summary>
+	/// Explicitly restores the bounded legacy compatibility route for
+	/// callers that still instantiate the source emitter adapter.
+	/// </summary>
+	internal void EnableLegacySourceResolution()
+	{
+		_legacySourceResolutionEnabled = true;
+	}
+
+	/// <summary>
+	/// Requires the explicit legacy compatibility gate before a consumer may
+	/// read mutable resolved source maps. Missing lowering is never repaired
+	/// from syntax when this gate is disabled.
+	/// </summary>
+	internal void RequireLegacySourceResolution(string consumer)
+	{
+		if (!_legacySourceResolutionEnabled)
+			throw new InvalidOperationException($"{consumer} requires the explicit legacy source-resolution compatibility route.");
+	}
 
 	internal QuerySnapshot SemanticQueries => _queries;
 
@@ -343,6 +380,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	public (string Name, TypeSymbol Type, bool IsGlobal, bool IsReceiverField) RequireFormatterReceiver(CallExpressionSyntax call)
 	{
+		RequireLegacySourceResolution("Legacy formatting emitter lookup");
 		if (!ResolvedFormatterReceivers.TryGetValue(call, out var receiver))
 			throw new InvalidOperationException("Missing selected formatter receiver.");
 
@@ -368,6 +406,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	public bool TryGetResolvedValueConversion(SyntaxNode boundary, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out BinaryOperandConversion? conversion)
 	{
+		RequireLegacySourceResolution("Legacy value-conversion emitter lookup");
 		return ResolvedValueConversions.TryGetValue(boundary, out conversion);
 	}
 

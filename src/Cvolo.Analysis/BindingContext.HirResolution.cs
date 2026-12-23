@@ -142,6 +142,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal bool TryGetEmitterBinaryExpression(BinaryExpressionSyntax binary, [NotNullWhen(true)] out ResolvedBinaryExpression? resolved)
 	{
+		RequireLegacySourceResolution("Legacy binary emitter lookup");
 		return ResolvedBinaryExpressions.TryGetValue(binary, out resolved);
 	}
 
@@ -151,6 +152,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal bool TryGetEmitterAssignment(BinaryExpressionSyntax binary, [NotNullWhen(true)] out Ownership.ResolvedAssignmentOperation? assignment)
 	{
+		RequireLegacySourceResolution("Legacy assignment emitter lookup");
 		return ResolvedAssignments.TryGetValue(binary, out assignment);
 	}
 }

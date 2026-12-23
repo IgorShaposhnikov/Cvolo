@@ -53,7 +53,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var source = builder.Build(declaration, callable);
 		Assert.True(source is not null, $"Provisional HIR capture for {name}: {builder.CaptureFailure}");
 		var effects = MirCallEffects.Analyze(context);
-		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure, out var dispositions);
+		var verified = MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, source!.Body, effects, out var failure, out var dispositions);
 		Assert.True(verified.HasValue, failure);
 		var graph = verified.Value.Graph;
 		var terminal = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
@@ -212,7 +212,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
 		var source = builder.Build(declaration, callable);
 		Assert.True(source is not null, builder.CaptureFailure);
-		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, MirCallEffects.Analyze(context), out var failure, out var dispositions);
+		var verified = MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, source!.Body, MirCallEffects.Analyze(context), out var failure, out var dispositions);
 		Assert.True(verified.HasValue, failure);
 		var graph = verified.Value.Graph;
 		var obligations = verified.Value.Releases;
@@ -269,7 +269,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var source = builder.Build(declaration, callable);
 		Assert.True(source is not null, builder.CaptureFailure);
 		var effects = MirCallEffects.Analyze(context);
-		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure, out var dispositions);
+		var verified = MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, source!.Body, effects, out var failure, out var dispositions);
 		Assert.True(verified.HasValue, failure);
 		var graph = verified.Value.Graph;
 		var releases = verified.Value.Releases;
@@ -349,7 +349,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var source = builder.Build(declaration, callable);
 		Assert.True(source is not null, builder.CaptureFailure);
 		var effects = MirCallEffects.Analyze(context);
-		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure, out var dispositions);
+		var verified = MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, source!.Body, effects, out var failure, out var dispositions);
 		Assert.True(verified.HasValue, failure);
 		var graph = verified.Value.Graph;
 		var terminal = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
@@ -383,7 +383,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var source = builder.Build(declaration, callable);
 		Assert.True(source is not null, builder.CaptureFailure);
 		var effects = MirCallEffects.Analyze(context);
-		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure, out var dispositions);
+		var verified = MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, source!.Body, effects, out var failure, out var dispositions);
 		Assert.True(verified.HasValue, failure);
 
 		var graph = verified.Value.Graph;
@@ -784,8 +784,8 @@ public sealed class MirBackingTests : CompilerTestBase
 		var input = builder.Build(declaration, callable);
 		Assert.True(input is not null, builder.CaptureFailure);
 		var effects = MirCallEffects.Analyze(context);
-		Assert.Null(MirLowerer.InferBackingTransfers(input!.Body, effects));
-		var result = MirLowerer.InferPrivateBackingReleases(input.Body, effects, out var failure, out var dispositions);
+		Assert.Null(MirLowerer.InferBackingTransfers(MirLegacyInferenceOptIn.Explicit, input!.Body, effects));
+		var result = MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, input.Body, effects, out var failure, out var dispositions);
 		Assert.True(result.HasValue, failure);
 		var (graph, releases) = result!.Value;
 		var loop = Assert.Single(input.Body.Operations.OfType<HirForeach>());
@@ -805,7 +805,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		Assert.False(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, releases.Keys.ToHashSet(), missingDrop));
 		Assert.DoesNotContain(dispositions.Values.SelectMany(owners => owners), owner => owner.Kind == MirBackingDispositionKind.Transfer);
 		var missing = MirCallEffects.Analyze(context, context.GetPublishedFunctionDeclarations());
-		Assert.Null(MirLowerer.InferPrivateBackingReleases(input.Body, missing));
+		Assert.Null(MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, input.Body, missing));
 
 		var executable = Assert.Single(ast!.SelectMany(item => item.NamespaceDeclaration?.Members ?? item.Members)
 			.OfType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(), candidate => candidate.Name == "Run");
@@ -847,7 +847,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
 		var input = builder.Build(declaration, callable);
 		Assert.True(input is not null, builder.CaptureFailure);
-		var result = MirLowerer.InferPrivateBackingReleases(input!.Body, MirCallEffects.Analyze(context), out var failure, out var dispositions);
+		var result = MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, input!.Body, MirCallEffects.Analyze(context), out var failure, out var dispositions);
 		Assert.True(result.HasValue, failure);
 		var (graph, releases) = result!.Value;
 		Assert.True(MirBackingReceipts.MatchesPrivate(graph, releases, dispositions));
@@ -1548,7 +1548,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
 		var provisional = builder.Build(declaration, callable);
 		Assert.True(provisional is not null, $"Provisional HIR capture failed for {function}.");
-		var inferred = MirLowerer.InferBackingTransfers(provisional!.Body, out var failure);
+		var inferred = MirLowerer.InferBackingTransfers(MirLegacyInferenceOptIn.Explicit, provisional!.Body, out var failure);
 		Assert.True(inferred.HasValue, failure);
 		Assert.True(context.HasInferredHeapReturnPlan(declaration), $"Verified backing inference was not published for {function}.");
 	}
@@ -2955,7 +2955,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var source = builder.Build(declaration, callable);
 		Assert.True(source is not null, builder.CaptureFailure);
 		var effects = MirCallEffects.Analyze(context);
-		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects);
+		var verified = MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, source!.Body, effects);
 		Assert.True(verified.HasValue);
 		var graph = verified.Value.Graph;
 		var allocations = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirHeapReserve>().ToArray();

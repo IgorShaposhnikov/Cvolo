@@ -17,6 +17,7 @@ using Cvolo.Strategies;
 using Cvolo.Syntax.Antlr;
 using Cvolo.Tests.Shared;
 using LLVMSharp.Interop;
+using ReflectionBindingFlags = System.Reflection.BindingFlags;
 
 namespace Cvolo.Tests.MIR;
 
@@ -1174,6 +1175,68 @@ public sealed class MirScalarEmissionTests
 		Assert.True(generator.VerifiedSemanticMapsDetached);
 		Assert.Contains("mir_prologue", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+	}
+
+	/// <summary>
+	/// Verified emission produces the complete module even when every mutable
+	/// resolved source map is absent; the sealed MIR contract is sufficient.
+	/// </summary>
+	[Fact]
+	public void EmissionSucceedsWithoutResolvedSourceMaps()
+	{
+		using var generator = new CodeGenerator("verified-empty-resolved-maps", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		ClearResolvedMaps(executable.Context);
+
+		var module = executable.GetVerifiedModule();
+		var ir = generator.Emit(module, file);
+
+		Assert.True(generator.VerifiedSemanticMapsDetached);
+		Assert.Contains("mir_prologue", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+	}
+
+	private static readonly HashSet<string> PreservedPreparationMaps =
+	[
+		"ResolvedCalls",
+		"ResolvedNativeFunctionAddresses",
+		"ResolvedLambdas",
+		"ResolvedFunctionConversions",
+		"ResolvedDelegateCalls",
+		"ResolvedDelegateTargets"
+	];
+
+	private static void ClearResolvedMaps(Cvolo.Analysis.BindingContext context)
+	{
+		const ReflectionBindingFlags flags = ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic | ReflectionBindingFlags.Instance;
+		foreach (var property in typeof(Cvolo.Analysis.BindingContext).GetProperties(flags))
+		{
+			if (!property.Name.StartsWith("Resolved", StringComparison.Ordinal)
+				|| property.GetIndexParameters().Length != 0
+				|| PreservedPreparationMaps.Contains(property.Name))
+			{
+				continue;
+			}
+
+			if (property.GetValue(context) is { } value)
+			{
+				value.GetType().GetMethod("Clear", flags, null, Type.EmptyTypes, null)?.Invoke(value, null);
+			}
+		}
+
+		foreach (var field in typeof(Cvolo.Analysis.BindingContext).GetFields(flags))
+		{
+			if (!field.Name.StartsWith("Resolved", StringComparison.Ordinal)
+				|| PreservedPreparationMaps.Contains(field.Name))
+			{
+				continue;
+			}
+
+			if (field.GetValue(context) is { } value)
+			{
+				value.GetType().GetMethod("Clear", flags, null, Type.EmptyTypes, null)?.Invoke(value, null);
+			}
+		}
 	}
 
 	/// <summary>

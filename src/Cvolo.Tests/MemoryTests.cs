@@ -1,14 +1,14 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
-using Cvolo.Emitter.LLVM;
-using Cvolo.Emitter.LLVM.Codegen;
-using Cvolo.Emitter.LLVM.Codegen.Emitters;
-using LLVMSharp.Interop;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
+using Cvolo.Emitter.LLVM;
+using Cvolo.Emitter.LLVM.Codegen;
+using Cvolo.Emitter.LLVM.Codegen.Emitters;
 using Cvolo.Syntax.Rewriters;
 using Cvolo.Tests.Core;
+using LLVMSharp.Interop;
 using CompilerHarness = Cvolo.Tests.Shared.CompilerHarness;
 using NativeToolchain = Cvolo.Tests.Shared.NativeToolchain;
 using TestCases = Cvolo.Tests.Shared.TestCases;
@@ -681,9 +681,9 @@ public sealed class MemoryTests : CompilerTestBase
 			ownershipReady: true, inferBackingTransfers: true);
 		var provisional = builder.Build(declaration, callable);
 		Assert.True(provisional is not null, builder.CaptureFailure);
-		Assert.Null(Cvolo.Analysis.MIR.MirLowerer.InferBackingTransfers(provisional!.Body, effects));
-		Assert.NotNull(Cvolo.Analysis.MIR.MirLowerer.InferPrivateBackingReleases(provisional.Body, effects));
-		Assert.Null(Cvolo.Analysis.MIR.MirLowerer.InferPrivateBackingReleases(provisional.Body, missing));
+		Assert.Null(Cvolo.Analysis.MIR.MirLowerer.InferBackingTransfers(Cvolo.Analysis.MIR.MirLegacyInferenceOptIn.Explicit, provisional!.Body, effects));
+		Assert.NotNull(Cvolo.Analysis.MIR.MirLowerer.InferPrivateBackingReleases(Cvolo.Analysis.MIR.MirLegacyInferenceOptIn.Explicit, provisional.Body, effects));
+		Assert.Null(Cvolo.Analysis.MIR.MirLowerer.InferPrivateBackingReleases(Cvolo.Analysis.MIR.MirLegacyInferenceOptIn.Explicit, provisional.Body, missing));
 	}
 
 	/// <summary>
@@ -1730,7 +1730,7 @@ public sealed class MemoryTests : CompilerTestBase
 			}, inferBackingTransfers: true));
 		});
 
-		var inferred = Cvolo.Analysis.MIR.MirLowerer.InferBackingTransfers(source, out var failure, effects);
+		var inferred = Cvolo.Analysis.MIR.MirLowerer.InferBackingTransfers(Cvolo.Analysis.MIR.MirLegacyInferenceOptIn.Explicit, source, out var failure, effects);
 		Assert.True(inferred.HasValue, failure);
 		Assert.True(context.HasInferredHeapReturnPlan(function), $"Verified backing inference was not published for {functionName}.");
 		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));

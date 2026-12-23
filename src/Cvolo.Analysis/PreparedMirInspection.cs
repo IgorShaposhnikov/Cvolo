@@ -41,7 +41,8 @@ internal sealed class PreparedMirInspection(BindingContext context)
 		if (effects is not null && !effects.AppliesTo(body))
 			effects = null;
 
-		var result = MirLowerer.Lower(new HirConcreteBody(body), effects, dispositions, generated => Lower(generated).Result);
+		var result = MirLowerer.Lower(new HirConcreteBody(body), effects, dispositions,
+			generated => Lower(generated).Result, MirLocalOwnershipEffectFactsSupplier.Instance);
 		var inspected = new InspectedMirBody(result, dispositions.ToImmutableDictionary());
 		_bodies.Add(body, inspected);
 		if (result is MirLoweredBody lowered)
@@ -59,7 +60,7 @@ internal sealed class PreparedMirInspection(BindingContext context)
 	private MirProof IssueProof(MirBody graph, MirCallEffects? effects,
 		ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
 	{
-		return MirProof.Issue(graph, Target, effects, dispositions)
+		return MirProof.Issue(graph, Target, effects, dispositions, MirLocalOwnershipEffectFactsSupplier.Instance)
 			?? throw new InvalidOperationException("A lowered MIR graph must carry a verified proof receipt.");
 	}
 

@@ -255,6 +255,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, IReadOnlyList<PreparedGlobalStorage>? globals = null,
 		PreparedExecutableCompilation? preparation = null)
 	{
+		bindingContext.RequireLegacySourceResolution("Legacy source emission");
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
 			throw new InvalidOperationException("The LLVM module pointer width differs from the bound target.");

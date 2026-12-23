@@ -1,3 +1,4 @@
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Passes.Safety;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -17,8 +18,14 @@ namespace Cvolo.Analysis.Ownership;
 /// destination may contain an owned resource-move value. Code generation consumes those decisions
 /// and must never rediscover ownership legality, cleanup plans, or overlap.
 /// </summary>
-internal sealed class OwnershipAnalyzer(BindingContext context)
+internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlowFacts? graphFacts = null)
 {
+	/// <summary>
+	/// Graph facts supplied by authoritative MIR when available; a null
+	/// value denotes the bounded legacy source-analysis compatibility path.
+	/// </summary>
+	internal IMirOwnershipFlowFacts? GraphFacts { get; } = graphFacts;
+
 	private readonly SafetyExpressionFacts _facts = new(context);
 	private readonly HashSet<FunctionDeclarationSyntax> _heapReturnCandidates = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<MovePath, OwnershipState> _state = new();

@@ -88,7 +88,8 @@ internal sealed partial class BodyLowerer
 	/// </summary>
 	internal static MirLoweringResult Lower(HirBodyResult input, MirCallEffects? effects = null,
 		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null,
-		Func<HirBody, MirLoweringResult>? lowerGenerated = null)
+		Func<HirBody, MirLoweringResult>? lowerGenerated = null,
+		IMirOwnershipEffectFactsSupplier? effectFactsSupplier = null)
 	{
 		if (input is HirUnavailableBody unavailable)
 			return new MirUnavailableBody(MirUnavailableKind.UnavailableHir, unavailable.Origin, unavailable.Kind.ToString(), unavailable);
@@ -122,6 +123,10 @@ internal sealed partial class BodyLowerer
 			if (!MirSemanticVerifier.IsValid(graph, effects, backingDispositions))
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Elaborated graph failed structural verification.");
 
+			if (effectFactsSupplier is not null
+				&& !MirEffectRevisionBoundary.TrySupplyReceipt(effectFactsSupplier, graph, effects, out _))
+				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Final ownership and effect revision receipt was rejected.");
+
 			return new MirLoweredBody(graph);
 		}
 		catch (UnsupportedOperation error)
@@ -142,17 +147,18 @@ internal sealed partial class BodyLowerer
 	/// active tagged payloads, may move through the existing defer stack.
 	/// Reference-bearing captures and opaque calls remain excluded.
 	/// </summary>
-	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source, MirCallEffects? effects = null)
+	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(MirLegacyInferenceOptIn optIn, HirBody source, MirCallEffects? effects = null)
 	{
-		return InferBackingTransfers(source, out _, effects);
+		return InferBackingTransfers(optIn, source, out _, effects);
 	}
 
 	/// <summary>
 	/// Reports the failing verification boundary without publishing a
 	/// provisional graph or a partial backing selection.
 	/// </summary>
-	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source, out string? failure, MirCallEffects? effects = null)
+	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(MirLegacyInferenceOptIn optIn, HirBody source, out string? failure, MirCallEffects? effects = null)
 	{
+		RequireLegacyInference(optIn);
 		failure = null;
 		if (source.AllowsUnsafe || source.ConstructorOwner is not null || source.DestructorOwner is not null || source.NativeExport is not null
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
@@ -222,9 +228,9 @@ internal sealed partial class BodyLowerer
 	/// Array and slice iteration use checked induction and lexical exits.
 	/// Structural iteration uses the closed receiver call-effect contract.
 	/// </summary>
-	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(HirBody source, MirCallEffects? effects)
+	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(MirLegacyInferenceOptIn optIn, HirBody source, MirCallEffects? effects)
 	{
-		return InferPrivateBackingReleases(source, effects, out _);
+		return InferPrivateBackingReleases(optIn, source, effects, out _);
 	}
 
 	/// <summary>
@@ -232,9 +238,9 @@ internal sealed partial class BodyLowerer
 	/// diagnostics. The failure text confers no release authority;
 	/// callers still require the same successful verified graph.
 	/// </summary>
-	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(HirBody source, MirCallEffects? effects, out string? failure)
+	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(MirLegacyInferenceOptIn optIn, HirBody source, MirCallEffects? effects, out string? failure)
 	{
-		return InferPrivateBackingReleases(source, effects, out failure, out _);
+		return InferPrivateBackingReleases(optIn, source, effects, out failure, out _);
 	}
 
 	/// <summary>
@@ -244,9 +250,10 @@ internal sealed partial class BodyLowerer
 	/// publish no evidence. An empty release set may still have unresolved owners.
 	/// </summary>
 	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(
-		HirBody source, MirCallEffects? effects, out string? failure,
+		MirLegacyInferenceOptIn optIn, HirBody source, MirCallEffects? effects, out string? failure,
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
 	{
+		RequireLegacyInference(optIn);
 		dispositions = ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>.Empty;
 		failure = null;
 		if (effects is null)
@@ -297,6 +304,17 @@ internal sealed partial class BodyLowerer
 			failure = exception.Message;
 			return null;
 		}
+	}
+
+	/// <summary>
+	/// Rejects the compatibility inference entry unless the caller presents
+	/// the explicit legacy route token. This keeps provisional selection from
+	/// being reached as an implicit source of semantic authority.
+	/// </summary>
+	private static void RequireLegacyInference(MirLegacyInferenceOptIn optIn)
+	{
+		if (!optIn.IsExplicit)
+			throw new InvalidOperationException("Provisional backing inference requires the explicit legacy compatibility opt-in.");
 	}
 
 	/// <summary>

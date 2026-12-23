@@ -1,3 +1,4 @@
+using Cvolo.Analysis.MIR;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 
@@ -6,9 +7,32 @@ namespace Cvolo.Analysis.Passes;
 /// <summary>
 /// Coordinates flow analysis across concrete top-level and exported function bodies.
 /// </summary>
-public sealed class FlowAnalysisPass(BindingContext context)
+public sealed class FlowAnalysisPass
 {
-	private readonly DefiniteAssignmentAnalyzer _definiteAssignment = new(context);
+	private readonly DefiniteAssignmentAnalyzer _definiteAssignment;
+	private readonly BindingContext context;
+	private readonly IMirOwnershipFlowFacts? graphFacts;
+
+	/// <summary>
+	/// Creates the ordinary flow pass. MIR graph facts are absent until an
+	/// authoritative verified graph is supplied by the explicit overload.
+	/// </summary>
+	public FlowAnalysisPass(BindingContext context)
+	{
+		this.context = context;
+		_definiteAssignment = new DefiniteAssignmentAnalyzer(context);
+	}
+
+	/// <summary>
+	/// Creates a flow pass that consumes authoritative verified MIR graph
+	/// facts instead of relying only on bounded syntax compatibility flow.
+	/// </summary>
+	internal FlowAnalysisPass(BindingContext context, IMirOwnershipFlowFacts? graphFacts)
+	{
+		this.context = context;
+		this.graphFacts = graphFacts;
+		_definiteAssignment = new DefiniteAssignmentAnalyzer(context);
+	}
 
 	/// <summary>
 	/// Runs flow analysis while preserving compilation-unit namespace context for diagnostics and type resolution.
@@ -49,7 +73,7 @@ public sealed class FlowAnalysisPass(BindingContext context)
 		if (!function.HasBody)
 			return;
 
-		var result = _definiteAssignment.Analyze(function);
+		var result = _definiteAssignment.Analyze(function, graphFacts);
 		var file = context.FileContexts[unit];
 		foreach (var diagnostic in result.Diagnostics)
 			context.Diagnostics.Report(file, diagnostic.Span, diagnostic.Message, diagnostic.Id);

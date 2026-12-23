@@ -28,28 +28,32 @@ internal sealed record MirProof(
 	TargetContext Target,
 	MirVerificationReceipt Receipt,
 	ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> Dispositions,
-	MirCallEffects? Effects)
+	MirCallEffects? Effects,
+	MirEffectRevisionReceipt EffectRevision)
 {
 	/// <summary>
-	/// Issues a proof only after both verification layers and the cleanup
-	/// elaboration receipt accepted the exact graph.
+	/// Issues a proof only after an explicit ownership/effect facts supplier
+	/// returns a receipt for the exact graph revision and both verification
+	/// layers plus cleanup elaboration accept that same graph.
 	/// </summary>
 	internal static MirProof? Issue(MirBody body, TargetContext target, MirCallEffects? effects,
-		ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
+		ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions,
+		IMirOwnershipEffectFactsSupplier? supplier)
 	{
 		if (body.GraphState != MirGraphState.Verified || body.BodyInstanceId is null
 			|| body.NativeIntegerBits != target.PointerBytes * 8 || body.CleanupReceipt is null
 			|| !MirStructuralVerifier.IsStructurallyValid(body)
 			|| !MirSemanticVerifier.IsValid(body, effects)
 			|| !new MirCleanupElaboration(body, effects).IsValid()
-			|| !MirBackingReceipts.Matches(body, dispositions))
+			|| !MirBackingReceipts.Matches(body, dispositions)
+			|| !MirEffectRevisionBoundary.TrySupplyReceipt(supplier, body, effects, out var effectRevision))
 		{
 			return null;
 		}
 
 		var receipt = new MirVerificationReceipt(body.BodyInstanceId, body.Revision, body.GraphState,
 			body.NativeIntegerBits, Structural: true, Semantic: true, CleanupElaborated: true, body.CleanupReceipt);
-		return new MirProof(target, receipt, dispositions, effects);
+		return new MirProof(target, receipt, dispositions, effects, effectRevision);
 	}
 
 	/// <summary>
@@ -74,7 +78,11 @@ internal sealed record MirProof(
 		if (graph.CleanupReceipt is not { } cleanup
 			|| !ReferenceEquals(cleanup, Receipt.CleanupReceipt)
 			|| !ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision)
-			|| !Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId))
+			|| !Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId)
+			|| !EffectRevision.Matches(graph)
+			|| !ReferenceEquals(EffectRevision.CleanupReceipt, Receipt.CleanupReceipt)
+			|| !ReferenceEquals(EffectRevision.Revision, graph.Revision)
+			|| !MirEffectRevisionBoundary.MatchesCleanupContract(graph, effects, EffectRevision))
 		{
 			return false;
 		}

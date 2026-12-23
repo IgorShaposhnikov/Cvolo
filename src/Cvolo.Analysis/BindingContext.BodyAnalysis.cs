@@ -717,6 +717,9 @@ public sealed partial class BindingContext
 	/// </summary>
 	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null)
 	{
+		if (!LegacySourceResolutionEnabled)
+			return false;
+
 		MirCallEffects? effects = null;
 		ScalarHirBuilder.Publication? privateReleaseInput = null;
 		ScalarHirBuilder.Publication? privateConditionalInput = null;
@@ -734,8 +737,19 @@ public sealed partial class BindingContext
 				attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: true);
 		}
 
-		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan
+		if (attempt is not { } verified)
+			return Reject();
+
+		var graphEffects = effects?.ForBackingInferenceCaller(verified.Publication.Body);
+		if (MirOwnershipFlowFacts.Capture(verified.Graph, graphEffects) is not { } graphFacts
+			|| graphFacts.Revision != verified.Graph.Revision)
+			return Reject();
+
+		if (ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan
 			|| !CanProjectConditionalAtomicExits(verified.Publication, verified.Graph, declaration, plan))
+			return Reject();
+
+		bool Reject()
 		{
 			if (privateReleaseInput is not null || privateConditionalInput is not null || privatePredecessorInputs.Count != 0)
 			{
@@ -760,7 +774,7 @@ public sealed partial class BindingContext
 					}
 
 					if (!_privateReleaseInputs.ContainsKey(declaration) && privateReleaseInput is { } input
-						&& MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not null)
+						&& MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, input.Body, effects) is not null)
 						_privateReleaseInputs[declaration] = input;
 				}
 			}
@@ -816,7 +830,7 @@ public sealed partial class BindingContext
 				privateReleaseInput = privateInput;
 			}
 
-			if (MirLowerer.InferBackingTransfers(body, effects) is not { } inferred)
+			if (MirLowerer.InferBackingTransfers(MirLegacyInferenceOptIn.Explicit, body, effects) is not { } inferred)
 				return null;
 
 			return (provisional with { Body = inferred.Source, HasInferredHeapReturns = true }, inferred.Graph);
@@ -1767,7 +1781,10 @@ public sealed partial class BindingContext
 	/// </summary>
 	private VerifiedHeapCleanupPlan? ProjectPrivateBackingReleases(ScalarHirBuilder.Publication input, MirCallEffects? effects, FunctionDeclarationSyntax declaration)
 	{
-		if (MirLowerer.InferPrivateBackingReleases(input.Body, effects, out _, out var dispositions) is not { } verified)
+		if (!LegacySourceResolutionEnabled)
+			return null;
+
+		if (MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, input.Body, effects, out _, out var dispositions) is not { } verified)
 			return null;
 
 		var graph = verified.Graph;
