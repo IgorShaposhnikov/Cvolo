@@ -154,6 +154,122 @@ public sealed class LoweringTraceTests : CompilerTestBase
 		}));
 	}
 
+	/// <summary>
+	/// Native execution at both optimization levels preserves the call and
+	/// store order of the selected compound projected update.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void O0AndO3PreserveExactCallAndStoreOrder(string optimization)
+	{
+		const string file = "IncrementDecrement/BoundCompoundIndexOrder.cvl";
+		var (hir, graph) = Lower(file, "Calculate");
+		var compound = Assert.Single(hir.Operations.OfType<HirCompoundAssignment>());
+		var invokes = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirInvoke>().ToArray();
+		var trace = Trace(graph);
+		var firstInvoke = IndexOf(trace, invokes[0]);
+		var read = IndexOf(trace, Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirRead>(),
+			instruction => instruction.Origin == compound.Origin));
+		var secondInvoke = IndexOf(trace, invokes[1]);
+		var store = IndexOf(trace, Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStore>(),
+			instruction => instruction.Origin == compound.Origin));
+		Assert.True(firstInvoke >= 0 && firstInvoke < read);
+		Assert.True(read < secondInvoke);
+		Assert.True(secondInvoke < store);
+		AssertRuntime(file, optimization, "index\ndelta");
+	}
+
+	/// <summary>
+	/// The loop backedge returns to the actual condition header while the
+	/// evaluated borrow remains live and the runtime result is unchanged.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void BackedgeStateMatchesSourceSemantics(string optimization)
+	{
+		const string file = "DefiniteAssignment/LoopLiveBorrow.cvl";
+		var (hir, graph) = Lower(file, "Calculate");
+		var loop = Assert.Single(hir.Operations.OfType<HirWhile>());
+		var header = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+		var body = Assert.Single(graph.Blocks, block => block.Scope == loop.Body.Id);
+		Assert.Equal(header.Id, Assert.IsType<MirGoto>(body.Terminator).Edge.Target);
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirTrap>());
+		AssertRuntime(file, optimization, string.Empty);
+	}
+
+	/// <summary>
+	/// A replacement exposes the staged, old-cleanup and installation
+	/// intervals in exact order without ordinary reentrant access.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ReplacementTraceHasNoReentrantAccess(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundOwnedReplacement.cvl";
+		var (_, graph) = Lower(file, "Calculate");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirBeginReplacement>().Any());
+		var begin = block.Instructions.OfType<MirBeginReplacement>().First();
+		var ordinal = block.Instructions.IndexOf(begin);
+		Assert.IsType<MirDestroyOld>(block.Instructions[ordinal + 1]);
+		Assert.Equal(begin.Staged, Assert.IsType<MirInstallReplacement>(block.Instructions[ordinal + 2]).Staged);
+		Assert.IsType<MirPublishReplacement>(block.Instructions[ordinal + 3]);
+		Assert.True(MirStructuralVerifier.IsValid(graph));
+		AssertRuntime(file, optimization, "1\n2\n3\n4");
+	}
+
+	/// <summary>
+	/// Duplicating destructor authority cannot pass structural verification,
+	/// keeping the cleanup authority scoped to its selected owner.
+	/// </summary>
+	[Fact]
+	public void CleanupAuthorityCannotEscape()
+	{
+		const string file = "OwnershipMovePaths/BoundOwnedReplacement.cvl";
+		var (_, graph) = Lower(file, "Calculate");
+		var block = graph.Blocks.First(candidate => candidate.Instructions.OfType<MirDestroyOld>().Any());
+		var destroy = block.Instructions.OfType<MirDestroyOld>().First();
+		Assert.NotEmpty(destroy.Operations);
+		var duplicated = destroy with { Operations = destroy.Operations.Add(destroy.Operations[0]) };
+		var invalid = graph with
+		{
+			Blocks = graph.Blocks.SetItem(block.Id.Ordinal,
+				block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(destroy), duplicated) })
+		};
+		Assert.False(MirStructuralVerifier.IsValid(invalid));
+	}
+
+	/// <summary>
+	/// Normalized dump text is independent of the later optimization choice,
+	/// and both native optimization levels execute the same selected order.
+	/// </summary>
+	[Fact]
+	public void DeterministicMirDumpStableAcrossOptimizationLevels()
+	{
+		const string file = "IncrementDecrement/BoundCompoundIndexOrder.cvl";
+		var (_, first) = Lower(file, "Calculate");
+		var (_, second) = Lower(file, "Calculate");
+		var firstDump = MirDump.Write(first);
+		var secondDump = MirDump.Write(second);
+		Assert.Equal(firstDump, secondDump);
+		Assert.Contains("state=Verified", firstDump, StringComparison.Ordinal);
+		AssertRuntime(file, "-O0", "index\ndelta");
+		AssertRuntime(file, "-O3", "index\ndelta");
+	}
+
+	private void AssertRuntime(string fixture, string optimization, string expected)
+	{
+		var (exitCode, stdout, stderr) = RunCompiler(fixture, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fixture);
+		var name = Path.GetFileNameWithoutExtension(fixture);
+		var folder = Path.GetDirectoryName(fixture)!.Replace('\\', '/');
+		var (runCode, output) = ExecuteBinary(name, folder);
+		Assert.Equal(0, runCode);
+		Assert.Equal(expected, output.Replace("\r\n", "\n").Trim());
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution);

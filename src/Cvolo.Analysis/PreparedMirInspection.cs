@@ -107,7 +107,8 @@ internal sealed record PreparedMirProof(TargetContext Target, HirBody Source, Mi
 
 	internal bool MatchesGraph()
 	{
-		return Proof is { } proof && proof.MatchesGraph(Graph, Target, Effects)
+		return Proof is { } proof && ReferenceEquals(Dispositions, proof.Dispositions)
+			&& proof.MatchesGraph(Graph, Target, Effects)
 			&& ReferenceEquals(Source.Revision, Graph.SourceRevision) && ReferenceEquals(Source.Signature, Graph.Signature)
 			&& Graph.BodyInstanceId is { } instance && instance.Source.Equals(Source.BodyInstanceId)
 			&& Source.EnvironmentId is not null && Graph.EnvironmentId is { } environment
