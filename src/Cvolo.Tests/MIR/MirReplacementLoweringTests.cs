@@ -1,9 +1,9 @@
-using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
+using Cvolo.Tests.Ownership;
 
 namespace Cvolo.Tests.MIR;
 
@@ -242,6 +242,32 @@ public sealed class MirReplacementLoweringTests : CompilerTestBase
 			CleanupReceipt = graph.CleanupReceipt! with { ElaboratedRevision = new MirGraphRevision() }
 		};
 		Assert.False(MirStructuralVerifier.IsValid(stale));
+	}
+
+	/// <summary>
+	/// Partial-array call and return transport carries the per-slot state
+	/// schema through both directions while preserving logical slot order.
+	/// </summary>
+	[Fact]
+	public void PartialArrayCallReturnTransportPreservesMetadata()
+	{
+		var (_, graph) = Lower("MirEmission/PartialArrayOwnerTransport.cvl", "Make");
+		Assert.Contains(graph.Blocks.SelectMany(block => block.Instructions), instruction => instruction is MirIsLive);
+		Assert.Contains(graph.Blocks.SelectMany(block => block.Instructions), instruction => instruction is MirStageMove);
+		var fixtures = new OwnershipDomainFixture();
+		var array = fixtures.Root();
+		var first = fixtures.ArrayIndex(array, 0);
+		var second = fixtures.ArrayIndex(array, 1);
+		var third = fixtures.ArrayIndex(array, 2);
+		var state = OwnershipDomainState.Empty.Initialize(first).Initialize(second).Initialize(third).MarkMoved(second);
+		var transported = IndexedAccessProofRules.BuildTransport(array, [first, second, third], state);
+		var received = transported with { Array = fixtures.Root() };
+
+		Assert.True(transported.PreservesLogicalState(received));
+		Assert.Equal(3, transported.LogicalSlotCount);
+		Assert.Equal(Availability.Moved, transported.Slots[1]);
+		Assert.True(transported.HasRuntimeFlags);
+		Assert.True(MirStructuralVerifier.IsValid(graph));
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)

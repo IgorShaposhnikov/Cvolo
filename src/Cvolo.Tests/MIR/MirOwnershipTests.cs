@@ -6,6 +6,7 @@ using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
+using Cvolo.Tests.Ownership;
 
 namespace Cvolo.Tests.MIR;
 
@@ -3487,6 +3488,124 @@ public sealed class MirOwnershipTests : CompilerTestBase
 
 		var common = selections.Values.Aggregate((left, right) => left.Intersect(right).ToHashSet());
 		Assert.Single(common);
+	}
+
+	/// <summary>
+	/// Injected proof metadata with a user-defined intrinsic identity is
+	/// rejected even when the array, index and extent otherwise match.
+	/// </summary>
+	[Fact]
+	public void NegativeInjectionRejectsWrongIntrinsicIdentity()
+	{
+		var fixtures = new OwnershipDomainFixture();
+		var array = fixtures.Root();
+		var slot = IndexedSlotIdentity.Fixed(array, 0, 2);
+		var query = new IsLiveQuery("values",
+			new Cvolo.Core.AST.Expressions.IdentifierExpressionSyntax(default, "i"), default)
+		{
+			IntrinsicIdentity = "extension.Resource.IsLive",
+			IndexKey = slot.IndexKey,
+			DependencyVersion = slot.DependencyVersion,
+			ReceiverPlace = array,
+			SlotIdentity = slot
+		};
+
+		Assert.False(IndexedAccessProofRules.TryAcceptTrueEdge(query, slot, out var proof));
+		Assert.Null(proof);
+	}
+
+	/// <summary>
+	/// Negative and width-overflowing runtime indices never truncate into a
+	/// valid slot or permit a payload read.
+	/// </summary>
+	[Fact]
+	public void NegativeInjectionRejectsNegativeAndOversizedIndex()
+	{
+		Assert.Equal(IndexedBoundsResult.Negative, IndexedAccessProofRules.ClassifyIndex(-1, 2));
+		Assert.Equal(IndexedBoundsResult.OutOfRange,
+			IndexedAccessProofRules.ClassifyIndex(new System.Numerics.BigInteger(4294967296UL), 2));
+		Assert.False(IndexedAccessProofRules.EvaluateRuntimeQueryValue(-1, 2, true));
+		Assert.False(IndexedAccessProofRules.EvaluateRuntimeQueryValue(new System.Numerics.BigInteger(4294967296UL), 2, true));
+		Assert.False(IndexedAccessProofRules.CanAccessPayload(IndexedBoundsResult.OutOfRange));
+	}
+
+	/// <summary>
+	/// A proof captured before an index mutation or dependency revision bump
+	/// is stale and cannot authorize a later read.
+	/// </summary>
+	[Fact]
+	public void NegativeInjectionRejectsStaleProofAfterMutation()
+	{
+		var fixtures = new OwnershipDomainFixture();
+		var array = fixtures.Root();
+		var original = new IndexedSlotIdentity(array, fixtures.ArrayIndex(array, 0), "i", 0, 2);
+		var mutated = original with { IndexKey = "i+1", DependencyVersion = 1 };
+		var proof = new IsLiveProofFact(IsLiveIntrinsicContract.Identity, array, original, true);
+
+		Assert.True(IndexedAccessProofRules.IsProofStale(proof, mutated));
+		Assert.False(proof.IsValidFor(mutated));
+	}
+
+	/// <summary>
+	/// A second move of the same slot leaves it unavailable rather than
+	/// duplicating the destroyed owner obligation.
+	/// </summary>
+	[Fact]
+	public void NegativeInjectionRejectsDoubleMove()
+	{
+		var fixtures = new OwnershipDomainFixture();
+		var slot = fixtures.Root();
+		var moved = OwnershipDomainFixture.Live(slot).MarkMoved(slot);
+		var twice = moved.MarkMoved(slot);
+
+		Assert.True(twice.IsDefinitelyUnavailable(slot));
+		Assert.False(twice.MayRequireCleanup(slot));
+		Assert.Equal(OwnershipReadVerdict.MovedPrimary, twice.EvaluateRead(slot));
+	}
+
+	/// <summary>
+	/// An unavailable foreach element remains a runtime-checked obligation
+	/// when the finite candidate set is conditional; unsupported runtimes
+	/// reject instead of silently skipping it.
+	/// </summary>
+	[Fact]
+	public void NegativeInjectionRejectsUnavailableForeachHandling()
+	{
+		var fixtures = new OwnershipDomainFixture();
+		var array = fixtures.Root();
+		var slots = new[]
+		{
+			IndexedSlotIdentity.Fixed(array, 0, 2),
+			IndexedSlotIdentity.Fixed(array, 1, 2)
+		};
+		var liveBoth = OwnershipDomainState.Empty.Initialize(slots[0].Slot).Initialize(slots[1].Slot);
+		var onlyFirst = OwnershipDomainState.Empty.Initialize(slots[0].Slot);
+		var conditional = liveBoth.Join(onlyFirst);
+
+		Assert.Equal(IndexedAccessDisposition.RuntimeCheck,
+			IndexedAccessProofRules.EvaluateCandidates(conditional, [.. slots], supportsRuntimeCheck: true).Disposition);
+		Assert.Equal(IndexedAccessDisposition.Unsupported,
+			IndexedAccessProofRules.EvaluateCandidates(conditional, [.. slots], supportsRuntimeCheck: false).Disposition);
+	}
+
+	/// <summary>
+	/// A transported array state whose logical schema or slot liveness differs
+	/// is rejected rather than reinterpreted from the destination layout.
+	/// </summary>
+	[Fact]
+	public void NegativeInjectionRejectsMismatchedStateTransport()
+	{
+		var fixtures = new OwnershipDomainFixture();
+		var array = fixtures.Root();
+		var first = fixtures.ArrayIndex(array, 0);
+		var second = fixtures.ArrayIndex(array, 1);
+		var state = OwnershipDomainFixture.Live(first).MarkMoved(second);
+		var transport = IndexedAccessProofRules.BuildTransport(array, [first, second], state);
+		var mismatched = transport with { Slots = transport.Slots.SetItem(0, Availability.Moved) };
+
+		Assert.True(transport.PreservesLogicalState(transport with { Array = fixtures.Root() }));
+		Assert.False(transport.PreservesLogicalState(mismatched));
+		Assert.False(transport.PreservesLogicalState(transport with { SchemaVersion = 2 }));
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)

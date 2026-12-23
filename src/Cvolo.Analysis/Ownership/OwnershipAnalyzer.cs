@@ -45,6 +45,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 	private readonly SafetyExpressionFacts _facts = new(context);
 	private readonly HashSet<FunctionDeclarationSyntax> _heapReturnCandidates = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<MovePath, OwnershipState> _state = new();
+	private OwnershipDomainState _ownershipDomain = OwnershipDomainState.Empty;
 	private int _repeatedDepth;
 	private StructTypeSymbol? _destructorReceiver;
 
@@ -70,7 +71,8 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 	// end of function analysis; fresh IsLive checks can still prove individual slots.
 	private readonly HashSet<string> _arraysWithPotentiallyUnavailableElements = new(StringComparer.Ordinal);
 
-	private sealed record IsLiveProof(CallExpressionSyntax Call, string ArrayName, string IndexKey, string IndexRoot);
+	private sealed record IsLiveProof(CallExpressionSyntax Call, string ArrayName, string IndexKey, string IndexRoot,
+		string IntrinsicIdentity);
 
 	private static string DynamicSlotKey(string arrayName, string indexKey) => $"{arrayName}|{indexKey}";
 
@@ -87,6 +89,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		_destructorReceiver = destructor?.Parameters.FirstOrDefault()?.Type is PointerTypeSymbol { ReferencedType: StructTypeSymbol receiver }
 			? receiver : null;
 		_state.Clear();
+		_ownershipDomain = OwnershipDomainState.Empty;
 		_repeatedDepth = 0;
 		_referenceProvenance.Clear();
 		_parameterReferenceNames.Clear();
@@ -439,12 +442,24 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		if (indexKey is null)
 			return null;
 
-		var proof = new IsLiveProof(call, query.ArrayName, indexKey, indexPath?.Root ?? string.Empty);
+		var currentSlot = new IndexedSlotIdentity(
+			new MovePath(query.ArrayName).Canonical,
+			indexPath?.Canonical ?? new MovePath(query.ArrayName).Canonical,
+			indexKey,
+			query.DependencyVersion,
+			query.SlotIdentity.Extent);
+		if (!IndexedAccessProofRules.TryAcceptTrueEdge(query, currentSlot, out var accepted)
+			|| accepted is null)
+			return null;
+
+		var proof = new IsLiveProof(call, query.ArrayName, indexKey, indexPath?.Root ?? string.Empty,
+			accepted.IntrinsicIdentity);
 		_liveProofs[call] = proof;
 		// The true edge is positive evidence that the selected slot currently owns a value,
 		// even if a previous guarded transfer left it unavailable. A later reinitialization
 		// can therefore be observed by querying again.
 		_dynamicSlotStates[DynamicSlotKey(query.ArrayName, indexKey)] = OwnershipState.Live;
+		SyncOwnershipDomainFromState();
 		return proof;
 	}
 
@@ -665,7 +680,16 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 
 		InvalidateProofsForArray(arrayName);
 		_arraysWithPotentiallyUnavailableElements.Add(arrayName);
-		context.ResolvedDynamicMoves[idx] = new DynamicOwnershipMove(arrayName, idx.Index, array.Size, idx.Span);
+		var arrayPlace = new MovePath(arrayName).Canonical;
+		var slotIdentity = new IndexedSlotIdentity(arrayPlace, arrayPlace, indexKey, 0, array.Size);
+		context.ResolvedDynamicMoves[idx] = new DynamicOwnershipMove(arrayName, idx.Index, array.Size, idx.Span)
+		{
+			IntrinsicIdentity = IsLiveIntrinsicContract.Identity,
+			IndexKey = indexKey,
+			DependencyVersion = 0,
+			SlotIdentity = slotIdentity
+		};
+		SyncOwnershipDomainFromState();
 		return true;
 	}
 
@@ -694,6 +718,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		// A write restores only the selected element. It does not prove that all
 		// previously moved elements are live again.
 		context.ResolvedDynamicMoves.Remove(idx);
+		SyncOwnershipDomainFromState();
 	}
 
 	private void AnalyzeDeclaration(VariableDeclarationSyntax v, SymbolTable scope)
@@ -1494,6 +1519,64 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		}
 
 		_state[path] = OwnershipState.Moved;
+		SyncOwnershipDomainFromState();
+	}
+
+	/// <summary>
+	/// Maps the legacy path facts into correlated canonical domain worlds so
+	/// ownership operations and joins consume the same representation. A
+	/// conditional path contributes both live and moved alternatives.
+	/// </summary>
+	private void SyncOwnershipDomainFromState()
+	{
+		var worlds = new List<OwnershipWorld> { OwnershipWorld.Empty };
+		foreach (var pair in _state)
+		{
+			var place = pair.Key.Canonical;
+			var next = new List<OwnershipWorld>();
+			foreach (var world in worlds)
+			{
+				switch (pair.Value)
+				{
+					case OwnershipState.Live:
+					case OwnershipState.Partial:
+						next.Add(world.Set(place, OwnershipCell.Live(place, place.ResourceId)));
+						break;
+
+					case OwnershipState.Moved:
+					case OwnershipState.Disposed:
+						next.Add(SetAvailability(world, place, Availability.Moved));
+						break;
+
+					case OwnershipState.Conditional:
+						next.Add(world.Set(place, OwnershipCell.Live(place, place.ResourceId)));
+						next.Add(SetAvailability(world, place, Availability.Moved));
+						break;
+				}
+			}
+
+			worlds = next.Count == 0 ? worlds : next;
+		}
+
+		_ownershipDomain = OwnershipDomainState.FromWorlds(worlds);
+	}
+
+	private static OwnershipWorld SetAvailability(OwnershipWorld world, PlaceKey place, Availability value)
+	{
+		var cell = OwnershipCell.Initial(place).WithAvailability(value);
+		return world.Set(place, cell);
+	}
+
+	/// <summary>
+	/// Canonical domain snapshot consumed by destination and cleanup checks.
+	/// </summary>
+	internal OwnershipDomainState CurrentOwnershipDomain
+	{
+		get
+		{
+			SyncOwnershipDomainFromState();
+			return _ownershipDomain;
+		}
 	}
 
 	/// <summary>

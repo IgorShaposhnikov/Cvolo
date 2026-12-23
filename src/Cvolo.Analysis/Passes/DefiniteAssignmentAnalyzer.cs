@@ -445,42 +445,71 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 
 	private State? AnalyzeWhile(WhileStatementSyntax w, SymbolTable scope, State state)
 	{
-		var (bodyIn, exitIn) = AnalyzeCondition(w.Condition, scope, state);
+		var current = state;
+		var allBreaks = new List<State?>();
+		State? exitIn = null;
+		for (var iteration = 0; iteration < 256; iteration++)
+		{
+			var (bodyIn, candidateExit) = AnalyzeCondition(w.Condition, scope, current);
+			var frame = new LoopFrame(w.Label);
+			_frames.Add(frame);
+			State? bodyOut = null;
+			if (bodyIn != null)
+				bodyOut = AnalyzeStatement(w.Body, new SymbolTable(scope), bodyIn);
+			_frames.RemoveAt(_frames.Count - 1);
+			allBreaks.AddRange(frame.Breaks);
+			var backed = Join(bodyOut, JoinAll(frame.Continues));
+			var expanded = Join(current, backed) ?? current;
+			exitIn = candidateExit;
+			if (expanded.Assigned.SetEquals(current.Assigned)
+				&& SameVariants(expanded.ActiveVariants, current.ActiveVariants))
+			{
+				current = expanded;
+				break;
+			}
 
-		var frame = new LoopFrame(w.Label);
-		_frames.Add(frame);
-		if (bodyIn != null)
-			AnalyzeStatement(w.Body, new SymbolTable(scope), bodyIn);
-		_frames.RemoveAt(_frames.Count - 1);
+			current = expanded;
+		}
 
-		// Zero-iteration exit plus every 'break' edge. The backedge is not iterated: a variable
-		// assigned only inside the body is not considered assigned after the loop. Active-variant
-		// facts are different: a backedge may change a tag, so any fact whose storage the body can
-		// write must not survive into the exit state.
+		// Zero-iteration exit plus every 'break' edge. Active-variant
+		// facts are invalidated because a backedge may change a tag.
 		if (exitIn != null)
 			exitIn = InvalidateFactsWrittenIn(w.Body, exitIn);
-		var breaks = frame.Breaks.Select(b => InvalidateFactsWrittenIn(w.Body, b));
+		var breaks = allBreaks.Where(candidate => candidate != null)
+			.Select(candidate => InvalidateFactsWrittenIn(w.Body, candidate!));
 		return Join(exitIn, JoinAll(breaks));
 	}
 
 	private State? AnalyzeFor(ForStatementSyntax f, SymbolTable scope, State state)
 	{
 		var loopScope = new SymbolTable(scope);
-
 		var afterInit = AnalyzeStatement(f.Initializer, loopScope, state) ?? state;
-		var (bodyIn, exitIn) = AnalyzeCondition(f.Condition, loopScope, afterInit);
-
-		var frame = new LoopFrame(f.Label);
-		_frames.Add(frame);
-		if (bodyIn != null)
+		var current = afterInit;
+		var allBreaks = new List<State?>();
+		State? exitIn = null;
+		for (var iteration = 0; iteration < 256; iteration++)
 		{
-			var bodyOut = AnalyzeStatement(f.Body, new SymbolTable(loopScope), bodyIn);
-			var incrementIn = Join(bodyOut, JoinAll(frame.Continues));
-			if (incrementIn is not null)
-				AnalyzeExpression(f.Increment, loopScope, incrementIn);
-		}
+			var (bodyIn, candidateExit) = AnalyzeCondition(f.Condition, loopScope, current);
+			var frame = new LoopFrame(f.Label);
+			_frames.Add(frame);
+			State? bodyOut = null;
+			if (bodyIn != null)
+				bodyOut = AnalyzeStatement(f.Body, new SymbolTable(loopScope), bodyIn);
+			var contIn = Join(bodyOut, JoinAll(frame.Continues));
+			_frames.RemoveAt(_frames.Count - 1);
+			allBreaks.AddRange(frame.Breaks);
+			var incrementOut = contIn is null ? null : AnalyzeExpression(f.Increment, loopScope, contIn);
+			var expanded = Join(current, incrementOut) ?? current;
+			exitIn = candidateExit;
+			if (expanded.Assigned.SetEquals(current.Assigned)
+				&& SameVariants(expanded.ActiveVariants, current.ActiveVariants))
+			{
+				current = expanded;
+				break;
+			}
 
-		_frames.RemoveAt(_frames.Count - 1);
+			current = expanded;
+		}
 
 		if (exitIn != null)
 		{
@@ -488,27 +517,63 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			exitIn = InvalidateFactsWrittenIn(f.Increment, exitIn);
 		}
 
-		var breaks = frame.Breaks.Select(b => InvalidateFactsWrittenIn(f.Increment, InvalidateFactsWrittenIn(f.Body, b)));
+		var breaks = allBreaks.Where(candidate => candidate != null)
+			.Select(candidate => InvalidateFactsWrittenIn(f.Increment,
+				InvalidateFactsWrittenIn(f.Body, candidate!)));
 		return Join(exitIn, JoinAll(breaks));
 	}
 
 	private State? AnalyzeForEach(ForEachStatementSyntax fe, SymbolTable scope, State state)
 	{
 		var entry = AnalyzeExpression(fe.Collection, scope, state);
-
-		var bodyScope = new SymbolTable(scope);
+		var current = entry;
+		var allBreaks = new List<State?>();
 		var itemTypeName = fe.ItemBindingTypeName ?? fe.ItemTypeName ?? string.Empty;
 		var itemType = ResolveNamedType(itemTypeName) ?? TypeSymbol.Int;
-		bodyScope.Declare(new VariableSymbol(fe.ItemName, itemType, isMutable: false) { IsInitialized = true });
+		for (var iteration = 0; iteration < 256; iteration++)
+		{
+			var bodyScope = new SymbolTable(scope);
+			bodyScope.Declare(new VariableSymbol(fe.ItemName, itemType, isMutable: false) { IsInitialized = true });
+			var frame = new LoopFrame(fe.Label);
+			_frames.Add(frame);
+			var bodyOut = AnalyzeBlock(fe.Body, bodyScope, current);
+			_frames.RemoveAt(_frames.Count - 1);
+			allBreaks.AddRange(frame.Breaks);
+			var backed = Join(bodyOut, JoinAll(frame.Continues));
+			var expanded = Join(current, backed) ?? current;
+			if (expanded.Assigned.SetEquals(current.Assigned)
+				&& SameVariants(expanded.ActiveVariants, current.ActiveVariants))
+			{
+				current = expanded;
+				break;
+			}
 
-		var frame = new LoopFrame(fe.Label);
-		_frames.Add(frame);
-		AnalyzeBlock(fe.Body, bodyScope, entry);
-		_frames.RemoveAt(_frames.Count - 1);
+			current = expanded;
+		}
 
-		var exit = InvalidateFactsWrittenIn(fe.Body, entry);
-		var breaks = frame.Breaks.Select(b => InvalidateFactsWrittenIn(fe.Body, b));
+		var exit = InvalidateFactsWrittenIn(fe.Body, current);
+		var breaks = allBreaks.Where(candidate => candidate != null)
+			.Select(candidate => InvalidateFactsWrittenIn(fe.Body, candidate!));
 		return Join(exit, JoinAll(breaks));
+	}
+
+	private static bool SameVariants(IReadOnlyDictionary<MovePath, string> left,
+		IReadOnlyDictionary<MovePath, string> right)
+	{
+		if (left.Count != right.Count)
+		{
+			return false;
+		}
+
+		foreach (var pair in left)
+		{
+			if (!right.TryGetValue(pair.Key, out var value) || value != pair.Value)
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	private State? AnalyzeSwitch(SwitchStatementSyntax s, SymbolTable scope, State state)
@@ -1034,6 +1099,9 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 
 	private bool IsDefinitelyAssigned(MovePath path, TypeSymbol? type, State state)
 	{
+		if (state.Initialization.IsDefinitelyInitialized(path.Canonical))
+			return true;
+
 		if (state.Assigned.Contains(path))
 			return true;
 
@@ -1600,7 +1668,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			}
 		}
 
-		return new State(assigned, variants);
+		return new State(assigned, variants, a.Initialization.Join(b.Initialization));
 	}
 
 	private static State? JoinAll(IEnumerable<State?> states)
@@ -1656,13 +1724,30 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	/// Immutable flow state: definitely assigned projections plus the known active variant for
 	/// each tagged-union storage location. Both are intersected at control-flow joins.
 	/// </summary>
-	private sealed class State(HashSet<MovePath> assigned, Dictionary<MovePath, string> activeVariants)
+	private sealed class State(HashSet<MovePath> assigned, Dictionary<MovePath, string> activeVariants,
+		InitializeDomainState? initialization = null)
 	{
 		public HashSet<MovePath> Assigned { get; } = assigned;
 
 		/// <summary>Path to a tagged union -> name of its definitely active variant.</summary>
 		public IReadOnlyDictionary<MovePath, string> ActiveVariants { get; } = activeVariants;
 
+		/// <summary>
+		/// Canonical must-initialization projections consumed alongside the
+		/// legacy path set. Each assigned path is an explicit exact place; no
+		/// parent assignment fabricates child initialization.
+		/// </summary>
+		public InitializeDomainState Initialization { get; } = initialization ?? FromAssigned(assigned);
+
 		public State() : this([], []) { }
+
+		private static InitializeDomainState FromAssigned(HashSet<MovePath> assigned)
+		{
+			var state = InitializeDomainState.Empty;
+			foreach (var path in assigned)
+				state = state.MarkInitialized(path.Canonical);
+
+			return state;
+		}
 	}
 }

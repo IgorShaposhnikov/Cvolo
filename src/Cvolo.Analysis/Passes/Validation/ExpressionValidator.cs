@@ -1474,6 +1474,11 @@ internal sealed class ExpressionValidator(
 			|| !OwnershipTypeFacts.NeedsDestruction(arrayType.ElementType, context))
 			return false;
 
+		// A declared user extension with this spelling owns ordinary resolution.
+		// The compiler intrinsic is bound only when no user extension claims it.
+		if (context.GetExtensionMethodCandidates(arrayType, context.CurrentUnit, "IsLive").Count > 0)
+			return false;
+
 		// Runtime element flags exist only for directly owned local fixed arrays. Globals,
 		// reference aliases, and pointer receivers have no frame-local flag storage and must
 		// fail closed instead of producing an unbacked proof.
@@ -1506,7 +1511,23 @@ internal sealed class ExpressionValidator(
 			return true;
 		}
 
-		context.ResolvedIsLiveQueries[call] = new IsLiveQuery(receiverName, call.Arguments[0], call.Span);
+		var indexKey = MovePathBuilder.GetStableIndexKey(call.Arguments[0])!;
+		var receiverPlace = new MovePath(receiverName).Canonical;
+		var slotPlace = receiverPlace;
+		if (MovePathBuilder.TryGetConstantIndex(call.Arguments[0], out var constantIndex))
+		{
+			slotPlace = receiverPlace.Append(PlaceProjection.FixedIndex(constantIndex, arrayType.ElementType.Identity));
+		}
+
+		var slot = new IndexedSlotIdentity(receiverPlace, slotPlace, indexKey, 0, arrayType.Size);
+		context.ResolvedIsLiveQueries[call] = new IsLiveQuery(receiverName, call.Arguments[0], call.Span)
+		{
+			IntrinsicIdentity = IsLiveIntrinsicContract.Identity,
+			IndexKey = indexKey,
+			DependencyVersion = 0,
+			ReceiverPlace = receiverPlace,
+			SlotIdentity = slot
+		};
 		context.ResolvedCalls[call] = new FunctionSymbol($"$IsLive${receiverName}", TypeSymbol.Bool, []);
 		return true;
 	}

@@ -12,4 +12,13 @@ public sealed record DynamicOwnershipMove(
 	string ArrayName,
 	ExpressionSyntax Index,
 	int ArraySize,
-	TextSpan Span);
+	TextSpan Span)
+{
+	internal string IntrinsicIdentity { get; init; } = IsLiveIntrinsicContract.Identity;
+
+	internal string IndexKey { get; init; } = string.Empty;
+
+	internal int DependencyVersion { get; init; }
+
+	internal IndexedSlotIdentity? SlotIdentity { get; init; }
+}

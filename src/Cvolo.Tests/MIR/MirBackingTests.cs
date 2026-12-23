@@ -3,8 +3,10 @@ using Cvolo.Analysis.HIR;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
+using Cvolo.Tests.Ownership;
 
 namespace Cvolo.Tests.MIR;
 
@@ -3020,6 +3022,30 @@ public sealed class MirBackingTests : CompilerTestBase
 		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "unrelated", null));
 		var selected = context.SelectCompatibilityCleanupOwners(new[] { "returned", "unrelated", "stack" }).ToArray();
 		Assert.Equal(new[] { "returned", "unrelated", "stack" }, selected);
+	}
+
+	/// <summary>
+	/// Partial-array backing transport preserves the logical slot state schema
+	/// across call and return boundaries rather than deriving liveness from
+	/// physical backing bytes.
+	/// </summary>
+	[Fact]
+	public void PartialArrayBackingTransportKeepsLogicalMetadataCompatibility()
+	{
+		var (_, graph) = Lower("MirEmission/PartialArrayOwnerTransport.cvl", "Forward", prepareExecution: true);
+		Assert.Contains(graph.Blocks.SelectMany(block => block.Instructions), instruction => instruction is MirIsLive or MirStageMove);
+		Assert.NotEmpty(graph.Blocks);
+		var fixtures = new OwnershipDomainFixture();
+		var array = fixtures.Root();
+		var slots = new[] { fixtures.ArrayIndex(array, 0), fixtures.ArrayIndex(array, 1) };
+		var state = OwnershipDomainFixture.Live(slots[0]).MarkMoved(slots[1]);
+		var transport = IndexedAccessProofRules.BuildTransport(array, slots, state);
+		var sameSchema = new LogicalArrayTransportState(fixtures.Root(), transport.LogicalSlotCount,
+			transport.Slots, transport.HasRuntimeFlags, transport.SchemaVersion);
+
+		Assert.True(transport.PreservesLogicalState(sameSchema));
+		Assert.False(sameSchema.HasUniformStaticState);
+		Assert.Equal(1, sameSchema.SchemaVersion);
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string function, bool prepareExecution = false)
