@@ -16,7 +16,46 @@ namespace Cvolo.Analysis.Ownership;
 /// </summary>
 public static class OwnershipStructStatePlan
 {
-	internal readonly record struct FieldSlot(int Parent, int FieldOrdinal, TypeIdentity Type);
+	internal readonly record struct FieldSlot(int Parent, int FieldOrdinal, TypeIdentity Type)
+	{
+		/// <summary>
+		/// Stable canonical field projection for this logical slot; member
+		/// spelling and physical layout offset are not part of identity.
+		/// </summary>
+		internal PlaceProjection Projection(TypeIdentity declaringType)
+		{
+			return PlaceProjection.Field(new PlaceMemberId(declaringType, FieldOrdinal), Type);
+		}
+	}
+
+	/// <summary>
+	/// Projects a path of finite logical field slots from a canonical root.
+	/// The chain is declaration order, independent of physical layout.
+	/// </summary>
+	internal static PlaceKey ProjectSlot(PlaceKey root, ImmutableArray<FieldSlot> plan, int slot)
+	{
+		if (slot < 0 || slot >= plan.Length)
+		{
+			return root;
+		}
+
+		var chain = new List<FieldSlot>();
+		for (var current = slot; current >= 0; current = plan[current].Parent)
+		{
+			chain.Add(plan[current]);
+		}
+
+		chain.Reverse();
+		var result = root;
+		var declaringType = root.ResultType;
+		foreach (var field in chain)
+		{
+			result = result.Append(field.Projection(declaringType));
+			declaringType = field.Type;
+		}
+
+		return result;
+	}
 
 	private enum ShapeKind
 	{

@@ -1360,6 +1360,49 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	/// </summary>
 	internal TypeIdentity? Specialization { get; init; }
 
+	/// <summary>
+	/// Abstract storage origin of one body local. Parameters remain distinct
+	/// from ordinary local storage even when their types and ordinals match.
+	/// </summary>
+	internal StorageId StorageIdentity(HirLocal local)
+	{
+		return local.IsParameter
+			? StorageId.Parameter(local.Id, local.Type)
+			: StorageId.Local(local.Id, local.Type);
+	}
+
+	/// <summary>
+	/// Canonical root place of one body local, preserving exact local or
+	/// parameter identity and its declared storage capability.
+	/// </summary>
+	internal PlaceKey PlaceOf(HirLocal local)
+	{
+		return local.IsParameter
+			? PlaceKey.Parameter(local.Id, local.Type)
+			: PlaceKey.Local(local.Id, local.Type);
+	}
+
+	/// <summary>
+	/// Canonical root place of an internal global storage declaration.
+	/// Global storage is never conflated with a same-typed local.
+	/// </summary>
+	internal PlaceKey GlobalPlace(TypeIdentity global, TypeIdentity type, bool isWritable = true)
+	{
+		var capability = isWritable
+			? PlaceCapability.Read | PlaceCapability.Write | PlaceCapability.Borrow
+			: PlaceCapability.Read | PlaceCapability.Borrow;
+		return PlaceKey.Global(global, type, capability);
+	}
+
+	/// <summary>
+	/// Builds the canonical member identity for a frozen storage shape.
+	/// </summary>
+	internal PlaceMemberId MemberIdentity(TypeIdentity owner, int ordinal)
+	{
+		return StorageShapes.GetValueOrDefault(owner)?.MemberIdentity(ordinal)
+			?? new PlaceMemberId(owner, ordinal);
+	}
+
 	internal HirOperation GetOperation(HirOperationId id)
 	{
 		if (!ReferenceEquals(id.Revision, Revision) || id.Ordinal < 0 || id.Ordinal >= Operations.Length)

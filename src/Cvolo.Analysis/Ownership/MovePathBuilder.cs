@@ -1,4 +1,6 @@
 using System.Globalization;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 
@@ -39,6 +41,109 @@ public static class MovePathBuilder
 
 			default:
 				return null;
+		}
+	}
+
+	/// <summary>
+	/// Builds a canonical place recipe from bound syntax when the local root
+	/// identity and frozen storage shapes are available. Field projections use
+	/// the declaration ordinal from the frozen shape, not member spelling or a
+	/// physical offset; a dynamic index has no pre-MIR evaluated value and is
+	/// therefore not invented here.
+	/// </summary>
+	internal static PlaceKey? TryBuildPlace(ExpressionSyntax expression,
+		Func<IdentifierExpressionSyntax, (HirLocalId Id, TypeIdentity Type)?> resolveRoot,
+		IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return Build(expression, resolveRoot, shapes);
+
+		static PlaceKey? Build(ExpressionSyntax expression,
+			Func<IdentifierExpressionSyntax, (HirLocalId Id, TypeIdentity Type)?> resolveRoot,
+			IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+		{
+			switch (expression)
+			{
+				case IdentifierExpressionSyntax identifier:
+					return resolveRoot(identifier) is { } root
+						? PlaceKey.Local(root.Id, root.Type)
+						: null;
+
+				case BorrowExpressionSyntax borrow:
+					return Build(borrow.Expression, resolveRoot, shapes);
+
+				case MemberAccessExpressionSyntax member:
+					if (Build(member.Expression, resolveRoot, shapes) is not { } receiver)
+					{
+						return null;
+					}
+
+					var ownerType = receiver.ResultType;
+					var fieldOrdinal = FieldOrdinal(ownerType, member.MemberName, shapes);
+					if (fieldOrdinal is not { } ordinal)
+					{
+						return null;
+					}
+
+					var fieldType = FieldType(ownerType, ordinal, shapes);
+					return receiver.Append(PlaceProjection.Field(new PlaceMemberId(ownerType, ordinal), fieldType));
+
+				case IndexExpressionSyntax index:
+					if (Build(index.Left, resolveRoot, shapes) is not { } array
+						|| !TryGetConstantIndex(index.Index, out var constantIndex))
+					{
+						return null;
+					}
+
+					var elementType = shapes.GetValueOrDefault(array.ResultType) switch
+					{
+						HirArrayShape arrayShape => arrayShape.Element,
+						_ => array.ResultType
+					};
+					return array.Append(PlaceProjection.FixedIndex(constantIndex, elementType));
+
+				default:
+					return null;
+			}
+		}
+
+		static int? FieldOrdinal(TypeIdentity ownerType, string name, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+		{
+			return shapes.GetValueOrDefault(ownerType) switch
+			{
+				HirStructShape structure => Find(structure.Fields, name),
+				HirUnionShape union => Find(union.Variants, name),
+				_ => null
+			};
+
+			static int? Find(System.Collections.Immutable.ImmutableArray<HirStorageField> fields, string name)
+			{
+				if (fields.IsDefault)
+				{
+					return null;
+				}
+
+				for (var index = 0; index < fields.Length; index++)
+				{
+					if (string.Equals(fields[index].Name, name, StringComparison.Ordinal))
+					{
+						return index;
+					}
+				}
+
+				return null;
+			}
+		}
+
+		static TypeIdentity FieldType(TypeIdentity ownerType, int ordinal, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+		{
+			return shapes.GetValueOrDefault(ownerType) switch
+			{
+				HirStructShape structure when ordinal >= 0 && ordinal < structure.Fields.Length
+					=> structure.Fields[ordinal].Type,
+				HirUnionShape union when ordinal >= 0 && ordinal < union.Variants.Length
+					=> union.Variants[ordinal].Type,
+				_ => ownerType
+			};
 		}
 	}
 

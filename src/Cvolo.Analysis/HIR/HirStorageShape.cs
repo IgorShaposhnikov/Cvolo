@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -10,7 +11,18 @@ namespace Cvolo.Analysis.HIR;
 /// Logical storage contracts, independent of target layout and mutable
 /// semantic symbols. Struct field order is declaration order.
 /// </summary>
-internal abstract record HirStorageShape(TypeIdentity Type);
+internal abstract record HirStorageShape(TypeIdentity Type)
+{
+	/// <summary>
+	/// Stable member identity for a logical field or variant ordinal inside
+	/// this storage shape. The member name and physical offset never
+	/// participate in place identity.
+	/// </summary>
+	internal PlaceMemberId MemberIdentity(int ordinal)
+	{
+		return new PlaceMemberId(Type, ordinal);
+	}
+}
 internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStorageField> Fields) : HirStorageShape(Type)
 {
 	/// <summary>

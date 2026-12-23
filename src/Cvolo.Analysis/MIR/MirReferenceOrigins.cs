@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.MIR;
@@ -720,6 +721,71 @@ internal sealed record MirReferenceOrigins(
 
 			return direct;
 		});
+	}
+
+	/// <summary>
+	/// Resolves one typed MIR place into the canonical place vocabulary.
+	/// A direct local or global address retains its exact root and logical
+	/// projections; a complete bounded reference selects the actual origin
+	/// alternative. Unresolved indirect storage remains derived provenance
+	/// rather than manufacturing a local root or a singleton target.
+	/// </summary>
+	internal PlaceKey? CanonicalPlace(MirBody body, MirPlaceId place)
+	{
+		return MirDirectPlace.ResolvePlace(body, place, dereference =>
+		{
+			var origin = Get(Values, dereference.Reference);
+			if (origin is not { IsComplete: true, MayBeExpired: false, DirectLoan: { } site }
+				|| Value(body, site) is not MirBorrow borrow
+				|| MirDirectPlace.ResolvePlace(body, borrow.Place) is not { } direct
+				|| !direct.TryGetLocalId(out var local)
+				|| !origin.Roots.SetEquals([local])
+				|| !((MirPlaceInstruction)Instruction(body, borrow.Place)).Type.Equals(dereference.Type))
+				return null;
+
+			return direct;
+		});
+	}
+
+	/// <summary>
+	/// Resolves the finite set of possible canonical places for an address.
+	/// An incomplete or expired origin set is explicit unknown/top, never an
+	/// empty proven set.
+	/// </summary>
+	internal PlaceSet ResolvePlaces(MirBody body, MirPlaceId place)
+	{
+		if (CanonicalPlace(body, place) is { } canonical)
+		{
+			return PlaceSet.Of(canonical);
+		}
+
+		var origin = Origin(body, place);
+		if (!origin.IsComplete || origin.MayBeExpired)
+		{
+			return PlaceSet.Unknown;
+		}
+
+		var result = PlaceSet.Empty;
+		foreach (var root in origin.Roots)
+		{
+			var local = body.Locals[root.Ordinal];
+			var rootPlace = local.IsParameter
+				? PlaceKey.Parameter(local.Id, local.Type)
+				: PlaceKey.Local(local.Id, local.Type);
+			result = result.Add(rootPlace);
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// Relates two MIR places through the canonical overlap service while
+	/// preserving actual origin alternatives and dynamic index evidence.
+	/// </summary>
+	internal PlaceRelation RelatePlaces(MirBody body, MirPlaceId left, MirPlaceId right,
+		PlaceOverlapContext? context = null)
+	{
+		return OverlapAnalysis.Relate(body, left, right, this, context);
 	}
 
 	/// <summary>

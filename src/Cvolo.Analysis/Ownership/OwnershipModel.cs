@@ -115,6 +115,26 @@ public sealed class DynamicDestinationRegion(MovePath arrayPath, ExpressionSynta
 		for (var i = 0; i < ElementCount; i++)
 			yield return ArrayPath.Append(ProjectionStep.FixedIndex(i));
 	}
+
+	/// <summary>
+	/// Expresses the same finite candidate region over canonical places so
+	/// consumers can compare it through the shared overlap service.
+	/// </summary>
+	internal IEnumerable<PlaceKey> EnumerateCandidatePlaceKeys()
+	{
+		if (ElementCount < 0)
+			yield break;
+
+		for (var i = 0; i < ElementCount; i++)
+		{
+			yield return ArrayPath.Canonical.Append(PlaceProjection.FixedIndex(i, ArrayPath.Canonical.ResultType));
+		}
+	}
+
+	internal PlaceSet CandidatePlaceSet()
+	{
+		return ElementCount < 0 ? PlaceSet.Unknown : PlaceSet.Of(EnumerateCandidatePlaceKeys());
+	}
 }
 
 /// <summary>
@@ -131,4 +151,23 @@ public sealed record ResolvedAssignmentOperation(
 	ReplacementKind ReplacementKind,
 	SourceOwnershipAction SourceOwnershipAction,
 	MovePath? SourceMovePath,
-	MovePathRelation MovePathRelation);
+	MovePathRelation MovePathRelation)
+{
+	internal PlaceKey? DestinationPlace => DestinationMovePath?.Canonical;
+
+	internal PlaceKey? SourcePlace => SourceMovePath?.Canonical;
+
+	internal OwnerId? DestinationOwnerId => DestinationPlace?.OwnerId;
+
+	internal ResourceId? DestinationResourceId => DestinationPlace?.ResourceId;
+
+	internal PlaceSet CandidateDestinationPlaces()
+	{
+		if (DestinationOwnershipRegion is { } region)
+		{
+			return region.CandidatePlaceSet();
+		}
+
+		return DestinationPlace is { } place ? PlaceSet.Of(place) : PlaceSet.Empty;
+	}
+}

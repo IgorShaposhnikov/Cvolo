@@ -1247,13 +1247,14 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 	private StructPlace? StructPath(MirDirectPlace resolved)
 	{
+		var key = resolved.Key;
 		if (!HasFieldState(resolved.RootType)
-			|| resolved.Projections.Any(projection => projection.Kind != MirProjectionKind.Field))
+			|| key.Projections.Any(projection => projection.Kind != PlaceProjectionKind.Field))
 			return null;
 
 		var plan = _fieldPlans[resolved.RootType];
 		var slot = -1;
-		foreach (var projection in resolved.Projections)
+		foreach (var projection in key.Projections)
 		{
 			var child = -1;
 			for (var candidate = slot + 1; candidate < plan.Length; candidate++)
@@ -1446,26 +1447,44 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	/// <summary>
 	/// Only direct array storage and its immediate logical slots belong to
 	/// this finite proof. Indirect aliases require the later effect analysis.
+	/// The canonical place key supplies slot identity, while a runtime-selected
+	/// index remains explicit uncertainty rather than a fixed ordinal.
 	/// </summary>
 	private (HirLocalId Local, bool Whole, int? Index)? DirectArray(MirPlaceId place)
 	{
-		var resolved = MirDirectPlace.Resolve(body, place);
-		if (resolved is null || !IsArray(resolved.RootType))
+		if (DirectArrayPlace(place) is not { } key || !key.TryGetLocalId(out var local))
 			return null;
 
-		if (resolved.Projections.IsEmpty)
-			return (resolved.Local, true, null);
+		if (key.Projections.IsEmpty)
+			return (local, true, null);
 
-		if (resolved.Projections.Length != 1)
+		if (key.Projections.Length != 1)
 			return null;
 
-		var projection = resolved.Projections[0];
+		var projection = key.Projections[0];
 		return projection.Kind switch
 		{
-			MirProjectionKind.FixedIndex => (resolved.Local, false, projection.Ordinal),
-			MirProjectionKind.DynamicIndex => (resolved.Local, false, null),
+			PlaceProjectionKind.FixedIndex => (local, false, projection.FixedIndexValue),
+			PlaceProjectionKind.DynamicIndex => (local, false, null),
 			_ => null
 		};
+	}
+
+	private PlaceKey? DirectArrayPlace(MirPlaceId place)
+	{
+		if (MirDirectPlace.ResolvePlace(body, place) is not { } key
+			|| !key.StorageId.IsInlineLocal
+			|| !IsArray(key.Root.Type))
+			return null;
+
+		if (key.Projections.IsEmpty)
+			return key;
+
+		if (key.Projections.Length != 1)
+			return null;
+
+		return key.Projections[0].Kind is PlaceProjectionKind.FixedIndex or PlaceProjectionKind.DynamicIndex
+			? key : null;
 	}
 
 	private MirInstruction Instruction(MirPlaceId place)

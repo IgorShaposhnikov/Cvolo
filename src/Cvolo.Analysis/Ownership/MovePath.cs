@@ -1,3 +1,6 @@
+using System.Globalization;
+using Cvolo.Analysis.Symbols.Base;
+
 namespace Cvolo.Analysis.Ownership;
 
 /// <summary>
@@ -52,7 +55,9 @@ public enum MovePathRelation
 /// <summary>
 /// A canonical ownership identity for an owned storage location: a root variable plus an
 /// ordered sequence of statically-stable field and fixed-index projections. This is the
-/// unit the flow-sensitive ownership state and overlap analysis are keyed on.
+/// unit the flow-sensitive ownership state and overlap analysis are keyed on. The path
+/// retains its source spelling only for diagnostics and legacy compatibility; its logical
+/// relation is derived from the canonical <see cref="PlaceKey"/>.
 /// </summary>
 public sealed class MovePath : IEquatable<MovePath>
 {
@@ -62,11 +67,19 @@ public sealed class MovePath : IEquatable<MovePath>
 	{
 		Root = root;
 		_steps = steps;
+		Canonical = BuildCompatibilityPlace(root, steps);
 	}
 
 	public MovePath(string root)
 		: this(root, [])
 	{
+	}
+
+	private MovePath(string root, ProjectionStep[] steps, PlaceKey canonical)
+	{
+		Root = root;
+		_steps = steps;
+		Canonical = canonical;
 	}
 
 	/// <summary>The root variable or receiver name this path starts from.</summary>
@@ -76,6 +89,34 @@ public sealed class MovePath : IEquatable<MovePath>
 	public IReadOnlyList<ProjectionStep> Steps => _steps;
 
 	public int Depth => _steps.Length;
+
+	internal PlaceKey Canonical { get; }
+
+	/// <summary>
+	/// Builds the derived move-path view from an already canonical logical
+	/// place. This preserves member/index identities without recovering
+	/// source syntax.
+	/// </summary>
+	internal static MovePath FromPlace(PlaceKey place, string? diagnosticRoot = null)
+	{
+		var root = diagnosticRoot ?? FormattableString.Invariant($"{place.Root.Kind}#{place.StorageId.Ordinal}");
+		var steps = new List<ProjectionStep>();
+		foreach (var projection in place.Projections)
+		{
+			switch (projection.Kind)
+			{
+				case PlaceProjectionKind.Field:
+					steps.Add(ProjectionStep.Field(projection.Ordinal.ToString(CultureInfo.InvariantCulture)));
+					break;
+
+				case PlaceProjectionKind.FixedIndex when projection.FixedIndexValue is { } index:
+					steps.Add(ProjectionStep.FixedIndex(index));
+					break;
+			}
+		}
+
+		return new MovePath(root, steps.ToArray(), place);
+	}
 
 	/// <summary>Returns a new path extended by one projection step.</summary>
 	public MovePath Append(ProjectionStep step)
@@ -89,14 +130,10 @@ public sealed class MovePath : IEquatable<MovePath>
 	/// <summary>True when this path is equal to or a strict prefix of <paramref name="other"/>.</summary>
 	public bool IsPrefixOf(MovePath other)
 	{
-		if (!string.Equals(Root, other.Root, StringComparison.Ordinal) || Depth > other.Depth)
+		if (other is null)
 			return false;
 
-		for (var i = 0; i < _steps.Length; i++)
-			if (!_steps[i].Equals(other._steps[i]))
-				return false;
-
-		return true;
+		return Canonical.Equals(other.Canonical) || OverlapAnalysis.Contains(Canonical, other.Canonical);
 	}
 
 	/// <summary>True when this path is a strict prefix of <paramref name="other"/>.</summary>
@@ -108,25 +145,15 @@ public sealed class MovePath : IEquatable<MovePath>
 			return false;
 		if (ReferenceEquals(this, other))
 			return true;
-		if (!string.Equals(Root, other.Root, StringComparison.Ordinal) || Depth != other.Depth)
-			return false;
 
-		for (var i = 0; i < _steps.Length; i++)
-			if (!_steps[i].Equals(other._steps[i]))
-				return false;
-
-		return true;
+		return Canonical.Equals(other.Canonical);
 	}
 
 	public override bool Equals(object? obj) => obj is MovePath path && Equals(path);
 
 	public override int GetHashCode()
 	{
-		var hash = new HashCode();
-		hash.Add(Root, StringComparer.Ordinal);
-		foreach (var step in _steps)
-			hash.Add(step);
-		return hash.ToHashCode();
+		return Canonical.GetHashCode();
 	}
 
 	public override string ToString()
@@ -159,23 +186,58 @@ public sealed class MovePath : IEquatable<MovePath>
 	}
 
 	/// <summary>
-	/// Classifies the static relationship between two tracked move paths. Distinct roots are
-	/// disjoint; paths sharing a root are identical, ancestor/descendant, or disjoint siblings
-	/// depending on where their projection sequences first diverge.
+	/// Classifies the static relationship between two tracked move paths through
+	/// the canonical overlap service. The legacy name projection is converted
+	/// into stable ordinals only inside the compatibility adapter; it never
+	/// performs independent string or offset equality as semantic authority.
 	/// </summary>
 	public static MovePathRelation Classify(MovePath destination, MovePath source)
 	{
-		if (!string.Equals(destination.Root, source.Root, StringComparison.Ordinal))
-			return MovePathRelation.Disjoint;
-
-		var shared = Math.Min(destination.Depth, source.Depth);
-		for (var i = 0; i < shared; i++)
-			if (!destination._steps[i].Equals(source._steps[i]))
-				return MovePathRelation.Disjoint;
-
-		if (destination.Depth == source.Depth)
+		var relation = OverlapAnalysis.Relate(destination.Canonical, source.Canonical);
+		if (relation.SameLogicalPlace)
 			return MovePathRelation.Identical;
 
-		return MovePathRelation.AncestorDescendantOverlap;
+		if (relation.ContainsLogicalPlace)
+			return MovePathRelation.AncestorDescendantOverlap;
+
+		if (relation.ProvenDisjoint)
+			return MovePathRelation.Disjoint;
+
+		return MovePathRelation.UnknownAliasOverlap;
+	}
+
+	private static PlaceKey BuildCompatibilityPlace(string root, ProjectionStep[] steps)
+	{
+		var key = PlaceKey.LegacyCompatibility(root, TypeSymbol.Int.Identity);
+		foreach (var step in steps)
+		{
+			key = step.Kind == ProjectionStepKind.Field
+				? key.Append(PlaceProjection.Field(new PlaceMemberId(null, StableFieldOrdinal(step.Name)), TypeSymbol.Int.Identity))
+				: key.Append(PlaceProjection.FixedIndex(step.Index, TypeSymbol.Int.Identity));
+		}
+
+		return key;
+	}
+
+	/// <summary>
+	/// Compatibility ordinal for legacy field-name paths. Production
+	/// canonical places consume the stable declaration ordinal directly.
+	/// </summary>
+	private static int StableFieldOrdinal(string? name)
+	{
+		if (string.IsNullOrEmpty(name))
+			return -1;
+
+		unchecked
+		{
+			uint hash = 2166136261;
+			foreach (var character in name)
+			{
+				hash ^= character;
+				hash *= 16777619;
+			}
+
+			return (int)(hash & 0x7fffffff);
+		}
 	}
 }
