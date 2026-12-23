@@ -23,7 +23,32 @@ namespace Cvolo.Analysis;
 /// current consumer. The ledger is revision-local even when the underlying
 /// closed flow computation was reused from an earlier revision.
 /// </summary>
-internal sealed record BodyFlowAnalysisResult(IReadOnlyList<QueryDiagnostic> Diagnostics, IReadOnlyList<QueryDependency> Reads);
+internal sealed record BodyFlowAnalysisResult(IReadOnlyList<QueryDiagnostic> Diagnostics, IReadOnlyList<QueryDependency> Reads)
+{
+	/// <summary>
+	/// Exact HIR body instance that owned the analysis when this result was produced.
+	/// </summary>
+	internal HirBodyInstanceId? BodyInstance { get; init; }
+
+	/// <summary>
+	/// Semantic policy revision that governed the analysis result.
+	/// </summary>
+	internal string? PolicyRevision { get; init; }
+
+	/// <summary>
+	/// Exact MIR graph revision when verified graph facts participated, or null
+	/// for a revision-local source analysis.
+	/// </summary>
+	internal MirGraphRevision? GraphRevision { get; init; }
+
+	/// <summary>
+	/// Whether this result was computed against one exact HIR body instance.
+	/// </summary>
+	internal bool MatchesBodyInstance(HirBodyInstanceId? current)
+	{
+		return BodyInstance is not null && Equals(BodyInstance, current);
+	}
+}
 
 /// <summary>
 /// Distinguishes ordinary validation from completed finite-plan publication
@@ -2581,13 +2606,50 @@ public sealed partial class BindingContext
 		return GetBodyBindingObservation(declaration)?.Reads ?? Array.Empty<QueryDependency>();
 	}
 
+	internal HirBodyInstanceId? GetCurrentHirBodyInstance(SyntaxNode declaration)
+	{
+		return GetHirBody(declaration)?.BodyInstanceId;
+	}
+
+	/// <summary>
+	/// Stores completed flow diagnostics under the declaration only when the result
+	/// is bound to the currently published HIR body instance.
+	/// </summary>
 	internal void RecordBodyFlowAnalysis(FunctionDeclarationSyntax declaration, BodyFlowAnalysisResult result)
 	{
+		var current = GetCurrentHirBodyInstance(declaration);
+		if (result.BodyInstance is null)
+		{
+			result = result with { BodyInstance = current };
+		}
+
+		if (current is not null && !result.MatchesBodyInstance(current))
+		{
+			_bodyFlowResults.Remove(declaration);
+			return;
+		}
+
 		_bodyFlowResults[declaration] = result;
 	}
 
+	/// <summary>
+	/// Returns cached flow analysis only when it still belongs to the exact
+	/// currently published HIR body instance. Syntax identity alone is never
+	/// sufficient across body instances.
+	/// </summary>
 	internal BodyFlowAnalysisResult? GetBodyFlowAnalysis(FunctionDeclarationSyntax declaration)
 	{
-		return _bodyFlowResults.GetValueOrDefault(declaration);
+		if (!_bodyFlowResults.TryGetValue(declaration, out var result))
+		{
+			return null;
+		}
+
+		var current = GetCurrentHirBodyInstance(declaration);
+		if (result.BodyInstance is null || !result.MatchesBodyInstance(current))
+		{
+			return null;
+		}
+
+		return result;
 	}
 }

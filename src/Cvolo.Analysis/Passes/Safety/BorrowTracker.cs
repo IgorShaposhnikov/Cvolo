@@ -1,10 +1,9 @@
 using System.Collections.Immutable;
-using Cvolo.Analysis.Ownership;
-using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Dataflow;
 using Cvolo.Analysis.HIR;
-using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Borrowing;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -24,6 +23,21 @@ namespace Cvolo.Analysis.Passes.Safety;
 /// </summary>
 internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSyntax, string?> getBaseIdentifierName, Func<SafetyTier> getCurrentTier)
 {
+	/// <summary>
+	/// Declares the finite active-borrow exclusivity fact domain.
+	/// </summary>
+	internal static readonly FlowDomainContract Contract = new(
+		"borrow.exclusivity",
+		"Active borrow loans and parent locks",
+		"May-set of active loans with must-proven exclusive paths",
+		"No active borrows",
+		"Opaque active borrow in every capacity",
+		"Union of possible active loans with conservative exclusivity intersection",
+		"Declaration, use, release and scope-end transfer",
+		"Release matching loans and invalidate unknown alias paths",
+		"Borrow safety diagnostics and liveness queries",
+		"borrow.exclusivity.v1");
+
 	private readonly List<BorrowSymbol> _activeBorrows = [];
 	private readonly Dictionary<string, DirectLoan> _indexedLoans = [];
 	private readonly Stack<BlockStatementSyntax> _loanBlocks = [];

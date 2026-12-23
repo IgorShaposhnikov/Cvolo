@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Dataflow;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
@@ -15,6 +16,21 @@ internal sealed class BorrowLivenessAnalyzer(
 	Action<string> removeBorrower,
 	Func<string, bool>? isProtectedBorrow = null)
 {
+	/// <summary>
+	/// Declares the finite backward borrow-use demand domain.
+	/// </summary>
+	internal static readonly FlowDomainContract Contract = new(
+		"borrow.liveness",
+		"Active reference names and protected scopes",
+		"May-use set ordered by inclusion with unreadable effects as top",
+		"No future uses",
+		"Every active reference may still be used",
+		"Union of uses across reachable continuations",
+		"Use scan and scope-end kill transfer",
+		"Release only names with proven absence of future or protected uses",
+		"BorrowTracker release decisions",
+		"borrow.liveness.v1");
+
 	private readonly IReadOnlyDictionary<string, (string BorrowedName, bool IsMutable, int LastUseEnd, TextSpan DeclSpan)> _activeRefs = activeRefs;
 	private readonly Action<string> _removeBorrower = removeBorrower;
 	private readonly Func<string, bool> _isProtectedBorrow = isProtectedBorrow ?? (_ => false);

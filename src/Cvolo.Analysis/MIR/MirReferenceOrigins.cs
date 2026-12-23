@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.Dataflow;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;
@@ -12,6 +13,21 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool IsComplete = true, bool MayBeExpired = false)
 {
+	/// <summary>
+	/// Declares the finite may-origin domain and its conservative top.
+	/// </summary>
+	internal static readonly FlowDomainContract Contract = new(
+		"mir.reference-origins",
+		"MirOriginFact and MirReferenceOrigins snapshots",
+		"May-origin sets with completeness, expiration, direct-loan and component proof ordered by information",
+		"Empty complete independent origin",
+		"Unknown incomplete origin",
+		"Join of roots, required roots, completeness, expiration and loan alternatives",
+		"Storage end, snapshot capture and place read/write transfer",
+		"Invalidate completeness and direct-loan proof on opaque effects",
+		"MirArrayStateFlow and MirOwnershipFlowFacts consumers",
+		"mir.reference-origins.v1");
+
 	internal static MirOriginFact Unknown => new(ImmutableHashSet<HirLocalId>.Empty, false);
 	internal static MirOriginFact Independent => new(ImmutableHashSet<HirLocalId>.Empty);
 	internal static MirOriginFact External => Unknown with { HasCompleteBackingOrigins = true };
@@ -292,7 +308,8 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 
 		if (Components is not null)
 			return Composite(Components.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.EndStorage(ended, stackEnded)),
-				IsComplete, Unprojected?.EndStorage(ended, stackEnded), HasCompleteBackingOrigins) with { RequiredRoots = RequiredRoots.Except(ended) };
+				IsComplete, Unprojected?.EndStorage(ended, stackEnded), HasCompleteBackingOrigins) with
+			{ RequiredRoots = RequiredRoots.Except(ended) };
 
 		// An actual backing release expires a reference just as ending
 		// stack storage does. A lexical slot ending without a proved
@@ -464,11 +481,11 @@ internal sealed record MirReferenceOrigins(
 		switch (instruction)
 		{
 			case MirStorageBegin begin:
-			{
-				var ended = ImmutableHashSet.Create(begin.Local);
-				var stackEnded = body.Locals[begin.Local.Ordinal].IsHeapAllocated ? ImmutableHashSet<HirLocalId>.Empty : ended;
-				return EndStorage(ended, stackEnded);
-			}
+				{
+					var ended = ImmutableHashSet.Create(begin.Local);
+					var stackEnded = body.Locals[begin.Local.Ordinal].IsHeapAllocated ? ImmutableHashSet<HirLocalId>.Empty : ended;
+					return EndStorage(ended, stackEnded);
+				}
 
 			case MirHeapPublish publish when Instruction(body, publish.Allocation) is MirHeapReserve { Kind: HirHeapKind.Array } reservation:
 				// The descriptor is formed only on publication. Its data
@@ -476,20 +493,20 @@ internal sealed record MirReferenceOrigins(
 				return this with { Locals = Set(Locals, reservation.Local, new MirOriginFact(ImmutableHashSet.Create(reservation.Local))) };
 
 			case MirDeferRegister register:
-			{
-				var captures = PendingCaptures;
-				foreach (var snapshot in register.Snapshots)
 				{
-					if (!CarriesOrigin(body, Value(body, snapshot.Value).Type))
-						continue;
+					var captures = PendingCaptures;
+					foreach (var snapshot in register.Snapshots)
+					{
+						if (!CarriesOrigin(body, Value(body, snapshot.Value).Type))
+							continue;
 
-					var key = (register.Action, snapshot.Local);
-					var fact = Get(Values, snapshot.Value);
-					captures = captures.SetItem(key, captures.TryGetValue(key, out var previous) ? previous.Join(fact) : fact);
+						var key = (register.Action, snapshot.Local);
+						var fact = Get(Values, snapshot.Value);
+						captures = captures.SetItem(key, captures.TryGetValue(key, out var previous) ? previous.Join(fact) : fact);
+					}
+
+					return this with { PendingCaptures = captures };
 				}
-
-				return this with { PendingCaptures = captures };
-			}
 
 			case MirTakeDeferOwner take when CarriesOrigin(body, take.Type):
 				return this with { Values = Set(Values, id, Get(PendingCaptures, (take.Action, take.Source))) };
@@ -511,11 +528,11 @@ internal sealed record MirReferenceOrigins(
 				return exposed with { Values = exposed.Values.Remove(id) };
 
 			case MirStageMove move when CarriesOrigin(body, move.Type):
-			{
-				var fact = ReadPlace(body, move.Source);
-				var moved = WritePlace(body, move.Source, MirOriginFact.Unknown);
-				return moved with { Values = Set(moved.Values, id, fact) };
-			}
+				{
+					var fact = ReadPlace(body, move.Source);
+					var moved = WritePlace(body, move.Source, MirOriginFact.Unknown);
+					return moved with { Values = Set(moved.Values, id, fact) };
+				}
 
 			case MirRebindReference rebind when Instruction(body, rebind.Slot) is MirLocalAddress slot:
 				return this with { Locals = Set(Locals, slot.Local, Get(Values, rebind.Value)) };
@@ -531,43 +548,43 @@ internal sealed record MirReferenceOrigins(
 				return this;
 
 			case MirValueInstruction value when CarriesOrigin(body, value.Type):
-			{
-				var fact = instruction switch
 				{
-					MirBorrow borrow => BorrowOrigin(borrow),
-					MirSliceView view => Origin(body, view.Array),
-					MirQualifyReference qualify => Get(Values, qualify.Operand),
-					MirRead read => ReadPlace(body, read.Place),
-					MirStructValue structure => Components(structure.Fields.Select(field => (field.FieldOrdinal, field.Value))),
-					MirArrayValue array => Components(array.Elements.Select((element, index) => (index, element))),
-					MirTaggedValue tagged when body.StorageShapes.GetValueOrDefault(tagged.Type) is HirOptionShape { IsNpo: true } option
-						=> NullableOption(option, tagged.Payload),
-					MirFormDefault formation when body.StorageShapes.GetValueOrDefault(formation.Type) is HirOptionShape { IsNpo: true } option
-						=> NullableOption(option, null),
-					MirTaggedValue tagged => Variant(tagged.Type, tagged.VariantOrdinal, tagged.Payload),
-					MirResultValue result => Variant(result.Type, result.VariantOrdinal, result.Payload),
-					MirFormDefault formation when body.StorageShapes.GetValueOrDefault(formation.Type) is HirOptionShape option
-						=> Variant(formation.Type, option.NoneOrdinal, null),
-					MirOptionPayload payload => Get(Values, payload.Option).Select(((HirOptionShape)body.StorageShapes[Value(body, payload.Option).Type]).SomeOrdinal),
-					MirResultPayload payload => Get(Values, payload.Result).Select(payload.VariantOrdinal),
-					MirPatternPayload payload => PatternOrigin(body, payload),
-					MirValueField field => Get(Values, field.Receiver).Select(field.FieldOrdinal),
-					MirBoundMethodDelegate method => Get(Values, method.Receiver),
-					MirLambda lambda => Captures(lambda.Captures),
-					MirFunctionDelegate => MirOriginFact.Independent,
-					MirInvoke => returnedOrigin ?? MirOriginFact.Unknown,
-					_ => MirOriginFact.Unknown
-				};
+					var fact = instruction switch
+					{
+						MirBorrow borrow => BorrowOrigin(borrow),
+						MirSliceView view => Origin(body, view.Array),
+						MirQualifyReference qualify => Get(Values, qualify.Operand),
+						MirRead read => ReadPlace(body, read.Place),
+						MirStructValue structure => Components(structure.Fields.Select(field => (field.FieldOrdinal, field.Value))),
+						MirArrayValue array => Components(array.Elements.Select((element, index) => (index, element))),
+						MirTaggedValue tagged when body.StorageShapes.GetValueOrDefault(tagged.Type) is HirOptionShape { IsNpo: true } option
+							=> NullableOption(option, tagged.Payload),
+						MirFormDefault formation when body.StorageShapes.GetValueOrDefault(formation.Type) is HirOptionShape { IsNpo: true } option
+							=> NullableOption(option, null),
+						MirTaggedValue tagged => Variant(tagged.Type, tagged.VariantOrdinal, tagged.Payload),
+						MirResultValue result => Variant(result.Type, result.VariantOrdinal, result.Payload),
+						MirFormDefault formation when body.StorageShapes.GetValueOrDefault(formation.Type) is HirOptionShape option
+							=> Variant(formation.Type, option.NoneOrdinal, null),
+						MirOptionPayload payload => Get(Values, payload.Option).Select(((HirOptionShape)body.StorageShapes[Value(body, payload.Option).Type]).SomeOrdinal),
+						MirResultPayload payload => Get(Values, payload.Result).Select(payload.VariantOrdinal),
+						MirPatternPayload payload => PatternOrigin(body, payload),
+						MirValueField field => Get(Values, field.Receiver).Select(field.FieldOrdinal),
+						MirBoundMethodDelegate method => Get(Values, method.Receiver),
+						MirLambda lambda => Captures(lambda.Captures),
+						MirFunctionDelegate => MirOriginFact.Independent,
+						MirInvoke => returnedOrigin ?? MirOriginFact.Unknown,
+						_ => MirOriginFact.Unknown
+					};
 
-				var state = this with { Values = Set(Values, id, fact) };
-				return instruction switch
-				{
-					MirBorrow borrow when exposeBorrow => state.Expose(body, borrow.Place),
-					MirSliceView view => state.Expose(body, view.Array),
-					MirInvoke when returnedOrigin is not null && exposeBorrow => state with { ExposedStorage = state.ExposedStorage.Union(fact.Roots) },
-					_ => state
-				};
-			}
+					var state = this with { Values = Set(Values, id, fact) };
+					return instruction switch
+					{
+						MirBorrow borrow when exposeBorrow => state.Expose(body, borrow.Place),
+						MirSliceView view => state.Expose(body, view.Array),
+						MirInvoke when returnedOrigin is not null && exposeBorrow => state with { ExposedStorage = state.ExposedStorage.Union(fact.Roots) },
+						_ => state
+					};
+				}
 
 			case MirValueInstruction:
 				return this with { Values = Values.Remove(id) };

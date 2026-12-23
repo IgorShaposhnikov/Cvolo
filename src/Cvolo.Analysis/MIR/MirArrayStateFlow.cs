@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.Dataflow;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
@@ -15,6 +16,21 @@ namespace Cvolo.Analysis.MIR;
 internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes, bool elaborated = false, MirCallEffects? effects = null,
 	ImmutableHashSet<MirValueId>? confinedCallLoans = null)
 {
+	/// <summary>
+	/// Declares the finite product domain used by cleanup activation.
+	/// </summary>
+	internal static readonly FlowDomainContract Contract = new(
+		"mir.array-state-flow",
+		"MirArrayStateFlow.Snapshot",
+		"Must slot and active-variant facts ordered by information with Unknown as top",
+		"Empty snapshot",
+		"Unknown local and value facts",
+		"Snapshot.Join with weak indexed updates",
+		"Instruction, edge, and cleanup transfer with conservative invalidation",
+		"Unknown masks and forget-slots on unknown effects",
+		"MirCleanupActivationVerifier",
+		"mir.array-state-flow.v1");
+
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableArray<MirDropStep>> _recipes =
 		elaborated ? body.DropRecipes : MirDropRecipes.Create(body, effects);
 	private readonly Dictionary<TypeIdentity, ImmutableArray<OwnershipStructStatePlan.FieldSlot>> _fieldPlans = body.StorageShapes
@@ -330,94 +346,94 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 
 			case MirStageMove move when DirectStruct(move.Source) is { } field:
-			{
-				var mask = locals.GetValueOrDefault(field.Local, Mask.Unknown);
-				if (validate && (mask.RootMayBeMoved || field.Slot >= 0 && IsUnavailable(mask, field)))
-					return false;
-
-				if (field.Slot < 0)
 				{
-					values = values.SetItem(id, mask with { RootMoved = false, RootConditionallyMoved = false });
-					locals = locals.SetItem(field.Local, Mask.Moved);
-					break;
-				}
-
-				if (IsArray(move.Type))
-				{
-					// A nested array field carries a whole-field obligation.
-					// No partial slot transfer is inferred from that bit.
-					if (validate && mask.At(field.Slot) != Availability.Live)
+					var mask = locals.GetValueOrDefault(field.Local, Mask.Unknown);
+					if (validate && (mask.RootMayBeMoved || field.Slot >= 0 && IsUnavailable(mask, field)))
 						return false;
 
-					values = values.SetItem(id, Mask.Live);
-				}
-				else if (HasFieldState(move.Type))
-				{
-					var staged = Mask.Unknown;
-					for (var index = field.Slot + 1; index < field.End; index++)
+					if (field.Slot < 0)
 					{
-						staged = staged.Set(index - field.Slot - 1, mask.At(index));
+						values = values.SetItem(id, mask with { RootMoved = false, RootConditionallyMoved = false });
+						locals = locals.SetItem(field.Local, Mask.Moved);
+						break;
 					}
 
-					values = values.SetItem(id, staged);
-				}
-				else if (IsWholeOwner(move.Type))
-				{
-					values = values.SetItem(id, Mask.Live);
-				}
+					if (IsArray(move.Type))
+					{
+						// A nested array field carries a whole-field obligation.
+						// No partial slot transfer is inferred from that bit.
+						if (validate && mask.At(field.Slot) != Availability.Live)
+							return false;
 
-				for (var index = field.Slot; index < field.End; index++)
-				{
-					mask = mask.Set(index, Availability.Unavailable);
-				}
+						values = values.SetItem(id, Mask.Live);
+					}
+					else if (HasFieldState(move.Type))
+					{
+						var staged = Mask.Unknown;
+						for (var index = field.Slot + 1; index < field.End; index++)
+						{
+							staged = staged.Set(index - field.Slot - 1, mask.At(index));
+						}
 
-				locals = locals.SetItem(field.Local, mask);
-				break;
-			}
+						values = values.SetItem(id, staged);
+					}
+					else if (IsWholeOwner(move.Type))
+					{
+						values = values.SetItem(id, Mask.Live);
+					}
+
+					for (var index = field.Slot; index < field.End; index++)
+					{
+						mask = mask.Set(index, Availability.Unavailable);
+					}
+
+					locals = locals.SetItem(field.Local, mask);
+					break;
+				}
 
 			case MirStageMove move when Instruction(move.Source) is MirLocalAddress root && IsWholeOwner(root.Type):
-			{
-				var mask = locals.GetValueOrDefault(root.Local, Mask.Unknown);
-				if (validate && (mask.RootMayBeMoved || mask.At(0) == Availability.Unavailable
-					|| body.StorageShapes.GetValueOrDefault(root.Type) is HirStructShape { Destructor: not null } && mask.At(0) != Availability.Live))
-					return false;
+				{
+					var mask = locals.GetValueOrDefault(root.Local, Mask.Unknown);
+					if (validate && (mask.RootMayBeMoved || mask.At(0) == Availability.Unavailable
+						|| body.StorageShapes.GetValueOrDefault(root.Type) is HirStructShape { Destructor: not null } && mask.At(0) != Availability.Live))
+						return false;
 
-				locals = locals.SetItem(root.Local, Mask.Moved);
-				values = values.SetItem(id, Mask.Live with { ActivePayload = mask.ActivePayload });
-				break;
-			}
+					locals = locals.SetItem(root.Local, Mask.Moved);
+					values = values.SetItem(id, Mask.Live with { ActivePayload = mask.ActivePayload });
+					break;
+				}
 
 			case MirStageMove move:
-			{
-				if (DirectArray(move.Source) is not { } source)
+				{
+					if (DirectArray(move.Source) is not { } source)
+						break;
+
+					var mask = locals.GetValueOrDefault(source.Local, Mask.Unknown);
+					if (source.Whole)
+					{
+						if (validate && mask.RootMayBeMoved)
+							return false;
+
+						values = values.SetItem(id, mask with { RootMoved = false, RootConditionallyMoved = false });
+						locals = locals.SetItem(source.Local, Mask.Moved);
+					}
+					else
+					{
+						if (validate && (mask.RootMayBeMoved || !move.RuntimeSelected
+							&& source.Index is { } fixedSlot && (mask.At(fixedSlot) == Availability.Unavailable
+								|| (HasFieldState(move.Type) || IsArray(move.Type)) && mask.At(fixedSlot) != Availability.Live)))
+							return false;
+
+						var updated = source.Index is { } slot ? mask.Set(slot, Availability.Unavailable) : mask.WeakSet(Availability.Unavailable);
+						locals = locals.SetItem(source.Local, updated);
+						// Every stored element entered through a complete-value
+						// boundary. A successful extraction recovers full child state.
+						if (TracksState(move.Type))
+							values = values.SetItem(id, Mask.Live);
+					}
+
 					break;
-
-				var mask = locals.GetValueOrDefault(source.Local, Mask.Unknown);
-				if (source.Whole)
-				{
-					if (validate && mask.RootMayBeMoved)
-						return false;
-
-					values = values.SetItem(id, mask with { RootMoved = false, RootConditionallyMoved = false });
-					locals = locals.SetItem(source.Local, Mask.Moved);
 				}
-				else
-				{
-					if (validate && (mask.RootMayBeMoved || !move.RuntimeSelected
-						&& source.Index is { } fixedSlot && (mask.At(fixedSlot) == Availability.Unavailable
-							|| (HasFieldState(move.Type) || IsArray(move.Type)) && mask.At(fixedSlot) != Availability.Live)))
-						return false;
-
-					var updated = source.Index is { } slot ? mask.Set(slot, Availability.Unavailable) : mask.WeakSet(Availability.Unavailable);
-					locals = locals.SetItem(source.Local, updated);
-					// Every stored element entered through a complete-value
-					// boundary. A successful extraction recovers full child state.
-					if (TracksState(move.Type))
-						values = values.SetItem(id, Mask.Live);
-				}
-
-				break;
-			}
 
 			case MirDeferRegister registration:
 				foreach (var capture in registration.Snapshots)
@@ -435,14 +451,14 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 
 			case MirInitialize initialize when IsWholeOwner(body.Locals[initialize.Local.Ordinal].Type):
-			{
-				var previous = locals.GetValueOrDefault(initialize.Local, Mask.Unknown);
-				if (validate && previous.At(0) == Availability.Live)
-					return false;
+				{
+					var previous = locals.GetValueOrDefault(initialize.Local, Mask.Unknown);
+					if (validate && previous.At(0) == Availability.Live)
+						return false;
 
-				locals = locals.SetItem(initialize.Local, Mask.Live with { ActivePayload = values.GetValueOrDefault(initialize.Value, Mask.Unknown).ActivePayload });
-				break;
-			}
+					locals = locals.SetItem(initialize.Local, Mask.Live with { ActivePayload = values.GetValueOrDefault(initialize.Value, Mask.Unknown).ActivePayload });
+					break;
+				}
 
 			case MirInitialize initialize when TracksState(body.Locals[initialize.Local.Ordinal].Type):
 				locals = locals.SetItem(initialize.Local, values.GetValueOrDefault(initialize.Value, Mask.Unknown));
@@ -475,26 +491,26 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 
 			case MirInstallReplacement install when Instruction(install.Destination) is MirDereferenceAddress:
-			{
-				var target = ExactBorrowedOwner(install.Destination, origins);
-				if (target is null)
 				{
-					if (validate)
+					var target = ExactBorrowedOwner(install.Destination, origins);
+					if (target is null)
+					{
+						if (validate)
+							return false;
+
+						break;
+					}
+
+					var previous = locals.GetValueOrDefault(target.Local, Mask.Unknown);
+					if (validate && previous.RootMayBeMoved)
 						return false;
 
+					var updated = StructPath(target) is { } field
+						? InstallFieldState(previous, field, Mask.Live)
+						: Mask.Live;
+					locals = locals.SetItem(target.Local, updated);
 					break;
 				}
-
-				var previous = locals.GetValueOrDefault(target.Local, Mask.Unknown);
-				if (validate && previous.RootMayBeMoved)
-					return false;
-
-				var updated = StructPath(target) is { } field
-					? InstallFieldState(previous, field, Mask.Live)
-					: Mask.Live;
-				locals = locals.SetItem(target.Local, updated);
-				break;
-			}
 
 			// The constructor remains an opaque effect barrier. Only the
 			// normally completed transaction republishes its exact leaf;
@@ -502,24 +518,24 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			case MirPublishReplacement publish when Instruction(publish.Destination) is MirDereferenceAddress
 				&& ordinal > 0 && block.Instructions[ordinal - 1] is MirConstructInto construct
 				&& construct.Destination == publish.Destination:
-			{
-				var target = ExactBorrowedOwner(publish.Destination, origins);
-				if (target is null)
 				{
-					if (validate)
+					var target = ExactBorrowedOwner(publish.Destination, origins);
+					if (target is null)
+					{
+						if (validate)
+							return false;
+
+						break;
+					}
+
+					var previous = locals.GetValueOrDefault(target.Local, Mask.Unknown);
+					if (validate && previous.RootMayBeMoved)
 						return false;
 
+					locals = locals.SetItem(target.Local, StructPath(target) is { } field
+						? InstallFieldState(previous, field, Mask.Live) : Mask.Live);
 					break;
 				}
-
-				var previous = locals.GetValueOrDefault(target.Local, Mask.Unknown);
-				if (validate && previous.RootMayBeMoved)
-					return false;
-
-				locals = locals.SetItem(target.Local, StructPath(target) is { } field
-					? InstallFieldState(previous, field, Mask.Live) : Mask.Live);
-				break;
-			}
 
 			case MirBeginReplacement begin when Instruction(begin.Destination) is MirLocalAddress root
 				&& body.StorageShapes.GetValueOrDefault(root.Type) is HirStructShape { Destructor: not null }:
@@ -557,71 +573,71 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 
 			case MirBeginReplacement begin when DirectStruct(begin.Destination) is { } field:
-			{
-				var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
-				if (validate && begin.Cleanup == DestinationCleanupPlan.None && MayHaveLiveField(previous, field))
-					return false;
-
-				break;
-			}
-
-			case MirBeginConstructorReplacement begin when DirectStruct(begin.Destination) is { } field:
-			{
-				var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
-				if (validate && begin.Cleanup == DestinationCleanupPlan.None && MayHaveLiveField(previous, field))
-					return false;
-
-				break;
-			}
-
-			case MirInstallReplacement install when DirectStruct(install.Destination) is { } field:
-			{
-				var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
-				if (validate && field.Slot >= 0 && previous.RootMayBeMoved)
-					return false;
-
-				var staged = values.GetValueOrDefault(install.Staged, Mask.Unknown);
-				locals = locals.SetItem(field.Local, InstallFieldState(previous, field, staged));
-				break;
-			}
-
-			case MirConstructInto construct when DirectStruct(construct.Destination) is { } field:
-			{
-				var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
-				if (validate && field.Slot >= 0 && previous.RootMayBeMoved)
-					return false;
-
-				locals = locals.SetItem(field.Local, InstallFieldState(previous, field, Mask.Unknown));
-				break;
-			}
-
-			case MirConstructInto construct when DirectArray(construct.Destination) is { Whole: false } destination:
-			{
-				var mask = locals.GetValueOrDefault(destination.Local, Mask.Unknown);
-				if (validate && mask.RootMayBeMoved)
-					return false;
-
-				locals = locals.SetItem(destination.Local, destination.Index is { } slot
-					? mask.Set(slot, Availability.Live) : mask.WeakSet(Availability.Live));
-				break;
-			}
-
-			case MirInstallReplacement install when DirectArray(install.Destination) is { } destination:
-			{
-				if (destination.Whole)
 				{
-					locals = locals.SetItem(destination.Local, values.GetValueOrDefault(install.Staged, Mask.Unknown) with { RootMoved = false, RootConditionallyMoved = false });
+					var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
+					if (validate && begin.Cleanup == DestinationCleanupPlan.None && MayHaveLiveField(previous, field))
+						return false;
+
 					break;
 				}
 
-				var mask = locals.GetValueOrDefault(destination.Local, Mask.Unknown);
-				if (validate && mask.RootMayBeMoved)
-					return false;
+			case MirBeginConstructorReplacement begin when DirectStruct(begin.Destination) is { } field:
+				{
+					var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
+					if (validate && begin.Cleanup == DestinationCleanupPlan.None && MayHaveLiveField(previous, field))
+						return false;
 
-				var updated = destination.Index is { } slot ? mask.Set(slot, Availability.Live) : mask.WeakSet(Availability.Live);
-				locals = locals.SetItem(destination.Local, updated);
-				break;
-			}
+					break;
+				}
+
+			case MirInstallReplacement install when DirectStruct(install.Destination) is { } field:
+				{
+					var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
+					if (validate && field.Slot >= 0 && previous.RootMayBeMoved)
+						return false;
+
+					var staged = values.GetValueOrDefault(install.Staged, Mask.Unknown);
+					locals = locals.SetItem(field.Local, InstallFieldState(previous, field, staged));
+					break;
+				}
+
+			case MirConstructInto construct when DirectStruct(construct.Destination) is { } field:
+				{
+					var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
+					if (validate && field.Slot >= 0 && previous.RootMayBeMoved)
+						return false;
+
+					locals = locals.SetItem(field.Local, InstallFieldState(previous, field, Mask.Unknown));
+					break;
+				}
+
+			case MirConstructInto construct when DirectArray(construct.Destination) is { Whole: false } destination:
+				{
+					var mask = locals.GetValueOrDefault(destination.Local, Mask.Unknown);
+					if (validate && mask.RootMayBeMoved)
+						return false;
+
+					locals = locals.SetItem(destination.Local, destination.Index is { } slot
+						? mask.Set(slot, Availability.Live) : mask.WeakSet(Availability.Live));
+					break;
+				}
+
+			case MirInstallReplacement install when DirectArray(install.Destination) is { } destination:
+				{
+					if (destination.Whole)
+					{
+						locals = locals.SetItem(destination.Local, values.GetValueOrDefault(install.Staged, Mask.Unknown) with { RootMoved = false, RootConditionallyMoved = false });
+						break;
+					}
+
+					var mask = locals.GetValueOrDefault(destination.Local, Mask.Unknown);
+					if (validate && mask.RootMayBeMoved)
+						return false;
+
+					var updated = destination.Index is { } slot ? mask.Set(slot, Availability.Live) : mask.WeakSet(Availability.Live);
+					locals = locals.SetItem(destination.Local, updated);
+					break;
+				}
 
 			case MirBorrow { IsMutable: true } borrow when Instruction(borrow.Place) is MirLocalAddress root && IsWholeOwner(root.Type):
 				Expose(root.Local, forget: false);
@@ -661,20 +677,20 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 
 			case MirCleanupValue resumed when TracksState(resumed.Type):
-			{
-				if (!suspended.TryGetValue(resumed.Invocation, out var mask))
 				{
-					if (validate)
-						return false;
+					if (!suspended.TryGetValue(resumed.Invocation, out var mask))
+					{
+						if (validate)
+							return false;
 
-					mask = Mask.Unknown;
+						mask = Mask.Unknown;
+					}
+
+					values = values.SetItem(id, mask);
+					suspended = suspended.Remove(resumed.Invocation);
+
+					break;
 				}
-
-				values = values.SetItem(id, mask);
-				suspended = suspended.Remove(resumed.Invocation);
-
-				break;
-			}
 
 			case MirBlockParameter:
 				break;

@@ -12,15 +12,25 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal sealed class MirReferenceSlotLiveness
 {
+	internal const string PolicyRevision = "mir.reference-slot-liveness.v1";
+
 	private readonly ImmutableDictionary<MirFlowPosition, ImmutableHashSet<HirLocalId>> _outgoing;
 	private readonly Dictionary<MirBlockId, ImmutableArray<(HirLocalId? Read, HirLocalId? Kill)>> _operations;
+	private readonly AnalysisResult<MirFlowPosition, ImmutableHashSet<HirLocalId>> _facts;
 
 	private MirReferenceSlotLiveness(ImmutableDictionary<MirFlowPosition, ImmutableHashSet<HirLocalId>> outgoing,
-		Dictionary<MirBlockId, ImmutableArray<(HirLocalId? Read, HirLocalId? Kill)>> operations)
+		Dictionary<MirBlockId, ImmutableArray<(HirLocalId? Read, HirLocalId? Kill)>> operations,
+		AnalysisResult<MirFlowPosition, ImmutableHashSet<HirLocalId>> facts)
 	{
 		_outgoing = outgoing;
 		_operations = operations;
+		_facts = facts;
 	}
+
+	/// <summary>
+	/// Immutable revision-stamped result published after convergence.
+	/// </summary>
+	internal AnalysisResult<MirFlowPosition, ImmutableHashSet<HirLocalId>> Facts => _facts;
 
 	internal ImmutableHashSet<HirLocalId> Before(MirFlowPosition position, int ordinal)
 	{
@@ -42,52 +52,93 @@ internal sealed class MirReferenceSlotLiveness
 	/// value liveness. All positions, including nonreturning loops, are
 	/// seeded. Storage end kills the slot's previous activation on an edge.
 	/// </summary>
-	internal static MirReferenceSlotLiveness Analyze(MirBody body, IReadOnlyDictionary<MirFlowPosition, List<MirFlowTransition>> transitions)
+	internal static MirReferenceSlotLiveness Analyze(MirBody body, IReadOnlyDictionary<MirFlowPosition, List<MirFlowTransition>> transitions,
+		CancellationToken cancellationToken = default, FlowTerminationPolicy? limits = null)
 	{
+		return TryAnalyze(body, transitions, out var liveness, out var failure, cancellationToken, limits)
+			? liveness!
+			: throw new FlowAnalysisFailedException(failure!);
+	}
+
+	/// <summary>
+	/// Solves backward slot liveness and reports cancellation or budget
+	/// exhaustion explicitly without publishing partial facts.
+	/// </summary>
+	internal static bool TryAnalyze(MirBody body, IReadOnlyDictionary<MirFlowPosition, List<MirFlowTransition>> transitions,
+		out MirReferenceSlotLiveness? liveness, out FlowSolveFailure? failure,
+		CancellationToken cancellationToken = default, FlowTerminationPolicy? limits = null)
+	{
+		liveness = null;
+		failure = null;
 		var slots = body.Locals.Where(local => body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
 			.Select(local => local.Id).ToImmutableHashSet();
 		var operations = transitions.Keys.Select(position => position.Block).Distinct().ToDictionary(id => id,
 			id => body.Blocks[id.Ordinal].Instructions.Select(Classify).ToImmutableArray());
 		var declarations = body.Blocks.SelectMany(block => block.Instructions.OfType<MirStorageBegin>()
 			.Where(begin => slots.Contains(begin.Local)).Select(begin => (block.Scope, begin.Local))).ToLookup(item => item.Scope, item => item.Local);
-		var predecessors = transitions.Keys.ToDictionary(position => position, _ => new List<(MirFlowPosition Source, ImmutableHashSet<HirLocalId> Ended)>());
-		var worklist = new FlowWorklist<MirFlowPosition, ImmutableHashSet<HirLocalId>>((previous, next) =>
+		var edges = new List<(MirFlowPosition Source, MirFlowPosition Target)>();
+		var ended = new Dictionary<(MirFlowPosition Source, MirFlowPosition Target), ImmutableHashSet<HirLocalId>>();
+		var seeds = new Dictionary<MirFlowPosition, ImmutableHashSet<HirLocalId>>();
+		var universe = slots;
+		foreach (var (position, outgoing) in transitions)
 		{
-			var joined = previous.Union(next);
-			return previous.SetEquals(joined) ? previous : joined;
-		});
-		var incoming = new Dictionary<MirFlowPosition, ImmutableHashSet<HirLocalId>>();
-
-		foreach (var (position, edges) in transitions)
-		{
-			worklist.TryPropagate(position, ImmutableHashSet<HirLocalId>.Empty);
-			foreach (var transition in edges)
+			seeds[position] = ImmutableHashSet<HirLocalId>.Empty;
+			foreach (var transition in outgoing)
 			{
-				var ended = transition.Edge.ExitedScopes.SelectMany(scope => declarations[scope]).ToImmutableHashSet();
-				predecessors[transition.Target].Add((position, ended));
+				edges.Add((position, transition.Target));
+				var endedSlots = transition.Edge.ExitedScopes.SelectMany(scope => declarations[scope]).ToImmutableHashSet();
+				ended[(position, transition.Target)] = endedSlots;
 			}
 		}
 
-		while (worklist.TryDequeue(out var position))
+		var domain = FlowDomain<ImmutableHashSet<HirLocalId>>.MayUnion(
+			"mir.reference-slot-liveness", FlowDirection.Backward, ImmutableHashSet<HirLocalId>.Empty, universe, limits);
+		var graph = FlowGraph<MirFlowPosition>.Create(transitions.Keys, edges);
+		var solve = FlowSolver.Solve(
+			domain,
+			graph,
+			seeds,
+			(position, state) =>
+			{
+				var live = state;
+				var blockOperations = operations[position.Block];
+				for (var index = blockOperations.Length - 1; index >= 0; index--)
+				{
+					live = Reverse(live, blockOperations[index]);
+				}
+
+				return live;
+			},
+			(neighbor, source, state) =>
+			{
+				var forwardKey = (source, neighbor);
+				return ended.TryGetValue(forwardKey, out var endedSlots) ? state.Except(endedSlots) : state;
+			},
+			cancellationToken,
+			limits);
+
+		if (!solve.Success)
 		{
-			var live = worklist.States[position];
-			var blockOperations = operations[position.Block];
-			for (var index = blockOperations.Length - 1; index >= 0; index--)
-			{
-				live = Reverse(live, blockOperations[index]);
-			}
-
-			if (incoming.TryGetValue(position, out var previous) && previous.SetEquals(live))
-				continue;
-
-			incoming[position] = live;
-			foreach (var (source, ended) in predecessors[position])
-			{
-				worklist.TryPropagate(source, live.Except(ended));
-			}
+			failure = solve.Failure;
+			return false;
 		}
 
-		return new MirReferenceSlotLiveness(worklist.States.ToImmutableDictionary(), operations);
+		var raw = solve.Result!;
+		var dependencies = DependencyGraph.Empty
+			.With("mir.graph", body.Revision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture));
+		var facts = AnalysisResult<MirFlowPosition, ImmutableHashSet<HirLocalId>>.Publish(
+			body.Revision,
+			body.BodyInstanceId,
+			PolicyRevision,
+			raw.Reachability,
+			raw.InStates,
+			raw.OutStates,
+			raw.EdgeStates,
+			raw.ProgramPointFacts,
+			[],
+			dependencies.Versions);
+		liveness = new MirReferenceSlotLiveness(raw.InStates, operations, facts);
+		return true;
 
 		(HirLocalId? Read, HirLocalId? Kill) Classify(MirInstruction instruction)
 		{

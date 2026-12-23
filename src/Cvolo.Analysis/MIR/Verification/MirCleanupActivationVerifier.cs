@@ -15,6 +15,21 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal static class MirCleanupActivationVerifier
 {
+	/// <summary>
+	/// Declares the finite invocation-sensitive activation domain.
+	/// </summary>
+	internal static readonly FlowDomainContract Contract = new(
+		"mir.cleanup-activation",
+		"MirFlowPosition-keyed action, owner, storage, pending, array and backing facts",
+		"Must/may product ordered by conservative information with unknown as top",
+		"Empty activation state",
+		"Unknown storage, owners, arrays and backings",
+		"State Join with must/may intersections and unions",
+		"Invocation-sensitive forward transfer with reverse liveness consumption",
+		"Clear derived activation facts on a rejected or stale transition",
+		"MirCleanupActivationVerifier and value/slot liveness",
+		"mir.cleanup-activation.v1");
+
 	private sealed record State(ImmutableArray<HirRegionId> Actions, ImmutableHashSet<MirValueId> Owners,
 		StorageActivation Storage, ImmutableHashSet<HirRegionId> Pending, MirArrayStateFlow.Snapshot Arrays,
 		ImmutableDictionary<HirLocalId, Backing> Backings);

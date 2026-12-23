@@ -190,6 +190,39 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		Assert.True(verifiedGenerator.VerifiedSemanticMapsDetached);
 	}
 
+	/// <summary>
+	/// Ownership flow facts are published from the exact verified graph and
+	/// cleanup revision without consulting mutable source maps; stale or
+	/// unelaborated revisions cannot reuse them.
+	/// </summary>
+	[Fact]
+	public void OwnershipFlowFactsTrackExactGraphAndCleanupRevision()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/ScalarMirBranch.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Choose");
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var body = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input)).Body;
+		var facts = MirOwnershipFlowFacts.Capture(body);
+		Assert.NotNull(facts);
+		Assert.True(facts!.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision));
+		Assert.True(facts.FlowFacts.Matches(body.Revision, body.BodyInstanceId, MirOwnershipFlowFacts.SemanticPolicyRevision));
+		ClearResolvedMaps(context);
+		var repeated = MirOwnershipFlowFacts.Capture(body);
+		Assert.NotNull(repeated);
+		Assert.True(repeated!.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision));
+		Assert.Equal(facts.DependencyVersions, repeated.DependencyVersions);
+
+		var reElaborated = new MirCleanupElaboration(body).Elaborate() with { GraphState = MirGraphState.Verified };
+		Assert.NotSame(body.Revision, reElaborated.Revision);
+		Assert.False(facts.Matches(reElaborated, MirOwnershipFlowFacts.SemanticPolicyRevision));
+		var refreshed = MirOwnershipFlowFacts.Capture(reElaborated);
+		Assert.NotNull(refreshed);
+		Assert.NotSame(facts.Revision, refreshed!.Revision);
+		Assert.True(refreshed.Matches(reElaborated, MirOwnershipFlowFacts.SemanticPolicyRevision));
+		Assert.Null(MirOwnershipFlowFacts.Capture(body with { CleanupReceipt = null }));
+	}
+
 	private static (BindingContext Context, PreparedExecutableCompilation Executable, CompilationContext File) Prepare(
 		string source, CodeGenerator generator)
 	{

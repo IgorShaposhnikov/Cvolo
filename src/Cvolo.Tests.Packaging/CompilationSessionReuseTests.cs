@@ -95,6 +95,16 @@ public sealed class CompilationSessionReuseTests
 			}
 
 			var computedAfterPublication = observer.Count(BodyGraphBoundary.Bind.Name, "computed");
+			var computedByStage = new[] { BodyGraphBoundary.Bind, BodyGraphBoundary.Lower, BodyGraphBoundary.Analyze, BodyGraphBoundary.Verify }
+				.ToDictionary(definition => definition.Name, definition => observer.Count(definition.Name, "computed"));
+			Assert.All(results, result =>
+			{
+				Assert.Equal(BodyGraphStatus.Success, result.Status);
+				Assert.False(string.IsNullOrEmpty(result.Revision.Graph));
+				Assert.False(string.IsNullOrEmpty(result.Revision.Policy));
+			});
+			Assert.All(results.Where(result => result.Stage == BodyGraphStage.Analyze), result =>
+				Assert.False(string.IsNullOrEmpty(result.Inventory.MirDigest)));
 			foreach (var name in new[] { "Compute", "main" })
 			{
 				var declaration = Assert.Single(binder.Context.DeclaredFunctionSymbols.Keys, function => string.Equals(function.Name, name, StringComparison.Ordinal));
@@ -107,6 +117,11 @@ public sealed class CompilationSessionReuseTests
 			}
 
 			Assert.Equal(computedAfterPublication, observer.Count(BodyGraphBoundary.Bind.Name, "computed"));
+			foreach (var pair in computedByStage)
+			{
+				Assert.Equal(pair.Value, observer.Count(pair.Key, "computed"));
+			}
+
 			return results;
 		}
 

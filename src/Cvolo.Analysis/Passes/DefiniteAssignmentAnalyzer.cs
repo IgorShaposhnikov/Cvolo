@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Cvolo.Analysis.Dataflow;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Queries;
@@ -24,6 +25,21 @@ namespace Cvolo.Analysis.Passes;
 /// </summary>
 internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 {
+	/// <summary>
+	/// Declares the must-assignment domain and its revision binding.
+	/// </summary>
+	internal static readonly FlowDomainContract Contract = new(
+		"definite-assignment",
+		"Assigned MovePath and graph-fact predicates",
+		"Must-intersection over definitely assigned facts",
+		"No definitely assigned paths",
+		"All tracked storage assumed assigned by conservative invalidation",
+		"Intersection of facts valid on every reachable predecessor",
+		"Syntax compatibility transfer or verified graph fact transfer",
+		"Drop assignment facts on unknown writes, moves and policy revisions",
+		"FlowAnalysisPass and ownership consumers",
+		"definite-assignment.v1");
+
 	private BindingContext Context => context ?? throw new InvalidOperationException("Closed body analysis cannot read the binder.");
 	private IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol>? _closedVariables;
 	private string? _closedFile;
@@ -71,13 +87,13 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	private BodyFlowAnalysisResult Analyze(FunctionDeclarationSyntax func, bool allowReuse, IMirOwnershipFlowFacts? graphFacts)
 	{
 		if (!func.HasBody)
-			return new BodyFlowAnalysisResult([], []);
+			return Stamp(new BodyFlowAnalysisResult([], []), func, graphFacts);
 
 		_graphFacts = graphFacts;
 
 		using var reads = Context.SemanticQueries.BeginReadCapture();
 		if (allowReuse && ClosedBodyFlowQueries.TryAnalyze(Context, func, out var closed))
-			return new BodyFlowAnalysisResult(closed.Diagnostics, reads.Complete());
+			return Stamp(new BodyFlowAnalysisResult(closed.Diagnostics, reads.Complete()), func, graphFacts);
 
 		_diagnostics.Clear();
 		_referenceProvenance.Clear();
@@ -104,7 +120,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			}
 
 			AnalyzeBlock(func.Body, scope, new State());
-			return new BodyFlowAnalysisResult(Array.AsReadOnly(_diagnostics.ToArray()), reads.Complete());
+			return Stamp(new BodyFlowAnalysisResult(Array.AsReadOnly(_diagnostics.ToArray()), reads.Complete()), func, graphFacts);
 		}
 		finally
 		{
@@ -114,6 +130,25 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			_callPlans = new Dictionary<CallExpressionSyntax, CallFlowPlan>();
 			_diagnostics.Clear();
 		}
+	}
+
+	/// <summary>
+	/// Binds completed flow facts to the exact HIR body instance, policy
+	/// revision, and optional verified MIR graph revision that produced them.
+	/// </summary>
+	private BodyFlowAnalysisResult Stamp(BodyFlowAnalysisResult result, FunctionDeclarationSyntax function, IMirOwnershipFlowFacts? graphFacts)
+	{
+		if (context is null)
+		{
+			return result with { PolicyRevision = graphFacts?.PolicyRevision ?? "definite-assignment.closed.v1" };
+		}
+
+		return result with
+		{
+			BodyInstance = context.GetCurrentHirBodyInstance(function),
+			PolicyRevision = graphFacts?.PolicyRevision ?? "definite-assignment.syntax.v1",
+			GraphRevision = graphFacts?.Revision
+		};
 	}
 
 	/// <summary>

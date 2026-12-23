@@ -22,6 +22,21 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal sealed class MirCallEffects
 {
+	/// <summary>
+	/// Declares the finite may-write result domain consumed by effect queries.
+	/// </summary>
+	internal static readonly FlowDomainContract Contract = new(
+		"mir.call-effects.result-writes",
+		"ImmutableHashSet<int> result parameter ordinals",
+		"May-union subset order with the full parameter universe as top",
+		"Empty write set",
+		"All parameter ordinals",
+		"Union of may-write evidence across joined paths",
+		"Closed call-graph result-write transfer",
+		"Drop cached closure facts when the effect revision changes",
+		"MirCallEffects query consumers",
+		"mir.call-effects.v1");
+
 	private const int ReadOnlyCapture = -2;
 
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _candidates;

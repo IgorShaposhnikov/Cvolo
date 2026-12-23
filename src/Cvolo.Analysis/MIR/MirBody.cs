@@ -17,6 +17,13 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal sealed class MirGraphRevision
 {
+	private static long _nextIdentity;
+
+	/// <summary>
+	/// Monotone process-local identity used only to stamp analysis
+	/// dependencies; revision equality itself remains reference equality.
+	/// </summary>
+	internal long Identity { get; } = System.Threading.Interlocked.Increment(ref _nextIdentity);
 }
 
 internal readonly record struct MirBlockId(MirGraphRevision Revision, int Ordinal);

@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Dataflow;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Passes.Safety;
 using Cvolo.Analysis.Symbols;
@@ -20,6 +21,21 @@ namespace Cvolo.Analysis.Ownership;
 /// </summary>
 internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlowFacts? graphFacts = null)
 {
+	/// <summary>
+	/// Declares the finite ownership fact domain consumed by the ownership pass.
+	/// </summary>
+	internal static readonly FlowDomainContract Contract = new(
+		"ownership.facts",
+		"Per-root and per-Place availability, move and backing facts",
+		"Product must/may order with conservative unknown as top",
+		"Uninitialized or not-yet-moved facts",
+		"Unknown availability and ownership facts",
+		"Must-intersection of valid predicates with may-union of alternatives",
+		"Assignment, call, replacement and cleanup transfer",
+		"Invalidate moved and live-proof facts on opaque writes and moves",
+		"OwnershipPass and resolved assignment consumers",
+		"ownership.facts.v1");
+
 	/// <summary>
 	/// Graph facts supplied by authoritative MIR when available; a null
 	/// value denotes the bounded legacy source-analysis compatibility path.

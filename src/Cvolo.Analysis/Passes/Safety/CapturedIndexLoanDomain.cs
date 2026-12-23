@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
-using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Dataflow;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -23,6 +24,21 @@ namespace Cvolo.Analysis.Passes.Safety;
 /// </summary>
 internal static class CapturedIndexLoanDomain
 {
+	/// <summary>
+	/// Declares the finite captured-index loan domain.
+	/// </summary>
+	internal static readonly FlowDomainContract Contract = new(
+		"captured-index-loans",
+		"Finite active captured-index loan predicates",
+		"May-conflict set with must-proven disjointness",
+		"No captured loans",
+		"Unknown captured backing or index",
+		"Union of possible conflicting loans at joins",
+		"Closure capture and index selection transfer",
+		"Invalidate loans on escape, rebind or hidden receiver access",
+		"BorrowTracker conflict checks",
+		"captured-index-loans.v1");
+
 	/// <summary>
 	/// Finds the single indexed backing beneath an ordinary field path.
 	/// </summary>

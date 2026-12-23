@@ -22,27 +22,37 @@ internal readonly record struct MirFlowTransition(MirFlowPosition Target, MirEdg
 /// </summary>
 internal sealed class MirValueLiveness
 {
+	internal const string PolicyRevision = "mir.value-liveness.v1";
+
 	private readonly MirBody _body;
 	private readonly ImmutableDictionary<MirFlowPosition, ImmutableHashSet<MirValueId>> _incoming;
 	private readonly ImmutableDictionary<MirFlowPosition, ImmutableHashSet<MirValueId>> _outgoing;
 	private readonly Dictionary<MirBlockId, ImmutableArray<ImmutableArray<MirValueId>>> _uses;
 	private readonly Dictionary<MirBlockId, ImmutableArray<MirValueId>> _terminatorUses;
+	private readonly AnalysisResult<MirFlowPosition, ImmutableHashSet<MirValueId>> _facts;
 
 	private MirValueLiveness(MirBody body, ImmutableDictionary<MirFlowPosition, ImmutableHashSet<MirValueId>> incoming,
 		ImmutableDictionary<MirFlowPosition, ImmutableHashSet<MirValueId>> outgoing,
 		Dictionary<MirBlockId, ImmutableArray<ImmutableArray<MirValueId>>> uses,
-		Dictionary<MirBlockId, ImmutableArray<MirValueId>> terminatorUses)
+		Dictionary<MirBlockId, ImmutableArray<MirValueId>> terminatorUses,
+		AnalysisResult<MirFlowPosition, ImmutableHashSet<MirValueId>> facts)
 	{
 		_body = body;
 		_incoming = incoming;
 		_outgoing = outgoing;
 		_uses = uses;
 		_terminatorUses = terminatorUses;
+		_facts = facts;
 	}
 
 	internal MirGraphRevision Revision => _body.Revision;
 
 	internal IReadOnlyDictionary<MirFlowPosition, ImmutableHashSet<MirValueId>> Incoming => _incoming;
+
+	/// <summary>
+	/// Immutable revision-stamped result published after convergence.
+	/// </summary>
+	internal AnalysisResult<MirFlowPosition, ImmutableHashSet<MirValueId>> Facts => _facts;
 
 	/// <summary>
 	/// Facts immediately before an operation, or before the terminator
@@ -63,50 +73,118 @@ internal sealed class MirValueLiveness
 		return live;
 	}
 
-	internal static MirValueLiveness Analyze(MirBody body, IReadOnlyDictionary<MirFlowPosition, List<MirFlowTransition>> transitions)
+	internal static MirValueLiveness Analyze(MirBody body, IReadOnlyDictionary<MirFlowPosition, List<MirFlowTransition>> transitions,
+		CancellationToken cancellationToken = default, FlowTerminationPolicy? limits = null)
 	{
-		var predecessors = transitions.Keys.ToDictionary(position => position, _ => new List<MirFlowPosition>());
+		return TryAnalyze(body, transitions, out var liveness, out var failure, cancellationToken, limits)
+			? liveness!
+			: throw new FlowAnalysisFailedException(failure!);
+	}
+
+	/// <summary>
+	/// Solves backward liveness and reports cancellation or budget exhaustion
+	/// explicitly without publishing partial facts.
+	/// </summary>
+	internal static bool TryAnalyze(MirBody body, IReadOnlyDictionary<MirFlowPosition, List<MirFlowTransition>> transitions,
+		out MirValueLiveness? liveness, out FlowSolveFailure? failure,
+		CancellationToken cancellationToken = default, FlowTerminationPolicy? limits = null)
+	{
+		liveness = null;
+		failure = null;
 		var blocks = transitions.Keys.Select(position => position.Block).Distinct().Select(id => body.Blocks[id.Ordinal]).ToArray();
 		var uses = blocks.ToDictionary(block => block.Id, block => block.Instructions
 			.Select(instruction => MirOperandUses.Values(body, instruction).Distinct().ToImmutableArray()).ToImmutableArray());
 		var terminatorUses = blocks.ToDictionary(block => block.Id, block => MirOperandUses.Values(body, block.Terminator).Distinct().ToImmutableArray());
-		var incoming = new Dictionary<MirFlowPosition, ImmutableHashSet<MirValueId>>();
-		var worklist = new FlowWorklist<MirFlowPosition, ImmutableHashSet<MirValueId>>((previous, next) =>
+		var edges = new List<(MirFlowPosition Source, MirFlowPosition Target)>();
+		var seeds = new Dictionary<MirFlowPosition, ImmutableHashSet<MirValueId>>();
+		var universe = ImmutableHashSet.CreateBuilder<MirValueId>();
+		foreach (var block in blocks)
 		{
-			var joined = previous.Union(next);
-			return previous.SetEquals(joined) ? previous : joined;
-		});
-
-		foreach (var (position, edges) in transitions)
-		{
-			var edgeUses = edges.SelectMany(transition => transition.Edge.Arguments).ToImmutableHashSet();
-			worklist.TryPropagate(position, edgeUses);
-			foreach (var transition in edges)
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
-				predecessors[transition.Target].Add(position);
+				if (block.Instructions[ordinal] is MirValueInstruction)
+				{
+					universe.Add(new MirValueId(block.Id, ordinal));
+				}
+			}
+
+			foreach (var use in uses[block.Id].SelectMany(item => item))
+			{
+				universe.Add(use);
+			}
+
+			foreach (var use in terminatorUses[block.Id])
+			{
+				universe.Add(use);
 			}
 		}
 
-		while (worklist.TryDequeue(out var position))
+		foreach (var (position, outgoing) in transitions)
 		{
-			var block = body.Blocks[position.Block.Ordinal];
-			var live = worklist.States[position].Union(terminatorUses[block.Id]);
-			for (var ordinal = block.Instructions.Length - 1; ordinal >= 0; ordinal--)
+			var edgeUses = outgoing.SelectMany(transition => transition.Edge.Arguments).ToImmutableHashSet();
+			universe.UnionWith(edgeUses);
+			seeds[position] = edgeUses;
+			foreach (var transition in outgoing)
 			{
-				live = Reverse(block, ordinal, live, uses[block.Id][ordinal]);
-			}
-
-			if (incoming.TryGetValue(position, out var previous) && previous.SetEquals(live))
-				continue;
-
-			incoming[position] = live;
-			foreach (var predecessor in predecessors[position])
-			{
-				worklist.TryPropagate(predecessor, live);
+				edges.Add((position, transition.Target));
 			}
 		}
 
-		return new MirValueLiveness(body, incoming.ToImmutableDictionary(), worklist.States.ToImmutableDictionary(), uses, terminatorUses);
+		var domain = FlowDomain<ImmutableHashSet<MirValueId>>.MayUnion(
+			"mir.value-liveness", FlowDirection.Backward, ImmutableHashSet<MirValueId>.Empty, universe.ToImmutable(), limits);
+		var graph = FlowGraph<MirFlowPosition>.Create(transitions.Keys, edges);
+		var solve = FlowSolver.Solve(
+			domain,
+			graph,
+			seeds,
+			(position, state) =>
+			{
+				var block = body.Blocks[position.Block.Ordinal];
+				var live = state.Union(terminatorUses[block.Id]);
+				for (var ordinal = block.Instructions.Length - 1; ordinal >= 0; ordinal--)
+				{
+					live = Reverse(block, ordinal, live, uses[block.Id][ordinal]);
+				}
+
+				return live;
+			},
+			cancellationToken: cancellationToken,
+			limits: limits);
+
+		if (!solve.Success)
+		{
+			failure = solve.Failure;
+			return false;
+		}
+
+		var raw = solve.Result!;
+		var dependencies = DependencyGraph.Empty
+			.With("mir.graph", body.Revision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture));
+		var diagnostics = ImmutableArray.CreateBuilder<FlowDiagnostic>();
+		foreach (var position in raw.Reachability.OrderBy(item => item.Block.Ordinal))
+		{
+			if (!raw.OutStates.TryGetValue(position, out var computed))
+			{
+				failure = new FlowSolveFailure(FlowSolveStatus.JoinRejected, "A reachable liveness position has no converged facts.");
+				return false;
+			}
+
+			_ = computed;
+		}
+
+		var facts = AnalysisResult<MirFlowPosition, ImmutableHashSet<MirValueId>>.Publish(
+			body.Revision,
+			body.BodyInstanceId,
+			PolicyRevision,
+			raw.Reachability,
+			raw.InStates,
+			raw.OutStates,
+			raw.EdgeStates,
+			raw.ProgramPointFacts,
+			diagnostics.ToImmutable(),
+			dependencies.Versions);
+		liveness = new MirValueLiveness(body, raw.OutStates, raw.InStates, uses, terminatorUses, facts);
+		return true;
 	}
 
 	/// <summary>
@@ -125,7 +203,9 @@ internal sealed class MirValueLiveness
 			var block = body.Blocks[position.Block.Ordinal];
 			foreach (var transition in edges)
 			{
-				var successor = liveness._incoming[transition.Target];
+				if (!liveness._incoming.TryGetValue(transition.Target, out var successor))
+					continue;
+
 				if (transition.Edge.Arguments.Any(value => isOwned(value) && successor.Contains(value)))
 					return false;
 
