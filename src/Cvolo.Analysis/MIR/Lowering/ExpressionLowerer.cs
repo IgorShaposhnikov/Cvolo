@@ -195,7 +195,10 @@ internal sealed partial class BodyLowerer
 			HirOptionalMethod method => _builder.AppendValue(new MirOptionalInvoke(chain.Origin, chain.MemberType,
 				method.Signature, payload, chain.Arguments.Select(LowerValue).ToImmutableArray())),
 			HirOptionalDelegate callable => _builder.AppendValue(new MirDelegateInvoke(chain.Origin, chain.MemberType,
-				callable.Selection, payload, chain.Arguments.Select(LowerValue).ToImmutableArray(), null)),
+				callable.Selection, payload, chain.Arguments.Select(LowerValue).ToImmutableArray(), null)
+			{
+				CallableAbi = MirDelegatePlanValidator.SafeInvokeDescriptor(callable.Selection.Signature)
+			}),
 			_ => throw Unsupported(chain)
 		};
 
@@ -246,9 +249,13 @@ internal sealed partial class BodyLowerer
 		var place = LowerPlace(assignment.Place);
 		var value = LowerValue(assignment.Value);
 		if (assignment.RebindsReference)
+		{
 			_builder.Append(new MirRebindReference(assignment.Origin, place, value));
+		}
 		else
+		{
 			_builder.Append(new MirStore(assignment.Origin, place, value));
+		}
 	}
 
 
@@ -401,18 +408,16 @@ internal sealed partial class BodyLowerer
 				return _builder.AppendValue(new MirRawUnionValue(union.Origin, union.Type, union.FieldOrdinal, LowerValue(union.Value)));
 
 			case HirFunctionDelegate function:
-				return _builder.AppendValue(new MirFunctionDelegate(function.Origin, function.Type, function.Target, LowerGenerated(function.Thunk, function)));
+				return LowerFunctionDelegate(function);
 
 			case HirBoundMethodDelegate method:
-				return _builder.AppendValue(new MirBoundMethodDelegate(method.Origin, method.Type, method.Target,
-					LowerValue(method.ReceiverBorrow), LowerGenerated(method.Thunk, method)));
+				return LowerBoundMethodDelegate(method);
 
 			case HirLambda lambda:
-				return _builder.AppendValue(new MirLambda(lambda.Origin, lambda.Type, LowerGenerated(lambda.Implementation, lambda),
-					lambda.Captures.Select(LowerValue).ToImmutableArray()));
+				return LowerLambda(lambda);
 
 			case HirNativeFunctionAddress address:
-				return _builder.AppendValue(new MirNativeFunctionAddress(address.Origin, address.Type, address.Target, address.Abi));
+				return LowerNativeFunctionAddress(address);
 
 			case HirInlineAsm assembly:
 				{
@@ -616,8 +621,7 @@ internal sealed partial class BodyLowerer
 				return _builder.AppendValue(new MirIntrinsic(call.Origin, call.Type, call.Selection, LowerArguments(call)));
 
 			case HirCall call when MirTypeContracts.SupportsDelegateCall(call.Selection, _source.StorageShapes) && call.DelegateValue is { } callable:
-				return _builder.AppendValue(new MirDelegateInvoke(call.Origin, call.Type, call.Selection, LowerValue(callable),
-					LowerArguments(call), call.NativeAbi));
+				return LowerDelegateInvoke(call.Origin, call.Type, call.Selection, LowerValue(callable), LowerArguments(call), call.NativeAbi);
 
 			case HirCall call when MirTypeContracts.SupportsNativeCall(call.Selection, _source.StorageShapes) && call.NativeAbi is { } abi:
 				return _builder.AppendValue(new MirNativeInvoke(call.Origin, call.Type, call.Selection, abi, LowerArguments(call), call.VariadicConversions));

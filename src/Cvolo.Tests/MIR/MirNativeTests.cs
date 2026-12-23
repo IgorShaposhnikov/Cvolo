@@ -1,10 +1,12 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
-using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.MIR;
@@ -166,6 +168,141 @@ public sealed class MirNativeTests : CompilerTestBase
 		Assert.Null(output.Input);
 		Assert.IsType<MirRead>(Instruction(graph, Assert.Single(assembly.Operands, operand => operand.Input.HasValue).Input!.Value));
 		Assert.False(MirStructuralVerifier.IsValid(graph with { AllowsUnsafe = false }));
+	}
+
+	/// <summary>
+	/// A native call cannot substitute another selected ABI identity or a
+	/// different variadic promotion vector for its frozen source signature.
+	/// </summary>
+	[Fact]
+	public void NativeCallRejectsWrongAbiAndVariadicContract()
+	{
+		var (_, graph) = Lower("UnsafeCAbi/BoundNativeCalls.cvl", "Calculate");
+		var calls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirNativeInvoke>()).ToArray();
+		Assert.Equal(2, calls.Length);
+		Assert.NotEqual(calls[0].Abi, calls[1].Abi);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(calls[0]));
+		var wrongAbi = calls[0] with { Abi = calls[1].Abi };
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(calls[0]), wrongAbi) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+
+		var (_, variadicGraph) = Lower("UnsafeCAbi/BoundVariadicCalls.cvl", "PrintValues");
+		var variadic = Assert.Single(variadicGraph.Blocks.SelectMany(candidate => candidate.Instructions.OfType<MirNativeInvoke>()),
+			call => call.Arguments.Length == 4);
+		var variadicBlock = Assert.Single(variadicGraph.Blocks, candidate => candidate.Instructions.Contains(variadic));
+		var wrongConversion = variadic with { VariadicConversions = variadic.VariadicConversions.SetItem(0, AbiScalarConversion.None) };
+		variadicBlock = variadicBlock with
+		{
+			Instructions = variadicBlock.Instructions.SetItem(variadicBlock.Instructions.IndexOf(variadic), wrongConversion)
+		};
+		Assert.False(MirStructuralVerifier.IsValid(variadicGraph with { Blocks = variadicGraph.Blocks.SetItem(variadicBlock.Id.Ordinal, variadicBlock) }));
+	}
+
+	/// <summary>
+	/// Inline assembly must declare a valid constraint on every operand and
+	/// an explicit clobber declaration; omission cannot imply memory effects.
+	/// </summary>
+	[Fact]
+	public void InlineAsmRejectsMissingConstraintOrClobber()
+	{
+		var (_, graph) = Lower("Asm/BoundInlineAsm.cvl", "Calculate");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirInlineAsm>().Any());
+		var assembly = Assert.Single(block.Instructions.OfType<MirInlineAsm>());
+		var operand = assembly.Operands[0] with { Constraint = "" };
+		var missingConstraint = assembly with { Operands = assembly.Operands.SetItem(0, operand) };
+		var constraintBlock = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(assembly), missingConstraint) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, constraintBlock) }));
+		var missingClobbers = assembly with { Clobbers = default };
+		var clobberBlock = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(assembly), missingClobbers) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, clobberBlock) }));
+	}
+
+	/// <summary>
+	/// An intrinsic selection must belong to the closed compiler catalog and
+	/// retain its exact operation identity; unknown names have no semantics.
+	/// </summary>
+	[Fact]
+	public void IntrinsicCannotBypassClosedCatalog()
+	{
+		var (_, graph) = Lower("CompileTimeOps/BoundIntrinsicCalls.cvl", "Calculate");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirIntrinsic>().Any());
+		var intrinsic = block.Instructions.OfType<MirIntrinsic>().First();
+		Assert.True(MirIntrinsicContract.IsClosedOperation(intrinsic.Selection.Intrinsic!.Operation));
+		Assert.False(MirIntrinsicContract.IsClosedOperation("bogus"));
+		var unknown = intrinsic with
+		{
+			Selection = intrinsic.Selection with
+			{
+				Intrinsic = intrinsic.Selection.Intrinsic with { Operation = "bogus" }
+			}
+		};
+		var unknownBlock = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(intrinsic), unknown) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, unknownBlock) }));
+		var missing = intrinsic with { Selection = intrinsic.Selection with { Intrinsic = null } };
+		var missingBlock = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(intrinsic), missing) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, missingBlock) }));
+		var terminal = intrinsic with
+		{
+			Selection = intrinsic.Selection with
+			{
+				Intrinsic = intrinsic.Selection.Intrinsic with { Operation = "abort" }
+			}
+		};
+		var terminalBlock = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(intrinsic), terminal) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, terminalBlock) }));
+	}
+
+	/// <summary>
+	/// An indirect native call retains the selected native pointer ABI and
+	/// calling convention through both the address value and invocation.
+	/// </summary>
+	[Fact]
+	public void IndirectNativeCallRetainsCallingConvention()
+	{
+		var (_, graph) = Lower("Delegates/BoundNativeDelegate.cvl", "Calculate");
+		var address = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirNativeFunctionAddress>()));
+		var invoke = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDelegateInvoke>()));
+		Assert.NotNull(address.CallableAbi);
+		Assert.Equal(MirCallableAbiKind.NativePointer, address.CallableAbi!.Kind);
+		Assert.False(address.CallableAbi.HasContextSlot);
+		Assert.Equal(address.Abi, address.CallableAbi.NativeAbi);
+		Assert.NotNull(invoke.CallableAbi);
+		Assert.Equal(MirCallableAbiKind.NativePointer, invoke.CallableAbi!.Kind);
+		Assert.False(invoke.CallableAbi.HasContextSlot);
+		Assert.Equal(invoke.NativeAbi, invoke.CallableAbi.NativeAbi);
+		Assert.Equal(address.Abi, invoke.NativeAbi);
+		Assert.True(address.Abi.MatchesNativeSourceSignature(address.Target.ReturnType, address.Target.Parameters.Select(parameter => parameter.Type)));
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(address));
+		var replaced = address with { CallableAbi = address.CallableAbi with { Kind = MirCallableAbiKind.SafeUniformContext, HasContextSlot = true } };
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(address), replaced) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
+	/// <summary>
+	/// A non-returning intrinsic terminates in a trap and cannot be followed
+	/// by a continuation instruction or a normal successor edge.
+	/// </summary>
+	[Fact]
+	public void NonReturningIntrinsicHasNoContinuation()
+	{
+		Assert.True(MirIntrinsicContract.IsNonReturning("abort"));
+		Assert.False(MirIntrinsicContract.HasContinuation("abort"));
+		Assert.True(MirIntrinsicContract.HasContinuation("abs"));
+		var (_, graph) = Lower("DefaultFunctionParameters/ScalarNumericBoundBody.cvl", "Shift");
+		var trapBlock = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirTrap);
+		var origin = trapBlock.Terminator.Origin;
+		var signature = new HirSignature(graph.Signature.Callable, "abort", TypeSymbol.Void.Identity, []);
+		var selection = new HirCallSelection(signature, CallableKind.Free, 0, false, false, false, 0, [])
+		{
+			Intrinsic = new HirIntrinsicSelection(signature.Callable, "abort", SafetyTier.Safe)
+		};
+		var terminal = new MirIntrinsic(origin, TypeSymbol.Void.Identity, selection, []);
+		var amended = trapBlock with { Instructions = [terminal] };
+		var validGraph = graph with { Blocks = graph.Blocks.SetItem(trapBlock.Id.Ordinal, amended) };
+		Assert.True(MirStructuralVerifier.IsValid(validGraph));
+		var continuation = new MirIntegerConstant(origin, TypeSymbol.Int.Identity, 0);
+		var continued = trapBlock with { Instructions = [terminal, continuation] };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(trapBlock.Id.Ordinal, continued) }));
 	}
 
 	[Theory]

@@ -1,13 +1,16 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Analysis.MIR;
 
@@ -146,6 +149,11 @@ internal sealed class MirScalarModulePlan
 				|| graph.Signature.Parameters.Any(parameter => parameter.PassingMode is not (HirPassingMode.Value or HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference or HirPassingMode.RawPointer)
 					|| !CaptureType(graph, parameter.Type, captured)))
 				throw new InvalidOperationException($"Unsupported scalar MIR body: {name}.");
+
+			if (graph.AllocationPlans.Any(plan => plan is null || !MirAllocationPlanValidator.IsValid(graph, plan))
+			|| graph.PanicPlans.Any(plan => plan is null || !MirPanicPlanValidator.IsValid(graph, plan))
+			|| graph.TextPlans.Any(plan => plan is null || !MirTextPlanValidator.IsValid(graph, plan)))
+				throw new InvalidOperationException($"MIR body '{name}' has an invalid synthetic extension plan.");
 
 			var wholeLiveReplacements = CaptureWholeLiveReplacements(graph);
 			var control = MirPhysicalControlPlan.Capture(graph);
@@ -674,8 +682,8 @@ internal sealed class MirScalarModulePlan
 				or MirDereferenceAddress or MirQualifyReference or MirRebindReference
 				or MirRawNull or MirRawAddress or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
 				or MirRawUnionAddress or MirRawUnionValue or MirStringConstant or MirStringComparison or MirStringView
-				or MirTypeDescriptor or MirIntrinsic or MirInlineAsm or MirFormatSink or MirFormatText or MirFormatPart
-				or MirNativeInvoke or MirConstructionAddress or MirConstruct or MirOptionalInvoke
+				or MirTypeDescriptor or MirStringConstant or MirStringComparison or MirStringView
+				or MirConstructionAddress or MirConstruct or MirOptionalInvoke
 				or MirFunctionDelegate or MirBoundMethodDelegate or MirLambda or MirNativeFunctionAddress or MirDelegateInvoke
 				or MirSliceView or MirSliceLength or MirSliceAddress
 				or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
@@ -683,6 +691,23 @@ internal sealed class MirScalarModulePlan
 				or MirTaggedValue or MirResultValue or MirResultPayload or MirOptionPayload
 				or MirVariantTest or MirPatternPayload or MirPayloadAddress or MirValueField
 				or MirEnumConstant or MirEnumBinary or MirEnumTest or MirStorageBegin or MirInitialize or MirIntegerConvert => true,
+			MirIntrinsic intrinsic => intrinsic.Selection.Intrinsic is { } selected
+				&& MirIntrinsicContract.IsClosedOperation(selected.Operation) && selected.Matches(intrinsic.Selection),
+			MirNativeInvoke native => native.Abi.MatchesNativeSourceSignature(native.Selection.Signature.ReturnType,
+				native.Selection.Signature.Parameters.Select(parameter => parameter.Type), native.Selection.IsVariadic)
+				&& native.VariadicConversions.Length
+					== native.Arguments.Length - native.Selection.Signature.Parameters.Length,
+			MirFormatSink sink => sink.Context is FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine
+				&& sink.Receiver is null
+				|| sink.Context == FormattingContextKind.FormatterWrite && sink.Receiver is not null,
+			MirFormatText text => text.Text is not null,
+			MirFormatPart part => part.Selection is not null,
+			MirInlineAsm assembly => assembly.Template is not null && !assembly.Operands.IsDefault
+				&& !assembly.Clobbers.IsDefault
+				&& (assembly.Options & ~(AsmOptions.Volatile | AsmOptions.AlignStack | AsmOptions.Intel)) == 0
+				&& assembly.Clobbers.All(InlineAsmValidator.IsValidClobber)
+				&& assembly.Operands.All(operand => ScalarPrimitiveFacts.IsScalar(operand.Type)
+					&& !string.IsNullOrWhiteSpace(operand.Constraint) && InlineAsmValidator.IsValidConstraint(operand.Constraint)),
 			MirRead read => !MirTypeContracts.IsOwned(read.Type, graph.StorageShapes),
 			MirStore store => SupportsDestination(graph, store.Place) || IsConstructorTaggedStore(graph, store),
 			MirStageMove move => SupportsOwnerPlace(graph, move.Source),

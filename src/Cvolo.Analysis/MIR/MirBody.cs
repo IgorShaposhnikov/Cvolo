@@ -180,12 +180,30 @@ internal sealed record MirNativeInvoke(HirOrigin Origin, TypeIdentity Type, HirC
 
 /// <summary>
 /// Delegate formation retains an independently lowered callable body,
-/// not an embedded executable HIR or a physical code address.
+/// not an embedded executable HIR or a physical code address. The callable
+/// descriptor fixes the safe uniform context contract explicitly.
 /// </summary>
-internal sealed record MirFunctionDelegate(HirOrigin Origin, TypeIdentity Type, HirSignature Target, MirBody Thunk) : MirValueInstruction(Origin, Type);
-internal sealed record MirBoundMethodDelegate(HirOrigin Origin, TypeIdentity Type, HirSignature Target, MirValueId Receiver, MirBody Thunk) : MirValueInstruction(Origin, Type);
-internal sealed record MirLambda(HirOrigin Origin, TypeIdentity Type, MirBody Implementation, ImmutableArray<MirValueId> Captures) : MirValueInstruction(Origin, Type);
-internal sealed record MirNativeFunctionAddress(HirOrigin Origin, TypeIdentity Type, HirSignature Target, AbiSignatureIdentity Abi) : MirValueInstruction(Origin, Type);
+internal sealed record MirFunctionDelegate(HirOrigin Origin, TypeIdentity Type, HirSignature Target, MirBody Thunk) : MirValueInstruction(Origin, Type)
+{
+	internal MirCallableAbiDescriptor? CallableAbi { get; init; }
+}
+
+internal sealed record MirBoundMethodDelegate(HirOrigin Origin, TypeIdentity Type, HirSignature Target, MirValueId Receiver, MirBody Thunk) : MirValueInstruction(Origin, Type)
+{
+	internal MirCallableAbiDescriptor? CallableAbi { get; init; }
+	internal MirDelegateReceiverPlan? ReceiverPlan { get; init; }
+}
+
+internal sealed record MirLambda(HirOrigin Origin, TypeIdentity Type, MirBody Implementation, ImmutableArray<MirValueId> Captures) : MirValueInstruction(Origin, Type)
+{
+	internal MirCallableAbiDescriptor? CallableAbi { get; init; }
+	internal MirDelegateEnvironmentPlan? Environment { get; init; }
+}
+
+internal sealed record MirNativeFunctionAddress(HirOrigin Origin, TypeIdentity Type, HirSignature Target, AbiSignatureIdentity Abi) : MirValueInstruction(Origin, Type)
+{
+	internal MirCallableAbiDescriptor? CallableAbi { get; init; }
+}
 
 /// <summary>
 /// The callable value is evaluated before the effective arguments.
@@ -193,7 +211,10 @@ internal sealed record MirNativeFunctionAddress(HirOrigin Origin, TypeIdentity T
 /// an ABI identity and neither invents hidden source parameters.
 /// </summary>
 internal sealed record MirDelegateInvoke(HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection, MirValueId Callable,
-	ImmutableArray<MirValueId> Arguments, AbiSignatureIdentity? NativeAbi) : MirValueInstruction(Origin, Type);
+	ImmutableArray<MirValueId> Arguments, AbiSignatureIdentity? NativeAbi) : MirValueInstruction(Origin, Type)
+{
+	internal MirCallableAbiDescriptor? CallableAbi { get; init; }
+}
 
 /// <summary>
 /// A closed intrinsic selection with evaluated source operands, not an
@@ -723,6 +744,16 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 	internal MirEnvironmentId? EnvironmentId { get; init; }
 	internal MirGraphState GraphState { get; init; } = MirGraphState.Built;
 	internal MirCleanupReceipt? CleanupReceipt { get; init; }
+
+	/// <summary>
+	/// Synthetic internal seam plans. Public HIR lowering leaves these empty;
+	/// extension admission may attach explicit plans only after structural
+	/// verification validates their provider, ownership, terminal, and
+	/// control-flow contracts.
+	/// </summary>
+	internal ImmutableArray<MirAllocationPlan> AllocationPlans { get; init; } = [];
+	internal ImmutableArray<MirPanicPlan> PanicPlans { get; init; } = [];
+	internal ImmutableArray<MirTextPlan> TextPlans { get; init; } = [];
 }
 
 internal abstract record MirLoweringResult;
@@ -742,3 +773,39 @@ internal enum MirUnavailableKind
 /// </summary>
 internal sealed record MirUnavailableBody(MirUnavailableKind Kind, HirOrigin Origin, string Reason,
 	HirUnavailableBody? Source = null) : MirLoweringResult;
+
+/// <summary>
+/// Closed compiler intrinsic catalog. Unknown names never acquire return or
+/// continuation authority; non-returning side-effect operations are
+/// conservatively terminal and cannot be followed by a continuation.
+/// </summary>
+internal static class MirIntrinsicContract
+{
+	private static readonly ImmutableHashSet<string> Operations =
+	[
+		"abs", "smin", "smax", "umin", "umax", "ctlz", "cttz", "ctpop", "bswap", "rotl", "rotr",
+		"sqrt", "sin", "cos", "exp", "exp2", "log", "log2", "log10", "fabs", "floor", "ceil", "trunc", "round",
+		"pow", "minnum", "maxnum", "copysign", "fma",
+		"fpc.nan", "fpc.inf", "fpc.finite", "fpc.normal", "fpc.subnormal", "fpc.zero", "fpc.negzero", "fpc.neg"
+	];
+
+	private static readonly ImmutableHashSet<string> NonReturningOperations =
+	[
+		"abort", "panic", "trap", "unreachable"
+	];
+
+	internal static bool IsClosedOperation(string? operation)
+	{
+		return !string.IsNullOrWhiteSpace(operation) && Operations.Contains(operation);
+	}
+
+	internal static bool IsNonReturning(string? operation)
+	{
+		return !string.IsNullOrWhiteSpace(operation) && NonReturningOperations.Contains(operation);
+	}
+
+	internal static bool HasContinuation(string? operation)
+	{
+		return !IsNonReturning(operation);
+	}
+}

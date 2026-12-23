@@ -1,7 +1,10 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Analysis.MIR;
 
@@ -116,7 +119,7 @@ internal static class MirStructuralVerifier
 		}
 
 		var flow = MirControlFlow.Create(body);
-		if (flow is null)
+		if (flow is null || !ValidateExtensionPlans(body, root) || !ValidateIntrinsicTerminality(body))
 		{
 			return false;
 		}
@@ -179,8 +182,7 @@ internal static class MirStructuralVerifier
 		root = null!;
 		foreach (var scope in body.Scopes)
 		{
-			if (scope is null || !ReferenceEquals(scope.Id.Revision, body.SourceRevision)
-				|| scope.Id.Ordinal < 0)
+			if (scope is null || !ReferenceEquals(scope.Id.Revision, body.SourceRevision) || scope.Id.Ordinal < 0)
 			{
 				return false;
 			}
@@ -356,6 +358,43 @@ internal static class MirStructuralVerifier
 		return true;
 	}
 
+	private static bool ValidateIntrinsicTerminality(MirBody body)
+	{
+		foreach (var block in body.Blocks)
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				if (block.Instructions[ordinal] is not MirIntrinsic intrinsic
+					|| intrinsic.Selection.Intrinsic is not { } selected
+					|| !MirIntrinsicContract.IsNonReturning(selected.Operation))
+					continue;
+
+				if (ordinal != block.Instructions.Length - 1 || block.Terminator is not MirTrap
+					|| MirControlFlow.Successors(block.Terminator).Any())
+					return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static bool ValidateExtensionPlans(MirBody body, MirScope root)
+	{
+		if (body.AllocationPlans.IsDefault || body.PanicPlans.IsDefault || body.TextPlans.IsDefault)
+			return false;
+
+		if (body.AllocationPlans.Any(plan => plan is null || !OriginValid(plan.Origin, root)
+			|| !MirAllocationPlanValidator.IsValid(body, plan)))
+			return false;
+
+		if (body.PanicPlans.Any(plan => plan is null || !OriginValid(plan.Origin, root)
+			|| !MirPanicPlanValidator.IsValid(body, plan)))
+			return false;
+
+		return !body.TextPlans.Any(plan => plan is null || !OriginValid(plan.Origin, root)
+			|| !MirTextPlanValidator.IsValid(body, plan));
+	}
+
 	private static void ValidateCleanupActions(MirBody body, MirBlock block)
 	{
 		foreach (var action in body.CleanupActions)
@@ -407,19 +446,28 @@ internal static class MirStructuralVerifier
 			case MirIteratorInvoke iterator:
 				return IteratorInvokeShapeMatches(iterator, values, places);
 			case MirIntrinsic intrinsic:
-				return intrinsic.Selection.Signature.ReturnType.Equals(intrinsic.Type)
-					&& ArgumentsMatchValues(intrinsic.Selection, intrinsic.Arguments, values);
+				return VerifyIntrinsicShape(intrinsic, values);
 			case MirNativeInvoke native:
 				return NativeInvokeShapeMatches(native, values);
 			case MirDelegateInvoke delegateInvoke:
-				return ArgumentsMatchValues(delegateInvoke.Selection, delegateInvoke.Arguments, values);
-			case MirBoundMethodDelegate method:
-				return method.Thunk is not null && ValueExists(method.Receiver, values);
-			case MirLambda lambda:
-				return lambda.Implementation is not null && !lambda.Captures.IsDefault
-					&& lambda.Captures.All(capture => ValueExists(capture, values));
+				return delegateInvoke.CallableAbi is not null
+					&& ArgumentsMatchValues(delegateInvoke.Selection, delegateInvoke.Arguments, values);
 			case MirFunctionDelegate function:
-				return function.Thunk is not null;
+				return function.Thunk is not null && function.CallableAbi is not null
+					&& body.StorageShapes.GetValueOrDefault(function.Type) is HirDelegateShape functionShape
+					&& MirDelegatePlanValidator.MatchesFormationShape(function.CallableAbi, functionShape, function.Target, false, false);
+			case MirBoundMethodDelegate method:
+				return method.Thunk is not null && method.CallableAbi is not null && method.ReceiverPlan is not null
+					&& ValueExists(method.Receiver, values)
+					&& body.StorageShapes.GetValueOrDefault(method.Type) is HirDelegateShape methodShape
+					&& MirDelegatePlanValidator.MatchesFormationShape(method.CallableAbi, methodShape, method.Target, true, false);
+			case MirLambda lambda:
+				return lambda.Implementation is not null && lambda.CallableAbi is not null && lambda.Environment is not null
+					&& !lambda.Captures.IsDefault
+					&& lambda.Captures.All(capture => ValueExists(capture, values));
+			case MirNativeFunctionAddress address:
+				return address.CallableAbi is not null
+					&& MirDelegatePlanValidator.IsValidNativeDescriptor(address.CallableAbi, address.Target, address.Abi);
 			case MirCharacterConstant character:
 				return character.Type.Equals(TypeSymbol.Char.Identity);
 			case MirBooleanConstant boolean:
@@ -484,12 +532,14 @@ internal static class MirStructuralVerifier
 			case MirRawUnionValue value:
 				return ValueExists(value.Value, values);
 			case MirInlineAsm assembly:
-				return assembly.Operands.IsDefault
-					|| assembly.Operands.All(operand => operand.Input is not { } input || ValueExists(input, values));
+				return ValidateAssemblyShape(assembly);
 			case MirFormatPart part:
-				return ValueExists(part.Value, values);
+				return part.Selection is not null && ValueExists(part.Value, values)
+					&& ValidSinkReference(body, flow, block, part.Sink, ordinal, values);
 			case MirFormatText text:
-				return text.Text is not null;
+				return text.Text is not null && ValidSinkReference(body, flow, block, text.Sink, ordinal, values);
+			case MirFormatSink sink:
+				return ValidateFormatSinkShape(sink);
 			case MirHeapReserve { Count: { } count }:
 				return ValueExists(count, values);
 			case MirRead read:
@@ -507,6 +557,23 @@ internal static class MirStructuralVerifier
 		}
 	}
 
+	private static bool VerifyIntrinsicShape(MirIntrinsic intrinsic, Dictionary<MirValueId, MirValueInstruction> values)
+	{
+		if (intrinsic.Selection is not { Intrinsic: { } selected } selection
+			|| !selection.Signature.ReturnType.Equals(intrinsic.Type))
+			return false;
+
+		if (MirIntrinsicContract.IsClosedOperation(selected.Operation))
+			return selected.Matches(selection) && ArgumentsMatchValues(intrinsic.Selection, intrinsic.Arguments, values);
+
+		if (!MirIntrinsicContract.IsNonReturning(selected.Operation))
+			return false;
+
+		return intrinsic.Type.Equals(TypeSymbol.Void.Identity)
+			&& selection.Signature.Parameters.IsEmpty && selection.Arguments.IsEmpty
+			&& selection.WrittenArgumentCount == 0 && intrinsic.Arguments.IsEmpty;
+	}
+
 	private static bool NativeInvokeShapeMatches(MirNativeInvoke native,
 		Dictionary<MirValueId, MirValueInstruction> values)
 	{
@@ -514,7 +581,10 @@ internal static class MirStructuralVerifier
 		var signature = selection?.Signature;
 		if (signature is null || native.Arguments.IsDefault || native.VariadicConversions.IsDefault
 			|| selection.Arguments.IsDefault || native.Arguments.Length != selection.Arguments.Length
-			|| native.VariadicConversions.Length != native.Arguments.Length - signature.Parameters.Length)
+			|| !selection.IsNative || !selection.IsValid() || !native.Type.Equals(signature.ReturnType)
+			|| native.VariadicConversions.Length != native.Arguments.Length - signature.Parameters.Length
+			|| !native.Abi.MatchesNativeSourceSignature(signature.ReturnType,
+				signature.Parameters.Select(parameter => parameter.Type), selection.IsVariadic))
 		{
 			return false;
 		}
@@ -543,6 +613,60 @@ internal static class MirStructuralVerifier
 		}
 
 		return true;
+	}
+
+	private static bool ValidateFormatSinkShape(MirFormatSink sink)
+	{
+		return sink.Context switch
+		{
+			FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine => sink.Receiver is null,
+			FormattingContextKind.FormatterWrite => sink.Receiver is not null,
+			_ => false
+		};
+	}
+
+	private static bool ValidSinkReference(MirBody body, MirControlFlow flow, MirBlock block, MirFormatSinkId sink,
+		int ordinal, Dictionary<MirValueId, MirValueInstruction> values)
+	{
+		if (!BlockExists(body, sink.Block) || sink.Ordinal < 0
+			|| sink.Ordinal >= body.Blocks[sink.Block.Ordinal].Instructions.Length
+			|| body.Blocks[sink.Block.Ordinal].Instructions[sink.Ordinal] is not MirFormatSink candidate
+			|| !ValidateFormatSinkShape(candidate))
+			return false;
+
+		if (sink.Block == block.Id)
+			return sink.Ordinal < ordinal;
+
+		return flow.Dominates(sink.Block, block.Id);
+	}
+
+	private static bool ValidateAssemblyShape(MirInlineAsm assembly)
+	{
+		if (assembly.Template is null || assembly.Operands.IsDefault || assembly.Clobbers.IsDefault
+			|| (assembly.Options & ~(AsmOptions.Volatile | AsmOptions.AlignStack | AsmOptions.Intel)) != 0
+			|| !assembly.Clobbers.All(InlineAsmValidator.IsValidClobber))
+			return false;
+
+		var outputs = 0;
+		foreach (var operand in assembly.Operands)
+		{
+			if (!ScalarPrimitiveFacts.IsScalar(operand.Type)
+				|| string.IsNullOrWhiteSpace(operand.Constraint)
+				|| !InlineAsmValidator.IsValidConstraint(operand.Constraint))
+				return false;
+
+			if (operand.Constraint.StartsWith('='))
+			{
+				if (operand.Input is not null || operand.Output is null || ++outputs != 1)
+					return false;
+			}
+			else if (operand.Output is not null || operand.Input is null)
+			{
+				return false;
+			}
+		}
+
+		return (outputs == 0) == assembly.Type.Equals(TypeSymbol.Void.Identity);
 	}
 
 	private static bool OptionalInvokeShapeMatches(MirOptionalInvoke optional,

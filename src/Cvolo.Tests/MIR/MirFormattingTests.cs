@@ -2,8 +2,8 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
-using Cvolo.Tests.Core;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.MIR;
 
@@ -108,6 +108,87 @@ public sealed class MirFormattingTests : CompilerTestBase
 		var selected = hir.Operations.OfType<HirTypeDescriptor>().ToArray();
 		var descriptors = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirTypeDescriptor>()).ToArray();
 		Assert.Equal(selected.Select(value => (value.Subject, value.Name, value.NameId)), descriptors.Select(value => (value.Subject, value.Name, value.NameId)));
+	}
+
+	/// <summary>
+	/// Every formatting part evaluates its operand after the sink captured
+	/// for the active selection and before the leaf streams it.
+	/// </summary>
+	[Fact]
+	public void FormattingPartEvaluationOrderIsExplicit()
+	{
+		var (_, graph) = Lower("FormattingContracts/BoundFormattingBody.cvl", "PrintBoundFormatting");
+		var flow = Assert.IsType<MirControlFlow>(MirControlFlow.Create(graph));
+		var parts = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirFormatPart>()).ToArray();
+		Assert.Equal(3, parts.Length);
+		foreach (var part in parts)
+		{
+			var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(part));
+			var partOrdinal = block.Instructions.IndexOf(part);
+			var sinkBlock = graph.Blocks[part.Sink.Block.Ordinal];
+			Assert.True(part.Sink.Block == block.Id
+				? part.Sink.Ordinal < partOrdinal
+				: flow.Dominates(part.Sink.Block, block.Id));
+			Assert.IsType<MirFormatSink>(sinkBlock.Instructions[part.Sink.Ordinal]);
+			var value = Assert.IsAssignableFrom<MirValueInstruction>(Instruction(graph, part.Value));
+			Assert.True(part.Value.Block == block.Id
+				? part.Value.Ordinal < partOrdinal
+				: flow.Dominates(part.Value.Block, block.Id));
+			Assert.Equal(part.Selection.Type, value.Type);
+		}
+	}
+
+	/// <summary>
+	/// Formatting sink identities are exact positions of admitted sinks,
+	/// not arbitrary or out-of-range instruction references.
+	/// </summary>
+	[Fact]
+	public void FormattingSinkIdentityCannotBeForged()
+	{
+		var (_, graph) = Lower("FormattingContracts/BoundFormattingBody.cvl", "PrintBoundFormatting");
+		var part = graph.Blocks.SelectMany(candidate => candidate.Instructions.OfType<MirFormatPart>()).First();
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(part));
+		var negative = part with { Sink = new MirFormatSinkId(part.Sink.Block, -1) };
+		var negativeBlock = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(part), negative) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, negativeBlock) }));
+		var outside = part with { Sink = new MirFormatSinkId(part.Sink.Block, int.MaxValue) };
+		var outsideBlock = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(part), outside) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, outsideBlock) }));
+		var foreign = part with { Sink = new MirFormatSinkId(part.Value.Block, part.Value.Ordinal) };
+		var foreignBlock = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(part), foreign) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, foreignBlock) }));
+		Assert.False(MirStructuralVerifier.IsValid(graph with
+		{
+			Blocks = graph.Blocks.SetItem(block.Id.Ordinal,
+			block with
+			{
+				Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(part),
+				part with { Selection = null! })
+			})
+		}));
+	}
+
+	/// <summary>
+	/// The direct formatting seam streams into the selected sink without
+	/// synthesizing a hidden managed buffer, heap backing or text plan.
+	/// </summary>
+	[Fact]
+	public void FormattingSeamDoesNotAllocateHiddenBuffer()
+	{
+		var (_, graph) = Lower("FormattingContracts/BoundFormattingBody.cvl", "PrintBoundFormatting");
+		var instructions = graph.Blocks.SelectMany(block => block.Instructions).ToArray();
+		Assert.DoesNotContain(instructions, instruction => instruction is MirHeapReserve or MirHeapPublish or MirHeapInitializeField);
+		Assert.DoesNotContain(instructions, instruction => instruction is MirArrayValue);
+		Assert.Empty(graph.AllocationPlans);
+		Assert.Empty(graph.TextPlans);
+		Assert.DoesNotContain(instructions.OfType<MirFormatSink>(), sink => sink.Context == FormattingContextKind.FormatterWrite);
+		Assert.All(instructions.OfType<MirFormatText>(), text => Assert.NotNull(text.Text));
+	}
+
+	private static MirInstruction Instruction(MirBody graph, MirValueId id)
+	{
+		Assert.Same(graph.Revision, id.Block.Revision);
+		return graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal];
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string function)

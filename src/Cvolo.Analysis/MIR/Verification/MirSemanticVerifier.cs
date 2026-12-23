@@ -1600,10 +1600,7 @@ internal static class MirSemanticVerifier
 					case MirEnumBinary enumBinary when VerifyEnumBinary(enumBinary, index):
 						break;
 
-					case MirIntrinsic intrinsic when intrinsic.Selection.Intrinsic is { } selected && selected.Matches(intrinsic.Selection)
-						&& intrinsic.Type.Equals(intrinsic.Selection.Signature.ReturnType)
-						&& ReferenceEquals(intrinsic.Selection.Signature.Callable.Universe, body.Signature.Callable.Universe)
-						&& VerifyArguments(intrinsic.Selection, intrinsic.Arguments, index, null):
+					case MirIntrinsic intrinsic when VerifyIntrinsic(intrinsic, index):
 						break;
 
 					case MirFormatSink sink when VerifyFormatSink(sink, index):
@@ -1662,7 +1659,7 @@ internal static class MirSemanticVerifier
 						&& Value(rawValue.Value, index) is { } rawMember && rawMember.Type.Equals(rawShape.Fields[rawValue.FieldOrdinal].Type):
 						break;
 
-					case MirFunctionDelegate function when VerifyThunk(function.Type, function.Target, function.Thunk, function.Origin, false):
+					case MirFunctionDelegate function when VerifyThunk(function.Type, function.Target, function.Thunk, function.Origin, false, function.CallableAbi):
 						break;
 
 					case MirBoundMethodDelegate method when VerifyBoundMethod(method, index):
@@ -1675,7 +1672,9 @@ internal static class MirSemanticVerifier
 						&& body.StorageShapes.GetValueOrDefault(address.Type) is HirDelegateShape { NativeAbi: { } abi }
 						&& abi.Equals(address.Abi) && !address.Target.Callable.IsDependent
 						&& ReferenceEquals(address.Target.Callable.Universe, body.Signature.Callable.Universe)
-						&& MirTypeContracts.MatchesDelegateSignature((HirDelegateShape)body.StorageShapes[address.Type], address.Target):
+						&& MirTypeContracts.MatchesDelegateSignature((HirDelegateShape)body.StorageShapes[address.Type], address.Target)
+						&& address.CallableAbi is { } descriptor
+						&& MirDelegatePlanValidator.IsValidNativeDescriptor(descriptor, address.Target, address.Abi):
 						break;
 
 					case MirDelegateInvoke invoke when VerifyDelegateInvoke(invoke, index):
@@ -1855,7 +1854,10 @@ internal static class MirSemanticVerifier
 						&& optional.Some.Target != optional.None.Target && VerifyEdge(optional.Some) && VerifyEdge(optional.None);
 
 				case MirTrap trap:
-					return block.Instructions.IsEmpty && flow!.Predecessors(block.Id) is { Count: 1 } sources
+					var hasOnlyTerminalIntrinsic = block.Instructions.Length == 0
+						|| block.Instructions.Length == 1 && block.Instructions[0] is MirIntrinsic { Selection.Intrinsic: { } operation }
+							&& MirIntrinsicContract.IsNonReturning(operation.Operation);
+					return hasOnlyTerminalIntrinsic && flow!.Predecessors(block.Id) is { Count: 1 } sources
 						&& (body.Blocks[sources[0].Ordinal].Terminator switch
 						{
 							MirBoundsBranch guard => trap.Kind == MirTrapKind.Bounds && guard.Invalid.Target == block.Id,
@@ -2995,11 +2997,15 @@ internal static class MirSemanticVerifier
 
 			// Signature parameter arrays are independently frozen in the parent and generated body.
 			// Compare their semantic contents, not the backing ImmutableArray identity.
-			bool VerifyThunk(TypeIdentity type, HirSignature target, MirBody thunk, HirOrigin origin, bool bound)
+			bool VerifyThunk(TypeIdentity type, HirSignature target, MirBody thunk, HirOrigin origin, bool bound,
+				MirCallableAbiDescriptor? descriptor)
 			{
 				if (body.StorageShapes.GetValueOrDefault(type) is not HirDelegateShape { NativeAbi: null } shape
+					|| descriptor is null
+					|| !MirDelegatePlanValidator.MatchesFormationShape(descriptor, shape, target, bound, closure: false)
 					|| target.Callable.IsDependent || !ReferenceEquals(target.Callable.Universe, body.Signature.Callable.Universe)
 					|| ReferenceEquals(thunk.Revision, body.Revision) || ReferenceEquals(thunk.SourceRevision, body.SourceRevision)
+					|| thunk.GraphState != MirGraphState.Verified
 					|| !ReferenceEquals(thunk.Signature.Callable.Universe, body.Signature.Callable.Universe)
 					|| thunk.ForwardingThunk is not { } forwarding || !forwarding.DelegateType.Equals(type)
 					|| !forwarding.Target.Callable.Equals(target.Callable) || !forwarding.Target.ReturnType.Equals(target.ReturnType)
@@ -3017,8 +3023,11 @@ internal static class MirSemanticVerifier
 
 			bool VerifyBoundMethod(MirBoundMethodDelegate method, int use)
 			{
-				return VerifyThunk(method.Type, method.Target, method.Thunk, method.Origin, true)
+				return VerifyThunk(method.Type, method.Target, method.Thunk, method.Origin, true, method.CallableAbi)
+					&& method.ReceiverPlan is { } receiverPlan
 					&& Value(method.Receiver, use) is MirBorrow { IsMutable: false } receiver
+					&& MirDelegatePlanValidator.IsValidReceiver(receiverPlan, receiver)
+					&& !method.Target.Parameters.IsEmpty
 					&& method.Target.Parameters[0] is { PassingMode: HirPassingMode.ReadOnlyReference, Default: null } parameter
 					&& parameter.Type.Equals(receiver.Type);
 			}
@@ -3027,12 +3036,18 @@ internal static class MirSemanticVerifier
 			{
 				var child = lambda.Implementation;
 				if (body.StorageShapes.GetValueOrDefault(lambda.Type) is not HirDelegateShape { NativeAbi: null } shape
+					|| lambda.CallableAbi is not { } descriptor
+					|| !MirDelegatePlanValidator.MatchesFormationShape(descriptor, shape, child.Signature, bound: false, closure: true)
+					|| lambda.Environment is not { } environment || environment.OwnerScope != block.Scope
+					|| !MirDelegatePlanValidator.IsValidEnvironment(environment, body, child.CaptureSlots, body.StorageShapes)
 					|| !HirOrigin.IsGeneratedFrom(child.LambdaOrigin, lambda.Origin,
 						HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody) || ReferenceEquals(child.Revision, body.Revision)
 					|| ReferenceEquals(child.SourceRevision, body.SourceRevision)
+					|| child.GraphState != MirGraphState.Verified
 					|| !ReferenceEquals(child.Signature.Callable.Universe, body.Signature.Callable.Universe)
 					|| !MirTypeContracts.MatchesDelegateSignature(shape, child.Signature)
-					|| lambda.Captures.IsDefault || child.CaptureSlots.IsDefault || lambda.Captures.Length != child.CaptureSlots.Length || !IsValid(child))
+					|| lambda.Captures.IsDefault || child.CaptureSlots.IsDefault || lambda.Captures.Length != child.CaptureSlots.Length
+					|| environment.Captures.Length != child.CaptureSlots.Length || !IsValid(child))
 					return false;
 
 				MirValueId? previous = null;
@@ -3040,16 +3055,26 @@ internal static class MirSemanticVerifier
 				{
 					var id = lambda.Captures[index];
 					var slot = child.CaptureSlots[index];
-					if (Value(id, use) is not { } captured || !HirCopyableCallValue.SupportsCaptureStorage(slot.Type, body.StorageShapes)
-					|| previous is { } earlier && !Before(earlier, id))
+					var capturePlan = environment.Captures[index];
+					if (!MirDelegatePlanValidator.IsValidCapture(capturePlan, slot, body.StorageShapes)
+						|| Value(id, use) is not { } captured || !HirCopyableCallValue.SupportsCaptureStorage(slot.Type, body.StorageShapes)
+						|| previous is { } earlier && !Before(earlier, id))
 						return false;
 
 					if (slot.Mode == LambdaCaptureMode.Ref)
 					{
-						if (captured is not MirBorrow { IsMutable: false } || !captured.Type.MatchesReference(slot.Type, false))
+						if (captured is not MirBorrow { IsMutable: false }
+							|| !captured.Type.MatchesReference(slot.Type, false))
 							return false;
 					}
-					else if (captured is not MirRead read || Place(read.Place, use) is not MirLocalAddress || !captured.Type.Equals(slot.Type))
+					else if (capturePlan.MovesOwner && IsOwned(slot.Type))
+					{
+						if (captured is not MirStageMove move || !move.Type.Equals(slot.Type)
+							|| captured.Origin != lambda.Origin)
+							return false;
+					}
+					else if (captured is not MirRead read || Place(read.Place, use) is not MirLocalAddress
+						|| !captured.Type.Equals(slot.Type))
 					{
 						return false;
 					}
@@ -3069,6 +3094,11 @@ internal static class MirSemanticVerifier
 					|| !callable.Type.Equals(selection.Signature.Callable)
 					|| body.StorageShapes.GetValueOrDefault(callable.Type) is not HirDelegateShape shape
 					|| !Equals(shape.NativeAbi, call.NativeAbi) || selection.IsNative && !allowsUnsafe
+					|| call.CallableAbi is not { } descriptor
+					|| !(selection.IsNative
+						? call.NativeAbi is { } nativeAbi
+							&& MirDelegatePlanValidator.IsValidNativeDescriptor(descriptor, selection.Signature, nativeAbi)
+						: MirDelegatePlanValidator.IsValidSafeInvokeDescriptor(descriptor, selection.Signature))
 					|| call.Arguments.IsDefault || call.Arguments.Any(argument => !Before(call.Callable, argument)))
 					return false;
 
@@ -3224,6 +3254,26 @@ internal static class MirSemanticVerifier
 				return Value(dereference.Reference, use) is MirRead read
 					&& Place(read.Place, use) is MirLocalAddress local && local.Origin == dereference.Origin
 					&& read.Origin == dereference.Origin ? local : null;
+			}
+
+			bool VerifyIntrinsic(MirIntrinsic intrinsic, int use)
+			{
+				if (intrinsic.Selection.Intrinsic is not { } selected
+					|| !intrinsic.Type.Equals(intrinsic.Selection.Signature.ReturnType)
+					|| !ReferenceEquals(intrinsic.Selection.Signature.Callable.Universe, body.Signature.Callable.Universe))
+					return false;
+
+				if (MirIntrinsicContract.IsClosedOperation(selected.Operation))
+					return selected.Matches(intrinsic.Selection) && VerifyArguments(intrinsic.Selection, intrinsic.Arguments, use, null);
+
+				if (!MirIntrinsicContract.IsNonReturning(selected.Operation) || !intrinsic.Type.Equals(TypeSymbol.Void.Identity)
+					|| !intrinsic.Selection.Signature.Parameters.IsEmpty || !intrinsic.Selection.Arguments.IsEmpty
+					|| intrinsic.Selection.WrittenArgumentCount != 0 || !intrinsic.Arguments.IsEmpty)
+					return false;
+
+				var trap = body.Blocks[block.Id.Ordinal].Terminator is MirTrap
+					&& !MirControlFlow.Successors(body.Blocks[block.Id.Ordinal].Terminator).Any();
+				return trap && use == block.Instructions.Length - 1;
 			}
 
 			bool VerifyArguments(HirCallSelection selection, ImmutableArray<MirValueId> arguments,

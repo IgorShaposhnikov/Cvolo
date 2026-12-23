@@ -39,6 +39,11 @@ internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effect
 
 	internal MirBody Elaborate()
 	{
+		if (!ExtensionPlansValid(body))
+		{
+			throw new InvalidOperationException("Synthetic extension plans failed admission before cleanup elaboration.");
+		}
+
 		var blocks = body.Blocks.Select(block => block with
 		{
 			Instructions = block.Instructions.Select((instruction, ordinal) => instruction switch
@@ -51,6 +56,10 @@ internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effect
 		}).ToImmutableArray();
 		var elaborated = body with { Blocks = blocks };
 		var remapped = MirGraphRemap.RemapRevision(elaborated);
+		if (!ExtensionPlansValid(remapped))
+		{
+			throw new InvalidOperationException("Synthetic extension plans did not survive cleanup revision remapping.");
+		}
 		var final = remapped with { GraphState = MirGraphState.CleanupElaborated };
 		var inserted = CollectEffects(final);
 		return final with { CleanupReceipt = new MirCleanupReceipt(final.Revision, final.BodyInstanceId, inserted) };
@@ -93,7 +102,7 @@ internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effect
 	/// </summary>
 	internal bool IsValid()
 	{
-		if (body.CleanupReceipt is not { } receipt
+		if (!ExtensionPlansValid(body) || body.CleanupReceipt is not { } receipt
 			|| !ReferenceEquals(receipt.ElaboratedRevision, body.Revision)
 			|| !Equals(receipt.ElaboratedInstance, body.BodyInstanceId)
 			|| !receipt.Effects.SequenceEqual(CollectEffects(body)))
@@ -120,6 +129,14 @@ internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effect
 		}
 
 		return true;
+	}
+
+	private static bool ExtensionPlansValid(MirBody graph)
+	{
+		return !graph.AllocationPlans.IsDefault && !graph.PanicPlans.IsDefault && !graph.TextPlans.IsDefault
+			&& graph.AllocationPlans.All(plan => plan is not null && MirAllocationPlanValidator.IsValid(graph, plan))
+			&& graph.PanicPlans.All(plan => plan is not null && MirPanicPlanValidator.IsValid(graph, plan))
+			&& graph.TextPlans.All(plan => plan is not null && MirTextPlanValidator.IsValid(graph, plan));
 	}
 
 	private static bool Matches(ImmutableArray<MirBoundCleanupStep> actual, ImmutableArray<MirBoundCleanupStep> expected)

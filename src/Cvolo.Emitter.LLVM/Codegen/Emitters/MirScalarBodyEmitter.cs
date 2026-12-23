@@ -1654,6 +1654,15 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				(uint)layout.Fields[1].PhysicalIndex, "mir_type_name_value");
 		}
 
+		LLVMValueRef EmitIntrinsic(MirIntrinsic intrinsic)
+		{
+			var selected = intrinsic.Selection.Intrinsic
+				?? throw new InvalidOperationException("MIR intrinsic emission requires a closed selection.");
+			if (!MirIntrinsicContract.IsClosedOperation(selected.Operation) || !selected.Matches(intrinsic.Selection))
+				throw new InvalidOperationException("MIR intrinsic emission requires a closed catalog operation.");
+			return calls.EmitSelectedIntrinsic(selected.Operation, Lower(intrinsic.Type), intrinsic.Arguments.Select(Value).ToList());
+		}
+
 		LLVMValueRef EmitAssembly(MirInlineAsm assembly)
 		{
 			var outputs = assembly.Operands.Where(operand => operand.Output is not null).Select(operand => (operand.Name, operand.Constraint)).ToArray();
@@ -1724,16 +1733,16 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirStringConstant literal => Builder.BuildGlobalStringPtr(literal.Value, "mir_string"),
 				MirStringView view => EmitStringView(view),
 				MirTypeDescriptor descriptor => EmitTypeDescriptor(descriptor),
-				MirIntrinsic intrinsic => calls.EmitSelectedIntrinsic(intrinsic.Selection.Intrinsic!.Operation, Lower(intrinsic.Type), intrinsic.Arguments.Select(Value).ToList()),
+				MirIntrinsic intrinsic => EmitIntrinsic(intrinsic),
 				MirInlineAsm assembly => EmitAssembly(assembly),
 				MirStringComparison comparison => Builder.BuildICmp(Comparison(comparison.Operator, false), Value(comparison.Left), Value(comparison.Right)),
 				MirConstruct construct => EmitConstruct(construct),
 				MirOptionalInvoke optional => EmitOptional(optional),
 				MirNativeInvoke native => EmitNative(native),
-				MirFunctionDelegate formation => FormDelegate(formation.Type, formation.Thunk, nullPointer),
-				MirBoundMethodDelegate formation => FormDelegate(formation.Type, formation.Thunk, Value(formation.Receiver)),
+				MirFunctionDelegate formation => EmitFunctionDelegate(formation),
+				MirBoundMethodDelegate formation => EmitBoundMethodDelegate(formation),
 				MirLambda formation => FormLambda(formation),
-				MirNativeFunctionAddress address => codegen.Globals[plan.NativeTargets[address.Target.Callable].Name],
+				MirNativeFunctionAddress address => EmitNativeAddress(address),
 				MirDelegateInvoke call => EmitDelegateCall(call),
 				MirIteratorInvoke iterator => EmitIterator(iterator),
 				MirInvoke call => EmitInternalCall(call.Selection.Signature.Callable, call.Receiver is { } receiver ? places[receiver] : (LLVMValueRef?)null, call.Arguments),
@@ -2128,23 +2137,69 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		}
 
 		/// <summary>
+		/// Free function handles use the uniform safe descriptor with an
+		/// explicit null context; bound and closure values retain non-null
+		/// context ownership under their own validated plans.
+		/// </summary>
+		LLVMValueRef EmitFunctionDelegate(MirFunctionDelegate formation)
+		{
+			if (formation.CallableAbi is not
+				{
+					Kind: MirCallableAbiKind.SafeUniformContext, HasContextSlot: true,
+					ContextMayBeNull: true, ContextType: null, NativeAbi: null
+				} descriptor
+				|| !MirDelegatePlanValidator.IsValidSafeDescriptor(descriptor, formation.Target))
+				throw new InvalidOperationException("MIR free delegate has no valid uniform context descriptor.");
+
+			return FormDelegate(formation.Type, formation.Thunk, nullPointer);
+		}
+
+		LLVMValueRef EmitBoundMethodDelegate(MirBoundMethodDelegate formation)
+		{
+			if (formation.CallableAbi is not
+				{
+					Kind: MirCallableAbiKind.SafeUniformContext, HasContextSlot: true,
+					ContextMayBeNull: false, ContextType: not null, NativeAbi: null
+				} descriptor
+				|| !MirDelegatePlanValidator.IsValidSafeDescriptor(descriptor, formation.Target)
+				|| formation.ReceiverPlan is not { BorrowsReadonly: true, CopiesReceiver: false } receiverPlan
+				|| !receiverPlan.Type.Equals(descriptor.ContextType))
+				throw new InvalidOperationException("MIR bound delegate has no valid borrowed receiver descriptor.");
+
+			return FormDelegate(formation.Type, formation.Thunk, Value(formation.Receiver));
+		}
+
+		LLVMValueRef EmitNativeAddress(MirNativeFunctionAddress address)
+		{
+			if (address.CallableAbi is not { } descriptor
+				|| !MirDelegatePlanValidator.IsValidNativeDescriptor(descriptor, address.Target, address.Abi))
+				throw new InvalidOperationException("MIR native function address has no valid selected ABI.");
+
+			return codegen.Globals[plan.NativeTargets[address.Target.Callable].Name];
+		}
+
+		/// <summary>
 		/// Every evaluated formation has distinct storage, including
 		/// repeated formations in loops. Its lifetime is the existing
 		/// verified nonescaping, scope-extended delegate lifetime.
 		/// </summary>
 		LLVMValueRef FormLambda(MirLambda lambda)
 		{
-			var context = nullPointer;
-			if (!lambda.Captures.IsEmpty)
-			{
-				var environment = EnvironmentType(lambda.Implementation);
-				context = Builder.BuildAlloca(environment, "mir_lambda_environment");
-				for (var index = 0; index < lambda.Captures.Length; index++)
+			if (lambda.CallableAbi is not
 				{
-					var field = Builder.BuildGEP2(environment, context,
-						new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)index) }, "mir_capture_init");
-					Builder.BuildStore(Value(lambda.Captures[index]), field);
+					Kind: MirCallableAbiKind.SafeUniformContext, HasContextSlot: true,
+					ContextMayBeNull: false, NativeAbi: null
 				}
+				|| lambda.Environment is not { OwnedByFormation: true, CleanupAtOwnerScope: true })
+				throw new InvalidOperationException("MIR closure has no valid uniform context environment plan.");
+
+			var environment = EnvironmentType(lambda.Implementation);
+			var context = Builder.BuildAlloca(environment, "mir_lambda_environment");
+			for (var index = 0; index < lambda.Captures.Length; index++)
+			{
+				var field = Builder.BuildGEP2(environment, context,
+					new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)index) }, "mir_capture_init");
+				Builder.BuildStore(Value(lambda.Captures[index]), field);
 			}
 
 			return FormDelegate(lambda.Type, lambda.Implementation, context);
@@ -2153,9 +2208,19 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		LLVMValueRef EmitDelegateCall(MirDelegateInvoke call)
 		{
 			var identity = call.Selection.Signature.Callable;
+			var descriptor = call.CallableAbi
+				?? throw new InvalidOperationException("MIR delegate call has no explicit callable ABI descriptor.");
 			var callable = Value(call.Callable);
-			if (call.NativeAbi is not null)
+			if (call.NativeAbi is { } nativeAbi)
+			{
+				if (!MirDelegatePlanValidator.IsValidNativeDescriptor(descriptor, call.Selection.Signature, nativeAbi))
+					throw new InvalidOperationException("MIR native delegate call has an inconsistent selected ABI.");
+
 				return EmitNativeTransport(call, nativeDelegatePlans[identity], callable, call.Arguments, []);
+			}
+
+			if (!MirDelegatePlanValidator.IsValidSafeInvokeDescriptor(descriptor, call.Selection.Signature))
+				throw new InvalidOperationException("MIR safe delegate call has no uniform context ABI.");
 
 			var abi = plan.DelegateAbi[identity];
 			var invoke = Builder.BuildExtractValue(callable, 0, "mir_invoke_word");
