@@ -1,0 +1,84 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.Layout;
+
+namespace Cvolo.Analysis.MIR;
+
+/// <summary>
+/// Exact revision and body-instance evidence produced only after both the
+/// structural and semantic layers accepted one immutable graph. A receipt
+/// cannot be reused for a copied graph, a remapped revision or another
+/// cleanup elaboration.
+/// </summary>
+internal sealed record MirVerificationReceipt(
+	MirBodyInstanceId BodyInstance,
+	MirGraphRevision Revision,
+	MirGraphState State,
+	int NativeIntegerBits,
+	bool Structural,
+	bool Semantic,
+	bool CleanupElaborated,
+	MirCleanupReceipt? CleanupReceipt);
+
+/// <summary>
+/// Verified module evidence for one graph. The proof binds the target,
+/// final revision, body instance, backing dispositions and optional effect
+/// environment; matching never falls back to untyped or stale evidence.
+/// </summary>
+internal sealed record MirProof(
+	TargetContext Target,
+	MirVerificationReceipt Receipt,
+	ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> Dispositions,
+	MirCallEffects? Effects)
+{
+	/// <summary>
+	/// Issues a proof only after both verification layers and the cleanup
+	/// elaboration receipt accepted the exact graph.
+	/// </summary>
+	internal static MirProof? Issue(MirBody body, TargetContext target, MirCallEffects? effects,
+		ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
+	{
+		if (body.GraphState != MirGraphState.Verified || body.BodyInstanceId is null
+			|| body.NativeIntegerBits != target.PointerBytes * 8 || body.CleanupReceipt is null
+			|| !MirStructuralVerifier.IsStructurallyValid(body)
+			|| !MirSemanticVerifier.IsValid(body, effects)
+			|| !new MirCleanupElaboration(body, effects).IsValid()
+			|| !MirBackingReceipts.Matches(body, dispositions))
+		{
+			return null;
+		}
+
+		var receipt = new MirVerificationReceipt(body.BodyInstanceId, body.Revision, body.GraphState,
+			body.NativeIntegerBits, Structural: true, Semantic: true, CleanupElaborated: true, body.CleanupReceipt);
+		return new MirProof(target, receipt, dispositions, effects);
+	}
+
+	/// <summary>
+	/// Checks that this proof was computed for exactly this target, graph,
+	/// revision, body instance, cleanup elaboration and effect environment.
+	/// </summary>
+	internal bool MatchesGraph(MirBody graph, TargetContext target, MirCallEffects? effects)
+	{
+		if (!ReferenceEquals(Target, target) || !ReferenceEquals(Effects, effects)
+			|| graph.BodyInstanceId is not { } instance
+			|| !Equals(instance, Receipt.BodyInstance)
+			|| !ReferenceEquals(instance.Revision, graph.Revision)
+			|| !ReferenceEquals(Receipt.Revision, graph.Revision)
+			|| graph.GraphState != MirGraphState.Verified || graph.GraphState != Receipt.State
+			|| graph.NativeIntegerBits != Receipt.NativeIntegerBits
+			|| graph.NativeIntegerBits != target.PointerBytes * 8
+			|| !Receipt.Structural || !Receipt.Semantic || !Receipt.CleanupElaborated)
+		{
+			return false;
+		}
+
+		if (graph.CleanupReceipt is not { } cleanup
+			|| !ReferenceEquals(cleanup, Receipt.CleanupReceipt)
+			|| !ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision)
+			|| !Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId))
+		{
+			return false;
+		}
+
+		return MirBackingReceipts.Matches(graph, Dispositions);
+	}
+}

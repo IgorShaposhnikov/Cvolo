@@ -345,6 +345,90 @@ public sealed class MirVerifierTests : CompilerTestBase
 		Assert.DoesNotContain("System.Object", firstDump, StringComparison.Ordinal);
 	}
 
+	/// <summary>
+	/// A call result must match its selected return type and carry every
+	/// effective argument, including bound defaults.
+	/// </summary>
+	[Theory]
+	[InlineData("wrong-return-type")]
+	[InlineData("missing-default")]
+	public void RejectsCallReturnAndEffectiveArgumentMismatch(string fault)
+	{
+		var (_, mir) = LowerChoose();
+		var entry = mir.Blocks[mir.Entry.Ordinal];
+		var call = Assert.Single(entry.Instructions.OfType<MirInvoke>());
+		var callIndex = entry.Instructions.IndexOf(call);
+		var invalid = fault == "wrong-return-type"
+			? call with { Type = TypeSymbol.Bool.Identity }
+			: call with { Arguments = call.Arguments.RemoveAt(call.Arguments.Length - 1) };
+		entry = entry with { Instructions = entry.Instructions.SetItem(callIndex, invalid) };
+		var changed = mir with { Blocks = mir.Blocks.SetItem(entry.Id.Ordinal, entry) };
+
+		Assert.False(MirStructuralVerifier.IsStructurallyValid(changed));
+		Assert.False(MirSemanticVerifier.IsValid(changed));
+	}
+
+	/// <summary>
+	/// Boolean, integer and floating guards must use the exact scalar
+	/// operand kinds expected by their selected branch terminator.
+	/// </summary>
+	[Fact]
+	public void RejectsInvalidGuardedScalarBranch()
+	{
+		var graph = LowerNamed("NumericConversions/BoundMirNumericDomains.cvl", "Calculate");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirFloatCastBranch);
+		var guard = Assert.IsType<MirFloatCastBranch>(block.Terminator);
+		var invalidBlock = block with { Terminator = guard with { Target = TypeSymbol.Bool.Identity } };
+		var changed = graph with { Blocks = graph.Blocks.SetItem(invalidBlock.Id.Ordinal, invalidBlock) };
+
+		Assert.False(MirStructuralVerifier.IsStructurallyValid(changed));
+		Assert.False(MirSemanticVerifier.IsValid(changed));
+	}
+
+	/// <summary>
+	/// Integer guards require valid scalar operand types and a legal failure
+	/// path; a boolean or wrong-width guard cannot authorize the operation.
+	/// </summary>
+	[Theory]
+	[InlineData("missing-checks")]
+	[InlineData("wrong-shift-width")]
+	public void RejectsMalformedIntegerGuard(string fault)
+	{
+		var graph = LowerNamed("DefaultFunctionParameters/ScalarNumericBoundBody.cvl", "Shift");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirIntegerBranch);
+		var guard = Assert.IsType<MirIntegerBranch>(block.Terminator);
+		var success = graph.Blocks[guard.Valid.Target.Ordinal];
+		var operation = Assert.IsType<MirScalarBinary>(success.Instructions[0]);
+		switch (fault)
+		{
+			case "missing-checks":
+				success = success with { Instructions = success.Instructions.SetItem(0, operation with { EdgeChecks = default }) };
+				break;
+			case "wrong-shift-width":
+				var checks = guard.Checks with { ValueBitWidth = 64 };
+				block = block with { Terminator = guard with { Checks = checks } };
+				success = success with { Instructions = success.Instructions.SetItem(0, operation with { EdgeChecks = checks }) };
+				break;
+			default:
+				throw new ArgumentOutOfRangeException(nameof(fault));
+		}
+
+		graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block).SetItem(success.Id.Ordinal, success) };
+		Assert.False(MirStructuralVerifier.IsStructurallyValid(graph));
+		Assert.False(MirSemanticVerifier.IsValid(graph));
+	}
+
+	private MirBody LowerNamed(string fixture, string name)
+	{
+		var (_, context) = AnalyzeProject(fixture, prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var result = MirLowerer.Lower(input);
+		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
+		return Assert.IsType<MirLoweredBody>(result).Body;
+	}
+
 	private (HirBody Hir, MirBody Mir) LowerChoose()
 	{
 		var (_, context) = AnalyzeProject(File);

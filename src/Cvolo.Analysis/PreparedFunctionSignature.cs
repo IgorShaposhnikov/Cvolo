@@ -225,19 +225,16 @@ public sealed partial class BindingContext
 				}
 			}
 
-			foreach (var constructor in extension.Constructors)
+			if (OverloadedFunctions.TryGetValue(GetMangledName(extension.ExtendedTypeName, currentNamespace), out var constructorCandidates))
 			{
-				var baseName = GetMangledName(extension.ExtendedTypeName, currentNamespace);
-				if (!OverloadedFunctions.TryGetValue(baseName, out var candidates))
+				foreach (var candidate in constructorCandidates)
 				{
-					continue;
-				}
-
-				foreach (var candidate in candidates)
-				{
-					var matchingDeclaration = FindEmissionConstructor(extension.Constructors, candidate) ?? constructor;
-					Add(matchingDeclaration.ToFunctionDeclaration(), candidate.Name, isExternalDeclaration, forceExternalDefinition,
-						initializer: matchingDeclaration.HasConstructorInitializer ? matchingDeclaration : null, dependencySymbol: candidate);
+					var matchingDeclaration = FindEmissionConstructor(extension.Constructors, candidate);
+					if (matchingDeclaration is not null)
+					{
+						Add(matchingDeclaration.ToFunctionDeclaration(), candidate.Name, isExternalDeclaration, forceExternalDefinition,
+							initializer: matchingDeclaration.HasConstructorInitializer ? matchingDeclaration : null, dependencySymbol: candidate);
+					}
 				}
 			}
 		}

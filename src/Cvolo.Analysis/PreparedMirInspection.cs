@@ -45,9 +45,22 @@ internal sealed class PreparedMirInspection(BindingContext context)
 		var inspected = new InspectedMirBody(result, dispositions.ToImmutableDictionary());
 		_bodies.Add(body, inspected);
 		if (result is MirLoweredBody lowered)
-			_proofs.Add(lowered.Body, new PreparedMirProof(Target, body, lowered.Body, effects, inspected.Dispositions));
+		{
+			var proof = IssueProof(lowered.Body, effects, inspected.Dispositions);
+			_proofs.Add(lowered.Body, new PreparedMirProof(Target, body, lowered.Body, effects, inspected.Dispositions)
+			{
+				Proof = proof
+			});
+		}
 
 		return inspected;
+	}
+
+	private MirProof IssueProof(MirBody graph, MirCallEffects? effects,
+		ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
+	{
+		return MirProof.Issue(graph, Target, effects, dispositions)
+			?? throw new InvalidOperationException("A lowered MIR graph must carry a verified proof receipt.");
 	}
 
 	/// <summary>
@@ -89,17 +102,17 @@ internal sealed class PreparedMirInspection(BindingContext context)
 internal sealed record PreparedMirProof(TargetContext Target, HirBody Source, MirBody Graph, MirCallEffects? Effects,
 	ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> Dispositions)
 {
+	internal MirProof? Proof { get; init; }
+
 	internal bool MatchesGraph()
 	{
-		return ReferenceEquals(Source.Revision, Graph.SourceRevision) && ReferenceEquals(Source.Signature, Graph.Signature)
+		return Proof is { } proof && proof.MatchesGraph(Graph, Target, Effects)
+			&& ReferenceEquals(Source.Revision, Graph.SourceRevision) && ReferenceEquals(Source.Signature, Graph.Signature)
 			&& Graph.BodyInstanceId is { } instance && instance.Source.Equals(Source.BodyInstanceId)
-			&& ReferenceEquals(instance.Revision, Graph.Revision)
 			&& Source.EnvironmentId is not null && Graph.EnvironmentId is { } environment
 			&& environment.Source.Equals(Source.EnvironmentId)
-			&& Graph.GraphState == MirGraphState.Verified
 			&& Graph.NativeIntegerBits == Target.PointerBytes * 8
-			&& (Effects is null || Effects.AppliesTo(Source))
-			&& MirBackingReceipts.Matches(Graph, Dispositions);
+			&& (Effects is null || Effects.AppliesTo(Source));
 	}
 }
 

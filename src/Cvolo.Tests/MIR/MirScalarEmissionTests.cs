@@ -1097,6 +1097,86 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// A generated closure or thunk body without a verified graph and proof
+	/// receipt cannot be admitted as part of a complete executable module.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsUnverifiedGeneratedBody()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		using var generator = new CodeGenerator("unverified-generated", new TargetLayout());
+		var module = generator.Module;
+		binder.Context.ConfigureTarget(TargetContext.Create(module.Target, TargetLayout.ResolvePointerBits(module.DataLayout) / 8, module.DataLayout));
+		var file = new CompilationContext("""
+			delegate int UnaryInt(int value);
+			int Increment(int value) { return value + 1; }
+			int main()
+			{
+				int offset = 5;
+				UnaryInt snapshot = (value) => value + offset;
+				UnaryInt group = Increment;
+				return snapshot(2) + group(2) - 10;
+			}
+			""", "unverified-generated.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources(new List<CompilationUnitSyntax> { unit }, parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		var inspection = new PreparedMirInspection(binder.Context);
+		var generated = Assert.Single(executable.Bodies, entry => entry.Mir is MirLoweredBody lowered
+			&& (lowered.Body.LambdaOrigin is not null || lowered.Body.ForwardingThunk is not null));
+		var graph = Assert.IsType<MirLoweredBody>(generated.Mir).Body;
+		var unverified = graph with { GraphState = MirGraphState.Built, CleanupReceipt = null };
+		var entries = executable.Bodies.Select(entry => ReferenceEquals(entry, generated)
+			? entry with { Mir = new MirLoweredBody(unverified) }
+			: entry).ToImmutableArray();
+		var dependencies = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, entries, executable.Globals, inspection);
+		var coverage = PreparedModuleCoverage.Inspect(dependencies, executable.Functions, executable.Signatures, entries, executable.Globals, inspection, executable.Target);
+		var altered = new PreparedExecutableCompilation(executable.Units, executable.Context, executable.HeapCleanupPlans, entries,
+			executable.Globals, null, executable.Functions, executable.Signatures, executable.Delegates, dependencies, coverage);
+
+		Assert.Throws<InvalidOperationException>(() => altered.GetVerifiedModule());
+	}
+
+	/// <summary>
+	/// The diagnostic parity route must obtain a verified module instead of
+	/// creating an unproved plan and emitting LLVM directly.
+	/// </summary>
+	[Fact]
+	public void ParityRouteCannotBypassVerifier()
+	{
+		using var generator = new CodeGenerator("parity-verifier-gate", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
+		var original = generator.Module.PrintToString();
+
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Verified emission detaches source semantic maps before declaring or
+	/// emitting any MIR body and never restores them during code generation.
+	/// </summary>
+	[Fact]
+	public void VerifiedEmissionNeverConsultsSourceSemanticMaps()
+	{
+		using var generator = new CodeGenerator("verified-detached-maps", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		executable.Context.ResolvedFunctionConversions.Clear();
+
+		var ir = generator.Emit(module, file);
+
+		Assert.True(generator.VerifiedSemanticMapsDetached);
+		Assert.Contains("mir_prologue", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+	}
+
+	/// <summary>
 	/// Static aggregate formation has its own semantic root, even if
 	/// no executable body mentions the aggregate type or storage.
 	/// </summary>

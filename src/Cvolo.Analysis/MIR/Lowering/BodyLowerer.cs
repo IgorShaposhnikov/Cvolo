@@ -103,7 +103,7 @@ internal sealed partial class BodyLowerer
 		if (!HirVerifier.TryValidate(body, inferBackingTransfers: false, out var failure))
 			return new MirUnavailableBody(MirUnavailableKind.InvalidHir, body.Root.Origin, failure?.ToString() ?? "Invalid concrete HIR.");
 
-		if (!MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes) 
+		if (!MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes)
 			|| body.Locals.Any(local => !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes)))
 		{
 			return new MirUnavailableBody(MirUnavailableKind.UnsupportedOperation, body.Root.Origin, "Unsupported storage or callable contract.");
@@ -112,14 +112,14 @@ internal sealed partial class BodyLowerer
 		try
 		{
 			var graph = new BodyLowerer(body, lowerGenerated).Build();
-			if (!MirStructuralVerifier.TryVerifySymbolic(graph, out var exitCleanup, effects: effects))
+			if (!MirSemanticVerifier.TryVerifySymbolic(graph, out var exitCleanup, effects: effects))
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Lowered graph failed structural verification.");
 
 			graph = graph with { ExitCleanup = exitCleanup, DropRecipes = MirDropRecipes.Create(graph, effects), GraphState = MirGraphState.StructurallyValid };
 			graph = new MirCleanupElaboration(graph, effects).Elaborate();
 			graph = graph with { GraphState = MirGraphState.Verified };
 
-			if (!MirStructuralVerifier.IsValid(graph, effects, backingDispositions))
+			if (!MirSemanticVerifier.IsValid(graph, effects, backingDispositions))
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Elaborated graph failed structural verification.");
 
 			return new MirLoweredBody(graph);
@@ -169,7 +169,7 @@ internal sealed partial class BodyLowerer
 			var graph = new BodyLowerer(source).Build();
 			var selected = new Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>();
 			var callerEffects = effects?.ForBackingInferenceCaller(source);
-			if (!MirStructuralVerifier.TryVerifySymbolic(graph, out _, effects: callerEffects, inferredTransfers: selected))
+			if (!MirSemanticVerifier.TryVerifySymbolic(graph, out _, effects: callerEffects, inferredTransfers: selected))
 			{
 				failure = "Provisional MIR failed symbolic backing verification.";
 				return null;
@@ -271,7 +271,7 @@ internal sealed partial class BodyLowerer
 		{
 			var graph = new BodyLowerer(source).Build();
 			var checkedDispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
-			if (!MirStructuralVerifier.TryVerifyPrivateBackingReleases(graph, effects.ForBackingInferenceCaller(source), out var releases, checkedDispositions))
+			if (!MirSemanticVerifier.TryVerifyPrivateBackingReleases(graph, effects.ForBackingInferenceCaller(source), out var releases, checkedDispositions))
 			{
 				failure = "Provisional MIR failed independent private backing verification.";
 				return null;

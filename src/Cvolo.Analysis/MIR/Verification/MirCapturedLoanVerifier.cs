@@ -26,6 +26,7 @@ internal static class MirCapturedLoanVerifier
 			.Concat(liveSlots.Select(slot => origins.Locals.GetValueOrDefault(slot)))
 			.Concat(origins.PendingCaptures.Values)
 			.Concat(origins.Suspended.Values);
+
 		foreach (var fact in facts)
 		{
 			if (fact is null || !fact.Roots.Contains(current.Local))

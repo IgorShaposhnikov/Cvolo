@@ -1,4 +1,4 @@
-﻿using System.Collections;
+using System.Collections;
 using System.Collections.Immutable;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -25,13 +25,21 @@ internal static class MirGraphRemap
 	{
 		var revision = new MirGraphRevision();
 		var map = new Dictionary<object, object>(ReferenceEqualityComparer.Instance) { [body.Revision] = revision };
-		return (MirBody)Rewrite(body, revision, map)!;
+		var remapped = RuntimeHelpers.GetUninitializedObject(typeof(MirBody));
+		map[body] = remapped;
+		foreach (var field in AllFields(typeof(MirBody)))
+		{
+			var value = field.GetValue(body);
+			field.SetValue(remapped, value is MirBody nested ? nested : Rewrite(value, revision, map));
+		}
+
+		return (MirBody)remapped;
 	}
 
 	private static object? Rewrite(object? value, MirGraphRevision revision, Dictionary<object, object> map)
 	{
-		if (value is null)
-			return null;
+		if (value is null || value is MirBody)
+			return value;
 		if (value is MirGraphRevision existingRevision)
 			return MapRevision(existingRevision, revision, map);
 

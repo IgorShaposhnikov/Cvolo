@@ -455,7 +455,7 @@ internal sealed class MirCallEffects
 		// The independent graph already passed symbolic verification
 		// and elaboration without inferred effects. Recheck the actual
 		// final graph under the evidence consumed by this ABI decision.
-		return MirStructuralVerifier.IsValid(graph, this) ? parameter : null;
+		return MirSemanticVerifier.IsValid(graph, this) ? parameter : null;
 	}
 
 	/// <summary>
@@ -484,7 +484,7 @@ internal sealed class MirCallEffects
 			var implementation = lambda.Implementation;
 			return HirOrigin.IsGeneratedFrom(implementation.LambdaOrigin, lambda.Origin,
 					HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody)
-				&& MirStructuralVerifier.IsValid(implementation)
+				&& MirSemanticVerifier.IsValid(implementation)
 				&& MatchesCaptureContext(caller, callback, lambda, origins)
 				&& IsCandidate(implementation, allowLambda: true)
 				&& DirectWrites(implementation).IsEmpty
@@ -719,7 +719,7 @@ internal sealed class MirCallEffects
 			|| !forwarding.DelegateType.Equals(formation.Type) || !forwarding.Target.Callable.Equals(signature.Callable)
 			|| !forwarding.Target.ReturnType.Equals(signature.ReturnType) || !forwarding.Target.Parameters.SequenceEqual(signature.Parameters)
 			|| forwarding.ContextReceiver.HasValue != (formation is MirBoundMethodDelegate)
-			|| !MirStructuralVerifier.IsValid(thunk))
+			|| !MirSemanticVerifier.IsValid(thunk))
 			return null;
 
 		return thunk.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).Single();
@@ -1741,7 +1741,7 @@ internal sealed class MirCallEffects
 			return HasDetachedSnapshotCaptures(caller, lambda)
 				&& MatchesCaptureContext(caller, callback, lambda, origins)
 				&& HirOrigin.IsGeneratedFrom(implementation.LambdaOrigin, lambda.Origin,
-					HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody) && MirStructuralVerifier.IsValid(implementation)
+					HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody) && MirSemanticVerifier.IsValid(implementation)
 				&& IsCandidate(implementation, allowLambda: true)
 				&& implementation.Blocks.SelectMany(block => block.Instructions).All(instruction => instruction switch
 				{
@@ -1784,7 +1784,7 @@ internal sealed class MirCallEffects
 		if (lambda.Captures.IsDefault || slots.IsDefault || slots.Length != lambda.Captures.Length
 			|| !HirOrigin.IsGeneratedFrom(child.LambdaOrigin, lambda.Origin,
 				HirGeneratedPurpose.LambdaBody, HirGeneratedRole.ClosureBody) || child.AllowsUnsafe || child.NativeExport is not null
-			|| child.Scopes.Any(scope => scope.IsUnsafe) || !MirStructuralVerifier.IsValid(child))
+			|| child.Scopes.Any(scope => scope.IsUnsafe) || !MirSemanticVerifier.IsValid(child))
 			return null;
 
 		var roots = ImmutableHashSet.CreateBuilder<HirLocalId>();

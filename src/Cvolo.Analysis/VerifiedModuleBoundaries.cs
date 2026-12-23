@@ -1,11 +1,11 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
-using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Formatting;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis;
 
@@ -280,14 +280,113 @@ internal sealed class VerifiedModuleBoundaries
 	{
 		var requiresAllocation = plan.Bodies.Any(body => body.Graph.CleanupActions.Any(action => action.IsStacked)
 			|| body.Graph.Blocks.Any(block => block.Instructions.Any(instruction => instruction is MirHeapReserve)));
-		if (!requiresAllocation)
-			return ImmutableDictionary<string, AbiSignaturePlan>.Empty.WithComparers(StringComparer.Ordinal);
+		var requiresCheckedExit = plan.Bodies.Any(body => !IsSdkBody(preparation, body.Graph)
+			&& body.Graph.Blocks.Any(block => RequiresCheckedExit(body.Graph, block)));
+		var runtime = ImmutableDictionary<string, AbiSignaturePlan>.Empty.WithComparers(StringComparer.Ordinal);
+		if (requiresAllocation)
+		{
+			// Both supported size widths have an exact native signature.
+			// The physical allocation adapter checks any required narrowing.
+			if (preparation.Target.PointerBytes is not (4 or 8))
+				throw new InvalidOperationException("Verified allocation runtime has no supported target size transport.");
 
-		// Both supported size widths have an exact native signature.
-		// The physical allocation adapter checks any required narrowing.
-		if (preparation.Target.PointerBytes is not (4 or 8))
-			throw new InvalidOperationException("Verified allocation runtime has no supported target size transport.");
+			runtime = reservedRuntime.RemoveRange(["puts", "exit", "memset"]);
+		}
 
-		return reservedRuntime.RemoveRange(["puts", "exit", "memset"]);
+		if (requiresCheckedExit)
+		{
+			runtime = runtime.SetItem("exit", reservedRuntime["exit"]);
+		}
+
+		return runtime;
+	}
+
+	/// <summary>
+	/// Determines whether a body belongs to a locally emitted SDK
+	/// implementation whose checked failure paths remain outside the
+	/// application's hosted runtime demand.
+	/// </summary>
+	private static bool IsSdkBody(PreparedExecutableCompilation preparation, MirBody graph)
+	{
+		foreach (var root in preparation.Dependencies.Roots)
+		{
+			if (root.Mir is not MirLoweredBody lowered || !ReferenceEquals(lowered.Body, graph))
+			{
+				continue;
+			}
+
+			if (preparation.TryGetSdkOrigin(root.Definition.Unit, false, out _))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Determines whether a trap requires the hosted panic exit for its
+	/// checked failure path. Bounds traps are excluded when every guarding
+	/// index is a compile-time constant, because those sites do not need
+	/// the hosted panic transport in a verified module.
+	/// </summary>
+	private static bool RequiresCheckedExit(MirBody graph, MirBlock block)
+	{
+		if (block.Terminator is not MirTrap trap)
+		{
+			return false;
+		}
+
+		if (trap.Kind is MirTrapKind.UnavailableOwner or MirTrapKind.IndexConflict)
+		{
+			return true;
+		}
+
+		if (trap.Kind != MirTrapKind.Bounds)
+		{
+			return false;
+		}
+
+		var guarded = false;
+		foreach (var candidate in graph.Blocks)
+		{
+			switch (candidate.Terminator)
+			{
+				case MirBoundsBranch bounds when bounds.Invalid.Target == block.Id:
+					guarded = true;
+					if (!IsConstantIndex(graph, bounds.Index))
+					{
+						return true;
+					}
+
+					break;
+
+				case MirSliceBoundsBranch sliceBounds when sliceBounds.Invalid.Target == block.Id:
+					guarded = true;
+					if (!IsConstantIndex(graph, sliceBounds.Index))
+					{
+						return true;
+					}
+
+					break;
+			}
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Checks whether a value reference names a literal integer constant
+	/// in the frozen graph revision.
+	/// </summary>
+	private static bool IsConstantIndex(MirBody graph, MirValueId value)
+	{
+		if (value.Block.Revision != graph.Revision)
+		{
+			return false;
+		}
+
+		var source = graph.Blocks[value.Block.Ordinal].Instructions[value.Ordinal];
+		return source is MirIntegerConstant;
 	}
 }

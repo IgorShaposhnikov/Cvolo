@@ -1,5 +1,4 @@
 using Cvolo.Analysis;
-using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -157,6 +156,14 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	public LLVMModuleRef Module => _codegen.Module;
 
 	/// <summary>
+	/// Indicates that the last emission used the verified physical route without
+	/// attaching source binding maps or prepared source wrappers.
+	/// </summary>
+	internal bool VerifiedSemanticMapsDetached => _codegen.IsVerifiedEmission
+		&& _codegen.BindingContext is null
+		&& _codegen.PreparedCompilation is null;
+
+	/// <summary>
 	/// Emits all declarations, globals, and function bodies for a bound compilation, then runs the
 	/// configured optimization and verification pipeline and returns the final LLVM IR text.
 	/// </summary>
@@ -215,6 +222,8 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		mirEmitter.DeclareGenerated();
 		_globalEmitter.EmitGlobals(module.Demand.Globals, mirEmitter.StaticDelegate);
 		mirEmitter.Emit();
+		if (!VerifiedSemanticMapsDetached)
+			throw new InvalidOperationException("Verified emission consulted source semantic maps.");
 
 		return CompleteModule();
 	}
@@ -222,8 +231,8 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	/// <summary>
 	/// Isolated whole-module MIR consumer for differential verification.
 	/// Admission finishes before any declaration or body emission. It
-	/// never falls back to a source body; CLI and Pack retain the existing
-	/// route until the complete operation inventory is migrated.
+	/// never falls back to a source body; the route exists only for
+	/// diagnostic parity checks and passes through verified admission.
 	/// </summary>
 	internal string EmitScalarMirForParity(PreparedExecutableCompilation compilation, CompilationContext context)
 	{
@@ -232,9 +241,9 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		if (_debug is not null || _definedGlobalNames is not null)
 			throw new InvalidOperationException("Scalar MIR parity emission does not yet cover debug or package export policy.");
 
-		var plan = MirScalarModulePlan.Create(compilation);
-		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions,
-			compilation.Signatures, compilation.Delegates, compilation.Globals, compilation, plan);
+		var module = compilation.GetVerifiedModule(_checkedFfiBounds);
+
+		return Emit(module, context);
 	}
 
 	/// <summary>
@@ -244,7 +253,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	private string EmitCore(CompilationContext context, BindingContext bindingContext,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans,
 		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, IReadOnlyList<PreparedGlobalStorage>? globals = null,
-		PreparedExecutableCompilation? preparation = null, MirScalarModulePlan? scalarMir = null)
+		PreparedExecutableCompilation? preparation = null)
 	{
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
@@ -276,27 +285,18 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		_declarations.DeclareRuntimeSupport();
 		_declarations.DeclareAggregateTypes();
 		_declarations.DeclarePreparedSignatures(signatures);
-		var mirEmitter = scalarMir is null ? null : new MirScalarBodyEmitter(_codegen, scalarMir, EmitEnumSwitchTrapDefault, _calls);
-		mirEmitter?.DeclareGenerated();
-		_globalEmitter.EmitGlobals(globals, mirEmitter is null ? null : mirEmitter.StaticDelegate);
+		_globalEmitter.EmitGlobals(globals, null);
 
 		// The managed definition schedule owns body selection. LLVM
 		// realizes each selected definition in its original lexical context.
-		if (mirEmitter is not null)
+		foreach (var definition in functions)
 		{
-			mirEmitter.Emit();
-		}
-		else
-		{
-			foreach (var definition in functions)
-			{
-				using var resolution = bindingContext.EnterResolutionEnvironment(definition.Unit);
-				using var sourceSubstitution = bindingContext.EnterGeneratedGenericSubstitution(definition.Source);
-				using var bodySubstitution = ReferenceEquals(definition.Body, definition.Source)
-					? null
-					: bindingContext.EnterGeneratedGenericSubstitution(definition.Body);
-				_functions.EmitBody(definition.Body, definition.EmissionName, definition.SelectedSymbol);
-			}
+			using var resolution = bindingContext.EnterResolutionEnvironment(definition.Unit);
+			using var sourceSubstitution = bindingContext.EnterGeneratedGenericSubstitution(definition.Source);
+			using var bodySubstitution = ReferenceEquals(definition.Body, definition.Source)
+				? null
+				: bindingContext.EnterGeneratedGenericSubstitution(definition.Body);
+			_functions.EmitBody(definition.Body, definition.EmissionName, definition.SelectedSymbol);
 		}
 
 		return CompleteModule();

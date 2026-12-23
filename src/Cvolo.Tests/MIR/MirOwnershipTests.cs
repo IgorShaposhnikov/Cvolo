@@ -3416,6 +3416,36 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, invalid) }));
 	}
 
+	[Fact]
+	public void RejectsStaleReplacementCleanupReceipt()
+	{
+		var (_, graph) = Lower("BoundOwnedReplacement", "Calculate");
+		var staleSource = graph.BodyInstanceId!.Source with { Ordinal = graph.BodyInstanceId.Source.Ordinal + 1 };
+		var staleInstance = new MirBodyInstanceId(staleSource, new MirGraphRevision());
+		var invalid = graph with
+		{
+			CleanupReceipt = graph.CleanupReceipt! with { ElaboratedInstance = staleInstance }
+		};
+
+		Assert.True(MirStructuralVerifier.IsStructurallyValid(invalid));
+		Assert.False(MirSemanticVerifier.IsValid(invalid));
+		Assert.False(MirStructuralVerifier.IsValid(invalid));
+	}
+
+	[Fact]
+	public void RejectsInvalidOwnerDropAfterReplacementTransfer()
+	{
+		var (_, graph) = Lower("BoundOwnedReplacement", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var begin = Assert.Single(block.Instructions.OfType<MirBeginReplacement>(), item => item.Cleanup == DestinationCleanupPlan.WholeLive);
+		var invalidBlock = block with { Instructions = block.Instructions.Add(new MirDiscardOwner(begin.Origin, begin.Staged)) };
+		var invalid = graph with { Blocks = graph.Blocks.SetItem(invalidBlock.Id.Ordinal, invalidBlock) };
+
+		Assert.True(MirStructuralVerifier.IsStructurallyValid(invalid));
+		Assert.False(MirSemanticVerifier.IsValid(invalid));
+		Assert.False(MirStructuralVerifier.IsValid(invalid));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

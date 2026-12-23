@@ -175,7 +175,9 @@ internal static class MirCleanupActivationVerifier
 
 				var consumed = MirOperandUses.Consumed(instruction).ToArray();
 				if (ordinal == block.Instructions.Length - 1)
+				{
 					beforeLast = arrays;
+				}
 
 				arrayFlow.Apply(block, ordinal, consumed, ref arrays, false);
 				foreach (var operand in consumed)
@@ -262,59 +264,59 @@ internal static class MirCleanupActivationVerifier
 					break;
 
 				case MirEnterCleanup enter:
-				{
-					for (var invocation = position.ActiveInvocation; invocation is not null; invocation = invocation.Parent)
 					{
-						if (invocation.Action == enter.Action)
-							return false;
-					}
-
-					if (dynamicActions.Contains(enter.Action))
-					{
-						if (!registrations.Contains(enter.Action))
-							return false;
-					}
-					else
-					{
-						var owner = scopes[enter.Action].Parent;
-						var last = active.Length - 1;
-						while (last >= 0 && scopes[active[last]].Parent != owner)
+						for (var invocation = position.ActiveInvocation; invocation is not null; invocation = invocation.Parent)
 						{
-							last--;
+							if (invocation.Action == enter.Action)
+								return false;
 						}
 
-						if (last < 0 || active[last] != enter.Action)
+						if (dynamicActions.Contains(enter.Action))
+						{
+							if (!registrations.Contains(enter.Action))
+								return false;
+						}
+						else
+						{
+							var owner = scopes[enter.Action].Parent;
+							var last = active.Length - 1;
+							while (last >= 0 && scopes[active[last]].Parent != owner)
+							{
+								last--;
+							}
+
+							if (last < 0 || active[last] != enter.Action)
+								return false;
+
+							active = active.RemoveAt(last);
+						}
+
+						if (enter.Staged is { } staged)
+						{
+							if (!Consume(staged, ref owners))
+								return false;
+
+							arrays = arrayFlow.Suspend(block.Id, staged, arrays);
+						}
+
+						var next = new MirCleanupInvocation(block.Id, enter.Action, position.ActiveInvocation);
+						if (!Follow(position, enter.Entry, next, active, owners, storage, registrations, arrays, backings))
 							return false;
 
-						active = active.RemoveAt(last);
+						break;
 					}
-
-					if (enter.Staged is { } staged)
-					{
-						if (!Consume(staged, ref owners))
-							return false;
-
-						arrays = arrayFlow.Suspend(block.Id, staged, arrays);
-					}
-
-					var next = new MirCleanupInvocation(block.Id, enter.Action, position.ActiveInvocation);
-					if (!Follow(position, enter.Entry, next, active, owners, storage, registrations, arrays, backings))
-						return false;
-
-					break;
-				}
 
 				case MirResumeCleanup resume:
-				{
-					if (position.ActiveInvocation is not { } invocation || invocation.Action != resume.Action)
-						return false;
+					{
+						if (position.ActiveInvocation is not { } invocation || invocation.Action != resume.Action)
+							return false;
 
-					var route = resume.Routes.SingleOrDefault(candidate => candidate.Invocation == invocation.Block);
-					if (route is null || !Follow(position, route.Continuation, invocation.Parent, active, owners, storage, registrations, arrays, backings))
-						return false;
+						var route = resume.Routes.SingleOrDefault(candidate => candidate.Invocation == invocation.Block);
+						if (route is null || !Follow(position, route.Continuation, invocation.Parent, active, owners, storage, registrations, arrays, backings))
+							return false;
 
-					break;
-				}
+						break;
+					}
 
 				case MirReturn returned:
 					if (returned.Value is { } value && !Consume(value, ref owners))
@@ -615,36 +617,36 @@ internal static class MirCleanupActivationVerifier
 			switch (block.Instructions[ordinal])
 			{
 				case MirHeapReserve reserve:
-				{
-					if (!storage.Must.Contains(reserve.Local) || backings.ContainsKey(reserve.Local))
-						return false;
+					{
+						if (!storage.Must.Contains(reserve.Local) || backings.ContainsKey(reserve.Local))
+							return false;
 
-					backings = backings.Add(reserve.Local, new Backing(new MirPlaceId(block.Id, ordinal), ImmutableHashSet<int>.Empty));
-					break;
-				}
+						backings = backings.Add(reserve.Local, new Backing(new MirPlaceId(block.Id, ordinal), ImmutableHashSet<int>.Empty));
+						break;
+					}
 
 				case MirHeapInitializeField field:
-				{
-					if (!TryGetBacking(field.Allocation, backings, out var owner, out var backing)
-						|| backing.Phases != BackingPhase.Reserved || backing.Fields.Contains(field.FieldOrdinal))
-						return false;
+					{
+						if (!TryGetBacking(field.Allocation, backings, out var owner, out var backing)
+							|| backing.Phases != BackingPhase.Reserved || backing.Fields.Contains(field.FieldOrdinal))
+							return false;
 
-					backings = backings.SetItem(owner.Local, backing with { Fields = backing.Fields.Add(field.FieldOrdinal) });
-					break;
-				}
+						backings = backings.SetItem(owner.Local, backing with { Fields = backing.Fields.Add(field.FieldOrdinal) });
+						break;
+					}
 
 				case MirHeapPublish publish:
-				{
-					if (!TryGetBacking(publish.Allocation, backings, out var owner, out var backing) || backing.Phases != BackingPhase.Reserved)
-						return false;
+					{
+						if (!TryGetBacking(publish.Allocation, backings, out var owner, out var backing) || backing.Phases != BackingPhase.Reserved)
+							return false;
 
-					if (owner.Kind == HirHeapKind.Object && body.StorageShapes.GetValueOrDefault(owner.Type) is HirStructShape structure
-						&& backing.Fields.Count != structure.Fields.Length)
-						return false;
+						if (owner.Kind == HirHeapKind.Object && body.StorageShapes.GetValueOrDefault(owner.Type) is HirStructShape structure
+							&& backing.Fields.Count != structure.Fields.Length)
+							return false;
 
-					backings = backings.SetItem(owner.Local, backing with { Phases = BackingPhase.Published });
-					break;
-				}
+						backings = backings.SetItem(owner.Local, backing with { Phases = BackingPhase.Published });
+						break;
+					}
 
 				case MirLocalAddress address when body.Locals[address.Local.Ordinal].IsHeapAllocated:
 					if (!backings.TryGetValue(address.Local, out var current) || !current.Published)

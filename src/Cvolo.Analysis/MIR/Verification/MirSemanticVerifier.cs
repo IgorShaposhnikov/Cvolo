@@ -16,7 +16,7 @@ namespace Cvolo.Analysis.MIR;
 /// scope transitions and selected scalar contracts. It does not certify
 /// definite assignment of source locals or any ownership/effect proof.
 /// </summary>
-internal static class MirStructuralVerifier
+internal static class MirSemanticVerifier
 {
 	internal static bool IsValid(MirBody body)
 	{
@@ -30,7 +30,8 @@ internal static class MirStructuralVerifier
 	internal static bool IsValid(MirBody body, MirCallEffects? effects,
 		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
 	{
-		if (body.BodyInstanceId is null || body.EnvironmentId is null
+		if (!MirStructuralVerifier.IsStructurallyValid(body)
+			|| body.BodyInstanceId is null || body.EnvironmentId is null
 			|| body.GraphState is not (MirGraphState.CleanupElaborated or MirGraphState.Verified)
 			|| MirFunction.Create(body) is not { } function || !function.MatchesRevision(body.Revision))
 			return false;
@@ -1038,7 +1039,8 @@ internal static class MirStructuralVerifier
 		bool privateRelease, Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
-		if (body.BodyInstanceId is not { } instance || !ReferenceEquals(instance.Revision, body.Revision)
+		if (!MirStructuralVerifier.IsStructurallyValid(body)
+			|| body.BodyInstanceId is not { } instance || !ReferenceEquals(instance.Revision, body.Revision)
 			|| instance.Source.Snapshot is null || instance.Source.Ordinal < 0
 			|| body.EnvironmentId is not { } environment || environment.Source.Snapshot is null
 			|| string.IsNullOrWhiteSpace(environment.Source.ResolutionKey)

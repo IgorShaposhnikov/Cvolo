@@ -1,7 +1,6 @@
 using System.Text;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Packages;
-using Cvolo.Core.Diagnostics;
 using Cvolo.Packaging;
 using Cvolo.Tests.Shared;
 
@@ -103,6 +102,29 @@ public sealed class PackPipelineTests : IDisposable
 			Assert.Equal("ANALYSIS", error.Code);
 			Assert.False(File.Exists(outputPath));
 		}
+	}
+
+	/// <summary>
+	/// Verified package admission rejects a MIR body whose contract is not
+	/// verified and must not fall back to the legacy source emitter.
+	/// </summary>
+	[Fact]
+	public void PackRejectsUnverifiedMirBodyWithoutLegacyFallback()
+	{
+		var projectDir = CreateProject(Fixture("verified-unverified-mir"));
+		File.Copy(TestCases.PathOf("VerifiedPackage/ForeignNestedBooleanStorage.cvl"), Path.Combine(projectDir, "Main.cvl"));
+		var outputPath = Fixture(Path.Combine("out", "verified-unverified-mir.cvlib"));
+		var options = new PackOptions
+		{
+			Targets = [TargetTriple.HostTriple()],
+			OutputPath = outputPath,
+			NoSign = true,
+			RequireVerifiedModule = true
+		};
+
+		var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
+		Assert.Equal("ANALYSIS", error.Code);
+		Assert.False(File.Exists(outputPath));
 	}
 
 	[Fact]

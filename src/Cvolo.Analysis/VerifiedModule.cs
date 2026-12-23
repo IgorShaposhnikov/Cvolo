@@ -129,8 +129,8 @@ public sealed class VerifiedModule
 		if (!preparation.Target.IsLayoutSupported || preparation.HasUnauthorizedExternalUnits || preparation.HasDeferredLocalDefinitions)
 			throw new InvalidOperationException("Executable verification requires a supported target and validated import boundaries.");
 
-		if (preparation.Coverage.Gaps.Any(gap => gap.Kind is not (PreparedModuleGapKind.ExternalBoundary or PreparedModuleGapKind.IndirectBoundary or PreparedModuleGapKind.ExternalStorage)))
-			throw new InvalidOperationException($"Executable verification has unresolved local module obligations: {string.Join(", ", preparation.Coverage.Gaps.Select(gap => gap.Kind).Distinct())}.");
+		if (preparation.Coverage.Gaps.Any(gap => !MirScalarModulePlan.IsContractCheckedBoundary(gap)))
+			throw new InvalidOperationException($"Executable verification has unresolved or contract-incomplete module obligations: {string.Join(", ", preparation.Coverage.Gaps.Select(gap => $"{gap.Kind}:{gap.Dependency?.Kind}:{gap.Dependency?.Resolution}:{gap.Dependency?.Body?.Signature.Callable}:{gap.Owner?.Signature.Callable}").Distinct())}.");
 
 		if (!ReferenceEquals(preparation.PhysicalContracts.Target, preparation.Target) || preparation.PhysicalContracts.HasUnavailableContracts
 			|| preparation.PhysicalContracts.HasUnavailableDeclarationContracts || preparation.PhysicalContracts.HasUnavailableRuntimeContracts)

@@ -72,7 +72,7 @@ internal sealed class MirScalarModulePlan
 
 	internal static MirScalarModulePlan Create(PreparedExecutableCompilation compilation)
 	{
-		if (compilation.Coverage.Gaps.Any(gap => !SupportsParityBoundary(gap)) || (compilation.Functions.IsEmpty && !compilation.HasDefinitionFilter)
+		if (compilation.Coverage.Gaps.Any(gap => !IsContractCheckedBoundary(gap)) || (compilation.Functions.IsEmpty && !compilation.HasDefinitionFilter)
 			|| compilation.HasUnauthorizedExternalUnits
 			|| compilation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport && !SdkInterfaceReceipt.TryCaptureStorage(compilation, global, true, out _))
 			|| compilation.PhysicalContracts.HasUnavailableContracts
@@ -111,24 +111,26 @@ internal sealed class MirScalarModulePlan
 			nativeTargets[target.Item1] = new NativeTarget(names[0], receipt);
 		}
 
+		var releaseProofs = AdmitReleaseProofs(compilation);
 		foreach (var root in compilation.Dependencies.Roots)
 		{
 			var graph = root.Graph;
-			if (graph is null || !compilation.Coverage.Proofs.Any(proof => ReferenceEquals(proof.Graph, graph)
-					&& ReferenceEquals(proof.Source, root.Hir) && proof.MatchesGraph()))
-				throw new InvalidOperationException("Scalar MIR root has no exact strict proof.");
+			if (graph is null || root.Mir is not MirLoweredBody lowered || !ReferenceEquals(lowered.Body, graph)
+				|| !releaseProofs.TryGetValue(graph, out var proof) || !ReferenceEquals(proof.Source, root.Hir))
+				throw new InvalidOperationException("Scalar MIR root has no exact release proof.");
 		}
 
 		foreach (var node in compilation.Dependencies.Nodes)
 		{
 			var graph = node.Graph;
-			if (!compilation.Coverage.Proofs.Any(proof => ReferenceEquals(proof.Graph, graph) && proof.MatchesGraph()))
+			if (!releaseProofs.TryGetValue(graph, out var proof))
 				throw new InvalidOperationException("MIR generated or local body has no exact strict proof.");
 
 			var root = compilation.Dependencies.Roots.SingleOrDefault(candidate => ReferenceEquals(candidate.Graph, graph));
 			var generated = root is null;
 			var name = root?.Definition.EmissionName ?? $"$mir.generated.{bodies.Count}";
-			if (generated != (graph.LambdaOrigin is not null || graph.ForwardingThunk is not null))
+			if (generated != (graph.LambdaOrigin is not null || graph.ForwardingThunk is not null)
+				|| generated && proof.Source.LambdaOrigin is null && proof.Source.ForwardingThunk is null)
 				throw new InvalidOperationException("MIR body kind does not match the prepared schedule.");
 
 			var captured = new HashSet<TypeIdentity>();
@@ -545,6 +547,54 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
+	/// Admits only complete release bodies with an exact revision-scoped
+	/// structural, semantic, cleanup and backing receipt for the prepared target.
+	/// </summary>
+	private static ImmutableDictionary<MirBody, PreparedMirProof> AdmitReleaseProofs(PreparedExecutableCompilation compilation)
+	{
+		var proofs = ImmutableDictionary.CreateBuilder<MirBody, PreparedMirProof>(
+			(IEqualityComparer<MirBody>)ReferenceEqualityComparer.Instance);
+		foreach (var proof in compilation.Coverage.Proofs)
+		{
+			if (proof?.Graph is not { } graph || !proofs.TryAdd(graph, proof))
+				throw new InvalidOperationException("Executable verification has duplicate or missing proof identities.");
+		}
+
+		if (proofs.Count != compilation.Dependencies.Nodes.Length
+			|| compilation.Dependencies.Nodes.Any(node => !proofs.ContainsKey(node.Graph)))
+			throw new InvalidOperationException("Executable verification has an incomplete release proof inventory.");
+
+		foreach (var node in compilation.Dependencies.Nodes)
+		{
+			var graph = node.Graph;
+			var proof = proofs[graph];
+			if (!ReferenceEquals(proof.Target, compilation.Target) || proof.Proof is null || !proof.MatchesGraph())
+				throw new InvalidOperationException("Executable verification requires an exact revision-scoped proof receipt.");
+
+			if (graph.GraphState != MirGraphState.Verified || graph.CleanupReceipt is null
+				|| !MirStructuralVerifier.IsStructurallyValid(graph)
+				|| !MirSemanticVerifier.IsValid(graph, proof.Effects))
+				throw new InvalidOperationException("Executable verification requires a fully verified final graph.");
+
+			if (!ReferenceEquals(proof.Source.Revision, graph.SourceRevision)
+				|| !ReferenceEquals(proof.Source.Signature, graph.Signature))
+				throw new InvalidOperationException("Executable verification proof belongs to a different source instance.");
+
+			try
+			{
+				if (!new MirCleanupElaboration(graph, proof.Effects).IsValid())
+					throw new InvalidOperationException("Executable verification has a stale cleanup elaboration receipt.");
+			}
+			catch (InvalidOperationException)
+			{
+				throw new InvalidOperationException("Executable verification has an invalid cleanup elaboration receipt.");
+			}
+		}
+
+		return proofs.ToImmutable();
+	}
+
+	/// <summary>
 	/// Records all unsupported physical operation families in one exact
 	/// graph rather than stopping at the first instruction. The caller
 	/// must still verify its source, target, types, layout, dependencies
@@ -564,12 +614,14 @@ internal sealed class MirScalarModulePlan
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
-				if (!SupportsInstruction(graph, instruction, wholeLiveReplacements)
+				if (!MirInstructionSchema.IsAdmitted(instruction)
+					|| !SupportsInstruction(graph, instruction, wholeLiveReplacements)
 					|| !SupportsValueStateTransport(graph, instruction))
 					gaps.Add(new MirPhysicalOperationGap(block.Id, ordinal, instruction.GetType().Name));
 			}
 
-			if (!SupportsTerminator(graph, block.Terminator)
+			if (!MirInstructionSchema.IsAdmitted(block.Terminator)
+				|| !SupportsTerminator(graph, block.Terminator)
 				|| MirControlFlow.Successors(block.Terminator).Any(edge => !SupportsCleanup(graph, edge.CleanupOperations)))
 				gaps.Add(new MirPhysicalOperationGap(block.Id, null, block.Terminator.GetType().Name));
 		}
@@ -578,21 +630,32 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
-	/// Parity admits only the already represented native and indirect
-	/// call boundaries that this physical consumer actually executes.
-	/// The complete coverage ledger is not changed by this admission.
+	/// Release admission allows only contract-checked external declaration,
+	/// indirect dispatch and foreign storage boundaries. Every other gap
+	/// remains a hard module rejection.
 	/// </summary>
-	private static bool SupportsParityBoundary(PreparedModuleGap gap)
+	internal static bool IsContractCheckedBoundary(PreparedModuleGap gap)
 	{
 		return gap.Kind switch
 		{
 			PreparedModuleGapKind.ExternalBoundary => gap.Dependency is
 			{
 				Kind: PreparedDependencyKind.NativeCall or PreparedDependencyKind.FunctionAddress or PreparedDependencyKind.Call,
-				Resolution: PreparedDependencyResolution.ExternalDeclaration
+				Resolution: PreparedDependencyResolution.ExternalDeclaration,
+				Body: null
 			},
-			PreparedModuleGapKind.IndirectBoundary => gap.Dependency is { Kind: PreparedDependencyKind.IndirectCall, Resolution: PreparedDependencyResolution.Indirect },
-			PreparedModuleGapKind.ExternalStorage => gap.Dependency is { Kind: PreparedDependencyKind.GlobalStorage, Resolution: PreparedDependencyResolution.GlobalDeclaration },
+			PreparedModuleGapKind.IndirectBoundary => gap.Dependency is
+			{
+				Kind: PreparedDependencyKind.IndirectCall,
+				Resolution: PreparedDependencyResolution.Indirect,
+				Body: null
+			},
+			PreparedModuleGapKind.ExternalStorage => gap.Dependency is
+			{
+				Kind: PreparedDependencyKind.GlobalStorage,
+				Resolution: PreparedDependencyResolution.GlobalDeclaration,
+				Body: null
+			},
 			_ => false
 		};
 	}
