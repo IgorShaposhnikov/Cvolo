@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols.Base;
@@ -264,6 +266,140 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		Assert.Equal(AbiSignaturePlan.ContractRevision, layout.AbiRevision);
 	}
 
+	[Fact]
+	public void VerifiedArchiveCarriesExactEffectSummarySubjectAndDependencyClosure()
+	{
+		RequireClang();
+		var package = PackLibrary("BoundaryApi", PublicEchoSource, requireVerified: true);
+		using var archive = CvlArchiveReader.Read(package);
+		var api = PackageApiMetadata.Read(archive);
+		var layout = Assert.Single(api.TargetLayouts);
+
+		Assert.NotNull(layout.VerifiedEffectSummaries);
+		var summary = Assert.Single(layout.VerifiedEffectSummaries!);
+		Assert.Equal(PackageApiTargetLayout.VerifiedPublicationMode, layout.PublicationMode);
+		Assert.Contains("Echo", summary.SubjectImplementation, StringComparison.Ordinal);
+		Assert.Contains("mir-module:", summary.SubjectRevision, StringComparison.Ordinal);
+		Assert.False(string.IsNullOrWhiteSpace(summary.EffectiveSignature));
+		Assert.Equal("BoundaryApi", summary.PackageId);
+		Assert.Equal("1.0.0", summary.Version);
+		Assert.Equal(layout.Target, summary.TargetTriple);
+		Assert.Equal(layout.PointerBytes, summary.PointerBytes);
+		Assert.Equal(layout.AbiRevision, summary.AbiRevision);
+		Assert.Equal(EffectTrustEvidence.CurrentSchemaRevision, summary.EffectSchemaRevision);
+		Assert.Equal(EffectTrustEvidence.CurrentRecordVersion, summary.RecordVersion);
+		Assert.True(IsDigest(summary.ArchiveFingerprint));
+		Assert.True(IsDigest(summary.BitcodeFingerprint));
+		Assert.True(IsDigest(summary.ProofDigest));
+		Assert.Equal(EffectTrustAuthority.LocalVerifiedBody.ToString(), summary.TrustAuthority);
+		Assert.NotEmpty(summary.Outcomes);
+		Assert.Equal(layout.VerifiedDependencies!.Select(dependency => dependency.PackageId),
+			summary.Dependencies.Select(dependency => dependency.PackageId));
+		Assert.All(summary.Dependencies, dependency =>
+		{
+			Assert.Equal(layout.Target, dependency.TargetTriple);
+			Assert.Equal(layout.PointerBytes, dependency.PointerBytes);
+			Assert.Equal(EffectTrustEvidence.CurrentSchemaRevision, dependency.EffectSchemaRevision);
+		});
+	}
+
+	[Fact]
+	public void PackageReadRejectsStaleEffectSchemaOrTargetAbi()
+	{
+		RequireClang();
+		var package = PackLibrary("BoundaryApi", PublicEchoSource, requireVerified: true);
+		var target = TargetTriple.HostTriple();
+
+		var staleSchema = MutateApi(ReadApi(package), root =>
+		{
+			root["TargetLayouts"]![0]!["VerifiedEffectSummaries"]![0]!["EffectSchemaRevision"] = 999;
+		});
+		var schemaArchive = WriteRawArchive("BoundaryApi", target, staleSchema);
+		using (var archive = CvlArchiveReader.Read(schemaArchive, verifySignature: false))
+		{
+			var error = Assert.Throws<PackageException>(() => PackageApiMetadata.Read(archive));
+			Assert.Equal(PackageDiagnosticIds.MetadataRevisionMismatch, error.Code);
+			Assert.Contains("schema", error.Detail, StringComparison.OrdinalIgnoreCase);
+		}
+
+		var staleTarget = MutateApi(ReadApi(package), root =>
+		{
+			var summary = root["TargetLayouts"]![0]!["VerifiedEffectSummaries"]![0]!;
+			summary["TargetTriple"] = "aarch64-unknown-linux-gnu";
+			summary["AbiRevision"] = 999;
+		});
+		var targetArchive = WriteRawArchive("BoundaryApi", target, staleTarget);
+		using (var archive = CvlArchiveReader.Read(targetArchive, verifySignature: false))
+		{
+			var error = Assert.Throws<PackageException>(() => PackageApiMetadata.Read(archive));
+			Assert.Equal(PackageDiagnosticIds.MetadataRevisionMismatch, error.Code);
+		}
+	}
+
+	[Fact]
+	public void PackageReadRejectsForeignImplementationOrDependencyRevision()
+	{
+		RequireClang();
+		var package = PackLibrary("BoundaryApi", PublicEchoSource, requireVerified: true);
+		var target = TargetTriple.HostTriple();
+
+		var foreign = MutateApi(ReadApi(package), root =>
+		{
+			var summary = root["TargetLayouts"]![0]!["VerifiedEffectSummaries"]![0]!;
+			summary["PackageId"] = "ForeignProducer";
+			summary["Version"] = "9.9.9";
+		});
+		var foreignArchive = WriteRawArchive("BoundaryApi", target, foreign);
+		using (var archive = CvlArchiveReader.Read(foreignArchive, verifySignature: false))
+		{
+			var error = Assert.Throws<PackageException>(() => PackageApiMetadata.Read(archive));
+			Assert.Equal(PackageDiagnosticIds.MetadataRevisionMismatch, error.Code);
+			Assert.Contains("foreign", error.Detail, StringComparison.OrdinalIgnoreCase);
+		}
+
+		var changedDependency = MutateApi(ReadApi(package), root =>
+		{
+			var summary = root["TargetLayouts"]![0]!["VerifiedEffectSummaries"]![0]!;
+			summary["Dependencies"] = JsonNode.Parse("""
+				[
+				  {
+				    "PackageId": "ForeignDependency",
+				    "Version": "1.0.0",
+				    "ArchiveFingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+				    "BitcodeFingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+				    "TargetTriple": "x86_64-unknown-linux-gnu",
+				    "PointerBytes": 8,
+				    "ImplementationRevision": "foreign-revision",
+				    "EffectSchemaRevision": 1
+				  }
+				]
+				""");
+		});
+		var dependencyArchive = WriteRawArchive("BoundaryApi", target, changedDependency);
+		using (var archive = CvlArchiveReader.Read(dependencyArchive, verifySignature: false))
+		{
+			var error = Assert.Throws<PackageException>(() => PackageApiMetadata.Read(archive));
+			Assert.Equal(PackageDiagnosticIds.MetadataRevisionMismatch, error.Code);
+			Assert.Contains("closure", error.Detail, StringComparison.OrdinalIgnoreCase);
+		}
+	}
+
+	[Fact]
+	public void PackWithoutVerifiedModuleWritesNoVerifiedEffectFacts()
+	{
+		RequireClang();
+		var package = PackLibrary("LegacyEffectsApi", PublicEchoSource, requireVerified: false);
+		using var archive = CvlArchiveReader.Read(package);
+		var api = PackageApiMetadata.Read(archive);
+		var layout = Assert.Single(api.TargetLayouts);
+
+		Assert.Equal(PackageApiTargetLayout.LegacyPublicationMode, layout.PublicationMode);
+		Assert.Null(layout.VerifiedEffectSummaries);
+		Assert.Null(layout.VerifiedDependencies);
+		Assert.Null(layout.VerifiedEffectRevision);
+		Assert.Null(layout.VerifiedEffectDigest);
+	}
+
 	private const string PublicEchoSource = """
 		namespace BoundaryApi;
 
@@ -305,6 +441,20 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		var loader = new PackageDependencyLoader(cache, installer);
 		var artifact = Assert.Single(loader.Load(manifest, lockFile));
 		return (artifact, loader, manifest, lockFile);
+	}
+
+	private static PackageApiMetadata ReadApi(string packagePath)
+	{
+		using var archive = CvlArchiveReader.Read(packagePath);
+		return PackageApiMetadata.Read(archive);
+	}
+
+	private static PackageApiMetadata MutateApi(PackageApiMetadata api, Action<JsonNode> mutation)
+	{
+		var root = JsonNode.Parse(api.Serialize()) ?? throw new InvalidOperationException("API metadata serialization failed.");
+		mutation(root);
+		return JsonSerializer.Deserialize<PackageApiMetadata>(root.ToJsonString())
+			?? throw new InvalidOperationException("Mutated API metadata deserialization failed.");
 	}
 
 	private static (Binder Binder, PreparedExecutableCompilation Executable) PrepareConsumer(

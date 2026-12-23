@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.Effects;
+using Cvolo.Analysis.HIR;
 
 namespace Cvolo.Analysis.MIR;
 
@@ -20,26 +22,138 @@ internal interface IMirOwnershipEffectFactsSupplier
 }
 
 /// <summary>
+/// Revision-bound ownership/effect fact record supplied alongside a receipt.
+/// It binds the exact graph revision, body instance, cleanup receipt, policy
+/// and dependency versions rather than bare booleans or digest strings.
+/// </summary>
+internal sealed class MirEffectFactBinding : IEquatable<MirEffectFactBinding>
+{
+	internal MirEffectFactBinding(MirBodyInstanceId bodyInstance, MirGraphRevision revision,
+		MirCleanupReceipt cleanupReceipt, HirBodyRevision sourceRevision, MirOwnershipFlowFacts ownershipFlowRecord,
+		string policyRevision, string dependencyRevision, string effectSubject, string factDigest)
+	{
+		BodyInstance = bodyInstance;
+		Revision = revision;
+		CleanupReceipt = cleanupReceipt;
+		SourceRevision = sourceRevision;
+		OwnershipFlowRecord = ownershipFlowRecord;
+		PolicyRevision = policyRevision;
+		DependencyRevision = dependencyRevision;
+		EffectSubject = effectSubject;
+		FactDigest = factDigest;
+	}
+
+	internal MirBodyInstanceId BodyInstance { get; }
+	internal MirGraphRevision Revision { get; }
+	internal MirCleanupReceipt CleanupReceipt { get; }
+	internal HirBodyRevision SourceRevision { get; }
+	internal MirOwnershipFlowFacts OwnershipFlowRecord { get; }
+	internal string PolicyRevision { get; }
+	internal string DependencyRevision { get; }
+	internal string EffectSubject { get; }
+	internal string FactDigest { get; }
+
+	internal static string CurrentPolicyRevision => MirOwnershipFlowFacts.SemanticPolicyRevision;
+
+	internal bool HasEffectEvidence => EffectTrustEvidence.IsDigest(FactDigest);
+
+	public bool Equals(MirEffectFactBinding? other)
+	{
+		return other is not null && Equals(BodyInstance, other.BodyInstance)
+			&& ReferenceEquals(Revision, other.Revision)
+			&& ReferenceEquals(CleanupReceipt, other.CleanupReceipt)
+			&& ReferenceEquals(SourceRevision, other.SourceRevision)
+			&& string.Equals(PolicyRevision, other.PolicyRevision, StringComparison.Ordinal)
+			&& string.Equals(DependencyRevision, other.DependencyRevision, StringComparison.Ordinal)
+			&& string.Equals(EffectSubject, other.EffectSubject, StringComparison.Ordinal)
+			&& string.Equals(FactDigest, other.FactDigest, StringComparison.Ordinal);
+	}
+
+	public override bool Equals(object? obj)
+	{
+		return Equals(obj as MirEffectFactBinding);
+	}
+
+	public override int GetHashCode()
+	{
+		return HashCode.Combine(BodyInstance, Revision, CleanupReceipt, SourceRevision, PolicyRevision, DependencyRevision,
+			EffectSubject, FactDigest);
+	}
+
+	internal static MirEffectFactBinding? Capture(MirBody graph, MirCallEffects? effects, MirOwnershipFlowFacts flow)
+	{
+		if (graph.BodyInstanceId is not { } instance || graph.CleanupReceipt is not { } cleanup
+			|| !Equals(flow.Instance, instance) || !ReferenceEquals(flow.Revision, graph.Revision)
+			|| !ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision) || !Equals(cleanup.ElaboratedInstance, instance))
+			return null;
+
+		var dependencies = string.Join(";", flow.DependencyVersions.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+			.Select(pair => pair.Key + "=" + pair.Value));
+		var subject = graph.Signature.Callable.ToDebugString();
+		var digest = VerifiedPublicationBoundary.Hash(subject + "|" + graph.Revision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture)
+			+ "|" + instance.ToString() + "|" + CurrentPolicyRevision + "|" + dependencies + "|" + (effects is null ? "no-call-evidence" : "call-evidence"));
+		return new MirEffectFactBinding(instance, graph.Revision, cleanup, graph.SourceRevision, flow,
+			CurrentPolicyRevision, dependencies, subject, digest);
+	}
+
+	internal bool Matches(MirBody graph)
+	{
+		if (graph.BodyInstanceId is not { } instance || graph.CleanupReceipt is not { } cleanup
+			|| !Equals(instance, BodyInstance) || !ReferenceEquals(graph.Revision, Revision)
+			|| !ReferenceEquals(cleanup, CleanupReceipt)
+			|| !ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision)
+			|| !Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId)
+			|| !ReferenceEquals(graph.SourceRevision, SourceRevision)
+			|| !string.Equals(PolicyRevision, CurrentPolicyRevision, StringComparison.Ordinal)
+			|| !string.Equals(EffectSubject, graph.Signature.Callable.ToDebugString(), StringComparison.Ordinal)
+			|| !EffectTrustEvidence.IsDigest(FactDigest)
+			|| !OwnershipFlowRecord.Matches(graph, PolicyRevision))
+			return false;
+
+		var dependencies = string.Join(";", OwnershipFlowRecord.DependencyVersions.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+			.Select(pair => pair.Key + "=" + pair.Value));
+		return string.Equals(DependencyRevision, dependencies, StringComparison.Ordinal);
+	}
+}
+
+/// <summary>
 /// Revision-scoped ownership and effect facts for one elaborated graph.
-/// A receipt is valid only while all graph, body-instance and cleanup
-/// identities still equal the values it was issued for.
+/// A receipt is valid only while all graph, body-instance, cleanup and
+/// supplied fact-record identities still equal the values it was issued for.
 /// </summary>
 internal sealed record MirEffectRevisionReceipt(
 	MirBodyInstanceId BodyInstance,
 	MirGraphRevision Revision,
 	MirCleanupReceipt CleanupReceipt,
 	string Authority,
-	bool OwnershipFacts,
-	bool EffectFacts)
+	MirEffectFactBinding Binding,
+	int SchemaRevision = EffectTrustEvidence.CurrentSchemaRevision)
 {
+	internal bool OwnershipFacts => Binding is { OwnershipFlowRecord: not null };
+
+	internal bool EffectFacts => Binding is { OwnershipFlowRecord: not null, HasEffectEvidence: true };
+
 	/// <summary>
-	/// Checks exact graph, revision, body-instance and cleanup identity.
+	/// Compatibility shape for callers that only compare graph/revision
+	/// identity. It never carries a real fact record and cannot match a graph.
+	/// </summary>
+	internal MirEffectRevisionReceipt(MirBodyInstanceId bodyInstance, MirGraphRevision revision, MirCleanupReceipt cleanup,
+		string authority, bool ownershipFacts, bool effectFacts)
+		: this(bodyInstance, revision, cleanup, authority, null!, EffectTrustEvidence.CurrentSchemaRevision)
+	{
+		_ = ownershipFacts;
+		_ = effectFacts;
+	}
+
+	/// <summary>
+	/// Checks exact graph, revision, body-instance, cleanup and fact-record identity.
 	/// </summary>
 	internal bool Matches(MirBody graph)
 	{
 		if (graph.BodyInstanceId is not { } instance || graph.CleanupReceipt is not { } cleanup
 			|| graph.GraphState != MirGraphState.Verified || string.IsNullOrWhiteSpace(Authority)
-			|| !OwnershipFacts || !EffectFacts)
+			|| !OwnershipFacts || !EffectFacts || SchemaRevision != EffectTrustEvidence.CurrentSchemaRevision
+			|| Binding is null)
 		{
 			return false;
 		}
@@ -48,7 +162,8 @@ internal sealed record MirEffectRevisionReceipt(
 			&& ReferenceEquals(Revision, graph.Revision)
 			&& ReferenceEquals(CleanupReceipt, cleanup)
 			&& ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision)
-			&& Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId);
+			&& Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId)
+			&& Binding.Matches(graph);
 	}
 }
 
@@ -78,13 +193,15 @@ internal sealed class MirLocalOwnershipEffectFactsSupplier : IMirOwnershipEffect
 
 		if (!MirStructuralVerifier.IsStructurallyValid(graph)
 			|| !MirSemanticVerifier.IsValid(graph, effects)
+			|| MirOwnershipFlowFacts.Capture(graph, effects) is not { } flow
+			|| MirEffectFactBinding.Capture(graph, effects, flow) is not { } binding
 			|| !MirEffectRevisionBoundary.MatchesCleanupContract(graph, effects,
-				new MirEffectRevisionReceipt(instance, graph.Revision, cleanup, Authority, true, true)))
+				new MirEffectRevisionReceipt(instance, graph.Revision, cleanup, Authority, binding)))
 		{
 			return false;
 		}
 
-		receipt = new MirEffectRevisionReceipt(instance, graph.Revision, cleanup, Authority, true, true);
+		receipt = new MirEffectRevisionReceipt(instance, graph.Revision, cleanup, Authority, binding);
 		return true;
 	}
 }

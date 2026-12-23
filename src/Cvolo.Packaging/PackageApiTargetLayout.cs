@@ -1,8 +1,10 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis;
+using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.Layout;
 using Cvolo.Core.Layout;
 
@@ -14,6 +16,75 @@ namespace Cvolo.Packaging;
 /// </summary>
 public sealed class PackageApiTargetLayout
 {
+	/// <summary>
+	/// One exact transitive compiled dependency identity recorded in a
+	/// verified package effect-summary trust record.
+	/// </summary>
+	public sealed record PackageEffectDependencyPublication
+	{
+		public string PackageId { get; init; } = string.Empty;
+		public string Version { get; init; } = string.Empty;
+		public string ArchiveFingerprint { get; init; } = string.Empty;
+		public string BitcodeFingerprint { get; init; } = string.Empty;
+		public string TargetTriple { get; init; } = string.Empty;
+		public int PointerBytes { get; init; }
+		public string ImplementationRevision { get; init; } = string.Empty;
+		public int EffectSchemaRevision { get; init; }
+
+		internal bool IsClosed => !string.IsNullOrWhiteSpace(PackageId) && !string.IsNullOrWhiteSpace(Version)
+			&& VerifiedPublicationBoundary.IsDigest(ArchiveFingerprint) && VerifiedPublicationBoundary.IsDigest(BitcodeFingerprint)
+			&& !string.IsNullOrWhiteSpace(TargetTriple) && PointerBytes > 0
+			&& !string.IsNullOrWhiteSpace(ImplementationRevision)
+			&& EffectSchemaRevision == EffectTrustEvidence.CurrentSchemaRevision;
+	}
+
+	/// <summary>
+	/// Persisted versioned trust record for one exported callable effect summary.
+	/// Digests identify facts and artifact bytes; consumers still validate exact
+	/// producer, target/ABI, schema revision and dependency closure and never
+	/// accept the record as a local MIR proof.
+	/// </summary>
+	public sealed record PackageEffectSummaryPublication
+	{
+		public int RecordVersion { get; init; }
+		public string SubjectImplementation { get; init; } = string.Empty;
+		public string SubjectRevision { get; init; } = string.Empty;
+		public string EffectiveSignature { get; init; } = string.Empty;
+		public string PackageId { get; init; } = string.Empty;
+		public string Version { get; init; } = string.Empty;
+		public string ArchiveFingerprint { get; init; } = string.Empty;
+		public string BitcodeFingerprint { get; init; } = string.Empty;
+		public string TargetTriple { get; init; } = string.Empty;
+		public int PointerBytes { get; init; }
+		public int AbiRevision { get; init; }
+		public int EffectSchemaRevision { get; init; }
+		public string SemanticPolicyRevision { get; init; } = string.Empty;
+		public string TrustAuthority { get; init; } = string.Empty;
+		public string ProofDigest { get; init; } = string.Empty;
+		public bool OutcomesExhaustive { get; init; }
+		public IReadOnlyList<string> Outcomes { get; init; } = [];
+		public IReadOnlyList<PackageEffectDependencyPublication> Dependencies { get; init; } = [];
+
+		internal bool IsClosed => RecordVersion == EffectTrustEvidence.CurrentRecordVersion
+			&& !string.IsNullOrWhiteSpace(SubjectImplementation)
+			&& !string.IsNullOrWhiteSpace(SubjectRevision)
+			&& !string.IsNullOrWhiteSpace(EffectiveSignature)
+			&& !string.IsNullOrWhiteSpace(PackageId)
+			&& !string.IsNullOrWhiteSpace(Version)
+			&& VerifiedPublicationBoundary.IsDigest(ArchiveFingerprint)
+			&& VerifiedPublicationBoundary.IsDigest(BitcodeFingerprint)
+			&& !string.IsNullOrWhiteSpace(TargetTriple) && PointerBytes > 0 && AbiRevision > 0
+			&& EffectSchemaRevision == EffectTrustEvidence.CurrentSchemaRevision
+			&& !string.IsNullOrWhiteSpace(SemanticPolicyRevision)
+			&& Enum.TryParse<EffectTrustAuthority>(TrustAuthority, ignoreCase: false, out var authority)
+			&& authority is not EffectTrustAuthority.Unverified
+			&& VerifiedPublicationBoundary.IsDigest(ProofDigest)
+			&& Outcomes is { Count: > 0 }
+			&& Outcomes.All(outcome => !string.IsNullOrWhiteSpace(outcome))
+			&& Dependencies is not null && Dependencies.All(dependency => dependency is not null && dependency.IsClosed)
+			&& Dependencies.Select(dependency => dependency.PackageId).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Dependencies.Count;
+	}
+
 	/// <summary>
 	/// Canonical LLVM triple of the slice this layout set belongs to.
 	/// </summary>
@@ -92,6 +163,12 @@ public sealed class PackageApiTargetLayout
 	/// </summary>
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	public string? VerifiedEffectDigest { get; init; }
+	/// <summary>
+	/// Persisted per-subject effect summary trust records. Present only for
+	/// verified publications; legacy source output cannot mint these records.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public IReadOnlyList<PackageEffectSummaryPublication>? VerifiedEffectSummaries { get; init; }
 	/// <summary>
 	/// Publication authority stamped by a verified MIR producer.
 	/// </summary>
@@ -183,6 +260,7 @@ public sealed class PackageApiTargetLayout
 			PublicationMode = source.PublicationMode,
 			VerifiedContractRevision = source.VerifiedContractRevision,
 			VerifiedEffectRevision = source.VerifiedEffectRevision,
+			VerifiedEffectSummaries = source.VerifiedEffectSummaries?.ToArray(),
 			VerifiedTargetDigest = verifiedPublication
 				? ComputeVerifiedTargetDigest(source.Target, source.PointerBytes, source.LayoutRevision, source.AbiRevision, result, unionResult)
 				: source.VerifiedTargetDigest,
@@ -192,7 +270,7 @@ public sealed class PackageApiTargetLayout
 			VerifiedEffectDigest = verifiedPublication
 				? ComputeVerifiedEffectDigest(source.VerifiedClosureRevision, source.VerifiedContractRevision,
 					source.VerifiedEffectRevision, source.RequiresHostedRuntime, source.VerifiedDependencies,
-					source.DeferredSdkContracts)
+					source.DeferredSdkContracts, source.VerifiedEffectSummaries)
 				: source.VerifiedEffectDigest,
 		};
 		published.ValidatePublishedBoundary(requireDigests: verifiedPublication);
@@ -384,11 +462,11 @@ public sealed class PackageApiTargetLayout
 	/// closure inventory, and digests. Metadata never stands in for a local
 	/// MIR graph proof.
 	/// </summary>
-	internal void ValidatePublishedBoundary(bool requireDigests)
+	internal void ValidatePublishedBoundary(bool requireDigests, string? producerPackageId = null, string? producerVersion = null)
 	{
 		if (PublicationMode == LegacyPublicationMode)
 		{
-			if (HasVerifiedRevisionFields || DeferredSdkContracts is not null)
+			if (HasVerifiedRevisionFields || DeferredSdkContracts is not null || VerifiedEffectSummaries is not null)
 			{
 				throw Invalid("legacy publication metadata carries verified revision or effect fields");
 			}
@@ -445,6 +523,13 @@ public sealed class PackageApiTargetLayout
 			}
 		}
 
+		if (VerifiedEffectSummaries is not null)
+		{
+			ValidateEffectSummaries();
+			if (producerPackageId is not null && producerVersion is not null)
+				ValidateEffectSummariesAgainstProducer(producerPackageId, producerVersion);
+		}
+
 		if (!requireDigests)
 		{
 			return;
@@ -478,17 +563,86 @@ public sealed class PackageApiTargetLayout
 		}
 
 		var expectedEffect = ComputeVerifiedEffectDigest(VerifiedClosureRevision, VerifiedContractRevision,
-			VerifiedEffectRevision, RequiresHostedRuntime, VerifiedDependencies, DeferredSdkContracts);
+			VerifiedEffectRevision, RequiresHostedRuntime, VerifiedDependencies, DeferredSdkContracts, VerifiedEffectSummaries);
 		if (!string.Equals(VerifiedEffectDigest, expectedEffect, StringComparison.Ordinal))
 		{
 			throw RevisionMismatch("verified effect contract digest does not match the persisted dependency and SDK closure");
+		}
+
+		if (VerifiedEffectSummaries is null)
+		{
+			throw RevisionMismatch("verified publication metadata is missing its effect summary trust records");
+		}
+
+		ValidateEffectSummaries();
+	}
+
+	/// <summary>
+	/// Validates persisted effect summaries against target, ABI, schema
+	/// revision, artifact identity and transitive dependency closure. Records
+	/// are evidence identities, never local MIR proof authority.
+	/// </summary>
+	private void ValidateEffectSummaries()
+	{
+		if (VerifiedEffectSummaries is null)
+			throw RevisionMismatch("verified publication metadata is missing its effect summary trust records");
+
+		var expectedDependencies = (VerifiedDependencies ?? []).OrderBy(dependency => dependency.PackageId, StringComparer.OrdinalIgnoreCase)
+			.Select(dependency => dependency.PackageId + "|" + dependency.Version + "|" + dependency.ArchiveFingerprint
+				+ "|" + dependency.BitcodeFingerprint + "|" + dependency.TargetTriple + "|" + dependency.PointerBytes)
+			.ToImmutableArray();
+		var subjects = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var summary in VerifiedEffectSummaries)
+		{
+			if (summary is null || !summary.IsClosed)
+				throw RevisionMismatch("verified effect summary record is incomplete or has an incompatible schema revision");
+			if (!string.Equals(summary.TargetTriple, Target, StringComparison.Ordinal) || summary.PointerBytes != PointerBytes)
+				throw RevisionMismatch("verified effect summary target or pointer width differs from its target slice");
+			if (summary.AbiRevision != AbiRevision)
+				throw RevisionMismatch("verified effect summary ABI revision differs from its target slice");
+			if (summary.EffectSchemaRevision != CurrentVerifiedEffectRevision
+				|| summary.RecordVersion != EffectTrustEvidence.CurrentRecordVersion)
+				throw RevisionMismatch("verified effect summary schema revision is stale or unsupported");
+			if (!subjects.Add(summary.SubjectImplementation))
+				throw RevisionMismatch("verified effect summary subject is duplicated in one target slice");
+
+			var closure = summary.Dependencies.OrderBy(dependency => dependency.PackageId, StringComparer.OrdinalIgnoreCase)
+				.Select(dependency => dependency.PackageId + "|" + dependency.Version + "|" + dependency.ArchiveFingerprint
+					+ "|" + dependency.BitcodeFingerprint + "|" + dependency.TargetTriple + "|" + dependency.PointerBytes)
+				.ToImmutableArray();
+			if (!closure.SequenceEqual(expectedDependencies))
+				throw RevisionMismatch("verified effect summary dependency closure differs from the persisted compiled closure");
+			if (summary.Dependencies.Any(dependency => dependency.EffectSchemaRevision != CurrentVerifiedEffectRevision
+				|| dependency.TargetTriple != Target || dependency.PointerBytes != PointerBytes))
+				throw RevisionMismatch("verified effect summary dependency carries a stale schema or target identity");
+		}
+	}
+
+	/// <summary>
+	/// Binds persisted effect summary records to the archive's actual producer
+	/// identity. Foreign package metadata cannot substitute another producer's
+	/// effect records.
+	/// </summary>
+	internal void ValidateEffectSummariesAgainstProducer(string packageId, string version)
+	{
+		if (VerifiedEffectSummaries is null)
+			return;
+		foreach (var summary in VerifiedEffectSummaries)
+		{
+			if (!string.Equals(summary.PackageId, packageId, StringComparison.OrdinalIgnoreCase)
+				|| !string.Equals(summary.Version, version, StringComparison.Ordinal))
+				throw RevisionMismatch("verified effect summary artifact belongs to a foreign package implementation or version");
+			if (!Enum.TryParse<EffectTrustAuthority>(summary.TrustAuthority, ignoreCase: false, out var authority)
+				|| authority == EffectTrustAuthority.Unverified)
+				throw RevisionMismatch("verified effect summary carries an untrusted authority");
 		}
 	}
 
 	private bool HasVerifiedRevisionFields => VerifiedClosureRevision is not null
 		|| VerifiedDependencies is not null || RequiresHostedRuntime is not null
 		|| VerifiedContractRevision is not null || VerifiedEffectRevision is not null
-		|| VerifiedTargetDigest is not null || VerifiedAbiDigest is not null || VerifiedEffectDigest is not null;
+		|| VerifiedTargetDigest is not null || VerifiedAbiDigest is not null || VerifiedEffectDigest is not null
+		|| VerifiedEffectSummaries is not null;
 
 	/// <summary>
 	/// Computes the canonical digest binding the target ABI and persisted
@@ -517,10 +671,14 @@ public sealed class PackageApiTargetLayout
 
 	private static string ComputeVerifiedEffectDigest(int? closureRevision, int? contractRevision, int? effectRevision,
 		bool? requiresHostedRuntime, IReadOnlyList<PackageImplementationInput>? dependencies,
-		IReadOnlyDictionary<string, string>? deferredSdkContracts)
+		IReadOnlyDictionary<string, string>? deferredSdkContracts,
+		IReadOnlyList<PackageEffectSummaryPublication>? effectSummaries = null)
 	{
+		var records = effectSummaries is null ? null : effectSummaries
+			.OrderBy(summary => summary.SubjectImplementation, StringComparer.Ordinal)
+			.Select(summary => JsonSerializer.Serialize(summary)).ToArray();
 		return VerifiedPublicationBoundary.ComputeEffectContractDigest(closureRevision ?? 0, contractRevision ?? 0,
-			effectRevision ?? 0, requiresHostedRuntime, dependencies, deferredSdkContracts);
+			effectRevision ?? 0, requiresHostedRuntime, dependencies, deferredSdkContracts, records);
 	}
 
 	private static string FormatRevision(int? revision)

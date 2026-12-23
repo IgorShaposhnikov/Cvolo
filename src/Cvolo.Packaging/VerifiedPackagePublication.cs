@@ -66,17 +66,27 @@ internal sealed record PackageTypePublicationRequests(
 /// missing facts fail the publication rather than falling back to binding.
 /// Archive I/O and language-level template serialization remain separate.
 /// </summary>
+internal sealed record EffectPublicationSubject(string Key, string ImplementationId, string EffectiveSignature);
+
+/// <summary>
+/// Complete target-specific semantic metadata inventory for a verified
+/// package producer. Every entry is realized from the same admitted module;
+/// missing facts fail the publication rather than falling back to binding.
+/// Archive I/O and language-level template serialization remain separate.
+/// </summary>
 internal sealed class VerifiedPackagePublication
 {
 	private VerifiedPackagePublication(ImmutableSortedDictionary<string, string> abiContracts,
 		ImmutableDictionary<string, BoundDefaultArgument> callableDefaults, ImmutableDictionary<string, StructLayoutPlan> structLayouts,
-		ImmutableDictionary<string, UnionLayoutPlan> unionLayouts, ImmutableDictionary<string, PackageApiDefaultability> defaultabilityCertificates)
+		ImmutableDictionary<string, UnionLayoutPlan> unionLayouts, ImmutableDictionary<string, PackageApiDefaultability> defaultabilityCertificates,
+		ImmutableArray<EffectPublicationSubject> effectSubjects)
 	{
 		AbiContracts = abiContracts;
 		CallableDefaults = callableDefaults;
 		StructLayouts = structLayouts;
 		UnionLayouts = unionLayouts;
 		DefaultabilityCertificates = defaultabilityCertificates;
+		EffectSubjects = effectSubjects;
 	}
 
 	internal ImmutableSortedDictionary<string, string> AbiContracts { get; }
@@ -84,6 +94,7 @@ internal sealed class VerifiedPackagePublication
 	internal ImmutableDictionary<string, StructLayoutPlan> StructLayouts { get; }
 	internal ImmutableDictionary<string, UnionLayoutPlan> UnionLayouts { get; }
 	internal ImmutableDictionary<string, PackageApiDefaultability> DefaultabilityCertificates { get; }
+	internal ImmutableArray<EffectPublicationSubject> EffectSubjects { get; }
 
 	/// <summary>
 	/// Resolve all selected declaration contracts together. No source
@@ -95,6 +106,7 @@ internal sealed class VerifiedPackagePublication
 	{
 		module.ValidateForLink();
 		var abiContracts = ImmutableSortedDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
+		var effectSubjects = ImmutableArray.CreateBuilder<EffectPublicationSubject>();
 		foreach (var (key, declaration) in callables)
 		{
 			if (!module.TryGetPublicationAbi(declaration, out var plan))
@@ -104,6 +116,7 @@ internal sealed class VerifiedPackagePublication
 				throw new PackageException("ANALYSIS", $"Public callable '{key}' has no serializable ABI contract.");
 
 			abiContracts.Add(key, contract);
+			effectSubjects.Add(new EffectPublicationSubject(key, key, contract));
 		}
 
 		var callableDefaults = ImmutableDictionary.CreateBuilder<string, BoundDefaultArgument>(StringComparer.Ordinal);
@@ -145,7 +158,7 @@ internal sealed class VerifiedPackagePublication
 
 		module.ValidateForLink();
 		return new VerifiedPackagePublication(abiContracts.ToImmutable(), callableDefaults.ToImmutable(),
-			structLayouts.ToImmutable(), unionLayouts.ToImmutable(), certificates.ToImmutable());
+			structLayouts.ToImmutable(), unionLayouts.ToImmutable(), certificates.ToImmutable(), effectSubjects.ToImmutable());
 	}
 
 	/// <summary>

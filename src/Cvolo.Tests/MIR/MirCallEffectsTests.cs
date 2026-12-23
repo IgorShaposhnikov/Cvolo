@@ -1,8 +1,10 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis;
+using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Tests.Core;
+using Cvolo.Tests.Ownership;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Syntax.Antlr;
@@ -960,6 +962,77 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.False(substituted.Select(1).MayBeExpired);
 		Assert.Equal(actual[0], Assert.Single(substituted.Select(1).RequiredRoots));
 		Assert.Empty(substituted.LoanSites);
+	}
+
+	/// <summary>
+	/// Summary identity and artifact binding reject substituted subjects even
+	/// when every digest is well-formed.
+	/// </summary>
+	[Fact]
+	public void EffectIdentityMismatch()
+	{
+		var context = EffectTestFixture.Context();
+		var summary = EffectTestFixture.Summary([new(OutcomeKey.NormalReturn, EffectTestFixture.Facts())], context);
+		var otherContext = EffectTestFixture.Context(EffectTestFixture.Subject(implementation: "Other.Effect"));
+		var result = MirCallEffects.ValidateEffectSummary(summary, otherContext);
+		Assert.False(result.IsValid);
+		Assert.Contains(result.Errors, error => error.Contains("subject", StringComparison.OrdinalIgnoreCase));
+	}
+
+	/// <summary>
+	/// Package artifact identity is checked together with subject and ABI
+	/// context; a valid digest does not make another artifact's facts trusted.
+	/// </summary>
+	[Fact]
+	public void EffectSummaryTrustArtifactMismatchRejected()
+	{
+		var context = EffectTestFixture.Context();
+		var summary = EffectTestFixture.Summary([new(OutcomeKey.NormalReturn, EffectTestFixture.Facts())], context);
+		var foreignContext = EffectTestFixture.Context(artifact: EffectTestFixture.Artifact("ForeignLibrary", "2.0.0"));
+		var result = MirCallEffects.ValidateEffectSummary(summary, foreignContext);
+		Assert.False(result.IsValid);
+		Assert.Contains(result.Errors, error => error.Contains("artifact", StringComparison.OrdinalIgnoreCase));
+	}
+
+	/// <summary>
+	/// Missing or rejected package effect facts remain opaque over accessible
+	/// origins and never establish purity or nonreturn.
+	/// </summary>
+	[Fact]
+	public void UnknownExternalSummaryIsConservative()
+	{
+		var context = EffectTestFixture.Context();
+		var summary = MirCallEffects.CreateConservativeExternalSummary(EffectTestFixture.Subject(), context);
+		Assert.True(summary.MayEffects.ContainsUnknown);
+		Assert.False(summary.OutcomeCoverage.IsExhaustive);
+		var conservative = MirCallEffects.ValidateEffectSummary(summary, context, requireExactCoverage: false);
+		Assert.True(conservative.IsValid, string.Join(Environment.NewLine, conservative.Errors));
+		Assert.False(conservative.Partition.ProvesNoReturn);
+		Assert.False(MirCallEffects.ValidateEffectSummary(summary, context).IsValid);
+		Assert.False(MirCallEffects.TryBindPackageSummary(null, context, out _));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NoAliasInferenceRunsAtBothOptimizationLevels(string optimization)
+	{
+		const string fileName = "Attributes/NoAliasInferredSingleWrite.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+		var (runCode, runStdout) = ExecuteBinary("NoAliasInferredSingleWrite", "Attributes");
+		Assert.Equal(0, runCode);
+		Assert.Contains("42", runStdout, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void NoAliasExplicitAssertionWarningIsCompileOnly()
+	{
+		const string fileName = "Attributes/NoAliasProvenViolation.cvl";
+		var (exitCode, ir, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
+		Assert.Equal(0, exitCode);
+		Assert.Contains("CVL1016", stderr, StringComparison.Ordinal);
+		Assert.Contains("noalias", ir, StringComparison.Ordinal);
 	}
 
 	private static MirBody Lower(BindingContext context, string name)

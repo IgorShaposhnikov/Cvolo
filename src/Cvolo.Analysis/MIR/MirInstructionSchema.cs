@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.Effects;
 
 namespace Cvolo.Analysis.MIR;
 
@@ -44,14 +45,40 @@ internal sealed record MirOperationSchema(
 
 internal static class MirInstructionSchema
 {
-	private static readonly MirOrderedEventContract ReadOnlyEvents = new(["operands", "result"], observesState: true, mutatesState: false, mayDivert: false);
-	private static readonly MirOrderedEventContract StorageEvents = new(["destination", "source", "state"], observesState: true, mutatesState: true, mayDivert: false);
-	private static readonly MirOrderedEventContract CallEvents = new(["receiver", "arguments", "effects", "result"], observesState: true, mutatesState: true, mayDivert: true);
-	private static readonly MirOrderedEventContract CleanupEvents = new(["obligation", "activation"], observesState: true, mutatesState: true, mayDivert: false);
-	private static readonly MirOrderedEventContract BranchEvents = new(["condition", "selected-edge"], observesState: true, mutatesState: false, mayDivert: true);
-	private static readonly MirOrderedEventContract SwitchEvents = new(["discriminator", "ordered-cases"], observesState: true, mutatesState: false, mayDivert: true);
-	private static readonly MirOrderedEventContract ReturnEvents = new(["result", "cleanup"], observesState: true, mutatesState: true, mayDivert: true);
-	private static readonly MirOrderedEventContract TrapEvents = new(["trap"], observesState: true, mutatesState: false, mayDivert: true);
+	private static readonly MirOrderedEventContract ReadOnlyEvents = MirEffectContractBuilder.Build("read-only",
+		[OutcomeKey.NormalReturn],
+		Event("operands", new Read(OriginSet.Of(OriginPath.Parameter(0, "operands")))),
+		Event("result", new Read(OriginSet.Of(OriginPath.Parameter(1, "result")))));
+	private static readonly MirOrderedEventContract StorageEvents = MirEffectContractBuilder.Build("storage",
+		[OutcomeKey.NormalReturn],
+		Event("destination", new Write(OriginSet.Of(OriginPath.Parameter(0, "destination")))),
+		Event("source", new Read(OriginSet.Of(OriginPath.Parameter(1, "source")))),
+		Event("state", new Read(OriginSet.Of(OriginPath.Parameter(2, "state")))));
+	private static readonly MirOrderedEventContract CallEvents = MirEffectContractBuilder.Build("call-boundary",
+		[OutcomeKey.NormalReturn, OutcomeKey.ApprovedFailure("call-boundary"), OutcomeKey.NonReturn("call-boundary")],
+		Event("receiver", new Read(OriginSet.Of(OriginPath.Parameter(0, "receiver")))),
+		Event("arguments", new Call(new BoundTarget(OriginSet.Of(OriginPath.Parameter(1, "arguments")), "closed-mir-call"), EffectBoundaryContract.Closed("closed-mir-call", allowsApprovedFailure: true))),
+		Event("effects", new Write(OriginSet.Of(OriginPath.Parameter(2, "effects")))),
+		Event("result", new Read(OriginSet.Of(OriginPath.Parameter(3, "result")))));
+	private static readonly MirOrderedEventContract CleanupEvents = MirEffectContractBuilder.Build("cleanup",
+		[OutcomeKey.NormalReturn, OutcomeKey.NonReturn("panic")],
+		Event("obligation", new Write(OriginSet.Of(OriginPath.Parameter(0, "obligation")))),
+		Event("activation", new Read(OriginSet.Of(OriginPath.Parameter(1, "activation")))));
+	private static readonly MirOrderedEventContract BranchEvents = MirEffectContractBuilder.Build("branch",
+		[OutcomeKey.NormalReturn],
+		Event("condition", new Read(OriginSet.Of(OriginPath.Parameter(0, "condition")))),
+		Event("selected-edge", new Read(OriginSet.Of(OriginPath.Parameter(1, "selected-edge")))));
+	private static readonly MirOrderedEventContract SwitchEvents = MirEffectContractBuilder.Build("switch",
+		[OutcomeKey.NormalReturn],
+		Event("discriminator", new Read(OriginSet.Of(OriginPath.Parameter(0, "discriminator")))),
+		Event("ordered-cases", new Read(OriginSet.Of(OriginPath.Parameter(1, "ordered-cases")))));
+	private static readonly MirOrderedEventContract ReturnEvents = MirEffectContractBuilder.Build("return",
+		[OutcomeKey.NormalReturn],
+		Event("result", new Read(OriginSet.Of(OriginPath.Parameter(0, "result")))),
+		Event("cleanup", new Write(OriginSet.Of(OriginPath.Parameter(1, "cleanup")))));
+	private static readonly MirOrderedEventContract TrapEvents = MirEffectContractBuilder.Build("trap",
+		[OutcomeKey.NonReturn("trap")],
+		Event("trap", new Unknown(OriginSet.Of(OriginPath.Parameter(0, "trap")))));
 	private static readonly MirObligationContract NoObligations = new([MirObligationKind.None]);
 	private static readonly MirObligationContract TypedOperand = new([MirObligationKind.TypedOperand]);
 	private static readonly MirObligationContract StorageObligation = new([MirObligationKind.StorageValidity, MirObligationKind.Initialization]);
@@ -172,6 +199,11 @@ internal static class MirInstructionSchema
 			NoObligations, TrapEvents, MirTerminationKind.Traps, typeof(MirTrap));
 
 		return builder.ToImmutable();
+	}
+
+	private static EffectEvent Event(string identity, Effect effect)
+	{
+		return new EffectEvent(identity, effect);
 	}
 
 	private static void Add(ImmutableDictionary<Type, MirOperationSchema>.Builder builder, MirSchemaFamily family,

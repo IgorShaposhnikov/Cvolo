@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Cvolo.Core.Diagnostics;
@@ -157,6 +158,12 @@ public sealed class PackPipeline
 					RequiresHostedRuntime = compile.IsVerifiedPublication ? compile.RequiresHostedRuntime : null,
 					VerifiedContractRevision = compile.IsVerifiedPublication ? PackageApiTargetLayout.CurrentVerifiedContractRevision : null,
 					VerifiedEffectRevision = compile.IsVerifiedPublication ? PackageApiTargetLayout.CurrentVerifiedEffectRevision : null,
+					VerifiedEffectSummaries = compile.VerifiedEffectSummaries is { } summaries
+						? summaries.Select(summary => summary with
+						{
+							BitcodeFingerprint = Convert.ToHexStringLower(SHA256.HashData(bitcodes[compile.LayoutTarget!]))
+						}).ToArray()
+						: null,
 				})
 				.ToArray();
 

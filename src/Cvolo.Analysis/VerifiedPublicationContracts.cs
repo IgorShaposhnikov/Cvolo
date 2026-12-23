@@ -53,7 +53,7 @@ internal static class VerifiedPublicationBoundary
 	/// </summary>
 	internal static string ComputeEffectContractDigest(int closureRevision, int contractRevision, int effectRevision,
 		bool? requiresHostedRuntime, IReadOnlyList<PackageImplementationInput>? dependencies,
-		IReadOnlyDictionary<string, string>? deferredSdkContracts)
+		IReadOnlyDictionary<string, string>? deferredSdkContracts, IReadOnlyList<string>? effectRecords = null)
 	{
 		var builder = new StringBuilder();
 		AppendField(builder, "closure-revision", closureRevision.ToString(CultureInfo.InvariantCulture));
@@ -89,6 +89,19 @@ internal static class VerifiedPublicationBoundary
 			{
 				AppendField(builder, "sdk-key", pair.Key);
 				AppendField(builder, "sdk-value", pair.Value);
+			}
+		}
+
+		if (effectRecords is null)
+		{
+			AppendField(builder, "effect-summary-records", "<null>");
+		}
+		else
+		{
+			AppendField(builder, "effect-summary-records", effectRecords.Count.ToString(CultureInfo.InvariantCulture));
+			foreach (var record in effectRecords)
+			{
+				AppendField(builder, "effect-summary-record", record);
 			}
 		}
 

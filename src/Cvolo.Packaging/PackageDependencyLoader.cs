@@ -1,6 +1,8 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using Cvolo.Analysis;
+using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols.FFI;
@@ -105,7 +107,18 @@ public sealed record ResolvedPackageArtifacts(
 		var slice = api.TargetLayouts.SingleOrDefault(entry => entry.Target == triple && entry.PointerBytes == effectivePointerBytes);
 		slice?.ValidateVerifiedClosure();
 		return new PackageArtifactAuthorization(input, Convert.ToHexStringLower(SHA256.HashData(api.Serialize())), contracts, plainCallableKeys, structures,
-			slice?.DeferredSdkContracts, slice?.VerifiedDependencies, slice?.RequiresHostedRuntime);
+			slice?.DeferredSdkContracts, slice?.VerifiedDependencies, slice?.RequiresHostedRuntime,
+			slice?.VerifiedEffectSummaries?.Select(summary => new PackageEffectSummaryTrustRecord(
+				summary.RecordVersion, summary.SubjectImplementation, summary.SubjectRevision, summary.EffectiveSignature,
+				new EffectArtifactIdentity(summary.PackageId, summary.Version, summary.ArchiveFingerprint,
+					summary.BitcodeFingerprint, summary.TargetTriple, summary.PointerBytes),
+				summary.AbiRevision, summary.EffectSchemaRevision, summary.SemanticPolicyRevision,
+				summary.TrustAuthority, summary.ProofDigest, summary.OutcomesExhaustive,
+				[.. summary.Outcomes],
+				summary.Dependencies.Select(dependency => new EffectDependencyRecord(dependency.PackageId,
+					dependency.Version, dependency.ArchiveFingerprint, dependency.BitcodeFingerprint,
+					dependency.TargetTriple, dependency.PointerBytes, dependency.ImplementationRevision,
+					dependency.EffectSchemaRevision)).ToImmutableArray())).ToArray());
 	}
 
 	/// <summary>

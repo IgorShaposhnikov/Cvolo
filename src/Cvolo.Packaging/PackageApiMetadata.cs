@@ -614,17 +614,14 @@ public sealed class PackageApiMetadata
 			api.ValidateCallableDefaults();
 			api.ValidateSpecializationEvidence();
 			api.ValidateGenericMetadata();
-			api.ValidatePublishedTargetBoundaries();
-			if (api.HasPublishedBoundary())
+			var manifestMetadata = PackageMetadata.Read(archive);
+			api.ValidatePublishedTargetBoundaries(manifestMetadata);
+			if (api.HasPublishedBoundary() && manifestMetadata.MetadataSchemaVersion != PackageMetadata.CurrentSchemaVersion)
 			{
-				var manifestMetadata = PackageMetadata.Read(archive);
-				if (manifestMetadata.MetadataSchemaVersion != PackageMetadata.CurrentSchemaVersion)
-				{
-					throw new PackageException(
-						PackageDiagnosticIds.MetadataRevisionMismatch,
-						"Package metadata schema revision is missing or incompatible.",
-						$"Verified publication metadata requires manifest schema revision {PackageMetadata.CurrentSchemaVersion} but found {manifestMetadata.MetadataSchemaVersion?.ToString() ?? "missing"}. Rebuild the package.");
-				}
+				throw new PackageException(
+					PackageDiagnosticIds.MetadataRevisionMismatch,
+					"Package metadata schema revision is missing or incompatible.",
+					$"Verified publication metadata requires manifest schema revision {PackageMetadata.CurrentSchemaVersion} but found {manifestMetadata.MetadataSchemaVersion?.ToString() ?? "missing"}. Rebuild the package.");
 			}
 
 			return api;
@@ -711,7 +708,7 @@ public sealed class PackageApiMetadata
 	/// legacy slices without verified contracts remain readable under their
 	/// existing compatibility contracts.
 	/// </summary>
-	internal void ValidatePublishedTargetBoundaries()
+	internal void ValidatePublishedTargetBoundaries(PackageMetadata? producer = null)
 	{
 		foreach (var layout in TargetLayouts)
 		{
@@ -720,7 +717,7 @@ public sealed class PackageApiMetadata
 				throw InvalidApiMetadata("The API metadata contains a null target layout.");
 			}
 
-			layout.ValidatePublishedBoundary(requireDigests: true);
+			layout.ValidatePublishedBoundary(requireDigests: true, producer?.PackageId, producer?.Version);
 		}
 	}
 
@@ -735,7 +732,8 @@ public sealed class PackageApiMetadata
 			|| layout.VerifiedClosureRevision is not null || layout.VerifiedDependencies is not null
 			|| layout.RequiresHostedRuntime is not null || layout.VerifiedContractRevision is not null
 			|| layout.VerifiedEffectRevision is not null || layout.VerifiedTargetDigest is not null
-			|| layout.VerifiedAbiDigest is not null || layout.VerifiedEffectDigest is not null));
+			|| layout.VerifiedAbiDigest is not null || layout.VerifiedEffectDigest is not null
+			|| layout.VerifiedEffectSummaries is not null));
 	}
 
 	/// <summary>

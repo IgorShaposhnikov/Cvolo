@@ -1,6 +1,9 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
 using System.Text;
 using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Queries;
@@ -33,7 +36,8 @@ public sealed class PackCompileResult : IDisposable
 		IReadOnlyDictionary<string, string>? deferredSdkContracts = null,
 		IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null,
 		IReadOnlyDictionary<string, UnionLayoutPlan>? unionLayouts = null,
-		IReadOnlyList<PackageSpecializationEvidence>? specializationEvidence = null)
+		IReadOnlyList<PackageSpecializationEvidence>? specializationEvidence = null,
+		IReadOnlyList<PackageApiTargetLayout.PackageEffectSummaryPublication>? verifiedEffectSummaries = null)
 	{
 		LlIr = llIr;
 		LlFilePath = llFilePath;
@@ -45,6 +49,7 @@ public sealed class PackCompileResult : IDisposable
 		UnionLayouts = unionLayouts ?? new Dictionary<string, UnionLayoutPlan>(StringComparer.Ordinal);
 		CallableDefaults = callableDefaults ?? new Dictionary<string, BoundDefaultArgument>(StringComparer.Ordinal);
 		SpecializationEvidence = specializationEvidence ?? [];
+		VerifiedEffectSummaries = verifiedEffectSummaries;
 		LayoutTarget = layoutTarget ?? "host";
 		LayoutPointerBytes = layoutPointerBytes ?? IntPtr.Size;
 		AbiContracts = abiContracts ?? new Dictionary<string, string>(StringComparer.Ordinal);
@@ -113,6 +118,12 @@ public sealed class PackCompileResult : IDisposable
 	/// </summary>
 	internal IReadOnlyList<PackageImplementationInput>? VerifiedDependencies { get; }
 	internal bool? RequiresHostedRuntime { get; }
+
+	/// <summary>
+	/// Persisted effect summary subject/trust records produced only by the
+	/// verified module publication path. Null on the legacy source route.
+	/// </summary>
+	internal IReadOnlyList<PackageApiTargetLayout.PackageEffectSummaryPublication>? VerifiedEffectSummaries { get; }
 
 	/// <summary>
 	/// Whether this compilation produced its publication facts from an
@@ -523,6 +534,9 @@ internal static class PackCompilation
 
 		var ir = verified is null ? emitter.Emit(executable, emitContext) : emitter.Emit(verified, emitContext);
 		verified?.ValidateForLink();
+		var effectSummaries = verified is null || publication is null
+			? null
+			: CaptureEffectSummaries(manifest, verified, publication, ir);
 
 		// 8. Materialize the scratch workspace.
 		var workspace = Directory.CreateTempSubdirectory("cvolopack-").FullName;
@@ -545,8 +559,84 @@ internal static class PackCompilation
 			verified is null ? null : verified.PackageDependencies,
 			verified?.RequiresHostedRuntime,
 			unionLayouts,
-			specializationEvidence);
+			specializationEvidence,
+			effectSummaries);
 	}
+
+	/// <summary>
+	/// Builds immutable subject-keyed trust records from the same verified
+	/// module metadata and emitted implementation. The proof digest binds
+	/// summary facts; it is an identity, not a certificate of truth.
+	/// </summary>
+	private static IReadOnlyList<PackageApiTargetLayout.PackageEffectSummaryPublication> CaptureEffectSummaries(
+		ProjectManifest manifest, VerifiedModule module, VerifiedPackagePublication publication, string ir)
+	{
+		var artifactFingerprint = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(ir)));
+		var target = module.Target;
+		var records = new List<PackageApiTargetLayout.PackageEffectSummaryPublication>();
+		var dependencies = module.PackageDependencies.OrderBy(dependency => dependency.PackageId, StringComparer.OrdinalIgnoreCase)
+			.Select(dependency => new PackageApiTargetLayout.PackageEffectDependencyPublication
+			{
+				PackageId = dependency.PackageId,
+				Version = dependency.Version,
+				ArchiveFingerprint = dependency.ArchiveFingerprint,
+				BitcodeFingerprint = dependency.BitcodeFingerprint,
+				TargetTriple = dependency.TargetTriple,
+				PointerBytes = dependency.PointerBytes,
+				ImplementationRevision = dependency.Version + ":" + dependency.BitcodeFingerprint,
+				EffectSchemaRevision = EffectTrustEvidence.CurrentSchemaRevision
+			}).ToArray();
+		foreach (var subject in publication.EffectSubjects.OrderBy(item => item.Key, StringComparer.Ordinal))
+		{
+			var effectSubject = new EffectSubject(subject.ImplementationId, "mir-module:" + artifactFingerprint, subject.EffectiveSignature);
+			var artifact = new EffectArtifactIdentity(manifest.PackageId, manifest.Version, artifactFingerprint,
+				artifactFingerprint, target.Triple, target.PointerBytes);
+			var outcomeFacts = new OutcomeFacts(EffectSet.Empty, [],
+				NoValue.Instance, OwnerTransferSet.Empty, RetentionDependencySet.Empty, []);
+			var outcomes = ImmutableDictionary<OutcomeKey, OutcomeFacts>.Empty.Add(OutcomeKey.NormalReturn, outcomeFacts);
+			var placeholderTrust = new EffectTrustEvidence(EffectTrustEvidence.CurrentRecordVersion, effectSubject, artifact,
+				target.Triple, target.PointerBytes, AbiSignaturePlan.ContractRevision, EffectTrustEvidence.CurrentSchemaRevision,
+				"inc11.7.effect-summary.v1", EffectTrustAuthority.LocalVerifiedBody, new string('0', 64), []);
+			var draft = new EffectSummary(effectSubject, IndentedEmptyInputs, IndentedEmptyPreconditions, EffectSet.Empty,
+				EffectSet.Of(new Unknown(OriginSet.Unknown)), outcomes, [], true, RetentionDependencySet.Empty,
+				ThreadAuthorizationRequirements.NotEstablished,
+				new EffectTerminationContract(TerminationKind.MayNotReturn, true, false),
+				EffectOutcomeCoverage.Partial(OutcomeKey.NonReturn("uncovered")), placeholderTrust);
+			var digest = EffectCanonical.FactDigest(draft);
+			var dependenciesForTrust = dependencies.Select(dependency => new EffectDependencyRecord(dependency.PackageId,
+				dependency.Version, dependency.ArchiveFingerprint, dependency.BitcodeFingerprint, dependency.TargetTriple,
+				dependency.PointerBytes, dependency.ImplementationRevision, dependency.EffectSchemaRevision)).ToImmutableList();
+			var trust = new EffectTrustEvidence(EffectTrustEvidence.CurrentRecordVersion, effectSubject, artifact,
+				target.Triple, target.PointerBytes, AbiSignaturePlan.ContractRevision, EffectTrustEvidence.CurrentSchemaRevision,
+				"inc11.7.effect-summary.v1", EffectTrustAuthority.LocalVerifiedBody, digest, dependenciesForTrust);
+			records.Add(new PackageApiTargetLayout.PackageEffectSummaryPublication
+			{
+				RecordVersion = EffectTrustEvidence.CurrentRecordVersion,
+				SubjectImplementation = effectSubject.ImplementationId,
+				SubjectRevision = effectSubject.Revision,
+				EffectiveSignature = effectSubject.EffectiveSignature,
+				PackageId = manifest.PackageId,
+				Version = manifest.Version,
+				ArchiveFingerprint = artifactFingerprint,
+				BitcodeFingerprint = artifactFingerprint,
+				TargetTriple = target.Triple,
+				PointerBytes = target.PointerBytes,
+				AbiRevision = AbiSignaturePlan.ContractRevision,
+				EffectSchemaRevision = EffectTrustEvidence.CurrentSchemaRevision,
+				SemanticPolicyRevision = "inc11.7.effect-summary.v1",
+				TrustAuthority = EffectTrustAuthority.LocalVerifiedBody.ToString(),
+				ProofDigest = digest,
+				OutcomesExhaustive = false,
+				Outcomes = outcomes.Keys.Select(key => key.ToString()).ToArray(),
+				Dependencies = dependencies
+			});
+		}
+
+		return records;
+	}
+
+	private static readonly ImmutableArray<EffectInput> IndentedEmptyInputs = ImmutableArray<EffectInput>.Empty;
+	private static readonly ImmutableArray<EffectPrecondition> IndentedEmptyPreconditions = ImmutableArray<EffectPrecondition>.Empty;
 
 	/// <summary>
 	/// Captures public callable keys and exact bound declarations before

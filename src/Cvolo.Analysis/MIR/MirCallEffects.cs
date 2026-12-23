@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Dataflow;
+using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
@@ -36,6 +37,48 @@ internal sealed class MirCallEffects
 		"Drop cached closure facts when the effect revision changes",
 		"MirCallEffects query consumers",
 		"mir.call-effects.v1");
+
+	/// <summary>
+	/// Decides whether a persisted package effect-summary record exactly binds
+	/// the expected subject, artifact, target/ABI, schema revision and closure.
+	/// </summary>
+	internal static bool TryBindPackageSummary(PackageEffectSummaryTrustRecord? record, EffectTrustContext expected,
+		out EffectTrustEvidence evidence)
+	{
+		return ExternalEffectSummaryTrust.TryBind(record, expected, out evidence);
+	}
+
+	/// <summary>
+	/// Produces an explicitly conservative unknown external summary. Absence or
+	/// rejection of trusted metadata is never lowered to empty effects or purity.
+	/// </summary>
+	internal static EffectSummary CreateConservativeExternalSummary(EffectSubject subject, EffectTrustContext context,
+		EffectTrustAuthority authority = EffectTrustAuthority.ApprovedLanguageBoundary)
+	{
+		return ExternalEffectSummaryTrust.CreateConservativeUnknownSummary(subject, context, authority);
+	}
+
+	internal static EffectValidationResult ValidateEffectSummary(EffectSummary? summary, EffectTrustContext? expected = null,
+		bool requireExactCoverage = true, bool requireCompleteComposite = true)
+	{
+		return EffectAnalyzer.Analyze(summary, expected, requireExactCoverage, requireCompleteComposite);
+	}
+
+	/// <summary>
+	/// Definition-only NoAlias evidence. Any callback, intrinsic, native or
+	/// foreign boundary outside the closed scalar body makes the proof unavailable.
+	/// </summary>
+	internal NoAliasProofEvidence? ProveDefinitionNoAliasEvidence(HirBody body)
+	{
+		var ordinal = ProveDefinitionNoAlias(body);
+		if (ordinal is null)
+			return null;
+		var parameter = body.Signature.Parameters[ordinal.Value];
+		return new NoAliasProofEvidence(NoAliasProofSource.DefinitionProof, ordinal,
+			OriginPath.Parameter(ordinal.Value, "parameter" + ordinal.Value),
+			"closed-mir-definition:" + body.Revision,
+			true, "single actual mutable reference access path proven from closed verified body");
+	}
 
 	private const int ReadOnlyCapture = -2;
 
@@ -459,12 +502,26 @@ internal sealed class MirCallEffects
 		if (!AppliesTo(body) || !_candidates.TryGetValue(identity, out var graph) || !ReferenceEquals(graph.SourceRevision, body.Revision)
 			|| graph.Receiver is not null || graph.DestructorOwner is not null
 			|| !graph.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+			|| !graph.GlobalStorage.IsEmpty || !graph.CleanupActions.IsEmpty
+			|| graph.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
+			|| graph.ExitCleanup.Values.Any(owners => !owners.IsEmpty)
+			|| graph.Locals.Any(local => local.IsHeapAllocated)
 			|| _writes[identity].Count != 1)
 			return null;
 
 		var parameter = _writes[identity].Single();
 		if (!_accesses[identity].SetEquals(_writes[identity])
 			|| graph.Signature.Parameters[parameter].PassingMode != HirPassingMode.MutableReference)
+			return null;
+
+		// Callbacks, indirect calls, intrinsics, native/foreign boundaries and
+		// hidden capture effects cannot inherit a definition proof from a
+		// nominal signature. Reject the whole closed subset if any is present.
+		var instructions = graph.Blocks.SelectMany(block => block.Instructions).ToArray();
+		if (instructions.Any(instruction => instruction is MirDelegateInvoke or MirFunctionDelegate or MirBoundMethodDelegate
+			or MirLambda or MirIntrinsic or MirNativeInvoke or MirInlineAsm or MirFormatSink or MirFormatText or MirFormatPart))
+			return null;
+		if (instructions.OfType<MirInvoke>().Any(call => !Matches(_candidates, call)))
 			return null;
 
 		// The independent graph already passed symbolic verification

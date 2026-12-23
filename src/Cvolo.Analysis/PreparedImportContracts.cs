@@ -1,12 +1,13 @@
 using System.Collections.Immutable;
-using Cvolo.Core.Diagnostics;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis;
 
@@ -24,8 +25,16 @@ public sealed record PackageImplementationInput(string PackageId, string Version
 /// </summary>
 internal sealed class PackageArtifactAuthorization(PackageImplementationInput input, string apiFingerprint, IReadOnlyDictionary<string, string> abiContracts, IEnumerable<string> plainCallableKeys,
 	IReadOnlyDictionary<string, PackageStructInterface> structures, IReadOnlyDictionary<string, string>? deferredSdkContracts = null,
-	IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null)
+	IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null,
+	IReadOnlyList<PackageEffectSummaryTrustRecord>? effectTrustRecords = null)
 {
+	/// <summary>
+	/// Exact exported effect-summary trust records captured from the archive
+	/// metadata after producer/target/ABI/schema validation. Null means the
+	/// producer supplied no trusted effect facts; it is not an empty effect set.
+	/// </summary>
+	internal ImmutableArray<PackageEffectSummaryTrustRecord>? EffectTrustRecords { get; } =
+		effectTrustRecords?.ToImmutableArray();
 	internal PackageImplementationInput Input { get; } = input;
 	internal string ApiFingerprint { get; } = apiFingerprint;
 	internal ImmutableDictionary<string, string> AbiContracts { get; } = abiContracts.ToImmutableDictionary(StringComparer.Ordinal);
@@ -62,6 +71,14 @@ internal sealed class PackageArtifactAuthorization(PackageImplementationInput in
 
 		foreach (var authorization in selected.Values)
 		{
+			if (authorization.EffectTrustRecords is { } records
+				&& records.Any(record => record is not { IsClosed: true }
+					|| record.Artifact.PackageId != authorization.Input.PackageId
+					|| record.Artifact.Version != authorization.Input.Version
+					|| record.Artifact.TargetTriple != authorization.Input.TargetTriple
+					|| record.Artifact.PointerBytes != authorization.Input.PointerBytes))
+				throw new InvalidOperationException("Package effect trust record differs from the selected archive implementation or target.");
+
 			if (authorization.VerifiedDependencies is not { } dependencies)
 				continue;
 
@@ -200,13 +217,13 @@ public sealed partial class BindingContext
 
 		internal ImmutableDictionary<CompilationContext, IReadOnlyDictionary<string, string>> AbiContracts { get; }
 
-	/// <summary>
-	/// Imported ownership cannot be disguised as an omitted SDK source.
-	/// </summary>
-	internal bool HasProducerOwnership(CompilationContext file)
-	{
-		return _producers.ContainsKey(file) || _ownership.ContainsKey(file) || AbiContracts.ContainsKey(file) || _layoutUnits.Contains(file);
-	}
+		/// <summary>
+		/// Imported ownership cannot be disguised as an omitted SDK source.
+		/// </summary>
+		internal bool HasProducerOwnership(CompilationContext file)
+		{
+			return _producers.ContainsKey(file) || _ownership.ContainsKey(file) || AbiContracts.ContainsKey(file) || _layoutUnits.Contains(file);
+		}
 
 		/// <summary>
 		/// An API unit must belong to the archive-backed producer and use
