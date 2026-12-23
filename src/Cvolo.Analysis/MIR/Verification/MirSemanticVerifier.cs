@@ -31,6 +31,7 @@ internal static class MirSemanticVerifier
 		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
 	{
 		if (!MirStructuralVerifier.IsStructurallyValid(body)
+			|| !MirOwnershipPolicyVerifier.IsValid(body)
 			|| body.BodyInstanceId is null || body.EnvironmentId is null
 			|| body.GraphState is not (MirGraphState.CleanupElaborated or MirGraphState.Verified)
 			|| MirFunction.Create(body) is not { } function || !function.MatchesRevision(body.Revision))
@@ -184,7 +185,9 @@ internal static class MirSemanticVerifier
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				if (block.Instructions[ordinal] is MirLocalAddress address && candidates.Contains(address.Local))
+				{
 					addresses.Add(new MirPlaceId(block.Id, ordinal), address.Local);
+				}
 			}
 		}
 
@@ -194,9 +197,13 @@ internal static class MirSemanticVerifier
 			{
 				var instruction = block.Instructions[ordinal];
 				if (instruction is MirRead read && addresses.TryGetValue(read.Place, out var owner))
+				{
 					descriptors.Add(new MirValueId(block.Id, ordinal), owner);
+				}
 				else
+				{
 					ExcludeSlots(MirOperandUses.Places(instruction));
+				}
 
 				// These operations name local slots directly, rather than
 				// through a place operand. Only reserve/publish may form
@@ -233,7 +240,9 @@ internal static class MirSemanticVerifier
 				foreach (var operand in MirOperandUses.Values(body, instruction))
 				{
 					if (descriptors.TryGetValue(operand, out var owner) && !IsScalarAccess(instruction, operand))
+					{
 						excluded.Add(owner);
+					}
 				}
 			}
 
@@ -248,8 +257,11 @@ internal static class MirSemanticVerifier
 					MirSliceIterationBranch iteration => iteration.Slice == operand,
 					_ => false
 				};
+
 				if (!allowed)
+				{
 					excluded.Add(owner);
+				}
 			}
 
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
@@ -325,7 +337,9 @@ internal static class MirSemanticVerifier
 		var lastWrites = new Dictionary<(MirBlockId Block, HirLocalId Slot, int Leaf), (MirValueId Value, int Leaf)>();
 		var storageBegins = new HashSet<(MirBlockId Block, HirLocalId Slot)>();
 		var storageScopes = body.Blocks.SelectMany(block => block.Instructions.OfType<MirStorageBegin>()
-			.Select(begin => (begin.Local, block.Scope))).ToLookup(begin => begin.Local, begin => begin.Scope);
+			.Select(begin => (begin.Local, block.Scope)))
+			.ToLookup(begin => begin.Local, begin => begin.Scope);
+
 		foreach (var slot in slots)
 		{
 			reads.Add(slot, []);
@@ -344,7 +358,7 @@ internal static class MirSemanticVerifier
 					if (MirReferenceOrigins.CarriesOrigin(body, read.Type))
 					{
 						var loaded = new MirValueId(block.Id, ordinal);
-						if (MirDirectPlace.Resolve(body, read.Place) is not { } direct
+						if (MirDirectPlace.Resolve(body, read.Place) is not { } direct 
 							|| MapSlotComponents(slot, loaded, FieldPrefix(direct)) is not { } mapping)
 						{
 							slots.Remove(slot);

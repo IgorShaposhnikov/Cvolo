@@ -1,6 +1,8 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.MIR;
@@ -71,6 +73,38 @@ public sealed class MirSemanticBoundaryTests : CompilerTestBase
 		Assert.False(MirRetirementLedger.IsRetired("MirScalarBodyEmitter"));
 		Assert.Contains(MirRetirementLedger.Entries, entry => entry.Helper == "MirScalarBodyEmitter"
 			&& entry.Disposition == MirRetirementDisposition.RetainedMechanism);
+	}
+
+	/// <summary>
+	/// The shared borrowing permission seam is distinct and inactive, and
+	/// rejected boundaries cannot be opened by adding source syntax rows.
+	/// </summary>
+	[Fact]
+	public void SharedPolicyRemainsUnactivated()
+	{
+		Assert.True(MirOwnershipPolicyVerifier.IsClosed());
+		Assert.False(OwnershipPolicyTable.IsPermitted(OwnershipOperationFamily.SharedBorrow));
+		Assert.False(EffectPolicyTable.IsPermitted(EffectOperationFamily.SharedBorrowEffect));
+		Assert.All(OwnershipPolicyTable.Rows.Where(row => row.Gate == OwnershipPolicyGate.Shared),
+			row => Assert.False(row.IsApproved));
+		Assert.All(EffectPolicyTable.Rows.Where(row => row.Gate == OwnershipPolicyGate.Shared),
+			row => Assert.False(row.IsApproved));
+	}
+
+	/// <summary>
+	/// All admitted source forms remain accounted for by the typed syntax
+	/// coverage manifest and the closed ownership/effect permission tables.
+	/// </summary>
+	[Fact]
+	public void NoNewPublicSourceFormsAccepted()
+	{
+		Assert.NotEmpty(HirSyntaxCoverageManifest.SyntaxKinds);
+		Assert.All(HirSyntaxCoverageManifest.SyntaxKinds, row =>
+		{
+			Assert.True(Enum.IsDefined(row.Kind));
+			Assert.False(string.IsNullOrWhiteSpace(row.MirLowering));
+		});
+		Assert.True(MirOwnershipPolicyVerifier.IsClosed());
 	}
 
 	private (PreparedMirProof Prepared, MirBody Graph, MirProof Proof) Inspect(string fixture, string name)

@@ -142,12 +142,37 @@ internal enum MirRetirementDisposition
 	RetainedMechanism
 }
 
+internal enum MirRetirementGate
+{
+	Ownership,
+	Flow,
+	Effects,
+	Cleanup,
+	Emission,
+	Cutover,
+	Shared
+}
+
+internal enum MirRetirementCutoverOwner
+{
+	RetainedEngine,
+	DeferredCompatibilityCutover
+}
+
 /// <summary>
 /// One migration-ledger row distinguishing retired semantic helpers from
-/// retained engine mechanisms so later cutover work cannot resurrect a
-/// second semantic authority through an old entry point.
+/// retained engine mechanisms. Each row records its owning gate, typed
+/// replacement contract and cutover responsibility.
 /// </summary>
-internal sealed record MirRetirementLedgerEntry(string Helper, string Owner, MirRetirementDisposition Disposition, string Contract);
+internal sealed record MirRetirementLedgerEntry(
+	string Helper,
+	string Owner,
+	MirRetirementDisposition Disposition,
+	string Contract,
+	string Replacement,
+	MirRetirementGate Gate,
+	MirRetirementCutoverOwner CutoverOwner,
+	bool ReplacementRequired);
 
 /// <summary>
 /// Code-visible migration ledger for the semantic retirement boundary.
@@ -157,31 +182,57 @@ internal static class MirRetirementLedger
 	internal static readonly ImmutableArray<MirRetirementLedgerEntry> Entries =
 	[
 		new("InferBackingTransfers", "Explicit legacy compatibility route", MirRetirementDisposition.Retired,
-			"Provisional inference cannot issue a final proof or replace strict lowering."),
+			"Provisional inference cannot issue a final proof or replace strict lowering.",
+			"MirCallEffects and MirDropRecipes", MirRetirementGate.Flow,
+			MirRetirementCutoverOwner.DeferredCompatibilityCutover, true),
 		new("InferPrivateBackingReleases", "Explicit legacy compatibility route", MirRetirementDisposition.Retired,
-			"Private release inference is bounded compatibility evidence only."),
+			"Private release inference is bounded compatibility evidence only.",
+			"MirCallEffects and MirCleanupElaboration", MirRetirementGate.Ownership,
+			MirRetirementCutoverOwner.DeferredCompatibilityCutover, true),
 		new("ResolvedFormattingOperations", "Legacy source-resolution compatibility route",
-			MirRetirementDisposition.Retired, "MIR formatting operations are the authoritative consumer contract."),
+			MirRetirementDisposition.Retired, "MIR formatting operations are the authoritative consumer contract.",
+			"MIR formatting operation facts", MirRetirementGate.Effects,
+			MirRetirementCutoverOwner.DeferredCompatibilityCutover, true),
 		new("ResolvedFormatterInterpolations", "Legacy source-resolution compatibility route",
-			MirRetirementDisposition.Retired, "MIR formatting operations are the authoritative consumer contract."),
+			MirRetirementDisposition.Retired, "MIR formatting operations are the authoritative consumer contract.",
+			"MIR formatter interpolation facts", MirRetirementGate.Effects,
+			MirRetirementCutoverOwner.DeferredCompatibilityCutover, true),
 		new("ResolvedBinaryExpressions", "Legacy source-resolution compatibility route",
-			MirRetirementDisposition.Retired, "HIR binary operations and MIR lowering consume selected facts."),
+			MirRetirementDisposition.Retired, "HIR binary operations and MIR lowering consume selected facts.",
+			"HIR binary operation and MIR lowering", MirRetirementGate.Flow,
+			MirRetirementCutoverOwner.DeferredCompatibilityCutover, true),
 		new("ResolvedScalarUnaryExpressions", "Legacy source-resolution compatibility route",
-			MirRetirementDisposition.Retired, "HIR unary operations and MIR lowering consume selected facts."),
+			MirRetirementDisposition.Retired, "HIR unary operations and MIR lowering consume selected facts.",
+			"HIR unary operation and MIR lowering", MirRetirementGate.Flow,
+			MirRetirementCutoverOwner.DeferredCompatibilityCutover, true),
 		new("ResolvedCoalesceExpressions", "Legacy source-resolution compatibility route",
-			MirRetirementDisposition.Retired, "HIR coalesce operations and MIR lowering consume selected facts."),
+			MirRetirementDisposition.Retired, "HIR coalesce operations and MIR lowering consume selected facts.",
+			"HIR coalesce operation and MIR lowering", MirRetirementGate.Flow,
+			MirRetirementCutoverOwner.DeferredCompatibilityCutover, true),
 		new("ResolvedOptionalChains", "Legacy source-resolution compatibility route",
-			MirRetirementDisposition.Retired, "HIR optional chains and MIR lowering consume selected facts."),
+			MirRetirementDisposition.Retired, "HIR optional chains and MIR lowering consume selected facts.",
+			"HIR optional chain and MIR lowering", MirRetirementGate.Flow,
+			MirRetirementCutoverOwner.DeferredCompatibilityCutover, true),
 		new("MirCallEffects", "MIR effect analysis", MirRetirementDisposition.RetainedMechanism,
-			"Revision-scoped call effect evidence supplied to the final proof."),
+			"Revision-scoped call effect evidence supplied to the final proof.",
+			"Revision-scoped MIR effect facts supplier", MirRetirementGate.Effects,
+			MirRetirementCutoverOwner.RetainedEngine, false),
 		new("MirDropRecipes", "MIR cleanup elaboration", MirRetirementDisposition.RetainedMechanism,
-			"Canonical logical drop recipes consumed by cleanup elaboration."),
+			"Canonical logical drop recipes consumed by cleanup elaboration.",
+			"Canonical logical drop recipe engine", MirRetirementGate.Cleanup,
+			MirRetirementCutoverOwner.RetainedEngine, false),
 		new("MirCleanupElaboration", "MIR cleanup elaboration", MirRetirementDisposition.RetainedMechanism,
-			"Inserted cleanup effects and receipt bound to the elaborated revision."),
+			"Inserted cleanup effects and receipt bound to the elaborated revision.",
+			"Revision-scoped cleanup receipt", MirRetirementGate.Cleanup,
+			MirRetirementCutoverOwner.RetainedEngine, false),
 		new("MirScalarModulePlan", "Verified module admission", MirRetirementDisposition.RetainedMechanism,
-			"Physical inventory that consumes the composed MIR proof and cleanup contract."),
+			"Physical inventory that consumes the composed MIR proof and cleanup contract.",
+			"Verified scalar module inventory", MirRetirementGate.Cutover,
+			MirRetirementCutoverOwner.RetainedEngine, false),
 		new("MirScalarBodyEmitter", "LLVM backend", MirRetirementDisposition.RetainedMechanism,
-			"Physical realization only; never selects source semantics or cleanup order.")
+			"Physical realization only; never selects source semantics or cleanup order.",
+			"Physical scalar body realization", MirRetirementGate.Emission,
+			MirRetirementCutoverOwner.RetainedEngine, false)
 	];
 
 	/// <summary>
@@ -199,6 +250,28 @@ internal static class MirRetirementLedger
 	/// </summary>
 	internal static bool IsComplete()
 	{
-		return Entries.All(entry => !string.IsNullOrWhiteSpace(entry.Owner) && !string.IsNullOrWhiteSpace(entry.Contract));
+		return Entries.Length > 0
+			&& Entries.Select(entry => entry.Helper).Distinct(StringComparer.Ordinal).Count() == Entries.Length
+			&& Entries.All(entry => !string.IsNullOrWhiteSpace(entry.Helper)
+				&& !string.IsNullOrWhiteSpace(entry.Owner)
+				&& !string.IsNullOrWhiteSpace(entry.Contract)
+				&& !string.IsNullOrWhiteSpace(entry.Replacement)
+				&& Enum.IsDefined(entry.Disposition)
+				&& Enum.IsDefined(entry.Gate)
+				&& Enum.IsDefined(entry.CutoverOwner)
+				&& (entry.Disposition == MirRetirementDisposition.Retired
+					? entry.ReplacementRequired && entry.CutoverOwner == MirRetirementCutoverOwner.DeferredCompatibilityCutover
+					: !entry.ReplacementRequired && entry.CutoverOwner == MirRetirementCutoverOwner.RetainedEngine));
+	}
+
+	/// <summary>
+	/// Confirms that retired semantic authorities still require the explicit
+	/// compatibility cutover owner rather than acting as retained engines.
+	/// </summary>
+	internal static bool RetiredAuthoritiesAwaitCutover()
+	{
+		return Entries.Any(entry => entry.Disposition == MirRetirementDisposition.Retired)
+			&& Entries.Where(entry => entry.Disposition == MirRetirementDisposition.Retired)
+				.All(entry => entry.ReplacementRequired && entry.CutoverOwner == MirRetirementCutoverOwner.DeferredCompatibilityCutover);
 	}
 }

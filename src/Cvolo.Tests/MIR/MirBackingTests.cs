@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Statements;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
@@ -3008,6 +3010,16 @@ public sealed class MirBackingTests : CompilerTestBase
 		{
 			return new MirEdge(target, [], []) { Arguments = [value] };
 		}
+	}
+
+	[Fact]
+	public void CompatibilityHintNeverSuppressesExactPerOwnerReleases()
+	{
+		var context = new Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext { OwnershipTransferFunction = true };
+		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "returned", null));
+		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "unrelated", null));
+		var selected = context.SelectCompatibilityCleanupOwners(new[] { "returned", "unrelated", "stack" }).ToArray();
+		Assert.Equal(new[] { "returned", "unrelated", "stack" }, selected);
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string function, bool prepareExecution = false)

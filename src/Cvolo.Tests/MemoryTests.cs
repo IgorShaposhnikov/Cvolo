@@ -293,8 +293,36 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateErrorDispositionCleanup", "alloc 1\n10\nalloc 2\n40\nalloc 3\n72\nfree 3\n11\nalloc 4\n10\nalloc 5\n40\nalloc 6\nalloc 7\n73\nfree 7\n72\nfree 6\n11\nalloc 8\n10\nalloc 9\n40\nalloc 10\nalloc 11\n73\nfree 11\n72\nfree 10\n11")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
+		AssertPhysicalBackingTrace(name, expected, "-O0");
+	}
+
+	/// <summary>
+	/// Optimized emission preserves the exact observable destructor and
+	/// value trace for two live owners returned through alternative paths,
+	/// detached Result payloads, and nested ownership. Allocation pairs
+	/// whose addresses do not escape are legally elided by the optimizer;
+	/// the baseline route retains the exact physical allocator trace.
+	/// </summary>
+	[Theory]
+	[InlineData("DirectHeapReturnCleanup", "-O3", "90\n10\n90\n20")]
+	[InlineData("VerifiedDetachedResultHeapCleanup", "-O3", "10\n11\n20\n21\n20\n30")]
+	[InlineData("InferredResultHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0")]
+	[InlineData("PrivateAggregateOptionLoanCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
+	[InlineData("NestedHeapScalarCleanup", "-O3", "10\n11\n20\n30\n31")]
+	public void OptimizedHeapReturnPreservesObservableTrace(string name, string optimization, string expected)
+	{
 		var file = $"Memory/{name}.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(file, "--llvm", "--emit-ir", "-O0");
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal(expected, output.Replace("\r\n", "\n").Trim());
+	}
+
+	private void AssertPhysicalBackingTrace(string name, string expected, string optimization)
+	{
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, "--llvm", "--emit-ir", optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 
 		var irPath = GetCompilationArtifactPath(file, "obj", "Debug", name + ".ll");
@@ -1373,7 +1401,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[Theory]
 	[InlineData(false, false, false, false, true)]
 	[InlineData(true, false, false, false, false)]
-	[InlineData(false, true, false, false, false)]
+	[InlineData(false, true, false, false, true)]
 	[InlineData(false, false, true, false, false)]
 	[InlineData(false, false, false, true, false)]
 	[InlineData(false, true, false, true, false)]
@@ -1389,6 +1417,19 @@ public sealed class MemoryTests : CompilerTestBase
 		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "heap", null));
 		var selected = context.SelectCompatibilityCleanupOwners(new[] { "heap", "stack" }).ToArray();
 		Assert.Equal(releasesHeap ? new[] { "heap", "stack" } : new[] { "stack" }, selected);
+	}
+
+	/// <summary>
+	/// A function-level transfer hint cannot remove an unrelated live heap
+	/// owner from an unprojected cleanup edge.
+	/// </summary>
+	[Fact]
+	public void CompatibilityTransferHintNeverSuppressesHeapOwnerCleanup()
+	{
+		var context = new FunctionCodegenContext { OwnershipTransferFunction = true };
+		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "heap", null));
+		var selected = context.SelectCompatibilityCleanupOwners(new[] { "heap", "stack" }).ToArray();
+		Assert.Equal(new[] { "heap", "stack" }, selected);
 	}
 
 	/// <summary>

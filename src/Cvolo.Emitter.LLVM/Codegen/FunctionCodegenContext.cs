@@ -1,8 +1,8 @@
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Emitter.LLVM.Codegen.ControlFlow;
 using LLVMSharp.Interop;
@@ -100,28 +100,28 @@ internal sealed class FunctionCodegenContext
 	/// SSA snapshots of bounds-checked logical indices at the corresponding
 	/// admitted loan declarations. Never re-read a mutable index variable.
 	/// </summary>
-	public Dictionary<BorrowExpressionSyntax, LLVMValueRef> CapturedLoanIndices { get; } = new(ReferenceEqualityComparer.Instance);
+	public Dictionary<BorrowExpressionSyntax, LLVMValueRef> CapturedLoanIndices { get; } = [with(ReferenceEqualityComparer.Instance)];
 
 	/// <summary>
 	/// Entry-initialized registration counts for the legacy capture-free
 	/// targeted defer adapter. Each normal owner exit drains to zero.
 	/// </summary>
-	public Dictionary<DeferSite, LLVMValueRef> CountedDefers { get; } = new(ReferenceEqualityComparer.Instance);
+	public Dictionary<DeferSite, LLVMValueRef> CountedDefers { get; } = [with(ReferenceEqualityComparer.Instance)];
 
 	/// <summary>
 	/// Entry-initialized head slots of ordered legacy defer registrations.
 	/// Each actual activation owns its nodes until the corresponding exit drains them.
 	/// </summary>
-	public Dictionary<DeferStack, LLVMValueRef> DeferStacks { get; } = new(ReferenceEqualityComparer.Instance);
+	public Dictionary<DeferStack, LLVMValueRef> DeferStacks { get; } = [with(ReferenceEqualityComparer.Instance)];
 	/// <summary>
 	/// Current nesting depth of unsafe emission regions. A value greater than zero means the
 	/// current emission point is allowed to perform operations guarded by unsafe semantics.
 	/// </summary>
 	public int UnsafeDepth { get; set; }
 	/// <summary>
-	/// Indicates that the source compatibility adapter cannot yet prove
-	/// an exact backing disposition. This is not a transfer receipt and
-	/// must not affect the physical cleanup of explicitly selected owners.
+	/// Retains only compatibility diagnostics about a source-level heap
+	/// transfer. It is never a transfer receipt and never selects or
+	/// suppresses the physical cleanup of any owner.
 	/// </summary>
 	public bool OwnershipTransferFunction { get; set; }
 
@@ -155,15 +155,16 @@ internal sealed class FunctionCodegenContext
 	internal IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>? StructuralIterators { get; set; }
 
 	/// <summary>
-	/// Selects historical cleanup candidates only for source exits
-	/// without a verified projection. Complete ordinary plans authorize
-	/// no additional heap release here; unresolved escape behavior stays
-	/// unchanged for the unsupported compatibility path.
+	/// Selects cleanup candidates for each source exit independently.
+	/// Only a complete verified projection excludes heap owners from the
+	/// compatibility edge; the function-level transfer hint never removes
+	/// an owner's release.
 	/// </summary>
 	public IEnumerable<string> SelectCompatibilityCleanupOwners(IEnumerable<string> candidates)
 	{
-		return OwnershipTransferFunction || HasCompleteHeapCleanup
-			? candidates.Where(name => !HeapAllocatedVars.Contains(name)) : candidates;
+		return HasCompleteHeapCleanup
+			? candidates.Where(name => !HeapAllocatedVars.Contains(name))
+			: candidates;
 	}
 
 	/// <summary>

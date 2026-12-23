@@ -81,9 +81,6 @@ internal sealed class FunctionEmitter(
 		if (Function.DirectHeapReturnPlan is null && BindingContext.GetDirectHeapReturnPlan(function) is not null)
 			throw new InvalidOperationException("Heap return selection is missing its verified MIR projection.");
 
-		if (Function.DirectHeapReturnPlan is not null || Function.HasCompletePartialHeapCleanup)
-			Function.OwnershipTransferFunction = false;
-
 		BeginDebugScope(function, mangledName, llvmFunction);
 		SeedVisibleGlobals();
 
@@ -265,11 +262,6 @@ internal sealed class FunctionEmitter(
 			&& (functionSymbol.SafetyTier == SafetyTier.Unsafe || functionSymbol.IsUnsafeBody)
 			? 1
 			: 0;
-
-		context.OwnershipTransferFunction = functionSymbol is not null
-			&& functionSymbol.SafetyTier == SafetyTier.Unbound
-			&& codegen.FunctionReturnTypes.TryGetValue(mangledName, out var returnType)
-			&& cleanup.TypeEscapesHeap(returnType);
 
 		return context;
 	}

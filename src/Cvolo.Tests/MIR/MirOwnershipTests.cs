@@ -3446,6 +3446,49 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(invalid));
 	}
 
+	[Fact]
+	public void ExactReturnPlanPreservesPerOwnerReleaseIdentity()
+	{
+		var (_, context) = AnalyzeProject("Memory/DirectHeapReturnCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Choose");
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var inspection = new Cvolo.Analysis.PreparedMirInspection(context);
+		var inspected = inspection.Lower(input.Body);
+		var graph = Assert.IsType<MirLoweredBody>(inspected.Result).Body;
+		var proof = Assert.IsType<Cvolo.Analysis.PreparedMirProof>(inspection.FindCheckedProof(graph));
+
+		Assert.True(proof.MatchesGraph());
+		var transferSites = proof.Dispositions.Where(pair => pair.Value.Any(owner => owner.Kind == MirBackingDispositionKind.Transfer)).ToArray();
+		Assert.NotEmpty(transferSites);
+		var selections = new Dictionary<HirLocalId, HashSet<HirLocalId>>();
+		foreach (var (_, owners) in transferSites)
+		{
+			Assert.DoesNotContain(owners, owner => owner.Kind == MirBackingDispositionKind.Unresolved);
+			var transfer = Assert.Single(owners, owner => owner.Kind == MirBackingDispositionKind.Transfer);
+			var releases = owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).ToArray();
+			Assert.Equal(2, releases.Length);
+			Assert.All(owners, owner => Assert.Equal(owner.Local, graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal] is MirHeapReserve reserve ? reserve.Local : default));
+			Assert.Equal(owners.Length, owners.Select(owner => owner.Local).Distinct().Count());
+			Assert.Equal(owners.Length, owners.Select(owner => owner.Reservation).Distinct().Count());
+			var released = releases.Select(owner => owner.Local).ToHashSet();
+			if (selections.TryGetValue(transfer.Local, out var existing))
+				Assert.True(existing.SetEquals(released));
+			else
+				selections.Add(transfer.Local, released);
+		}
+		Assert.Equal(2, selections.Count);
+		foreach (var (transfer, released) in selections)
+		{
+			Assert.DoesNotContain(transfer, released);
+			var other = Assert.Single(selections.Keys, candidate => candidate != transfer);
+			Assert.Contains(other, released);
+		}
+
+		var common = selections.Values.Aggregate((left, right) => left.Intersect(right).ToHashSet());
+		Assert.Single(common);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

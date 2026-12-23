@@ -1,7 +1,9 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
@@ -131,6 +133,61 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		using var legacyGenerator = new CodeGenerator("retirement-legacy-opt-in", new TargetLayout());
 		var legacy = legacyGenerator.Emit(executable, file);
 		Assert.False(string.IsNullOrWhiteSpace(legacy));
+	}
+
+	/// <summary>
+	/// The shared borrowing permission seam stays disabled and separate from
+	/// every active ownership, flow and copy row.
+	/// </summary>
+	[Fact]
+	public void SharedPolicyRemainsUnactivated()
+	{
+		Assert.True(MirOwnershipPolicyVerifier.IsClosed());
+		Assert.False(OwnershipPolicyTable.IsPermitted(OwnershipOperationFamily.SharedBorrow));
+		Assert.False(EffectPolicyTable.IsPermitted(EffectOperationFamily.SharedBorrowEffect));
+		Assert.DoesNotContain(OwnershipPolicyTable.Rows, row => row.Gate == OwnershipPolicyGate.Shared && row.IsApproved);
+		Assert.DoesNotContain(EffectPolicyTable.Rows, row => row.Gate == OwnershipPolicyGate.Shared && row.IsApproved);
+	}
+
+	/// <summary>
+	/// Every accepted syntax form remains on the closed typed lowering path;
+	/// excluded public forms have no coverage row or permission allowance.
+	/// </summary>
+	[Fact]
+	public void NoNewPublicSourceFormsAccepted()
+	{
+		Assert.NotEmpty(HirSyntaxCoverageManifest.SyntaxKinds);
+		Assert.All(HirSyntaxCoverageManifest.SyntaxKinds, row =>
+		{
+			Assert.True(Enum.IsDefined(row.Kind));
+			Assert.False(string.IsNullOrWhiteSpace(row.MirLowering));
+			Assert.False(string.IsNullOrWhiteSpace(row.VerifierRule));
+		});
+		Assert.True(MirOwnershipPolicyVerifier.IsClosed());
+	}
+
+	/// <summary>
+	/// Retired ownership and effect authorities cannot become an implicit
+	/// fallback when source-resolution maps are absent.
+	/// </summary>
+	[Fact]
+	public void RetiredOwnershipAuthorityIsNotFallback()
+	{
+		Assert.True(MirRetirementLedger.IsComplete());
+		Assert.True(MirRetirementLedger.RetiredAuthoritiesAwaitCutover());
+		Assert.True(MirRetirementLedger.IsRetired("InferBackingTransfers"));
+		Assert.True(MirRetirementLedger.IsRetired("InferPrivateBackingReleases"));
+		using var generator = new CodeGenerator("retirement-no-ownership-fallback", new TargetLayout());
+		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
+		ClearResolvedMaps(context);
+
+		var error = Assert.Throws<InvalidOperationException>(() => generator.Emit(executable, file));
+		Assert.Contains("canonical binding", error.Message, StringComparison.Ordinal);
+		var module = executable.GetVerifiedModule();
+		using var verifiedGenerator = new CodeGenerator("retirement-no-ownership-fallback-verified", new TargetLayout());
+		var ir = verifiedGenerator.Emit(module, file);
+		Assert.Contains("mir_prologue", ir);
+		Assert.True(verifiedGenerator.VerifiedSemanticMapsDetached);
 	}
 
 	private static (BindingContext Context, PreparedExecutableCompilation Executable, CompilationContext File) Prepare(
