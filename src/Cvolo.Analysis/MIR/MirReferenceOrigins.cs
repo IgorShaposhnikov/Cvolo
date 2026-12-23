@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.Dataflow;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Ownership.Liveness;
 using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.MIR;
@@ -386,6 +387,15 @@ internal sealed record MirReferenceOrigins(
 		ImmutableDictionary<HirLocalId, MirOriginFact>.Empty,
 		ImmutableDictionary<MirValueId, MirOriginFact>.Empty,
 		ImmutableDictionary<MirBlockId, MirOriginFact>.Empty);
+
+	/// <summary>
+	/// Projects the evaluated MIR origin snapshot into the canonical retention
+	/// graph while preserving values, locals, pending contexts and expiry.
+	/// </summary>
+	internal RetentionGraph ToRetentionGraph()
+	{
+		return RetentionGraphConversion.ToRetentionGraph(this);
+	}
 
 	/// <summary>
 	/// Possible address exposure of local content, independent of whether

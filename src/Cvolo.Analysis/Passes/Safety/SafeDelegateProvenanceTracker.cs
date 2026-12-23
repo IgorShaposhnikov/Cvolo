@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Ownership.Liveness;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -104,6 +105,25 @@ internal sealed class SafeDelegateProvenanceTracker(
 			default:
 				return new DelegateProvenance(DelegateProvenanceKind.Free, [], null);
 		}
+	}
+
+	/// <summary>
+	/// Projects the syntactic provenance into a canonical delegate value fact
+	/// while preserving the existing provenance classification and diagnostics.
+	/// </summary>
+	public DelegateValueFact GetDelegateValueFact(ExpressionSyntax expr, SymbolTable scope)
+	{
+		var nominal = _resolveExpressionType(expr, scope)?.Identity ?? TypeSymbol.Int.Identity;
+		var provenance = GetDelegateProvenance(expr, scope);
+		return provenance.Kind switch
+		{
+			DelegateProvenanceKind.Free => DelegateValueFact.Static(nominal),
+			DelegateProvenanceKind.Capturing or DelegateProvenanceKind.RefBorrow =>
+				DelegateValueFact.ScopedEnvironment(nominal, RetentionNode.Context(provenance.CapturedNames.Count)),
+			DelegateProvenanceKind.BoundMethod =>
+				DelegateValueFact.ReceiverBorrow(nominal, RetentionNode.Receiver(provenance.ReceiverBase?.Length ?? 0)),
+			_ => DelegateValueFact.UnknownValue(nominal)
+		};
 	}
 
 	/// <summary>Returns whether an expression denotes a safe-delegate value.</summary>

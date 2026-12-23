@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Ownership.Liveness;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
@@ -105,14 +106,26 @@ internal sealed class LambdaCaptureAnalyzer(
 				continue;
 			}
 
-			if (capturedSym.Type is PointerTypeSymbol)
+			var isReferenceBinding = capturedSym.Type is PointerTypeSymbol;
+			var hasMutableCapability = DelegateTypeHelpers.ContainsMutableBorrowCapabilityStatus(capturedSym.Type) == TypeFactStatus.True;
+			var isMoveOnly = moves.IsMoveOnly(capturedSym.Type);
+			var captureMode = lambda.CaptureMode switch
+			{
+				LambdaCaptureMode.Move => DelegateCaptureMode.Move,
+				LambdaCaptureMode.Ref => DelegateCaptureMode.Ref,
+				_ => DelegateCaptureMode.Default
+			};
+			var captureVerdict = DelegateRetentionRules.InspectCapture(captureMode, isReferenceBinding,
+				hasMutableCapability, isMoveOnly);
+			var captureEffect = DelegateRetentionRules.CaptureEffect(captureMode, isMoveOnly, !isMoveOnly);
+			if (captureVerdict == DelegateCaptureVerdict.RejectedDirectReferenceBinding)
 			{
 				// §8.8 borrowed-ref lexical bindings are never capture sources in any mode.
 				context.Diagnostics.Report(CurrentContext, lambda.Span,
 					$"Cannot capture reference binding '{name}' in a lambda; capture sources must be by-value locals and parameters.",
 					DiagnosticIds.RefBindingCaptureUnsupported);
 			}
-			else if (DelegateTypeHelpers.ContainsMutableBorrowCapabilityStatus(capturedSym.Type) == TypeFactStatus.True)
+			else if (captureVerdict == DelegateCaptureVerdict.RejectedMutableCapability)
 			{
 				// §8.9 the captured value carries a concrete mutable-borrow capability.
 				// Dependent generic values defer until concrete substitution.
@@ -120,8 +133,7 @@ internal sealed class LambdaCaptureAnalyzer(
 					$"Cannot capture '{name}' of type '{capturedSym.Type.Name}': the type carries a mutable-borrow capability (refvar/slice/aggregate) which may not be captured.",
 					DiagnosticIds.MutableBorrowCapabilityCapture);
 			}
-			else if (lambda.CaptureMode == LambdaCaptureMode.Default
-					 && moves.IsMoveOnly(capturedSym.Type))
+			else if (captureVerdict == DelegateCaptureVerdict.RejectedDefaultModeMoveOnly)
 			{
 				// §8.2 default mode copies a snapshot; move-only values cannot be copied.
 				context.Diagnostics.Report(CurrentContext, lambda.Span,
@@ -129,14 +141,13 @@ internal sealed class LambdaCaptureAnalyzer(
 					DiagnosticIds.DefaultModeCaptureOfMoveOnly);
 			}
 
-			if (lambda.CaptureMode == LambdaCaptureMode.Move
-				&& moves.IsMoveOnly(capturedSym.Type))
+			if (captureEffect.MovesOwner)
 			{
 				// §8.3 'move' capture moves the move-only source: it becomes unavailable.
 				moves.MarkMoved(capturedSym);
 			}
 
-			if (lambda.CaptureMode == LambdaCaptureMode.Ref)
+			if (captureEffect.BorrowsReadonly)
 			{
 				// §8.6 active immutable-borrow lock while the lambda may be invoked:
 				// mutation, move, and incompatible mutable borrows of the captured

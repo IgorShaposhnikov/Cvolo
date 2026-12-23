@@ -3,6 +3,7 @@ using Cvolo.Analysis.Dataflow;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Ownership.Liveness;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Borrowing;
 using Cvolo.Analysis.Symbols.Collections;
@@ -174,9 +175,10 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 						$"'{borrowedName}' is already borrowed; cannot borrow multiple elements of the same array", DiagnosticIds.IsAlreadyBorrowedCannotBorrowMultipleElementsOfTheSameArray);
 				}
 
-				// Exclusive Mutability: check parent-level conflicts.
-				var conflicts = _activeBorrows.Where(b => b.BorrowedName == borrowedName).ToList();
-				if (conflicts.Count > 0 && (isMutable || conflicts.Any(c => c.IsMutable)))
+				// Exclusive Mutability: check parent-level conflicts through the
+				// canonical capability predicate without runtime borrow tables.
+				var conflicts = _activeBorrows.Where(b => b.BorrowedName == borrowedName);
+				if (BorrowCapabilityRules.Conflicts(isMutable, conflicts.Select(c => c.IsMutable)))
 				{
 					context.Diagnostics.Report(context.CurrentUnit!.Context, varDecl.Span,
 						$"Cannot borrow '{borrowedName}' because an incompatible borrow is already active", DiagnosticIds.CannotBorrowBecauseAnIncompatibleBorrowIsAlreadyActive);

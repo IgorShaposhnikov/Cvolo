@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Ownership.Liveness;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -84,6 +85,19 @@ internal sealed class SafeDelegateEscapeValidator(
 		}
 
 		var provenance = provenanceTracker.GetDelegateProvenance(expr, scope);
+		if (provenance.Kind == SafeDelegateProvenanceTracker.DelegateProvenanceKind.BoundMethod)
+		{
+			var receiver = provenance.ReceiverBase;
+			if (receiver is null)
+				return;
+			if (scope.Lookup(receiver) is VariableSymbol recvSym && recvSym.IsGlobal)
+				return;
+		}
+
+		var escape = DelegateRetentionRules.ValidateEscape(provenanceTracker.GetDelegateValueFact(expr, scope));
+		if (escape == DelegateEscapeVerdict.Allowed)
+			return;
+
 		switch (provenance.Kind)
 		{
 			case SafeDelegateProvenanceTracker.DelegateProvenanceKind.Capturing:

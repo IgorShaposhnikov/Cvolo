@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Dataflow;
+using Cvolo.Analysis.Ownership.Liveness;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
@@ -34,6 +35,17 @@ internal sealed class BorrowLivenessAnalyzer(
 	private readonly IReadOnlyDictionary<string, (string BorrowedName, bool IsMutable, int LastUseEnd, TextSpan DeclSpan)> _activeRefs = activeRefs;
 	private readonly Action<string> _removeBorrower = removeBorrower;
 	private readonly Func<string, bool> _isProtectedBorrow = isProtectedBorrow ?? (_ => false);
+
+	/// <summary>
+	/// Creates a canonical CFG liveness snapshot for structured borrow facts.
+	/// The source-name scanner remains only the compatibility diagnostic adapter
+	/// around this canonical backward domain.
+	/// </summary>
+	internal static BorrowLivenessResult AnalyzeCanonical(BorrowLivenessProgram program, RetentionGraph retention, 
+		CancellationToken cancellationToken = default)
+	{
+		return BorrowLiveness.Analyze(program, retention, cancellationToken);
+	}
 
 	/// <summary>
 	/// Releases active references whose names are not used by the current or any later statement in
