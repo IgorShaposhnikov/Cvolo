@@ -15,7 +15,7 @@ public sealed class MirSemanticBoundaryTests : CompilerTestBase
 	/// cannot authorize the final proof.
 	/// </summary>
 	[Fact]
-	public void ElevenPointSevenFactsSupplierRequiredForFinalProof()
+	public void FactsSupplierRequiredForFinalProof()
 	{
 		var (prepared, graph, proof) = Inspect("Memory/BoundHeapBody.cvl", "Calculate");
 		Assert.Null(MirProof.Issue(graph, prepared.Target, prepared.Effects, prepared.Dispositions, null));

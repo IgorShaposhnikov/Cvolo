@@ -29,6 +29,12 @@ internal static class MirGraphRemap
 		map[body] = remapped;
 		foreach (var field in AllFields(typeof(MirBody)))
 		{
+			if (field.Name.Contains("CleanupFacts", StringComparison.Ordinal))
+			{
+				field.SetValue(remapped, null);
+				continue;
+			}
+
 			var value = field.GetValue(body);
 			field.SetValue(remapped, value is MirBody nested ? nested : Rewrite(value, revision, map));
 		}

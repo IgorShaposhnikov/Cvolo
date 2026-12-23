@@ -123,6 +123,11 @@ internal sealed partial class BodyLowerer
 			if (!MirSemanticVerifier.IsValid(graph, effects, backingDispositions))
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Elaborated graph failed structural verification.");
 
+			graph = graph with { CleanupFacts = MirCleanupPlanner.Build(graph, effects: effects) };
+			if (!MirCleanupPlanner.Validate(graph, graph.CleanupFacts, out var cleanupFailure))
+				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin,
+					"Elaborated graph failed ownership obligation planning: " + cleanupFailure);
+
 			if (effectFactsSupplier is not null
 				&& !MirEffectRevisionBoundary.TrySupplyReceipt(effectFactsSupplier, graph, effects, out _))
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Final ownership and effect revision receipt was rejected.");

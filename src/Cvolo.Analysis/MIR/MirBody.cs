@@ -761,6 +761,12 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 	internal ImmutableArray<MirAllocationPlan> AllocationPlans { get; init; } = [];
 	internal ImmutableArray<MirPanicPlan> PanicPlans { get; init; } = [];
 	internal ImmutableArray<MirTextPlan> TextPlans { get; init; } = [];
+
+	/// <summary>
+	/// Canonical owner, allocation and typed exit action plans derived from
+	/// the elaborated graph revision. Absence never falls back to an empty plan.
+	/// </summary>
+	internal MirCleanupFactSnapshot? CleanupFacts { get; init; }
 }
 
 internal abstract record MirLoweringResult;

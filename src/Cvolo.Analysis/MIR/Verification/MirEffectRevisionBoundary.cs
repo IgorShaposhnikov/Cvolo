@@ -19,6 +19,17 @@ internal interface IMirOwnershipEffectFactsSupplier
 	/// Attempts to supply an exact ownership/effect receipt for the graph.
 	/// </summary>
 	bool TrySupply(MirBody graph, MirCallEffects? effects, out MirEffectRevisionReceipt receipt);
+
+	/// <summary>
+	/// Attempts to supply an exact receipt bound to the final target triple
+	/// and pointer width. Suppliers that do not bind target facts refuse.
+	/// </summary>
+	bool TrySupply(MirBody graph, MirCallEffects? effects, Layout.TargetContext target, out MirEffectRevisionReceipt receipt)
+	{
+		_ = target;
+		receipt = default!;
+		return false;
+	}
 }
 
 /// <summary>
@@ -127,11 +138,14 @@ internal sealed record MirEffectRevisionReceipt(
 	MirCleanupReceipt CleanupReceipt,
 	string Authority,
 	MirEffectFactBinding Binding,
-	int SchemaRevision = EffectTrustEvidence.CurrentSchemaRevision)
+	int SchemaRevision = EffectTrustEvidence.CurrentSchemaRevision,
+	MirFinalFactClosure? FinalFacts = null)
 {
 	internal bool OwnershipFacts => Binding is { OwnershipFlowRecord: not null };
 
 	internal bool EffectFacts => Binding is { OwnershipFlowRecord: not null, HasEffectEvidence: true };
+
+	internal bool HasFinalFactClosure => FinalFacts is not null && EffectTrustEvidence.IsDigest(FinalFacts.ClosureDigest);
 
 	/// <summary>
 	/// Compatibility shape for callers that only compare graph/revision
@@ -153,17 +167,35 @@ internal sealed record MirEffectRevisionReceipt(
 		if (graph.BodyInstanceId is not { } instance || graph.CleanupReceipt is not { } cleanup
 			|| graph.GraphState != MirGraphState.Verified || string.IsNullOrWhiteSpace(Authority)
 			|| !OwnershipFacts || !EffectFacts || SchemaRevision != EffectTrustEvidence.CurrentSchemaRevision
-			|| Binding is null)
+			|| Binding is null || FinalFacts is not { } closure || graph.CleanupFacts is not { } cleanupFacts)
 		{
 			return false;
 		}
 
+		var closureDigestValid = MirFinalFactClosure.DeterministicDigest(closure) == closure.ClosureDigest;
+		var closureMatches = ReferenceEquals(closure.Revision, graph.Revision) && Equals(closure.Instance, instance)
+			&& string.Equals(closure.PolicyRevision, MirFinalFactProducer.FinalPolicyRevision, StringComparison.Ordinal)
+			&& string.Equals(closure.EffectSubject, graph.Signature.Callable.ToDebugString(), StringComparison.Ordinal)
+			&& closure.PointerBytes * 8 == graph.NativeIntegerBits
+			&& closure.CleanupFacts.Matches(graph)
+			&& ReferenceEquals(closure.CleanupFacts.Revision, graph.Revision)
+			&& Equals(closure.CleanupFacts, cleanupFacts)
+			&& closure.Facts.Length > 0
+			&& closure.Facts.All(fact => fact.IsFor(graph, MirFinalFactProducer.FinalPolicyRevision))
+			&& closure.FeasibleOutcomes.Length > 0
+			&& closure.FeasibleOutcomes.All(IsKnownOutcome)
+			&& closure.ObligationDispositions.Count == cleanupFacts.Owners.Count;
 		return Equals(BodyInstance, instance)
 			&& ReferenceEquals(Revision, graph.Revision)
 			&& ReferenceEquals(CleanupReceipt, cleanup)
 			&& ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision)
 			&& Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId)
-			&& Binding.Matches(graph);
+			&& Binding.Matches(graph) && closureDigestValid && closureMatches;
+	}
+
+	private static bool IsKnownOutcome(string outcome)
+	{
+		return outcome is "NormalReturn" or "ResultVariant" or "ApprovedFailure" or "NonReturn";
 	}
 }
 
@@ -184,9 +216,22 @@ internal sealed class MirLocalOwnershipEffectFactsSupplier : IMirOwnershipEffect
 
 	public bool TrySupply(MirBody graph, MirCallEffects? effects, out MirEffectRevisionReceipt receipt)
 	{
+		var target = Layout.TargetContext.CreateLayoutProbe("host", Math.Max(1, graph.NativeIntegerBits / 8), null);
+		return TrySupplyCore(graph, effects, target, out receipt);
+	}
+
+	public bool TrySupply(MirBody graph, MirCallEffects? effects, Layout.TargetContext target, out MirEffectRevisionReceipt receipt)
+	{
+		return TrySupplyCore(graph, effects, target, out receipt);
+	}
+
+	private bool TrySupplyCore(MirBody graph, MirCallEffects? effects, Layout.TargetContext target,
+		out MirEffectRevisionReceipt receipt)
+	{
 		receipt = default!;
 		if (graph.BodyInstanceId is not { } instance || graph.CleanupReceipt is not { } cleanup
-			|| graph.GraphState != MirGraphState.Verified)
+			|| graph.GraphState != MirGraphState.Verified || graph.CleanupFacts is not { } cleanupFacts
+			|| !MirCleanupPlanner.Validate(graph, cleanupFacts, out _))
 		{
 			return false;
 		}
@@ -194,14 +239,21 @@ internal sealed class MirLocalOwnershipEffectFactsSupplier : IMirOwnershipEffect
 		if (!MirStructuralVerifier.IsStructurallyValid(graph)
 			|| !MirSemanticVerifier.IsValid(graph, effects)
 			|| MirOwnershipFlowFacts.Capture(graph, effects) is not { } flow
+			|| MirFinalFactProducer.Capture(graph, target, effects, flow) is not { } closure
 			|| MirEffectFactBinding.Capture(graph, effects, flow) is not { } binding
-			|| !MirEffectRevisionBoundary.MatchesCleanupContract(graph, effects,
-				new MirEffectRevisionReceipt(instance, graph.Revision, cleanup, Authority, binding)))
+			|| !closure.MatchesRevision(graph, target))
 		{
 			return false;
 		}
 
-		receipt = new MirEffectRevisionReceipt(instance, graph.Revision, cleanup, Authority, binding);
+		var candidate = new MirEffectRevisionReceipt(instance, graph.Revision, cleanup, Authority, binding,
+			FinalFacts: closure);
+		if (!MirEffectRevisionBoundary.MatchesCleanupContract(graph, effects, candidate))
+		{
+			return false;
+		}
+
+		receipt = candidate;
 		return true;
 	}
 }
@@ -235,6 +287,24 @@ internal static class MirEffectRevisionBoundary
 	}
 
 	/// <summary>
+	/// Obtains a matching receipt for the exact target and ABI width.
+	/// </summary>
+	internal static bool TrySupplyReceipt(IMirOwnershipEffectFactsSupplier? supplier, MirBody graph,
+		MirCallEffects? effects, Layout.TargetContext target, out MirEffectRevisionReceipt receipt)
+	{
+		receipt = default!;
+		if (supplier is null || !supplier.TrySupply(graph, effects, target, out var supplied)
+			|| supplied is null || !supplied.Matches(graph) || supplied.FinalFacts is not { } closure
+			|| !closure.MatchesRevision(graph, target)
+			|| MirFinalFactProducer.Capture(graph, target, effects) is not { } fresh
+			|| !fresh.Equals(closure))
+			return false;
+
+		receipt = supplied;
+		return true;
+	}
+
+	/// <summary>
 	/// Confirms that the supplied receipt, canonical drop recipes and
 	/// elaborated cleanup operations all belong to the same graph revision.
 	/// </summary>
@@ -242,6 +312,8 @@ internal static class MirEffectRevisionBoundary
 		MirEffectRevisionReceipt receipt)
 	{
 		return receipt.Matches(graph)
+			&& graph.CleanupFacts is { } cleanupFacts
+			&& MirCleanupPlanner.Validate(graph, cleanupFacts, out _)
 			&& MirDropRecipes.Matches(graph, effects)
 			&& new MirCleanupElaboration(graph, effects).IsValid();
 	}

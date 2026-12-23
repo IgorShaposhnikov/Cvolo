@@ -46,7 +46,8 @@ internal sealed record MirProof(
 			|| !MirSemanticVerifier.IsValid(body, effects)
 			|| !new MirCleanupElaboration(body, effects).IsValid()
 			|| !MirBackingReceipts.Matches(body, dispositions)
-			|| !MirEffectRevisionBoundary.TrySupplyReceipt(supplier, body, effects, out var effectRevision))
+			|| !MirEffectRevisionBoundary.TrySupplyReceipt(supplier, body, effects, target, out var effectRevision)
+			|| effectRevision.FinalFacts is not { } closure || !closure.MatchesRevision(body, target))
 		{
 			return null;
 		}
@@ -80,6 +81,8 @@ internal sealed record MirProof(
 			|| !ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision)
 			|| !Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId)
 			|| !EffectRevision.Matches(graph)
+			|| EffectRevision.FinalFacts is not { } closure || !closure.MatchesRevision(graph, target)
+			|| MirFinalFactProducer.Capture(graph, target, Effects) is not { } fresh || !fresh.Equals(closure)
 			|| !ReferenceEquals(EffectRevision.CleanupReceipt, Receipt.CleanupReceipt)
 			|| !ReferenceEquals(EffectRevision.Revision, graph.Revision)
 			|| !MirEffectRevisionBoundary.MatchesCleanupContract(graph, effects, EffectRevision))

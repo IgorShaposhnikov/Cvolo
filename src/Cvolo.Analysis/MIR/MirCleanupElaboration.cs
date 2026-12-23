@@ -105,7 +105,8 @@ internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effect
 		if (!ExtensionPlansValid(body) || body.CleanupReceipt is not { } receipt
 			|| !ReferenceEquals(receipt.ElaboratedRevision, body.Revision)
 			|| !Equals(receipt.ElaboratedInstance, body.BodyInstanceId)
-			|| !receipt.Effects.SequenceEqual(CollectEffects(body)))
+			|| !receipt.Effects.SequenceEqual(CollectEffects(body))
+			|| body.CleanupFacts is { } cleanupFacts && !MirCleanupPlanner.Validate(body, cleanupFacts, out _))
 			return false;
 
 		foreach (var block in body.Blocks)
