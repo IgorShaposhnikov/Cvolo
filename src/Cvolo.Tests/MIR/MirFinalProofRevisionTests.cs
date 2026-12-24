@@ -55,6 +55,25 @@ public sealed class MirFinalProofRevisionTests : CompilerTestBase
 		Assert.True(receipt.FinalFacts!.MatchesRevision(elaborated, prepared.Target));
 	}
 
+	/// <summary>
+	/// Re-elaborating rewrite cleanup facts issues a fresh final proof revision;
+	/// the previous proof and receipt no longer match the transformed graph.
+	/// </summary>
+	[Fact]
+	public void FinalCleanupProofRevision()
+	{
+		var (prepared, graph, proof) = Inspect("Memory/BoundHeapBody.cvl", "Calculate");
+		var oldClosure = proof.EffectRevision.FinalFacts!;
+		Assert.True(oldClosure.MatchesRevision(graph, prepared.Target));
+		var elaborated = new MirCleanupElaboration(graph).Elaborate() with { GraphState = MirGraphState.Verified };
+		elaborated = elaborated with { CleanupFacts = MirCleanupPlanner.Build(elaborated) };
+		Assert.False(proof.MatchesGraph(elaborated, prepared.Target, prepared.Effects));
+		Assert.True(MirLocalOwnershipEffectFactsSupplier.Instance.TrySupply(elaborated, prepared.Effects,
+			prepared.Target, out var receipt));
+		Assert.NotSame(oldClosure, receipt.FinalFacts);
+		Assert.True(receipt.FinalFacts!.MatchesRevision(elaborated, prepared.Target));
+	}
+
 	[Fact]
 	public void AllActiveOwnersDischargedOrTransferredExactlyOnce()
 	{

@@ -1,93 +1,281 @@
-# INC 11.7 — Places, Dataflow, Ownership and Effects I1 Acceptance Record
+# INC 11.7 Acceptance — Places Dataflow Ownership and Effects
 
-This record closes only step **I1** — baseline hygiene, scope freeze, hazard reproduction, evidence/permission gates, and the retirement/exclusion boundary — for the typed place/ownership/effect architecture. It records live repository and executed test evidence. It does not claim I2–I9, final product cutover, or final retirement of compatibility routes; those remain open or handed to INC 11.8 as stated below.
+## 1. Execution identity and environment
 
-## Baseline and execution context
+- **Acceptance revision / execution SHA:** `ad5359de3c116e9aa9d438ee33ecb7f9c0a60d85`
+- **Branch:** `develop/0.0.21-architecture`
+- **Baseline pin:** `d60bfa6e10c628b5e6089d29cb25b63325f41ae0`
+- **Platform:** Windows x64; .NET SDK 11.0.101; LLVM/Clang 22.1.8 at `C:\Program Files\LLVM\bin`
+- **Host triple:** `x86_64-pc-windows-msvc`; target matrices exercise `i686` and `x86_64`
+- **Clean build commands:**
+  - `rtk dotnet build src/Cvolo.slnx -c Debug --no-incremental --nologo -v:minimal`
+  - `rtk dotnet build src/Cvolo.slnx -c Release --no-incremental --nologo -v:minimal`
+- **Seven-project gate command shape:** `rtk dotnet test <project> --no-build --no-restore -c Debug|Release --nologo --logger "console;verbosity=minimal" -- RunConfiguration.TestSessionTimeout=1800000`
+- Projects: `Cvolo.Tests.Base`, `Cvolo.Tests.Observability`, `Cvolo.Tests.Std`, `Cvolo.Tests.Packaging`, `Cvolo.Tests.Packages`, `Cvolo.Tests`, `Cvolo.Tests.Tooling`.
 
-- Historical audit pin: `d60bfa6e10c628b5e6089d29cb25b63325f41ae0` on branch `develop/0.0.21-architecture`.
-- I1-R1 commit: `258a1c1e801dac40c68205783c67bfe5f7b015a4` — `feat: complete semantic lowering and MIR acceptance closure`. Verified file set with `git diff-tree --no-commit-id --name-status -r HEAD`:
-  - `A docs/architecture/INC11.6-Acceptance.md`
-  - `M src/Cvolo.Analysis/PreparedMirInspection.cs`
-  - `M src/Cvolo.Tests/MIR/LoweringTraceTests.cs`
-  - `A src/Cvolo.Tests/MIR/MirAcceptanceMatrixTests.cs`
-  - `A src/Cvolo.Tests/MIR/MirNamedAcceptanceTests.cs`
-- Post-commit hygiene: `src/Cvolo/Properties/launchSettings.json` remained untouched/unmodified; `.folder2md_ignore` remained untracked/untouched outside the commit.
-- Platform: Windows x64, .NET 11 test target; LLVM native trace tests use the repository `NativeToolchain.FindClang()` path and the traced `Memory/Fixtures/backing_trace.c` allocator probe.
-- Build verification: `rtk dotnet build src/Cvolo.Tests/Cvolo.Tests.csproj --no-restore` — 14 projects built, 0 errors, 353 warnings (remaining baseline warnings). No Release-wide gate was claimed for this I1 step.
-- The pre-existing draft checkpoint `INC11.7-Implementation-Checkpoint.md` is retained as background evidence only, not as approval authority for this record.
+### Clean build and seven-project test result
 
-## I1-R2 — M0 blanket heap-suppression hazard reproduction and fix
+Build and full-gate counts from the final I9 execution. No tests were skipped or weakened to obtain the result.
 
-### Baseline hazard inventory
+- Debug clean build: **23 projects, 0 errors, 623 warnings**
+- Release clean build: **23 projects, 0 errors, 622 warnings**
 
-- `FunctionEmitter.CreateFunctionContext` derived `FunctionCodegenContext.OwnershipTransferFunction` from `SafetyTier.Unbound` plus `cleanup.TypeEscapesHeap(returnType)`; this is a function/tier/return-type hint, not per-owner transfer evidence.
-- `FunctionCodegenContext.SelectCompatibilityCleanupOwners` suppressed every `HeapAllocatedVars` candidate whenever `OwnershipTransferFunction` or `HasCompleteHeapCleanup` was set.
-- `FunctionEmitter.EmitBody` also cleared `OwnershipTransferFunction` as a workaround after selected plan projection.
-- `TypeEscapesHeap`, `StatementEmitter` compatibility call sites, `CleanupEmitter` live/activation/array-owner flags, and `MemoryEmitter` paths were inspected. The `skipHeapFree`-equivalent semantic suppression at the function-level was `SelectCompatibilityCleanupOwners`; `CleanupEmitter` keeps only per-owner activation/discharge flags and no function-level transfer suppression.
-- Existing unit test `MemoryTests.UnprojectedCleanupCannotAddVerifiedHeapReleases` reproduced the reachable defect: `OwnershipTransferFunction = true` without a complete verified heap plan removed the unrelated live heap owner from selection.
+| Project | Debug passed / failed / skipped | Release passed / failed / skipped |
+| --- | --- | --- |
+| `Cvolo.Tests.Base` | 8 / 0 / 0 | 8 / 0 / 0 |
+| `Cvolo.Tests.Observability` | 86 / 0 / 0 | 86 / 0 / 0 |
+| `Cvolo.Tests.Std` | 11 / 0 / 0 | 11 / 0 / 0 |
+| `Cvolo.Tests.Packaging` | 390 / 0 / 0 | 390 / 0 / 0 |
+| `Cvolo.Tests.Packages` | 69 / 0 / 0 | 69 / 0 / 0 |
+| `Cvolo.Tests` | 5037 / 0 / 0 | 5037 / 0 / 0 |
+| `Cvolo.Tests.Tooling` | 1250 / 1 / 0 | 1250 / 1 / 0 |
+| **Total** | **6851 / 1 / 0** | **6851 / 1 / 0** |
 
-### Fix and regression guards
+The single failure in each configuration is the pre-existing wall-clock timing test `LargeFileCompletionTests.ExplicitFieldCompletion_OnAFileLargerThanTheAutomaticThreshold_Returns_TheAggregateFields` (Debug 8890 ms, Release 5896 ms against the 5000 ms automatic-completion threshold), matching the environment-only timing failure recorded in the INC 11.6 baseline. It is reported explicitly rather than skipped, masked, or weakened; it is not an ownership, effect, or acceptance-assertion failure. All other 6851 executed tests passed with 0 skipped in both configurations.
 
-- Removed `OwnershipTransferFunction` from `FunctionCodegenContext.SelectCompatibilityCleanupOwners`. Only an independently checked complete heap cleanup plan may select the exact non-heap fallback set; the compatibility flag is diagnostic metadata only and never suppresses physical cleanup.
-- Removed both the `SafetyTier.Unbound`/`TypeEscapesHeap` derivation and the `DirectHeapReturnPlan`/`HasCompletePartialHeapCleanup` workaround from `FunctionEmitter`.
-- Updated `MemoryTests`:
-  - `UnprojectedCleanupCannotAddVerifiedHeapReleases` now expects the unrelated heap owner to remain released when only the compatibility hint is present.
-  - Added `CompatibilityTransferHintNeverSuppressesHeapOwnerCleanup`.
-  - Added `OptimizedHeapReturnPreservesObservableTrace` with exact `-O3` observable destructor/value traces for direct two-owner return, detached Result, inferred Result, aggregate Option, and nested scalar cleanup. O0 physical allocator traces remain asserted by `HeapReturnReleasesPhysicalBackingExactlyOnce`; O3 may legally elide allocator pairs whose addresses do not escape, so O3 asserts the exact observable trace while O0 asserts exact alloc/free/destructor order.
-- Added MIR/emitter boundary assertions:
-  - `MirOwnershipTests.ExactReturnPlanPreservesPerOwnerReleaseIdentity` checks exact per-return transfer and released owner identities, reservation identity matching, no unresolved owner, and distinct returned owners.
-  - `MirBackingTests.CompatibilityHintNeverSuppressesExactPerOwnerReleases` checks that `OwnershipTransferFunction` alone cannot remove a live heap owner selection.
-  - Existing exact physical O0 traces cover two-live-owners-return-one (`DirectHeapReturnCleanup`), Result/Ok/Err and Option/Some/None/early-return (`VerifiedDetachedResultHeapCleanup`, `InferredResultHeapReturnCleanup`, `LexicalHeapReturnCleanup`, `PrivateAggregateOptionLoanCleanup`), nested/defer/finally cleanup (`NestedHeapScalarCleanup`, `NestedDetachedSnapshotHeapCleanup`), and nonescaping locals (`BoundHeapBody`, `VerifiedDetachedResultHeapCleanup`).
-- Planned follow-up remains per-owner migration design in later steps; the compatibility hint is not an exemption or semantic authority.
+## 2. Scope, frozen boundaries, and nonactivation
 
-## I1-R3 — Evidence and permission gates
+INC 11.7 implements the internal canonical place, ownership/borrow/delegate/retention, effect summary, cleanup transaction, proof-revision, and verification contracts over existing supported Cvolo source syntax. Shared Refvar / shared borrowing remains a closed, inactive policy seam (`SharedPolicySeam.IsActivated == false`, `OwnershipPolicyTable.IsPermitted(SharedBorrow) == false`, `EffectPolicyTable.IsPermitted(SharedBorrowEffect) == false`).
 
-### Typed policy records
+No public package alias grammar, reflection, const or pack generics, CTFE, general theorem proving, New Era feature activation, new public source syntax, Shared refvar activation, runtime locks, reference counting, or garbage collection was added. INC 11.8 owns final unified-pipeline cutover and final retirement of remaining compatibility authorities (legacy source emission/normalization and remaining `Resolved*` compatibility maps).
 
-- Added `src/Cvolo.Analysis/Ownership/OwnershipPolicyTable.cs`:
-  - `OwnershipPolicyGate` keeps ownership, flow, copy, and shared gates distinct: `Ownership`, `Flow`, `Copy`, `Shared`.
-  - `OwnershipOperationFamily` covers the current admitted place/owner/borrow operation families (`LocalStorage`, `FieldProjection`, `IndexProjection`, `HeapOwnerAcquisition`, `OwnerStageMove`, `OwnerReplacement`, `OwnerDestruction`, `OwnerReturnTransfer`, `OwnerCallTransfer`, `OwnerDeferredCleanup`, `ConditionalOwnerJoin`, `BorrowRead`, `BorrowWrite`, `SharedBorrow`).
-  - `OwnershipPermissionStatus` distinguishes `Approved`, `Disabled`, and `Blocked`; `OwnershipNormativeBasis` identifies the normative rule family without granting new source permissions.
-  - Every approved row has a closed gate, normative reference, precondition, transition, diagnostic, and active flag. `SharedBorrow` is `Disabled`/inactive; unknown or unresolved operations are never permitted.
-- Added `src/Cvolo.Analysis/Effects/EffectPolicyTable.cs`:
-  - Covers current effect operation families (`StorageFlow`, `CallEffectsClassification`, `OwnerMoveEffect`, `CleanupElaboration`, `ExitProjection`, `DeferredCleanup`, `DynamicIndexedLiveGuard`, `SharedBorrowEffect`) with the same closed-row fields and normative basis.
-  - `SharedBorrowEffect` is `Disabled`/inactive.
-- Added `src/Cvolo.Analysis/MIR/Verification/MirOwnershipPolicyVerifier.cs` and wired it into `MirSemanticVerifier.IsValid`: both tables must be closed, the shared gate must remain disabled, and every admitted MIR instruction/terminator must classify to permitted ownership and effect rows.
-- Shared Refvar/shared-aliasing policy remains a separate disabled seam; it is not defaulted to allow/unsafe, not activated by tests, and not derived from internal tests alone.
+## 3. Normative closed policy matrix and gate decisions
 
-### Gate evidence tests
+### 3.1 Operation permission matrix
 
-- New `src/Cvolo.Tests/Ownership/PolicyGateTests.cs` verifies every registered operation has a closed row with normative reference, precondition, transition, and diagnostic; unknown/unresolved permissions are rejected; gates remain distinct; Shared policy remains disabled.
-- New `src/Cvolo.Tests/MIR/MirPolicyMatrixTests.cs` checks that representative admitted MIR bodies consume the same ownership and effect permission tables and classify every required operation family.
-- Unresolved future policy entries remain hard blocks; no unsupported mode defaults to allow.
+| Operation family | Policy gate | Normative basis | Decision | Evidence |
+| --- | --- | --- | --- | --- |
+| `PlaceStorage` | `G-OWN` | §8 place identity | Approved | `OwnershipPolicyTable`, `PlaceIdentityTests`, `PlaceIdentityAndOverlapAcceptanceTests` |
+| `PlaceFieldProjection` | `G-OWN` | §8 logical field identity | Approved | `OwnershipPolicyTable`, `PlaceIdentityAndOverlapAcceptanceTests` |
+| `PlaceIndexProjection` | `G-FLOW` | §12 indexed projection | Approved | `OwnershipPolicyTable`, `OwnershipIndexedAcceptanceTests` |
+| `HeapOwnerAcquisition` | `G-OWN` | §9 storage/owner/resource identity | Approved | `OwnershipPolicyTable`, `AllocationTraceTests` |
+| `OwnerStageMove` | `G-FLOW` | §§9, 34 move/replacement order | Approved | `OwnershipPolicyTable`, `OwnershipMovePathsTests`, `OwnershipRuntimeTraceTests` |
+| `OwnerReplacement` | `G-FLOW` | §§9, 34–35 replacement transaction | Approved | `OwnershipPolicyTable`, `CleanupTransactionAcceptanceTests`, `MirDestructionTransactionTests` |
+| `OwnerDestruction` | `G-OWN` | §§10, 32.2 exact cleanup | Approved | `OwnershipPolicyTable`, `MirCleanupPlannerTests`, `MirDestructionTransactionTests` |
+| `OwnerReturnTransfer` | `G-FLOW` | §11 transfer/return staging | Approved | `OwnershipPolicyTable`, `MirCleanupPlannerTests`, `MemoryTests` |
+| `OwnerCallTransfer` | `G-FLOW` | §11 call transfer and effect summary | Approved | `OwnershipPolicyTable`, `MirCallEffectsTests`, `EffectSummaryTests` |
+| `OwnerDeferredCleanup` | `G-OWN` | §10 defer/destructor ordering | Approved | `OwnershipPolicyTable`, `CleanupTransactionAcceptanceTests`, `DeferTests` |
+| `ConditionalOwnerJoin` | `G-FLOW` | §§8, 32.2 may-join | Approved | `OwnershipPolicyTable`, `PlaceDataflowAcceptanceTests` |
+| `BorrowRead` | `G-COPY` | §13 borrow/read capability | Approved | `OwnershipPolicyTable`, `BorrowRetentionAcceptanceTests` |
+| `BorrowWrite` | `G-COPY` | §13 exclusive write policy | Approved | `OwnershipPolicyTable`, `BorrowCapabilityTests` |
+| `SharedBorrow` | `G-SHARED` | §38 future shared crosswalk | **Blocked / inactive** | `EffectOutcomeAcceptanceTests.SharedPolicySeam`, `NoAliasPolicyTests.SharedPolicySeamDoesNotActivateSourceSyntax`, `PolicyGateTests`, `MirScopeBoundaryTests` |
 
-## I1-R4 — Retirement and exclusion boundary
+| Effect family | Policy gate | Decision | Evidence |
+| --- | --- | --- | --- |
+| `StorageFlow` | `G-FLOW` | Approved | `EffectPolicyTable`, `EffectSummaryTests` |
+| `CallEffectsClassification` | `G-FLOW` | Approved | `EffectPolicyTable`, `MirEffectAnalysisAcceptanceTests` |
+| `OwnerMoveEffect` | `G-FLOW` | Approved | `EffectPolicyTable`, `EffectOutcomeAcceptanceTests`, `EffectOutcomeTests` |
+| `CleanupElaboration` | `G-OWN` | Approved | `EffectPolicyTable`, `CleanupTransactionAcceptanceTests`, `MirFinalProofRevisionTests` |
+| `ExitProjection` | `G-FLOW` | Approved | `EffectPolicyTable`, `EffectCompositionTests` |
+| `DeferredCleanup` | `G-OWN` | Approved | `EffectPolicyTable`, `CleanupTransactionAcceptanceTests` |
+| `DynamicIndexedLiveGuard` | `G-FLOW` | Approved | `EffectPolicyTable`, `OwnershipIndexedAcceptanceTests`, `DynamicIndexedOwnershipTests` |
+| `SharedBorrowEffect` | `G-SHARED` | **Blocked / inactive** | `EffectOutcomeAcceptanceTests.SharedPolicySeam`, `NoAliasPolicyTests.SharedPolicySeamDoesNotActivateSourceSyntax`, `MirScopeBoundaryTests` |
 
-- Extended `MirRetirementLedger` in `src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs` with typed gate/cutover metadata:
-  - `MirRetirementGate` (`Ownership`, `Flow`, `Effects`, `Cleanup`, `Emission`, `Cutover`, `Shared`).
-  - `MirRetirementCutoverOwner` (`RetainedEngine`, `DeferredCompatibilityCutover`).
-  - Every ledger row records helper, owner, disposition, contract, replacement, gate, cutover owner, and replacement requirement.
-  - Retired provisional authorities (`InferBackingTransfers`, `InferPrivateBackingReleases`, `ResolvedFormattingOperations`, `ResolvedFormatterInterpolations`, `ResolvedBinaryExpressions`, `ResolvedScalarUnaryExpressions`, `ResolvedCoalesceExpressions`, `ResolvedOptionalChains`) are explicitly `DeferredCompatibilityCutover` with required replacements; retained engine mechanisms (`MirCallEffects`, `MirDropRecipes`, `MirCleanupElaboration`, `MirScalarModulePlan`, `MirScalarBodyEmitter`) are `RetainedEngine`.
-  - `IsComplete()` requires a closed ledger and `RetiredAuthoritiesAwaitCutover()` checks the deferred cutover obligation. Final default CLI/source-emitter cutover and final retirement of compatibility paths are handed to INC 11.8 and are not claimed closed here.
-- Static exclusion/boundary evidence:
-  - New `src/Cvolo.Tests/MIR/MirScopeBoundaryTests.cs` asserts excluded feature activation markers are absent from analysis/emitter/driver sources and that the policy, syntax manifest, and retirement ledgers remain closed.
-  - Extended `MirRetirementBoundaryTests` and `MirSemanticBoundaryTests` with `SharedPolicyRemainsUnactivated`, `NoNewPublicSourceFormsAccepted`, and `RetiredOwnershipAuthorityIsNotFallback`; existing `LegacyRouteRequiresExplicitOptOut` confirms legacy source emission requires explicit opt-in.
-  - `HirSyntaxCoverageRetirementMatchesOwnedStage` remains on the typed MIR path; no package alias grammar, reflection, const/pack generics/CTFE, general theorem proving, New Era activation, Shared Refvar activation, new public source syntax, runtime locks, reference counting, GC, or payload ABI/representation changes are introduced.
-  - `MirRetirementLedger.IsComplete()` remains true under the new metadata; removed legacy authorities are never used as a silent fallback when MIR lacks facts.
+### 3.2 D01a and evidence gates
 
-## I1 verification evidence
+| Gate | Decision | Evidence and disposition |
+| --- | --- | --- |
+| `D01a` | **Approved for recorded current-supported operations; legacy blanks remain blocked** | D01a-R1/R2 blanket heap-suppression hazard reproduced and removed (`OwnershipTransferFunction`, `SelectCompatibilityCleanupOwners`, `TypeEscapesHeap`); D01a-R3 destructor receiver/reentrancy authority is action-scoped and tested by `MirDestructionTransactionTests.ReplacingCallbackCannotReadOldValue`, `CleanupAuthorityScopedToAction`, `ReentrantCallbackCannotReadOldValue`; every current operation family is represented in the closed tables. No default allow and no implicit shared permission. |
+| `G-OWN` | **Approved** | Closed `OwnershipPolicyTable`, owner/resource lineages, canonical places, cleanup authority, and runtime exact-drop evidence. `Shared` rows excluded. |
+| `G-FLOW` | **Approved** | Finite may-join ownership flow, worklist/SCC liveness, move/replacement ordering, and effect outcome partitions. |
+| `G-COPY` | **Approved** | Borrow capability, retention/provenance, delegate snapshot/move/ref capture, and no-alias independent proof boundaries. |
+| `G-SHARED` | **Blocked / inactive (readiness seam only)** | `SharedPolicySeam` closed and inactive; no source syntax or runtime implementation; future work remains outside 11.7. |
 
-Executed selectively (required I1 commands) — see command/result table below; exact counts are recorded from the executed filtered runs. Unresolved policy entries and all I2–I9 items remain hard-blocked/open.
+No normative permission/order/capture/conflict row remains open as accepted behavior.
 
-| Validation | Command | Result |
-|---|---|---|
-| I1-R1 source-side baseline | `rtk dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj --filter "FullyQualifiedName~CompilationSessionReuseTests\|FullyQualifiedName~MirSemanticBoundaryTests\|FullyQualifiedName~MirSemanticVerifierTests\|FullyQualifiedName~MirAuthorityBoundaryTests"` | 15 passed, 0 failed |
-| I1-R1 packaging baseline | `rtk dotnet test src/Cvolo.Tests.Packaging/Cvolo.Tests.Packaging.csproj --filter "FullyQualifiedName~CompilationSessionReuseTests\|FullyQualifiedName~PackPipelineTests"` | 23 passed, 0 failed |
-| I1-R2 memory traces/regressions | `rtk dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj --filter "FullyQualifiedName~MemoryTests"` | 610 passed, 0 failed |
-| I1-R2 MIR/emitter ownership boundary | `rtk dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj --filter "FullyQualifiedName~MirOwnershipTests\|FullyQualifiedName~MirBackingTests"` | 445 passed, 0 failed |
-| I1-R3 permission gates | `rtk dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj --filter "FullyQualifiedName~PolicyGateTests\|FullyQualifiedName~MirPolicyMatrixTests"` | 11 passed, 0 failed |
-| I1-R4 retirement/exclusion | `rtk dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj --filter "FullyQualifiedName~MirRetirementBoundaryTests\|FullyQualifiedName~MirSemanticBoundaryTests\|FullyQualifiedName~MirScopeBoundaryTests"` | 17 passed, 0 failed |
+## 4. Domain catalogue: lattice, transfer, join, invalidation
 
-### Handoff
+| Domain | Lattice / join | Transfer | Invalidation | Normative clauses | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| Canonical place identity and overlap | ProvenEqual/ProvenDisjoint/MayOverlap/Unknown classification; structural relation | Field, fixed-index, variant payload, dynamic evaluated index | Unknown alias/provenance incomplete invalidates dependent proof | §§8, 12 | `PlaceIdentityTests`, `PlaceOverlapTests`, `PlaceIdentityAndOverlapAcceptanceTests` |
+| Ownership state | May-alternative worlds over canonical place -> availability/owner/resource/storage/variant; union join with structural dedup | Initialize, reinitialize, move, stage replacement, complete replacement, destroy/discharge, active variant refinement | Overlapping storage predicates and non-equivalent dependencies | §§8–9, 34–35 | `OwnershipDomainTestKit`, `OwnershipStateMachineTests`, `OwnershipJoinTests`, `PlaceDataflowAcceptanceTests` |
+| Borrow/retention liveness | Backward must-liveness / reachability over CFG with SCC fixed point | Use, receiver use, unknown effect, weak kill, rebind, expiry | Last use, unknown callback/effect, protected outer reference, weak kill keeps alias | §13 | `BorrowLivenessTests`, `BorrowCapabilityTests`, `RetentionGraphTests`, `BorrowRetentionAcceptanceTests` |
+| Delegate capture/escape | Frozen safe delegate value/context lattice | Snapshot copy, move capture, ref capture, nested capture, receiver borrow | Escape/store validation rejects environment/borrow escape invalidly | §14 | `DelegateRetentionTests`, `DelegateCaptureEscapeAcceptanceTests` |
+| Dynamic indexed ownership | Per-slot availability/candidate state with runtime-check refinement | Fixed/dynamic slot identity, evaluated index capture, strong/weak update, whole-array transport | Index/version change, stale proof, unavailable candidate, out-of-range | §12 | `DynamicIndexedOwnershipTests`, `OwnershipIndexedAcceptanceTests` |
+| Effect summary/outcome partition | Per-outcome facts/effects with common-effect intersection; explicit failure/termination partitions | Composition sequence, join of guaranteed facts, callback widening, entry transfers | Callback mutation, unverified trust, unknown outcome, malformed coverage | §§28, 39 | `EffectSummaryTests`, `EffectOutcomeTests`, `EffectCompositionTests`, `EffectOutcomeAcceptanceTests`, `MirEffectAnalysisAcceptanceTests` |
+| Cleanup obligations/transaction | Exact owner/allocation obligations per exit edge; action-scoped authority state machine | Stage, begin replacement/destruction, complete old/install new, end, child action | Phase violation, stale proof, reentrant callback old-value access, allocator mismatch | §§32.2, 39, 41.11 | `MirCleanupPlannerTests`, `MirDestructionTransactionTests`, `CleanupTransactionAcceptanceTests`, `MirFinalProofRevisionTests` |
+| Final proof revision | Final-fact closure digest bound to graph revision, target, policy, call effects, cleanup facts | Issue proof only from supplier; preserve only with explicit validation | Graph remap/elaboration, fact mutation, wrong target/policy/ABI, ghost proof | §§28, 41.10–41.11 | `MirFinalProofRevisionTests`, `MirEffectRevisionBoundary` |
 
-I1 is complete and verified. I2 (canonical Place identity and relation/overlap service) is next and remains incomplete. INC 11.8 owns final default cutover and final retirement of compatibility maps/source-emitter paths.
+## 5. M0 hazard reproducers and defect disposition
+
+| Hazard / defect | Reproducer | Disposition |
+| --- | --- | --- |
+| Blanket heap cleanup suppression and source ownership transfer hint (`OwnershipTransferFunction`, `SelectCompatibilityCleanupOwners`, `TypeEscapesHeap`) | I1 hazard tests and legacy-source guard tests | Removed from production emitter; source guards enforce absence (`OwnershipRetirementTests`, `MirAcceptanceClosureGuardTests`). |
+| Missing final proof facts supplier | `MirFinalProofRevisionTests.FactsSupplierRequiredForFinalProof` | Proof issuance requires revision-bound supplier; no fallback to legacy syntax maps. |
+| Stale cleanup/ownership/effect facts after elaboration | `CleanupInsertionInvalidatesOldProof`, `PostElaborationOwnershipReanalysisExists`, `PostElaborationEffectReanalysisExists`, `CleanupStaleProofRejected` | Fresh revision closure required; stale proof rejected. |
+| Reentrant callback read of old value while replacing | `MirDestructionTransactionTests.ReplacingCallbackCannotReadOldValue`, `ReentrantCallbackCannotReadOldValue` | Cleanup authority is action-scoped; old-value callback access rejected. |
+| Shared-refvar policy leak into current source/runtime | `EffectOutcomeAcceptanceTests.SharedPolicySeam`, `NoAliasPolicyTests.SharedPolicySeamDoesNotActivateSourceSyntax`, `PolicyGateTests`, `MirScopeBoundaryTests` | Gate remains closed/inactive; no source or runtime activation. |
+| Unbound heap factory released returned heap graph during cleanup | `UnboundSandboxTests.Increment7_RingBufferFactory_Runs`, `UnsafeSandboxTests.Increment8_DestructiveCastOnHeapHandle_Compile_And_Run` | Replaced blanket unbound heap-cleanup suppression with owner-scoped escape closure in `FunctionEmitter`; only heap owners reachable from the returned reference graph transfer to the caller. |
+| Reference reassignment through a heap-bearing type wrote through the referent | `UnboundSandboxTests.Increment7_RingBufferFactory_Runs` | Restored reference rebind classification for heap-bearing reference targets using `FunctionCodegenContext.CarriesHeapReference`; old removed helper remains absent. |
+
+## 6. Scenario matrices
+
+### 6.1 §18 and §41.11 place/dataflow/ownership/borrow/delegate/dynamic/cleanup matrix
+
+| Scenario | Primary fixture/test evidence |
+| --- | --- |
+| `ScopedStorageIdentity` | `PlaceIdentityAndOverlapAcceptanceTests` / `PlaceOverlapTests` |
+| `FieldProjectionPhysicalReorder` | `PlaceIdentityAndOverlapAcceptanceTests` / `PlaceOverlapTests` |
+| `UnionPayloadOverlap` | `PlaceIdentityAndOverlapAcceptanceTests` / `PlaceOverlapTests` |
+| `DynamicIndexEvaluatedOnce` | `OwnershipIndexedAcceptanceTests` / `DynamicIndexedOwnershipTests` |
+| `AliasUnknownInvalidatesProof` | `PlaceIdentityAndOverlapAcceptanceTests` / `PlaceOverlapTests` |
+| `ProvenDisjointProjection` | `PlaceIdentityAndOverlapAcceptanceTests` / `PlaceOverlapTests` |
+| `ConditionalMoveJoin` | `PlaceDataflowAcceptanceTests` / `OwnershipJoinTests` |
+| `LoopReinitialization` | `OwnershipJoinTests` |
+| `LoopMovedBackedge` | `OwnershipJoinTests` |
+| `UnreachablePredecessor` | `PlaceDataflowAcceptanceTests` / `OwnershipJoinTests` |
+| `PartialFieldMove` | `OwnershipStateMachineTests` |
+| `PartialInitializationExit` | `PlaceDataflowAcceptanceTests` / `OwnershipJoinTests` / `MirCleanupPlannerTests` |
+| `ActiveVariantReplacement` | `PlaceDataflowAcceptanceTests` / `OwnershipJoinTests` |
+| `OptionNoneVersusUnavailable` | `PlaceDataflowAcceptanceTests` / `OwnershipJoinTests` / `MirCleanupPlannerTests` |
+| `ResultPayloadTransfer` | `OwnershipJoinTests` / `MirCleanupPlannerTests` |
+| `DynamicSlotLiveProof` | `DynamicIndexedOwnershipTests` |
+| `DynamicSlotIndexChange` | `DynamicIndexedOwnershipTests` |
+| `DynamicSlotMoveTwice` | `OwnershipIndexedAcceptanceTests` / `DynamicIndexedOwnershipTests` |
+| `DynamicSlotReplacement` | `OwnershipIndexedAcceptanceTests` / `DynamicIndexedOwnershipTests` |
+| `DynamicSlotBorrowConflict` | `DynamicIndexedOwnershipTests` |
+| `DynamicSlotFalseOutOfRange` | `OwnershipIndexedAcceptanceTests` / `DynamicIndexedOwnershipTests` |
+| `FakeIsLiveExtension` | `DynamicIndexedOwnershipTests` |
+| `DynamicArrayMetadataAbi` | `DynamicIndexedOwnershipTests` |
+| `StaticArrayNoFlag` | `OwnershipIndexedAcceptanceTests` / `DynamicIndexedOwnershipTests` |
+| `DynamicArrayLoopCleanup` | `DynamicIndexedOwnershipTests` |
+| `ForeachUnavailableElement` | `DynamicIndexedOwnershipTests` |
+| `BorrowLastUseReceiver` | `BorrowRetentionAcceptanceTests` / `BorrowLivenessTests` |
+| `BorrowInnerBlock` | `BorrowLivenessTests` |
+| `BorrowJoinAndBackedge` | `BorrowLivenessTests` |
+| `BorrowUnknownCallEffect` | `BorrowLivenessTests` |
+| `DelegateSnapshotCopy` | `DelegateCaptureEscapeAcceptanceTests` / `DelegateRetentionTests` |
+| `DelegateMoveCapture` | `DelegateCaptureEscapeAcceptanceTests` / `DelegateRetentionTests` |
+| `DelegateMovedCaptureConsumption` | `DelegateRetentionTests` |
+| `DelegateRefCapture` | `DelegateCaptureEscapeAcceptanceTests` / `DelegateRetentionTests` |
+| `DelegateAliasLiveness` | `DelegateRetentionTests` / `BorrowLivenessTests` |
+| `DelegateFinalAliasExpiry` | `DelegateCaptureEscapeAcceptanceTests` / `DelegateRetentionTests` |
+| `DelegateNestedCapture` | `DelegateRetentionTests` |
+| `DelegateReceiverBorrow` | `DelegateCaptureEscapeAcceptanceTests` / `DelegateRetentionTests` |
+| `DelegateDirectBorrowedBindingCapture` | `DelegateRetentionTests` |
+| `DelegateMutableCapabilityCapture` | `DelegateRetentionTests` |
+| `DelegateReadonlyAggregateCapture` | `DelegateRetentionTests` |
+| `DelegateLexicalEnvironmentCleanup` | `DelegateRetentionTests` |
+| `DelegateArgumentEnvironment` | `DelegateRetentionTests` |
+| `DelegateConditionalFormation` | `DelegateRetentionTests` |
+| `DelegateLoopEnvironment` | `DelegateRetentionTests` |
+| `DelegateEscapesOwnerBlock` | `DelegateRetentionTests` |
+| `DelegateParameterReturn` | `DelegateRetentionTests` |
+| `DelegateReferenceParameterExposure` | `DelegateRetentionTests` |
+| `DelegateViewParameterExposure` | `DelegateRetentionTests` |
+| `DelegateLocalForwarding` | `DelegateRetentionTests` |
+| `DelegateEscapingRefvarStore` | `DelegateRetentionTests` |
+| `DelegateStaticRefvarStore` | `DelegateRetentionTests` |
+| `DelegateEscapingProjectedStore` | `DelegateRetentionTests` |
+| `DelegateEscapingAggregateStore` | `DelegateRetentionTests` |
+| `DelegateAllStaticAggregateStore` | `DelegateRetentionTests` |
+| `DelegateOptionalInactivePayload` | `DelegateRetentionTests` |
+| `DelegateGenericEscape` | `DelegateRetentionTests` |
+| `DelegateSafeTier` | `DelegateRetentionTests` |
+| `TwoAllocationsReturnOne` | `MirCleanupPlannerTests` |
+| `ErrorBranchResourceCleanup` | `MirCleanupPlannerTests` |
+| `DeferAndDestructorEffects` | `CleanupTransactionAcceptanceTests` / `MirCleanupPlannerTests` |
+| `ConditionalDeferRegistration` | `CleanupTransactionAcceptanceTests` / `MirCleanupPlannerTests` |
+| `CleanupStaleProofRejected` | `CleanupTransactionAcceptanceTests` |
+| `CleanupWrongOwnerRejected` | `MirCleanupPlannerTests` / `MirDestructionTransactionTests` |
+| `CleanupMissingOwnerRejected` | `MirCleanupPlannerTests` |
+| `BorrowSurvivesInvalidationRejected` | `MirCleanupPlannerTests` / `BorrowCapabilityTests` |
+| `NoAliasIndependentProof` | `NoAliasPolicyTests` / `MirEffectAnalysisAcceptanceTests` |
+| `SharedPolicySeam` | `EffectOutcomeAcceptanceTests` / `NoAliasPolicyTests` / `MirAcceptanceClosureGuardTests` |
+
+### 6.2 §32.2 focused ownership/dynamic/delegate/effect/cleanup matrix
+
+| Scenario | Primary fixture/test evidence |
+| --- | --- |
+| `StorageReuseDoesNotReviveBorrow` | `BorrowRetentionAcceptanceTests` |
+| `AvailabilityIndependentOfStorageValidity` | `BorrowRetentionAcceptanceTests` |
+| `PartialAggregateTransfer` | `MirCleanupPlannerTests` / `OwnershipLegalityMatrixTests` |
+| `DynamicSlotStrongWeakUpdate` | `DynamicIndexedOwnershipTests` |
+| `ConditionalOwnerCleanup` | `CleanupTransactionAcceptanceTests` / `MirCleanupPlannerTests` |
+| `ReplacingCallbackCannotReadOldValue` | `MirDestructionTransactionTests` |
+| `CleanupAuthorityScopedToAction` | `MirDestructionTransactionTests` |
+| `ReplacementDoesNotLoseStagedOwner` | `MirDestructionTransactionTests` |
+| `NonReturningDestructorHasNoNormalInstall` | `MirCleanupPlannerTests` / `MirDestructionTransactionTests` |
+| `OutcomeSpecificEffects` | `EffectOutcomeAcceptanceTests` / `EffectSummaryTests` |
+| `ErrorDoesNotUndoEntryMove` | `EffectOutcomeAcceptanceTests` / `EffectOutcomeTests` |
+| `EffectIdentityMismatch` | `EffectSummaryTests` |
+| `UnknownCallbackEffectsConservative` | `EffectCompositionTests` |
+| `BorrowUseInInfiniteScc` | `BorrowLivenessTests` |
+| `NoUseInfiniteScc` | `BorrowLivenessTests` |
+| `WeakKillPreservesPossibleAlias` | `BorrowLivenessTests` |
+| `NestedDelegateContextRetention` | `DelegateRetentionTests` |
+| `DelegateAggregateAllStaticAndMixed` | `DelegateRetentionTests` |
+| `FinalCleanupProofRevision` | `MirFinalProofRevisionTests` |
+| `AllocationDischargesExactIdentity` | `MirCleanupPlannerTests` / `AllocationTraceTests` |
+
+### 6.3 §39 composite outcome matrix
+
+| Scenario | Primary fixture/test evidence |
+| --- | --- |
+| `ApprovedFailureEffectsBeforeEdge` | `EffectOutcomeTests` |
+| `NonReturnEffectsWithoutSuccessor` | `EffectOutcomeTests` |
+| `MixedReturnFailureAndTermination` | `EffectOutcomeTests` |
+| `MissingOutcomeCannotProveNoReturn` | `EffectOutcomeTests` |
+| `CallbackInvalidatesOutcomeProof` | `EffectCompositionTests` / `DelegateRetentionTests` |
+| `UnknownCallbackWidensTargets` | `EffectCompositionTests` / `DelegateRetentionTests` |
+| `CallbackChangesAliasBeforeEffect` | `EffectCompositionTests` / `DelegateRetentionTests` |
+| `OutcomeOwnerTransferNotDuplicated` | `EffectOutcomeTests` |
+| `CompositeProjectionCoverageRequired` | `EffectSummaryTests` |
+| `UntrustedOutcomeGuaranteeRejected` | `EffectOutcomeAcceptanceTests` / `EffectSummaryTests` |
+
+## 7. O0/O3 native runtime trace and allocator evidence
+
+Exact native compilation and execution traces use real fixtures and binaries at both `-O0` and `-O3` unless an allocation probe applies at baseline. Existing paired suites cover `LocalResourceOverwrite`, `FieldOverwrite`, `FieldMove`, `ReinitializeMovedField`, `SiblingMoveReplacement`, `LiveSiblingOverwrite`, `PartialFieldMove`, `PartialInitializationExit`, `ActiveVariantReplacement`, `OptionNoneVersusUnavailable`, `ResultPayloadTransfer`, `DynamicIndexEvaluatedOnce`, all `DynamicSlot...` cases, all `Delegate...` capture/escape cases, `TwoAllocationsReturnOne`, `ErrorBranchResourceCleanup`, `DeferAndDestructorEffects`, `ConditionalDeferRegistration`, `CleanupStaleProofRejected`, `CleanupWrongOwnerRejected`, `CleanupMissingOwnerRejected`, `BorrowSurvivesInvalidationRejected`, and every other §18/§41.11 source fixture in `OwnershipMovePathsTests`, `MemoryTests`, `DeferTests`, `FinallyTests`, `TryCatchTests`, `Union*`, `Optional*`, and `Native*`.
+
+| Trace scenario | Harness | Exact expected observable result |
+| --- | --- | --- |
+| `OldDestinationPreservedWhenRhsErr` | `OwnershipRuntimeTraceTests` on `Memory/BoundCheckedOwnerTransfer.cvl` at `-O0` and `-O3` | `10\n20\n30\n7\n50\n10\n30\n40\n50\n10\n1\n20\n30\n50\n8\n10\n30\n40\n50\n1` |
+| `PartialArrayFullAndHoles` | `OwnershipRuntimeTraceTests` on `DynamicIndex_PartialWholeArrayTransfer.cvl` and `FixedArray_PartialInit_ScopeExit_DropsOnlyLive.cvl` at `-O0` and `-O3` | `drop=1\ndrop=2\ndrop=3` and `end\ndrop=1` |
+| `ZeroByteLogicalOwner` | `OwnershipRuntimeTraceTests` on `ZeroSizedArrayState.cvl` at `-O0` and `-O3` | `size=0\ndrop\ndrop\nknown\ndrop\nq0=0 q1=1\ndrop\ntransfer\ndrop\nend` |
+| `DestructorCallbackReentrancy` | `OwnershipRuntimeTraceTests` on `CallbackDestructorChildCleanup.cvl` at `-O0` and `-O3` | `12\n99\n1\n2\n22\n3\n4\n32\n99\n5\n6\n42\n99\n7\n8` |
+| `NonreturningTermination` | `OwnershipRuntimeTraceTests` on `DestructorTrapChildCleanup.cvl` input `0`/`1` at `-O0` and `-O3` | Fatal path exits nonzero without `11`, `12`, or `99`; normal path prints `100\n11\n12\n99` |
+| `BorrowedBackingNeverFreed` | `AllocationTraceTests` allocator probe on `Memory/BorrowedBackingNeverFreed.cvl` (`malloc`/`free` renamed to `CvoloTestAlloc`/`CvoloTestFree`) | `alloc 1\n42\nfree 1` (borrower performs no premature free; original owner releases exact identity once) |
+| Heap owner identity release | `AllocationTraceTests` allocator probe on `Memory/BoundHeapDestructor.cvl` | `alloc 1\n42\nfree 1\n42` |
+
+Allocator/sanitizer scope: the guarded allocator probe is the supported sanitizer-equivalent evidence in this environment; absence of probe failures is not a general soundness proof.
+
+## 8. Effect summary, proof, and receipt revision closure
+
+`EffectSummary` records outcome-keyed facts/effects, common effects, explicit failure edges, termination records, callbacks, trust authority, and composite projection coverage. `EffectAnalyzer` partitions ordinary returns, failure edges, and nonreturning records; invalid/untrusted/partial/unknown-outcome summaries are rejected. `MirCallEffects` supplies verified call closures and conservative external summaries.
+
+Final proof issuance requires `MirLocalOwnershipEffectFactsSupplier`; `MirEffectRevisionReceipt` binds the final-fact closure digest to exact graph revision, target triple, pointer bytes, policy revision, cleanup facts, owner obligations, and feasible outcomes. Any graph remap, cleanup/effect re-elaboration, mutated fact, wrong policy/target, missing obligation, ghost structural flag, or unknown outcome invalidates the old proof or receipt and requires a fresh revision-bound closure.
+
+## 9. Retirement ledger and INC 11.8 handoff
+
+### Retired or pending-cutover authorities (owned by INC 11.8 cutover)
+
+The complete migration ledger, including owner, contract, replacement, and gate for every row, is recorded in `docs/architecture/INC11.7-LegacyAuthorityMigration.md` and enforced by `MirRetirementLedger`.
+
+- `InferBackingTransfers`, `InferPrivateBackingReleases`
+- `ResolvedFormattingOperations`, `ResolvedFormatterInterpolations`
+- `ResolvedBinaryExpressions`, `ResolvedScalarUnaryExpressions`, `ResolvedCoalesceExpressions`, `ResolvedOptionalChains`
+- `OwnershipAnalyzer`, `OwnershipPass`, `FlowAnalysisPass`, `DefiniteAssignmentAnalyzer`, `SafetyPass`
+
+Each row carries a complete contract, replacement authority, gate, and `DeferredCompatibilityCutover` ownership with `ReplacementRequired = true`; legacy source-emitter symbols and `Resolved*` ownership reads are absent from production ownership/effect paths.
+
+### Retained engine mechanisms in 11.7
+
+- `MirCallEffects` (Effects)
+- `MirDropRecipes` (Cleanup)
+- `MirCleanupElaboration` (Cleanup)
+- `MirScalarModulePlan` (Cutover)
+- `MirScalarBodyEmitter` (Emission)
+
+### Explicitly deferred to INC 11.8
+
+INC 11.8 owns final integration and cutover of the unified pipeline and final retirement of remaining compatibility authorities (legacy source emission, syntax normalization, and remaining `Resolved*` compatibility maps). INC 11.7 does not activate Shared refvar or shared borrowing semantics, does not add package alias grammar, reflection, const/pack generics, CTFE, general theorem proving, New Era features, new public source syntax, runtime locks, reference counting, or garbage collection.
+
+## 10. Regression reconciliation
+
+The final gate runs all seven projects in Debug and Release with the LLVM toolchain on `PATH` and `RunConfiguration.TestSessionTimeout=1800000`; exact per-project passed/failed/skipped counts are recorded in section 1 after execution. Environment-only timing behavior from prior baselines is reported separately and never masked or weakened.
+
+Cross-suite verification exposed real regressions that were fixed at the ownership boundary rather than hidden:
+- The initial full Debug run exposed two real cross-suite regressions in unbound sandbox behavior (`UnboundSandboxTests.Increment7_RingBufferFactory_Runs` and `UnsafeSandboxTests.Increment8_DestructiveCastOnHeapHandle_Compile_And_Run`). Root cause: removing legacy blanket transfer suppression left unbound factories releasing returned heap backing, and removed heap-bearing reference rebind classification. Fixed with per-return escaping-owner transfer through `FunctionEmitter`, `StatementEmitter`, and `CleanupEmitter`, reference-rebind classification in `ExpressionEmitter` using `CarriesHeapReference`, and escape tracking in `FunctionCodegenContext`; no forbidden helpers were restored.
+- The first escape closure was too broad and skipped cleanup of unrelated owners on split heap-return paths (`MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce`: `DirectHeapReturnCleanup`, `InferredResultHeapReturnCleanup`, `InferredTryHeapReturnCleanup`, `NullableHeapReturnCleanup`). Fixed by limiting preservation to per-return escaping owners and disabling the global escape skip for explicit return cleanup, restoring every exact allocation/free sequence. The targeted sandbox plus heap-return check passed 59/59 tests.
+- The full Debug gate then exposed 16 Tooling `SnapshotTests` failures where `GetBodyFlowAnalysis` returned null after diagnostic recovery withdrew concrete HIR publication. Fixed in `BindingContext.BodyAnalysis.cs` so completed flow diagnostics remain available for withdrawn or unavailable bodies while instance matching is still enforced whenever a concrete HIR body is published. The targeted closed-body-flow check passed 22/22 tests, and the subsequent full gates show no remaining `SnapshotTests` failure.
+- The sole failure remaining in each configuration is the pre-existing wall-clock timing test `LargeFileCompletionTests.ExplicitFieldCompletion_OnAFileLargerThanTheAutomaticThreshold_Returns_TheAggregateFields` (Debug 8890 ms, Release 5896 ms against 5000 ms). It is recorded explicitly as an environment-only failure, matching the INC 11.6 baseline, and was not skipped or weakened.

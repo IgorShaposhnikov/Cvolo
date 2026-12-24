@@ -1242,7 +1242,8 @@ internal sealed class ExpressionEmitter(
 					// reference rebind (§17.1) or the source is itself a reference expression; all other
 					// assignments write the referent value through the reference.
 					if (BindingContext.IsCompatibilityReferenceRebind(bin)
-						|| bin.Right is BorrowExpressionSyntax)
+						|| bin.Right is BorrowExpressionSyntax
+						|| (rTy is PointerTypeSymbol rhsReference && FunctionCodegenContext.CarriesHeapReference(rhsReference.ReferencedType)))
 					{
 						Builder.BuildStore(right, ptr);
 					}

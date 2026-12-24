@@ -1,5 +1,7 @@
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
@@ -34,7 +36,39 @@ internal sealed class FunctionCodegenContext
 	/// Names whose storage represents heap-owned values and therefore participates in heap cleanup.
 	/// </summary>
 	public HashSet<string> HeapAllocatedVars { get; } = [];
+
+	/// <summary>
+	/// Heap-owned locals that may be reachable from the returned graph of
+	/// an unbound callable. Inner lexical cleanup preserves them until the
+	/// actual return edge decides which owners transfer to the caller.
+	/// </summary>
+	internal HashSet<string> EscapingHeapOwners { get; } = new(StringComparer.Ordinal);
+	/// <summary>
+	/// Heap-owned locals whose storage escapes through each return
+	/// expression of an unbound callable. The listed owners transfer to
+	/// the caller on that return edge and are not released by lexical
+	/// cleanup for the same path.
+	/// </summary>
+	internal Dictionary<ExpressionSyntax, HashSet<string>> EscapingReturnOwners { get; } = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<string, VariableDeclarationSyntax> _heapOwnerDeclarations = new(StringComparer.Ordinal);
+
+	/// <summary>
+	/// Reports whether a value type can transitively carry a heap-backed
+	/// reference that must remain valid after a callable returns.
+	/// </summary>
+	internal static bool CarriesHeapReference(TypeSymbol type)
+	{
+		return type switch
+		{
+			PointerTypeSymbol or RawPointerTypeSymbol => true,
+			StructTypeSymbol structType => structType.Fields.Any(field => CarriesHeapReference(field.Type)),
+			UnionTypeSymbol { IsUnsafe: true } => false,
+			UnionTypeSymbol unionType => unionType.Fields.Any(field => CarriesHeapReference(field.Type)),
+			ArrayTypeSymbol arrayType => CarriesHeapReference(arrayType.ElementType),
+			SliceTypeSymbol sliceType => CarriesHeapReference(sliceType.ElementType),
+			_ => false
+		};
+	}
 
 	/// <summary>
 	/// Records the exact source owner represented by the current LLVM

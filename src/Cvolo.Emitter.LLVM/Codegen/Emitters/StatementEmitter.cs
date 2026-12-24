@@ -697,6 +697,20 @@ internal sealed class StatementEmitter(
 				cleanup.MarkFieldMoved(Function, returnedField);
 			}
 
+			// An unbound return exposes the backing graph referenced by its
+			// returned value to the caller. Transfer only the owners reachable
+			// from this return edge so sibling owners still clean up normally.
+			if (Function.EscapingReturnOwners.TryGetValue(expression, out var escapingOwners))
+			{
+				foreach (var owner in escapingOwners)
+				{
+					if (Function.HeapAllocatedVars.Contains(owner))
+					{
+						cleanup.TransferHeapBacking(Function, owner);
+					}
+				}
+			}
+
 			// Implicit Dereference: if expected return type is value but actual is a reference
 			if (type is PointerTypeSymbol retPtr && value.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind && expectedType is not PointerTypeSymbol)
 			{
@@ -783,7 +797,7 @@ internal sealed class StatementEmitter(
 	{
 		if (releasedBackings is null)
 		{
-			cleanup.EmitScopeCleanup(Function, Function.Locals.Keys);
+			cleanup.EmitScopeCleanup(Function, Function.Locals.Keys, preserveEscapingOwners: false);
 			return;
 		}
 
@@ -797,7 +811,7 @@ internal sealed class StatementEmitter(
 		if (!locals.Reverse().Where(names.Contains).SequenceEqual(releasedBackings.Select(owner => owner.Name)))
 			throw new InvalidOperationException("Verified terminal cleanup does not match lexical storage order.");
 
-		cleanup.EmitScopeCleanup(Function, locals);
+		cleanup.EmitScopeCleanup(Function, locals, preserveEscapingOwners: false);
 	}
 
 	/// <summary>

@@ -388,6 +388,45 @@ public sealed class MirDataflowSccTests : CompilerTestBase
 		Assert.DoesNotContain(parameter, result.Before(entryPosition, 1));
 	}
 
+	/// <summary>
+	/// A reachable self-loop without exit remains published by the SCC solver
+	/// and keeps its loop definition's use alive before the definition point.
+	/// </summary>
+	[Fact]
+	public void NonReturningSccRetainsLoopDefinitionReachability()
+	{
+		var body = Lower();
+		var origin = body.Blocks[0].Terminator.Origin;
+		var entry = new MirBlockId(body.Revision, 0);
+		var loop = new MirBlockId(body.Revision, 1);
+		var loopValue = new MirValueId(loop, 0);
+		body = body with
+		{
+			Entry = entry,
+			Blocks =
+			[
+				new MirBlock(entry, body.RootScope, [], new MirGoto(origin, Edge(loop))),
+				new MirBlock(loop, body.RootScope,
+				[new MirIntegerConstant(origin, TypeSymbol.Int.Identity, 9)],
+				new MirBranch(origin, loopValue, Edge(loop), Edge(loop)))
+			]
+		};
+		var entryPosition = Position(entry);
+		var loopPosition = Position(loop);
+		var transitions = new Dictionary<MirFlowPosition, List<MirFlowTransition>>
+		{
+			[entryPosition] = [new MirFlowTransition(loopPosition, Edge(loop))],
+			[loopPosition] = [new MirFlowTransition(loopPosition, Edge(loop))]
+		};
+
+		var result = MirValueLiveness.Analyze(body, transitions);
+
+		Assert.True(result.Facts.Reachability.Contains(entryPosition));
+		Assert.True(result.Facts.Reachability.Contains(loopPosition));
+		Assert.DoesNotContain(loopValue, result.Incoming[loopPosition]);
+		Assert.Contains(loopValue, result.Before(loopPosition, 1));
+	}
+
 	private static MirFlowPosition Position(MirBlockId block)
 	{
 		return new MirFlowPosition(block, null);

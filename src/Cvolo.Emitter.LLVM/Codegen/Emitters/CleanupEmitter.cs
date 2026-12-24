@@ -363,13 +363,22 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	/// Emits physical cleanup for the explicitly selected variables in a
 	/// function frame. Selection belongs to the caller; this method only
 	/// guards the actual destruction and backing release by runtime state.
+	/// Inner lexical scopes preserve owners whose storage may escape through
+	/// an unbound return; a terminal return edge disables that preservation
+	/// after transferring only the owners exposed by that return.
 	/// </summary>
-	public void EmitScopeCleanup(FunctionCodegenContext function, IEnumerable<string> variableNames)
+	public void EmitScopeCleanup(FunctionCodegenContext function, IEnumerable<string> variableNames, bool preserveEscapingOwners = true)
 	{
 		// Destruction follows lexical ownership order: the most recently
 		// registered local is destroyed first, including on early exits.
 		foreach (var name in variableNames.Reverse())
 		{
+			// An unbound return may expose a heap-backed reference graph to the
+			// caller. Inner scopes preserve those owners until the return edge
+			// decides which of them transfers and which sibling owners release.
+			if (preserveEscapingOwners && function.EscapingHeapOwners.Contains(name))
+				continue;
+
 			// A runtime flag belongs to the executed path. Emitting cleanup
 			// for one return must not suppress it on a sibling return.
 			var hasFlag = function.LiveFlags.ContainsKey(name);

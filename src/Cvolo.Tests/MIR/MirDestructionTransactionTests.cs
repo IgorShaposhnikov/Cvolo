@@ -156,6 +156,19 @@ public sealed class MirDestructionTransactionTests : CompilerTestBase
 		Assert.True(aborted.Outcome == MirTransactionOutcome.ApprovedFailure);
 	}
 
+	/// <summary>
+	/// A replacing cleanup transaction never permits a callback to read the
+	/// old value while its destruction is still staged.
+	/// </summary>
+	[Fact]
+	public void ReplacingCallbackCannotReadOldValue()
+	{
+		var graph = Lower("OwnershipMovePaths/BoundOwnedReplacement.cvl", "Calculate");
+		var transaction = Transaction(graph);
+		var replacing = CompleteOld(transaction.BeginCleanup(MirOwnerTransactionPhase.Replacing)!)!;
+		Assert.False(replacing.CanAccessPlace(replacing.Destination, replacing.OldOwner, true, replacing.OldOwner, CleanupActionKind.DropExactOwner));
+	}
+
 	[Fact]
 	public void ReentrantCallbackCannotReadOldValue()
 	{

@@ -30,6 +30,16 @@ public sealed class EffectOutcomeTests
 		Assert.Equal(2, result.Partition.OrdinaryReturns.Length);
 	}
 
+	/// <summary>
+	/// An Err result keeps the entry transfer effect and never fabricates a
+	/// rollback or duplicate transfer back to the entry owner.
+	/// </summary>
+	[Fact]
+	public void ErrorDoesNotUndoEntryMove()
+	{
+		ErrDoesNotUndoEntryMove();
+	}
+
 	[Fact]
 	public void ApprovedFailureEffectsBeforeEdge()
 	{

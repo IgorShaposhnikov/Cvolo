@@ -219,6 +219,23 @@ public sealed class MirCleanupPlannerTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A destructor that never returns cannot transition into an installed
+	/// normal replacement.
+	/// </summary>
+	[Fact]
+	public void NonReturningDestructorHasNoNormalInstall()
+	{
+		var graph = Lower("OwnershipMovePaths/BoundOwnedReplacement.cvl", "Calculate");
+		var transaction = NewTransaction(graph);
+		var started = transaction.BeginCleanup(MirOwnerTransactionPhase.Destroying);
+		Assert.NotNull(started);
+		var failed = started!.InvokeDestructor(MirTransactionOutcome.NonReturn);
+		Assert.NotNull(failed);
+		Assert.Null(failed!.InstallNew(transaction.Destination, null));
+		Assert.Equal(MirOwnerTransactionPhase.Failed, failed.Phase);
+	}
+
+	/// <summary>
 	/// Backing release must use the exact allocation identity and allocator.
 	/// </summary>
 	[Fact]

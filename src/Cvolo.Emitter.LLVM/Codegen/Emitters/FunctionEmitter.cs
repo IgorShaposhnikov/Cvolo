@@ -96,6 +96,17 @@ internal sealed class FunctionEmitter(
 			if (functionSymbol.IsExported && checkedFfiBounds && functionSymbol.Parameters.Count > 0)
 				EmitCheckedFfiBoundsGuard(llvmFunction, functionSymbol);
 
+			if (functionSymbol.SafetyTier == SafetyTier.Unbound
+				&& codegen.FunctionReturnTypes.TryGetValue(mangledName, out var declaredReturnType)
+				&& FunctionCodegenContext.CarriesHeapReference(declaredReturnType))
+			{
+				foreach (var pair in FindEscapingReturnOwners(function.Body))
+				{
+					Function.EscapingReturnOwners[pair.Key] = pair.Value;
+					Function.EscapingHeapOwners.UnionWith(pair.Value);
+				}
+			}
+
 			BindResolvedParameters(llvmFunction, functionSymbol);
 		}
 		else
@@ -450,5 +461,228 @@ internal sealed class FunctionEmitter(
 			"chained_this");
 
 		emitCall(chainCall, thisPointer);
+	}
+
+	/// <summary>
+	/// Computes the heap-owned locals reachable from each return expression
+	/// of an unbound callable. Reference aliases and stored reference fields
+	/// are followed to a fixed point so only owners reachable from that
+	/// return edge transfer to the caller.
+	/// </summary>
+	private static Dictionary<ExpressionSyntax, HashSet<string>> FindEscapingReturnOwners(BlockStatementSyntax body)
+	{
+		var declarations = new List<VariableDeclarationSyntax>();
+		var assignments = new List<BinaryExpressionSyntax>();
+		var returns = new List<ReturnStatementSyntax>();
+		CollectHeapFlowNodes(body, declarations, assignments, returns);
+
+		var heapOwners = declarations
+			.Where(declaration => declaration.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax)
+			.Select(declaration => declaration.Name)
+			.ToHashSet(StringComparer.Ordinal);
+		var aliases = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+		foreach (var owner in heapOwners)
+		{
+			aliases[owner] = new HashSet<string>(StringComparer.Ordinal) { owner };
+		}
+
+		foreach (var declaration in declarations)
+		{
+			if (!aliases.ContainsKey(declaration.Name))
+			{
+				aliases[declaration.Name] = new HashSet<string>(StringComparer.Ordinal);
+			}
+		}
+
+		var referenceEdges = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+		var changed = true;
+		while (changed)
+		{
+			changed = false;
+			foreach (var declaration in declarations)
+			{
+				if (declaration.Initializer is null)
+				{
+					continue;
+				}
+
+				var rightRoots = ResolveHeapAliasRoots(declaration.Initializer, aliases);
+				changed |= MergeRoots(aliases[declaration.Name], rightRoots);
+			}
+
+			foreach (var assignment in assignments)
+			{
+				var rightRoots = ResolveHeapAliasRoots(assignment.Right, aliases);
+				if (assignment.Left is IdentifierExpressionSyntax identifier)
+				{
+					if (!aliases.TryGetValue(identifier.Name, out var identifierRoots))
+					{
+						identifierRoots = new HashSet<string>(StringComparer.Ordinal);
+						aliases[identifier.Name] = identifierRoots;
+					}
+
+					changed |= MergeRoots(identifierRoots, rightRoots);
+					continue;
+				}
+
+				if (assignment.Left is not MemberAccessExpressionSyntax member)
+				{
+					continue;
+				}
+
+				if (rightRoots.Count == 0)
+				{
+					continue;
+				}
+
+				var targetRoots = ResolveHeapAliasRoots(member.Expression, aliases);
+				foreach (var targetRoot in targetRoots)
+				{
+					if (!referenceEdges.TryGetValue(targetRoot, out var storedRoots))
+					{
+						storedRoots = new HashSet<string>(StringComparer.Ordinal);
+						referenceEdges[targetRoot] = storedRoots;
+					}
+
+					changed |= MergeRoots(storedRoots, rightRoots);
+				}
+			}
+		}
+
+		var escaping = new Dictionary<ExpressionSyntax, HashSet<string>>(ReferenceEqualityComparer.Instance);
+		foreach (var returned in returns)
+		{
+			if (returned.Expression is null)
+			{
+				continue;
+			}
+
+			CollectReturnEscapeOwners(returned.Expression, aliases, referenceEdges, escaping);
+		}
+
+		return escaping;
+	}
+
+	/// <summary>
+	/// Records the heap owners reachable from one return expression and
+	/// from both arms of a conditional return expression so each emitted
+	/// terminal edge transfers only the values it actually exposes.
+	/// </summary>
+	private static void CollectReturnEscapeOwners(ExpressionSyntax expression,
+		IReadOnlyDictionary<string, HashSet<string>> aliases,
+		IReadOnlyDictionary<string, HashSet<string>> referenceEdges,
+		Dictionary<ExpressionSyntax, HashSet<string>> escaping)
+	{
+		var owners = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var root in ResolveHeapAliasRoots(expression, aliases))
+		{
+			AddEscapingRoot(root, referenceEdges, owners);
+		}
+
+		escaping[expression] = owners;
+		if (expression is not TernaryExpressionSyntax conditional)
+		{
+			return;
+		}
+
+		CollectReturnEscapeOwners(conditional.ThenExpression, aliases, referenceEdges, escaping);
+		CollectReturnEscapeOwners(conditional.ElseExpression, aliases, referenceEdges, escaping);
+	}
+
+	/// <summary>
+	/// Collects declarations, assignments, and returns from every nested
+	/// statement so escape analysis sees loop and branch allocations.
+	/// </summary>
+	private static void CollectHeapFlowNodes(SyntaxNode node, List<VariableDeclarationSyntax> declarations,
+		List<BinaryExpressionSyntax> assignments, List<ReturnStatementSyntax> returns)
+	{
+		if (node is VariableDeclarationSyntax declaration)
+		{
+			declarations.Add(declaration);
+		}
+		else if (node is BinaryExpressionSyntax { Operator: "=" } assignment)
+		{
+			assignments.Add(assignment);
+		}
+		else if (node is ReturnStatementSyntax returned)
+		{
+			returns.Add(returned);
+		}
+
+		foreach (var child in node.GetChildren())
+		{
+			CollectHeapFlowNodes(child, declarations, assignments, returns);
+		}
+	}
+
+	/// <summary>
+	/// Resolves all heap-owner roots an expression may reference through
+	/// direct identifiers, aliases, and aggregate initializers.
+	/// </summary>
+	private static HashSet<string> ResolveHeapAliasRoots(SyntaxNode node, IReadOnlyDictionary<string, HashSet<string>> aliases)
+	{
+		var roots = new HashSet<string>(StringComparer.Ordinal);
+		CollectHeapAliasRoots(node, aliases, roots);
+		return roots;
+	}
+
+	/// <summary>
+	/// Accumulates resolved heap aliases from one syntax subtree.
+	/// </summary>
+	private static void CollectHeapAliasRoots(SyntaxNode node, IReadOnlyDictionary<string, HashSet<string>> aliases,
+		HashSet<string> roots)
+	{
+		if (node is IdentifierExpressionSyntax identifier)
+		{
+			if (aliases.TryGetValue(identifier.Name, out var mapped))
+			{
+				MergeRoots(roots, mapped);
+			}
+
+			return;
+		}
+
+		foreach (var child in node.GetChildren())
+		{
+			CollectHeapAliasRoots(child, aliases, roots);
+		}
+	}
+
+	/// <summary>
+	/// Adds each source root to the destination set and reports whether the
+	/// set changed.
+	/// </summary>
+	private static bool MergeRoots(HashSet<string> destination, IEnumerable<string> source)
+	{
+		var changed = false;
+		foreach (var root in source)
+		{
+			changed |= destination.Add(root);
+		}
+
+		return changed;
+	}
+
+	/// <summary>
+	/// Follows stored reference edges from one escaping root to every heap
+	/// owner reachable through returned heap objects.
+	/// </summary>
+	private static void AddEscapingRoot(string root, IReadOnlyDictionary<string, HashSet<string>> referenceEdges,
+		HashSet<string> escaping)
+	{
+		if (!escaping.Add(root))
+		{
+			return;
+		}
+
+		if (!referenceEdges.TryGetValue(root, out var storedRoots))
+		{
+			return;
+		}
+
+		foreach (var storedRoot in storedRoots)
+		{
+			AddEscapingRoot(storedRoot, referenceEdges, escaping);
+		}
 	}
 }

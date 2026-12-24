@@ -2633,9 +2633,11 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Returns cached flow analysis only when it still belongs to the exact
-	/// currently published HIR body instance. Syntax identity alone is never
-	/// sufficient across body instances.
+	/// Returns the completed flow analysis for this binding revision. A body
+	/// whose concrete HIR was withdrawn or never published because of
+	/// diagnostics still exposes its completed flow diagnostics and reads.
+	/// When a concrete body is currently published, the result must belong
+	/// to that exact body instance rather than merely matching syntax identity.
 	/// </summary>
 	internal BodyFlowAnalysisResult? GetBodyFlowAnalysis(FunctionDeclarationSyntax declaration)
 	{
@@ -2645,7 +2647,12 @@ public sealed partial class BindingContext
 		}
 
 		var current = GetCurrentHirBodyInstance(declaration);
-		if (result.BodyInstance is null || !result.MatchesBodyInstance(current))
+		if (current is null)
+		{
+			return result;
+		}
+
+		if (!result.MatchesBodyInstance(current))
 		{
 			return null;
 		}
