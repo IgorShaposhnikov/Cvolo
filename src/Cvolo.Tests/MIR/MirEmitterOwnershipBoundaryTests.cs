@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 using System.Reflection;
-using Binder = Cvolo.Analysis.Binder;
+using System.Text.RegularExpressions;
 using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
@@ -10,6 +10,7 @@ using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
 using Cvolo.Syntax.Antlr;
 using Cvolo.Tests.Core;
+using Binder = Cvolo.Analysis.Binder;
 
 namespace Cvolo.Tests.MIR;
 
@@ -21,21 +22,21 @@ namespace Cvolo.Tests.MIR;
 public sealed class MirEmitterOwnershipBoundaryTests : CompilerTestBase
 {
 	/// <summary>
-	/// The emitter context has no switch for owner transfer or blanket heap
-	/// cleanup; only the explicit verified plan projection marker remains.
+	/// The emitter exposes no legacy function-local source state or switch
+	/// for owner transfer or blanket heap cleanup.
 	/// </summary>
 	[Fact]
 	public void EmitterCannotChooseOwnerCleanupOrState()
 	{
-		var type = typeof(Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext);
 		const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-		Assert.Null(type.GetProperty("OwnershipTransferFunction", flags));
-		Assert.Null(type.GetProperty("HasCompleteHeapCleanup", flags));
-		Assert.Null(type.GetProperty("HasCompleteOrdinaryHeapCleanup", flags));
-		Assert.Null(type.GetProperty("HasCompleteExactHeapCleanup", flags));
-		Assert.Null(type.GetProperty("HasCompletePartialHeapCleanup", flags));
-		Assert.Null(type.GetMethod("SelectCompatibilityCleanupOwners", flags));
-		Assert.NotNull(type.GetProperty("HasVerifiedCleanupProjection", flags));
+		Assert.Null(typeof(CodeGenerator).Assembly.GetType("Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext"));
+		var context = typeof(Cvolo.Emitter.LLVM.Codegen.CodegenContext);
+		Assert.Null(context.GetProperty("BindingContext", flags));
+		Assert.Null(context.GetProperty("PreparedCompilation", flags));
+		Assert.Null(context.GetProperty("IsVerifiedEmission", flags));
+		Assert.Null(context.GetProperty("OwnershipTransferFunction", flags));
+		Assert.Null(context.GetMethod("RegisterSynthesizedCall", flags));
+		Assert.Null(context.GetMethod("TryGetCallTarget", flags));
 	}
 
 	/// <summary>
@@ -92,7 +93,7 @@ public sealed class MirEmitterOwnershipBoundaryTests : CompilerTestBase
 			Assert.DoesNotContain("TypeEscapesHeap", source, StringComparison.Ordinal);
 			Assert.DoesNotContain("skipHeapFree", source, StringComparison.Ordinal);
 		}
-		Assert.Null(typeof(Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext).GetProperty("OwnershipTransferFunction"));
+		Assert.Null(typeof(CodeGenerator).Assembly.GetType("Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext"));
 	}
 
 	/// <summary>
@@ -218,9 +219,8 @@ public sealed class MirEmitterOwnershipBoundaryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Verification failure cannot silently fall back to the legacy source
-	/// emitter; the legacy route remains an explicit opt-in that must be
-	/// enabled by the compatibility consumer.
+	/// Verification failure cannot silently fall back to a legacy source
+	/// emitter; no prepared-source entry exists on the production emitter.
 	/// </summary>
 	[Fact]
 	public void VerificationFailureNeverFallsBackToLegacySource()
@@ -230,10 +230,13 @@ public sealed class MirEmitterOwnershipBoundaryTests : CompilerTestBase
 		executable.Context.DisableLegacySourceResolution();
 		var file = executable.Context.FileContexts.Values
 			.First(candidate => candidate.FilePath.EndsWith("ForeignNestedBooleanStorage.cvl", StringComparison.OrdinalIgnoreCase));
+		var original = generator.Module.PrintToString();
 
 		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-		var error = Assert.Throws<InvalidOperationException>(() => generator.Emit(executable, file));
-		Assert.Contains("explicit legacy source-resolution compatibility route", error.Message, StringComparison.Ordinal);
+		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", BindingFlags.Instance | BindingFlags.Public,
+			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
+		Assert.Equal(original, generator.Module.PrintToString());
+		Assert.Contains("ForeignNestedBooleanStorage.cvl", file.FilePath, StringComparison.OrdinalIgnoreCase);
 	}
 
 	private static PreparedExecutableCompilation PrepareFixturePath(string fixture, CodeGenerator generator)
@@ -260,6 +263,126 @@ public sealed class MirEmitterOwnershipBoundaryTests : CompilerTestBase
 		var lowered = binder.LowerExecutableSources(prepared);
 		var executable = binder.PrepareEmission(lowered);
 		return (executable, file);
+	}
+
+	/// <summary>
+	/// Production emitter source contains no source-resolved map reads.
+	/// </summary>
+	[Fact]
+	public void EmitterReadsNoResolvedSourceMaps()
+	{
+		var root = FindRepositoryRoot();
+		var emitterRoot = Path.Combine(root, "src", "Cvolo.Emitter.LLVM");
+		var resolved = new Regex(@"\bResolved[A-Za-z0-9_]*\b", RegexOptions.CultureInvariant);
+		foreach (var file in Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories)
+			.Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+				&& !file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
+		{
+			var source = File.ReadAllText(file);
+			var match = resolved.Match(source);
+			Assert.False(match.Success, $"Resolved source map '{match.Value}' remains in {Path.GetRelativePath(root, file)}.");
+			Assert.DoesNotContain("TryGetEmitter", source, StringComparison.Ordinal);
+		}
+	}
+
+	/// <summary>
+	/// Call targets and intrinsic operations come only from verified MIR
+	/// plans; no source call target can be resolved in the emitter.
+	/// </summary>
+	[Fact]
+	public void EmitterNeverResolvesCallTargetFromSource()
+	{
+		var root = FindRepositoryRoot();
+		var emitterRoot = Path.Combine(root, "src", "Cvolo.Emitter.LLVM");
+		var forbidden = new[]
+		{
+			"TryGetCallTarget",
+			"TryGetDelegateCallTarget",
+			"TryGetEmitterCallTarget",
+			"TryGetEmitterDelegateCallTarget",
+			"GetEffectiveCallArguments",
+			"ResolvedDelegateTargets",
+			"ResolvedDelegateCalls",
+			"RegisterSynthesizedCall",
+			"RegisterSynthesizedDelegateCall"
+		};
+		foreach (var file in Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories)
+			.Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+				&& !file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
+		{
+			var source = File.ReadAllText(file);
+			foreach (var symbol in forbidden)
+			{
+				Assert.DoesNotContain(symbol, source, StringComparison.Ordinal);
+			}
+		}
+
+		const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+		var context = typeof(Cvolo.Emitter.LLVM.Codegen.CodegenContext);
+		Assert.Null(context.GetMethod("TryGetCallTarget", flags));
+		Assert.Null(context.GetMethod("TryGetDelegateCallTarget", flags));
+		Assert.Null(typeof(Cvolo.Emitter.LLVM.Codegen.Emitters.CallEmitter).GetMethod("Emit", flags));
+	}
+
+	/// <summary>
+	/// Physical operations require the verified physical plan and never
+	/// recover a missing lowering from source maps or default types.
+	/// </summary>
+	[Fact]
+	public void EmitterRequiresVerifiedPhysicalPlanForExpressions()
+	{
+		var root = FindRepositoryRoot();
+		var emitterRoot = Path.Combine(root, "src", "Cvolo.Emitter.LLVM");
+		var body = File.ReadAllText(Path.Combine(emitterRoot, "Codegen", "Emitters", "MirScalarBodyEmitter.cs"));
+		Assert.Contains("PhysicalContracts", body, StringComparison.Ordinal);
+		Assert.Contains("TryGetLayout", body, StringComparison.Ordinal);
+		var formatting = File.ReadAllText(Path.Combine(emitterRoot, "Codegen", "Emitters", "FormattingEmitter.cs"));
+		Assert.Contains("_preparedFormatter", formatting, StringComparison.Ordinal);
+		Assert.DoesNotContain("RequireFormatterReceiver", formatting, StringComparison.Ordinal);
+		Assert.DoesNotContain("BindingContext", formatting, StringComparison.Ordinal);
+		var context = File.ReadAllText(Path.Combine(emitterRoot, "Codegen", "CodegenContext.cs"));
+		Assert.Contains("AttachVerified", context, StringComparison.Ordinal);
+		Assert.DoesNotContain("BindingContext", context, StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Missing lowering facts cannot become a default integer type or a
+	/// syntax-derived guess in the emitter.
+	/// </summary>
+	[Fact]
+	public void MissingLoweringCannotBecomeDefaultType()
+	{
+		var root = FindRepositoryRoot();
+		var emitterRoot = Path.Combine(root, "src", "Cvolo.Emitter.LLVM");
+		Assert.False(File.Exists(Path.Combine(emitterRoot, "Codegen", "Values", "ExpressionTypeResolver.cs")));
+		foreach (var file in Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories)
+			.Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+				&& !file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
+		{
+			var source = File.ReadAllText(file);
+			Assert.DoesNotContain("?? TypeSymbol.Int", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("_ => TypeSymbol.Int", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("ResolvedStructTypeName", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("FindOperatorOverload", source, StringComparison.Ordinal);
+		}
+	}
+
+	/// <summary>
+	/// The verified route reaches only the verified emitter overload and
+	/// no prepared source or AST emitter entry exists in production.
+	/// </summary>
+	[Fact]
+	public void LegacySourceEmitterNotReachableFromVerifiedRoute()
+	{
+		var root = FindRepositoryRoot();
+		var driver = File.ReadAllText(Path.Combine(root, "src", "Cvolo", "Drivers", "CompilerDriver.cs"));
+		var pack = File.ReadAllText(Path.Combine(root, "src", "Cvolo.Packaging", "PackCompilation.cs"));
+		Assert.Contains("emitter.Emit(verifiedEmission,", driver, StringComparison.Ordinal);
+		Assert.Contains("emitter.Emit(verifiedModule,", pack, StringComparison.Ordinal);
+		Assert.DoesNotContain("emitter.Emit(executable", driver, StringComparison.Ordinal);
+		Assert.DoesNotContain("emitter.Emit(executable", pack, StringComparison.Ordinal);
+		Assert.Null(typeof(CodeGenerator).GetMethod("EmitCore", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public));
+		Assert.Null(typeof(CodeGenerator).GetMethod("EmitScalarMirForParity", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public));
 	}
 
 	private static string FindRepositoryRoot()

@@ -32,7 +32,6 @@ internal sealed class BuildCommand : Command
 		var configurationOption = new Option<string>("--configuration", "-c", BuildOutputLayout.DefaultConfiguration) { Description = "Build configuration (Debug or Release)." };
 		var noRestoreOption = new Option<bool>("--no-restore") { Description = "Do not restore package dependencies before building; require an existing in-sync lock and cache." };
 		var debugOption = new Option<bool>("--debug", "-g") { Description = "Emit debug information (PDB on Windows, DWARF on ELF/Mach-O). Implies -O0 and --configuration Debug." };
-		var verifiedOption = new Option<bool>("--verified") { Description = "Require verified MIR emission; unsupported modules fail without legacy fallback." };
 
 		Add(pathArg);
 		Add(llvmOption);
@@ -51,7 +50,6 @@ internal sealed class BuildCommand : Command
 		Add(configurationOption);
 		Add(noRestoreOption);
 		Add(debugOption);
-		Add(verifiedOption);
 
 		SetAction((ParseResult parseResult) =>
 		{
@@ -71,7 +69,7 @@ internal sealed class BuildCommand : Command
 			var configurationVal = BuildOutputLayout.NormalizeConfiguration(parseResult.GetValue(configurationOption) ?? BuildOutputLayout.DefaultConfiguration);
 			var noRestoreVal = parseResult.GetValue(noRestoreOption);
 			var debugVal = parseResult.GetValue(debugOption);
-			var verifiedVal = parseResult.GetValue(verifiedOption);
+			var verifiedVal = false;
 			if (!DebugOptionResolver.TryResolve(debugVal, parseResult, optOption, optLevel, configurationVal, out var resolvedOptLevel, out var debugOptionError))
 			{
 				DebugOptionResolver.Report(debugOptionError!);

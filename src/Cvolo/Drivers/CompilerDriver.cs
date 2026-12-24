@@ -32,9 +32,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 	private static readonly string[] _linkerCandidates = ["clang", "gcc", "g++"];
 
 	/// <summary>
-	/// Internal migration entry for tests of the strict CLI pipeline.
-	/// The opt-in command-line selection uses the same admission boundary
-	/// without replacing the compatibility default before M5 cutover.
+	/// Compatibility marker; executable builds always consume verified MIR.
 	/// </summary>
 	internal bool RequireVerifiedModule { get; init; }
 
@@ -47,13 +45,6 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		// reporter and, for verbose chatter, asks whether the reporter owns
 		// stdout exclusively. Concrete formats live in IDiagnosticReporter.
 		var reporter = CreateReporter(format, suppressWarnings);
-		if (requireVerifiedModule && emitLowered)
-		{
-			reporter.ReportSynthetic(null, "error", "--verified cannot be combined with --emit-lowered.", path);
-			return 1;
-		}
-
-		// Diagnostics whose ids appear here are dropped from the warning stream entirely.
 		var noWarnIds = noWarn?
 			.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
 			.Select(id => id.ToUpperInvariant())
@@ -76,7 +67,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				Freestanding: freestanding,
 				Configuration: configuration,
 				PackageCache: packageCache,
-				RequireVerifiedProjectReferences: RequireVerifiedModule || requireVerifiedModule));
+				RequireVerifiedProjectReferences: true));
 		}
 		catch (PackageException ex)
 		{
@@ -301,20 +292,14 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			{
 				var semanticSnapshot = compilation.PublishSnapshot();
 				var checkResult = compilation.Check(semanticSnapshot);
-				if (!checkResult.Succeeded)
+				if (!checkResult.Succeeded || !checkResult.UsesVerifiedModule
+					|| !semanticSnapshot.Verification.IsAvailable)
 				{
 					reporter.ReportSynthetic(null, "error", checkResult.Reason ?? "Executable verification failed.", path);
 					return 1;
 				}
 
-				if (checkResult.RequiresLegacyCompatibility && (RequireVerifiedModule || requireVerifiedModule))
-				{
-					reporter.ReportSynthetic(null, "error", checkResult.Reason ?? "Executable verification is unavailable for this revision.", path);
-					return 1;
-				}
-
-				if (checkResult.UsesVerifiedModule)
-					verified = semanticSnapshot.Verification.Value;
+				verified = semanticSnapshot.Verification.Value!;
 			}
 		}
 		catch (InvalidOperationException ex)
@@ -334,7 +319,6 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		// Resolve the final build configuration on the managed path as well.
 		// A semantic check can validate selected inputs without invoking
 		// clang or asserting that a system library is installed.
-		PreparedLinkInputs? linkSelection = null;
 		VerifiedLinkPlan? verifiedLink = null;
 		var linkInputs = new List<NativeLinkInput>();
 		var legacyCopyPaths = new List<string>();
@@ -342,9 +326,8 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		var (nativeTargetLabel, requestedArch, effectiveTargetOs) = ResolveRequestedTarget(targetOs, executable.Target.Triple);
 		if (!emitLowered && !emitIr)
 		{
-			var distinctRequirements = verified is null
-				? PreparedLinkInputs.CollectRequirements(executable, packageArtifacts)
-				: PreparedLinkInputs.CollectRequirements(verified, packageArtifacts);
+			var verifiedModule = verified ?? throw new InvalidOperationException("Native executable compilation requires an admitted verified module.");
+			var distinctRequirements = PreparedLinkInputs.CollectRequirements(verifiedModule, packageArtifacts);
 			// Application-level native mapping model: only project inputs load a .cvlproj manifest, and
 			// the loader tolerates non-package applications (no <PackageId>). Bare .cvl files keep the
 			// legacy source-level OS paths and bare system names unchanged.
@@ -405,10 +388,8 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 
 			try
 			{
-				if (verified is not null)
-					verifiedLink = VerifiedLinkPlan.Create(verified, packageArtifacts, linkInputs);
-				else
-					linkSelection = PreparedLinkInputs.Create(executable, packageArtifacts, linkInputs);
+				verifiedLink = VerifiedLinkPlan.Create(verified ?? throw new InvalidOperationException("Final link requires an admitted verified module."),
+					packageArtifacts, linkInputs);
 			}
 			catch (PackageException ex)
 			{
@@ -501,15 +482,8 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		var irVerifier = new IRVerifier(compilationFailuresDirectory);
 		using var emitter = new CodeGenerator("cvolo_module", targetLayout, optimizer, irVerifier, enableTbaa: !noTbaa, checkedFfiBounds: checkedFfiBounds, debugInfo: debugInfo, targetTriple: binder.Context.NativeTargetDisplay);
 		string ir;
-		try
-		{
-			ir = verified is null ? emitter.Emit(executable, firstContext!) : emitter.Emit(verified, firstContext!);
-		}
-		catch (InvalidOperationException ex) when (verified is not null)
-		{
-			reporter.ReportSynthetic(null, "error", ex.Message, path);
-			return 1;
-		}
+		var verifiedEmission = verified ?? throw new InvalidOperationException("Native LLVM emission requires an admitted verified module.");
+		ir = emitter.Emit(verifiedEmission, firstContext!);
 
 		File.WriteAllText(llPath, ir);
 		timings.Mark("llvm_emission");
@@ -559,7 +533,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		string[] packageBitcodeInputs;
 		try
 		{
-			packageBitcodeInputs = verifiedLink is not null ? verifiedLink.GetVerifiedBitcodePaths() : linkSelection!.GetVerifiedBitcodePaths();
+			packageBitcodeInputs = verifiedLink!.GetVerifiedBitcodePaths();
 		}
 		catch (PackageException ex)
 		{
@@ -579,7 +553,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			linkerName,
 			optLevel,
 			verbose,
-			verifiedLink is not null ? verifiedLink.NativeBindings : linkSelection!.NativeBindings,
+			verifiedLink!.NativeBindings,
 			targetOs,
 			nativeTargetLabel,
 			packageBitcodeInputs,

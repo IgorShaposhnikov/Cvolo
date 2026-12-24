@@ -65,8 +65,7 @@ public static class ProjectReferenceArtifactLoader
 			using var archive = CvlArchiveReader.Read(artifactPath, allowUnsigned: true);
 			PackageBackendCompatibility.Validate(archive, manifest.PackageId, manifest.Version,
 				$"Rebuild referenced project '{manifest.ProjectPath}' with the current compiler.");
-			if (requireVerifiedModule)
-				ProjectReferenceBuildPipeline.ValidateVerifiedArtifact(archive, artifactPath, manifest);
+			ProjectReferenceBuildPipeline.ValidateVerifiedArtifact(archive, artifactPath, manifest);
 
 			var slice = archive.Manifest.Slices.SingleOrDefault(entry =>
 				string.Equals(entry.Triple, triple, StringComparison.Ordinal));

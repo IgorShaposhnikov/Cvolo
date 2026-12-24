@@ -44,18 +44,8 @@ internal sealed class PreparedLinkInputs
 	internal ImmutableArray<NativeLinkInput> NativeBindings { get; }
 
 	/// <summary>
-	/// Preserve the existing package-first origin selection and the
-	/// package-name import rule without looking at the source AST.
-	/// </summary>
-	internal static IReadOnlyList<NativeRequirement> CollectRequirements(PreparedExecutableCompilation preparation,
-		IReadOnlyList<ResolvedPackageArtifacts> artifacts)
-	{
-		return CollectRequirements(preparation.NativeLibraries, artifacts);
-	}
-
-	/// <summary>
 	/// Resolve native requirements from the verified module's published
-	/// inventory rather than from the transitional semantic preparation.
+	/// inventory rather than from a transitional semantic preparation.
 	/// </summary>
 	internal static IReadOnlyList<NativeRequirement> CollectRequirements(VerifiedModule module,
 		IReadOnlyList<ResolvedPackageArtifacts> artifacts)
@@ -73,18 +63,6 @@ internal sealed class PreparedLinkInputs
 			.Where(requirement => !packageIds.Contains(requirement.Library.LibraryName))
 			.GroupBy(requirement => requirement.Library.LibraryName, StringComparer.Ordinal)
 			.Select(group => group.First()).ToArray();
-	}
-
-	/// <summary>
-	/// Captures exact package selection and one binding per logical
-	/// native requirement. A native path need not exist on the host:
-	/// this is configuration validation, not a successful native link.
-	/// </summary>
-	internal static PreparedLinkInputs Create(PreparedExecutableCompilation preparation,
-		IEnumerable<ResolvedPackageArtifacts> artifacts, IEnumerable<NativeLinkInput> nativeBindings)
-	{
-		return CreateCore(preparation.Target, preparation.NativeLibraries, artifacts, nativeBindings,
-			() => preparation.ValidateForEmission(), preparation.ValidatePackageImplementations);
 	}
 
 	/// <summary>

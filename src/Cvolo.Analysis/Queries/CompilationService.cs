@@ -74,9 +74,10 @@ public sealed record MirBodyFact(int BlockCount, int InstructionCount)
 public sealed record BodyAnalysisFact(int DiagnosticCount, int ReadCount);
 
 /// <summary>
-/// Full semantic check result shared by check and compile clients. A result
-/// marked <see cref="RequiresLegacyCompatibility"/> is a temporary migration
-/// adapter for syntax not yet represented by HIR/MIR, never a verification proof.
+/// Full semantic check result shared by check and compile clients. Every
+/// executable input must obtain an admitted <see cref="VerifiedModule"/>;
+/// a failed admission is reported as unavailable rather than falling back
+/// to source emission.
 /// </summary>
 public sealed record CompilationCheckResult(
 	SemanticFactStatus Status,
@@ -428,6 +429,7 @@ public sealed class CompilationService : IDisposable
 			.Cast<FunctionSymbol>()
 			.Distinct<FunctionSymbol>(ReferenceEqualityComparer.Instance)
 			.ToImmutableArray();
+
 		var declarations = diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
 			? SemanticFact<IReadOnlyList<FunctionSymbol>>.Recoverable(declarationValues, "Binding diagnostics require explicit source recovery.")
 			: SemanticFact<IReadOnlyList<FunctionSymbol>>.Available(declarationValues);
@@ -437,6 +439,7 @@ public sealed class CompilationService : IDisposable
 			.Concat(context.EnumTypes.Values)
 			.Distinct<TypeSymbol>(ReferenceEqualityComparer.Instance)
 			.ToImmutableArray();
+
 		var types = diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
 			? SemanticFact<IReadOnlyList<TypeSymbol>>.Recoverable(typeValues, "Type facts are partial while binding diagnostics remain.")
 			: SemanticFact<IReadOnlyList<TypeSymbol>>.Available(typeValues);
@@ -553,25 +556,10 @@ public sealed class CompilationService : IDisposable
 		}
 		catch (InvalidOperationException ex)
 		{
-			if (RequiresLegacyCompatibility(_executable, ex))
-			{
-				var check = new CompilationCheckResult(SemanticFactStatus.Recoverable, true, false, true, diagnostics,
-					$"Semantic facts are complete, but verified MIR coverage is unavailable for this source revision: {ex.Message}");
-				return (check, SemanticFact<VerifiedModule>.Unavailable(check.Reason!));
-			}
-
 			var failed = new CompilationCheckResult(SemanticFactStatus.Unavailable, false, false, false, diagnostics,
 				$"Executable verification failed: {ex.Message}");
 			return (failed, SemanticFact<VerifiedModule>.Unavailable(failed.Reason!));
 		}
-	}
-
-	private static bool RequiresLegacyCompatibility(PreparedExecutableCompilation executable, InvalidOperationException error)
-	{
-		if (!error.Message.Contains("unresolved or contract-incomplete module obligations", StringComparison.Ordinal))
-			return false;
-
-		return executable.Coverage.Gaps.Any(gap => gap.Kind == PreparedModuleGapKind.MissingBody);
 	}
 
 	/// <summary>Returns declaration facts for a published snapshot.</summary>

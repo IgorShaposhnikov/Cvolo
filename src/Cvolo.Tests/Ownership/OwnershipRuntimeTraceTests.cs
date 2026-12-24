@@ -57,7 +57,7 @@ public sealed class OwnershipRuntimeTraceTests : CompilerTestBase
 	[InlineData("-O3")]
 	public void DestructorCallbackReentrancy(string optimization)
 	{
-		AssertTrace("CallbackDestructorChildCleanup",
+		AssertTrace("VerifiedCallbackDestructorChildCleanup",
 			"12\n99\n1\n2\n22\n3\n4\n32\n99\n5\n6\n42\n99\n7\n8", optimization);
 	}
 
@@ -74,6 +74,8 @@ public sealed class OwnershipRuntimeTraceTests : CompilerTestBase
 		var file = $"{Category}/{name}.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var irPath = GetCompilationArtifactPath(file, "obj", "Debug", name + ".ll");
+		Assert.Contains("mir_prologue", File.ReadAllText(irPath), StringComparison.Ordinal);
 
 		var (trapCode, trapOutput) = ExecuteBinaryWithInput(name, Category, "0");
 		Assert.NotEqual(0, trapCode);
@@ -91,6 +93,8 @@ public sealed class OwnershipRuntimeTraceTests : CompilerTestBase
 		var file = $"{Category}/{name}.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var irPath = GetCompilationArtifactPath(file, "obj", "Debug", name + ".ll");
+		Assert.Contains("mir_prologue", File.ReadAllText(irPath), StringComparison.Ordinal);
 		var (runCode, output) = ExecuteBinary(name, Category);
 		Assert.Equal(0, runCode);
 		Assert.Equal(expected, output.Replace("\r\n", "\n").Trim());

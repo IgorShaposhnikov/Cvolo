@@ -6,59 +6,41 @@ using Cvolo.Analysis.Symbols.Structs;
 namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 
 /// <summary>
-/// LLVM-facing view of the authoritative semantic layout service. No physical fact
-/// can be recovered from a missing service or an unresolved representation.
+/// LLVM-facing view of admitted physical layout plans. No physical fact
+/// can be recovered from a missing receipt or source fallback.
 /// </summary>
 /// <remarks>
-/// Prepared physical contracts are the only layout authority whenever a receipt exists, and
-/// verified emission rejects every missing receipt. The transitional source adapter can still
-/// emit an unrepresented type without contracts; those reads fall back to the mutable layout
-/// service, source declaration field order, and linear union-variant lookup. That fallback is
-/// owned by source-adapter emission through <c>CodeGenerator.EmitCore</c> and the isolated syntax
-/// test adapter, and retires at the 11.8 verified-module final cutover.
+/// Prepared physical contracts are the only layout authority. Every
+/// missing struct, union or field receipt is rejected before emission.
+/// The legacy layout-service callbacks remain only for isolated tests.
 /// </remarks>
 internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProvider, Func<PreparedPhysicalContracts?>? physicalProvider = null, Func<bool>? verifiedProvider = null)
 {
-	private TypeLayoutService Service => layoutServiceProvider() ?? throw new InvalidOperationException("Aggregate emission requires a bound layout service.");
+	private TypeLayoutService Service => layoutServiceProvider() ?? throw new InvalidOperationException("Aggregate emission requires a physical layout receipt.");
+
+	private bool VerifiedLayout => verifiedProvider?.Invoke() ?? true;
 
 	/// <summary>
 	/// Returns the physical plan only for a completed concrete struct.
+	/// Missing receipts are rejected.
 	/// </summary>
-	/// <remarks>
-	/// Missing receipts are rejected in verified emission. The source-adapter fallback and its
-	/// 11.8 retirement gate are described on <see cref="AggregateLayout"/>.
-	/// </remarks>
 	public StructLayoutPlan RequireStructPlan(StructTypeSymbol type)
 	{
 		if (physicalProvider?.Invoke() is { } physical && physical.TryGetStructPlan(type, out var plan))
 			return plan;
 
-		if (verifiedProvider?.Invoke() == true)
-			throw new InvalidOperationException($"Verified module has no struct layout receipt for '{type.Name}'.");
-
-		RequireLayout(type);
-		return Service.GetStructPlan(type);
+		throw new InvalidOperationException($"Verified module has no struct layout receipt for '{type.Name}'.");
 	}
 
 	/// <summary>
-	/// Uses the prepared union representation when the current
-	/// represented demand includes it. The old source adapter still
-	/// handles unrepresented types until the final module cutover.
+	/// Uses the prepared union representation. Missing receipts are rejected.
 	/// </summary>
-	/// <remarks>
-	/// Missing receipts are rejected in verified emission. The transitional source-adapter
-	/// fallback is owned by <c>CodeGenerator.EmitCore</c> and the isolated syntax test adapter,
-	/// and retires at the 11.8 verified-module final cutover.
-	/// </remarks>
 	public UnionLayoutPlan RequireUnionPlan(UnionTypeSymbol type)
 	{
 		if (physicalProvider?.Invoke() is { } physical && physical.TryGetUnionPlan(type, out var plan))
 			return plan;
 
-		if (verifiedProvider?.Invoke() == true)
-			throw new InvalidOperationException($"Verified module has no union layout receipt for '{type.Name}'.");
-
-		return Service.GetUnionPlan(type);
+		throw new InvalidOperationException($"Verified module has no union layout receipt for '{type.Name}'.");
 	}
 
 	/// <summary>
@@ -90,20 +72,12 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	/// <summary>
 	/// Strict emission cannot reread a mutable declaration field schedule.
 	/// </summary>
-	/// <remarks>
-	/// Only the transitional source adapter may read <c>StorageFields</c>; that fallback is owned
-	/// by <c>CodeGenerator.EmitCore</c> and the isolated syntax test adapter and retires at the
-	/// 11.8 verified-module final cutover.
-	/// </remarks>
 	private IReadOnlyList<StructFieldSymbol> RequireStructFields(StructTypeSymbol type)
 	{
 		if (physicalProvider?.Invoke() is { } physical && physical.TryGetStructFields(type, out var fields))
 			return fields;
 
-		if (verifiedProvider?.Invoke() == true)
-			throw new InvalidOperationException($"Verified module has no field schedule for '{type.Name}'.");
-
-		return type.StorageFields;
+		throw new InvalidOperationException($"Verified module has no field schedule for '{type.Name}'.");
 	}
 
 	/// <summary>

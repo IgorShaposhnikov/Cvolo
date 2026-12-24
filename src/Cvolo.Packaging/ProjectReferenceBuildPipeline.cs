@@ -76,7 +76,7 @@ public static class ProjectReferenceBuildPipeline
 					emitLowered: false,
 					verbose,
 					configuration,
-					requireVerifiedModule,
+					true,
 					out var result))
 				{
 					throw new InvalidOperationException($"ProjectReference '{node.ProjectPath}' could not be built as a .cvlib artifact.");
@@ -88,9 +88,7 @@ public static class ProjectReferenceBuildPipeline
 			}
 			else
 			{
-				if (requireVerifiedModule)
-					ValidateVerifiedArtifact(outputPath, manifest);
-
+				ValidateVerifiedArtifact(outputPath, manifest);
 				reused++;
 			}
 
@@ -138,7 +136,7 @@ public static class ProjectReferenceBuildPipeline
 		{
 			throw new PackageException(PackageDiagnosticIds.LayoutMetadataInvalid,
 				$"ProjectReference '{manifest.PackageId}@{manifest.Version}' has no verified implementation for '{triple}'.",
-				$"The cached artifact '{path}' cannot satisfy --verified. Rebuild the referenced project.");
+				$"The cached artifact '{path}' cannot satisfy the verified implementation contract. Rebuild the referenced project.");
 		}
 
 		slice.ValidateVerifiedClosure();

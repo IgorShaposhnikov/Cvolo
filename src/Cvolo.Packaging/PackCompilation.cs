@@ -433,7 +433,6 @@ internal static class PackCompilation
 		// Capture callable defaults before AST-cloning lowering passes replace declaration nodes;
 		// the bound symbols are keyed by these post-rewrite, pre-foreach declarations.
 		var defaultRequests = CaptureCallableDefaultRequests(binder.Context, asts.Where(projectUnits.Contains));
-		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = requireVerifiedModule ? null : ComputeCallableDefaults(defaultRequests);
 
 		// Capture ownership while symbol DeclaringUnit still points at the post-rewrite,
 		// pre-foreach units in projectUnits. The foreach lowering below replaces AST
@@ -451,9 +450,11 @@ internal static class PackCompilation
 				string.Join(Environment.NewLine, FormatDiagnostics(binder.Diagnostics.Diagnostics)));
 		}
 
+		_ = requireVerifiedModule;
 		var publicCallables = CapturePublicCallableRequests(binder.Context, asts.Where(projectUnits.Contains));
-		var abiContracts = requireVerifiedModule ? null : ComputeAbiContracts(binder.Context, publicCallables);
-		var typeRequests = requireVerifiedModule ? PackageTypePublicationRequests.Capture(binder.Context, asts.Where(projectUnits.Contains)) : null;
+		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = null;
+		IReadOnlyDictionary<string, string>? abiContracts = null;
+		var typeRequests = PackageTypePublicationRequests.Capture(binder.Context, asts.Where(projectUnits.Contains));
 
 		// 5. Shared post-binding executable expansion preserves export membership.
 		asts = compilation.LowerExecutableSources(asts, projectUnits);
@@ -481,29 +482,21 @@ internal static class PackCompilation
 				binder.Context.ExternalPackageUnits.Add(ast);
 		}
 
-		// Freeze the compatibility product after package body membership
-		// is selected, using the same managed preparation as CLI/check.
-		PreparedExecutableCompilation executable;
+		// Freeze the verified product after package body membership is selected;
+		// no source-compatibility emitter route remains at this boundary.
 		VerifiedModule? verified = null;
 		VerifiedPackagePublication? publication = null;
 		try
 		{
-			executable = compilation.PrepareEmission(asts, packageGlobalDefinitions);
+			compilation.PrepareEmission(asts, packageGlobalDefinitions);
 			var snapshot = compilation.PublishSnapshot();
 			var check = compilation.Check(snapshot);
-			if (!check.Succeeded)
+			if (!check.Succeeded || !check.UsesVerifiedModule || !snapshot.Verification.IsAvailable)
 				throw new InvalidOperationException(check.Reason ?? "Package executable verification failed.");
-			if (check.RequiresLegacyCompatibility && requireVerifiedModule)
-				throw new InvalidOperationException(check.Reason ?? "Package verified module coverage is unavailable for this revision.");
-			if (requireVerifiedModule)
-			{
-				if (!check.UsesVerifiedModule)
-					throw new InvalidOperationException(check.Reason ?? "Package verified module coverage is unavailable for this revision.");
-				verified = snapshot.Verification.Value;
-				publication = VerifiedPackagePublication.Capture(verified, publicCallables, defaultRequests, typeRequests!);
-				abiContracts = publication.AbiContracts;
-				callableDefaults = publication.CallableDefaults;
-			}
+			verified = snapshot.Verification.Value!;
+			publication = VerifiedPackagePublication.Capture(verified, publicCallables, defaultRequests, typeRequests!);
+			abiContracts = publication.AbiContracts;
+			callableDefaults = publication.CallableDefaults;
 		}
 		catch (InvalidOperationException ex)
 		{
@@ -526,24 +519,16 @@ internal static class PackCompilation
 		var emitContext = binder.Context.FileContexts.TryGetValue(packagedProjectUnits[0], out var projectContext)
 			? projectContext
 			: firstContext!;
-		// Capture archive metadata from the admitted revision before
-		// starting physical emission. A missing strict receipt is a
-		// preparation failure, never a request for legacy layout inference.
-		// The preliminary source path is only the explicitly gated
-		// non-cutover branch (`requireVerifiedModule == false`).
-		IReadOnlyDictionary<string, PackageApiDefaultability> certificates = publication is null
-			? ComputeDefaultabilityCertificates(binder.Context, packagedProjectUnits) : publication.DefaultabilityCertificates;
-		IReadOnlyDictionary<string, StructLayoutPlan> structLayouts = publication is null
-			? ComputeStructLayouts(binder.Context, packagedProjectUnits) : publication.StructLayouts;
-		IReadOnlyDictionary<string, UnionLayoutPlan> unionLayouts = publication is null
-			? ComputeUnionLayouts(binder.Context, packagedProjectUnits) : publication.UnionLayouts;
-		verified?.ValidateForLink();
+		var verifiedModule = verified!;
+		var verifiedPublication = publication!;
+		IReadOnlyDictionary<string, PackageApiDefaultability> certificates = verifiedPublication.DefaultabilityCertificates;
+		IReadOnlyDictionary<string, StructLayoutPlan> structLayouts = verifiedPublication.StructLayouts;
+		IReadOnlyDictionary<string, UnionLayoutPlan> unionLayouts = verifiedPublication.UnionLayouts;
+		verifiedModule.ValidateForLink();
 
-		var ir = verified is null ? emitter.Emit(executable, emitContext) : emitter.Emit(verified, emitContext);
-		verified?.ValidateForLink();
-		var effectSummaries = verified is null || publication is null
-			? null
-			: CaptureEffectSummaries(manifest, verified, publication, ir);
+		var ir = emitter.Emit(verifiedModule, emitContext);
+		verifiedModule.ValidateForLink();
+		var effectSummaries = CaptureEffectSummaries(manifest, verifiedModule, verifiedPublication, ir);
 
 		// 8. Materialize the scratch workspace.
 		var workspace = Directory.CreateTempSubdirectory("cvolopack-").FullName;
@@ -559,12 +544,12 @@ internal static class PackCompilation
 			certificates,
 			structLayouts,
 			callableDefaults,
-			verified?.Target.Triple ?? binder.Context.NativeTargetDisplay,
-			verified?.Target.PointerBytes ?? binder.Context.NativePointerBytes,
+			verifiedModule.Target.Triple,
+			verifiedModule.Target.PointerBytes,
 			abiContracts,
-			verified?.DeferredSdkContracts,
-			verified is null ? null : verified.PackageDependencies,
-			verified?.RequiresHostedRuntime,
+			verifiedModule.DeferredSdkContracts,
+			verifiedModule.PackageDependencies,
+			verifiedModule.RequiresHostedRuntime,
 			unionLayouts,
 			specializationEvidence,
 			effectSummaries);

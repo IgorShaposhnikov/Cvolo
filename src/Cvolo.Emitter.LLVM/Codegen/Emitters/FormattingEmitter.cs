@@ -2,33 +2,15 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Expressions;
-using Cvolo.Emitter.LLVM.Codegen.Values;
 using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 
 /// <summary>
-/// Emits already-bound formatting operations and formatter interpolations into LLVM IR.
+/// Emits verified physical formatting operations and formatter sinks into
+/// LLVM IR using only the selected formatter carrier and physical values.
 /// </summary>
-/// <remarks>
-/// The binder is the single authority on formatting semantics (<see cref="FormattingResolver"/>);
-/// this emitter only consumes the bound operations recorded in
-/// <see cref="BindingContext.ResolvedFormattingOperations"/> and
-/// <see cref="BindingContext.ResolvedFormatterInterpolations"/>. It performs no conformance lookup, no
-/// member resolution, and no formatting-rule selection of its own. The canonical sink model is used for
-/// every context: a <c>Formatter</c> is an opaque <c>{ sinkContext, sinkWrite }</c> pair and all output
-/// flows through <c>sinkWrite(sinkContext, bytes, length)</c>. Console contexts construct a formatter
-/// whose sink forwards to <c>printf("%.*s")</c>; Base-only and freestanding builds never emit that
-/// sink and therefore never reference printf.
-/// </remarks>
-internal sealed class FormattingEmitter(
-	CodegenContext codegen,
-	AggregateEmitter aggregates,
-	Func<FunctionCodegenContext> getFunction,
-	Func<ExpressionSyntax, LLVMValueRef> emitExpression,
-	ExpressionTypeResolver expressionTypes)
+internal sealed class FormattingEmitter(CodegenContext codegen)
 {
 	private static readonly LLVMTypeRef VoidTy = LLVMTypeRef.Void;
 	private static readonly LLVMTypeRef Int8Ty = LLVMTypeRef.Int8;
@@ -38,118 +20,21 @@ internal sealed class FormattingEmitter(
 
 	private const string ConsoleSinkName = "$__cvolo_console_sink";
 	private LLVMValueRef? _consoleSink;
-
-	private LLVMBuilderRef Builder => codegen.Builder;
-	private FunctionCodegenContext Function => getFunction();
-	private BindingContext BindingContext => codegen.BindingContext
-		?? throw new InvalidOperationException("Formatting emission requires an active binding context.");
-
 	private TypeSymbol? _preparedFormatter;
 
+	private LLVMBuilderRef Builder => codegen.Builder;
+
 	/// <summary>
-	/// Selects the exact prepared formatter carrier for MIR physical
-	/// operations, rather than consulting the source registry.
+	/// Selects the exact prepared formatter carrier for verified physical
+	/// operations rather than consulting source type registries.
 	/// </summary>
 	internal void UsePreparedFormatter(TypeSymbol formatter)
 	{
 		_preparedFormatter = formatter;
 	}
 
-	private TypeSymbol FormatterType => _preparedFormatter ?? BindingContext.StructTypes.Values.SingleOrDefault(type => type.IsCanonicalFormatter)
-		?? throw new InvalidOperationException("The canonical Formatter type is not available during emission.");
-
-	/// <summary>
-	/// Attempts to emit a call previously bound as a formatting operation or formatter interpolation.
-	/// Returns <see langword="false"/> when the call is not formatting-bound (the ordinary call path
-	/// then handles it).
-	/// </summary>
-	public bool TryEmit(CallExpressionSyntax call)
-	{
-		if (BindingContext.ResolvedFormatterInterpolations.TryGetValue(call, out var interpolation))
-		{
-			var formatterPtr = GetFormatterPointer(call, FormattingContextKind.FormatterWrite);
-			foreach (var segment in interpolation.Segments)
-			{
-				if (!segment.IsExpression)
-				{
-					EmitSinkWrite(formatterPtr, segment.Text);
-					continue;
-				}
-
-				var expression = segment.Expression
-					?? throw new InvalidOperationException("A formatter interpolation expression segment has no syntax.");
-				var segmentOperation = segment.Operation
-					?? throw new InvalidOperationException("A formatter interpolation expression segment has no bound operation.");
-				var address = GetValueAddress(expression, segmentOperation.ValueType);
-				EmitOperation(segmentOperation, formatterPtr, address);
-			}
-
-			return true;
-		}
-
-		if (BindingContext.ResolvedFormattingOperations.TryGetValue(call, out var operation))
-		{
-			var formatterPtr = GetFormatterPointer(call, operation.Context);
-			var valueAddress = GetValueAddress(call.Arguments[0], operation.ValueType);
-			EmitOperation(operation, formatterPtr, valueAddress);
-
-			if (operation.Context == FormattingContextKind.ConsoleWriteLine)
-				EmitSinkWrite(formatterPtr, "\n");
-
-			return true;
-		}
-
-		return false;
-	}
-
-	/// <summary>
-	/// Resolves the <c>Formatter</c> instance pointer for a call context. Formatter receivers are
-	/// located by the same rules the ordinary call emitter uses; console contexts construct a fresh
-	/// formatter bound to the console sink.
-	/// </summary>
-	private LLVMValueRef GetFormatterPointer(CallExpressionSyntax call, FormattingContextKind kind)
-	{
-		if (kind != FormattingContextKind.FormatterWrite)
-			return CreateConsoleFormatter();
-
-		var (receiverName, receiverType, isGlobal, isReceiverField) = BindingContext.RequireFormatterReceiver(call);
-
-		if (!isGlobal && !isReceiverField && Function.Locals.TryGetValue(receiverName, out var localPtr))
-		{
-			if (receiverType is PointerTypeSymbol)
-				return Builder.BuildLoad2(I8PtrTy, localPtr, "formatter_ref_ptr");
-
-			return localPtr;
-		}
-
-		if (isGlobal && codegen.GlobalVariables.TryGetValue(receiverName, out var globalPtr))
-		{
-			if (receiverType is PointerTypeSymbol)
-				return Builder.BuildLoad2(I8PtrTy, globalPtr, "formatter_global_ptr");
-
-			return globalPtr;
-		}
-
-		if (isReceiverField && Function.Locals.TryGetValue("this", out var thisPtr)
-			&& Function.VariableTypes.TryGetValue("this", out var thisType)
-			&& thisType is PointerTypeSymbol { ReferencedType: StructTypeSymbol thisStruct })
-		{
-			var actualThisPtr = Builder.BuildLoad2(I8PtrTy, thisPtr, "loaded_this_ptr");
-			var fieldIndex = codegen.AggregateLayout.GetFieldIndex(thisStruct, receiverName);
-			var structLayout = codegen.Types.Lower(thisStruct);
-			var receiverPtr = Builder.BuildGEP2(
-				structLayout,
-				actualThisPtr,
-				new LLVMValueRef[] { LLVMValueRef.CreateConstInt(Int32Ty, 0), LLVMValueRef.CreateConstInt(Int32Ty, (ulong)fieldIndex) },
-				"formatter_field_ptr");
-			if (receiverType is PointerTypeSymbol)
-				return Builder.BuildLoad2(I8PtrTy, receiverPtr, "formatter_field_ref_ptr");
-
-			return receiverPtr;
-		}
-
-		throw new InvalidOperationException($"Unable to resolve the formatter receiver '{receiverName}'.");
-	}
+	private TypeSymbol FormatterType => _preparedFormatter
+		?? throw new InvalidOperationException("Verified formatting emission requires a prepared formatter carrier.");
 
 	/// <summary>
 	/// Allocates a formatter bound to the module's console sink and returns its address.
@@ -168,10 +53,10 @@ internal sealed class FormattingEmitter(
 	}
 
 	/// <summary>
-	/// Lazily defines the module-level console sink <c>void(void* ctx, i8* bytes, i64 len)</c> that
-	/// forwards its payload to <c>printf("%.*s", (int)len, bytes)</c>. When printf is not part of the
-	/// module (Base-only and freestanding compilations), a no-op sink is generated instead so the
-	/// formatter carrier remains resolvable without any CRT/stdout dependency.
+	/// Lazily defines the module-level console sink
+	/// <c>void(void* ctx, i8* bytes, i64 len)</c> that forwards its payload
+	/// to <c>printf("%.*s", (int)len, bytes)</c> when printf is declared.
+	/// Base-only and freestanding builds receive a no-op sink.
 	/// </summary>
 	private LLVMValueRef GetConsoleSinkFunction()
 	{
@@ -203,79 +88,6 @@ internal sealed class FormattingEmitter(
 
 		_consoleSink = function;
 		return function;
-	}
-
-	/// <summary>
-	/// Resolves the address of a formatted value without forcing a formatting-only by-value copy:
-	/// lexical storage is preferred, and temporaries are only materialized for non-addressable
-	/// expressions (matching the ordinary emitter's aggregate-return behavior).
-	/// </summary>
-	private LLVMValueRef GetValueAddress(ExpressionSyntax expression, TypeSymbol expectedType)
-	{
-		try
-		{
-			var (ptr, _, _, _) = aggregates.GetFieldPointer(expression);
-			return ptr;
-		}
-		catch (InvalidOperationException)
-		{
-		}
-
-		var value = emitExpression(expression);
-		if (value.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind
-			&& expressionTypes.Resolve(expression) is PointerTypeSymbol)
-		{
-			return value;
-		}
-
-		var slot = Builder.BuildAlloca(codegen.Types.Lower(expectedType), "fmt_value_tmp");
-		Builder.BuildStore(value, slot);
-		return slot;
-	}
-
-	/// <summary>
-	/// Emits one bound formatting operation against the given formatter.
-	/// </summary>
-	private void EmitOperation(ResolvedFormattingOperation operation, LLVMValueRef formatterPtr, LLVMValueRef valueAddress)
-	{
-		switch (operation.Kind)
-		{
-			case FormattingOperationKind.String:
-				{
-					var text = Builder.BuildLoad2(I8PtrTy, valueAddress, "fmt_str");
-					EmitStringWrite(formatterPtr, text);
-					break;
-				}
-			case FormattingOperationKind.IFormattable:
-				{
-					var target = operation.TargetMethod
-						?? throw new InvalidOperationException("An IFormattable operation has no resolved Format method.");
-					EmitDirectCall(target.Name, [valueAddress, formatterPtr]);
-					break;
-				}
-			case FormattingOperationKind.IStringable:
-				{
-					var target = operation.TargetMethod
-						?? throw new InvalidOperationException("An IStringable operation has no resolved ToString method.");
-					var text = EmitDirectCall(target.Name, [valueAddress], "fmt_tostring");
-					EmitStringWrite(formatterPtr, text);
-					break;
-				}
-			case FormattingOperationKind.Option:
-			case FormattingOperationKind.Result:
-				EmitComposite(operation, formatterPtr, valueAddress);
-				break;
-			default:
-				EmitPrimitive(operation.ValueType, formatterPtr, valueAddress);
-				break;
-		}
-	}
-
-	private LLVMValueRef EmitDirectCall(string emitName, LLVMValueRef[] arguments, string resultName = "")
-	{
-		if (!codegen.Globals.TryGetValue(emitName, out var callee) || !codegen.FunctionTypes.TryGetValue(emitName, out var functionType))
-			throw new InvalidOperationException($"The formatted-operation target '{emitName}' is not declared in the module.");
-		return Builder.BuildCall2(functionType, callee, arguments, resultName);
 	}
 
 	/// <summary>
@@ -313,9 +125,8 @@ internal sealed class FormattingEmitter(
 	}
 
 	/// <summary>
-	/// Emits canonical positional integer formatting (decimal, sign-aware) into a stack buffer and
-	/// writes it to the sink. The digit width is derived from the lowered integer type, so
-	/// <c>nint</c>/<c>nuint</c> are formatted at the target pointer width rather than a hardcoded size.
+	/// Emits canonical positional integer formatting (decimal, sign-aware)
+	/// into a stack buffer and writes it to the sink.
 	/// </summary>
 	private void EmitInteger(TypeSymbol valueType, LLVMValueRef formatterPtr, LLVMValueRef value)
 	{
@@ -387,9 +198,8 @@ internal sealed class FormattingEmitter(
 	}
 
 	/// <summary>
-	/// Emits canonical <c>%f</c>-style formatting (6 fraction digits, trailing zeros kept, sign and
-	/// translated NaN/Inf spelled "nan"/"inf"/"-inf") using pure LLVM IR — no C vararg promotion is
-	/// ever part of the language contract.
+	/// Emits canonical <c>%f</c>-style formatting (6 fraction digits,
+	/// trailing zeros kept, sign and translated NaN/Inf) using pure LLVM IR.
 	/// </summary>
 	private void EmitFloat(TypeSymbol valueType, LLVMValueRef formatterPtr, LLVMValueRef valueAddress)
 	{
@@ -505,93 +315,7 @@ internal sealed class FormattingEmitter(
 	}
 
 	/// <summary>
-	/// Emits Option / Result composite formatting: a tag dispatch followed by the frozen composite
-	/// spellings <c>Some(x)</c>/<c>None</c> and <c>Ok(x)</c>/<c>Err(e)</c> with the payload formatted
-	/// recursively through the same canonical operation.
-	/// </summary>
-	private void EmitComposite(ResolvedFormattingOperation operation, LLVMValueRef formatterPtr, LLVMValueRef valueAddress)
-	{
-		if (operation.ValueType is not UnionTypeSymbol union)
-			throw new InvalidOperationException("A composite formatting operation requires a union value.");
-
-		var layout = codegen.Types.Lower(union);
-		var tag = Builder.BuildLoad2(
-			Int8Ty,
-			codegen.GetUnionTagPointer(layout, valueAddress, "fmt_union_tag"),
-			"fmt_union_tag_val");
-
-		string primaryVariantName;
-		ResolvedFormattingOperation? primaryPayload;
-		if (operation.Kind == FormattingOperationKind.Option)
-		{
-			primaryVariantName = union.PayloadVariant?.Name
-				?? throw new InvalidOperationException("An Option formatting operation has no payload variant.");
-			primaryPayload = operation.Payload;
-		}
-		else
-		{
-			var okVariant = union.FindField("Ok")
-				?? throw new InvalidOperationException("A Result formatting operation has no Ok variant.");
-			primaryVariantName = okVariant.Name;
-			primaryPayload = operation.SuccessPayload;
-		}
-
-		var primaryIndex = codegen.AggregateLayout.GetFieldIndex(union, primaryVariantName);
-		var isPrimary = Builder.BuildICmp(
-			LLVMIntPredicate.LLVMIntEQ,
-			tag,
-			LLVMValueRef.CreateConstInt(Int8Ty, (ulong)primaryIndex),
-			"fmt_union_primary");
-
-		var currentFunction = Builder.InsertBlock.Parent;
-		var primaryBlock = currentFunction.AppendBasicBlock("fmt_union_primary");
-		var secondaryBlock = currentFunction.AppendBasicBlock("fmt_union_secondary");
-		var mergeBlock = currentFunction.AppendBasicBlock("fmt_union_merge");
-		Builder.BuildCondBr(isPrimary, primaryBlock, secondaryBlock);
-
-		Builder.PositionAtEnd(primaryBlock);
-		EmitSinkWrite(formatterPtr, operation.OpenText ?? string.Empty);
-		if (primaryPayload is not null)
-		{
-			var payloadType = union.FindField(primaryVariantName)?.Type
-				?? throw new InvalidOperationException("A composite payload variant has no type.");
-			var payloadPointer = Builder.BuildBitCast(
-				codegen.GetUnionPayloadPointer(layout, valueAddress, "fmt_union_payload"),
-				LLVMTypeRef.CreatePointer(codegen.Types.Lower(payloadType), 0),
-				"fmt_union_payload_ptr");
-			EmitOperation(primaryPayload, formatterPtr, payloadPointer);
-		}
-		EmitSinkWrite(formatterPtr, operation.CloseText ?? string.Empty);
-		Builder.BuildBr(mergeBlock);
-
-		Builder.PositionAtEnd(secondaryBlock);
-		if (operation.Kind == FormattingOperationKind.Result)
-		{
-			EmitSinkWrite(formatterPtr, operation.AlternateOpenText ?? string.Empty);
-			if (operation.ErrorPayload is not null)
-			{
-				var errorType = union.FindField("Err")?.Type
-					?? throw new InvalidOperationException("A Result error variant has no type.");
-				var errorPointer = Builder.BuildBitCast(
-					codegen.GetUnionPayloadPointer(layout, valueAddress, "fmt_union_err_payload"),
-					LLVMTypeRef.CreatePointer(codegen.Types.Lower(errorType), 0),
-					"fmt_union_err_ptr");
-				EmitOperation(operation.ErrorPayload, formatterPtr, errorPointer);
-			}
-			EmitSinkWrite(formatterPtr, operation.CloseText ?? string.Empty);
-		}
-		else
-		{
-			EmitSinkWrite(formatterPtr, operation.AlternateText ?? string.Empty);
-		}
-		Builder.BuildBr(mergeBlock);
-
-		Builder.PositionAtEnd(mergeBlock);
-	}
-
-	/// <summary>
-	/// Computes a native string's length with a NUL scan and forwards it to the sink. This keeps
-	/// string formatting free of libc dependencies (Base-safe).
+	/// Computes a native string's length with a NUL scan and forwards it to the sink.
 	/// </summary>
 	internal void EmitStringWrite(LLVMValueRef formatterPtr, LLVMValueRef text)
 	{
@@ -638,8 +362,7 @@ internal sealed class FormattingEmitter(
 	}
 
 	/// <summary>
-	/// Writes one byte into the buffer at the cursor position and advances the cursor. This must be
-	/// emitted from a block that dominates the buffer and cursor allocas.
+	/// Writes one byte into the buffer at the cursor position and advances the cursor.
 	/// </summary>
 	private void AppendByte(LLVMTypeRef bufferType, LLVMValueRef buffer, LLVMValueRef cursor, LLVMValueRef byteValue)
 	{
@@ -653,8 +376,7 @@ internal sealed class FormattingEmitter(
 	}
 
 	/// <summary>
-	/// Appends the decimal digits of a non-negative i64 value, skipping leading zeroes (but always
-	/// emitting at least one digit).
+	/// Appends the decimal digits of a non-negative i64 value, always emitting at least one digit.
 	/// </summary>
 	private void AppendInteger(LLVMTypeRef bufferType, LLVMValueRef buffer, LLVMValueRef cursor, LLVMValueRef value)
 	{
@@ -717,8 +439,7 @@ internal sealed class FormattingEmitter(
 	}
 
 	/// <summary>
-	/// Emits a single guarded sink write: when the formatter's sink pointer is null (an unbound
-	/// formatter), the write is skipped. Console and user-bound formatters always write.
+	/// Emits a single guarded sink write: an unbound formatter skips the write.
 	/// </summary>
 	private void EmitSinkWrite(LLVMValueRef formatterPtr, LLVMValueRef bytesPtr, LLVMValueRef length)
 	{
@@ -754,6 +475,9 @@ internal sealed class FormattingEmitter(
 		Builder.PositionAtEnd(mergeBlock);
 	}
 
+	/// <summary>
+	/// Writes a literal text string through the selected formatter sink.
+	/// </summary>
 	internal void EmitSinkWrite(LLVMValueRef formatterPtr, string text)
 	{
 		var bytes = Builder.BuildGlobalStringPtr(text, "fmt_lit");

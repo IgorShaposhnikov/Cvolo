@@ -43,6 +43,7 @@ public sealed class AllocationTraceTests : CompilerTestBase
 
 		var irPath = GetCompilationArtifactPath(file, "obj", "Debug", name + ".ll");
 		var ir = File.ReadAllText(irPath);
+		Assert.Contains("mir_prologue", ir, StringComparison.Ordinal);
 		Assert.Matches(@"\bcall\b[^\r\n]*@malloc\(", ir);
 		Assert.Matches(@"\bcall\b[^\r\n]*@free\(", ir);
 

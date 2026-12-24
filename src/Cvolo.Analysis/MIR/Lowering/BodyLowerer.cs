@@ -164,6 +164,16 @@ internal sealed partial class BodyLowerer
 	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(MirLegacyInferenceOptIn optIn, HirBody source, out string? failure, MirCallEffects? effects = null)
 	{
 		RequireLegacyInference(optIn);
+		return InferVerifiedBackingTransfers(source, out failure, effects);
+	}
+
+	/// <summary>
+	/// Verified production path for selecting backing transfers. The
+	/// provisional source is never published; only strict verified lowering
+	/// of the converged checked HIR is returned.
+	/// </summary>
+	internal static (HirBody Source, MirBody Graph)? InferVerifiedBackingTransfers(HirBody source, out string? failure, MirCallEffects? effects = null)
+	{
 		failure = null;
 		if (source.AllowsUnsafe || source.ConstructorOwner is not null || source.DestructorOwner is not null || source.NativeExport is not null
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
@@ -259,6 +269,18 @@ internal sealed partial class BodyLowerer
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
 	{
 		RequireLegacyInference(optIn);
+		return InferVerifiedPrivateBackingReleases(source, effects, out failure, out dispositions);
+	}
+
+	/// <summary>
+	/// Verified production path for private backing-release evidence from
+	/// the independent private backing proof. No legacy opt-in token is
+	/// consulted; only verified exit programs and receipts are returned.
+	/// </summary>
+	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferVerifiedPrivateBackingReleases(
+		HirBody source, MirCallEffects? effects, out string? failure,
+		out ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
+	{
 		dispositions = ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>.Empty;
 		failure = null;
 		if (effects is null)

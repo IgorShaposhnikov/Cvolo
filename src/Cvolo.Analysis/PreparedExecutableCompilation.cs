@@ -91,6 +91,12 @@ public sealed class PreparedExecutableCompilation
 	internal bool HasDefinitionFilter => _definedGlobalNames is not null;
 
 	/// <summary>
+	/// Frozen package definition demand captured with this preparation.
+	/// A null filter remains distinct from an empty definition set.
+	/// </summary>
+	internal ImmutableHashSet<string>? DefinedGlobalNames => _definedGlobalNames;
+
+	/// <summary>
 	/// Strict declaration demand distinguishes unused SDK source declarations
 	/// deferred to the application from archive-backed package interfaces.
 	/// </summary>

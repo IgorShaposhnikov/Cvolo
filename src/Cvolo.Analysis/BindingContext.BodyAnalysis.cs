@@ -740,138 +740,6 @@ public sealed partial class BindingContext
 	/// or the compatibility plan. On success the legacy emitter adapter
 	/// is populated from the verified MIR reservations, not an AST proof.
 	/// </summary>
-	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null)
-	{
-		if (!LegacySourceResolutionEnabled)
-			return false;
-
-		MirCallEffects? effects = null;
-		ScalarHirBuilder.Publication? privateReleaseInput = null;
-		ScalarHirBuilder.Publication? privateConditionalInput = null;
-		var privatePredecessorInputs = new List<ScalarHirBuilder.Publication>();
-		_privateReleaseInputs.Remove(declaration);
-		var attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: false);
-		var hasConditional = ContainsConditionalReturn(declaration.Body);
-		if (attempt is null && hasConditional)
-			attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: false);
-
-		if (attempt is null && ContainsBranch(declaration.Body))
-		{
-			attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: true);
-			if (attempt is null && hasConditional)
-				attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: true);
-		}
-
-		if (attempt is not { } verified)
-			return Reject();
-
-		var graphEffects = effects?.ForBackingInferenceCaller(verified.Publication.Body);
-		if (MirOwnershipFlowFacts.Capture(verified.Graph, graphEffects) is not { } graphFacts
-			|| graphFacts.Revision != verified.Graph.Revision)
-			return Reject();
-
-		if (ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan
-			|| !CanProjectConditionalAtomicExits(verified.Publication, verified.Graph, declaration, plan))
-			return Reject();
-
-		bool Reject()
-		{
-			if (privateReleaseInput is not null || privateConditionalInput is not null || privatePredecessorInputs.Count != 0)
-			{
-				// Prefer an explicitly checked split projection only when
-				// its actual source shape and both terminal programs agree.
-				// Preserve the original unsplit fallback for other bodies.
-				effects ??= MirCallEffects.Analyze(this);
-				if (privateConditionalInput is { } conditional
-					&& ProjectPrivateBackingReleases(conditional, effects, declaration) is not null)
-				{
-					_privateReleaseInputs[declaration] = conditional;
-				}
-				else
-				{
-					foreach (var predecessor in privatePredecessorInputs)
-					{
-						if (ProjectPrivateBackingReleases(predecessor, effects, declaration) is not { PartialSplitPredecessorReturns.Count: > 0 })
-							continue;
-
-						_privateReleaseInputs[declaration] = predecessor;
-						break;
-					}
-
-					if (!_privateReleaseInputs.ContainsKey(declaration) && privateReleaseInput is { } input
-						&& MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, input.Body, effects) is not null)
-						_privateReleaseInputs[declaration] = input;
-				}
-			}
-
-			return false;
-		}
-
-		// Replace the compatibility selection only after the inferred
-		// graph has passed strict verification and every return maps to
-		// its original syntax. A failed attempt leaves the old plan intact.
-		DirectHeapReturnPlans[declaration] = plan;
-		RemoveHirPublication(declaration);
-		RegisterHirPublication(declaration, verified.Publication);
-		return true;
-
-		(ScalarHirBuilder.Publication Publication, MirBody Graph)? TryInfer(bool splitConditionalReturns, bool splitPredecessorReturns)
-		{
-			var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs,
-				ownershipReady: true, inferBackingTransfers: true, splitConditionalReturns: splitConditionalReturns,
-				splitPredecessorReturns: splitPredecessorReturns);
-			if (builder.Build(declaration, callable) is not { } provisional
-				|| !provisional.Body.Locals.Any(local => local.IsHeapAllocated))
-				return null;
-
-			var body = specialization is null ? provisional.Body : RefreshHirBodyIdentity(provisional.Body with
-			{
-				Root = provisional.Body.Root with
-				{
-					Origin = HirOrigin.Instantiated(
-						WrittenOrigin(FileContexts[CurrentUnit!].FilePath, declaration.Span),
-						specialization,
-						GetSpecializationDemandOrigin(callable))
-				},
-				Specialization = specialization
-			});
-			// Structural foreach carries its selected calls in the iteration
-			// plan rather than as separate HirCall operations.
-			if (body.Operations.Any(operation => operation is HirCall or HirForeach { Selection.Enumerator: not null }))
-				effects ??= MirCallEffects.Analyze(this);
-
-			var privateInput = provisional with { Body = body };
-			if (splitPredecessorReturns)
-			{
-				if (privateInput.HeapReturnSites.Values.Any(site => site.PredecessorStatements is not null))
-					privatePredecessorInputs.Add(privateInput);
-			}
-			else if (splitConditionalReturns)
-			{
-				privateConditionalInput = privateInput;
-			}
-			else
-			{
-				privateReleaseInput = privateInput;
-			}
-
-			if (MirLowerer.InferBackingTransfers(MirLegacyInferenceOptIn.Explicit, body, effects) is not { } inferred)
-				return null;
-
-			return (provisional with { Body = inferred.Source, HasInferredHeapReturns = true }, inferred.Graph);
-		}
-
-		static bool ContainsConditionalReturn(SyntaxNode? node)
-		{
-			return node is ReturnStatementSyntax { Expression: TernaryExpressionSyntax }
-				|| node is not null && node.GetChildren().Any(ContainsConditionalReturn);
-		}
-
-		static bool ContainsBranch(SyntaxNode? node)
-		{
-			return node is IfStatementSyntax || node is not null && node.GetChildren().Any(ContainsBranch);
-		}
-	}
 
 	/// <summary>
 	/// Reports the origin of the current checked publication, rather than
@@ -1310,6 +1178,201 @@ public sealed partial class BindingContext
 		}
 
 		return result;
+	}
+
+	/// <summary>
+	/// Production invokes only the verified backing inference entry;
+	/// MirLegacyInferenceOptIn remains isolated to tests and its retirement ledger.
+	/// </summary>
+	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null)
+	{
+		if (!LegacySourceResolutionEnabled)
+			return false;
+
+		MirCallEffects? effects = null;
+		ScalarHirBuilder.Publication? privateReleaseInput = null;
+		ScalarHirBuilder.Publication? privateConditionalInput = null;
+		var privatePredecessorInputs = new List<ScalarHirBuilder.Publication>();
+		_privateReleaseInputs.Remove(declaration);
+		var attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: false);
+		var hasConditional = ContainsConditionalReturn(declaration.Body);
+		if (attempt is null && hasConditional)
+			attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: false);
+
+		if (attempt is null && ContainsBranch(declaration.Body))
+		{
+			attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: true);
+			if (attempt is null && hasConditional)
+				attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: true);
+		}
+
+		if (attempt is not { } verified)
+			return Reject();
+
+		var graphEffects = effects?.ForBackingInferenceCaller(verified.Publication.Body);
+		if (MirOwnershipFlowFacts.Capture(verified.Graph, graphEffects) is not { } graphFacts
+			|| graphFacts.Revision != verified.Graph.Revision)
+			return Reject();
+
+		if (ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan
+			|| !CanProjectConditionalAtomicExits(verified.Publication, verified.Graph, declaration, plan))
+			return Reject();
+
+		bool Reject()
+		{
+			if (privateReleaseInput is not null || privateConditionalInput is not null || privatePredecessorInputs.Count != 0)
+			{
+				// Prefer an explicitly checked split projection only when
+				// its actual source shape and both terminal programs agree.
+				// Preserve the original unsplit fallback for other bodies.
+				effects ??= MirCallEffects.Analyze(this);
+				if (privateConditionalInput is { } conditional
+					&& ProjectPrivateBackingReleases(conditional, effects, declaration) is not null)
+				{
+					_privateReleaseInputs[declaration] = conditional;
+				}
+				else
+				{
+					foreach (var predecessor in privatePredecessorInputs)
+					{
+						if (ProjectPrivateBackingReleases(predecessor, effects, declaration) is not { PartialSplitPredecessorReturns.Count: > 0 })
+							continue;
+
+						_privateReleaseInputs[declaration] = predecessor;
+						break;
+					}
+
+					if (!_privateReleaseInputs.ContainsKey(declaration) && privateReleaseInput is { } input
+						&& MirLowerer.InferVerifiedPrivateBackingReleases(input.Body, effects) is not null)
+						_privateReleaseInputs[declaration] = input;
+				}
+			}
+
+			return false;
+		}
+
+		// Replace the compatibility selection only after the inferred
+		// graph has passed strict verification and every return maps to
+		// its original syntax. A failed attempt leaves the old plan intact.
+		DirectHeapReturnPlans[declaration] = plan;
+		RemoveHirPublication(declaration);
+		RegisterHirPublication(declaration, verified.Publication);
+		return true;
+
+		(ScalarHirBuilder.Publication Publication, MirBody Graph)? TryInfer(bool splitConditionalReturns, bool splitPredecessorReturns)
+		{
+			var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs,
+				ownershipReady: true, inferBackingTransfers: true, splitConditionalReturns: splitConditionalReturns,
+				splitPredecessorReturns: splitPredecessorReturns);
+			if (builder.Build(declaration, callable) is not { } provisional
+				|| !provisional.Body.Locals.Any(local => local.IsHeapAllocated))
+				return null;
+
+			var body = specialization is null ? provisional.Body : RefreshHirBodyIdentity(provisional.Body with
+			{
+				Root = provisional.Body.Root with
+				{
+					Origin = HirOrigin.Instantiated(
+						WrittenOrigin(FileContexts[CurrentUnit!].FilePath, declaration.Span),
+						specialization,
+						GetSpecializationDemandOrigin(callable))
+				},
+				Specialization = specialization
+			});
+			// Structural foreach carries its selected calls in the iteration
+			// plan rather than as separate HirCall operations.
+			if (body.Operations.Any(operation => operation is HirCall or HirForeach { Selection.Enumerator: not null }))
+				effects ??= MirCallEffects.Analyze(this);
+
+			var privateInput = provisional with { Body = body };
+			if (splitPredecessorReturns)
+			{
+				if (privateInput.HeapReturnSites.Values.Any(site => site.PredecessorStatements is not null))
+					privatePredecessorInputs.Add(privateInput);
+			}
+			else if (splitConditionalReturns)
+			{
+				privateConditionalInput = privateInput;
+			}
+			else
+			{
+				privateReleaseInput = privateInput;
+			}
+
+			if (MirLowerer.InferVerifiedBackingTransfers(body, effects) is not { } inferred)
+				return null;
+
+			return (provisional with { Body = inferred.Source, HasInferredHeapReturns = true }, inferred.Graph);
+		}
+
+		static bool ContainsConditionalReturn(SyntaxNode? node)
+		{
+			return node is ReturnStatementSyntax { Expression: TernaryExpressionSyntax }
+				|| node is not null && node.GetChildren().Any(ContainsConditionalReturn);
+		}
+
+		static bool ContainsBranch(SyntaxNode? node)
+		{
+			return node is IfStatementSyntax || node is not null && node.GetChildren().Any(ContainsBranch);
+		}
+	}
+
+	private VerifiedHeapCleanupPlan? ProjectPrivateBackingReleases(ScalarHirBuilder.Publication input, MirCallEffects? effects, FunctionDeclarationSyntax declaration)
+	{
+		if (!LegacySourceResolutionEnabled)
+			return null;
+
+		if (MirLowerer.InferVerifiedPrivateBackingReleases(input.Body, effects, out _, out var dispositions) is not { } verified)
+			return null;
+
+		var graph = verified.Graph;
+		var releases = verified.Releases;
+		if (!ReferenceEquals(graph.SourceRevision, input.Body.Revision))
+			return null;
+
+		if (!MirBackingReceipts.MatchesPrivate(graph, releases, dispositions)
+			|| dispositions.Values.SelectMany(owners => owners).Any(owner => !input.HeapOwners.ContainsKey(owner.Local)))
+			return null;
+
+		var projectedExits = new HashSet<MirExitSite>();
+		if (ProjectPrivateTerminalDispositions(input, graph, releases, dispositions, projectedExits) is not { } terminals)
+			return null;
+
+		if (ProjectVerifiedDirectJumps(input, graph, releases, dispositions, projectedExits) is not { } jumps
+			|| ProjectVerifiedScopeCompletions(input, graph, releases, dispositions, projectedExits) is not { } completions
+			|| ProjectVerifiedCleanupBoundaries(input, graph, declaration, releases, dispositions, projectedExits) is not { } boundaries)
+			return null;
+
+		var executableTerminals = ProjectPartialExecutionTerminals(declaration, input, terminals.Releases, terminals.Unresolved,
+			terminals.SplitReturns, terminals.PredecessorReturns, jumps.Releases, completions);
+
+		IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>? iterators = null;
+		if (input.Body.Operations.OfType<HirForeach>().Any(loop => loop.RequiresIteratorCleanup))
+		{
+			var exhaustion = new HashSet<MirExitSite>();
+			if (executableTerminals is null
+				|| ProjectOrdinaryIterators(declaration, input, graph, projectedExits, releases, exhaustion) is not { } contracts
+				|| exhaustion.Any(site => !dispositions.TryGetValue(site, out var active) || !active.IsEmpty))
+				return null;
+
+			projectedExits.UnionWith(exhaustion);
+			iterators = contracts;
+		}
+
+		if (!CoversPrivateBackingExits(releases, dispositions, projectedExits))
+			return null;
+
+		return new VerifiedHeapCleanupPlan(ImmutableDictionary<ReturnStatementSyntax, HeapReturnSelection>.Empty,
+			jumps.Releases, completions, boundaries)
+		{
+			IsCompletePartialCleanup = executableTerminals.HasValue,
+			StructuralIterators = iterators ?? ImmutableDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>.Empty,
+			PartialTerminalReleases = executableTerminals?.Releases ?? terminals.Releases,
+			PartialTerminalUnresolved = executableTerminals?.Unresolved ?? terminals.Unresolved,
+			PartialSplitConditionalReturns = executableTerminals?.SplitReturns ?? terminals.SplitReturns,
+			PartialSplitPredecessorReturns = executableTerminals?.PredecessorReturns ?? terminals.PredecessorReturns,
+			PartialDirectJumpUnresolved = jumps.Unresolved
+		};
 	}
 
 	/// <summary>
@@ -1804,63 +1867,6 @@ public sealed partial class BindingContext
 	/// No returned owner is selected and the provisional graph is not
 	/// published. Every nonempty edge must have an executable source site.
 	/// </summary>
-	private VerifiedHeapCleanupPlan? ProjectPrivateBackingReleases(ScalarHirBuilder.Publication input, MirCallEffects? effects, FunctionDeclarationSyntax declaration)
-	{
-		if (!LegacySourceResolutionEnabled)
-			return null;
-
-		if (MirLowerer.InferPrivateBackingReleases(MirLegacyInferenceOptIn.Explicit, input.Body, effects, out _, out var dispositions) is not { } verified)
-			return null;
-
-		var graph = verified.Graph;
-		var releases = verified.Releases;
-		if (!ReferenceEquals(graph.SourceRevision, input.Body.Revision))
-			return null;
-
-		if (!MirBackingReceipts.MatchesPrivate(graph, releases, dispositions)
-			|| dispositions.Values.SelectMany(owners => owners).Any(owner => !input.HeapOwners.ContainsKey(owner.Local)))
-			return null;
-
-		var projectedExits = new HashSet<MirExitSite>();
-		if (ProjectPrivateTerminalDispositions(input, graph, releases, dispositions, projectedExits) is not { } terminals)
-			return null;
-
-		if (ProjectVerifiedDirectJumps(input, graph, releases, dispositions, projectedExits) is not { } jumps
-			|| ProjectVerifiedScopeCompletions(input, graph, releases, dispositions, projectedExits) is not { } completions
-			|| ProjectVerifiedCleanupBoundaries(input, graph, declaration, releases, dispositions, projectedExits) is not { } boundaries)
-			return null;
-
-		var executableTerminals = ProjectPartialExecutionTerminals(declaration, input, terminals.Releases, terminals.Unresolved,
-			terminals.SplitReturns, terminals.PredecessorReturns, jumps.Releases, completions);
-
-		IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>? iterators = null;
-		if (input.Body.Operations.OfType<HirForeach>().Any(loop => loop.RequiresIteratorCleanup))
-		{
-			var exhaustion = new HashSet<MirExitSite>();
-			if (executableTerminals is null
-				|| ProjectOrdinaryIterators(declaration, input, graph, projectedExits, releases, exhaustion) is not { } contracts
-				|| exhaustion.Any(site => !dispositions.TryGetValue(site, out var active) || !active.IsEmpty))
-				return null;
-
-			projectedExits.UnionWith(exhaustion);
-			iterators = contracts;
-		}
-
-		if (!CoversPrivateBackingExits(releases, dispositions, projectedExits))
-			return null;
-
-		return new VerifiedHeapCleanupPlan(ImmutableDictionary<ReturnStatementSyntax, HeapReturnSelection>.Empty,
-			jumps.Releases, completions, boundaries)
-		{
-			IsCompletePartialCleanup = executableTerminals.HasValue,
-			StructuralIterators = iterators ?? ImmutableDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>.Empty,
-			PartialTerminalReleases = executableTerminals?.Releases ?? terminals.Releases,
-			PartialTerminalUnresolved = executableTerminals?.Unresolved ?? terminals.Unresolved,
-			PartialSplitConditionalReturns = executableTerminals?.SplitReturns ?? terminals.SplitReturns,
-			PartialSplitPredecessorReturns = executableTerminals?.PredecessorReturns ?? terminals.PredecessorReturns,
-			PartialDirectJumpUnresolved = jumps.Unresolved
-		};
-	}
 
 	/// <summary>
 	/// Both halves of a partial terminal must map to the same actual

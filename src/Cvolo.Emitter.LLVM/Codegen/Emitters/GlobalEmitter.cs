@@ -10,44 +10,19 @@ using LLVMSharp.Interop;
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 
 /// <summary>
-/// Emits module-level Cvolo data-segment globals and their compile-time LLVM initializers.
+/// Emits module-level Cvolo data-segment globals from verified storage
+/// and initializer plans.
 /// </summary>
-/// <remarks>
-/// This emitter intentionally handles only global storage definitions/declarations. Function and
-/// type predeclarations remain in <see cref="DeclarationEmitter"/>, while runtime expression
-/// lowering remains in <see cref="ExpressionEmitter"/>.
-/// </remarks>
-internal sealed class GlobalEmitter
+internal sealed class GlobalEmitter(CodegenContext codegen)
 {
-	private readonly CodegenContext _codegen;
-	private readonly IReadOnlySet<string>? _definedGlobalNames;
+	private readonly CodegenContext _codegen = codegen;
 
 	/// <summary>
-	/// Creates a global emitter using the existing package-definition filter that decides whether a
-	/// global receives storage in the current module or remains an external declaration.
+	/// Emits every admitted module global exactly once from the verified
+	/// storage and initializer schedule.
 	/// </summary>
-	public GlobalEmitter(CodegenContext codegen, IReadOnlySet<string>? definedGlobalNames)
+	public void EmitGlobals(IReadOnlyList<PreparedGlobalStorage> storage, Func<PreparedGlobalStorage, LLVMValueRef> staticDelegate)
 	{
-		_codegen = codegen;
-		_definedGlobalNames = definedGlobalNames;
-	}
-
-	private BindingContext BindingContext => _codegen.BindingContext
-		?? throw new InvalidOperationException("Global emission requires an active binding context.");
-
-	/// <summary>
-	/// Emits every bound module global exactly once, preserving package/public linkage rules and the
-	/// short-name candidate registry used by later expression and function emission.
-	/// </summary>
-	public void EmitGlobals(IReadOnlyList<PreparedGlobalStorage>? storage = null, Func<PreparedGlobalStorage, LLVMValueRef>? staticDelegate = null)
-	{
-		if (storage is null)
-		{
-			if (_codegen.IsVerifiedEmission)
-				throw new InvalidOperationException("Verified emission has no global storage schedule.");
-
-			storage = BindingContext.PrepareGlobalStorage(_definedGlobalNames);
-		}
 		foreach (var selected in storage)
 		{
 			var qualifiedName = selected.QualifiedName;
@@ -60,49 +35,32 @@ internal sealed class GlobalEmitter
 			var llvmType = selected.IsForeign && selected.Type.Equals(TypeSymbol.Bool)
 				? LLVMTypeRef.Int8
 				: _codegen.Types.Lower(selected.Type);
-			if (_codegen.IsVerifiedEmission)
-			{
-				if (_codegen.PhysicalContracts is not { } physical || !physical.TryGetLayout(selected.Type, out var layout))
-					throw new InvalidOperationException($"Verified global '{qualifiedName}' has no physical storage receipt.");
+			if (!_codegen.PhysicalContracts.TryGetLayout(selected.Type, out var layout))
+				throw new InvalidOperationException($"Verified global '{qualifiedName}' has no physical storage receipt.");
 
-				AbiStorageVerifier.Verify(_codegen, qualifiedName, llvmType, layout.Size, layout.Alignment);
-			}
+			AbiStorageVerifier.Verify(_codegen, qualifiedName, llvmType, layout.Size, layout.Alignment);
 
 			var global = _codegen.Module.AddGlobal(llvmType, selected.NativeName);
-
 			global.IsGlobalConstant = selected.IsConstant;
 			global.Linkage = selected.ExternalLinkage ? LLVMLinkage.LLVMExternalLinkage : LLVMLinkage.LLVMInternalLinkage;
-			if (selected.IsForeign)
-				_codegen.ForeignGlobalNames.Add(qualifiedName);
 
 			if (selected.DefinesStorage)
 			{
 				if (selected.Initializer is not { } plan)
 					throw new InvalidOperationException($"Global '{qualifiedName}' reached emission without a static initializer plan.");
 
-				if (plan is StaticFunctionInitializer && staticDelegate is not null)
+				if (plan is StaticFunctionInitializer)
 				{
 					global.Initializer = staticDelegate(selected);
 				}
 				else
 				{
-					if (_codegen.IsVerifiedEmission && plan is StaticFunctionInitializer)
-						throw new InvalidOperationException($"Verified global '{qualifiedName}' has no static relocation consumer.");
-
-					AbiSignaturePlan? forwardingAbi = null;
-					if (_codegen.PreparedCompilation is { } prepared && prepared.TryGetStaticForwarderAbi(selected, out var abi))
-						forwardingAbi = abi;
-
-					global.Initializer = EncodeInitializer(selected.Type, plan, llvmType, forwardingAbi);
+					global.Initializer = EncodeInitializer(selected.Type, plan, llvmType);
 				}
 			}
 
 			_codegen.GlobalVariables[qualifiedName] = global;
 			_codegen.GlobalVariableTypes[qualifiedName] = selected.Type;
-
-			if (!_codegen.GlobalShortNames.TryGetValue(selected.ShortName, out var candidates))
-				_codegen.GlobalShortNames[selected.ShortName] = candidates = [];
-			candidates.Add(qualifiedName);
 		}
 	}
 
@@ -110,7 +68,7 @@ internal sealed class GlobalEmitter
 	/// Encodes an immutable semantic formation plan into the chosen storage.
 	/// Missing or mismatched plans are compiler invariants, never zero values.
 	/// </summary>
-	private LLVMValueRef EncodeInitializer(TypeSymbol type, StaticInitializerPlan plan, LLVMTypeRef llvmType, AbiSignaturePlan? forwardingAbi = null)
+	private LLVMValueRef EncodeInitializer(TypeSymbol type, StaticInitializerPlan plan, LLVMTypeRef llvmType)
 	{
 		return plan switch
 		{
@@ -120,7 +78,7 @@ internal sealed class GlobalEmitter
 			StaticAggregateInitializer aggregate when type is StructTypeSymbol structure && structure.Identity.Equals(aggregate.Type)
 				=> EncodeAggregate(structure, aggregate),
 			StaticFunctionInitializer relocation when type is DelegateTypeSymbol delegateType && delegateType.Identity.Equals(relocation.DelegateType)
-				=> EncodeFunctionRelocation(delegateType, relocation, forwardingAbi),
+				=> EncodeFunctionRelocation(delegateType, relocation, null),
 			StaticArrayInitializer repeated when type is ArrayTypeSymbol array && array.Identity.Equals(repeated.Type)
 				=> EncodeArrayDefault(array, repeated),
 			StaticTaggedInitializer tagged when type is UnionTypeSymbol union && union.Identity.Equals(tagged.Type)

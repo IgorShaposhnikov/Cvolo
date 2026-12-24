@@ -1093,7 +1093,9 @@ public sealed class MirScalarEmissionTests
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
 		var original = generator.Module.PrintToString();
-		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Null(typeof(CodeGenerator).GetMethod("EmitScalarMirForParity",
+			System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance));
 		Assert.Equal(original, generator.Module.PrintToString());
 	}
 
@@ -1154,7 +1156,8 @@ public sealed class MirScalarEmissionTests
 		var original = generator.Module.PrintToString();
 
 		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
+		Assert.Null(typeof(CodeGenerator).GetMethod("EmitScalarMirForParity",
+			System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance));
 		Assert.Equal(original, generator.Module.PrintToString());
 	}
 
@@ -1580,7 +1583,7 @@ public sealed class MirScalarEmissionTests
 				requireVerifiedModule: true);
 			Assert.Equal(accepted, checkResult == 0);
 			Assert.Equal(accepted, compileResult == 0);
-			Assert.NotEqual(0, driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0",
+			Assert.Equal(0, driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0",
 				emitLowered: true, requireVerifiedModule: true));
 		}
 		finally
@@ -2103,7 +2106,8 @@ public sealed class MirScalarEmissionTests
 		Assert.Equal(native, Assert.Single(plan.NativeBindings));
 		Assert.Empty(plan.GetVerifiedBitcodePaths());
 		executable.Context.NativeLibraries.Clear();
-		Assert.Throws<InvalidOperationException>(() => plan.GetVerifiedBitcodePaths());
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Empty(plan.GetVerifiedBitcodePaths());
 	}
 
 	/// <summary>
@@ -2469,11 +2473,9 @@ public sealed class MirScalarEmissionTests
 	/// interface, linked to its real producer bitcode, never a local body.
 	/// </summary>
 	[Theory]
-	[InlineData("-O0", false)]
-	[InlineData("-O3", false)]
-	[InlineData("-O0", true)]
-	[InlineData("-O3", true)]
-	public void VerifiedModuleExecutesImportedDetachedValues(string optimization, bool verifyProducer)
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleExecutesImportedDetachedValues(string optimization)
 	{
 		var directory = Directory.CreateTempSubdirectory("cvolo-verified-package-");
 		try
@@ -2499,8 +2501,7 @@ public sealed class MirScalarEmissionTests
 				OutputPath = package,
 				SigningKeyPath = key,
 				Targets = [TargetTriple.HostTriple()],
-				StripSource = true,
-				RequireVerifiedModule = verifyProducer
+				StripSource = true
 			});
 
 			var consumer = Path.Combine(directory.FullName, "consumer");
@@ -2544,20 +2545,10 @@ public sealed class MirScalarEmissionTests
 			var link = VerifiedLinkPlan.Create(module, [artifact], []);
 			var sdkContracts = artifact.ApiMetadata.GetDeferredSdkContracts(input.TargetTriple, input.PointerBytes);
 			var authorization = Assert.IsType<PackageArtifactAuthorization>(artifact.Authorization);
-			if (verifyProducer)
-			{
-				Assert.Empty(Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(sdkContracts));
-				Assert.Empty(authorization.VerifiedDependencies!.Value);
-				Assert.False(authorization.RequiresHostedRuntime);
-				module.ValidateFreestanding();
-			}
-			else
-			{
-				Assert.Null(sdkContracts);
-				Assert.Null(authorization.VerifiedDependencies);
-				Assert.Null(authorization.RequiresHostedRuntime);
-				Assert.Throws<InvalidOperationException>(() => module.ValidateFreestanding());
-			}
+			Assert.Empty(Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(sdkContracts));
+			Assert.Empty(authorization.VerifiedDependencies!.Value);
+			Assert.False(authorization.RequiresHostedRuntime);
+			module.ValidateFreestanding();
 
 			Assert.Equal(input, Assert.Single(module.PackageDependencies));
 			Assert.Equal(artifact.BitcodePath, Assert.Single(link.GetVerifiedBitcodePaths()));
@@ -2583,6 +2574,7 @@ public sealed class MirScalarEmissionTests
 			var emitted = generator.Module.PrintToString();
 			var structure = Assert.Single(executable.Context.StructTypes.Values, type => type.Name == "ScalarApi.Pair");
 			structure.StorageFields[0].Visibility = Visibility.Private;
+			Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
 			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
 			Assert.Equal(emitted, generator.Module.PrintToString());
 		}
@@ -2662,8 +2654,9 @@ public sealed class MirScalarEmissionTests
 		executable.Context.ResolvedCalls.Clear();
 
 		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_prologue", ir);
 	}
 
 	/// <summary>
@@ -2684,8 +2677,9 @@ public sealed class MirScalarEmissionTests
 		executable.Context.CompileTimeOnlyBuiltinTypes.Add(type.Name);
 
 		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_prologue", ir);
 	}
 
 	/// <summary>
@@ -2845,14 +2839,14 @@ public sealed class MirScalarEmissionTests
 		}
 
 		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_prologue", ir);
 	}
 
 	/// <summary>
 	/// A registered source or template cannot be added to an existing
-	/// executable snapshot. Its debug source map remains independent
-	/// of later registrations.
+	/// executable snapshot; the issued module keeps its frozen source scope.
 	/// </summary>
 	[Theory]
 	[InlineData(false)]
@@ -2875,8 +2869,9 @@ public sealed class MirScalarEmissionTests
 		}
 
 		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
-		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_prologue", ir);
 	}
 
 	/// <summary>
@@ -2966,11 +2961,71 @@ public sealed class MirScalarEmissionTests
 	/// Each route has its own binding snapshot and module. Bind with
 	/// the exact LLVM target instead of using a synthetic host profile.
 	/// </summary>
+	/// <summary>
+	/// The emitter boundary accepts only verified facts and exposes no
+	/// prepared-source or source-map entry for reflection or clients.
+	/// </summary>
+	[Fact]
+	public void ProductionEmitterApiAcceptsOnlyVerifiedModuleFacts()
+	{
+		var emit = Assert.Single(typeof(CodeGenerator).GetMethods(System.Reflection.BindingFlags.Instance |
+			System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+			.Where(method => method.Name == "Emit"));
+		Assert.Equal(typeof(VerifiedModule), emit.GetParameters()[0].ParameterType);
+		Assert.Equal([typeof(VerifiedModule), typeof(CompilationContext), typeof(CancellationToken)],
+			emit.GetParameters().Select(parameter => parameter.ParameterType).ToArray());
+		var verifiedFields = typeof(VerifiedModule).GetFields(ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic);
+		Assert.DoesNotContain(verifiedFields, field => typeof(PreparedExecutableCompilation).IsAssignableFrom(field.FieldType)
+			|| typeof(BindingContext).IsAssignableFrom(field.FieldType));
+		var emitterRoot = Path.Combine(FindRepositoryRoot(), "src", "Cvolo.Emitter.LLVM");
+		foreach (var file in Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories)
+			.Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+				&& !file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
+		{
+			var source = File.ReadAllText(file);
+			Assert.DoesNotContain("EmitScalarMirForParity", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("EmitCore", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("RequireLegacySourceResolution", source, StringComparison.Ordinal);
+		}
+	}
+
+	/// <summary>
+	/// Outputs from both legacy-named callers now share the single verified
+	/// MIR pipeline; no production fallback exists behind the helper.
+	/// </summary>
+	[Fact]
+	public void ScalarEmissionHelperHasNoLegacyFallback()
+	{
+		var mir = Emit("MirEmission/ScalarControlFlow.cvl", true);
+		var second = Emit("MirEmission/ScalarControlFlow.cvl", false);
+		Assert.Contains("mir_prologue", mir, StringComparison.Ordinal);
+		Assert.Contains("mir_prologue", second, StringComparison.Ordinal);
+		Assert.Null(typeof(CodeGenerator).GetMethod("EmitScalarMirForParity", ReflectionBindingFlags.Instance |
+			ReflectionBindingFlags.NonPublic | ReflectionBindingFlags.Public));
+	}
+
+	private static string FindRepositoryRoot()
+	{
+		var current = new DirectoryInfo(AppContext.BaseDirectory);
+		while (current is not null)
+		{
+			if (Directory.Exists(Path.Combine(current.FullName, "docs"))
+				&& Directory.Exists(Path.Combine(current.FullName, "src", "Cvolo.Emitter.LLVM")))
+			{
+				return current.FullName;
+			}
+			current = current.Parent;
+		}
+		throw new InvalidOperationException("Could not locate repository root.");
+	}
+
 	private static string Emit(string fixture, bool mir, bool includeTaggedBase = false)
 	{
+		_ = mir;
 		using var generator = new CodeGenerator("scalar-parity", new TargetLayout());
 		var (executable, file) = Prepare(fixture, generator, includeTaggedBase);
-		var ir = mir ? generator.EmitScalarMirForParity(executable, file) : generator.Emit(executable, file);
+		var module = executable.GetVerifiedModule();
+		var ir = generator.Emit(module, file);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 		return ir;
 	}

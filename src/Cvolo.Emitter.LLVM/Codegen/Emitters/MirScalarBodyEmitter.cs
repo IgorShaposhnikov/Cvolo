@@ -1675,7 +1675,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		{
 			var outputs = assembly.Operands.Where(operand => operand.Output is not null).Select(operand => (operand.Name, operand.Constraint)).ToArray();
 			var inputs = assembly.Operands.Where(operand => operand.Input is not null).ToArray();
-			return ExpressionEmitter.EmitSelectedAssembly(Builder, assembly.Template, assembly.Options, outputs,
+			return PhysicalAssemblyEmitter.EmitSelectedAssembly(Builder, assembly.Template, assembly.Options, outputs,
 				inputs.Select(operand => (operand.Name, operand.Constraint)).ToArray(), assembly.Clobbers, Lower(assembly.Type),
 				inputs.Select(operand => Value(operand.Input!.Value)).ToArray());
 		}

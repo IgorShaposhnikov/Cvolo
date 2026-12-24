@@ -5,9 +5,9 @@ using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.FFI;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
@@ -262,6 +262,15 @@ public sealed class PreparedGlobalStorage
 			&& _libraryPaths == (symbol.WinPath, symbol.LinuxPath, symbol.MacPath)
 			&& IsConstant == (!symbol.IsForeign && !symbol.IsMutable)
 			&& NativeName == (symbol.IsForeign ? symbol.ImportName ?? symbol.Name : symbol.QualifiedGlobalName);
+	}
+
+	/// <summary>
+	/// Revalidates this frozen storage selection against the symbols it was
+	/// originally captured from, without retaining live binder collections.
+	/// </summary>
+	internal bool MatchesCapturedCurrent()
+	{
+		return MatchesCurrent(_declaration, _symbol);
 	}
 }
 

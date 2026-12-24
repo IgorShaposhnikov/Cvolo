@@ -423,6 +423,19 @@ internal sealed class PreparedPhysicalContracts
 		|| SafeDelegateAbi.Values.Any(plan => plan is null) || ConstructorAbi.Values.Any(plan => plan is null) || GeneratedAbi.Values.Any(plan => plan is null) || NativeAbi.Values.Any(plan => plan is null);
 
 	/// <summary>
+	/// Rejects logical type mutations after verification without retaining
+	/// the binding context, enumerating only the captured semantic roots.
+	/// </summary>
+	internal void ValidateFrozenRevisions()
+	{
+		foreach (var (type, revision) in _semanticRevisions)
+		{
+			if (!revision.Matches(type))
+				throw new InvalidOperationException("Verified module has a changed physical type revision.");
+		}
+	}
+
+	/// <summary>
 	/// The legacy emitter still reads mutable symbols. Reject changed
 	/// storage query inputs or generated transport before it can do so.
 	/// A previously unavailable contract is not upgraded by this check.

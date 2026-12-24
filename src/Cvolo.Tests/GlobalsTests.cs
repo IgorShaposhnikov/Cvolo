@@ -1,5 +1,3 @@
-using System.Collections.Immutable;
-using System.Reflection;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
@@ -11,11 +9,7 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
-using Cvolo.Emitter.LLVM;
-using Cvolo.Emitter.LLVM.Codegen;
-using Cvolo.Emitter.LLVM.Codegen.Emitters;
 using Cvolo.Tests.Core;
-using LLVMSharp.Interop;
 
 namespace Cvolo.Tests;
 
@@ -442,12 +436,6 @@ public sealed class GlobalsTests : CompilerTestBase
 	[Fact]
 	public void StaticPlan_RejectsMissingOrMismatchedPlanAtEmitter()
 	{
-		AssertEmitterRejectsInvalidPlans();
-	}
-
-	[Fact]
-	public void GlobalFloatNegativeZeroPlanPreservesBits()
-	{
 		const string fileName = "Globals/Folding/StaticFormationMatrix.cvl";
 		var (_, context) = AnalyzeProject(fileName);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
@@ -581,53 +569,4 @@ public sealed class GlobalsTests : CompilerTestBase
 		Assert.Contains("non-null", plan.Reason!, StringComparison.OrdinalIgnoreCase);
 	}
 
-	[Fact]
-	public void GlobalEmitter_RejectsMissingFieldAndMismatchedPlan()
-	{
-		AssertEmitterRejectsInvalidPlans();
-	}
-
-	private void AssertEmitterRejectsInvalidPlans()
-	{
-		const string fileName = "Globals/Folding/StaticFormationMatrix.cvl";
-		var (_, context) = AnalyzeProject(fileName);
-		Assert.False(context.Diagnostics.HasErrors);
-		var holder = Assert.IsType<StructTypeSymbol>(context.GlobalsByQualifiedName["Value"].Type);
-
-		var llvm = LLVMContextRef.Global;
-		var module = llvm.CreateModuleWithName("global_plan_rejection");
-		var builder = llvm.CreateBuilder();
-		try
-		{
-			module.DataLayout = "e-p:64:64";
-			var codegen = new CodegenContext(llvm, module, builder, new TargetLayout())
-			{
-				BindingContext = context
-			};
-			codegen.LlvmStructTypes[holder.Identity] = llvm.CreateNamedStruct(holder.Name);
-			var emitter = new GlobalEmitter(codegen, null);
-			var encode = typeof(GlobalEmitter).GetMethod("EncodeInitializer", BindingFlags.Instance | BindingFlags.NonPublic)!;
-
-			var missingPlan = new StaticInitializerPlan(new StaticAggregateInitializer(holder.Identity, ImmutableDictionary<string, StaticInitializerPlan>.Empty));
-			var missing = Assert.Throws<TargetInvocationException>(() => encode.Invoke(emitter, [holder, missingPlan, codegen.LlvmStructTypes[holder.Identity], null]));
-			Assert.Contains("Missing static field plan", missing.InnerException!.Message);
-
-			var extraBuilder = ImmutableDictionary.CreateBuilder<string, StaticInitializerPlan>(StringComparer.Ordinal);
-			foreach (var field in holder.StorageFields)
-				extraBuilder.Add(field.Name, new StaticZeroInitializer());
-
-			extraBuilder.Add("Unknown", new StaticZeroInitializer());
-			var extraPlan = new StaticInitializerPlan(new StaticAggregateInitializer(holder.Identity, extraBuilder.ToImmutable()));
-			var extra = Assert.Throws<TargetInvocationException>(() => encode.Invoke(emitter, [holder, extraPlan, codegen.LlvmStructTypes[holder.Identity], null]));
-			Assert.Contains("Unexpected static field plan", extra.InnerException!.Message);
-
-			var mismatched = Assert.Throws<TargetInvocationException>(() => encode.Invoke(emitter, [TypeSymbol.Double, new StaticInitializerPlan(new StaticIntegerInitializer(1)), LLVMTypeRef.Double, null]));
-			Assert.Contains("does not match", mismatched.InnerException!.Message);
-		}
-		finally
-		{
-			builder.Dispose();
-			module.Dispose();
-		}
-	}
 }

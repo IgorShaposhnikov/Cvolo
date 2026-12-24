@@ -15,32 +15,41 @@ namespace Cvolo.Analysis;
 /// During migration only modules whose complete represented demand and
 /// physical operation inventory are admitted can obtain this product.
 /// Imported artifacts and external dispatch boundaries are not treated
-/// as verified local bodies. The mutable legacy preparation remains
-/// guarded on consumption until its physical adapters are retired.
+/// as verified local bodies. The issued capability owns frozen proof,
+/// boundary, physical contract and revision facts; no live preparation
+/// or binding context crosses its consumption boundary.
 /// </summary>
 public sealed class VerifiedModule
 {
-	private readonly PreparedExecutableCompilation _preparation;
 	private readonly MirScalarModulePlan _plan;
 	private readonly VerifiedPackageInputs _packageInputs;
 	private readonly VerifiedPublicationContracts _publication;
 	private readonly ImmutableDictionary<string, string> _sdkProviders;
+	private readonly ImmutableArray<PreparedGlobalStorage> _globals;
+	private readonly ImmutableArray<FrozenCallableRevision> _callables;
+	private readonly ImmutableHashSet<string>? _definedGlobalNames;
 
-	private VerifiedModule(PreparedExecutableCompilation preparation, MirScalarModulePlan plan, VerifiedModuleBoundaries boundaries,
-		ImmutableDictionary<string, string> sdkProviders, bool checkedFfiBounds, ImmutableDictionary<MirBody, ImmutableArray<int>> checkedEntries,
-		VerifiedPackageInputs packageInputs, VerifiedPublicationContracts publication)
+	private VerifiedModule(MirScalarModulePlan plan, PreparedPhysicalContracts physicalContracts,
+		PreparedEmissionDemand demand, VerifiedModuleBoundaries boundaries,
+		ImmutableDictionary<string, string> sdkProviders, bool checkedFfiBounds,
+		ImmutableDictionary<MirBody, ImmutableArray<int>> checkedEntries,
+		VerifiedPackageInputs packageInputs, VerifiedPublicationContracts publication,
+		ImmutableArray<NativeLibraryInfo> nativeLibraries, ImmutableArray<PreparedGlobalStorage> globals,
+		ImmutableArray<FrozenCallableRevision> callables, ImmutableHashSet<string>? definedGlobalNames)
 	{
-		_preparation = preparation;
 		_plan = plan;
 		Boundaries = boundaries;
-		PhysicalContracts = preparation.PhysicalContracts;
-		Demand = preparation.VerifiedDemand;
+		PhysicalContracts = physicalContracts;
+		Demand = demand;
 		_sdkProviders = sdkProviders;
 		CheckedFfiBounds = checkedFfiBounds;
 		CheckedFfiEntries = checkedEntries;
 		_packageInputs = packageInputs;
 		_publication = publication;
-		NativeLibraries = preparation.NativeLibraries;
+		NativeLibraries = nativeLibraries;
+		_globals = globals;
+		_callables = callables;
+		_definedGlobalNames = definedGlobalNames;
 	}
 
 	internal VerifiedModuleBoundaries Boundaries { get; }
@@ -188,11 +197,21 @@ public sealed class VerifiedModule
 		var checkedEntries = CaptureCheckedFfiEntries(boundaries, checkedFfiBounds, cancellationToken);
 		var publication = preparation.CaptureVerifiedPublication(boundaries);
 
+		var globals = preparation.Globals;
+		var callables = preparation.Context.DeclaredFunctionSymbols.Values
+			.Distinct<FunctionSymbol>(ReferenceEqualityComparer.Instance)
+			.Select(symbol => new FrozenCallableRevision(symbol, symbol.ReturnType,
+				symbol.Parameters.Select(parameter => (parameter, parameter.Type)).ToImmutableArray()))
+			.ToImmutableArray();
+		var definedGlobalNames = preparation.DefinedGlobalNames;
+
 		// Guard the transitional live inputs again before publication.
 		preparation.ValidateForEmission();
 		cancellationToken.ThrowIfCancellationRequested();
 		BodyGraphBoundary.PublishVerifiedBodies(preparation, plan, proofs.Values);
-		return new VerifiedModule(preparation, plan, boundaries, sdkProviders, checkedFfiBounds, checkedEntries, packageInputs, publication);
+		return new VerifiedModule(plan, preparation.PhysicalContracts, preparation.VerifiedDemand, boundaries,
+			sdkProviders, checkedFfiBounds, checkedEntries, packageInputs, publication, preparation.NativeLibraries,
+			globals, callables, definedGlobalNames);
 	}
 
 	/// <summary>
@@ -301,21 +320,35 @@ public sealed class VerifiedModule
 	}
 
 	/// <summary>
-	/// Final-link configuration consumes the same verified preparation,
-	/// without creating a second semantic snapshot or requiring LLVM.
+	/// Final-link validation consumes only frozen module facts. A changed
+	/// callable transport or foreign storage revision is rejected without
+	/// consulting the binder, while unrelated context mutation remains
+	/// unable to invalidate the issued capability.
 	/// </summary>
 	internal void ValidateForLink()
 	{
-		_preparation.ValidateForEmission();
-		if (_preparation.HasUnauthorizedExternalUnits)
-			throw new InvalidOperationException("Verified module has a changed imported interface.");
+		if (!Target.IsLayoutSupported || PhysicalContracts.HasUnavailableContracts
+			|| PhysicalContracts.HasUnavailableDeclarationContracts || PhysicalContracts.HasUnavailableRuntimeContracts)
+			throw new InvalidOperationException("Verified module has unavailable physical contracts.");
 
+		PhysicalContracts.ValidateFrozenRevisions();
+		foreach (var global in _globals)
+		{
+			if (!global.MatchesCapturedCurrent())
+				throw new InvalidOperationException("Verified module has a changed global storage revision.");
+		}
+
+		foreach (var callable in _callables)
+		{
+			if (!callable.MatchesCurrent())
+				throw new InvalidOperationException("Verified module has a changed callable revision.");
+		}
 	}
 
 	/// <summary>
-	/// Rejects stale inputs, different definition demand or a different
-	/// physical target before the native consumer changes its module.
-	/// Exact native target data is required at this transitional entry.
+	/// Rejects different target facts, definition demand or cancellation
+	/// before the native consumer changes its module. Exact native target
+	/// data is required at this boundary.
 	/// </summary>
 	internal void ValidateForEmission(string triple, int pointerBytes, string dataLayout,
 		IReadOnlySet<string>? definedGlobalNames, CancellationToken cancellationToken = default)
@@ -326,9 +359,11 @@ public sealed class VerifiedModule
 			|| !string.Equals(Target.DataLayout, dataLayout, StringComparison.Ordinal))
 			throw new InvalidOperationException("Verified module target differs from the native consumer target.");
 
-		_preparation.ValidateDefinitionFilter(definedGlobalNames);
-		ValidateForLink();
+		if (_definedGlobalNames is null ? definedGlobalNames is not null
+			: definedGlobalNames is null || !_definedGlobalNames.SetEquals(definedGlobalNames))
+			throw new InvalidOperationException("Verified global definition demand differs from emission demand.");
 
+		ValidateForLink();
 		cancellationToken.ThrowIfCancellationRequested();
 	}
 
@@ -337,4 +372,31 @@ public sealed class VerifiedModule
 	/// verification. Consumers must first validate the capability.
 	/// </summary>
 	internal MirScalarModulePlan Plan => _plan;
+
+	/// <summary>
+	/// Captured callable header and parameter types used to detect a later
+	/// semantic revision without retaining the mutable preparation.
+	/// </summary>
+	private sealed record FrozenCallableRevision(FunctionSymbol Symbol, TypeSymbol ReturnType,
+		ImmutableArray<(ParameterSymbol Parameter, TypeSymbol Type)> Parameters)
+	{
+		internal bool MatchesCurrent()
+		{
+			if (!ReferenceEquals(Symbol.ReturnType, ReturnType))
+				return false;
+
+			var current = Symbol.Parameters;
+			if (current.Count != Parameters.Length)
+				return false;
+
+			for (var index = 0; index < current.Count; index++)
+			{
+				var (parameter, type) = Parameters[index];
+				if (!ReferenceEquals(current[index], parameter) || !ReferenceEquals(current[index].Type, type))
+					return false;
+			}
+
+			return true;
+		}
+	}
 }

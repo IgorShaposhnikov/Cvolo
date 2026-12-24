@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.HIR;
@@ -8,7 +9,6 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
 using Cvolo.Syntax.Antlr;
-using System.Text.RegularExpressions;
 using Cvolo.Tests.Core;
 using LLVMSharp.Interop;
 using ReflectionBindingFlags = System.Reflection.BindingFlags;
@@ -20,7 +20,7 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 	/// <summary>
 	/// A legacy source emitter cannot silently recompute a missing lowering
 	/// decision from binding context; the verified route remains independent
-	/// of the missing source map.
+	/// of the missing source map and exposes no prepared-source entry.
 	/// </summary>
 	[Fact]
 	public void EmitterCannotResolveMissingLoweringFromBindingContext()
@@ -30,8 +30,8 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		var module = executable.GetVerifiedModule();
 		context.ResolvedBinaryExpressions.Clear();
 
-		var error = Assert.Throws<InvalidOperationException>(() => generator.Emit(executable, file));
-		Assert.Contains("canonical binding", error.Message, StringComparison.Ordinal);
+		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public,
+			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
 
 		using var verifiedGenerator = new CodeGenerator("retirement-missing-binding-verified", new TargetLayout());
 		var ir = verifiedGenerator.Emit(module, file);
@@ -111,9 +111,8 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Disabling the legacy compatibility route rejects legacy source emission
-	/// unless the caller explicitly opts back into it; verified emission is
-	/// unaffected.
+	/// Disabling source-resolution compatibility no longer changes executable
+	/// emission because no production source emitter entry remains.
 	/// </summary>
 	[Fact]
 	public void LegacyRouteRequiresExplicitOptOut()
@@ -123,17 +122,16 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		var module = executable.GetVerifiedModule();
 		context.DisableLegacySourceResolution();
 
-		var error = Assert.Throws<InvalidOperationException>(() => generator.Emit(executable, file));
-		Assert.Contains("explicit legacy source-resolution compatibility route", error.Message, StringComparison.Ordinal);
-
+		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public,
+			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
 		using var verifiedGenerator = new CodeGenerator("retirement-legacy-opt-out-verified", new TargetLayout());
 		var ir = verifiedGenerator.Emit(module, file);
 		Assert.Contains("mir_prologue", ir);
+		verifiedGenerator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 
 		context.EnableLegacySourceResolution();
-		using var legacyGenerator = new CodeGenerator("retirement-legacy-opt-in", new TargetLayout());
-		var legacy = legacyGenerator.Emit(executable, file);
-		Assert.False(string.IsNullOrWhiteSpace(legacy));
+		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public,
+			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
 	}
 
 	/// <summary>
@@ -182,8 +180,8 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
 		ClearResolvedMaps(context);
 
-		var error = Assert.Throws<InvalidOperationException>(() => generator.Emit(executable, file));
-		Assert.Contains("canonical binding", error.Message, StringComparison.Ordinal);
+		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public,
+			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
 		var module = executable.GetVerifiedModule();
 		using var verifiedGenerator = new CodeGenerator("retirement-no-ownership-fallback-verified", new TargetLayout());
 		var ir = verifiedGenerator.Emit(module, file);
@@ -270,10 +268,7 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 			}
 		}
 
-		Assert.NotEmpty(identifiers);
-		Assert.All(identifiers, identifier =>
-			Assert.True(ledgerSymbols.Contains(identifier),
-				$"Uninventoried emitter escape identifier: {identifier}"));
+		Assert.Empty(identifiers);
 	}
 
 	private static string FindRepositoryRoot()

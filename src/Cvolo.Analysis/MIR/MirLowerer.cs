@@ -67,4 +67,23 @@ internal static class MirLowerer
 	{
 		return BodyLowerer.InferPrivateBackingReleases(optIn, source, effects, out failure, out dispositions);
 	}
+
+	internal static (HirBody Source, MirBody Graph)? InferVerifiedBackingTransfers(HirBody source,
+		MirCallEffects? effects = null)
+	{
+		return BodyLowerer.InferVerifiedBackingTransfers(source, out _, effects);
+	}
+
+	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferVerifiedPrivateBackingReleases(
+		HirBody source, MirCallEffects? effects)
+	{
+		return BodyLowerer.InferVerifiedPrivateBackingReleases(source, effects, out _, out _);
+	}
+
+	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferVerifiedPrivateBackingReleases(
+		HirBody source, MirCallEffects? effects, out string? failure,
+		out ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
+	{
+		return BodyLowerer.InferVerifiedPrivateBackingReleases(source, effects, out failure, out dispositions);
+	}
 }

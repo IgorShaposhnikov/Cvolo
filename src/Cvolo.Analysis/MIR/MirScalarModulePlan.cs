@@ -150,18 +150,24 @@ internal sealed class MirScalarModulePlan
 				throw new InvalidOperationException("MIR body kind does not match the prepared schedule.");
 
 			var captured = new HashSet<TypeIdentity>();
-			if (graph.DestructorOwner is { } destructorOwner && !IsSupportedOwner(graph, destructorOwner)
-				|| !SupportsForeignBooleanUses(graph)
-				|| graph.CaptureSlots.Any(slot => !HirCopyableCallValue.SupportsCaptureStorage(slot.Type, graph.StorageShapes)
-					|| !CaptureType(graph, slot.Type, captured))
-				|| graph.GlobalStorage.Values.Any(global => global.IsForeign && !compilation.VerifiedDemand.Globals.Any(declaration => declaration.SupportsForeignTransport && declaration.Storage == global)
-					|| !SupportsStaticType(graph, global.Type) && !(global.IsForeign && nativeObjectTypes.Contains(global.Type))
-					|| !CaptureType(graph, global.Type, captured))
-				|| graph.Locals.Any(local => !CaptureType(graph, local.Type, captured))
-				|| !CaptureType(graph, graph.Signature.ReturnType, captured)
-				|| graph.Signature.Parameters.Any(parameter => parameter.PassingMode is not (HirPassingMode.Value or HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference or HirPassingMode.RawPointer)
-					|| !CaptureType(graph, parameter.Type, captured)))
-				throw new InvalidOperationException($"Unsupported scalar MIR body: {name}.");
+			if (graph.DestructorOwner is { } destructorOwner && !IsSupportedOwner(graph, destructorOwner))
+				throw new InvalidOperationException($"Unsupported scalar MIR body: {name} (destructor owner).");
+			if (!SupportsForeignBooleanUses(graph))
+				throw new InvalidOperationException($"Unsupported scalar MIR body: {name} (foreign bool).");
+			if (graph.CaptureSlots.Any(slot => !HirCopyableCallValue.SupportsCaptureStorage(slot.Type, graph.StorageShapes)
+				|| !CaptureType(graph, slot.Type, captured)))
+				throw new InvalidOperationException($"Unsupported scalar MIR body: {name} (capture shape).");
+			if (graph.GlobalStorage.Values.Any(global => global.IsForeign && !compilation.VerifiedDemand.Globals.Any(declaration => declaration.SupportsForeignTransport && declaration.Storage == global)
+				|| !SupportsStaticType(graph, global.Type) && !(global.IsForeign && nativeObjectTypes.Contains(global.Type))
+				|| !CaptureType(graph, global.Type, captured)))
+				throw new InvalidOperationException($"Unsupported scalar MIR body: {name} (global).");
+			if (graph.Locals.Any(local => !CaptureType(graph, local.Type, captured)))
+				throw new InvalidOperationException($"Unsupported scalar MIR body: {name} (local).");
+			if (!CaptureType(graph, graph.Signature.ReturnType, captured))
+				throw new InvalidOperationException($"Unsupported scalar MIR body: {name} (return).");
+			if (graph.Signature.Parameters.Any(parameter => parameter.PassingMode is not (HirPassingMode.Value or HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference or HirPassingMode.RawPointer)
+				|| !CaptureType(graph, parameter.Type, captured)))
+				throw new InvalidOperationException($"Unsupported scalar MIR body: {name} (parameter).");
 
 			if (graph.AllocationPlans.Any(plan => plan is null || !MirAllocationPlanValidator.IsValid(graph, plan))
 			|| graph.PanicPlans.Any(plan => plan is null || !MirPanicPlanValidator.IsValid(graph, plan))

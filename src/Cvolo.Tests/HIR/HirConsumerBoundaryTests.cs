@@ -22,43 +22,60 @@ public sealed class HirConsumerBoundaryTests
 	{
 		var root = FindRepositoryRoot();
 		var emitterRoot = Path.Combine(root, "src", "Cvolo.Emitter.LLVM");
-		var files = Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories).ToArray();
+		var files = Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories)
+			.Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+				&& !file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+			.ToArray();
 		Assert.NotEmpty(files);
+		var resolvedToken = new Regex(@"\bResolved[A-Za-z0-9_]*\b", RegexOptions.CultureInvariant);
 
 		foreach (var file in files)
 		{
 			var source = File.ReadAllText(file);
-			Assert.DoesNotContain("ResolvedCalls", source, StringComparison.Ordinal);
-			Assert.DoesNotContain("ResolvedDelegateCalls", source, StringComparison.Ordinal);
-			Assert.DoesNotContain("ResolvedBinaryExpressions", source, StringComparison.Ordinal);
-			Assert.DoesNotContain("ResolvedAssignments", source, StringComparison.Ordinal);
+			var match = resolvedToken.Match(source);
+			Assert.False(match.Success,
+				$"Emitter still reads source-resolved authority '{match.Value}' in {Path.GetRelativePath(root, file)}.");
 			Assert.DoesNotContain("GetCallSelection", source, StringComparison.Ordinal);
 			Assert.DoesNotContain("DeclarationIndex.ResultTypes", source, StringComparison.Ordinal);
-			Assert.False(
-				LegacyMapMutation.IsMatch(source),
-				$"Legacy resolved map mutation remains in {Path.GetRelativePath(root, file)}.");
+			Assert.DoesNotContain("TryGetEmitterCallTarget", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("TryGetEmitterDelegateCallTarget", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("GetEffectiveCallArguments", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("RequireFormatterReceiver", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("RegisterSynthesizedCall", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("TryGetCallTarget", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("BindingContext", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("PreparedExecutableCompilation", source, StringComparison.Ordinal);
 		}
 
-		var optionalChainSource = File.ReadAllText(Path.Combine(
-			emitterRoot, "Codegen", "Emitters", "ExpressionEmitter.cs"));
-		Assert.Contains("RegisterSynthesizedCall", optionalChainSource, StringComparison.Ordinal);
-		Assert.Contains("RegisterSynthesizedDelegateCall", optionalChainSource, StringComparison.Ordinal);
-		Assert.Contains("UnregisterSynthesizedCall", optionalChainSource, StringComparison.Ordinal);
+		var callSource = File.ReadAllText(Path.Combine(emitterRoot, "Codegen", "Emitters", "CallEmitter.cs"));
+		Assert.Contains("EmitSelectedIntrinsic", callSource, StringComparison.Ordinal);
+		var mirBodySource = File.ReadAllText(Path.Combine(emitterRoot, "Codegen", "Emitters", "MirScalarBodyEmitter.cs"));
+		Assert.Contains("PhysicalContracts", mirBodySource, StringComparison.Ordinal);
 	}
 
 	[Fact]
 	public void EmitterTypeResolverHasNoSyntaxOrIntegerFallbacks()
 	{
 		var root = FindRepositoryRoot();
-		var source = File.ReadAllText(Path.Combine(
-			root, "src", "Cvolo.Emitter.LLVM", "Codegen", "Values", "ExpressionTypeResolver.cs"));
+		var emitterRoot = Path.Combine(root, "src", "Cvolo.Emitter.LLVM");
+		var files = Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories)
+			.Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+				&& !file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+			.ToArray();
+		Assert.NotEmpty(files);
+		foreach (var file in files)
+		{
+			var source = File.ReadAllText(file);
+			Assert.DoesNotContain("?? TypeSymbol.Int", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("_ => TypeSymbol.Int", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("FindOperatorOverload", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("ResolveFunctionName", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("ResolvedStructTypeName", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("FunctionReturnTypes.TryGetValue", source, StringComparison.Ordinal);
+		}
 
-		Assert.DoesNotContain("?? TypeSymbol.Int", source, StringComparison.Ordinal);
-		Assert.DoesNotContain("_ => TypeSymbol.Int", source, StringComparison.Ordinal);
-		Assert.DoesNotContain("FindOperatorOverload", source, StringComparison.Ordinal);
-		Assert.DoesNotContain("ResolveFunctionName", source, StringComparison.Ordinal);
-		Assert.DoesNotContain("FunctionReturnTypes.TryGetValue", source, StringComparison.Ordinal);
-		Assert.Contains("GetHirCall", source, StringComparison.Ordinal);
+		Assert.False(File.Exists(Path.Combine(emitterRoot, "Codegen", "Values", "ExpressionTypeResolver.cs")));
+		Assert.Contains("TryGetAbi", File.ReadAllText(Path.Combine(emitterRoot, "Codegen", "CodegenContext.cs")), StringComparison.Ordinal);
 	}
 
 	[Fact]
@@ -144,9 +161,7 @@ public sealed class HirConsumerBoundaryTests
 			}
 		}
 
-		Assert.NotEmpty(foundMapNames);
-		Assert.All(foundMapNames, name =>
-			Assert.True(ledgerNames.Contains(name), $"Emitter resolved map read lacks a retirement row: {name}"));
+		Assert.Empty(foundMapNames);
 	}
 
 	private static string FindRepositoryRoot()

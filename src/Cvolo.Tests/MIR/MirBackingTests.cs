@@ -3014,23 +3014,6 @@ public sealed class MirBackingTests : CompilerTestBase
 		}
 	}
 
-	[Fact]
-	public void CompatibilityHintNeverSuppressesExactPerOwnerReleases()
-	{
-		Assert.Null(typeof(Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext).GetProperty("OwnershipTransferFunction"));
-		Assert.Null(typeof(Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext).GetMethod("SelectCompatibilityCleanupOwners"));
-		var context = new Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext();
-		var returned = new VariableDeclarationSyntax(default, true, "Point", "returned", null);
-		var unrelated = new VariableDeclarationSyntax(default, true, "Point", "unrelated", null);
-		context.RegisterHeapOwner(returned);
-		context.RegisterHeapOwner(unrelated);
-
-		Assert.True(context.MatchesHeapOwner(returned));
-		Assert.True(context.MatchesHeapOwner(unrelated));
-		Assert.Contains("returned", context.HeapAllocatedVars);
-		Assert.Contains("unrelated", context.HeapAllocatedVars);
-	}
-
 	/// <summary>
 	/// Partial-array backing transport preserves the logical slot state schema
 	/// across call and return boundaries rather than deriving liveness from

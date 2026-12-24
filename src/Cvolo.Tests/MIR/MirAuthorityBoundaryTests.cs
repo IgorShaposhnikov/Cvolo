@@ -76,8 +76,8 @@ public sealed class MirAuthorityBoundaryTests
 		Assert.True(BodyGraphBoundary.TryGetPublishedResult(binder.Context, BodyGraphStage.Bind, key, out _));
 		Assert.False(BodyGraphBoundary.TryGetPublishedResult(binder.Context, BodyGraphStage.Verify, key, out _));
 
-		var legacyIr = generator.Emit(executable, file);
-		Assert.False(string.IsNullOrWhiteSpace(legacyIr));
+		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public,
+			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
 		Assert.False(BodyGraphBoundary.TryGetPublishedResult(binder.Context, BodyGraphStage.Verify, key, out _));
 
 		Assert.NotNull(executable.GetVerifiedModule());
@@ -107,6 +107,52 @@ public sealed class MirAuthorityBoundaryTests
 			Assert.False(string.IsNullOrWhiteSpace(entry.HirReplacement));
 			Assert.False(string.IsNullOrWhiteSpace(entry.Owner));
 		});
+	}
+
+	/// <summary>
+	/// The production emitter API exposes only the verified capability and
+	/// admits no source or prepared compilation overload.
+	/// </summary>
+	[Fact]
+	public void ProductionEmitterExposesOnlyVerifiedCapability()
+	{
+		var emitMethods = typeof(CodeGenerator).GetMethods(System.Reflection.BindingFlags.Instance |
+			System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+			.Where(method => method.Name == "Emit")
+			.ToArray();
+		var emit = Assert.Single(emitMethods);
+		Assert.Equal(typeof(VerifiedModule), emit.GetParameters()[0].ParameterType);
+		var interfaceEmit = Assert.Single(typeof(IEmitter).GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public));
+		Assert.Equal(typeof(VerifiedModule), interfaceEmit.GetParameters()[0].ParameterType);
+		Assert.Empty(typeof(VerifiedModule).GetConstructors(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance));
+
+		var emitterRoot = Path.Combine(FindRepositoryRoot(), "src", "Cvolo.Emitter.LLVM");
+		foreach (var file in Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories)
+			.Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+				&& !file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
+		{
+			var source = File.ReadAllText(file);
+			Assert.DoesNotContain("EmitCore", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("RequireLegacySourceResolution", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("MirLegacyInferenceOptIn", source, StringComparison.Ordinal);
+		}
+	}
+
+	private static string FindRepositoryRoot()
+	{
+		var current = new DirectoryInfo(AppContext.BaseDirectory);
+		while (current is not null)
+		{
+			if (Directory.Exists(Path.Combine(current.FullName, "docs"))
+				&& Directory.Exists(Path.Combine(current.FullName, "src", "Cvolo.Emitter.LLVM")))
+			{
+				return current.FullName;
+			}
+
+			current = current.Parent;
+		}
+
+		throw new InvalidOperationException("Could not locate repository root.");
 	}
 
 	private static (Binder Binder, PreparedExecutableCompilation Executable, CompilationContext File) Prepare(

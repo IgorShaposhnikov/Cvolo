@@ -99,24 +99,6 @@ public sealed class OwnershipRetirementTests
 	}
 
 	/// <summary>
-	/// The emitter function context exposes only the explicit verified cleanup
-	/// projection marker, not alternate owner selection switches.
-	/// </summary>
-	[Fact]
-	public void FunctionContextExposesNoOwnerCleanupSwitches()
-	{
-		var type = typeof(FunctionCodegenContext);
-		const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-		Assert.Null(type.GetProperty("OwnershipTransferFunction", flags));
-		Assert.Null(type.GetProperty("HasCompleteHeapCleanup", flags));
-		Assert.Null(type.GetProperty("HasCompleteOrdinaryHeapCleanup", flags));
-		Assert.Null(type.GetProperty("HasCompleteExactHeapCleanup", flags));
-		Assert.Null(type.GetProperty("HasCompletePartialHeapCleanup", flags));
-		Assert.Null(type.GetMethod("SelectCompatibilityCleanupOwners", flags));
-		Assert.NotNull(type.GetProperty("HasVerifiedCleanupProjection", flags));
-	}
-
-	/// <summary>
 	/// MIR lowering consumes the checked typed body without reading binding
 	/// context ownership maps or constructing the retired analyzer.
 	/// </summary>
