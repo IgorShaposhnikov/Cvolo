@@ -119,4 +119,29 @@ public sealed class BoundaryTests
 
 		Assert.Empty(leaked);
 	}
+
+	[Fact]
+	public void PublicToolingTypesAreToolingOwnedOnly()
+	{
+		var assembly = typeof(CvoloWorkspace).Assembly;
+		var foreignExports = assembly.GetExportedTypes()
+			.Where(type =>
+			{
+				var ns = type.Namespace ?? string.Empty;
+				return !(string.Equals(ns, "Cvolo.Compiler.Tooling", StringComparison.Ordinal)
+					|| ns.StartsWith("Cvolo.Compiler.Tooling.", StringComparison.Ordinal));
+			})
+			.Select(type => type.FullName ?? type.Name)
+			.ToArray();
+
+		Assert.Empty(foreignExports);
+		Assert.All(assembly.GetExportedTypes(), type =>
+		{
+			var ns = type.Namespace ?? string.Empty;
+			Assert.False(ns.StartsWith("Cvolo.Core", StringComparison.Ordinal), type.FullName);
+			Assert.False(ns.StartsWith("Cvolo.Syntax", StringComparison.Ordinal), type.FullName);
+			Assert.False(ns.StartsWith("Cvolo.Analysis", StringComparison.Ordinal), type.FullName);
+			Assert.False(ns.StartsWith("Cvolo.Packaging", StringComparison.Ordinal), type.FullName);
+		});
+	}
 }

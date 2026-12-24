@@ -57,12 +57,20 @@ public sealed class MirAcceptanceClosureGuardTests
 	private static readonly string[] ExcludedFeatureMarkers =
 	[
 		"PackageAliasSyntax",
+		"PackageAliasGrammar",
 		"SharedRefvar",
 		"SharedRefVar",
 		"ReferenceCounted",
 		"GarbageCollector",
 		"CompileTimeExecut",
-		"ConstGeneric"
+		"ConstGeneric",
+		"ConstPackGeneric",
+		"PackGeneric",
+		"ReflectionFeature",
+		"ReflectionSyntax",
+		"TheoremProver",
+		"NewEra",
+		"RuntimeLock"
 	];
 
 	private static readonly string[] RequiredScenarioNames =
@@ -190,12 +198,15 @@ public sealed class MirAcceptanceClosureGuardTests
 			Assert.DoesNotContain("new OwnershipAnalyzer", source, StringComparison.Ordinal);
 		}
 
-		var excludedRoots = new[]
-		{
-			Path.Combine(root, "src", "Cvolo.Analysis"),
-			Path.Combine(root, "src", "Cvolo.Emitter.LLVM"),
-			Path.Combine(root, "src", "Cvolo", "Drivers")
-		};
+		var sourceRoot = Path.Combine(root, "src");
+		var excludedRoots = Directory.EnumerateDirectories(sourceRoot, "Cvolo*", SearchOption.TopDirectoryOnly)
+			.Where(directory =>
+			{
+				var name = Path.GetFileName(directory);
+				return !name.Contains("Tests", StringComparison.OrdinalIgnoreCase)
+					&& !name.Contains("Benchmarks", StringComparison.OrdinalIgnoreCase);
+			})
+			.ToArray();
 		var excludedFiles = excludedRoots.Where(Directory.Exists)
 			.SelectMany(directory => Directory.EnumerateFiles(directory, "*.cs", SearchOption.AllDirectories))
 			.Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
@@ -238,6 +249,23 @@ public sealed class MirAcceptanceClosureGuardTests
 		Assert.Contains("Reference counting", document, StringComparison.OrdinalIgnoreCase);
 		Assert.Contains("Garbage collection", document, StringComparison.OrdinalIgnoreCase);
 		Assert.Contains("Shared refvar", document, StringComparison.OrdinalIgnoreCase);
+
+		var migrationPath = Path.Combine(FindRepositoryRoot(), "docs", "architecture", "INC11.7-LegacyAuthorityMigration.md");
+		Assert.True(File.Exists(migrationPath), $"Missing migration record: {migrationPath}");
+		var migration = File.ReadAllText(migrationPath);
+		foreach (var handoff in new[]
+		{
+			"FindEscapingReturnOwners",
+			"EscapingHeapOwners",
+			"CarriesHeapReference",
+			"OwnershipRuntimeTraceTests",
+			"AllocationTraceTests",
+			"verified MIR pipeline"
+		})
+		{
+			Assert.Contains(handoff, document, StringComparison.Ordinal);
+			Assert.Contains(handoff, migration, StringComparison.Ordinal);
+		}
 	}
 
 	/// <summary>

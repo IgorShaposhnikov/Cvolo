@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Cvolo.Analysis.MIR;
 
 namespace Cvolo.Tests.Queries;
 
@@ -62,6 +63,55 @@ public sealed partial class ConsumerLedgerTests
 		Assert.Empty(rawContextLocks);
 		Assert.Contains("ResolutionGate", Read(sourceRoot, "Cvolo.Analysis/BindingContext.cs"));
 		Assert.DoesNotContain("ConditionalWeakTable", Read(sourceRoot, "Cvolo.Analysis/Semantics/DeclarationIndex.cs"));
+	}
+
+	[Fact]
+	public void ProductionOrchestrationAndPackageAdaptersAreLedgered()
+	{
+		var required = new[]
+		{
+			"GetEffectiveCallArguments",
+			"GetEffectiveConstructorArguments",
+			"MirLegacyInferenceOptIn",
+			"RequireLegacySourceResolution",
+			"CompilerDriver.CompileOrchestration",
+			"PackCompilation.CompileOrchestration",
+			"CompilationSession.Create",
+			"BinderAdapter",
+			"ProjectSnapshot",
+			"UsesSourceFallback",
+			"LegacyPublicationMode",
+			"ResolvedPackageSelection",
+			"PackageTemplateSource",
+			"PackCompilation.LegacyMetadataPublication",
+			"ToolingInspectionConsumers",
+			"SourceSyntaxRewriters",
+			"LegacySourceAstEmission",
+			"ResolvedStructTypeName"
+		};
+		Assert.True(MirRetirementLedger.IsComplete());
+		foreach (var helper in required)
+		{
+			var row = Assert.Single(MirRetirementLedger.Entries, entry => entry.Helper == helper);
+			Assert.Equal(MirRetirementDisposition.AdapterTemporary, row.Disposition);
+			Assert.NotEqual(MirRetirementMilestone.None, row.Milestone);
+			Assert.True(row.ReplacementRequired);
+			Assert.NotEmpty(row.Consumers);
+			Assert.False(string.IsNullOrWhiteSpace(row.RemainingCallSites));
+		}
+
+		var sourceRoot = FindSourceRoot();
+		Assert.Contains("GetEffectiveCallArguments", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
+		Assert.Contains("GetEffectiveConstructorArguments", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
+		Assert.Contains("MirLegacyInferenceOptIn", Read(sourceRoot, "Cvolo.Analysis/BindingContext.BodyAnalysis.cs"));
+		Assert.Contains("RequireLegacySourceResolution", Read(sourceRoot, "Cvolo.Analysis/BindingContext.cs"));
+		Assert.Contains("CompilationSession.Create", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
+		Assert.Contains("CompilationSession.Create", Read(sourceRoot, "Cvolo.Packaging/PackCompilation.cs"));
+		Assert.Contains("new Binder(snapshot.SemanticQueries)", Read(sourceRoot, "Cvolo.Compiler.Tooling/Internal/BinderAdapter.cs"));
+		Assert.Contains("CompilationInputDomain.CreateSnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Workspace/ProjectSnapshot.cs"));
+		Assert.Contains("UsesSourceFallback", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
+		Assert.Contains("LegacyPublicationMode", Read(sourceRoot, "Cvolo.Packaging/PackPipeline.cs"));
+		Assert.Contains("PrintLowered", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
 	}
 
 	private static string FindSourceRoot()

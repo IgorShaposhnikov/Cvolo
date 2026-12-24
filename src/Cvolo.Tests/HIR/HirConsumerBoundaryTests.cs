@@ -1,5 +1,8 @@
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.MIR;
 
 namespace Cvolo.Tests.HIR;
 
@@ -99,6 +102,51 @@ public sealed class HirConsumerBoundaryTests
 			.Select(assembly => assembly.Name ?? string.Empty)
 			.ToArray();
 		Assert.DoesNotContain(referenced, name => name.Contains("Emitter", StringComparison.OrdinalIgnoreCase));
+	}
+
+	[Fact]
+	public void EmitterResolvedMapReadsAreInventoriedForRetirement()
+	{
+		var root = FindRepositoryRoot();
+		var emitterRoot = Path.Combine(root, "src", "Cvolo.Emitter.LLVM");
+		const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+		var bindingMapNames = typeof(BindingContext).GetProperties(flags)
+			.Where(property => property.Name.StartsWith("Resolved", StringComparison.Ordinal)
+				&& property.GetIndexParameters().Length == 0)
+			.Select(property => property.Name)
+			.Concat(typeof(BindingContext).GetFields(flags)
+				.Where(field => field.Name.StartsWith("Resolved", StringComparison.Ordinal))
+				.Select(field => field.Name))
+			.ToHashSet(StringComparer.Ordinal);
+		var ledgerNames = MirRetirementLedger.Entries
+			.Select(entry => entry.Helper)
+			.ToHashSet(StringComparer.Ordinal);
+		var manifestNames = HirResolvedMapLedger.Entries
+			.Select(entry => entry.Name)
+			.ToHashSet(StringComparer.Ordinal);
+		var resolvedToken = new Regex(@"\bResolved[A-Za-z0-9_]*\b", RegexOptions.CultureInvariant);
+		var foundMapNames = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var file in Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories))
+		{
+			if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+				|| file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+			{
+				continue;
+			}
+
+			var source = File.ReadAllText(file);
+			foreach (Match match in resolvedToken.Matches(source))
+			{
+				if (bindingMapNames.Contains(match.Value) || manifestNames.Contains(match.Value))
+				{
+					foundMapNames.Add(match.Value);
+				}
+			}
+		}
+
+		Assert.NotEmpty(foundMapNames);
+		Assert.All(foundMapNames, name =>
+			Assert.True(ledgerNames.Contains(name), $"Emitter resolved map read lacks a retirement row: {name}"));
 	}
 
 	private static string FindRepositoryRoot()

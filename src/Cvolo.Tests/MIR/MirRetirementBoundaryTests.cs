@@ -8,6 +8,7 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
 using Cvolo.Syntax.Antlr;
+using System.Text.RegularExpressions;
 using Cvolo.Tests.Core;
 using LLVMSharp.Interop;
 using ReflectionBindingFlags = System.Reflection.BindingFlags;
@@ -221,6 +222,75 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		Assert.NotSame(facts.Revision, refreshed!.Revision);
 		Assert.True(refreshed.Matches(reElaborated, MirOwnershipFlowFacts.SemanticPolicyRevision));
 		Assert.Null(MirOwnershipFlowFacts.Capture(body with { CleanupReceipt = null }));
+	}
+
+	/// <summary>
+	/// The emitter-scoped escape and heap-owner cleanup helpers remain tracked
+	/// as temporary retirement adapters, and renamed identifiers in the same
+	/// semantic family cannot bypass the retirement inventory.
+	/// </summary>
+	[Fact]
+	public void EscapingEmitterHelpersCannotEvadeRetirementByRenaming()
+	{
+		Assert.True(MirRetirementLedger.IsComplete());
+		var ledgerSymbols = MirRetirementLedger.Entries
+			.SelectMany(entry => entry.RelatedSymbols)
+			.ToHashSet(StringComparer.Ordinal);
+		foreach (var required in new[]
+		{
+			"FindEscapingReturnOwners",
+			"EscapingReturnOwners",
+			"EscapingHeapOwners",
+			"CarriesHeapReference"
+		})
+		{
+			var entry = Assert.Single(MirRetirementLedger.Entries, row => row.Helper == required);
+			Assert.Equal(MirRetirementDisposition.AdapterTemporary, entry.Disposition);
+			Assert.Equal(MirRetirementMilestone.LegacySourceRetirement, entry.Milestone);
+			Assert.True(entry.ReplacementRequired);
+		}
+
+		var root = FindRepositoryRoot();
+		var emitterRoot = Path.Combine(root, "src", "Cvolo.Emitter.LLVM");
+		var pattern = new Regex(
+			@"\b[A-Za-z0-9_]*(?:Escap|HeapOwner|HeapReference|ReturnOwner|ReturnOwners|CarriesHeap|ReturnEscape)[A-Za-z0-9_]*\b",
+			RegexOptions.CultureInvariant);
+		var identifiers = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var file in Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories))
+		{
+			if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+				|| file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+			{
+				continue;
+			}
+
+			foreach (Match match in pattern.Matches(File.ReadAllText(file)))
+			{
+				identifiers.Add(match.Value);
+			}
+		}
+
+		Assert.NotEmpty(identifiers);
+		Assert.All(identifiers, identifier =>
+			Assert.True(ledgerSymbols.Contains(identifier),
+				$"Uninventoried emitter escape identifier: {identifier}"));
+	}
+
+	private static string FindRepositoryRoot()
+	{
+		var current = new DirectoryInfo(AppContext.BaseDirectory);
+		while (current is not null)
+		{
+			if (Directory.Exists(Path.Combine(current.FullName, "docs"))
+				&& Directory.Exists(Path.Combine(current.FullName, "src", "Cvolo.Emitter.LLVM")))
+			{
+				return current.FullName;
+			}
+
+			current = current.Parent;
+		}
+
+		throw new InvalidOperationException("Could not locate repository root.");
 	}
 
 	private static (BindingContext Context, PreparedExecutableCompilation Executable, CompilationContext File) Prepare(

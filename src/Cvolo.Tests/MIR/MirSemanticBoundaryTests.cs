@@ -76,6 +76,30 @@ public sealed class MirSemanticBoundaryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Emitter escape-closure helpers remain temporary adapters tracked for
+	/// retirement rather than retired or retained alternate authorities.
+	/// </summary>
+	[Fact]
+	public void EscapingHelpersAreTemporaryAdaptersNotAlternateAuthority()
+	{
+		Assert.True(MirRetirementLedger.IsComplete());
+		foreach (var helper in new[]
+		{
+			"FindEscapingReturnOwners",
+			"EscapingReturnOwners",
+			"EscapingHeapOwners",
+			"CarriesHeapReference"
+		})
+		{
+			Assert.False(MirRetirementLedger.IsRetired(helper));
+			var row = Assert.Single(MirRetirementLedger.Entries, entry => entry.Helper == helper);
+			Assert.Equal(MirRetirementDisposition.AdapterTemporary, row.Disposition);
+			Assert.NotEqual(MirRetirementMilestone.None, row.Milestone);
+			Assert.True(row.ReplacementRequired);
+		}
+	}
+
+	/// <summary>
 	/// The shared borrowing permission seam is distinct and inactive, and
 	/// rejected boundaries cannot be opened by adding source syntax rows.
 	/// </summary>

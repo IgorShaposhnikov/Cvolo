@@ -258,6 +258,12 @@ The complete migration ledger, including owner, contract, replacement, and gate 
 
 Each row carries a complete contract, replacement authority, gate, and `DeferredCompatibilityCutover` ownership with `ReplacementRequired = true`; legacy source-emitter symbols and `Resolved*` ownership reads are absent from production ownership/effect paths.
 
+### Emitter escape-closure handoff correction
+
+The current checkout still contains emitter-scoped escape and heap-owner closure helpers in `FunctionEmitter`, `StatementEmitter`, `CleanupEmitter`, `FunctionCodegenContext`, and `ExpressionEmitter`: `FindEscapingReturnOwners`, `EscapingReturnOwners`, `EscapingHeapOwners`, and `CarriesHeapReference`. These helpers are not silently retired and are not retained engine authority; the INC 11.8 retirement inventory records them as explicit `AdapterTemporary` rows with a concrete legacy-source retirement milestone, live consumers, and remaining call sites. They must be removed or replaced during the INC 11.8 I3/I4 cutover and cannot supply final cleanup or escape authority.
+
+The trace suites `OwnershipRuntimeTraceTests` and `AllocationTraceTests` currently rely solely on the legacy default route. They must exercise the verified MIR pipeline before final acceptance and cutover; the INC 11.8 audit checklist records this requirement in I3, I4, and I9. This handoff correction does not claim INC 11.8 completion.
+
 ### Retained engine mechanisms in 11.7
 
 - `MirCallEffects` (Effects)
