@@ -94,7 +94,7 @@ public sealed class ProjectSnapshot : IDisposable
 		_preparsed = preparsed;
 		Observer = observer ?? NoopCompilerObserver.Instance;
 		CompilationInputs = WorkspaceSemanticInputs.Capture(documents, externalUnits, baseSourceFiles, previous?.CompilationInputs, target);
-		SemanticQueries = CompilationInputDomain.CreateSnapshot(CompilationInputs, previous?.SemanticQueries, Observer, queryMode);
+		SemanticQueries = CompilationSession.CreateWorkspaceSnapshot(CompilationInputs, previous?.SemanticQueries, Observer, queryMode);
 		// Preserve eager identity when recording is already enabled; defer it otherwise.
 		var initialSnapshotId = SnapshotId;
 		DocumentIds = [.. documents.Keys];
@@ -224,7 +224,7 @@ public sealed class ProjectSnapshot : IDisposable
 		lock (_ownershipGate)
 		{
 			var previous = SemanticQueries;
-			var replacement = CompilationInputDomain.CreateSnapshot(CompilationInputs, observer: Observer, mode: previous.Mode);
+			var replacement = CompilationSession.CreateWorkspaceSnapshot(CompilationInputs, previous: null, observer: Observer, mode: previous.Mode);
 			foreach (var lease in _activePins)
 			{
 				lease.AddStorePin(replacement.Pin());

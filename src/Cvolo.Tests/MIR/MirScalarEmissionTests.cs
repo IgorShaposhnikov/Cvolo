@@ -1601,6 +1601,115 @@ public sealed class MirScalarEmissionTests
 		AssertDriverAdmission(fixture, accepted, true);
 	}
 
+	[Theory]
+	[InlineData("MirEmission/GeneratedBodies/ForeachBody.cvl", true)]
+	[InlineData("MirEmission/GeneratedBodies/TryBody.cvl", true)]
+	[InlineData("MirEmission/GeneratedBodies/DeferBody.cvl", true)]
+	[InlineData("MirEmission/GeneratedBodies/ClosureBody.cvl", true)]
+	[InlineData("MirEmission/GeneratedBodies/HeapOwnerBody.cvl", true)]
+	[InlineData("MirEmission/GeneratedBodies/InvalidGeneratedBody.cvl", false)]
+	public void DefaultCheckAndCompileAgreeOnGeneratedBodies(string fixture, bool accepted)
+	{
+		var directory = Directory.CreateTempSubdirectory("cvolo-default-generated-");
+		try
+		{
+			var path = Path.Combine(directory.FullName, Path.GetFileName(fixture));
+			File.Copy(TestCases.PathOf(fixture), path);
+			var driver = new CompilerDriver(new PackageCache(Path.Combine(directory.FullName, "cache")));
+			var check = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true);
+			Assert.Equal(accepted, check == 0);
+			Assert.Empty(Directory.GetFiles(directory.FullName, "*.ll", SearchOption.AllDirectories));
+
+			var compile = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0");
+			Assert.Equal(check == 0, compile == 0);
+			var files = Directory.GetFiles(directory.FullName, "*.ll", SearchOption.AllDirectories);
+			if (accepted)
+				Assert.NotEmpty(files);
+			else
+				Assert.Empty(files);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	[Theory]
+	[InlineData("MirEmission/ForeignNestedBooleanStorage.cvl")]
+	[InlineData("Memory/BorrowFail.cvl")]
+	public void DefaultCheckRejectsUnsupportedOwnershipBeforeNativeLink(string fixture)
+	{
+		var directory = Directory.CreateTempSubdirectory("cvolo-default-ownership-");
+		try
+		{
+			var path = Path.Combine(directory.FullName, Path.GetFileName(fixture));
+			File.Copy(TestCases.PathOf(fixture), path);
+			var driver = new CompilerDriver(new PackageCache(Path.Combine(directory.FullName, "cache")));
+			var check = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true);
+			var compile = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0");
+			Assert.NotEqual(0, check);
+			Assert.NotEqual(0, compile);
+			Assert.Empty(Directory.GetFiles(directory.FullName, "*.ll", SearchOption.AllDirectories));
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	[Fact]
+	public void CheckModeStopsOnlyBeforeNativeEmissionAndLink()
+	{
+		var directory = Directory.CreateTempSubdirectory("cvolo-check-before-native-");
+		try
+		{
+			var path = Path.Combine(directory.FullName, "ScalarControlFlow.cvl");
+			File.Copy(TestCases.PathOf("MirEmission/ScalarControlFlow.cvl"), path);
+			var driver = new CompilerDriver(new PackageCache(Path.Combine(directory.FullName, "cache")));
+			Assert.Equal(0, driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true));
+			Assert.Empty(Directory.GetFiles(directory.FullName, "*.ll", SearchOption.AllDirectories));
+			Assert.Equal(0, driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0"));
+			Assert.NotEmpty(Directory.GetFiles(directory.FullName, "*.ll", SearchOption.AllDirectories));
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	[Fact]
+	public void DefaultCompileNeverFallsBackAfterVerificationFailure()
+	{
+		var directory = Directory.CreateTempSubdirectory("cvolo-default-no-fallback-");
+		try
+		{
+			var path = Path.Combine(directory.FullName, "ForeignNestedBooleanStorage.cvl");
+			File.Copy(TestCases.PathOf("MirEmission/ForeignNestedBooleanStorage.cvl"), path);
+			var driver = new CompilerDriver(new PackageCache(Path.Combine(directory.FullName, "cache")));
+			var check = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true);
+			var compile = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: true, optLevel: "O0");
+			Assert.NotEqual(0, check);
+			Assert.NotEqual(0, compile);
+			Assert.Empty(Directory.GetFiles(directory.FullName, "*.ll", SearchOption.AllDirectories));
+			Assert.False(File.Exists(Path.Combine(directory.FullName, "ForeignNestedBooleanStorage.ir")));
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	[Fact]
+	public void UnsupportedTargetAbiDiagnosticIsDistinctFromMissingClang()
+	{
+		using var generator = new CodeGenerator("unsupported-abi-diagnostic", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
+		var error = Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Contains("external storage", error.Message, StringComparison.OrdinalIgnoreCase);
+		Assert.DoesNotContain("no compatible linker", error.Message, StringComparison.OrdinalIgnoreCase);
+		Assert.DoesNotContain("clang", error.Message, StringComparison.OrdinalIgnoreCase);
+	}
+
 	private static void AssertDriverAdmission(string fixture, bool accepted, bool freestanding)
 	{
 		var directory = Directory.CreateTempSubdirectory("cvolo-verified-driver-");

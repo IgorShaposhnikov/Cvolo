@@ -257,6 +257,33 @@ public sealed class CompilationSessionReuseTests
 		GC.KeepAlive(unchanged);
 	}
 
+	[Fact]
+	public void SharedCompilationServiceExposesOneSnapshotRevisionAndTarget()
+	{
+		const string source = "int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n";
+		var target = CompilationTargetProfile.ResolveHost();
+		var policy = new CompilationSessionPolicy(false, false, [], []);
+		var sources = new[]
+		{
+			new CompilationSourceInput("main.cvl", "main.cvl", source, SourceOrigin.Project),
+		};
+		using var service = CompilationService.Create(target, sources, policy: policy);
+		var parser = new AntlrSyntaxParser();
+		var file = new CompilationContext(source, "main.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		service.RegisterSourceUnit(unit, file);
+		var prepared = service.PrepareExecutableSources([unit], parser, false);
+		service.BindAndValidateImports(prepared);
+		service.PrepareEmission(service.LowerExecutableSources(prepared));
+		var snapshot = service.PublishSnapshot();
+		Assert.Equal(service.Revision, snapshot.Revision);
+		Assert.Equal(target, snapshot.Target);
+		Assert.Equal(SemanticFactStatus.Available, snapshot.GetDeclarations().Status);
+		Assert.Equal(SemanticFactStatus.Available, snapshot.GetTypeFacts().Status);
+		Assert.True(snapshot.Check().Succeeded);
+		Assert.True(snapshot.VerifyExecutable().IsAvailable);
+	}
+
 	private static CompilationPackageInput PackageInput(string implementationRevision)
 	{
 		return new CompilationPackageInput(

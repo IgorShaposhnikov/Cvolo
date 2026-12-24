@@ -140,20 +140,11 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			Console.WriteLine();
 		}
 
-		// 3. Syntactic parsing pass
+		// 3. Syntactic parsing pass. Check and compile share one managed target profile;
+		// native emission later consumes the same resolved target facts.
 		var targetTriple = TargetTriple.HostTriple();
-		var pointerBytes = IntPtr.Size;
-		string? dataLayout = null;
-		// Semantic-only checks use the managed profile. Native compilation resolves the
-		// actual backend input once, before binding or registering package plans.
-		if (!checkOnly && !emitLowered)
-		{
-			CodeGenerator.EnsureTargetsInitialized();
-			dataLayout = new TargetLayout().ResolveDataLayout(targetTriple);
-			pointerBytes = TargetLayout.ResolvePointerBits(dataLayout) / 8;
-		}
-
-		var targetContext = TargetContext.Create(targetTriple, pointerBytes, dataLayout);
+		var pointerBytes = CompilationTargetProfile.ResolvePointerBytes(targetTriple);
+		var targetContext = CompilationTargetProfile.Resolve(targetTriple, pointerBytes);
 		var asts = new List<CompilationUnitSyntax>();
 		var sourceNativeLibraryUsages = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 		ISyntaxParser parser = new AntlrSyntaxParser();
@@ -194,6 +185,9 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			new CompilationSessionPolicy(strictOption || project.StrictOption, legacyVisibility,
 				[.. project.BaseSourceFiles.Select(Path.GetFullPath)], [.. project.SystemSourceFiles.Select(Path.GetFullPath)]));
 		var binder = session.CreateBinder();
+		using var compilation = CompilationService.Attach(session, binder);
+		compilation.CheckedFfiBounds = checkedFfiBounds;
+		compilation.Freestanding = project.IsFreestanding;
 
 		foreach (var input in primarySourceInputs)
 		{
@@ -208,7 +202,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			}
 
 			asts.Add(ast!);
-			binder.Context.FileContexts[ast!] = context;
+			compilation.RegisterSourceUnit(ast!, context);
 			if (verbose && !reporter.Exclusive)
 				CollectNativeLibraryUsages(ast!, context.FilePath, sourceNativeLibraryUsages);
 		}
@@ -264,7 +258,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				artifact.RegisterImplementation(binder.Context);
 			}
 
-			asts = binder.PrepareExecutableSources(asts, parser, effectiveStrictOption);
+			asts = compilation.PrepareExecutableSources(asts, parser, effectiveStrictOption);
 		}
 		catch (PackageException ex)
 		{
@@ -284,7 +278,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		binder.Context.StrictOption = effectiveStrictOption;
 		binder.Context.BaseSourcePaths.UnionWith(baseSourceSet);
 
-		binder.BindAndValidateImports(asts);
+		compilation.BindAndValidateImports(asts);
 		timings.Mark("binding");
 
 		if (binder.Diagnostics.HasErrors)
@@ -295,19 +289,32 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			return 1;
 		}
 
-		// Check and compile share executable source expansion and the
-		// current managed heap-proof boundary before either can succeed.
+		// Check and compile share executable source expansion and the same
+		// managed check/verification boundary before either can succeed.
 		PreparedExecutableCompilation executable;
 		VerifiedModule? verified = null;
 		try
 		{
-			asts = binder.LowerExecutableSources(asts);
-			executable = binder.PrepareEmission(asts);
-			if ((RequireVerifiedModule || requireVerifiedModule) && !emitLowered)
+			asts = compilation.LowerExecutableSources(asts);
+			executable = compilation.PrepareEmission(asts);
+			if (!emitLowered)
 			{
-				verified = executable.GetVerifiedModule(checkedFfiBounds);
-				if (project.IsFreestanding)
-					verified.ValidateFreestanding();
+				var semanticSnapshot = compilation.PublishSnapshot();
+				var checkResult = compilation.Check(semanticSnapshot);
+				if (!checkResult.Succeeded)
+				{
+					reporter.ReportSynthetic(null, "error", checkResult.Reason ?? "Executable verification failed.", path);
+					return 1;
+				}
+
+				if (checkResult.RequiresLegacyCompatibility && (RequireVerifiedModule || requireVerifiedModule))
+				{
+					reporter.ReportSynthetic(null, "error", checkResult.Reason ?? "Executable verification is unavailable for this revision.", path);
+					return 1;
+				}
+
+				if (checkResult.UsesVerifiedModule)
+					verified = semanticSnapshot.Verification.Value;
 			}
 		}
 		catch (InvalidOperationException ex)

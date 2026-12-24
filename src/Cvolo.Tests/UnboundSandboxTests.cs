@@ -127,7 +127,7 @@ public sealed class UnboundSandboxTests : CompilerTestBase
 	// ---- Increment 7: unmanaged constructors & self-referential factories ----
 
 	[Fact]
-	public void Increment7_RingBufferFactory_Runs()
+	public void RingBufferFactory_Runs()
 	{
 		var fileName = "Sandbox/Increment7/RingBuffer.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(fileName);

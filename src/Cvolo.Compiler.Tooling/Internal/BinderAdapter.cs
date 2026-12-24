@@ -1,5 +1,6 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -134,8 +135,9 @@ internal static class BinderAdapter
 			if (units.Count == 0 && snapshot.ExternalUnits.Count == 0)
 				break;
 
-			var binder = new Binder(snapshot.SemanticQueries);
-			binder.Context.ConfigureTarget(WorkspaceSemanticInputs.ReadTarget(snapshot.CompilationInputs));
+			var compilation = CompilationService.FromQuerySnapshot(snapshot.SemanticQueries,
+				WorkspaceSemanticInputs.ReadTarget(snapshot.CompilationInputs));
+			var binder = compilation.Binder;
 
 			// Map AST units to compilation contexts for the binder.
 			foreach (var unit in units)
@@ -200,7 +202,7 @@ internal static class BinderAdapter
 
 			try
 			{
-				binder.BindAndValidateImports(allUnits, observer, bindOperationId);
+				compilation.BindAndValidateImports(allUnits, observer, bindOperationId);
 				binderContext = binder.Context;
 			}
 			catch (NullReferenceException) when (parseDiagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))

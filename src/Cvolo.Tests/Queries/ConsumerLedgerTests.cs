@@ -16,13 +16,29 @@ public sealed partial class ConsumerLedgerTests
 		var sourceRoot = FindSourceRoot();
 		Assert.Contains("CompilationSession.Create", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
 		Assert.Contains("session.CreateBinder()", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
+		Assert.Contains("CompilationService.Attach", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
 		Assert.Contains("CompilationSession.Create", Read(sourceRoot, "Cvolo.Packaging/PackCompilation.cs"));
 		Assert.Contains("session.CreateBinder()", Read(sourceRoot, "Cvolo.Packaging/PackCompilation.cs"));
+		Assert.Contains("CompilationService.Attach", Read(sourceRoot, "Cvolo.Packaging/PackCompilation.cs"));
 		Assert.Contains("CompilationInputDomain.Capture", Read(sourceRoot, "Cvolo.Compiler.Tooling/Internal/WorkspaceSemanticInputs.cs"));
-		Assert.Contains("CompilationInputDomain.CreateSnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Workspace/ProjectSnapshot.cs"));
-		Assert.Contains("new Binder(snapshot.SemanticQueries)", Read(sourceRoot, "Cvolo.Compiler.Tooling/Internal/BinderAdapter.cs"));
-		Assert.Contains("CompilationSession.Create", Read(sourceRoot, "Cvolo.Tests.Shared/CompilerHarness.cs"));
-		Assert.Contains("session.CreateBinder()", Read(sourceRoot, "Cvolo.Tests.Shared/CompilerHarness.cs"));
+		Assert.Contains("CompilationSession.CreateWorkspaceSnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Workspace/ProjectSnapshot.cs"));
+		Assert.Contains("CompilationService.FromQuerySnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Internal/BinderAdapter.cs"));
+		Assert.Contains("CompilationService.Create", Read(sourceRoot, "Cvolo.Tests.Shared/CompilerHarness.cs"));
+		Assert.Contains("session.Binder", Read(sourceRoot, "Cvolo.Tests.Shared/CompilerHarness.cs"));
+		foreach (var adapter in new[]
+		{
+			"Cvolo/Drivers/CompilerDriver.cs",
+			"Cvolo.Packaging/PackCompilation.cs",
+			"Cvolo.Compiler.Tooling/Internal/BinderAdapter.cs",
+			"Cvolo.Compiler.Tooling/Workspace/ProjectSnapshot.cs",
+			"Cvolo.Tests.Shared/CompilerHarness.cs"
+		})
+		{
+			var text = Read(sourceRoot, adapter);
+			Assert.DoesNotContain("new Binder(", text);
+		}
+
+		Assert.DoesNotContain("CompilationInputDomain.CreateSnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Workspace/ProjectSnapshot.cs"));
 	}
 
 	[Fact]
@@ -107,8 +123,8 @@ public sealed partial class ConsumerLedgerTests
 		Assert.Contains("RequireLegacySourceResolution", Read(sourceRoot, "Cvolo.Analysis/BindingContext.cs"));
 		Assert.Contains("CompilationSession.Create", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
 		Assert.Contains("CompilationSession.Create", Read(sourceRoot, "Cvolo.Packaging/PackCompilation.cs"));
-		Assert.Contains("new Binder(snapshot.SemanticQueries)", Read(sourceRoot, "Cvolo.Compiler.Tooling/Internal/BinderAdapter.cs"));
-		Assert.Contains("CompilationInputDomain.CreateSnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Workspace/ProjectSnapshot.cs"));
+		Assert.Contains("CompilationService.FromQuerySnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Internal/BinderAdapter.cs"));
+		Assert.Contains("CompilationSession.CreateWorkspaceSnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Workspace/ProjectSnapshot.cs"));
 		Assert.Contains("UsesSourceFallback", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
 		Assert.Contains("LegacyPublicationMode", Read(sourceRoot, "Cvolo.Packaging/PackPipeline.cs"));
 		Assert.Contains("PrintLowered", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));

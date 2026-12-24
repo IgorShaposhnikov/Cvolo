@@ -180,6 +180,41 @@ public sealed class PackPipelineTests : IDisposable
 	}
 
 	[Fact]
+	public void PackDefaultSelectionRunsSharedSemanticVerification()
+	{
+		RequireClang();
+		var projectDir = CreateProject(Fixture("default-parity"));
+		File.WriteAllText(Path.Combine(projectDir, "Main.cvl"), "int main() { return 0; }");
+		var outputPath = Fixture(Path.Combine("out", "default-parity.cvlib"));
+		var result = PackPipeline.Execute(projectDir, new PackOptions
+		{
+			OutputPath = outputPath,
+			Targets = [TargetTriple.HostTriple()],
+			NoSign = true
+		});
+		Assert.True(File.Exists(result.OutputPath));
+		using var archive = CvlArchiveReader.Read(result.OutputPath, verifySignature: false);
+		Assert.Single(archive.Manifest.Slices);
+	}
+
+	[Fact]
+	public void PackDefaultSelectionRejectsUnsupportedVerificationCoverage()
+	{
+		var projectDir = CreateProject(Fixture("default-parity-reject"));
+		File.Copy(TestCases.PathOf("VerifiedPackage/ForeignNestedBooleanStorage.cvl"), Path.Combine(projectDir, "Main.cvl"));
+		var outputPath = Fixture(Path.Combine("out", "default-parity-reject.cvlib"));
+		var options = new PackOptions
+		{
+			OutputPath = outputPath,
+			Targets = [TargetTriple.HostTriple()],
+			NoSign = true
+		};
+		var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
+		Assert.Equal("ANALYSIS", error.Code);
+		Assert.False(File.Exists(outputPath));
+	}
+
+	[Fact]
 	public void Pack_ExecutableProject_WritesValidArchiveToDefaultBinPath()
 	{
 		RequireClang();

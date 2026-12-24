@@ -62,28 +62,28 @@ public sealed class CompilerHarness
 			[.. systemSources.OrderBy(path => path, StringComparer.Ordinal)]);
 		// The returned BindingContext owns the session snapshot reference; the harness has no
 		// disposal surface, so the snapshot stays valid until the returned context is collected.
-		var session = CompilationSession.Create(TargetContext.Create("host", IntPtr.Size), sourceInputs, policy: policy);
-		var binder = session.CreateBinder();
+		var session = CompilationService.Create(CompilationTargetProfile.ResolveHost(), sourceInputs, policy: policy);
+		var binder = session.Binder;
 		var asts = parsedUnits.Select(item => item.Ast).ToList();
 		foreach (var (ast, context) in parsedUnits)
 		{
-			binder.Context.FileContexts[ast] = context;
+			session.RegisterSourceUnit(ast, context);
 		}
 
 		if (prepareExecution)
 		{
 			binder.Context.StrictOption = project.StrictOption;
-			asts = binder.PrepareExecutableSources(asts, parser, project.StrictOption);
+			asts = session.PrepareExecutableSources(asts, parser, project.StrictOption);
 		}
 
 		binder.Context.BaseSourcePaths.UnionWith(project.BaseSourceFiles.Select(Path.GetFullPath));
 		if (lowerExecution)
 		{
-			binder.BindAndValidateImports(asts);
+			session.BindAndValidateImports(asts);
 			if (!binder.Diagnostics.HasErrors)
 			{
-				asts = binder.LowerExecutableSources(asts);
-				var executable = binder.PrepareEmission(asts);
+				asts = session.LowerExecutableSources(asts);
+				var executable = session.PrepareEmission(asts);
 				return (executable.Units, executable.Context);
 			}
 		}

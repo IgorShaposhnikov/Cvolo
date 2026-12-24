@@ -1,0 +1,32 @@
+[Error]
+enum Codes : int
+{
+	Missing = 1
+}
+
+Result<int, Codes> Read(int value)
+{
+	if (value < 0)
+		return Result<int, Codes> { Err: Codes.Missing };
+	return Result<int, Codes> { Ok: value };
+}
+
+int main()
+{
+	var int result = 0;
+	try
+	{
+		var int value = Read(3);
+		result = value;
+	}
+	catch (Codes.Missing)
+	{
+		result = 9;
+	}
+	finally
+	{
+		result = result + 1;
+	}
+
+	return result - 4;
+}

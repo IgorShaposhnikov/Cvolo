@@ -213,13 +213,12 @@ internal static class PackCompilation
 	{
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
 
-		// Layouts, IR data layout and emitted objects must all describe the same ABI. Resolve the
-		// requested target once here and thread it through binding and code generation.
-		CodeGenerator.EnsureTargetsInitialized();
+		// Layouts, IR data layout and emitted objects must all describe the same ABI.
+		// Resolve the requested target once through the shared managed profile and
+		// thread that same target into binding and code generation.
 		var target = targetTriple ?? TargetTriple.HostTriple();
-		var layoutProbe = new TargetLayout();
-		var dataLayout = layoutProbe.ResolveDataLayout(target);
-		var pointerBytes = TargetLayout.ResolvePointerBits(dataLayout) / 8;
+		var targetContext = CompilationTargetProfile.Resolve(target, CompilationTargetProfile.ResolvePointerBytes(target));
+		var pointerBytes = targetContext.PointerBytes;
 
 		// 1. Disambiguate sources: everything still compiles with the standard library,
 		//    but only project files (non-stdlib) are shipped in the package source buffer.
@@ -265,7 +264,6 @@ internal static class PackCompilation
 		}
 
 		// 2. Parse.
-		var targetContext = TargetContext.Create(target, pointerBytes, dataLayout);
 		var asts = new List<CompilationUnitSyntax>();
 		var projectUnits = new HashSet<CompilationUnitSyntax>();
 		var projectFileSet = projectFiles.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -336,6 +334,7 @@ internal static class PackCompilation
 		using var session = CompilationSession.Create(targetContext, sourceInputs, projectReferenceInputs,
 			new CompilationSessionPolicy(manifest.StrictOption, false, [.. baseSourceSet], [.. systemSourceSet]));
 		var binder = session.CreateBinder();
+		using var compilation = CompilationService.Attach(session, binder);
 		binder.Context.SetProjectPackageModule(manifest.PackageId, manifest.Version);
 
 		foreach (var input in sourceInputs)
@@ -409,7 +408,7 @@ internal static class PackCompilation
 		var effectiveStrictOption = manifest.StrictOption;
 		try
 		{
-			asts = binder.PrepareExecutableSources(asts, parser, effectiveStrictOption, projectUnits);
+			asts = compilation.PrepareExecutableSources(asts, parser, effectiveStrictOption, projectUnits);
 		}
 		catch (InvalidOperationException ex)
 		{
@@ -425,7 +424,7 @@ internal static class PackCompilation
 		// Definition authority must agree with the later package emission
 		// schedule before flow, ownership or NoAlias inference runs.
 		binder.ConfigurePackageDefinitionScope(asts, projectUnits);
-		binder.BindAndValidateImports(asts);
+		compilation.BindAndValidateImports(asts);
 
 		var specializationEvidence = binder.Context.GetSpecializationEvidenceKeys()
 			.Select(entry => new PackageSpecializationEvidence(entry.SymbolKey, entry.ExternalKey))
@@ -457,7 +456,7 @@ internal static class PackCompilation
 		var typeRequests = requireVerifiedModule ? PackageTypePublicationRequests.Capture(binder.Context, asts.Where(projectUnits.Contains)) : null;
 
 		// 5. Shared post-binding executable expansion preserves export membership.
-		asts = binder.LowerExecutableSources(asts, projectUnits);
+		asts = compilation.LowerExecutableSources(asts, projectUnits);
 
 		// 6. Entry-point enforcement for executable packages.
 		if (!manifest.IsLibrary && !EntryPointDiscovery.HasEntryPoint(binder.Context, asts))
@@ -489,10 +488,18 @@ internal static class PackCompilation
 		VerifiedPackagePublication? publication = null;
 		try
 		{
-			executable = binder.PrepareEmission(asts, packageGlobalDefinitions);
+			executable = compilation.PrepareEmission(asts, packageGlobalDefinitions);
+			var snapshot = compilation.PublishSnapshot();
+			var check = compilation.Check(snapshot);
+			if (!check.Succeeded)
+				throw new InvalidOperationException(check.Reason ?? "Package executable verification failed.");
+			if (check.RequiresLegacyCompatibility && requireVerifiedModule)
+				throw new InvalidOperationException(check.Reason ?? "Package verified module coverage is unavailable for this revision.");
 			if (requireVerifiedModule)
 			{
-				verified = executable.GetVerifiedModule();
+				if (!check.UsesVerifiedModule)
+					throw new InvalidOperationException(check.Reason ?? "Package verified module coverage is unavailable for this revision.");
+				verified = snapshot.Verification.Value;
 				publication = VerifiedPackagePublication.Capture(verified, publicCallables, defaultRequests, typeRequests!);
 				abiContracts = publication.AbiContracts;
 				callableDefaults = publication.CallableDefaults;

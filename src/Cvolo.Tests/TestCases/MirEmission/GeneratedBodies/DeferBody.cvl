@@ -1,0 +1,17 @@
+int Record()
+{
+	return 1;
+}
+
+int main()
+{
+	L:
+	{
+		defer L
+		{
+			Record();
+		}
+	}
+
+	return 0;
+}

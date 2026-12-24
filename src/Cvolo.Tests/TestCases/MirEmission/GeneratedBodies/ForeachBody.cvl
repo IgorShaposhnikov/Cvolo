@@ -1,0 +1,11 @@
+int main()
+{
+	int[3] values = { 1, 2, 3 };
+	var int total = 0;
+	foreach (val item in values)
+	{
+		total = total + item;
+	}
+
+	return total - 6;
+}

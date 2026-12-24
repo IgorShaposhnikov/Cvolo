@@ -385,6 +385,25 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	}
 
 	[Fact]
+	public void DefaultPackageProducerRejectsUnsupportedVerificationCoverage()
+	{
+		var projectDirectory = Path.Combine(_root, "producer-default-unsupported");
+		Directory.CreateDirectory(projectDirectory);
+		File.WriteAllText(Path.Combine(projectDirectory, "DefaultUnsupported.cvlproj"), ProjectXml("DefaultUnsupported", "1.0.0", isLibrary: true));
+		File.Copy(TestCases.PathOf("VerifiedPackage/ForeignNestedBooleanStorage.cvl"), Path.Combine(projectDirectory, "DefaultUnsupported.cvl"));
+		var outputPath = Path.Combine(_root, "default-unsupported.cvlib");
+		var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDirectory, new PackOptions
+		{
+			OutputPath = outputPath,
+			SigningKeyPath = _signingKey,
+			Targets = [TargetTriple.HostTriple()],
+			RequireVerifiedModule = false,
+		}));
+		Assert.Equal("ANALYSIS", error.Code);
+		Assert.False(File.Exists(outputPath));
+	}
+
+	[Fact]
 	public void PackWithoutVerifiedModuleWritesNoVerifiedEffectFacts()
 	{
 		RequireClang();

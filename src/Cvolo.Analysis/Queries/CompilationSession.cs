@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
 
@@ -90,19 +92,35 @@ public sealed class CompilationSession : IDisposable
 	}
 
 	private readonly QuerySnapshot _snapshot;
+	private readonly CompilationSessionPolicy _policy;
+	private Binder? _binder;
+	private CompilationService? _attachedService;
 	private bool _disposed;
 
-	private CompilationSession(QuerySnapshot snapshot, TargetContext target, int sourceCount, int packageCount)
+	internal void AttachService(CompilationService service)
+	{
+		_attachedService = service;
+	}
+
+	private CompilationSession(QuerySnapshot snapshot, TargetContext target, CompilationSessionPolicy policy, int sourceCount, int packageCount)
 	{
 		_snapshot = snapshot;
+		_policy = policy;
 		Target = target;
 		SourceCount = sourceCount;
 		PackageCount = packageCount;
 	}
 
 	public TargetContext Target { get; }
+	public CompilationSessionPolicy Policy => _policy;
 	public int SourceCount { get; }
 	public int PackageCount { get; }
+
+	/// <summary>
+	/// Stable identity of the exact captured input/target/policy revision.
+	/// No host clock, process hash, or mutable ambient value participates.
+	/// </summary>
+	public string Revision => CompilationInputDomain.DigestClosure(ReadModuleClosureValue(_snapshot));
 
 	internal QuerySnapshot Snapshot => _snapshot;
 	internal QueryInputs CapturedInputs => _snapshot.Inputs;
@@ -120,15 +138,206 @@ public sealed class CompilationSession : IDisposable
 		var previousInputs = previous?._snapshot.Inputs;
 		var inputs = CompilationInputDomain.Capture(target, sourceList, packageList, effectivePolicy, previousInputs, additionalInputs: additionalInputs);
 		var snapshot = CompilationInputDomain.CreateSnapshot(inputs, previous?._snapshot, observer);
-		return new CompilationSession(snapshot, target, sourceList.Count, packageList.Count);
+		return new CompilationSession(snapshot, target, effectivePolicy, sourceList.Count, packageList.Count);
+	}
+
+	/// <summary>
+	/// Adopts an already captured workspace query snapshot into the shared
+	/// managed service. The caller retains disposal ownership of the query snapshot.
+	/// </summary>
+	internal static CompilationSession AttachSnapshot(QuerySnapshot snapshot, TargetContext target, CompilationSessionPolicy? policy = null,
+		int sourceCount = 0, int packageCount = 0)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		ArgumentNullException.ThrowIfNull(target);
+		return new CompilationSession(snapshot, target, policy ?? new CompilationSessionPolicy(false, false, [], []), sourceCount, packageCount);
+	}
+
+	/// <summary>
+	/// Creates the workspace query snapshot through the shared managed input
+	/// boundary instead of allowing tooling adapters to construct snapshots directly.
+	/// </summary>
+	internal static QuerySnapshot CreateWorkspaceSnapshot(QueryInputs inputs, QuerySnapshot? previous, ICompilerObserver? observer, QueryCacheMode? mode)
+	{
+		return CompilationInputDomain.CreateSnapshot(inputs, previous, observer, mode);
 	}
 
 	/// <summary>Creates a binder whose semantic query snapshot is this session and whose target is already fixed.</summary>
 	public Binder CreateBinder()
 	{
-		var binder = new Binder(_snapshot);
-		binder.Context.ConfigureTarget(Target);
-		return binder;
+		if (_disposed)
+			throw new ObjectDisposedException(nameof(CompilationSession));
+
+		if (_binder is null)
+		{
+			_binder = new Binder(_snapshot);
+			_binder.Context.ConfigureTarget(Target);
+		}
+
+		return _binder;
+	}
+
+	/// <summary>Publishes one immutable snapshot of the managed semantic facts already bound.</summary>
+	public SemanticSnapshot PublishSnapshot()
+	{
+		return _attachedService?.PublishSnapshot() ?? CompilationService.Attach(this, CreateBinder()).PublishSnapshot();
+	}
+
+	/// <summary>Returns the declaration facts captured for a published snapshot.</summary>
+	public SemanticFact<IReadOnlyList<FunctionSymbol>> GetDeclarations(SemanticSnapshot snapshot)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.GetDeclarations();
+	}
+
+	/// <summary>Returns the canonical type facts captured for a published snapshot.</summary>
+	public SemanticFact<IReadOnlyList<TypeSymbol>> GetTypeFacts(SemanticSnapshot snapshot)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.GetTypeFacts();
+	}
+
+	/// <summary>Returns the captured layout for one type in a published snapshot.</summary>
+	public SemanticFact<TypeLayout> GetLayout(SemanticSnapshot snapshot, TypeSymbol type)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.GetLayout(type);
+	}
+
+	/// <summary>Returns the captured ABI plan for one callable in a published snapshot.</summary>
+	public SemanticFact<Cvolo.Analysis.ABI.AbiSignaturePlan> GetAbiPlan(SemanticSnapshot snapshot, FunctionSymbol callable)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.GetAbiPlan(callable);
+	}
+
+	/// <summary>Returns the explicit bound body result for one callable.</summary>
+	public SemanticFact<BoundBodyFact> GetBoundBody(SemanticSnapshot snapshot, FunctionSymbol callable)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.FindDeclaration(callable) is { } declaration
+			? snapshot.GetBoundBody(declaration)
+			: SemanticFact<BoundBodyFact>.Unavailable("Callable has no declaration in this snapshot.");
+	}
+
+	/// <summary>Returns the lowered MIR fact for one callable.</summary>
+	public SemanticFact<MirBodyFact> GetMir(SemanticSnapshot snapshot, FunctionSymbol callable)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.FindDeclaration(callable) is { } declaration
+			? snapshot.GetMir(declaration)
+			: SemanticFact<MirBodyFact>.Unavailable("Callable has no declaration in this snapshot.");
+	}
+
+	/// <summary>Returns the managed body analysis fact for one callable.</summary>
+	public SemanticFact<BodyAnalysisFact> GetAnalysis(SemanticSnapshot snapshot, FunctionSymbol callable)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.FindDeclaration(callable) is { } declaration
+			? snapshot.GetAnalysis(declaration)
+			: SemanticFact<BodyAnalysisFact>.Unavailable("Callable has no declaration in this snapshot.");
+	}
+
+	/// <summary>Returns the explicit bound body result for one declaration.</summary>
+	public SemanticFact<BoundBodyFact> GetBoundBody(SemanticSnapshot snapshot, Cvolo.Core.AST.Base.SyntaxNode declaration)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.GetBoundBody(declaration);
+	}
+
+	/// <summary>Returns the lowered MIR fact for one declaration.</summary>
+	public SemanticFact<MirBodyFact> GetMir(SemanticSnapshot snapshot, Cvolo.Core.AST.Base.SyntaxNode declaration)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.GetMir(declaration);
+	}
+
+	/// <summary>Returns the managed body analysis fact for one declaration.</summary>
+	public SemanticFact<BodyAnalysisFact> GetAnalysis(SemanticSnapshot snapshot, Cvolo.Core.AST.Base.SyntaxNode declaration)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.GetAnalysis(declaration);
+	}
+
+	/// <summary>Runs the shared full semantic check for a published snapshot.</summary>
+	public CompilationCheckResult Check(SemanticSnapshot snapshot)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.Check();
+	}
+
+	/// <summary>Returns the explicit verified executable result for a published snapshot.</summary>
+	public SemanticFact<VerifiedModule> VerifyExecutable(SemanticSnapshot snapshot)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.VerifyExecutable();
+	}
+
+	/// <summary>Returns the verified module only when the exact snapshot verified.</summary>
+	public SemanticFact<VerifiedModule> GetVerifiedModule(SemanticSnapshot snapshot)
+	{
+		ArgumentNullException.ThrowIfNull(snapshot);
+		return snapshot.GetVerifiedModule();
+	}
+
+	/// <summary>Returns declaration facts for the currently published snapshot.</summary>
+	public SemanticFact<IReadOnlyList<FunctionSymbol>> GetDeclarations()
+	{
+		return PublishSnapshot().GetDeclarations();
+	}
+
+	/// <summary>Returns canonical type facts for the currently published snapshot.</summary>
+	public SemanticFact<IReadOnlyList<TypeSymbol>> GetTypeFacts()
+	{
+		return PublishSnapshot().GetTypeFacts();
+	}
+
+	/// <summary>Returns the captured layout for one type in the current snapshot.</summary>
+	public SemanticFact<TypeLayout> GetLayout(TypeSymbol type)
+	{
+		return PublishSnapshot().GetLayout(type);
+	}
+
+	/// <summary>Returns the captured ABI plan for one callable in the current snapshot.</summary>
+	public SemanticFact<Cvolo.Analysis.ABI.AbiSignaturePlan> GetAbiPlan(FunctionSymbol callable)
+	{
+		return PublishSnapshot().GetAbiPlan(callable);
+	}
+
+	/// <summary>Returns the explicit bound body result for one declaration.</summary>
+	public SemanticFact<BoundBodyFact> GetBoundBody(Cvolo.Core.AST.Base.SyntaxNode declaration)
+	{
+		return PublishSnapshot().GetBoundBody(declaration);
+	}
+
+	/// <summary>Returns the lowered MIR fact for one declaration.</summary>
+	public SemanticFact<MirBodyFact> GetMir(Cvolo.Core.AST.Base.SyntaxNode declaration)
+	{
+		return PublishSnapshot().GetMir(declaration);
+	}
+
+	/// <summary>Returns the managed body analysis fact for one declaration.</summary>
+	public SemanticFact<BodyAnalysisFact> GetAnalysis(Cvolo.Core.AST.Base.SyntaxNode declaration)
+	{
+		return PublishSnapshot().GetAnalysis(declaration);
+	}
+
+	/// <summary>Runs the shared full semantic check for the current snapshot.</summary>
+	public CompilationCheckResult Check()
+	{
+		return PublishSnapshot().Check();
+	}
+
+	/// <summary>Returns the explicit verified executable result for the current snapshot.</summary>
+	public SemanticFact<VerifiedModule> VerifyExecutable()
+	{
+		return PublishSnapshot().VerifyExecutable();
+	}
+
+	/// <summary>Returns the verified module only when the current snapshot verified.</summary>
+	public SemanticFact<VerifiedModule> GetVerifiedModule()
+	{
+		return PublishSnapshot().GetVerifiedModule();
 	}
 
 	/// <summary>Creates a new revision snapshot preserving input stamps only for full value equality.</summary>

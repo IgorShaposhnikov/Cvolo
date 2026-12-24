@@ -1380,6 +1380,20 @@ internal static class MirRetirementLedger
 			],
 			"Which struct type identity is authoritative for a parenthesized initializer?",
 			"ResolvedStructTypeName -> HIR/MIR struct value type"));
+		builders.Add(AdapterRow(
+			"CompilationService.RequiresLegacyCompatibility",
+			"Shared compilation service migration adapter",
+			"Unrepresented HIR/MIR revisions may reach the source emitter only behind this explicit compatibility status; it cannot authorize a verified module or proof.",
+			"VerifiedModule-only admission for every required concrete body",
+			MirRetirementGate.Cutover,
+			"CompilationService.RequiresLegacyCompatibility",
+			[
+				"src/Cvolo.Analysis/Queries/CompilationService.cs",
+				"src/Cvolo/Drivers/CompilerDriver.cs",
+				"src/Cvolo.Packaging/PackCompilation.cs"
+			],
+			"Can a source revision without complete HIR/MIR facts use the source emitter as a verified result?",
+			"CompilationService.RequiresLegacyCompatibility -> explicit compatibility status -> retired at verified-only cutover"));
 	}
 
 	private static void AddEscapingEmitterRows(ImmutableArray<MirRetirementLedgerEntry>.Builder builders)
