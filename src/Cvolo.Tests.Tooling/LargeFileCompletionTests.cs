@@ -11,6 +11,7 @@ namespace Cvolo.Tests.Tooling;
 /// code units). This exercises the explicit-request path used by the editor when the
 /// automatic resource guard skips a document.
 /// </summary>
+[Trait("Category", "Timing")]
 public sealed class LargeFileCompletionTests
 {
 	private static (string Source, int Position) LargeFile()

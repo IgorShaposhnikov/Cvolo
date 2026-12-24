@@ -12,6 +12,7 @@ namespace Cvolo.Tests.Tooling;
 /// emits must carry an explicit, stable catalog id. The placeholder
 /// <c>CVL0000</c> must never appear in emitted diagnostics or production code.
 /// </summary>
+[Collection("Console capture")]
 public sealed class DiagnosticIdTests
 {
 	private const string PlaceholderId = "CVL0000";

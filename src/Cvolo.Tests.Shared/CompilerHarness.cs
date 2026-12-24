@@ -281,7 +281,7 @@ public sealed class CompilerHarness
 		{
 			var outputDirectory = Path.Combine(isolatedDirectory, outputDirectoryName);
 			if (Directory.Exists(outputDirectory))
-				Directory.Delete(outputDirectory, recursive: true);
+				TestFileSystem.DeleteDirectory(outputDirectory);
 		}
 
 		var stagedSource = Path.Combine(isolatedDirectory, caseName + ".cvl");

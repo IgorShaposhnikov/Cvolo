@@ -20,19 +20,30 @@ if ($classes.Count -ne @($classes | Sort-Object -Unique).Count) {
 }
 
 # Partition the expensive theories without dropping the rest of their classes.
-$memory = "Cvolo.Tests.MemoryTests"
-$ownership = "Cvolo.Tests.OwnershipMovePathsTests"
-if ($memory -notin $groups["1"] -or $ownership -notin $groups["11"] -or $groups["11"].Count -ne 1) {
+$memory = "Cvolo.Tests.HeapBackingTransferPlanTests"
+$ownershipFamily = "Cvolo.Tests.OwnershipMovePaths"
+$ownershipClasses = @($groups["11"])
+if ($memory -notin $groups["1"] -or $ownershipClasses.Count -eq 0) {
     throw "Expected dedicated Memory and Ownership class assignments."
 }
+foreach ($ownershipClass in $ownershipClasses) {
+    if (-not $ownershipClass.StartsWith($ownershipFamily, [System.StringComparison]::Ordinal)) {
+        throw "Unexpected class in group 11: $ownershipClass."
+    }
+}
+foreach ($candidate in $classes) {
+    if ($candidate.StartsWith($ownershipFamily, [System.StringComparison]::Ordinal) -and $candidate -notin $ownershipClasses) {
+        throw "Ownership class is missing from group 11: $candidate."
+    }
+}
 
-$tagged = "$memory.TaggedHeapReturnDischargesUnrelatedOwners"
+$tagged = "TaggedHeapReturnDischargesUnrelatedOwners"
 $ownershipHeavy = @(
-    "$ownership.Ownership_Replacement_Does_Not_Change_Between_Optimization_Levels"
-    "$ownership.Ownership_Violations_Are_Rejected"
+    "Ownership_Replacement_Does_Not_Change_Between_Optimization_Levels"
+    "Ownership_Violations_Are_Rejected"
 )
 $ownershipReplacement = @(
-    "$ownership.Ownership_Replacement_E2E_Output"
+    "Ownership_Replacement_E2E_Output"
 )
 $ownershipMethods = $ownershipHeavy + $ownershipReplacement
 
@@ -73,25 +84,27 @@ if ($Mode -eq "architecture") {
         "Cvolo.Tests.MIR."
         "Cvolo.Tests.Queries."
         "Cvolo.Tests.Generics."
-        "Cvolo.Tests.MemoryTests."
-        "Cvolo.Tests.OwnershipMovePathsTests."
+        "Cvolo.Tests.HeapBacking"
+        "Cvolo.Tests.HeapReturn"
+        "Cvolo.Tests.Memory"
+        "Cvolo.Tests.OwnershipMovePaths"
         "Cvolo.Tests.ProvenanceTests."
-        "Cvolo.Tests.OptionalChainingTests."
-        "Cvolo.Tests.NumericConversionTests."
+        "Cvolo.Tests.OptionalChaining"
+        "Cvolo.Tests.NumericConversion"
         "Cvolo.Tests.BorrowLivenessHardeningTests."
         "Cvolo.Tests.CopyMoveTests."
-        "Cvolo.Tests.ForEachTests."
-        "Cvolo.Tests.DeferTests."
+        "Cvolo.Tests.ForEach"
+        "Cvolo.Tests.Defer"
         "Cvolo.Tests.FinallyTests."
-        "Cvolo.Tests.TryCatchTests."
+        "Cvolo.Tests.TryCatch"
         "Cvolo.Tests.DelegateTests."
         "Cvolo.Tests.FFITests."
-        "Cvolo.Tests.UnsafeCAbiInteropTests."
+        "Cvolo.Tests.UnsafeCAbi"
         "Cvolo.Tests.NpoTests."
         "Cvolo.Tests.LifecycleTests."
         "Cvolo.Tests.GlobalsTests."
         "Cvolo.Tests.UnionLayoutTests."
-        "Cvolo.Tests.GenericsTests."
+        "Cvolo.Tests.Generics"
         "Cvolo.Tests.PackageCallableIdentityTests."
         "Cvolo.Tests.CompilerHarnessTests."
         "Cvolo.Tests.ConstantExpressionTests."
