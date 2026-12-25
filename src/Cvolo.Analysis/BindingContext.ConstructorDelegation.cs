@@ -52,7 +52,7 @@ public sealed partial class BindingContext
 	{
 		get
 		{
-			return _constructorDelegationCalls.ToDictionary(pair => pair.Key, pair => ResolvedCalls[pair.Value], StringComparer.Ordinal);
+			return _constructorDelegationCalls.ToDictionary(pair => pair.Key, pair => Facts.Calls[pair.Value], StringComparer.Ordinal);
 		}
 	}
 

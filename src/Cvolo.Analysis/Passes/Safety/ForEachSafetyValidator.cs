@@ -87,7 +87,7 @@ internal sealed class ForEachSafetyValidator(
 	{
 		foreach (var call in EnumerateNodes<CallExpressionSyntax>(body))
 		{
-			if (!context.ResolvedCalls.TryGetValue(call, out var callee))
+			if (!context.Facts.Calls.TryGetValue(call, out var callee))
 				continue;
 
 			for (var i = 0; i < call.Arguments.Count && i < callee.Parameters.Count; i++)

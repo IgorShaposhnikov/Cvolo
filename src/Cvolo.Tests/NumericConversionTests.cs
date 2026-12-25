@@ -105,7 +105,7 @@ public sealed class NumericConversionTests : NumericConversionTestBase
 		var literal = new IntegerLiteralExpressionSyntax(default, 1);
 		var sum = new BinaryExpressionSyntax(default, literal, "+", literal);
 		var parentBinding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
-		context.ResolvedBinaryExpressions.Add(sum, parentBinding);
+		context.FactsWriter.BinaryExpressions.Add(sum, parentBinding);
 		var operand = new IntegerConstant(TypeSymbol.Int, BigInteger.One, 32);
 		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(parentBinding, operand, operand, context, default).Value).Value);
 		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
@@ -114,7 +114,7 @@ public sealed class NumericConversionTests : NumericConversionTestBase
 		var freshLiteral = new IntegerLiteralExpressionSyntax(default, 1);
 		var freshSum = new BinaryExpressionSyntax(default, freshLiteral, "+", freshLiteral);
 		var freshBinding = BinaryExpressionBinder.Bind(declarationRevision, freshSum, TypeSymbol.Int, TypeSymbol.Int);
-		declarationRevision.ResolvedBinaryExpressions.Add(freshSum, freshBinding);
+		declarationRevision.FactsWriter.BinaryExpressions.Add(freshSum, freshBinding);
 		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(freshBinding, operand, operand, declarationRevision, default).Value).Value);
 		Assert.Equal(0L, declarationRevision.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Reuses);
 		Assert.Equal(1L, declarationRevision.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);

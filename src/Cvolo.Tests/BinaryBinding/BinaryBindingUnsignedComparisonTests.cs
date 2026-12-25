@@ -63,7 +63,7 @@ public sealed class BinaryBindingUnsignedComparisonTests : BinaryBindingTestBase
         var (_, context) = AnalyzeProject(Fixture("UnsignedComparison", "Bindings"));
         AssertNoSemanticErrors(context);
 
-        var sameUnsigned = Assert.Single(context.ResolvedBinaryExpressions.Values,
+        var sameUnsigned = Assert.Single(context.Facts.BinaryExpressions.Values,
             binding => binding.Operator == ">"
                 && binding.LeftType?.Equals(TypeSymbol.UInt) == true
                 && binding.RightType?.Equals(TypeSymbol.UInt) == true);
@@ -71,7 +71,7 @@ public sealed class BinaryBindingUnsignedComparisonTests : BinaryBindingTestBase
         Assert.Equal(TypeSymbol.UInt, sameUnsigned.OperationType);
         Assert.True(sameUnsigned.IsUnsignedIntegerComparison);
 
-        var mixedSignedWidens = Assert.Single(context.ResolvedBinaryExpressions.Values,
+        var mixedSignedWidens = Assert.Single(context.Facts.BinaryExpressions.Values,
             binding => binding.Operator == "<"
                 && binding.LeftType?.Equals(TypeSymbol.Int) == true
                 && binding.RightType?.Equals(TypeSymbol.Long) == true);
@@ -79,7 +79,7 @@ public sealed class BinaryBindingUnsignedComparisonTests : BinaryBindingTestBase
         Assert.Equal(TypeSymbol.Long, mixedSignedWidens.OperationType);
         Assert.False(mixedSignedWidens.IsUnsignedIntegerComparison);
 
-        var mixedToUnsigned = Assert.Single(context.ResolvedBinaryExpressions.Values,
+        var mixedToUnsigned = Assert.Single(context.Facts.BinaryExpressions.Values,
             binding => binding.Operator == ">"
                 && binding.LeftType?.Equals(TypeSymbol.Byte) == true
                 && binding.RightType?.Equals(TypeSymbol.UShort) == true);
@@ -87,7 +87,7 @@ public sealed class BinaryBindingUnsignedComparisonTests : BinaryBindingTestBase
         Assert.Equal(TypeSymbol.UShort, mixedToUnsigned.OperationType);
         Assert.True(mixedToUnsigned.IsUnsignedIntegerComparison);
 
-        var charOrder = Assert.Single(context.ResolvedBinaryExpressions.Values,
+        var charOrder = Assert.Single(context.Facts.BinaryExpressions.Values,
             binding => binding.Operator == "<"
                 && binding.LeftType?.Equals(TypeSymbol.Char) == true
                 && binding.RightType?.Equals(TypeSymbol.Char) == true);
@@ -95,7 +95,7 @@ public sealed class BinaryBindingUnsignedComparisonTests : BinaryBindingTestBase
         Assert.Equal(TypeSymbol.Char, charOrder.OperationType);
         Assert.False(charOrder.IsUnsignedIntegerComparison);
 
-        var userDefined = Assert.Single(context.ResolvedBinaryExpressions.Values,
+        var userDefined = Assert.Single(context.Facts.BinaryExpressions.Values,
             binding => binding.Operator == "<" && binding.IsUserDefined);
         Assert.True(userDefined.IsUserDefined);
         Assert.NotNull(userDefined.OperatorOverload);

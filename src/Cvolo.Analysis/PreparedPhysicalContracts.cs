@@ -724,9 +724,9 @@ public sealed partial class BindingContext
 		var callableTypes = DeclaredFunctionSymbols.Values.Concat(MonomorphizedFunctions.Values)
 			.Concat(OverloadedFunctions.Values.SelectMany(candidates => candidates))
 			.Concat(AssociatedFunctions.Values.SelectMany(candidates => candidates))
-			.Concat(ResolvedCalls.Values).Concat(Destructors.Values)
-			.Concat(ResolvedFunctionConversions.Values)
-			.Concat(ResolvedNativeFunctionAddresses.Values.Select(address => address.Function))
+			.Concat(Facts.Calls.Values).Concat(Destructors.Values)
+			.Concat(Facts.FunctionConversions.Values)
+			.Concat(Facts.NativeFunctionAddresses.Values.Select(address => address.Function))
 			.Distinct<FunctionSymbol>(ReferenceEqualityComparer.Instance)
 			.SelectMany(symbol => symbol.Parameters.Select(parameter => parameter.Type).Prepend(symbol.ReturnType));
 		var roots = primitives.Concat(StructTypes.Values).Concat(UnionTypes.Values).Concat(EnumTypes.Values)

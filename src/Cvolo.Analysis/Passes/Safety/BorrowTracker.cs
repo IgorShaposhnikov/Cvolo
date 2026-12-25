@@ -283,10 +283,10 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 
 		foreach (var prior in previous)
 		{
-			context.ResolvedCapturedIndexLoans.TryAdd(prior.Borrow, new CapturedIndexLoan(prior.Place, prior.Borrow.Expression, []));
+			context.FactsWriter.CapturedIndexLoans.TryAdd(prior.Borrow, new CapturedIndexLoan(prior.Place, prior.Borrow.Expression, []));
 		}
 
-		context.ResolvedCapturedIndexLoans[current.Borrow] = new CapturedIndexLoan(current.Place, current.Borrow.Expression, conflicts.ToImmutable());
+		context.FactsWriter.CapturedIndexLoans[current.Borrow] = new CapturedIndexLoan(current.Place, current.Borrow.Expression, conflicts.ToImmutable());
 		return true;
 	}
 

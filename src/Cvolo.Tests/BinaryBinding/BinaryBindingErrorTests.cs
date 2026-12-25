@@ -22,13 +22,13 @@ public sealed class BinaryBindingErrorTests : BinaryBindingTestBase
     {
         var (_, context) = AnalyzeProject(Fixture("Errors", "InvalidOperatorFail"));
 
-        var binding = Assert.Single(context.ResolvedBinaryExpressions.Values,
+        var binding = Assert.Single(context.Facts.BinaryExpressions.Values,
             value => value.Operator == "*" && value.LeftType?.Name == "A" && value.RightType?.Name == "A");
         Assert.Equal(BinaryBindingState.Error, binding.State);
         Assert.Equal(BinaryBindingErrorKind.InvalidOperator, binding.ErrorKind);
         Assert.Null(binding.ResultType);
 
-        var sameBinding = context.ResolvedBinaryExpressions[binding.Syntax];
+        var sameBinding = context.Facts.BinaryExpressions[binding.Syntax];
         Assert.Same(binding, sameBinding);
         Assert.Single(context.Diagnostics.Diagnostics,
             diagnostic => diagnostic.Id == DiagnosticIds.OperatorNoMatch

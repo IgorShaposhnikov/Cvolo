@@ -212,7 +212,7 @@ public sealed class BoundBodyReferenceAssignmentAndCallsTests : BoundBodyTestBas
 
 		var addition = Assert.Single(body.Operations.OfType<HirUserBinary>(), operation => operation.Operator == "+");
 		var multiplication = Assert.Single(body.Operations.OfType<HirUserBinary>(), operation => operation.Operator == "*");
-		var selected = Assert.Single(context.ResolvedBinaryExpressions.Values, operation => operation.IsUserDefined && operation.Operator == "*");
+		var selected = Assert.Single(context.Facts.BinaryExpressions.Values, operation => operation.IsUserDefined && operation.Operator == "*");
 		Assert.Equal(context.GetSelectedCallableIdentity(selected.OperatorOverload!), multiplication.Signature.Callable);
 		Assert.NotEqual(addition.Signature.Callable, multiplication.Signature.Callable);
 		var unit = Assert.Single(units!, candidate => Path.GetFileName(candidate.Context.FilePath) == "BoundOperatorBody.cvl");

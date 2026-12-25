@@ -87,13 +87,13 @@ public sealed class PreparedDelegateDemand
 {
 	internal PreparedDelegateDemand(BindingContext context, ImmutableArray<PreparedForwardingBody> forwardingBodies)
 	{
-		Lambdas = context.ResolvedLambdas.ToImmutableDictionary(pair => pair.Key,
+		Lambdas = context.Facts.Lambdas.ToImmutableDictionary(pair => pair.Key,
 			pair => new PreparedLambda(pair.Key, pair.Value), (IEqualityComparer<LambdaExpressionSyntax>)ReferenceEqualityComparer.Instance);
-		Groups = context.ResolvedFunctionConversions.ToImmutableDictionary(pair => pair.Key,
+		Groups = context.Facts.FunctionConversions.ToImmutableDictionary(pair => pair.Key,
 			pair => new PreparedFunctionGroup(pair.Key, pair.Value), (IEqualityComparer<ExpressionSyntax>)ReferenceEqualityComparer.Instance);
 		ForwardingBodies = forwardingBodies;
-		Calls = context.ResolvedDelegateCalls.ToImmutableDictionary(ReferenceEqualityComparer.Instance);
-		Targets = context.ResolvedDelegateTargets.ToImmutableDictionary(ReferenceEqualityComparer.Instance);
+		Calls = context.Facts.DelegateCalls.ToImmutableDictionary(ReferenceEqualityComparer.Instance);
+		Targets = context.Facts.DelegateTargets.ToImmutableDictionary(ReferenceEqualityComparer.Instance);
 	}
 
 	internal ImmutableDictionary<CallExpressionSyntax, DelegateTypeSymbol> Calls { get; }
@@ -110,12 +110,12 @@ public sealed class PreparedDelegateDemand
 
 	internal bool MatchesCurrent(BindingContext context)
 	{
-		return Lambdas.Count == context.ResolvedLambdas.Count && Groups.Count == context.ResolvedFunctionConversions.Count
-			&& Calls.Count == context.ResolvedDelegateCalls.Count && Targets.Count == context.ResolvedDelegateTargets.Count
-			&& Calls.All(pair => ReferenceEquals(pair.Value, context.ResolvedDelegateCalls.GetValueOrDefault(pair.Key)))
-			&& Targets.All(pair => context.ResolvedDelegateTargets.TryGetValue(pair.Key, out var target) && pair.Value == target)
-			&& Lambdas.All(pair => context.ResolvedLambdas.TryGetValue(pair.Key, out var binding) && pair.Value.Matches(binding))
-			&& Groups.All(pair => context.ResolvedFunctionConversions.TryGetValue(pair.Key, out var target) && pair.Value.Matches(target));
+		return Lambdas.Count == context.Facts.Lambdas.Count && Groups.Count == context.Facts.FunctionConversions.Count
+			&& Calls.Count == context.Facts.DelegateCalls.Count && Targets.Count == context.Facts.DelegateTargets.Count
+			&& Calls.All(pair => ReferenceEquals(pair.Value, context.Facts.DelegateCalls.GetValueOrDefault(pair.Key)))
+			&& Targets.All(pair => context.Facts.DelegateTargets.TryGetValue(pair.Key, out var target) && pair.Value == target)
+			&& Lambdas.All(pair => context.Facts.Lambdas.TryGetValue(pair.Key, out var binding) && pair.Value.Matches(binding))
+			&& Groups.All(pair => context.Facts.FunctionConversions.TryGetValue(pair.Key, out var target) && pair.Value.Matches(target));
 	}
 }
 

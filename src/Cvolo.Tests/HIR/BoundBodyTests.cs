@@ -215,8 +215,8 @@ public sealed class BoundBodyTests : BoundBodyTestBase
 			Assert.Equal(0, call.Selection.ReceiverParameterCount);
 			Assert.Null(call.Selection.Receiver);
 			Assert.Equal(TypeSymbol.Int.Identity, call.Type);
-			var syntax = Assert.Single(context.ResolvedCalls.Keys, candidate => ReferenceEquals(context.GetHirCall(candidate), call));
-			Assert.Equal(context.GetSelectedCallableIdentity(context.ResolvedCalls[syntax]), call.Signature.Callable);
+			var syntax = Assert.Single(context.Facts.Calls.Keys, candidate => ReferenceEquals(context.GetHirCall(candidate), call));
+			Assert.Equal(context.GetSelectedCallableIdentity(context.Facts.Calls[syntax]), call.Signature.Callable);
 			Assert.All(call.Signature.Parameters, parameter => Assert.Equal(TypeSymbol.Int.Identity, parameter.Type));
 		}
 

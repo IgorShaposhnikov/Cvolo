@@ -34,8 +34,8 @@ public sealed class BoundFormattingTests : CompilerTestBase
 		Assert.Equal(2, body.Operations.OfType<HirCall>().Count(call => call.Signature.Callable.Equals(first.Signature.Callable)));
 		foreach (var call in calls)
 		{
-			var syntax = Assert.Single(context.ResolvedCalls.Keys, candidate => ReferenceEquals(context.GetHirCall(candidate), call));
-			Assert.Equal(context.GetSelectedCallableIdentity(context.ResolvedCalls[syntax]), call.Signature.Callable);
+			var syntax = Assert.Single(context.Facts.Calls.Keys, candidate => ReferenceEquals(context.GetHirCall(candidate), call));
+			Assert.Equal(context.GetSelectedCallableIdentity(context.Facts.Calls[syntax]), call.Signature.Callable);
 			Assert.Equal(call == calls[^1] ? "Console.WriteLine" : "Console.Write", syntax.FunctionName);
 		}
 
@@ -65,9 +65,9 @@ public sealed class BoundFormattingTests : CompilerTestBase
 		Assert.True(HirVerifier.IsValid(body));
 
 		var primitive = Assert.Single(body.Operations.OfType<HirCall>());
-		var syntax = Assert.Single(context.ResolvedCalls.Keys, candidate => ReferenceEquals(context.GetHirCall(candidate), primitive));
+		var syntax = Assert.Single(context.Facts.Calls.Keys, candidate => ReferenceEquals(context.GetHirCall(candidate), primitive));
 		Assert.Equal("Console.Write", syntax.FunctionName);
-		Assert.Equal(context.GetSelectedCallableIdentity(context.ResolvedCalls[syntax]), primitive.Signature.Callable);
+		Assert.Equal(context.GetSelectedCallableIdentity(context.Facts.Calls[syntax]), primitive.Signature.Callable);
 		Assert.Equal(TypeSymbol.Int.Identity, Assert.Single(primitive.Signature.Parameters).Type);
 		Assert.Equal(1UL, Assert.IsType<HirInteger>(body.GetOperation(Assert.Single(primitive.Arguments))).Value);
 
@@ -130,7 +130,7 @@ public sealed class BoundFormattingTests : CompilerTestBase
 		Assert.NotNull(formatting.Formatter);
 		foreach (var member in new[] { conversion, formatting })
 		{
-			var selected = Assert.Single(context.ResolvedFormattingOperations.Values.Where(operation => operation.ValueType.Identity.Equals(member.Type)
+			var selected = Assert.Single(context.Facts.FormattingOperations.Values.Where(operation => operation.ValueType.Identity.Equals(member.Type)
 				&& operation.TargetMethod is not null).Select(operation => operation.TargetMethod!).Distinct());
 			Assert.Equal(context.GetSelectedCallableIdentity(selected), member.Target.Callable);
 		}
@@ -209,7 +209,7 @@ public sealed class BoundFormattingTests : CompilerTestBase
 		var reference = Assert.IsType<HirReferenceShape>(body.StorageShapes[receiver.Type]);
 		Assert.IsType<HirFormatterShape>(body.StorageShapes[reference.Referent]);
 		Assert.All(writes, write => Assert.Equal(receiver.Id, write.Receiver));
-		var syntax = Assert.Single(context.ResolvedFormatterInterpolations.Keys, call => call.FunctionName == "sink.Write");
+		var syntax = Assert.Single(context.Facts.FormatterInterpolations.Keys, call => call.FunctionName == "sink.Write");
 		var selected = context.RequireFormatterReceiver(syntax);
 		Assert.Equal("sink", selected.Name);
 		Assert.Equal(receiver.Type, selected.Type.Identity);

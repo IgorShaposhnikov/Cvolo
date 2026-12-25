@@ -376,7 +376,7 @@ public sealed class ValidationPass(BindingContext context)
 		}
 
 		CheckFunctionGroupConversion(group, delegateType, new SymbolTable());
-		if (!context.ResolvedFunctionConversions.TryGetValue(group, out var selected))
+		if (!context.Facts.FunctionConversions.TryGetValue(group, out var selected))
 			return null;
 
 		if (selected.IsNativeAbi || selected.IsExtern || selected.IntrinsicName is not null

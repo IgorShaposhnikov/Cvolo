@@ -47,7 +47,7 @@ public abstract class CoalesceExpressionTestBase : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject($"{Category}/{sourcePath}");
 
-		var descriptors = context.ResolvedCoalesceExpressions.Values
+		var descriptors = context.Facts.CoalesceExpressions.Values
 			.OrderBy(d => d.Syntax.Span.Start)
 			.ToList();
 

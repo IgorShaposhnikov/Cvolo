@@ -35,7 +35,7 @@ public abstract class OptionalChainingTestBase : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject($"{Category}/{caseName}");
 
-		var descriptors = context.ResolvedOptionalChains.Values
+		var descriptors = context.Facts.OptionalChains.Values
 			.OrderBy(d => d.Syntax.Span.Start)
 			.ToList();
 

@@ -59,7 +59,7 @@ internal sealed class FormattingResolver(
 			if (memberName == "Write" && unwrapped is StructTypeSymbol { IsCanonicalFormatter: true })
 			{
 				kind = FormattingContextKind.FormatterWrite;
-				context.ResolvedFormatterReceivers[call] = variable;
+				context.FactsWriter.FormatterReceivers[call] = variable;
 				return true;
 			}
 		}

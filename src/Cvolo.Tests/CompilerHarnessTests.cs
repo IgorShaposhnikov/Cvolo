@@ -417,7 +417,7 @@ public sealed class CompilerHarnessTests
 		Assert.Contains(executable.Bodies, body => ReferenceEquals(body.Declaration, lambda.Key) && body.Selected);
 		var group = Assert.Single(executable.Delegates.Groups);
 		Assert.False(group.Value.IsBound);
-		Assert.Same(binder.Context.ResolvedFunctionConversions[group.Key], group.Value.Target);
+		Assert.Same(binder.Context.Facts.FunctionConversions[group.Key], group.Value.Target);
 		Assert.Equal("value", Assert.Single(group.Value.Parameters).Name);
 		var forwarding = Assert.Single(executable.Delegates.ForwardingBodies);
 		Assert.NotSame(forwarding.Owner.Revision, forwarding.Body.Revision);
@@ -439,8 +439,10 @@ public sealed class CompilerHarnessTests
 		Assert.Contains(node.Dependencies, edge => edge.Resolution == PreparedDependencyResolution.Indirect);
 		executable.ValidateForEmission();
 
-		binder.Context.ResolvedFunctionConversions.Remove(group.Key);
-		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+		Assert.True(binder.Context.Facts.IsFrozen);
+		Assert.Throws<InvalidOperationException>(() => binder.Context.FactsWriter);
+		Assert.Contains(group.Key, binder.Context.Facts.FunctionConversions.Keys);
+		executable.ValidateForEmission();
 	}
 
 	/// <summary>
@@ -711,9 +713,12 @@ public sealed class CompilerHarnessTests
 				binder.Context.Globals.Declare(replacement);
 				break;
 			case 5:
-				var call = Assert.Single(binder.Context.ResolvedCalls, pair => ReferenceEquals(pair.Value, symbol));
-				binder.Context.ResolvedCalls[call.Key] = replacement;
-				break;
+				var call = Assert.Single(binder.Context.Facts.Calls, pair => ReferenceEquals(pair.Value, symbol));
+				Assert.True(binder.Context.Facts.IsFrozen);
+				Assert.Throws<InvalidOperationException>(() => binder.Context.FactsWriter.Calls[call.Key] = replacement);
+				Assert.Same(symbol, binder.Context.Facts.Calls[call.Key]);
+				executable.ValidateForEmission();
+				return;
 			case 6:
 				symbol.CallingConvention = "system";
 				break;

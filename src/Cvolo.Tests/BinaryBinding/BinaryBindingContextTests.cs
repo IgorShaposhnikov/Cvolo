@@ -11,7 +11,7 @@ public sealed class BinaryBindingContextTests : BinaryBindingTestBase
         var (_, context) = AnalyzeProject(Fixture("Runtime", "ContextEquivalence"));
         AssertNoSemanticErrors(context);
 
-        var bindings = context.ResolvedBinaryExpressions.Values.ToArray();
+        var bindings = context.Facts.BinaryExpressions.Values.ToArray();
         Assert.Contains(bindings, binding => binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.BooleanLogicalAnd
             && binding.ResultType?.Equals(TypeSymbol.Bool) == true);
         Assert.Contains(bindings, binding => binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.FloatingComparison
@@ -22,7 +22,7 @@ public sealed class BinaryBindingContextTests : BinaryBindingTestBase
             && binding.ResultType?.Equals(TypeSymbol.Double) == true);
         Assert.Contains(bindings, binding => binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.IntegerArithmetic
             && binding.ResultType?.Equals(TypeSymbol.Int) == true);
-        Assert.All(bindings, binding => Assert.Same(binding.Syntax, context.ResolvedBinaryExpressions[binding.Syntax].Syntax));
+        Assert.All(bindings, binding => Assert.Same(binding.Syntax, context.Facts.BinaryExpressions[binding.Syntax].Syntax));
     }
 
     [Fact]
@@ -31,10 +31,10 @@ public sealed class BinaryBindingContextTests : BinaryBindingTestBase
         var (_, context) = AnalyzeProject(Fixture("Generics", "GenericSpecialization"));
         AssertNoSemanticErrors(context);
 
-        var intBinding = Assert.Single(context.ResolvedBinaryExpressions.Values,
+        var intBinding = Assert.Single(context.Facts.BinaryExpressions.Values,
             value => value.Operator == "+" && value.LeftType?.Equals(TypeSymbol.Int) == true
                 && value.RightType?.Equals(TypeSymbol.Int) == true);
-        var floatBinding = Assert.Single(context.ResolvedBinaryExpressions.Values,
+        var floatBinding = Assert.Single(context.Facts.BinaryExpressions.Values,
             value => value.Operator == "+" && value.LeftType?.Equals(TypeSymbol.Float) == true
                 && value.RightType?.Equals(TypeSymbol.Float) == true);
 
@@ -51,7 +51,7 @@ public sealed class BinaryBindingContextTests : BinaryBindingTestBase
         var (_, context) = AnalyzeProject(FixtureDirectory("DeclarationTiming", "CrossFileTiming"));
         AssertNoSemanticErrors(context);
 
-        var binding = Assert.Single(context.ResolvedBinaryExpressions.Values,
+        var binding = Assert.Single(context.Facts.BinaryExpressions.Values,
             value => value.Operator == "+" && value.LeftType?.Name == "Cell" && value.RightType?.Name == "Cell");
         Assert.True(binding.IsSuccess);
         Assert.NotNull(binding.OperatorOverload);

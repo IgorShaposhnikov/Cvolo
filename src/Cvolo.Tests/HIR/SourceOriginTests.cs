@@ -117,7 +117,7 @@ public sealed class SourceOriginTests : CompilerTestBase
 		var body = Assert.IsType<HirBody>(context.GetHirBody(calculate));
 		Assert.True(HirVerifier.IsValid(body));
 		var call = Assert.Single(body.Operations.OfType<HirCall>());
-		var callSyntax = Assert.Single(context.ResolvedCalls.Keys,
+		var callSyntax = Assert.Single(context.Facts.Calls.Keys,
 			candidate => ReferenceEquals(context.GetHirCall(candidate), call));
 		var omitted = Assert.IsType<HirDefault>(body.GetOperation(call.Arguments[1]));
 		var defaulted = Assert.IsType<HirDefaultedOrigin>(omitted.Origin);

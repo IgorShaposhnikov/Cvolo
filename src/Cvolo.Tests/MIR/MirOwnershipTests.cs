@@ -3185,7 +3185,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 			Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, altered) }, effects));
 		}
 
-		var plans = context.ResolvedAssignments.Values.Where(plan => plan.DestinationMovePath?.Root == "this").ToArray();
+		var plans = context.Facts.Assignments.Values.Where(plan => plan.DestinationMovePath?.Root == "this").ToArray();
 		Assert.Equal(count, plans.Length);
 		Assert.All(plans, plan => Assert.Equal(DestinationCleanupPlan.WholeLive, plan.DestinationCleanupPlan));
 		Assert.All(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned =>

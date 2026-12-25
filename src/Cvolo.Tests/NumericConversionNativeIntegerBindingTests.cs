@@ -85,19 +85,19 @@ public sealed class NumericConversionNativeIntegerBindingTests : NumericConversi
 
 		var preliminary = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, TestContext.Current.CancellationToken);
 		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(preliminary.Value).Value);
-		Assert.Empty(context.ResolvedBinaryExpressions);
+		Assert.Empty(context.Facts.BinaryExpressions);
 
 		var missing = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
 		Assert.IsType<ConstantUnsupported>(missing.Value);
-		Assert.Empty(context.ResolvedBinaryExpressions);
+		Assert.Empty(context.Facts.BinaryExpressions);
 
 		var binding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
 		Assert.True(binding.IsSuccess);
-		context.ResolvedBinaryExpressions.Add(sum, binding);
+		context.FactsWriter.BinaryExpressions.Add(sum, binding);
 
 		var final = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
 		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(final.Value).Value);
-		Assert.Same(binding, Assert.Single(context.ResolvedBinaryExpressions).Value);
+		Assert.Same(binding, Assert.Single(context.Facts.BinaryExpressions).Value);
 	}
 
 	/// <summary>
@@ -114,7 +114,7 @@ public sealed class NumericConversionNativeIntegerBindingTests : NumericConversi
 		var cast = new UnaryExpressionSyntax(default, "(long)", sum);
 
 		var binding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
-		context.ResolvedBinaryExpressions.Add(sum, binding);
+		context.FactsWriter.BinaryExpressions.Add(sum, binding);
 
 		var bound = ConstantExpressionEvaluator.BindConstant(cast, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
 		Assert.Equal(TypeSymbol.Long, bound.ResultType);
@@ -129,10 +129,10 @@ public sealed class NumericConversionNativeIntegerBindingTests : NumericConversi
 
 		// The tree owns the selected operations; removing the publication
 		// cannot force execution to resolve the original source expression.
-		context.ResolvedBinaryExpressions.Clear();
+		context.FactsWriter.BinaryExpressions.Clear();
 		var repeated = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context).Value);
 		Assert.Equal(result, repeated);
-		Assert.Empty(context.ResolvedBinaryExpressions);
+		Assert.Empty(context.Facts.BinaryExpressions);
 	}
 
 	/// <summary>

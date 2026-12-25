@@ -57,7 +57,7 @@ public sealed class BoundForeachTests : CompilerTestBase
 	{
 		var (units, context) = AnalyzeProject($"ForEach/{name}.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var plan = Assert.Single(context.ResolvedForeachPlans.Values, candidate => Path.GetFileName(candidate.Origin.FilePath) == $"{name}.cvl");
+		var plan = Assert.Single(context.Facts.ForeachPlans.Values, candidate => Path.GetFileName(candidate.Origin.FilePath) == $"{name}.cvl");
 		var selection = Assert.IsType<HirEnumeratorSelection>(plan.Enumerator);
 		Assert.Equal(kind, plan.BindingKind);
 		Assert.Equal(returnsReference, plan.CurrentReturnsReference);
@@ -245,7 +245,7 @@ public sealed class BoundForeachTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("ForEach/SliceParam.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var plan = Assert.Single(context.ResolvedForeachPlans.Values, candidate => Path.GetFileName(candidate.Origin.FilePath) == "SliceParam.cvl");
+		var plan = Assert.Single(context.Facts.ForeachPlans.Values, candidate => Path.GetFileName(candidate.Origin.FilePath) == "SliceParam.cvl");
 		Assert.Null(plan.Extent);
 		Assert.Null(plan.Enumerator);
 		Assert.Equal(TypeSymbol.Int.Identity, plan.Element);

@@ -155,7 +155,7 @@ public sealed class NumericConversionRoundingAndRangeTests : NumericConversionTe
 
 		var probe = ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.NumericProbe);
 		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(probe.Value).Value);
-		Assert.Empty(context.ResolvedBinaryExpressions);
+		Assert.Empty(context.Facts.BinaryExpressions);
 		Assert.False(context.Diagnostics.HasErrors);
 
 		var missing = ConstantExpressionEvaluator.Evaluate(
@@ -164,11 +164,11 @@ public sealed class NumericConversionRoundingAndRangeTests : NumericConversionTe
 			IntegerConstantPolicy.GlobalInitializer,
 			requirePublishedBinaryBindings: true);
 		Assert.IsType<ConstantUnsupported>(missing.Value);
-		Assert.Empty(context.ResolvedBinaryExpressions);
+		Assert.Empty(context.Facts.BinaryExpressions);
 
 		var binding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
 		Assert.True(binding.IsSuccess);
-		context.ResolvedBinaryExpressions.Add(sum, binding);
+		context.FactsWriter.BinaryExpressions.Add(sum, binding);
 		var published = ConstantExpressionEvaluator.Evaluate(
 			sum,
 			context,

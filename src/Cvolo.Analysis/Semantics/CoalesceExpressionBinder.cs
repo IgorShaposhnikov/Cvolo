@@ -11,7 +11,7 @@ namespace Cvolo.Analysis.Semantics;
 /// <para>
 /// The binder is intentionally side-effect free: the validation layer decides when the declaration
 /// universe is stable, stores the returned descriptor in
-/// <see cref="BindingContext.ResolvedCoalesceExpressions"/>, and reports any diagnostic exactly once.
+/// <see cref="BindingContext.Facts.CoalesceExpressions"/>, and reports any diagnostic exactly once.
 /// </para>
 /// <para>
 /// The left operand must already be an Option. Plain values, raw pointers and native delegates are

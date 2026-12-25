@@ -87,7 +87,7 @@ internal sealed class StructReferenceProvenanceTracker(
 				}
 			}
 		}
-		else if (expr is CallExpressionSyntax call && context.ResolvedCalls.TryGetValue(call, out var callee))
+		else if (expr is CallExpressionSyntax call && context.Facts.Calls.TryGetValue(call, out var callee))
 		{
 			// Function call returning a struct: we can't track per-field origins without interprocedural analysis.
 			// Record the function parameters as potential ref targets (conservative).

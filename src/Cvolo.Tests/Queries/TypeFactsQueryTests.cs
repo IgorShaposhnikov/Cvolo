@@ -42,7 +42,7 @@ public sealed class TypeFactsQueryTests
 		var local = Assert.Single(function.Body.Statements.OfType<VariableDeclarationSyntax>());
 		var call = Assert.IsType<CallExpressionSyntax>(local.Initializer);
 		var symbol = context.VariableSymbols[local];
-		var target = context.ResolvedCalls[call];
+		var target = context.Facts.Calls[call];
 		Assert.Equal(0, call.WrittenArgumentCount);
 		Assert.Empty(call.Arguments);
 		Assert.Equal(2UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(call))).Value);
@@ -52,7 +52,7 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal(BodyBindingMode.Ordinary, mode);
 		Assert.False(invoked);
 		Assert.Same(symbol, context.VariableSymbols[local]);
-		Assert.Same(target, context.ResolvedCalls[call]);
+		Assert.Same(target, context.Facts.Calls[call]);
 		Assert.Empty(call.Arguments);
 		Assert.Equal(2UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(call))).Value);
 	}
@@ -429,10 +429,10 @@ public sealed class TypeFactsQueryTests
 
 		Assert.Throws<InvalidOperationException>(() => context.RequireLayoutConstant(size));
 		Assert.Throws<InvalidOperationException>(() => context.RequireLayoutConstant(offset));
-		Assert.Empty(context.ResolvedLayoutConstants);
+		Assert.Empty(context.Facts.LayoutConstants);
 
-		context.ResolvedLayoutConstants.Add(size, (long)sizeValue.Value);
-		context.ResolvedLayoutConstants.Add(offset, (long)offsetValue.Value);
+		context.FactsWriter.LayoutConstants.Add(size, (long)sizeValue.Value);
+		context.FactsWriter.LayoutConstants.Add(offset, (long)offsetValue.Value);
 		Assert.Equal(4L, context.RequireLayoutConstant(size));
 		Assert.Equal(0L, context.RequireLayoutConstant(offset));
 
@@ -764,18 +764,18 @@ public sealed class TypeFactsQueryTests
 
 		var first = new BindingContext();
 		var original = CreateCall();
-		first.ResolvedCalls[original] = new FunctionSymbol("Write", TypeSymbol.Void, [new ParameterSymbol("value", TypeSymbol.Int)]);
+		first.FactsWriter.Calls[original] = new FunctionSymbol("Write", TypeSymbol.Void, [new ParameterSymbol("value", TypeSymbol.Int)]);
 		var oldPlan = BodyFlowQueries.Prepare(first, original)[original];
 		Assert.False(oldPlan.IsMutableReference(0));
 
 		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
 		var current = CreateCall();
-		next.ResolvedCalls[current] = new FunctionSymbol("Write", TypeSymbol.Void, [new ParameterSymbol("value", TypeSymbol.Int)]);
+		next.FactsWriter.Calls[current] = new FunctionSymbol("Write", TypeSymbol.Void, [new ParameterSymbol("value", TypeSymbol.Int)]);
 		var reused = BodyFlowQueries.Prepare(next, current)[current];
 		Assert.Same(oldPlan, reused);
 		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("body.flow.call-plans").Reuses);
 
-		next.ResolvedCalls[current] = new FunctionSymbol("Write", TypeSymbol.Void,
+		next.FactsWriter.Calls[current] = new FunctionSymbol("Write", TypeSymbol.Void,
 			[new ParameterSymbol("value", new PointerTypeSymbol(TypeSymbol.Int, isMutable: true))]);
 		var changed = BodyFlowQueries.Prepare(next, current)[current];
 		Assert.True(changed.IsMutableReference(0));
@@ -813,11 +813,11 @@ public sealed class TypeFactsQueryTests
 			};
 			if (isDelegate)
 			{
-				context.ResolvedDelegateCalls[call] = new DelegateTypeSymbol("Invoke", TypeSymbol.Void, parameters, [], [], false, null);
+				context.FactsWriter.DelegateCalls[call] = new DelegateTypeSymbol("Invoke", TypeSymbol.Void, parameters, [], [], false, null);
 			}
 			else
 			{
-				context.ResolvedCalls[call] = new FunctionSymbol("Invoke", TypeSymbol.Void, [
+				context.FactsWriter.Calls[call] = new FunctionSymbol("Invoke", TypeSymbol.Void, [
 					new ParameterSymbol("this", new PointerTypeSymbol(TypeSymbol.Int, false)), .. parameters
 				])
 				{ CallableKind = CallableKind.InstanceExtension };

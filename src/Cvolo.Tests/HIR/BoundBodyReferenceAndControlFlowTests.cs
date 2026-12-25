@@ -63,7 +63,7 @@ public sealed class BoundBodyReferenceAndControlFlowTests : BoundBodyTestBase
 
 		var methodBody = GetBody("ReadChainMethod");
 		var method = Assert.Single(methodBody.Operations.OfType<HirOptionalChain>());
-		var selected = Assert.Single(context.ResolvedOptionalChains.Values, operation => operation.Syntax.MemberName == "MaybeBound" && operation.Syntax.Span.Equals(method.Origin.Span));
+		var selected = Assert.Single(context.Facts.OptionalChains.Values, operation => operation.Syntax.MemberName == "MaybeBound" && operation.Syntax.Span.Equals(method.Origin.Span));
 		var member = Assert.IsType<HirOptionalMethod>(method.Member);
 		Assert.Equal(context.GetSelectedCallableIdentity(selected.Method!), member.Signature.Callable);
 		Assert.Equal(HirPassingMode.ReadOnlyReference, member.Signature.Parameters[0].PassingMode);
@@ -192,7 +192,7 @@ public sealed class BoundBodyReferenceAndControlFlowTests : BoundBodyTestBase
 		Assert.True(HirVerifier.IsValid(body));
 
 		var formation = Assert.Single(body.Operations.OfType<HirBoundMethodDelegate>());
-		var selected = Assert.Single(context.ResolvedFunctionConversions.Values.Distinct());
+		var selected = Assert.Single(context.Facts.FunctionConversions.Values.Distinct());
 		Assert.Equal(context.GetSelectedCallableIdentity(selected), formation.Target.Callable);
 		var borrow = Assert.IsType<HirBorrow>(body.GetOperation(formation.ReceiverBorrow));
 		Assert.False(borrow.IsMutable);

@@ -33,8 +33,8 @@ internal sealed class PreparedCallableRevisions
 	{
 		_selectedByIdentity = selectedIdentities.ToLookup(pair => pair.Value, pair => pair.Key);
 		_declarationBindings = declarationBindings;
-		_calls = context.ResolvedCalls.ToImmutableDictionary();
-		_nativeAddresses = context.ResolvedNativeFunctionAddresses.ToImmutableDictionary();
+		_calls = context.Facts.Calls.ToImmutableDictionary();
+		_nativeAddresses = context.Facts.NativeFunctionAddresses.ToImmutableDictionary();
 		_effectPublications = CaptureEffectPublications(context);
 		_destructors = context.Destructors.ToImmutableDictionary(pair => pair.Key, pair => new DestructorRevision(context, pair.Value));
 
@@ -48,7 +48,7 @@ internal sealed class PreparedCallableRevisions
 		selected.UnionWith(_globalBindings.Values.OfType<FunctionSymbol>());
 		selected.UnionWith(_generatedBindings.Values.OfType<FunctionSymbol>());
 		var all = selected.Concat(_calls.Values).Concat(_nativeAddresses.Values.Select(address => address.Function))
-			.Concat(context.ResolvedFunctionConversions.Values).Concat(_declarationBindings.Values.OfType<FunctionSymbol>())
+			.Concat(context.Facts.FunctionConversions.Values).Concat(_declarationBindings.Values.OfType<FunctionSymbol>())
 			.Concat(context.Destructors.Values).Distinct<FunctionSymbol>(ReferenceEqualityComparer.Instance);
 		var localDefinitions = definitions.ToHashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance);
 		_callables = all.ToImmutableDictionary(symbol => symbol,
@@ -169,10 +169,10 @@ internal sealed class PreparedCallableRevisions
 		if (_globalBindings.Any(pair => !ReferenceEquals(pair.Value, context.Globals.Lookup(pair.Key)))
 			|| _generatedBindings.Any(pair => !ReferenceEquals(pair.Value, context.MonomorphizedFunctions.GetValueOrDefault(pair.Key)))
 			|| _declarationBindings.Any(pair => !ReferenceEquals(pair.Value, context.FindPreparedDeclarationCallable(pair.Key)))
-			|| _calls.Count != context.ResolvedCalls.Count
-			|| _calls.Any(pair => !ReferenceEquals(pair.Value, context.ResolvedCalls.GetValueOrDefault(pair.Key)))
-			|| _nativeAddresses.Count != context.ResolvedNativeFunctionAddresses.Count
-			|| _nativeAddresses.Any(pair => !context.ResolvedNativeFunctionAddresses.TryGetValue(pair.Key, out var address)
+			|| _calls.Count != context.Facts.Calls.Count
+			|| _calls.Any(pair => !ReferenceEquals(pair.Value, context.Facts.Calls.GetValueOrDefault(pair.Key)))
+			|| _nativeAddresses.Count != context.Facts.NativeFunctionAddresses.Count
+			|| _nativeAddresses.Any(pair => !context.Facts.NativeFunctionAddresses.TryGetValue(pair.Key, out var address)
 				|| !ReferenceEquals(pair.Value.Function, address.Function) || !ReferenceEquals(pair.Value.Delegate, address.Delegate)))
 			return false;
 

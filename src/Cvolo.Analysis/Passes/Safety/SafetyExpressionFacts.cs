@@ -21,7 +21,7 @@ internal sealed class SafetyExpressionFacts(BindingContext context)
 		return expr switch
 		{
 			IdentifierExpressionSyntax id => scope.Lookup(id.Name) is VariableSymbol v ? v.Type : null,
-			CallExpressionSyntax call => context.ResolvedCalls.TryGetValue(call, out var func) ? func.ReturnType : null,
+			CallExpressionSyntax call => context.Facts.Calls.TryGetValue(call, out var func) ? func.ReturnType : null,
 			StructInitializationExpressionSyntax init => context.ResolveType(init.StructTypeName),
 			BorrowExpressionSyntax borrow => new PointerTypeSymbol(ResolveExpressionType(borrow.Expression, scope) ?? TypeSymbol.Int, borrow.IsMutable),
 

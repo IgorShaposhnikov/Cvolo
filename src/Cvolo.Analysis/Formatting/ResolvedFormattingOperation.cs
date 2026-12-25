@@ -5,7 +5,7 @@ namespace Cvolo.Analysis.Formatting;
 
 /// <summary>
 /// The already-bound canonical formatting operation for one value, keyed by its call syntax in
-/// <see cref="BindingContext.ResolvedFormattingOperations"/>. The code generator consumes this
+/// <see cref="BindingContext.Facts.FormattingOperations"/>. The code generator consumes this
 /// descriptor and never re-runs conformance checks or member selection.
 /// </summary>
 public sealed record ResolvedFormattingOperation

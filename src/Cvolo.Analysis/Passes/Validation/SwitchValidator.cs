@@ -43,9 +43,9 @@ internal sealed class SwitchValidator(
 	/// <param name="currentFunction">Function whose body owns the switch.</param>
 	public void Validate(SwitchStatementSyntax statement, SymbolTable scope, FunctionDeclarationSyntax currentFunction)
 	{
-		context.ResolvedSwitchSubjects.Remove(statement);
+		context.FactsWriter.SwitchSubjects.Remove(statement);
 		foreach (var arm in statement.Cases)
-			context.ResolvedSwitchCases.Remove(arm);
+			context.FactsWriter.SwitchCases.Remove(arm);
 
 		validateExpression(statement.Expression, scope);
 		var expressionType = getExpressionType(statement.Expression, scope);
@@ -58,7 +58,7 @@ internal sealed class SwitchValidator(
 
 		if (expressionType is EnumTypeSymbol enumType)
 		{
-			context.ResolvedSwitchSubjects[statement] = (enumType, sourceType);
+			context.FactsWriter.SwitchSubjects[statement] = (enumType, sourceType);
 			ValidateEnumSwitch(statement, enumType, scope, currentFunction);
 			return;
 		}
@@ -70,7 +70,7 @@ internal sealed class SwitchValidator(
 			return;
 		}
 
-		context.ResolvedSwitchSubjects[statement] = (unionType, sourceType);
+		context.FactsWriter.SwitchSubjects[statement] = (unionType, sourceType);
 		ValidateUnionSwitch(statement, unionType, scope, currentFunction);
 	}
 
@@ -102,7 +102,7 @@ internal sealed class SwitchValidator(
 				if (@case.IsDefault || @case.VariantName == "_")
 				{
 					hasDefault = true;
-					context.ResolvedSwitchCases[@case] = (unionType.Identity, null, null);
+					context.FactsWriter.SwitchCases[@case] = (unionType.Identity, null, null);
 					validateBlock(new BlockStatementSyntax(@case.Span, @case.Body), new SymbolTable(scope), currentFunction);
 					continue;
 				}
@@ -173,7 +173,7 @@ internal sealed class SwitchValidator(
 					bindingType = promotedType;
 				}
 
-				context.ResolvedSwitchCases[@case] = (unionType.Identity, Array.IndexOf(unionType.Fields.ToArray(), variant), bindingType);
+				context.FactsWriter.SwitchCases[@case] = (unionType.Identity, Array.IndexOf(unionType.Fields.ToArray(), variant), bindingType);
 				validateBlock(new BlockStatementSyntax(@case.Span, @case.Body), caseScope, currentFunction);
 			}
 		}
@@ -211,7 +211,7 @@ internal sealed class SwitchValidator(
 				if (@case.IsDefault || @case.VariantName == "_")
 				{
 					hasDefault = true;
-					context.ResolvedSwitchCases[@case] = (enumType.Identity, null, null);
+					context.FactsWriter.SwitchCases[@case] = (enumType.Identity, null, null);
 					validateBlock(new BlockStatementSyntax(@case.Span, @case.Body), new SymbolTable(scope), currentFunction);
 					continue;
 				}
@@ -232,7 +232,7 @@ internal sealed class SwitchValidator(
 					continue;
 				}
 
-				context.ResolvedSwitchCases[@case] = (enumType.Identity, Array.IndexOf(enumType.Variants.ToArray(), variant), null);
+				context.FactsWriter.SwitchCases[@case] = (enumType.Identity, Array.IndexOf(enumType.Variants.ToArray(), variant), null);
 				validateBlock(new BlockStatementSyntax(@case.Span, @case.Body), new SymbolTable(scope), currentFunction);
 			}
 		}

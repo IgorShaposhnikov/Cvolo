@@ -49,16 +49,16 @@ internal static class ExpressionTypeResolver
 				? ResolveTypeOrNull(context, parenthesized.ResolvedStructTypeName)
 				: null,
 			TernaryExpressionSyntax ternary => Resolve(context, visible, ternary.ThenExpression),
-			CoalesceExpressionSyntax coalesce => context.ResolvedCoalesceExpressions.TryGetValue(coalesce, out var resolved)
+			CoalesceExpressionSyntax coalesce => context.Facts.CoalesceExpressions.TryGetValue(coalesce, out var resolved)
 				? resolved.ResultType
 				: null,
-			OptionalChainExpressionSyntax optionalChain => context.ResolvedOptionalChains.TryGetValue(optionalChain, out var resolvedChain)
+			OptionalChainExpressionSyntax optionalChain => context.Facts.OptionalChains.TryGetValue(optionalChain, out var resolvedChain)
 				? resolvedChain.ResultType
 				: null,
 			VoidLiteralExpressionSyntax => TypeSymbol.Void,
 			DefaultExpressionSyntax defaultExpression => defaultExpression.TypeName is not null ? ResolveTypeOrNull(context, defaultExpression.TypeName) : null,
 			UnaryExpressionSyntax unary => ResolveUnary(context, unary),
-			AsmExpressionSyntax asm => context.ResolvedInlineAsm.TryGetValue(asm, out var inlineAsm) ? inlineAsm.Result : null,
+			AsmExpressionSyntax asm => context.Facts.InlineAsm.TryGetValue(asm, out var inlineAsm) ? inlineAsm.Result : null,
 			NameofExpressionSyntax => TypeSymbol.String,
 			TypeofExpressionSyntax => ResolveTypeOrNull(context, "Type"),
 			SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax => TypeSymbol.NUInt,
@@ -80,17 +80,17 @@ internal static class ExpressionTypeResolver
 
 	private static TypeSymbol? ResolveIndex(BindingContext context, Dictionary<string, ScopedVariable> visible, IndexExpressionSyntax index)
 	{
-		if (context.ResolvedArrayPlaces.TryGetValue(index, out var arrayPlace))
+		if (context.Facts.ArrayPlaces.TryGetValue(index, out var arrayPlace))
 		{
 			return context.ResolveTypeIdentity(arrayPlace.Element);
 		}
 
-		if (context.ResolvedSlicePlaces.TryGetValue(index, out var slicePlace))
+		if (context.Facts.SlicePlaces.TryGetValue(index, out var slicePlace))
 		{
 			return context.ResolveTypeIdentity(slicePlace.Element);
 		}
 
-		if (context.ResolvedRawPointerPlaces.TryGetValue(index, out var pointerPlace))
+		if (context.Facts.RawPointerPlaces.TryGetValue(index, out var pointerPlace))
 		{
 			return context.ResolveTypeIdentity(pointerPlace.Element);
 		}
@@ -120,22 +120,22 @@ internal static class ExpressionTypeResolver
 
 	private static TypeSymbol? ResolveUnary(BindingContext context, UnaryExpressionSyntax unary)
 	{
-		if (context.ResolvedUserUnaryExpressions.TryGetValue(unary, out var user))
+		if (context.Facts.UserUnaryExpressions.TryGetValue(unary, out var user))
 		{
 			return user.Target.ReturnType;
 		}
 
-		if (context.ResolvedEnumUnaryExpressions.TryGetValue(unary, out var enumeration))
+		if (context.Facts.EnumUnaryExpressions.TryGetValue(unary, out var enumeration))
 		{
 			return enumeration.Result;
 		}
 
-		if (context.ResolvedRawUnaryExpressions.TryGetValue(unary, out var raw))
+		if (context.Facts.RawUnaryExpressions.TryGetValue(unary, out var raw))
 		{
 			return raw.Result;
 		}
 
-		if (context.ResolvedScalarUnaryExpressions.TryGetValue(unary, out var selected))
+		if (context.Facts.ScalarUnaryExpressions.TryGetValue(unary, out var selected))
 		{
 			return context.ResolveTypeIdentity(selected.ResultType);
 		}
@@ -162,7 +162,7 @@ internal static class ExpressionTypeResolver
 	{
 		// Tooling is a consumer of the compiler-owned semantic operation. Never recreate
 		// arithmetic/flags/promotion rules here: an absent binding is genuinely unknown.
-		return context.ResolvedBinaryExpressions.TryGetValue(binary, out var resolved)
+		return context.Facts.BinaryExpressions.TryGetValue(binary, out var resolved)
 			? resolved.ResultType
 			: null;
 	}
@@ -173,13 +173,13 @@ internal static class ExpressionTypeResolver
 		if (TryResolveNamespaceGlobal(context, memberAccess, out var nsGlobal) && nsGlobal is not null)
 			return nsGlobal;
 
-		if (context.ResolvedSliceLengths.TryGetValue(memberAccess, out var sliceLength))
+		if (context.Facts.SliceLengths.TryGetValue(memberAccess, out var sliceLength))
 			return context.ResolveTypeIdentity(sliceLength);
 
 		if (TryResolvePlace(context, memberAccess, out var placeType))
 			return placeType;
 
-		if (context.ResolvedEnumVariants.TryGetValue(memberAccess, out var variant))
+		if (context.Facts.EnumVariants.TryGetValue(memberAccess, out var variant))
 			return context.ResolveTypeIdentity(variant.Type.Identity);
 
 		var memberName = memberAccess.MemberName;
@@ -210,19 +210,19 @@ internal static class ExpressionTypeResolver
 
 	private static bool TryResolvePlace(BindingContext context, MemberAccessExpressionSyntax memberAccess, out TypeSymbol? type)
 	{
-		if (context.ResolvedFieldPlaces.TryGetValue(memberAccess, out var field))
+		if (context.Facts.FieldPlaces.TryGetValue(memberAccess, out var field))
 		{
 			type = context.ResolveTypeIdentity(field.Type);
 			return type is not null;
 		}
 
-		if (context.ResolvedUnionPlaces.TryGetValue(memberAccess, out var union))
+		if (context.Facts.UnionPlaces.TryGetValue(memberAccess, out var union))
 		{
 			type = context.ResolveTypeIdentity(union.Type);
 			return type is not null;
 		}
 
-		if (context.ResolvedRawUnionPlaces.TryGetValue(memberAccess, out var rawUnion))
+		if (context.Facts.RawUnionPlaces.TryGetValue(memberAccess, out var rawUnion))
 		{
 			type = context.ResolveTypeIdentity(rawUnion.Type);
 			return type is not null;

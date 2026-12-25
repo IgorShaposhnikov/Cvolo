@@ -134,7 +134,7 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 
 		var binding = Assert.Single(context.ConstructorDelegationTargets, pair => pair.Key.StartsWith("ValueBox", StringComparison.Ordinal));
 		var chain = Assert.IsType<Cvolo.Core.AST.Expressions.CallExpressionSyntax>(context.GetConstructorDelegationCall(binding.Key));
-		Assert.Same(binding.Value, context.ResolvedCalls[chain]);
+		Assert.Same(binding.Value, context.Facts.Calls[chain]);
 		Assert.Equal(TypeSymbol.Float, binding.Value.DeclaredParameters[0].Type);
 		Assert.Equal("7", Assert.Single(context.GetSelectedCallDefaults(chain)).Value);
 		var selection = Assert.IsType<HirCallSelection>(context.GetCallSelection(chain));
@@ -157,8 +157,8 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		Assert.Equal(TypeSymbol.Int.Identity, selection.Arguments[1].ParameterType);
 		Assert.Equal("7", selection.Arguments[1].Default!.Value);
 
-		var direct = Assert.Single(context.ResolvedCalls.Keys, call => !ReferenceEquals(call, chain)
-			&& context.ResolvedCalls[call] == binding.Value && call.WrittenArgumentCount == 1);
+		var direct = Assert.Single(context.Facts.Calls.Keys, call => !ReferenceEquals(call, chain)
+			&& context.Facts.Calls[call] == binding.Value && call.WrittenArgumentCount == 1);
 		var directSelection = Assert.IsType<HirCallSelection>(context.GetCallSelection(direct));
 		Assert.Equal(selection.Signature.Callable, directSelection.Signature.Callable);
 		Assert.Equal(selection.ReceiverParameterCount, directSelection.ReceiverParameterCount);
@@ -238,7 +238,7 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		var (_, context) = AnalyzeProject("DefaultFunctionParameters/IndependentGenericOverloadDefaults.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 
-		var readCalls = context.ResolvedCalls
+		var readCalls = context.Facts.Calls
 			.Where(entry => entry.Key is CallExpressionSyntax call && call.FunctionName == "Read")
 			.Select(entry => entry.Key as CallExpressionSyntax)
 			.OfType<CallExpressionSyntax>()
@@ -332,9 +332,9 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		const string file = "DefaultFunctionParameters/ContextualLambdaCandidateIsolation.cvl";
 		var (_, context) = AnalyzeProject(file);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var call = Assert.Single(context.ResolvedCalls.Keys.OfType<CallExpressionSyntax>(),
+		var call = Assert.Single(context.Facts.Calls.Keys.OfType<CallExpressionSyntax>(),
 			candidate => candidate.FunctionName == "Apply");
-		var selected = context.ResolvedCalls[call];
+		var selected = context.Facts.Calls[call];
 		Assert.DoesNotContain("<", selected.Name, StringComparison.Ordinal);
 		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys,
 			key => key.StartsWith("Apply<", StringComparison.Ordinal));
@@ -360,7 +360,7 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		var binding = Assert.Single(context.ConstructorDelegationTargets,
 			pair => pair.Key.StartsWith("ValueBox", StringComparison.Ordinal));
 		var chain = Assert.IsType<CallExpressionSyntax>(context.GetConstructorDelegationCall(binding.Key));
-		Assert.Same(binding.Value, context.ResolvedCalls[chain]);
+		Assert.Same(binding.Value, context.Facts.Calls[chain]);
 		Assert.Equal(TypeSymbol.Int, binding.Value.DeclaredParameters[0].Type);
 		Assert.Equal(TypeSymbol.Int, binding.Value.DeclaredParameters[1].Type);
 		var selection = Assert.IsType<HirCallSelection>(context.GetCallSelection(chain));

@@ -41,7 +41,7 @@ public sealed class NumericConversionSelectionAndDiagnosticsTests : NumericConve
 		var right = new IntegerLiteralExpressionSyntax(default, rightMagnitude, rightSuffix);
 		var binary = new BinaryExpressionSyntax(default, left, op, right);
 		var conversion = new BinaryOperandConversion(type, type, type, false, BinaryNumericConversionKind.None);
-		context.ResolvedBinaryExpressions.Add(binary, new ResolvedBinaryExpression(binary, BinaryBindingState.Success, type, type, conversion, conversion, type, type, BuiltinBinaryOperatorKind.IntegerArithmetic, useUnsignedIntegerSemantics: type.Equals(TypeSymbol.ULong)));
+		context.FactsWriter.BinaryExpressions.Add(binary, new ResolvedBinaryExpression(binary, BinaryBindingState.Success, type, type, conversion, conversion, type, type, BuiltinBinaryOperatorKind.IntegerArithmetic, useUnsignedIntegerSemantics: type.Equals(TypeSymbol.ULong)));
 
 		var success = NumericConversionSemantics.TryEvaluateIntegerConstant(binary, context, out var value, out var source);
 		if (expected is null)
@@ -86,7 +86,7 @@ public sealed class NumericConversionSelectionAndDiagnosticsTests : NumericConve
 		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, default).Value).Value);
 		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
 
-		context.ResolvedBinaryExpressions.Add(sum, binding);
+		context.FactsWriter.BinaryExpressions.Add(sum, binding);
 		using var cancellation = new CancellationTokenSource();
 		cancellation.Cancel();
 		Assert.Throws<OperationCanceledException>(() => ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, cancellation.Token));

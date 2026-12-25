@@ -158,7 +158,7 @@ public sealed class ConstantExpressionPolicyMatrixTests : CompilerTestBase
 
 		Assert.IsType<ConstantUnsupported>(
 			ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.EnumInitializer).Value);
-		Assert.Empty(context.ResolvedBinaryExpressions);
+		Assert.Empty(context.Facts.BinaryExpressions);
 
 		var comparison = new BinaryExpressionSyntax(
 			default,
@@ -198,7 +198,7 @@ public sealed class ConstantExpressionPolicyMatrixTests : CompilerTestBase
 		var probeFloating = Assert.IsType<FloatingConstant>(
 			ConstantExpressionEvaluator.Evaluate(floatingLiteral, context, IntegerConstantPolicy.NumericProbe).Value);
 		Assert.Equal(16777216d, probeFloating.Value);
-		Assert.Empty(context.ResolvedBinaryExpressions);
+		Assert.Empty(context.Facts.BinaryExpressions);
 	}
 
 	/// <summary>

@@ -85,7 +85,7 @@ public sealed class BinaryBindingIntegerEdgeTests : BinaryBindingIntegerEdgeTest
 		AssertNoSemanticErrors(context);
 
 		var binding = Assert.Single(
-			context.ResolvedBinaryExpressions.Values,
+			context.Facts.BinaryExpressions.Values,
 			candidate => candidate.Operator == "/"
 				&& candidate.LeftType == TypeSymbol.UInt
 				&& candidate.RightType == TypeSymbol.UInt);

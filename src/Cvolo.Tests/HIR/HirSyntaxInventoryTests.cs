@@ -203,8 +203,9 @@ public sealed class HirSyntaxInventoryTests : CompilerTestBase
 			.Where(name => name.StartsWith("Resolved", StringComparison.Ordinal))
 			.OrderBy(name => name, StringComparer.Ordinal)
 			.ToArray();
-		Assert.NotEmpty(properties);
-		Assert.Equal(properties, entries.Select(entry => entry.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
+		Assert.Empty(properties);
+		Assert.DoesNotContain(typeof(BindingContext).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic),
+			field => field.Name.StartsWith("Resolved", StringComparison.Ordinal));
 		foreach (var entry in entries)
 		{
 			Assert.True(Enum.IsDefined(entry.Disposition), $"Unknown disposition for {entry.Name}.");

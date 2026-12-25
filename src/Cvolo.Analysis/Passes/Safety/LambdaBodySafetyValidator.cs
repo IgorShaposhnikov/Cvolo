@@ -45,7 +45,7 @@ internal sealed class LambdaBodySafetyValidator(
 		// enclosing tier (§21.3). Check the body inside a child scope holding the
 		// lambda parameters, pushing the capture set for captured-field checks.
 		var lambdaScope = new SymbolTable(scope);
-		if (context.ResolvedLambdas.TryGetValue(lambda, out var lamInfo))
+		if (context.Facts.Lambdas.TryGetValue(lambda, out var lamInfo))
 		{
 			for (var i = 0; i < lambda.Parameters.Count && i < lamInfo.ParameterTypes.Count; i++)
 				lambdaScope.Declare(new VariableSymbol(lambda.Parameters[i].Name, lamInfo.ParameterTypes[i], false) { IsInitialized = true, Origin = OriginKind.Parameter });

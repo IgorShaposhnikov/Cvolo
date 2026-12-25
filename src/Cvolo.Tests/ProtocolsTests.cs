@@ -333,7 +333,7 @@ public sealed class ProtocolsTests : CompilerTestBase
 		}
 
 		var targets = context.MonomorphizedFunctionDecls.Where(declaration => generic.Contains(context.GetGeneratedFunctionSymbol(declaration)))
-			.Select(declaration => Assert.Single(context.ResolvedCalls.Where(call => declaration.Body.Statements
+			.Select(declaration => Assert.Single(context.Facts.Calls.Where(call => declaration.Body.Statements
 				.OfType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>().Any(statement => ReferenceEquals(statement.Expression, call.Key)))).Value.Name)
 			.OrderBy(name => name, StringComparer.Ordinal).ToArray();
 		Assert.StartsWith("Alpha.", targets[0]);

@@ -501,7 +501,7 @@ internal static class ConstantExpressionEvaluator
 	/// </summary>
 	private static ResolvedBinaryExpression? BindNumericOperation(BinaryExpressionSyntax binary, BindingContext? context, TypeSymbol left, TypeSymbol right, bool requirePublishedBinaryBindings)
 	{
-		if (context is not null && context.ResolvedBinaryExpressions.TryGetValue(binary, out var binding))
+		if (context is not null && context.Facts.BinaryExpressions.TryGetValue(binary, out var binding))
 			return binding;
 
 		if (requirePublishedBinaryBindings)

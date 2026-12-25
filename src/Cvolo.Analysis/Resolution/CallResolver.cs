@@ -104,7 +104,7 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 			return false;
 
 		delegateType = delegateMemberType;
-		context.ResolvedDelegateTargets[call] = targetPath;
+		context.FactsWriter.DelegateTargets[call] = targetPath;
 		if (call.Arguments.Count != delegateMemberType!.Parameters.Count)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];

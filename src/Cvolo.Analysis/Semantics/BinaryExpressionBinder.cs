@@ -10,7 +10,7 @@ namespace Cvolo.Analysis.Semantics;
 /// <summary>
 /// Selects the single semantic operation represented by a binary-expression syntax node.
 /// It is intentionally side-effect free: the validation layer decides when the declaration universe
-/// is stable, stores the returned descriptor in <see cref="BindingContext.ResolvedBinaryExpressions"/>,
+/// is stable, stores the returned descriptor in <see cref="BindingContext.Facts.BinaryExpressions"/>,
 /// and reports any diagnostic exactly once.
 /// </summary>
 internal static class BinaryExpressionBinder

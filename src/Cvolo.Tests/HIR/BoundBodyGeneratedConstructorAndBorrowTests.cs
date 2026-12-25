@@ -46,8 +46,8 @@ public sealed class BoundBodyGeneratedConstructorAndBorrowTests : BoundBodyTestB
 	{
 		var (_, context) = AnalyzeProject("Objects/AssociatedOverloadSeparation.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var valueCall = Assert.Single(context.ResolvedCalls.Keys, call => call.FunctionName == "block.Scaled");
-		var typeCall = Assert.Single(context.ResolvedCalls.Keys, call => call.FunctionName == "MemBlock.Scaled");
+		var valueCall = Assert.Single(context.Facts.Calls.Keys, call => call.FunctionName == "block.Scaled");
+		var typeCall = Assert.Single(context.Facts.Calls.Keys, call => call.FunctionName == "MemBlock.Scaled");
 		var valueSelection = Assert.IsType<HirCallSelection>(context.GetCallSelection(valueCall));
 		var typeSelection = Assert.IsType<HirCallSelection>(context.GetCallSelection(typeCall));
 		var receiver = Assert.IsType<HirReceiver>(valueSelection.Receiver);
@@ -55,7 +55,7 @@ public sealed class BoundBodyGeneratedConstructorAndBorrowTests : BoundBodyTestB
 		Assert.Equal("block", receiver.Source.StoragePath);
 		Assert.False(receiver.Source.IsMutable);
 		Assert.Equal(HirPassingMode.ReadOnlyReference, receiver.PassingMode);
-		Assert.Equal(context.ResolvedCalls[valueCall].Parameters[0].Type.Identity, receiver.ParameterType);
+		Assert.Equal(context.Facts.Calls[valueCall].Parameters[0].Type.Identity, receiver.ParameterType);
 		Assert.True(valueSelection.IsValid());
 		Assert.Equal(0, typeSelection.ReceiverParameterCount);
 		Assert.Null(typeSelection.Receiver);
@@ -207,7 +207,7 @@ public sealed class BoundBodyGeneratedConstructorAndBorrowTests : BoundBodyTestB
 		Assert.Equal(count, implementation.CaptureSlots.Length);
 		Assert.Equal(count, lambda.Captures.Length);
 		Assert.All(implementation.CaptureSlots, slot => Assert.Equal(mode, slot.Mode));
-		var syntax = Assert.Single(context.ResolvedLambdas.Keys, candidate => context.GetLambdaIdentity(candidate).Equals(implementation.Signature.Callable));
+		var syntax = Assert.Single(context.Facts.Lambdas.Keys, candidate => context.GetLambdaIdentity(candidate).Equals(implementation.Signature.Callable));
 		Assert.Same(implementation, context.GetHirBody(syntax));
 
 		if (count != 0)
@@ -242,7 +242,7 @@ public sealed class BoundBodyGeneratedConstructorAndBorrowTests : BoundBodyTestB
 		}
 
 		var user = Assert.Single(Body("Negate").Operations.OfType<HirUserUnary>());
-		var selected = Assert.Single(context.ResolvedUserUnaryExpressions.Values);
+		var selected = Assert.Single(context.Facts.UserUnaryExpressions.Values);
 		Assert.Equal(context.GetSelectedCallableIdentity(selected.Target), user.Signature.Callable);
 		Assert.Equal("-", user.Operator);
 

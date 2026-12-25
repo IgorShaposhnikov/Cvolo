@@ -295,10 +295,13 @@ public sealed class MirScalarEmissionControlAndArrayCleanupTests : MirScalarEmis
 		using var generator = new CodeGenerator("verified-detached-maps", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
 		var module = executable.GetVerifiedModule();
-		executable.Context.ResolvedFunctionConversions.Clear();
+		var conversions = executable.Context.Facts.FunctionConversions.ToArray();
+		Assert.True(executable.Context.Facts.IsFrozen);
+		Assert.Throws<InvalidOperationException>(() => executable.Context.FactsWriter);
 
 		var ir = generator.Emit(module, file);
 
+		Assert.Equal(conversions, executable.Context.Facts.FunctionConversions);
 		Assert.True(generator.VerifiedSemanticMapsDetached);
 		Assert.Contains("mir_prologue", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);

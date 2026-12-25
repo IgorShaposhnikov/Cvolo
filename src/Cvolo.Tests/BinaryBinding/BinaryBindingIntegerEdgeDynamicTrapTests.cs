@@ -29,7 +29,7 @@ public sealed class BinaryBindingIntegerEdgeDynamicTrapTests : BinaryBindingInte
 		AssertNoSemanticErrors(context);
 
 		var longDiv = Assert.Single(
-			context.ResolvedBinaryExpressions.Values,
+			context.Facts.BinaryExpressions.Values,
 			candidate => candidate.Operator == "/"
 				&& candidate.LeftType == TypeSymbol.Long
 				&& candidate.RightType == TypeSymbol.UInt);
@@ -39,7 +39,7 @@ public sealed class BinaryBindingIntegerEdgeDynamicTrapTests : BinaryBindingInte
 		Assert.Equal(64, longDiv.GetIntegerEdgeValueBitWidth(context.Target));
 
 		var smallDiv = Assert.Single(
-			context.ResolvedBinaryExpressions.Values,
+			context.Facts.BinaryExpressions.Values,
 			candidate => candidate.Operator == "/"
 				&& candidate.LeftType == TypeSymbol.Byte
 				&& candidate.RightType == TypeSymbol.UShort);

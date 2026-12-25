@@ -37,7 +37,7 @@ public sealed class BinaryBindingIntegerEdgeStabilityTests : BinaryBindingIntege
 		AssertNoSemanticErrors(context);
 
 		var byteShift = Assert.Single(
-			context.ResolvedBinaryExpressions.Values,
+			context.Facts.BinaryExpressions.Values,
 			candidate => candidate.Operator == "<<"
 				&& candidate.LeftType == TypeSymbol.Byte
 				&& candidate.RightType == TypeSymbol.Int);
@@ -45,7 +45,7 @@ public sealed class BinaryBindingIntegerEdgeStabilityTests : BinaryBindingIntege
 		Assert.Equal(8, byteShift.GetIntegerEdgeValueBitWidth(context.Target));
 
 		var longShift = Assert.Single(
-			context.ResolvedBinaryExpressions.Values,
+			context.Facts.BinaryExpressions.Values,
 			candidate => candidate.Operator == ">>"
 				&& candidate.LeftType == TypeSymbol.Long
 				&& candidate.RightType == TypeSymbol.Long);
@@ -53,7 +53,7 @@ public sealed class BinaryBindingIntegerEdgeStabilityTests : BinaryBindingIntege
 		Assert.Equal(64, longShift.GetIntegerEdgeValueBitWidth(context.Target));
 
 		var uintLogicalShift = Assert.Single(
-			context.ResolvedBinaryExpressions.Values,
+			context.Facts.BinaryExpressions.Values,
 			candidate => candidate.Operator == ">>>"
 				&& candidate.LeftType == TypeSymbol.UInt
 				&& candidate.RightType == TypeSymbol.Int);

@@ -11,7 +11,7 @@ public sealed class BinaryBindingOperatorTests : BinaryBindingTestBase
         var (_, context) = AnalyzeProject(Fixture("Operators", "OperatorInline"));
         AssertNoSemanticErrors(context);
 
-        var bindings = context.ResolvedBinaryExpressions.Values
+        var bindings = context.Facts.BinaryExpressions.Values
             .Where(binding => binding.Operator == "+" && binding.OperatorOverload is not null)
             .ToArray();
 
@@ -22,7 +22,7 @@ public sealed class BinaryBindingOperatorTests : BinaryBindingTestBase
         Assert.Equal(bindings[0].RightConversion, bindings[1].RightConversion);
         Assert.All(bindings, binding => Assert.True(binding.IsUserDefined));
 
-        var convertedBindings = context.ResolvedBinaryExpressions.Values
+        var convertedBindings = context.Facts.BinaryExpressions.Values
             .Where(binding => binding.Operator == "*" && binding.OperatorOverload is not null)
             .ToArray();
         Assert.Equal(2, convertedBindings.Length);
@@ -42,7 +42,7 @@ public sealed class BinaryBindingOperatorTests : BinaryBindingTestBase
 
         // Vec2.X/Y are int fields in this fixture. The operator body's left.X + right.X / left.Y + right.Y
         // must therefore be canonical integer arithmetic; the previous floating assertion was simply wrong.
-        Assert.True(context.ResolvedBinaryExpressions.Values.Count(binding =>
+        Assert.True(context.Facts.BinaryExpressions.Values.Count(binding =>
             binding.OperatorOverload is null
             && binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.IntegerArithmetic
             && binding.Operator == "+"

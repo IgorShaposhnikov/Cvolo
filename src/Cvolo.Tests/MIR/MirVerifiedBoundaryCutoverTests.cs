@@ -128,9 +128,14 @@ public sealed class MirVerifiedBoundaryCutoverTests
 		}
 		Assert.Empty(typeof(VerifiedModule).GetConstructors(BindingFlags.Instance | BindingFlags.Public));
 
-		executable.Context.ResolvedCalls.Clear();
-		executable.Context.ResolvedDelegateCalls.Clear();
-		executable.Context.ResolvedBinaryExpressions.Clear();
+		var calls = executable.Context.Facts.Calls.ToArray();
+		var delegateCalls = executable.Context.Facts.DelegateCalls.ToArray();
+		var binaries = executable.Context.Facts.BinaryExpressions.ToArray();
+		Assert.True(executable.Context.Facts.IsFrozen);
+		Assert.Throws<InvalidOperationException>(() => executable.Context.FactsWriter);
+		Assert.Equal(calls, executable.Context.Facts.Calls);
+		Assert.Equal(delegateCalls, executable.Context.Facts.DelegateCalls);
+		Assert.Equal(binaries, executable.Context.Facts.BinaryExpressions);
 		executable.Context.CompileTimeOnlyBuiltinTypes.Add("__unrelated_builtin_policy__");
 
 		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
@@ -274,7 +279,6 @@ public sealed class MirVerifiedBoundaryCutoverTests
 	{
 		using var generator = new CodeGenerator("failure-no-fallback", new TargetLayout());
 		var (executable, _) = Prepare("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
-		executable.Context.DisableLegacySourceResolution();
 		var original = generator.Module.PrintToString();
 
 		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());

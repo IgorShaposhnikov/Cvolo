@@ -49,13 +49,13 @@ public sealed class HirAcceptanceTryAndClosureProbeTests : HirAcceptanceScenario
 		const string file = "DefaultFunctionParameters/ContextualLambdaCandidateIsolation.cvl";
 		var (_, context) = AnalyzeProject(file);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var call = Assert.Single(context.ResolvedCalls.Keys.OfType<CallExpressionSyntax>(), candidate => candidate.FunctionName == "Apply");
+		var call = Assert.Single(context.Facts.Calls.Keys.OfType<CallExpressionSyntax>(), candidate => candidate.FunctionName == "Apply");
 		var selection = Assert.IsType<HirCallSelection>(context.GetCallSelection(call));
 		Assert.True(selection.IsValid());
 		Assert.DoesNotContain("<", selection.Signature.DisplayName, StringComparison.Ordinal);
 		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, key => key.StartsWith("Apply<", StringComparison.Ordinal));
-		var lambdaSyntax = Assert.Single(context.ResolvedLambdas.Keys);
-		var binding = context.ResolvedLambdas[lambdaSyntax];
+		var lambdaSyntax = Assert.Single(context.Facts.Lambdas.Keys);
+		var binding = context.Facts.Lambdas[lambdaSyntax];
 		Assert.Equal("Handler", binding.Delegate.Name);
 		Assert.Empty(binding.CaptureSources);
 		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "main");

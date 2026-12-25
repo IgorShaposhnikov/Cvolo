@@ -13,7 +13,7 @@ namespace Cvolo.Analysis.Semantics;
 
 /// <summary>
 /// Resolves the semantic symbol at a source position using the compiler's own binding state:
-/// the position-scoped local/parameter map, <see cref="BindingContext.ResolvedCalls"/>,
+/// the position-scoped local/parameter map, <see cref="BindingContext.Facts.Calls"/>,
 /// <see cref="BindingContext.ResolveGlobalReference"/>, <see cref="BindingContext.ResolveType"/>
 /// and <see cref="ExpressionTypeResolver"/>. Declarations are located through
 /// <see cref="DeclarationIndex"/>, never by matching raw text.
@@ -559,7 +559,7 @@ internal static class SymbolResolver
 
 	private static ResolvedSymbol? ResolveCall(BindingContext context, DeclarationIndex index, string source, CallExpressionSyntax call)
 	{
-		if (!context.ResolvedCalls.TryGetValue(call, out var function))
+		if (!context.Facts.Calls.TryGetValue(call, out var function))
 			return null;
 
 		var declaration = index.FindFunction(function.Name);

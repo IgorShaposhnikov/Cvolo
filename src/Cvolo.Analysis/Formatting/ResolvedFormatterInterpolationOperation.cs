@@ -13,7 +13,7 @@ public sealed record FormatterInterpolationSegment(
 
 /// <summary>
 /// The already-bound formatter-directed interpolation for a <c>formatter.Write($"...")</c> call,
-/// keyed in <see cref="BindingContext.ResolvedFormatterInterpolations"/>. Literal segments are
+/// keyed in <see cref="BindingContext.Facts.FormatterInterpolations"/>. Literal segments are
 /// written straight to the target formatter's sink and expression segments re-use the exact
 /// canonical operations bound for direct formatting, so the interpolation is never materialized as
 /// an intermediate string.

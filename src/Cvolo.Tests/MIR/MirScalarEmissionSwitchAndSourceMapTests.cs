@@ -373,30 +373,35 @@ public sealed class MirScalarEmissionSwitchAndSourceMapTests : MirScalarEmission
 	}
 
 	/// <summary>
-	/// A changed invocation selection or target expression cannot reuse
-	/// an issued module even when the delegate ABI has not changed.
+	/// Frozen delegate invocation and target snapshots cannot change after
+	/// binding; the issued module retains the same verified selection.
 	/// </summary>
 	[Theory]
 	[InlineData(false)]
 	[InlineData(true)]
-	public void VerifiedModuleRejectsChangedDelegateInvocationBinding(bool target)
+	public void FrozenDelegateFactsRejectChangedInvocationBinding(bool target)
 	{
 		using var generator = new CodeGenerator("verified-delegate-binding", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/StaticAndAggregateDelegateTransport.cvl", generator);
 		var module = executable.GetVerifiedModule();
 		var original = generator.Module.PrintToString();
-		Assert.NotEmpty(executable.Context.ResolvedDelegateCalls);
+		Assert.NotEmpty(executable.Context.Facts.DelegateCalls);
+		var calls = executable.Context.Facts.DelegateCalls.ToArray();
+		var targets = executable.Context.Facts.DelegateTargets.ToArray();
+		Assert.True(executable.Context.Facts.IsFrozen);
 		if (target)
 		{
-			var call = executable.Context.ResolvedDelegateCalls.Keys.First();
-			executable.Context.ResolvedDelegateTargets[call] = "$changed_target";
+			var call = executable.Context.Facts.DelegateCalls.Keys.First();
+			Assert.Throws<InvalidOperationException>(() => executable.Context.FactsWriter.DelegateTargets[call] = "$changed_target");
 		}
 		else
 		{
-			executable.Context.ResolvedDelegateCalls.Clear();
+			Assert.Throws<InvalidOperationException>(() => executable.Context.FactsWriter.DelegateCalls.Clear());
 		}
 
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Equal(calls, executable.Context.Facts.DelegateCalls);
+		Assert.Equal(targets, executable.Context.Facts.DelegateTargets);
+		Assert.Same(module, executable.GetVerifiedModule());
 		Assert.Equal(original, generator.Module.PrintToString());
 		var ir = generator.Emit(module, file);
 		Assert.Contains("mir_prologue", ir);

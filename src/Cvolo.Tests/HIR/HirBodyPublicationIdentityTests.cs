@@ -321,7 +321,7 @@ public sealed class HirBodyPublicationIdentityTests : CompilerTestBase
 		Assert.Equal(mainBody.Signature.Callable, publishedMain.Identity.Callable);
 		Assert.Equal(mainBody.EnvironmentId, publishedMain.Identity.Environment);
 		Assert.Same(mainBody.Revision, publishedMain.Identity.Revision);
-		var callSyntax = Assert.Single(context.ResolvedCalls.Keys, call =>
+		var callSyntax = Assert.Single(context.Facts.Calls.Keys, call =>
 			call.Span.Start >= declarations["main"].Span.Start && call.FunctionName == "ValidBoundBody");
 		var projected = context.GetHirCall(callSyntax);
 		Assert.NotNull(projected);

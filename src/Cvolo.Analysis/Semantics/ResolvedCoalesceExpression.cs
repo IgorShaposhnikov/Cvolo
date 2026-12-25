@@ -58,7 +58,7 @@ public enum CoalesceBindingErrorKind
 /// </summary>
 /// <remarks>
 /// Validation resolves the descriptor once and caches it in
-/// <see cref="BindingContext.ResolvedCoalesceExpressions"/>. Type lookup, code generation and tooling
+/// <see cref="BindingContext.Facts.CoalesceExpressions"/>. Type lookup, code generation and tooling
 /// consume this descriptor instead of re-deriving the Option shape from source-level syntax, so the
 /// runtime lowering and the compile-time result type cannot disagree.
 /// </remarks>

@@ -242,7 +242,7 @@ internal static class ClosedBodyFlowQueries
 
 			case LambdaExpressionSyntax lambda:
 				{
-					var delegateType = context.ResolvedLambdas.TryGetValue(lambda, out var binding) ? binding.Delegate : null;
+					var delegateType = context.Facts.Lambdas.TryGetValue(lambda, out var binding) ? binding.Delegate : null;
 					var parameters = new List<LambdaParameterPlan>();
 					for (var index = 0; index < lambda.Parameters.Count; index++)
 					{
@@ -322,7 +322,7 @@ internal static class ClosedBodyFlowQueries
 
 			case CallExpressionSyntax call:
 				{
-					if (!context.ResolvedCalls.ContainsKey(call))
+					if (!context.Facts.Calls.ContainsKey(call))
 						return null;
 
 					var effects = BodyFlowQueries.Capture(context, call);

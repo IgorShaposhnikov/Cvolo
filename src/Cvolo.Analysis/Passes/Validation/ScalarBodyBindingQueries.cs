@@ -189,7 +189,7 @@ internal static class ScalarBodyBindingQueries
 
 		foreach (var operation in operations)
 		{
-			context.ResolvedBinaryExpressions[operation.Syntax] = operation;
+			context.FactsWriter.BinaryExpressions[operation.Syntax] = operation;
 		}
 
 		foreach (var invocation in invocations)
@@ -268,7 +268,7 @@ internal static class ScalarBodyBindingQueries
 		var operations = new List<BinaryBinding>();
 		for (var index = 0; index < binaries.Count; index++)
 		{
-			if (!context.ResolvedBinaryExpressions.TryGetValue(binaries[index], out var operation)
+			if (!context.Facts.BinaryExpressions.TryGetValue(binaries[index], out var operation)
 				|| !operation.IsSuccess || operation.IsUserDefined || operation.UseUnsignedIntegerSemantics
 				|| operation.HasIntegerEdgeGuards || operation.ErrorKind != BinaryBindingErrorKind.None)
 				return null;
@@ -291,7 +291,7 @@ internal static class ScalarBodyBindingQueries
 		{
 			var (syntax, target) = calls.Targets[fact.Index];
 			var effectiveArguments = context.GetEffectiveCallArguments(syntax);
-			if (!context.ResolvedCalls.TryGetValue(syntax, out var bound) || !ReferenceEquals(bound, target)
+			if (!context.Facts.Calls.TryGetValue(syntax, out var bound) || !ReferenceEquals(bound, target)
 				|| syntax.Arguments.Count != syntax.WrittenArgumentCount
 				|| effectiveArguments.Count != syntax.WrittenArgumentCount + fact.Defaults.Items.Count
 				|| !context.GetSelectedCallDefaults(syntax).SequenceEqual(fact.Defaults.Items))
@@ -1231,8 +1231,8 @@ internal static class ScalarBodyBindingQueries
 					continue;
 
 				if (HasOtherOutput(context, node) || node is VariableDeclarationSyntax local && context.VariableSymbols.ContainsKey(local)
-					|| node is BinaryExpressionSyntax binary && context.ResolvedBinaryExpressions.ContainsKey(binary)
-					|| node is CallExpressionSyntax call && (context.ResolvedCalls.ContainsKey(call) || call.Arguments.Count != call.WrittenArgumentCount))
+					|| node is BinaryExpressionSyntax binary && context.Facts.BinaryExpressions.ContainsKey(binary)
+					|| node is CallExpressionSyntax call && (context.Facts.Calls.ContainsKey(call) || call.Arguments.Count != call.WrittenArgumentCount))
 					return null;
 
 				foreach (var child in node.GetChildren())
@@ -1260,10 +1260,10 @@ internal static class ScalarBodyBindingQueries
 				if (node is VariableDeclarationSyntax local && context.VariableSymbols.ContainsKey(local) != _locals.Contains(local))
 					return false;
 
-				if (node is BinaryExpressionSyntax binary && context.ResolvedBinaryExpressions.ContainsKey(binary) != _binaries.Contains(binary))
+				if (node is BinaryExpressionSyntax binary && context.Facts.BinaryExpressions.ContainsKey(binary) != _binaries.Contains(binary))
 					return false;
 
-				if (node is CallExpressionSyntax call && context.ResolvedCalls.ContainsKey(call) != _calls.Contains(call))
+				if (node is CallExpressionSyntax call && context.Facts.Calls.ContainsKey(call) != _calls.Contains(call))
 					return false;
 			}
 
@@ -1273,31 +1273,32 @@ internal static class ScalarBodyBindingQueries
 		private static bool HasOtherOutput(BindingContext context, SyntaxNode node)
 		{
 			if (context.BuiltinBindings.ContainsKey(node)
-				|| context.ResolvedValueConversions.GetValueOrDefault(node) is { Dereference: true })
+				|| context.Facts.ValueConversions.GetValueOrDefault(node) is { Dereference: true })
 				return true;
 
-			if (node is ExpressionSyntax expression && (context.ResolvedLayoutConstants.ContainsKey(expression)
-				|| context.ResolvedFunctionConversions.ContainsKey(expression) || context.ResolvedReceiverFields.ContainsKey(expression)
-				|| context.ResolvedGlobalPlaces.ContainsKey(expression)))
+			if (node is ExpressionSyntax expression && (context.Facts.LayoutConstants.ContainsKey(expression)
+				|| context.Facts.FunctionConversions.ContainsKey(expression) || context.Facts.ReceiverFields.ContainsKey(expression)
+				|| context.Facts.GlobalPlaces.ContainsKey(expression)
+				|| expression is IdentifierExpressionSyntax identifier && context.Facts.EnumVariantIdentifiers.ContainsKey(identifier)))
 				return true;
 
 			return node switch
 			{
-				ForEachStatementSyntax loop => context.ResolvedForeachPlans.ContainsKey(loop),
-				CallExpressionSyntax call => context.ResolvedIsLiveQueries.ContainsKey(call)
-					|| context.ResolvedFormattingOperations.ContainsKey(call) || context.ResolvedFormatterInterpolations.ContainsKey(call)
-					|| context.ResolvedDelegateCalls.ContainsKey(call) || context.ResolvedDelegateTargets.ContainsKey(call),
-				BinaryExpressionSyntax binary => context.ResolvedAssignments.ContainsKey(binary) || context.ResolvedReferenceRebinds.Contains(binary),
-				VariableDeclarationSyntax declaration => context.ResolvedDeclarationMoves.ContainsKey(declaration),
-				IndexExpressionSyntax index => context.ResolvedDynamicMoves.ContainsKey(index),
-				CoalesceExpressionSyntax coalesce => context.ResolvedCoalesceExpressions.ContainsKey(coalesce),
-				MemberAccessExpressionSyntax member => context.ResolvedTargetTypedOptionNone.ContainsKey(member)
-					|| context.ResolvedEnumVariants.ContainsKey(member),
-				MemberInitializerSyntax initializer => context.ResolvedTaggedInitializers.ContainsKey(initializer),
-				OptionalChainExpressionSyntax optional => context.ResolvedOptionalChains.ContainsKey(optional),
-				LambdaExpressionSyntax lambda => context.ResolvedLambdas.ContainsKey(lambda),
-				UnaryExpressionSyntax unary => context.ResolvedNativeFunctionAddresses.ContainsKey(unary)
-					|| context.ResolvedScalarUnaryExpressions.ContainsKey(unary),
+				ForEachStatementSyntax loop => context.Facts.ForeachPlans.ContainsKey(loop),
+				CallExpressionSyntax call => context.Facts.IsLiveQueries.ContainsKey(call)
+					|| context.Facts.FormattingOperations.ContainsKey(call) || context.Facts.FormatterInterpolations.ContainsKey(call)
+					|| context.Facts.DelegateCalls.ContainsKey(call) || context.Facts.DelegateTargets.ContainsKey(call),
+				BinaryExpressionSyntax binary => context.Facts.Assignments.ContainsKey(binary) || context.Facts.ReferenceRebinds.Contains(binary),
+				VariableDeclarationSyntax declaration => context.Facts.DeclarationMoves.ContainsKey(declaration),
+				IndexExpressionSyntax index => context.Facts.DynamicMoves.ContainsKey(index),
+				CoalesceExpressionSyntax coalesce => context.Facts.CoalesceExpressions.ContainsKey(coalesce),
+				MemberAccessExpressionSyntax member => context.Facts.TargetTypedOptionNone.ContainsKey(member)
+					|| context.Facts.EnumVariants.ContainsKey(member) || context.Facts.EnumMetadata.ContainsKey(member),
+				MemberInitializerSyntax initializer => context.Facts.TaggedInitializers.ContainsKey(initializer),
+				OptionalChainExpressionSyntax optional => context.Facts.OptionalChains.ContainsKey(optional),
+				LambdaExpressionSyntax lambda => context.Facts.Lambdas.ContainsKey(lambda),
+				UnaryExpressionSyntax unary => context.Facts.NativeFunctionAddresses.ContainsKey(unary)
+					|| context.Facts.ScalarUnaryExpressions.ContainsKey(unary),
 				DefaultExpressionSyntax @default => context.ContextualDefaultTypes.ContainsKey(@default),
 				_ => false
 			};
@@ -1313,25 +1314,26 @@ internal static class ScalarBodyBindingQueries
 	{
 		internal static OutputInventory Capture(BindingContext context)
 		{
-			return new OutputInventory(context.VariableSymbols.Count, context.ResolvedBinaryExpressions.Count, context.ResolvedCalls.Count,
+			return new OutputInventory(context.VariableSymbols.Count, context.Facts.BinaryExpressions.Count, context.Facts.Calls.Count,
 				new Sequence<int>([
-					context.ResolvedIsLiveQueries.Count, context.ResolvedFormattingOperations.Count, context.ResolvedFormatterInterpolations.Count,
-					context.ResolvedCoalesceExpressions.Count, context.ResolvedTargetTypedOptionNone.Count, context.ResolvedOptionalChains.Count,
-					context.ResolvedLayoutConstants.Count, context.ResolvedLambdas.Count, context.ResolvedDelegateCalls.Count,
-					context.ResolvedDelegateTargets.Count, context.ResolvedFunctionConversions.Count, context.ResolvedNativeFunctionAddresses.Count,
+					context.Facts.IsLiveQueries.Count, context.Facts.FormattingOperations.Count, context.Facts.FormatterInterpolations.Count,
+					context.Facts.CoalesceExpressions.Count, context.Facts.TargetTypedOptionNone.Count, context.Facts.OptionalChains.Count,
+					context.Facts.LayoutConstants.Count, context.Facts.Lambdas.Count, context.Facts.DelegateCalls.Count,
+					context.Facts.DelegateTargets.Count, context.Facts.FunctionConversions.Count, context.Facts.NativeFunctionAddresses.Count,
 					context.ContextualDefaultTypes.Count, context.BuiltinBindings.Count, context.MonomorphizedFunctions.Count,
-					context.ResolvedScalarUnaryExpressions.Count, context.ResolvedTaggedInitializers.Count, context.ResolvedEnumVariants.Count,
-					context.ResolvedReceiverFields.Count, context.ResolvedGlobalPlaces.Count,
-					context.ResolvedForeachPlans.Count,
+					context.Facts.ScalarUnaryExpressions.Count, context.Facts.TaggedInitializers.Count, context.Facts.EnumVariants.Count,
+					context.Facts.EnumVariantIdentifiers.Count, context.Facts.EnumMetadata.Count,
+					context.Facts.ReceiverFields.Count, context.Facts.GlobalPlaces.Count,
+					context.Facts.ForeachPlans.Count,
 					context.MonomorphizedExtensionNames.Count, context.MaterializedProtocolDefaults.Count,
 					context.DeclaredFunctionSymbols.Count, context.StructTypes.Count, context.UnionTypes.Count, context.EnumTypes.Count,
 					context.DelegateTypes.Count, context.InterfaceTypes.Count, context.ProtocolTypes.Count,
-					context.ResolvedDynamicMoves.Count, context.ResolvedAssignments.Count, context.ResolvedReferenceRebinds.Count,
+					context.Facts.DynamicMoves.Count, context.Facts.Assignments.Count, context.Facts.ReferenceRebinds.Count,
 					// The current replay format does not serialize selected
 					// reference reads at value boundaries. Do not cache a
 					// body whose ordinary binding publishes one.
-					context.ResolvedValueConversions.Values.Count(conversion => conversion.Dereference),
-					context.ResolvedDeclarationMoves.Count, context.MonomorphizedFunctionDecls.Count, context.MonomorphizedExtensionDecls.Count,
+					context.Facts.ValueConversions.Values.Count(conversion => conversion.Dereference),
+					context.Facts.DeclarationMoves.Count, context.MonomorphizedFunctionDecls.Count, context.MonomorphizedExtensionDecls.Count,
 					context.MonomorphizedExtensionExtendedTypes.Count, context.ConstructorDelegationTargets.Count,
 					context.NativeLibraryUsages.Sum(pair => pair.Value.Count), context.ReportedAliasCycles.Count,
 					context.ReportedVisibilityLeaks.Count, context.ReportedRefTypeArgumentInstantiations.Count

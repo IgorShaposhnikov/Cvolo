@@ -37,7 +37,7 @@ internal static class ConstantOperationQueries
 		if (context is null)
 			return ConstantOperationEvaluator.EvaluateBinary(operation, left, right, null);
 
-		if (!context.ResolvedBinaryExpressions.TryGetValue(operation.Syntax, out var published) || !ReferenceEquals(operation, published))
+		if (!context.Facts.BinaryExpressions.TryGetValue(operation.Syntax, out var published) || !ReferenceEquals(operation, published))
 			return ConstantOperationEvaluator.EvaluateBinary(operation, left, right, context.Target);
 
 		return context.SemanticQueries.Get(Binary, new BinaryKey(operation, ScalarOperand.From(left), ScalarOperand.From(right), context.Target), cancellation);

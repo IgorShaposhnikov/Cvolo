@@ -236,7 +236,7 @@ internal sealed class ConstructorValidator(
 			if (!visiting.Add(current))
 				return true;
 
-			current = context.ResolvedCalls[call].Name;
+			current = context.Facts.Calls[call].Name;
 		}
 
 		return false;

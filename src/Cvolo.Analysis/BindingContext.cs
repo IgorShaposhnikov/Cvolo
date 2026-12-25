@@ -27,44 +27,17 @@ namespace Cvolo.Analysis;
 
 public sealed partial class BindingContext
 {
+	internal BoundFactStore Facts { get; } = new();
+	private BoundFactStore.Writer? _factsWriter;
+
+	/// <summary>
+	/// Binding-only write surface for <see cref="Facts"/>. It is available until binding seals
+	/// the bound facts, after which reads come only from read-only snapshots.
+	/// </summary>
+	internal BoundFactStore.Writer FactsWriter => Facts.IsFrozen
+		? throw new InvalidOperationException("Bound facts are frozen after binding.")
+		: _factsWriter ??= new BoundFactStore.Writer(Facts);
 	private readonly QuerySnapshot _queries;
-	private bool _legacySourceResolutionEnabled = true;
-
-	/// <summary>
-	/// Migration gate for the legacy source-resolution compatibility route.
-	/// Verified MIR emission never reads the resolved maps; legacy emitters
-	/// must be explicitly permitted while the final cutover is pending.
-	/// </summary>
-	internal bool LegacySourceResolutionEnabled => _legacySourceResolutionEnabled;
-
-	/// <summary>
-	/// Explicitly opts out of legacy source-resolution consumers so any
-	/// remaining source-map fallback fails instead of acting as authority.
-	/// </summary>
-	internal void DisableLegacySourceResolution()
-	{
-		_legacySourceResolutionEnabled = false;
-	}
-
-	/// <summary>
-	/// Explicitly restores the bounded legacy compatibility route for
-	/// callers that still instantiate the source emitter adapter.
-	/// </summary>
-	internal void EnableLegacySourceResolution()
-	{
-		_legacySourceResolutionEnabled = true;
-	}
-
-	/// <summary>
-	/// Requires the explicit legacy compatibility gate before a consumer may
-	/// read mutable resolved source maps. Missing lowering is never repaired
-	/// from syntax when this gate is disabled.
-	/// </summary>
-	internal void RequireLegacySourceResolution(string consumer)
-	{
-		if (!_legacySourceResolutionEnabled)
-			throw new InvalidOperationException($"{consumer} requires the explicit legacy source-resolution compatibility route.");
-	}
 
 	internal QuerySnapshot SemanticQueries => _queries;
 
@@ -327,7 +300,6 @@ public sealed partial class BindingContext
 	/// </summary>
 	public Dictionary<string, List<FunctionSymbol>> AssociatedFunctions { get; } = [];
 
-	public Dictionary<CallExpressionSyntax, FunctionSymbol> ResolvedCalls { get; } = [];
 
 	/// <summary>
 	/// Ordinary function declarations mapped to the symbol created by declaration binding. Package
@@ -340,48 +312,49 @@ public sealed partial class BindingContext
 	/// runtime flag load directly; the ownership analyzer uses these bindings to add an exact,
 	/// invalidatable true-edge proof for the queried element.
 	/// </summary>
-	public Dictionary<CallExpressionSyntax, IsLiveQuery> ResolvedIsLiveQueries { get; } = [];
 
 	/// <summary>
 	/// The closed set of captured direct array loans selected by safety
 	/// analysis. Consumers must compare the original evaluated indices.
 	/// </summary>
-	public Dictionary<BorrowExpressionSyntax, CapturedIndexLoan> ResolvedCapturedIndexLoans { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Records whether the storage named by a source borrow expression was
+	/// writable. Call argument conversion uses this to admit a readonly borrow
+	/// spelling of mutable storage for a mutable reference parameter without
+	/// promoting borrows of readonly storage.
+	/// </summary>
+	internal Dictionary<BorrowExpressionSyntax, bool> BorrowedStorageMutability { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Ownership-consuming reads from runtime-selected elements of tracked local fixed arrays,
 	/// keyed by the source index expression so emission can clear the exact selected element flag
 	/// after the payload load.
 	/// </summary>
-	public Dictionary<IndexExpressionSyntax, DynamicOwnershipMove> ResolvedDynamicMoves { get; } = [];
 
 	/// <summary>
 	/// Canonical formatting operations bound for formatting-context calls (Console.Write/WriteLine
 	/// falls back and formatter.Write values with no applicable ordinary overload). Populated by
 	/// validation; the emitter consumes these descriptors instead of re-running conformance checks.
 	/// </summary>
-	public Dictionary<CallExpressionSyntax, Formatting.ResolvedFormattingOperation> ResolvedFormattingOperations { get; } = [];
 
 	/// <summary>
 	/// Bound formatter-directed interpolations for <c>formatter.Write($"...")</c> calls. The
 	/// interpolation is never materialized as a string; the emitter writes literal segments and
 	/// per-segment formatting operations straight to the target formatter.
 	/// </summary>
-	public Dictionary<CallExpressionSyntax, Formatting.ResolvedFormatterInterpolationOperation> ResolvedFormatterInterpolations { get; } = [];
 
 	/// <summary>
 	/// Exact receiver selected during canonical formatter classification.
 	/// The legacy adapter consumes the selected storage instead of resolving a dotted name.
 	/// </summary>
-	internal Dictionary<CallExpressionSyntax, VariableSymbol> ResolvedFormatterReceivers { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Projects the selected receiver into the existing physical storage adapter.
 	/// </summary>
 	public (string Name, TypeSymbol Type, bool IsGlobal, bool IsReceiverField) RequireFormatterReceiver(CallExpressionSyntax call)
 	{
-		RequireLegacySourceResolution("Legacy formatting emitter lookup");
-		if (!ResolvedFormatterReceivers.TryGetValue(call, out var receiver))
+		if (!Facts.FormatterReceivers.TryGetValue(call, out var receiver))
 			throw new InvalidOperationException("Missing selected formatter receiver.");
 
 		return (receiver.IsGlobal ? receiver.QualifiedGlobalName : receiver.Name, receiver.Type, receiver.IsGlobal, receiver.ReceiverField is not null);
@@ -393,28 +366,24 @@ public sealed partial class BindingContext
 	/// synthesized nodes are registered explicitly. Successful and failed source bindings are retained
 	/// so later consumers never repeat operator resolution.
 	/// </summary>
-	public Dictionary<BinaryExpressionSyntax, ResolvedBinaryExpression> ResolvedBinaryExpressions { get; } = [];
 
 	/// <summary>
 	/// Selected nonidentity numeric conversions at declaration, store and
 	/// return boundaries. The boundary, not a shared operand node, owns the conversion.
 	/// </summary>
-	internal Dictionary<SyntaxNode, BinaryOperandConversion> ResolvedValueConversions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Returns the numeric conversion selected during binding for the given value boundary.
 	/// </summary>
 	public bool TryGetResolvedValueConversion(SyntaxNode boundary, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out BinaryOperandConversion? conversion)
 	{
-		RequireLegacySourceResolution("Legacy value-conversion emitter lookup");
-		return ResolvedValueConversions.TryGetValue(boundary, out conversion);
+		return Facts.ValueConversions.TryGetValue(boundary, out conversion);
 	}
 
 	/// <summary>
 	/// Selected builtin scalar unary operations from ordinary validation.
 	/// Unsupported forms and user-defined operators have no scalar entry.
 	/// </summary>
-	internal Dictionary<UnaryExpressionSyntax, ResolvedScalarUnary> ResolvedScalarUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Selected unary overload and its argument adjustment, captured before
@@ -435,92 +404,79 @@ public sealed partial class BindingContext
 	/// <summary>
 	/// Selected callable/evidence state for unary operator overloads.
 	/// </summary>
-	internal Dictionary<UnaryExpressionSyntax, (FunctionSymbol Target, BinaryOperandConversion Conversion)> ResolvedUserUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Nominal enum conversions and masked complement selected by validation.
 	/// </summary>
-	internal Dictionary<UnaryExpressionSyntax, (EnumUnaryKind Kind, TypeSymbol Source, TypeSymbol Result, EnumTypeSymbol Enum)> ResolvedEnumUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Selected raw data address, dereference and non-owning cast types.
 	/// Destructive handle extraction is not represented by these facts.
 	/// </summary>
-	internal Dictionary<UnaryExpressionSyntax, (TypeSymbol Operand, TypeSymbol Result)> ResolvedRawUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Selected inline assembly result and operand types in written order.
 	/// Only successful validation publishes this revision-local descriptor.
 	/// </summary>
-	internal Dictionary<AsmExpressionSyntax, (TypeSymbol Result, ImmutableArray<TypeSymbol> Operands)> ResolvedInlineAsm { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Selected logical field slots reached through the enclosing receiver.
 	/// Both lifted identifiers and explicit this accesses retain the same slot.
 	/// </summary>
-	internal Dictionary<ExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedReceiverFields { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Exact global and aggregate projections selected by ordinary binding.
 	/// Finite replay already restores its equivalent field and array facts.
 	/// These syntax indexes are current-revision inputs, never frozen HIR.
 	/// </summary>
-	internal Dictionary<ExpressionSyntax, VariableSymbol> ResolvedGlobalPlaces { get; } = new(ReferenceEqualityComparer.Instance);
-	internal Dictionary<MemberAccessExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedFieldPlaces { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Logical tagged payload projections, distinct from ordinary fields.
 	/// The use of the projection determines its active-variant obligation.
 	/// </summary>
-	internal Dictionary<MemberAccessExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedUnionPlaces { get; } = new(ReferenceEqualityComparer.Instance);
 	/// <summary>
 	/// Selected overlapping field slots; these carry no active-variant obligation.
 	/// </summary>
-	internal Dictionary<MemberAccessExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedRawUnionPlaces { get; } = new(ReferenceEqualityComparer.Instance);
-	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Array, TypeIdentity Element, int Extent)> ResolvedArrayPlaces { get; } = new(ReferenceEqualityComparer.Instance);
-	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Slice, TypeIdentity Element, TypeIdentity Index)> ResolvedSlicePlaces { get; } = new(ReferenceEqualityComparer.Instance);
-	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Pointer, TypeIdentity Element, TypeIdentity Index)> ResolvedRawPointerPlaces { get; } = new(ReferenceEqualityComparer.Instance);
-	internal Dictionary<MemberAccessExpressionSyntax, TypeIdentity> ResolvedSliceLengths { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Exact variant selected during validation of a canonical Option or
 	/// attributed Result literal. This adapter is revision-local.
 	/// </summary>
-	internal Dictionary<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> ResolvedTaggedInitializers { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Selected initialization field of untagged storage.
 	/// </summary>
-	internal Dictionary<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> ResolvedRawUnionInitializers { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Fully selected non-owning struct literal slots from ordinary binding,
 	/// in written evaluation order. Reusable aggregate queries retain their own facts.
 	/// </summary>
-	internal Dictionary<ExpressionSyntax, (StructTypeSymbol Type, ImmutableArray<int> Ordinals)> ResolvedStructInitializers { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Fully selected resource literal slots, in written evaluation order.
 	/// </summary>
-	internal Dictionary<StructInitializationExpressionSyntax, (StructTypeSymbol Type, ImmutableArray<int> Ordinals)> ResolvedOwnedInitializers { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Selected scoped enum constants, retaining the declaration slot even
 	/// when several variants share the same numeric representation.
 	/// </summary>
-	internal Dictionary<MemberAccessExpressionSyntax, (EnumTypeSymbol Type, int Ordinal)> ResolvedEnumVariants { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Unqualified enum variants lifted into an enum extension body.
+	/// </summary>
+
+	/// <summary>
+	/// Selected enum type metadata members folded by the HIR builder.
+	/// </summary>
 
 	/// <summary>
 	/// Validated switch subject and case selections. Null ordinal denotes
 	/// the default arm; a payload binding retains its selected type.
 	/// </summary>
-	internal Dictionary<SwitchStatementSyntax, (TypeSymbol Owner, TypeSymbol Source)> ResolvedSwitchSubjects { get; } = new(ReferenceEqualityComparer.Instance);
-	internal Dictionary<SwitchCaseSyntax, (TypeIdentity Owner, int? Ordinal, TypeSymbol? Binding)> ResolvedSwitchCases { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Selected tagged-union variant test without a promoted binding.
 	/// </summary>
-	internal Dictionary<IsPatternExpressionSyntax, (UnionTypeSymbol Type, TypeSymbol Source, int Ordinal, TypeSymbol? Binding)> ResolvedVariantTests { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Semantic ownership decisions for assignments whose destination may contain an owned
@@ -528,7 +484,6 @@ public sealed partial class BindingContext
 	/// ownership pass and consumed by code generation, which must never rediscover ownership
 	/// legality, cleanup plans, or overlap.
 	/// </summary>
-	public Dictionary<BinaryExpressionSyntax, Ownership.ResolvedAssignmentOperation> ResolvedAssignments { get; } = [];
 
 	/// <summary>
 	/// Assignment expressions that rebind a borrowed 'ref'/'refvar' local to another reference
@@ -536,26 +491,22 @@ public sealed partial class BindingContext
 	/// new pointer into the reference slot for these; all other reference-typed assignments write
 	/// the referent value.
 	/// </summary>
-	public HashSet<BinaryExpressionSyntax> ResolvedReferenceRebinds { get; } = [];
 
 	/// <summary>
 	/// Source move paths for local declarations whose initializer transfers ownership out of an
 	/// owned projection (e.g. <c>var Resource x = pair.First;</c>). Keyed by declaration syntax.
 	/// Projection-aware cleanup consults these so the moved-from field is not destroyed twice.
 	/// </summary>
-	public Dictionary<VariableDeclarationSyntax, Ownership.MovePath> ResolvedDeclarationMoves { get; } = [];
 
 	/// <summary>
 	/// Whole-storage transfers selected at consuming expression sites.
 	/// Projection moves keep their existing separate legacy descriptors.
 	/// </summary>
-	internal Dictionary<ExpressionSyntax, MovePath> ResolvedWholeOwnerMoves { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Conditional array results selected at an approved direct-owner
 	/// boundary. The chosen arm supplies both payload and logical state.
 	/// </summary>
-	internal Dictionary<ExpressionSyntax, ArrayTypeSymbol> ResolvedConditionalArrayResults { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Returns the selected conditional array transport, not a newly
@@ -563,35 +514,22 @@ public sealed partial class BindingContext
 	/// </summary>
 	public ArrayTypeSymbol? GetResolvedConditionalArrayResult(ExpressionSyntax expression)
 	{
-		RequireLegacySourceResolution("Legacy conditional-array ownership lookup");
-		return ResolvedConditionalArrayResults.GetValueOrDefault(expression);
-	}
-
-	/// <summary>
-	/// Explicit legacy compatibility lookup for a checked conditional-array
-	/// transport. Verified emission never calls this projection.
-	/// </summary>
-	internal bool TryGetCompatibilityConditionalArrayResult(ExpressionSyntax expression, out ArrayTypeSymbol? result)
-	{
-		RequireLegacySourceResolution("Legacy conditional-array ownership lookup");
-		return ResolvedConditionalArrayResults.TryGetValue(expression, out result);
+		return Facts.ConditionalArrayResults.GetValueOrDefault(expression);
 	}
 
 	/// <summary>
 	/// Returns whether the selected conditional-array transport matches the
-	/// requested array type on the explicit compatibility route.
+	/// requested array type.
 	/// </summary>
 	internal bool IsCompatibilityConditionalArrayResult(ExpressionSyntax expression, ArrayTypeSymbol type)
 	{
-		RequireLegacySourceResolution("Legacy conditional-array ownership lookup");
-		return ResolvedConditionalArrayResults.TryGetValue(expression, out var selected) && selected.Equals(type);
+		return Facts.ConditionalArrayResults.TryGetValue(expression, out var selected) && selected.Equals(type);
 	}
 
 	/// <summary>
 	/// Selected stable consuming reads through destructor-free struct fields
 	/// or a direct fixed resource-array element. Ownership validates the source path.
 	/// </summary>
-	internal Dictionary<ExpressionSyntax, MovePath> ResolvedOwnedProjectionMoves { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Returns the ownership analyzer's selected whole-local transfer at
@@ -599,64 +537,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	public MovePath? GetResolvedWholeOwnerMove(ExpressionSyntax expression)
 	{
-		RequireLegacySourceResolution("Legacy whole-owner ownership lookup");
-		return ResolvedWholeOwnerMoves.GetValueOrDefault(expression);
-	}
-
-	/// <summary>
-	/// Explicit legacy compatibility lookup for a whole-owner transfer
-	/// selected by source ownership analysis.
-	/// </summary>
-	internal bool TryGetCompatibilityWholeOwnerMove(ExpressionSyntax expression, out MovePath? move)
-	{
-		RequireLegacySourceResolution("Legacy whole-owner ownership lookup");
-		return ResolvedWholeOwnerMoves.TryGetValue(expression, out move);
-	}
-
-	/// <summary>
-	/// Explicit legacy compatibility lookup for a declaration initializer
-	/// selected as a source move.
-	/// </summary>
-	internal bool TryGetCompatibilityDeclarationMove(VariableDeclarationSyntax declaration, out MovePath? move)
-	{
-		RequireLegacySourceResolution("Legacy declaration ownership lookup");
-		return ResolvedDeclarationMoves.TryGetValue(declaration, out move);
-	}
-
-	/// <summary>
-	/// Explicit legacy compatibility lookup for a captured direct array loan.
-	/// </summary>
-	internal bool TryGetCompatibilityCapturedIndexLoan(BorrowExpressionSyntax borrow, out CapturedIndexLoan? loan)
-	{
-		RequireLegacySourceResolution("Legacy captured-loan ownership lookup");
-		return ResolvedCapturedIndexLoans.TryGetValue(borrow, out loan);
-	}
-
-	/// <summary>
-	/// Explicit legacy compatibility lookup for a runtime-indexed array move.
-	/// </summary>
-	internal bool TryGetCompatibilityDynamicMove(IndexExpressionSyntax index, out DynamicOwnershipMove? move)
-	{
-		RequireLegacySourceResolution("Legacy dynamic ownership lookup");
-		return ResolvedDynamicMoves.TryGetValue(index, out move);
-	}
-
-	/// <summary>
-	/// Explicit legacy compatibility lookup for the compiler-owned IsLive query.
-	/// </summary>
-	internal bool TryGetCompatibilityIsLiveQuery(CallExpressionSyntax call, out IsLiveQuery? query)
-	{
-		RequireLegacySourceResolution("Legacy liveness query lookup");
-		return ResolvedIsLiveQueries.TryGetValue(call, out query);
-	}
-
-	/// <summary>
-	/// Explicit legacy compatibility lookup for a reference-rebind assignment.
-	/// </summary>
-	internal bool IsCompatibilityReferenceRebind(BinaryExpressionSyntax assignment)
-	{
-		RequireLegacySourceResolution("Legacy reference-rebind ownership lookup");
-		return ResolvedReferenceRebinds.Contains(assignment);
+		return Facts.WholeOwnerMoves.GetValueOrDefault(expression);
 	}
 
 	/// <summary>
@@ -678,17 +559,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	public MovePath? GetResolvedOwnedProjectionMove(ExpressionSyntax expression)
 	{
-		RequireLegacySourceResolution("Legacy owned-projection ownership lookup");
-		return ResolvedOwnedProjectionMoves.GetValueOrDefault(expression);
-	}
-
-	/// <summary>
-	/// Explicit legacy compatibility lookup for a checked consuming projection.
-	/// </summary>
-	internal bool TryGetCompatibilityOwnedProjectionMove(ExpressionSyntax expression, out MovePath? move)
-	{
-		RequireLegacySourceResolution("Legacy owned-projection ownership lookup");
-		return ResolvedOwnedProjectionMoves.TryGetValue(expression, out move);
+		return Facts.OwnedProjectionMoves.GetValueOrDefault(expression);
 	}
 
 	/// <summary>
@@ -697,7 +568,6 @@ public sealed partial class BindingContext
 	/// descriptors so the runtime lowering, the result type and the diagnostics all agree on one
 	/// resolution instead of each re-deriving the Option shape from source syntax.
 	/// </summary>
-	public Dictionary<CoalesceExpressionSyntax, ResolvedCoalesceExpression> ResolvedCoalesceExpressions { get; } = [];
 
 	/// <summary>
 	/// Records the verdict for each context-typed <c>Option.None</c> member access, keyed by the
@@ -706,55 +576,26 @@ public sealed partial class BindingContext
 	/// asks for the type first, so caching both outcomes is what keeps the diagnostic from being
 	/// reported twice and keeps a second, less-informed query from overturning the first verdict.
 	/// </summary>
-	public Dictionary<MemberAccessExpressionSyntax, TypeSymbol?> ResolvedTargetTypedOptionNone { get; } = [];
 
 	/// <summary>
 	/// Optional chaining expressions (<c>receiver?.member</c>) that have been resolved. Validation,
 	/// tooling and codegen read the descriptor from here instead of re-deriving Option semantics
 	/// from the syntax tree.
 	/// </summary>
-	public Dictionary<OptionalChainExpressionSyntax, ResolvedOptionalChainExpression> ResolvedOptionalChains { get; } = [];
-
-	/// <summary>
-	/// Registers a compiler-generated binary node created after ordinary semantic validation.
-	/// Post-binding lowerings (currently array/slice foreach expansion) must use this hook so codegen
-	/// never needs a private fallback typing engine for synthesized <see cref="BinaryExpressionSyntax"/> nodes.
-	/// </summary>
-	public ResolvedBinaryExpression RegisterCompilerGeneratedBinaryExpression(
-		BinaryExpressionSyntax syntax,
-		TypeSymbol leftType,
-		TypeSymbol rightType)
-	{
-		if (ResolvedBinaryExpressions.TryGetValue(syntax, out var existing))
-			return existing;
-
-		var resolved = BinaryExpressionBinder.Bind(this, syntax, leftType, rightType);
-		if (!resolved.IsSuccess)
-		{
-			throw new InvalidOperationException(
-				$"Compiler-generated binary expression '{syntax.Operator}' failed canonical binding ({resolved.ErrorKind}).");
-		}
-
-		ResolvedBinaryExpressions.Add(syntax, resolved);
-		return resolved;
-	}
 
 	/// <summary>
 	/// Compile-time layout constants folded for <c>sizeof</c>/<c>alignof</c>/<c>offsetof</c>,
 	/// keyed by the operator expression node, consumed by LLVM emission and global/array
 	/// constant evaluation.
 	/// </summary>
-	public Dictionary<ExpressionSyntax, long> ResolvedLayoutConstants { get; } = [];
 
 	/// <summary>
 	/// Validated nameof results. The operand is not a runtime evaluation.
 	/// </summary>
-	internal Dictionary<NameofExpressionSyntax, string> ResolvedNameofValues { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// The selected descriptor, subject and constant payload of each checked typeof.
 	/// </summary>
-	internal Dictionary<TypeofExpressionSyntax, TypeofConstant> ResolvedTypeofConstants { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Supplies the immutable bound descriptor payload to physical lowering.
@@ -762,7 +603,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	public (TypeSymbol Descriptor, string Name, uint Id) RequireTypeofConstant(TypeofExpressionSyntax expression)
 	{
-		if (!ResolvedTypeofConstants.TryGetValue(expression, out var constant))
+		if (!Facts.TypeofConstants.TryGetValue(expression, out var constant))
 			throw new InvalidOperationException("Missing bound typeof constant.");
 
 		return (constant.Descriptor, constant.Name, constant.Id);
@@ -814,7 +655,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	public long RequireLayoutConstant(ExpressionSyntax expression)
 	{
-		if (ResolvedLayoutConstants.TryGetValue(expression, out var value))
+		if (Facts.LayoutConstants.TryGetValue(expression, out var value))
 			return value;
 
 		throw new InvalidOperationException("No concrete layout constant is available for emission.");
@@ -834,20 +675,18 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Lambda expressions bound against an expected delegate type (§4/§5).
+	/// Lambda expressions bound against an expected delegate type (Â§4/Â§5).
 	/// Keyed by the lambda AST node so the safety pass and code generator can find them.
 	/// </summary>
-	public Dictionary<LambdaExpressionSyntax, LambdaBindingInfo> ResolvedLambdas { get; } = [];
 
 	/// <summary>
 	/// Call expressions that resolve to a delegate value invocation (h(42), obj.Handler(42)).
-	/// Parallel to <see cref="ResolvedCalls"/> which only holds function-symbol calls.
+	/// Parallel to <see cref="Facts.Calls"/> which only holds function-symbol calls.
 	/// </summary>
-	public Dictionary<CallExpressionSyntax, DelegateTypeSymbol> ResolvedDelegateCalls { get; } = [];
 
 	/// <summary>
 	/// The dotted value path that actually holds the delegate value behind each entry of
-	/// <see cref="ResolvedDelegateCalls"/>, for example <c>state.Dispatch.Callback</c>.
+	/// <see cref="Facts.DelegateCalls"/>, for example <c>state.Dispatch.Callback</c>.
 	/// </summary>
 	/// <remarks>
 	/// This is the semantic counterpart of the synthesized <c>Delegate.Invoke</c> member: the emitter
@@ -855,20 +694,17 @@ public sealed partial class BindingContext
 	/// which keeps <c>handler.Invoke(42)</c> and <c>handler(42)</c> on one code path while still
 	/// preferring a real delegate-valued member that happens to be spelled <c>Invoke</c>.
 	/// </remarks>
-	public Dictionary<CallExpressionSyntax, string> ResolvedDelegateTargets { get; } = [];
 
 	/// <summary>
-	/// Function/method-group conversions against a target delegate (§22):
-	/// expression → resolved FunctionSymbol that was selected for the conversion.
+	/// Function/method-group conversions against a target delegate (Â§22):
+	/// expression â†’ resolved FunctionSymbol that was selected for the conversion.
 	/// </summary>
-	public Dictionary<ExpressionSyntax, FunctionSymbol> ResolvedFunctionConversions { get; } = [];
 
 	/// <summary>
 	/// Target-typed native function-address expressions (<c>&amp;Function</c>). The selected
 	/// function and the expected nominal native delegate are retained so code generation
 	/// never repeats overload/name lookup and can emit the exact native function pointer.
 	/// </summary>
-	public Dictionary<UnaryExpressionSyntax, (FunctionSymbol Function, DelegateTypeSymbol Delegate)> ResolvedNativeFunctionAddresses { get; } = [];
 	// Native libraries requested via [LibraryImport] on extern blocks, keyed by the bare
 	// library identifier; consumed by the linker strategy to emit -l/--library flags.
 	public Dictionary<string, NativeLibraryInfo> NativeLibraries { get; } = [];
@@ -1399,13 +1235,12 @@ public sealed partial class BindingContext
 	/// Successful defaultability verdicts for concrete source expressions.
 	/// The formation context belongs to this exact occurrence.
 	/// </summary>
-	internal Dictionary<DefaultExpressionSyntax, DefaultPlan> ResolvedDefaultPlans { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// The package that owns each packaged unit. A package contributes two kinds of unit - the API
 	/// stub that declares its public types and the template source that carries their bodies - and
 	/// both belong to the same package, which is what lets a rule such as operator ownership
-	/// (spec §16) be enforced per package instead of per compilation unit. Units that are ordinary
+	/// (spec Â§16) be enforced per package instead of per compilation unit. Units that are ordinary
 	/// project source are absent, because a project is its own ownership scope.
 	/// </summary>
 	public Dictionary<CompilationContext, string> UnitPackageIds { get; } = new(ReferenceEqualityComparer.Instance);
@@ -1981,7 +1816,7 @@ public sealed partial class BindingContext
 			}
 		}
 
-		// 2. Resolve Raw Pointer Types (e.g., int*, char*) — must check before ref/refvar
+		// 2. Resolve Raw Pointer Types (e.g., int*, char*) â€” must check before ref/refvar
 		if (name.EndsWith('*') && !name.StartsWith("ref"))
 		{
 			var innerName = name[..^1];
@@ -2005,7 +1840,7 @@ public sealed partial class BindingContext
 		}
 
 		// 3b. Desugar Optional Type Syntax (X? -> Option<X>; ref X? -> Option<ref X>). This is a safety net
-		//     for any '?' the OptionalSyntaxRewriter did not structurally rewrite (generic type arguments,
+		//     for any '?' retained in structural positions (generic type arguments,
 		//     cast targets, default(...) type names, ...); it also enforces the strict-option mode.
 		if (name.EndsWith('?') && name.Length > 1)
 		{
@@ -2280,6 +2115,16 @@ public sealed partial class BindingContext
 	internal TypeSymbol GetRawPointerType(TypeSymbol elementType)
 	{
 		return ConstructCompound(CompoundKind.RawPointer, elementType);
+	}
+
+	internal ArrayTypeSymbol GetArrayType(TypeSymbol elementType, int extent)
+	{
+		return (ArrayTypeSymbol)ConstructCompound(CompoundKind.Array, elementType, extent);
+	}
+
+	internal SliceTypeSymbol GetSliceType(TypeSymbol elementType)
+	{
+		return (SliceTypeSymbol)ConstructCompound(CompoundKind.Slice, elementType);
 	}
 
 	private TypeSymbol ConstructCompound(CompoundKind kind, TypeSymbol element, int extent = 0)
@@ -2771,7 +2616,7 @@ public sealed partial class BindingContext
 	}
 
 	// CVL1038: a generic instantiation must not be visibly 'wider' than any of its type
-	// arguments — exporting (or ABI-exposing) a container whose argument is more private
+	// arguments â€” exporting (or ABI-exposing) a container whose argument is more private
 	// lets a less-visible type leak through the public surface. A private argument that is
 	// confined to the referencing file is treated as internal: it cannot leak further.
 	private void CheckInstantiationVisibilityLeak(string instantiationName, TypeSymbol host, IReadOnlyList<TypeSymbol> args)
@@ -2973,7 +2818,7 @@ public sealed partial class BindingContext
 	/// <summary>
 	/// Drops the flyweight cache entries for a bare type name and its namespaced (mangled)
 	/// forms. Called when a declaration registers under a name that may collide with a
-	/// previously cached — possibly imported — resolution (e.g. a user's global
+	/// previously cached â€” possibly imported â€” resolution (e.g. a user's global
 	/// `union Result&lt;T&gt;` shadowing the stdlib `System.Result&lt;T,E&gt;` that was cached
 	/// via a `using` lookup). Without invalidation, the stale cache serves the shadowed
 	/// symbol and the local declaration can never be resolved.
@@ -3095,7 +2940,7 @@ public sealed partial class BindingContext
 
 	/// <summary>
 	/// Instantiates a generic delegate template (e.g. Predicate&lt;T&gt; with T = int).
-	/// Performs §3.2 provenance-independent re-validation on the instantiated return type
+	/// Performs Â§3.2 provenance-independent re-validation on the instantiated return type
 	/// and erases aliases before caching. Mirror of InstantiateGenericStruct.
 	/// </summary>
 	private DelegateTypeSymbol? InstantiateGenericDelegate(DelegateDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
@@ -3132,7 +2977,7 @@ public sealed partial class BindingContext
 		{
 			var currentFileContext = FileContexts[CurrentUnit!];
 			Diagnostics.Report(currentFileContext, templateDecl.ReturnTypeSpan,
-				$"Invalid delegate return type '{returnType.Name}': the instantiated delegate '{instName}' returns a provenance-bearing type (§3.2).",
+				$"Invalid delegate return type '{returnType.Name}': the instantiated delegate '{instName}' returns a provenance-bearing type (Â§3.2).",
 				DiagnosticIds.DelegateReturnGenericInstantiation);
 		}
 
@@ -4468,8 +4313,8 @@ public sealed partial class BindingContext
 	/// expression is not an overloaded operator and must be lowered as a builtin operation.
 	/// </summary>
 	/// <remarks>
-	/// An operator overload is a receiverless associated callable (spec §14), so it is looked up in
-	/// the associated table under the operator's stable token. Spec §16 requires the owner type to be
+	/// An operator overload is a receiverless associated callable (spec Â§14), so it is looked up in
+	/// the associated table under the operator's stable token. Spec Â§16 requires the owner type to be
 	/// one of the operand types rather than the left operand specifically, so the right operand is
 	/// tried as a fallback.
 	/// </remarks>
@@ -4837,7 +4682,7 @@ public sealed partial class BindingContext
 	/// <summary>
 	/// Evaluates one substituted generic-parameter bound without reporting a diagnostic. A bound
 	/// that still references an enclosing active generic parameter or a type-parameter argument is
-	/// evidence-satisfied and deferred to the outer concrete instantiation (INC §12); a genuinely
+	/// evidence-satisfied and deferred to the outer concrete instantiation (INC Â§12); a genuinely
 	/// unresolvable bound reports as an unknown contract (CVL4120); a conformance mismatch fails
 	/// (CVL4105). The reporting caller decides whether the failure is the primary diagnostic.
 	/// </summary>
@@ -5104,7 +4949,7 @@ public sealed partial class BindingContext
 	/// <summary>
 	/// Whether an extension block's owner constraints hold for the concrete type arguments of the
 	/// owner instantiation being monomorphized. Unlike <see cref="ValidateGenericConstraints"/> this
-	/// filters silently: an inapplicable extension block is not a type error — its members are simply
+	/// filters silently: an inapplicable extension block is not a type error â€” its members are simply
 	/// not candidates on that instantiation, so they never pollute the concrete overload table or
 	/// serve as protocol-conformance evidence for a failing owner argument.
 	/// </summary>

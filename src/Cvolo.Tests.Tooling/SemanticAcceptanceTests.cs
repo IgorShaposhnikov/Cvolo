@@ -226,8 +226,8 @@ public sealed class SemanticAcceptanceTests
 
 		var originalCaller = ReadBoundBody(original, "Caller");
 		var originalContext = original.GetAnalysis().BinderContext!;
-		Assert.Contains(originalContext.ResolvedCalls, pair => pair.Key.FunctionName == "Old");
-		Assert.DoesNotContain(originalContext.ResolvedCalls, pair => pair.Key.FunctionName == "New");
+		Assert.Contains(originalContext.Facts.Calls, pair => pair.Key.FunctionName == "Old");
+		Assert.DoesNotContain(originalContext.Facts.Calls, pair => pair.Key.FunctionName == "New");
 
 		const string replacedSource = """
 			int Old(int value) { return value + 1; }
@@ -238,8 +238,8 @@ public sealed class SemanticAcceptanceTests
 		var replaced = original.WithDocument(documentId, SourceText.From(replacedSource), QueryCacheMode.Warm);
 		var replacedCaller = ReadBoundBody(replaced, "Caller");
 		var replacedContext = replaced.GetAnalysis().BinderContext!;
-		Assert.Contains(replacedContext.ResolvedCalls, pair => pair.Key.FunctionName == "New");
-		Assert.DoesNotContain(replacedContext.ResolvedCalls, pair => pair.Key.FunctionName == "Old");
+		Assert.Contains(replacedContext.Facts.Calls, pair => pair.Key.FunctionName == "New");
+		Assert.DoesNotContain(replacedContext.Facts.Calls, pair => pair.Key.FunctionName == "Old");
 		Assert.Equal(BodyGraphStatus.Success, replacedCaller.Status);
 		Assert.NotEqual(originalCaller.Revision.Graph, replacedCaller.Revision.Graph);
 		Assert.Empty(replaced.GetDocument(documentId).GetDiagnostics());
@@ -404,7 +404,7 @@ public sealed class SemanticAcceptanceTests
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var entry = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "Read");
+			var entry = Assert.Single(context.Facts.Calls, pair => pair.Key.FunctionName == "Read");
 			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(entry.Key))).Value.ToString());
 			var body = Assert.IsType<HirBody>(context.GetHirBody(function));
 			Assert.True(HirVerifier.IsValid(body));
@@ -416,7 +416,7 @@ public sealed class SemanticAcceptanceTests
 
 		var initial = ReadCaller(original, "5");
 		var initialBinding = ReadBoundBody(original, "main");
-		Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(original.GetAnalysis().BinderContext!.GetEffectiveCallArguments(Assert.Single(original.GetAnalysis().BinderContext!.ResolvedCalls, pair => pair.Key.FunctionName == "Read").Key))).Value);
+		Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(original.GetAnalysis().BinderContext!.GetEffectiveCallArguments(Assert.Single(original.GetAnalysis().BinderContext!.Facts.Calls, pair => pair.Key.FunctionName == "Read").Key))).Value);
 		var computedBefore = observer.Count("call.defaults", "computed");
 		var reuseBefore = observer.Count("call.defaults", "reuse");
 

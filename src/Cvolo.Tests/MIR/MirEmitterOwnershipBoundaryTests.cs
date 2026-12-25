@@ -227,7 +227,6 @@ public sealed class MirEmitterOwnershipBoundaryTests : CompilerTestBase
 	{
 		using var generator = new CodeGenerator("verification-no-fallback", new TargetLayout());
 		var executable = PrepareFixturePath("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
-		executable.Context.DisableLegacySourceResolution();
 		var file = executable.Context.FileContexts.Values
 			.First(candidate => candidate.FilePath.EndsWith("ForeignNestedBooleanStorage.cvl", StringComparison.OrdinalIgnoreCase));
 		var original = generator.Module.PrintToString();

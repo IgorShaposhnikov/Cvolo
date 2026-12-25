@@ -281,7 +281,7 @@ internal static class HistoricalHeapReturnOracle
 					|| names.Contains(copy.Name) || !introduced.Add(copy.Name)
 					|| !context.VariableSymbols.TryGetValue(copy, out var symbol) || symbol.IsHeapAllocated
 					|| symbol.Type is not PointerTypeSymbol copyType
-					|| context.ResolvedValueConversions.ContainsKey(copy))
+					|| context.Facts.ValueConversions.ContainsKey(copy))
 					return null;
 
 				if (copies.Count == 0)
@@ -348,7 +348,7 @@ internal static class HistoricalHeapReturnOracle
 
 				case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax slot } assignment }
 					when rebindable.TryGetValue(slot.Name, out var reference)
-						&& context.ResolvedReferenceRebinds.Contains(assignment):
+						&& context.Facts.ReferenceRebinds.Contains(assignment):
 				{
 					if (ResolveReference(assignment.Right, reference) is not { } origin)
 						return false;
@@ -578,8 +578,8 @@ internal static class HistoricalHeapReturnOracle
 		// receiver to a known active allocation or its mutable alias.
 		bool IsHeapScalarStore(BinaryExpressionSyntax assignment)
 		{
-			if (context.ResolvedReferenceRebinds.Contains(assignment)
-				|| !context.ResolvedBinaryExpressions.TryGetValue(assignment, out var binding)
+			if (context.Facts.ReferenceRebinds.Contains(assignment)
+				|| !context.Facts.BinaryExpressions.TryGetValue(assignment, out var binding)
 				|| !binding.IsSuccess || binding.IsUserDefined || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
 				|| binding.LeftConversion is not { IsIdentity: true } || binding.RightConversion is not { IsIdentity: true }
 				|| binding.RightType is not { } valueType || !IsControlScalar(valueType)
@@ -594,7 +594,7 @@ internal static class HistoricalHeapReturnOracle
 			}
 
 			if (assignment.Left is not MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax receiver } member
-				|| !context.ResolvedFieldPlaces.TryGetValue(member, out var field)
+				|| !context.Facts.FieldPlaces.TryGetValue(member, out var field)
 				|| !field.Type.Equals(valueType.Identity) || binding.LeftType?.Equals(valueType) != true)
 				return false;
 
@@ -705,7 +705,7 @@ internal static class HistoricalHeapReturnOracle
 					return type is not null && IsBackingPreservingCall(call, type) ? type : null;
 				}
 				case BinaryExpressionSyntax binary:
-					if (!context.ResolvedBinaryExpressions.TryGetValue(binary, out var binding) || !binding.IsSuccess
+					if (!context.Facts.BinaryExpressions.TryGetValue(binary, out var binding) || !binding.IsSuccess
 						|| binding.IsUserDefined || binding.LeftConversion is not { IsIdentity: true }
 						|| binding.RightConversion is not { IsIdentity: true }
 						|| binding.BuiltinOperatorKind is not (BuiltinBinaryOperatorKind.IntegerArithmetic
@@ -729,7 +729,7 @@ internal static class HistoricalHeapReturnOracle
 			return node switch
 			{
 				ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax slot } assignment }
-					=> rebindable.ContainsKey(slot.Name) && context.ResolvedReferenceRebinds.Contains(assignment)
+					=> rebindable.ContainsKey(slot.Name) && context.Facts.ReferenceRebinds.Contains(assignment)
 						|| IsDescriptorStore(assignment, slot.Name),
 				ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: MemberAccessExpressionSyntax } projected }
 					=> ProjectedStore(projected) is not null,
@@ -769,7 +769,7 @@ internal static class HistoricalHeapReturnOracle
 			for (var index = 0; index < members.Count; index++)
 			{
 				if (type is not StructTypeSymbol structure || OwnershipTypeFacts.NeedsDestruction(type, context)
-					|| !context.ResolvedFieldPlaces.TryGetValue(members[index], out var field)
+					|| !context.Facts.FieldPlaces.TryGetValue(members[index], out var field)
 					|| !field.Owner.Equals(type.Identity) || field.Ordinal < 0 || field.Ordinal >= structure.Fields.Count
 					|| structure.Fields[field.Ordinal].IsCycleCut || !structure.Fields[field.Ordinal].Type.Identity.Equals(field.Type))
 					return null;
@@ -784,8 +784,8 @@ internal static class HistoricalHeapReturnOracle
 
 		bool IsSelectedStore(BinaryExpressionSyntax assignment, TypeSymbol type)
 		{
-			return !context.ResolvedReferenceRebinds.Contains(assignment)
-				&& context.ResolvedBinaryExpressions.TryGetValue(assignment, out var binding)
+			return !context.Facts.ReferenceRebinds.Contains(assignment)
+				&& context.Facts.BinaryExpressions.TryGetValue(assignment, out var binding)
 				&& binding.IsSuccess && binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.Assignment
 				&& binding.LeftType?.Equals(type) == true && binding.RightType?.Equals(type) == true
 				&& binding.LeftConversion is { IsIdentity: true } && binding.RightConversion is { IsIdentity: true };
@@ -981,7 +981,7 @@ internal static class HistoricalHeapReturnOracle
 			if (expression is DefaultExpressionSyntax formation
 				&& type is UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: true })
 			{
-				return context.ResolvedDefaultPlans.TryGetValue(formation, out var plan)
+				return context.Facts.DefaultPlans.TryGetValue(formation, out var plan)
 					&& plan.IsEligible && plan.Type.Equals(type) ? new DescriptorFact([]) : null;
 			}
 
@@ -1005,7 +1005,7 @@ internal static class HistoricalHeapReturnOracle
 			if (expression is StructInitializationExpressionSyntax aggregate)
 			{
 				if (type is StructTypeSymbol structure && !structure.HasDestructor
-					&& context.ResolvedStructInitializers.TryGetValue(aggregate, out var fields)
+					&& context.Facts.StructInitializers.TryGetValue(aggregate, out var fields)
 					&& fields.Type.Equals(structure) && fields.Ordinals.Length == aggregate.Initializers.Count
 					&& fields.Ordinals.Length == structure.Fields.Count)
 				{
@@ -1026,7 +1026,7 @@ internal static class HistoricalHeapReturnOracle
 				if (type is UnionTypeSymbol { IsUnsafe: false } union
 					&& (!union.IsNpoEligible || union.IsCanonicalOption)
 					&& aggregate.Initializers.Count == 1
-					&& context.ResolvedTaggedInitializers.TryGetValue(aggregate.Initializers[0], out var variant)
+					&& context.Facts.TaggedInitializers.TryGetValue(aggregate.Initializers[0], out var variant)
 					&& variant.Type.Equals(union))
 				{
 					// Tagged payload projections need active-variant evidence;

@@ -223,9 +223,9 @@ internal sealed class NoAliasAnalyzer
 			if (literal.Value > int.MaxValue || !parameters.TryGetValue(identifier.Name, out var index))
 				return null;
 
-			if (!context.ResolvedBinaryExpressions.TryGetValue(assignment, out var binding)
+			if (!context.Facts.BinaryExpressions.TryGetValue(assignment, out var binding)
 				|| !binding.IsSuccess || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
-				|| context.ResolvedReferenceRebinds.Contains(assignment))
+				|| context.Facts.ReferenceRebinds.Contains(assignment))
 				return null;
 
 			stores.Add(index);

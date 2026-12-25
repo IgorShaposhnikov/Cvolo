@@ -11,7 +11,7 @@ public sealed class BinaryBindingTraversalTests : BinaryBindingTestBase
         var (_, context) = AnalyzeProject(Fixture("Traversal", "IndexOperand"));
         AssertNoSemanticErrors(context);
 
-        var subtraction = Assert.Single(context.ResolvedBinaryExpressions.Values,
+        var subtraction = Assert.Single(context.Facts.BinaryExpressions.Values,
             binding => binding.Operator == "-"
                 && binding.LeftType?.Equals(TypeSymbol.Int) == true
                 && binding.RightType?.Equals(TypeSymbol.Int) == true);
@@ -25,10 +25,10 @@ public sealed class BinaryBindingTraversalTests : BinaryBindingTestBase
         var (_, context) = AnalyzeProject(Fixture("Runtime", "GlobalConstant"));
         AssertNoSemanticErrors(context);
 
-        Assert.Contains(context.ResolvedBinaryExpressions.Values,
+        Assert.Contains(context.Facts.BinaryExpressions.Values,
             binding => binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.FloatingArithmetic
                 && binding.ResultType?.Equals(TypeSymbol.Float) == true);
-        Assert.Contains(context.ResolvedBinaryExpressions.Values,
+        Assert.Contains(context.Facts.BinaryExpressions.Values,
             binding => binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.IntegerArithmetic
                 && binding.ResultType?.Equals(TypeSymbol.Int) == true);
     }

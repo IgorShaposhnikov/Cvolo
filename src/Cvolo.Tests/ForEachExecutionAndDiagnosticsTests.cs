@@ -43,8 +43,8 @@ public sealed class ForEachExecutionAndDiagnosticsTests : CompilerTestBase
 		Assert.NotSame(original, expanded);
 		Assert.Empty(Descendants(expanded).OfType<ForEachStatementSyntax>());
 		var loop = Assert.Single(Descendants(expanded).OfType<ForStatementSyntax>());
-		Assert.True(binder.Context.ResolvedBinaryExpressions.ContainsKey(Assert.IsType<BinaryExpressionSyntax>(loop.Condition)));
-		Assert.True(binder.Context.ResolvedBinaryExpressions.ContainsKey(Assert.IsType<BinaryExpressionSyntax>(loop.Increment)));
+		Assert.True(binder.Context.Facts.BinaryExpressions.ContainsKey(Assert.IsType<BinaryExpressionSyntax>(loop.Condition)));
+		Assert.True(binder.Context.Facts.BinaryExpressions.ContainsKey(Assert.IsType<BinaryExpressionSyntax>(loop.Increment)));
 		Assert.Same(context, binder.Context.FileContexts[expanded]);
 		Assert.Same(context, binder.Context.FileContexts[original]);
 		Assert.Same(expanded, Assert.Single(tracked));

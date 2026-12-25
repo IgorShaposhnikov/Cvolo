@@ -50,7 +50,7 @@ internal sealed class InlineAsmValidator(
 	/// </summary>
 	public void Validate(AsmExpressionSyntax asm, SymbolTable scope)
 	{
-		context.ResolvedInlineAsm.Remove(asm);
+		context.FactsWriter.InlineAsm.Remove(asm);
 		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
 		validation.RequireUnsafe(context, asm, UnsafeUsageKind.InlineAsm,
 			"`asm` can only be used inside `unsafe` contexts.", DiagnosticIds.AsmOutsideUnsafeContext);
@@ -107,7 +107,7 @@ internal sealed class InlineAsmValidator(
 
 		if (context.Diagnostics.Diagnostics.Count == diagnosticCount && operandTypes.Count == asm.Operands.Count
 			&& GetResultType(asm, scope) is { } result)
-			context.ResolvedInlineAsm[asm] = (result, operandTypes.ToImmutable());
+			context.FactsWriter.InlineAsm[asm] = (result, operandTypes.ToImmutable());
 	}
 
 	/// <summary>

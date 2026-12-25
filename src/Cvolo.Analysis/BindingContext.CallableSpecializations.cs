@@ -548,7 +548,7 @@ public sealed partial class BindingContext
 			nodes.Push(declaration);
 			while (nodes.TryPop(out var node))
 			{
-				if (node is CallExpressionSyntax call && ResolvedCalls.TryGetValue(call, out var target)
+				if (node is CallExpressionSyntax call && Facts.Calls.TryGetValue(call, out var target)
 					&& _monomorphizationStates.ContainsKey(target))
 				{
 					if (!callers.TryGetValue(target, out var dependents))

@@ -485,7 +485,7 @@ public sealed class SnapshotTests
 		CallExpressionSyntax ReadCall(ProjectSnapshot snapshot, ulong expected)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var entry = Assert.Single(context.ResolvedCalls.Where(pair => pair.Key.FunctionName == "Read"));
+			var entry = Assert.Single(context.Facts.Calls.Where(pair => pair.Key.FunctionName == "Read"));
 			Assert.Equal("Read", entry.Key.FunctionName);
 			Assert.Equal(0, entry.Key.WrittenArgumentCount);
 			Assert.Empty(entry.Key.Arguments);
@@ -562,7 +562,7 @@ public sealed class SnapshotTests
 		{
 			Assert.Empty(snapshot.GetDocument(libraryId).GetDiagnostics());
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var entry = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "Read");
+			var entry = Assert.Single(context.Facts.Calls, pair => pair.Key.FunctionName == "Read");
 			return Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(entry.Key))).Value;
 		}
 
@@ -705,7 +705,7 @@ public sealed class SnapshotTests
 		{
 			var analysis = snapshot.GetAnalysis();
 			var context = analysis.BinderContext!;
-			var entry = Assert.Single(context.ResolvedCalls.Where(pair => pair.Key.FunctionName == "Read"));
+			var entry = Assert.Single(context.Facts.Calls.Where(pair => pair.Key.FunctionName == "Read"));
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
 			var reads = context.GetBodyBindingReads(function);
 			Assert.Contains(reads, read => read.Key is QueryRequest { Name: "call.resolve.visible" });
@@ -826,7 +826,7 @@ public sealed class SnapshotTests
 		IReadOnlyList<QueryDiagnostic> ReadFlow(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var call = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "Observe");
+			var call = Assert.Single(context.Facts.Calls, pair => pair.Key.FunctionName == "Observe");
 			Assert.True(Assert.IsType<PointerTypeSymbol>(call.Value.Parameters[0].Type).IsMutable);
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
 			var flow = context.GetBodyFlowAnalysis(function);
@@ -1370,7 +1370,7 @@ public sealed class SnapshotTests
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 		var flow = context.GetBodyFlowAnalysis(function);
 		Assert.NotNull(flow);
-		Assert.DoesNotContain(context.ResolvedCalls, pair => pair.Key.FunctionName == "Observe");
+		Assert.DoesNotContain(context.Facts.Calls, pair => pair.Key.FunctionName == "Observe");
 		Assert.DoesNotContain(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
 		Assert.Contains(flow.Diagnostics, diagnostic => diagnostic.Id == "CVL4139");
 	}
@@ -1512,14 +1512,14 @@ public sealed class SnapshotTests
 
 			foreach (var binary in new[] { addition, multiply, subtract })
 			{
-				var operation = context.ResolvedBinaryExpressions[binary];
+				var operation = context.Facts.BinaryExpressions[binary];
 				Assert.Same(binary, operation.Syntax);
 				Assert.Equal(BuiltinBinaryOperatorKind.IntegerArithmetic, operation.BuiltinOperatorKind);
 				Assert.True(operation.IsSuccess);
 				Assert.Equal("int", operation.ResultType!.Name);
 			}
 
-			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, context.ResolvedBinaryExpressions[assignment].BuiltinOperatorKind);
+			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, context.Facts.BinaryExpressions[assignment].BuiltinOperatorKind);
 			return Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
 		}
 
@@ -1595,8 +1595,8 @@ public sealed class SnapshotTests
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var outer = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "Read");
-			var inner = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "Next");
+			var outer = Assert.Single(context.Facts.Calls, pair => pair.Key.FunctionName == "Read");
+			var inner = Assert.Single(context.Facts.Calls, pair => pair.Key.FunctionName == "Next");
 			Assert.Same(inner.Key, outer.Key.Arguments[0]);
 			Assert.Equal(1, outer.Key.WrittenArgumentCount);
 			Assert.Single(outer.Key.Arguments);
@@ -1605,7 +1605,7 @@ public sealed class SnapshotTests
 			Assert.Same(inner.Key, effectiveArguments[0]);
 			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(effectiveArguments[1]).Value);
 			var addition = Assert.IsType<BinaryExpressionSyntax>(Assert.Single(inner.Key.Arguments));
-			Assert.Equal(BuiltinBinaryOperatorKind.IntegerArithmetic, context.ResolvedBinaryExpressions[addition].BuiltinOperatorKind);
+			Assert.Equal(BuiltinBinaryOperatorKind.IntegerArithmetic, context.Facts.BinaryExpressions[addition].BuiltinOperatorKind);
 			Assert.Same(context.Globals.Lookup(inner.Value.Name), inner.Value);
 			Assert.Same(context.Globals.Lookup(outer.Value.Name), outer.Value);
 			Assert.Empty(snapshot.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics());
@@ -1761,7 +1761,7 @@ public sealed class SnapshotTests
 			Assert.Equal(expectedSize, array.Size);
 			Assert.Equal("int", array.ElementType.Name);
 			var ret = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(function.Body.Statements[1]);
-			var operation = context.ResolvedBinaryExpressions[Assert.IsType<BinaryExpressionSyntax>(ret.Expression)];
+			var operation = context.Facts.BinaryExpressions[Assert.IsType<BinaryExpressionSyntax>(ret.Expression)];
 			Assert.Equal(BuiltinBinaryOperatorKind.IntegerArithmetic, operation.BuiltinOperatorKind);
 			Assert.Empty(snapshot.GetDocument(mainId).GetDiagnostics());
 			return (Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" }), symbol);
@@ -1889,7 +1889,7 @@ public sealed class SnapshotTests
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[1]);
 			var assignment = Assert.IsType<BinaryExpressionSyntax>(statement.Expression);
-			var operation = context.ResolvedBinaryExpressions[assignment];
+			var operation = context.Facts.BinaryExpressions[assignment];
 			Assert.Same(assignment, operation.Syntax);
 			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, operation.BuiltinOperatorKind);
 			Assert.Equal("int", operation.ResultType!.Name);
@@ -1954,7 +1954,7 @@ public sealed class SnapshotTests
 
 			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[1]);
 			var assignment = Assert.IsType<BinaryExpressionSyntax>(statement.Expression);
-			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, context.ResolvedBinaryExpressions[assignment].BuiltinOperatorKind);
+			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, context.Facts.BinaryExpressions[assignment].BuiltinOperatorKind);
 			Assert.Empty(snapshot.GetDocument(mainId).GetDiagnostics());
 			return Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
 		}
@@ -2062,7 +2062,7 @@ public sealed class SnapshotTests
 			Assert.Equal("int", type.ReferencedType.Name);
 			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[2]);
 			var assignment = Assert.IsType<BinaryExpressionSyntax>(statement.Expression);
-			var operation = context.ResolvedBinaryExpressions[assignment];
+			var operation = context.Facts.BinaryExpressions[assignment];
 			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, operation.BuiltinOperatorKind);
 			Assert.Equal(type, operation.LeftType);
 			Assert.Equal(type, operation.ResultType);
@@ -2127,7 +2127,7 @@ public sealed class SnapshotTests
 
 			Assert.Empty(snapshot.GetDocument(mainId).GetDiagnostics());
 			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[3]);
-			var operation = context.ResolvedBinaryExpressions[Assert.IsType<BinaryExpressionSyntax>(statement.Expression)];
+			var operation = context.Facts.BinaryExpressions[Assert.IsType<BinaryExpressionSyntax>(statement.Expression)];
 			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, operation.BuiltinOperatorKind);
 			return (Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" }), reference);
 		}
@@ -2202,7 +2202,7 @@ public sealed class SnapshotTests
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var call = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == callee);
+			var call = Assert.Single(context.Facts.Calls, pair => pair.Key.FunctionName == callee);
 			Assert.Same(context.Globals.Lookup(call.Value.Name), call.Value);
 			Assert.True(Assert.IsType<PointerTypeSymbol>(Assert.Single(call.Value.Parameters).Type).IsMutable);
 			var diagnostics = snapshot.GetDocument(id).GetDiagnostics();
@@ -2329,7 +2329,7 @@ public sealed class SnapshotTests
 		{
 			Assert.Empty(snapshot.GetDocument(document.Id).GetDiagnostics());
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var entry = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "QueryRead");
+			var entry = Assert.Single(context.Facts.Calls, pair => pair.Key.FunctionName == "QueryRead");
 			Assert.Equal("int", entry.Value.Parameters[0].Type.Name);
 			Assert.Empty(entry.Key.Arguments);
 			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(entry.Key))).Value);
@@ -2547,7 +2547,7 @@ public sealed class SnapshotTests
 		ulong DefaultValue(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
-			var call = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "QueryRead");
+			var call = Assert.Single(context.Facts.Calls, pair => pair.Key.FunctionName == "QueryRead");
 			return Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(call.Key))).Value;
 		}
 

@@ -39,7 +39,7 @@ internal sealed class IntrinsicValidator(
 	{
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 		var argument = nameofExpression.Argument;
-		context.ResolvedNameofValues.Remove(nameofExpression);
+		context.FactsWriter.NameofValues.Remove(nameofExpression);
 
 		if (GetNameofFoldedName(argument) is not { } foldedName)
 		{
@@ -63,7 +63,7 @@ internal sealed class IntrinsicValidator(
 				return;
 			}
 
-			context.ResolvedNameofValues[nameofExpression] = foldedName;
+			context.FactsWriter.NameofValues[nameofExpression] = foldedName;
 			return;
 		}
 
@@ -92,7 +92,7 @@ internal sealed class IntrinsicValidator(
 			return;
 		}
 
-		context.ResolvedNameofValues[nameofExpression] = foldedName;
+		context.FactsWriter.NameofValues[nameofExpression] = foldedName;
 	}
 
 	/// <summary>
@@ -100,7 +100,7 @@ internal sealed class IntrinsicValidator(
 	/// </summary>
 	public void ValidateTypeof(TypeofExpressionSyntax typeofExpression)
 	{
-		context.ResolvedTypeofConstants.Remove(typeofExpression);
+		context.FactsWriter.TypeofConstants.Remove(typeofExpression);
 		if (context.ResolveType(typeofExpression.TypeName) is not { } subject)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -113,7 +113,7 @@ internal sealed class IntrinsicValidator(
 		if (context.ResolveType("Type") is { } descriptor)
 		{
 			var name = typeofExpression.TypeName;
-			context.ResolvedTypeofConstants[typeofExpression] = new TypeofConstant(descriptor, subject.Identity, name, TypeofConstant.ComputeId(name));
+			context.FactsWriter.TypeofConstants[typeofExpression] = new TypeofConstant(descriptor, subject.Identity, name, TypeofConstant.ComputeId(name));
 		}
 	}
 

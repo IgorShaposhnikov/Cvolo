@@ -204,21 +204,21 @@ public sealed class MirScalarEmissionGuardsAndCleanupRoutesTests : MirScalarEmis
 	}
 
 	/// <summary>
-	/// The transitional mutable callable registry cannot invalidate the
-	/// issued proof and still use the old executable authorization.
+	/// A callable revision snapshot cannot be invalidated through frozen bound
+	/// facts after binding; the verified route retains its issued revision.
 	/// </summary>
 	[Fact]
-	public void VerifiedModuleRejectsStaleCallableRevisionBeforeEmission()
+	public void FrozenCallableFactsRejectStaleRevisionBeforeEmission()
 	{
 		using var generator = new CodeGenerator("verified-stale", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
 		var module = executable.GetVerifiedModule();
 		var original = generator.Module.PrintToString();
 
-		Assert.NotEmpty(executable.Context.ResolvedCalls);
-		executable.Context.ResolvedCalls.Clear();
-
-		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.NotEmpty(executable.Context.Facts.Calls);
+		Assert.True(executable.Context.Facts.IsFrozen);
+		Assert.Throws<InvalidOperationException>(() => executable.Context.FactsWriter.Calls.Clear());
+		Assert.Same(module, executable.GetVerifiedModule());
 		Assert.Equal(original, generator.Module.PrintToString());
 		var ir = generator.Emit(module, file);
 		Assert.Contains("mir_prologue", ir);

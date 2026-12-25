@@ -47,7 +47,7 @@ public sealed class BinaryBindingIntegerEdgeGuardEmissionTests : BinaryBindingIn
 		AssertNoSemanticErrors(context);
 
 		var binding = Assert.Single(
-			context.ResolvedBinaryExpressions.Values,
+			context.Facts.BinaryExpressions.Values,
 			candidate => candidate.Operator == "/"
 				&& candidate.LeftType == TypeSymbol.Int
 				&& candidate.RightType == TypeSymbol.Int);
@@ -133,7 +133,7 @@ public sealed class BinaryBindingIntegerEdgeGuardEmissionTests : BinaryBindingIn
 		AssertNoSemanticErrors(context);
 
 		var binding = Assert.Single(
-			context.ResolvedBinaryExpressions.Values,
+			context.Facts.BinaryExpressions.Values,
 			candidate => candidate.IsUserDefined);
 		Assert.False(binding.HasIntegerEdgeGuards);
 	}
@@ -168,7 +168,7 @@ public sealed class BinaryBindingIntegerEdgeGuardEmissionTests : BinaryBindingIn
 		var (_, context) = AnalyzeProject(Fixture(Group, "MixedSignednessDescriptors"));
 		AssertNoSemanticErrors(context);
 
-		var bindings = context.ResolvedBinaryExpressions.Values;
+		var bindings = context.Facts.BinaryExpressions.Values;
 
 		ResolvedBinaryExpression Runtime(string leftName, string op)
 		{
