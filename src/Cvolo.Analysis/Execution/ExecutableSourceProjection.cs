@@ -1,27 +1,22 @@
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Syntax;
-using Cvolo.Syntax.Rewriters;
+using Cvolo.Syntax.Normalization;
 using Cvolo.Syntax.Validation;
 
 namespace Cvolo.Analysis.Execution;
 
 /// <summary>
-/// Projects source syntax into the compatibility tree consumed by the
-/// existing source emitter after binding has selected all semantics.
+/// Preserves source syntax before binding with only syntax-level checks and
+/// interpolation normalization. All semantic choices are made by validation,
+/// HIR, and MIR; no synthetic executable AST is materialized here.
 /// </summary>
-/// <remarks>
-/// Selection stays in binding and HIR. This stage only preserves syntax
-/// normalization, validates finally rules before defer normalization, and
-/// materializes selected plans for the legacy emitter boundary.
-/// </remarks>
 internal static class ExecutableSourceProjection
 {
 	/// <summary>
 	/// Normalizes source units before binding while leaving all semantic
-	/// selection to the binder and HIR producers.
+	/// selection to the binder and typed HIR/MIR producers.
 	/// </summary>
 	internal static List<CompilationUnitSyntax> Prepare(
 		IReadOnlyList<CompilationUnitSyntax> units,
@@ -40,17 +35,14 @@ internal static class ExecutableSourceProjection
 				continue;
 			}
 
-			var rewritten = unit;
 			if (context.FileContexts.TryGetValue(unit, out var file))
 			{
 				ValidateFinallyBodies(unit, file, diagnostics);
-				rewritten = (CompilationUnitSyntax)new DeferRewriter(diagnostics, file).Rewrite(rewritten);
 			}
 
-			rewritten = (CompilationUnitSyntax)new StringInterpolationRewriter(parser).Rewrite(rewritten);
+			var rewritten = (CompilationUnitSyntax)new InterpolatedStringSyntaxNormalizer(parser).Rewrite(unit);
 			if (context.FileContexts.TryGetValue(unit, out file))
 			{
-				rewritten = (CompilationUnitSyntax)new OptionalSyntaxRewriter(strictOption, diagnostics, file).Rewrite(rewritten);
 				context.FileContexts[rewritten] = file;
 				if (!ReferenceEquals(rewritten, unit))
 					context.FileContexts.Remove(unit);
@@ -73,58 +65,28 @@ internal static class ExecutableSourceProjection
 	}
 
 	/// <summary>
-	/// Materializes post-binding executable projections from already selected
-	/// plans, including the loop expansion for bound foreach statements.
+	/// Returns the bound source units unchanged. Executable lowering is
+	/// represented only by typed HIR and MIR operations, never by a rewritten
+	/// source tree.
 	/// </summary>
 	internal static List<CompilationUnitSyntax> Lower(
 		IReadOnlyList<CompilationUnitSyntax> units,
 		BindingContext context,
 		ISet<CompilationUnitSyntax>? trackedUnits)
 	{
-		var rewriter = new ForeachLoweringRewriter(
-			binary => context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
-			context.TransferLoweredCallableBinding,
-			context.TransferLoweredConstructorBinding,
-			context.GetExecutableTry,
-			context.GetExecutableCatchStatements,
-			context.RecordExecutionDeclaration);
-
 		var lowered = new List<CompilationUnitSyntax>(units.Count);
 		foreach (var unit in units)
 		{
-			if (context.ExternalPackageUnits.Contains(unit))
-			{
-				lowered.Add(unit);
-				continue;
-			}
-
-			var expanded = (CompilationUnitSyntax)rewriter.Rewrite(unit);
-			if (context.FileContexts.TryGetValue(unit, out var file))
-			{
-				context.FileContexts[expanded] = file;
-			}
-
-			if (trackedUnits?.Remove(unit) == true)
-			{
-				trackedUnits.Add(expanded);
-			}
-
-			if (context.PackageTemplateUnits.Remove(unit))
-			{
-				context.PackageTemplateUnits.Add(expanded);
-			}
-
-			lowered.Add(expanded);
+			lowered.Add(unit);
 		}
 
 		return lowered;
 	}
 
 	/// <summary>
-	/// Validates source finally blocks before lexical defer normalization
-	/// moves nested defers and turnaround exits. This performs syntax checks
-	/// only and does not rewrite or resolve any callable.
-	/// </summary>
+	/// Validates source finally blocks without rewriting or resolving any
+	/// callable. Control-flow and nested-defer restrictions are pure syntax
+	/// checks performed before binding.</summary>
 	private static void ValidateFinallyBodies(CompilationUnitSyntax unit, CompilationContext file, DiagnosticBag diagnostics)
 	{
 		var pending = new Stack<SyntaxNode>();

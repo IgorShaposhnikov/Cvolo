@@ -238,7 +238,7 @@ internal static class HirSyntaxCoverageManifest
 				"MirLowerer aggregate lowering", "MirLowerer.LowerAggregate", Verifier + " logical field and variant ordinals",
 				"NamedFieldSeparators/BoundContextualInitializers.cvl", Unknown),
 			Row(SyntaxKind.InterpolatedStringExpression, HirSourceKindRole.Executable, [typeof(InterpolatedStringExpressionSyntax)],
-				"ExecutableSourceProjection / StringInterpolationRewriter syntax normalization, then ScalarHirBuilder formatting binding",
+				"ExecutableSourceProjection syntax-only interpolation normalization, then ScalarHirBuilder formatting binding",
 				"HirConsoleFormat, HirFormatterWrite or ordered selected formatting calls",
 				"MirLowerer formatting lowering", "MirLowerer.LowerFormatting", Verifier + " formatting plan and segment origin",
 				"FormattingContracts/BoundConsoleInterpolation.cvl", FormattingGap),
@@ -525,8 +525,9 @@ internal enum HirResolvedMapDisposition
 }
 
 /// <summary>
-/// Ledger row for one executable Resolved* map. Every map is either projected
-/// from HIR or explicitly owned by a later retirement gate.
+/// Ledger row for one former BindingContext resolved map. Each former mutable
+/// map is retired as syntax-keyed authority and represented by frozen
+/// BoundFactStore facts plus a typed HIR/MIR replacement.
 /// </summary>
 internal sealed record HirResolvedMapLedgerEntry(
 	string Name,
@@ -535,19 +536,21 @@ internal sealed record HirResolvedMapLedgerEntry(
 	string Owner);
 
 /// <summary>
-/// Explicit classification of every mutable resolved map currently exposed by
-/// the binding context. This is a retirement ledger, not a parallel authority.
-/// Its owner/stage records the INC 11.8 verified-module emitter and tooling
-/// cutover; INC 11.6 owns the MIR semantic authority, not syntax retirement.
+/// Explicit retirement classification for every former mutable resolved map
+/// that was exposed by the binding context. Binding publishes read-only facts
+/// through BoundFactStore and freezes that snapshot before lowering; these rows
+/// record their typed HIR replacement and verified MIR decision boundary. This
+/// is a retirement ledger, not a parallel authority.
 /// </summary>
 internal static class HirResolvedMapLedger
 {
-	private const string Gate = "INC 11.8 verified-module emitter and tooling cutover";
+	private const string Gate = "BoundFactStore frozen snapshot and verified MIR facts";
 
 	/// <summary>
-	/// Resolved maps whose values carry ownership, transfer, liveness or cleanup
-	/// decisions. Every one remains behind an explicit retirement gate and is
-	/// never authoritative for verified MIR emission.
+	/// Former resolved maps whose values carry ownership, transfer, liveness or
+	/// cleanup decisions. Every one is retired from mutable BindingContext
+	/// exposure and recorded behind an explicit retirement gate; the frozen
+	/// BoundFactStore snapshot is never authoritative for verified MIR emission.
 	/// </summary>
 	internal static readonly ImmutableHashSet<string> OwnershipMapNames =
 	[
@@ -593,6 +596,8 @@ internal static class HirResolvedMapLedger
 		Entry("ResolvedStructInitializers", "HirStructValue", Gate),
 		Entry("ResolvedOwnedInitializers", "HirStructValue and HirOwnedReplace", Gate),
 		Entry("ResolvedEnumVariants", "HirEnumValue", Gate),
+		Entry("ResolvedEnumVariantIdentifiers", "HirEnumValue", Gate),
+		Entry("ResolvedEnumMetadata", "HirInteger, HirSliceFromArray and HirSliceLength", Gate),
 		Entry("ResolvedSwitchSubjects", "HirSwitch subject", Gate),
 		Entry("ResolvedSwitchCases", "HirSwitchArm", Gate),
 		Entry("ResolvedVariantTests", "HirVariantTest", Gate),

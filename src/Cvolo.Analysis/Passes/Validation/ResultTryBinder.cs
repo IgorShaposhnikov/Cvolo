@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;
@@ -6,7 +7,6 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Core.Diagnostics;
-using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Analysis.Passes.Validation;
 
@@ -21,10 +21,6 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 	private readonly int _errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 	private readonly List<HirResultStep> _steps = [];
 	private readonly List<HirCatchPattern> _patterns = [];
-	private readonly Dictionary<CallExpressionSyntax, SelectedTryStep> _loweringSteps = new(ReferenceEqualityComparer.Instance);
-	private readonly List<SelectedTryCatch> _loweringCatches = [];
-	private readonly Dictionary<TypeIdentity, string> _loweringErrorKeys = [];
-	private readonly Dictionary<string, string> _loweringErrorTypes = new(StringComparer.Ordinal);
 	private readonly Dictionary<TypeIdentity, (TypeSymbol Type, TextSpan Span)> _errors = [];
 	private readonly List<TypeIdentity> _errorOrder = [];
 	private readonly HashSet<TypeIdentity> _covered = [];
@@ -49,10 +45,10 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 		isChecked = false;
 		if (actualType is null)
 		{
-			if (context.ResolvedFormattingOperations.ContainsKey(call) || context.ResolvedFormatterInterpolations.ContainsKey(call))
+			if (context.Facts.FormattingOperations.ContainsKey(call) || context.Facts.FormatterInterpolations.ContainsKey(call))
 				return TypeSymbol.Void;
 
-			if (context.ResolvedIsLiveQueries.ContainsKey(call))
+			if (context.Facts.IsLiveQueries.ContainsKey(call))
 				return TypeSymbol.Bool;
 
 			_incomplete = true;
@@ -93,18 +89,9 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 			}
 		}
 
-		var cleanup = raw ? null : statement.ErrorExitCleanups.GetValueOrDefault(_statementOrdinal);
+		var cleanup = raw ? ImmutableArray<HirOrigin>.Empty : ErrorCleanupBefore(_statementOrdinal);
 		_steps.Add(new HirResultStep(_statementOrdinal, Origin(call), selection, shape, disposition,
-			(destination ?? (discard ? null : ok.Type))?.Identity, cleanup is null ? [] : [.. cleanup.Statements.Select(Origin)]));
-		_loweringSteps.Add(call, new SelectedTryStep(ok.Type.Name, ErrorKey(err.Type), raw, cleanup)
-		{
-			DiscardOwnedResult = disposition == HirResultDisposition.CheckedDiscard && OwnershipTypeFacts.NeedsDestruction(result, context),
-			ConsumeOwnedSuccess = disposition == HirResultDisposition.CheckedValue
-				&& ok.Type is StructTypeSymbol resource && OwnershipTypeFacts.HasUserDestructor(resource, context)
-				&& resource.Fields.All(field => !OwnershipTypeFacts.NeedsDestruction(field.Type, context))
-				&& IsWholeErrorPayload(err.Type, context),
-			ConsumeOwnedError = !raw && OwnershipTypeFacts.NeedsDestruction(err.Type, context) && IsWholeErrorPayload(err.Type, context)
-		});
+			(destination ?? (discard ? null : ok.Type))?.Identity, cleanup));
 		return raw ? result : ok.Type;
 	}
 
@@ -124,7 +111,6 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 
 			_bare = true;
 			_patterns.Add(new HirCatchPattern(Origin(clause), null, null, null));
-			_loweringCatches.Add(new SelectedTryCatch(clause, null, null));
 			return null;
 		}
 
@@ -184,20 +170,6 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 
 		_covered.Add(type.Identity);
 		_patterns.Add(new HirCatchPattern(Origin(clause), type.Identity, variantOrdinal, clause.BindingName));
-		// Use the same closed-enum exhaustiveness rule as the existing switch
-		// flow solver. Non-exhaustive and flags enums retain the unmatched edge.
-		var coversError = variantOrdinal is null;
-		if (!coversError && type is EnumTypeSymbol { IsNonExhaustive: false, IsFlags: false } closed)
-		{
-			var coveredVariants = closed.Variants.Where((_, index) => _variants.Contains((type.Identity, index))).Select(variant => variant.Name);
-			coversError = BodyFlowTypeQueries.IsExhaustive(context.SemanticQueries, closed, coveredVariants);
-		}
-
-		_loweringCatches.Add(new SelectedTryCatch(clause, ErrorKey(type), variantName, coversError)
-		{
-			ConsumeOwnedBinding = clause.BindingName is not null && OwnershipTypeFacts.NeedsDestruction(type, context)
-				&& IsWholeErrorPayload(type, context)
-		});
 		return type;
 	}
 
@@ -224,7 +196,7 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 				&& resource.Fields.All(field => !OwnershipTypeFacts.NeedsDestruction(field.Type, context));
 	}
 
-	internal SelectedTryLowering? Complete()
+	internal bool Complete()
 	{
 		if (!_bare)
 		{
@@ -246,22 +218,26 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 
 		var failed = _incomplete || context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > _errorsBefore;
 		context.PublishTryPlan(statement, failed ? null : new HirTryPlan(Origin(statement), [.. _steps], [.. _patterns], [.. _errorOrder], statement.FinallyBody is not null));
-		return failed ? null : new SelectedTryLowering(statement.Span.Start, _loweringSteps, _loweringCatches, _loweringErrorTypes);
+		return !failed;
 	}
 
 	/// <summary>
-	/// Slot identity comes from the bound nominal type, never its display name.
-	/// The spelling is only an input to the remaining legacy syntax adapter.
+	/// Captures the already registered source defers of the try body in LIFO
+	/// order. Targeted registrations belong to their enclosing activation and
+	/// nested scopes own their own cleanup, so only direct untargeted defer
+	/// statements participate in a checked failure edge.
 	/// </summary>
-	private string ErrorKey(TypeSymbol type)
+	private ImmutableArray<HirOrigin> ErrorCleanupBefore(int statementOrdinal)
 	{
-		if (_loweringErrorKeys.TryGetValue(type.Identity, out var key))
-			return key;
+		if (statementOrdinal <= 0 || statementOrdinal >= statement.Body.Statements.Count)
+		{
+			return [];
+		}
 
-		key = _loweringErrorKeys.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
-		_loweringErrorKeys.Add(type.Identity, key);
-		_loweringErrorTypes.Add(key, type.Name);
-		return key;
+		return [.. statement.Body.Statements.Take(statementOrdinal).OfType<DeferStatementSyntax>()
+			.Where(defer => defer.TargetLabel is null)
+			.Reverse()
+			.Select(defer => Origin(defer.Body))];
 	}
 
 	private HirOrigin Origin(SyntaxNode node)

@@ -58,7 +58,6 @@ public sealed class TryCatchTests : TryCatchTestBase
 			"src/Cvolo.Analysis/BindingContext.TryBinding.cs",
 			"src/Cvolo.Analysis/Passes/Validation/ResultTryBinder.cs",
 			"src/Cvolo.Analysis/Passes/Validation/StatementValidator.cs",
-			"src/Cvolo.Analysis/Passes/Validation/SelectedExecutionProjector.cs",
 			"src/Cvolo.Syntax/Rewriters/TryCatchRewriter.cs"
 		};
 		foreach (var relativePath in files)

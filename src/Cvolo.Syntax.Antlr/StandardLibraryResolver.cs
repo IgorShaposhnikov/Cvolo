@@ -2,7 +2,6 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Directives;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
-using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Syntax.Antlr;
 
@@ -477,7 +476,7 @@ internal static class SdkLibraryResolver
 	{
 		try
 		{
-			return new StringInterpolationRewriter(new AntlrSyntaxParser()).Rewrite(unit);
+			return new Cvolo.Syntax.Normalization.InterpolatedStringSyntaxNormalizer(new AntlrSyntaxParser()).Rewrite(unit);
 		}
 		catch (InvalidOperationException)
 		{

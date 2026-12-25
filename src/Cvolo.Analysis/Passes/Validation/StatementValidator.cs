@@ -12,7 +12,6 @@ using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Core.Diagnostics;
-using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Analysis.Passes.Validation;
 
@@ -57,15 +56,7 @@ internal sealed class StatementValidator(
 	}
 
 	private readonly Dictionary<(FunctionDeclarationSyntax Function, DeferSite Site), StackedDeferBinding> _stackedDeferBindings = [];
-	private SelectedExecutionProjector? _projector;
-
-	private SelectedExecutionProjector Projector => _projector ??= new SelectedExecutionProjector(
-		context,
-		_validation,
-		(declaration, scope, function) => CheckVariableDeclaration(declaration, scope, function),
-		(statement, scope, function) => CheckStatement(statement, scope, function),
-		(block, scope, function) => CheckBlock(block, scope, function, null, 0),
-		ReportDiagnostics);
+	private int _deferBodyDepth;
 
 	/// <summary>Delegates expression validation to the shared expression validator.</summary>
 	private void CheckExpression(ExpressionSyntax expression, SymbolTable scope, TypeSymbol? expectedType = null)
@@ -172,34 +163,7 @@ internal sealed class StatementValidator(
 	/// </summary>
 	private void CheckStatement(SyntaxNode stmt, SymbolTable scope, FunctionDeclarationSyntax currentFunc, ResultTryBinder? tryBinding = null)
 	{
-		if (_validation.ReusedTryStatements?.Contains(stmt) == true)
-		{
-			if (context.GetExecutableCatchStatements(stmt) is { } catchStatements)
-			{
-				// The original catch declaration has no separate symbol.
-				// Reintroduce the exact already bound projected declarations
-				// for following generated checked steps, without rebinding.
-				foreach (var projected in catchStatements.OfType<VariableDeclarationSyntax>())
-				{
-					if (context.VariableSymbols.TryGetValue(projected, out var declared))
-						scope.Declare(declared);
-				}
-			}
-			else if (stmt is VariableDeclarationSyntax local && context.VariableSymbols.TryGetValue(local, out var symbol))
-			{
-				scope.Declare(symbol);
-			}
-
-			return;
-		}
-
-		if (stmt is BlockStatementSyntax { DeferredAction: { Stack: not null, Captures.Count: > 0 } site } deferred)
-		{
-			CheckStackedDefer(deferred, site, scope, currentFunc);
-			return;
-		}
-
-		if (TryCatchRewriter.GetCatchSeam(stmt) is { } catcher)
+		if (FindCatchSeam(stmt) is { } catcher)
 		{
 			BindCatchExpression(stmt, catcher, scope, currentFunc);
 			return;
@@ -320,10 +284,7 @@ internal sealed class StatementValidator(
 					if (tryStmt.FinallyBody is not null)
 						CheckBlock(tryStmt.FinallyBody, new SymbolTable(scope), currentFunc);
 
-					var selected = binding.Complete();
-					if (context.EnableBoundTryExecution && selected is not null)
-						BindTryExecution(tryStmt, selected, scope, currentFunc);
-
+					binding.Complete();
 					break;
 				}
 			case BreakStatementSyntax brk:
@@ -331,6 +292,107 @@ internal sealed class StatementValidator(
 				break;
 			case ContinueStatementSyntax cont:
 				CheckControlExit(cont.Label, cont.Span, isBreak: false);
+				break;
+			case DeferStatementSyntax defer:
+				CheckDeferStatement(defer, scope, currentFunc);
+				break;
+		}
+	}
+
+	/// <summary>
+	/// Validates a source defer without expanding it into synthetic syntax.
+	/// The body is checked in its own scope and the target label must be an
+	/// enclosing block or loop label.
+	/// </summary>
+	private void CheckDeferStatement(DeferStatementSyntax defer, SymbolTable scope, FunctionDeclarationSyntax currentFunc)
+	{
+		if (_deferBodyDepth > 0)
+		{
+			var file = context.FileContexts[context.CurrentUnit!];
+			context.Diagnostics.Report(file, defer.Span, "`defer` cannot be nested inside another `defer`.", DiagnosticIds.NestedDefer);
+		}
+
+		ValidateDeferBodyControlFlow(defer.Body);
+		if (defer.TargetLabel is { } label
+			&& !_validation.BlockLabels.Contains(label)
+			&& !_validation.LoopLabels.Contains(label))
+		{
+			var file = context.FileContexts[context.CurrentUnit!];
+			context.Diagnostics.Report(file, defer.Span,
+				$"`defer {label} {{ ... }}` refers to a label `{label}` not in scope.",
+				DiagnosticIds.LabelNotFoundInScope);
+		}
+
+		_deferBodyDepth++;
+		try
+		{
+			CheckStatement(defer.Body, new SymbolTable(scope), currentFunc);
+		}
+		finally
+		{
+			_deferBodyDepth--;
+		}
+	}
+
+	/// <summary>
+	/// Reports transfers that would escape a defer action. Nested defer
+	/// statements are validated by their own statement visit.
+	/// </summary>
+	private void ValidateDeferBodyControlFlow(SyntaxNode body)
+	{
+		var file = context.FileContexts[context.CurrentUnit!];
+		switch (body)
+		{
+			case ReturnStatementSyntax returned:
+				context.Diagnostics.Report(file, returned.Span, "Control flow cannot leave a `defer` body.", DiagnosticIds.DeferControlFlowLeak);
+				break;
+			case BreakStatementSyntax broken:
+				context.Diagnostics.Report(file, broken.Span, "Control flow cannot leave a `defer` body.", DiagnosticIds.DeferControlFlowLeak);
+				break;
+			case ContinueStatementSyntax continued:
+				context.Diagnostics.Report(file, continued.Span, "Control flow cannot leave a `defer` body.", DiagnosticIds.DeferControlFlowLeak);
+				break;
+			case DeferStatementSyntax:
+				break;
+			case BlockStatementSyntax block:
+				foreach (var child in block.Statements)
+				{
+					ValidateDeferBodyControlFlow(child);
+				}
+
+				break;
+			case IfStatementSyntax branch:
+				ValidateDeferBodyControlFlow(branch.ThenStatement);
+				if (branch.ElseClause is { } alternative)
+				{
+					ValidateDeferBodyControlFlow(alternative.Body);
+				}
+
+				break;
+			case WhileStatementSyntax loop:
+				ValidateDeferBodyControlFlow(loop.Body);
+				break;
+			case ForStatementSyntax forLoop:
+				ValidateDeferBodyControlFlow(forLoop.Body);
+				break;
+			case ForEachStatementSyntax forEach:
+				ValidateDeferBodyControlFlow(forEach.Body);
+				break;
+			case UnsafeBlockStatementSyntax unsafeBlock:
+				ValidateDeferBodyControlFlow(unsafeBlock.Body);
+				break;
+			case SwitchStatementSyntax dispatch:
+				foreach (var arm in dispatch.Cases)
+				{
+					foreach (var child in arm.Body)
+					{
+						ValidateDeferBodyControlFlow(child);
+					}
+				}
+
+				break;
+			case LabeledBlockStatementSyntax labeled:
+				ValidateDeferBodyControlFlow(labeled.Body);
 				break;
 		}
 	}
@@ -378,7 +440,7 @@ internal sealed class StatementValidator(
 	/// </summary>
 	private void CheckForEachStatement(ForEachStatementSyntax forEach, SymbolTable scope, FunctionDeclarationSyntax currentFunc)
 	{
-		context.ResolvedForeachPlans.Remove(forEach);
+		context.FactsWriter.ForeachPlans.Remove(forEach);
 		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 		CheckExpression(forEach.Collection, scope);
 		var collectionType = GetExpressionType(forEach.Collection, scope);
@@ -556,7 +618,7 @@ internal sealed class StatementValidator(
 			var file = context.FileContexts[context.CurrentUnit!];
 			var origin = HirOrigin.Generated(context.WrittenOrigin(file.FilePath, forEach.Span),
 				HirGeneratedPurpose.ForeachLowering, HirGeneratedRole.LoopControl);
-			context.ResolvedForeachPlans[forEach] = new HirForeachPlan(origin, collectionType.Identity, element.Identity,
+			context.FactsWriter.ForeachPlans[forEach] = new HirForeachPlan(origin, collectionType.Identity, element.Identity,
 				symbolType.Identity, forEach.BindingKind, isRefBinding, currentReturnsRef,
 				underlyingType is ArrayTypeSymbol fixedArray ? fixedArray.Size : null, enumerator);
 		}
@@ -698,23 +760,247 @@ internal sealed class StatementValidator(
 	}
 
 	/// <summary>
-	/// Selects the actual operand once through ordinary local initialization,
-	/// validates the resulting shape, then checks the existing dispatch in
-	/// the same lexical scope. No default payload is manufactured.
+	/// Identifies the direct source statement seams through which a catch
+	/// expression may be bound without expanding into synthetic syntax.
 	/// </summary>
-	private void BindCatchExpression(SyntaxNode statement, CatchExpressionSyntax catcher, SymbolTable scope, FunctionDeclarationSyntax function)
+	private static CatchExpressionSyntax? FindCatchSeam(SyntaxNode statement)
 	{
-		Projector.BindCatchExpression(statement, catcher, scope, function);
+		return statement switch
+		{
+			VariableDeclarationSyntax { Initializer: CatchExpressionSyntax catcher } => catcher,
+			ExpressionStatementSyntax { Expression: CatchExpressionSyntax catcher } => catcher,
+			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax catcher } } => catcher,
+			ReturnStatementSyntax { Expression: CatchExpressionSyntax catcher } => catcher,
+			_ => null
+		};
 	}
 
 	/// <summary>
-	/// Binds only nodes introduced by the shared lowering. Every original
-	/// statement and selected invocation was already checked in source order.
-	/// The original callable body remains available for inspection and queries.
+	/// Binds a catch expression directly at its source seam: validates the
+	/// operand and its selected Result shape, checks the destination or
+	/// handler body in its lexical scope, and publishes only the typed plan.
 	/// </summary>
-	private void BindTryExecution(TryStatementSyntax statement, SelectedTryLowering selected, SymbolTable scope, FunctionDeclarationSyntax function)
+	private void BindCatchExpression(SyntaxNode statement, CatchExpressionSyntax catcher, SymbolTable scope, FunctionDeclarationSyntax function)
 	{
-		Projector.BindTryExecution(statement, selected, scope, function);
+		context.PublishCatchExpression(statement, catcher, null);
+		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+		CheckExpression(catcher.Operand, scope);
+		var operandType = GetExpressionType(catcher.Operand, scope);
+		var resultSymbol = operandType as UnionTypeSymbol;
+		var shape = resultSymbol is not null ? HirResultShape.Capture(resultSymbol) : null;
+		var selection = catcher.Operand is CallExpressionSyntax call ? context.GetCallSelection(call) : null;
+		if (shape is null || catcher.Operand is CallExpressionSyntax
+			&& (selection is null || !selection.Signature.ReturnType.Equals(shape.Type)))
+		{
+			ReportDiagnostics(catcher.Span, "The `catch` operator requires a valid left-hand expression yielding a Result shape.",
+				DiagnosticIds.CatchRequiresResult);
+			return;
+		}
+
+		var seam = statement switch
+		{
+			VariableDeclarationSyntax => HirCatchSeam.Declaration,
+			ReturnStatementSyntax => HirCatchSeam.Return,
+			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax { Name: not "_" } } } => HirCatchSeam.Assignment,
+			_ => HirCatchSeam.Discard
+		};
+
+		var destination = BindCatchSeamDestination(statement, catcher, seam, shape, scope, function);
+		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore)
+		{
+			return;
+		}
+
+		if (!ValidateCatchSeamBody(statement, catcher, seam, resultSymbol!, destination, scope, function))
+		{
+			return;
+		}
+
+		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore)
+		{
+			return;
+		}
+
+		var file = context.FileContexts[context.CurrentUnit!];
+		var plan = new HirCatchExpressionPlan(context.WrittenOrigin(file.FilePath, catcher.Span), shape, selection, seam, catcher.Lambda is not null);
+		context.PublishCatchExpression(statement, catcher, plan);
+	}
+
+	/// <summary>
+	/// Validates and publishes the destination binding for a catch seam.
+	/// A declaration introduces the original local symbol in the surrounding
+	/// scope; assignment and return expose their expected target type.
+	/// </summary>
+	private TypeSymbol? BindCatchSeamDestination(SyntaxNode statement, CatchExpressionSyntax catcher, HirCatchSeam seam,
+		HirResultShape shape, SymbolTable scope, FunctionDeclarationSyntax function)
+	{
+		if (seam == HirCatchSeam.Discard)
+		{
+			return null;
+		}
+
+		if (seam == HirCatchSeam.Declaration)
+		{
+			var variable = (VariableDeclarationSyntax)statement;
+			if (variable.Type is null)
+			{
+				ReportDiagnostics(statement.Span, "The `catch` operator requires a valid left-hand expression or a `try` block yielding a `Result` shape.",
+					DiagnosticIds.CatchRequiresResult);
+				return null;
+			}
+
+			var declared = context.ResolveType(variable.Type);
+			if (declared is null)
+			{
+				ReportDiagnostics(variable.Span, $"Cannot resolve type '{variable.Type}'.", DiagnosticIds.CannotResolveType);
+				return null;
+			}
+
+			if (scope.Lookup(variable.Name) is not null)
+			{
+				ReportDiagnostics(variable.Span, $"Variable '{variable.Name}' is already declared in this scope",
+					DiagnosticIds.VariableIsAlreadyDeclaredInThisScope);
+				return declared;
+			}
+
+			if (!declared.Identity.Equals(shape.Ok.Payload))
+			{
+				ReportDiagnostics(variable.Span, $"Cannot initialize variable of type '{declared.Name}' with value of type '{OkPayloadName(shape)}'",
+					DiagnosticIds.CannotInitializeVariableOfTypeWithValueOfType);
+			}
+
+			scope.Declare(PublishLocal(context, variable, declared, scope));
+			return declared;
+		}
+
+		if (seam == HirCatchSeam.Assignment)
+		{
+			var assignment = ((ExpressionStatementSyntax)statement).Expression as BinaryExpressionSyntax;
+			var target = assignment?.Left as IdentifierExpressionSyntax;
+			if (target is null)
+			{
+				return null;
+			}
+
+			CheckExpression(target, scope);
+			var destination = GetExpressionType(target, scope);
+			if (destination is not null && !destination.Identity.Equals(shape.Ok.Payload))
+			{
+				ReportDiagnostics(target.Span, $"Cannot assign Result payload of type '{OkPayloadName(shape)}' to '{destination.Name}'.",
+					DiagnosticIds.CannotInitializeVariableOfTypeWithValueOfType);
+			}
+
+			return destination;
+		}
+
+		return _validation.LambdaReturnType ?? context.ResolveType(function.ReturnType);
+	}
+
+	/// <summary>
+	/// Validates literal fallbacks and arrow handlers directly in source
+	/// form. Prefix statements are checked in a child scope, while the
+	/// terminal return expression is validated against the seam's destination
+	/// type except for a discarded handler where it has no value boundary.
+	/// </summary>
+	private bool ValidateCatchSeamBody(SyntaxNode statement, CatchExpressionSyntax catcher, HirCatchSeam seam,
+		UnionTypeSymbol result, TypeSymbol? destination, SymbolTable scope, FunctionDeclarationSyntax function)
+	{
+		var errorField = result.FindField("Err") ?? throw new InvalidOperationException("A Result shape requires an Err field.");
+		if (catcher.Lambda is null)
+		{
+			if (catcher.Fallback is null)
+			{
+				return seam == HirCatchSeam.Discard;
+			}
+
+			if (seam == HirCatchSeam.Discard)
+			{
+				CheckExpression(catcher.Fallback, scope);
+				validateMustUseDiscard(catcher.Fallback, scope);
+				return true;
+			}
+
+			CheckExpression(catcher.Fallback, scope, destination);
+			var fallback = GetExpressionType(catcher.Fallback, scope, destination);
+			if (fallback is null || destination is null)
+			{
+				return fallback is not null || destination is null;
+			}
+
+			if (!fallback.Identity.Equals(destination.Identity) && !IsImplicitOptionValue(destination, fallback))
+			{
+				if (seam == HirCatchSeam.Return)
+				{
+					ReportDiagnostics(catcher.Fallback.Span, $"Function '{function.Name}' expects return type '{destination.Name}' but found '{fallback.Name}'",
+						DiagnosticIds.FunctionExpectsReturnTypeButFound);
+				}
+				else if (seam == HirCatchSeam.Declaration)
+				{
+					ReportDiagnostics(statement.Span, $"Cannot initialize variable of type '{destination.Name}' with value of type '{fallback.Name}'",
+						DiagnosticIds.CannotInitializeVariableOfTypeWithValueOfType);
+				}
+				else
+				{
+					ReportDiagnostics(catcher.Fallback.Span, $"Cannot assign Result payload of type '{fallback.Name}' to '{destination.Name}'.",
+						DiagnosticIds.CannotInitializeVariableOfTypeWithValueOfType);
+				}
+			}
+
+			return true;
+		}
+
+		var lambda = catcher.Lambda;
+		if (lambda.Body.Statements.Count == 0
+			|| lambda.Body.Statements[^1] is not ReturnStatementSyntax { Expression: not null })
+		{
+			ReportDiagnostics(lambda.Body.Span, "Lambda catch body must end with a `return` statement.", DiagnosticIds.CatchLambdaMissingReturn);
+			return false;
+		}
+
+		var handlerScope = new SymbolTable(scope);
+		handlerScope.Declare(new VariableSymbol(lambda.ErrorName, errorField.Type, isMutable: false)
+		{
+			IsInitialized = true,
+			Origin = OriginKind.Local
+		});
+		for (var index = 0; index < lambda.Body.Statements.Count - 1; index++)
+		{
+			CheckStatement(lambda.Body.Statements[index], handlerScope, function);
+		}
+
+		if (seam == HirCatchSeam.Discard)
+		{
+			return true;
+		}
+
+		var tail = (ReturnStatementSyntax)lambda.Body.Statements[^1];
+		CheckExpression(tail.Expression, handlerScope, destination);
+		var tailType = GetExpressionType(tail.Expression, handlerScope, destination);
+		if (tailType is not null && destination is not null
+			&& !tailType.Identity.Equals(destination.Identity) && !IsImplicitOptionValue(destination, tailType))
+		{
+			if (seam == HirCatchSeam.Return)
+			{
+				ReportDiagnostics(tail.Expression.Span, $"Function '{function.Name}' expects return type '{destination.Name}' but found '{tailType.Name}'",
+					DiagnosticIds.FunctionExpectsReturnTypeButFound);
+			}
+			else
+			{
+				ReportDiagnostics(statement.Span, $"Cannot initialize variable of type '{destination.Name}' with value of type '{tailType.Name}'",
+					DiagnosticIds.CannotInitializeVariableOfTypeWithValueOfType);
+			}
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Supplies the declared payload name for a diagnostic when the bound
+	/// Result shape does not carry a source type symbol directly.
+	/// </summary>
+	private static string OkPayloadName(HirResultShape shape)
+	{
+		return shape.Ok.Payload.ToString();
 	}
 
 	/// <summary>
@@ -835,7 +1121,7 @@ internal sealed class StatementValidator(
 	/// </summary>
 	private void CheckVariableDeclaration(VariableDeclarationSyntax varDecl, SymbolTable scope, FunctionDeclarationSyntax currentFunc, ResultTryBinder? tryBinding = null)
 	{
-		context.ResolvedValueConversions.Remove(varDecl);
+		context.FactsWriter.ValueConversions.Remove(varDecl);
 		var existing = scope.Lookup(varDecl.Name);
 		if (existing is not null)
 		{
@@ -978,7 +1264,7 @@ internal sealed class StatementValidator(
 				&& ScalarPrimitiveFacts.IsScalar(resolvedType.Identity);
 			if (readsReference && resolvedType!.Equals(initializerType))
 			{
-				context.ResolvedValueConversions[varDecl] = new BinaryOperandConversion(originalInitializerType!, initializerType!, resolvedType,
+				context.FactsWriter.ValueConversions[varDecl] = new BinaryOperandConversion(originalInitializerType!, initializerType!, resolvedType,
 					Dereference: true, BinaryNumericConversionKind.None);
 			}
 
@@ -995,17 +1281,18 @@ internal sealed class StatementValidator(
 					initializerType,
 					varDecl.Initializer,
 					context);
+				var isImplicitOptionValue = IsImplicitOptionValue(resolvedType, initializerType);
 
 				if (!isTryCall && isImplicitConversion && NumericConversionSemantics.DescribeAcceptedConversion(initializerType, resolvedType) is { } conversion)
 				{
 					if (readsReference)
 					{
-						context.ResolvedValueConversions[varDecl] = new BinaryOperandConversion(originalInitializerType!, initializerType, resolvedType,
+						context.FactsWriter.ValueConversions[varDecl] = new BinaryOperandConversion(originalInitializerType!, initializerType, resolvedType,
 							Dereference: true, conversion.NumericKind);
 					}
 					else if (ReferenceEquals(originalInitializerType, initializerType))
 					{
-						context.ResolvedValueConversions[varDecl] = conversion;
+						context.FactsWriter.ValueConversions[varDecl] = conversion;
 					}
 				}
 
@@ -1023,7 +1310,7 @@ internal sealed class StatementValidator(
 						context.Diagnostics.Report(currentFileContext, varDecl.Span, "The 'null' literal requires a pointer type (Option or raw pointer).", DiagnosticIds.NullOutsideUnsafeContext);
 					}
 				}
-				else if (!isImplicitConversion)
+				else if (!isImplicitConversion && !isImplicitOptionValue)
 				{
 					if (resolvedType.Equals(TypeSymbol.Float) && varDecl.Initializer is DoubleLiteralExpressionSyntax)
 					{
@@ -1121,9 +1408,21 @@ internal sealed class StatementValidator(
 	/// <summary>
 	/// Validates a return expression against the current function or lambda return type.
 	/// </summary>
+	/// <summary>
+	/// True when a plain value matches the payload of an Option target and can
+	/// be lifted into its Some variant without any user-visible conversion.
+	/// </summary>
+	private static bool IsImplicitOptionValue(TypeSymbol? target, TypeSymbol? value)
+	{
+		return target is UnionTypeSymbol { IsOption: true, IsNpoEligible: false } option
+			&& option.PayloadVariant is { } payload
+			&& value is not null
+			&& payload.Type.Identity.Equals(value.Identity);
+	}
+
 	private void CheckReturnStatement(ReturnStatementSyntax ret, SymbolTable scope, FunctionDeclarationSyntax currentFunc)
 	{
-		context.ResolvedValueConversions.Remove(ret);
+		context.FactsWriter.ValueConversions.Remove(ret);
 		if (ret.Expression is null)
 			return;
 
@@ -1184,7 +1483,7 @@ internal sealed class StatementValidator(
 				&& ScalarPrimitiveFacts.IsScalar(actualType.Identity) && ScalarPrimitiveFacts.IsScalar(expectedType.Identity);
 			if (readsReference && actualType.Equals(expectedType))
 			{
-				context.ResolvedValueConversions[ret] = new BinaryOperandConversion(originalActualType, actualType, expectedType,
+				context.FactsWriter.ValueConversions[ret] = new BinaryOperandConversion(originalActualType, actualType, expectedType,
 					Dereference: true, BinaryNumericConversionKind.None);
 			}
 
@@ -1199,21 +1498,22 @@ internal sealed class StatementValidator(
 					actualType,
 					ret.Expression,
 					context);
+				var isImplicitOptionValue = IsImplicitOptionValue(expectedType, actualType);
 
 				if (isImplicitConversion && NumericConversionSemantics.DescribeAcceptedConversion(actualType, expectedType) is { } conversion)
 				{
 					if (readsReference)
 					{
-						context.ResolvedValueConversions[ret] = new BinaryOperandConversion(originalActualType, actualType, expectedType,
+						context.FactsWriter.ValueConversions[ret] = new BinaryOperandConversion(originalActualType, actualType, expectedType,
 							Dereference: true, conversion.NumericKind);
 					}
 					else if (ReferenceEquals(originalActualType, actualType))
 					{
-						context.ResolvedValueConversions[ret] = conversion;
+						context.FactsWriter.ValueConversions[ret] = conversion;
 					}
 				}
 
-				if (!isValidNull && !isImplicitConversion)
+				if (!isValidNull && !isImplicitConversion && !isImplicitOptionValue)
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
 					if (_validation.UnsafeDepth > 0 && actualType.Equals(TypeSymbol.Null))

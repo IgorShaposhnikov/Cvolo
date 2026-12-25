@@ -127,7 +127,7 @@ internal static class CapturedIndexLoanDomain
 		ordinal = -1;
 		type = owner;
 		if (owner is not StructTypeSymbol structure
-			|| !context.ResolvedFieldPlaces.TryGetValue(member, out var selected)
+			|| !context.Facts.FieldPlaces.TryGetValue(member, out var selected)
 			|| !selected.Owner.Equals(owner.Identity) || selected.Ordinal < 0 || selected.Ordinal >= structure.Fields.Count)
 			return false;
 
@@ -150,7 +150,7 @@ internal static class CapturedIndexLoanDomain
 		return !source.IsMutable && declaration.Initializer is IdentifierExpressionSyntax
 			&& context.VariableSymbols.TryGetValue(declaration, out var symbol)
 			&& !symbol.IsMutable && symbol.Type is PointerTypeSymbol { IsMutable: false } target
-			&& target.Identity.Equals(source.Identity) && !context.ResolvedValueConversions.ContainsKey(declaration);
+			&& target.Identity.Equals(source.Identity) && !context.Facts.ValueConversions.ContainsKey(declaration);
 	}
 
 	internal static bool IsClosed(BindingContext context, FunctionDeclarationSyntax function, BlockStatementSyntax block, VariableSymbol root,
@@ -213,7 +213,7 @@ internal static class CapturedIndexLoanDomain
 		var ancestors = new List<SyntaxNode>();
 		var rootDeclarations = 0;
 		var seenLoans = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
-		return Visit(context.GetExecutableBody(function.Body)) && rootDeclarations == 1 && seenLoans.Count == retained.Count;
+		return Visit(function.Body) && rootDeclarations == 1 && seenLoans.Count == retained.Count;
 
 		bool Visit(SyntaxNode node)
 		{
@@ -277,7 +277,7 @@ internal static class CapturedIndexLoanDomain
 			{
 				var dot = call.FunctionName.IndexOf('.');
 				var receiver = dot < 0 ? call.FunctionName : call.FunctionName[..dot];
-				if (borrowers.Contains(receiver) || receiver == root.Name && !context.ResolvedIsLiveQueries.ContainsKey(call))
+				if (borrowers.Contains(receiver) || receiver == root.Name && !context.Facts.IsLiveQueries.ContainsKey(call))
 					return false;
 			}
 
@@ -355,8 +355,8 @@ internal static class CapturedIndexLoanDomain
 				|| index < 1 || ancestors[index - 1] is not ExpressionStatementSyntax statement
 				|| ancestors[index] is not BinaryExpressionSyntax { Operator: "=", Right: StructInitializationExpressionSyntax } assignment
 				|| !ReferenceEquals(statement.Expression, assignment) || !ReferenceEquals(assignment.Left, operand)
-				|| context.ResolvedReferenceRebinds.Contains(assignment)
-				|| !context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected)
+				|| context.Facts.ReferenceRebinds.Contains(assignment)
+				|| !context.Facts.BinaryExpressions.TryGetValue(assignment, out var selected)
 				|| !selected.IsSuccess || selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
 				|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
 				|| selected.RightType?.Equals(type) != true)
@@ -374,7 +374,7 @@ internal static class CapturedIndexLoanDomain
 			var parent = ancestors.LastOrDefault();
 			if (parent is BinaryExpressionSyntax binary)
 			{
-				if (!context.ResolvedBinaryExpressions.TryGetValue(binary, out var binding)
+				if (!context.Facts.BinaryExpressions.TryGetValue(binary, out var binding)
 					|| !binding.IsSuccess || binding.IsUserDefined || binary.Operator == "="
 					|| binding.ResultType is not { } result || !ScalarPrimitiveFacts.IsScalar(result.Identity))
 					return false;

@@ -20,10 +20,9 @@ public sealed class DeferStatementSyntax(
 	public SyntaxNode Body { get; } = body;
 
 	/// <summary>
-	/// Compiler-internal flag (spec §4.4 <c>CaptureMode = Lexical</c>). Set only by
-	/// <see cref="Rewriters.TryCatchRewriter"/> on the synthesized <c>finally</c> defer:
-	/// no value-capture temporaries are generated at registration time; the body observes
-	/// the live state of enclosing bindings when it actually executes.
+	/// Compiler-internal flag (spec §4.4 <c>CaptureMode = Lexical</c>) retained for
+	/// legacy syntax adapters: no value-capture temporaries are generated at registration
+	/// time; the body observes the live state of enclosing bindings when it actually executes.
 	/// </summary>
 	public bool IsLexicalCapture { get; } = lexicalCapture;
 

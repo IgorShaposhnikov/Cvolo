@@ -79,13 +79,6 @@ internal sealed class ValidationContext
 	/// <summary>Semantic callable body whose unsafe operations are currently being validated.</summary>
 	public object? CurrentCallableBody { get; set; }
 
-	/// <summary>
-	/// Exact source occurrences already checked while selecting a try plan.
-	/// The private execution adapter only validates its generated nodes.
-	/// </summary>
-	internal IReadOnlySet<SyntaxNode>? ReusedTryStatements { get; set; }
-	internal IReadOnlySet<CallExpressionSyntax>? ReusedTryCalls { get; set; }
-
 	/// <summary>Canonical unsafe-operation usages recorded per callable body.</summary>
 	public Dictionary<object, HashSet<UnsafeUsageKind>> UnsafeUsagesByCallableBody { get; } = new();
 

@@ -75,20 +75,6 @@ internal static class BodyFlowQueries
 			if (node is null || !visited.Add(node))
 				continue;
 
-			if (context.GetExecutableCatchStatements(node) is { } operations)
-			{
-				foreach (var operation in operations.Reverse())
-					pending.Push(operation);
-
-				continue;
-			}
-
-			if (node is TryStatementSyntax attempt && context.GetExecutableTry(attempt) is { } lowered)
-			{
-				pending.Push(lowered);
-				continue;
-			}
-
 			if (node is CallExpressionSyntax call)
 				calls.Add(call);
 
@@ -122,13 +108,13 @@ internal static class BodyFlowQueries
 			return new CallKey(selected.Signature.DisplayName, selected.WrittenArgumentCount, selected.Arguments.Length, effects, selected.IsDelegate);
 		}
 
-		if (context.ResolvedCalls.TryGetValue(call, out var callable))
+		if (context.Facts.Calls.TryGetValue(call, out var callable))
 		{
 			var parameters = callable.IsAssociated ? callable.Parameters : callable.DeclaredParameters;
 			return CreateCallKey(context, callable.Name, call, parameters, isDelegate: false);
 		}
 
-		if (context.ResolvedDelegateCalls.TryGetValue(call, out var delegateType))
+		if (context.Facts.DelegateCalls.TryGetValue(call, out var delegateType))
 			return CreateCallKey(context, delegateType.Name, call, delegateType.Parameters, isDelegate: true);
 
 		return CreateCallKey(context, null, call, [], isDelegate: false);
