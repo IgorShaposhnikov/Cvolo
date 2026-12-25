@@ -79,8 +79,8 @@ public sealed class PackageApiTargetLayout
 			&& string.Equals(SemanticPolicyRevision, CurrentSemanticPolicyRevision, StringComparison.Ordinal)
 			&& string.Equals(OwnershipPolicyRevision, CurrentOwnershipPolicyRevision, StringComparison.Ordinal)
 			&& Enum.TryParse<EffectTrustAuthority>(TrustAuthority, ignoreCase: false, out var authority)
-			&& authority is not EffectTrustAuthority.Unverified
-			&& VerifiedPublicationBoundary.IsDigest(ProofDigest)
+			&& authority is not (EffectTrustAuthority.Unverified or EffectTrustAuthority.ExplicitUnsafeContract)
+			&& VerifiedPublicationBoundary.IsDigest(ProofDigest) && ProofDigest != new string('0', 64)
 			&& Outcomes is { Count: > 0 }
 			&& Outcomes.All(outcome => !string.IsNullOrWhiteSpace(outcome))
 			&& Dependencies is not null && Dependencies.All(dependency => dependency is not null && dependency.IsClosed)
@@ -212,9 +212,32 @@ public sealed class PackageApiTargetLayout
 		if (source.LayoutRevision != LayoutCompatibility.CurrentRevision)
 			throw Invalid($"layout revision {source.LayoutRevision?.ToString() ?? "missing"} is not the producer revision");
 
-		source.ValidateAbiContracts(units);
-		source.ValidateSdkContracts();
-		source.ValidatePublishedBoundary(requireDigests: false);
+		// Producer publication is always current verified format. Callers that
+		// assemble durable layout source without optional closure inventory still
+		// receive the complete verified publication fields and computed digests.
+		var normalized = new PackageApiTargetLayout
+		{
+			Target = source.Target,
+			PointerBytes = source.PointerBytes,
+			LayoutRevision = source.LayoutRevision,
+			StructLayouts = source.StructLayouts,
+			UnionLayouts = source.UnionLayouts,
+			AbiRevision = source.AbiRevision,
+			AbiContracts = source.AbiContracts,
+			DeferredSdkContracts = source.DeferredSdkContracts ?? new Dictionary<string, string>(StringComparer.Ordinal),
+			VerifiedClosureRevision = source.VerifiedClosureRevision ?? CurrentVerifiedClosureRevision,
+			VerifiedDependencies = source.VerifiedDependencies ?? [],
+			RequiresHostedRuntime = source.RequiresHostedRuntime ?? false,
+			PublicationMode = VerifiedPublicationMode,
+			VerifiedContractRevision = source.VerifiedContractRevision ?? CurrentVerifiedContractRevision,
+			VerifiedEffectRevision = source.VerifiedEffectRevision ?? CurrentVerifiedEffectRevision,
+			VerifiedEffectSummaries = source.VerifiedEffectSummaries ?? [],
+			ProducerPlans = source.ProducerPlans,
+			ProducerUnionPlans = source.ProducerUnionPlans,
+		};
+		normalized.ValidateAbiContracts(units);
+		normalized.ValidateSdkContracts();
+		normalized.ValidatePublishedBoundary(requireDigests: false);
 
 		var result = new List<PackageStructLayout>();
 		var unionResult = new List<PackageUnionLayout>();
@@ -247,37 +270,33 @@ public sealed class PackageApiTargetLayout
 			}
 		}
 
-		var verifiedPublication = source.PublicationMode == VerifiedPublicationMode;
+		// Verified publication is the only current producer format. Every target slice
+		// records exact target/layout/ABI/closure/effect digests.
 		var published = new PackageApiTargetLayout
 		{
-			Target = source.Target,
-			PointerBytes = source.PointerBytes,
-			LayoutRevision = source.LayoutRevision,
+			Target = normalized.Target,
+			PointerBytes = normalized.PointerBytes,
+			LayoutRevision = normalized.LayoutRevision,
 			StructLayouts = result,
 			UnionLayouts = unionResult,
-			AbiRevision = source.AbiRevision,
-			AbiContracts = source.AbiContracts,
-			DeferredSdkContracts = source.DeferredSdkContracts,
-			VerifiedClosureRevision = source.VerifiedClosureRevision,
-			VerifiedDependencies = source.VerifiedDependencies?.ToArray(),
-			RequiresHostedRuntime = source.RequiresHostedRuntime,
-			PublicationMode = source.PublicationMode,
-			VerifiedContractRevision = source.VerifiedContractRevision,
-			VerifiedEffectRevision = source.VerifiedEffectRevision,
-			VerifiedEffectSummaries = source.VerifiedEffectSummaries?.ToArray(),
-			VerifiedTargetDigest = verifiedPublication
-				? ComputeVerifiedTargetDigest(source.Target, source.PointerBytes, source.LayoutRevision, source.AbiRevision, result, unionResult)
-				: source.VerifiedTargetDigest,
-			VerifiedAbiDigest = verifiedPublication
-				? ComputeVerifiedAbiDigest(source.AbiRevision, source.AbiContracts)
-				: source.VerifiedAbiDigest,
-			VerifiedEffectDigest = verifiedPublication
-				? ComputeVerifiedEffectDigest(source.VerifiedClosureRevision, source.VerifiedContractRevision,
-					source.VerifiedEffectRevision, source.RequiresHostedRuntime, source.VerifiedDependencies,
-					source.DeferredSdkContracts, source.VerifiedEffectSummaries)
-				: source.VerifiedEffectDigest,
+			AbiRevision = normalized.AbiRevision,
+			AbiContracts = normalized.AbiContracts,
+			DeferredSdkContracts = normalized.DeferredSdkContracts,
+			VerifiedClosureRevision = normalized.VerifiedClosureRevision,
+			VerifiedDependencies = normalized.VerifiedDependencies?.ToArray(),
+			RequiresHostedRuntime = normalized.RequiresHostedRuntime,
+			PublicationMode = normalized.PublicationMode,
+			VerifiedContractRevision = normalized.VerifiedContractRevision,
+			VerifiedEffectRevision = normalized.VerifiedEffectRevision,
+			VerifiedEffectSummaries = normalized.VerifiedEffectSummaries?.ToArray(),
+			VerifiedTargetDigest = ComputeVerifiedTargetDigest(normalized.Target, normalized.PointerBytes, normalized.LayoutRevision,
+				normalized.AbiRevision, result, unionResult),
+			VerifiedAbiDigest = ComputeVerifiedAbiDigest(normalized.AbiRevision, normalized.AbiContracts),
+			VerifiedEffectDigest = ComputeVerifiedEffectDigest(normalized.VerifiedClosureRevision, normalized.VerifiedContractRevision,
+				normalized.VerifiedEffectRevision, normalized.RequiresHostedRuntime, normalized.VerifiedDependencies,
+				normalized.DeferredSdkContracts, normalized.VerifiedEffectSummaries),
 		};
-		published.ValidatePublishedBoundary(requireDigests: verifiedPublication);
+		published.ValidatePublishedBoundary(requireDigests: true);
 		return published;
 	}
 
@@ -454,6 +473,45 @@ public sealed class PackageApiTargetLayout
 	/// Validate the versioned inventory before it can enter archive
 	/// authorization. A partial or unknown revision cannot claim absence.
 	/// </summary>
+	internal PackageApiTargetLayout WithVerifiedDigests()
+	{
+		var dependencies = VerifiedDependencies ?? [];
+		var deferredSdkContracts = DeferredSdkContracts ?? new Dictionary<string, string>(StringComparer.Ordinal);
+		var requiresHostedRuntime = RequiresHostedRuntime ?? false;
+		var closureRevision = VerifiedClosureRevision ?? CurrentVerifiedClosureRevision;
+		var contractRevision = VerifiedContractRevision ?? CurrentVerifiedContractRevision;
+		var effectRevision = VerifiedEffectRevision ?? CurrentVerifiedEffectRevision;
+		var effectSummaries = VerifiedEffectSummaries ?? [];
+		var effectRecords = effectSummaries
+			.OrderBy(summary => summary.SubjectImplementation, StringComparer.Ordinal)
+			.Select(summary => JsonSerializer.Serialize(summary)).ToArray();
+		return new PackageApiTargetLayout
+		{
+			Target = Target,
+			PointerBytes = PointerBytes,
+			LayoutRevision = LayoutRevision,
+			StructLayouts = StructLayouts,
+			UnionLayouts = UnionLayouts,
+			AbiRevision = AbiRevision,
+			AbiContracts = AbiContracts,
+			DeferredSdkContracts = deferredSdkContracts,
+			VerifiedClosureRevision = closureRevision,
+			VerifiedDependencies = dependencies,
+			RequiresHostedRuntime = requiresHostedRuntime,
+			PublicationMode = VerifiedPublicationMode,
+			VerifiedContractRevision = contractRevision,
+			VerifiedEffectRevision = effectRevision,
+			VerifiedEffectSummaries = effectSummaries,
+			VerifiedTargetDigest = ComputeVerifiedTargetDigest(Target, PointerBytes, LayoutRevision, AbiRevision, StructLayouts, UnionLayouts),
+			VerifiedAbiDigest = ComputeVerifiedAbiDigest(AbiRevision, AbiContracts),
+			VerifiedEffectDigest = VerifiedPublicationBoundary.ComputeEffectContractDigest(
+				closureRevision, contractRevision, effectRevision, requiresHostedRuntime,
+				dependencies, deferredSdkContracts, effectRecords),
+			ProducerPlans = ProducerPlans,
+			ProducerUnionPlans = ProducerUnionPlans,
+		};
+	}
+
 	internal void ValidateVerifiedClosure()
 	{
 		ValidatePublishedBoundary(requireDigests: true);
@@ -468,24 +526,10 @@ public sealed class PackageApiTargetLayout
 	/// </summary>
 	internal void ValidatePublishedBoundary(bool requireDigests, string? producerPackageId = null, string? producerVersion = null)
 	{
-		if (PublicationMode == LegacyPublicationMode)
+		if (!string.Equals(PublicationMode, VerifiedPublicationMode, StringComparison.Ordinal))
 		{
-			if (HasVerifiedRevisionFields || DeferredSdkContracts is not null || VerifiedEffectSummaries is not null)
-			{
-				throw Invalid("legacy publication metadata carries verified revision or effect fields");
-			}
-
-			return;
-		}
-
-		if (PublicationMode is null && !HasVerifiedRevisionFields)
-		{
-			return;
-		}
-
-		if (PublicationMode != VerifiedPublicationMode)
-		{
-			throw RevisionMismatch($"unsupported publication mode '{PublicationMode ?? "<missing>"}'");
+			throw RevisionMismatch(
+				$"unsupported or missing publication mode '{PublicationMode ?? "<missing>"}'; current packages require verified MIR publication, so rebuild the package");
 		}
 
 		if (string.IsNullOrWhiteSpace(Target) || PointerBytes <= 0)
@@ -593,13 +637,22 @@ public sealed class PackageApiTargetLayout
 
 		var expectedDependencies = (VerifiedDependencies ?? []).OrderBy(dependency => dependency.PackageId, StringComparer.OrdinalIgnoreCase)
 			.Select(dependency => dependency.PackageId + "|" + dependency.Version + "|" + dependency.ArchiveFingerprint
-				+ "|" + dependency.BitcodeFingerprint + "|" + dependency.TargetTriple + "|" + dependency.PointerBytes)
+				+ "|" + dependency.BitcodeFingerprint + "|" + dependency.TargetTriple + "|" + dependency.PointerBytes
+				+ "|" + dependency.Version + ":" + dependency.BitcodeFingerprint + "|" + CurrentVerifiedEffectRevision)
 			.ToImmutableArray();
 		var subjects = new HashSet<string>(StringComparer.Ordinal);
 		foreach (var summary in VerifiedEffectSummaries)
 		{
 			if (summary is null || !summary.IsClosed)
 				throw RevisionMismatch("verified effect summary record is incomplete, has stale policy, or has an incompatible schema revision");
+			if (!AbiContracts.TryGetValue(summary.SubjectImplementation, out var subjectContract)
+				|| !string.Equals(subjectContract, summary.EffectiveSignature, StringComparison.Ordinal))
+				throw RevisionMismatch("verified effect summary subject or effective signature does not match a published callable implementation");
+			const string bodyPrefix = "mir-body:";
+			if (!summary.SubjectRevision.StartsWith(bodyPrefix, StringComparison.Ordinal)
+				|| !EffectTrustEvidence.IsDigest(summary.SubjectRevision[bodyPrefix.Length..])
+				|| summary.SubjectRevision[bodyPrefix.Length..].All(character => character == '0'))
+				throw RevisionMismatch("verified effect summary subject revision is missing or placeholder");
 			if (!string.Equals(summary.TargetTriple, Target, StringComparison.Ordinal) || summary.PointerBytes != PointerBytes)
 				throw RevisionMismatch("verified effect summary target or pointer width differs from its target slice");
 			if (summary.AbiRevision != AbiRevision)
@@ -615,13 +668,21 @@ public sealed class PackageApiTargetLayout
 
 			var closure = summary.Dependencies.OrderBy(dependency => dependency.PackageId, StringComparer.OrdinalIgnoreCase)
 				.Select(dependency => dependency.PackageId + "|" + dependency.Version + "|" + dependency.ArchiveFingerprint
-					+ "|" + dependency.BitcodeFingerprint + "|" + dependency.TargetTriple + "|" + dependency.PointerBytes)
+					+ "|" + dependency.BitcodeFingerprint + "|" + dependency.TargetTriple + "|" + dependency.PointerBytes
+					+ "|" + dependency.ImplementationRevision + "|" + dependency.EffectSchemaRevision)
 				.ToImmutableArray();
 			if (!closure.SequenceEqual(expectedDependencies))
 				throw RevisionMismatch("verified effect summary dependency closure differs from the persisted compiled closure");
 			if (summary.Dependencies.Any(dependency => dependency.EffectSchemaRevision != CurrentVerifiedEffectRevision
 				|| dependency.TargetTriple != Target || dependency.PointerBytes != PointerBytes))
 				throw RevisionMismatch("verified effect summary dependency carries a stale schema or target identity");
+			var closureValidation = EffectTrustClosure.Validate(
+				new EffectSubject(summary.SubjectImplementation, summary.SubjectRevision, summary.EffectiveSignature),
+				summary.Dependencies.Select(dependency => new EffectDependencyRecord(dependency.PackageId, dependency.Version,
+					dependency.ArchiveFingerprint, dependency.BitcodeFingerprint, dependency.TargetTriple,
+					dependency.PointerBytes, dependency.ImplementationRevision, dependency.EffectSchemaRevision)));
+			if (!closureValidation.IsValid)
+				throw RevisionMismatch("verified effect summary dependency closure is inconsistent: " + string.Join("; ", closureValidation.Errors));
 		}
 	}
 
@@ -640,7 +701,7 @@ public sealed class PackageApiTargetLayout
 				|| !string.Equals(summary.Version, version, StringComparison.Ordinal))
 				throw RevisionMismatch("verified effect summary artifact belongs to a foreign package implementation or version");
 			if (!Enum.TryParse<EffectTrustAuthority>(summary.TrustAuthority, ignoreCase: false, out var authority)
-				|| authority == EffectTrustAuthority.Unverified)
+				|| authority is EffectTrustAuthority.Unverified or EffectTrustAuthority.ExplicitUnsafeContract)
 				throw RevisionMismatch("verified effect summary carries an untrusted authority");
 		}
 	}

@@ -53,7 +53,7 @@ public sealed class PackPipeline
 		var compiles = new List<PackCompileResult>(targets.Count);
 		foreach (var target in targets)
 		{
-			compiles.Add(PackCompilation.Compile(manifest, options.Verbose, options.Configuration, target, options.RequireVerifiedModule));
+			compiles.Add(PackCompilation.Compile(manifest, options.Verbose, options.Configuration, target));
 		}
 
 		try
@@ -149,21 +149,17 @@ public sealed class PackPipeline
 					ProducerUnionPlans = compile.UnionLayouts,
 					AbiRevision = Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision,
 					AbiContracts = compile.AbiContracts,
-					PublicationMode = compile.IsVerifiedPublication
-						? PackageApiTargetLayout.VerifiedPublicationMode
-						: PackageApiTargetLayout.LegacyPublicationMode,
-					DeferredSdkContracts = compile.IsVerifiedPublication ? compile.DeferredSdkContracts : null,
-					VerifiedClosureRevision = compile.IsVerifiedPublication ? PackageApiTargetLayout.CurrentVerifiedClosureRevision : null,
-					VerifiedDependencies = compile.IsVerifiedPublication ? compile.VerifiedDependencies : null,
-					RequiresHostedRuntime = compile.IsVerifiedPublication ? compile.RequiresHostedRuntime : null,
-					VerifiedContractRevision = compile.IsVerifiedPublication ? PackageApiTargetLayout.CurrentVerifiedContractRevision : null,
-					VerifiedEffectRevision = compile.IsVerifiedPublication ? PackageApiTargetLayout.CurrentVerifiedEffectRevision : null,
-					VerifiedEffectSummaries = compile.VerifiedEffectSummaries is { } summaries
-						? summaries.Select(summary => summary with
-						{
-							BitcodeFingerprint = Convert.ToHexStringLower(SHA256.HashData(bitcodes[compile.LayoutTarget!]))
-						}).ToArray()
-						: null,
+					PublicationMode = PackageApiTargetLayout.VerifiedPublicationMode,
+					DeferredSdkContracts = compile.DeferredSdkContracts,
+					VerifiedClosureRevision = PackageApiTargetLayout.CurrentVerifiedClosureRevision,
+					VerifiedDependencies = compile.VerifiedDependencies,
+					RequiresHostedRuntime = compile.RequiresHostedRuntime,
+					VerifiedContractRevision = PackageApiTargetLayout.CurrentVerifiedContractRevision,
+					VerifiedEffectRevision = PackageApiTargetLayout.CurrentVerifiedEffectRevision,
+					VerifiedEffectSummaries = compile.VerifiedEffectSummaries!.Select(summary => summary with
+					{
+						BitcodeFingerprint = Convert.ToHexStringLower(SHA256.HashData(bitcodes[compile.LayoutTarget!]))
+					}).ToArray(),
 				})
 				.ToArray();
 

@@ -23,7 +23,10 @@ internal sealed record PackageEffectSummaryTrustRecord(
 	ImmutableArray<string> Outcomes,
 	ImmutableArray<EffectDependencyRecord> Dependencies)
 {
+	internal ImmutableArray<EffectDependencyEdge> RootEdges { get; init; } = [];
+
 	internal bool IsClosed => RecordVersion == EffectTrustEvidence.CurrentRecordVersion
+		&& ProofDigest != new string('0', 64)
 		&& !string.IsNullOrWhiteSpace(SubjectImplementation)
 		&& !string.IsNullOrWhiteSpace(SubjectRevision)
 		&& !string.IsNullOrWhiteSpace(EffectiveSignature)
@@ -32,12 +35,12 @@ internal sealed record PackageEffectSummaryTrustRecord(
 		&& EffectSchemaRevision == EffectTrustEvidence.CurrentSchemaRevision
 		&& !string.IsNullOrWhiteSpace(SemanticPolicyRevision)
 		&& Enum.TryParse<EffectTrustAuthority>(TrustAuthority, ignoreCase: false, out var authority)
-		&& authority != EffectTrustAuthority.Unverified
+		&& authority is not (EffectTrustAuthority.Unverified or EffectTrustAuthority.ExplicitUnsafeContract)
 		&& EffectTrustEvidence.IsDigest(ProofDigest)
 		&& Outcomes is not { IsEmpty: true }
 		&& Outcomes.All(outcome => !string.IsNullOrWhiteSpace(outcome))
-		&& !Dependencies.IsDefault
-		&& Dependencies.All(dependency => dependency is { IsClosed: true });
+		&& !Dependencies.IsDefault && Dependencies.All(dependency => dependency is { IsClosed: true })
+		&& !RootEdges.IsDefault && RootEdges.All(edge => edge is not null && edge.IsClosed);
 
 	internal EffectTrustEvidence ToEvidence()
 	{
@@ -80,6 +83,13 @@ internal static class ExternalEffectSummaryTrust
 		if (!actual.SequenceEqual(wanted))
 			return false;
 
+		var recordClosure = EffectTrustClosure.Validate(subject, actual, record.RootEdges);
+		if (!recordClosure.IsValid)
+			return false;
+		var expectedClosure = EffectTrustClosure.Validate(expected.ExpectedSubject, wanted, expected.ExpectedRootEdges);
+		if (!expectedClosure.IsValid)
+			return false;
+
 		evidence = record.ToEvidence();
 		return true;
 	}
@@ -89,18 +99,22 @@ internal static class ExternalEffectSummaryTrust
 	{
 		ArgumentNullException.ThrowIfNull(subject);
 		ArgumentNullException.ThrowIfNull(context);
-		var placeholders = new EffectTrustEvidence(EffectTrustEvidence.CurrentRecordVersion, subject, context.ExpectedArtifact,
-			context.TargetTriple, context.PointerBytes, context.AbiRevision, EffectTrustEvidence.CurrentSchemaRevision,
-			context.SemanticPolicyRevision, authority, new string('0', 64), context.ExpectedDependencies);
 		var outcomes = ImmutableDictionary<OutcomeKey, OutcomeFacts>.Empty
 			.Add(OutcomeKey.NormalReturn, new OutcomeFacts(EffectSet.Of(new Unknown(OriginSet.Unknown)), [],
 				NoValue.Instance, OwnerTransferSet.Empty, RetentionDependencySet.Empty, []));
+		var provisional = new EffectTrustEvidence(EffectTrustEvidence.CurrentRecordVersion, subject, context.ExpectedArtifact,
+			context.TargetTriple, context.PointerBytes, context.AbiRevision, EffectTrustEvidence.CurrentSchemaRevision,
+			context.SemanticPolicyRevision, authority, string.Empty, context.ExpectedDependencies);
 		var draft = new EffectSummary(subject, ImmutableArray<EffectInput>.Empty, ImmutableArray<EffectPrecondition>.Empty,
 			EffectSet.Empty, EffectSet.Of(new Unknown(OriginSet.Unknown)), outcomes,
 			[new CallbackEffectContract(null, OriginSet.Unknown, EffectSet.Of(new Unknown(OriginSet.Unknown)), true, true, false)],
 			false, RetentionDependencySet.Empty, ThreadAuthorizationRequirements.NotEstablished,
 			new EffectTerminationContract(TerminationKind.MayNotReturn, true, false),
-			EffectOutcomeCoverage.Partial(OutcomeKey.NonReturn("external-uncovered")), placeholders);
-		return EffectCanonical.Seal(draft, authority, context);
+			EffectOutcomeCoverage.Partial(OutcomeKey.NonReturn("external-uncovered")), provisional);
+		var digest = EffectCanonical.FactDigest(draft);
+		var trust = new EffectTrustEvidence(EffectTrustEvidence.CurrentRecordVersion, subject, context.ExpectedArtifact,
+			context.TargetTriple, context.PointerBytes, context.AbiRevision, EffectTrustEvidence.CurrentSchemaRevision,
+			context.SemanticPolicyRevision, authority, digest, context.ExpectedDependencies);
+		return draft with { Trust = trust };
 	}
 }

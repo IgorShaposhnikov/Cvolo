@@ -16,8 +16,7 @@ public static class ProjectReferenceBuildPipeline
 		ProjectBuildPlan plan,
 		string buildKey,
 		string configuration = BuildOutputLayout.DefaultConfiguration,
-		bool verbose = false,
-		bool requireVerifiedModule = false)
+		bool verbose = false)
 	{
 		ArgumentNullException.ThrowIfNull(graph);
 		ArgumentNullException.ThrowIfNull(plan);
@@ -76,7 +75,6 @@ public static class ProjectReferenceBuildPipeline
 					emitLowered: false,
 					verbose,
 					configuration,
-					true,
 					out var result))
 				{
 					throw new InvalidOperationException($"ProjectReference '{node.ProjectPath}' could not be built as a .cvlib artifact.");

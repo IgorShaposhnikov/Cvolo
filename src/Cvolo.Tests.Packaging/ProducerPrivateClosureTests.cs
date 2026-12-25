@@ -1,7 +1,10 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Layout;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.Layout;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
 
@@ -97,6 +100,11 @@ public struct Box {
 		Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "Identity" });
 	}
 
+	/// <summary>
+	/// Current packages expose only the monomorphizable template surface. The
+	/// retired Sector 5 source-fallback reader is unavailable, and a private
+	/// global stays in producer bitcode instead of being re-materialized.
+	/// </summary>
 	[Fact]
 	public void SourceFallbackKeepsPrivateGlobals_WhileBitcodeTemplatesFilterThemOut()
 	{
@@ -110,18 +118,9 @@ public T Identity<T>(T value) {
 global int Counter = 0;
 """);
 
-		// Bitcode/API consumers only receive the monomorphizable template surface. A private
-		// global has module-internal storage in the producer's linked bitcode, so it must never be
-		// re-materialized in the consumer: filtering it out keeps that reference unresolved.
 		var templateUnit = Assert.Single(PackageTemplateSource.Read(archive, "Lib", "1.0.0"));
 		Assert.DoesNotContain(templateUnit.NamespaceDeclaration!.Members, member => member is GlobalVariableDeclarationSyntax);
-
-		// Source fallback compiles the producer's full verified source once in this module, so the
-		// private global is present and there is exactly one storage cell for it.
-		var allUnits = PackageTemplateSource.ReadAll(archive, "Lib", "1.0.0");
-		Assert.Contains(
-			allUnits.SelectMany(unit => unit.NamespaceDeclaration!.Members),
-			member => member is GlobalVariableDeclarationSyntax { Name: "Counter" });
+		Assert.Null(typeof(PackageTemplateSource).GetMethod("ReadAll"));
 	}
 
 	/// <summary>
@@ -217,6 +216,41 @@ public int ReadValue<T>(T value) where T : IReadable
 	}
 
 	/// <summary>
+	/// The producer private environment stays inside the validated source
+	/// template closure and cannot bind caller-scope declarations. Template
+	/// origins remain tied to the exact producer archive fingerprint.
+	/// </summary>
+	[Fact]
+	public void PackageTemplatePrivateEnvironmentDoesNotCaptureCallerScope()
+	{
+		using var archive = BuildArchive("""
+namespace Lib;
+
+enum InternalChoice
+{
+    Zero,
+    One
+}
+
+int PrivateHelper()
+{
+    return 7;
+}
+
+public int ReadChoice<T>(T value, InternalChoice choice = InternalChoice.One)
+{
+    return choice == InternalChoice.One ? PrivateHelper() : 0;
+}
+""");
+		var template = Assert.Single(PackageTemplateSource.Read(archive, "Lib", "1.0.0"));
+		var members = template.NamespaceDeclaration!.Members;
+		Assert.Contains(members, member => member is EnumDeclarationSyntax { Name: "InternalChoice" });
+		Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "PrivateHelper" });
+		Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "ReadChoice" });
+		Assert.Contains(Convert.ToHexStringLower(archive.MerkleRootHash), template.Context.FilePath, StringComparison.Ordinal);
+	}
+
+	/// <summary>
 	/// The installed template closure retains private producer declarations used by
 	/// a generic body so consumer imports cannot alter definition-scope lookup.
 	/// </summary>
@@ -263,12 +297,34 @@ public int ReadChoice<T>(T value, InternalChoice choice = InternalChoice.One)
 		var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(new
 		{
 			Format = "cvlib.slice-manifest.v1",
+			MetadataSchemaVersion = PackageMetadata.CurrentSchemaVersion,
 			PackageId = "Lib",
 			Version = "1.0.0",
 			Dependencies = Array.Empty<object>(),
 			Slices = Array.Empty<object>(),
 		});
-		var metadata = "{}"u8.ToArray();
+		var target = TargetTriple.HostTriple();
+		var sourceLayout = new PackageApiTargetLayout
+		{
+			Target = target,
+			PointerBytes = IntPtr.Size,
+			LayoutRevision = LayoutCompatibility.CurrentRevision,
+			AbiRevision = AbiSignaturePlan.ContractRevision,
+			PublicationMode = PackageApiTargetLayout.VerifiedPublicationMode,
+			DeferredSdkContracts = new Dictionary<string, string>(),
+			VerifiedClosureRevision = PackageApiTargetLayout.CurrentVerifiedClosureRevision,
+			VerifiedDependencies = [],
+			RequiresHostedRuntime = false,
+			VerifiedContractRevision = PackageApiTargetLayout.CurrentVerifiedContractRevision,
+			VerifiedEffectRevision = PackageApiTargetLayout.CurrentVerifiedEffectRevision,
+			VerifiedEffectSummaries = [],
+			ProducerPlans = new Dictionary<string, StructLayoutPlan>(),
+			ProducerUnionPlans = new Dictionary<string, UnionLayoutPlan>(),
+		};
+		var metadata = new PackageApiMetadata
+		{
+			TargetLayouts = [PackageApiTargetLayout.FromProducer([], sourceLayout)],
+		}.Serialize();
 		var sector1 = new byte[4 + manifestBytes.Length + metadata.Length];
 		BinaryPrimitives.WriteUInt32LittleEndian(sector1, (uint)manifestBytes.Length);
 		manifestBytes.CopyTo(sector1, 4);

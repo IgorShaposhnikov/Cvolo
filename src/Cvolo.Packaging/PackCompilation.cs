@@ -5,6 +5,7 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols;
@@ -208,8 +209,7 @@ internal static class PackCompilation
 		ProjectManifest manifest,
 		bool verbose = false,
 		string configuration = BuildOutputLayout.DefaultConfiguration,
-		string? targetTriple = null,
-		bool requireVerifiedModule = false)
+		string? targetTriple = null)
 	{
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
 
@@ -458,7 +458,6 @@ internal static class PackCompilation
 				string.Join(Environment.NewLine, FormatDiagnostics(binder.Diagnostics.Diagnostics)));
 		}
 
-		_ = requireVerifiedModule;
 		var publicCallables = CapturePublicCallableRequests(binder.Context, asts.Where(projectUnits.Contains));
 		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = null;
 		IReadOnlyDictionary<string, string>? abiContracts = null;
@@ -565,8 +564,9 @@ internal static class PackCompilation
 
 	/// <summary>
 	/// Builds immutable subject-keyed trust records from the same verified
-	/// module metadata and emitted implementation. The proof digest binds
-	/// summary facts; it is an identity, not a certificate of truth.
+	/// module bodies and emitted implementation. Each record binds the exact
+	/// verified body revision and callable signature to truthful conservative
+	/// baseline effects; no synthetic placeholder digest is published.
 	/// </summary>
 	private static IReadOnlyList<PackageApiTargetLayout.PackageEffectSummaryPublication> CaptureEffectSummaries(
 		ProjectManifest manifest, VerifiedModule module, VerifiedPackagePublication publication, string ir)
@@ -586,32 +586,29 @@ internal static class PackCompilation
 				ImplementationRevision = dependency.Version + ":" + dependency.BitcodeFingerprint,
 				EffectSchemaRevision = EffectTrustEvidence.CurrentSchemaRevision
 			}).ToArray();
-		foreach (var subject in publication.EffectSubjects.OrderBy(item => item.Key, StringComparer.Ordinal))
+		var dependencyRecords = dependencies.Select(dependency => new EffectDependencyRecord(dependency.PackageId,
+			dependency.Version, dependency.ArchiveFingerprint, dependency.BitcodeFingerprint, dependency.TargetTriple,
+			dependency.PointerBytes, dependency.ImplementationRevision, dependency.EffectSchemaRevision)).ToImmutableList();
+		var artifact = new EffectArtifactIdentity(manifest.PackageId, manifest.Version, artifactFingerprint,
+			artifactFingerprint, target.Triple, target.PointerBytes);
+		foreach (var published in publication.EffectSubjects.OrderBy(item => item.Key, StringComparer.Ordinal))
 		{
-			var effectSubject = new EffectSubject(subject.ImplementationId, "mir-module:" + artifactFingerprint, subject.EffectiveSignature);
-			var artifact = new EffectArtifactIdentity(manifest.PackageId, manifest.Version, artifactFingerprint,
-				artifactFingerprint, target.Triple, target.PointerBytes);
-			var outcomeFacts = new OutcomeFacts(EffectSet.Empty, [],
-				NoValue.Instance, OwnerTransferSet.Empty, RetentionDependencySet.Empty, []);
-			var outcomes = ImmutableDictionary<OutcomeKey, OutcomeFacts>.Empty.Add(OutcomeKey.NormalReturn, outcomeFacts);
-			var placeholderTrust = new EffectTrustEvidence(EffectTrustEvidence.CurrentRecordVersion, effectSubject, artifact,
-				target.Triple, target.PointerBytes, AbiSignaturePlan.ContractRevision, EffectTrustEvidence.CurrentSchemaRevision,
-				"inc11.7.effect-summary.v1", EffectTrustAuthority.LocalVerifiedBody, new string('0', 64), []);
-			var draft = new EffectSummary(effectSubject, IndentedEmptyInputs, IndentedEmptyPreconditions, EffectSet.Empty,
-				EffectSet.Of(new Unknown(OriginSet.Unknown)), outcomes, [], true, RetentionDependencySet.Empty,
-				ThreadAuthorizationRequirements.NotEstablished,
-				new EffectTerminationContract(TerminationKind.MayNotReturn, true, false),
-				EffectOutcomeCoverage.Partial(OutcomeKey.NonReturn("uncovered")), placeholderTrust);
-			var digest = EffectCanonical.FactDigest(draft);
-			var dependenciesForTrust = dependencies.Select(dependency => new EffectDependencyRecord(dependency.PackageId,
-				dependency.Version, dependency.ArchiveFingerprint, dependency.BitcodeFingerprint, dependency.TargetTriple,
-				dependency.PointerBytes, dependency.ImplementationRevision, dependency.EffectSchemaRevision)).ToImmutableList();
-			var trust = new EffectTrustEvidence(EffectTrustEvidence.CurrentRecordVersion, effectSubject, artifact,
-				target.Triple, target.PointerBytes, AbiSignaturePlan.ContractRevision, EffectTrustEvidence.CurrentSchemaRevision,
-				"inc11.7.effect-summary.v1", EffectTrustAuthority.LocalVerifiedBody, digest, dependenciesForTrust);
+			var effectSubject = new EffectSubject(published.ImplementationId, published.Revision, published.EffectiveSignature);
+			var context = new EffectTrustContext(effectSubject, artifact, target.Triple, target.PointerBytes,
+				AbiSignaturePlan.ContractRevision, PackageApiTargetLayout.CurrentSemanticPolicyRevision,
+				dependencyRecords);
+			var summary = ExternalEffectSummaryTrust.CreateConservativeUnknownSummary(
+				effectSubject, context, EffectTrustAuthority.ApprovedLanguageBoundary);
+			var validation = MirCallEffects.ValidateEffectSummary(summary, context, requireExactCoverage: false);
+			if (!validation.IsValid)
+			{
+				throw new PackageException("ANALYSIS",
+					$"Published effect summary for '{published.Key}' failed verification: {string.Join("; ", validation.Errors)}");
+			}
+
 			records.Add(new PackageApiTargetLayout.PackageEffectSummaryPublication
 			{
-				RecordVersion = EffectTrustEvidence.CurrentRecordVersion,
+				RecordVersion = summary.Trust.RecordVersion,
 				SubjectImplementation = effectSubject.ImplementationId,
 				SubjectRevision = effectSubject.Revision,
 				EffectiveSignature = effectSubject.EffectiveSignature,
@@ -622,22 +619,19 @@ internal static class PackCompilation
 				TargetTriple = target.Triple,
 				PointerBytes = target.PointerBytes,
 				AbiRevision = AbiSignaturePlan.ContractRevision,
-				EffectSchemaRevision = EffectTrustEvidence.CurrentSchemaRevision,
-				SemanticPolicyRevision = PackageApiTargetLayout.CurrentSemanticPolicyRevision,
+				EffectSchemaRevision = summary.Trust.EffectSchemaRevision,
+				SemanticPolicyRevision = summary.Trust.SemanticPolicyRevision,
 				OwnershipPolicyRevision = PackageApiTargetLayout.CurrentOwnershipPolicyRevision,
-				TrustAuthority = EffectTrustAuthority.LocalVerifiedBody.ToString(),
-				ProofDigest = digest,
-				OutcomesExhaustive = false,
-				Outcomes = outcomes.Keys.Select(key => key.ToString()).ToArray(),
+				TrustAuthority = summary.Trust.Authority.ToString(),
+				ProofDigest = summary.Trust.ProofDigest,
+				OutcomesExhaustive = summary.OutcomeCoverage.IsExhaustive,
+				Outcomes = summary.Outcomes.Keys.Select(key => key.ToString()).ToArray(),
 				Dependencies = dependencies
 			});
 		}
 
 		return records;
 	}
-
-	private static readonly ImmutableArray<EffectInput> IndentedEmptyInputs = ImmutableArray<EffectInput>.Empty;
-	private static readonly ImmutableArray<EffectPrecondition> IndentedEmptyPreconditions = ImmutableArray<EffectPrecondition>.Empty;
 
 	/// <summary>
 	/// Captures public callable keys and exact bound declarations before
@@ -665,26 +659,6 @@ internal static class PackCompilation
 				if (!result.TryAdd(key, symbol))
 					throw new PackageException("ANALYSIS", $"Duplicate public ABI contract for '{key}'.");
 			}
-		}
-
-		return result;
-	}
-
-	/// <summary>
-	/// Transitional coherent source route. The strict producer instead
-	/// consumes the admitted publication product as a single inventory.
-	/// </summary>
-	private static IReadOnlyDictionary<string, string> ComputeAbiContracts(BindingContext context, IReadOnlyDictionary<string, FunctionSymbol> requests)
-	{
-		var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
-		foreach (var (key, symbol) in requests)
-		{
-			var kind = symbol.IsNativeAbi || symbol.IsExported ? AbiSignatureKind.Native : AbiSignatureKind.Internal;
-			if (!context.AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(), kind, symbol.CallingConvention, symbol.IsVariadic, out var plan)
-				|| !plan.TryGetExternalContract(out var contract))
-				throw new PackageException("ANALYSIS", $"Public callable '{key}' has no serializable ABI contract.");
-
-			result.Add(key, contract);
 		}
 
 		return result;
@@ -722,116 +696,6 @@ internal static class PackCompilation
 		}
 
 		return result;
-	}
-
-	/// <summary>
-	/// Legacy source producer reads the already bound ordinary default.
-	/// Verified publication uses the independently captured receipt.
-	/// </summary>
-	private static Dictionary<string, BoundDefaultArgument> ComputeCallableDefaults(
-		IReadOnlyDictionary<string, (FunctionSymbol Declaration, int Index)> requests)
-	{
-		var result = new Dictionary<string, BoundDefaultArgument>(StringComparer.Ordinal);
-		foreach (var (key, request) in requests)
-		{
-			var argument = request.Declaration.Parameters[request.Declaration.DeclaredParameterStart + request.Index].DefaultArgument;
-			if (argument is not null)
-				result.Add(key, argument);
-		}
-
-		return result;
-	}
-
-	/// <summary>
-	/// Captures the authoritative plan for every non-generic struct in the package API. The plans
-	/// come from the one <see cref="TypeLayoutService"/> used by semantic analysis and emission,
-	/// including plans imported from dependencies, so the package never re-derives an ABI.
-	/// </summary>
-	private static Dictionary<string, StructLayoutPlan> ComputeStructLayouts(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
-	{
-		var result = new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
-		foreach (var unit in projectUnits)
-		{
-			var ns = unit.NamespaceDeclaration;
-			var members = ns is null ? unit.Members : ns.Members;
-			foreach (var decl in members.OfType<StructDeclarationSyntax>())
-			{
-				if (decl.GenericParameters.Count > 0)
-					continue;
-
-				var mangled = context.GetMangledName(decl.Name, ns?.Name);
-				if (context.StructTypes.TryGetValue(mangled, out var symbol))
-					result[mangled] = context.LayoutService.GetStructPlan(symbol);
-			}
-		}
-
-		return result;
-	}
-
-	/// <summary>Captures authoritative union plans from the shared layout service.</summary>
-	private static Dictionary<string, UnionLayoutPlan> ComputeUnionLayouts(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
-	{
-		var result = new Dictionary<string, UnionLayoutPlan>(StringComparer.Ordinal);
-		foreach (var unit in projectUnits)
-		{
-			var ns = unit.NamespaceDeclaration;
-			var members = ns is null ? unit.Members : ns.Members;
-			foreach (var decl in members.OfType<UnionDeclarationSyntax>())
-			{
-				if (decl.GenericParameters.Count > 0)
-					continue;
-				var mangled = context.GetMangledName(decl.Name, ns?.Name);
-				if (context.UnionTypes.TryGetValue(mangled, out var symbol))
-					result[mangled] = context.LayoutService.GetUnionPlan(symbol);
-			}
-		}
-		return result;
-	}
-
-	/// <summary>
-	/// Computes a build-scoped type-level defaultability certificate for every public,
-	/// non-generic struct/union in the package. These are serialized into Sector 1 API metadata so
-	/// consumers can default eligible imported types and fail closed (Unverified) otherwise.
-	/// </summary>
-	private static Dictionary<string, PackageApiDefaultability> ComputeDefaultabilityCertificates(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
-	{
-		var result = new Dictionary<string, PackageApiDefaultability>(StringComparer.Ordinal);
-		foreach (var unit in projectUnits)
-		{
-			var ns = unit.NamespaceDeclaration;
-			var members = ns is null ? unit.Members : ns.Members;
-			foreach (var decl in members.OfType<StructDeclarationSyntax>())
-			{
-				if (decl.Visibility != Visibility.Public || decl.GenericParameters.Count > 0)
-					continue;
-
-				var mangled = context.GetMangledName(decl.Name, ns?.Name);
-				if (context.StructTypes.TryGetValue(mangled, out var symbol))
-				{
-					result[mangled] = BuildCertificate(context, symbol);
-				}
-			}
-
-			foreach (var decl in members.OfType<UnionDeclarationSyntax>())
-			{
-				if (decl.Visibility != Visibility.Public || decl.GenericParameters.Count > 0)
-					continue;
-
-				var mangled = context.GetMangledName(decl.Name, ns?.Name);
-				if (context.UnionTypes.TryGetValue(mangled, out var symbol))
-				{
-					result[mangled] = BuildCertificate(context, symbol);
-				}
-			}
-		}
-
-		return result;
-	}
-
-	private static PackageApiDefaultability BuildCertificate(BindingContext context, TypeSymbol symbol)
-	{
-		var plan = context.Defaultability.GetDefaultPlan(symbol, GeneralFormationContext.Instance, SafetyTier.Safe, isImportedType: null);
-		return VerifiedPackagePublication.CreateCertificate(plan.State, plan.Reason);
 	}
 
 	private static string? FindStdlibRoot(string projectDirectory)

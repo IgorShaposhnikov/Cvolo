@@ -100,7 +100,7 @@ public sealed class PackageUnionLayoutCompatibilityTests
 				AbiRevision = metadata.TargetLayouts[0].AbiRevision,
 				AbiContracts = metadata.TargetLayouts[0].AbiContracts,
 				UnionLayouts = layouts
-			}]
+			}.WithVerifiedDigests()]
 		};
 	}
 
@@ -118,7 +118,7 @@ public sealed class PackageUnionLayoutCompatibilityTests
 				AbiRevision = metadata.TargetLayouts[0].AbiRevision,
 				AbiContracts = metadata.TargetLayouts[0].AbiContracts,
 				UnionLayouts = [tampered]
-			}]
+			}.WithVerifiedDigests()]
 		};
 		_ = tamperedMetadata.ResolveUnionLayouts(metadata.TargetLayouts[0].Target, metadata.TargetLayouts[0].PointerBytes);
 	}

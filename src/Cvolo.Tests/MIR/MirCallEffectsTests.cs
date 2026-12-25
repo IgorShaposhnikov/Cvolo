@@ -3,11 +3,11 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
-using Cvolo.Tests.Core;
-using Cvolo.Tests.Ownership;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Syntax.Antlr;
+using Cvolo.Tests.Core;
+using Cvolo.Tests.Ownership;
 
 namespace Cvolo.Tests.MIR;
 
@@ -1010,6 +1010,25 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.False(conservative.Partition.ProvesNoReturn);
 		Assert.False(MirCallEffects.ValidateEffectSummary(summary, context).IsValid);
 		Assert.False(MirCallEffects.TryBindPackageSummary(null, context, out _));
+	}
+
+	/// <summary>
+	/// Imported implementation evidence remains a conservative language
+	/// boundary contract and never claims local verified-body precision.
+	/// </summary>
+	[Fact]
+	public void ImportedImplementationDoesNotSupplyLocalEffects()
+	{
+		var context = EffectTestFixture.Context();
+		var summary = MirCallEffects.CreateConservativeExternalSummary(
+			EffectTestFixture.Subject(), context, EffectTrustAuthority.ApprovedLanguageBoundary);
+		Assert.Equal(EffectTrustAuthority.ApprovedLanguageBoundary, summary.Trust.Authority);
+		Assert.NotEqual(EffectTrustAuthority.LocalVerifiedBody, summary.Trust.Authority);
+		Assert.True(summary.MayEffects.ContainsUnknown);
+		Assert.False(summary.OutcomeCoverage.IsExhaustive);
+		Assert.All(summary.Outcomes.Values, facts => Assert.Empty(facts.GuaranteedPostconditions));
+		Assert.False(MirCallEffects.ValidateEffectSummary(summary, context).IsValid);
+		Assert.True(MirCallEffects.ValidateEffectSummary(summary, context, requireExactCoverage: false).IsValid);
 	}
 
 	[Theory]

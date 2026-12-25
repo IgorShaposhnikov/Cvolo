@@ -612,6 +612,7 @@ public sealed class PackageApiMetadata
 			}
 
 			api.ValidateCallableDefaults();
+			api.ValidateDelegateMetadata();
 			api.ValidateSpecializationEvidence();
 			api.ValidateGenericMetadata();
 			var manifestMetadata = PackageMetadata.Read(archive);
@@ -669,6 +670,34 @@ public sealed class PackageApiMetadata
 			PackageDiagnosticIds.LayoutMetadataInvalid,
 			$"Package API metadata is incompatible. Rebuild the package with the current compiler (expected '{FormatId}').",
 			detail);
+	}
+
+	/// <summary>
+	/// Rejects persisted delegate return shapes that cannot cross the safe
+	/// delegate or native ABI boundary as a plain value. Reference and slice
+	/// returns carry borrow provenance beyond the call.
+	/// </summary>
+	private void ValidateDelegateMetadata()
+	{
+		foreach (var unit in Units)
+		{
+			if (unit is null)
+				throw InvalidApiMetadata("The API metadata contains a null unit.");
+			foreach (var @delegate in unit.Delegates)
+			{
+				if (@delegate is null)
+					throw InvalidApiMetadata("The API metadata contains a null delegate declaration.");
+				var tokens = @delegate.ReturnType.Split([' ', '\t', '\r', '\n', '<', '>', ',', '[', ']'],
+					StringSplitOptions.RemoveEmptyEntries);
+				if (tokens.Contains("ref", StringComparer.Ordinal)
+					|| tokens.Contains("refvar", StringComparer.Ordinal)
+					|| @delegate.ReturnType.Contains("[]", StringComparison.Ordinal))
+				{
+					throw InvalidApiMetadata(
+						$"Delegate '{@delegate.Name}' has a forbidden return shape '{@delegate.ReturnType}'.");
+				}
+			}
+		}
 	}
 
 	/// <summary>
@@ -883,6 +912,7 @@ public sealed class PackageApiMetadata
 	{
 		cancellation.ThrowIfCancellationRequested();
 		ValidateCallableDefaults(cancellation);
+		ValidateDelegateMetadata();
 		ValidateGenericMetadata(cancellation);
 		var result = new List<CompilationUnitSyntax>(Units.Count);
 		for (var i = 0; i < Units.Count; i++)

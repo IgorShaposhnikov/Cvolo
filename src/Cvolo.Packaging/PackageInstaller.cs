@@ -45,12 +45,12 @@ public sealed class PackageInstaller(PackageCache cache)
 		PackageBackendCompatibility.Validate(archive, metadata.PackageId, metadata.Version);
 		var triple = TargetTriple.HostTriple();
 		var hostSlice = archive.Manifest.Slices.SingleOrDefault(s => string.Equals(s.Triple, triple, StringComparison.Ordinal));
-		var hasSourceFallback = !string.IsNullOrEmpty(archive.ReadSourceBuffer());
-		if ((hostSlice is null || (hostSlice.Sector2.Length == 0 && hostSlice.Sector3.Length == 0)) && !hasSourceFallback)
+		if (hostSlice is null || (hostSlice.Sector2.Length == 0 && hostSlice.Sector3.Length == 0))
 		{
 			throw new PackageException(
 				PackageDiagnosticIds.MissingHostSlice,
-				$"No usable slice for host triple '{triple}' in '{source}', and Sector 5 source fallback is unavailable.");
+				$"No usable compiled slice for host triple '{triple}' in '{source}'. Rebuild the package with the current compiler.",
+				"Legacy Sector 5 source fallback is retired; the package must contain compiled host artifacts.");
 		}
 
 		var destination = cache.GetPackageDirectory(metadata.PackageId, metadata.Version);
@@ -84,10 +84,7 @@ public sealed class PackageInstaller(PackageCache cache)
 				// Install-time thinning is mandatory for fat archives. The rewritten cache
 				// archive is signed with the local machine key because thinning changes the root.
 				using var key = cache.LoadSigningKey();
-				if (hostSlice is not null)
-					ThinPipeline.Write(archive, triple, output, key);
-				else
-					ThinPipeline.WriteSourceFallback(archive, triple, output, key);
+				ThinPipeline.Write(archive, triple, output, key);
 
 				// This is newly-generated content, so verify it once before publishing it.
 				using var installedArchive = CvlArchiveReader.Read(output);
@@ -185,11 +182,11 @@ public sealed class PackageInstaller(PackageCache cache)
 		}
 
 		var slice = archive.Manifest.Slices[0];
-		if (slice.Sector2.Length == 0 && slice.Sector3.Length == 0 && string.IsNullOrEmpty(archive.ReadSourceBuffer()))
+		if (slice.Sector2.Length == 0 && slice.Sector3.Length == 0)
 		{
 			throw new PackageException(
 				CvlFormatDiagnosticIds.MissingTargetSlice,
-				$"Cached package '{packageId}@{version}' has neither host code nor Sector 5 source fallback.");
+				$"Cached package '{packageId}@{version}' has no compiled host artifacts. Rebuild the package.");
 		}
 	}
 }

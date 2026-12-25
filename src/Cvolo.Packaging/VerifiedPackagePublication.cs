@@ -66,7 +66,7 @@ internal sealed record PackageTypePublicationRequests(
 /// missing facts fail the publication rather than falling back to binding.
 /// Archive I/O and language-level template serialization remain separate.
 /// </summary>
-internal sealed record EffectPublicationSubject(string Key, string ImplementationId, string EffectiveSignature);
+internal sealed record EffectPublicationSubject(string Key, string ImplementationId, string Revision, string EffectiveSignature);
 
 /// <summary>
 /// Complete target-specific semantic metadata inventory for a verified
@@ -115,8 +115,11 @@ internal sealed class VerifiedPackagePublication
 			if (!plan.TryGetExternalContract(out var contract))
 				throw new PackageException("ANALYSIS", $"Public callable '{key}' has no serializable ABI contract.");
 
+			if (!module.TryGetPublicationBodyRevision(declaration, out var bodyRevision))
+				throw new PackageException("ANALYSIS", $"Public callable '{key}' has no admitted verified body revision for effect publication.");
+
 			abiContracts.Add(key, contract);
-			effectSubjects.Add(new EffectPublicationSubject(key, key, contract));
+			effectSubjects.Add(new EffectPublicationSubject(key, key, bodyRevision, contract));
 		}
 
 		var callableDefaults = ImmutableDictionary.CreateBuilder<string, BoundDefaultArgument>(StringComparer.Ordinal);

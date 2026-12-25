@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Layout;
 using Cvolo.Core.Layout;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
@@ -89,6 +90,13 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 			triple: triple, apiFormat: "cvolo.package-api.v5");
 		var cache = new PackageCache(Path.Combine(_root, "cache-obsolete-fallback"));
 		var installer = new PackageInstaller(cache);
+		if (foreignSlice)
+		{
+			var installError = Assert.Throws<PackageException>(() => installer.InstallFromFile(source));
+			Assert.Equal(PackageDiagnosticIds.MissingHostSlice, installError.Code);
+			return;
+		}
+
 		installer.InstallFromFile(source);
 		var lockFile = WriteLock(project, "Foo", "1.0.0", LocalFeed.ComputeHash(source));
 		var loader = new PackageDependencyLoader(cache, installer);
@@ -384,7 +392,7 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 	}
 
 	[Fact]
-	public void Load_ObjectOnlyHostSlice_WithSector5_UsesSourceFallback()
+	public void Load_ObjectOnlyHostSlice_WithSector5_RejectsSourceFallback()
 	{
 		var project = CreateProject("source-fallback-app", [new PackageReference("Foo", "1.0.0")]);
 		var source = CreateArchive(
@@ -394,24 +402,15 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		new PackageInstaller(cache).InstallFromFile(source);
 		var lockFile = WriteLock(project, "Foo", "1.0.0", LocalFeed.ComputeHash(source));
 
-		var artifact = Assert.Single(new PackageDependencyLoader(cache, new PackageInstaller(cache)).Load(project, lockFile));
+		var error = Assert.Throws<PackageException>(() =>
+			new PackageDependencyLoader(cache, new PackageInstaller(cache)).Load(project, lockFile));
 
-		Assert.True(artifact.UsesSourceFallback);
-		Assert.Null(artifact.BitcodeFingerprint);
-		Assert.Null(artifact.NativeObjectFingerprint);
-		Assert.Null(artifact.GetVerifiedBitcodePath());
-		Assert.Null(artifact.GetVerifiedNativeObjectPath());
-		Assert.Null(artifact.BitcodePath);
-		Assert.Null(artifact.NativeObjectPath);
-		Assert.Empty(artifact.TemplateUnits);
-		Assert.Single(artifact.SourceFallbackUnits);
-		var sourceFile = Assert.Single(artifact.SourceFiles!);
-		Assert.Contains("System.Console.WriteLine", sourceFile.Source, StringComparison.Ordinal);
-		Assert.Contains("System.Console", PackageSdkDependencyResolver.Collect([artifact]));
+		Assert.Equal(PackageDiagnosticIds.BitcodeUnavailable, error.Code);
+		Assert.Contains("source fallback is retired", error.Detail, StringComparison.OrdinalIgnoreCase);
 	}
 
 	[Fact]
-	public void Install_ForeignSlice_WithSector5_RewritesCacheForHostSourceFallback()
+	public void Install_ForeignSlice_WithSector5_IsRejectedWithoutHostSlice()
 	{
 		var project = CreateProject("foreign-source-fallback-app", [new PackageReference("Foo", "1.0.0")]);
 		var foreignTriple = TargetTriple.HostTriple() + "-foreign";
@@ -420,14 +419,9 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 			sourceBuffer: TestCases.ReadText("PackageDependencyLoader/ForeignFallback/Implementation.cvl"),
 			triple: foreignTriple);
 		var cache = new PackageCache(Path.Combine(_root, "cache-foreign-source-fallback"));
-		new PackageInstaller(cache).InstallFromFile(source);
-		var lockFile = WriteLock(project, "Foo", "1.0.0", LocalFeed.ComputeHash(source));
+		var error = Assert.Throws<PackageException>(() => new PackageInstaller(cache).InstallFromFile(source));
 
-		var artifact = Assert.Single(new PackageDependencyLoader(cache, new PackageInstaller(cache)).Load(project, lockFile));
-
-		Assert.True(artifact.UsesSourceFallback);
-		Assert.Null(artifact.BitcodePath);
-		Assert.Single(artifact.SourceFallbackUnits);
+		Assert.Equal(PackageDiagnosticIds.MissingHostSlice, error.Code);
 	}
 
 	[Fact]
@@ -534,25 +528,34 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		var json = JsonSerializer.SerializeToUtf8Bytes(new
 		{
 			Format = "cvlib.slice-manifest.v1",
+			MetadataSchemaVersion = PackageMetadata.CurrentSchemaVersion,
 			PackageId = id,
 			Version = version,
 			Dependencies = Array.Empty<PackageReference>(),
 			Slices = new[] { slice }
 		});
+		var sourceLayout = new PackageApiTargetLayout
+		{
+			Target = triple,
+			PointerBytes = IntPtr.Size,
+			LayoutRevision = LayoutCompatibility.CurrentRevision,
+			AbiRevision = AbiSignaturePlan.ContractRevision,
+			PublicationMode = PackageApiTargetLayout.VerifiedPublicationMode,
+			DeferredSdkContracts = new Dictionary<string, string>(),
+			VerifiedClosureRevision = PackageApiTargetLayout.CurrentVerifiedClosureRevision,
+			VerifiedDependencies = [],
+			RequiresHostedRuntime = false,
+			VerifiedContractRevision = PackageApiTargetLayout.CurrentVerifiedContractRevision,
+			VerifiedEffectRevision = PackageApiTargetLayout.CurrentVerifiedEffectRevision,
+			VerifiedEffectSummaries = [],
+			ProducerPlans = new Dictionary<string, StructLayoutPlan>(),
+			ProducerUnionPlans = new Dictionary<string, UnionLayoutPlan>(),
+		};
 		var layoutJson = new PackageApiMetadata
 		{
 			Format = apiFormat,
 			EvidenceSchemaVersion = evidenceSchemaVersion,
-			TargetLayouts =
-			[
-				new PackageApiTargetLayout
-				{
-					Target = triple,
-					PointerBytes = IntPtr.Size,
-					LayoutRevision = LayoutCompatibility.CurrentRevision,
-					AbiRevision = AbiSignaturePlan.ContractRevision,
-				},
-			],
+			TargetLayouts = [PackageApiTargetLayout.FromProducer([], sourceLayout)],
 		}.Serialize();
 		var sector1 = new byte[4 + json.Length + layoutJson.Length];
 		BinaryPrimitives.WriteUInt32LittleEndian(sector1, (uint)json.Length);

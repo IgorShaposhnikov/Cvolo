@@ -3,6 +3,7 @@
 	<ItemGroup>
 		<InternalsVisibleTo Include="Cvolo" />
 		<InternalsVisibleTo Include="Cvolo.Tests" />
+		<InternalsVisibleTo Include="Cvolo.Tests.Packaging" />
 	</ItemGroup>
 
 	<ItemGroup>

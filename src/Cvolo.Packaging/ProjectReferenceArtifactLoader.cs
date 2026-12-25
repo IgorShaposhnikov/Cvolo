@@ -14,7 +14,6 @@ public static class ProjectReferenceArtifactLoader
 	public static IReadOnlyList<ResolvedPackageArtifacts> Load(
 		string pathOrDirectory,
 		string configuration = BuildOutputLayout.DefaultConfiguration,
-		bool requireVerifiedModule = false,
 		string? targetTriple = null,
 		int? pointerBytes = null)
 	{
@@ -49,14 +48,14 @@ public static class ProjectReferenceArtifactLoader
 					$"ProjectReference artifact '{artifactPath}' is missing. Build the referenced project first.",
 					artifactPath);
 
-			artifacts.Add(LoadArtifact(manifest, artifactPath, extractionRoot, requireVerifiedModule, triple, effectivePointerBytes));
+			artifacts.Add(LoadArtifact(manifest, artifactPath, extractionRoot, triple, effectivePointerBytes));
 		}
 
 		return artifacts;
 	}
 
 	private static ResolvedPackageArtifacts LoadArtifact(ProjectManifest manifest, string artifactPath, string extractionRoot,
-		bool requireVerifiedModule, string triple, int pointerBytes)
+		string triple, int pointerBytes)
 	{
 		try
 		{

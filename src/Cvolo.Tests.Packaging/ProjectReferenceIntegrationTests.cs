@@ -45,8 +45,7 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 		var verifiedGraph = ProjectBuildGraph.Load(appDirectory);
 		var verifiedPlan = ProjectBuildPlan.Create(verifiedGraph, verifiedKey);
 		Assert.True(verifiedPlan.Nodes.Single(node => node.Project.ProjectPath == libraryProject).RequiresBuild);
-		var verified = ProjectReferenceBuildPipeline.Prepare(verifiedGraph, verifiedPlan, verifiedKey,
-			requireVerifiedModule: true);
+		var verified = ProjectReferenceBuildPipeline.Prepare(verifiedGraph, verifiedPlan, verifiedKey);
 		Assert.True(verified.UseArtifacts);
 		Assert.Equal(1, verified.BuiltProjects);
 		Assert.Equal(0, verified.ReusedProjects);
@@ -61,7 +60,7 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 
 		var repeatedGraph = ProjectBuildGraph.Load(appDirectory);
 		var repeated = ProjectReferenceBuildPipeline.Prepare(repeatedGraph,
-			ProjectBuildPlan.Create(repeatedGraph, verifiedKey), verifiedKey, requireVerifiedModule: true);
+			ProjectBuildPlan.Create(repeatedGraph, verifiedKey), verifiedKey);
 		Assert.Equal(0, repeated.BuiltProjects);
 		Assert.Equal(1, repeated.ReusedProjects);
 
@@ -82,8 +81,8 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 		Assert.False(ProjectBuildPlan.Create(unchanged, verifiedKey).Nodes
 			.Single(node => node.Project.ProjectPath == libraryProject).RequiresBuild);
 		var mismatch = Assert.Throws<PackageException>(() => ProjectReferenceBuildPipeline.Prepare(unchanged,
-			ProjectBuildPlan.Create(unchanged, verifiedKey), verifiedKey, requireVerifiedModule: true));
-		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, mismatch.Code);
+			ProjectBuildPlan.Create(unchanged, verifiedKey), verifiedKey));
+		Assert.Equal(PackageDiagnosticIds.MetadataRevisionMismatch, mismatch.Code);
 
 		// A caller invoking the compiler driver directly may skip the
 		// incremental build pipeline. Its semantic universe must still
@@ -93,7 +92,28 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 			UseProjectReferencePackages: true,
 			LoadPackages: true,
 			RequireVerifiedProjectReferences: true)));
-		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, direct.Code);
+		Assert.Equal(PackageDiagnosticIds.MetadataRevisionMismatch, direct.Code);
+	}
+
+	/// <summary>
+	/// The default ProjectReference loader requires a fresh verified artifact
+	/// and rejects a substituted legacy publication without an opt-in flag.
+	/// </summary>
+	[Fact]
+	public void ProjectReferenceDefaultRequiresVerifiedArtifact()
+	{
+		RequireClang();
+
+		var libraryProject = CreatePackageReadyLibrary("DefaultVerifiedReference", "VerifiedProjectReference/Library.cvl");
+		var appDirectory = Path.Combine(_root, "DefaultVerifiedReferenceApp");
+		Directory.CreateDirectory(appDirectory);
+		WriteProject(Path.Combine(appDirectory, "App.cvlproj"), "App", libraryProject);
+		TestCases.CopyFile("VerifiedProjectReference/App.cvl", Path.Combine(appDirectory, "Main.cvl"));
+		Assert.True(LibraryBuildPipeline.TryBuild(libraryProject, false, false, false, false, false,
+			"Debug", out var built));
+		RewriteAsLegacyArtifact(built!.OutputPath);
+		var error = Assert.Throws<PackageException>(() => ProjectReferenceArtifactLoader.Load(appDirectory, "Debug"));
+		Assert.Equal(PackageDiagnosticIds.MetadataRevisionMismatch, error.Code);
 	}
 
 	/// <summary>
@@ -167,8 +187,7 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 		var graph = ProjectBuildGraph.Load(appDirectory);
 		const string verifiedKey = "build-v2|configuration=Debug|verified=True|unsupported-reference";
 		var plan = ProjectBuildPlan.Create(graph, verifiedKey);
-		Assert.Throws<PackageException>(() => ProjectReferenceBuildPipeline.Prepare(graph, plan, verifiedKey,
-			requireVerifiedModule: true));
+		Assert.Throws<PackageException>(() => ProjectReferenceBuildPipeline.Prepare(graph, plan, verifiedKey));
 		Assert.False(File.Exists(ProjectBuildPlan.GetStatePath(Path.GetDirectoryName(libraryProject)!)));
 	}
 

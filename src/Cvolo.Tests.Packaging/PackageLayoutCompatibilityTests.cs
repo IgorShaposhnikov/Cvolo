@@ -321,7 +321,7 @@ struct Data
 					StructLayouts = layout.StructLayouts,
 					AbiRevision = revision,
 					AbiContracts = layout.AbiContracts,
-				},
+				}.WithVerifiedDigests(),
 			],
 		};
 
@@ -376,7 +376,7 @@ struct Data
 					VerifiedClosureRevision = baseline.VerifiedClosureRevision,
 					VerifiedDependencies = baseline.VerifiedDependencies,
 					RequiresHostedRuntime = baseline.RequiresHostedRuntime,
-				},
+				}.WithVerifiedDigests(),
 			],
 		};
 		var persisted = RoundTripThroughArchive(tamperedMetadata, target);
@@ -512,7 +512,7 @@ struct Container
 				AbiRevision = targetLayout.AbiRevision,
 				AbiContracts = targetLayout.AbiContracts,
 				StructLayouts = structLayouts ?? targetLayout.StructLayouts,
-			},
+			}.WithVerifiedDigests(),
 		],
 		};
 
@@ -531,7 +531,7 @@ struct Container
 				AbiRevision = targetLayout.AbiRevision,
 				AbiContracts = targetLayout.AbiContracts,
 				StructLayouts = targetLayout.StructLayouts,
-			},
+			}.WithVerifiedDigests(),
 		],
 	};
 
@@ -561,6 +561,7 @@ struct Container
 			var manifest = JsonSerializer.SerializeToUtf8Bytes(new
 			{
 				Format = "cvlib.slice-manifest.v1",
+				MetadataSchemaVersion = PackageMetadata.CurrentSchemaVersion,
 				PackageId = "LayoutLib",
 				Version = "1.0.0",
 				Dependencies = Array.Empty<object>(),

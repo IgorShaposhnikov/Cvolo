@@ -26,7 +26,7 @@ internal static class PackageSdkDependencyResolver
 				AddSystemNamespaces(namespaces, unit.NamespaceUsings);
 			}
 
-			foreach (var unit in artifact.TemplateUnits.Concat(artifact.SourceFallbackUnits))
+			foreach (var unit in artifact.TemplateUnits)
 			{
 				// Alias directives are deliberately included here. They do not import members into the
 				// package scope, but an alias whose target is System.* still means the implementation

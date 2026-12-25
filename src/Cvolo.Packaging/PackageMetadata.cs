@@ -24,12 +24,12 @@ public sealed record PackageMetadata(string PackageId, string Version, IReadOnly
 		var metadata = JsonSerializer.Deserialize<PackageMetadata>(payload.Slice(4, length))
 			?? throw new InvalidDataException("Package metadata is missing. Repack the project.");
 		ValidateIdentity(metadata.PackageId, metadata.Version);
-		if (metadata.MetadataSchemaVersion is { } schemaVersion && schemaVersion != CurrentSchemaVersion)
+		if (metadata.MetadataSchemaVersion != CurrentSchemaVersion)
 		{
 			throw new PackageException(
 				PackageDiagnosticIds.MetadataRevisionMismatch,
-				"Package metadata schema revision is incompatible.",
-				$"Archive manifest records schema revision {schemaVersion}; this compiler supports {CurrentSchemaVersion}. Rebuild the package.");
+				"Package metadata schema revision is missing or incompatible.",
+				$"Archive manifest records schema revision {metadata.MetadataSchemaVersion?.ToString() ?? "missing"}; this compiler requires {CurrentSchemaVersion}. Rebuild the package.");
 		}
 
 		return metadata;

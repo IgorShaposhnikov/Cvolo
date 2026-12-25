@@ -85,8 +85,7 @@ public sealed class PackPipelineTests : IDisposable
 		{
 			Targets = [TargetTriple.HostTriple()],
 			OutputPath = outputPath,
-			NoSign = true,
-			RequireVerifiedModule = true
+			NoSign = true
 		};
 
 		if (accepted)
@@ -120,7 +119,6 @@ public sealed class PackPipelineTests : IDisposable
 			Targets = [TargetTriple.HostTriple()],
 			OutputPath = outputPath,
 			NoSign = true,
-			RequireVerifiedModule = true,
 		};
 
 		var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
@@ -146,7 +144,6 @@ public sealed class PackPipelineTests : IDisposable
 			Targets = [TargetTriple.HostTriple()],
 			OutputPath = outputPath,
 			NoSign = true,
-			RequireVerifiedModule = true,
 		};
 
 		var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
@@ -170,8 +167,7 @@ public sealed class PackPipelineTests : IDisposable
 		{
 			Targets = [TargetTriple.HostTriple()],
 			OutputPath = outputPath,
-			NoSign = true,
-			RequireVerifiedModule = true
+			NoSign = true
 		};
 
 		var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
@@ -543,11 +539,11 @@ int Main() {
 	}
 
 	[Fact]
-	public void PackageSourceBundle_UnframedLegacySource_RemainsReadable()
+	public void PackageSourceBundle_UnframedLegacySource_IsRejectedUnderD12()
 	{
-		var files = PackageSourceBundle.Parse("public int Add(int a, int b) { return a + b; }");
-		var file = Assert.Single(files);
-		Assert.Equal("package.cvl", file.RelativePath);
-		Assert.Contains("Add", file.Source);
+		var error = Assert.Throws<PackageException>(() =>
+			PackageSourceBundle.Parse("public int Add(int a, int b) { return a + b; }"));
+		Assert.Equal(PackageDiagnosticIds.InvalidSourceBundle, error.Code);
+		Assert.Contains("obsolete unframed format", error.Message, StringComparison.OrdinalIgnoreCase);
 	}
 }

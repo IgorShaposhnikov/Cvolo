@@ -89,6 +89,19 @@ internal static class MirDump
 	}
 
 	/// <summary>
+	/// Returns the deterministic canonical content digest of one graph.
+	/// Process-local revision tokens, snapshot ordinals and object identities
+	/// never enter the digest text.
+	/// </summary>
+	internal static string ComputeGraphDigest(MirBody body)
+	{
+		ArgumentNullException.ThrowIfNull(body);
+		var text = new StringBuilder();
+		WriteBodyContent(text, body);
+		return VerifiedPublicationBoundary.Hash(text.ToString());
+	}
+
+	/// <summary>
 	/// Renders the exact deterministic graph content whose digest identifies
 	/// this graph revision. No runtime object identity enters the text.
 	/// </summary>

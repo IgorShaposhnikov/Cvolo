@@ -44,7 +44,9 @@ public static class PackageSourceBundle
 			return [];
 
 		if (!sourceBuffer.StartsWith(Header, StringComparison.Ordinal))
-			return [new SourceFile("package.cvl", sourceBuffer)];
+			throw new PackageException(
+				PackageDiagnosticIds.InvalidSourceBundle,
+				"Package Sector 5 source bundle uses an obsolete unframed format; rebuild the package with the current compiler.");
 
 		var files = new List<SourceFile>();
 		var offset = Header.Length;

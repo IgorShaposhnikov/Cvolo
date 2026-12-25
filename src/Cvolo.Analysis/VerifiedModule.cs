@@ -125,6 +125,22 @@ public sealed class VerifiedModule
 	}
 
 	/// <summary>
+	/// Returns the deterministic content revision of the exact verified body
+	/// that publishes this callable's implementation identity. A matching
+	/// signature or declaration alone is not enough to mint effect metadata.
+	/// </summary>
+	internal bool TryGetPublicationBodyRevision(FunctionSymbol declaration, out string revision)
+	{
+		revision = string.Empty;
+		if (!_publication.TryGetIdentity(declaration, out var identity)
+			|| !_plan.ByCallable.TryGetValue(identity, out var body))
+			return false;
+
+		revision = "mir-body:" + MirDump.ComputeGraphDigest(body.Graph);
+		return true;
+	}
+
+	/// <summary>
 	/// Final managed admission for the currently supported closed domain.
 	/// The existing strict producer receipts, not newly lowered or copied
 	/// graphs, establish the identity of each executable member.

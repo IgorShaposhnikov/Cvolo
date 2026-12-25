@@ -146,11 +146,17 @@ internal static class VerifiedPublicationBoundary
 internal sealed class VerifiedPublicationContracts(
 	ImmutableDictionary<FunctionSymbol, AbiSignaturePlan> abis,
 	ImmutableDictionary<FunctionSymbol, ImmutableArray<BoundDefaultArgument?>> defaults,
-	ImmutableDictionary<TypeSymbol, (DefaultabilityState State, string? Reason)> defaultability)
+	ImmutableDictionary<TypeSymbol, (DefaultabilityState State, string? Reason)> defaultability,
+	ImmutableDictionary<FunctionSymbol, TypeIdentity> identities)
 {
 	internal bool TryGetAbi(FunctionSymbol declaration, out AbiSignaturePlan abi)
 	{
 		return abis.TryGetValue(declaration, out abi!);
+	}
+
+	internal bool TryGetIdentity(FunctionSymbol declaration, out TypeIdentity identity)
+	{
+		return identities.TryGetValue(declaration, out identity!);
 	}
 
 	/// <summary>

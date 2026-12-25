@@ -164,7 +164,7 @@ public static class ProjectUniverseLoader
 			}
 
 			if (request.UseProjectReferencePackages && project.ProjectReferences.Count > 0)
-				artifacts.AddRange(ProjectReferenceArtifactLoader.Load(request.InputPath, request.Configuration, request.RequireVerifiedProjectReferences));
+				artifacts.AddRange(ProjectReferenceArtifactLoader.Load(request.InputPath, request.Configuration));
 		}
 
 		if (request.LibraryPaths is { Count: > 0 })
@@ -191,16 +191,6 @@ public static class ProjectUniverseLoader
 		var externalUnits = new List<ExternalSemanticUnit>();
 		foreach (var artifact in artifacts)
 		{
-			if (artifact.UsesSourceFallback)
-			{
-				// No host bitcode is usable: the verified Sector 5 sources become consumer-local
-				// implementation units. Marking them as package-template units keeps their public
-				// symbols internal to this module and avoids manufacturing a cross-package ABI.
-				foreach (var sourceUnit in artifact.SourceFallbackUnits)
-					externalUnits.Add(new ExternalSemanticUnit(sourceUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version, ArtifactFingerprint: artifact.ArtifactFingerprint));
-				continue;
-			}
-
 			var certificates = artifact.ApiMetadata.GetDefaultabilityCertificates();
 			var callableDefaults = artifact.ApiMetadata.GetCallableDefaults();
 			var specializationEvidenceKeys = artifact.ApiMetadata.GetSpecializationEvidenceKeys();

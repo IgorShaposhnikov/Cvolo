@@ -106,14 +106,13 @@ internal sealed class BuildCommand : Command
 						buildPlan,
 						graphBuild.BuildKey,
 						graphBuild.Configuration,
-						parseResult.GetValue(verboseOption),
-						verifiedVal);
+						parseResult.GetValue(verboseOption));
 					useProjectReferenceArtifacts = projectReferences.UseArtifacts;
 					if (parseResult.GetValue(verboseOption) && projectReferences.UseArtifacts)
 						Console.WriteLine($"{AnsiConsoleStyle.Header("ProjectReference artifacts:")} {AnsiConsoleStyle.Value(projectReferences.BuiltProjects.ToString())} built, {AnsiConsoleStyle.Value(projectReferences.ReusedProjects.ToString())} reused.\n");
 				}
 
-				if (LibraryBuildPipeline.TryBuild(path, isShared, llvmOnly, emitIrVal, emitLoweredVal, parseResult.GetValue(verboseOption), configurationVal, verifiedVal, out var packageResult))
+				if (LibraryBuildPipeline.TryBuild(path, isShared, llvmOnly, emitIrVal, emitLoweredVal, parseResult.GetValue(verboseOption), configurationVal, out var packageResult))
 				{
 					if (incremental is { } libraryBuild)
 					{

@@ -29,11 +29,26 @@ internal sealed record EffectArtifactIdentity(string PackageId, string Version, 
 }
 
 /// <summary>
+/// One directed dependency guarantee edge: the consumer guarantee relies on
+/// the named implementation/artifact binding and required fact or contract.
+/// </summary>
+internal sealed record EffectDependencyEdge(string ConsumerGuarantee, string DependencySubject,
+	string ExpectedBinding, string RequiredFact)
+{
+	internal bool IsClosed => !string.IsNullOrWhiteSpace(ConsumerGuarantee)
+		&& !string.IsNullOrWhiteSpace(DependencySubject)
+		&& !string.IsNullOrWhiteSpace(ExpectedBinding)
+		&& !string.IsNullOrWhiteSpace(RequiredFact);
+}
+
+/// <summary>
 /// Transitive compiled dependency identity recorded in an effect trust closure.
 /// </summary>
 internal sealed record EffectDependencyRecord(string PackageId, string Version, string ArchiveFingerprint,
 	string BitcodeFingerprint, string TargetTriple, int PointerBytes, string ImplementationRevision, int EffectSchemaRevision)
 {
+	internal ImmutableArray<EffectDependencyEdge> DependencyEdges { get; init; } = [];
+
 	internal bool IsClosed => !string.IsNullOrWhiteSpace(PackageId)
 		&& !string.IsNullOrWhiteSpace(Version)
 		&& !string.IsNullOrWhiteSpace(ArchiveFingerprint)
@@ -41,10 +56,31 @@ internal sealed record EffectDependencyRecord(string PackageId, string Version, 
 		&& !string.IsNullOrWhiteSpace(TargetTriple)
 		&& PointerBytes > 0
 		&& !string.IsNullOrWhiteSpace(ImplementationRevision)
-		&& EffectSchemaRevision > 0;
+		&& EffectSchemaRevision > 0
+		&& !DependencyEdges.IsDefault
+		&& DependencyEdges.All(edge => edge is not null && edge.IsClosed);
 
-	internal string ClosureKey => PackageId + "@" + Version + ":" + ArchiveFingerprint + ":" + BitcodeFingerprint
-		+ ":" + TargetTriple + "/" + PointerBytes + ":" + ImplementationRevision + ":" + EffectSchemaRevision;
+	internal string SubjectKey => PackageId + "@" + Version;
+
+	internal string ClosureKey
+	{
+		get
+		{
+			var identity = PackageId + "@" + Version + ":" + ArchiveFingerprint + ":" + BitcodeFingerprint
+				+ ":" + TargetTriple + "/" + PointerBytes + ":" + ImplementationRevision + ":" + EffectSchemaRevision;
+			if (DependencyEdges.IsEmpty)
+				return identity;
+
+			var edgeText = string.Join("\n", DependencyEdges
+				.OrderBy(edge => edge.ConsumerGuarantee, StringComparer.Ordinal)
+				.ThenBy(edge => edge.DependencySubject, StringComparer.Ordinal)
+				.ThenBy(edge => edge.ExpectedBinding, StringComparer.Ordinal)
+				.ThenBy(edge => edge.RequiredFact, StringComparer.Ordinal)
+				.Select(edge => edge.ConsumerGuarantee + "|" + edge.DependencySubject + "|"
+					+ edge.ExpectedBinding + "|" + edge.RequiredFact));
+			return identity + ":closure:" + VerifiedPublicationBoundary.Hash(edgeText);
+		}
+	}
 }
 
 internal enum EffectTrustAuthority
@@ -63,11 +99,14 @@ internal sealed record EffectTrustContext(EffectSubject ExpectedSubject, EffectA
 	string TargetTriple, int PointerBytes, int AbiRevision, string SemanticPolicyRevision,
 	ImmutableList<EffectDependencyRecord> ExpectedDependencies)
 {
+	internal ImmutableArray<EffectDependencyEdge> ExpectedRootEdges { get; init; } = [];
+
 	internal bool IsClosed => ExpectedSubject is { IsClosed: true }
 		&& ExpectedArtifact is { IsClosed: true }
 		&& !string.IsNullOrWhiteSpace(TargetTriple) && PointerBytes > 0 && AbiRevision > 0
 		&& !string.IsNullOrWhiteSpace(SemanticPolicyRevision)
-		&& ExpectedDependencies is not null && ExpectedDependencies.All(dependency => dependency.IsClosed);
+		&& ExpectedDependencies is not null && ExpectedDependencies.All(dependency => dependency.IsClosed)
+		&& !ExpectedRootEdges.IsDefault && ExpectedRootEdges.All(edge => edge is not null && edge.IsClosed);
 }
 
 /// <summary>
@@ -98,7 +137,7 @@ internal sealed record EffectTrustEvidence(
 		&& EffectSchemaRevision == CurrentSchemaRevision
 		&& !string.IsNullOrWhiteSpace(SemanticPolicyRevision)
 		&& Enum.IsDefined(Authority) && Authority != EffectTrustAuthority.Unverified
-		&& IsDigest(ProofDigest)
+		&& IsDigest(ProofDigest) && ProofDigest != new string('0', 64)
 		&& Dependencies is not null && Dependencies.All(dependency => dependency.IsClosed)
 		&& Dependencies.Select(dependency => dependency.PackageId).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Dependencies.Count;
 

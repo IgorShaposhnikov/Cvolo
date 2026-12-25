@@ -12,14 +12,9 @@ public static class ThinPipeline
 	{
 		var slice = archive.Manifest.Slices.SingleOrDefault(s => s.Triple == triple)
 			?? throw new PackageException(CvlFormatDiagnosticIds.MissingTargetSlice, $"No slice for host triple '{triple}'.");
+		if (slice.Sector2.Length == 0 && slice.Sector3.Length == 0)
+			throw new PackageException(CvlFormatDiagnosticIds.MissingTargetSlice, $"Host slice for '{triple}' has no compiled artifacts.");
 		WriteCore(archive, triple, outputPath, key, slice, stripSource, stripBinaries);
-	}
-
-	public static void WriteSourceFallback(CvlArchive archive, string triple, string outputPath, Key key, bool stripBinaries = false)
-	{
-		if (string.IsNullOrEmpty(archive.ReadSourceBuffer()))
-			throw new PackageException(CvlFormatDiagnosticIds.MissingTargetSlice, $"No source fallback is available for host triple '{triple}'.");
-		WriteCore(archive, triple, outputPath, key, null, stripSource: false, stripBinaries);
 	}
 
 	private static void WriteCore(CvlArchive archive, string triple, string outputPath, Key key, CvlSliceEntry? slice, bool stripSource, bool stripBinaries)

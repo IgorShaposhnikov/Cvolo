@@ -17,7 +17,7 @@ public static class LibraryBuildPipeline
 		bool emitLowered,
 		bool verbose,
 		out PackResult? result) =>
-		TryBuild(pathOrDirectory, forceNativeShared, llvmOnly, emitIr, emitLowered, verbose, DefaultConfiguration, false, out result);
+		TryBuild(pathOrDirectory, forceNativeShared, llvmOnly, emitIr, emitLowered, verbose, DefaultConfiguration, out result);
 
 	public static bool TryBuild(
 		string pathOrDirectory,
@@ -27,25 +27,6 @@ public static class LibraryBuildPipeline
 		bool emitLowered,
 		bool verbose,
 		string configuration,
-		out PackResult? result)
-	{
-		return TryBuild(pathOrDirectory, forceNativeShared, llvmOnly, emitIr, emitLowered, verbose, configuration, false, out result);
-	}
-
-	/// <summary>
-	/// The opt-in strict producer is required for all package slices,
-	/// including the default developer library build. It cannot silently
-	/// fall back to the legacy compilation path on unsupported programs.
-	/// </summary>
-	public static bool TryBuild(
-		string pathOrDirectory,
-		bool forceNativeShared,
-		bool llvmOnly,
-		bool emitIr,
-		bool emitLowered,
-		bool verbose,
-		string configuration,
-		bool requireVerifiedModule,
 		out PackResult? result)
 	{
 		result = null;
@@ -91,8 +72,7 @@ public static class LibraryBuildPipeline
 			OutputPath = outputPath,
 			NoSign = true,
 			Verbose = verbose,
-			Configuration = configuration,
-			RequireVerifiedModule = requireVerifiedModule
+			Configuration = configuration
 		});
 		return true;
 	}

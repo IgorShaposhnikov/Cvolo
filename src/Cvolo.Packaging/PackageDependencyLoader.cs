@@ -256,29 +256,17 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			var triple = targetTriple;
 			var slice = archive.Manifest.Slices.SingleOrDefault(s => string.Equals(s.Triple, triple, StringComparison.Ordinal));
 
-			// Normal package builds consume Sector 3. If the host slice cannot provide bitcode,
-			// Sector 5 becomes the implementation: compile the package sources in the consumer
-			// rather than manufacturing an ABI boundary or failing an otherwise portable package.
+			// Current packages must provide their compiled host slice. Missing slices or
+			// bitcode reject for rebuild; legacy Sector 5 source fallback is not executed.
 			if (slice is null || slice.Sector3.Length == 0 || archive.Sectors.Count < 3)
 			{
-				var fallbackUnits = PackageTemplateSource.ReadAll(archive, packageId, locked.Resolved);
-				var fallbackPackageDirectory = Path.Combine(extractionRoot, packageId.ToLowerInvariant(), locked.Resolved);
-				Directory.CreateDirectory(fallbackPackageDirectory);
-				var fallbackSourceFiles = ExtractSourceFiles(archive, packageId, locked.Resolved, fallbackPackageDirectory);
-				if (fallbackUnits.Count == 0)
-				{
-					var code = slice is null ? CvlFormatDiagnosticIds.MissingTargetSlice : PackageDiagnosticIds.BitcodeUnavailable;
-					throw new PackageException(
-						code,
-						slice is null
-							? $"Cached package '{packageId}@{locked.Resolved}' has no host slice for '{triple}' and no Sector 5 fallback."
-							: $"Package '{packageId}@{locked.Resolved}' has no Sector 3 bitcode for host triple '{triple}' and no Sector 5 fallback.");
-				}
-
-				// Source fallback rebuilds the package with this compiler, so no imported layout
-				// revision is required: its declarations use the current authoritative layout.
-				return new ResolvedPackageArtifacts(
-					packageId, locked.Resolved, null, null, new PackageApiMetadata(), [], [], fallbackUnits, UsesSourceFallback: true, fallbackSourceFiles, ArtifactFingerprint: Convert.ToHexStringLower(archive.MerkleRootHash));
+				var code = slice is null ? CvlFormatDiagnosticIds.MissingTargetSlice : PackageDiagnosticIds.BitcodeUnavailable;
+				throw new PackageException(
+					code,
+					slice is null
+						? $"Cached package '{packageId}@{locked.Resolved}' has no host slice for '{triple}'. Rebuild the package for this compiler and target."
+						: $"Package '{packageId}@{locked.Resolved}' has no Sector 3 bitcode for host triple '{triple}'. Rebuild the package for this compiler and target.",
+					"Legacy Sector 5 source fallback is retired; the package must provide a fresh compiled target slice.");
 			}
 
 			var structLayouts = apiMetadata.ResolveStructLayouts(triple, pointerBytes);

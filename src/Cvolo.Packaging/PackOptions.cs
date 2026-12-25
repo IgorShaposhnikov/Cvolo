@@ -38,13 +38,6 @@ public sealed class PackOptions
 	/// <summary>Enables progress logging to the console.</summary>
 	public bool Verbose { get; init; }
 
-	/// <summary>
-	/// Selects strict verified MIR admission for every target slice.
-	/// Unsupported source or physical contracts reject publication rather
-	/// than falling back to the compatibility package emitter.
-	/// </summary>
-	public bool RequireVerifiedModule { get; init; }
-
 	/// <summary>Build configuration used for compiler intermediates during developer builds.</summary>
 	public string Configuration { get; init; } = BuildOutputLayout.DefaultConfiguration;
 }

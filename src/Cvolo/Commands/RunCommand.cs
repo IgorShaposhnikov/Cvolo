@@ -103,7 +103,7 @@ internal sealed class RunCommand : Command
 						$"debug={debugVal}",
 						$"verified={verifiedVal}");
 					var plan = ProjectBuildPlan.Create(projectGraph, projectBuildKey, configurationVal);
-					var projectReferences = ProjectReferenceBuildPipeline.Prepare(projectGraph, plan, projectBuildKey, configurationVal, verboseVal, verifiedVal);
+					var projectReferences = ProjectReferenceBuildPipeline.Prepare(projectGraph, plan, projectBuildKey, configurationVal, verboseVal);
 					useProjectReferenceArtifacts = projectReferences.UseArtifacts;
 				}
 

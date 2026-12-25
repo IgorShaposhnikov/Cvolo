@@ -144,15 +144,12 @@ public sealed class PackageInstallerTests : IDisposable
 	}
 
 	[Fact]
-	public void MissingHost_WithSector5_InstallsForSourceFallback()
+	public void MissingHost_WithSector5_IsRejectedWithoutSourceFallback()
 	{
-		var installed = _installer.InstallFromFile(CreateArchive(missingHost: true));
+		var error = Assert.Throws<PackageException>(() => _installer.InstallFromFile(CreateArchive(missingHost: true)));
 
-		Assert.False(installed.AlreadyInstalled);
-		using var archive = CvlArchiveReader.Read(installed.OutputPath);
-		Assert.Equal("source", archive.ReadSourceBuffer());
-		Assert.Empty(archive.GetSectorPayload(2).ToArray());
-		Assert.Empty(archive.GetSectorPayload(3).ToArray());
+		Assert.Equal(PackageDiagnosticIds.MissingHostSlice, error.Code);
+		Assert.False(Directory.Exists(_cache.GetPackageDirectory("Foo", "1.0.0")));
 	}
 
 	[Fact]
@@ -237,6 +234,7 @@ public sealed class PackageInstallerTests : IDisposable
 		var json = JsonSerializer.SerializeToUtf8Bytes(new
 		{
 			Format = "cvlib.slice-manifest.v1",
+			MetadataSchemaVersion = PackageMetadata.CurrentSchemaVersion,
 			PackageId = id,
 			Version = "1.0.0",
 			Dependencies = new[] { new PackageReference("Bar", "^1.0.0") },

@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
-using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -117,6 +117,7 @@ internal sealed class PreparedCallableRevisions
 		ImmutableDictionary<TypeSymbol, (DefaultabilityState State, string? Reason)> defaultability)
 	{
 		var abis = ImmutableDictionary.CreateBuilder<FunctionSymbol, AbiSignaturePlan>(ReferenceEqualityComparer.Instance);
+		var identities = ImmutableDictionary.CreateBuilder<FunctionSymbol, TypeIdentity>(ReferenceEqualityComparer.Instance);
 		var selections = _selectedByIdentity.SelectMany(group => group.Select(symbol => (Symbol: symbol, Identity: group.Key)))
 			.ToLookup(selection => selection.Symbol, (IEqualityComparer<FunctionSymbol>)ReferenceEqualityComparer.Instance);
 		foreach (var group in selections)
@@ -128,11 +129,12 @@ internal sealed class PreparedCallableRevisions
 				continue;
 
 			abis.Add(group.Key, local.Body.Abi);
+			identities.Add(group.Key, candidates[0].Identity);
 		}
 
 		var defaults = _callables.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.DeclaredDefaults,
 			(IEqualityComparer<FunctionSymbol>)ReferenceEqualityComparer.Instance);
-		return new VerifiedPublicationContracts(abis.ToImmutable(), defaults, defaultability);
+		return new VerifiedPublicationContracts(abis.ToImmutable(), defaults, defaultability, identities.ToImmutable());
 	}
 
 	/// <summary>

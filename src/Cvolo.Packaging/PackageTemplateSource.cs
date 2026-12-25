@@ -15,11 +15,26 @@ namespace Cvolo.Packaging;
 public static class PackageTemplateSource
 {
 	/// <summary>
-	/// Parses the package source buffer into fresh template declarations. No
-	/// producer MIR graph, revision receipt, or proof is transferred here.
+	/// Reads source-backed templates only after the archive's current schema,
+	/// verified publication mode, backend compatibility, and API/layout
+	/// contract have been validated. The exact archive fingerprint is retained
+	/// in each template origin so consumers cannot confuse producer closures.
 	/// </summary>
 	public static IReadOnlyList<CompilationUnitSyntax> Read(CvlArchive archive, string packageId, string version)
 	{
+		ArgumentNullException.ThrowIfNull(archive);
+		var metadata = PackageMetadata.Read(archive);
+		if (!string.Equals(metadata.PackageId, packageId, StringComparison.OrdinalIgnoreCase)
+			|| !string.Equals(metadata.Version, version, StringComparison.Ordinal))
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.PackageIdMismatch,
+				$"Package archive identity '{metadata.PackageId}@{metadata.Version}' does not match requested template closure '{packageId}@{version}'.");
+		}
+
+		PackageBackendCompatibility.Validate(archive, packageId, version,
+			$"Rebuild package '{packageId}@{version}' with the current compiler.");
+		_ = PackageApiMetadata.Read(archive);
 		var parsedUnits = ParseAll(archive, packageId, version);
 		if (parsedUnits.Count == 0)
 			return [];
@@ -60,13 +75,6 @@ public static class PackageTemplateSource
 	private static IReadOnlyList<SyntaxNode> GetMembers(CompilationUnitSyntax unit) =>
 		unit.NamespaceDeclaration is null ? unit.Members : unit.NamespaceDeclaration.Members;
 
-	/// <summary>
-	/// Reparses every Sector 5 source file for conservative consumer
-	/// re-admission when a host implementation slice is unavailable.
-	/// </summary>
-	public static IReadOnlyList<CompilationUnitSyntax> ReadAll(CvlArchive archive, string packageId, string version) =>
-		ParseAll(archive, packageId, version).Select(item => item.Unit).ToArray();
-
 	private static List<(CompilationUnitSyntax Unit, CompilationContext Context)> ParseAll(CvlArchive archive, string packageId, string version)
 	{
 		ArgumentNullException.ThrowIfNull(archive);
@@ -74,10 +82,11 @@ public static class PackageTemplateSource
 		if (string.IsNullOrEmpty(sourceBuffer))
 			return [];
 
+		var artifactFingerprint = Convert.ToHexStringLower(archive.MerkleRootHash);
 		var parsedUnits = new List<(CompilationUnitSyntax Unit, CompilationContext Context)>();
 		foreach (var sourceFile in PackageSourceBundle.Parse(sourceBuffer))
 		{
-			var filePath = $"<package-source:{packageId}@{version}:{sourceFile.RelativePath}>";
+			var filePath = $"<package-source:{packageId}@{version}@{artifactFingerprint}:{sourceFile.RelativePath}>";
 			var context = new CompilationContext(sourceFile.Source, filePath);
 			var parser = new AntlrSyntaxParser();
 			var unit = parser.Parse(context);
