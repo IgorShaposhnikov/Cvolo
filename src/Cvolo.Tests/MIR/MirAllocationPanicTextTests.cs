@@ -1,6 +1,9 @@
+using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Link;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Packaging;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.MIR;
@@ -196,6 +199,30 @@ public sealed class MirAllocationPanicTextTests : CompilerTestBase
 		var present = missing with { ProviderIdentity = "runtime.allocator.v1" };
 		Assert.True(present.IsValid());
 		Assert.True(MirAllocationPlanValidator.IsValid(graph, plan with { Descriptor = present }));
+	}
+
+	[Fact]
+	public void RuntimeRequirementArchitectureSeparatesPanicAndAllocation()
+	{
+		var panicOnly = RuntimeRequirementCollector.FromSignals("body:panic-only",
+			$"{TargetTriple.HostTriple()}/{IntPtr.Size}", IntPtr.Size, requiresAllocator: false,
+			requiresDeallocator: false, requiresPanic: true);
+		var panicRequirement = Assert.Single(panicOnly);
+		Assert.Equal(RuntimeHookFamily.PanicHandler, panicRequirement.Family);
+		var hosted = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
+			AllocatorSelection.Absent, PanicSelection.Absent,
+			new RuntimeTargetFacts(TargetTriple.HostTriple(), IntPtr.Size, true));
+		var resolution = RuntimePlanResolver.Resolve(panicOnly, hosted);
+		Assert.True(resolution.IsValid, string.Join(Environment.NewLine, resolution.Errors));
+		var binding = Assert.Single(resolution.Bindings);
+		Assert.True(binding.Provider.HostedRuntime);
+		Assert.False(resolution.HasHiddenHostedImports);
+		var freestanding = hosted with { Environment = RuntimeEnvironmentKind.Freestanding };
+		var trap = RuntimePlanResolver.Resolve(panicOnly, freestanding);
+		Assert.True(trap.IsValid, string.Join(Environment.NewLine, trap.Errors));
+		Assert.True(Assert.Single(trap.Bindings).IsTargetTrap);
+		Assert.False(trap.HasHiddenHostedImports);
+		Assert.DoesNotContain(trap.Bindings, candidate => candidate.Family == RuntimeHookFamily.DefaultAllocator);
 	}
 
 	private MirBody Lower(string file, string function)

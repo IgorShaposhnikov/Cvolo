@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Link;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
@@ -28,6 +30,8 @@ public sealed class VerifiedModule
 	private readonly ImmutableArray<PreparedGlobalStorage> _globals;
 	private readonly ImmutableArray<FrozenCallableRevision> _callables;
 	private readonly ImmutableHashSet<string>? _definedGlobalNames;
+	private readonly ImmutableArray<EffectGuaranteeAssumption> _effectAssumptions;
+	private readonly ImmutableArray<RuntimeRequirement> _runtimeRequirements;
 
 	private VerifiedModule(MirScalarModulePlan plan, PreparedPhysicalContracts physicalContracts,
 		PreparedEmissionDemand demand, VerifiedModuleBoundaries boundaries,
@@ -35,7 +39,8 @@ public sealed class VerifiedModule
 		ImmutableDictionary<MirBody, ImmutableArray<int>> checkedEntries,
 		VerifiedPackageInputs packageInputs, VerifiedPublicationContracts publication,
 		ImmutableArray<NativeLibraryInfo> nativeLibraries, ImmutableArray<PreparedGlobalStorage> globals,
-		ImmutableArray<FrozenCallableRevision> callables, ImmutableHashSet<string>? definedGlobalNames)
+		ImmutableArray<FrozenCallableRevision> callables, ImmutableHashSet<string>? definedGlobalNames,
+		ImmutableArray<EffectGuaranteeAssumption> effectAssumptions, ImmutableArray<RuntimeRequirement> runtimeRequirements)
 	{
 		_plan = plan;
 		Boundaries = boundaries;
@@ -50,6 +55,8 @@ public sealed class VerifiedModule
 		_globals = globals;
 		_callables = callables;
 		_definedGlobalNames = definedGlobalNames;
+		_effectAssumptions = effectAssumptions;
+		_runtimeRequirements = runtimeRequirements;
 	}
 
 	internal VerifiedModuleBoundaries Boundaries { get; }
@@ -79,6 +86,52 @@ public sealed class VerifiedModule
 	internal ImmutableArray<PackageImplementationInput> PackageDependencies => _packageInputs.Implementations;
 	internal ImmutableArray<NativeLibraryInfo> NativeLibraries { get; }
 	internal bool RequiresHostedRuntime => !Boundaries.Runtime.IsEmpty || Boundaries.Console is not null;
+
+	/// <summary>
+	/// Implementation-specific guarantee assumptions recorded by verified
+	/// bodies. Final link reconciles these against actual bindings and rejects
+	/// or revalidates rather than retaining stale proofs.
+	/// </summary>
+	internal ImmutableArray<EffectGuaranteeAssumption> EffectAssumptions => _effectAssumptions;
+
+	/// <summary>
+	/// Retained versioned runtime hook requirements. Producers record these
+	/// demands without selecting an application provider.
+	/// </summary>
+	internal ImmutableArray<RuntimeRequirement> RuntimeRequirements => _runtimeRequirements;
+
+	/// <summary>
+	/// Reconciles recorded guarantee assumptions with actual final-link
+	/// dependency bindings and runtime providers.
+	/// </summary>
+	internal EffectLinkReconciliation ValidateLinkGuarantees(IEnumerable<EffectDependencyRecord> actualDependencies,
+		IEnumerable<EffectRuntimeProviderExpectation>? actualRuntimeProviders = null)
+	{
+		return EffectLinkReconciler.Reconcile(_effectAssumptions, actualDependencies, actualRuntimeProviders ?? []);
+	}
+
+	/// <summary>
+	/// Resolves retained runtime requirements against final inputs without
+	/// changing any verified source facts.
+	/// </summary>
+	internal RuntimePlanResolution ValidateRuntimeRequirements(FinalRuntimeInputs inputs)
+	{
+		return RuntimePlanResolver.Resolve(_runtimeRequirements, inputs);
+	}
+
+	/// <summary>
+	/// Resolves retained runtime requirements for a freestanding final artifact.
+	/// A missing required default provider is a configuration error, not an
+	/// allocation fallback.
+	/// </summary>
+	internal RuntimePlanResolution ValidateFreestandingRuntime(FinalRuntimeInputs inputs)
+	{
+		ArgumentNullException.ThrowIfNull(inputs);
+		if (inputs.Environment != RuntimeEnvironmentKind.Freestanding)
+			throw new InvalidOperationException("Freestanding runtime validation requires freestanding final inputs.");
+
+		return ValidateRuntimeRequirements(inputs);
+	}
 
 	/// <summary>
 	/// Retains the exact package implementation selection for final link validation.
@@ -213,6 +266,7 @@ public sealed class VerifiedModule
 		var sdkProviders = CaptureSdkProviders(preparation, boundaries, cancellationToken);
 		var checkedEntries = CaptureCheckedFfiEntries(boundaries, checkedFfiBounds, cancellationToken);
 		var publication = preparation.CaptureVerifiedPublication(boundaries);
+		var effectAssumptions = CaptureEffectAssumptions(plan, packageInputs);
 
 		var globals = preparation.Globals;
 		var callables = preparation.Context.DeclaredFunctionSymbols.Values
@@ -226,9 +280,43 @@ public sealed class VerifiedModule
 		preparation.ValidateForEmission();
 		cancellationToken.ThrowIfCancellationRequested();
 		BodyGraphBoundary.PublishVerifiedBodies(preparation, plan, proofs.Values);
+		var module = new VerifiedModule(plan, preparation.PhysicalContracts, preparation.VerifiedDemand, boundaries,
+			sdkProviders, checkedFfiBounds, checkedEntries, packageInputs, publication, preparation.NativeLibraries,
+			globals, callables, definedGlobalNames, effectAssumptions, []);
+		var runtimeRequirements = RuntimeRequirementCollector.Collect(module);
 		return new VerifiedModule(plan, preparation.PhysicalContracts, preparation.VerifiedDemand, boundaries,
 			sdkProviders, checkedFfiBounds, checkedEntries, packageInputs, publication, preparation.NativeLibraries,
-			globals, callables, definedGlobalNames);
+			globals, callables, definedGlobalNames, effectAssumptions, runtimeRequirements);
+	}
+
+	/// <summary>
+	/// Captures per-body implementation-specific guarantee assumptions with
+	/// exact package dependency bindings. Unrelated later dependency changes
+	/// are filtered per assumption by the final-link reconciler.
+	/// </summary>
+	private static ImmutableArray<EffectGuaranteeAssumption> CaptureEffectAssumptions(MirScalarModulePlan plan,
+		VerifiedPackageInputs packageInputs)
+	{
+		var dependencies = packageInputs.Implementations
+			.Select(implementation => new EffectDependencyRecord(implementation.PackageId, implementation.Version,
+				implementation.ArchiveFingerprint, implementation.BitcodeFingerprint, implementation.TargetTriple,
+				implementation.PointerBytes, implementation.Version + ":" + implementation.BitcodeFingerprint,
+				EffectTrustEvidence.CurrentSchemaRevision))
+			.ToImmutableArray();
+		var builder = ImmutableArray.CreateBuilder<EffectGuaranteeAssumption>();
+		foreach (var body in plan.Bodies)
+		{
+			if (body.EffectRevision is not { } receipt || body.Effects is null)
+				continue;
+
+			var digest = receipt.FinalFacts?.ClosureDigest ?? receipt.Binding.FactDigest;
+			var edges = dependencies.Select(dependency => new EffectDependencyEdge($"{body.Name}:{digest}",
+				dependency.SubjectKey, dependency.ClosureKey, "transitive-effects")).ToImmutableArray();
+			builder.Add(new EffectGuaranteeAssumption($"{body.Name}:{digest}",
+				body.Graph.Signature.Callable.ToDebugString(), edges, dependencies, []));
+		}
+
+		return builder.ToImmutable();
 	}
 
 	/// <summary>

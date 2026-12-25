@@ -6,6 +6,7 @@ using System.Xml;
 using System.Xml.Linq;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Link;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols.Base;
@@ -389,8 +390,14 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 
 			try
 			{
-				verifiedLink = VerifiedLinkPlan.Create(verified ?? throw new InvalidOperationException("Final link requires an admitted verified module."),
-					packageArtifacts, linkInputs);
+				var runtimeEnvironment = freestanding || project.IsFreestanding
+					? RuntimeEnvironmentKind.Freestanding
+					: RuntimeEnvironmentKind.Hosted;
+				var runtimeInputs = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, runtimeEnvironment,
+					AllocatorSelection.Absent, PanicSelection.Absent,
+					new RuntimeTargetFacts(verifiedModule.Target.Triple, verifiedModule.Target.PointerBytes,
+						verifiedModule.Target.PointerBytes is 4 or 8, verifiedModule.Target.DataLayout));
+				verifiedLink = VerifiedLinkPlan.Create(verifiedModule, packageArtifacts, linkInputs, runtimeInputs);
 			}
 			catch (PackageException ex)
 			{

@@ -5,6 +5,7 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Link;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -1254,6 +1255,120 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		{
 			Assert.Skip("clang not available; package metadata boundary tests require clang/LLVM.");
 		}
+	}
+
+	[Fact]
+	public void PackageMetadataCannotGrantNoAliasOrThreadAuthorization()
+	{
+		RequireClang();
+		var package = PackLibrary("NoAliasTrustBoundaryApi", PublicEchoSource, requireVerified: true);
+		using var archive = CvlArchiveReader.Read(package);
+		var layout = Assert.Single(PackageApiMetadata.Read(archive).TargetLayouts);
+		var summary = Assert.Single(layout.VerifiedEffectSummaries!);
+		var artifact = new EffectArtifactIdentity(summary.PackageId, summary.Version, summary.BitcodeFingerprint,
+			summary.BitcodeFingerprint, summary.TargetTriple, summary.PointerBytes);
+		var subject = new EffectSubject(summary.SubjectImplementation, summary.SubjectRevision, summary.EffectiveSignature);
+		var context = new EffectTrustContext(subject, artifact, summary.TargetTriple, summary.PointerBytes,
+			summary.AbiRevision, summary.SemanticPolicyRevision, []);
+		var conservative = ExternalEffectSummaryTrust.CreateConservativeUnknownSummary(subject, context,
+			EffectTrustAuthority.VerifiedCompilerPackageMetadata);
+		Assert.True(conservative.MayEffects.ContainsUnknown);
+		Assert.Equal(ThreadAuthorizationOutcome.NotEstablished, conservative.ThreadAuthorization.Outcome);
+		Assert.False(conservative.ThreadAuthorization.IsEstablished);
+		Assert.False(EffectTrustPolicy.CanGrantNoAlias(EffectTrustAuthority.VerifiedCompilerPackageMetadata, summary.PackageId));
+		Assert.False(EffectTrustPolicy.CanGrantThreadAuthorization(EffectTrustAuthority.VerifiedCompilerPackageMetadata, summary.PackageId));
+		Assert.False(EffectTrustPolicy.CanGrantSharedBorrow(EffectTrustAuthority.VerifiedCompilerPackageMetadata, summary.PackageId));
+		var facts = new PlaceOwnerResourceFacts(OriginPath.Parameter(0, "value"), new OwnerIdentity("Owner", "value"),
+			new ResourceIdentity("Resource", "value"), true, true, true, ReadOnlyCapability: true, ExclusiveAccess: true,
+			MayBeAliased: false, Escaped: false);
+		Assert.False(NoAliasPolicy.InferFromPolicy(facts));
+		Assert.False(SharedPolicySeam.PolicyImpliesNoAlias(facts));
+		Assert.False(SharedPolicySeam.IsActivated);
+		Assert.Equal(ThreadAuthorizationOutcome.NotEstablished,
+			ThreadAuthorization.Analyze(ThreadOperationContext.CrossThreadAccess, ThreadEffectAuthority.LocalVerified,
+				ThreadRegionVisibility.SharedRegion, retainsBeyondInvocation: true).Outcome);
+	}
+
+	[Fact]
+	public void VerifiedLinkProviderDoesNotGrantSharedOrThreadPolicy()
+	{
+		var requirement = new RuntimeRequirement(RuntimeHookFamily.DefaultAllocator,
+			RuntimeRequirementCollector.CurrentContractRevision, RuntimeRequirementCollector.AllocatorSignature,
+			$"{TargetTriple.HostTriple()}/{IntPtr.Size}", "body:fixture", "runtime.allocator.v1");
+		var inputs = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
+			AllocatorSelection.Absent, PanicSelection.Absent,
+			new RuntimeTargetFacts(TargetTriple.HostTriple(), IntPtr.Size, true));
+		var resolution = RuntimePlanResolver.Resolve([requirement], inputs);
+		Assert.True(resolution.IsValid, string.Join(Environment.NewLine, resolution.Errors));
+		var binding = Assert.Single(resolution.Bindings);
+		Assert.True(binding.IsDefault);
+		Assert.False(SharedPolicySeam.IsActivated);
+		Assert.False(ThreadAuthorization.CrossThreadAuthorized);
+		Assert.False(ThreadAuthorization.IsThreadAuthorizationThreadSafe);
+		Assert.False(SharedPolicySeam.TryAuthorizeSharedBorrow(new PlaceOwnerResourceFacts(OriginPath.Parameter(0, "value"),
+			new OwnerIdentity("Owner", "value"), new ResourceIdentity("Resource", "value"), true, true, true,
+			false, false, false, false), out _));
+		Assert.False(EffectTrustPolicy.CanGrantNoAlias(EffectTrustAuthority.ApprovedLanguageBoundary, binding.Provider.ProviderIdentity));
+		Assert.False(EffectTrustPolicy.CanGrantThreadAuthorization(EffectTrustAuthority.ApprovedLanguageBoundary, binding.Provider.ProviderIdentity));
+		Assert.False(EffectTrustPolicy.CanGrantSharedBorrow(EffectTrustAuthority.ApprovedLanguageBoundary, binding.Provider.ProviderIdentity));
+		var facts = new PlaceOwnerResourceFacts(OriginPath.Parameter(0, "value"), new OwnerIdentity("Owner", "value"),
+			new ResourceIdentity("Resource", "value"), true, true, true, true, true, false, false);
+		Assert.True(SharedPolicySeam.ValidateMandatory(facts).AllValid);
+		Assert.False(SharedPolicySeam.Evaluate(facts).SharedPermissionEstablished);
+		Assert.False(NoAliasPolicy.InferFromPolicy(facts));
+	}
+
+	[Fact]
+	public void ExplicitNoAliasObligationSurvivesPackageRoundTrip()
+	{
+		RequireClang();
+		const string source = """
+			using System;
+			namespace NoAliasObligationApi;
+
+			[NoAlias]
+			[NeverInline]
+			public unbound void SetBoth(refvar int first, refvar int second)
+			{
+			    first = 20;
+			    second = 22;
+			}
+			""";
+		var package = PackLibrary("NoAliasObligationApi", source, requireVerified: true);
+		var api = ReadApi(package);
+		var function = Assert.Single(api.Units.SelectMany(unit => unit.Functions), candidate => candidate.Name == "SetBoth");
+		Assert.True(function.HasExplicitNoAlias);
+		Assert.False(function.HasUnsafeBody);
+		var loaded = LoadPackage(package, "NoAliasObligationApi");
+		var loadedFunction = loaded.Artifact.ApiMetadata.Units.SelectMany(unit => unit.Functions)
+			.Single(candidate => candidate.Name == "SetBoth");
+		Assert.True(loadedFunction.HasExplicitNoAlias);
+		Assert.False(EffectTrustPolicy.CanGrantNoAlias(EffectTrustAuthority.VerifiedCompilerPackageMetadata,
+			loaded.Artifact.ApiMetadata.GetType().Name));
+		Assert.Contains(loaded.Artifact.ApiMetadata.Units, unit => unit.Functions.Any(candidate => candidate.Name == "SetBoth"));
+	}
+
+	[Fact]
+	public void ConservativeForeignCallPreservesNoAliasPolicyBoundary()
+	{
+		var artifact = new EffectArtifactIdentity("ForeignLibrary", "1.0.0", new string('a', 64), new string('b', 64),
+			TargetTriple.HostTriple(), IntPtr.Size);
+		var subject = new EffectSubject("ForeignLibrary.Callable", "revision-1", "int(int)");
+		var context = new EffectTrustContext(subject, artifact, TargetTriple.HostTriple(), IntPtr.Size, 2,
+			"effect.policy.v1", []);
+		var resolution = EffectBoundaryResolver.ResolveBoundaryContract(null, context, preciseRequested: true);
+		Assert.True(resolution.Accepted);
+		Assert.True(resolution.UsedConservativeBaseline);
+		Assert.False(resolution.IsPrecise);
+		Assert.True(resolution.Summary!.MayEffects.ContainsUnknown);
+		Assert.All(resolution.Summary.Outcomes.Values, facts => Assert.Empty(facts.GuaranteedPostconditions));
+		Assert.False(EffectTrustPolicy.CanGrantNoAlias(EffectTrustAuthority.ApprovedLanguageBoundary, "ForeignLibrary"));
+		Assert.False(resolution.Summary.Trust.RootEdges.Any(edge => edge.RequiredFact.Contains("noalias", StringComparison.OrdinalIgnoreCase)));
+		var explicitAssertion = NoAliasPolicy.ExplicitAssertion("first");
+		Assert.False(explicitAssertion.IndependentProof);
+		var facts = new PlaceOwnerResourceFacts(OriginPath.Parameter(0, "first"), new OwnerIdentity("Owner", "first"),
+			new ResourceIdentity("Resource", "first"), true, true, true, false, false, false, false);
+		Assert.False(NoAliasPolicy.CanEmitInferredAttribute(explicitAssertion, facts));
 	}
 
 	public void Dispose()

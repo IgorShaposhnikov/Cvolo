@@ -1017,7 +1017,7 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 	/// boundary contract and never claims local verified-body precision.
 	/// </summary>
 	[Fact]
-	public void ImportedImplementationDoesNotSupplyLocalEffects()
+	public void ImportedImplementationConservativeSummaryDoesNotSupplyLocalEffects()
 	{
 		var context = EffectTestFixture.Context();
 		var summary = MirCallEffects.CreateConservativeExternalSummary(
@@ -1052,6 +1052,33 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.Equal(0, exitCode);
 		Assert.Contains("CVL1016", stderr, StringComparison.Ordinal);
 		Assert.Contains("noalias", ir, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void BoundaryContractResolvesSelectedImplementationAndBaseline()
+	{
+		var context = EffectTestFixture.Context();
+		var subject = EffectTestFixture.Subject() with
+		{
+			TargetKey = EffectTestFixture.TargetTriple + "/" + EffectTestFixture.PointerBytes,
+			AbiPlanIdentity = "abi-rev:" + EffectTestFixture.AbiRevision,
+			SemanticPolicyRevision = EffectTestFixture.PolicyRevision,
+			EffectSchemaRevision = EffectTrustEvidence.CurrentSchemaRevision,
+			TrustAuthorityIdentity = EffectTrustAuthority.LocalVerifiedBody.ToString(),
+		};
+		var preciseContext = EffectTestFixture.Context(subject);
+		var summary = EffectTestFixture.Summary([new(OutcomeKey.NormalReturn, EffectTestFixture.Facts())], preciseContext);
+		var precise = EffectBoundaryResolver.ResolveBoundaryContract(summary, preciseContext, preciseRequested: true);
+		Assert.True(precise.Accepted);
+		Assert.True(precise.IsPrecise);
+		Assert.False(precise.UsedConservativeBaseline);
+		var baseline = EffectBoundaryResolver.ResolveBoundaryContract(null, context, preciseRequested: true);
+		Assert.True(baseline.Accepted);
+		Assert.True(baseline.UsedConservativeBaseline);
+		Assert.False(baseline.IsPrecise);
+		Assert.Contains(baseline.DependencyKeys, key => key.Scope == "trust");
+		Assert.Contains(baseline.DependencyKeys, key => key.Scope == "indirect-targets");
+		Assert.False(EffectTrustPolicy.CanGrantNoAlias(summary.Trust.Authority, "local"));
 	}
 
 	private static MirBody Lower(BindingContext context, string name)

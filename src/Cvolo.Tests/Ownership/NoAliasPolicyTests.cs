@@ -173,5 +173,9 @@ public sealed class NoAliasPolicyTests : CompilerTestBase
 			ThreadEffectAuthority.LocalVerified, ThreadRegionVisibility.LocalScope, false);
 		Assert.Equal(ThreadAuthorizationOutcome.NotEstablished, local.Outcome);
 		Assert.False(ThreadAuthorization.IsPermitted(local));
+		Assert.False(EffectTrustPolicy.CanGrantNoAlias(EffectTrustAuthority.VerifiedCompilerPackageMetadata, "metadata"));
+		Assert.False(EffectTrustPolicy.CanGrantThreadAuthorization(EffectTrustAuthority.VerifiedCompilerPackageMetadata, "metadata"));
+		Assert.False(EffectTrustPolicy.CanGrantSharedBorrow(EffectTrustAuthority.VerifiedCompilerPackageMetadata, "metadata"));
+		Assert.False(EffectTrustPolicy.CanGrantNoAlias(EffectTrustAuthority.ApprovedLanguageBoundary, "provider"));
 	}
 }

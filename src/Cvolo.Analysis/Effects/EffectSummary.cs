@@ -4,13 +4,144 @@ using System.Text;
 namespace Cvolo.Analysis.Effects;
 
 /// <summary>
-/// Actual implementation identity and effective signature of an effect summary
-/// subject. A nominal signature alone never establishes a subject.
+/// Canonical implementation identity of an effect subject. The identity binds
+/// the actual producer artifact/slice/symbol or verified local body revision
+/// and never treats a digest as semantic truth or authorization.
+/// </summary>
+internal enum EffectImplementationKind
+{
+	LocalVerifiedBody,
+	ImportedArtifact,
+	ApprovedExternalContract
+}
+
+internal sealed record EffectImplementationIdentity(
+	EffectImplementationKind Kind,
+	string EffectiveCallableIdentity,
+	string ImplementationRevision,
+	string ImplementationBinding,
+	string ArtifactIdentity,
+	string Digest,
+	string TargetKey,
+	string AbiPlanIdentity)
+{
+	internal static EffectImplementationIdentity LocalVerifiedBody(string callable, string bodyRevision,
+		string dependencyIdentity, string targetKey, string abiPlanIdentity)
+	{
+		return new EffectImplementationIdentity(EffectImplementationKind.LocalVerifiedBody, callable, bodyRevision,
+			dependencyIdentity, "verified-local-body", string.Empty, targetKey, abiPlanIdentity);
+	}
+
+	internal static EffectImplementationIdentity ImportedArtifact(string callable, string implementationRevision,
+		string producerIdentity, string sliceIdentity, string symbolIdentity, string artifactDigest,
+		string targetKey, string abiPlanIdentity)
+	{
+		return new EffectImplementationIdentity(EffectImplementationKind.ImportedArtifact, callable, implementationRevision,
+			producerIdentity + "/" + sliceIdentity + "/" + symbolIdentity, producerIdentity + "/" + sliceIdentity,
+			artifactDigest, targetKey, abiPlanIdentity);
+	}
+
+	internal static EffectImplementationIdentity ApprovedExternalContract(string callable, string contractIdentity,
+		string revision, string targetKey, string abiPlanIdentity)
+	{
+		return new EffectImplementationIdentity(EffectImplementationKind.ApprovedExternalContract, callable, revision,
+			contractIdentity, contractIdentity, string.Empty, targetKey, abiPlanIdentity);
+	}
+
+	internal bool IsClosed
+	{
+		get
+		{
+			var baseClosed = Enum.IsDefined(Kind) && !string.IsNullOrWhiteSpace(EffectiveCallableIdentity)
+				&& !string.IsNullOrWhiteSpace(ImplementationRevision)
+				&& !string.IsNullOrWhiteSpace(ImplementationBinding)
+				&& !string.IsNullOrWhiteSpace(ArtifactIdentity)
+				&& !string.IsNullOrWhiteSpace(TargetKey) && !string.IsNullOrWhiteSpace(AbiPlanIdentity);
+			if (!baseClosed)
+				return false;
+
+			if (Kind == EffectImplementationKind.ImportedArtifact)
+			{
+				var digestClosed = EffectTrustEvidence.IsDigest(Digest) && Digest != new string('0', 64);
+				return digestClosed;
+			}
+
+			return true;
+		}
+	}
+
+	internal string CanonicalKey
+	{
+		get
+		{
+			return Kind + "|" + EffectiveCallableIdentity + "|" + ImplementationRevision + "|"
+				+ ImplementationBinding + "|" + ArtifactIdentity + "|" + Digest + "|" + TargetKey + "|" + AbiPlanIdentity;
+		}
+	}
+}
+
+/// <summary>
+/// Actual implementation-bound effect subject. A nominal signature or callable
+/// name alone never establishes a subject; optional canonical facts bind the
+/// exact implementation, specialization, target, ABI plan, policy, schema and
+/// trust authority.
 /// </summary>
 internal sealed record EffectSubject(string ImplementationId, string Revision, string EffectiveSignature)
 {
-	internal bool IsClosed => !string.IsNullOrWhiteSpace(ImplementationId)
-		&& !string.IsNullOrWhiteSpace(Revision) && !string.IsNullOrWhiteSpace(EffectiveSignature);
+	internal EffectImplementationIdentity? Implementation { get; init; }
+	internal string? SpecializationIdentity { get; init; }
+	internal string? TargetKey { get; init; }
+	internal string? AbiPlanIdentity { get; init; }
+	internal string? SemanticPolicyRevision { get; init; }
+	internal int? EffectSchemaRevision { get; init; }
+	internal string? TrustAuthorityIdentity { get; init; }
+
+	internal bool IsClosed
+	{
+		get
+		{
+			var baseClosed = !string.IsNullOrWhiteSpace(ImplementationId)
+				&& !string.IsNullOrWhiteSpace(Revision) && !string.IsNullOrWhiteSpace(EffectiveSignature);
+			if (!baseClosed)
+				return false;
+
+			if (Implementation is { } implementation)
+			{
+				var bindsIdentity = implementation.IsClosed
+					&& string.Equals(implementation.EffectiveCallableIdentity, ImplementationId, StringComparison.Ordinal)
+					&& string.Equals(implementation.ImplementationRevision, Revision, StringComparison.Ordinal);
+				if (!bindsIdentity)
+					return false;
+
+				if (TargetKey is { } target && !string.Equals(target, implementation.TargetKey, StringComparison.Ordinal))
+					return false;
+				if (AbiPlanIdentity is { } abi && !string.Equals(abi, implementation.AbiPlanIdentity, StringComparison.Ordinal))
+					return false;
+			}
+
+			return OptionalClosed(SpecializationIdentity)
+				&& OptionalClosed(TargetKey) && OptionalClosed(AbiPlanIdentity)
+				&& OptionalClosed(SemanticPolicyRevision) && OptionalClosed(TrustAuthorityIdentity)
+				&& (EffectSchemaRevision is null || EffectSchemaRevision > 0);
+		}
+	}
+
+	internal string CanonicalKey
+	{
+		get
+		{
+			return ImplementationId + "|" + Revision + "|" + EffectiveSignature + "|"
+				+ (Implementation?.CanonicalKey ?? "-") + "|" + (SpecializationIdentity ?? "-") + "|"
+				+ (TargetKey ?? "-") + "|" + (AbiPlanIdentity ?? "-") + "|"
+				+ (SemanticPolicyRevision ?? "-") + "|" + (EffectSchemaRevision?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-")
+				+ "|" + (TrustAuthorityIdentity ?? "-");
+		}
+	}
+
+	private static bool OptionalClosed(string? value)
+	{
+		return value is null || !string.IsNullOrWhiteSpace(value);
+	}
 }
 
 /// <summary>
@@ -130,6 +261,8 @@ internal sealed record EffectTrustEvidence(
 	internal const int CurrentRecordVersion = 1;
 	internal const int CurrentSchemaRevision = 1;
 
+	internal ImmutableArray<EffectDependencyEdge> RootEdges { get; init; } = [];
+
 	internal bool IsClosed => RecordVersion == CurrentRecordVersion
 		&& Subject is { IsClosed: true }
 		&& Artifact is { IsClosed: true }
@@ -139,7 +272,8 @@ internal sealed record EffectTrustEvidence(
 		&& Enum.IsDefined(Authority) && Authority != EffectTrustAuthority.Unverified
 		&& IsDigest(ProofDigest) && ProofDigest != new string('0', 64)
 		&& Dependencies is not null && Dependencies.All(dependency => dependency.IsClosed)
-		&& Dependencies.Select(dependency => dependency.PackageId).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Dependencies.Count;
+		&& Dependencies.Select(dependency => dependency.PackageId).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Dependencies.Count
+		&& !RootEdges.IsDefault && RootEdges.All(edge => edge is not null && edge.IsClosed);
 
 	internal string DependencyClosureDigest
 	{
@@ -277,7 +411,7 @@ internal static class EffectCanonical
 	{
 		ArgumentNullException.ThrowIfNull(summary);
 		var builder = new StringBuilder();
-		Append(builder, "subject", summary.Subject?.ImplementationId + "|" + summary.Subject?.Revision + "|" + summary.Subject?.EffectiveSignature);
+		Append(builder, "subject", summary.Subject?.CanonicalKey ?? string.Empty);
 		foreach (var input in summary.Inputs.OrderBy(input => input.Name, StringComparer.Ordinal))
 		{
 			Append(builder, "input", input.Name + "|" + input.Root + "|" + input.PassingMode + "|" + input.Capability + "|" + input.TypeId);
@@ -345,7 +479,23 @@ internal static class EffectCanonical
 		ArgumentNullException.ThrowIfNull(context);
 		return new EffectTrustEvidence(EffectTrustEvidence.CurrentRecordVersion, summary.Subject, context.ExpectedArtifact,
 			context.TargetTriple, context.PointerBytes, context.AbiRevision, EffectTrustEvidence.CurrentSchemaRevision,
-			context.SemanticPolicyRevision, authority, FactDigest(summary), context.ExpectedDependencies);
+			context.SemanticPolicyRevision, authority, FactDigest(summary), context.ExpectedDependencies)
+		{
+			RootEdges = context.ExpectedRootEdges,
+		};
+	}
+
+	internal static string RootEdgeCanonical(EffectTrustEvidence? trust)
+	{
+		if (trust is null || trust.RootEdges.IsDefaultOrEmpty)
+			return string.Empty;
+
+		return string.Join("\n", trust.RootEdges
+			.OrderBy(edge => edge.ConsumerGuarantee, StringComparer.Ordinal)
+			.ThenBy(edge => edge.DependencySubject, StringComparer.Ordinal)
+			.ThenBy(edge => edge.ExpectedBinding, StringComparer.Ordinal)
+			.ThenBy(edge => edge.RequiredFact, StringComparer.Ordinal)
+			.Select(edge => edge.ConsumerGuarantee + "|" + edge.DependencySubject + "|" + edge.ExpectedBinding + "|" + edge.RequiredFact));
 	}
 
 	internal static EffectSummary Seal(EffectSummary summary, EffectTrustAuthority authority, EffectTrustContext context)

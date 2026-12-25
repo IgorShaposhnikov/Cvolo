@@ -88,6 +88,12 @@ public sealed class EffectOutcomeAcceptanceTests
 		Assert.Contains("not activated", reason, StringComparison.OrdinalIgnoreCase);
 		Assert.False(EffectPolicyTable.IsPermitted(EffectOperationFamily.SharedBorrowEffect));
 		Assert.False(OwnershipPolicyTable.IsPermitted(OwnershipOperationFamily.SharedBorrow));
+		Assert.False(global::Cvolo.Analysis.Effects.SharedPolicySeam.TryAuthorizeSharedBorrow(new PlaceOwnerResourceFacts(OriginPath.Parameter(0, "value"),
+			new OwnerIdentity("Owner", "value"), new ResourceIdentity("Resource", "value"), true, true, true,
+			true, true, false, false), out _));
+		Assert.False(global::Cvolo.Analysis.Effects.SharedPolicySeam.PolicyImpliesNoAlias(new PlaceOwnerResourceFacts(OriginPath.Parameter(0, "value"),
+			new OwnerIdentity("Owner", "value"), new ResourceIdentity("Resource", "value"), true, true, true,
+			true, true, false, false)));
 	}
 
 	/// <summary>

@@ -24,6 +24,13 @@ internal sealed record PackageEffectSummaryTrustRecord(
 	ImmutableArray<EffectDependencyRecord> Dependencies)
 {
 	internal ImmutableArray<EffectDependencyEdge> RootEdges { get; init; } = [];
+	internal EffectImplementationKind? ImplementationKind { get; init; }
+	internal string? ImplementationBinding { get; init; }
+	internal string? ImplementationDigest { get; init; }
+	internal string? ImplementationArtifactIdentity { get; init; }
+	internal string? SpecializationIdentity { get; init; }
+	internal string? AbiPlanIdentity { get; init; }
+	internal string? TrustAuthorityIdentity { get; init; }
 
 	internal bool IsClosed => RecordVersion == EffectTrustEvidence.CurrentRecordVersion
 		&& ProofDigest != new string('0', 64)
@@ -44,10 +51,37 @@ internal sealed record PackageEffectSummaryTrustRecord(
 
 	internal EffectTrustEvidence ToEvidence()
 	{
-		return new EffectTrustEvidence(RecordVersion,
-			new EffectSubject(SubjectImplementation, SubjectRevision, EffectiveSignature),
+		var subject = ToSubject();
+		return new EffectTrustEvidence(RecordVersion, subject,
 			Artifact, Artifact.TargetTriple, Artifact.PointerBytes, AbiRevision, EffectSchemaRevision,
-			SemanticPolicyRevision, Enum.Parse<EffectTrustAuthority>(TrustAuthority), ProofDigest, Dependencies.ToImmutableList());
+			SemanticPolicyRevision, Enum.Parse<EffectTrustAuthority>(TrustAuthority), ProofDigest, Dependencies.ToImmutableList())
+		{
+			RootEdges = RootEdges,
+		};
+	}
+
+	internal EffectSubject ToSubject()
+	{
+		EffectImplementationIdentity? implementation = null;
+		if (ImplementationKind is { } kind)
+		{
+			implementation = new EffectImplementationIdentity(kind, SubjectImplementation, SubjectRevision,
+				ImplementationBinding ?? string.Empty,
+				ImplementationArtifactIdentity ?? Artifact.PackageId + "@" + Artifact.Version,
+				ImplementationDigest ?? string.Empty, Artifact.TargetTriple + "/" + Artifact.PointerBytes,
+				AbiPlanIdentity ?? "abi-rev:" + AbiRevision);
+		}
+
+		return new EffectSubject(SubjectImplementation, SubjectRevision, EffectiveSignature)
+		{
+			Implementation = implementation,
+			SpecializationIdentity = SpecializationIdentity,
+			TargetKey = ImplementationKind is null ? null : Artifact.TargetTriple + "/" + Artifact.PointerBytes,
+			AbiPlanIdentity = ImplementationKind is null ? null : AbiPlanIdentity ?? "abi-rev:" + AbiRevision,
+			SemanticPolicyRevision = ImplementationKind is null ? null : SemanticPolicyRevision,
+			EffectSchemaRevision = ImplementationKind is null ? null : EffectSchemaRevision,
+			TrustAuthorityIdentity = ImplementationKind is null ? null : TrustAuthorityIdentity ?? TrustAuthority,
+		};
 	}
 }
 
@@ -64,8 +98,10 @@ internal static class ExternalEffectSummaryTrust
 		if (record is null || !record.IsClosed || !expected.IsClosed)
 			return false;
 
-		var subject = new EffectSubject(record.SubjectImplementation, record.SubjectRevision, record.EffectiveSignature);
+		var subject = record.ToSubject();
 		if (subject != expected.ExpectedSubject || record.Artifact != expected.ExpectedArtifact)
+			return false;
+		if (!RootEdgesEqual(record.RootEdges, expected.ExpectedRootEdges))
 			return false;
 		if (!string.Equals(record.Artifact.TargetTriple, expected.TargetTriple, StringComparison.Ordinal)
 			|| record.Artifact.PointerBytes != expected.PointerBytes || record.AbiRevision != expected.AbiRevision)
@@ -92,6 +128,21 @@ internal static class ExternalEffectSummaryTrust
 
 		evidence = record.ToEvidence();
 		return true;
+	}
+
+	private static bool RootEdgesEqual(ImmutableArray<EffectDependencyEdge> left, ImmutableArray<EffectDependencyEdge> right)
+	{
+		if (left.IsDefault || right.IsDefault || left.Length != right.Length)
+			return false;
+		var orderedLeft = left.OrderBy(edge => edge.ConsumerGuarantee, StringComparer.Ordinal)
+			.ThenBy(edge => edge.DependencySubject, StringComparer.Ordinal)
+			.ThenBy(edge => edge.ExpectedBinding, StringComparer.Ordinal)
+			.ThenBy(edge => edge.RequiredFact, StringComparer.Ordinal);
+		var orderedRight = right.OrderBy(edge => edge.ConsumerGuarantee, StringComparer.Ordinal)
+			.ThenBy(edge => edge.DependencySubject, StringComparer.Ordinal)
+			.ThenBy(edge => edge.ExpectedBinding, StringComparer.Ordinal)
+			.ThenBy(edge => edge.RequiredFact, StringComparer.Ordinal);
+		return orderedLeft.SequenceEqual(orderedRight);
 	}
 
 	internal static EffectSummary CreateConservativeUnknownSummary(EffectSubject subject, EffectTrustContext context,

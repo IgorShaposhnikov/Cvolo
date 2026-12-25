@@ -123,6 +123,12 @@ public sealed class MirScopeBoundaryTests
 			row => Assert.False(row.IsApproved));
 		Assert.All(EffectPolicyTable.Rows.Where(row => row.Gate == OwnershipPolicyGate.Shared),
 			row => Assert.False(row.IsApproved));
+		Assert.False(global::Cvolo.Analysis.Effects.EffectTrustPolicy.CanGrantNoAlias(
+			global::Cvolo.Analysis.Effects.EffectTrustAuthority.VerifiedCompilerPackageMetadata, "package"));
+		Assert.False(global::Cvolo.Analysis.Effects.EffectTrustPolicy.CanGrantThreadAuthorization(
+			global::Cvolo.Analysis.Effects.EffectTrustAuthority.VerifiedCompilerPackageMetadata, "package"));
+		Assert.False(global::Cvolo.Analysis.Effects.EffectTrustPolicy.CanGrantSharedBorrow(
+			global::Cvolo.Analysis.Effects.EffectTrustAuthority.VerifiedCompilerPackageMetadata, "package"));
 	}
 
 	[Fact]

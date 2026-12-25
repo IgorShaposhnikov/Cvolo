@@ -72,4 +72,20 @@ public sealed class MirEffectAnalysisAcceptanceTests : CompilerTestBase
 		Assert.False(result.IsValid);
 		Assert.Contains(result.Errors, error => error.Contains("callback", StringComparison.OrdinalIgnoreCase));
 	}
+
+	[Fact]
+	public void MirConservativeExternalBoundaryCannotGrantNoAliasOrThreadPolicy()
+	{
+		var context = EffectTestFixture.Context();
+		var resolution = EffectBoundaryResolver.ResolveBoundaryContract(null, context, preciseRequested: true);
+		Assert.True(resolution.Accepted);
+		Assert.True(resolution.UsedConservativeBaseline);
+		Assert.False(resolution.IsPrecise);
+		Assert.True(resolution.Summary!.MayEffects.ContainsUnknown);
+		Assert.Equal(ThreadAuthorizationOutcome.NotEstablished, resolution.Summary.ThreadAuthorization.Outcome);
+		Assert.False(EffectTrustPolicy.CanGrantNoAlias(EffectTrustAuthority.ApprovedLanguageBoundary, resolution.Summary.Trust.ProofDigest));
+		Assert.False(EffectTrustPolicy.CanGrantThreadAuthorization(EffectTrustAuthority.ApprovedLanguageBoundary, resolution.Summary.Trust.ProofDigest));
+		Assert.False(EffectTrustPolicy.CanGrantSharedBorrow(EffectTrustAuthority.ApprovedLanguageBoundary, resolution.Summary.Trust.ProofDigest));
+		Assert.Contains("preserve-parameter:0:frozen-non-escaping-delegate", resolution.BaselineGuarantees);
+	}
 }

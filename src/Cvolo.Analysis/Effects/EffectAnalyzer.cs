@@ -47,6 +47,12 @@ internal static class EffectAnalyzer
 				|| summary.Trust.EffectSchemaRevision != EffectTrustEvidence.CurrentSchemaRevision)
 				errors.Add("Effect trust schema revision is incompatible.");
 
+			if (!ValidateSubjectCanonicalFields(summary))
+				errors.Add("Effect subject canonical implementation, target, ABI, policy, schema or authority identity disagrees with its trust record.");
+
+			if (summary.ThreadAuthorization.IsEstablished)
+				errors.Add("Thread authorization is not established by effect summaries or trust metadata.");
+
 			if (!summary.Trust.Artifact.TargetTriple.Equals(summary.Trust.TargetTriple, StringComparison.Ordinal)
 				|| summary.Trust.Artifact.PointerBytes != summary.Trust.PointerBytes)
 				errors.Add("Effect trust target or ABI pointer width disagrees with the artifact identity.");
@@ -324,6 +330,63 @@ internal static class EffectAnalyzer
 			errors.Add("Effect trust schema revision is incompatible.");
 		if (!DependenciesEqual(trust.Dependencies, expected.ExpectedDependencies))
 			errors.Add("Effect trust transitive dependency closure differs from the expected producer closure.");
+		if (!RootEdgesEqual(trust.RootEdges, expected.ExpectedRootEdges))
+			errors.Add("Effect trust root guarantee edges differ from the expected producer root edges.");
+		if (!trust.RootEdges.IsDefaultOrEmpty)
+		{
+			var closure = EffectTrustClosure.Validate(trust.Subject, trust.Dependencies, trust.RootEdges);
+			if (!closure.IsValid)
+				errors.Add("Effect trust guarantee closure is not closed: " + string.Join("; ", closure.Errors));
+		}
+	}
+
+	/// <summary>
+	/// Canonical subject facts, when present, must agree with the artifact,
+	/// target, ABI, schema, policy and authority evidence that bound them.
+	/// </summary>
+	private static bool ValidateSubjectCanonicalFields(EffectSummary summary)
+	{
+		var subject = summary.Subject;
+		var trust = summary.Trust;
+		var targetKey = trust.TargetTriple + "/" + trust.PointerBytes;
+		var abiPlan = "abi-rev:" + trust.AbiRevision;
+		if (subject.TargetKey is { } target && !string.Equals(target, targetKey, StringComparison.Ordinal))
+			return false;
+		if (subject.AbiPlanIdentity is { } abi && !string.Equals(abi, abiPlan, StringComparison.Ordinal))
+			return false;
+		if (subject.SemanticPolicyRevision is { } policy
+			&& !string.Equals(policy, trust.SemanticPolicyRevision, StringComparison.Ordinal))
+			return false;
+		if (subject.EffectSchemaRevision is { } schema && schema != trust.EffectSchemaRevision)
+			return false;
+		if (subject.TrustAuthorityIdentity is { } authority
+			&& !string.Equals(authority, trust.Authority.ToString(), StringComparison.Ordinal))
+			return false;
+		if (subject.Implementation is { } implementation)
+		{
+			var artifactBound = implementation.IsClosed
+				&& string.Equals(implementation.TargetKey, targetKey, StringComparison.Ordinal)
+				&& string.Equals(implementation.AbiPlanIdentity, abiPlan, StringComparison.Ordinal);
+			if (!artifactBound)
+				return false;
+		}
+
+		return true;
+	}
+
+	private static bool RootEdgesEqual(ImmutableArray<EffectDependencyEdge> left, ImmutableArray<EffectDependencyEdge> right)
+	{
+		if (left.IsDefault || right.IsDefault || left.Length != right.Length)
+			return false;
+		var orderedLeft = left.OrderBy(edge => edge.ConsumerGuarantee, StringComparer.Ordinal)
+			.ThenBy(edge => edge.DependencySubject, StringComparer.Ordinal)
+			.ThenBy(edge => edge.ExpectedBinding, StringComparer.Ordinal)
+			.ThenBy(edge => edge.RequiredFact, StringComparer.Ordinal);
+		var orderedRight = right.OrderBy(edge => edge.ConsumerGuarantee, StringComparer.Ordinal)
+			.ThenBy(edge => edge.DependencySubject, StringComparer.Ordinal)
+			.ThenBy(edge => edge.ExpectedBinding, StringComparer.Ordinal)
+			.ThenBy(edge => edge.RequiredFact, StringComparer.Ordinal);
+		return orderedLeft.SequenceEqual(orderedRight);
 	}
 
 	private static bool DependenciesEqual(ImmutableList<EffectDependencyRecord> left, ImmutableList<EffectDependencyRecord> right)

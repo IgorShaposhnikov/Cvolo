@@ -17,4 +17,14 @@ public sealed class FreestandingTests : CompilerTestBase
 		Assert.Equal(1, exitCode);
 		Assert.Contains("CVL1097", stderr);
 	}
+
+	[Fact]
+	public void FreestandingCompilationWithoutHooksSucceeds()
+	{
+		const string fixture = "Freestanding/BaseOnlyMain.cvl";
+		var (exitCode, _, stderr) = RunCompilerCheck(fixture, "--freestanding");
+
+		Assert.Equal(0, exitCode);
+		Assert.DoesNotContain("malloc", stderr, StringComparison.OrdinalIgnoreCase);
+	}
 }
