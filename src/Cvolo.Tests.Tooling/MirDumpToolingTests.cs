@@ -24,6 +24,10 @@ public sealed class MirDumpToolingTests
 		{
 			Assert.Contains("MIR body ", entry.Text, StringComparison.Ordinal);
 			Assert.Contains("state=Verified", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("status=verified concrete=true verified=true", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("target=", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("policy-revision=", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("revision=", entry.Text, StringComparison.Ordinal);
 			Assert.Contains("blocks [", entry.Text, StringComparison.Ordinal);
 			Assert.Contains("origin(", entry.Text, StringComparison.Ordinal);
 		});
@@ -41,6 +45,7 @@ public sealed class MirDumpToolingTests
 
 		Assert.Equal("main", entry.DisplayName);
 		Assert.Contains("MIR unavailable kind=UnavailableHir", entry.Text, StringComparison.Ordinal);
+		Assert.Contains("status=recovery concrete=false verified=false", entry.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("MIR body ", entry.Text, StringComparison.Ordinal);
 	}
 

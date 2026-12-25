@@ -94,6 +94,35 @@ public sealed class HirConsumerBoundaryTests
 	}
 
 	[Fact]
+	public void ToolingInspectionServicesUseSharedPublicationFactsOnly()
+	{
+		var root = FindRepositoryRoot();
+		var toolingRoot = Path.Combine(root, "src", "Cvolo.Compiler.Tooling");
+		var hir = File.ReadAllText(Path.Combine(toolingRoot, "Internal", "HirDumpService.cs"));
+		var mir = File.ReadAllText(Path.Combine(toolingRoot, "Internal", "MirDumpService.cs"));
+		var binderAdapter = File.ReadAllText(Path.Combine(toolingRoot, "Internal", "BinderAdapter.cs"));
+		var workspaceInputs = File.ReadAllText(Path.Combine(toolingRoot, "Internal", "WorkspaceSemanticInputs.cs"));
+		Assert.Contains("SemanticSnapshot", hir, StringComparison.Ordinal);
+		Assert.Contains("GetBoundBody", hir, StringComparison.Ordinal);
+		Assert.Contains("SemanticSnapshot", mir, StringComparison.Ordinal);
+		Assert.Contains("GetInspectionMir", mir, StringComparison.Ordinal);
+		Assert.DoesNotContain("BinderContext", hir, StringComparison.Ordinal);
+		Assert.DoesNotContain("BinderContext", mir, StringComparison.Ordinal);
+		Assert.DoesNotContain("MirLowerer", mir, StringComparison.Ordinal);
+		Assert.DoesNotContain("MirCallEffects.Analyze", mir, StringComparison.Ordinal);
+		Assert.DoesNotContain("new Binder(", binderAdapter, StringComparison.Ordinal);
+		Assert.Contains("RegisterWorkspacePackages", binderAdapter, StringComparison.Ordinal);
+		Assert.Contains("CompilationSession.CaptureWorkspaceRevision", workspaceInputs, StringComparison.Ordinal);
+		foreach (var file in Directory.EnumerateFiles(toolingRoot, "*.cs", SearchOption.AllDirectories))
+		{
+			var source = File.ReadAllText(file);
+			Assert.DoesNotContain("new Binder(", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("new Binder (", source, StringComparison.Ordinal);
+			Assert.DoesNotContain("CompilationInputDomain.CreateSnapshot", source, StringComparison.Ordinal);
+		}
+	}
+
+	[Fact]
 	public void ToolingServicesUsePublishedHirSelectionsOnly()
 	{
 		var root = FindRepositoryRoot();

@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Queries;
 using Cvolo.Compiler.Tooling;
 
 namespace Cvolo.Tests.Tooling;
@@ -118,5 +119,29 @@ public sealed class EditorStalenessMatrixTests
 		Assert.DoesNotContain(
 			afterDocument.GetSemanticTokens(),
 			token => afterDocument.Text.GetText(token.Span) == "abs");
+	}
+
+	/// <summary>
+	/// An edit into malformed recovery publishes diagnostics without an
+	/// executable bound body or a stale verified dump from the previous text.
+	/// </summary>
+	[Fact]
+	public void MalformedRecoveryEditInvalidatesExecutablePublication()
+	{
+		const string source = "int main() { return 1; }\n";
+		var (_, snapshot, id) = Open(("Main.cvl", source));
+		var editedSource = "int main() { return MissingRecovery; }\n";
+		var edited = snapshot.WithDocument(id, SourceText.From(editedSource), QueryCacheMode.Warm);
+		var analysis = edited.GetAnalysis();
+		var semantics = analysis.SemanticSnapshot!;
+		var context = analysis.BinderContext!;
+		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+
+		Assert.NotEmpty(edited.GetDocument(id).GetDiagnostics());
+		Assert.Equal(SemanticFactStatus.Recoverable, semantics.GetBoundBody(main).Status);
+		var hir = Assert.Single(edited.GetHirDump(id));
+		Assert.Contains("HIR unavailable kind=Recovery status=recovery", hir.Text, StringComparison.Ordinal);
+		Assert.Contains("MIR unavailable kind=UnavailableHir status=recovery", Assert.Single(edited.GetMirDump(id)).Text, StringComparison.Ordinal);
+		Assert.Contains("HIR body ", Assert.Single(snapshot.GetHirDump(id)).Text, StringComparison.Ordinal);
 	}
 }

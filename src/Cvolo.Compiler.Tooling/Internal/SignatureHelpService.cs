@@ -24,7 +24,7 @@ internal static class SignatureHelpService
 {
 	internal static SignatureHelpInfo? Compute(ProjectSnapshot snapshot, DocumentSnapshot document, int position)
 	{
-		var observer = snapshot.Observer;
+		var observer = snapshot.Observer.Safe();
 		var scope = observer.BeginOperation(new OperationStart
 		{
 			Event = "signature_help.document.started",
@@ -74,23 +74,20 @@ internal static class SignatureHelpService
 
 		var source = document.Text.ToString();
 
-		var recovered = ObservedBinderLock.Run(snapshot.Observer, context.ResolutionGate, "binder_context.lock_wait", () =>
+		var selection = context.GetHirCall(call)?.Selection;
+		if (selection is { IsDelegate: false } && selection.IsValid()
+			&& context.FindSelectedFunction(selection.Signature.Callable) is { } function)
 		{
-			var selection = context.GetHirCall(call)?.Selection;
-			if (selection is { IsDelegate: false } && selection.IsValid()
-				&& context.FindSelectedFunction(selection.Signature.Callable) is { } function)
-			{
-				return Build(function, context, selection, call, source, position);
-			}
+			return Build(function, context, selection, call, source, position);
+		}
 
-			if (selection is { IsDelegate: true } && selection.IsValid()
-				&& context.ResolveTypeIdentity(selection.Signature.Callable) is DelegateTypeSymbol delegateType)
-			{
-				return Build(delegateType, selection, call, source, position);
-			}
+		if (selection is { IsDelegate: true } && selection.IsValid()
+			&& context.ResolveTypeIdentity(selection.Signature.Callable) is DelegateTypeSymbol delegateType)
+		{
+			return Build(delegateType, selection, call, source, position);
+		}
 
-			return RecoverBySyntax(context, unit, call, source, position);
-		});
+		var recovered = RecoverBySyntax(context, unit, call, source, position);
 
 		// A parser-recovered call node can exist without a bound overload.
 		// In that case the targeted syntax probe must still get a chance.

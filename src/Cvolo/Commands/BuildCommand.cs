@@ -22,6 +22,9 @@ internal sealed class BuildCommand : Command
 		var verboseOption = new Option<bool>("--verbose", "-v") { Description = "Show verbose compiler debug and linkage information." };
 		var optOption = new Option<string>("--optimize", "-O", "Os") { Description = "Select optimization level (O0, O1, O2, O3, Os, Oz)" };
 		var emitLoweredOption = new Option<bool>("--emit-lowered", "-l") { Description = "Print lowered Cvolo source code directly to stdout" };
+		var emitHirOption = new Option<bool>("--emit-hir") { Description = "Print deterministic bound HIR operation and origin dumps to stdout without native code generation" };
+		var emitMirOption = new Option<bool>("--emit-mir") { Description = "Print deterministic verified/recovery MIR inspection dumps to stdout without requiring LLVM" };
+		var emitCfgOption = new Option<bool>("--emit-cfg") { Description = "Print deterministic MIR control-flow blocks, labeled edges, effects and cleanup obligations to stdout" };
 		var nowarnOption = new Option<string>("--nowarn") { Description = "Comma-separated diagnostic ids whose warnings are suppressed (e.g. CVL1001)" };
 		var legacyVisibilityOption = new Option<bool>("--legacy-visibility") { Description = "Disable the visibility system and treat all declarations as public (v0.2.0-alpha behavior)" };
 		var strictOption = new Option<bool>("--strict-option") { Description = "Disable the '?' optional type syntax; require explicit Option<T> types" };
@@ -40,6 +43,9 @@ internal sealed class BuildCommand : Command
 		Add(optOption);
 		Add(verboseOption);
 		Add(emitLoweredOption);
+		Add(emitHirOption);
+		Add(emitMirOption);
+		Add(emitCfgOption);
 		Add(nowarnOption);
 		Add(legacyVisibilityOption);
 		Add(strictOption);
@@ -59,6 +65,9 @@ internal sealed class BuildCommand : Command
 			var emitIrVal = parseResult.GetValue(emitIrOption);
 			var optLevel = parseResult.GetValue(optOption) ?? "Os";
 			var emitLoweredVal = parseResult.GetValue(emitLoweredOption);
+			var emitHirVal = parseResult.GetValue(emitHirOption);
+			var emitMirVal = parseResult.GetValue(emitMirOption);
+			var emitCfgVal = parseResult.GetValue(emitCfgOption);
 			var noWarnVal = parseResult.GetValue(nowarnOption);
 			var legacyVisibilityVal = parseResult.GetValue(legacyVisibilityOption);
 			var strictOptionVal = parseResult.GetValue(strictOption);
@@ -84,7 +93,7 @@ internal sealed class BuildCommand : Command
 				PrintRestoreSummary(restore, parseResult.GetValue(verboseOption));
 
 				var incremental = TryPrepareIncrementalBuild(
-					path, isShared, llvmOnly, emitIrVal, emitLoweredVal, optLevel, noWarnVal,
+					path, isShared, llvmOnly, emitIrVal, emitLoweredVal, emitHirVal, emitMirVal, emitCfgVal, optLevel, noWarnVal,
 					legacyVisibilityVal, strictOptionVal, noTbaaVal, freestandingVal, targetOsVal, checkedFfiBoundsVal, configurationVal, debugVal, verifiedVal);
 				var buildPlan = incremental is { } prepared
 					? ProjectBuildPlan.Create(prepared.Graph, prepared.BuildKey, prepared.Configuration)
@@ -112,7 +121,8 @@ internal sealed class BuildCommand : Command
 						Console.WriteLine($"{AnsiConsoleStyle.Header("ProjectReference artifacts:")} {AnsiConsoleStyle.Value(projectReferences.BuiltProjects.ToString())} built, {AnsiConsoleStyle.Value(projectReferences.ReusedProjects.ToString())} reused.\n");
 				}
 
-				if (LibraryBuildPipeline.TryBuild(path, isShared, llvmOnly, emitIrVal, emitLoweredVal, parseResult.GetValue(verboseOption), configurationVal, out var packageResult))
+				var managedInspection = emitHirVal || emitMirVal || emitCfgVal;
+				if (!managedInspection && LibraryBuildPipeline.TryBuild(path, isShared, llvmOnly, emitIrVal, emitLoweredVal, parseResult.GetValue(verboseOption), configurationVal, out var packageResult))
 				{
 					if (incremental is { } libraryBuild)
 					{
@@ -124,7 +134,7 @@ internal sealed class BuildCommand : Command
 					return 0;
 				}
 
-				var exitCode = _compilerDriver.Compile(path, llvmOnly, isShared, emitIrVal, optLevel, emitLowered: emitLoweredVal, noWarn: noWarnVal, verbose: parseResult.GetValue(verboseOption), legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, noTbaa: noTbaaVal, targetOs: targetOsVal, checkedFfiBounds: checkedFfiBoundsVal, configuration: configurationVal, useProjectReferencePackages: useProjectReferenceArtifacts, freestanding: freestandingVal, debug: debugVal, requireVerifiedModule: verifiedVal);
+				var exitCode = _compilerDriver.Compile(path, llvmOnly, isShared, emitIrVal, optLevel, emitLowered: emitLoweredVal, noWarn: noWarnVal, verbose: parseResult.GetValue(verboseOption), legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, noTbaa: noTbaaVal, targetOs: targetOsVal, checkedFfiBounds: checkedFfiBoundsVal, configuration: configurationVal, useProjectReferencePackages: useProjectReferenceArtifacts, freestanding: freestandingVal, debug: debugVal, requireVerifiedModule: verifiedVal, emitHir: emitHirVal, emitMir: emitMirVal, emitCfg: emitCfgVal);
 				if (exitCode == 0 && incremental is { } compiledBuild)
 				{
 					IncrementalBuildState.Record(compiledBuild.Graph, compiledBuild.BuildKey, compiledBuild.OutputPath, compiledBuild.Configuration);
@@ -203,6 +213,9 @@ internal sealed class BuildCommand : Command
 		bool llvmOnly,
 		bool emitIr,
 		bool emitLowered,
+		bool emitHir,
+		bool emitMir,
+		bool emitCfg,
 		string optLevel,
 		string? noWarn,
 		bool legacyVisibility,
@@ -217,7 +230,7 @@ internal sealed class BuildCommand : Command
 	{
 		// Output-only modes intentionally bypass the build cache. They are commonly used
 		// for diagnostics or tooling and have no stable binary artifact to reuse.
-		if (forceShared || llvmOnly || emitIr || emitLowered)
+		if (forceShared || llvmOnly || emitIr || emitLowered || emitHir || emitMir || emitCfg)
 			return null;
 
 		if (!ProjectBuildGraph.TryLoad(path, out var graph) || graph is null)

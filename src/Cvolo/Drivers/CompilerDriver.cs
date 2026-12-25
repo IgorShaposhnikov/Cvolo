@@ -5,8 +5,10 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Cvolo.Analysis;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Link;
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols.Base;
@@ -38,7 +40,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 	/// </summary>
 	internal bool RequireVerifiedModule { get; init; }
 
-	public int Compile(string path, bool llvmOnly, bool isShared, bool emitIr, string optLevel, bool checkOnly = false, bool runAfterCompile = false, bool verbose = false, bool emitLowered = false, string? noWarn = null, bool suppressWarnings = false, bool legacyVisibility = false, bool strictOption = false, bool noTbaa = false, string? targetOs = null, bool checkedFfiBounds = false, string format = "text", string configuration = BuildOutputLayout.DefaultConfiguration, bool useProjectReferencePackages = false, bool freestanding = false, bool debug = false, bool requireVerifiedModule = false)
+	public int Compile(string path, bool llvmOnly, bool isShared, bool emitIr, string optLevel, bool checkOnly = false, bool runAfterCompile = false, bool verbose = false, bool emitLowered = false, string? noWarn = null, bool suppressWarnings = false, bool legacyVisibility = false, bool strictOption = false, bool noTbaa = false, string? targetOs = null, bool checkedFfiBounds = false, string format = "text", string configuration = BuildOutputLayout.DefaultConfiguration, bool useProjectReferencePackages = false, bool freestanding = false, bool debug = false, bool requireVerifiedModule = false, bool emitHir = false, bool emitMir = false, bool emitCfg = false)
 	{
 		using var timings = CompilerPhaseTimings.Start();
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
@@ -279,7 +281,18 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			// Preserve the original behaviour: the whole bag (errors + warnings)
 			// goes through the error channel when there is at least one error.
 			reporter.ReportErrors(binder.Diagnostics.Diagnostics, "Analysis Error");
+			if (emitHir || emitMir || emitCfg)
+				PrintManagedInspection(compilation, asts, emitHir, emitMir, emitCfg);
 			return 1;
+		}
+
+		if (emitHir || emitMir || emitCfg)
+		{
+			// Managed inspection prints only shared publication facts. It
+			// deliberately stops before executable preparation, linking, and
+			// LLVM availability so dumps never require or trigger a backend.
+			PrintManagedInspection(compilation, asts, emitHir, emitMir, emitCfg);
+			return 0;
 		}
 
 		// Check and compile share executable source expansion and the same
@@ -606,6 +619,113 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		}
 
 		return 0;
+	}
+
+	/// <summary>
+	/// Prints deterministic HIR/MIR/CFG inspection dumps from one shared
+	/// managed publication. Only sealed, recovery, or explicit unavailable
+	/// products are serialized; metadata comes from the exact captured
+	/// session target/policy/revision and never from host process state.
+	/// </summary>
+	private static void PrintManagedInspection(CompilationService compilation, IReadOnlyList<CompilationUnitSyntax> asts,
+		bool emitHir, bool emitMir, bool emitCfg)
+	{
+		SemanticSnapshot snapshot;
+		try
+		{
+			snapshot = emitMir || emitCfg ? compilation.PublishInspectionSnapshot() : compilation.PublishSnapshot();
+		}
+		catch (InvalidOperationException ex)
+		{
+			Console.WriteLine($"INSPECTION unavailable status=unavailable concrete=false verified=false reason={JsonSerializer.Serialize(ex.Message)}");
+			return;
+		}
+
+		var identity = InspectionDumpIdentity.From(snapshot);
+		var effects = snapshot.InspectionEffects;
+		var printed = false;
+		foreach (var unit in asts)
+		{
+			var declarations = SourceBodies(unit)
+				.Select(declaration => (Declaration: declaration, Span: declaration.Span.Start))
+				.OrderBy(item => item.Span)
+				.ThenBy(item => item.Declaration.Kind)
+				.ThenBy(item => DescribeDeclaration(item.Declaration), StringComparer.Ordinal)
+				.ToArray();
+			foreach (var (declaration, _) in declarations)
+			{
+				printed = true;
+				if (emitHir)
+					Console.Write(HirDump.Write(snapshot.GetBoundBody(declaration).Value?.Result, identity));
+				if (emitMir || emitCfg)
+				{
+					var lowered = snapshot.GetInspectionMir(declaration);
+					if (emitMir)
+					{
+						var render = lowered ?? new MirUnavailableBody(MirUnavailableKind.UnavailableHir, default!, "Missing HIR publication.");
+						Console.Write(MirDump.Write(render, unit.Context.Origin, unit.Context.FilePath, declaration.Span, effects, identity));
+					}
+
+					if (emitCfg)
+						Console.Write(MirControlFlowDump.Write(lowered, unit.Context.Origin, unit.Context.FilePath, declaration.Span, effects, identity));
+				}
+			}
+		}
+
+		if (printed)
+			return;
+
+		if (emitHir)
+			Console.Write(HirDump.Write(null, identity));
+		if (emitMir)
+		{
+			var missing = new MirUnavailableBody(MirUnavailableKind.UnavailableHir, default!, "Missing HIR publication.");
+			Console.Write(MirDump.Write(missing, effects: effects, identity: identity));
+		}
+
+		if (emitCfg)
+			Console.Write(MirControlFlowDump.Write((MirLoweringResult?)null, effects: effects, identity: identity));
+	}
+
+	private static IEnumerable<SyntaxNode> SourceBodies(CompilationUnitSyntax unit)
+	{
+		foreach (var member in unit.NamespaceDeclaration?.Members ?? unit.Members)
+		{
+			switch (member)
+			{
+				case FunctionDeclarationSyntax { HasBody: true, IsBuiltin: false } function:
+					yield return function;
+					break;
+				case ExposeExternBlockSyntax exports:
+					foreach (var exported in exports.Functions.Where(function => function.HasBody && !function.IsBuiltin))
+						yield return exported;
+					break;
+				case ExtensionDeclarationSyntax extension:
+					foreach (var method in extension.Methods.Where(function => function.HasBody && !function.IsBuiltin))
+						yield return method;
+					foreach (var op in extension.Operators.Where(declaration => declaration.HasBody))
+						yield return op;
+					foreach (var constructor in extension.Constructors.Where(declaration => !declaration.IsDeclarationOnly && !declaration.IsBuiltin))
+						yield return constructor;
+					foreach (var destructor in extension.Destructors.Where(declaration => !declaration.IsDeclarationOnly && !declaration.IsBuiltin))
+						yield return destructor;
+					break;
+			}
+		}
+	}
+
+	private static string DescribeDeclaration(SyntaxNode declaration)
+	{
+		var name = declaration switch
+		{
+			FunctionDeclarationSyntax function => function.Name,
+			OperatorDeclarationSyntax op => op.DisplayName,
+			ConstructorDeclarationSyntax constructor => constructor.StructName,
+			DestructorDeclarationSyntax destructor => $"~{destructor.StructName}",
+			_ => declaration.Kind.ToString()
+		};
+		var span = declaration.Span;
+		return $"{declaration.Kind} {name} @{span.Start}+{span.Length - span.Start}";
 	}
 
 	/// <summary>

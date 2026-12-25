@@ -1,5 +1,4 @@
 using Cvolo.Compiler.Tooling.Internal;
-using Cvolo.Packaging;
 
 namespace Cvolo.Compiler.Tooling;
 
@@ -13,7 +12,7 @@ public sealed class CvoloProject : IDisposable
 {
 	private readonly CvoloWorkspace _workspace;
 	private readonly IReadOnlyList<string> _libraryPaths;
-	private readonly PackageCache? _packageCache;
+	private readonly object? _packageCache;
 	private readonly IReadOnlyDictionary<string, DocumentId> _documentIds;
 
 	/// <summary>
@@ -35,7 +34,7 @@ public sealed class CvoloProject : IDisposable
 		string projectPath,
 		ProjectSnapshot initialSnapshot,
 		IReadOnlyList<string>? libraryPaths = null,
-		PackageCache? packageCache = null,
+		object? packageCache = null,
 		IReadOnlyDictionary<string, DocumentId>? documentIds = null)
 	{
 		_workspace = workspace;

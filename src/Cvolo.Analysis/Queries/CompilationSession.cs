@@ -41,7 +41,7 @@ public sealed record CompilationTargetInput(string Triple, int PointerBytes, str
 /// Every captured value is an explicit input entry; the session never manufactures an empty
 /// input map and never derives semantic inputs from host state after creation.
 /// </summary>
-public sealed class CompilationSession : IDisposable
+public sealed partial class CompilationSession : IDisposable
 {
 	internal static readonly QueryInput<CompilationTargetInput> TargetKey = new("compilation.target.session");
 	internal static readonly QueryInput<CompilationModuleClosure> ModuleClosureKey = new("compilation.module-closure.session");

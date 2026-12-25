@@ -18,6 +18,9 @@ internal sealed class RunCommand : Command
 		var pathArg = new Argument<string>("path") { Description = "The path to the Cvolo source file, directory, or .cvlproj file." };
 		var optOption = new Option<string>("--optimize", "Os", "-O") { Description = "Select optimization level (O0, O1, O2, O3, Os, Oz)" };
 		var emitLoweredOption = new Option<bool>("--emit-lowered", "-l") { Description = "Print lowered Cvolo source code directly to stdout" };
+		var emitHirOption = new Option<bool>("--emit-hir") { Description = "Print deterministic bound HIR operation and origin dumps to stdout without native code generation" };
+		var emitMirOption = new Option<bool>("--emit-mir") { Description = "Print deterministic verified/recovery MIR inspection dumps to stdout without requiring LLVM" };
+		var emitCfgOption = new Option<bool>("--emit-cfg") { Description = "Print deterministic MIR control-flow blocks, labeled edges, effects and cleanup obligations to stdout" };
 		var nowarnOption = new Option<string>("--nowarn") { Description = "Comma-separated diagnostic ids whose warnings are suppressed (e.g. CVL1003)" };
 		var warnOption = new Option<bool>("--warn") { Description = "Show warnings during compilation (hidden by default in run)" };
 		var verboseOption = new Option<bool>("--verbose", "-v") { Description = "Show verbose compiler debug information (implies --warn)" };
@@ -34,6 +37,9 @@ internal sealed class RunCommand : Command
 		Add(pathArg);
 		Add(optOption);
 		Add(emitLoweredOption);
+		Add(emitHirOption);
+		Add(emitMirOption);
+		Add(emitCfgOption);
 		Add(nowarnOption);
 		Add(warnOption);
 		Add(verboseOption);
@@ -52,6 +58,9 @@ internal sealed class RunCommand : Command
 			var path = parseResult.GetValue(pathArg)!;
 			var optLevel = parseResult.GetValue(optOption) ?? "Os";
 			var emitLoweredVal = parseResult.GetValue(emitLoweredOption);
+			var emitHirVal = parseResult.GetValue(emitHirOption);
+			var emitMirVal = parseResult.GetValue(emitMirOption);
+			var emitCfgVal = parseResult.GetValue(emitCfgOption);
 			var noWarnVal = parseResult.GetValue(nowarnOption);
 			var warnVal = parseResult.GetValue(warnOption);
 			var verboseVal = parseResult.GetValue(verboseOption);
@@ -87,7 +96,8 @@ internal sealed class RunCommand : Command
 				ProjectBuildGraph? projectGraph = null;
 				string? projectBuildKey = null;
 				var useProjectReferenceArtifacts = false;
-				if (!emitLoweredVal && ProjectBuildGraph.TryLoad(path, out projectGraph) && projectGraph is not null)
+				var managedInspection = emitHirVal || emitMirVal || emitCfgVal;
+				if (!emitLoweredVal && !managedInspection && ProjectBuildGraph.TryLoad(path, out projectGraph) && projectGraph is not null)
 				{
 					projectBuildKey = string.Join("|",
 						"build-v2",
@@ -107,7 +117,7 @@ internal sealed class RunCommand : Command
 					useProjectReferenceArtifacts = projectReferences.UseArtifacts;
 				}
 
-				var exitCode = _compilerDriver.Compile(path, llvmOnly: false, isShared: false, emitIr: false, optLevel, checkOnly: false, runAfterCompile: true, verbose: verboseVal, emitLowered: emitLoweredVal, noWarn: noWarnVal, suppressWarnings: !warnVal, legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, noTbaa: noTbaaVal, targetOs: targetOsVal, checkedFfiBounds: checkedFfiBoundsVal, configuration: configurationVal, useProjectReferencePackages: useProjectReferenceArtifacts, freestanding: freestandingVal, debug: debugVal, requireVerifiedModule: verifiedVal);
+				var exitCode = _compilerDriver.Compile(path, llvmOnly: false, isShared: false, emitIr: false, optLevel, checkOnly: false, runAfterCompile: true, verbose: verboseVal, emitLowered: emitLoweredVal, noWarn: noWarnVal, suppressWarnings: !warnVal, legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, noTbaa: noTbaaVal, targetOs: targetOsVal, checkedFfiBounds: checkedFfiBoundsVal, configuration: configurationVal, useProjectReferencePackages: useProjectReferenceArtifacts, freestanding: freestandingVal, debug: debugVal, requireVerifiedModule: verifiedVal, emitHir: emitHirVal, emitMir: emitMirVal, emitCfg: emitCfgVal);
 				if (exitCode == 0 && projectGraph is not null && projectBuildKey is not null)
 					ProjectBuildPlan.RecordSuccessful(projectGraph, projectBuildKey, configurationVal);
 				return exitCode;

@@ -50,6 +50,7 @@ internal static class ParserAdapter
 
 	private static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) Parse(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer, QueryInputs? inputs = null)
 	{
+		observer = observer.Safe();
 		var units = new List<CompilationUnitSyntax>();
 		var unitsByDocument = new Dictionary<DocumentId, CompilationUnitSyntax?>();
 		var allDiagnostics = new List<Diagnostic>();

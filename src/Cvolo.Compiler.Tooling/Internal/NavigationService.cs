@@ -27,7 +27,7 @@ internal static class NavigationService
 
 	internal static IReadOnlyList<SymbolDefinition> GetDefinitions(ProjectSnapshot snapshot, SymbolId symbol)
 	{
-		var observer = snapshot.Observer;
+		var observer = snapshot.Observer.Safe();
 		var scope = observer.BeginOperation(new OperationStart
 		{
 			Event = "navigation.definition.started",
@@ -54,7 +54,7 @@ internal static class NavigationService
 	internal static IReadOnlyList<PackageSourceDefinition> GetPackageSourceDefinitions(ProjectSnapshot snapshot, SymbolId symbol)
 	{
 		var definitions = snapshot.GetNavigationIndex().PackageSourceDefinitions(symbol);
-		var observer = snapshot.Observer;
+		var observer = snapshot.Observer.Safe();
 		if (observer.IsEnabled(CompilerEventKind.Decision, DiagnosticDetail.L1))
 		{
 			observer.Emit(new CompilerEvent
@@ -73,7 +73,7 @@ internal static class NavigationService
 
 	internal static IReadOnlyList<DocumentSymbolInfo> GetDocumentSymbols(ProjectSnapshot snapshot, DocumentId document)
 	{
-		var observer = snapshot.Observer;
+		var observer = snapshot.Observer.Safe();
 		var scope = observer.BeginOperation(new OperationStart
 		{
 			Event = "document_symbols.started",
@@ -121,7 +121,7 @@ internal sealed class NavigationIndex
 	private NavigationIndex(ProjectSnapshot snapshot)
 	{
 		_snapshot = snapshot;
-		var observer = snapshot.Observer;
+		var observer = snapshot.Observer.Safe();
 		var indexScope = observer.BeginOperation(new OperationStart
 		{
 			Event = "declaration_index.started",
@@ -151,7 +151,7 @@ internal sealed class NavigationIndex
 		if (!_snapshot.TryGetDocument(document, out _))
 			throw new KeyNotFoundException($"Document {document} not found in this snapshot.");
 
-		var observer = _snapshot.Observer;
+		var observer = _snapshot.Observer.Safe();
 		var scope = observer.BeginOperation(new OperationStart
 		{
 			Event = "symbols.resolve.started",
@@ -234,11 +234,7 @@ internal sealed class NavigationIndex
 		}
 
 		var binderContext = _binderContext;
-		var resolved = ObservedBinderLock.Run(
-			observer,
-			binderContext.ResolutionGate,
-			"binder_context.lock_wait",
-			() => CompletionQuery.ResolveSymbol(binderContext, unit, position));
+		var resolved = CompletionQuery.ResolveSymbol(binderContext, unit, position);
 
 		if (resolved is null)
 		{
@@ -288,10 +284,7 @@ internal sealed class NavigationIndex
 		if (_binderContext is null || !_analysis.UnitsByDocument.TryGetValue(document, out var unit) || unit is null)
 			return null;
 
-		lock (_binderContext.ResolutionGate)
-		{
-			resolved = CompletionQuery.ResolveSymbol(_binderContext, unit, position, includeDocumentationAndType: false);
-		}
+		resolved = CompletionQuery.ResolveSymbol(_binderContext, unit, position, includeDocumentationAndType: false);
 
 		if (resolved is null || !_byDeclaration.TryGetValue(resolved.Declaration, out var entry))
 			return null;
@@ -320,10 +313,7 @@ internal sealed class NavigationIndex
 		if (_binderContext is null || !_analysis.UnitsByDocument.TryGetValue(document, out var unit) || unit is null)
 			return null;
 
-		lock (_binderContext.ResolutionGate)
-		{
-			return CompletionQuery.ResolveSymbol(_binderContext, unit, position)?.ResolvedType;
-		}
+		return CompletionQuery.ResolveSymbol(_binderContext, unit, position)?.ResolvedType;
 	}
 
 	private SymbolLookupResult? LookupBuiltinOperator(SyntaxNode unit, int position)
@@ -393,7 +383,7 @@ internal sealed class NavigationIndex
 	/// </summary>
 	private void EmitMappingRejected(string reason)
 	{
-		var observer = _snapshot.Observer;
+		var observer = _snapshot.Observer.Safe();
 		if (!observer.IsEnabled(CompilerEventKind.Decision, DiagnosticDetail.L1))
 			return;
 
@@ -753,14 +743,11 @@ internal sealed class NavigationIndex
 	private InterfaceDeclarationSyntax? ResolveInterfaceDeclaration(CompilationUnitSyntax unit, string conformsTo)
 	{
 		var context = _binderContext!;
-		lock (context.ResolutionGate)
-		{
-			using var resolution = context.EnterResolutionEnvironment(unit);
-			if (context.ResolveType(context.NormalizeGenericName(conformsTo)) is not InterfaceTypeSymbol interfaceSymbol)
-				return null;
+		using var resolution = context.EnterResolutionEnvironment(unit);
+		if (context.ResolveType(context.NormalizeGenericName(conformsTo)) is not InterfaceTypeSymbol interfaceSymbol)
+			return null;
 
-			return context.InterfaceTemplates.TryGetValue(interfaceSymbol.Name, out var declaration) ? declaration : null;
-		}
+		return context.InterfaceTemplates.TryGetValue(interfaceSymbol.Name, out var declaration) ? declaration : null;
 	}
 
 	private static bool Implements(FunctionDeclarationSyntax method, InterfaceMethodDeclarationSyntax member)

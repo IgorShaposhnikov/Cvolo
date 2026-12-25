@@ -24,6 +24,10 @@ public sealed class HirDumpToolingTests
 			Assert.Contains("HIR body ", entry.Text, StringComparison.Ordinal);
 			Assert.Contains("operations [", entry.Text, StringComparison.Ordinal);
 			Assert.Contains("origin(", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("status=concrete concrete=true", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("target=", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("policy-revision=", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("revision=", entry.Text, StringComparison.Ordinal);
 		});
 		Assert.Equal(first.Select(entry => entry.Text), second.Select(entry => entry.Text));
 	}
@@ -39,6 +43,7 @@ public sealed class HirDumpToolingTests
 
 		Assert.Equal("main", entry.DisplayName);
 		Assert.Contains("HIR unavailable kind=Recovery", entry.Text, StringComparison.Ordinal);
+		Assert.Contains("status=recovery concrete=false verified=false", entry.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("HIR body ", entry.Text, StringComparison.Ordinal);
 	}
 

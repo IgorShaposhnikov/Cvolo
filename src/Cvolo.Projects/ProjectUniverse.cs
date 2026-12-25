@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
@@ -68,7 +69,58 @@ public sealed record ExternalSemanticUnit(
 
 		return this with { Unit = unit };
 	}
+
+	/// <summary>
+	/// Projects imported defaultability certificates into the Analysis-owned
+	/// neutral record so managed tooling never references packaging assemblies.
+	/// </summary>
+	public IReadOnlyDictionary<string, ImportedDefaultCertificate>? GetImportedDefaultabilityCertificates()
+	{
+		if (DefaultabilityCertificates is not { Count: > 0 } certificates)
+			return null;
+
+		return certificates.ToDictionary(
+			pair => pair.Key,
+			pair => new ImportedDefaultCertificate(pair.Value.State, pair.Value.Reason, pair.Value.Fingerprint),
+			StringComparer.Ordinal);
+	}
+
+	/// <summary>
+	/// Creates a package external unit from neutral tooling/Analysis contracts
+	/// while keeping the Packaging-only certificate type behind the project boundary.
+	/// </summary>
+	public static ExternalSemanticUnit CreateNeutral(
+		CompilationUnitSyntax unit,
+		ExternalSemanticUnitKind kind,
+		string? packageId,
+		string? packageVersion,
+		IReadOnlyDictionary<string, ImportedDefaultCertificate>? defaultabilityCertificates = null,
+		IReadOnlyDictionary<string, StructLayoutPlan>? structLayouts = null,
+		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = null,
+		IReadOnlyDictionary<string, string>? specializationEvidenceKeys = null,
+		int specializationEvidenceSchemaVersion = 1)
+	{
+		var certificates = defaultabilityCertificates is { Count: > 0 }
+			? defaultabilityCertificates.ToDictionary(
+				pair => pair.Key,
+				pair => new PackageApiDefaultability
+				{
+					State = pair.Value.State,
+					Reason = pair.Value.Reason,
+					Fingerprint = pair.Value.Fingerprint,
+				},
+				StringComparer.Ordinal)
+			: null;
+		return new ExternalSemanticUnit(unit, kind, packageId, packageVersion, certificates, structLayouts,
+			callableDefaults, SpecializationEvidenceKeys: specializationEvidenceKeys,
+			SpecializationEvidenceSchemaVersion: specializationEvidenceSchemaVersion);
+	}
 }
+
+/// <summary>
+/// Packaging-neutral projection of one package source file for tooling snapshots.
+/// </summary>
+public sealed record ProjectPackageSource(string PackageId, string Version, string RelativePath, string FilePath, string Source);
 
 /// <summary>
 /// Inputs for building a project's semantic universe.
@@ -105,6 +157,9 @@ public sealed class ProjectUniverse
 	/// <summary>Resolved package/artifact inputs (compiler-side detail; unused by read-only consumers).</summary>
 	public IReadOnlyList<ResolvedPackageArtifacts> PackageArtifacts { get; }
 
+	/// <summary>Packaging-neutral package source projection consumed by managed tooling.</summary>
+	public IReadOnlyList<ProjectPackageSource> PackageSources { get; }
+
 	public IReadOnlyList<ExternalSemanticUnit> ExternalUnits { get; }
 
 	internal ProjectUniverse(
@@ -114,6 +169,10 @@ public sealed class ProjectUniverse
 	{
 		Project = project;
 		PackageArtifacts = packageArtifacts;
+		PackageSources = packageArtifacts
+			.SelectMany(artifact => artifact.SourceFiles ?? [])
+			.Select(source => new ProjectPackageSource(source.PackageId, source.Version, source.RelativePath, source.FilePath, source.Source))
+			.ToArray();
 		ExternalUnits = externalUnits;
 	}
 }
@@ -124,6 +183,34 @@ public sealed class ProjectUniverse
 /// </summary>
 public static class ProjectUniverseLoader
 {
+	/// <summary>
+	/// Packaging-neutral entry for tooling callers. The optional cache instance
+	/// is validated and forwarded inside the Projects assembly so tooling does
+	/// not acquire a compile-time reference to the Packaging assembly.
+	/// </summary>
+	public static ProjectUniverse LoadWorkspace(
+		string inputPath,
+		string? compilerBaseDir = null,
+		bool loadPackages = true,
+		object? packageCache = null,
+		IReadOnlyList<string>? libraryPaths = null,
+		bool restorePackages = false,
+		bool ignoreAncestorProject = false,
+		IReadOnlyDictionary<string, string>? sourceOverrides = null)
+	{
+		if (packageCache is not null and not PackageCache)
+			throw new ArgumentException("Package cache must be a compiler package cache instance.", nameof(packageCache));
+		return Load(new ProjectUniverseRequest(
+			inputPath,
+			CompilerBaseDir: compilerBaseDir,
+			LoadPackages: loadPackages,
+			PackageCache: packageCache as PackageCache,
+			LibraryPaths: libraryPaths,
+			RestorePackages: restorePackages,
+			IgnoreAncestorProject: ignoreAncestorProject,
+			SourceOverrides: sourceOverrides));
+	}
+
 	public static ProjectUniverse Load(ProjectUniverseRequest request)
 	{
 		ArgumentNullException.ThrowIfNull(request);

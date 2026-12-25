@@ -21,7 +21,7 @@ internal static class SemanticTokenService
 {
 	internal static IReadOnlyList<SemanticTokenInfo> Compute(ProjectSnapshot snapshot, DocumentSnapshot document)
 	{
-		var observer = snapshot.Observer;
+		var observer = snapshot.Observer.Safe();
 		var scope = observer.BeginOperation(new OperationStart
 		{
 			Event = "classification.document.started",
@@ -48,62 +48,58 @@ internal static class SemanticTokenService
 		var firstUnresolvedPosition = -1;
 		var binderContext = analysis.BinderContext;
 
-		ObservedBinderLock.Run(observer, binderContext.ResolutionGate, "binder_context.lock_wait", () =>
+		foreach (var node in Descendants(unit))
 		{
-			foreach (var node in Descendants(unit))
-			{
-				if (node is NamespaceDeclarationSyntax declaration)
-					AddNamespaceHeaderTokens(node, declaration.Name, source, tokens, seen);
-				else if (node is UsingDirectiveSyntax import &&
-					NamespaceExists(binderContext, import.NamespaceName))
-					AddNamespaceHeaderTokens(node, import.NamespaceName, source, tokens, seen);
+			if (node is NamespaceDeclarationSyntax declaration)
+				AddNamespaceHeaderTokens(node, declaration.Name, source, tokens, seen);
+			else if (node is UsingDirectiveSyntax import &&
+				NamespaceExists(binderContext, import.NamespaceName))
+				AddNamespaceHeaderTokens(node, import.NamespaceName, source, tokens, seen);
 
-				if (TryAddDirectToken(node, source, tokens, seen))
+			if (TryAddDirectToken(node, source, tokens, seen))
+				continue;
+
+			// A non-dotted call name is not resolved by the symbol resolver (a call has
+			// no callee child node), so a name that denotes a type would otherwise fall
+			// back to the lexical function colour. Resolve it as a type here.
+			if (node is CallExpressionSyntax calleeTypeCall)
+				TryAddCalleeTypeToken(binderContext, unit, calleeTypeCall, source, tokens, seen);
+
+			// A namespace or namespace-alias receiver in a qualified reference resolves to no
+			// value/type symbol, so it would otherwise lose its scope colour. Classify the
+			// receiver name directly when it names a declared namespace or alias.
+			if (node is MemberAccessExpressionSyntax memberAccess)
+				TryAddNamespaceReceiverToken(binderContext, unit, memberAccess.Expression, source, tokens, seen);
+			else if (node is CallExpressionSyntax receiverCall)
+				TryAddNamespaceReceiverToken(binderContext, unit, receiverCall, source, tokens, seen);
+
+			foreach (var position in CandidatePositions(node, source))
+			{
+				if (position < 0)
 					continue;
 
-				// A non-dotted call name is not resolved by the symbol resolver (a call has
-				// no callee child node), so a name that denotes a type would otherwise fall
-				// back to the lexical function colour. Resolve it as a type here.
-				if (node is CallExpressionSyntax calleeTypeCall)
-					TryAddCalleeTypeToken(binderContext, unit, calleeTypeCall, source, tokens, seen);
-
-				// A namespace or namespace-alias receiver in a qualified reference resolves to no
-				// value/type symbol, so it would otherwise lose its scope colour. Classify the
-				// receiver name directly when it names a declared namespace or alias.
-				if (node is MemberAccessExpressionSyntax memberAccess)
-					TryAddNamespaceReceiverToken(binderContext, unit, memberAccess.Expression, source, tokens, seen);
-				else if (node is CallExpressionSyntax receiverCall)
-					TryAddNamespaceReceiverToken(binderContext, unit, receiverCall, source, tokens, seen);
-
-				foreach (var position in CandidatePositions(node, source))
+				candidateCount++;
+				var resolved = CompletionQuery.ResolveSymbol(binderContext, unit, position, includeDocumentationAndType: false);
+				if (resolved is null)
 				{
-					if (position < 0)
-						continue;
-
-					candidateCount++;
-					var resolved = CompletionQuery.ResolveSymbol(binderContext, unit, position, includeDocumentationAndType: false);
-					if (resolved is null)
-					{
-						unresolvedCount++;
-						if (firstUnresolvedPosition < 0)
-							firstUnresolvedPosition = position;
-						continue;
-					}
-
-					var span = new TextSpan(resolved.SubjectSpan.Start, resolved.SubjectSpan.Length);
-					if (span.Length <= 0 || !seen.Add((span.Start, span.Length)))
-						continue;
-
-					tokens.Add(new SemanticTokenInfo(span, NavigationIndex.MapKind(resolved.Kind), ModifiersFor(node, source, span, resolved)));
+					unresolvedCount++;
+					if (firstUnresolvedPosition < 0)
+						firstUnresolvedPosition = position;
+					continue;
 				}
-			}
 
-			// Recovery masks incomplete declarations from the syntax tree, but the
-			// original source still contains their type heads. Restore semantic
-			// colours only when those names resolve to real compiler types.
-			AddRecoveredTypeHeads(binderContext, unit, source, tokens, seen);
-			return true;
-		});
+				var span = new TextSpan(resolved.SubjectSpan.Start, resolved.SubjectSpan.Length);
+				if (span.Length <= 0 || !seen.Add((span.Start, span.Length)))
+					continue;
+
+				tokens.Add(new SemanticTokenInfo(span, NavigationIndex.MapKind(resolved.Kind), ModifiersFor(node, source, span, resolved)));
+			}
+		}
+
+		// Recovery masks incomplete declarations from the syntax tree, but the
+		// original source still contains their type heads. Restore semantic
+		// colours only when those names resolve to real compiler types.
+		AddRecoveredTypeHeads(binderContext, unit, source, tokens, seen);
 
 		var ordered = tokens
 			.OrderBy(token => token.Span.Start)

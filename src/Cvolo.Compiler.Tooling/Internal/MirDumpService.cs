@@ -1,5 +1,6 @@
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 
@@ -16,7 +17,7 @@ internal static class MirDumpService
 	{
 		var analysis = snapshot.GetAnalysis();
 		if (!analysis.UnitsByDocument.TryGetValue(document, out var unit) || unit is null
-			|| analysis.BinderContext is not { } context)
+			|| analysis.SemanticSnapshot is not { } semantics)
 			return [];
 
 		var declarations = SourceBodies(unit)
@@ -27,17 +28,14 @@ internal static class MirDumpService
 			.ToArray();
 
 		var result = new List<ToolingMirDump>(declarations.Length);
-		var effects = MirCallEffects.Analyze(context);
+		var effects = semantics.InspectionEffects;
+		var identity = InspectionDumpIdentity.From(semantics);
 		foreach (var (declaration, _) in declarations)
 		{
 			var name = Describe(declaration);
-			var input = context.GetHirBodyResult(declaration);
-			var lowered = input is HirConcreteBody concrete
-				? MirLowerer.Lower(concrete)
-				: input is HirUnavailableBody unavailable
-					? new MirUnavailableBody(MirUnavailableKind.UnavailableHir, unavailable.Origin, unavailable.Kind.ToString(), unavailable)
-					: new MirUnavailableBody(MirUnavailableKind.UnavailableHir, default!, "Missing HIR publication.");
-			var dump = MirDump.Write(lowered, unit.Context.Origin, unit.Context.FilePath, declaration.Span, effects);
+			var lowered = semantics.GetInspectionMir(declaration)
+				?? new MirUnavailableBody(MirUnavailableKind.UnavailableHir, default!, "Missing HIR publication.");
+			var dump = MirDump.Write(lowered, unit.Context.Origin, unit.Context.FilePath, declaration.Span, effects, identity);
 			result.Add(new ToolingMirDump(name, declaration is FunctionDeclarationSyntax function ? function.Name : name, dump));
 		}
 

@@ -63,49 +63,46 @@ internal static class ImplementationNavigation
 		var results = new List<ToolingImplementation>();
 		var seen = new HashSet<(DocumentId, int)>();
 
-		lock (context.ResolutionGate)
+		if (ResolveInterface(context, analysis, interfaceName) is not { } interfaceSymbol)
 		{
-			if (ResolveInterface(context, analysis, interfaceName) is not { } interfaceSymbol)
+			return [];
+		}
+
+		foreach (var (documentId, unit) in analysis.UnitsByDocument)
+		{
+			if (unit is null)
 			{
-				return [];
+				continue;
 			}
 
-			foreach (var (documentId, unit) in analysis.UnitsByDocument)
+			UnderUnit(context, unit, () =>
 			{
-				if (unit is null)
+				foreach (var extension in Descendants(unit).OfType<ExtensionDeclarationSyntax>())
 				{
-					continue;
-				}
-
-				UnderUnit(context, unit, () =>
-				{
-					foreach (var extension in Descendants(unit).OfType<ExtensionDeclarationSyntax>())
+					if (string.IsNullOrEmpty(extension.ConformsTo))
 					{
-						if (string.IsNullOrEmpty(extension.ConformsTo))
-						{
-							continue;
-						}
-
-						var concrete = context.ResolveType(context.NormalizeGenericName(extension.ExtendedTypeName));
-						if (concrete is null
-							|| !context.HasInterfaceConformance(concrete, interfaceSymbol))
-						{
-							continue;
-						}
-
-						if (seen.Add((documentId, extension.NameSpan.Start)))
-						{
-							results.Add(new ToolingImplementation(
-								ToolingImplementationKind.Implements,
-								new SymbolDefinition(
-									documentId,
-									new TextSpan(extension.Span.Start, extension.Span.Length),
-									new TextSpan(extension.NameSpan.Start, extension.NameSpan.Length)),
-								extension.ExtendedTypeName));
-						}
+						continue;
 					}
-				});
-			}
+
+					var concrete = context.ResolveType(context.NormalizeGenericName(extension.ExtendedTypeName));
+					if (concrete is null
+						|| !context.HasInterfaceConformance(concrete, interfaceSymbol))
+					{
+						continue;
+					}
+
+					if (seen.Add((documentId, extension.NameSpan.Start)))
+					{
+						results.Add(new ToolingImplementation(
+							ToolingImplementationKind.Implements,
+							new SymbolDefinition(
+								documentId,
+								new TextSpan(extension.Span.Start, extension.Span.Length),
+								new TextSpan(extension.NameSpan.Start, extension.NameSpan.Length)),
+							extension.ExtendedTypeName));
+					}
+				}
+			});
 		}
 
 		return results;
@@ -126,32 +123,29 @@ internal static class ImplementationNavigation
 		var results = new List<ToolingImplementation>();
 		var seen = new HashSet<(DocumentId, int)>();
 
-		lock (context.ResolutionGate)
+		if (ResolveInterface(context, analysis, iface.Name) is not { } interfaceSymbol)
 		{
-			if (ResolveInterface(context, analysis, iface.Name) is not { } interfaceSymbol)
-			{
-				return [];
-			}
+			return [];
+		}
 
-			foreach (var extension in ConformingExtensions(context, analysis, interfaceSymbol))
+		foreach (var extension in ConformingExtensions(context, analysis, interfaceSymbol))
+		{
+			foreach (var method in extension.Extension.Methods)
 			{
-				foreach (var method in extension.Extension.Methods)
+				if (!Implements(method, member))
 				{
-					if (!Implements(method, member))
-					{
-						continue;
-					}
+					continue;
+				}
 
-					if (seen.Add((extension.DocumentId, method.NameSpan.Start)))
-					{
-						results.Add(new ToolingImplementation(
-							ToolingImplementationKind.Implements,
-							new SymbolDefinition(
-								extension.DocumentId,
-								new TextSpan(method.Span.Start, method.Span.Length),
-								new TextSpan(method.NameSpan.Start, method.NameSpan.Length)),
-							$"{extension.Extension.ExtendedTypeName}.{method.Name}"));
-					}
+				if (seen.Add((extension.DocumentId, method.NameSpan.Start)))
+				{
+					results.Add(new ToolingImplementation(
+						ToolingImplementationKind.Implements,
+						new SymbolDefinition(
+							extension.DocumentId,
+							new TextSpan(method.Span.Start, method.Span.Length),
+							new TextSpan(method.NameSpan.Start, method.NameSpan.Length)),
+						$"{extension.Extension.ExtendedTypeName}.{method.Name}"));
 				}
 			}
 		}
@@ -170,28 +164,25 @@ internal static class ImplementationNavigation
 		var results = new List<ToolingImplementation>();
 		var seen = new HashSet<(DocumentId, int)>();
 
-		lock (context.ResolutionGate)
+		if (ResolveProtocol(context, analysis, protocolName) is not { } protocolSymbol)
 		{
-			if (ResolveProtocol(context, analysis, protocolName) is not { } protocolSymbol)
+			return [];
+		}
+
+		foreach (var type in ConcreteTypes(context))
+		{
+			if (!ConformsAnywhere(context, analysis, contracts, type, protocolSymbol))
 			{
-				return [];
+				continue;
 			}
 
-			foreach (var type in ConcreteTypes(context))
+			if (DeclarationOf(navigation, type) is { } definition
+				&& seen.Add((definition.DocumentId, definition.SelectionSpan.Start)))
 			{
-				if (!ConformsAnywhere(context, analysis, contracts, type, protocolSymbol))
-				{
-					continue;
-				}
-
-				if (DeclarationOf(navigation, type) is { } definition
-					&& seen.Add((definition.DocumentId, definition.SelectionSpan.Start)))
-				{
-					results.Add(new ToolingImplementation(
-						ToolingImplementationKind.ConformsTo,
-						definition,
-						TypeLayoutView.LeafType(type.Name)));
-				}
+				results.Add(new ToolingImplementation(
+					ToolingImplementationKind.ConformsTo,
+					definition,
+					TypeLayoutView.LeafType(type.Name)));
 			}
 		}
 
@@ -214,42 +205,39 @@ internal static class ImplementationNavigation
 		var results = new List<ToolingImplementation>();
 		var seen = new HashSet<(DocumentId, int)>();
 
-		lock (context.ResolutionGate)
+		if (ResolveProtocol(context, analysis, protocol.Name) is not { } protocolSymbol)
 		{
-			if (ResolveProtocol(context, analysis, protocol.Name) is not { } protocolSymbol)
+			return [];
+		}
+
+		foreach (var type in ConcreteTypes(context))
+		{
+			if (!ConformsAnywhere(context, analysis, contracts, type, protocolSymbol))
 			{
-				return [];
+				continue;
 			}
 
-			foreach (var type in ConcreteTypes(context))
+			var leaf = TypeLayoutView.LeafType(type.Name);
+			var ambiguous = contracts.TryFindAmbiguousProtocolMember(type, protocolSymbol, out _);
+			foreach (var extension in ExtensionsOf(context, analysis, leaf))
 			{
-				if (!ConformsAnywhere(context, analysis, contracts, type, protocolSymbol))
+				foreach (var method in extension.Extension.Methods)
 				{
-					continue;
-				}
-
-				var leaf = TypeLayoutView.LeafType(type.Name);
-				var ambiguous = contracts.TryFindAmbiguousProtocolMember(type, protocolSymbol, out _);
-				foreach (var extension in ExtensionsOf(context, analysis, leaf))
-				{
-					foreach (var method in extension.Extension.Methods)
+					if (!MemberMatches(method, member))
 					{
-						if (!MemberMatches(method, member))
-						{
-							continue;
-						}
+						continue;
+					}
 
-						if (seen.Add((extension.DocumentId, method.NameSpan.Start)))
-						{
-							results.Add(new ToolingImplementation(
-								ToolingImplementationKind.ConformsTo,
-								new SymbolDefinition(
-									extension.DocumentId,
-									new TextSpan(method.Span.Start, method.Span.Length),
-									new TextSpan(method.NameSpan.Start, method.NameSpan.Length)),
-								$"{extension.Extension.ExtendedTypeName}.{method.Name}",
-								ambiguous));
-						}
+					if (seen.Add((extension.DocumentId, method.NameSpan.Start)))
+					{
+						results.Add(new ToolingImplementation(
+							ToolingImplementationKind.ConformsTo,
+							new SymbolDefinition(
+								extension.DocumentId,
+								new TextSpan(method.Span.Start, method.Span.Length),
+								new TextSpan(method.NameSpan.Start, method.NameSpan.Length)),
+							$"{extension.Extension.ExtendedTypeName}.{method.Name}",
+							ambiguous));
 					}
 				}
 			}

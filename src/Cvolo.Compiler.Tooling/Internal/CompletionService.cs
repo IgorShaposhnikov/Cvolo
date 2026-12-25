@@ -48,7 +48,7 @@ internal static class CompletionService
 	/// </summary>
 	public static CompletionResult Compute(ProjectSnapshot project, DocumentSnapshot doc, int position)
 	{
-		var observer = project.Observer;
+		var observer = project.Observer.Safe();
 		var scope = observer.BeginOperation(new OperationStart
 		{
 			Event = "completion.document.started",
@@ -418,8 +418,7 @@ internal static class CompletionService
 					continue;
 
 				var expanded = analyzedForCandidates?.BinderContext is { } expansionContext
-					? ObservedBinderLock.Run(project.Observer, expansionContext.ResolutionGate, "binder_context.lock_wait",
-						() => ExpandOverloads(expansionContext, candidate.CallableGroupKey, candidate.Label, kind, doc.Text, span))
+					? ExpandOverloads(expansionContext, candidate.CallableGroupKey, candidate.Label, kind, doc.Text, span)
 					: null;
 				if (expanded is not null)
 				{
@@ -554,19 +553,12 @@ internal static class CompletionService
 		if (!BinderTokenTable.TryGetValue(context, out var token) || token.Value != itemId.SnapshotToken)
 			return null;
 
-		// Detail and documentation still resolve declaration parameter types
-		// against the binding universe. Serialize them with completion queries,
-		// which temporarily install a resolution environment and generic scopes
-		// on the per-context resolution gate.
-		return ObservedBinderLock.Run<CompletionResolvedInfo?>(snapshot.Observer, context.ResolutionGate, "binder_context.lock_wait", () =>
-		{
-			var all = EnumerateAll(context);
-			if ((uint)itemId.Value >= (uint)all.Count)
-				return null;
+		var all = EnumerateAll(context);
+		if ((uint)itemId.Value >= (uint)all.Count)
+			return null;
 
-			var function = all[itemId.Value];
-			return new CompletionResolvedInfo(DetailOf(context, function), DocumentationOf(context, function));
-		});
+		var function = all[itemId.Value];
+		return new CompletionResolvedInfo(DetailOf(context, function), DocumentationOf(context, function));
 	}
 
 	/// <summary>
@@ -957,15 +949,10 @@ internal static class CompletionService
 	private static (AnalysisContext Context, IReadOnlyList<Analysis.Completion.CompletionCandidate> Candidates) RunQuery(
 		ICompilerObserver observer, BindingContext binderContext, CompilationUnitSyntax unit, int position, bool inAggregateInitializerValue = false)
 	{
-		// CompletionQuery installs a per-request resolution environment and pushes generic
-		// parameter scopes on the binding universe; the per-context gate keeps that mutable
-		// lookup state serialized across concurrent completion requests. The observed wrapper
-		// records lock wait/hold without changing lock ordering.
-		return ObservedBinderLock.Run(observer, binderContext.ResolutionGate, "binder_context.lock_wait", () =>
-		{
-			var result = CompletionQuery.Compute(binderContext, unit, position, inAggregateInitializerValue);
-			return (result.Context, result.Candidates);
-		});
+		// Completion queries derive their request-local resolution data from the immutable
+		// snapshot publication; no process-wide or per-context monitor serializes them.
+		var result = CompletionQuery.Compute(binderContext, unit, position, inAggregateInitializerValue);
+		return (result.Context, result.Candidates);
 	}
 
 	private static (AnalyzedProject Project, AnalysisContext Context, IReadOnlyList<Analysis.Completion.CompletionCandidate> Candidates)? TryRecoverMemberQuery(

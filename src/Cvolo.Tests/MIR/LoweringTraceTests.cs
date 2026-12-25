@@ -255,6 +255,14 @@ public sealed class LoweringTraceTests : CompilerTestBase
 		var secondDump = MirDump.Write(second);
 		Assert.Equal(firstDump, secondDump);
 		Assert.Contains("state=Verified", firstDump, StringComparison.Ordinal);
+		Assert.Contains("status=verified concrete=true verified=true", firstDump, StringComparison.Ordinal);
+		var firstCfg = MirControlFlowDump.Write(first);
+		var secondCfg = MirControlFlowDump.Write(second);
+		Assert.Equal(firstCfg, secondCfg);
+		Assert.Contains("CFG body ", firstCfg, StringComparison.Ordinal);
+		Assert.Contains("blocks [", firstCfg, StringComparison.Ordinal);
+		Assert.Contains("edge \"valid\" target=B", firstCfg, StringComparison.Ordinal);
+		Assert.DoesNotContain("System.Object", firstCfg, StringComparison.Ordinal);
 		AssertRuntime(file, "-O0", "index\ndelta");
 		AssertRuntime(file, "-O3", "index\ndelta");
 	}

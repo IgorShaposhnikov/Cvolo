@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
 
@@ -20,19 +21,65 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal static class MirDump
 {
+	/// <summary>
+	/// Retained immutable evidence for one exact verified MIR graph. Graph,
+	/// cleanup, ownership and effect revisions are derived only from this
+	/// graph's semantic content so equivalent rebuilds print identically.
+	/// </summary>
+	internal sealed record MirDumpEvidence(MirBodyInstanceId Instance, MirEnvironmentId Environment, string GraphRevision,
+		string CleanupRevision, string OwnershipRevision, string EffectRevision, string BodyContent, string CleanupContent,
+		string OwnershipPolicy, string[] Outcomes);
+
 	internal static string Write(MirLoweringResult result, SourceOrigin? sourceOrigin = null, string? filePath = null, TextSpan? declarationSpan = null,
-		MirCallEffects? effects = null)
+		MirCallEffects? effects = null, InspectionDumpIdentity? identity = null)
 	{
 		return result switch
 		{
-			MirLoweredBody lowered => Write(lowered.Body, sourceOrigin, filePath, declarationSpan, effects),
-			MirUnavailableBody unavailable => WriteUnavailable(unavailable, sourceOrigin, filePath, declarationSpan),
-			_ => "MIR unavailable kind=Unknown origin=\"Unrecognized lowering result.\"" + Environment.NewLine
+			MirLoweredBody lowered => Write(lowered.Body, sourceOrigin, filePath, declarationSpan, effects, identity),
+			MirUnavailableBody unavailable => WriteUnavailable(unavailable, sourceOrigin, filePath, declarationSpan, identity),
+			_ => "MIR unavailable kind=Unknown status=unavailable concrete=false verified=false origin=\"Unrecognized lowering result.\"" + Environment.NewLine
 		};
 	}
 
 	internal static string Write(MirBody body, SourceOrigin? sourceOrigin = null, string? filePath = null, TextSpan? declarationSpan = null,
-		MirCallEffects? effects = null)
+		MirCallEffects? effects = null, InspectionDumpIdentity? identity = null)
+	{
+		if (TryCaptureEvidence(body, effects) is not { } evidence)
+		{
+			return "MIR unavailable kind=InvalidGraph status=unavailable concrete=false verified=false reason=\"Graph has no sealed verified ownership and effect facts.\"" + Environment.NewLine;
+		}
+
+		var builder = new StringBuilder();
+		builder.Append("MIR body ").Append(JsonSerializer.Serialize(body.Signature.DisplayName))
+			.Append(" callable=").Append(body.Signature.Callable.ToDebugString())
+			.Append(" status=verified concrete=true verified=true").AppendLine();
+		builder.Append("  state=").Append(body.GraphState)
+			.Append(" body-instance=body#").Append(evidence.Instance.Source.Ordinal)
+			.Append(" environment=environment(").Append(evidence.Environment.Source.ResolutionKey).Append('|')
+			.Append(evidence.Environment.Source.SubstitutionKey).Append(')')
+			.Append(" graph-revision=").Append(evidence.GraphRevision).AppendLine();
+		identity?.Write(builder);
+		WriteSourceOrigin(builder, sourceOrigin, filePath, declarationSpan);
+		builder.Append("  entry=B").Append(body.Entry.Ordinal).Append(" root=").Append(body.RootScope.Ordinal)
+			.Append(" revision=").Append(evidence.GraphRevision).AppendLine();
+		builder.Append("  ownership-policy=").Append(evidence.OwnershipPolicy)
+			.Append(" ownership-revision=").Append(evidence.OwnershipRevision)
+			.Append(" cleanup-revision=").Append(evidence.CleanupRevision).AppendLine();
+		builder.Append("  effect-schema=").Append(EffectTrustEvidence.CurrentSchemaRevision.ToString(CultureInfo.InvariantCulture))
+			.Append(" final-policy=").Append(MirFinalFactProducer.FinalPolicyRevision)
+			.Append(" effect-revision=").Append(evidence.EffectRevision).AppendLine();
+		builder.Append(evidence.BodyContent);
+		builder.Append(evidence.CleanupContent);
+		builder.Append("  outcomes [").Append(evidence.Outcomes.Length).AppendLine("]");
+		foreach (var outcome in evidence.Outcomes)
+		{
+			builder.Append("    ").Append(outcome).AppendLine();
+		}
+
+		return builder.ToString();
+	}
+
+	internal static MirDumpEvidence? TryCaptureEvidence(MirBody body, MirCallEffects? effects)
 	{
 		if (body.BodyInstanceId is not { } instance || instance.Revision != body.Revision
 			|| body.EnvironmentId is not { } environment || body.GraphState != MirGraphState.Verified
@@ -43,7 +90,7 @@ internal static class MirDump
 			|| MirOwnershipFlowFacts.Capture(body, effects) is not { } flow
 			|| !flow.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision))
 		{
-			return "MIR unavailable kind=InvalidGraph reason=\"Graph has no sealed verified ownership and effect facts.\"" + Environment.NewLine;
+			return null;
 		}
 
 		var bodyText = new StringBuilder();
@@ -55,37 +102,15 @@ internal static class MirDump
 		var ownershipRevision = VerifiedPublicationBoundary.Hash(
 			MirOwnershipFlowFacts.SemanticPolicyRevision + "|" + graphRevision + "|" + cleanupRevision + "|"
 			+ string.Join(",", flow.DependencyVersions.Keys.OrderBy(key => key, StringComparer.Ordinal)));
-		var outcomes = MirFinalFactProducer.FeasibleOutcomes(body);
+		var outcomes = MirFinalFactProducer.FeasibleOutcomes(body)
+			.OrderBy(outcome => outcome, StringComparer.Ordinal)
+			.ToArray();
 		var effectRevision = VerifiedPublicationBoundary.Hash(
 			cleanupRevision + "|" + MirFinalFactProducer.FinalPolicyRevision + "|"
 			+ EffectTrustEvidence.CurrentSchemaRevision.ToString(CultureInfo.InvariantCulture) + "|"
 			+ string.Join(",", outcomes));
-		var builder = new StringBuilder();
-		builder.Append("MIR body ").Append(JsonSerializer.Serialize(body.Signature.DisplayName))
-			.Append(" callable=").Append(body.Signature.Callable.ToDebugString()).AppendLine();
-		builder.Append("  state=").Append(body.GraphState)
-			.Append(" body-instance=body#").Append(instance.Source.Ordinal)
-			.Append(" environment=environment(").Append(environment.Source.ResolutionKey).Append('|')
-			.Append(environment.Source.SubstitutionKey).Append(')')
-			.Append(" graph-revision=").Append(graphRevision).AppendLine();
-		WriteSourceOrigin(builder, sourceOrigin, filePath, declarationSpan);
-		builder.Append("  entry=B").Append(body.Entry.Ordinal).Append(" root=").Append(body.RootScope.Ordinal)
-			.Append(" revision=").Append(graphRevision).AppendLine();
-		builder.Append("  ownership-policy=").Append(flow.PolicyRevision)
-			.Append(" ownership-revision=").Append(ownershipRevision)
-			.Append(" cleanup-revision=").Append(cleanupRevision).AppendLine();
-		builder.Append("  effect-schema=").Append(EffectTrustEvidence.CurrentSchemaRevision.ToString(CultureInfo.InvariantCulture))
-			.Append(" final-policy=").Append(MirFinalFactProducer.FinalPolicyRevision)
-			.Append(" effect-revision=").Append(effectRevision).AppendLine();
-		builder.Append(bodyText);
-		builder.Append(cleanupText);
-		builder.Append("  outcomes [").Append(outcomes.Length).AppendLine("]");
-		foreach (var outcome in outcomes.OrderBy(outcome => outcome, StringComparer.Ordinal))
-		{
-			builder.Append("    ").Append(outcome).AppendLine();
-		}
-
-		return builder.ToString();
+		return new MirDumpEvidence(instance, environment, graphRevision, cleanupRevision, ownershipRevision,
+			effectRevision, bodyText.ToString(), cleanupText.ToString(), flow.PolicyRevision, outcomes);
 	}
 
 	/// <summary>
@@ -227,7 +252,7 @@ internal static class MirDump
 	/// Records the exact source provenance supplied by the tooling snapshot
 	/// when that caller has it; direct analysis dumps remain unchanged.
 	/// </summary>
-	private static void WriteSourceOrigin(StringBuilder builder, SourceOrigin? sourceOrigin, string? filePath, TextSpan? declarationSpan)
+	internal static void WriteSourceOrigin(StringBuilder builder, SourceOrigin? sourceOrigin, string? filePath, TextSpan? declarationSpan)
 	{
 		if (sourceOrigin is null)
 		{
@@ -248,13 +273,30 @@ internal static class MirDump
 		builder.AppendLine();
 	}
 
-	private static string WriteUnavailable(MirUnavailableBody unavailable, SourceOrigin? sourceOrigin, string? filePath, TextSpan? declarationSpan)
+	private static string WriteUnavailable(MirUnavailableBody unavailable, SourceOrigin? sourceOrigin, string? filePath, TextSpan? declarationSpan,
+		InspectionDumpIdentity? identity)
 	{
+		var recovery = unavailable.Kind is MirUnavailableKind.UnavailableHir or MirUnavailableKind.InvalidHir;
+		var status = recovery ? "recovery" : "unavailable";
 		var builder = new StringBuilder();
 		builder.Append("MIR unavailable kind=").Append(unavailable.Kind)
-			.Append(" origin=").Append(FormatOrigin(unavailable.Origin))
+			.Append(" status=").Append(status)
+			.Append(" concrete=false verified=false")
+			.Append(" origin=").Append(RenderValue(unavailable.Origin))
 			.Append(" reason=").Append(JsonSerializer.Serialize(unavailable.Reason)).AppendLine();
+		identity?.Write(builder);
 		WriteSourceOrigin(builder, sourceOrigin, filePath, declarationSpan);
+		return builder.ToString();
+	}
+
+	/// <summary>
+	/// Renders one retained semantic value using the same deterministic
+	/// ordering and symbolic identity rules as the MIR dump.
+	/// </summary>
+	internal static string RenderValue(object? value)
+	{
+		var builder = new StringBuilder();
+		WriteValue(builder, value, []);
 		return builder.ToString();
 	}
 

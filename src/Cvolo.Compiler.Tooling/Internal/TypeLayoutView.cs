@@ -115,10 +115,13 @@ internal static class TypeLayoutView
 
 		TypeSymbol? type;
 		if (anchor is not null)
+		{
 			type = UnderUnit(context, anchor, () => context.ResolveType(typeName));
+		}
 		else
-			lock (context.ResolutionGate)
-				type = context.ResolveType(typeName);
+		{
+			type = context.ResolveType(typeName);
+		}
 
 		if (type is null || !TryInspect(type, context, out var inspection))
 			return null;
@@ -158,11 +161,14 @@ internal static class TypeLayoutView
 		// first; whether that open template has a layout is then the layout service's decision.
 		TypeSymbol? type;
 		if (FindUnit(snapshot.GetAnalysis(), declaration) is { } unit)
+		{
 			type = UnderUnit(context, unit, () => context.ResolveType(context.GetMangledName(name, unit.NamespaceDeclaration?.Name))
 				?? context.ResolveType(name));
+		}
 		else
-			lock (context.ResolutionGate)
-				type = context.ResolveType(name);
+		{
+			type = context.ResolveType(name);
+		}
 
 		if (type is null)
 			return false;
@@ -190,17 +196,14 @@ internal static class TypeLayoutView
 		// Open field projections and layout capture may consult the mutable
 		// current type universe before the immutable layout query is demanded.
 		// Protect that whole operation, not just the preceding name lookup.
-		lock (context.ResolutionGate)
-		{
-			if (DependsOnOpenTypeParameter(type, []))
-				return false;
+		if (DependsOnOpenTypeParameter(type, []))
+			return false;
 
-			if (!context.LayoutService.TryInspect(type, out var layout))
-				return false;
+		if (!context.LayoutService.TryInspect(type, out var layout))
+			return false;
 
-			inspection = TypeLayoutAdapter.ToTooling(layout);
-			return true;
-		}
+		inspection = TypeLayoutAdapter.ToTooling(layout);
+		return true;
 	}
 
 	/// <summary>
@@ -466,11 +469,8 @@ internal static class TypeLayoutView
 		}
 		else
 		{
-			lock (context.ResolutionGate)
-			{
-				var resolved = context.ResolveType(type.Name);
-				available = resolved is not null && context.LayoutService.TryGetLayout(resolved, out _);
-			}
+			var resolved = context.ResolveType(type.Name);
+			available = resolved is not null && context.LayoutService.TryGetLayout(resolved, out _);
 		}
 
 		if (!available)
@@ -602,10 +602,7 @@ internal static class TypeLayoutView
 	/// </summary>
 	private static T UnderUnit<T>(BindingContext context, CompilationUnitSyntax unit, Func<T> action)
 	{
-		lock (context.ResolutionGate)
-		{
-			using var resolution = context.EnterResolutionEnvironment(unit);
-			return action();
-		}
+		using var resolution = context.EnterResolutionEnvironment(unit);
+		return action();
 	}
 }

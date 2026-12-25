@@ -36,7 +36,7 @@ internal sealed class ObservedLazy<T>
 	{
 		ArgumentNullException.ThrowIfNull(factory);
 		_inner = new Lazy<T>(factory, LazyThreadSafetyMode.ExecutionAndPublication);
-		_observer = observer;
+		_observer = observer.Safe();
 		_kind = kind;
 		_snapshotId = snapshotId;
 		_owningSnapshot = owningSnapshot;

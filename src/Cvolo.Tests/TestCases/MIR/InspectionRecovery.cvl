@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: Recovery inspection dumps remain explicitly non-verified and
+/// never fabricate executable HIR, MIR or CFG bodies.
+/// </summary>
+/// <remarks>
+/// Compiler Target: managed tooling and check pipeline without LLVM.
+/// Invalid names leave only explicit recovery diagnostics.
+/// </remarks>
+int Broken()
+{
+    return MissingRecoveryValue;
+}
+
+int main()
+{
+    return MissingMainValue;
+}

@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using Cvolo.Analysis.Queries;
 using Cvolo.Compiler.Tooling;
 using Cvolo.Compiler.Tooling.Internal;
+using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -186,11 +188,11 @@ public sealed class ConcurrencyTests
 	}
 
 	/// <summary>
-	/// Distinct snapshots own distinct resolution gates, so retaining or acquiring one
-	/// context's gate never blocks semantic work on an independent snapshot.
+	/// Independent snapshots own independent immutable semantic publications and are never
+	/// serialized through a process-wide lock while answering semantic queries.
 	/// </summary>
 	[Fact]
-	public void IndependentSnapshotsUseDistinctResolutionGates()
+	public void IndependentSessionsDoNotSerializeOnGlobalLock()
 	{
 		Timed.Out(() =>
 		{
@@ -204,32 +206,21 @@ public sealed class ConcurrencyTests
 			var documentId = project.GetDocumentId("Main.cvl");
 			var edited = original.WithDocument(documentId, SourceText.From(editedSource.Remove(editedPosition, 1)));
 
-			var originalContext = original.GetAnalysis().BinderContext!;
-			var editedContext = edited.GetAnalysis().BinderContext!;
-			Assert.NotSame(originalContext.ResolutionGate, editedContext.ResolutionGate);
+			var originalAnalysis = original.GetAnalysis();
+			var editedAnalysis = edited.GetAnalysis();
+			Assert.NotSame(originalAnalysis.BinderContext, editedAnalysis.BinderContext);
+			Assert.NotSame(originalAnalysis.SemanticSnapshot, editedAnalysis.SemanticSnapshot);
+			Assert.NotEqual(originalAnalysis.SemanticSnapshot!.Revision, editedAnalysis.SemanticSnapshot!.Revision);
 
-			using var held = new ManualResetEventSlim();
-			using var release = new ManualResetEventSlim();
-			var holder = Task.Run(() =>
+			Parallel.For(0, 64, index =>
 			{
-				lock (originalContext.ResolutionGate)
-				{
-					held.Set();
-					release.Wait();
-				}
+				var useOriginal = (index & 1) == 0;
+				var snapshot = useOriginal ? original : edited;
+				var position = useOriginal ? basePosition : editedPosition;
+				var completions = snapshot.GetDocument(documentId).GetCompletions(position);
+				Assert.Contains(completions.Candidates, candidate => candidate.Label == (useOriginal ? "Alpha" : "Beta"));
+				Assert.DoesNotContain(completions.Candidates, candidate => candidate.Label == (useOriginal ? "Beta" : "Alpha"));
 			});
-			Assert.True(held.Wait(TimeSpan.FromSeconds(10)));
-			try
-			{
-				var completions = edited.GetDocument(documentId).GetCompletions(editedPosition);
-				Assert.Contains(completions.Candidates, candidate => candidate.Label == "Beta");
-				Assert.DoesNotContain(completions.Candidates, candidate => candidate.Label == "Alpha");
-			}
-			finally
-			{
-				release.Set();
-				Assert.True(holder.Wait(TimeSpan.FromSeconds(10)));
-			}
 
 			GC.KeepAlive(original);
 			GC.KeepAlive(edited);
@@ -340,4 +331,209 @@ public sealed class ConcurrencyTests
 		});
 	}
 
+	/// <summary>
+	/// Recovery discards provisional store state only for the recovering snapshot;
+	/// concurrent completion and diagnostics on recovered/old revisions stay isolated.
+	/// </summary>
+	[Fact]
+	public void ConcurrentRecoveryAndCompletionStayIsolated()
+	{
+		Timed.Out(() =>
+		{
+			const string valid = "int Alpha() { return 1; }\nint main() { return Al|; }\n";
+			const string malformed = "int Alpha() { return 1; }\nint main() { return Al| }\n";
+			var validPos = valid.IndexOf('|');
+			var malformedPos = malformed.IndexOf('|');
+			using var fixture = TempProject.Create(("Main.cvl", valid.Remove(validPos, 1)));
+			var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+			var original = project.InitialSnapshot;
+			var documentId = project.GetDocumentId("Main.cvl");
+			var expected = original.GetDocument(documentId).GetCompletions(validPos);
+			original.RestartSemanticQueriesForRecovery();
+			var edited = original.WithDocument(documentId, SourceText.From(malformed.Remove(malformedPos, 1)));
+			Assert.Contains(expected.Candidates, candidate => candidate.Label == "Alpha");
+
+			Parallel.For(0, 48, index =>
+			{
+				if ((index & 1) == 0)
+				{
+					var completions = original.GetDocument(documentId).GetCompletions(validPos);
+					Assert.True(expected.Candidates.SequenceEqual(completions.Candidates));
+					Assert.DoesNotContain(completions.Candidates, candidate => candidate.Label == "Beta");
+				}
+				else
+				{
+					var diagnostics = edited.GetDocument(documentId).GetDiagnostics();
+					Assert.NotEmpty(diagnostics);
+					Assert.Equal(valid.Remove(validPos, 1), original.GetDocument(documentId).Text.ToString());
+				}
+			});
+		});
+	}
+
+	/// <summary>
+	/// A cancelled or faulted query never publishes a partial result and the snapshot
+	/// remains clean for subsequent tooling demands.
+	/// </summary>
+	[Fact]
+	public void CancelledQueryDoesNotPoisonSnapshot()
+	{
+		var input = new QueryInput<int>("cancel.value");
+		using var cancellation = new CancellationTokenSource();
+		var attempts = 0;
+		var query = new QueryDefinition<int, int>("cancel.query", (context, _) =>
+		{
+			attempts++;
+			if (attempts == 1)
+				cancellation.Cancel();
+			return context.Read(input) + 1;
+		}, revisionIndependent: true);
+		using var snapshot = new QuerySnapshot(new QueryInputs().With(input, 41));
+		Assert.Throws<OperationCanceledException>(() => snapshot.Get(query, 0, cancellation.Token));
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		Assert.Equal(42, snapshot.Get(query, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(42, snapshot.Get(query, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(2, attempts);
+	}
+
+	/// <summary>
+	/// Independent target sessions answer layout and completion queries without
+	/// serializing or leaking lexical/target state across snapshots.
+	/// </summary>
+	[Fact]
+	public void IndependentTargetsQueriesRemainIsolated()
+	{
+		Timed.Out(() =>
+		{
+			const string source = "namespace TargetScope;\npublic struct TargetValue { public nint Size; }\npublic int TargetFn() { return 1; }\nint main() { TargetF|; return 0; }\n";
+			var position = source.IndexOf('|');
+			using var fixture = TempProject.Create(("Main.cvl", source.Remove(position, 1)));
+			var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+			var original = project.InitialSnapshot;
+			var documentId = project.GetDocumentId("Main.cvl");
+			var document = original.GetDocument(documentId);
+			var wide = ProjectSnapshot.CreateOwned(original.ProjectId,
+				new Dictionary<DocumentId, DocumentSnapshot>
+				{
+					[document.Id] = new DocumentSnapshot(document.Id, document.FilePath, document.Text, null),
+				},
+				target: new WorkspaceSemanticInputs.TargetInput("x86_64-pc-linux-gnu", 8));
+			var narrow = ProjectSnapshot.CreateOwned(original.ProjectId,
+				new Dictionary<DocumentId, DocumentSnapshot>
+				{
+					[document.Id] = new DocumentSnapshot(document.Id, document.FilePath, document.Text, null),
+				},
+				previous: wide,
+				target: new WorkspaceSemanticInputs.TargetInput("i686-pc-linux-gnu", 4));
+			var layoutPosition = source.IndexOf("TargetValue", StringComparison.Ordinal);
+			var expectedWide = wide.GetDocument(documentId).GetCompletions(position);
+			var expectedNarrow = narrow.GetDocument(documentId).GetCompletions(position);
+			Assert.Equal(expectedWide.Candidates.Select(candidate => candidate.Label),
+				expectedNarrow.Candidates.Select(candidate => candidate.Label));
+			Assert.Contains(expectedWide.Candidates, candidate => candidate.Label == "TargetFn");
+
+			Parallel.For(0, 48, index =>
+			{
+				var useWide = (index & 1) == 0;
+				var snapshot = useWide ? wide : narrow;
+				var expected = useWide ? 8L : 4L;
+				Assert.Equal(expected, snapshot.GetTypeLayoutAtPosition(documentId, layoutPosition)!.Size);
+				var completions = snapshot.GetDocument(documentId).GetCompletions(position);
+				Assert.Contains(completions.Candidates, candidate => candidate.Label == "TargetFn");
+				Assert.True(expectedWide.Candidates.Select(candidate => candidate.Label)
+					.SequenceEqual(completions.Candidates.Select(candidate => candidate.Label)));
+			});
+
+			Assert.Null(wide.GetAnalysis().BinderContext!.CurrentUnit);
+			Assert.Null(narrow.GetAnalysis().BinderContext!.CurrentUnit);
+		});
+	}
+
+	/// <summary>
+	/// Observer exceptions are contained at the observability boundary and never
+	/// change semantic query results or published inspection text.
+	/// </summary>
+	[Fact]
+	public void ObserverFailureDoesNotChangeSemanticResults()
+	{
+		const string source = "int Alpha(int value) { return value + 1; }\nint main() { return Al|; }\n";
+		var position = source.IndexOf('|');
+		using var fixture = TempProject.Create(("Main.cvl", source.Remove(position, 1)));
+		var baselineProject = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var faultyProject = CvoloWorkspace.Create(new ThrowingObserver()).OpenProject(fixture.ProjectFilePath);
+		var baseline = baselineProject.InitialSnapshot;
+		var faulty = faultyProject.InitialSnapshot;
+		var baselineId = baselineProject.GetDocumentId("Main.cvl");
+		var faultyId = faultyProject.GetDocumentId("Main.cvl");
+		var expectedCompletions = baseline.GetDocument(baselineId).GetCompletions(position);
+		var actualCompletions = faulty.GetDocument(faultyId).GetCompletions(position);
+		Assert.True(expectedCompletions.Candidates.Select(candidate => candidate.Label)
+			.SequenceEqual(actualCompletions.Candidates.Select(candidate => candidate.Label)));
+		static string NormalizeDump(IEnumerable<string> texts)
+		{
+			return string.Join("\n\n", texts.Select(text => string.Join('\n', text.Split('\n')
+				.Where(line => !line.StartsWith("  target=", StringComparison.Ordinal)
+					&& !line.StartsWith("  policy-revision=", StringComparison.Ordinal)
+					&& !line.StartsWith("  revision=", StringComparison.Ordinal)
+					&& !line.StartsWith("  body-instance", StringComparison.Ordinal)))));
+		}
+
+		Assert.Equal(NormalizeDump(baseline.GetHirDump(baselineId).Select(entry => entry.Text)),
+			NormalizeDump(faulty.GetHirDump(faultyId).Select(entry => entry.Text)));
+		Assert.Equal(NormalizeDump(baseline.GetMirDump(baselineId).Select(entry => entry.Text)),
+			NormalizeDump(faulty.GetMirDump(faultyId).Select(entry => entry.Text)));
+		Parallel.For(0, 24, _ =>
+		{
+			var completions = faulty.GetDocument(faultyId).GetCompletions(position);
+			Assert.True(expectedCompletions.Candidates.Select(candidate => candidate.Label)
+				.SequenceEqual(completions.Candidates.Select(candidate => candidate.Label)));
+		});
+	}
+
+	/// <summary>
+	/// A pinned historical owner keeps its immutable revision and published queries
+	/// coherent across recovery-store replacement and owner disposal.
+	/// </summary>
+	[Fact]
+	public void OldPinnedSnapshotSurvivesRecoveryAndDisposal()
+	{
+		const string source = "int Alpha() { return 1; }\nint main() { return Al|; }\n";
+		var position = source.IndexOf('|');
+		using var fixture = TempProject.Create(("Main.cvl", source.Remove(position, 1)));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		using var pin = original.Pin();
+		var expectedCompletions = original.GetDocument(documentId).GetCompletions(position);
+		var expectedHir = original.GetHirDump(documentId);
+		var expectedMir = original.GetMirDump(documentId);
+		original.RestartSemanticQueriesForRecovery();
+		original.Dispose();
+		Assert.True(original.IsDisposed);
+		Assert.Equal(expectedHir, original.GetHirDump(documentId));
+		Assert.Equal(expectedMir, original.GetMirDump(documentId));
+		Assert.True(expectedCompletions.Candidates.SequenceEqual(
+			original.GetDocument(documentId).GetCompletions(position).Candidates));
+		Assert.Contains("Alpha", original.GetDocument(documentId).Text.ToString());
+	}
+
+	private sealed class ThrowingObserver : ICompilerObserver
+	{
+		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail) => true;
+
+		public IOperationScope BeginOperation(in OperationStart start)
+		{
+			throw new InvalidOperationException("observer.begin failed");
+		}
+
+		public void Emit(in CompilerEvent value)
+		{
+			throw new InvalidOperationException("observer.emit failed");
+		}
+
+		public void EmitLifecycle(in CompilerEvent value)
+		{
+			throw new InvalidOperationException("observer.lifecycle failed");
+		}
+	}
 }

@@ -167,8 +167,9 @@ public sealed partial class BindingContext
 			throw new InvalidOperationException("The target is already fixed for this binding snapshot.");
 
 		_target = target;
-		if (_resolutionEnvironment is not null)
-			_resolutionEnvironment = _resolutionEnvironment with { Target = target };
+		var environment = _resolutionEnvironment.Value;
+		if (environment is not null)
+			_resolutionEnvironment.Value = environment with { Target = target };
 	}
 
 	private void RequireUnsealedTarget()
@@ -925,7 +926,9 @@ public sealed partial class BindingContext
 	/// delegate). Use <see cref="PushGenericScope"/> / <see cref="PopGenericScope"/> rather than
 	/// pushing directly so the owner identity stays available to editor services.
 	/// </summary>
-	public Stack<HashSet<string>> ActiveGenericParametersStack { get; } = [];
+	public Stack<HashSet<string>> ActiveGenericParametersStack => _activeGenericParametersStack.Value ??= [];
+
+	private readonly AsyncLocal<Stack<HashSet<string>>?> _activeGenericParametersStack = new();
 
 	/// <summary>
 	/// One owner of generic parameter names, i.e. one declaration whose body is being bound while
@@ -957,7 +960,9 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>Owner scopes, innermost last.</summary>
-	public Stack<GenericParameterScope> GenericParameterScopes { get; } = [];
+	public Stack<GenericParameterScope> GenericParameterScopes => _genericParameterScopes.Value ??= [];
+
+	private readonly AsyncLocal<Stack<GenericParameterScope>?> _genericParameterScopes = new();
 
 	/// <summary>
 	/// Makes <paramref name="parameterNames"/> resolve as type parameters for the duration of the
@@ -1031,42 +1036,34 @@ public sealed partial class BindingContext
 	/// <summary>True when <paramref name="name"/> is a generic type parameter in an active scope.</summary>
 	public bool IsActiveGenericParameter(string name) => FindGenericParameterScope(name) is not null;
 
-	private ResolutionEnvironment? _resolutionEnvironment;
-
-	/// <summary>
-	/// Per-context synchronization gate for mutable resolution state. Tooling and other
-	/// callers acquire this dedicated object instead of using the binding context instance
-	/// itself as a monitor; independent contexts never share a gate. The gate remains
-	/// necessary until the ambient resolution environment, generic parameter stacks, type
-	/// cache and lookup registries are frozen into explicit per-request state.
-	/// </summary>
-	internal object ResolutionGate { get; } = new();
+	private readonly AsyncLocal<ResolutionEnvironment?> _resolutionEnvironment = new();
 
 	private DeclarationIndex? _declarationIndex;
 
 	/// <summary>
-	/// Returns the per-context declaration-name index, building it under the resolution
-	/// gate on first use. The index is local memoization keyed to this binding universe;
-	/// it does not own or replace semantic facts.
+	/// Returns the per-context declaration-name index, building a local immutable
+	/// index on first use. Concurrent readers may build the same value and one
+	/// candidate is published atomically; no process-wide or context lock makes
+	/// semantic isolation correct.
 	/// </summary>
 	internal DeclarationIndex GetDeclarationIndex()
 	{
-		if (_declarationIndex is not null)
+		var current = Volatile.Read(ref _declarationIndex);
+		if (current is not null)
 		{
-			return _declarationIndex;
+			return current;
 		}
 
-		lock (ResolutionGate)
-		{
-			return _declarationIndex ??= DeclarationIndex.Build(this);
-		}
+		var built = DeclarationIndex.Build(this);
+		return Interlocked.CompareExchange(ref _declarationIndex, built, null) ?? built;
 	}
 
 	/// <summary>
 	/// Current immutable resolution environment. Legacy ambient setters update this value
 	/// through the scoped entry points below; query evaluators consume explicit key fields.
 	/// </summary>
-	public ResolutionEnvironment CurrentResolution => _resolutionEnvironment ??= CreateResolutionEnvironment(null, null, null, null);
+	/// <summary>Current immutable resolution environment for this execution context.</summary>
+	public ResolutionEnvironment CurrentResolution => _resolutionEnvironment.Value ??= CreateResolutionEnvironment(null, null, null, null);
 
 	/// <summary>Legacy projection of the declaring unit in the current resolution environment.</summary>
 	public CompilationUnitSyntax? CurrentUnit
@@ -1075,7 +1072,7 @@ public sealed partial class BindingContext
 		set
 		{
 			var current = CurrentResolution;
-			_resolutionEnvironment = CreateResolutionEnvironment(value, current.Namespace, current.LexicalOwner, null);
+			_resolutionEnvironment.Value = CreateResolutionEnvironment(value, current.Namespace, current.LexicalOwner, null);
 		}
 	}
 
@@ -1085,7 +1082,7 @@ public sealed partial class BindingContext
 		get => CurrentResolution.Namespace;
 		set
 		{
-			_resolutionEnvironment = CurrentResolution with { Namespace = value };
+			_resolutionEnvironment.Value = CurrentResolution with { Namespace = value };
 		}
 	}
 
@@ -1135,7 +1132,7 @@ public sealed partial class BindingContext
 	/// <summary>Restores the exact environment captured by <see cref="EnterResolutionEnvironment(ResolutionEnvironment)"/>.</summary>
 	internal void RestoreResolutionEnvironment(ResolutionEnvironment environment)
 	{
-		_resolutionEnvironment = environment;
+		_resolutionEnvironment.Value = environment;
 	}
 
 	/// <summary>Disposable lexical scope for one explicit resolution environment.</summary>
@@ -1149,7 +1146,7 @@ public sealed partial class BindingContext
 		{
 			_context = context;
 			_previous = previous;
-			_context._resolutionEnvironment = current;
+			_context._resolutionEnvironment.Value = current;
 		}
 
 		/// <summary>Restores the previous resolution environment once.</summary>

@@ -1,4 +1,5 @@
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 
@@ -15,7 +16,7 @@ internal static class HirDumpService
 	{
 		var analysis = snapshot.GetAnalysis();
 		if (!analysis.UnitsByDocument.TryGetValue(document, out var unit) || unit is null
-			|| analysis.BinderContext is not { } context)
+			|| analysis.SemanticSnapshot is not { } semantics)
 			return [];
 
 		var declarations = SourceBodies(unit)
@@ -26,10 +27,11 @@ internal static class HirDumpService
 			.ToArray();
 
 		var result = new List<ToolingHirDump>(declarations.Length);
+		var identity = InspectionDumpIdentity.From(semantics);
 		foreach (var (declaration, _) in declarations)
 		{
 			var name = Describe(declaration);
-			var dump = HirDump.Write(context.GetHirBodyResult(declaration));
+			var dump = HirDump.Write(semantics.GetBoundBody(declaration).Value?.Result, identity);
 			result.Add(new ToolingHirDump(name, declaration is FunctionDeclarationSyntax function ? function.Name : name, dump));
 		}
 

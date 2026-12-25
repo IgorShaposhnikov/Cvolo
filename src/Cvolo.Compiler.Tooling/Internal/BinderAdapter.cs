@@ -37,6 +37,12 @@ internal sealed class AnalyzedProject
 	/// The retained binder context (non-null whenever at least one document parsed), or null.
 	/// </summary>
 	public required BindingContext? BinderContext { get; init; }
+
+	/// <summary>
+	/// Shared immutable publication facts for this analysis revision, including
+	/// explicit HIR/MIR inspection outcomes and recovery status.
+	/// </summary>
+	public required SemanticSnapshot? SemanticSnapshot { get; init; }
 }
 
 /// <summary>
@@ -57,7 +63,7 @@ internal static class BinderAdapter
 	/// </summary>
 	public static AnalyzedProject AnalyzeSnapshot(ProjectSnapshot snapshot)
 	{
-		var observer = snapshot.Observer;
+		var observer = snapshot.Observer.Safe();
 		var snapshotId = snapshot.SnapshotId;
 
 		using var analysisScope = observer.BeginOperation(new OperationStart
@@ -124,6 +130,7 @@ internal static class BinderAdapter
 
 		BindingContext? binderContext = null;
 		DiagnosticBag? binderDiagnostics = null;
+		SemanticSnapshot? semanticSnapshot = null;
 
 		// Bind once to disambiguate declarations in their real namespace/type
 		// environment. Reparse only proven ambiguities and bind that final AST
@@ -132,6 +139,7 @@ internal static class BinderAdapter
 		{
 			binderContext = null;
 			binderDiagnostics = null;
+			semanticSnapshot = null;
 			if (units.Count == 0 && snapshot.ExternalUnits.Count == 0)
 				break;
 
@@ -143,7 +151,7 @@ internal static class BinderAdapter
 			foreach (var unit in units)
 			{
 				if (unit.Context is not null)
-					binder.Context.FileContexts[unit] = unit.Context;
+					compilation.RegisterSourceUnit(unit, unit.Context);
 			}
 
 			// Package/artifact units carry the same declarations the compiler binds. Add them to
@@ -157,48 +165,23 @@ internal static class BinderAdapter
 					.OfType<StructDeclarationSyntax>().Sum(declaration => declaration.Fields.Count))
 				.ThenBy(unit => unit.Context?.FilePath, StringComparer.OrdinalIgnoreCase)
 				.ToList();
+			var packageInputs = new List<WorkspacePackageBindingInput>(snapshot.ExternalUnits.Count);
 			for (var externalIndex = 0; externalIndex < snapshot.ExternalUnits.Count; externalIndex++)
 			{
 				var external = pass == 0 ? snapshot.ExternalUnits[externalIndex] : snapshot.ExternalUnits[externalIndex].CreateIndependentUnit();
 				var package = WorkspaceSemanticInputs.ReadPackage(snapshot.CompilationInputs, externalIndex);
-				allUnits.Add(external.Unit);
-				binder.Context.FileContexts[external.Unit] = external.Unit.Context;
-				if (package.IsApi)
-				{
-					binder.Context.ExternalPackageUnits.Add(external.Unit);
-					if (external.DefaultabilityCertificates is { Count: > 0 } certificates)
-					{
-						foreach (var (typeName, cert) in certificates)
-							binder.Context.ImportedDefaultCertificates[typeName] = new ImportedDefaultCertificate(cert.State, cert.Reason, cert.Fingerprint);
-					}
+				IReadOnlyDictionary<string, ImportedDefaultCertificate>? certificates = null;
+				var defaults = external.GetImportedDefaultabilityCertificates();
+				certificates = defaults?.ToDictionary(pair => pair.Key,
+					pair => new ImportedDefaultCertificate(pair.Value.State, pair.Value.Reason, pair.Value.Fingerprint),
+					StringComparer.Ordinal);
 
-					if (external.StructLayouts is { Count: > 0 } layouts)
-					{
-						foreach (var (_, plan) in layouts)
-						{
-							binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(package.PackageId ?? throw new InvalidOperationException("Resolved package ID is missing."), package.Version ?? throw new InvalidOperationException("Resolved package version is missing.")));
-						}
-					}
-					if (external.UnionLayouts is { Count: > 0 } unions)
-					{
-						foreach (var (_, plan) in unions)
-						{
-							binder.Context.LayoutService.RegisterImportedUnionPlan(plan, new PackageModuleKey(package.PackageId ?? throw new InvalidOperationException("Resolved package ID is missing."), package.Version ?? throw new InvalidOperationException("Resolved package version is missing.")));
-						}
-					}
-				}
-				else
-					binder.Context.PackageTemplateUnits.Add(external.Unit);
-
-				if (package.PackageId is { } externalPackageId && external.Unit.Context is { } externalContext)
-				{
-					binder.Context.RegisterPackageUnit(externalContext, externalPackageId, package.Version ?? throw new InvalidOperationException("Resolved package version is missing."), package.ArtifactFingerprint, requiresProducerLayout: package.IsApi && (external.StructLayouts is { Count: > 0 } || external.UnionLayouts is { Count: > 0 }));
-					if (external.AbiContracts is not null)
-						binder.Context.RegisterImportedAbiContracts(externalContext, external.AbiContracts);
-				}
+				packageInputs.Add(new WorkspacePackageBindingInput(external.Unit, package.IsApi, package.PackageId,
+					package.Version, package.ArtifactFingerprint, certificates, external.StructLayouts, external.UnionLayouts,
+					external.AbiContracts));
 			}
 
-			binder.Context.BaseSourcePaths.UnionWith(snapshot.BaseSourceFiles.Select(Path.GetFullPath));
+			compilation.RegisterWorkspacePackages(packageInputs, allUnits, snapshot.BaseSourceFiles);
 
 			try
 			{
@@ -214,6 +197,7 @@ internal static class BinderAdapter
 				// Do not expose a half-bound context; keep the original parser
 				// diagnostics and the independently available syntax-only services.
 				binderContext = null;
+				semanticSnapshot = null;
 				degradedReason = "binder_exception_with_parse_errors";
 
 				// Degradation is recorded as such — never as a successful analysis (§12).
@@ -241,6 +225,7 @@ internal static class BinderAdapter
 			if (binderContext is not null)
 			{
 				binderDiagnostics = binder.Diagnostics;
+				semanticSnapshot = compilation.PublishInspectionSnapshot();
 				if (pass == 0 && AmbiguousDeclarationRecovery.TryRecover(snapshot, binderContext, unitsByDocument) is { } repaired)
 				{
 					(units, unitsByDocument, parseDiagnostics) = repaired;
@@ -337,6 +322,7 @@ internal static class BinderAdapter
 			Units = units,
 			UnitsByDocument = unitsByDocument,
 			BinderContext = binderContext,
+			SemanticSnapshot = semanticSnapshot,
 		};
 	}
 	/// <summary>Walk only original/recovered AST nodes, never lexer guesses.</summary>

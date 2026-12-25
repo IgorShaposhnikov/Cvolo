@@ -41,6 +41,39 @@ internal static class ExternalPackageToolingFixture
 		return (snapshot, snapshot.GetDocument(documentId));
 	}
 
+	internal static PackageApiMetadata NormalizeMetadata(PackageApiMetadata metadata)
+	{
+		return new PackageApiMetadata
+		{
+			Units = metadata.Units,
+			NativeLibraries = metadata.NativeLibraries,
+			TargetLayouts = metadata.TargetLayouts
+				.Select(entry => PackageApiTargetLayout.FromProducer(metadata.Units, new PackageApiTargetLayout
+				{
+					Target = entry.Target,
+					PointerBytes = entry.PointerBytes,
+					LayoutRevision = entry.LayoutRevision,
+					StructLayouts = entry.StructLayouts,
+					UnionLayouts = entry.UnionLayouts,
+					AbiRevision = entry.AbiRevision,
+					AbiContracts = entry.AbiContracts,
+					DeferredSdkContracts = entry.DeferredSdkContracts,
+					VerifiedClosureRevision = entry.VerifiedClosureRevision,
+					VerifiedDependencies = entry.VerifiedDependencies,
+					RequiresHostedRuntime = entry.RequiresHostedRuntime,
+					PublicationMode = entry.PublicationMode,
+					VerifiedContractRevision = entry.VerifiedContractRevision,
+					VerifiedEffectRevision = entry.VerifiedEffectRevision,
+					VerifiedEffectSummaries = entry.VerifiedEffectSummaries,
+					ProducerPlans = entry.StructLayouts.ToDictionary(layout => layout.Name, layout => layout.ToPlan(), StringComparer.Ordinal),
+					ProducerUnionPlans = entry.UnionLayouts.ToDictionary(layout => layout.Name, layout => layout.ToPlan(), StringComparer.Ordinal),
+				}))
+				.ToArray(),
+			EvidenceSchemaVersion = metadata.EvidenceSchemaVersion,
+			SpecializationEvidence = metadata.SpecializationEvidence
+		};
+	}
+
 	internal static ExternalSemanticUnit[] CreateUnits(
 		string packageId,
 		string version,
@@ -51,7 +84,8 @@ internal static class ExternalPackageToolingFixture
 		// Exercise the serialized package boundary before tooling sees any declarations. This keeps
 		// the fixture honest: hover/completion/signature help consume reconstructed metadata, not
 		// syntax objects shared with the producer side of the test.
-		var roundTripped = JsonSerializer.Deserialize<PackageApiMetadata>(metadata.Serialize())
+		var producerMetadata = NormalizeMetadata(metadata);
+		var roundTripped = JsonSerializer.Deserialize<PackageApiMetadata>(producerMetadata.Serialize())
 			?? throw new InvalidOperationException("Package API metadata did not deserialize.");
 		var structLayouts = targetDisplay is null ? null : roundTripped.ResolveStructLayouts(targetDisplay, pointerBytes);
 		var abiContracts = targetDisplay is null ? null : roundTripped.GetAbiContracts(targetDisplay, pointerBytes);

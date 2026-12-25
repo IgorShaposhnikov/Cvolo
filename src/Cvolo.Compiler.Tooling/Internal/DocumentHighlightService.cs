@@ -33,10 +33,7 @@ internal static class DocumentHighlightService
 		var context = analysis.BinderContext;
 		SyntaxNode? declaration;
 
-		lock (context.ResolutionGate)
-		{
-			declaration = ResolveDeclaration(snapshot, context, document.Id, unit, position);
-		}
+		declaration = ResolveDeclaration(snapshot, context, document.Id, unit, position);
 
 		if (declaration is null)
 			return [];

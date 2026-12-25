@@ -20,7 +20,7 @@ public sealed partial class ConsumerLedgerTests
 		Assert.Contains("CompilationSession.Create", Read(sourceRoot, "Cvolo.Packaging/PackCompilation.cs"));
 		Assert.Contains("session.CreateBinder()", Read(sourceRoot, "Cvolo.Packaging/PackCompilation.cs"));
 		Assert.Contains("CompilationService.Attach", Read(sourceRoot, "Cvolo.Packaging/PackCompilation.cs"));
-		Assert.Contains("CompilationInputDomain.Capture", Read(sourceRoot, "Cvolo.Compiler.Tooling/Internal/WorkspaceSemanticInputs.cs"));
+		Assert.Contains("CompilationSession.CaptureWorkspaceRevision", Read(sourceRoot, "Cvolo.Compiler.Tooling/Internal/WorkspaceSemanticInputs.cs"));
 		Assert.Contains("CompilationSession.CreateWorkspaceSnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Workspace/ProjectSnapshot.cs"));
 		Assert.Contains("CompilationService.FromQuerySnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Internal/BinderAdapter.cs"));
 		Assert.Contains("CompilationService.Create", Read(sourceRoot, "Cvolo.Tests.Shared/CompilerHarness.cs"));
@@ -62,7 +62,7 @@ public sealed partial class ConsumerLedgerTests
 	}
 
 	[Fact]
-	public void ToolingUsesPerContextResolutionGateAndRetiresStaticDeclarationIndexCache()
+	public void ToolingSemanticQueriesUseSnapshotIsolationWithoutProcessWideMonitor()
 	{
 		var sourceRoot = FindSourceRoot();
 		var toolingRoot = Path.Combine(sourceRoot, "Cvolo.Compiler.Tooling", "Internal");
@@ -70,15 +70,19 @@ public sealed partial class ConsumerLedgerTests
 		foreach (var file in Directory.EnumerateFiles(toolingRoot, "*.cs", SearchOption.AllDirectories))
 		{
 			var text = File.ReadAllText(file);
-			if (RawContextMonitor.IsMatch(text))
+			if (RawContextMonitor.IsMatch(text) || text.Contains("ResolutionGate", StringComparison.Ordinal))
 			{
 				rawContextLocks.Add(Path.GetRelativePath(sourceRoot, file));
 			}
 		}
 
 		Assert.Empty(rawContextLocks);
-		Assert.Contains("ResolutionGate", Read(sourceRoot, "Cvolo.Analysis/BindingContext.cs"));
+		var bindingContext = Read(sourceRoot, "Cvolo.Analysis/BindingContext.cs");
+		Assert.DoesNotContain("ResolutionGate", bindingContext);
+		Assert.DoesNotContain("lock (", bindingContext);
+		Assert.Contains("Interlocked.CompareExchange", bindingContext);
 		Assert.DoesNotContain("ConditionalWeakTable", Read(sourceRoot, "Cvolo.Analysis/Semantics/DeclarationIndex.cs"));
+		Assert.Contains("CreateWorkspaceSnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Workspace/ProjectSnapshot.cs"));
 	}
 
 	[Fact]
@@ -126,7 +130,7 @@ public sealed partial class ConsumerLedgerTests
 		Assert.Contains("CompilationService.FromQuerySnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Internal/BinderAdapter.cs"));
 		Assert.Contains("CompilationSession.CreateWorkspaceSnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Workspace/ProjectSnapshot.cs"));
 		Assert.Contains("UsesSourceFallback", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
-		Assert.Contains("LegacyPublicationMode", Read(sourceRoot, "Cvolo.Packaging/PackPipeline.cs"));
+		Assert.Contains("VerifiedPublicationMode", Read(sourceRoot, "Cvolo.Packaging/PackPipeline.cs"));
 		Assert.Contains("PrintLowered", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
 	}
 

@@ -28,6 +28,7 @@ public sealed class ProjectSnapshot : IDisposable
 	private readonly ObservedLazy<CodeFixIndex> _lazyCodeFixes;
 	private readonly ObservedLazy<OccurrenceIndex> _lazyOccurrences;
 	private readonly ObservedLazy<IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?>> _lazyParsedUnits;
+	private readonly ICompilerObserver _eventObserver;
 	private string? _snapshotId;
 
 	internal QuerySnapshot SemanticQueries { get; private set; }
@@ -64,7 +65,7 @@ public sealed class ProjectSnapshot : IDisposable
 		get
 		{
 			var existing = Volatile.Read(ref _snapshotId);
-			if (existing is not null || !Observer.IsEnabled(CompilerEventKind.Phase, DiagnosticDetail.L0))
+			if (existing is not null || !Observer.Safe().IsEnabled(CompilerEventKind.Phase, DiagnosticDetail.L0))
 			{
 				return existing;
 			}
@@ -93,17 +94,18 @@ public sealed class ProjectSnapshot : IDisposable
 		BaseSourceFiles = baseSourceFiles;
 		_preparsed = preparsed;
 		Observer = observer ?? NoopCompilerObserver.Instance;
+		_eventObserver = Observer.Safe();
 		CompilationInputs = WorkspaceSemanticInputs.Capture(documents, externalUnits, baseSourceFiles, previous?.CompilationInputs, target);
-		SemanticQueries = CompilationSession.CreateWorkspaceSnapshot(CompilationInputs, previous?.SemanticQueries, Observer, queryMode);
+		SemanticQueries = CompilationSession.CreateWorkspaceSnapshot(CompilationInputs, previous?.SemanticQueries, _eventObserver, queryMode);
 		// Preserve eager identity when recording is already enabled; defer it otherwise.
 		var initialSnapshotId = SnapshotId;
 		DocumentIds = [.. documents.Keys];
-		_lazyAnalysis = new ObservedLazy<AnalyzedProject>(() => BinderAdapter.AnalyzeSnapshot(this), Observer, "analysis", initialSnapshotId, this);
-		_lazyNavigation = new ObservedLazy<NavigationIndex>(() => NavigationIndex.Build(this), Observer, "navigation", initialSnapshotId, this);
-		_lazyCodeFixes = new ObservedLazy<CodeFixIndex>(() => CodeFixIndex.Build(this), Observer, "code_fixes", initialSnapshotId, this);
-		_lazyOccurrences = new ObservedLazy<OccurrenceIndex>(() => OccurrenceIndex.Build(this), Observer, "occurrences", initialSnapshotId, this);
+		_lazyAnalysis = new ObservedLazy<AnalyzedProject>(() => BinderAdapter.AnalyzeSnapshot(this), _eventObserver, "analysis", initialSnapshotId, this);
+		_lazyNavigation = new ObservedLazy<NavigationIndex>(() => NavigationIndex.Build(this), _eventObserver, "navigation", initialSnapshotId, this);
+		_lazyCodeFixes = new ObservedLazy<CodeFixIndex>(() => CodeFixIndex.Build(this), _eventObserver, "code_fixes", initialSnapshotId, this);
+		_lazyOccurrences = new ObservedLazy<OccurrenceIndex>(() => OccurrenceIndex.Build(this), _eventObserver, "occurrences", initialSnapshotId, this);
 		_lazyParsedUnits = new ObservedLazy<IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?>>(
-			() => ParserAdapter.ParseFresh(_documents, Observer, CompilationInputs).UnitsByDocument, Observer, "parsed_units", initialSnapshotId, this);
+			() => ParserAdapter.ParseFresh(_documents, _eventObserver, CompilationInputs).UnitsByDocument, _eventObserver, "parsed_units", initialSnapshotId, this);
 	}
 
 	internal static ProjectSnapshot CreateOwned(
@@ -135,7 +137,7 @@ public sealed class ProjectSnapshot : IDisposable
 	/// </summary>
 	internal (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseAll()
 	{
-		return _preparsed ?? ParserAdapter.ParseAll(_documents, Observer, CompilationInputs);
+		return _preparsed ?? ParserAdapter.ParseAll(_documents, _eventObserver, CompilationInputs);
 	}
 
 	/// <summary>
@@ -224,7 +226,7 @@ public sealed class ProjectSnapshot : IDisposable
 		lock (_ownershipGate)
 		{
 			var previous = SemanticQueries;
-			var replacement = CompilationSession.CreateWorkspaceSnapshot(CompilationInputs, previous: null, observer: Observer, mode: previous.Mode);
+			var replacement = CompilationSession.CreateWorkspaceSnapshot(CompilationInputs, previous: null, observer: _eventObserver, mode: previous.Mode);
 			foreach (var lease in _activePins)
 			{
 				lease.AddStorePin(replacement.Pin());

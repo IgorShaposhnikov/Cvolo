@@ -74,7 +74,9 @@ public sealed class HirConsumerBoundaryTests
 
 		var dump = Assert.Single(snapshot.GetHirDump(documentId));
 		Assert.Contains("HIR unavailable kind=Recovery", dump.Text, StringComparison.Ordinal);
+		Assert.Contains("status=recovery concrete=false verified=false", dump.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("HIR body ", dump.Text, StringComparison.Ordinal);
+		Assert.Contains("MIR unavailable kind=UnavailableHir", Assert.Single(snapshot.GetMirDump(documentId)).Text, StringComparison.Ordinal);
 		Assert.Null(context.GetHirBody(main));
 		var call = Assert.Single(Descendants(main.Body!).OfType<CallExpressionSyntax>(), candidate => candidate.FunctionName == "Missing");
 		Assert.Null(context.GetHirCall(call));

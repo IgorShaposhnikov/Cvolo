@@ -340,9 +340,17 @@ public sealed class MirVerifierTests : CompilerTestBase
 		Assert.Equal(firstDump, secondDump);
 		Assert.Contains("MIR body ", firstDump, StringComparison.Ordinal);
 		Assert.Contains("state=Verified", firstDump, StringComparison.Ordinal);
+		Assert.Contains("status=verified concrete=true verified=true", firstDump, StringComparison.Ordinal);
 		Assert.Contains("blocks [", firstDump, StringComparison.Ordinal);
 		Assert.Contains("origin(", firstDump, StringComparison.Ordinal);
 		Assert.DoesNotContain("System.Object", firstDump, StringComparison.Ordinal);
+		var firstCfg = MirControlFlowDump.Write(first);
+		var secondCfg = MirControlFlowDump.Write(second);
+		Assert.Equal(firstCfg, secondCfg);
+		Assert.Contains("CFG body ", firstCfg, StringComparison.Ordinal);
+		Assert.Contains("status=verified concrete=true verified=true", firstCfg, StringComparison.Ordinal);
+		Assert.Contains("edge \"true\" target=B", firstCfg, StringComparison.Ordinal);
+		Assert.Contains("origin(", firstCfg, StringComparison.Ordinal);
 	}
 
 	/// <summary>

@@ -1,6 +1,5 @@
 using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Observability.Abstractions;
-using Cvolo.Packaging;
 
 namespace Cvolo.Compiler.Tooling;
 
@@ -69,7 +68,7 @@ public sealed class CvoloWorkspace
 	/// Test/internal hook that keeps package restore isolated in a caller-provided cache.
 	/// The public workspace API continues to use the normal user package cache.
 	/// </summary>
-	internal CvoloProject OpenProject(string projectPath, IReadOnlyList<string> libraryPaths, PackageCache packageCache)
+	internal CvoloProject OpenProject(string projectPath, IReadOnlyList<string> libraryPaths, object packageCache)
 	{
 		ArgumentNullException.ThrowIfNull(packageCache);
 		return OpenProjectCore(projectPath, libraryPaths, packageCache);
@@ -123,7 +122,7 @@ public sealed class CvoloWorkspace
 		return ToolingCaptureService.Build(this, capture, priorProject, cancellation);
 	}
 
-	private CvoloProject OpenProjectCore(string projectPath, IReadOnlyList<string> libraryPaths, PackageCache? packageCache)
+	private CvoloProject OpenProjectCore(string projectPath, IReadOnlyList<string> libraryPaths, object? packageCache)
 	{
 		ArgumentNullException.ThrowIfNull(projectPath);
 		ArgumentNullException.ThrowIfNull(libraryPaths);

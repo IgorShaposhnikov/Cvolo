@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.Diagnostics;
-using Cvolo.Packaging;
 using Cvolo.Projects;
 
 namespace Cvolo.Compiler.Tooling.Internal;
@@ -46,8 +45,10 @@ internal static class WorkspaceSemanticInputs
 	{
 		// An ordinary document edit preserves the selected compilation target.
 		// Only a newly created session without an explicit selection uses the host.
-		target ??= previous is not null ? (TargetInput)previous.Read(Target).Value! : new TargetInput(TargetTriple.HostTriple(), IntPtr.Size);
-		var targetContext = TargetContext.Create(target.Triple, target.PointerBytes);
+		var effectiveTarget = target ?? (previous is not null
+			? (TargetInput)previous.Read(Target).Value!
+			: HostTarget());
+		var targetContext = TargetContext.Create(effectiveTarget.Triple, effectiveTarget.PointerBytes);
 		var sources = documents.Select(pair => new CompilationSourceInput(pair.Value.FilePath, pair.Value.FilePath,
 			pair.Value.Text.ToString(), SourceOrigin.Project)).ToList();
 		var packages = externalUnits.Select(unit =>
@@ -64,9 +65,9 @@ internal static class WorkspaceSemanticInputs
 			};
 		}).ToList();
 		var policy = new CompilationSessionPolicy(false, false, [.. baseSourceFiles], []);
-		return CompilationInputDomain.Capture(targetContext, sources, packages, policy, previous, (captured, prior) =>
+		return CompilationSession.CaptureWorkspaceRevision(targetContext, sources, packages, policy, previous, (captured, prior) =>
 		{
-			var inputs = captured.Capture(Target, target, prior);
+			var inputs = captured.Capture(Target, effectiveTarget, prior);
 			foreach (var (id, document) in documents)
 			{
 				inputs = inputs.Capture(Document(id), new DocumentInput(document.FilePath, document.Text.ToString()), prior);
@@ -100,7 +101,7 @@ internal static class WorkspaceSemanticInputs
 	private static string SerializeContracts(ExternalSemanticUnit unit)
 	{
 		return CompilationInputDomain.SerializeContracts(
-			unit.DefaultabilityCertificates?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+			unit.GetImportedDefaultabilityCertificates()?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 			unit.StructLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 			unit.UnionLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
 			unit.CallableDefaults?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
@@ -122,6 +123,12 @@ internal static class WorkspaceSemanticInputs
 		{
 			return "unreadable";
 		}
+	}
+
+	private static TargetInput HostTarget()
+	{
+		var target = CompilationTargetProfile.ResolveHost();
+		return new TargetInput(target.Triple, target.PointerBytes);
 	}
 
 	internal static BodyEnvironmentInputs.PackageInput ReadPackage(QueryInputs inputs, int index)

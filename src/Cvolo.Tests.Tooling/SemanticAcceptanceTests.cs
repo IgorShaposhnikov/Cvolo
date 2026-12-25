@@ -644,7 +644,7 @@ public sealed class SemanticAcceptanceTests
 			new TypeLayoutPaddingInfo(1, 3, TypeLayoutPaddingKind.Internal),
 			new TypeLayoutPaddingInfo(9, 3, TypeLayoutPaddingKind.Tail),
 		]);
-		var metadata = new PackageApiMetadata
+		var metadata = ExternalPackageToolingFixture.NormalizeMetadata(new PackageApiMetadata
 		{
 			Units =
 			[
@@ -673,7 +673,7 @@ public sealed class SemanticAcceptanceTests
 					StructLayouts = [PackageStructLayout.From("Layout.Data", identity, narrowPlan)]
 				}
 			]
-		};
+		});
 		var (wideSnapshot, document) = ExternalPackageToolingFixture.Create(
 			source,
 			metadata,
@@ -897,6 +897,33 @@ public sealed class SemanticAcceptanceTests
 	/// <summary>
 	/// Captures completed semantic query events by family and outcome.
 	/// </summary>
+	/// <summary>
+	/// Shared semantic publication identity reaches deterministic tooling dumps
+	/// without changing the selected target or policy facts.
+	/// </summary>
+	[Fact]
+	public void ToolingDumpsReportSharedTargetPolicyAndRevisionIdentity()
+	{
+		const string source = "int Compute(int value, int extra = 5) { return value + extra; }\nint main() { return Compute(1); }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var first = snapshot.GetMirDump(documentId);
+		var second = snapshot.GetMirDump(documentId);
+		Assert.Equal(first.Select(entry => entry.Text), second.Select(entry => entry.Text));
+		Assert.All(first, entry =>
+		{
+			Assert.Contains("status=verified concrete=true verified=true", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("target=", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("policy-revision=", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("revision=", entry.Text, StringComparison.Ordinal);
+		});
+		Assert.Equal(
+			snapshot.GetAnalysis().SemanticSnapshot!.Policy.StrictOption,
+			false);
+	}
+
 	private sealed class SemanticQueryEventObserver : ICompilerObserver
 	{
 		private readonly List<(string Family, string Outcome)> _completed = [];

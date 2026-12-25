@@ -1,4 +1,5 @@
 using System.Reflection;
+using Cvolo.Analysis.Queries;
 using Cvolo.Compiler.Tooling;
 
 namespace Cvolo.Tests.Tooling;
@@ -143,5 +144,135 @@ public sealed class BoundaryTests
 			Assert.False(ns.StartsWith("Cvolo.Analysis", StringComparison.Ordinal), type.FullName);
 			Assert.False(ns.StartsWith("Cvolo.Packaging", StringComparison.Ordinal), type.FullName);
 		});
+	}
+
+	[Fact]
+	public void ToolingInspectionUsesOnlyImmutablePublicationFacts()
+	{
+		var sourceRoot = FindSourceRoot();
+		foreach (var relative in new[] { "Internal/HirDumpService.cs", "Internal/MirDumpService.cs" })
+		{
+			var text = File.ReadAllText(Path.Combine(sourceRoot, "Cvolo.Compiler.Tooling", relative));
+			Assert.Contains("SemanticSnapshot", text, StringComparison.Ordinal);
+			Assert.DoesNotContain("BinderContext", text, StringComparison.Ordinal);
+			Assert.DoesNotContain("GetHirBodyResult", text, StringComparison.Ordinal);
+			Assert.DoesNotContain("MirLowerer", text, StringComparison.Ordinal);
+			Assert.DoesNotContain("MirCallEffects.Analyze", text, StringComparison.Ordinal);
+		}
+
+		var hir = File.ReadAllText(Path.Combine(sourceRoot, "Cvolo.Compiler.Tooling", "Internal", "HirDumpService.cs"));
+		var mir = File.ReadAllText(Path.Combine(sourceRoot, "Cvolo.Compiler.Tooling", "Internal", "MirDumpService.cs"));
+		Assert.Contains("GetBoundBody", hir, StringComparison.Ordinal);
+		Assert.Contains("GetInspectionMir", mir, StringComparison.Ordinal);
+
+		using var fixture = TempProject.Create(("Main.cvl", "int main() { return 0; }\n"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		Assert.NotEmpty(snapshot.GetHirDump(documentId));
+		Assert.NotEmpty(snapshot.GetMirDump(documentId));
+		Assert.NotNull(snapshot.GetAnalysis().SemanticSnapshot);
+	}
+
+	[Fact]
+	public void ToolingDoesNotDriveCompilationOrVerification()
+	{
+		var sourceRoot = FindSourceRoot();
+		var toolingRoot = Path.Combine(sourceRoot, "Cvolo.Compiler.Tooling");
+		foreach (var file in Directory.EnumerateFiles(toolingRoot, "*.cs", SearchOption.AllDirectories))
+		{
+			var text = File.ReadAllText(file);
+			foreach (var forbidden in new[]
+			{
+				"CompilerDriver", "PrepareEmission", "VerifyExecutable", "GetVerifiedModule",
+				"CodeGenerator", "MirLowerer", "MirCallEffects.Analyze"
+			})
+			{
+				Assert.DoesNotContain(forbidden, text, StringComparison.Ordinal);
+			}
+		}
+
+		using var fixture = TempProject.Create(("Main.cvl", "int main() { return 0; }\n"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var semantics = snapshot.GetAnalysis().SemanticSnapshot!;
+		Assert.Equal(SemanticFactStatus.Unavailable, semantics.Verification.Status);
+		Assert.NotEmpty(snapshot.GetHirDump(documentId));
+		Assert.NotEmpty(snapshot.GetMirDump(documentId));
+	}
+
+	[Fact]
+	public void ToolingAssemblyReferencesNoEmitterOrPackagingAssembly()
+	{
+		var references = typeof(CvoloWorkspace).Assembly.GetReferencedAssemblies()
+			.Select(assembly => assembly.Name ?? string.Empty)
+			.ToArray();
+		Assert.DoesNotContain(references, name => name.Contains("Emitter", StringComparison.OrdinalIgnoreCase)
+			|| name.Contains("LLVM", StringComparison.OrdinalIgnoreCase));
+		Assert.DoesNotContain("Cvolo.Packaging", references);
+	}
+
+	[Fact]
+	public void ProjectSnapshotPublicApiRemainsToolingOwned()
+	{
+		const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+		var type = typeof(ProjectSnapshot);
+		var violations = new List<string>();
+		foreach (var property in type.GetProperties(flags))
+			CheckToolingOwned(property.PropertyType, $"property {type.Name}.{property.Name}", violations);
+		foreach (var method in type.GetMethods(flags))
+		{
+			CheckToolingOwned(method.ReturnType, $"return of {method.Name}", violations);
+			foreach (var parameter in method.GetParameters())
+				CheckToolingOwned(parameter.ParameterType, $"parameter of {method.Name}", violations);
+		}
+
+		foreach (var constructor in type.GetConstructors(flags))
+		{
+			foreach (var parameter in constructor.GetParameters())
+				CheckToolingOwned(parameter.ParameterType, $"constructor parameter of {type.Name}", violations);
+		}
+
+		Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+	}
+
+	private static void CheckToolingOwned(Type type, string context, List<string> violations)
+	{
+		if (type.IsByRef || type.IsPointer || type.IsArray)
+		{
+			CheckToolingOwned(type.GetElementType()!, context, violations);
+			return;
+		}
+
+		if (type.IsGenericType)
+		{
+			foreach (var argument in type.GetGenericArguments())
+				CheckToolingOwned(argument, $"{context} (generic argument)", violations);
+			if (type.GetGenericTypeDefinition().Namespace?.StartsWith("Cvolo.Compiler.Tooling", StringComparison.Ordinal) != true)
+				return;
+		}
+
+		var ns = type.Namespace ?? string.Empty;
+		if (ns.StartsWith("Cvolo.Analysis", StringComparison.Ordinal)
+			|| ns.StartsWith("Cvolo.Core", StringComparison.Ordinal)
+			|| ns.StartsWith("Cvolo.Packaging", StringComparison.Ordinal)
+			|| ns.StartsWith("Cvolo.Emitter", StringComparison.Ordinal)
+			|| ns.StartsWith("Cvolo.Syntax", StringComparison.Ordinal))
+		{
+			violations.Add($"{context}: {type.FullName}");
+		}
+	}
+
+	private static string FindSourceRoot()
+	{
+		var directory = new DirectoryInfo(AppContext.BaseDirectory);
+		while (directory is not null && !Directory.Exists(Path.Combine(directory.FullName, "src")))
+		{
+			directory = directory.Parent;
+		}
+
+		Assert.NotNull(directory);
+		return Path.Combine(directory!.FullName, "src");
 	}
 }

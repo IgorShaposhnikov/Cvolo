@@ -1,4 +1,3 @@
-using Cvolo.Packaging;
 using Cvolo.Projects;
 
 namespace Cvolo.Compiler.Tooling.Internal;
@@ -24,7 +23,7 @@ internal static class CompilerProjectAdapter
 		string projectPath,
 		Func<DocumentId> allocateDocumentId,
 		IReadOnlyList<string>? libraryPaths = null,
-		PackageCache? packageCache = null,
+		object? packageCache = null,
 		IReadOnlyDictionary<string, string>? sourceOverrides = null,
 		IReadOnlyDictionary<string, DocumentId>? existingDocumentIds = null,
 		bool allowRestore = true,
@@ -44,15 +43,15 @@ internal static class CompilerProjectAdapter
 					: Path.GetFullPath(path, semanticRoot))
 				.ToArray();
 
-		var universe = ProjectUniverseLoader.Load(new ProjectUniverseRequest(
+		var universe = ProjectUniverseLoader.LoadWorkspace(
 			projectPath,
-			CompilerBaseDir: AppContext.BaseDirectory,
-			LoadPackages: true,
-			PackageCache: packageCache,
-			LibraryPaths: resolvedLibraryPaths,
-			RestorePackages: manifestBacked && allowRestore,
-			IgnoreAncestorProject: !manifestBacked,
-			SourceOverrides: sourceOverrides));
+			compilerBaseDir: AppContext.BaseDirectory,
+			loadPackages: true,
+			packageCache: packageCache,
+			libraryPaths: resolvedLibraryPaths,
+			restorePackages: manifestBacked && allowRestore,
+			ignoreAncestorProject: !manifestBacked,
+			sourceOverrides: sourceOverrides);
 
 		var documents = new Dictionary<DocumentId, DocumentSnapshot>();
 
@@ -69,8 +68,7 @@ internal static class CompilerProjectAdapter
 			documents[docId] = new DocumentSnapshot(docId, fullPath, sourceText, null);
 		}
 
-		var packageSources = universe.PackageArtifacts
-			.SelectMany(artifact => artifact.SourceFiles ?? [])
+		var packageSources = universe.PackageSources
 			.Select(source => new PackageSourceDocument(
 				source.PackageId,
 				source.Version,

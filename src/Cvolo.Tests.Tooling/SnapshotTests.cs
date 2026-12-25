@@ -2571,6 +2571,31 @@ public sealed class SnapshotTests
 		GC.KeepAlive(original);
 	}
 
+	/// <summary>
+	/// Each immutable snapshot revision publishes its own shared semantic
+	/// facts while derived edits keep the original snapshot coherent.
+	/// </summary>
+	[Fact]
+	public void WithDocument_PublishesSharedSemanticSnapshotPerRevision()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", OriginalText));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var originalSemantics = original.GetAnalysis().SemanticSnapshot;
+		var edited = original.WithDocument(documentId, SourceText.From(EditedText), QueryCacheMode.Warm);
+		var editedSemantics = edited.GetAnalysis().SemanticSnapshot;
+
+		Assert.NotNull(originalSemantics);
+		Assert.NotNull(editedSemantics);
+		Assert.NotEqual(originalSemantics!.Revision, editedSemantics!.Revision);
+		Assert.Contains("status=concrete concrete=true", Assert.Single(original.GetHirDump(documentId)).Text, StringComparison.Ordinal);
+		Assert.Contains("policy-revision=", Assert.Single(edited.GetHirDump(documentId)).Text, StringComparison.Ordinal);
+		Assert.NotNull(originalSemantics.Declarations.Value);
+		Assert.NotNull(snapshotSemantics(edited));
+		static object? snapshotSemantics(ProjectSnapshot value) => value.GetAnalysis().SemanticSnapshot;
+	}
+
 	private static (BodyGraphResult Result, BodyGraphKey Key) ReadBoundBody(ProjectSnapshot snapshot, string name)
 	{
 		var context = snapshot.GetAnalysis().BinderContext!;

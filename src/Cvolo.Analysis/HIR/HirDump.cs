@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
@@ -18,17 +19,19 @@ namespace Cvolo.Analysis.HIR;
 /// </summary>
 internal static class HirDump
 {
-	internal static string Write(HirBodyResult result)
+	internal static string Write(HirBodyResult? result, InspectionDumpIdentity? identity = null)
 	{
 		var builder = new StringBuilder();
 		switch (result)
 		{
 			case HirConcreteBody concrete:
-				WriteBody(builder, concrete.Body);
+				WriteBody(builder, concrete.Body, identity);
 				break;
 			case HirUnavailableBody unavailable:
 				builder.Append("HIR unavailable kind=").Append(unavailable.Kind)
+					.Append(" status=recovery concrete=false verified=false")
 					.Append(" origin=").Append(FormatOrigin(unavailable.Origin)).AppendLine();
+				identity?.Write(builder);
 				foreach (var diagnostic in unavailable.Diagnostics)
 				{
 					builder.Append("  diagnostic ").Append(diagnostic.Id).Append(' ')
@@ -38,18 +41,21 @@ internal static class HirDump
 
 				break;
 			default:
-				builder.Append("HIR missing").AppendLine();
+				builder.Append("HIR missing status=unavailable concrete=false verified=false").AppendLine();
+				identity?.Write(builder);
 				break;
 		}
 
 		return builder.ToString();
 	}
 
-	private static void WriteBody(StringBuilder builder, HirBody body)
+	private static void WriteBody(StringBuilder builder, HirBody body, InspectionDumpIdentity? identity)
 	{
 		builder.Append("HIR body ").Append(JsonSerializer.Serialize(body.Signature.DisplayName))
-			.Append(" callable=").Append(body.Signature.Callable.ToDebugString()).AppendLine();
-		builder.Append("  status=").Append(body.Status).AppendLine();
+			.Append(" callable=").Append(body.Signature.Callable.ToDebugString())
+			.Append(" status=concrete concrete=true").AppendLine();
+		identity?.Write(builder);
+		builder.Append("  publication-status=").Append(body.Status).AppendLine();
 		WriteLabeled(builder, "  body-instance", body.BodyInstanceId);
 		WriteLabeled(builder, "  environment", body.EnvironmentId);
 		WriteLabeled(builder, "  declaration-environment", body.DeclarationEnvironment);

@@ -1,13 +1,13 @@
 using System.Security.Cryptography;
 using System.Text;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
-using Cvolo.Packaging;
 using Cvolo.Projects;
 using Cvolo.Syntax.Antlr;
 
@@ -66,7 +66,7 @@ internal static class ToolingCaptureService
 						: CapturedExternalUnitKind.PackageTemplate,
 					u.PackageId,
 					u.PackageVersion,
-					u.DefaultabilityCertificates is { Count: > 0 } certificates
+					u.GetImportedDefaultabilityCertificates() is { Count: > 0 } certificates
 						? certificates.ToDictionary(
 							pair => pair.Key,
 							pair => new CapturedDefaultabilityCertificate(pair.Value.State, pair.Value.Reason, pair.Value.Fingerprint),
@@ -193,7 +193,7 @@ internal static class ToolingCaptureService
 				}
 			}
 
-			externalUnits.Add(new ExternalSemanticUnit(
+			externalUnits.Add(ExternalSemanticUnit.CreateNeutral(
 				unit,
 				kind,
 				external.PackageId,
@@ -201,22 +201,17 @@ internal static class ToolingCaptureService
 				external.DefaultabilityCertificates is { Count: > 0 } certificates
 					? certificates.ToDictionary(
 						pair => pair.Key,
-						pair => new PackageApiDefaultability
-						{
-							State = pair.Value.State,
-							Reason = pair.Value.Reason,
-							Fingerprint = pair.Value.Fingerprint,
-						},
+						pair => new ImportedDefaultCertificate(pair.Value.State, pair.Value.Reason, pair.Value.Fingerprint),
 						StringComparer.Ordinal)
 					: null,
 				external.StructLayouts is { Count: > 0 } layouts
 					? layouts.ToDictionary(pair => pair.Key, pair => RestoreLayout(pair.Value), StringComparer.Ordinal)
 					: null,
 				restoredDefaults,
-				SpecializationEvidenceKeys: external.SpecializationEvidenceKeys is { Count: > 0 } evidenceKeys
+				external.SpecializationEvidenceKeys is { Count: > 0 } evidenceKeys
 					? evidenceKeys.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
 					: null,
-				SpecializationEvidenceSchemaVersion: external.SpecializationEvidenceSchemaVersion));
+				external.SpecializationEvidenceSchemaVersion));
 		}
 
 		var packageSources = capture.PackageSources

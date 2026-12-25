@@ -100,7 +100,8 @@ public sealed class SemanticSnapshot
 	internal SemanticSnapshot(CompilationSession session, TargetContext target, CompilationSessionPolicy policy, string revision,
 		IReadOnlyList<Diagnostic> diagnostics, SemanticFact<IReadOnlyList<FunctionSymbol>> declarations,
 		SemanticFact<IReadOnlyList<TypeSymbol>> types, Dictionary<SyntaxNode, HirBodyResult> boundBodies,
-		Dictionary<SyntaxNode, MirBody> mirBodies, Dictionary<SyntaxNode, BodyAnalysisFact> analyses,
+		Dictionary<SyntaxNode, MirBody> mirBodies, Dictionary<SyntaxNode, MirLoweringResult> mirResults,
+		MirCallEffects? inspectionEffects, Dictionary<SyntaxNode, BodyAnalysisFact> analyses,
 		Dictionary<TypeIdentity, SemanticFact<TypeLayout>> layouts,
 		Dictionary<string, SemanticFact<AbiSignaturePlan>> abiPlans,
 		CompilationCheckResult check, SemanticFact<VerifiedModule> verification,
@@ -115,6 +116,8 @@ public sealed class SemanticSnapshot
 		Types = types;
 		_boundBodies = boundBodies;
 		_mirBodies = mirBodies;
+		_mirResults = mirResults;
+		InspectionEffects = inspectionEffects;
 		_analyses = analyses;
 		_layouts = layouts;
 		_abiPlans = abiPlans;
@@ -131,7 +134,21 @@ public sealed class SemanticSnapshot
 	internal CompilationSession Session { get; }
 	private readonly Dictionary<SyntaxNode, HirBodyResult> _boundBodies;
 	private readonly Dictionary<SyntaxNode, MirBody> _mirBodies;
+	private readonly Dictionary<SyntaxNode, MirLoweringResult> _mirResults;
 	private readonly Dictionary<SyntaxNode, BodyAnalysisFact> _analyses;
+
+	/// <summary>
+	/// Shared effect environment captured with the managed inspection lowering.
+	/// It is read-only evidence for dumps and never a second semantic authority.
+	/// </summary>
+	internal MirCallEffects? InspectionEffects { get; }
+
+	/// <summary>Returns the exact managed lowering result retained for one declaration.</summary>
+	internal MirLoweringResult? GetInspectionMir(SyntaxNode declaration)
+	{
+		ArgumentNullException.ThrowIfNull(declaration);
+		return _mirResults.TryGetValue(declaration, out var result) ? result : null;
+	}
 
 	/// <summary>Exact target used to bind and verify this snapshot.</summary>
 	public TargetContext Target { get; }
@@ -296,7 +313,7 @@ public sealed class SemanticSnapshot
 /// input/target/policy revision, binder, query snapshot, executable preparation,
 /// and the check/verification products consumed by CLI, packaging, tooling, and tests.
 /// </summary>
-public sealed class CompilationService : IDisposable
+public sealed partial class CompilationService : IDisposable
 {
 	private readonly CompilationSession _session;
 	private readonly Binder _binder;
@@ -305,6 +322,7 @@ public sealed class CompilationService : IDisposable
 	private List<CompilationUnitSyntax>? _loweredUnits;
 	private PreparedExecutableCompilation? _executable;
 	private SemanticSnapshot? _lastSnapshot;
+	private SemanticSnapshot? _inspectionSnapshot;
 
 	/// <summary>Creates one session and binder through the shared managed input domain.</summary>
 	public static CompilationService Create(TargetContext target, IEnumerable<CompilationSourceInput> sources,
@@ -385,6 +403,7 @@ public sealed class CompilationService : IDisposable
 		_loweredUnits = null;
 		_executable = null;
 		_lastSnapshot = null;
+		_inspectionSnapshot = null;
 		return _preparedUnits;
 	}
 
@@ -394,6 +413,7 @@ public sealed class CompilationService : IDisposable
 		_binder.BindAndValidateImports(units, observer ?? NoopCompilerObserver.Instance, parentOperationId);
 		_executable = null;
 		_lastSnapshot = null;
+		_inspectionSnapshot = null;
 	}
 
 	/// <summary>Lowers post-binding executable units through the shared stage.</summary>
@@ -402,6 +422,7 @@ public sealed class CompilationService : IDisposable
 		_loweredUnits = _binder.LowerExecutableSources(units, trackedUnits);
 		_executable = null;
 		_lastSnapshot = null;
+		_inspectionSnapshot = null;
 		return _loweredUnits;
 	}
 
@@ -410,6 +431,7 @@ public sealed class CompilationService : IDisposable
 	{
 		_executable = _binder.PrepareEmission(units, definedGlobalNames);
 		_lastSnapshot = null;
+		_inspectionSnapshot = null;
 		return _executable;
 	}
 
@@ -419,9 +441,21 @@ public sealed class CompilationService : IDisposable
 	/// <summary>Publishes immutable semantic facts for the current revision.</summary>
 	public SemanticSnapshot PublishSnapshot()
 	{
-		if (_lastSnapshot is not null)
-			return _lastSnapshot;
+		return _lastSnapshot ??= BuildSnapshot(inspectionOnly: false);
+	}
 
+	/// <summary>
+	/// Publishes immutable facts for tooling inspection, including explicit
+	/// managed HIR/MIR outcomes without demanding a verified executable module.
+	/// The produced snapshot and its dump evidence stay immutable for this revision.
+	/// </summary>
+	internal SemanticSnapshot PublishInspectionSnapshot()
+	{
+		return _inspectionSnapshot ??= BuildSnapshot(inspectionOnly: true);
+	}
+
+	private SemanticSnapshot BuildSnapshot(bool inspectionOnly)
+	{
 		var context = _binder.Context;
 		var revision = _session.Revision;
 		var diagnostics = _binder.Diagnostics.Diagnostics.ToImmutableArray();
@@ -430,7 +464,8 @@ public sealed class CompilationService : IDisposable
 			.Distinct<FunctionSymbol>(ReferenceEqualityComparer.Instance)
 			.ToImmutableArray();
 
-		var declarations = diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+		var hasErrors = diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+		var declarations = hasErrors
 			? SemanticFact<IReadOnlyList<FunctionSymbol>>.Recoverable(declarationValues, "Binding diagnostics require explicit source recovery.")
 			: SemanticFact<IReadOnlyList<FunctionSymbol>>.Available(declarationValues);
 
@@ -440,7 +475,7 @@ public sealed class CompilationService : IDisposable
 			.Distinct<TypeSymbol>(ReferenceEqualityComparer.Instance)
 			.ToImmutableArray();
 
-		var types = diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+		var types = hasErrors
 			? SemanticFact<IReadOnlyList<TypeSymbol>>.Recoverable(typeValues, "Type facts are partial while binding diagnostics remain.")
 			: SemanticFact<IReadOnlyList<TypeSymbol>>.Available(typeValues);
 
@@ -467,12 +502,40 @@ public sealed class CompilationService : IDisposable
 		}
 
 		var mirBodies = new Dictionary<SyntaxNode, MirBody>(ReferenceEqualityComparer.Instance);
+		var mirResults = new Dictionary<SyntaxNode, MirLoweringResult>(ReferenceEqualityComparer.Instance);
+		MirCallEffects? inspectionEffects = null;
 		if (_executable is not null)
 		{
 			foreach (var entry in _executable.Bodies)
 			{
-				if (entry.Mir is MirLoweredBody lowered)
+				if (entry.Mir is not { } mirResult)
+					continue;
+
+				mirResults[entry.Declaration] = mirResult;
+				if (mirResult is MirLoweredBody lowered)
 					mirBodies[entry.Declaration] = lowered.Body;
+			}
+		}
+		else if (inspectionOnly && boundBodies.Count > 0)
+		{
+			// Managed inspection uses the same shared effect environment and strict
+			// MIR producer as emission preparation, without admitting a verified module.
+			inspectionEffects = MirCallEffects.Analyze(context);
+			foreach (var declaration in context.DeclaredFunctionSymbols.Keys)
+			{
+				if (!boundBodies.TryGetValue(declaration, out var hirResult))
+					continue;
+
+				MirLoweringResult lowered = hirResult switch
+				{
+					HirConcreteBody concrete => MirLowerer.Lower(concrete),
+					HirUnavailableBody unavailable => new MirUnavailableBody(
+						MirUnavailableKind.UnavailableHir, unavailable.Origin, unavailable.Kind.ToString(), unavailable),
+					_ => new MirUnavailableBody(MirUnavailableKind.UnavailableHir, default!, "Missing HIR publication.")
+				};
+				mirResults[declaration] = lowered;
+				if (lowered is MirLoweredBody loweredBody)
+					mirBodies[declaration] = loweredBody.Body;
 			}
 		}
 
@@ -517,19 +580,19 @@ public sealed class CompilationService : IDisposable
 				: SemanticFact<AbiSignaturePlan>.Unavailable("Signature ABI is unavailable for the current target.");
 		}
 
-		var (check, verification) = EvaluateCheck(diagnostics);
+		var (check, verification) = EvaluateCheck(diagnostics, inspectionOnly);
 		var symbolDeclarations = new Dictionary<FunctionSymbol, SyntaxNode>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, symbol) in context.DeclaredFunctionSymbols)
 		{
 			symbolDeclarations[symbol] = declaration;
 		}
 
-		_lastSnapshot = new SemanticSnapshot(_session, Target, _session.Policy, revision, diagnostics,
-			declarations, types, boundBodies, mirBodies, analyses, layouts, abiPlans, check, verification, symbolDeclarations);
-		return _lastSnapshot;
+		return new SemanticSnapshot(_session, Target, _session.Policy, revision, diagnostics,
+			declarations, types, boundBodies, mirBodies, mirResults, inspectionEffects, analyses, layouts, abiPlans,
+			check, verification, symbolDeclarations);
 	}
 
-	private (CompilationCheckResult Check, SemanticFact<VerifiedModule> Verification) EvaluateCheck(ImmutableArray<Diagnostic> diagnostics)
+	private (CompilationCheckResult Check, SemanticFact<VerifiedModule> Verification) EvaluateCheck(ImmutableArray<Diagnostic> diagnostics, bool inspectionOnly = false)
 	{
 		if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
 		{
@@ -540,9 +603,11 @@ public sealed class CompilationService : IDisposable
 
 		if (_executable is null)
 		{
-			var check = new CompilationCheckResult(SemanticFactStatus.Unavailable, false, false, false, diagnostics,
-				"Executable preparation has not completed for this revision.");
-			return (check, SemanticFact<VerifiedModule>.Unavailable(check.Reason!));
+			var reason = inspectionOnly
+				? "Managed inspection snapshot has not admitted an executable module."
+				: "Executable preparation has not completed for this revision.";
+			var check = new CompilationCheckResult(SemanticFactStatus.Unavailable, false, false, false, diagnostics, reason);
+			return (check, SemanticFact<VerifiedModule>.Unavailable(reason));
 		}
 
 		try
