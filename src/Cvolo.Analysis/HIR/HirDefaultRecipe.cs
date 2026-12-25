@@ -33,9 +33,13 @@ internal static class HirDefaultRecipe
 			var valid = shapes.GetValueOrDefault(candidate) switch
 			{
 				HirEnumShape => true,
+				HirRawPointerShape => true,
+				HirReferenceShape => true,
+				HirDelegateShape { NativeAbi: not null } => true,
 				HirOptionShape option => option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal,
 				HirArrayShape array => array.Extent > 0 && Visit(array.Element),
 				HirStructShape { Destructor: null } structure => !structure.Fields.IsDefault && structure.Fields.All(field => Visit(field.Type)),
+				HirUnionShape union => union.Variants.All(variant => Visit(variant.Type)),
 				_ => false
 			};
 
@@ -55,9 +59,13 @@ internal static class HirDefaultRecipe
 		return shapes.GetValueOrDefault(type) switch
 		{
 			HirEnumShape => true,
+			HirDelegateShape { NativeAbi: not null } => true,
+			HirRawPointerShape => true,
+			HirReferenceShape => true,
 			HirOptionShape => true,
 			HirArrayShape array => IsSupported(array.Element, shapes),
 			HirStructShape { Destructor: null } structure => structure.Fields.All(field => IsSupported(field.Type, shapes)),
+			HirUnionShape union => union.Variants.All(variant => IsSupported(variant.Type, shapes)),
 			_ => false
 		};
 	}

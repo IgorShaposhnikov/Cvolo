@@ -80,7 +80,10 @@ internal sealed class GenericSyntaxCloner : AstRewriterBase
 
 			case VariableDeclarationSyntax variable:
 				return new VariableDeclarationSyntax(variable.Span, variable.IsMutable, variable.Type, variable.Name,
-					variable.Initializer is null ? null : RewriteExpression(variable.Initializer), variable.IsExplicitVal);
+					variable.Initializer is null ? null : RewriteExpression(variable.Initializer), variable.IsExplicitVal)
+				{
+					IsBareTyped = variable.IsBareTyped
+				};
 
 			case ForEachStatementSyntax loop:
 				return new ForEachStatementSyntax(loop.Span, loop.BindingKind, loop.ExplicitItemType,

@@ -153,7 +153,7 @@ public sealed class CvoloSourcePrinter
 				return $"{ind}return{(r.Expression != null ? " " + PrintNode(r.Expression) : "")};\n";
 
 			case VariableDeclarationSyntax v:
-				var declWord = v.IsMutable ? "var" : "val";
+				var declWord = v.IsMutable && !v.IsBareTyped ? "var" : "val";
 				var typeStr = v.Type != null ? $" {v.Type}" : "";
 				var initStr = v.Initializer != null ? $" = {PrintNode(v.Initializer)}" : "";
 				return $"{ind}{declWord}{typeStr} {v.Name}{initStr};\n";
@@ -170,7 +170,7 @@ public sealed class CvoloSourcePrinter
 
 			case ForStatementSyntax forSt:
 				var forInit = forSt.Initializer is { } initDecl
-					? $"{(initDecl.IsMutable ? "var" : "val")}{(initDecl.Type != null ? $" {initDecl.Type}" : "")} {initDecl.Name}{(initDecl.Initializer != null ? $" = {PrintNode(initDecl.Initializer)}" : "")}"
+					? $"{(initDecl.IsMutable && !initDecl.IsBareTyped ? "var" : "val")}{(initDecl.Type != null ? $" {initDecl.Type}" : "")} {initDecl.Name}{(initDecl.Initializer != null ? $" = {PrintNode(initDecl.Initializer)}" : "")}"
 					: "";
 				return $"{ind}{(forSt.Label is not null ? $"{forSt.Label}: " : "")}for ({forInit}; {PrintNode(forSt.Condition)}; {PrintNode(forSt.Increment)}) {PrintNode(forSt.Body, indent)}";
 

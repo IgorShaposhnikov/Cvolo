@@ -1,8 +1,10 @@
+using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Analysis.Passes.Declaration;
 
@@ -97,9 +99,11 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 				{
 					// Resolve the embedded method's explicit parameter types against
 					// its declaring unit's context (namespace-sensitive types).
+					var mutatesReceiver = method.Receiver == ReceiverContract.Refvar
+						|| method.Receiver != ReceiverContract.Ref && MutatesStructure(method.Body, baseStruct);
 					var parameters = new List<ParameterSymbol>
 					{
-						new("this", new PointerTypeSymbol(outerStruct, isMutable: false))
+						new("this", new PointerTypeSymbol(outerStruct, isMutable: mutatesReceiver))
 					};
 					var paramOk = true;
 					TypeSymbol? returnType;
@@ -152,10 +156,43 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 
 					context.SymbolUnits[overloadedName] = outerUnit;
 
-					var copiedDecl = new FunctionDeclarationSyntax(method.Span, method.ReturnType, overloadedName, [], method.Parameters, method.Body, method.Attributes, method.Modifier, visibility: method.Visibility);
+					var copiedBody = new GenericSyntaxCloner().RewriteBlock(method.Body);
+					var copiedDecl = new FunctionDeclarationSyntax(method.Span, method.ReturnType, overloadedName, [], method.Parameters, copiedBody, method.Attributes, method.Modifier, visibility: method.Visibility);
 					context.RegisterGeneratedExtension(copiedDecl, newSymbol, outerStruct);
 				}
 			}
 		}
+	}
+
+	/// <summary>
+	/// Mirrors the extension receiver mutability inferred by body validation
+	/// so a promoted method exists with its final receiver contract before
+	/// any caller selection captures it.
+	/// </summary>
+	private static bool MutatesStructure(SyntaxNode node, StructTypeSymbol structure)
+	{
+		if (node is BinaryExpressionSyntax { Operator: "=" } assignment
+			&& BaseIdentifierName(assignment.Left) is { } baseName
+			&& structure.FindField(baseName) is not null)
+			return true;
+
+		foreach (var child in node.GetChildren())
+		{
+			if (MutatesStructure(child, structure))
+				return true;
+		}
+
+		return false;
+	}
+
+	private static string? BaseIdentifierName(ExpressionSyntax expression)
+	{
+		return expression switch
+		{
+			IdentifierExpressionSyntax identifier => identifier.Name,
+			MemberAccessExpressionSyntax member => BaseIdentifierName(member.Expression),
+			BorrowExpressionSyntax borrow => BaseIdentifierName(borrow.Expression),
+			_ => null
+		};
 	}
 }

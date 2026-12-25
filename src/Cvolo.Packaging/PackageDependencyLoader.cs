@@ -106,6 +106,11 @@ public sealed record ResolvedPackageArtifacts(
 
 		var slice = api.TargetLayouts.SingleOrDefault(entry => entry.Target == triple && entry.PointerBytes == effectivePointerBytes);
 		slice?.ValidateVerifiedClosure();
+		var apiUnitFingerprints = api.CreateCompilationUnits(packageId, version)
+			.Concat(api.CreateCompilationUnits(packageId, version, skipGenericTemplates: true))
+			.Select(PackageApiUnitContract.Fingerprint)
+			.Distinct(StringComparer.Ordinal)
+			.ToArray();
 		return new PackageArtifactAuthorization(input, Convert.ToHexStringLower(SHA256.HashData(api.Serialize())), contracts, plainCallableKeys, structures,
 			slice?.DeferredSdkContracts, slice?.VerifiedDependencies, slice?.RequiresHostedRuntime,
 			slice?.VerifiedEffectSummaries?.Select(summary => new PackageEffectSummaryTrustRecord(
@@ -118,7 +123,8 @@ public sealed record ResolvedPackageArtifacts(
 				summary.Dependencies.Select(dependency => new EffectDependencyRecord(dependency.PackageId,
 					dependency.Version, dependency.ArchiveFingerprint, dependency.BitcodeFingerprint,
 					dependency.TargetTriple, dependency.PointerBytes, dependency.ImplementationRevision,
-					dependency.EffectSchemaRevision)).ToImmutableArray())).ToArray());
+					dependency.EffectSchemaRevision)).ToImmutableArray())).ToArray(),
+			apiUnitFingerprints);
 	}
 
 	/// <summary>

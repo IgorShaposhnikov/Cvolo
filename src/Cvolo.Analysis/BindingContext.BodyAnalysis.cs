@@ -253,9 +253,9 @@ public sealed partial class BindingContext
 	public StructTypeSymbol? GetDiscardedResourceLiteral(BinaryExpressionSyntax assignment)
 	{
 		if (assignment is not { Operator: "=", Left: IdentifierExpressionSyntax { Name: "_" }, Right: StructInitializationExpressionSyntax literal }
-			|| !ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) || !selected.IsSuccess
+			|| !Facts.BinaryExpressions.TryGetValue(assignment, out var selected) || !selected.IsSuccess
 			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment || selected.LeftType is not null
-			|| !ResolvedOwnedInitializers.TryGetValue(literal, out var initializer)
+			|| !Facts.OwnedInitializers.TryGetValue(literal, out var initializer)
 			|| selected.RightType is not { } type || !type.Identity.Equals(initializer.Type.Identity)
 			|| !Destructors.ContainsKey(type.Identity)
 			|| !initializer.Type.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type.Identity)))
@@ -304,7 +304,7 @@ public sealed partial class BindingContext
 		// shape is not yet representable in the HIR migration seam.
 		_checkedDestructorChildren.Remove(callable);
 		_destructorChildPlans.Remove(callable);
-		if (IsEmptyLocalDestructor(callable) && GetExecutableBody(wrapper.Body).Statements.Count == 0)
+		if (IsEmptyLocalDestructor(callable) && wrapper.Body.Statements.Count == 0)
 			_checkedDestructorChildren.Add(callable);
 
 		if (!TryPublishCheckedDestructorHir(declaration, wrapper, callable))
@@ -323,7 +323,9 @@ public sealed partial class BindingContext
 			HirGeneratedPurpose.DestructorBody, HirGeneratedRole.DestructorBody);
 		var builder = new ScalarHirBuilder(this, filePath, bodyOrigin: bodyOrigin);
 		if (builder.Build(wrapper, callable, isDestructor: true) is not { } publication)
+		{
 			return false;
+		}
 
 		RegisterHirPublication(declaration, publication);
 		return true;
@@ -370,7 +372,9 @@ public sealed partial class BindingContext
 					var symbol = FindDeclaredDestructor(declaration)!;
 					var body = GetHirBody(declaration)!;
 					if (effects.GetDestructorChildPlan(body) is not { } plan)
+					{
 						continue;
+					}
 
 					_destructorChildPlans[symbol] = (declaration, body, plan);
 					_checkedDestructorChildren.Add(symbol);
@@ -409,12 +413,12 @@ public sealed partial class BindingContext
 			var shape = (HirStructShape)body.StorageShapes[field.Owner];
 			var type = syntax.Right switch
 			{
-				StructInitializationExpressionSyntax literal => ResolvedOwnedInitializers[literal].Type,
-				CallExpressionSyntax call => ResolvedCalls[call].ReturnType,
+				StructInitializationExpressionSyntax literal => Facts.OwnedInitializers[literal].Type,
+				CallExpressionSyntax call => Facts.Calls[call].ReturnType,
 				_ => throw new InvalidOperationException("Unsupported verified destructor replacement source.")
 			};
 			var path = new MovePath("this").Append(ProjectionStep.Field(shape.Fields[field.FieldOrdinal].Name));
-			ResolvedAssignments[syntax] = new ResolvedAssignmentOperation(syntax.Left, type, path, null,
+			FactsWriter.Assignments[syntax] = new ResolvedAssignmentOperation(syntax.Left, type, path, null,
 				replacement.PreviousState, replacement.Cleanup, ReplacementKind.Ordinary,
 				SourceOwnershipAction.Copy, null, MovePathRelation.None);
 		}
@@ -497,7 +501,7 @@ public sealed partial class BindingContext
 		HirBody? forwardingBody = null;
 		if (plan is StaticFunctionInitializer relocation)
 		{
-			if (declaration.Initializer is not { } expression || !ResolvedFunctionConversions.TryGetValue(expression, out var selected)
+			if (declaration.Initializer is not { } expression || !Facts.FunctionConversions.TryGetValue(expression, out var selected)
 				|| selected.Name != relocation.FunctionName)
 				return;
 
@@ -522,7 +526,6 @@ public sealed partial class BindingContext
 	}
 
 	internal Dictionary<FunctionDeclarationSyntax, HirAggregateBindings> HirAggregateInputs { get; } = new(ReferenceEqualityComparer.Instance);
-	internal Dictionary<ForEachStatementSyntax, HirForeachPlan> ResolvedForeachPlans { get; } = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<BorrowExpressionSyntax, HirOperationId> _capturedLoans = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyFlowAnalysisResult> _bodyFlowResults = new(ReferenceEqualityComparer.Instance);
 
@@ -704,6 +707,7 @@ public sealed partial class BindingContext
 		if (builder.Build(declaration, callable, isDestructor: isDestructor) is not { } publication)
 			return;
 
+
 		if (specialization is not null)
 		{
 			var definitionOrigin = WrittenOrigin(filePath, declaration.Span);
@@ -802,7 +806,7 @@ public sealed partial class BindingContext
 				return true;
 
 			var call = GetConstructorDelegationCall(declaration);
-			if (call is null || !ResolvedCalls.TryGetValue(call, out var target)
+			if (call is null || !Facts.Calls.TryGetValue(call, out var target)
 				|| !declarations.TryGetValue(target, out var targetDeclaration))
 				return false;
 
@@ -830,7 +834,7 @@ public sealed partial class BindingContext
 				|| callable.CallableKind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension) || callable.IsExtern)
 				continue;
 
-			var captured = ResolvedCapturedIndexLoans.Count != 0 && ContainsCapturedLoan(declaration.Body);
+			var captured = Facts.CapturedIndexLoans.Count != 0 && ContainsCapturedLoan(declaration.Body);
 			if (HasHirPublication(declaration) && (!captured || HasInferredHeapReturnPlan(declaration)))
 				continue;
 
@@ -882,7 +886,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	private bool ContainsCapturedLoan(SyntaxNode node)
 	{
-		return node is BorrowExpressionSyntax borrow && ResolvedCapturedIndexLoans.ContainsKey(borrow)
+		return node is BorrowExpressionSyntax borrow && Facts.CapturedIndexLoans.ContainsKey(borrow)
 			|| node.GetChildren().Any(ContainsCapturedLoan);
 	}
 
@@ -1158,9 +1162,11 @@ public sealed partial class BindingContext
 		// Recheck the exact provisional input at the emitter boundary.
 		// No complete HIR/MIR publication is inferred from this subset.
 		var completedPartial = new Dictionary<ScalarHirBuilder.Publication, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
+		var reachablePrivateDeclarations = GetReachablePublishedFunctions();
 		foreach (var (declaration, input) in _privateReleaseInputs)
 		{
-			if (result.ContainsKey(declaration) || GetDirectHeapReturnPlan(declaration) is not null)
+			if (result.ContainsKey(declaration) || GetDirectHeapReturnPlan(declaration) is not null
+				|| !reachablePrivateDeclarations.Contains(declaration))
 				continue;
 
 			// Verify each container independently before sharing its immutable
@@ -1180,15 +1186,8 @@ public sealed partial class BindingContext
 		return result;
 	}
 
-	/// <summary>
-	/// Production invokes only the verified backing inference entry;
-	/// MirLegacyInferenceOptIn remains isolated to tests and its retirement ledger.
-	/// </summary>
 	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null)
 	{
-		if (!LegacySourceResolutionEnabled)
-			return false;
-
 		MirCallEffects? effects = null;
 		ScalarHirBuilder.Publication? privateReleaseInput = null;
 		ScalarHirBuilder.Publication? privateConditionalInput = null;
@@ -1317,11 +1316,92 @@ public sealed partial class BindingContext
 		}
 	}
 
+	/// <summary>
+	/// Collects published functions reachable from a program entry point or
+	/// an exported declaration through selected HIR calls. Unreferenced
+	/// private helpers cannot become cleanup plans solely because a
+	/// provisional release query mentions their body.
+	/// </summary>
+	private HashSet<FunctionDeclarationSyntax> GetReachablePublishedFunctions()
+	{
+		var list = GetPublishedFunctionDeclarations().ToList();
+		foreach (var declaration in _privateReleaseInputs.Keys)
+		{
+			if (!list.Any(existing => ReferenceEquals(existing, declaration)))
+				list.Add(declaration);
+		}
+
+		var declarations = list.ToArray();
+		var byIdentity = new Dictionary<TypeIdentity, List<FunctionDeclarationSyntax>>();
+		foreach (var declaration in declarations)
+		{
+			var symbol = DeclaredFunctionSymbols.GetValueOrDefault(declaration) ?? FindDeclaredExtensionSymbol(declaration);
+			if (symbol is null)
+				continue;
+
+			var identity = GetSelectedCallableIdentity(symbol);
+			if (!byIdentity.TryGetValue(identity, out var aliases))
+			{
+				aliases = [];
+				byIdentity.Add(identity, aliases);
+			}
+
+			aliases.Add(declaration);
+		}
+
+		var reachable = new HashSet<FunctionDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+		var pending = new Queue<FunctionDeclarationSyntax>();
+		foreach (var declaration in declarations)
+		{
+			var symbol = DeclaredFunctionSymbols.GetValueOrDefault(declaration) ?? FindDeclaredExtensionSymbol(declaration);
+			var isEntry = declaration.Name is "main" or "Main";
+			var isPrivateHelper = symbol?.IsExported != true && symbol?.Visibility is Cvolo.Core.AST.Base.Visibility.Private or null;
+			if (!isEntry && isPrivateHelper)
+				continue;
+
+			if (reachable.Add(declaration))
+				pending.Enqueue(declaration);
+		}
+
+		if (reachable.Count == 0)
+			return new HashSet<FunctionDeclarationSyntax>(declarations, ReferenceEqualityComparer.Instance);
+
+		while (pending.TryDequeue(out var declaration))
+		{
+			if (GetHirBodyResult(declaration) is not HirConcreteBody concrete)
+				continue;
+
+			foreach (var operation in concrete.Body.Operations)
+			{
+				if (operation is not HirCall call || !byIdentity.TryGetValue(call.Selection.Signature.Callable, out var targets))
+					continue;
+
+				foreach (var target in targets)
+				{
+					if (reachable.Add(target))
+						pending.Enqueue(target);
+				}
+			}
+		}
+
+		var reachableInputs = new HashSet<ScalarHirBuilder.Publication>(ReferenceEqualityComparer.Instance);
+		foreach (var declaration in reachable)
+		{
+			if (_privateReleaseInputs.TryGetValue(declaration, out var input))
+				reachableInputs.Add(input);
+		}
+
+		foreach (var (declaration, input) in _privateReleaseInputs)
+		{
+			if (reachableInputs.Contains(input))
+				reachable.Add(declaration);
+		}
+
+		return reachable;
+	}
+
 	private VerifiedHeapCleanupPlan? ProjectPrivateBackingReleases(ScalarHirBuilder.Publication input, MirCallEffects? effects, FunctionDeclarationSyntax declaration)
 	{
-		if (!LegacySourceResolutionEnabled)
-			return null;
-
 		if (MirLowerer.InferVerifiedPrivateBackingReleases(input.Body, effects, out _, out var dispositions) is not { } verified)
 			return null;
 
@@ -2085,18 +2165,15 @@ public sealed partial class BindingContext
 					|| step.Selection.Disposition == HirResultDisposition.Raw)
 					return null;
 
-				// Managed queries without an execution view cannot authorize a
-				// partial release. Complete plans already cover ordinary lexical
-				// cleanup in that view, so retain their existing query behavior.
-				if (GetExecutableTryPlan(identity.Attempt)?.ErrorExitsByCall.GetValueOrDefault(identity.Call) is not { } generated)
+				// Checked-error exits belong to typed MIR cleanup. Without a
+				// synthetic execution view, only complete mirrored plans may
+				// authorize a partial release.
+				if (privateReleases is not null && released.Count != 0)
 				{
-					if (privateReleases is not null && released.Count != 0)
-						return null;
-
-					continue;
+					return null;
 				}
 
-				syntax = generated;
+				continue;
 			}
 			else
 			{
@@ -2537,7 +2614,7 @@ public sealed partial class BindingContext
 				|| execution is not null && ExternalPackageUnits.Contains(execution);
 			var selected = !excluded && (specialization is null or MonomorphizationState.Ready or MonomorphizationState.Absent)
 				&& hir is not HirUnavailableBody { Kind: HirUnavailableBodyKind.Dependent or HirUnavailableBodyKind.RejectedSpecialization };
-			var mir = selected && hir is HirConcreteBody concrete ? inspection.Lower(concrete.Body).Result : null;
+			var mir = selected && hir is HirConcreteBody concrete ? inspection.Lower(concrete.Body, HasPrivateReleaseInput(declaration)).Result : null;
 			result.Add(new PreparedBodyEntry(declaration, kind, source, execution, specialization, selected, hir, mir));
 
 			if (!selected)
@@ -2569,6 +2646,9 @@ public sealed partial class BindingContext
 		if (_hirPublications.TryGetValue(declaration, out var publication))
 			return new HirConcreteBody(publication.Body);
 
+		if (declaration is FunctionDeclarationSyntax function && _privateReleaseInputs.TryGetValue(function, out var privateRelease))
+			return new HirConcreteBody(privateRelease.Body);
+
 		return _unavailableHirBodies.GetValueOrDefault(declaration);
 	}
 
@@ -2595,6 +2675,15 @@ public sealed partial class BindingContext
 	internal HirBody? GetHirBody(SyntaxNode declaration)
 	{
 		return (GetHirBodyResult(declaration) as HirConcreteBody)?.Body;
+	}
+
+	/// <summary>
+	/// Reports whether the declaration has an independently verified
+	/// private backing-release plan stored for this preparation.
+	/// </summary>
+	internal bool HasPrivateReleaseInput(SyntaxNode declaration)
+	{
+		return declaration is FunctionDeclarationSyntax function && _privateReleaseInputs.ContainsKey(function);
 	}
 
 	internal HirCall? GetHirCall(CallExpressionSyntax call)

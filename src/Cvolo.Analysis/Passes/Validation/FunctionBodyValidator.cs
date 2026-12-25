@@ -340,7 +340,9 @@ internal sealed class FunctionBodyValidator(
 			// Upgrade the registered symbol's "this" parameter mutability
 			if (funcSymbol.Parameters[0].Type is PointerTypeSymbol thisParamType)
 			{
-				funcSymbol.Parameters[0].Type = context.GetReferenceType(thisParamType.ReferencedType, isMutating);
+				var upgradedReceiver = context.GetReferenceType(thisParamType.ReferencedType, isMutating);
+				funcSymbol.Parameters[0].Type = upgradedReceiver;
+				context.RefreshExtensionReceiverSelection(funcSymbol, upgradedReceiver);
 			}
 		}
 
@@ -377,13 +379,18 @@ internal sealed class FunctionBodyValidator(
 				});
 			}
 		}
-		else if (extendedType?.GetType().Name == "EnumTypeSymbol")
+		else if (extendedType is EnumTypeSymbol enumType)
 		{
-			// Restore the E7 logic: make enum variants accessible unqualified
-			dynamic enumType = extendedType;
-			foreach (var variant in enumType.Variants)
+			// Enum variants are lexically visible without qualification
+			// inside an extension body on the enum.
+			var variants = enumType.Variants.ToArray();
+			for (var index = 0; index < variants.Length; index++)
 			{
-				localScope.Declare(new VariableSymbol((string)variant.Name, extendedType, isMutable: false) { IsInitialized = true });
+				localScope.Declare(new VariableSymbol(variants[index].Name, enumType, isMutable: false)
+				{
+					IsInitialized = true,
+					EnumVariant = (enumType.Identity, index)
+				});
 			}
 		}
 

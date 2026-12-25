@@ -438,36 +438,28 @@ internal static class MirRetirementLedger
 	{
 		builders.Add(RetiredRow(
 			"InferBackingTransfers",
-			"Explicit legacy compatibility route",
-			"Provisional inference cannot issue a final proof or replace strict lowering.",
+			"Removed legacy compatibility route",
+			"Provisional inference wrapper was deleted; only verified backing-transfer lowering remains.",
 			"MirCallEffects and MirDropRecipes",
 			MirRetirementGate.Flow,
-			"MirLowerer.InferBackingTransfers",
-			[
-				"src/Cvolo.Analysis/BindingContext.BodyAnalysis.cs",
-				"src/Cvolo.Analysis/MIR/Lowering/BodyLowerer.cs",
-				"src/Cvolo.Analysis/MIR/MirLowerer.cs"
-			],
+			"MirLowerer.InferVerifiedBackingTransfers",
+			["src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"],
 			"Can provisional source inference supply final backing-transfer facts?",
-			"InferBackingTransfers -> MirCallEffects/MirDropRecipes -> verified MIR revision receipt"));
+			"InferBackingTransfers removed; InferVerifiedBackingTransfers -> MirCallEffects/MirDropRecipes -> verified MIR revision receipt"));
 		builders.Add(RetiredRow(
 			"InferPrivateBackingReleases",
-			"Explicit legacy compatibility route",
-			"Private release inference is bounded compatibility evidence only.",
+			"Removed legacy compatibility route",
+			"Legacy private-release inference wrapper was deleted; verified private backing lowering is the sole path.",
 			"MirCallEffects and MirCleanupElaboration",
 			MirRetirementGate.Ownership,
-			"MirLowerer.InferPrivateBackingReleases",
-			[
-				"src/Cvolo.Analysis/BindingContext.BodyAnalysis.cs",
-				"src/Cvolo.Analysis/MIR/Lowering/BodyLowerer.cs",
-				"src/Cvolo.Analysis/MIR/MirLowerer.cs"
-			],
+			"MirLowerer.InferVerifiedPrivateBackingReleases",
+			["src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"],
 			"Can provisionally inferred private releases become cleanup authority?",
-			"InferPrivateBackingReleases -> MirCallEffects/MirCleanupElaboration -> verified cleanup receipt"));
-		builders.Add(RetiredRow(
+			"InferPrivateBackingReleases removed; InferVerifiedPrivateBackingReleases -> MirCallEffects/MirCleanupElaboration -> verified cleanup receipt"));
+		builders.Add(CompatibilityDebtRow(
 			"OwnershipAnalyzer",
-			"Legacy source-resolution compatibility route",
-			"Verified MIR ownership and cleanup facts are the sole ownership authority.",
+			"Verified graph facts diagnostic projection",
+			"OwnershipAnalyzer requires verified BindingOwnershipFlowFactsSource facts for every supported executable body and fails closed on missing, stale, policy-mismatched, or revision-mismatched facts; moved and declaration availability state queries read verified GraphFacts.IsMovedAt facts. The remaining syntax-tree diagnostic projection in OwnershipAnalyzer is accepted compatibility debt gated on final cutover rather than Migrated authority; verified MIR ownership and cleanup facts remain the sole final authority.",
 			"MirOwnershipFlowFacts and MirCleanupFactSnapshot",
 			MirRetirementGate.Ownership,
 			"OwnershipAnalyzer",
@@ -477,11 +469,11 @@ internal static class MirRetirementLedger
 				"src/Cvolo.Analysis/Passes/OwnershipPass.cs"
 			],
 			"Which legacy source ownership analysis still inspects source facts?",
-			"OwnershipAnalyzer -> MirOwnershipFlowFacts/MirCleanupFactSnapshot -> verified MIR facts"));
-		builders.Add(RetiredRow(
+			"OwnershipAnalyzer -> MirOwnershipFlowFacts/MirCleanupFactSnapshot -> verified MIR facts; syntax diagnostic projection remains accepted compatibility debt gated on final cutover"));
+		builders.Add(MigratedRow(
 			"OwnershipPass",
-			"Legacy source-resolution compatibility route",
-			"Syntax ownership publication is gated compatibility analysis only.",
+			"Verified graph facts diagnostic projection",
+			"OwnershipPass requires the BindingOwnershipFlowFactsSource supplied by Binder and projects binding-time diagnostics through the ledgered OwnershipAnalyzer compatibility-debt projection against exact verified graph facts; the analyzer fails closed when executable facts are unavailable or mismatched, and verified MIR ownership obligations remain final.",
 			"Verified MIR ownership obligations",
 			MirRetirementGate.Ownership,
 			"OwnershipPass",
@@ -493,10 +485,10 @@ internal static class MirRetirementLedger
 			],
 			"Can the legacy ownership pass publish executable ownership obligations?",
 			"OwnershipPass -> verified MIR ownership obligations -> MirProof admission"));
-		builders.Add(RetiredRow(
+		builders.Add(MigratedRow(
 			"FlowAnalysisPass",
-			"Legacy source-resolution compatibility route",
-			"Syntax definite-assignment publication is gated compatibility analysis only.",
+			"Verified graph facts diagnostic projection",
+			"FlowAnalysisPass requires the BindingOwnershipFlowFactsSource supplied by Binder, fails closed when a supported executable body cannot resolve matching verified graph facts, and records flow diagnostics through the ledgered DefiniteAssignmentAnalyzer compatibility-debt projection against exact verified graph revisions; verified MIR flow revision facts remain final.",
 			"MirOwnershipFlowFacts",
 			MirRetirementGate.Flow,
 			"FlowAnalysisPass",
@@ -507,10 +499,10 @@ internal static class MirRetirementLedger
 			],
 			"Can syntax flow publication establish final liveness or initialization?",
 			"FlowAnalysisPass -> MirOwnershipFlowFacts -> verified flow revision"));
-		builders.Add(RetiredRow(
+		builders.Add(CompatibilityDebtRow(
 			"DefiniteAssignmentAnalyzer",
-			"Legacy source-resolution compatibility route",
-			"Definite-assignment facts must consume verified graph revisions when published as authority.",
+			"Verified graph facts diagnostic projection",
+			"DefiniteAssignmentAnalyzer requires and validates verified graph facts for executable bodies, fails closed on missing or mismatched facts, and consumes GraphFacts.IsMovedAt for moved-local declaration projection. The remaining syntax-tree definite-assignment diagnostic projection is accepted compatibility debt gated on final cutover rather than Migrated authority; revision-local recovery stays isolated to tooling snapshots and verified MIR flow revision facts remain the published authority.",
 			"Verified MIR flow revision facts",
 			MirRetirementGate.Flow,
 			"DefiniteAssignmentAnalyzer",
@@ -522,11 +514,11 @@ internal static class MirRetirementLedger
 				"src/Cvolo.Analysis/Passes/DefiniteAssignmentAnalyzer.cs"
 			],
 			"Does definite assignment derive from a verified graph revision?",
-			"DefiniteAssignmentAnalyzer -> verified MIR flow revision facts -> final proof"));
-		builders.Add(RetiredRow(
+			"DefiniteAssignmentAnalyzer -> verified MIR flow revision facts -> final proof; syntax diagnostic projection remains accepted compatibility debt gated on final cutover"));
+		builders.Add(CompatibilityDebtRow(
 			"SafetyPass",
-			"Legacy source-resolution compatibility route",
-			"Borrow, escape and delegate safety facts are derived from verified MIR graph facts.",
+			"Verified graph facts diagnostic projection",
+			"SafetyPass and SafetyAnalysisServices require the BindingOwnershipFlowFactsSource supplied by Binder; FunctionSafetyAnalyzer validates resolved facts, fails closed on missing or mismatched executable facts, and threads GraphFacts into MoveAnalyzer and SafetyTraversal so moved-variable state queries read verified graph facts. The remaining syntax-tree safety diagnostic projection in FunctionSafetyAnalyzer is accepted compatibility debt gated on final cutover rather than Migrated authority; canonical verified MIR facts remain final.",
 			"Canonical MIR borrow and delegate facts",
 			MirRetirementGate.Ownership,
 			"SafetyPass",
@@ -536,11 +528,14 @@ internal static class MirRetirementLedger
 				"src/Cvolo.Analysis/Symbols/FunctionSymbol.cs",
 				"src/Cvolo.Analysis/Binder.cs",
 				"src/Cvolo.Analysis/Passes/SafetyPass.cs",
+				"src/Cvolo.Analysis/Passes/Safety/FunctionSafetyAnalyzer.cs",
+				"src/Cvolo.Analysis/Passes/Safety/SafetyTraversal.cs",
+				"src/Cvolo.Analysis/Passes/Safety/MoveAnalyzer.cs",
 				"src/Cvolo.Analysis/Passes/Validation/StatementValidator.cs",
 				"src/Cvolo.Analysis/Passes/Declaration/GlobalVariableRegistrar.cs"
 			],
 			"Which source safety pass can supply final borrow or escape facts?",
-			"SafetyPass -> canonical MIR borrow and delegate facts -> verified safety admission"));
+			"SafetyPass -> FunctionSafetyAnalyzer -> SafetyTraversal/MoveAnalyzer -> canonical MIR borrow, move, and delegate facts -> verified safety admission; syntax diagnostic projection in FunctionSafetyAnalyzer remains accepted compatibility debt gated on final cutover"));
 	}
 
 	private static void AddResolvedMapRows(ImmutableArray<MirRetirementLedgerEntry>.Builder builders)
@@ -658,7 +653,7 @@ internal static class MirRetirementLedger
 			[
 				"src/Cvolo.Analysis/Passes/Validation/StatementValidator.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ScalarBodyBindingQueries.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/AggregateEmitter.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
@@ -673,12 +668,12 @@ internal static class MirRetirementLedger
 				"src/Cvolo.Analysis/HIR/HirSyntaxCoverageManifest.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ScalarBodyBindingQueries.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"
 			],
 			"ResolvedUserUnaryExpressions" =>
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
@@ -687,7 +682,7 @@ internal static class MirRetirementLedger
 			],
 			"ResolvedEnumUnaryExpressions" =>
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
@@ -696,7 +691,7 @@ internal static class MirRetirementLedger
 			],
 			"ResolvedRawUnaryExpressions" =>
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
@@ -707,14 +702,14 @@ internal static class MirRetirementLedger
 			[
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
 				"src/Cvolo.Analysis/HIR/HirSyntaxCoverageManifest.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Passes/Validation/InlineAsmValidator.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs"
 			],
 			"ResolvedReceiverFields" =>
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ScalarBodyBindingQueries.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
@@ -727,10 +722,10 @@ internal static class MirRetirementLedger
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ScalarBodyBindingQueries.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
 				"src/Cvolo.Analysis/HIR/HirSyntaxCoverageManifest.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/ExpressionEmitter.cs"
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"
 			],
 			"ResolvedFieldPlaces" =>
 			[
@@ -738,14 +733,14 @@ internal static class MirRetirementLedger
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
 				"src/Cvolo.Analysis/HIR/HirSyntaxCoverageManifest.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
 				"src/Cvolo.Analysis/Passes/Safety/CapturedIndexLoanDomain.cs"
 			],
 			"ResolvedUnionPlaces" =>
 			[
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/HIR/HirSyntaxCoverageManifest.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
@@ -753,7 +748,7 @@ internal static class MirRetirementLedger
 			],
 			"ResolvedRawUnionPlaces" =>
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
@@ -762,7 +757,7 @@ internal static class MirRetirementLedger
 			],
 			"ResolvedArrayPlaces" =>
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
@@ -771,7 +766,7 @@ internal static class MirRetirementLedger
 			],
 			"ResolvedSlicePlaces" =>
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
@@ -785,11 +780,11 @@ internal static class MirRetirementLedger
 				"src/Cvolo.Analysis/HIR/HirSyntaxCoverageManifest.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs"
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"
 			],
 			"ResolvedSliceLengths" =>
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
@@ -830,8 +825,26 @@ internal static class MirRetirementLedger
 			[
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
 				"src/Cvolo.Analysis/HIR/HirSyntaxCoverageManifest.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/BindingContext.cs",
+				"src/Cvolo.Analysis/Passes/Validation/ScalarBodyBindingQueries.cs",
+				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs"
+			],
+			"ResolvedEnumVariantIdentifiers" =>
+			[
+				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
+				"src/Cvolo.Analysis/HIR/HirSyntaxCoverageManifest.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
+				"src/Cvolo.Analysis/BindingContext.cs",
+				"src/Cvolo.Analysis/Passes/Validation/ScalarBodyBindingQueries.cs",
+				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs"
+			],
+			"ResolvedEnumMetadata" =>
+			[
+				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
+				"src/Cvolo.Analysis/HIR/HirSyntaxCoverageManifest.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ScalarBodyBindingQueries.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs"
@@ -906,8 +919,8 @@ internal static class MirRetirementLedger
 			],
 			"ResolvedCoalesceExpressions" =>
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/ExpressionEmitter.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Semantics/ResolvedCoalesceExpression.cs",
 				"src/Cvolo.Analysis/Semantics/CoalesceExpressionBinder.cs",
@@ -925,14 +938,14 @@ internal static class MirRetirementLedger
 				"src/Cvolo.Analysis/HIR/HirSyntaxCoverageManifest.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ScalarBodyBindingQueries.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/ExpressionEmitter.cs"
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"
 			],
 			"ResolvedOptionalChains" =>
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/StatementEmitter.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/ExpressionEmitter.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
@@ -965,7 +978,7 @@ internal static class MirRetirementLedger
 			],
 			"ResolvedLambdas" =>
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/PreparedDelegateDemand.cs",
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
@@ -1010,16 +1023,16 @@ internal static class MirRetirementLedger
 				"src/Cvolo.Analysis/Passes/ValidationPass.cs",
 				"src/Cvolo.Analysis/PreparedPhysicalContracts.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ScalarBodyBindingQueries.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs"
 			],
 			"ResolvedNativeFunctionAddresses" =>
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
 				"src/Cvolo.Analysis/HIR/HirSyntaxCoverageManifest.cs",
 				"src/Cvolo.Analysis/PreparedPhysicalContracts.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/ExpressionEmitter.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/PreparedCallableRevisions.cs",
 				"src/Cvolo.Analysis/BindingContext.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ScalarBodyBindingQueries.cs",
@@ -1046,11 +1059,11 @@ internal static class MirRetirementLedger
 
 		return AdapterRow(
 			entry.Name,
-			"Legacy source-resolution compatibility map",
-			$"{entry.Name} cannot decide final semantics; its mapped operation must come from verified MIR facts.",
+			"Retired BindingContext map replaced by frozen BoundFactStore snapshot",
+			$"{entry.Name} was removed from BindingContext; binding now freezes its BoundFactStore facts and {entry.HirReplacement} plus verified MIR facts decide final semantics.",
 			entry.HirReplacement + " and verified MIR facts",
 			ResolvedMapGate(entry.Name),
-			"BindingContext." + entry.Name,
+			"BoundFactStore." + entry.Name["Resolved".Length..],
 			consumers,
 			$"Which source semantic operation was formerly decided by {entry.Name}?",
 			$"{entry.Name} -> {entry.HirReplacement} -> verified MIR revision receipt");
@@ -1118,37 +1131,26 @@ internal static class MirRetirementLedger
 			],
 			"Which constructor delegation arguments should the source compatibility route expose?",
 			"GetEffectiveConstructorArguments -> HirCallSelection -> verified MIR constructor call facts"));
-		builders.Add(AdapterRow(
+		builders.Add(RetiredRow(
 			"MirLegacyInferenceOptIn",
-			"Legacy source inference compatibility gate",
-			"Explicit opt-in may gate bounded compatibility evidence but cannot authorize final proof or emission.",
+			"Removed legacy source inference gate",
+			"Legacy inference opt-in token was deleted from production and tests; verified lowering needs no opt-in.",
 			"Verified MIR lowering with no source inference opt-in",
 			MirRetirementGate.Flow,
-			"MirLegacyInferenceOptIn",
-			[
-				"src/Cvolo.Analysis/BindingContext.BodyAnalysis.cs",
-				"src/Cvolo.Analysis/MIR/MirLowerer.cs",
-				"src/Cvolo.Analysis/MIR/Lowering/BodyLowerer.cs"
-			],
+			"MirLegacyInferenceOptIn removed from MirLowerer and BodyLowerer",
+			["src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"],
 			"Can legacy source inference opt-in authorize backing transfer or private release inference?",
-			"MirLegacyInferenceOptIn -> strict verified MIR lowering"));
-		builders.Add(AdapterRow(
+			"MirLegacyInferenceOptIn deleted -> strict verified MIR lowering only"));
+		builders.Add(RetiredRow(
 			"RequireLegacySourceResolution",
-			"Legacy source-resolution compatibility gate",
-			"Calling a legacy source-resolution gate must stay explicit and cannot make resolved maps authoritative.",
+			"Removed legacy source-resolution gate",
+			"Legacy source-resolution gate and compatibility helpers were deleted; no production consumer can re-enter mutable source maps.",
 			"Verified MIR pipeline entry without source fallback",
 			MirRetirementGate.Resolution,
-			"BindingContext.RequireLegacySourceResolution",
-			[
-				"src/Cvolo.Emitter.LLVM/CodeGenerator.cs",
-				"src/Cvolo.Analysis/Passes/SafetyPass.cs",
-				"src/Cvolo.Analysis/Passes/OwnershipPass.cs",
-				"src/Cvolo.Analysis/Passes/FlowAnalysisPass.cs",
-				"src/Cvolo.Analysis/BindingContext.HirResolution.cs",
-				"src/Cvolo.Analysis/BindingContext.cs"
-			],
+			"BindingContext legacy source-resolution gate removed",
+			["src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"],
 			"May a consumer re-enter mutable source resolution instead of using verified MIR facts?",
-			"RequireLegacySourceResolution -> shared verified MIR pipeline contract"));
+			"RequireLegacySourceResolution removed -> shared verified MIR pipeline contract"));
 		builders.Add(AdapterRow(
 			"CompilerDriver.CompileOrchestration",
 			"CLI compile orchestration adapter",
@@ -1339,23 +1341,20 @@ internal static class MirRetirementLedger
 				"TryCatchRewriter",
 				"SelectedTryLowering"
 			]));
-		builders.Add(AdapterRow(
+		builders.Add(RetiredRow(
 			"LegacySourceAstEmission",
-			"Source AST and emitter compatibility entry path",
-			"AST/prepared emission overloads and lowered-source printing remain temporary compatibility adapters to the sealed verified emission path.",
+			"Removed legacy AST/prepared emission path",
+			"AST/prepared emission overloads and the legacy source emitter files were deleted; only VerifiedModule emission remains, and lowered-source printing is a read-only selected-fact dump.",
 			"Sealed VerifiedModule emission and shared pipeline inspection products",
 			MirRetirementGate.Emission,
-			"LegacySourceAstEmission",
+			"LegacySourceAstEmission removed; CodeGenerator exposes only VerifiedModule",
 			[
 				"src/Cvolo.Emitter.LLVM/CodeGenerator.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/TypeLowering/AggregateLayout.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/CallEmitter.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/CodegenContext.cs",
 				"src/Cvolo.Core/AST/CvoloSourcePrinter.cs",
 				"src/Cvolo/Drivers/CompilerDriver.cs"
 			],
 			"May emission or lowered printing resolve executable semantics from prepared AST instead of a sealed VerifiedModule?",
-			"LegacySourceAstEmission -> VerifiedModule.Emit -> verified MIR revision receipts",
+			"LegacySourceAstEmission deleted -> VerifiedModule.Emit -> verified MIR revision receipts",
 			relatedSymbols:
 			[
 				"EmitCore",
@@ -1370,9 +1369,9 @@ internal static class MirRetirementLedger
 			MirRetirementGate.Flow,
 			"BindingContext.ResolvedStructTypeName",
 			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Values/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/AggregateEmitter.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs",
 				"src/Cvolo.Core/AST/Expressions/ParenthesizedStructInitializerExpressionSyntax.cs",
 				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
 				"src/Cvolo.Analysis/Passes/DefiniteAssignmentAnalyzer.cs",
@@ -1398,18 +1397,16 @@ internal static class MirRetirementLedger
 
 	private static void AddEscapingEmitterRows(ImmutableArray<MirRetirementLedgerEntry>.Builder builders)
 	{
-		builders.Add(AdapterRow(
+		builders.Add(RetiredRow(
 			"FindEscapingReturnOwners",
-			"Legacy emitter escape-closure adapter",
-			"Emitter-scoped return escape discovery still scans source callable metadata and cannot provide final cleanup or escape authority.",
+			"Removed legacy emitter escape-closure adapter",
+			"Emitter-scoped return escape discovery was deleted with the legacy source emitters; verified MIR cleanup plans own returned heap-owner facts.",
 			"Verified MIR cleanup plans and returned heap-owner facts",
 			MirRetirementGate.Cleanup,
-			"FunctionEmitter.FindEscapingReturnOwners",
-			[
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/FunctionEmitter.cs"
-			],
+			"FunctionEmitter.FindEscapingReturnOwners removed",
+			["src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"],
 			"How are escaping return heap owners determined for a callable?",
-			"FindEscapingReturnOwners -> verified MIR return and cleanup escape facts",
+			"FindEscapingReturnOwners deleted -> verified MIR return and cleanup escape facts",
 			relatedSymbols:
 			[
 				"FindEscapingReturnOwners",
@@ -1418,20 +1415,16 @@ internal static class MirRetirementLedger
 				"EscapingHeapOwners",
 				"AddEscapingRoot"
 			]));
-		builders.Add(AdapterRow(
+		builders.Add(RetiredRow(
 			"EscapingReturnOwners",
-			"Legacy emitter escape-closure adapter",
-			"EscapingReturnOwners caches emitter-selected return owners and cannot remain the final ownership or cleanup authority.",
+			"Removed legacy emitter escape-closure adapter",
+			"EscapingReturnOwners state and cache were deleted with the legacy function and statement emitters; verified MIR return facts own live returns.",
 			"Verified MIR returned-owner and cleanup facts",
 			MirRetirementGate.Cleanup,
-			"FunctionCodegenContext.EscapingReturnOwners",
-			[
-				"src/Cvolo.Emitter.LLVM/Codegen/FunctionCodegenContext.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/FunctionEmitter.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/StatementEmitter.cs"
-			],
+			"FunctionCodegenContext.EscapingReturnOwners removed",
+			["src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"],
 			"Which values escape through return sites and must stay live?",
-			"EscapingReturnOwners -> verified MIR return escape and cleanup facts",
+			"EscapingReturnOwners deleted -> verified MIR return escape and cleanup facts",
 			relatedSymbols:
 			[
 				"EscapingReturnOwners",
@@ -1439,20 +1432,16 @@ internal static class MirRetirementLedger
 				"CollectReturnEscapeOwners",
 				"FindEscapingReturnOwners"
 			]));
-		builders.Add(AdapterRow(
+		builders.Add(RetiredRow(
 			"EscapingHeapOwners",
-			"Legacy emitter heap-owner adapter",
-			"EscapingHeapOwners closure and cleanup decisions are temporary emitter logic until verified MIR heap-owner facts own them.",
+			"Removed legacy emitter heap-owner adapter",
+			"EscapingHeapOwners closure and cleanup decisions were deleted with the legacy emitters; verified MIR heap-owner facts own cleanup.",
 			"Verified MIR heap owner and cleanup release facts",
 			MirRetirementGate.Cleanup,
-			"FunctionCodegenContext.EscapingHeapOwners",
-			[
-				"src/Cvolo.Emitter.LLVM/Codegen/FunctionCodegenContext.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/FunctionEmitter.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/CleanupEmitter.cs"
-			],
+			"FunctionCodegenContext.EscapingHeapOwners removed",
+			["src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"],
 			"Which heap owner values escape and require cleanup preservation?",
-			"EscapingHeapOwners -> verified MIR heap owner/cleanup facts",
+			"EscapingHeapOwners deleted -> verified MIR heap owner/cleanup facts",
 			relatedSymbols:
 			[
 				"EscapingHeapOwners",
@@ -1462,20 +1451,16 @@ internal static class MirRetirementLedger
 				"RegisterHeapOwner",
 				"CollectReturnEscapeOwners"
 			]));
-		builders.Add(AdapterRow(
+		builders.Add(RetiredRow(
 			"CarriesHeapReference",
-			"Legacy emitter heap-reference adapter",
-			"CarriesHeapReference recursively decides whether a type carries heap ownership during emission and must retire into verified MIR type/cleanup facts.",
+			"Removed legacy emitter heap-reference adapter",
+			"CarriesHeapReference recursive emitter scan was deleted; verified MIR heap ownership type and cleanup facts decide ownership.",
 			"Verified MIR heap-owned type and cleanup requirement facts",
 			MirRetirementGate.Cleanup,
-			"FunctionCodegenContext.CarriesHeapReference",
-			[
-				"src/Cvolo.Emitter.LLVM/Codegen/FunctionCodegenContext.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/FunctionEmitter.cs",
-				"src/Cvolo.Emitter.LLVM/Codegen/Emitters/ExpressionEmitter.cs"
-			],
+			"FunctionCodegenContext.CarriesHeapReference removed",
+			["src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"],
 			"Does a value type carry a heap reference that needs ownership handling?",
-			"CarriesHeapReference -> verified MIR heap ownership type facts",
+			"CarriesHeapReference deleted -> verified MIR heap ownership type facts",
 			relatedSymbols:
 			[
 				"CarriesHeapReference",
@@ -1614,7 +1599,8 @@ internal static class MirRetirementLedger
 		string producer,
 		string[] consumers,
 		string question,
-		string mapping)
+		string mapping,
+		string[]? relatedSymbols = null)
 	{
 		return CreateRow(
 			helper,
@@ -1628,7 +1614,88 @@ internal static class MirRetirementLedger
 			question,
 			mapping,
 			MirRetirementMilestone.LegacySourceRetirement,
-			null);
+			relatedSymbols);
+	}
+
+	private static MirRetirementLedgerEntry NotMigratedRow(
+		string helper,
+		string owner,
+		string contract,
+		string replacement,
+		MirRetirementGate gate,
+		string producer,
+		string[] consumers,
+		string question,
+		string mapping,
+		string[]? relatedSymbols = null)
+	{
+		return CreateRow(
+			helper,
+			owner,
+			MirRetirementDisposition.NotMigrated,
+			contract,
+			replacement,
+			gate,
+			producer,
+			consumers,
+			question,
+			mapping,
+			MirRetirementMilestone.LegacySourceRetirement,
+			relatedSymbols);
+	}
+
+	private static MirRetirementLedgerEntry MigratedRow(
+		string helper,
+		string owner,
+		string contract,
+		string replacement,
+		MirRetirementGate gate,
+		string producer,
+		string[] consumers,
+		string question,
+		string mapping,
+		string[]? relatedSymbols = null)
+	{
+		return CreateRow(
+			helper,
+			owner,
+			MirRetirementDisposition.Migrated,
+			contract,
+			replacement,
+			gate,
+			producer,
+			consumers,
+			question,
+			mapping,
+			MirRetirementMilestone.LegacySourceRetirement,
+			relatedSymbols);
+	}
+
+	private static MirRetirementLedgerEntry CompatibilityDebtRow(
+		string helper,
+		string owner,
+		string contract,
+		string replacement,
+		MirRetirementGate gate,
+		string producer,
+		string[] consumers,
+		string question,
+		string mapping,
+		string[]? relatedSymbols = null)
+	{
+		return CreateRow(
+			helper,
+			owner,
+			MirRetirementDisposition.AdapterTemporary,
+			contract,
+			replacement,
+			gate,
+			producer,
+			consumers,
+			question,
+			mapping,
+			MirRetirementMilestone.FinalAcceptance,
+			relatedSymbols);
 	}
 
 	private static MirRetirementLedgerEntry AdapterRow(

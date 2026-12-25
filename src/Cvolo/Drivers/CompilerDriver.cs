@@ -13,6 +13,7 @@ using Cvolo.Core.AST;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Statements;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Core.Diagnostics.Reporters;
 using Cvolo.Emitter.LLVM;
@@ -417,6 +418,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			foreach (var ast in asts)
 			{
 				Console.WriteLine(CvoloSourcePrinter.PrintLowered(ast, binder.Context.GetEffectiveCallArguments, binder.Context.GetEffectiveConstructorArguments));
+				PrintSelectedLoweredFacts(binder.Context, ast);
 			}
 
 			return 0; // Terminate successfully before codegen or linking (post-binding dump)
@@ -597,6 +599,42 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		}
 
 		return 0;
+	}
+
+	/// <summary>
+	/// Prints a comment-only view of the selected try plans for the lowered
+	/// source dump. These lines are derived from bound plans and never create
+	/// synthetic syntax consumed by validation or emission.
+	/// </summary>
+	private static void PrintSelectedLoweredFacts(BindingContext context, SyntaxNode root)
+	{
+		var pending = new Stack<SyntaxNode>();
+		pending.Push(root);
+		while (pending.TryPop(out var node))
+		{
+			if (node is TryStatementSyntax attempt && context.GetTryPlan(attempt) is { } plan)
+			{
+				var start = attempt.Span.Start;
+				Console.WriteLine($"// lowered try at {start}: bool __try_failed_bound_{start}; int __try_tag_bound_{start};");
+				foreach (var errorName in attempt.CatchClauses
+					.Select(clause => clause.ErrorTypeName)
+					.Where(name => !string.IsNullOrEmpty(name))
+					.Distinct(StringComparer.Ordinal))
+				{
+					Console.WriteLine($"// Option<{errorName}> __try_err_bound_{start};");
+				}
+
+				for (var index = 0; index < plan.Steps.Length; index++)
+				{
+					Console.WriteLine($"// __try_res_bound_{start}_{index} selected Result step");
+				}
+			}
+
+			foreach (var child in node.GetChildren().Reverse())
+			{
+				pending.Push(child);
+			}
+		}
 	}
 
 	/// <summary>

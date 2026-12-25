@@ -14,6 +14,8 @@ using Cvolo.Tests.Core;
 using LLVMSharp.Interop;
 using ReflectionBindingFlags = System.Reflection.BindingFlags;
 
+using BindingFlags = System.Reflection.BindingFlags;
+
 namespace Cvolo.Tests.MIR;
 
 /// <summary>
@@ -31,20 +33,24 @@ public sealed class MirOwnershipRetirementTests : CompilerTestBase
 	public void SourceOwnershipPassCannotOverrideVerifiedFacts()
 	{
 		using var generator = new CodeGenerator("ownership-pass-gate", new TargetLayout());
-		var (context, executable, _) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
+		var (context, executable, _) = Prepare("struct Pair { int X; int Y; }\nint Compute(int value) { var Pair first(X: value, Y: 2); var Pair second(X: 3, Y: 4); refvar cursor = refvar first; cursor = refvar second; return cursor.X; }\nint main() { return Compute(1); }\n", generator);
 		var module = executable.GetVerifiedModule();
+		var facts = context.Facts;
+		Assert.True(facts.IsFrozen);
+		var frozenFailure = Assert.Throws<InvalidOperationException>(() => context.FactsWriter);
+		Assert.Contains("frozen", frozenFailure.Message, StringComparison.OrdinalIgnoreCase);
+		var assignments = facts.Assignments.ToArray();
 		var unit = context.FileContexts.Keys.First(candidate => candidate.Members
 			.OfType<FunctionDeclarationSyntax>()
 			.Any(function => function.Name == "Compute"));
-		context.DisableLegacySourceResolution();
 
-		var error = Assert.Throws<InvalidOperationException>(() => new OwnershipPass(context).Process([unit]));
-		Assert.Contains("explicit legacy source-resolution compatibility route", error.Message, StringComparison.Ordinal);
+		Assert.Throws<InvalidOperationException>(() => new OwnershipPass(context, new BindingOwnershipFlowFactsSource(context)).Process([unit]));
+		Assert.Equal(assignments, facts.Assignments.ToArray());
 		Assert.All(module.Plan.Bodies, body => Assert.Equal(MirGraphState.Verified, body.Graph.GraphState));
-
-		context.EnableLegacySourceResolution();
-		new OwnershipPass(context).Process([unit]);
-		Assert.All(module.Plan.Bodies, body => Assert.Equal(MirGraphState.Verified, body.Graph.GraphState));
+		Assert.Null(typeof(BindingContext).GetMethod("DisableLegacySourceResolution", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
+		Assert.Null(typeof(BindingContext).GetMethod("EnableLegacySourceResolution", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
+		Assert.Null(typeof(BindingContext).GetMethod("RequireLegacySourceResolution", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
+		Assert.Null(typeof(BindingContext).GetProperty("LegacySourceResolutionEnabled", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
 	}
 
 	/// <summary>
@@ -56,7 +62,7 @@ public sealed class MirOwnershipRetirementTests : CompilerTestBase
 	{
 		using var generator = new CodeGenerator("ownership-maps-absent", new TargetLayout());
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
-		ClearResolvedMaps(context);
+		AssertFrozenFactsWithoutResolvedMaps(context);
 
 		var module = executable.GetVerifiedModule();
 		Assert.All(module.Plan.Bodies, body =>
@@ -82,14 +88,19 @@ public sealed class MirOwnershipRetirementTests : CompilerTestBase
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Choose");
 		var flow = context.GetBodyFlowAnalysis(declaration);
 		Assert.NotNull(flow);
-		Assert.Null(flow!.GraphRevision);
-		Assert.Equal("definite-assignment.syntax.v1", flow.PolicyRevision);
+		Assert.NotNull(flow!.GraphRevision);
+		Assert.Equal(MirOwnershipFlowFacts.SemanticPolicyRevision, flow.PolicyRevision);
 		Assert.True(MirRetirementLedger.IsComplete());
-		Assert.True(MirRetirementLedger.IsRetired("OwnershipAnalyzer"));
-		Assert.True(MirRetirementLedger.IsRetired("OwnershipPass"));
-		Assert.True(MirRetirementLedger.IsRetired("FlowAnalysisPass"));
-		Assert.True(MirRetirementLedger.IsRetired("DefiniteAssignmentAnalyzer"));
-		Assert.True(MirRetirementLedger.IsRetired("SafetyPass"));
+		AssertMigratedBindingProjectionAuthority("OwnershipPass");
+		AssertMigratedBindingProjectionAuthority("FlowAnalysisPass");
+		AssertCompatibilityDebtBindingProjection("OwnershipAnalyzer");
+		AssertCompatibilityDebtBindingProjection("DefiniteAssignmentAnalyzer");
+		AssertCompatibilityDebtBindingProjection("SafetyPass");
+
+		var resolved = new BindingOwnershipFlowFactsSource(context).Resolve(declaration);
+		Assert.NotNull(resolved);
+		Assert.Same(resolved!.Revision, flow.GraphRevision);
+		Assert.Equal(resolved.PolicyRevision, flow.PolicyRevision);
 
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
 		var body = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input)).Body;
@@ -97,7 +108,7 @@ public sealed class MirOwnershipRetirementTests : CompilerTestBase
 		Assert.NotNull(facts);
 		Assert.True(facts!.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision));
 		Assert.Equal(MirOwnershipFlowFacts.SemanticPolicyRevision, facts.PolicyRevision);
-		Assert.NotEqual(flow.PolicyRevision, facts.PolicyRevision);
+		Assert.Equal(flow.PolicyRevision, facts.PolicyRevision);
 	}
 
 	/// <summary>
@@ -232,52 +243,36 @@ public sealed class MirOwnershipRetirementTests : CompilerTestBase
 		return (binder.Context, executable, file);
 	}
 
-	private static readonly HashSet<string> PreservedPreparationMaps =
-	[
-		"ResolvedCalls",
-		"ResolvedNativeFunctionAddresses",
-		"ResolvedLambdas",
-		"ResolvedFunctionConversions",
-		"ResolvedDelegateCalls",
-		"ResolvedDelegateTargets"
-	];
-
-	private static void ClearResolvedMaps(BindingContext context)
+	private static void AssertFrozenFactsWithoutResolvedMaps(BindingContext context)
 	{
+		Assert.True(context.Facts.IsFrozen);
+		var frozenFailure = Assert.Throws<InvalidOperationException>(() => context.FactsWriter);
+		Assert.Contains("frozen", frozenFailure.Message, StringComparison.OrdinalIgnoreCase);
+
 		const ReflectionBindingFlags flags = ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic | ReflectionBindingFlags.Instance;
-		foreach (var property in typeof(BindingContext).GetProperties(flags))
-		{
-			if (!property.Name.StartsWith("Resolved", StringComparison.Ordinal)
-				|| property.GetIndexParameters().Length != 0
-				|| PreservedPreparationMaps.Contains(property.Name))
-			{
-				continue;
-			}
-
-			if (property.GetValue(context) is { } value)
-			{
-				ClearMap(value);
-			}
-		}
-
-		foreach (var field in typeof(BindingContext).GetFields(flags))
-		{
-			if (!field.Name.StartsWith("Resolved", StringComparison.Ordinal)
-				|| PreservedPreparationMaps.Contains(field.Name))
-			{
-				continue;
-			}
-
-			if (field.GetValue(context) is { } value)
-			{
-				ClearMap(value);
-			}
-		}
+		Assert.DoesNotContain(typeof(BindingContext).GetProperties(flags),
+			property => property.Name.StartsWith("Resolved", StringComparison.Ordinal));
+		Assert.DoesNotContain(typeof(BindingContext).GetFields(flags),
+			field => field.Name.StartsWith("Resolved", StringComparison.Ordinal));
 	}
 
-	private static void ClearMap(object value)
+	private static void AssertMigratedBindingProjectionAuthority(string helper)
 	{
-		var method = value.GetType().GetMethod("Clear", ReflectionBindingFlags.Public | ReflectionBindingFlags.Instance, null, Type.EmptyTypes, null);
-		method?.Invoke(value, null);
+		Assert.False(MirRetirementLedger.IsRetired(helper));
+		var row = Assert.Single(MirRetirementLedger.Entries, entry => string.Equals(entry.Helper, helper, StringComparison.Ordinal));
+		Assert.Equal(MirRetirementDisposition.Migrated, row.Disposition);
+		Assert.False(row.ReplacementRequired);
+	}
+
+	private static void AssertCompatibilityDebtBindingProjection(string helper)
+	{
+		Assert.False(MirRetirementLedger.IsRetired(helper));
+		var row = Assert.Single(MirRetirementLedger.Entries, entry => string.Equals(entry.Helper, helper, StringComparison.Ordinal));
+		Assert.Equal(MirRetirementDisposition.AdapterTemporary, row.Disposition);
+		Assert.Equal(MirRetirementMilestone.FinalAcceptance, row.Milestone);
+		Assert.True(row.ReplacementRequired);
+		Assert.Equal(MirRetirementCutoverOwner.DeferredCompatibilityCutover, row.CutoverOwner);
+		Assert.Contains("compatibility debt", row.Contract, StringComparison.OrdinalIgnoreCase);
+		Assert.Contains("final cutover", row.Contract, StringComparison.OrdinalIgnoreCase);
 	}
 }

@@ -57,8 +57,8 @@ public sealed partial class ConsumerLedgerTests
 		}
 
 		Assert.Empty(offenders);
-		Assert.Contains("EnterResolutionEnvironment(definition.Unit)", Read(sourceRoot, "Cvolo.Emitter.LLVM/CodeGenerator.cs"));
-		Assert.Contains("EnterResolutionEnvironment(signature.Unit)", Read(sourceRoot, "Cvolo.Emitter.LLVM/Codegen/Emitters/DeclarationEmitter.cs"));
+		Assert.DoesNotContain("EnterResolutionEnvironment", Read(sourceRoot, "Cvolo.Emitter.LLVM/CodeGenerator.cs"));
+		Assert.DoesNotContain("EnterResolutionEnvironment", Read(sourceRoot, "Cvolo.Emitter.LLVM/Codegen/Emitters/DeclarationEmitter.cs"));
 	}
 
 	[Fact]
@@ -88,8 +88,6 @@ public sealed partial class ConsumerLedgerTests
 		{
 			"GetEffectiveCallArguments",
 			"GetEffectiveConstructorArguments",
-			"MirLegacyInferenceOptIn",
-			"RequireLegacySourceResolution",
 			"CompilerDriver.CompileOrchestration",
 			"PackCompilation.CompileOrchestration",
 			"CompilationSession.Create",
@@ -102,7 +100,6 @@ public sealed partial class ConsumerLedgerTests
 			"PackCompilation.LegacyMetadataPublication",
 			"ToolingInspectionConsumers",
 			"SourceSyntaxRewriters",
-			"LegacySourceAstEmission",
 			"ResolvedStructTypeName"
 		};
 		Assert.True(MirRetirementLedger.IsComplete());
@@ -119,8 +116,11 @@ public sealed partial class ConsumerLedgerTests
 		var sourceRoot = FindSourceRoot();
 		Assert.Contains("GetEffectiveCallArguments", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
 		Assert.Contains("GetEffectiveConstructorArguments", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
-		Assert.Contains("MirLegacyInferenceOptIn", Read(sourceRoot, "Cvolo.Analysis/BindingContext.BodyAnalysis.cs"));
-		Assert.Contains("RequireLegacySourceResolution", Read(sourceRoot, "Cvolo.Analysis/BindingContext.cs"));
+		Assert.DoesNotContain("MirLegacyInferenceOptIn", Read(sourceRoot, "Cvolo.Analysis/BindingContext.BodyAnalysis.cs"));
+		Assert.DoesNotContain("RequireLegacySourceResolution", Read(sourceRoot, "Cvolo.Analysis/BindingContext.cs"));
+		Assert.True(MirRetirementLedger.IsRetired("MirLegacyInferenceOptIn"));
+		Assert.True(MirRetirementLedger.IsRetired("RequireLegacySourceResolution"));
+		Assert.True(MirRetirementLedger.IsRetired("LegacySourceAstEmission"));
 		Assert.Contains("CompilationSession.Create", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
 		Assert.Contains("CompilationSession.Create", Read(sourceRoot, "Cvolo.Packaging/PackCompilation.cs"));
 		Assert.Contains("CompilationService.FromQuerySnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Internal/BinderAdapter.cs"));

@@ -2145,7 +2145,7 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 					break;
 				case CvoloParser.CatchValueOrTypeClauseContext valueOrType:
 					// Ambiguous between a value-pattern `catch (EnumType.Variant)` and a type-pattern
-					// `catch (Qualified.Type)`. The raw qualified name is kept whole; TryCatchRewriter
+					// `catch (Qualified.Type)`. The raw qualified name is kept whole; semantic binding
 					// classifies it against the declaration index (known enum receivers are value patterns).
 					clauses.Add(new CatchClauseSyntax(SpanOf(valueOrType), valueOrType.qualifiedName().GetText(),
 						null, null, isBare: false, BuildBlockStatement(valueOrType.blockStatement())));
@@ -2951,7 +2951,12 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 			return new VariableDeclarationSyntax(SpanOf(context), isMutable: false, "ref", refName, refExpr);
 		}
 
-		var isVarMutable = context.VAR() is not null;
+		var isVarMutable = context.VAR() is not null
+			|| (context.VAL() is null
+				&& context.expression() is not null
+				&& context.type() is CvoloParser.BaseTypeContext
+					or CvoloParser.PointerTypeContext
+					or CvoloParser.GenericInstantiationTypeContext);
 		var type = context.type() is not null ? GetTypeName(context.type()) : null;
 		var standardName = identifierOverride;
 
@@ -2960,7 +2965,10 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 			initializer = BuildExpression(expr);
 
 		return new VariableDeclarationSyntax(SpanOf(context), isVarMutable, type, standardName, initializer,
-			isExplicitVal: context.VAL() is not null);
+			isExplicitVal: context.VAL() is not null)
+		{
+			IsBareTyped = context.VAR() is null && context.VAL() is null
+		};
 	}
 
 	private IfStatementSyntax BuildIfStatement(CvoloParser.IfStatementContext context)
@@ -2990,6 +2998,11 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 	{
 		var label = context.Identifier()?.GetText();
 		var init = BuildVariableDeclaration(context.variableDeclaration());
+		if (init is { IsExplicitVal: false, IsMutable: false })
+			init = new VariableDeclarationSyntax(init.Span, isMutable: true, init.Type, init.Name, init.Initializer)
+			{
+				CleanupOrigin = init.CleanupOrigin
+			};
 		var condition = BuildExpression(context.expression(0));
 		var increment = BuildExpression(context.expression(1));
 		var body = BuildStatement(context.statement())!;

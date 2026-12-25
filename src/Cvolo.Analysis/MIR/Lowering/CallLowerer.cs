@@ -152,18 +152,23 @@ internal sealed partial class BodyLowerer
 	private MirValueId LowerCall(HirCall call)
 	{
 		if (call.Selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination)
-		{
-			if (call.ReceiverPlace is not { } receiver || _source.GetOperation(receiver) is not HirConstructionPlace destination)
-				throw Unsupported(call);
-
-			var place = _builder.AppendPlace(new MirConstructionAddress(destination.Origin, destination.Type));
-			var arguments = LowerArguments(call);
-			return _builder.AppendValue(new MirConstruct(call.Origin, call.Type, place, call.Selection, arguments));
-		}
+			return LowerConstruction(call).Value;
 
 		MirPlaceId? captured = call.ReceiverPlace is { } source ? LowerPlace(source) : null;
 		var operands = LowerArguments(call);
 		return _builder.AppendValue(new MirInvoke(call.Origin, call.Type, call.Selection, operands) { Receiver = captured });
+	}
+
+	private (MirValueId Value, MirPlaceId Destination) LowerConstruction(HirCall call)
+	{
+		if (call.Selection.Receiver?.Source.Kind != HirReceiverKind.ConstructorDestination
+			|| call.ReceiverPlace is not { } receiver || _source.GetOperation(receiver) is not HirConstructionPlace destination)
+			throw Unsupported(call);
+
+		var place = _builder.AppendPlace(new MirConstructionAddress(destination.Origin, destination.Type));
+		var arguments = LowerArguments(call);
+		var value = _builder.AppendValue(new MirConstruct(call.Origin, call.Type, place, call.Selection, arguments));
+		return (value, place);
 	}
 
 

@@ -552,6 +552,9 @@ internal sealed partial class BodyLowerer
 				return _builder.AppendValue(new MirTaggedValue(option.Origin, option.Type, option.VariantOrdinal,
 					option.Payload is { } optionPayload ? LowerValue(optionPayload) : null));
 
+			case HirOptionPayload option:
+				return _builder.AppendValue(new MirOptionPayload(option.Origin, option.Type, LowerValue(option.Option)));
+
 			case HirUnionValue union:
 				return _builder.AppendValue(new MirTaggedValue(union.Origin, union.Type, union.VariantOrdinal,
 					union.Payload is { } unionPayload ? LowerValue(unionPayload) : null));

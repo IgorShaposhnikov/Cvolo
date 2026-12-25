@@ -395,7 +395,7 @@ internal sealed class OverloadResolver(BindingContext context)
 
 			var omittedDefaults = Math.Max(0, candidate.TotalDeclaredParameterCount - writtenDeclaredCount);
 			var parameterTypes = candidate.Parameters.Select(parameter => parameter.Type).ToList();
-			var ranks = CompareSignatureRanks(parameterTypes, adjustedArgumentTypes, candidate.IsVariadic, call, writtenParameterCount);
+			var ranks = CompareSignatureRanks(parameterTypes, adjustedArgumentTypes, candidate.IsVariadic, call, writtenParameterCount, candidate);
 			if (ranks is null)
 				continue;
 
@@ -700,7 +700,10 @@ internal sealed class OverloadResolver(BindingContext context)
 			var prefix = dottedName[..dot];
 			if ((scope.Lookup(prefix) ?? context.ResolveGlobalReference(prefix, out _)) is VariableSymbol value)
 			{
-				receiver = new DottedReceiver(true, value.Type, dottedName[(dot + 1)..], value.IsMutable, value);
+				var receiverMutable = value.Type is PointerTypeSymbol reference
+					? reference.IsMutable
+					: value.IsMutable || IsBareMutableStructLocal(value);
+				receiver = new DottedReceiver(true, value.Type, dottedName[(dot + 1)..], receiverMutable, value);
 				return true;
 			}
 
@@ -734,7 +737,7 @@ internal sealed class OverloadResolver(BindingContext context)
 			return false;
 
 		var current = root.Type;
-		var mutable = root.IsMutable;
+		var mutable = root.IsMutable || IsBareMutableStructLocal(root);
 		foreach (var segment in prefix[(firstDot + 1)..].Split('.'))
 		{
 			if (current is PointerTypeSymbol pointer)
@@ -813,6 +816,17 @@ internal sealed class OverloadResolver(BindingContext context)
 		{
 			ReceiverField = receiver.Variable?.ReceiverField
 		};
+	}
+
+	/// <summary>
+	/// Bare typed struct locals remain field-writable unless explicitly
+	/// declared val, even though the binding itself cannot be reassigned.
+	/// </summary>
+	private static bool IsBareMutableStructLocal(VariableSymbol value)
+	{
+		return !value.IsMutable && !value.IsExplicitVal
+			&& value.Origin is OriginKind.Local or OriginKind.Parameter
+			&& !value.IsGlobal && !value.IsHeapAllocated && value.Type is StructTypeSymbol;
 	}
 
 	private readonly record struct DottedReceiver(bool IsValue, TypeSymbol? ValueType, string MemberName, bool IsMutable, VariableSymbol? Variable);
@@ -1041,7 +1055,8 @@ internal sealed class OverloadResolver(BindingContext context)
 		IReadOnlyList<TypeSymbol> argumentTypes,
 		bool isVariadic,
 		CallExpressionSyntax? call = null,
-		int? writtenParameterCount = null)
+		int? writtenParameterCount = null,
+		FunctionSymbol? target = null)
 	{
 		var explicitCount = writtenParameterCount ?? argumentTypes.Count;
 		if (!isVariadic && (explicitCount > parameterTypes.Count || (call is null && writtenParameterCount is null && explicitCount != parameterTypes.Count)))
@@ -1060,7 +1075,7 @@ internal sealed class OverloadResolver(BindingContext context)
 				? call.Arguments[i - expressionOffset]
 				: null;
 
-			var conversion = CallArgumentSemantics.Classify(parameter, argument, argumentExpression, context);
+			var conversion = CallArgumentSemantics.Classify(parameter, argument, argumentExpression, context, target);
 			if (conversion is null)
 				return null;
 

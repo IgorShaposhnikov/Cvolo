@@ -1,3 +1,4 @@
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -11,6 +12,7 @@ namespace Cvolo.Analysis.Passes.Safety;
 /// </summary>
 internal sealed class FunctionSafetyAnalyzer(
 	BindingContext context,
+	IMirOwnershipFlowFactsSource graphFactsSource,
 	Func<BorrowTracker> getBorrows,
 	Func<UnsafeContextValidator> getUnsafeContext,
 	Func<ReferenceLifetimeAnalyzer> getReferenceLifetimes,
@@ -19,6 +21,11 @@ internal sealed class FunctionSafetyAnalyzer(
 	Func<SafetyTraversal> getTraversal)
 {
 	/// <summary>
+	/// Verified graph facts resolved for the function currently being checked.
+	/// </summary>
+	internal IMirOwnershipFlowFacts? GraphFacts { get; private set; }
+
+	/// <summary>
 	/// Runs the existing safety checks for one concrete function body without adding another syntax traversal.
 	/// </summary>
 	public void Check(FunctionDeclarationSyntax func)
@@ -26,6 +33,10 @@ internal sealed class FunctionSafetyAnalyzer(
 		if (!func.HasBody)
 			return;
 
+		var resolvedFacts = graphFactsSource.Resolve(func);
+		GraphFacts = BindingOwnershipFlowFactsSource.RequireVerifiedFacts(
+			context, func, "Function safety analysis", resolvedFacts);
+		getTraversal().SetGraphFacts(GraphFacts);
 		getBorrows().Reset();
 		getReferenceLifetimes().Reset();
 		getUnbound().Reset();
@@ -63,6 +74,6 @@ internal sealed class FunctionSafetyAnalyzer(
 		}
 
 		// Unbound tier: relaxed checks (skip borrow exclusivity, but still do basic flow)
-		getTraversal().CheckBlockSafety(context.GetExecutableBody(func.Body), scope, func);
+		getTraversal().CheckBlockSafety(func.Body, scope, func);
 	}
 }

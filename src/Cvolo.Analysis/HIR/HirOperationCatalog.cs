@@ -147,6 +147,7 @@ internal static class HirOperationCatalog
 		RegisterValue(builder, typeof(HirConditional));
 		RegisterValue(builder, typeof(HirCoalesce));
 		RegisterValue(builder, typeof(HirOptionValue));
+		RegisterValue(builder, typeof(HirOptionPayload));
 		RegisterValue(builder, typeof(HirOptionalChain));
 		RegisterValue(builder, typeof(HirEnumValue));
 		RegisterValue(builder, typeof(HirResultValue));

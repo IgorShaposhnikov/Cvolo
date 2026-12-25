@@ -642,7 +642,10 @@ public sealed class TryCatchRewriter(
 		{
 			successPayload = MemberField(resName, "Ok", operand.Span);
 			statements.Add(new VariableDeclarationSyntax(declaration.Span, declaration.IsMutable, declaration.Type, declaration.Name,
-				successPayload, declaration.IsExplicitVal));
+				successPayload, declaration.IsExplicitVal)
+			{
+				IsBareTyped = declaration.IsBareTyped
+			});
 		}
 
 		if (successPayload is not null && operand is CallExpressionSyntax checkedCall

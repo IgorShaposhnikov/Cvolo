@@ -15,6 +15,7 @@ internal sealed class MirBuilder(HirBody source)
 		internal HirRegionId Scope { get; } = scope;
 		internal List<MirInstruction> Instructions { get; } = [];
 		internal MirTerminator? Terminator { get; set; }
+		internal string? DisplayName { get; set; }
 	}
 
 	private readonly MirGraphRevision _revision = new();
@@ -75,6 +76,23 @@ internal sealed class MirBuilder(HirBody source)
 			throw new InvalidOperationException("Cannot reopen a terminated MIR block.");
 
 		_current = draft;
+	}
+
+	/// <summary>
+	/// Assigns a readable presentation label to an open block; control-flow
+	/// identity and verification remain governed only by the block id.
+	/// </summary>
+	internal void LabelBlock(MirBlockId block, string name)
+	{
+		RequireMutable();
+		if (string.IsNullOrWhiteSpace(name))
+			throw new ArgumentException("A MIR block label must be nonempty.", nameof(name));
+
+		var draft = GetBlock(block);
+		if (draft.Terminator is not null)
+			throw new InvalidOperationException("Cannot label a terminated MIR block.");
+
+		draft.DisplayName = name;
 	}
 
 	/// <summary>
@@ -314,7 +332,10 @@ internal sealed class MirBuilder(HirBody source)
 			if (block.Terminator is null)
 				throw new InvalidOperationException("Cannot freeze a MIR block without a terminator.");
 
-			blocks.Add(new MirBlock(block.Id, block.Scope, block.Instructions.ToImmutableArray(), block.Terminator));
+			blocks.Add(new MirBlock(block.Id, block.Scope, block.Instructions.ToImmutableArray(), block.Terminator)
+			{
+				DisplayName = block.DisplayName
+			});
 		}
 
 		_frozen = true;

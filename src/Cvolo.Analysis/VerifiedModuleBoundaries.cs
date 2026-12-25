@@ -4,6 +4,7 @@ using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 
@@ -92,12 +93,21 @@ internal sealed class VerifiedModuleBoundaries
 			var nativeName = signature.Declaration is ExternBlockFunctionSyntax native
 				? signature.SelectedSymbol?.ImportName ?? native.Name : signature.EmissionName;
 			if (signature.CallableIdentity is not { } identity || !preparation.TryGetPreparedCallableAbi(identity, out var abi)
-				|| abi.Kind != AbiSignatureKind.Native || !ReferenceEquals(abi.Target, preparation.Target)
-				|| !external.TryAdd(identity, new External(signature, abi, nativeName)))
+				|| abi.Kind != AbiSignatureKind.Native || !ReferenceEquals(abi.Target, preparation.Target))
 				throw new InvalidOperationException("Native declaration has no unique exact prepared ABI.");
 
+			if (external.TryGetValue(identity, out var existing))
+			{
+				if (!existing.Abi.IsCompatibleWith(abi) || !string.Equals(existing.NativeName, nativeName, StringComparison.Ordinal))
+					throw new InvalidOperationException("Native declaration has no unique exact prepared ABI.");
+			}
+			else if (!external.TryAdd(identity, new External(signature, abi, nativeName)))
+			{
+				throw new InvalidOperationException("Native declaration has no unique exact prepared ABI.");
+			}
+
 			if (reservedRuntime.TryGetValue(nativeName, out var reserved)
-				&& (signature.EmissionName != nativeName || !reserved.IsCompatibleWith(abi)))
+				&& (signature.EmissionName != nativeName || !IsCompatibleReservedRuntimeDeclaration(nativeName, abi, reserved)))
 				throw new InvalidOperationException("Native declaration conflicts with a compiler runtime signature.");
 		}
 
@@ -109,8 +119,16 @@ internal sealed class VerifiedModuleBoundaries
 				throw new InvalidOperationException("Multiple native declarations share a linkage name without a single declaration receipt.");
 		}
 
+		foreach (var declared in external.Values)
+		{
+			if (runtime.TryGetValue(declared.NativeName, out var reserved)
+				&& IsCompatibleReservedRuntimeDeclaration(declared.NativeName, declared.Abi, reserved))
+				runtime = runtime.SetItem(declared.NativeName, declared.Abi);
+		}
+
 		var foreignGlobals = ImmutableDictionary.CreateBuilder<TypeIdentity, ForeignStorage>();
 		var sdkStorage = new Dictionary<TypeIdentity, PreparedGlobalStorage>();
+		var packageStorage = new Dictionary<TypeIdentity, PreparedGlobalStorage>();
 		var sdkContracts = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
 		foreach (var target in plan.ImportedTargets.Values)
 		{
@@ -150,6 +168,14 @@ internal sealed class VerifiedModuleBoundaries
 
 			if (!global.IsForeign)
 			{
+				if (global.SupportsImportedPackageStorage(preparation))
+				{
+					if (!packageStorage.TryAdd(global.Storage.Identity, global))
+						throw new InvalidOperationException("Imported package storage has no unique declaration receipt.");
+
+					continue;
+				}
+
 				if (!global.DefinesStorage && (!SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out var receipt)
 					|| !sdkStorage.TryAdd(global.Storage.Identity, global) || !sdkContracts.TryAdd(receipt.Key, receipt.Contract)))
 					throw new InvalidOperationException("Deferred SDK storage has no unique interface receipt.");
@@ -256,7 +282,8 @@ internal sealed class VerifiedModuleBoundaries
 						|| edge.Kind == PreparedDependencyKind.Call && plan.ImportedTargets.ContainsKey(edge.Target)),
 				PreparedModuleGapKind.ExternalStorage => gap.Dependency is { Kind: PreparedDependencyKind.GlobalStorage, Resolution: PreparedDependencyResolution.GlobalDeclaration } edge
 					&& (foreignGlobals.TryGetValue(edge.Target, out var storage) && edge.Storage == storage.Declaration.Storage
-						|| sdkStorage.TryGetValue(edge.Target, out var sdk) && edge.Storage == sdk.Storage),
+						|| sdkStorage.TryGetValue(edge.Target, out var sdk) && edge.Storage == sdk.Storage
+						|| packageStorage.TryGetValue(edge.Target, out var package) && edge.Storage == package.Storage),
 				PreparedModuleGapKind.IndirectBoundary => gap.Dependency is { } edge
 					&& dispatches.Any(dispatch => ReferenceEquals(dispatch.Graph, gap.Owner) && ReferenceEquals(dispatch.Operation.Selection.Signature, edge.Signature)),
 				_ => false
@@ -275,6 +302,33 @@ internal sealed class VerifiedModuleBoundaries
 	/// Explicit native calls are authorized separately. This is not the
 	/// future versioned allocator hook ABI.
 	/// </summary>
+	/// <summary>
+	/// Existing C source declarations of the reserved allocation hooks may
+	/// spell the pointer and size arguments with equivalent C storage while
+	/// the compiler-owned runtime uses its canonical target width. A wrong
+	/// return or argument category remains a hard conflict.
+	/// </summary>
+	private static bool IsCompatibleReservedRuntimeDeclaration(string nativeName, AbiSignaturePlan declared, AbiSignaturePlan reserved)
+	{
+		if (reserved.IsCompatibleWith(declared))
+			return true;
+
+		return nativeName switch
+		{
+			"malloc" => IsPointerHook(declared.Return)
+				&& declared.Parameters.Count == 1 && TypeSymbol.IsIntegerType(declared.Parameters[0].SemanticType),
+			"free" => declared.Return.SemanticType.Identity.Equals(TypeSymbol.Void.Identity)
+				&& declared.Parameters.Count == 1 && IsPointerHook(declared.Parameters[0]),
+			_ => false
+		};
+
+		static bool IsPointerHook(AbiValuePlan value)
+		{
+			return value.SemanticType is RawPointerTypeSymbol or PointerTypeSymbol
+				|| value.SemanticType.Identity.Equals(TypeSymbol.String.Identity);
+		}
+	}
+
 	private static ImmutableDictionary<string, AbiSignaturePlan> CaptureRuntime(PreparedExecutableCompilation preparation, MirScalarModulePlan plan,
 		ImmutableDictionary<string, AbiSignaturePlan> reservedRuntime)
 	{
@@ -296,6 +350,7 @@ internal sealed class VerifiedModuleBoundaries
 		if (requiresCheckedExit)
 		{
 			runtime = runtime.SetItem("exit", reservedRuntime["exit"]);
+			runtime = runtime.SetItem("puts", reservedRuntime["puts"]);
 		}
 
 		return runtime;
@@ -326,9 +381,8 @@ internal sealed class VerifiedModuleBoundaries
 
 	/// <summary>
 	/// Determines whether a trap requires the hosted panic exit for its
-	/// checked failure path. Bounds traps are excluded when every guarding
-	/// index is a compile-time constant, because those sites do not need
-	/// the hosted panic transport in a verified module.
+	/// checked failure path. Any admitted bounds guard retains its runtime
+	/// diagnostic, including guards whose index is a compile-time constant.
 	/// </summary>
 	private static bool RequiresCheckedExit(MirBody graph, MirBlock block)
 	{
@@ -347,46 +401,19 @@ internal sealed class VerifiedModuleBoundaries
 			return false;
 		}
 
-		var guarded = false;
 		foreach (var candidate in graph.Blocks)
 		{
-			switch (candidate.Terminator)
+			if (candidate.Terminator is MirBoundsBranch bounds && bounds.Invalid.Target == block.Id)
 			{
-				case MirBoundsBranch bounds when bounds.Invalid.Target == block.Id:
-					guarded = true;
-					if (!IsConstantIndex(graph, bounds.Index))
-					{
-						return true;
-					}
+				return true;
+			}
 
-					break;
-
-				case MirSliceBoundsBranch sliceBounds when sliceBounds.Invalid.Target == block.Id:
-					guarded = true;
-					if (!IsConstantIndex(graph, sliceBounds.Index))
-					{
-						return true;
-					}
-
-					break;
+			if (candidate.Terminator is MirSliceBoundsBranch sliceBounds && sliceBounds.Invalid.Target == block.Id)
+			{
+				return true;
 			}
 		}
 
 		return false;
-	}
-
-	/// <summary>
-	/// Checks whether a value reference names a literal integer constant
-	/// in the frozen graph revision.
-	/// </summary>
-	private static bool IsConstantIndex(MirBody graph, MirValueId value)
-	{
-		if (value.Block.Revision != graph.Revision)
-		{
-			return false;
-		}
-
-		var source = graph.Blocks[value.Block.Ordinal].Instructions[value.Ordinal];
-		return source is MirIntegerConstant;
 	}
 }

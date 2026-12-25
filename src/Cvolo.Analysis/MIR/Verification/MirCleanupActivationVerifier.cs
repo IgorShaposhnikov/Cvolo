@@ -69,6 +69,7 @@ internal static class MirCleanupActivationVerifier
 	/// </summary>
 	private sealed record Backing(MirPlaceId Reservation, ImmutableHashSet<int> Fields, BackingPhase Phases = BackingPhase.Reserved)
 	{
+		internal bool WholeConstructed { get; init; }
 		internal bool Published => Phases == BackingPhase.Published;
 		internal bool MayBePublished => (Phases & BackingPhase.Published) != 0;
 		internal bool MayBeUnpublished => (Phases & BackingPhase.Reserved) != 0;
@@ -153,6 +154,8 @@ internal static class MirCleanupActivationVerifier
 		var worklist = new FlowWorklist<MirFlowPosition, State>(Join);
 		var transitions = new Dictionary<MirFlowPosition, List<MirFlowTransition>>();
 		var visited = new HashSet<MirBlockId>();
+		var escapingHeapOwners = FindEscapingHeapOwners(body, flow);
+		var exactBackingTransfer = body.Blocks.Any(block => block.Terminator is MirReturn { HasExactBackingSelection: true } or MirReturn { TransferredBackings.IsEmpty: false });
 		var arrayFlow = new MirArrayStateFlow(body, scopes, elaborated, effects, privateReleaseCandidates is null ? null : confinedCallLoans);
 		if (!Enqueue(new MirFlowPosition(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, new StorageActivation(parameters, parameters),
 			ImmutableHashSet<HirRegionId>.Empty, arrayFlow.Entry(), ImmutableDictionary<HirLocalId, Backing>.Empty))
@@ -371,7 +374,6 @@ internal static class MirCleanupActivationVerifier
 		var valueLiveness = MirValueLiveness.Analyze(body, transitions);
 		var slotLiveness = MirReferenceSlotLiveness.Analyze(body, transitions);
 		var capturedRoots = MirCapturedLoanVerifier.CapturedRoots(body);
-		var exactBackingTransfer = body.Blocks.Any(block => block.Terminator is MirReturn { HasExactBackingSelection: true } or MirReturn { TransferredBackings.IsEmpty: false });
 
 		// A complete plan may use the same isolation proof as a partial
 		// release, but it must protect every heap backing in the body.
@@ -516,7 +518,7 @@ internal static class MirCleanupActivationVerifier
 				// Candidates have no exposed backing in the checked graph.
 				// The return need not resolve to one exact noncandidate owner.
 				// Never turn its uncertainty into a transfer or release claim.
-				if (returned.Value is not { } result || !requiresExact
+				if (returned.Value is not { } result || !requiresExact && !body.PrivateBackingRelease
 					|| origins.Values.TryGetValue(result, out var known)
 						&& (known.MayBeExpired || known.Roots.Overlaps(privateReleaseCandidates)))
 					return false;
@@ -656,12 +658,19 @@ internal static class MirCleanupActivationVerifier
 							return false;
 
 						if (owner.Kind == HirHeapKind.Object && body.StorageShapes.GetValueOrDefault(owner.Type) is HirStructShape structure
-							&& backing.Fields.Count != structure.Fields.Length)
+							&& backing.Fields.Count != structure.Fields.Length && !backing.WholeConstructed)
 							return false;
 
 						backings = backings.SetItem(owner.Local, backing with { Phases = BackingPhase.Published });
 						break;
 					}
+
+				case MirConstruct construct when TryGetBacking(construct.Destination, backings, out var constructedOwner, out var constructedBacking):
+					if (constructedOwner.Kind != HirHeapKind.Object || constructedBacking.Phases != BackingPhase.Reserved)
+						return false;
+
+					backings = backings.SetItem(constructedOwner.Local, constructedBacking with { WholeConstructed = true });
+					break;
 
 				case MirLocalAddress address when body.Locals[address.Local.Ordinal].IsHeapAllocated:
 					if (!backings.TryGetValue(address.Local, out var current) || !current.Published)
@@ -710,6 +719,7 @@ internal static class MirCleanupActivationVerifier
 
 					storage = storage.End(local);
 					var heap = body.Locals[local.Ordinal].IsHeapAllocated;
+
 					// Partial source cleanup can guard only an atomically published backing.
 					// Reject a selected reserved prefix after convergence, never while
 					// propagating an incomplete predecessor state.
@@ -717,6 +727,13 @@ internal static class MirCleanupActivationVerifier
 						&& (terminalBackings ?? backings).TryGetValue(local, out var selectedBacking)
 						&& (!selectedBacking.MayBePublished || selectedBacking.MayBeUnpublished))
 						return false;
+
+					if (heap && privateReleaseCandidates is null && escapingHeapOwners.Contains(local)
+						&& transferred?.Contains(local) != true)
+					{
+						backings = backings.Remove(local);
+						continue;
+					}
 
 					if (ownerDispositions is not null && heap && (terminalBackings ?? backings).TryGetValue(local, out var active))
 					{
@@ -870,7 +887,7 @@ internal static class MirCleanupActivationVerifier
 				var left = first.GetValueOrDefault(local);
 				var right = second.GetValueOrDefault(local);
 				if (left is not null && right is not null && left.Reservation == right.Reservation
-					&& left.Phases == right.Phases && left.Fields.SetEquals(right.Fields))
+					&& left.Phases == right.Phases && left.WholeConstructed == right.WholeConstructed && left.Fields.SetEquals(right.Fields))
 					continue;
 
 				if (!conditionalOwners.Contains(local)
@@ -902,6 +919,95 @@ internal static class MirCleanupActivationVerifier
 	/// origin or an external referent cannot establish that confinement.
 	/// Raw address formation and opaque captures have no retention proof.
 	/// </summary>
+	/// <summary>
+	/// Heap owners reachable from a returned reference graph escape their
+	/// lexical loop or block activation. Their references remain valid
+	/// after the allocation scope ends, so only unrelated owners receive
+	/// lexical release obligations.
+	/// </summary>
+	private static ImmutableHashSet<HirLocalId> FindEscapingHeapOwners(MirBody body, MirControlFlow flow)
+	{
+		var heapOwners = body.Locals.Where(local => local.IsHeapAllocated).Select(local => local.Id).ToHashSet();
+		if (heapOwners.Count == 0)
+			return ImmutableHashSet<HirLocalId>.Empty;
+
+		var declarations = body.Blocks
+			.SelectMany(block => block.Instructions.OfType<MirStorageBegin>().Select(begin => (block.Scope, begin.Local)))
+			.ToLookup(item => item.Scope, item => item.Local);
+		var incoming = new Dictionary<MirBlockId, MirReferenceOrigins> { [body.Entry] = MirReferenceOrigins.Empty };
+		var returned = new List<(MirOriginFact Value, MirReferenceOrigins State)>();
+		var pending = new Queue<MirBlockId>();
+		var queued = new HashSet<MirBlockId> { body.Entry };
+		pending.Enqueue(body.Entry);
+		while (pending.TryDequeue(out var id))
+		{
+			queued.Remove(id);
+			var block = body.Blocks[id.Ordinal];
+			var state = incoming[id];
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+				state = state.Apply(body, block, ordinal);
+			if (block.Terminator is MirReturn { Value: { } value })
+			{
+				returned.Add((state.Values.GetValueOrDefault(value, MirOriginFact.Unknown), state));
+				continue;
+			}
+
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				if (!flow.IsReachable(edge.Target))
+					continue;
+
+				var ended = edge.ExitedScopes.SelectMany(scope => declarations[scope])
+					.Where(local => !body.Locals[local.Ordinal].IsHeapAllocated)
+					.ToImmutableHashSet();
+				var next = state.Follow(edge, ended, ended);
+				if (incoming.TryGetValue(edge.Target, out var previous))
+				{
+					next = previous.Join(next);
+					if (previous.Equivalent(next))
+						continue;
+				}
+
+				incoming[edge.Target] = next;
+				if (queued.Add(edge.Target))
+					pending.Enqueue(edge.Target);
+			}
+		}
+
+		var escaping = ImmutableHashSet.CreateBuilder<HirLocalId>();
+		var visited = new HashSet<HirLocalId>();
+		var work = new Queue<HirLocalId>();
+		foreach (var (value, _) in returned)
+		{
+			foreach (var root in value.Roots)
+			{
+				if (visited.Add(root))
+					work.Enqueue(root);
+			}
+		}
+
+		while (work.TryDequeue(out var local))
+		{
+			if (!heapOwners.Contains(local))
+				continue;
+
+			escaping.Add(local);
+			foreach (var (_, state) in returned)
+			{
+				if (!state.Locals.TryGetValue(local, out var contents))
+					continue;
+
+				foreach (var root in contents.Roots)
+				{
+					if (visited.Add(root))
+						work.Enqueue(root);
+				}
+			}
+		}
+
+		return escaping.ToImmutable();
+	}
+
 	private static bool VerifyBackingRetention(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId>? isolatedBackings)
 	{
 		switch (instruction)
@@ -940,7 +1046,18 @@ internal static class MirCleanupActivationVerifier
 				// Heap formation admits complete detached fields, not
 				// independent owned values or retained descriptors.
 				var fieldValue = (MirValueInstruction)body.Blocks[field.Value.Block.Ordinal].Instructions[field.Value.Ordinal];
-				return HirCopyableCallValue.SupportsDetachedStorage(fieldValue.Type, body.StorageShapes) && !CarriesOrigin(field.Value);
+				if (!HirCopyableCallValue.SupportsHeapStorage(fieldValue.Type, body.StorageShapes))
+					return false;
+
+				if (!CarriesOrigin(field.Value))
+					return true;
+
+				if (fieldValue is MirFormDefault)
+					return true;
+
+				var fieldOrigin = origins.Values.GetValueOrDefault(field.Value);
+				return fieldOrigin is not null && !fieldOrigin.MayBeExpired
+					&& fieldOrigin.Roots.All(root => isolatedBackings?.Contains(root) == true);
 
 			case MirLambda lambda:
 				return MirCallEffects.HasDetachedSnapshotCaptures(body, lambda)
@@ -973,9 +1090,10 @@ internal static class MirCleanupActivationVerifier
 			if (!CarriesOrigin(value))
 				return true;
 
-			var targets = origins.Resolve(body, destination);
+			var targets = origins.Resolve(body, destination)
+				?? origins.PossibleTargets(body, destination, ImmutableHashSet<HirLocalId>.Empty);
 			return targets is { IsEmpty: false } && targets.All(target =>
-				!body.Locals[target.Ordinal].IsHeapAllocated
+				(!body.Locals[target.Ordinal].IsHeapAllocated || isolatedBackings?.Contains(target) == true)
 				&& !body.CaptureSlots.Any(capture => capture.Local == target));
 		}
 	}
@@ -994,6 +1112,10 @@ internal static class MirCleanupActivationVerifier
 	{
 		if (instruction is not (MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke
 			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
+			return true;
+
+		if (instruction is MirConstruct construct
+			&& body.Blocks[construct.Destination.Block.Ordinal].Instructions[construct.Destination.Ordinal] is MirHeapReserve { Kind: HirHeapKind.Object })
 			return true;
 
 		if (effects is null)

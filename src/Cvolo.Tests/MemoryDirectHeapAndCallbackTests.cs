@@ -135,9 +135,9 @@ public sealed class MemoryDirectHeapAndCallbackTests : MemoryTestBase
 			ownershipReady: true, inferBackingTransfers: true);
 		var provisional = builder.Build(declaration, callable);
 		Assert.True(provisional is not null, builder.CaptureFailure);
-		Assert.Null(Cvolo.Analysis.MIR.MirLowerer.InferBackingTransfers(Cvolo.Analysis.MIR.MirLegacyInferenceOptIn.Explicit, provisional!.Body, effects));
-		Assert.NotNull(Cvolo.Analysis.MIR.MirLowerer.InferPrivateBackingReleases(Cvolo.Analysis.MIR.MirLegacyInferenceOptIn.Explicit, provisional.Body, effects));
-		Assert.Null(Cvolo.Analysis.MIR.MirLowerer.InferPrivateBackingReleases(Cvolo.Analysis.MIR.MirLegacyInferenceOptIn.Explicit, provisional.Body, missing));
+		Assert.Null(Cvolo.Analysis.MIR.MirLowerer.InferVerifiedBackingTransfers(provisional!.Body, effects));
+		Assert.NotNull(Cvolo.Analysis.MIR.MirLowerer.InferVerifiedPrivateBackingReleases(provisional.Body, effects));
+		Assert.Null(Cvolo.Analysis.MIR.MirLowerer.InferVerifiedPrivateBackingReleases(provisional.Body, missing));
 	}
 
 

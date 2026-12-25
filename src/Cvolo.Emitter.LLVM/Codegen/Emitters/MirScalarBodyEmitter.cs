@@ -10,6 +10,7 @@ using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using LLVMSharp.Interop;
@@ -18,12 +19,12 @@ namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 
 /// <summary>
 /// Realizes admitted scalar, detached aggregate and borrowed MIR operations. No source
-/// expression, local name, overload lookup or AST control-flow lowering
-/// is used. All branches, operands and phi incoming values are taken
-/// from the exact strict graph.
+/// expression, name lookup, overload lookup or AST control-flow lowering is used. All branches,
+/// operands and phi incoming values are taken from the exact strict graph; source spellings reach
+/// emission only through frozen presentation labels on admitted locals and blocks.
 /// </summary>
 internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModulePlan plan, Action emitTrap, CallEmitter calls,
-	IReadOnlyDictionary<MirBody, ImmutableArray<int>>? checkedFfiEntries = null)
+	IReadOnlyDictionary<MirBody, ImmutableArray<int>>? checkedFfiEntries = null, TbaaMetadata? tbaa = null)
 {
 	private LLVMBuilderRef Builder => codegen.Builder;
 	private readonly NativeAbiAggregateLowering _nativeAggregates = new(codegen, type => codegen.Types.Lower(type));
@@ -112,7 +113,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		if (anyNull is not { } condition)
 			throw new InvalidOperationException("Verified FFI entry has no checked arguments.");
 
-		var trap = function.AppendBasicBlock("mir_ffi_trap");
+		var trap = function.AppendBasicBlock("ffi.trap");
 		var body = function.AppendBasicBlock("mir_ffi_body");
 		Builder.BuildCondBr(condition, trap, body);
 		Builder.PositionAtEnd(trap);
@@ -144,9 +145,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		}
 
 		var prologue = function.AppendBasicBlock("mir_prologue");
-		var blocks = graph.Blocks.ToDictionary(block => block.Id, block => function.AppendBasicBlock($"mir_{block.Id.Ordinal}"));
+		var blocks = graph.Blocks.ToDictionary(block => block.Id, block => function.AppendBasicBlock(block.DisplayName ?? $"mir_{block.Id.Ordinal}"));
+		var scopesById = graph.Scopes.ToDictionary(scope => scope.Id);
+		var unsafeBlocks = graph.Blocks.Where(block => IsUnsafe(block.Scope)).Select(block => block.Id).ToHashSet();
 		var values = new Dictionary<MirValueId, LLVMValueRef>();
 		var places = new Dictionary<MirPlaceId, LLVMValueRef>();
+		var placeTbaa = new Dictionary<MirPlaceId, LLVMValueRef>();
 		var locals = new Dictionary<HirLocalId, LLVMValueRef>();
 		var taggedScratch = new Dictionary<TypeIdentity, LLVMValueRef>();
 		var formatSinks = new Dictionary<MirFormatSinkId, LLVMValueRef>();
@@ -234,7 +238,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				continue;
 			}
 
-			var address = Builder.BuildAlloca(type, $"mir_local_{local.Id.Ordinal}");
+			var name = string.IsNullOrWhiteSpace(local.Name) ? $"mir_local_{local.Id.Ordinal}" : local.Name;
+			var address = Builder.BuildAlloca(type, name);
 			locals.Add(local.Id, address);
 			if (graph.ForwardingThunk?.ContextReceiver == local.Id)
 			{
@@ -555,6 +560,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 							new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physical) }, "mir_field");
 						var fieldPlace = new MirPlaceId(block.Id, ordinal);
 						places.Add(fieldPlace, projection);
+						if (tbaa is not null && !graph.AllowsUnsafe && !unsafeBlocks.Contains(block.Id)
+							&& plan.Types[receiver.Type] is StructTypeSymbol fieldStruct
+							&& tbaa.GetFieldTag(fieldStruct, physical) is { } fieldTag)
+							placeTbaa.Add(fieldPlace, fieldTag);
 						if (IsOwner(field.Type) && graph.StorageShapes[receiver.Type] is HirStructShape { Destructor: null }
 							&& !IsWholeElementPlace(field.Receiver) && placeStates.TryGetValue(field.Receiver, out var receiverState))
 							placeStates.Add(fieldPlace, FieldState(receiver.Type, receiverState, field.FieldOrdinal));
@@ -677,7 +686,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 							stored = Builder.BuildZExt(loaded, LLVMTypeRef.Int8, "mir_foreign_bool_store");
 						}
 
-						Builder.BuildStore(stored, places[store.Place]);
+						var storeInstruction = Builder.BuildStore(stored, places[store.Place]);
+						ApplyTbaa(store.Place, storeInstruction);
 						if (placeStates.TryGetValue(store.Place, out var storedState))
 							Builder.BuildStore(TransferredState(store.Value), storedState);
 
@@ -901,12 +911,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					break;
 
 				case MirTrap trap:
-					// Checked indexing and loan violations use the runtime panic exit
-					// status, unlike arithmetic and unreachable-enum traps.
-					if (trap.Kind is MirTrapKind.Bounds or MirTrapKind.UnavailableOwner or MirTrapKind.IndexConflict
-						&& codegen.Globals.TryGetValue("exit", out var exitFunction))
+					// Checked indexing and loan violations print the existing runtime
+					// diagnostic and exit with a non-zero status, unlike arithmetic
+					// and unreachable-enum traps.
+					if (trap.Kind is MirTrapKind.Bounds or MirTrapKind.UnavailableOwner or MirTrapKind.IndexConflict)
 					{
-						Builder.BuildCall2(codegen.FunctionTypes["exit"], exitFunction, new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1) }, "");
+						EmitRuntimePanic(trap, selected);
 					}
 
 					// Retain a fatal terminator even if the runtime exit unexpectedly returns.
@@ -1004,6 +1014,53 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				Builder.BuildCondBr(matches, EdgeTarget(source, arm.Case.Edge), next);
 				if (index + 1 < dispatch.Arms.Length)
 					Builder.PositionAtEnd(next);
+			}
+		}
+
+		/// <summary>
+		/// Prints the checked runtime diagnostic and exits with a non-zero status
+		/// for the admitted indexing and loan traps. The message and coordinates
+		/// belong to the frozen trap origin; no source lookup or fallback occurs.
+		/// </summary>
+		void EmitRuntimePanic(MirTrap trap, MirScalarModulePlan.Body body)
+		{
+			var message = trap.Kind switch
+			{
+				MirTrapKind.Bounds => "Index was outside the bounds of the array.",
+				MirTrapKind.UnavailableOwner => "Borrow of an unavailable array element.",
+				MirTrapKind.IndexConflict => "Conflicting indexed borrow.",
+				_ => null
+			};
+			if (message is not null && codegen.Globals.TryGetValue("puts", out var putsFunction)
+				&& codegen.FunctionTypes.TryGetValue("puts", out var putsType))
+			{
+				uint line = 0;
+				uint column = 0;
+				if (body.Debug.Locations.TryGetValue(trap.Origin, out var location))
+				{
+					line = location.Line;
+					column = location.Column;
+				}
+
+				var output = new[]
+				{
+					"",
+					"[33m[Runtime Error]:[0m",
+					$"[90m  1. [Line {line}, Col {column}]: {message}[0m",
+					""
+				};
+				foreach (var text in output)
+				{
+					var value = Builder.BuildGlobalStringPtr(text, "mir_panic_text");
+					Builder.BuildCall2(putsType, putsFunction, new LLVMValueRef[] { value }, "mir_panic_puts");
+				}
+			}
+
+			if (trap.Kind is MirTrapKind.Bounds or MirTrapKind.UnavailableOwner or MirTrapKind.IndexConflict
+				&& codegen.Globals.TryGetValue("exit", out var exitFunction))
+			{
+				Builder.BuildCall2(codegen.FunctionTypes["exit"], exitFunction,
+					new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1) }, "");
 			}
 		}
 
@@ -1706,7 +1763,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirBooleanConstant constant => LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, constant.Value ? 1UL : 0UL),
 				MirFloatingConstant constant => FloatingBits(constant.Type, constant.Bits),
 				MirCharacterConstant constant => LLVMValueRef.CreateConstInt(Lower(constant.Type), constant.Value),
-				MirDefaultConstant constant => EmitDefault(constant),
+				MirDefaultConstant constant => EmitDefault(constant, FormDefault),
 				MirFormDefault formation => FormDefault(formation.Type),
 				MirIsLive query => QueryLive(query),
 				MirCleanupValue cleanup => Builder.BuildLoad2(Lower(cleanup.Type), stagedSlots[cleanup.Invocation], "mir_cleanup_value"),
@@ -1771,10 +1828,42 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		LLVMValueRef ReadPlace(MirRead read)
 		{
 			if (!IsForeignBoolean(read.Place))
-				return Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read");
+			{
+				var loaded = Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read");
+				ApplyTbaa(read.Place, loaded);
+				return loaded;
+			}
 
 			var raw = Builder.BuildLoad2(LLVMTypeRef.Int8, places[read.Place], "mir_foreign_bool_read");
 			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, raw, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, 0), "mir_foreign_bool");
+		}
+
+		/// <summary>
+		/// Attaches the frozen field access tag to a load or store after the
+		/// instruction has been created. Non-field places carry no tag.
+		/// </summary>
+		void ApplyTbaa(MirPlaceId place, LLVMValueRef instruction)
+		{
+			if (placeTbaa.TryGetValue(place, out var tag))
+				instruction.SetMetadata(tbaa!.TbaaKindId, tag);
+		}
+
+		/// <summary>
+		/// Checks whether a lexical scope or any enclosing scope is unsafe, so
+		/// alias metadata is suppressed throughout the unsafe region.
+		/// </summary>
+		bool IsUnsafe(HirRegionId? scope)
+		{
+			var current = scope;
+			while (current is { } id && scopesById.TryGetValue(id, out var entry))
+			{
+				if (entry.IsUnsafe)
+					return true;
+
+				current = entry.Parent;
+			}
+
+			return false;
 		}
 
 		TypeIdentity ValueType(MirValueId id)
@@ -2004,6 +2093,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				EnumUnaryKind.FlagsComplement => Builder.BuildAnd(Builder.BuildNot(operand), LLVMValueRef.CreateConstInt(operand.TypeOf, unchecked((ulong)unary.Mask))),
 				EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum => ConvertInteger(operand, source, unary.Type),
 				EnumUnaryKind.CheckedIntegerToEnum => EmitCheckedEnum(unary, operand),
+				EnumUnaryKind.UncheckedIntegerToEnum => ConvertInteger(operand, unary.SourceType, unary.Type),
 				_ => throw new InvalidOperationException("Unsupported MIR enum conversion.")
 			};
 		}
@@ -2097,6 +2187,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				HirRawCastKind.Reinterpret => operand,
 				HirRawCastKind.PointerToInteger => Builder.BuildPtrToInt(operand, Lower(cast.Type), "mir_ptrtoint"),
 				HirRawCastKind.IntegerToPointer => Builder.BuildIntToPtr(operand, Lower(cast.Type), "mir_inttoptr"),
+				HirRawCastKind.HandleToPointer => Builder.BuildExtractValue(operand,
+					(uint)plan.Structures[cast.SourceType].Fields[0].PhysicalIndex, "handle_hidden_ptr"),
 				_ => throw new InvalidOperationException("Unknown verified raw conversion.")
 			};
 		}
@@ -2105,6 +2197,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		{
 			var left = Value(binary.Left);
 			var right = Value(binary.Right);
+			if (binary.Builtin == BuiltinBinaryOperatorKind.NativeDelegateEquality)
+				return Builder.BuildICmp(Comparison(binary.Operator, false), left, right, "mir_native_delegate_cmp");
+
 			if (binary.Builtin == BuiltinBinaryOperatorKind.RawPointerComparison)
 				return Builder.BuildICmp(Comparison(binary.Operator, false), left, right, "mir_raw_compare");
 
@@ -2358,7 +2453,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 	/// Defaults are canonical declaration-bound payloads checked by MIR,
 	/// not expressions to be rebound in the caller's source environment.
 	/// </summary>
-	private LLVMValueRef EmitDefault(MirDefaultConstant constant)
+	private LLVMValueRef EmitDefault(MirDefaultConstant constant, Func<TypeIdentity, LLVMValueRef> formDefault)
 	{
 		var payload = constant.Value;
 		var type = Lower(constant.Type);
@@ -2382,8 +2477,20 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				var value = double.Parse(payload.Value, CultureInfo.InvariantCulture);
 				return LLVMValueRef.CreateConstReal(type, value);
 
+			case BoundDefaultArgumentKind.String:
+				return Builder.BuildGlobalStringPtr(payload.Value, "mir_default_string");
+
+			case BoundDefaultArgumentKind.EnumValue:
+				if (payload.EnumBits is not { } enumBits
+					|| !ulong.TryParse(enumBits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var enumValueBits))
+				{
+					throw new InvalidOperationException("Verified enum default payload is malformed.");
+				}
+
+				return LLVMValueRef.CreateConstInt(type, enumValueBits);
+
 			case BoundDefaultArgumentKind.DefaultValue:
-				return LLVMValueRef.CreateConstNull(type);
+				return formDefault(constant.Type);
 
 			default:
 				throw new InvalidOperationException("Unsupported scalar MIR default payload.");
@@ -2577,7 +2684,14 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 	{
 		var checks = guard.Checks;
 		if (checks.ShiftCountDomain)
-			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, right, LLVMValueRef.CreateConstInt(right.TypeOf, (ulong)checks.ValueBitWidth));
+		{
+			// Out-of-domain shift counts are the trapping predicate; the
+			// valid path is its negation, preserving both negative counts
+			// and counts at or above the source bit width.
+			var exceedsWidth = Builder.BuildICmp(LLVMIntPredicate.LLVMIntUGE, right,
+				LLVMValueRef.CreateConstInt(right.TypeOf, (ulong)checks.ValueBitWidth), "mir_shift_out_of_range");
+			return Builder.BuildNot(exceedsWidth, "mir_shift_valid");
+		}
 
 		if (!checks.DivisorNonZero)
 			throw new InvalidOperationException("Unknown scalar MIR integer guard.");

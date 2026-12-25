@@ -1,21 +1,33 @@
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Passes.Safety;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis.Passes;
 
-public sealed class SafetyPass(BindingContext context)
+public sealed class SafetyPass
 {
+	private readonly BindingContext context;
+	private readonly IMirOwnershipFlowFactsSource graphFacts;
 	private SafetyAnalysisServices? _services;
+
+	/// <summary>
+	/// Creates the safety pass with the required source of verified graph
+	/// facts for exact diagnostic projection.
+	/// </summary>
+	internal SafetyPass(BindingContext context, IMirOwnershipFlowFactsSource graphFacts)
+	{
+		this.context = context;
+		this.graphFacts = graphFacts;
+	}
 
 	/// <summary>
 	/// Lazily creates the safety-analysis service graph used by this pass instance.
 	/// </summary>
-	private SafetyAnalysisServices Services => _services ??= new SafetyAnalysisServices(context);
+	private SafetyAnalysisServices Services => _services ??= new SafetyAnalysisServices(context, graphFacts);
 
 	public void Process(IEnumerable<CompilationUnitSyntax> units)
 	{
-		context.RequireLegacySourceResolution("Legacy source safety analysis");
 		foreach (var unit in units)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);

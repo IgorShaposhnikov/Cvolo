@@ -488,14 +488,28 @@ internal static class HirVerifier
 		if (!VerifyCanonicalBodyMetadata(body, trace))
 			return false;
 
-		if (body.NativeIntegerBits is not (32 or 64) || !VerifyStorageShapes(body) || body.Signature.Callable.IsDependent
-			|| !(IsReturnStorage(body, body.Signature.ReturnType)
-				|| body.LambdaOrigin is null && body.ForwardingThunk is null
-					&& (IsReferenceReturnStorage(body, body.Signature.ReturnType) || IsNullableBackingReturn(body)))
-			|| !MatchesArrayState(body, body.Signature.ReturnType, body.Signature.ReturnArrayState)
-			|| body.Locals.Length < body.Signature.Parameters.Length
-			|| body.Specialization is { } specialization && (specialization.IsDependent
-				|| !ReferenceEquals(specialization.Universe, body.Signature.Callable.Universe)))
+		if (body.NativeIntegerBits is not (32 or 64))
+			return false;
+
+		if (!VerifyStorageShapes(body))
+			return false;
+
+		if (body.Signature.Callable.IsDependent)
+			return false;
+
+		if (!(IsReturnStorage(body, body.Signature.ReturnType)
+			|| body.LambdaOrigin is null && body.ForwardingThunk is null
+				&& (IsReferenceReturnStorage(body, body.Signature.ReturnType) || IsNullableBackingReturn(body))))
+			return false;
+
+		if (!MatchesArrayState(body, body.Signature.ReturnType, body.Signature.ReturnArrayState))
+			return false;
+
+		if (body.Locals.Length < body.Signature.Parameters.Length)
+			return false;
+
+		if (body.Specialization is { } specialization && (specialization.IsDependent
+			|| !ReferenceEquals(specialization.Universe, body.Signature.Callable.Universe)))
 			return false;
 
 		if (body.NativeExport is { } export && (string.IsNullOrWhiteSpace(export.LinkageName)
@@ -582,7 +596,7 @@ internal static class HirVerifier
 		if (body.GlobalStorage.Any(pair => !pair.Key.Equals(pair.Value.Identity) || !pair.Key.IsNominalDeclaration
 			|| !ReferenceEquals(pair.Key.Universe, body.Signature.Callable.Universe) || string.IsNullOrWhiteSpace(pair.Value.QualifiedName)
 			|| !IsValidGlobalLinkage(body, pair.Value) || !IsStorage(body, pair.Value.Type) || IsOwned(body, pair.Value.Type)
-			|| body.StorageShapes.GetValueOrDefault(pair.Value.Type) is HirReferenceShape or HirSliceShape))
+			|| body.StorageShapes.GetValueOrDefault(pair.Value.Type) is HirSliceShape))
 			return false;
 
 		var uses = new int[body.Operations.Length];
@@ -605,7 +619,9 @@ internal static class HirVerifier
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
 				|| value.Type.Equals(body.DestructorOwner)
 				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional or HirCoalesce or HirCatchValue or HirOptionalChain)
-					&& !(value is HirFormDefault defaultFormation && HirDefaultRecipe.FormsWithoutActiveResources(defaultFormation.Type, body.StorageShapes))))
+					&& !(value is HirFormDefault defaultFormation && HirDefaultRecipe.FormsWithoutActiveResources(defaultFormation.Type, body.StorageShapes))
+					&& !(value is HirDefault defaultArgument && IsValidDefault(body, defaultArgument)
+						&& HirDefaultRecipe.FormsWithoutActiveResources(defaultArgument.Type, body.StorageShapes))))
 				return false;
 
 			HirOperation? Use(HirOperationId id)
@@ -630,16 +646,17 @@ internal static class HirVerifier
 				// Call capability and lifetime are checked independently.
 				if (used is HirLocalPlace heapPlace && Local(heapPlace.Local) is { IsHeapAllocated: true }
 					&& operation is not HirFieldPlace
+					&& operation is not HirBorrow
 					&& !(operation is HirForeach loop && loop.Collection == id && !loop.Selection.IsReferenceBinding
 						&& body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirSliceShape slice && IsScalar(slice.Element))
 					&& !(body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirStructShape { Destructor: null }
-						&& (operation is HirBorrow || operation is HirCall
+						&& (operation is HirCall
 						{
 							Selection: { Kind: CallableKind.InstanceExtension, IsNative: false, IsDelegate: false },
 							ReceiverPlace: { } receiver
 						} && receiver == id))
 					|| used is HirLocalReference heapValue && Local(heapValue.Local) is { IsHeapAllocated: true }
-					&& operation is not (HirSliceIndexPlace or HirSliceLength))
+					&& operation is not (HirSliceIndexPlace or HirSliceLength or HirReturn))
 					return null;
 
 				if (used is HirFormDefault { Formation: FormationContextKind.Embedded } && operation is not HirStructValue)
@@ -667,7 +684,7 @@ internal static class HirVerifier
 			switch (operation)
 			{
 				case HirInteger integer when integer.Type.Equals(TypeSymbol.Int.Identity) && integer.Value <= int.MaxValue:
-				case HirInteger wideInteger when wideInteger.Type.Equals(TypeSymbol.Long.Identity) && wideInteger.Value <= long.MaxValue:
+				case HirInteger wideInteger when wideInteger.Type.Equals(TypeSymbol.Long.Identity) && wideInteger.Value <= (ulong)long.MaxValue + 1:
 				case HirInteger unsignedInteger when unsignedInteger.Type.Equals(TypeSymbol.UInt.Identity) && unsignedInteger.Value <= uint.MaxValue:
 				case HirInteger wideUnsigned when wideUnsigned.Type.Equals(TypeSymbol.ULong.Identity):
 				case HirBoolean boolean when boolean.Type.Equals(TypeSymbol.Bool.Identity):
@@ -946,6 +963,14 @@ internal static class HirVerifier
 
 					break;
 
+				case HirOptionPayload optionPayload:
+					if (Operand(optionPayload.Option) is not { } optionOperand
+						|| body.StorageShapes.GetValueOrDefault(optionOperand.Type) is not HirOptionShape { IsNpo: true } payloadShape
+						|| !payloadShape.Payload.Equals(optionPayload.Type))
+						return false;
+
+					break;
+
 				case HirCoalesce coalesce:
 					if (Operand(coalesce.Left) is not { } optional || Operand(coalesce.Right) is not { } fallback
 						|| coalesce.Left.Ordinal >= coalesce.Right.Ordinal || !IsValidCoalesce(body, coalesce, optional, fallback))
@@ -1184,7 +1209,9 @@ internal static class HirVerifier
 									|| !Equals(body.GlobalStorage.GetValueOrDefault(global.Identity), global))
 									return false;
 							}
-							else if (callable is not HirLocalReference)
+							else if (callable is not HirLocalReference
+								&& !(callable is HirLoad fieldLoad && body.GetOperation(fieldLoad.Place) is HirFieldPlace fieldPlace
+									&& fieldPlace.Type.Equals(callable.Type)))
 							{
 								return false;
 							}
@@ -1203,6 +1230,8 @@ internal static class HirVerifier
 								|| receiver.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
 								|| !receiver.ParameterType.MatchesReference(receiverPlace.Type, receiver.PassingMode == HirPassingMode.MutableReference)
 								|| receiver.PassingMode == HirPassingMode.MutableReference && !receiverPlace.IsWritable
+								&& !(receiverPlace is HirLocalPlace projectionSlot
+									&& body.Locals[projectionSlot.Local.Ordinal].AllowsProjectionWrite)
 								|| call.Arguments.Any(argument => argument.Ordinal <= receiverId.Ordinal))
 								return false;
 						}
@@ -1296,7 +1325,7 @@ internal static class HirVerifier
 						|| body.StorageShapes.GetValueOrDefault(arrayReceiver.Type) is not HirArrayShape arrayShape
 						|| !projection.Type.Equals(arrayShape.Element) || projection.Extent != arrayShape.Extent
 						|| projection.IsWritable != IsProjectionWritable(body, arrayReceiver)
-						|| Operand(projection.Index) is not { } subscript || !subscript.Type.Equals(TypeSymbol.Int.Identity)
+						|| Operand(projection.Index) is not { } subscript || !ScalarPrimitiveFacts.IsInteger(subscript.Type)
 						|| projection.Receiver.Ordinal >= projection.Index.Ordinal)
 						return false;
 
@@ -1352,7 +1381,7 @@ internal static class HirVerifier
 					break;
 
 				case HirRawNull nil:
-					if (body.StorageShapes.GetValueOrDefault(nil.Type) is not HirRawPointerShape)
+					if (body.StorageShapes.GetValueOrDefault(nil.Type) is not (HirRawPointerShape or HirDelegateShape { NativeAbi: not null }))
 						return false;
 
 					break;
@@ -1537,7 +1566,8 @@ internal static class HirVerifier
 						{
 							if (ownedReplacement.PreviousState != DestinationOwnershipState.Conditional
 								|| ownedReplacement.Cleanup != (tagged ? DestinationCleanupPlan.TagAwareUnionCleanup : DestinationCleanupPlan.ConditionalProjectionAware)
-								|| ownedReplacement.RuntimeSelected && ownedSource is not (HirStructValue or HirOptionValue or HirResultValue or HirUnionValue))
+								|| ownedReplacement.RuntimeSelected && ownedSource is not (HirStructValue or HirOptionValue or HirResultValue or HirUnionValue
+								or HirCall { Selection: { IsNative: false, IsDelegate: false } }))
 								return false;
 						}
 						else if (tagged)
@@ -1586,7 +1616,9 @@ internal static class HirVerifier
 
 						if (assignment.RebindsReference)
 						{
-							if (destination is not HirLocalPlace slot || Local(slot.Local) is not { IsParameter: false, IsMutable: true }
+							var validDestination = destination is HirGlobalPlace or HirFieldPlace
+								|| destination is HirLocalPlace slot && Local(slot.Local) is { IsParameter: false, IsMutable: true };
+							if (!validDestination
 								|| body.StorageShapes.GetValueOrDefault(destination.Type) is not HirReferenceShape
 								|| assigned is not (HirBorrow or HirLocalReference or HirCall { Selection: { IsNative: false, IsDelegate: false } }))
 								return false;
@@ -1872,8 +1904,14 @@ internal static class HirVerifier
 
 						if (allocation.Kind == HirHeapKind.Object)
 						{
-							if (!heapOwner.Type.Equals(allocation.AllocatedType) || operand is not HirStructValue
-								|| !operand.Type.Equals(heapOwner.Type)
+							var formedObject = operand is HirStructValue structureValue && structureValue.Type.Equals(heapOwner.Type)
+								|| operand is HirCall constructor && constructor.Type.Equals(heapOwner.Type)
+									&& constructor.Selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination
+									&& constructor.Selection.Signature.ReturnType.Equals(heapOwner.Type)
+									&& constructor.ReceiverPlace is { } constructionPlace
+									&& body.GetOperation(constructionPlace) is HirConstructionPlace construction
+									&& construction.Type.Equals(heapOwner.Type);
+							if (!heapOwner.Type.Equals(allocation.AllocatedType) || !formedObject
 								|| body.StorageShapes.GetValueOrDefault(heapOwner.Type) is not HirStructShape heapStructure
 								|| !heapStructure.SupportsHeapFormation(body.StorageShapes))
 								return false;
@@ -1889,9 +1927,11 @@ internal static class HirVerifier
 				case HirDeclaration declaration:
 					{
 						var local = Local(declaration.Local);
-						if (local is null || local.IsParameter || local.IsHeapAllocated || IsOwned(body, local.Type) && declaration.Initializer is null
-							&& (!local.IsMutable || body.StorageShapes.GetValueOrDefault(local.Type) is not HirArrayShape
-								&& OwnershipStructStatePlan.Create(local.Type, body.StorageShapes).IsEmpty))
+						if (local is null || local.IsParameter || local.IsHeapAllocated)
+							return false;
+
+						if (IsOwned(body, local.Type) && declaration.Initializer is null
+							&& !AllowsUninitializedOwnedLocal(body, local))
 							return false;
 
 						if (body.StorageShapes.GetValueOrDefault(local.Type) is HirFormatterShape)
@@ -1906,7 +1946,7 @@ internal static class HirVerifier
 						{
 							if (Operand(initializer) is not { } initialValue || !local.Type.Equals(initialValue.Type)
 								|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape
-									&& initialValue is not (HirBorrow or HirLocalReference or HirReferenceQualification
+									&& initialValue is not (HirBorrow or HirLocalReference or HirReferenceQualification or HirOptionPayload
 										or HirCall { Selection: { IsNative: false, IsDelegate: false } })
 									&& !IsLocalReferenceFieldRead(initialValue))
 								return false;
@@ -1926,14 +1966,23 @@ internal static class HirVerifier
 
 					if (ret.Value is { } returned)
 					{
-						if (Operand(returned) is not { } result || !result.Type.Equals(body.Signature.ReturnType)
-							|| (ret.HasExactBackingSelection || !ret.TransferredBackings.IsEmpty || body.StorageShapes.GetValueOrDefault(result.Type) is HirOptionShape { IsNpo: true })
-								&& !(inferBackingTransfers && ret.HasExactBackingSelection && ret.TransferredBackings.IsEmpty
-									&& IsBackingInferenceStorage(body, result.Type))
-								&& !MatchesBackingReturn(body, result, ret.TransferredBackings)
-							|| !ret.HasExactBackingSelection && ret.TransferredBackings.IsEmpty && body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
-								&& !MatchesReferenceReturn(body, result))
+						if (Operand(returned) is not { } returnedValue)
+						{
 							return false;
+						}
+
+						var exactShape = ret.HasExactBackingSelection || !ret.TransferredBackings.IsEmpty
+							|| body.StorageShapes.GetValueOrDefault(returnedValue.Type) is HirOptionShape { IsNpo: true };
+						var inferenceException = inferBackingTransfers && ret.HasExactBackingSelection && ret.TransferredBackings.IsEmpty
+							&& IsBackingInferenceStorage(body, returnedValue.Type);
+						if (!returnedValue.Type.Equals(body.Signature.ReturnType)
+							|| exactShape && !inferenceException && !MatchesBackingReturn(body, returnedValue, ret.TransferredBackings)
+							|| !ret.HasExactBackingSelection && ret.TransferredBackings.IsEmpty
+								&& body.StorageShapes.GetValueOrDefault(returnedValue.Type) is HirReferenceShape
+								&& !MatchesReferenceReturn(body, returnedValue))
+						{
+							return false;
+						}
 					}
 					else if (ret.HasExactBackingSelection || !ret.TransferredBackings.IsEmpty || !body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
 					{
@@ -2179,6 +2228,9 @@ internal static class HirVerifier
 			if (IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || verified.Contains(type))
 				return true;
 
+			if (body.StorageShapes.GetValueOrDefault(type) is HirRawPointerShape && active.Contains(type))
+				return true;
+
 			if (type.IsDependent || !active.Add(type) || !body.StorageShapes.TryGetValue(type, out var shape) || !shape.Type.Equals(type))
 				return false;
 
@@ -2191,13 +2243,16 @@ internal static class HirVerifier
 							? Equals(body.DestructorOwner, type)
 							: !Equals(body.DestructorOwner, type) && HasOwner(type)))
 					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
-					&& structure.Fields.All(field => body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape { IsMutable: true } && Visit(field.Type)),
+					&& structure.Fields.All(field => Visit(field.Type)),
 				HirArrayShape array => array.Extent > 0 && type.MatchesArray(array.Element, array.Extent)
 					&& body.StorageShapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
-				HirSliceShape slice => type.MatchesSlice(slice.Element) && IsScalar(slice.Element),
+				HirSliceShape slice => type.MatchesSlice(slice.Element)
+					&& (IsScalar(slice.Element) || slice.Element.Equals(TypeSymbol.String.Identity)
+						|| body.StorageShapes.GetValueOrDefault(slice.Element) is HirEnumShape && Visit(slice.Element)),
 				HirRawPointerShape pointer => type.MatchesRawPointer(pointer.Element)
 					&& (pointer.Element.Equals(TypeSymbol.Void.Identity) || IsScalar(pointer.Element)
-						|| body.StorageShapes.GetValueOrDefault(pointer.Element) is HirArrayShape && Visit(pointer.Element)),
+						|| body.StorageShapes.GetValueOrDefault(pointer.Element) is (HirArrayShape or HirStructShape)
+							&& (active.Contains(pointer.Element) || Visit(pointer.Element))),
 				HirOptionShape option => type.MatchesSingleTypeArgument(option.Payload)
 					&& option.IsNpo == (body.StorageShapes.GetValueOrDefault(option.Payload) is HirReferenceShape) && Visit(option.Payload)
 					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal,
@@ -2206,7 +2261,7 @@ internal static class HirVerifier
 					&& union.Variants.All(variant => variant.Type.Equals(TypeSymbol.Void.Identity)
 						|| (IsScalar(variant.Type) || variant.Type.Equals(TypeSymbol.String.Identity)
 							|| body.StorageShapes.GetValueOrDefault(variant.Type) is HirStructShape
-							or HirArrayShape or HirEnumShape or HirOptionShape or HirResultShape or HirUnionShape) && Visit(variant.Type)),
+							or HirArrayShape or HirEnumShape or HirOptionShape or HirResultShape or HirUnionShape or HirRawPointerShape) && Visit(variant.Type)),
 				HirRawUnionShape rawUnion => type.IsNominalDeclaration && !rawUnion.Fields.IsDefaultOrEmpty
 					&& rawUnion.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == rawUnion.Fields.Length
 					&& rawUnion.Fields.All(field => Visit(field.Type) && IsNativeObjectStorage(body, field.Type)),
@@ -2285,7 +2340,7 @@ internal static class HirVerifier
 			return value is HirCall { Selection: { IsNative: false, IsDelegate: false } };
 
 		return type.Equals(TypeSymbol.String.Identity) || type.Equals(TypeSymbol.Void.Identity)
-			|| HirCopyableCallValue.Supports(type, body.StorageShapes) || IsReferenceReturnStorage(body, type);
+			|| HirCopyableCallValue.SupportsOrdinaryStorage(type, body.StorageShapes) || IsReferenceReturnStorage(body, type);
 	}
 
 	/// <summary>
@@ -2611,6 +2666,26 @@ internal static class HirVerifier
 		}
 	}
 
+	/// <summary>
+	/// A mutable uninitialized owned local is admitted when its independent
+	/// owned field slots can be tracked explicitly. A whole destructor owner
+	/// without owned child fields has no nested resource to discharge from an
+	/// unformed value, so its scalar and raw-pointer fields may be assigned
+	/// incrementally before the destructor runs.
+	/// </summary>
+	private static bool AllowsUninitializedOwnedLocal(HirBody body, HirLocal local)
+	{
+		if (!local.IsMutable)
+			return false;
+
+		var shape = body.StorageShapes.GetValueOrDefault(local.Type);
+		if (shape is HirArrayShape || !OwnershipStructStatePlan.Create(local.Type, body.StorageShapes).IsEmpty)
+			return true;
+
+		return shape is HirStructShape { Destructor: not null } structure
+			&& structure.Fields.All(field => !IsOwned(body, field.Type));
+	}
+
 	private static bool IsOwned(HirBody body, TypeIdentity type)
 	{
 		return body.StorageShapes.GetValueOrDefault(type) switch
@@ -2726,20 +2801,23 @@ internal static class HirVerifier
 		if (!MatchesArrayState(body, parameter.Type, parameter.ArrayState))
 			return false;
 
+		var validDefault = parameter.Default is null
+			|| IsValidDefault(body.NativeIntegerBits, parameter.Type, parameter.Default, body.StorageShapes);
+
 		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirArrayShape && IsOwned(body, parameter.Type))
-			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
+			return parameter.PassingMode == HirPassingMode.Value && validDefault;
 
 		if (IsScalar(parameter.Type))
-			return parameter.PassingMode == HirPassingMode.Value;
+			return parameter.PassingMode == HirPassingMode.Value && validDefault;
 
 		if (parameter.Type.Equals(TypeSymbol.String.Identity))
-			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
+			return parameter.PassingMode == HirPassingMode.Value && validDefault;
 
 		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirUnionShape or HirRawUnionShape or HirEnumShape or HirDelegateShape or HirSliceShape or HirStructShape or HirArrayShape)
-			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
+			return parameter.PassingMode == HirPassingMode.Value && validDefault;
 
 		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirRawPointerShape)
-			return parameter.PassingMode == HirPassingMode.RawPointer && parameter.Default is null;
+			return parameter.PassingMode == HirPassingMode.RawPointer && validDefault;
 
 		return body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
 			&& parameter.Default is null
@@ -2901,6 +2979,9 @@ internal static class HirVerifier
 			if (IsScalar(current.Type) || body.StorageShapes.GetValueOrDefault(current.Type) is HirEnumShape)
 				return true;
 
+			if (current is HirReferenceQualification qualification)
+				return CollectOperand(qualification.Operand, dependencies);
+
 			// Follow earlier immutable descriptor initializations.
 			// Mutable reference slots are evaluated by MIR dataflow;
 			// copying their value must not retain the descriptor storage.
@@ -2910,7 +2991,16 @@ internal static class HirVerifier
 					return false;
 
 				var local = body.Locals[alias.Local.Ordinal];
-				if (local.IsHeapAllocated || IsOwned(body, local.Type) || !local.Type.Equals(alias.Type))
+				if (local.IsHeapAllocated)
+				{
+					if (!selected.Contains(alias.Local) || !local.Type.Equals(alias.Type))
+						return false;
+
+					dependencies.Add(alias.Local);
+					return true;
+				}
+
+				if (IsOwned(body, local.Type) || !local.Type.Equals(alias.Type))
 					return false;
 
 				// The incoming reference retains caller storage, not its
@@ -3042,13 +3132,55 @@ internal static class HirVerifier
 	private static bool MatchesReferenceReturn(HirBody body, HirValue value)
 	{
 		if (value is HirLocalReference reference)
-			return body.Locals[reference.Local.Ordinal].IsParameter;
+			return body.Locals[reference.Local.Ordinal].IsParameter
+				|| body.StorageShapes.GetValueOrDefault(body.Locals[reference.Local.Ordinal].Type) is HirReferenceShape;
 
 		if (value is HirCall { Selection: { IsNative: false, IsDelegate: false } } call)
 			return call.Type.Equals(body.Signature.ReturnType);
 
 		return value is HirBorrow borrow
-			&& body.GetOperation(borrow.Place) is HirRawDereferencePlace or HirRawIndexPlace or HirGlobalPlace;
+			&& body.GetOperation(borrow.Place) is HirPlace place
+			&& IsReturnableReferencePlace(body, place);
+	}
+
+	/// <summary>
+	/// A returned reference may name raw or global storage, heap-owned storage,
+	/// or the referent of a checked incoming reference. Local stack storage
+	/// remains excluded from direct reference returns.
+	/// </summary>
+	private static bool IsReturnableReferencePlace(HirBody body, HirPlace place)
+	{
+		while (place is HirFieldPlace or HirIndexPlace)
+		{
+			var receiver = place switch
+			{
+				HirFieldPlace field => field.Receiver,
+				HirIndexPlace index => index.Receiver,
+				_ => default
+			};
+			if (body.GetOperation(receiver) is not HirPlace parent)
+				return false;
+
+			place = parent;
+		}
+
+		if (place is HirRawDereferencePlace or HirRawIndexPlace or HirGlobalPlace)
+			return true;
+
+		if (place is HirLocalPlace local)
+			return body.Locals[local.Local.Ordinal].IsHeapAllocated;
+
+		return place is HirDereferencePlace dereference
+			&& body.GetOperation(dereference.Reference) is HirValue reference
+			&& reference switch
+			{
+				HirLocalReference localReference => body.Locals[localReference.Local.Ordinal].IsParameter,
+				HirLoad load => body.GetOperation(load.Place) is HirPlace slot
+					&& slot is HirLocalPlace localSlot
+					&& (body.Locals[localSlot.Local.Ordinal].IsParameter
+						|| body.StorageShapes.GetValueOrDefault(localSlot.Type) is HirReferenceShape),
+				_ => false
+			};
 	}
 
 	/// <summary>
@@ -3094,13 +3226,32 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool IsReferenceResultReferent(HirBody body, TypeIdentity type)
 	{
-		return IsScalar(type) || (body.StorageShapes.GetValueOrDefault(type) switch
+		var active = new HashSet<TypeIdentity>();
+		var verified = new HashSet<TypeIdentity>();
+		return Visit(type);
+
+		bool Visit(TypeIdentity candidate)
 		{
-			HirEnumShape => true,
-			HirArrayShape array => IsReferenceResultReferent(body, array.Element),
-			HirStructShape { Destructor: null } structure => structure.Fields.All(field => IsReferenceResultReferent(body, field.Type)),
-			_ => false
-		});
+			if (IsScalar(candidate) || verified.Contains(candidate) || active.Contains(candidate))
+				return true;
+
+			active.Add(candidate);
+			var valid = body.StorageShapes.GetValueOrDefault(candidate) switch
+			{
+				HirEnumShape => true,
+				HirArrayShape array => Visit(array.Element),
+				HirStructShape { Destructor: null } structure => structure.Fields.All(field => Visit(field.Type)),
+				HirReferenceShape reference => Visit(reference.Referent),
+				HirOptionShape { IsNpo: true } option => body.StorageShapes.GetValueOrDefault(option.Payload) is HirReferenceShape reference
+					&& Visit(reference.Referent),
+				_ => false
+			};
+			active.Remove(candidate);
+			if (valid)
+				verified.Add(candidate);
+
+			return valid;
+		}
 	}
 
 	private static bool MatchesArrayState(HirBody body, TypeIdentity type, OwnershipArrayStatePlan? state)
@@ -3114,6 +3265,7 @@ internal static class HirVerifier
 		var shape = body.StorageShapes.GetValueOrDefault(type);
 		return shape is HirArrayShape
 			|| shape is HirRawPointerShape
+			|| shape is HirDelegateShape { NativeAbi: not null }
 			|| IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
 			|| shape is HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape or HirRawUnionShape or HirEnumShape or HirStructShape;
 	}
@@ -3262,7 +3414,37 @@ internal static class HirVerifier
 
 	private static bool IsValidDefault(HirBody body, HirDefault argument)
 	{
-		return IsValidScalarDefault(body.NativeIntegerBits, argument.Type, argument.Value);
+		return IsValidDefault(body.NativeIntegerBits, argument.Type, argument.Value, body.StorageShapes);
+	}
+
+	/// <summary>
+	/// Checks a canonical declaration-bound default against the exact parameter
+	/// type. Non-scalar defaults are admitted only for string values, existing
+	/// enum constants, or formation recipes that require no active cleanup.
+	/// </summary>
+	internal static bool IsValidDefault(int nativeIntegerBits, TypeIdentity argumentType, BoundDefaultArgument argumentValue,
+		IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		if (!argumentValue.HasValidPayload())
+			return false;
+
+		if (IsScalar(argumentType))
+			return IsValidScalarDefault(nativeIntegerBits, argumentType, argumentValue);
+
+		if (argumentValue.Kind == BoundDefaultArgumentKind.String)
+			return argumentType.Equals(TypeSymbol.String.Identity);
+
+		if (argumentValue.Kind == BoundDefaultArgumentKind.EnumValue)
+		{
+			return shapes.GetValueOrDefault(argumentType) is HirEnumShape enumeration
+				&& argumentValue.EnumBits is { } text
+				&& ulong.TryParse(text, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var bits)
+				&& enumeration.Values.Any(value => unchecked((ulong)value) == bits);
+		}
+
+		return argumentValue.Kind == BoundDefaultArgumentKind.DefaultValue
+			&& HirDefaultRecipe.IsSupported(argumentType, shapes)
+			&& HirDefaultRecipe.FormsWithoutActiveResources(argumentType, shapes);
 	}
 
 	/// <summary>
@@ -3314,6 +3496,14 @@ internal static class HirVerifier
 				&& owner.Origin == place.Origin && ownerLoad.Origin == place.Origin && ownerSlot.Origin == place.Origin;
 		}
 
+		if (place is HirGlobalPlace global)
+		{
+			return source.Kind == HirReceiverKind.ExplicitValue && source.StoragePath is { } globalPath
+				&& body.GlobalStorage.TryGetValue(global.Global, out var storage)
+				&& global.Type.Equals(source.Type) && global.IsWritable == source.IsMutable
+				&& MatchesGlobalStoragePath(storage.QualifiedName, globalPath);
+		}
+
 		HirLocalPlace? local = place as HirLocalPlace;
 		if (place is HirDereferencePlace dereference
 			&& body.GetOperation(dereference.Reference) is HirLoad load
@@ -3334,11 +3524,22 @@ internal static class HirVerifier
 
 		return source.Kind switch
 		{
-			HirReceiverKind.ExplicitValue => local.IsWritable == source.IsMutable,
+			HirReceiverKind.ExplicitValue => (place is HirDereferencePlace ? place.IsWritable : local.IsWritable) == source.IsMutable
+				|| (source.IsMutable == true && place is HirLocalPlace && body.Locals[local.Local.Ordinal].AllowsProjectionWrite),
 			HirReceiverKind.ImplicitThis => source.StoragePath == "this" && body.Receiver == local.Local
 				&& place is HirDereferencePlace && place.IsWritable == source.IsMutable,
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Matches the written receiver path against the frozen global storage
+	/// name, allowing a qualified spelling to be written by its short name.
+	/// </summary>
+	private static bool MatchesGlobalStoragePath(string qualifiedName, string writtenPath)
+	{
+		return string.Equals(qualifiedName, writtenPath, StringComparison.Ordinal)
+			|| qualifiedName.EndsWith("." + writtenPath, StringComparison.Ordinal);
 	}
 
 	/// <summary>
@@ -3383,7 +3584,7 @@ internal static class HirVerifier
 			CallArgumentConversionKind.FloatToDouble => argument is HirFloatingConversion { Kind: BinaryNumericConversionKind.FloatToDouble } toDouble
 				&& toDouble.SourceType.Equals(selected.Source),
 			CallArgumentConversionKind.TargetTypedCallable => selected.Source is null
-				&& argument is HirFunctionDelegate or HirBoundMethodDelegate or HirLambda,
+				&& argument is HirFunctionDelegate or HirBoundMethodDelegate or HirLambda or HirNativeFunctionAddress,
 			_ => false
 		};
 	}
@@ -3424,13 +3625,22 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool IsValidRawCast(HirBody body, HirRawCast cast)
 	{
-		var sourcePointer = body.StorageShapes.GetValueOrDefault(cast.SourceType) is HirRawPointerShape;
-		var targetPointer = body.StorageShapes.GetValueOrDefault(cast.Type) is HirRawPointerShape;
+		bool PointerRepresentation(TypeIdentity type)
+		{
+			return type.Equals(TypeSymbol.String.Identity)
+				|| body.StorageShapes.GetValueOrDefault(type) is HirRawPointerShape or HirDelegateShape { NativeAbi: not null };
+		}
+
+		var sourcePointer = PointerRepresentation(cast.SourceType);
+		var targetPointer = PointerRepresentation(cast.Type);
 		return cast.Kind switch
 		{
 			HirRawCastKind.Reinterpret => sourcePointer && targetPointer,
 			HirRawCastKind.PointerToInteger => sourcePointer && ScalarPrimitiveFacts.IsInteger(cast.Type),
 			HirRawCastKind.IntegerToPointer => targetPointer && ScalarPrimitiveFacts.IsInteger(cast.SourceType),
+			HirRawCastKind.HandleToPointer => targetPointer
+				&& body.StorageShapes.GetValueOrDefault(cast.SourceType) is HirStructShape { Fields.Length: > 0 } handle
+				&& body.StorageShapes.GetValueOrDefault(handle.Fields[0].Type) is HirReferenceShape or HirRawPointerShape or HirDelegateShape { NativeAbi: not null },
 			_ => false
 		};
 	}
@@ -3442,6 +3652,15 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool IsValidRawBinary(HirBody body, HirRawBinary binary, HirValue left, HirValue right)
 	{
+		if (binary.Builtin == BuiltinBinaryOperatorKind.NativeDelegateEquality)
+		{
+			return binary.Type.Equals(TypeSymbol.Bool.Identity)
+				&& body.StorageShapes.GetValueOrDefault(binary.PointerType) is HirDelegateShape { NativeAbi: not null }
+				&& left.Type.Equals(binary.PointerType) && right.Type.Equals(binary.PointerType)
+				&& binary.Operator is "==" or "!="
+				&& !(left is HirRawNull && right is HirRawNull);
+		}
+
 		if (body.StorageShapes.GetValueOrDefault(binary.PointerType) is not HirRawPointerShape pointer)
 			return false;
 
@@ -3798,7 +4017,7 @@ internal static class HirVerifier
 				HirRawIndexPlace rawIndex => unsafeDepth > 0 && Visit(rawIndex.Pointer) && Visit(rawIndex.Index),
 				HirRawAddress address => unsafeDepth > 0 && Visit(address.Place),
 				HirRawDereferencePlace rawDereference => unsafeDepth > 0 && Visit(rawDereference.Pointer),
-				HirRawNull => unsafeDepth > 0,
+				HirRawNull nil => unsafeDepth > 0 || body.StorageShapes.GetValueOrDefault(nil.Type) is HirDelegateShape { NativeAbi: not null },
 				HirRawCast cast => Visit(cast.Operand),
 				HirRawBinary rawBinary => Visit(rawBinary.Left) && Visit(rawBinary.Right),
 				HirLoad load => Visit(load.Place),
@@ -3825,6 +4044,7 @@ internal static class HirVerifier
 				HirCoalesce coalesce => Visit(coalesce.Left) && Visit(coalesce.Right),
 				HirOptionalChain chain => Visit(chain.Receiver) && chain.Arguments.All(Visit),
 				HirOptionValue { Payload: { } payload } => Visit(payload),
+				HirOptionPayload payload => Visit(payload.Option),
 				HirResultValue { Payload: { } payload } => Visit(payload),
 				HirUnionValue { Payload: { } payload } => Visit(payload),
 				HirRawUnionValue rawValue => Visit(rawValue.Value),
@@ -3836,7 +4056,8 @@ internal static class HirVerifier
 				HirNativeFunctionAddress => unsafeDepth > 0,
 				HirInlineAsm assembly => unsafeDepth > 0 && assembly.Operands.All(operand => operand.Input is { } input
 					? Visit(input) : operand.Output is { } output && visible.Contains(output)),
-				HirCall call => (!call.Selection.IsNative || call.Selection.IsSafeExportCall || unsafeDepth > 0) && (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
+				HirCall call => (!call.Selection.IsNative || call.Selection.IsSafeExportCall || call.Selection.IsSafeNativeImport
+					|| call.Selection.IsSafeStandaloneExtern || unsafeDepth > 0) && (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
 					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
 				HirOwnedReplace replacement => Visit(replacement.Place) && Visit(replacement.Value),

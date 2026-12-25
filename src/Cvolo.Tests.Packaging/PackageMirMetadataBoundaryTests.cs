@@ -241,8 +241,13 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		Assert.Empty(Directory.EnumerateFiles(Path.Combine(projectDirectory, ".cvolo", "build"), "*.bc", SearchOption.AllDirectories));
 	}
 
+	/// <summary>
+	/// Current package production always publishes the verified MIR contract;
+	/// the retired legacy producer flag cannot make default builds publish
+	/// source-compatibility metadata.
+	/// </summary>
 	[Fact]
-	public void PackWithoutVerifiedModuleRemainsExplicitLegacyMode()
+	public void PackDefaultUsesVerifiedPublication()
 	{
 		RequireClang();
 		var package = PackLibrary("LegacyApi", PublicEchoSource, requireVerified: false);
@@ -252,16 +257,16 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		var layout = Assert.Single(api.TargetLayouts);
 
 		Assert.Equal(PackageMetadata.CurrentSchemaVersion, metadata.MetadataSchemaVersion);
-		Assert.Equal(PackageApiTargetLayout.LegacyPublicationMode, layout.PublicationMode);
-		Assert.Null(layout.VerifiedClosureRevision);
-		Assert.Null(layout.VerifiedContractRevision);
-		Assert.Null(layout.VerifiedEffectRevision);
-		Assert.Null(layout.VerifiedDependencies);
-		Assert.Null(layout.RequiresHostedRuntime);
-		Assert.Null(layout.DeferredSdkContracts);
-		Assert.Null(layout.VerifiedTargetDigest);
-		Assert.Null(layout.VerifiedAbiDigest);
-		Assert.Null(layout.VerifiedEffectDigest);
+		Assert.Equal(PackageApiTargetLayout.VerifiedPublicationMode, layout.PublicationMode);
+		Assert.Equal(PackageApiTargetLayout.CurrentVerifiedClosureRevision, layout.VerifiedClosureRevision);
+		Assert.Equal(PackageApiTargetLayout.CurrentVerifiedContractRevision, layout.VerifiedContractRevision);
+		Assert.Equal(PackageApiTargetLayout.CurrentVerifiedEffectRevision, layout.VerifiedEffectRevision);
+		Assert.NotNull(layout.VerifiedDependencies);
+		Assert.NotNull(layout.RequiresHostedRuntime);
+		Assert.NotNull(layout.DeferredSdkContracts);
+		Assert.True(IsDigest(layout.VerifiedTargetDigest));
+		Assert.True(IsDigest(layout.VerifiedAbiDigest));
+		Assert.True(IsDigest(layout.VerifiedEffectDigest));
 		Assert.Equal(LayoutCompatibility.CurrentRevision, layout.LayoutRevision);
 		Assert.Equal(AbiSignaturePlan.ContractRevision, layout.AbiRevision);
 	}
@@ -403,8 +408,12 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		Assert.False(File.Exists(outputPath));
 	}
 
+	/// <summary>
+	/// Default package production writes the current verified effect facts
+	/// even when the retired legacy compatibility flag is not requested.
+	/// </summary>
 	[Fact]
-	public void PackWithoutVerifiedModuleWritesNoVerifiedEffectFacts()
+	public void PackDefaultWritesVerifiedEffectFacts()
 	{
 		RequireClang();
 		var package = PackLibrary("LegacyEffectsApi", PublicEchoSource, requireVerified: false);
@@ -412,11 +421,14 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		var api = PackageApiMetadata.Read(archive);
 		var layout = Assert.Single(api.TargetLayouts);
 
-		Assert.Equal(PackageApiTargetLayout.LegacyPublicationMode, layout.PublicationMode);
-		Assert.Null(layout.VerifiedEffectSummaries);
-		Assert.Null(layout.VerifiedDependencies);
-		Assert.Null(layout.VerifiedEffectRevision);
-		Assert.Null(layout.VerifiedEffectDigest);
+		Assert.Equal(PackageApiTargetLayout.VerifiedPublicationMode, layout.PublicationMode);
+		Assert.NotNull(layout.VerifiedEffectSummaries);
+		var summary = Assert.Single(layout.VerifiedEffectSummaries!);
+		Assert.Equal(EffectTrustEvidence.CurrentSchemaRevision, summary.EffectSchemaRevision);
+		Assert.True(IsDigest(summary.ProofDigest));
+		Assert.NotNull(layout.VerifiedDependencies);
+		Assert.Equal(PackageApiTargetLayout.CurrentVerifiedEffectRevision, layout.VerifiedEffectRevision);
+		Assert.True(IsDigest(layout.VerifiedEffectDigest));
 	}
 
 	[Fact]

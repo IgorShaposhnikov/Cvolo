@@ -1,3 +1,4 @@
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -8,13 +9,23 @@ namespace Cvolo.Analysis.Passes;
 /// Pass 5: binds flow-sensitive ownership decisions for assignments whose destination may hold an
 /// owned resource-move value. Runs after the safety pass so borrow/lifetime facts are available.
 /// </summary>
-public sealed class OwnershipPass(BindingContext context)
+public sealed class OwnershipPass
 {
-	private readonly OwnershipAnalyzer _analyzer = new(context);
+	private readonly BindingContext context;
+	private readonly OwnershipAnalyzer _analyzer;
+
+	/// <summary>
+	/// Creates the ownership pass with the required source of verified graph
+	/// facts for exact diagnostic projection.
+	/// </summary>
+	internal OwnershipPass(BindingContext context, IMirOwnershipFlowFactsSource graphFacts)
+	{
+		this.context = context;
+		_analyzer = new OwnershipAnalyzer(context, graphFacts);
+	}
 
 	public void Process(IEnumerable<CompilationUnitSyntax> units)
 	{
-		context.RequireLegacySourceResolution("Legacy source ownership analysis");
 		foreach (var unit in units)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);

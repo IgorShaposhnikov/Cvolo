@@ -26,6 +26,15 @@ internal sealed class SafetyTraversal(
 	Func<ExpressionSyntax, string?> getBaseIdentifierName)
 {
 	/// <summary>
+	/// Binds the verified ownership-flow facts for the current function into
+	/// the shared traversal and its move-state analyzer.
+	/// </summary>
+	internal void SetGraphFacts(Cvolo.Analysis.MIR.IMirOwnershipFlowFacts? graphFacts)
+	{
+		moves.SetGraphFacts(graphFacts);
+	}
+
+	/// <summary>
 	/// Walks one block in source order, preserving non-lexical borrow release and block-exit
 	/// lifetime cleanup around the existing statement traversal.
 	/// </summary>
@@ -34,7 +43,6 @@ internal sealed class SafetyTraversal(
 		if (block is null)
 			return;
 
-		block = context.GetExecutableBody(block);
 		var borrowState = borrows.CaptureBlockState(block);
 		var stmts = block.Statements;
 		for (var i = 0; i < stmts.Count; i++)
@@ -64,6 +72,7 @@ internal sealed class SafetyTraversal(
 				if (context.VariableSymbols.TryGetValue(v, out var sym))
 				{
 					scope.Declare(sym);
+					moves.TrackDeclaration(v, sym);
 					if (v.Initializer != null)
 					{
 						CheckExpressionSafety(v.Initializer, scope);
@@ -109,10 +118,6 @@ internal sealed class SafetyTraversal(
 
 			case BlockStatementSyntax b:
 				CheckBlockSafety(b, new SymbolTable(scope), func);
-				break;
-
-			case TryStatementSyntax attempt when context.GetExecutableTry(attempt) is { } lowered:
-				CheckBlockSafety(lowered, new SymbolTable(scope), func);
 				break;
 
 			case LabeledBlockStatementSyntax lb:
@@ -195,7 +200,7 @@ internal sealed class SafetyTraversal(
 				CheckExpressionSafety(u.Operand, scope);
 				// Target-typed native function addresses carry their own contextual unsafe
 				// diagnostic from ValidationPass; do not add the generic data-address error.
-				if (!context.ResolvedNativeFunctionAddresses.ContainsKey(u))
+				if (!context.Facts.NativeFunctionAddresses.ContainsKey(u))
 					unsafeContext.ValidateUnaryOperation(u);
 				break;
 

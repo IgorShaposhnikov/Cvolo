@@ -215,6 +215,13 @@ public sealed class FunctionSymbol(
 	public bool IsExported { get; set; }
 
 	/// <summary>
+	/// True when this symbol is a monomorphized interface or protocol
+	/// dispatch specialization whose contract reference parameter was
+	/// substituted with a concrete type.
+	/// </summary>
+	internal bool IsContractDispatchSpecialization { get; init; }
+
+	/// <summary>
 	/// True for functions declared with a native-ABI calling convention slot: 'unsafe "C"' / 'unsafe "system"'
 	/// before the return type. The implementation is Cvolo, but the signature follows the native ABI and its
 	/// address can be taken as a callback (see NativeDelegateTypeSymbol / &Function).

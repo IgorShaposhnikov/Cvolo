@@ -1,8 +1,10 @@
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 
@@ -19,13 +21,46 @@ internal sealed class MoveAnalyzer(
 	Func<ExpressionSyntax, SymbolTable, TypeSymbol?> resolveExpressionType)
 {
 	private readonly Func<ExpressionSyntax, SymbolTable, TypeSymbol?> _resolveExpressionType = resolveExpressionType;
+	private readonly Dictionary<VariableSymbol, bool> _declarationMoved = new(ReferenceEqualityComparer.Instance);
+	private IMirOwnershipFlowFacts? _graphFacts;
 	private ClassificationAnalyzer Classification => context.Classification;
+
+	/// <summary>
+	/// Binds the verified ownership-flow facts for the function currently
+	/// being checked and clears declaration provenance from the prior body.
+	/// </summary>
+	internal void SetGraphFacts(IMirOwnershipFlowFacts? graphFacts)
+	{
+		_graphFacts = graphFacts;
+		_declarationMoved.Clear();
+	}
+
+	/// <summary>
+	/// Records whether the verified graph observes a move of the storage
+	/// declared by one local so later moved-state reads consult graph facts.
+	/// </summary>
+	internal void TrackDeclaration(VariableDeclarationSyntax declaration, VariableSymbol symbol)
+	{
+		_declarationMoved[symbol] = _graphFacts is not null && _graphFacts.IsMovedAt(declaration.Span);
+	}
 
 	/// <summary>Reports a read of a local or global value that has already been moved.</summary>
 	public void VerifyReadable(IdentifierExpressionSyntax identifier, SymbolTable scope)
 	{
-		if ((scope.Lookup(identifier.Name) as VariableSymbol ?? context.ResolveGlobalReference(identifier.Name, out _)) is { IsMoved: true })
+		var symbol = scope.Lookup(identifier.Name) as VariableSymbol ?? context.ResolveGlobalReference(identifier.Name, out _);
+		if (symbol is { IsMoved: true })
 		{
+			var moved = true;
+			if (_graphFacts is not null && _declarationMoved.TryGetValue(symbol, out var graphMoved))
+			{
+				moved = graphMoved;
+			}
+
+			if (!moved)
+			{
+				return;
+			}
+
 			context.Diagnostics.Report(context.CurrentUnit!.Context, identifier.Span, $"Use of moved variable '{identifier.Name}'", DiagnosticIds.UseOfMovedVariable);
 
 			// Diagnostic precedence (§22.1): when the same read is primarily a use-after-move

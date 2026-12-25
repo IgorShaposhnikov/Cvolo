@@ -163,6 +163,22 @@ public sealed class PreparedGlobalStorage
 	}
 
 	/// <summary>
+	/// An archive-backed package API global is a declaration of the linked
+	/// producer module's data object. The selected implementation, API
+	/// fingerprint and prepared physical storage must all agree; unlike a
+	/// foreign declaration, this storage has no native library binding.
+	/// </summary>
+	internal bool SupportsImportedPackageStorage(PreparedExecutableCompilation compilation)
+	{
+		return !DefinesStorage && !IsForeign && ExternalLinkage && IsPublic
+			&& !Storage.IsForeign && Storage.Type.Equals(Type.Identity)
+			&& Storage.IsMutable == _symbol.IsMutable && BoundInitializer is null
+			&& compilation.TryGetExternalPackageAuthorization(EmissionUnit, out _)
+			&& compilation.PhysicalContracts.TryGetStorage(Type.Identity, out var physical)
+			&& ReferenceEquals(physical.Symbol, Type) && physical.Layout is not null;
+	}
+
+	/// <summary>
 	/// A native object declaration has its own physical root even when
 	/// no executable body references it. Require the existing native
 	/// interface predicate and every embedded storage receipt. This does

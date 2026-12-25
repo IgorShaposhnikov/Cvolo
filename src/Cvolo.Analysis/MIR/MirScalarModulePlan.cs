@@ -90,7 +90,7 @@ internal sealed class MirScalarModulePlan
 	{
 		if (compilation.Coverage.Gaps.Any(gap => !IsContractCheckedBoundary(gap)) || (compilation.Functions.IsEmpty && !compilation.HasDefinitionFilter)
 			|| compilation.HasUnauthorizedExternalUnits
-			|| compilation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport && !SdkInterfaceReceipt.TryCaptureStorage(compilation, global, true, out _))
+			|| compilation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport && !SdkInterfaceReceipt.TryCaptureStorage(compilation, global, true, out _) && !global.SupportsImportedPackageStorage(compilation))
 			|| compilation.PhysicalContracts.HasUnavailableContracts
 			|| compilation.Coverage.Proofs.Length != compilation.Dependencies.Nodes.Length
 			|| compilation.VerifiedDemand.Signatures.Any(signature => signature.Declaration is not (ExternDeclarationSyntax or ExternBlockFunctionSyntax)
@@ -150,8 +150,6 @@ internal sealed class MirScalarModulePlan
 				throw new InvalidOperationException("MIR body kind does not match the prepared schedule.");
 
 			var captured = new HashSet<TypeIdentity>();
-			if (graph.DestructorOwner is { } destructorOwner && !IsSupportedOwner(graph, destructorOwner))
-				throw new InvalidOperationException($"Unsupported scalar MIR body: {name} (destructor owner).");
 			if (!SupportsForeignBooleanUses(graph))
 				throw new InvalidOperationException($"Unsupported scalar MIR body: {name} (foreign bool).");
 			if (graph.CaptureSlots.Any(slot => !HirCopyableCallValue.SupportsCaptureStorage(slot.Type, graph.StorageShapes)
@@ -321,7 +319,7 @@ internal sealed class MirScalarModulePlan
 			foreach (var edge in node.Dependencies)
 			{
 				if (edge.Kind == PreparedDependencyKind.GlobalStorage && (edge.Resolution == PreparedDependencyResolution.GlobalDefinition
-					|| edge.Resolution == PreparedDependencyResolution.GlobalDeclaration && compilation.VerifiedDemand.Globals.Any(global => (global.SupportsForeignTransport || SdkInterfaceReceipt.TryCaptureStorage(compilation, global, true, out _)) && global.Storage == edge.Storage)))
+					|| edge.Resolution == PreparedDependencyResolution.GlobalDeclaration && compilation.VerifiedDemand.Globals.Any(global => (global.SupportsForeignTransport || SdkInterfaceReceipt.TryCaptureStorage(compilation, global, true, out _) || global.SupportsImportedPackageStorage(compilation)) && global.Storage == edge.Storage)))
 					continue;
 
 				if (edge.Kind == PreparedDependencyKind.IndirectCall && edge.Resolution == PreparedDependencyResolution.Indirect)
@@ -351,7 +349,10 @@ internal sealed class MirScalarModulePlan
 				return true;
 
 			if (!capturing.Add(identity))
-				return false;
+				return graph.StorageShapes.GetValueOrDefault(identity) is HirOptionShape { IsNpo: true }
+					|| graph.StorageShapes.GetValueOrDefault(identity) is HirReferenceShape activeReference
+						&& (capturing.Contains(activeReference.Referent) || captured.Contains(activeReference.Referent))
+						&& HirCopyableCallValue.SupportsOrdinaryStorage(activeReference.Referent, graph.StorageShapes);
 
 			if (!compilation.PhysicalContracts.Storage.TryGetValue(identity, out var receipt)
 				|| receipt.Symbol is not { } symbol || receipt.Layout is null
@@ -369,10 +370,11 @@ internal sealed class MirScalarModulePlan
 					&& descriptor.Fields[1].Name == "name" && descriptor.Fields[1].Type.Equals(TypeSymbol.String.Identity);
 				var optionalDelegate = shapeContract is HirOptionShape { IsNpo: false } optional
 					&& graph.StorageShapes.GetValueOrDefault(optional.Payload) is HirDelegateShape { NativeAbi: null };
-				if (!optionalDelegate && !typeDescriptor && !nativeObjectTypes.Contains(identity) && shapeContract is not (HirFormatterShape or HirReferenceShape or HirSliceShape or HirRawPointerShape or HirRawUnionShape or HirDelegateShape or HirOptionShape { IsNpo: true })
-					&& !HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes)
+				if (!optionalDelegate && !typeDescriptor && !nativeObjectTypes.Contains(identity) && shapeContract is not (HirFormatterShape or HirReferenceShape or HirSliceShape or HirRawPointerShape or HirRawUnionShape or HirDelegateShape or HirOptionShape { IsNpo: true } or HirResultShape)
+					&& !HirCopyableCallValue.SupportsOrdinaryStorage(identity, graph.StorageShapes)
 					&& !HirCopyableCallValue.SupportsReadonlyDescriptor(identity, graph.StorageShapes)
-					&& !IsSupportedOwner(graph, identity))
+					&& !IsSupportedOwner(graph, identity)
+					&& !(graph.DestructorOwner is { } destructorOwner && identity.Equals(destructorOwner)))
 					return false;
 
 				switch (shapeContract)
@@ -397,7 +399,7 @@ internal sealed class MirScalarModulePlan
 						break;
 
 					case HirRawPointerShape raw:
-						if (!CaptureType(graph, raw.Element, captured))
+						if (!capturing.Contains(raw.Element) && !CaptureType(graph, raw.Element, captured))
 							return false;
 
 						break;
@@ -412,16 +414,20 @@ internal sealed class MirScalarModulePlan
 					case HirReferenceShape reference:
 						if (graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirFormatterShape
 							&& !IsOptionalDelegateOption(graph.StorageShapes.GetValueOrDefault(reference.Referent), graph.StorageShapes)
-							&& !HirCopyableCallValue.SupportsDetachedStorage(reference.Referent, graph.StorageShapes)
+							&& !HirCopyableCallValue.SupportsOrdinaryStorage(reference.Referent, graph.StorageShapes)
+							&& !HirCopyableCallValue.SupportsReadonlyDescriptor(reference.Referent, graph.StorageShapes)
 							&& !SupportsBorrowedNullableReference(graph, reference)
 							&& !(graph.StorageShapes.GetValueOrDefault(reference.Referent) is not HirArrayShape && IsSupportedOwner(graph, reference.Referent))
-							|| !CaptureType(graph, reference.Referent, captured))
+							&& !(graph.DestructorOwner is { } bodyOwner && reference.Referent.Equals(bodyOwner))
+							|| !capturing.Contains(reference.Referent) && !CaptureType(graph, reference.Referent, captured))
 							return false;
 
 						break;
 
 					case HirSliceShape slice:
-						if (!ScalarPrimitiveFacts.IsScalar(slice.Element) || !CaptureType(graph, slice.Element, captured))
+						if (!(ScalarPrimitiveFacts.IsScalar(slice.Element) || slice.Element.Equals(TypeSymbol.String.Identity)
+							|| graph.StorageShapes.GetValueOrDefault(slice.Element) is HirEnumShape)
+							|| !CaptureType(graph, slice.Element, captured))
 							return false;
 
 						break;
@@ -532,8 +538,13 @@ internal sealed class MirScalarModulePlan
 				return false;
 
 			var type = value.SemanticType;
-			return ScalarPrimitiveFacts.IsScalar(type.Identity) || allowVoid && type.Identity.Equals(TypeSymbol.Void.Identity)
-				|| type is StructTypeSymbol structure && authorization.MatchesStruct(structure, compilation.PhysicalContracts);
+			return ScalarPrimitiveFacts.IsScalar(type.Identity) || type.Identity.Equals(TypeSymbol.String.Identity)
+				|| allowVoid && type.Identity.Equals(TypeSymbol.Void.Identity)
+				|| type is EnumTypeSymbol enumeration && compilation.PhysicalContracts.TryGetStorage(enumeration.Identity, out var enumReceipt)
+					&& ReferenceEquals(enumReceipt.Symbol, enumeration) && enumReceipt.Layout is not null
+				|| type is PointerTypeSymbol reference && (ScalarPrimitiveFacts.IsScalar(reference.ReferencedType.Identity)
+						|| reference.ReferencedType is EnumTypeSymbol or StructTypeSymbol)
+				|| type is StructTypeSymbol structure && authorization.MatchesStruct(structure, compilation.PhysicalContracts, value);
 		}
 	}
 
@@ -542,12 +553,23 @@ internal sealed class MirScalarModulePlan
 		return edge.Receiver is null && edge.Signature is { } signature
 			&& signature.Callable.Equals(edge.Target) && signature.ReturnType.Equals(imported.Abi.Return.SemanticType.Identity)
 			&& signature.ReturnArrayState is null
-			&& signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && parameter.ArrayState is null
-				&& HirCopyableCallValue.SupportsDetachedStorage(parameter.Type, graph.StorageShapes))
-			&& (signature.ReturnType.Equals(TypeSymbol.Void.Identity) || HirCopyableCallValue.SupportsDetachedStorage(signature.ReturnType, graph.StorageShapes))
+			&& signature.Parameters.All(parameter => parameter.ArrayState is null && SupportsImportedParameter(graph, parameter))
+			&& (signature.ReturnType.Equals(TypeSymbol.Void.Identity) || signature.ReturnType.Equals(TypeSymbol.String.Identity)
+				|| HirCopyableCallValue.SupportsDetachedStorage(signature.ReturnType, graph.StorageShapes)
+				|| graph.StorageShapes.GetValueOrDefault(signature.ReturnType) is HirReferenceShape)
 			&& Enumerable.SequenceEqual(signature.Parameters.Select(parameter => parameter.Type), imported.Abi.Parameters.Select(parameter => parameter.SemanticType.Identity))
 			&& graph.Blocks.SelectMany(block => block.Instructions).OfType<MirInvoke>()
 				.Any(call => ReferenceEquals(call.Selection.Signature, signature) && call.Receiver is null && call.Selection.Receiver is null);
+
+		static bool SupportsImportedParameter(MirBody graph, HirParameter parameter)
+		{
+			if (graph.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference)
+				return parameter.PassingMode == (reference.IsMutable ? HirPassingMode.MutableReference : HirPassingMode.ReadOnlyReference);
+
+			return parameter.PassingMode == HirPassingMode.Value
+				&& (parameter.Type.Equals(TypeSymbol.String.Identity)
+					|| HirCopyableCallValue.SupportsDetachedStorage(parameter.Type, graph.StorageShapes));
+		}
 	}
 
 	/// <summary>
@@ -574,8 +596,8 @@ internal sealed class MirScalarModulePlan
 	private static bool SupportsStaticType(MirBody graph, TypeIdentity type)
 	{
 		return ScalarPrimitiveFacts.IsScalar(type)
-			|| graph.StorageShapes.GetValueOrDefault(type) is HirRawPointerShape or HirDelegateShape
-			|| HirCopyableCallValue.SupportsDetachedStorage(type, graph.StorageShapes);
+			|| graph.StorageShapes.GetValueOrDefault(type) is HirRawPointerShape or HirDelegateShape or HirReferenceShape
+			|| HirCopyableCallValue.SupportsOrdinaryStorage(type, graph.StorageShapes);
 	}
 
 	/// <summary>
@@ -700,6 +722,27 @@ internal sealed class MirScalarModulePlan
 	/// references and slices. Composite resources use the proven logical
 	/// field and variant contracts; partial arrays retain the direct ABI.
 	/// </summary>
+	/// <summary>
+	/// Canonical default constants require a scalar slot, string payload,
+	/// existing enum constant, or a formation recipe with no active cleanup.
+	/// </summary>
+	private static bool SupportsDefaultConstant(MirBody graph, MirDefaultConstant constant)
+	{
+		if (ScalarPrimitiveFacts.IsScalar(constant.Type))
+			return true;
+
+		if (constant.Value.Kind == BoundDefaultArgumentKind.String)
+			return constant.Type.Equals(TypeSymbol.String.Identity);
+
+		if (constant.Value.Kind == BoundDefaultArgumentKind.EnumValue)
+			return graph.StorageShapes.GetValueOrDefault(constant.Type) is HirEnumShape;
+
+		return constant.Value.Kind == BoundDefaultArgumentKind.DefaultValue
+			&& HirDefaultRecipe.IsSupported(constant.Type, graph.StorageShapes)
+			&& (!MirTypeContracts.IsOwned(constant.Type, graph.StorageShapes)
+				|| HirDefaultRecipe.FormsWithoutActiveResources(constant.Type, graph.StorageShapes));
+	}
+
 	private static bool SupportsInstruction(MirBody graph, MirInstruction instruction, ImmutableDictionary<MirInstruction, MirPlaceId> wholeLiveReplacements)
 	{
 		return instruction switch
@@ -750,8 +793,8 @@ internal sealed class MirScalarModulePlan
 			MirDeferRegister register => register.Snapshots.All(snapshot => snapshot.Destination is null
 				|| IsSupportedOwner(graph, graph.Locals[snapshot.Local.Ordinal].Type)),
 			MirBorrow => true,
-			MirEnumUnary unary => unary.Kind is EnumUnaryKind.FlagsComplement or EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum or EnumUnaryKind.CheckedIntegerToEnum,
-			MirDefaultConstant constant => ScalarPrimitiveFacts.IsScalar(constant.Type),
+			MirEnumUnary unary => unary.Kind is EnumUnaryKind.FlagsComplement or EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum or EnumUnaryKind.CheckedIntegerToEnum or EnumUnaryKind.UncheckedIntegerToEnum,
+			MirDefaultConstant constant => SupportsDefaultConstant(graph, constant),
 			MirFormDefault formation => !MirTypeContracts.IsOwned(formation.Type, graph.StorageShapes)
 				|| HirDefaultRecipe.FormsWithoutActiveResources(formation.Type, graph.StorageShapes),
 			MirFloatingConvert conversion => conversion.Kind is BinaryNumericConversionKind.IntegerToFloating or BinaryNumericConversionKind.FloatToDouble,

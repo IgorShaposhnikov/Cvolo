@@ -357,15 +357,25 @@ internal sealed class MirCallEffects
 			changed = false;
 			foreach (var source in pendingDestructors)
 			{
-				if (childDestructors.ContainsKey(source.Signature.Callable)
-					|| MirLowerer.Lower(new HirConcreteBody(source), definitions) is not MirLoweredBody lowered
-					|| !PreservesDestructorChildren(lowered.Body, definitions))
+				if (childDestructors.ContainsKey(source.Signature.Callable))
 					continue;
+
+				if (MirLowerer.Lower(new HirConcreteBody(source), definitions) is not MirLoweredBody lowered)
+				{
+					continue;
+				}
+
+				if (!PreservesDestructorChildren(lowered.Body, definitions))
+				{
+					continue;
+				}
 
 				if (lowered.Body.Blocks.Select(block => block.Terminator).OfType<MirReturn>()
 					.SelectMany(returned => returned.CleanupOperations)
 					.Any(operation => operation.Step.Kind == MirDropStepKind.RequiresChildAuthority))
+				{
 					continue;
+				}
 
 				childDestructors.Add(source.Signature.Callable, lowered.Body);
 				changed = true;
@@ -1154,7 +1164,9 @@ internal sealed class MirCallEffects
 		if (!_sources.ContainsKey(body.SourceRevision) || type.Equals(body.DestructorOwner)
 			|| body.StorageShapes.GetValueOrDefault(type) is not HirStructShape { Destructor: { } callable } actual
 			|| !actual.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
+		{
 			return false;
+		}
 
 		var definitions = _sourcesByCallable.Value[callable].Where(source => Equals(source.DestructorOwner, type)).Take(2).ToArray();
 		if (definitions.Length != 1
@@ -1163,9 +1175,16 @@ internal sealed class MirCallEffects
 			|| !actual.Fields.SequenceEqual(expected.Fields)
 			|| _independentLowering.Lower(definitions[0]) is not MirLoweredBody lowered
 			|| !HasScalarDestructorShape(lowered.Body, type))
+		{
 			return false;
+		}
 
-		return IsCandidate(lowered.Body, allowChildDestructor: true, childEffects: this);
+		if (!IsCandidate(lowered.Body, allowChildDestructor: true, childEffects: this))
+		{
+			return false;
+		}
+
+		return true;
 	}
 
 	/// <summary>
@@ -1379,7 +1398,9 @@ internal sealed class MirCallEffects
 
 		var selected = Select(returns[0]);
 		if (selected.IsEmpty || returns.Skip(1).Any(returned => !Select(returned).SequenceEqual(selected)))
+		{
 			return null;
+		}
 
 		return selected;
 
@@ -1396,11 +1417,16 @@ internal sealed class MirCallEffects
 	/// </summary>
 	internal static bool PreservesDestructorChildren(MirBody body, MirCallEffects? effects = null)
 	{
-		return body.DestructorOwner is { } owner
-			&& body.StorageShapes.GetValueOrDefault(owner) is HirStructShape structure
-			&& Equals(structure.Destructor, body.Signature.Callable)
-			&& structure.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, body.StorageShapes))
-			&& IsCandidate(body, allowChildDestructor: true, childEffects: effects, allowIndependentResources: true);
+		if (body.DestructorOwner is not { } owner
+			|| body.StorageShapes.GetValueOrDefault(owner) is not HirStructShape structure
+			|| !Equals(structure.Destructor, body.Signature.Callable)
+			|| !structure.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, body.StorageShapes)))
+		{
+			return false;
+		}
+
+		var candidate = IsCandidate(body, allowChildDestructor: true, childEffects: effects, allowIndependentResources: true);
+		return candidate;
 	}
 
 	/// <summary>

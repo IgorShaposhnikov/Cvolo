@@ -26,6 +26,12 @@ public sealed class VariableSymbol(string name, TypeSymbol type, bool isMutable)
 	/// </summary>
 	internal (TypeIdentity Owner, TypeIdentity Type, int Ordinal)? ReceiverField { get; init; }
 
+	/// <summary>
+	/// Declaration slot of an enum variant lifted into an extension's scope.
+	/// Ordinary locals with the same name do not inherit this binding.
+	/// </summary>
+	internal (TypeIdentity Owner, int Ordinal)? EnumVariant { get; init; }
+
 	public bool IsMutable { get; } = isMutable;
 	/// <summary>
 	/// Source-level `val` (distinct from a legacy bare typed declaration).

@@ -237,7 +237,11 @@ public abstract class AstRewriterBase
 			// Preserve the source-level `val` qualifier across every AST rewrite.
 			// Dropping it makes nested-field writes through `val` invisible to validation.
 			return new VariableDeclarationSyntax(varDecl.Span, varDecl.IsMutable, varDecl.Type,
-				varDecl.Name, init, varDecl.IsExplicitVal) { CleanupOrigin = varDecl.CleanupOrigin };
+				varDecl.Name, init, varDecl.IsExplicitVal)
+			{
+				CleanupOrigin = varDecl.CleanupOrigin,
+				IsBareTyped = varDecl.IsBareTyped
+			};
 		}
 
 		if (node is CallExpressionSyntax call)

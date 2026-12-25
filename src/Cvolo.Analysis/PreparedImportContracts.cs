@@ -26,8 +26,15 @@ public sealed record PackageImplementationInput(string PackageId, string Version
 internal sealed class PackageArtifactAuthorization(PackageImplementationInput input, string apiFingerprint, IReadOnlyDictionary<string, string> abiContracts, IEnumerable<string> plainCallableKeys,
 	IReadOnlyDictionary<string, PackageStructInterface> structures, IReadOnlyDictionary<string, string>? deferredSdkContracts = null,
 	IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null,
-	IReadOnlyList<PackageEffectSummaryTrustRecord>? effectTrustRecords = null)
+	IReadOnlyList<PackageEffectSummaryTrustRecord>? effectTrustRecords = null,
+	IEnumerable<string>? apiUnitFingerprints = null)
 {
+	/// <summary>
+	/// Canonical structural fingerprints of the archive API units reconstructed
+	/// from the persisted producer metadata. Empty for transitional receipts.
+	/// </summary>
+	internal ImmutableHashSet<string> ApiUnitFingerprints { get; } =
+		apiUnitFingerprints?.ToImmutableHashSet(StringComparer.Ordinal) ?? ImmutableHashSet<string>.Empty;
 	/// <summary>
 	/// Exact exported effect-summary trust records captured from the archive
 	/// metadata after producer/target/ABI/schema validation. Null means the
@@ -95,32 +102,51 @@ internal sealed class PackageArtifactAuthorization(PackageImplementationInput in
 	/// <summary>
 	/// Exact nominal producer identity and physical layout are required,
 	/// not merely equal aggregate size and alignment in the ABI descriptor.
+	/// Constructed generic templates have no single persisted nominal plan,
+	/// so their concrete instance is checked against the expected ABI size,
+	/// alignment and recursively admitted field types.
 	/// </summary>
-	internal bool MatchesStruct(StructTypeSymbol type, PreparedPhysicalContracts physical)
+	internal bool MatchesStruct(StructTypeSymbol type, PreparedPhysicalContracts physical, AbiValuePlan? expected = null)
 	{
 		var module = new PackageModuleKey(Input.PackageId, Input.Version);
 		var active = new HashSet<TypeIdentity>();
 		var verified = new HashSet<TypeIdentity>();
-		return Visit(type);
+		return Visit(type, expected);
 
-		bool Visit(StructTypeSymbol structure)
+		bool Visit(StructTypeSymbol structure, AbiValuePlan? abi)
 		{
 			if (verified.Contains(structure.Identity))
 				return true;
 
 			if (!active.Add(structure.Identity)
-				|| structure.Identity.DeclarationKey is not { Kind: NominalDeclarationKind.Struct } key
-				|| key.Module != module || !Structures.TryGetValue(key.QualifiedName, out var contract)
 				|| !structure.IsLayoutComplete || structure.HasDestructor || structure.IsCanonicalFormatter || structure.EmbeddedType is not null
 				|| !physical.TryGetStorage(structure.Identity, out var receipt) || !ReferenceEquals(receipt.Symbol, structure)
-				|| receipt.Structure is not { } layout || layout.Fingerprint != contract.LayoutFingerprint
-				|| layout.CanonicalIdentity != contract.CanonicalLayoutIdentity || layout.Fields.Count != structure.StorageFields.Count)
+				|| receipt.Structure is not { } layout || layout.Fields.Count != structure.StorageFields.Count)
 				return false;
+
+			if (structure.Identity.DeclarationKey is { Kind: NominalDeclarationKind.Struct } key)
+			{
+				if (key.Module != module || !Structures.TryGetValue(key.QualifiedName, out var contract)
+					|| layout.Fingerprint != contract.LayoutFingerprint || layout.CanonicalIdentity != contract.CanonicalLayoutIdentity)
+					return false;
+			}
+			else if (structure.Identity.ConstructedDefinition is { DeclarationKey: { Kind: NominalDeclarationKind.Struct } definitionKey }
+				&& definitionKey.Module == module)
+			{
+				if (abi is { } value && (layout.Size != value.ObjectSize || layout.Alignment != value.RequiredAlignment))
+					return false;
+			}
+			else
+			{
+				return false;
+			}
 
 			foreach (var field in structure.StorageFields)
 			{
-				if (!ScalarPrimitiveFacts.IsScalar(field.Type.Identity)
-					&& (field.Type is not StructTypeSymbol nested || !Visit(nested)))
+				if (ScalarPrimitiveFacts.IsScalar(field.Type.Identity))
+					continue;
+
+				if (field.Type is not StructTypeSymbol nested || !Visit(nested, null))
 					return false;
 			}
 
@@ -248,11 +274,21 @@ public sealed partial class BindingContext
 		internal bool TryGetCallableAuthorization(CompilationUnitSyntax unit, FunctionDeclarationSyntax declaration, AbiSignaturePlan abi,
 			out PackageArtifactAuthorization authorization)
 		{
+			authorization = null!;
+			if (!TryGetAuthorization(unit, out var selected))
+				return false;
+
 			var key = CallableAbiContractKey(unit.NamespaceDeclaration?.Name, declaration);
-			return TryGetAuthorization(unit, out authorization)
-				&& authorization.PlainCallableKeys.Contains(key) && IsPlainCallable(declaration)
-				&& authorization.AbiContracts.TryGetValue(key, out var expected)
-				&& abi.TryGetExternalContract(out var actual) && string.Equals(expected, actual, StringComparison.Ordinal);
+			var unitAuthorized = selected.ApiUnitFingerprints.IsEmpty
+				? selected.PlainCallableKeys.Contains(key) && IsPlainCallable(declaration)
+				: selected.ApiUnitFingerprints.Contains(PackageApiUnitContract.Fingerprint(unit))
+					&& declaration.GenericParameters.Count == 0 && !declaration.HasBody;
+			if (!unitAuthorized || !selected.AbiContracts.TryGetValue(key, out var expected)
+				|| !abi.TryGetExternalContract(out var actual) || !string.Equals(expected, actual, StringComparison.Ordinal))
+				return false;
+
+			authorization = selected;
+			return true;
 		}
 
 		/// <summary>
@@ -265,6 +301,19 @@ public sealed partial class BindingContext
 				return false;
 
 			var members = unit.NamespaceDeclaration?.Members ?? unit.Members;
+			if (!authorization.ApiUnitFingerprints.IsEmpty)
+			{
+				return authorization.ApiUnitFingerprints.Contains(PackageApiUnitContract.Fingerprint(unit))
+					&& members.All(member => member switch
+					{
+						StructDeclarationSyntax declaration when declaration.GenericParameters.Count == 0
+							&& declaration.EmbeddedType is null
+							&& declaration.Attributes.All(attribute => attribute.Name == "SequentialLayout" && attribute.Arguments.Count == 0)
+							=> MatchesStructDeclaration(unit, declaration, authorization, physical),
+						_ => true
+					});
+			}
+
 			return members.All(member => member switch
 			{
 				FunctionDeclarationSyntax declaration => IsPlainCallable(declaration)

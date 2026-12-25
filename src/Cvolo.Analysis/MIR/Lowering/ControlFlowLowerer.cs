@@ -658,6 +658,7 @@ internal sealed partial class BodyLowerer
 		_builder.AddScope(loop.Body, scope);
 		var test = _builder.CreateBlock(scope);
 		var body = _builder.CreateBlock(loop.Body.Id);
+		_builder.LabelBlock(body, "whilebody");
 		var target = new JumpTarget(_exitFrames.Count, scope, scope) { Continue = test };
 
 		Goto(loop.Origin, test);

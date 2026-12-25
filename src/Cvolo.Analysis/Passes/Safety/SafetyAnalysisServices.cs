@@ -1,10 +1,12 @@
+using Cvolo.Analysis.MIR;
+
 namespace Cvolo.Analysis.Passes.Safety;
 
 /// <summary>
 /// Owns the lazily composed safety-analysis service graph for a pass instance while preserving
 /// the original initialization order and the single shared syntax traversal.
 /// </summary>
-internal sealed class SafetyAnalysisServices(BindingContext context)
+internal sealed class SafetyAnalysisServices(BindingContext context, IMirOwnershipFlowFactsSource graphFacts)
 {
 	private BorrowTracker? _borrows;
 	private UnsafeContextValidator? _unsafeContext;
@@ -130,6 +132,7 @@ internal sealed class SafetyAnalysisServices(BindingContext context)
 	/// </summary>
 	internal FunctionSafetyAnalyzer FunctionSafety => _functionSafety ??= new FunctionSafetyAnalyzer(
 		context,
+		graphFacts,
 		() => Borrows,
 		() => UnsafeContext,
 		() => ReferenceLifetimes,

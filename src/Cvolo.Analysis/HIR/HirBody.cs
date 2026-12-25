@@ -415,6 +415,12 @@ internal sealed record HirLocal(HirLocalId Id, TypeIdentity Type, HirOrigin Orig
 	/// without permitting reassignment of the complete local binding.
 	/// </summary>
 	internal bool AllowsProjectionWrite { get; init; }
+
+	/// <summary>
+	/// Frozen source spelling for readable physical emission; it is presentation
+	/// metadata and never participates in binding or identity resolution.
+	/// </summary>
+	internal string? Name { get; init; }
 }
 
 /// <summary>
@@ -595,6 +601,13 @@ internal sealed record HirCoalesce(HirOperationId Id, HirOrigin Origin, TypeIden
 /// </summary>
 internal sealed record HirOptionValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	int VariantOrdinal, HirOperationId? Payload) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Reads the checked payload reference from an NPO option as the reference
+/// value represented by the same pointer word.
+/// </summary>
+internal sealed record HirOptionPayload(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Option) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// The selected member of an optional chain. A field ordinal identifies a
@@ -846,7 +859,8 @@ internal enum HirRawCastKind
 {
 	Reinterpret,
 	PointerToInteger,
-	IntegerToPointer
+	IntegerToPointer,
+	HandleToPointer
 }
 
 /// <summary>

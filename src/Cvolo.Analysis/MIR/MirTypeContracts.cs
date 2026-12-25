@@ -37,6 +37,9 @@ internal static class MirTypeContracts
 			if (ScalarPrimitiveFacts.IsScalar(candidate) || candidate.Equals(TypeSymbol.String.Identity) || verified.Contains(candidate))
 				return true;
 
+			if (shapes.GetValueOrDefault(candidate) is HirRawPointerShape && active.Contains(candidate))
+				return true;
+
 			if (!active.Add(candidate) || !shapes.TryGetValue(candidate, out var shape) || !shape.Type.Equals(candidate))
 				return false;
 
@@ -53,16 +56,19 @@ internal static class MirTypeContracts
 					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
 					&& (structure.Destructor is null || !structure.Destructor.IsDependent
 						&& ReferenceEquals(structure.Destructor.Universe, candidate.Universe))
-					&& structure.Fields.All(field => shapes.GetValueOrDefault(field.Type) is not HirReferenceShape { IsMutable: true } && Visit(field.Type)),
+					&& structure.Fields.All(field => Visit(field.Type)),
 				HirArrayShape array => array.Extent > 0 && candidate.MatchesArray(array.Element, array.Extent)
 					&& shapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
 				HirRawPointerShape pointer => candidate.MatchesRawPointer(pointer.Element)
 					&& (pointer.Element.Equals(TypeSymbol.Void.Identity) || ScalarPrimitiveFacts.IsScalar(pointer.Element)
-						|| shapes.GetValueOrDefault(pointer.Element) is HirArrayShape && Visit(pointer.Element)),
+						|| shapes.GetValueOrDefault(pointer.Element) is (HirArrayShape or HirStructShape)
+							&& (active.Contains(pointer.Element) || Visit(pointer.Element))),
 				HirRawUnionShape union => candidate.IsNominalDeclaration && !union.Fields.IsDefaultOrEmpty
 					&& union.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == union.Fields.Length
 					&& union.Fields.All(field => Visit(field.Type) && IsNativeObject(field.Type, shapes)),
-				HirSliceShape slice => candidate.MatchesSlice(slice.Element) && ScalarPrimitiveFacts.IsScalar(slice.Element),
+				HirSliceShape slice => candidate.MatchesSlice(slice.Element)
+					&& (ScalarPrimitiveFacts.IsScalar(slice.Element) || slice.Element.Equals(TypeSymbol.String.Identity)
+						|| shapes.GetValueOrDefault(slice.Element) is HirEnumShape && Visit(slice.Element)),
 				HirReferenceShape reference => candidate.MatchesReference(reference.Referent, reference.IsMutable)
 					&& shapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape
 					&& (ScalarPrimitiveFacts.IsScalar(reference.Referent) || reference.Referent.Equals(TypeSymbol.String.Identity)

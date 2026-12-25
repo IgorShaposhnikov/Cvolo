@@ -46,7 +46,7 @@ internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStora
 	internal bool SupportsHeapFormation(IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
 		return !Fields.IsDefault && (Destructor is null
-			? HirCopyableCallValue.SupportsDetachedStorage(Type, shapes)
+			? HirCopyableCallValue.SupportsHeapStorage(Type, shapes)
 			: Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)));
 	}
 }
@@ -123,7 +123,7 @@ internal static class HirCopyableCallValue
 	/// </summary>
 	internal static bool Supports(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes, bool includeEnums = true)
 	{
-		return SupportsCore(type, shapes, includeEnums, includeTaggedStorage: false);
+		return SupportsCore(type, shapes, includeEnums, includeTaggedStorage: false, includeStrings: false);
 	}
 
 	/// <summary>
@@ -134,7 +134,27 @@ internal static class HirCopyableCallValue
 	/// </summary>
 	internal static bool SupportsDetachedStorage(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
-		return SupportsCore(type, shapes, includeEnums: true, includeTaggedStorage: true);
+		return SupportsCore(type, shapes, includeEnums: true, includeTaggedStorage: true, includeStrings: false);
+	}
+
+	/// <summary>
+	/// Proves that a body-local value can be represented as ordinary storage.
+	/// Unlike detached snapshots, ordinary locals and parameters may contain
+	/// finite immutable string references because their origins remain checked
+	/// by the surrounding verified body.
+	/// </summary>
+	internal static bool SupportsOrdinaryStorage(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return SupportsCore(type, shapes, includeEnums: true, includeTaggedStorage: true, includeStrings: true, includeReferences: true);
+	}
+
+	/// <summary>
+	/// Heap object formation admits ordinary immutable scalars and reference
+	/// fields while excluding detached string snapshots.
+	/// </summary>
+	internal static bool SupportsHeapStorage(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return SupportsCore(type, shapes, includeEnums: true, includeTaggedStorage: true, includeStrings: false, includeReferences: true);
 	}
 
 	/// <summary>
@@ -209,7 +229,7 @@ internal static class HirCopyableCallValue
 		}
 	}
 
-	private static bool SupportsCore(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes, bool includeEnums, bool includeTaggedStorage)
+	private static bool SupportsCore(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes, bool includeEnums, bool includeTaggedStorage, bool includeStrings, bool includeReferences = false)
 	{
 		var active = new HashSet<TypeIdentity>();
 		var verified = new HashSet<TypeIdentity>();
@@ -220,26 +240,43 @@ internal static class HirCopyableCallValue
 			if (candidate.IsDependent)
 				return false;
 
-			if (ScalarPrimitiveFacts.IsScalar(candidate) || verified.Contains(candidate))
+			if (ScalarPrimitiveFacts.IsScalar(candidate)
+				|| includeStrings && candidate.Equals(TypeSymbol.String.Identity)
+				|| shapes.GetValueOrDefault(candidate) is HirDelegateShape { NativeAbi: not null } || verified.Contains(candidate))
 				return true;
 
 			if (!active.Add(candidate))
-				return false;
+			{
+				if (!includeReferences)
+					return false;
+
+				var repeated = shapes.GetValueOrDefault(candidate);
+				return repeated is HirOptionShape { IsNpo: true }
+					|| repeated is HirReferenceShape activeReference
+						&& shapes.GetValueOrDefault(activeReference.Referent) is not HirReferenceShape
+						&& active.Contains(activeReference.Referent);
+			}
 
 			var valid = shapes.GetValueOrDefault(candidate) switch
 			{
 				HirEnumShape enumeration => includeEnums && enumeration.Type.Equals(candidate),
+				HirReferenceShape reference when includeReferences => reference.Type.Equals(candidate)
+					&& shapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape
+					&& (shapes.GetValueOrDefault(reference.Referent) is HirStructShape && active.Contains(reference.Referent)
+						|| Visit(reference.Referent)),
 				HirStructShape { Destructor: null } structure => structure.Type.Equals(candidate)
 					&& !structure.Fields.IsDefault && structure.Fields.All(field => Visit(field.Type)),
 				HirArrayShape array when includeTaggedStorage => array.Type.Equals(candidate)
 					&& array.Extent > 0 && Visit(array.Element),
-				HirOptionShape { IsNpo: false } option when includeTaggedStorage => option.Type.Equals(candidate)
+				HirOptionShape option when includeTaggedStorage && (includeReferences || !option.IsNpo) => option.Type.Equals(candidate)
 					&& Visit(option.Payload),
 				HirResultShape result when includeTaggedStorage => result.Type.Equals(candidate)
 					&& (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || Visit(result.Ok.Payload))
 					&& Visit(result.Err.Payload),
 				HirDelegateShape { NativeAbi: null } delegateShape when includeTaggedStorage
 					=> delegateShape.Type.Equals(candidate),
+				HirRawPointerShape pointer when includeTaggedStorage
+					=> pointer.Type.Equals(candidate),
 				HirUnionShape union when includeTaggedStorage => union.Type.Equals(candidate)
 					&& !union.Variants.IsDefaultOrEmpty && union.Variants.All(variant =>
 						variant.Type.Equals(TypeSymbol.Void.Identity) || Visit(variant.Type)),

@@ -701,7 +701,14 @@ internal sealed record MirLocalCleanup(HirLocalId Local, bool ReleasesBacking)
 	internal bool MayBeUnpublished { get; init; }
 }
 
-internal sealed record MirBlock(MirBlockId Id, HirRegionId Scope, ImmutableArray<MirInstruction> Instructions, MirTerminator Terminator);
+internal sealed record MirBlock(MirBlockId Id, HirRegionId Scope, ImmutableArray<MirInstruction> Instructions, MirTerminator Terminator)
+{
+	/// <summary>
+	/// Presentation label frozen by lowering for readable physical block names;
+	/// identity and control-flow edges remain the block id and terminator.
+	/// </summary>
+	internal string? DisplayName { get; init; }
+}
 
 /// <summary>
 /// INC 11.6 semantic authority for one normalized executable body: the typed
@@ -725,6 +732,14 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 	/// </summary>
 	internal ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> ExitCleanup { get; init; }
 		= ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
+
+	/// <summary>
+	/// Marks a finalized graph whose exit cleanup was selected by an
+	/// independent private backing-release proof. Unresolved reservations
+	/// retain their runtime backing instead of receiving a normal cleanup.
+	/// </summary>
+	internal bool PrivateBackingRelease { get; init; }
+
 	/// <summary>
 	/// Selected logical destruction recipes shared by scope exits,
 	/// replacement and discarded owners. No physical layout or name lookup.

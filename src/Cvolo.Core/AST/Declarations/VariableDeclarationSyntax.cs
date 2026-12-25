@@ -18,6 +18,14 @@ public sealed class VariableDeclarationSyntax(
 	/// True for an explicit `val` qualifier; bare typed declarations retain legacy member-write behavior.
 	/// </summary>
 	public bool IsExplicitVal { get; } = isExplicitVal;
+
+	/// <summary>
+	/// True when the declaration used neither `var` nor `val`, so source presentation
+	/// keeps the bare binding's original `val` spelling while the binding still carries
+	/// the legacy writable-slot semantics.
+	/// </summary>
+	public bool IsBareTyped { get; init; }
+
 	public string? Type { get; } = type;
 	public string Name { get; } = name;
 	public ExpressionSyntax? Initializer { get; } = initializer;

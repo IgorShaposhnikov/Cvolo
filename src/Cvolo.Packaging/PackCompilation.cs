@@ -219,6 +219,14 @@ internal static class PackCompilation
 		var target = targetTriple ?? TargetTriple.HostTriple();
 		var targetContext = CompilationTargetProfile.Resolve(target, CompilationTargetProfile.ResolvePointerBytes(target));
 		var pointerBytes = targetContext.PointerBytes;
+		if (string.IsNullOrEmpty(targetContext.DataLayout))
+		{
+			// Some supported profiles (for example 32-bit x86) have no managed
+			// data-layout constant; native emission still needs the exact LLVM layout
+			// for the same target so verification and code generation agree.
+			CodeGenerator.EnsureTargetsInitialized();
+			targetContext = TargetContext.Create(target, pointerBytes, new TargetLayout().ResolveDataLayout(target));
+		}
 
 		// 1. Disambiguate sources: everything still compiles with the standard library,
 		//    but only project files (non-stdlib) are shipped in the package source buffer.

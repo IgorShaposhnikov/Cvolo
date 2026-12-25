@@ -1,9 +1,14 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis.Execution;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Declaration;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Queries;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
 using Cvolo.Syntax;
@@ -88,13 +93,76 @@ public sealed class Binder
 
 		var inventory = _context.InspectExecutableBodies(_sourceUnits, _loweredUnits, inspection);
 		var globals = _context.PrepareGlobalStorage(definedGlobalNames, _sourceUnits, _loweredUnits);
-		var functions = _context.PrepareFunctionBodies(units);
-		var signatures = _context.PrepareFunctionSignatures(units);
+		var omittedDefinitions = new HashSet<TypeIdentity>();
+		var referencedDefinitions = CollectReferencedDefinitions(inventory);
+		var definitions = _context.PrepareFunctionBodies(units);
+		var functions = definitions.Where(definition => !ShouldOmitDefinition(definition)).ToImmutableArray();
+		var signatures = _context.PrepareFunctionSignatures(units)
+			.Where(signature => signature.CallableIdentity is null || !omittedDefinitions.Contains(signature.CallableIdentity))
+			.ToImmutableArray();
 		var delegates = _context.PrepareDelegateDemand(inventory, inspection);
 		var dependencies = _context.InspectExecutableDependencies(functions, signatures, inventory, globals, inspection);
 		var coverage = PreparedModuleCoverage.Inspect(dependencies, functions, signatures, inventory, globals, inspection, _context.Target);
 		BodyGraphBoundary.PublishExecutableBodies(_context, inspection, inventory);
 		return new PreparedExecutableCompilation(units, _context, plans, inventory, globals, definedGlobalNames, functions, signatures, delegates, dependencies, coverage);
+
+		bool ShouldOmitDefinition(PreparedFunctionBody definition)
+		{
+			if (definition.EmissionName == "main" || definition.CallableIdentity is not { } identity)
+				return false;
+
+			var entry = inventory.FirstOrDefault(candidate => ReferenceEquals(candidate.Declaration, definition.Source));
+			if (entry is { Hir: HirConcreteBody, Mir: MirLoweredBody })
+				return false;
+
+			var callable = definition.Source switch
+			{
+				FunctionDeclarationSyntax function => _context.DeclaredFunctionSymbols.GetValueOrDefault(function)
+					?? _context.FindDeclaredExtensionSymbol(function),
+				DestructorDeclarationSyntax destructor => _context.FindDeclaredDestructor(destructor),
+				_ => definition.SelectedSymbol
+			};
+			if (callable?.IsExported == true || referencedDefinitions.Contains(identity))
+				return false;
+
+			omittedDefinitions.Add(identity);
+			return true;
+		}
+	}
+
+	/// <summary>
+	/// Collects every callable identity referenced by the represented HIR or
+	/// MIR of the prepared inventory. A definition without a verified body is
+	/// omitted only when no retained body can reach it; referenced helpers
+	/// stay in the schedule so coverage reports their exact gap instead of a
+	/// missing call target.
+	/// </summary>
+	private static HashSet<TypeIdentity> CollectReferencedDefinitions(ImmutableArray<PreparedBodyEntry> inventory)
+	{
+		var referenced = new HashSet<TypeIdentity>();
+		foreach (var entry in inventory)
+		{
+			if (entry.Hir is HirConcreteBody concrete)
+			{
+				foreach (var operation in concrete.Body.Operations)
+				{
+					if (operation is HirCall call && call.Selection.Signature.Callable is { } callable)
+					{
+						referenced.Add(callable);
+					}
+				}
+			}
+
+			if (entry.Mir is MirLoweredBody lowered)
+			{
+				foreach (var dependency in PreparedDependencyGraph.CaptureRequests(lowered.Body))
+				{
+					referenced.Add(dependency.Target);
+				}
+			}
+		}
+
+		return referenced;
 	}
 
 	/// <summary>
@@ -201,16 +269,18 @@ public sealed class Binder
 				new DestructorValidator(_context).ValidateDepth(units, checkedBodies: true);
 		});
 
+		var graphFacts = new BindingOwnershipFlowFactsSource(_context);
+
 		// Pass 3: Check logic flow before safety rules
-		RunPass("flow", () => new FlowAnalysisPass(_context).Process(units));
+		RunPass("flow", () => new FlowAnalysisPass(_context, graphFacts).Process(units));
 
 		// Pass 4: Enforce Memory Safety (Borrow Checker, Moves, Lifetimes)
-		RunPass("safety", () => new SafetyPass(_context).Process(units));
+		RunPass("safety", () => new SafetyPass(_context, graphFacts).Process(units));
 
 		// Pass 5: Bind flow-sensitive ownership decisions for replacement and partial-move cleanup
 		RunPass("ownership", () =>
 		{
-			new OwnershipPass(_context).Process(units);
+			new OwnershipPass(_context, graphFacts).Process(units);
 			_context.PublishOwnedLocalHir();
 			_context.PublishReadyGeneratedHir(ownershipReady: true);
 			_context.PublishValidatedConstructorHir(ownershipReady: true);
@@ -219,6 +289,10 @@ public sealed class Binder
 			_context.FinalizeGeneratedHir();
 			NoAliasAnalyzer.CompleteMir(_context);
 		});
+
+		// Sealing after ownership publishes immutable snapshots consumed by boundary
+		// publication, import validation, lowering, emission and tooling.
+		_context.Facts.Freeze();
 
 		if (!_deferBoundaryPublication)
 		{

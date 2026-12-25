@@ -100,6 +100,19 @@ internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kin
 	internal bool IsSafeExportCall { get; init; }
 
 	/// <summary>
+	/// A call to a validated safe imported library binding uses the native
+	/// ABI without granting raw unsafe caller authority.
+	/// </summary>
+	internal bool IsSafeNativeImport { get; init; }
+
+	/// <summary>
+	/// A validated plain extern declaration uses the C calling convention
+	/// without an imported library attribute; safe calls remain permitted
+	/// including variadic declarations such as printf.
+	/// </summary>
+	internal bool IsSafeStandaloneExtern { get; init; }
+
+	/// <summary>
 	/// Snapshot revision of the overload query that produced this selection.
 	/// The publication boundary rejects missing or stale query evidence.
 	/// </summary>
@@ -109,6 +122,8 @@ internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kin
 	{
 		if (ReceiverParameterCount is < 0 or > 1 || IsDelegate && ReceiverParameterCount != 0
 			|| IsSafeExportCall && (!IsNative || IsDelegate || IsVariadic || Kind != CallableKind.Free || ReceiverParameterCount != 0)
+			|| IsSafeNativeImport && (IsSafeExportCall || !IsNative || IsDelegate || IsVariadic || Kind != CallableKind.Free || ReceiverParameterCount != 0)
+			|| IsSafeStandaloneExtern && (IsSafeExportCall || !IsNative || IsDelegate || Kind != CallableKind.Free || ReceiverParameterCount != 0)
 			|| DelegateGlobal is { } global && (!IsDelegate || !global.Type.Equals(Signature.Callable))
 			|| Kind == CallableKind.Associated && ReceiverParameterCount != 0
 			|| (ReceiverParameterCount == 1) != (Receiver is not null)

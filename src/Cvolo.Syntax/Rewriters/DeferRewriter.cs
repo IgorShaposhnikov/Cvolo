@@ -211,6 +211,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			return new VariableDeclarationSyntax(declaration.Span, declaration.IsMutable, declaration.Type,
 				declaration.Name, initializer, declaration.IsExplicitVal)
 			{
+				IsBareTyped = declaration.IsBareTyped,
 				CleanupOrigin = declaration.CleanupOrigin ?? declaration
 			};
 		}
@@ -246,7 +247,10 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		return statement switch
 		{
 			VariableDeclarationSyntax variable => new VariableDeclarationSyntax(variable.Span, variable.IsMutable, variable.Type,
-				variable.Name, selected, variable.IsExplicitVal),
+				variable.Name, selected, variable.IsExplicitVal)
+			{
+				IsBareTyped = variable.IsBareTyped
+			},
 			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax assignment } expression => new ExpressionStatementSyntax(
 				expression.Span, new BinaryExpressionSyntax(assignment.Span, assignment.Left, assignment.Operator, selected)),
 			ExpressionStatementSyntax expression => new ExpressionStatementSyntax(expression.Span, selected),
@@ -990,6 +994,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		return new VariableDeclarationSyntax(varDecl.Span, varDecl.IsMutable, varDecl.Type, varDecl.Name,
 			varDecl.Initializer != null ? CloneExpression(varDecl.Initializer) : null, varDecl.IsExplicitVal)
 		{
+			IsBareTyped = varDecl.IsBareTyped,
 			CleanupOrigin = varDecl.CleanupOrigin ?? varDecl
 		};
 	}

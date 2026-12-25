@@ -21,6 +21,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	private readonly ILLVMOptimizer? _optimizer;
 	private readonly IRVerifier? _irVerifier;
 	private readonly DebugMetadata? _debug;
+	private readonly TbaaMetadata? _tbaa;
 	private readonly bool _checkedFfiBounds;
 	private bool _verifiedEmissionCompleted;
 
@@ -60,6 +61,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 			: null;
 
 		_codegen = new CodegenContext(llvmContext, module, builder, targetLayout, _debug);
+		_tbaa = enableTbaa ? new TbaaMetadata(llvmContext, _codegen.AggregateLayout) : null;
 		_declarations = new DeclarationEmitter(_codegen, GetFFIType, definedGlobalNames);
 		_globalEmitter = new GlobalEmitter(_codegen);
 		_definedGlobalNames = definedGlobalNames;
@@ -101,7 +103,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		_declarations.DeclareRuntimeSupport(module.Boundaries.Runtime);
 		_declarations.DeclareAggregateTypes(module.PhysicalContracts);
 		_declarations.DeclarePreparedSignatures(module.Demand.Signatures, module.Boundaries);
-		var mirEmitter = new MirScalarBodyEmitter(_codegen, module.Plan, EmitEnumSwitchTrapDefault, _calls, module.CheckedFfiEntries);
+		var mirEmitter = new MirScalarBodyEmitter(_codegen, module.Plan, EmitEnumSwitchTrapDefault, _calls, module.CheckedFfiEntries, _tbaa);
 		mirEmitter.DeclareGenerated();
 		_globalEmitter.EmitGlobals(module.Demand.Globals, mirEmitter.StaticDelegate);
 		mirEmitter.Emit();

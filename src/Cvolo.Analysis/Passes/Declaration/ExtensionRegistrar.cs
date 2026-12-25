@@ -206,7 +206,7 @@ internal sealed class ExtensionRegistrar(
 				methodTier = SafetyTier.Unsafe;
 			var parameters = new List<ParameterSymbol>();
 			if (!isAssociated)
-				parameters.Add(new ParameterSymbol("this", context.GetReferenceType(extendedType, false)));
+				parameters.Add(new ParameterSymbol("this", context.GetReferenceType(extendedType, method.Receiver == ReceiverContract.Refvar)));
 
 			DefaultArgumentBinder.ValidateTrailingRun(method.Parameters, context);
 			foreach (var param in method.Parameters)

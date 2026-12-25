@@ -48,7 +48,7 @@ public sealed partial class BindingContext
 		var selected = CreateSelectedInvocation(call, target, GetSelectedCallableIdentity(target), target.Name, target.ReturnType,
 			parameters, receiverCount, target.CallableKind, false, target.IsNativeAbi || target.IsExtern || target.IsExported, target.IsVariadic, defaults, expressions, argumentTypes, receiverParameter, receiverSource);
 		_selectedInvocations[call] = selected;
-		ResolvedCalls[call] = target;
+		FactsWriter.Calls[call] = target;
 	}
 
 	/// <summary>
@@ -60,7 +60,7 @@ public sealed partial class BindingContext
 		_selectedInvocations[call] = CreateSelectedInvocation(call, target, target.Identity, target.Name, target.ReturnType,
 			target.Parameters, 0, CallableKind.Free, true, target.IsNative, false, [], [], argumentTypes,
 			delegateGlobal: global is null ? null : GetHirGlobalStorage(global));
-		ResolvedDelegateCalls[call] = target;
+		FactsWriter.DelegateCalls[call] = target;
 	}
 
 	private SelectedInvocation CreateSelectedInvocation(CallExpressionSyntax call, object target, TypeIdentity identity, string name,
@@ -102,7 +102,7 @@ public sealed partial class BindingContext
 						parameterOrdinal ?? 0)
 					: WrittenOrigin(file.FilePath, arguments[index].Span);
 				var defaultArgument = omitted ? defaults[index - call.WrittenArgumentCount] : null;
-				var conversion = CaptureArgumentConversion(index, arguments[index], parameter is null ? null : parameters[index].Type, defaultArgument, argumentTypes);
+				var conversion = CaptureArgumentConversion(index, arguments[index], parameter is null ? null : parameters[index].Type, defaultArgument, argumentTypes, target);
 				operands.Add(new HirCallArgument(parameterOrdinal, parameter?.Type, parameter?.PassingMode ?? HirPassingMode.Variadic, origin, defaultArgument, conversion));
 			}
 
@@ -113,6 +113,10 @@ public sealed partial class BindingContext
 				DelegateGlobal = delegateGlobal,
 				IsSafeExportCall = target is FunctionSymbol { IsExported: true, IsExtern: false, IsNativeAbi: false } exported
 					&& exported.SafetyTier != SafetyTier.Unsafe,
+				IsSafeNativeImport = target is FunctionSymbol { IsExtern: true, IsUnsafeBody: false, IsVariadic: false } imported
+					&& imported.SafetyTier == SafetyTier.Safe && imported.CallingConvention == "C",
+				IsSafeStandaloneExtern = target is FunctionSymbol { IsExtern: true, IsUnsafeBody: false, LibraryName: null } standalone
+					&& standalone.SafetyTier == SafetyTier.Safe && standalone.CallingConvention == "C",
 				QueryRevision = SnapshotRevision,
 				Intrinsic = target is FunctionSymbol { IntrinsicName: { } operation } intrinsic
 					? new HirIntrinsicSelection(identity, operation, intrinsic.SafetyTier) : null
@@ -151,7 +155,7 @@ public sealed partial class BindingContext
 	/// Unsupported or erroneous legacy operands carry no conversion fact.
 	/// </summary>
 	private HirArgumentConversion? CaptureArgumentConversion(int index, ExpressionSyntax expression, TypeSymbol? target,
-		BoundDefaultArgument? defaultArgument, IReadOnlyList<TypeSymbol> argumentTypes)
+		BoundDefaultArgument? defaultArgument, IReadOnlyList<TypeSymbol> argumentTypes, object? callable = null)
 	{
 		if (defaultArgument is not null)
 			return new HirArgumentConversion(CallArgumentConversionKind.DefaultMaterialization, null, target?.Identity);
@@ -163,11 +167,14 @@ public sealed partial class BindingContext
 		if (target is null)
 			return new HirArgumentConversion(CallArgumentConversionKind.Variadic, source.Identity, null);
 
-		var conversion = CallArgumentSemantics.Classify(target, source, expression, this);
+		var conversion = CallArgumentSemantics.Classify(target, source, expression, this, callable as FunctionSymbol);
 		if (conversion is null)
 			return null;
 
-		var sourceIdentity = source == OverloadResolver.DeferredCallableArgument ? null : source.Identity;
+		var sourceIdentityType = conversion.Value.Kind == CallArgumentConversionKind.Borrow && source is PointerTypeSymbol sourceBorrow
+			? sourceBorrow.ReferencedType
+			: source;
+		var sourceIdentity = source == OverloadResolver.DeferredCallableArgument ? null : sourceIdentityType.Identity;
 		return new HirArgumentConversion(conversion.Value.Kind, sourceIdentity, target.Identity);
 	}
 
@@ -209,11 +216,11 @@ public sealed partial class BindingContext
 
 		// Some not-yet-migrated generated operations still publish directly to
 		// the compatibility tables. They must not inherit an obsolete selection.
-		if (invocation.Target is FunctionSymbol function && ResolvedCalls.TryGetValue(call, out var currentFunction)
+		if (invocation.Target is FunctionSymbol function && Facts.Calls.TryGetValue(call, out var currentFunction)
 			&& ReferenceEquals(function, currentFunction))
 			return invocation;
 
-		if (invocation.Target is DelegateTypeSymbol delegateType && ResolvedDelegateCalls.TryGetValue(call, out var currentDelegate)
+		if (invocation.Target is DelegateTypeSymbol delegateType && Facts.DelegateCalls.TryGetValue(call, out var currentDelegate)
 			&& ReferenceEquals(delegateType, currentDelegate))
 			return invocation;
 
@@ -240,6 +247,32 @@ public sealed partial class BindingContext
 	internal HirCallSelection? GetCallSelection(CallExpressionSyntax call)
 	{
 		return GetSelectedInvocation(call)?.Selection;
+	}
+
+	/// <summary>
+	/// Keeps already-published receiver selections aligned when deferred
+	/// extension validation upgrades a shared generated method receiver from
+	/// readonly to mutable. The receiver slot is not part of the argument
+	/// signature, so only its type and passing mode change.
+	/// </summary>
+	internal void RefreshExtensionReceiverSelection(FunctionSymbol target, TypeSymbol receiverType)
+	{
+		foreach (var entry in _selectedInvocations.ToArray())
+		{
+			var invocation = entry.Value;
+			var selection = invocation.Selection;
+			if (!ReferenceEquals(invocation.Target, target) || selection?.Receiver is not { } receiver)
+				continue;
+
+			var updatedReceiver = receiver with
+			{
+				ParameterType = receiverType.Identity,
+				PassingMode = PassingMode(receiverType)
+			};
+			var updatedSelection = selection with { Receiver = updatedReceiver };
+			if (updatedSelection.IsValid())
+				_selectedInvocations[entry.Key] = invocation with { Selection = updatedSelection };
+		}
 	}
 
 	/// <summary>

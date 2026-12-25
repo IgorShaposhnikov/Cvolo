@@ -24,7 +24,7 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 	{
 		receipt = null!;
 		if (signature.IsExternalDeclaration != deferred || !signature.ForceExternalDefinition
-			|| signature.Declaration is not FunctionDeclarationSyntax { HasBody: true, Visibility: Visibility.Public } declaration
+			|| signature.Declaration is not FunctionDeclarationSyntax { HasBody: true, Visibility: not Visibility.Private } declaration
 			|| declaration.IsAssociated || declaration.GenericParameters.Count != 0
 			|| signature.CallableIdentity is null || signature.ExportAlias is not null
 			|| !compilation.TryGetSdkOrigin(signature.Unit, deferred, out var origin)
@@ -56,7 +56,7 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 				|| !TryCaptureDetachedType(compilation, value.SemanticType, allowVoid, out var shape))
 				return false;
 
-			aggregate |= !ScalarPrimitiveFacts.IsScalar(value.SemanticType.Identity) && !value.SemanticType.Identity.Equals(TypeSymbol.Void.Identity);
+			aggregate |= !IsDetachedScalar(value.SemanticType) && !value.SemanticType.Identity.Equals(TypeSymbol.Void.Identity);
 			AppendPart(shapes, shape);
 			return true;
 		}
@@ -77,7 +77,7 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 			return false;
 
 		var contract = FormattableString.Invariant($"sdk-storage-v1:{typeKey.Length}:{typeKey}:{layout.Size}:{layout.Alignment}:{(global.Storage.IsMutable ? 1 : 0)}");
-		if (!ScalarPrimitiveFacts.IsScalar(global.Type.Identity))
+		if (!IsDetachedScalar(global.Type))
 			contract = WithAggregateContract("sdk-storage-aggregate-v1:", contract, shape);
 
 		receipt = new SdkInterfaceReceipt(KeyFor(origin, "storage", global.NativeName), contract);
@@ -106,7 +106,7 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 				return false;
 
 			AppendPart(builder, key);
-			if (ScalarPrimitiveFacts.IsScalar(current.Identity) || permitsVoid && current.Identity.Equals(TypeSymbol.Void.Identity))
+			if (IsDetachedScalar(current) || permitsVoid && current.Identity.Equals(TypeSymbol.Void.Identity))
 				return true;
 
 			if (!active.Add(current.Identity)
@@ -157,6 +157,15 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 			active.Remove(current.Identity);
 			return true;
 		}
+	}
+
+	/// <summary>
+	/// Primitives with detached transport include strings, whose primitive
+	/// identity is the only reference-like scalar consumed by the SDK seam.
+	/// </summary>
+	private static bool IsDetachedScalar(TypeSymbol type)
+	{
+		return ScalarPrimitiveFacts.IsScalar(type.Identity) || type.Identity.Equals(TypeSymbol.String.Identity);
 	}
 
 	/// <summary>

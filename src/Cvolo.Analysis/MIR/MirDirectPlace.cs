@@ -282,14 +282,15 @@ internal sealed record MirDirectPlace(MirGraphRevision Revision, HirLocalId Loca
 	}
 
 	/// <summary>
-	/// Preserves the selected direct static replacement subset. Dynamic
-	/// and indirect moves require the independent access/overlap proof.
+	/// Checks that two direct places have proven disjoint logical storage.
+	/// Dynamic projections are admitted only when the canonical relation
+	/// proves storage disjointness; indirect places remain unresolved.
 	/// </summary>
 	internal static bool AreStaticallyDisjoint(MirBody body, MirPlaceId left, MirPlaceId right)
 	{
 		var first = Resolve(body, left);
 		var second = Resolve(body, right);
-		return first is { HasDynamicIndex: false } && second is { HasDynamicIndex: false }
+		return first is not null && second is not null
 			&& first.Relate(second) == MirLogicalRelation.Disjoint;
 	}
 

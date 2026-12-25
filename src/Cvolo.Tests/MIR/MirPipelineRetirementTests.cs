@@ -151,8 +151,9 @@ public sealed class MirPipelineRetirementTests
 		Assert.All(requiredEscapingHelpers, helper =>
 		{
 			var row = Assert.Single(MirRetirementLedger.Entries, entry => entry.Helper == helper);
-			Assert.Equal(MirRetirementDisposition.AdapterTemporary, row.Disposition);
+			Assert.Equal(MirRetirementDisposition.Retired, row.Disposition);
 			Assert.Equal(MirRetirementMilestone.LegacySourceRetirement, row.Milestone);
+			Assert.True(row.ReplacementRequired);
 			Assert.NotEmpty(row.Consumers);
 		});
 	}
@@ -205,13 +206,16 @@ public sealed class MirPipelineRetirementTests
 			}
 		}
 
-		Assert.NotEmpty(found);
 		Assert.All(found, identifier =>
 			Assert.True(ledgerSymbols.Contains(identifier),
 				$"Emitter escape/cleanup helper identifier is absent from the retirement ledger: {identifier}"));
-		Assert.Contains("FindEscapingReturnOwners", found);
-		Assert.Contains("EscapingHeapOwners", found);
-		Assert.Contains("CarriesHeapReference", found);
+		Assert.Empty(found);
+		Assert.All(new[] { "FindEscapingReturnOwners", "EscapingHeapOwners", "CarriesHeapReference" }, helper =>
+		{
+			var row = Assert.Single(MirRetirementLedger.Entries, entry => entry.Helper == helper);
+			Assert.Equal(MirRetirementDisposition.Retired, row.Disposition);
+			Assert.Contains(helper, ledgerSymbols, StringComparer.Ordinal);
+		});
 	}
 
 	private static bool RequiresDeferredCutover(MirRetirementDisposition disposition)

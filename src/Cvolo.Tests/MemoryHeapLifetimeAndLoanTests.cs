@@ -218,7 +218,7 @@ public sealed class MemoryHeapLifetimeAndLoanTests : MemoryTestBase
 			}, inferBackingTransfers: true));
 		});
 
-		var inferred = Cvolo.Analysis.MIR.MirLowerer.InferBackingTransfers(Cvolo.Analysis.MIR.MirLegacyInferenceOptIn.Explicit, source, out var failure, effects);
+		var inferred = Cvolo.Analysis.MIR.MirLowerer.InferVerifiedBackingTransfers(source, out var failure, effects);
 		Assert.True(inferred.HasValue, failure);
 		Assert.True(context.HasInferredHeapReturnPlan(function), $"Verified backing inference was not published for {functionName}.");
 		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));

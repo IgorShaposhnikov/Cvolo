@@ -28,7 +28,12 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		using var generator = new CodeGenerator("retirement-missing-binding", new TargetLayout());
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
 		var module = executable.GetVerifiedModule();
-		context.ResolvedBinaryExpressions.Clear();
+		Assert.True(context.Facts.IsFrozen);
+		var binaryCount = context.Facts.BinaryExpressions.Count;
+		Assert.True(binaryCount > 0);
+		var frozenFailure = Assert.Throws<InvalidOperationException>(() => context.FactsWriter);
+		Assert.Contains("frozen", frozenFailure.Message, StringComparison.OrdinalIgnoreCase);
+		Assert.Equal(binaryCount, context.Facts.BinaryExpressions.Count);
 
 		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public,
 			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
@@ -50,7 +55,7 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		using var generator = new CodeGenerator("retirement-sealed-source", new TargetLayout());
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
 		var module = executable.GetVerifiedModule();
-		ClearResolvedMaps(context);
+		AssertFrozenFactsWithoutResolvedMaps(context);
 		Assert.All(module.Plan.Bodies, body => Assert.NotNull(body.EffectRevision));
 
 		using var sealedGenerator = new CodeGenerator("retirement-sealed-emission", new TargetLayout());
@@ -81,10 +86,11 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		var source = provisional!.Body;
 		var effects = MirCallEffects.Analyze(context);
 
-		Assert.Throws<InvalidOperationException>(() =>
-			MirLowerer.InferBackingTransfers(default, source, effects));
+		Assert.Null(typeof(MirLowerer).GetMethod("InferBackingTransfers", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic | ReflectionBindingFlags.Static));
+		Assert.Null(typeof(MirLowerer).GetMethod("InferPrivateBackingReleases", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic | ReflectionBindingFlags.Static));
+		Assert.Null(typeof(BindingContext).Assembly.GetType("Cvolo.Analysis.MIR.MirLegacyInferenceOptIn"));
 
-		var inferred = MirLowerer.InferBackingTransfers(MirLegacyInferenceOptIn.Explicit, source, out var failure, effects);
+		var inferred = MirLowerer.InferVerifiedBackingTransfers(source, out var failure, effects);
 		Assert.True(inferred.HasValue, failure);
 		var graph = inferred.Value.Graph;
 		var invalid = graph with { CleanupReceipt = null };
@@ -102,7 +108,7 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 	{
 		using var generator = new CodeGenerator("retirement-empty-resolved", new TargetLayout());
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
-		ClearResolvedMaps(context);
+		AssertFrozenFactsWithoutResolvedMaps(context);
 
 		var module = executable.GetVerifiedModule();
 		var ir = generator.Emit(module, file);
@@ -120,7 +126,6 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		using var generator = new CodeGenerator("retirement-legacy-opt-out", new TargetLayout());
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
 		var module = executable.GetVerifiedModule();
-		context.DisableLegacySourceResolution();
 
 		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public,
 			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
@@ -128,10 +133,9 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		var ir = verifiedGenerator.Emit(module, file);
 		Assert.Contains("mir_prologue", ir);
 		verifiedGenerator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
-
-		context.EnableLegacySourceResolution();
-		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public,
-			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
+		Assert.Null(typeof(BindingContext).GetMethod("DisableLegacySourceResolution", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic));
+		Assert.Null(typeof(BindingContext).GetMethod("EnableLegacySourceResolution", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic));
+		Assert.Null(typeof(BindingContext).GetMethod("RequireLegacySourceResolution", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic));
 	}
 
 	/// <summary>
@@ -178,7 +182,7 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		Assert.True(MirRetirementLedger.IsRetired("InferPrivateBackingReleases"));
 		using var generator = new CodeGenerator("retirement-no-ownership-fallback", new TargetLayout());
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
-		ClearResolvedMaps(context);
+		AssertFrozenFactsWithoutResolvedMaps(context);
 
 		Assert.Null(typeof(CodeGenerator).GetMethod("Emit", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public,
 			null, [typeof(PreparedExecutableCompilation), typeof(CompilationContext)], null));
@@ -206,7 +210,7 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		Assert.NotNull(facts);
 		Assert.True(facts!.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision));
 		Assert.True(facts.FlowFacts.Matches(body.Revision, body.BodyInstanceId, MirOwnershipFlowFacts.SemanticPolicyRevision));
-		ClearResolvedMaps(context);
+		AssertFrozenFactsWithoutResolvedMaps(context);
 		var repeated = MirOwnershipFlowFacts.Capture(body);
 		Assert.NotNull(repeated);
 		Assert.True(repeated!.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision));
@@ -243,7 +247,7 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		})
 		{
 			var entry = Assert.Single(MirRetirementLedger.Entries, row => row.Helper == required);
-			Assert.Equal(MirRetirementDisposition.AdapterTemporary, entry.Disposition);
+			Assert.Equal(MirRetirementDisposition.Retired, entry.Disposition);
 			Assert.Equal(MirRetirementMilestone.LegacySourceRetirement, entry.Milestone);
 			Assert.True(entry.ReplacementRequired);
 		}
@@ -307,52 +311,16 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		return (binder.Context, executable, file);
 	}
 
-	private static readonly HashSet<string> PreservedPreparationMaps =
-	[
-		"ResolvedCalls",
-		"ResolvedNativeFunctionAddresses",
-		"ResolvedLambdas",
-		"ResolvedFunctionConversions",
-		"ResolvedDelegateCalls",
-		"ResolvedDelegateTargets"
-	];
-
-	private static void ClearResolvedMaps(BindingContext context)
+	private static void AssertFrozenFactsWithoutResolvedMaps(BindingContext context)
 	{
+		Assert.True(context.Facts.IsFrozen);
+		var frozenFailure = Assert.Throws<InvalidOperationException>(() => context.FactsWriter);
+		Assert.Contains("frozen", frozenFailure.Message, StringComparison.OrdinalIgnoreCase);
+
 		const ReflectionBindingFlags flags = ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic | ReflectionBindingFlags.Instance;
-		foreach (var property in typeof(BindingContext).GetProperties(flags))
-		{
-			if (!property.Name.StartsWith("Resolved", StringComparison.Ordinal)
-				|| property.GetIndexParameters().Length != 0
-				|| PreservedPreparationMaps.Contains(property.Name))
-			{
-				continue;
-			}
-
-			if (property.GetValue(context) is { } value)
-			{
-				ClearMap(value);
-			}
-		}
-
-		foreach (var field in typeof(BindingContext).GetFields(flags))
-		{
-			if (!field.Name.StartsWith("Resolved", StringComparison.Ordinal)
-				|| PreservedPreparationMaps.Contains(field.Name))
-			{
-				continue;
-			}
-
-			if (field.GetValue(context) is { } value)
-			{
-				ClearMap(value);
-			}
-		}
-	}
-
-	private static void ClearMap(object value)
-	{
-		var method = value.GetType().GetMethod("Clear", ReflectionBindingFlags.Public | ReflectionBindingFlags.Instance, null, Type.EmptyTypes, null);
-		method?.Invoke(value, null);
+		Assert.DoesNotContain(typeof(BindingContext).GetProperties(flags),
+			property => property.Name.StartsWith("Resolved", StringComparison.Ordinal));
+		Assert.DoesNotContain(typeof(BindingContext).GetFields(flags),
+			field => field.Name.StartsWith("Resolved", StringComparison.Ordinal));
 	}
 }

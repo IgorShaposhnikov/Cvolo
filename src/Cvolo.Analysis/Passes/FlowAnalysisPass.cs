@@ -11,26 +11,16 @@ public sealed class FlowAnalysisPass
 {
 	private readonly DefiniteAssignmentAnalyzer _definiteAssignment;
 	private readonly BindingContext context;
-	private readonly IMirOwnershipFlowFacts? graphFacts;
+	private readonly IMirOwnershipFlowFactsSource graphFactsSource;
 
 	/// <summary>
-	/// Creates the ordinary flow pass. MIR graph facts are absent until an
-	/// authoritative verified graph is supplied by the explicit overload.
+	/// Creates the flow pass with the required source of verified graph facts
+	/// for exact diagnostic projection.
 	/// </summary>
-	public FlowAnalysisPass(BindingContext context)
+	internal FlowAnalysisPass(BindingContext context, IMirOwnershipFlowFactsSource graphFactsSource)
 	{
 		this.context = context;
-		_definiteAssignment = new DefiniteAssignmentAnalyzer(context);
-	}
-
-	/// <summary>
-	/// Creates a flow pass that consumes authoritative verified MIR graph
-	/// facts instead of relying only on bounded syntax compatibility flow.
-	/// </summary>
-	internal FlowAnalysisPass(BindingContext context, IMirOwnershipFlowFacts? graphFacts)
-	{
-		this.context = context;
-		this.graphFacts = graphFacts;
+		this.graphFactsSource = graphFactsSource;
 		_definiteAssignment = new DefiniteAssignmentAnalyzer(context);
 	}
 
@@ -39,7 +29,6 @@ public sealed class FlowAnalysisPass
 	/// </summary>
 	public void Process(IEnumerable<CompilationUnitSyntax> units)
 	{
-		context.RequireLegacySourceResolution("Legacy source flow analysis");
 		foreach (var unit in units)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);
@@ -74,6 +63,7 @@ public sealed class FlowAnalysisPass
 		if (!function.HasBody)
 			return;
 
+		var graphFacts = graphFactsSource.Resolve(function);
 		var result = _definiteAssignment.Analyze(function, graphFacts);
 		var file = context.FileContexts[unit];
 		foreach (var diagnostic in result.Diagnostics)

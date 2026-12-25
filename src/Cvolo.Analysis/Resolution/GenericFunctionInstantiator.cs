@@ -873,7 +873,8 @@ internal sealed class GenericFunctionInstantiator(
 		var instSymbol = new FunctionSymbol(instName, returnType, parameters)
 		{
 			Visibility = templateDecl.Visibility,
-			SafetyTier = templateDecl.Modifier ?? SafetyTier.Safe
+			SafetyTier = templateDecl.Modifier ?? SafetyTier.Safe,
+			IsContractDispatchSpecialization = ownerBindings.Count > 0
 		};
 
 		instSymbol.DeclaringUnit = templateUnit;

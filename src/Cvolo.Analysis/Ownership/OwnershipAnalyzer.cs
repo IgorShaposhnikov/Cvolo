@@ -19,7 +19,7 @@ namespace Cvolo.Analysis.Ownership;
 /// destination may contain an owned resource-move value. Code generation consumes those decisions
 /// and must never rediscover ownership legality, cleanup plans, or overlap.
 /// </summary>
-internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlowFacts? graphFacts = null)
+internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlowFactsSource graphFactsSource)
 {
 	/// <summary>
 	/// Declares the finite ownership fact domain consumed by the ownership pass.
@@ -37,10 +37,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		"ownership.facts.v1");
 
 	/// <summary>
-	/// Graph facts supplied by authoritative MIR when available; a null
-	/// value denotes the bounded legacy source-analysis compatibility path.
+	/// Verified graph facts resolved for the function currently being projected.
 	/// </summary>
-	internal IMirOwnershipFlowFacts? GraphFacts { get; } = graphFacts;
+	internal IMirOwnershipFlowFacts? GraphFacts { get; private set; }
 
 	private readonly SafetyExpressionFacts _facts = new(context);
 	private readonly HashSet<FunctionDeclarationSyntax> _heapReturnCandidates = new(ReferenceEqualityComparer.Instance);
@@ -53,6 +52,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 	// assignments through a borrowed reference update the underlying owner's ownership state exactly
 	// as a direct assignment would (§17).
 	private readonly Dictionary<string, MovePath> _referenceProvenance = new();
+	private readonly Dictionary<string, TextSpan> _declarationSpans = new(StringComparer.Ordinal);
 	private readonly HashSet<string> _parameterReferenceNames = new();
 
 	// True-edge proofs produced by compiler-owned `array.IsLive(index)` queries. A proof is
@@ -86,6 +86,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		if (!func.HasBody)
 			return;
 
+		var resolvedFacts = graphFactsSource.Resolve(func);
+		GraphFacts = BindingOwnershipFlowFactsSource.RequireVerifiedFacts(
+			context, func, "Ownership analysis", resolvedFacts);
 		_destructorReceiver = destructor?.Parameters.FirstOrDefault()?.Type is PointerTypeSymbol { ReferencedType: StructTypeSymbol receiver }
 			? receiver : null;
 		_state.Clear();
@@ -93,6 +96,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		_repeatedDepth = 0;
 		_referenceProvenance.Clear();
 		_parameterReferenceNames.Clear();
+		_declarationSpans.Clear();
 		_dynamicSlotStates.Clear();
 		_arraysWithPotentiallyUnavailableElements.Clear();
 		_liveProofs.Clear();
@@ -105,6 +109,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 				continue;
 
 			_parameterReferenceNames.Add(param.Name);
+			_declarationSpans[param.Name] = param.Span;
 			scope.Declare(new VariableSymbol(param.Name, type, false) { IsInitialized = true, Origin = OriginKind.Parameter });
 			if (OwnershipTypeFacts.NeedsDestruction(type, context))
 			{
@@ -114,7 +119,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 			}
 		}
 
-		AnalyzeBlock(context.GetExecutableBody(func.Body), scope);
+		AnalyzeBlock(func.Body, scope);
 		var callable = context.DeclaredFunctionSymbols.GetValueOrDefault(func) ?? context.FindDeclaredExtensionSymbol(func);
 		if (destructor is null && callable is not null && BindingContext.CanInferHeapReturn(callable))
 			_heapReturnCandidates.Add(func);
@@ -136,7 +141,6 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		if (block is null)
 			return;
 
-		block = context.GetExecutableBody(block);
 		var start = 0;
 		if (block.DeferredAction is { Stack: not null } site)
 		{
@@ -294,12 +298,25 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 				AnalyzeBlock(b, new SymbolTable(scope));
 				break;
 
-			case TryStatementSyntax attempt when context.GetExecutableTry(attempt) is { } lowered:
-				AnalyzeBlock(lowered, new SymbolTable(scope));
-				break;
-
 			case LabeledBlockStatementSyntax lb:
 				AnalyzeBlock(lb.Body, new SymbolTable(scope));
+				break;
+
+			case SwitchStatementSyntax switches:
+				AnalyzeExpression(switches.Expression, scope);
+				foreach (var arm in switches.Cases)
+				{
+					var caseScope = new SymbolTable(scope);
+					if (arm.VariableName is { } name
+						&& context.Facts.SwitchCases.TryGetValue(arm, out var selected)
+						&& selected.Binding is { } bindingType)
+					{
+						caseScope.Declare(new VariableSymbol(name, bindingType, isMutable: false) { IsInitialized = true });
+					}
+
+					foreach (var statement in arm.Body)
+						AnalyzeStatement(statement, caseScope);
+				}
 				break;
 		}
 	}
@@ -317,13 +334,17 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 	}
 
 	/// <summary>
-	/// Captures only existing tracked roots and their explicit field
-	/// facts. Branch-local declarations do not enter the enclosing join.
+	/// Captures every existing in-scope ownership root and its explicit
+	/// descendant facts. Branch-local declarations do not enter the
+	/// enclosing join, while whole owners and arrays retain both branch
+	/// alternatives instead of leaking a one-sided move past the join.
 	/// </summary>
 	private Dictionary<MovePath, OwnershipState> CaptureStructStates(SymbolTable scope, Dictionary<MovePath, OwnershipState>? entry = null)
 	{
-		var roots = (entry ?? _state).Keys.Where(path => path.Depth == 0 && HasTrackedStructState(path, scope))
-			.Select(path => path.Root).ToHashSet(StringComparer.Ordinal);
+		var roots = entry is null
+			? _state.Keys.Where(path => path.Depth == 0 && scope.Lookup(path.Root) is VariableSymbol)
+				.Select(path => path.Root).ToHashSet(StringComparer.Ordinal)
+			: entry.Keys.Select(path => path.Root).ToHashSet(StringComparer.Ordinal);
 		return _state.Where(pair => roots.Contains(pair.Key.Root)).ToDictionary(pair => pair.Key, pair => pair.Value);
 	}
 
@@ -434,7 +455,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 	private IsLiveProof? AddTrueEdgeProof(ExpressionSyntax condition)
 	{
 		if (condition is not CallExpressionSyntax call
-			|| !context.ResolvedIsLiveQueries.TryGetValue(call, out var query))
+			|| !context.Facts.IsLiveQueries.TryGetValue(call, out var query))
 			return null;
 
 		var indexPath = MovePathBuilder.TryBuild(query.Index);
@@ -682,7 +703,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		_arraysWithPotentiallyUnavailableElements.Add(arrayName);
 		var arrayPlace = new MovePath(arrayName).Canonical;
 		var slotIdentity = new IndexedSlotIdentity(arrayPlace, arrayPlace, indexKey, 0, array.Size);
-		context.ResolvedDynamicMoves[idx] = new DynamicOwnershipMove(arrayName, idx.Index, array.Size, idx.Span)
+		context.FactsWriter.DynamicMoves[idx] = new DynamicOwnershipMove(arrayName, idx.Index, array.Size, idx.Span)
 		{
 			IntrinsicIdentity = IsLiveIntrinsicContract.Identity,
 			IndexKey = indexKey,
@@ -717,7 +738,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		InvalidateProofsForSlot(arrayName, indexKey);
 		// A write restores only the selected element. It does not prove that all
 		// previously moved elements are live again.
-		context.ResolvedDynamicMoves.Remove(idx);
+		context.FactsWriter.DynamicMoves.Remove(idx);
 		SyncOwnershipDomainFromState();
 	}
 
@@ -727,6 +748,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 			return;
 
 		scope.Declare(symbol);
+		_declarationSpans[symbol.Name] = v.Span;
 
 		// A 'ref'/'refvar' local borrows storage; record its provenance so later writes through the
 		// reference resolve back to the owner's move path. The initializer may be a borrow
@@ -742,11 +764,12 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 
 		var destroys = OwnershipTypeFacts.NeedsDestruction(symbol.Type, context);
 		var root = new MovePath(symbol.Name);
+		var graphMoved = GraphFacts is not null && GraphFacts.IsMovedAt(v.Span);
 
 		if (v.Initializer is null)
 		{
 			if (destroys)
-				_state[root] = OwnershipState.Uninitialized;
+				_state[root] = graphMoved ? OwnershipState.Moved : OwnershipState.Uninitialized;
 			return;
 		}
 
@@ -789,7 +812,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 			}
 
 			TransferArrayFacts(wholeArrayPath, root, wholeArraySource, scope);
-			context.ResolvedDeclarationMoves[v] = wholeArrayPath;
+			context.FactsWriter.DeclarationMoves[v] = wholeArrayPath;
 			RecordWholeOwnerMove(v.Initializer, wholeArrayPath, scope);
 			MarkMoved(wholeArrayPath, scope);
 			InvalidateProofsFor(wholeArrayPath.Root);
@@ -829,7 +852,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 				InvalidateProofsFor(sourcePath.Root);
 				RecordWholeOwnerMove(v.Initializer, sourcePath, scope);
 				RecordOwnedProjectionMove(v.Initializer, sourcePath, scope);
-				context.ResolvedDeclarationMoves[v] = sourcePath;
+				context.FactsWriter.DeclarationMoves[v] = sourcePath;
 			}
 		}
 
@@ -918,7 +941,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		RecordWholeOwnerMove(conditional.ThenExpression, thenPath, scope);
 		RecordWholeOwnerMove(conditional.ElseExpression, elsePath, scope);
 		if (array is not null)
-			context.ResolvedConditionalArrayResults[conditional] = array;
+			context.FactsWriter.ConditionalArrayResults[conditional] = array;
 
 		if (thenPath.Equals(elsePath))
 		{
@@ -939,7 +962,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		AnalyzeExpression(bin.Right, scope);
 		// The checked receiver transaction already carries its selected
 		// old-child disposition. Do not reinterpret it as a local name.
-		if (context.ResolvedAssignments.TryGetValue(bin, out var receiverPlan)
+		if (context.Facts.Assignments.TryGetValue(bin, out var receiverPlan)
 			&& ResolveDestructorReceiverSource(bin.Left) is { } receiverPath
 			&& receiverPath.Equals(receiverPlan.DestinationMovePath))
 			return;
@@ -956,14 +979,15 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		// rebindable: assigning to a 'ref'/'refvar' parameter writes through it (value copy).
 		if (bin.Left is IdentifierExpressionSyntax rebindId
 			&& !_parameterReferenceNames.Contains(rebindId.Name)
-			&& _referenceProvenance.ContainsKey(rebindId.Name)
-			&& (context.ResolvedBinaryExpressions.TryGetValue(bin, out var binding) && binding.IsSuccess
+			&& (_referenceProvenance.ContainsKey(rebindId.Name)
+				|| (scope.Lookup(rebindId.Name) ?? context.ResolveGlobalReference(rebindId.Name, out _)) is VariableSymbol { IsGlobal: true, Type: PointerTypeSymbol })
+			&& (context.Facts.BinaryExpressions.TryGetValue(bin, out var binding) && binding.IsSuccess
 				? binding.RightType is PointerTypeSymbol
 				: bin.Right is BorrowExpressionSyntax || ResolveType(bin.Right, scope) is PointerTypeSymbol))
 		{
-			if (ResolveMovePath(bin.Right) is { } reboundTarget)
+			if (_referenceProvenance.ContainsKey(rebindId.Name) && ResolveMovePath(bin.Right) is { } reboundTarget)
 				_referenceProvenance[rebindId.Name] = reboundTarget;
-			context.ResolvedReferenceRebinds.Add(bin);
+			context.FactsWriter.ReferenceRebinds.Add(bin);
 			return;
 		}
 
@@ -1126,7 +1150,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		var isResourceUnion = destType is UnionTypeSymbol unionType && OwnershipTypeFacts.IsResourceOwningUnion(unionType, context);
 		var plan = PlanCleanup(isResourceUnion, destState);
 
-		context.ResolvedAssignments[bin] = new ResolvedAssignmentOperation(
+		context.FactsWriter.Assignments[bin] = new ResolvedAssignmentOperation(
 			bin.Left,
 			destType,
 			destPath,
@@ -1179,7 +1203,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 
 	private void AnalyzeCall(CallExpressionSyntax call, SymbolTable scope)
 	{
-		context.ResolvedCalls.TryGetValue(call, out var func);
+		context.Facts.Calls.TryGetValue(call, out var func);
 
 		// Call arguments are checked while the caller's proof is still active. After the call,
 		// any non-query call may have mutated tracked state through aliases, so all proofs are
@@ -1192,7 +1216,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 			// Delegate parameter by-ref information is not exposed through the direct-call binding.
 			// A resource-owning dynamic element must not be assumed to transfer through a delegate
 			// call, because a by-ref parameter would leave the source flag live.
-			if (context.ResolvedDelegateCalls.ContainsKey(call)
+			if (context.Facts.DelegateCalls.ContainsKey(call)
 				&& argument is IndexExpressionSyntax delegateIndex
 				&& ResolveType(delegateIndex, scope) is { } delegateElementType
 				&& OwnershipTypeFacts.NeedsDestruction(delegateElementType, context))
@@ -1264,7 +1288,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 			}
 		}
 
-		if (!context.ResolvedIsLiveQueries.ContainsKey(call) && !IsKnownPureCall(call, func))
+		if (!context.Facts.IsLiveQueries.ContainsKey(call) && !IsKnownPureCall(call, func))
 			InvalidateAllProofs();
 	}
 
@@ -1277,7 +1301,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 	/// </summary>
 	private bool IsKnownPureCall(CallExpressionSyntax call, FunctionSymbol? func)
 	{
-		if (context.ResolvedDelegateCalls.ContainsKey(call)
+		if (context.Facts.DelegateCalls.ContainsKey(call)
 			|| func is null
 			|| func.DeclaringUnit is null
 			|| !context.FileContexts.TryGetValue(func.DeclaringUnit, out var fileContext))
@@ -1455,7 +1479,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 			|| !OwnershipTypeFacts.NeedsDestruction(variable.Type, context))
 			return;
 
-		context.ResolvedWholeOwnerMoves[expression] = path;
+		context.FactsWriter.WholeOwnerMoves[expression] = path;
 	}
 
 	/// <summary>
@@ -1501,7 +1525,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 				return;
 		}
 
-		context.ResolvedOwnedProjectionMoves[expression] = path;
+		context.FactsWriter.OwnedProjectionMoves[expression] = path;
 	}
 
 	/// <summary>
@@ -1510,6 +1534,14 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 	/// </summary>
 	private void MarkMoved(MovePath path, SymbolTable scope)
 	{
+		if (GraphFacts is not null
+			&& path.ToFieldPathString() is null
+			&& _declarationSpans.TryGetValue(path.Root, out var declarationSpan)
+			&& !GraphFacts.IsMovedAt(declarationSpan))
+		{
+			return;
+		}
+
 		if (HasTrackedStructState(path, scope))
 		{
 			foreach (var descendant in _state.Keys.Where(path.IsStrictAncestorOf).ToArray())
@@ -1632,7 +1664,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 			if (!IsDirectCall(conditional.ThenExpression, true) || !IsDirectCall(conditional.ElseExpression, true))
 				return false;
 
-			context.ResolvedConditionalArrayResults[conditional] = array;
+			context.FactsWriter.ConditionalArrayResults[conditional] = array;
 			return true;
 		}
 
@@ -1640,7 +1672,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 
 		bool IsDirectCall(ExpressionSyntax source, bool argumentFree)
 		{
-			return source is CallExpressionSyntax call && context.ResolvedCalls.TryGetValue(call, out var target)
+			return source is CallExpressionSyntax call && context.Facts.Calls.TryGetValue(call, out var target)
 				&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && target.ReturnType.Equals(array)
 				&& (!argumentFree || target.Parameters.Count == 0 && call.WrittenArgumentCount == 0);
 		}
@@ -1773,7 +1805,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 					_ => null
 				};
 
-			case CallExpressionSyntax call when context.ResolvedCalls.TryGetValue(call, out var target) && target.ReturnType is ArrayTypeSymbol:
+			case CallExpressionSyntax call when context.Facts.Calls.TryGetValue(call, out var target) && target.ReturnType is ArrayTypeSymbol:
 				return target.ReturnType;
 
 			case TernaryExpressionSyntax conditional when ResolveType(conditional.ThenExpression, scope) is ArrayTypeSymbol array
@@ -1842,7 +1874,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		if (_destructorReceiver is not { } receiver)
 			return null;
 
-		if (context.ResolvedReceiverFields.TryGetValue(expression, out var selected)
+		if (context.Facts.ReceiverFields.TryGetValue(expression, out var selected)
 			&& selected.Owner.Equals(receiver.Identity) && selected.Ordinal >= 0 && selected.Ordinal < receiver.Fields.Count
 			&& receiver.Fields[selected.Ordinal].Type.Identity.Equals(selected.Type)
 			&& expression is IdentifierExpressionSyntax or MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax { Name: "this" } })

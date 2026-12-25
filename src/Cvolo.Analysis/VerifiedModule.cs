@@ -139,13 +139,13 @@ public sealed class VerifiedModule
 			throw new InvalidOperationException("Executable verification requires a supported target and validated import boundaries.");
 
 		if (preparation.Coverage.Gaps.Any(gap => !MirScalarModulePlan.IsContractCheckedBoundary(gap)))
-			throw new InvalidOperationException($"Executable verification has unresolved or contract-incomplete module obligations: {string.Join(", ", preparation.Coverage.Gaps.Select(gap => $"{gap.Kind}:{gap.Dependency?.Kind}:{gap.Dependency?.Resolution}:{gap.Dependency?.Body?.Signature.Callable}:{gap.Owner?.Signature.Callable}").Distinct())}.");
+			throw new InvalidOperationException($"Executable verification has unresolved or contract-incomplete module obligations: {string.Join(", ", preparation.Coverage.Gaps.Select(gap => $"{gap.Kind}:{gap.Definition?.EmissionName}:{gap.Target}:{gap.Dependency?.Kind}:{gap.Dependency?.Resolution}:{gap.Dependency?.Body?.Signature.Callable}:{gap.Owner?.Signature.Callable}").Distinct())}.");
 
 		if (!ReferenceEquals(preparation.PhysicalContracts.Target, preparation.Target) || preparation.PhysicalContracts.HasUnavailableContracts
 			|| preparation.PhysicalContracts.HasUnavailableDeclarationContracts || preparation.PhysicalContracts.HasUnavailableRuntimeContracts)
 			throw new InvalidOperationException($"Executable verification has unavailable physical contracts (body={preparation.PhysicalContracts.HasUnavailableContracts}, declarations={preparation.PhysicalContracts.HasUnavailableDeclarationContracts}, runtime={preparation.PhysicalContracts.HasUnavailableRuntimeContracts}): {preparation.PhysicalContracts.DescribeUnavailableContracts()}.");
 
-		if (preparation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport && !SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out _)))
+		if (preparation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport && !SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out _) && !global.SupportsImportedPackageStorage(preparation)))
 			throw new InvalidOperationException("Executable verification cannot yet authorize external storage.");
 
 		var proofs = preparation.Coverage.Proofs.ToImmutableDictionary(proof => proof.Graph,
@@ -164,7 +164,8 @@ public sealed class VerifiedModule
 		foreach (var global in preparation.VerifiedDemand.Globals)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
-			if (global.SupportsForeignTransport || SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out _))
+			if (global.SupportsForeignTransport || SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out _)
+				|| global.SupportsImportedPackageStorage(preparation))
 				continue;
 
 			if (global.BoundInitializer is not { } initializer || initializer.Storage != global.Storage

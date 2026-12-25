@@ -302,10 +302,13 @@ internal sealed class DeclarationEmitter(
 
 	private void DeclareVerifiedSignatures(IReadOnlyList<PreparedFunctionSignature> signatures, VerifiedModuleBoundaries boundaries)
 	{
+		var declared = new HashSet<TypeIdentity>();
 		foreach (var signature in signatures)
 		{
 			if (signature.CallableIdentity is not { } identity)
 				throw new InvalidOperationException("Verified declaration has no callable identity.");
+			if (!declared.Add(identity))
+				continue;
 
 			if (boundaries.ExternalDeclarations.TryGetValue(identity, out var external) && ReferenceEquals(external.Declaration, signature))
 				DeclareVerifiedExternal(signature.EmissionName, external.NativeName, external.Abi);

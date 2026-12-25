@@ -1,4 +1,7 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Cvolo.Core.Packages;
 using Cvolo.Drivers;
 using Cvolo.Packaging;
@@ -14,10 +17,10 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 	public ProjectReferenceIntegrationTests() => Directory.CreateDirectory(_root);
 
 	/// <summary>
-	/// A successful compatibility artifact is not a verified publication.
-	/// Changing the root's required compilation route must rebuild every
-	/// referenced package once with the same strict producer and retain
-	/// the distinct cache identity on a subsequent build.
+	/// Current production always builds verified publications. A referenced
+	/// package that was previously published with the retired legacy metadata
+	/// must be rebuilt under a fresh verified build key, and a later substituted
+	/// legacy artifact must be rejected from both cached and direct loads.
 	/// </summary>
 	[Fact]
 	public void ProjectReference_VerifiedBuildReplacesLegacyCachedArtifact()
@@ -36,6 +39,8 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 		var legacy = ProjectReferenceBuildPipeline.Prepare(graph, ProjectBuildPlan.Create(graph, legacyKey), legacyKey);
 		Assert.True(legacy.UseArtifacts);
 		Assert.Equal(1, legacy.BuiltProjects);
+		var legacyArtifact = Assert.Single(legacy.ArtifactPaths);
+		RewriteAsLegacyArtifact(legacyArtifact);
 
 		var verifiedGraph = ProjectBuildGraph.Load(appDirectory);
 		var verifiedPlan = ProjectBuildPlan.Create(verifiedGraph, verifiedKey);
@@ -47,6 +52,12 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 		Assert.Equal(0, verified.ReusedProjects);
 		Assert.Single(verified.ArtifactPaths);
 		Assert.True(File.Exists(verified.ArtifactPaths[0]));
+		using (var replaced = CvlArchiveReader.Read(verified.ArtifactPaths[0], allowUnsigned: true))
+		{
+			var metadata = PackageApiMetadata.Read(replaced);
+			Assert.Equal(PackageApiTargetLayout.VerifiedPublicationMode,
+				Assert.Single(metadata.TargetLayouts).PublicationMode);
+		}
 
 		var repeatedGraph = ProjectBuildGraph.Load(appDirectory);
 		var repeated = ProjectReferenceBuildPipeline.Prepare(repeatedGraph,
@@ -61,11 +72,12 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 			RequireVerifiedProjectReferences: true));
 		Assert.Single(verifiedUniverse.PackageArtifacts);
 
-		// Simulate a concurrently replaced artifact while the successful
+		// Simulate a concurrently replaced legacy artifact while the successful
 		// verified project-state key still names the same source inputs.
 		Assert.True(LibraryBuildPipeline.TryBuild(libraryProject, false, false, false, false, false,
 			"Debug", out var substituted));
 		Assert.Equal(verified.ArtifactPaths[0], substituted!.OutputPath);
+		RewriteAsLegacyArtifact(substituted.OutputPath);
 		var unchanged = ProjectBuildGraph.Load(appDirectory);
 		Assert.False(ProjectBuildPlan.Create(unchanged, verifiedKey).Nodes
 			.Single(node => node.Project.ProjectPath == libraryProject).RequiresBuild);
@@ -75,13 +87,64 @@ public sealed class ProjectReferenceIntegrationTests : IDisposable
 
 		// A caller invoking the compiler driver directly may skip the
 		// incremental build pipeline. Its semantic universe must still
-		// reject the substituted package before binding imported calls.
+		// reject the substituted legacy package before binding imported calls.
 		var direct = Assert.Throws<PackageException>(() => ProjectUniverseLoader.Load(new ProjectUniverseRequest(
 			appDirectory,
 			UseProjectReferencePackages: true,
 			LoadPackages: true,
 			RequireVerifiedProjectReferences: true)));
 		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, direct.Code);
+	}
+
+	/// <summary>
+	/// Rewrites the archive API metadata to the retired legacy publication
+	/// shape while retaining its manifest and implementation sectors. Only
+	/// tests exercise this artifact as an incompatible stale cache entry.
+	/// </summary>
+	private static void RewriteAsLegacyArtifact(string path)
+	{
+		byte[][] sectors;
+		using (var archive = CvlArchiveReader.Read(path, allowUnsigned: true))
+		{
+			sectors = Enumerable.Range(1, archive.Sectors.Count)
+				.Select(sector => archive.GetSectorPayload(sector).ToArray())
+				.ToArray();
+		}
+
+		var sector1 = sectors[0];
+		var manifestLength = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(sector1));
+		var manifest = sector1.AsSpan(4, manifestLength).ToArray();
+		var metadata = JsonNode.Parse(sector1.AsSpan(4 + manifestLength))!.AsObject();
+		foreach (var node in metadata["TargetLayouts"]!.AsArray())
+		{
+			var layout = node!.AsObject();
+			layout["PublicationMode"] = PackageApiTargetLayout.LegacyPublicationMode;
+			foreach (var name in new[]
+			{
+				"DeferredSdkContracts", "VerifiedClosureRevision", "VerifiedDependencies",
+				"RequiresHostedRuntime", "VerifiedContractRevision", "VerifiedEffectRevision",
+				"VerifiedEffectSummaries", "VerifiedTargetDigest", "VerifiedAbiDigest", "VerifiedEffectDigest"
+			})
+			{
+				layout.Remove(name);
+			}
+		}
+
+		var legacyMetadata = JsonSerializer.SerializeToUtf8Bytes(metadata);
+		var rewritten = new byte[4 + manifest.Length + legacyMetadata.Length];
+		BinaryPrimitives.WriteUInt32LittleEndian(rewritten, checked((uint)manifest.Length));
+		manifest.CopyTo(rewritten, 4);
+		legacyMetadata.CopyTo(rewritten, 4 + manifest.Length);
+		sectors[0] = rewritten;
+		var writer = new CvlArchiveWriter();
+		for (var index = 0; index < sectors.Length; index++)
+		{
+			writer.SetSector(index + 1, sectors[index]);
+		}
+
+		var temp = path + ".legacy";
+		writer.WriteUnsigned(temp);
+		File.Move(temp, path, overwrite: true);
 	}
 
 	/// <summary>

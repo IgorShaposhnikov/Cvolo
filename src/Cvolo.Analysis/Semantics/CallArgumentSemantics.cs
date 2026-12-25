@@ -4,6 +4,7 @@ using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Analysis.Semantics;
 
@@ -39,7 +40,7 @@ public enum CallArgumentConversionKind
 internal static class CallArgumentSemantics
 {
 	internal static (CallArgumentConversionKind Kind, int Rank)? Classify(TypeSymbol parameter, TypeSymbol argument,
-		ExpressionSyntax? expression, BindingContext context)
+		ExpressionSyntax? expression, BindingContext context, FunctionSymbol? target = null)
 	{
 		if (argument == OverloadResolver.UnresolvedArgument)
 			return null;
@@ -63,6 +64,16 @@ internal static class CallArgumentSemantics
 
 			return (CallArgumentConversionKind.ReferenceArrayToSlice, parameterPointer.IsMutable == argumentPointer.IsMutable ? 3 : 2);
 		}
+
+		if (expression is BorrowExpressionSyntax borrowExpression
+			&& parameter is PointerTypeSymbol mutableBorrow && mutableBorrow.IsMutable
+			&& argument is PointerTypeSymbol readonlyBorrow && !readonlyBorrow.IsMutable
+			&& mutableBorrow.ReferencedType.Equals(readonlyBorrow.ReferencedType)
+			&& (target?.IsContractDispatchSpecialization == true
+				|| mutableBorrow.ReferencedType is InterfaceTypeSymbol or ProtocolTypeSymbol)
+			&& context.BorrowedStorageMutability.TryGetValue(borrowExpression, out var borrowedStorageMutable)
+			&& borrowedStorageMutable)
+			return (CallArgumentConversionKind.Borrow, 2);
 
 		if (parameter is PointerTypeSymbol pointerParameter && argument is PointerTypeSymbol pointerArgument
 			&& pointerParameter.ReferencedType.Equals(pointerArgument.ReferencedType))

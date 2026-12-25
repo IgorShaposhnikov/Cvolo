@@ -357,6 +357,14 @@ public sealed class PreparedExecutableCompilation
 
 	internal bool HasUnauthorizedExternalUnits => _externalUnits.Any(unit => !_sdkContexts.ContainsKey(unit) && !_imports.AuthorizesPlainUnit(unit, PhysicalContracts));
 
+	internal bool TryGetExternalPackageAuthorization(CompilationUnitSyntax? unit, out PackageArtifactAuthorization authorization)
+	{
+		authorization = null!;
+		return unit is not null && _externalUnits.Contains(unit)
+			&& _imports.TryGetAuthorization(unit, out authorization)
+			&& _imports.AuthorizesPlainUnit(unit, PhysicalContracts);
+	}
+
 	/// <summary>
 	/// A source body excluded before binding cannot be reintroduced as
 	/// a verified local definition by changing only the emission filter.

@@ -13,6 +13,9 @@ internal static class MirBackingReceipts
 {
 	internal static bool Matches(MirBody graph, IReadOnlyDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
 	{
+		if (graph.PrivateBackingRelease)
+			return MatchesPrivate(graph, graph.ExitCleanup, dispositions);
+
 		var visited = new HashSet<MirExitSite>();
 		foreach (var block in graph.Blocks)
 		{

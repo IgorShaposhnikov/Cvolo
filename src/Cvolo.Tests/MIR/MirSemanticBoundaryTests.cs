@@ -76,8 +76,8 @@ public sealed class MirSemanticBoundaryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Emitter escape-closure helpers remain temporary adapters tracked for
-	/// retirement rather than retired or retained alternate authorities.
+	/// Retired emitter escape-closure helpers remain recorded as retired
+	/// compatibility entries rather than retained alternate authorities.
 	/// </summary>
 	[Fact]
 	public void EscapingHelpersAreTemporaryAdaptersNotAlternateAuthority()
@@ -91,10 +91,10 @@ public sealed class MirSemanticBoundaryTests : CompilerTestBase
 			"CarriesHeapReference"
 		})
 		{
-			Assert.False(MirRetirementLedger.IsRetired(helper));
+			Assert.True(MirRetirementLedger.IsRetired(helper));
 			var row = Assert.Single(MirRetirementLedger.Entries, entry => entry.Helper == helper);
-			Assert.Equal(MirRetirementDisposition.AdapterTemporary, row.Disposition);
-			Assert.NotEqual(MirRetirementMilestone.None, row.Milestone);
+			Assert.Equal(MirRetirementDisposition.Retired, row.Disposition);
+			Assert.Equal(MirRetirementMilestone.LegacySourceRetirement, row.Milestone);
 			Assert.True(row.ReplacementRequired);
 		}
 	}

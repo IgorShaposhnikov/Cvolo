@@ -28,7 +28,7 @@ internal sealed class PreparedMirInspection(BindingContext context)
 	/// Preserves both verified and unavailable outcomes. No graph is
 	/// manufactured for an unsupported body or failed final verifier.
 	/// </summary>
-	internal InspectedMirBody Lower(HirBody body)
+	internal InspectedMirBody Lower(HirBody body, bool allowPrivateRelease = false)
 	{
 		if (_bodies.TryGetValue(body, out var existing))
 			return existing;
@@ -39,10 +39,10 @@ internal sealed class PreparedMirInspection(BindingContext context)
 		// that proof boundary or borrowing the parent's evidence.
 		var effects = body.LambdaOrigin is not null || body.ForwardingThunk is not null ? null : Effects;
 		if (effects is not null && !effects.AppliesTo(body))
-			effects = null;
+			effects = allowPrivateRelease ? effects.ForBackingInferenceCaller(body) : null;
 
 		var result = MirLowerer.Lower(new HirConcreteBody(body), effects, dispositions,
-			generated => Lower(generated).Result, MirLocalOwnershipEffectFactsSupplier.Instance);
+			generated => Lower(generated).Result, MirLocalOwnershipEffectFactsSupplier.Instance, allowPrivateRelease);
 		var inspected = new InspectedMirBody(result, dispositions.ToImmutableDictionary());
 		_bodies.Add(body, inspected);
 		if (result is MirLoweredBody lowered)
