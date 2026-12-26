@@ -405,15 +405,38 @@ internal sealed class VerifiedModuleBoundaries
 		{
 			if (candidate.Terminator is MirBoundsBranch bounds && bounds.Invalid.Target == block.Id)
 			{
-				return true;
+				if (!IsConstantIndex(graph, bounds.Index))
+				{
+					return true;
+				}
+
+				continue;
 			}
 
 			if (candidate.Terminator is MirSliceBoundsBranch sliceBounds && sliceBounds.Invalid.Target == block.Id)
 			{
-				return true;
+				if (!IsConstantIndex(graph, sliceBounds.Index))
+				{
+					return true;
+				}
 			}
 		}
 
 		return false;
+	}
+
+	/// <summary>
+	/// Checks whether a value reference names a literal integer constant
+	/// in the frozen graph revision.
+	/// </summary>
+	private static bool IsConstantIndex(MirBody graph, MirValueId value)
+	{
+		if (value.Block.Revision != graph.Revision)
+		{
+			return false;
+		}
+
+		var source = graph.Blocks[value.Block.Ordinal].Instructions[value.Ordinal];
+		return source is MirIntegerConstant;
 	}
 }

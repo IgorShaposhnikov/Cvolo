@@ -113,7 +113,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		if (anyNull is not { } condition)
 			throw new InvalidOperationException("Verified FFI entry has no checked arguments.");
 
-		var trap = function.AppendBasicBlock("ffi.trap");
+		var trap = function.AppendBasicBlock("mir_ffi_trap");
 		var body = function.AppendBasicBlock("mir_ffi_body");
 		Builder.BuildCondBr(condition, trap, body);
 		Builder.PositionAtEnd(trap);

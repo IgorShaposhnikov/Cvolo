@@ -1825,7 +1825,7 @@ public sealed partial class BindingContext
 		}
 
 		// 3. Resolve Pointer/Reference Types (ref / refvar)
-		if (name.StartsWith("refvar ") || name.StartsWith("ref "))
+		if ((name.StartsWith("refvar ") || name.StartsWith("ref ")) && !name.EndsWith('?'))
 		{
 			var isMutable = name.StartsWith("refvar ");
 			var innerName = isMutable ? name[7..] : name[4..];

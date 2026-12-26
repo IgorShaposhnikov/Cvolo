@@ -57,8 +57,20 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 
 		switch (node)
 		{
-			case TryStatementSyntax attempt when _getExecutableTry is not null:
-				return Rewrite(_getExecutableTry(attempt) ?? throw new InvalidOperationException("Try statement has no completed executable binding."));
+			case TryStatementSyntax attempt when _getExecutableTry is not null && _getExecutableTry(attempt) is { } executable:
+				return Rewrite(executable);
+
+			case TryStatementSyntax attempt:
+				{
+					var body = (BlockStatementSyntax)Rewrite(attempt.Body);
+					var catches = attempt.CatchClauses.Select(clause =>
+						new CatchClauseSyntax(clause.Span, clause.ErrorTypeName, clause.VariantName, clause.BindingName, clause.IsBare,
+							(BlockStatementSyntax)Rewrite(clause.Body))).ToList();
+					var finallyBody = attempt.FinallyBody is { } finallyBlock ? (BlockStatementSyntax)Rewrite(finallyBlock) : null;
+					var cleanups = attempt.ErrorExitCleanups.ToDictionary(pair => pair.Key,
+						pair => (BlockStatementSyntax)Rewrite(pair.Value));
+					return new TryStatementSyntax(attempt.Span, body, catches, finallyBody, cleanups);
+				}
 
 			case CompilationUnitSyntax compilationUnit:
 				{
@@ -97,14 +109,25 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 
 			case FunctionDeclarationSyntax func:
 				{
-					var body = func.Body != null ? (BlockStatementSyntax)Rewrite(func.Body) : null;
-					var rewritten = new FunctionDeclarationSyntax(func.Span, func.ReturnType, func.Name, func.GenericParameters, func.Parameters, body, func.Attributes, func.Modifier, func.Receiver, func.Visibility, func.NameSpan, func.ReturnTypeSpan, callingConvention: func.CallingConvention, bindingKind: func.BindingKind, genericParameterConstraints: func.GenericParameterConstraints, genericParameterDefaults: func.GenericParameterDefaults)
+					var source = func;
+					if (func.Body is not null && ContainsDefer(func.Body))
 					{
-						IsBuiltin = func.IsBuiltin,
-						BuiltinSpan = func.BuiltinSpan
+						var deferred = (FunctionDeclarationSyntax)new DeferRewriter(new DiagnosticBag(), new CompilationContext(string.Empty, string.Empty)).Rewrite(func);
+						func = new FunctionDeclarationSyntax(func.Span, func.ReturnType, func.Name, func.GenericParameters, func.Parameters, deferred.Body ?? func.Body, func.Attributes, func.Modifier, func.Receiver, func.Visibility, func.NameSpan, func.ReturnTypeSpan, callingConvention: func.CallingConvention, bindingKind: func.BindingKind, genericParameterConstraints: func.GenericParameterConstraints, genericParameterDefaults: func.GenericParameterDefaults)
+						{
+							IsBuiltin = func.IsBuiltin,
+							BuiltinSpan = func.BuiltinSpan
+						};
+					}
+
+					var body = func.Body != null ? (BlockStatementSyntax)Rewrite(func.Body) : null;
+					var rewritten = new FunctionDeclarationSyntax(source.Span, source.ReturnType, source.Name, source.GenericParameters, source.Parameters, body!, source.Attributes, source.Modifier, source.Receiver, source.Visibility, source.NameSpan, source.ReturnTypeSpan, callingConvention: source.CallingConvention, bindingKind: source.BindingKind, genericParameterConstraints: source.GenericParameterConstraints, genericParameterDefaults: source.GenericParameterDefaults)
+					{
+						IsBuiltin = source.IsBuiltin,
+						BuiltinSpan = source.BuiltinSpan
 					};
-					_transferCallableBinding?.Invoke(func, rewritten);
-					_recordExecutionDeclaration?.Invoke(func, rewritten);
+					_transferCallableBinding?.Invoke(source, rewritten);
+					_recordExecutionDeclaration?.Invoke(source, rewritten);
 					return rewritten;
 				}
 
@@ -210,6 +233,24 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 			default:
 				return node;
 		}
+	}
+
+	private static bool ContainsDefer(SyntaxNode node)
+	{
+		if (node is DeferStatementSyntax)
+		{
+			return true;
+		}
+
+		foreach (var child in node.GetChildren())
+		{
+			if (ContainsDefer(child))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private SyntaxNode LowerForeach(ForEachStatementSyntax forEach)

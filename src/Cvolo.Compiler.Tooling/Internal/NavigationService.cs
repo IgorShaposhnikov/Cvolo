@@ -105,6 +105,7 @@ internal static class NavigationService
 /// </summary>
 internal sealed class NavigationIndex
 {
+	private readonly object _binderGate = new();
 	private readonly Guid _token = Guid.NewGuid();
 	private readonly ProjectSnapshot _snapshot;
 	private readonly AnalyzedProject _analysis;
@@ -234,7 +235,11 @@ internal sealed class NavigationIndex
 		}
 
 		var binderContext = _binderContext;
-		var resolved = CompletionQuery.ResolveSymbol(binderContext, unit, position);
+		var resolved = ObservedBinderLock.Run(
+			observer,
+			_binderGate,
+			"binder_context.lock_wait",
+			() => CompletionQuery.ResolveSymbol(binderContext, unit, position));
 
 		if (resolved is null)
 		{

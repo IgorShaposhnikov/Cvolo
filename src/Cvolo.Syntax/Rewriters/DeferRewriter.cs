@@ -147,7 +147,19 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			var collection = (ExpressionSyntax)Rewrite(forEach.Collection);
 			return new ForEachStatementSyntax(forEach.Span, forEach.BindingKind,
 				forEach.ExplicitItemType, forEach.ItemName, collection,
-				(BlockStatementSyntax)body, forEach.Label);
+				(BlockStatementSyntax)body, forEach.Label)
+			{
+				ItemTypeName = forEach.ItemTypeName,
+				ItemBindingTypeName = forEach.ItemBindingTypeName,
+				IsReferenceBinding = forEach.IsReferenceBinding,
+				CurrentReturnsReference = forEach.CurrentReturnsReference,
+				GetEnumeratorFunctionName = forEach.GetEnumeratorFunctionName,
+				MoveNextFunctionName = forEach.MoveNextFunctionName,
+				CurrentFunctionName = forEach.CurrentFunctionName,
+				EnumeratorTypeName = forEach.EnumeratorTypeName,
+				ArraySize = forEach.ArraySize,
+				ExecutionOrigin = forEach.ExecutionOrigin
+			};
 		}
 
 		if (node is IfStatementSyntax ifStmt)
@@ -205,7 +217,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			return spliced.Count == 1 ? spliced[0] : WrapSpliced(node.Span, spliced);
 		}
 
-		if (_rewritingFinally && node is VariableDeclarationSyntax declaration)
+		if (node is VariableDeclarationSyntax declaration)
 		{
 			var initializer = declaration.Initializer is { } expression ? (ExpressionSyntax)Rewrite(expression) : null;
 			return new VariableDeclarationSyntax(declaration.Span, declaration.IsMutable, declaration.Type,
@@ -959,7 +971,19 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			IfStatementSyntax ifStmt => CloneIf(ifStmt),
 			WhileStatementSyntax whileStmt => new WhileStatementSyntax(whileStmt.Span, CloneExpression(whileStmt.Condition), CloneNode(whileStmt.Body), whileStmt.Label),
 			ForStatementSyntax forStmt => new ForStatementSyntax(forStmt.Span, CloneVarDecl(forStmt.Initializer), CloneExpression(forStmt.Condition), CloneExpression(forStmt.Increment), CloneNode(forStmt.Body), forStmt.Label),
-			ForEachStatementSyntax forEach => new ForEachStatementSyntax(forEach.Span, forEach.BindingKind, forEach.ExplicitItemType, forEach.ItemName, CloneExpression(forEach.Collection), (BlockStatementSyntax)CloneNode(forEach.Body), forEach.Label),
+			ForEachStatementSyntax forEach => new ForEachStatementSyntax(forEach.Span, forEach.BindingKind, forEach.ExplicitItemType, forEach.ItemName, CloneExpression(forEach.Collection), (BlockStatementSyntax)CloneNode(forEach.Body), forEach.Label)
+			{
+				ItemTypeName = forEach.ItemTypeName,
+				ItemBindingTypeName = forEach.ItemBindingTypeName,
+				IsReferenceBinding = forEach.IsReferenceBinding,
+				CurrentReturnsReference = forEach.CurrentReturnsReference,
+				GetEnumeratorFunctionName = forEach.GetEnumeratorFunctionName,
+				MoveNextFunctionName = forEach.MoveNextFunctionName,
+				CurrentFunctionName = forEach.CurrentFunctionName,
+				EnumeratorTypeName = forEach.EnumeratorTypeName,
+				ArraySize = forEach.ArraySize,
+				ExecutionOrigin = forEach.ExecutionOrigin
+			},
 			UnsafeBlockStatementSyntax unsafeBlock => new UnsafeBlockStatementSyntax(unsafeBlock.Span, (BlockStatementSyntax)CloneNode(unsafeBlock.Body)),
 			SwitchStatementSyntax sw => CloneSwitch(sw),
 			VariableDeclarationSyntax varDecl => CloneVarDecl(varDecl),
@@ -1065,6 +1089,16 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		{
 			switch (node)
 			{
+				case VariableDeclarationSyntax declaration:
+					{
+						var rewritten = (VariableDeclarationSyntax)base.Rewrite(declaration);
+						return new VariableDeclarationSyntax(rewritten.Span, rewritten.IsMutable, rewritten.Type,
+							rewritten.Name, rewritten.Initializer, rewritten.IsExplicitVal)
+						{
+							IsBareTyped = rewritten.IsBareTyped,
+							CleanupOrigin = declaration.CleanupOrigin ?? declaration
+						};
+					}
 				case IdentifierExpressionSyntax id when !declaredNames.Contains(id.Name) && !globalNames.Contains(id.Name):
 					if (!_substituted.TryGetValue(id.Name, out var temp))
 					{

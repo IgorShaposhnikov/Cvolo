@@ -119,10 +119,6 @@ internal static class MirBackingReceipts
 
 		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
 		var exitScopes = new Dictionary<MirExitSite, ImmutableArray<HirRegionId>>();
-		var routedExits = new HashSet<MirExitSite>();
-		var iteratorOwners = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirIteratorInvoke>())
-			.Where(invoke => invoke.Phase == MirIteratorPhase.GetEnumerator)
-			.Select(invoke => invoke.Iterator).ToHashSet();
 		foreach (var block in graph.Blocks)
 		{
 			if (block.Terminator is MirReturn returned)
@@ -136,9 +132,6 @@ internal static class MirBackingReceipts
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
 			{
 				var site = new MirExitSite(block.Id, edge.Target);
-				if (edge.CleanupBoundary is not null)
-					routedExits.Add(site);
-
 				if (exitScopes.TryGetValue(site, out var previous))
 				{
 					if (!previous.SequenceEqual(edge.ExitedScopes))
@@ -168,7 +161,7 @@ internal static class MirBackingReceipts
 				return false;
 
 			var ordered = exited.SelectMany(scope => scopes[scope].OwnedCleanup).ToArray();
-			if (!MatchesPrivateCleanup(graph, cleanup, ordered, routedExits.Contains(site), iteratorOwners))
+			if (!MatchesPrivateCleanup(graph, cleanup, ordered))
 				return false;
 
 			var position = -1;
@@ -206,15 +199,14 @@ internal static class MirBackingReceipts
 	}
 
 	/// <summary>
-	/// The release-only program can additionally carry ordinary value
-	/// destruction at a routed action boundary or for a structural
-	/// iterator. Check the entire ordered program, not just the heap
+	/// The release-only program also carries ordinary value destruction at
+	/// lexical exits. Check the entire ordered program, not just the heap
 	/// subsequence: an unresolved heap owner must never be disguised
-	/// as a value-only obligation, and a hidden iterator cannot move
-	/// past another lexical owner.
+	/// as a value-only obligation, and no hidden owner may move past another
+	/// lexical owner.
 	/// </summary>
 	private static bool MatchesPrivateCleanup(MirBody graph, ImmutableArray<MirLocalCleanup> cleanup,
-		HirLocalId[] ordered, bool isRoutedExit, IReadOnlySet<HirLocalId> iteratorOwners)
+		HirLocalId[] ordered)
 	{
 		var position = -1;
 		foreach (var obligation in cleanup)
@@ -237,8 +229,7 @@ internal static class MirBackingReceipts
 			if (obligation.ReleasesBacking)
 				continue;
 
-			if ((!isRoutedExit && !iteratorOwners.Contains(localId))
-				|| obligation.ConditionalBacking || obligation.ConditionalValue || obligation.MayBeUnpublished)
+			if (obligation.ConditionalBacking || obligation.ConditionalValue || obligation.MayBeUnpublished)
 				return false;
 		}
 

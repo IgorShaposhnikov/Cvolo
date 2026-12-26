@@ -1,6 +1,10 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.HIR;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Statements;
+using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Analysis.MIR;
 
@@ -1869,5 +1873,161 @@ internal static class MirRetirementLedger
 		return Entries.Any(entry => entry.Disposition == MirRetirementDisposition.Retired)
 			&& Entries.Where(entry => entry.Disposition == MirRetirementDisposition.Retired)
 				.All(entry => entry.ReplacementRequired && entry.CutoverOwner == MirRetirementCutoverOwner.DeferredCompatibilityCutover);
+	}
+}
+
+/// <summary>
+/// Materializes the post-binding presentation syntax from already selected
+/// typed plans while preserving the source identities used by cleanup plans.
+/// </summary>
+internal static class ExecutableSyntaxProjection
+{
+	/// <summary>
+	/// Rebuilds executable declaration containers, lowers selected try
+	/// presentation, indexed foreach loops and lexical defer splices.
+	/// </summary>
+	internal static List<CompilationUnitSyntax> Lower(
+		IReadOnlyList<CompilationUnitSyntax> units,
+		BindingContext context,
+		ISet<CompilationUnitSyntax>? trackedUnits)
+	{
+		var lowered = new List<CompilationUnitSyntax>(units.Count);
+		foreach (var unit in units)
+		{
+			if (context.ExternalPackageUnits.Contains(unit) || !NeedsPresentation(unit))
+			{
+				lowered.Add(unit);
+				continue;
+			}
+
+			var presentation = new ForeachLoweringRewriter(
+				getExecutableTry: context.GetExecutableTry,
+				getExecutableCatchStatements: context.GetExecutableCatchStatements,
+				transferCallableBinding: context.TransferLoweredCallableBinding,
+				transferConstructorBinding: context.TransferLoweredConstructorBinding,
+				recordExecutionDeclaration: context.RecordExecutionDeclaration);
+			var intermediate = (CompilationUnitSyntax)presentation.Rewrite(unit);
+			var expanded = intermediate;
+			if (HasSourceDefer(intermediate))
+			{
+				var before = EnumerateCallables(intermediate);
+				var file = context.FileContexts.GetValueOrDefault(unit) ?? context.FileContexts.GetValueOrDefault(intermediate);
+				expanded = (CompilationUnitSyntax)new DeferRewriter(context.Diagnostics, file!).Rewrite(intermediate);
+				var after = EnumerateCallables(expanded);
+				if (before.Count == after.Count)
+				{
+					for (var index = 0; index < before.Count; index++)
+					{
+						TransferCallable(context, before[index], after[index]);
+					}
+				}
+			}
+
+			if (context.FileContexts.TryGetValue(unit, out var contextFile))
+			{
+				context.FileContexts[expanded] = contextFile;
+			}
+
+			if (trackedUnits?.Remove(unit) == true)
+			{
+				trackedUnits.Add(expanded);
+			}
+
+			if (context.PackageTemplateUnits.Remove(unit))
+			{
+				context.PackageTemplateUnits.Add(expanded);
+			}
+
+			lowered.Add(expanded);
+		}
+
+		return lowered;
+	}
+
+	private static bool NeedsPresentation(SyntaxNode node)
+	{
+		return node is DeferStatementSyntax or TryStatementSyntax or ForEachStatementSyntax
+			|| node.GetChildren().Any(NeedsPresentation);
+	}
+
+	private static void TransferCallable(BindingContext context, SyntaxNode before, SyntaxNode after)
+	{
+		if (before.GetType() != after.GetType())
+		{
+			return;
+		}
+
+		switch (before)
+		{
+			case FunctionDeclarationSyntax original when after is FunctionDeclarationSyntax lowered:
+				context.TransferLoweredCallableBinding(original, lowered);
+				context.RecordExecutionDeclaration(original, lowered);
+				break;
+			case ConstructorDeclarationSyntax original when after is ConstructorDeclarationSyntax lowered:
+				context.TransferLoweredConstructorBinding(original, lowered);
+				context.RecordExecutionDeclaration(original, lowered);
+				break;
+			default:
+				context.RecordExecutionDeclaration(before, after);
+				break;
+		}
+	}
+
+	private static List<SyntaxNode> EnumerateCallables(CompilationUnitSyntax unit)
+	{
+		var result = new List<SyntaxNode>();
+		AddMembers(unit.Members);
+		if (unit.NamespaceDeclaration is { } ns)
+		{
+			AddMembers(ns.Members);
+		}
+
+		return result;
+
+		void AddMembers(IEnumerable<SyntaxNode> members)
+		{
+			foreach (var member in members)
+			{
+				switch (member)
+				{
+					case FunctionDeclarationSyntax function:
+						result.Add(function);
+						break;
+					case ConstructorDeclarationSyntax constructor:
+						result.Add(constructor);
+						break;
+					case DestructorDeclarationSyntax destructor:
+						result.Add(destructor);
+						break;
+					case OperatorDeclarationSyntax operation:
+						result.Add(operation);
+						break;
+					case ExtensionDeclarationSyntax extension:
+						result.AddRange(extension.Methods);
+						result.AddRange(extension.Constructors);
+						result.AddRange(extension.Destructors);
+						result.AddRange(extension.Operators);
+						break;
+				}
+			}
+		}
+	}
+
+	private static bool HasSourceDefer(SyntaxNode node)
+	{
+		if (node is DeferStatementSyntax)
+		{
+			return true;
+		}
+
+		foreach (var child in node.GetChildren())
+		{
+			if (HasSourceDefer(child))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

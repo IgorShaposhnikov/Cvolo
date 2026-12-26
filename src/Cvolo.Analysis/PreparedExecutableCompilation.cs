@@ -32,6 +32,9 @@ public sealed class PreparedExecutableCompilation
 	private readonly BindingContext.PreparedImportContracts _imports;
 	private readonly ImmutableDictionary<TypeSymbol, (DefaultabilityState State, string? Reason)> _publicationDefaults;
 	private readonly ImmutableHashSet<string> _compileTimeOnlyBuiltinTypes;
+	private readonly object _verifiedModuleSync = new();
+	private VerifiedModule? _uncheckedVerifiedModule;
+	private VerifiedModule? _checkedVerifiedModule;
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
@@ -346,9 +349,32 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public VerifiedModule GetVerifiedModule(bool checkedFfiBounds, CancellationToken cancellationToken = default)
 	{
+		cancellationToken.ThrowIfCancellationRequested();
 		Context.RejectSpecializationsWithFailedDependencies();
 		Context.PromoteValidatedSpecializations();
-		return VerifiedModule.Verify(this, checkedFfiBounds, cancellationToken);
+		ValidateForEmission();
+
+		lock (_verifiedModuleSync)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			var cached = checkedFfiBounds ? _checkedVerifiedModule : _uncheckedVerifiedModule;
+			if (cached is not null)
+			{
+				return cached;
+			}
+
+			var verified = VerifiedModule.Verify(this, checkedFfiBounds, cancellationToken);
+			if (checkedFfiBounds)
+			{
+				_checkedVerifiedModule = verified;
+			}
+			else
+			{
+				_uncheckedVerifiedModule = verified;
+			}
+
+			return verified;
+		}
 	}
 
 	/// <summary>

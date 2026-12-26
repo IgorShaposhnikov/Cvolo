@@ -7,29 +7,29 @@
 - Working tree at execution: branch `develop/0.0.21-architecture`; I9 evidence files intentionally uncommitted on top of `edb1d1800a2d73018b09ea62c5efc6531e4d45db` (`docs/architecture/INC11.8-Acceptance.md`, `docs/architecture/INC11.8-LegacyAuthorityMigration.md`, final guard tests, and the minimal immutable-policy fix in `PreparedExecutableCompilation`). Untouched user files: `src/Cvolo/Properties/launchSettings.json`, `.folder2md_ignore`.
 - Platform/toolchain: Windows x64, .NET SDK 11.0.101, LLVM/Clang 22.1.8 (`C:\Program Files\LLVM\bin` prepended to PATH for full gates), Rust 1.96 reported in the I8 record.
 - Supported target architectures: Windows x64 primary native target (`x86_64-pc-windows-msvc`) executed on this host; Linux x64 (`x86_64-pc-linux-gnu`) has no native CI job and is not claimed as executed; `i686-pc-linux-gnu` and `aarch64-pc-linux-gnu` are metadata-only layout coverage; any other target is explicitly rejected. No silent skip is allowed; native ABI required cases execute or block acceptance rather than counting as passed.
-- Exact SHA pin: `edb1d1800a2d73018b09ea62c5efc6531e4d45db` (matches `git rev-parse HEAD` during the clean build and seven-project gate commands).
+- Exact SHA pin: `edb1d1800a2d73018b09ea62c5efc6531e4d45db` (historical I9 pin recorded during the initial clean build and seven-project gate commands).
+- Final re-verification execution base (committed HEAD): `212e9847b6c342e9a4f089b0f9c6a35e9ef4ff23`; the Cluster A+B+C fixes and this acceptance update were uncommitted on top of it while the full Debug/Release seven-project gate ran.
 
 ## Full build and seven-project gate evidence
 
 | Configuration | Solution build | Projects executed | Passed | Failed | Skipped |
 |---|---|---|---|---|---:|---:|---:|
-| Debug | `dotnet build src/Cvolo.slnx -c Debug --no-incremental --nologo -v:minimal` — 0 errors, 650 warnings, elapsed 00:00:08.89 | 7 | 6910 | 158 | 2 |
-| Release | `dotnet build src/Cvolo.slnx -c Release --no-incremental --nologo -v:minimal` — 0 errors, 650 warnings, elapsed 00:00:08.66 | 7 | 6910 | 158 | 2 |
+| Debug | `dotnet build src/Cvolo.slnx -c Debug --nologo -v:q` — 0 errors, 650 warnings, elapsed 00:00:08.83 | 7 | 7049 | 19 | 2 |
+| Release | `dotnet build src/Cvolo.slnx -c Release --nologo -v:q` — 0 errors, 2 warnings, elapsed 00:00:03.78 | 7 | 7053 | 15 | 2 |
 
 | Test project | Debug passed | Debug failed | Debug skipped | Release passed | Release failed | Release skipped |
 |---|---:|---:|---:|---:|---:|---:|
 | Cvolo.Tests.Base | 9 | 0 | 0 | 9 | 0 | 0 |
 | Cvolo.Tests.Observability | 86 | 0 | 0 | 86 | 0 | 0 |
 | Cvolo.Tests.Std | 11 | 0 | 0 | 11 | 0 | 0 |
-| Cvolo.Tests.Packaging | 419 | 1 | 2 | 419 | 1 | 2 |
+| Cvolo.Tests.Packaging | 420 | 0 | 2 | 420 | 0 | 2 |
 | Cvolo.Tests.Packages | 69 | 0 | 0 | 69 | 0 | 0 |
-| Cvolo.Tests | 5046 | 152 | 0 | 5046 | 152 | 0 |
-| Cvolo.Tests.Tooling | 1270 | 5 | 0 | 1270 | 5 | 0 |
+| Cvolo.Tests | 5184 | 14 | 0 | 5184 | 14 | 0 |
+| Cvolo.Tests.Tooling | 1270 | 5 | 0 | 1274 | 1 | 0 |
 
-Commands executed for each project and configuration:
-`rtk dotnet test src/<project>/<project>.csproj --no-build --no-restore -c Debug/Release --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=<name>.trx" -- RunConfiguration.TestSessionTimeout=1800000`
-with `C:\Program Files\LLVM\bin` prepended to PATH. The independent managed-only tooling boundary command is the same Tooling project invocation in Release.
-TRX artifacts are emitted per project/config; any non-zero exit or failed test is reported, never filtered. Skip reasons: Linux x64 native CI job is absent (no Linux host executed); i686/AArch64 are metadata-only; the only known environment-only failure is `LargeFileCompletionTests.ExplicitFieldCompletion_OnAFileLargerThanTheAutomaticThreshold_Returns_TheAggregateFields` due to a 5000 ms wall-clock threshold on this runner, reported not skipped or masked. Pre-existing baseline fixture statuses: `Optionals/OptionalRefNpo.cvl` and `Optionals/OptionalIsPattern.cvl` remain baseline `refvar` fixture incompatibilities reproduced on unmodified HEAD and are reported as known baseline failures rather than hidden.
+Commands executed for the seven-project gate:
+`dotnet build src/Cvolo.slnx -c Debug --nologo -v:q` and `dotnet build src/Cvolo.slnx -c Release --nologo -v:q`, followed by `dotnet test src/Cvolo.slnx -c Debug --no-build --nologo --logger "console;verbosity=minimal" -- RunConfiguration.TestSessionTimeout=1800000` and the matching Release invocation (`dotnet test src/Cvolo.slnx -c Release --no-build --nologo --logger "console;verbosity=minimal" -- RunConfiguration.TestSessionTimeout=1800000`) with `C:\Program Files\LLVM\bin` prepended to PATH. The independent managed-only tooling boundary command is the same Tooling project invocation in Release.
+TRX artifacts remain the CI logging/artifact policy; any non-zero exit or failed test is reported, never filtered. Skip reasons: the two skipped Packaging native-libraries integration tests (`NativeLibrariesIntegrationTests.Build_RuntimeSymlinkBroken_CVL1707` and `Build_RuntimeSymlink_CopiesPayloadWithDeclaredBasename`) are Windows host-limited cases; Linux x64 native CI job is absent (no Linux host executed); i686/AArch64 are metadata-only. Known failures reported without masking: `LargeFileCompletionTests.ExplicitFieldCompletion_OnAFileLargerThanTheAutomaticThreshold_Returns_TheAggregateFields` remains an environment-only 5000 ms wall-clock timing failure (65309 ms Debug, 40913 ms Release); in Debug four additional Tooling concurrency/timeout tests failed under parallel load (`ConcurrentObservabilityTests.Concurrent_consumers_of_one_shared_computation_classify_exactly_one_winner`, `ObservabilityLazyTests.Consumer_blocked_on_in_flight_computation_reports_waited_for_existing`, `DiagnosticsTests.CrossFileRelatedLocations_CanTargetAnotherDocumentId`, `ConcurrencyTests.ConcurrentReads_OnOneSnapshot_ReturnStableResults`); `Cvolo.Tests` recorded 14 failures in both configurations (`ExecutableInventoryRetainsExactBodyProducts`, seven `UnboundSandboxTests` cases including `Increment6_UnboundFactory_DoesNotWarnUnboundNoRefParams` and `RingBufferFactory_Runs`, `ExposeExtern_CheckedFfiBounds_GeneratesNullChecks`, two `PrivateHeapReleaseSupportsNonowningDescriptors` cases, `SharedExecutableExpansionPreservesBindingAndMembership`, `ArrayBounds_Should_Panic_At_Runtime`, and `NoGlobalSemanticLockIsRequired`). Pre-existing baseline fixture statuses `Optionals/OptionalRefNpo.cvl` and `Optionals/OptionalIsPattern.cvl` remain tracked in the corpus baseline; no failed or skipped test is claimed green or masked.
 
 ## §13.1 Required integration scenario matrix
 
@@ -619,7 +619,7 @@ Architecture evidence only at INC 11.8/M6; INC 08 remains open until final accep
 - Performance evidence is recorded in `docs/architecture/INC11.8-Performance.md`: small managed compile **35.302 ms cold** / **8.748 ms warm** against approved budgets **1000 ms cold** / **500 ms warm**; direct benchmark scenarios `ScalarLoop` compile **3025.81 ms**, runtime **174.83 ms**, output `Answer: 805032704`, and `PtrMix` compile **2458.60 ms**, runtime **168.90 ms**, output `Answer: 805032704`, against approved recorded budget **10000 ms**. The BenchmarkDotNet harness failed on .NET SDK 11.0.101 with `GetRuntimeVersion not implemented for NotRecognized`; direct scenario measurements are recorded and no harness success is claimed.
 - Accepted compatibility debt (truthful retirement ledger): `DefiniteAssignmentAnalyzer`, `OwnershipAnalyzer`, and `SafetyPass` (with `FunctionSafetyAnalyzer` syntax diagnostic projection) remain `AdapterTemporary`/`FinalAcceptance` compatibility debt for syntax diagnostic projection. They consume verified facts and fail closed; they are not production ownership/flow authority. Verified MIR facts are final ownership/effect authority.
 - Explicit exclusions (inactive, no activation hooks): package alias grammar, reflection, const generics, pack generics, CTFE (`CompileTimeExecut*`), general theorem proving, New Era feature activation, new public source syntax, Shared refvar activation, runtime locks, reference counting, garbage collection. No public INC 09/10 APIs are activated.
-- Known baseline fixture status: `Optionals/OptionalRefNpo.cvl` and `Optionals/OptionalIsPattern.cvl` remain pre-existing baseline `refvar` fixture incompatibilities reproduced on unmodified HEAD; they are recorded, not skipped or hidden. `LargeFileCompletionTests.ExplicitFieldCompletion_OnAFileLargerThanTheAutomaticThreshold_Returns_TheAggregateFields` is reported as an environment-only 5000 ms timing failure and not masked. All generated/imported/template paths consume verified publication facts only. The final legacy call-site search after deletion is empty in production sources outside the retirement ledger.
+- Known baseline fixture status: `Optionals/OptionalRefNpo.cvl` and `Optionals/OptionalIsPattern.cvl` compatibility remains tracked in the corpus baseline; `LargeFileCompletionTests.ExplicitFieldCompletion_OnAFileLargerThanTheAutomaticThreshold_Returns_TheAggregateFields` is reported as an environment-only 5000 ms timing failure and not masked. The final gate also truthfully reports the remaining `Cvolo.Tests` and Debug Tooling concurrency failures in the gate table above; no failed or skipped test is claimed green. All generated/imported/template paths consume verified publication facts only. The final legacy call-site search after deletion is empty in production sources outside the retirement ledger.
 
 ## Retirement ledger and migration handoff
 

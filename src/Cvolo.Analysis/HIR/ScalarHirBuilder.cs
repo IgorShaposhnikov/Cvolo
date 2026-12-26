@@ -68,9 +68,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Dictionary<HirOperationId, ForEachStatementSyntax> _structuralIteratorSites = [];
 	private readonly Dictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)> _heapErrorSites = [];
 	private readonly Stack<(bool AcceptsPrelude, List<HirOperationId> Operations)> _pendingRegionPreludes = new();
+	private readonly Stack<ImmutableArray<HirOperationId>.Builder> _statementSinks = new();
 	private readonly List<CleanupFrame> _cleanupFrames = [];
+	private readonly HashSet<HirLocalId> _actionOwnedLocals = [];
 	private int _hiddenLocalCount;
 	private int _selectedFinallyDepth;
+	private int _nestedActionDepth;
 
 	/// <summary>
 	/// Tracks whether one lexical region has a live deferred action so return
@@ -1429,6 +1432,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			_cleanupDeclarations.Add(local.Id, declaration);
 		}
 
+		if (_nestedActionDepth > 0 && !isHeapAllocated && IsOwnedStorage(type))
+		{
+			_actionOwnedLocals.Add(local.Id);
+		}
+
 		return true;
 	}
 
@@ -1624,41 +1632,76 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return false;
 		}
 
+		var targeted = syntax.TargetLabel is not null;
 		var captureLocals = ImmutableArray.CreateBuilder<HirLocalId>(captures.Count);
-		var overlay = new List<(string Name, HirLocal Local)>(captures.Count);
+		var captureTargets = new List<(string Name, HirLocal Snapshot, bool Owned, HirOrigin Origin)>(captures.Count);
 		foreach (var (name, site, source) in captures)
 		{
-			if (!ScalarPrimitiveFacts.IsScalar(source.Type) && !source.Type.Equals(TypeSymbol.String.Identity))
+			var scalar = ScalarPrimitiveFacts.IsScalar(source.Type) || source.Type.Equals(TypeSymbol.String);
+			var owned = ownershipReady && IsOwnedStorage(source.Type);
+			if (!scalar && !owned || owned && targeted && !CanTransportDeferOwner(source))
 			{
 				return false;
 			}
 
+			var origin = Origin(site);
 			var captureName = $"__defer_snapshot_{_hiddenLocalCount++}";
-			if (!AddLocal(captureName, source.Type, syntax, false, false, out var capture, isDeferInvocationSlot: true, origin: Origin(site)))
+			if (!AddLocal(captureName, source.Type, syntax, false, false, out var capture, isDeferInvocationSlot: true, origin: origin))
 			{
 				return false;
 			}
 
-			var read = Add(new HirLocalReference(NextId(), Origin(site), source.Type, source.Id));
-			var declaration = Add(new HirDeclaration(NextId(), Origin(syntax), capture.Id, read.Id));
+			HirValue initializer = owned
+				? CreateOwnedLocalMove(source, origin)
+				: Add(new HirLocalReference(NextId(), origin, source.Type, source.Id));
+			var declaration = Add(new HirDeclaration(NextId(), Origin(syntax), capture.Id, initializer.Id));
 			statements.Add(declaration.Id);
 			captureLocals.Add(capture.Id);
-			overlay.Add((name, capture));
+			captureTargets.Add((name, capture, owned, origin));
 		}
 
 		var actionBlock = syntax.Body as BlockStatementSyntax
 			?? new BlockStatementSyntax(syntax.Body.Span, [syntax.Body]);
+		var transfers = ImmutableArray.CreateBuilder<HirDeferOwnerCapture>();
 		HirRegion? action = null;
 		PushScope();
 		try
 		{
-			var scope = _scopes.Peek();
-			foreach (var (name, local) in overlay)
+			_nestedActionDepth++;
+			try
 			{
-				scope[name] = local;
-			}
+				var scope = _scopes.Peek();
+				foreach (var capture in captureTargets)
+				{
+					if (capture.Owned && targeted)
+					{
+						var destinationName = $"__defer_owner_{_hiddenLocalCount++}";
+						if (!AddLocal(destinationName, capture.Snapshot.Type, syntax, false, false, out var destination,
+							isDeferInvocationSlot: true, origin: capture.Origin))
+						{
+							return false;
+						}
 
-			action = BindRegion(actionBlock, NewRegion(), nested: false);
+						_actionOwnedLocals.Add(destination.Id);
+						transfers.Add(new HirDeferOwnerCapture(capture.Snapshot.Id, destination.Id));
+						scope[capture.Name] = destination;
+					}
+					else
+					{
+						scope[capture.Name] = capture.Snapshot;
+						if (capture.Owned)
+						{
+							_actionOwnedLocals.Add(capture.Snapshot.Id);
+						}
+					}
+				}
+
+				action = BindRegion(actionBlock, NewRegion(), nested: false);
+			}
+			finally
+			{
+				_nestedActionDepth--;
+			}
 		}
 		finally
 		{
@@ -1668,6 +1711,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (action is null)
 		{
 			return false;
+		}
+
+		if (transfers.Count != 0)
+		{
+			action = action with
+			{
+				OwnedCleanup = action.OwnedCleanup.AddRange(transfers.Select(capture => capture.Destination).Reverse())
+			};
 		}
 
 		foreach (var frame in _cleanupFrames)
@@ -1681,10 +1732,28 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		var registration = Add(new HirDefer(NextId(), Origin(syntax), owner, captureLocals.ToImmutable(), action)
 		{
-			IsTargeted = syntax.TargetLabel is not null
+			IsTargeted = targeted,
+			OwnerCaptures = transfers.ToImmutable()
 		});
 		statements.Add(registration.Id);
 		return true;
+	}
+
+	/// <summary>
+	/// Forms a direct whole-owner move from an already bound local slot.
+	/// The place and move share one source origin, and array moves retain
+	/// the frozen element-state plan required by structural verification.
+	/// </summary>
+	private HirOwnedMove CreateOwnedLocalMove(HirLocal local, HirOrigin origin)
+	{
+		var place = Add(new HirLocalPlace(NextId(), origin, local.Type, local.Id, local.IsMutable));
+		var arrayState = _shapes.GetValueOrDefault(local.Type) is HirArrayShape array
+			? new OwnershipArrayStatePlan(array.Type, array.Element, array.Extent)
+			: null;
+		return Add(new HirOwnedMove(NextId(), origin, local.Type, place.Id)
+		{
+			ArrayState = arrayState
+		});
 	}
 
 	/// <summary>
@@ -1781,10 +1850,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		_cleanupFrames.Add(cleanupFrame);
 		var pendingPrelude = new List<HirOperationId>();
 		_pendingRegionPreludes.Push((block.StreamInterpolationSegmentCount is null, pendingPrelude));
+		var statements = ImmutableArray.CreateBuilder<HirOperationId>();
+		_statementSinks.Push(statements);
 
 		try
 		{
-			var statements = ImmutableArray.CreateBuilder<HirOperationId>();
 			if (prefix is { } first)
 				statements.Add(first);
 
@@ -1876,6 +1946,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 		finally
 		{
+			_statementSinks.Pop();
 			_cleanupFrames.Remove(cleanupFrame);
 			_pendingRegionPreludes.Pop();
 			if (nested)
@@ -2324,7 +2395,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 							return null;
 						}
 
-						var declaration = Add(new HirDeclaration(NextId(), exprOrigin, staged.Id, value.Id));
+						if (IsOwnedStorage(staged.Type))
+						{
+							var declaration = Add(new HirDeclaration(NextId(), exprOrigin, staged.Id, value.Id));
+							_statementSinks.Peek().Add(declaration.Id);
+							var stagedMove = CreateOwnedLocalMove(staged, exprOrigin);
+							var movedReturn = Add(new HirReturn(NextId(), Origin(ret), stagedMove.Id)
+							{
+								TransferredBackings = transferredBackings.ToImmutable(),
+								HasExactBackingSelection = selection is not null || inferBackingTransfers
+							});
+							_heapReturnSites.Add(movedReturn.Id, new HeapReturnSite(ret, HeapReturnArm.Single));
+							return movedReturn.Id;
+						}
+
+						var stagedDeclaration = Add(new HirDeclaration(NextId(), exprOrigin, staged.Id, value.Id));
 						var stagedReference = Add(new HirLocalReference(NextId(), exprOrigin, staged.Type, staged.Id));
 						var stagedReturn = Add(new HirReturn(NextId(), Origin(ret), stagedReference.Id)
 						{
@@ -2332,7 +2417,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 							HasExactBackingSelection = selection is not null || inferBackingTransfers
 						});
 						_heapReturnSites.Add(stagedReturn.Id, new HeapReturnSite(ret, HeapReturnArm.Single));
-						var stagedRegion = new HirRegion(NewRegion(), Origin(ret), [declaration.Id, stagedReturn.Id]);
+						var stagedRegion = new HirRegion(NewRegion(), Origin(ret), [stagedDeclaration.Id, stagedReturn.Id]);
 						return Add(new HirBlock(NextId(), Origin(ret), stagedRegion, false)).Id;
 					}
 
@@ -2932,6 +3017,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 
 		PushScope();
+		_statementSinks.Push(statements);
 		try
 		{
 			for (var index = 0; index < syntax.Body.Statements.Count; index++)
@@ -2991,6 +3077,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 		finally
 		{
+			_statementSinks.Pop();
 			PopScope();
 		}
 
@@ -3330,8 +3417,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirOperationId? BindCatchAssignment(SyntaxNode statement, BinaryExpressionSyntax assignment, CatchExpressionSyntax catcher, HirCatchExpressionPlan plan)
 	{
 		if (plan.Seam != HirCatchSeam.Assignment || assignment.Left is not IdentifierExpressionSyntax destination
-			|| FindLocal(destination.Name) is not { IsMutable: true } local || !local.Type.Equals(plan.Shape.Ok.Payload)
-			|| IsOwnedStorage(local.Type) || !HirCopyableCallValue.Supports(local.Type, _shapes)
+			|| FindLocal(destination.Name) is not { IsMutable: true } local || !local.Type.Equals(plan.Shape.Ok.Payload))
+			return null;
+
+		if (IsOwnedStorage(local.Type))
+		{
+			return BindOwnedReplacement(assignment, local.Type)?.Id;
+		}
+
+		if (!HirCopyableCallValue.Supports(local.Type, _shapes)
 			|| BindCatchValue(catcher) is not { } value
 			|| BindPlace(destination) is not HirLocalPlace { IsWritable: true } place || !place.Type.Equals(value.Type))
 			return null;
@@ -3477,6 +3571,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			&& referenced.Referent.Equals(leftType.Identity)
 			&& Dereference(value) is { } referent)
 			value = Add(new HirLoad(NextId(), value.Origin, leftType.Identity, referent.Id));
+		if (value is not null && !value.Type.Equals(leftType.Identity))
+			value = LiftOptionValue(assignment.Right, value, leftType.Identity);
 
 		if (value is null || !value.Type.Equals(leftType.Identity)
 			|| BindPlace(assignment.Left) is not { IsWritable: true } place || !place.Type.Equals(value.Type))
@@ -4417,9 +4513,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		var runtimeSelected = false;
+		MovePath? projectionPath = null;
 		switch (expression)
 		{
 			case IdentifierExpressionSyntax identifier:
+				if (FindLocal(identifier.Name) is { } actionLocal && _actionOwnedLocals.Contains(actionLocal.Id))
+				{
+					break;
+				}
+
 				if (!context.Facts.WholeOwnerMoves.TryGetValue(identifier, out var whole)
 					|| whole.Depth != 0 || whole.Root != identifier.Name || FindLocal(identifier.Name) is null)
 					return null;
@@ -4427,11 +4529,26 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				break;
 
 			case MemberAccessExpressionSyntax member:
-				if (!context.Facts.OwnedProjectionMoves.TryGetValue(member, out var selected)
-					|| selected.Depth == 0 || !selected.Equals(MovePathBuilder.TryBuild(member))
-					|| FindLocal(selected.Root) is not { } local || !IsOwnedStorage(local.Type)
-					|| selected.Steps.Any(step => step.Kind != ProjectionStepKind.Field))
+				if (context.Facts.OwnedProjectionMoves.TryGetValue(member, out var selected))
+				{
+					if (selected.Depth == 0 || !selected.Equals(MovePathBuilder.TryBuild(member))
+						|| FindLocal(selected.Root) is not { } local || !IsOwnedStorage(local.Type)
+						|| selected.Steps.Any(step => step.Kind != ProjectionStepKind.Field))
+						return null;
+
+					projectionPath = selected;
+				}
+				else if (MovePathBuilder.TryBuild(member) is { Depth: > 0 } actionPath
+					&& actionPath.Steps.All(step => step.Kind == ProjectionStepKind.Field)
+					&& FindLocal(actionPath.Root) is { } actionRoot && _actionOwnedLocals.Contains(actionRoot.Id)
+					&& IsOwnedStorage(actionRoot.Type))
+				{
+					projectionPath = actionPath;
+				}
+				else
+				{
 					return null;
+				}
 
 				break;
 
@@ -4464,8 +4581,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 
 		if (BindPlace(expression) is not { } place || !IsOwnedStorage(place.Type)
-			|| expression is MemberAccessExpressionSyntax memberSource
-				&& !MatchesOwnedFieldPath(place, context.Facts.OwnedProjectionMoves[memberSource])
+			|| expression is MemberAccessExpressionSyntax
+				&& (projectionPath is not { } fieldPath || !MatchesOwnedFieldPath(place, fieldPath))
 			|| expression is IndexExpressionSyntax && place is not HirIndexPlace)
 			return null;
 
@@ -5319,20 +5436,47 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		PushScope();
 		try
 		{
-			if (!AddLocal(lambda.ErrorName, shape.Err.Payload, lambda, false, true, out var error)
-				|| BindRegion(new BlockStatementSyntax(lambda.Body.Span, lambda.Body.Statements.Take(lambda.Body.Statements.Count - 1).ToArray()),
-					NewRegion(), nested: false) is not { } region
-				|| BindValue(tail) is not { } value || !value.Type.Equals(shape.Ok.Payload))
-				return null;
-
-			if (IsCleanupLocal(error.Id))
-				region = region with { OwnedCleanup = region.OwnedCleanup.Add(error.Id) };
-
-			return Add(new HirCatchValue(NextId(), Origin(syntax), shape.Ok.Payload, operand.Id, value.Id)
+			_nestedActionDepth++;
+			try
 			{
-				Handler = region,
-				ErrorBinding = error.Id
-			});
+				if (!AddLocal(lambda.ErrorName, shape.Err.Payload, lambda, false, true, out var error)
+					|| BindRegion(new BlockStatementSyntax(lambda.Body.Span, lambda.Body.Statements.Take(lambda.Body.Statements.Count - 1).ToArray()),
+						NewRegion(), nested: false) is not { } region
+					|| BindValue(tail) is not { } value || !value.Type.Equals(shape.Ok.Payload))
+					return null;
+
+				if (ContainsDeferSyntax(lambda.Body))
+				{
+					var origin = Origin(tail);
+					var stagedName = $"__defer_ret_{_hiddenLocalCount++}";
+					if (!AddLocal(stagedName, value.Type, tail, false, false, out var staged,
+						isDeferInvocationSlot: true, origin: origin))
+						return null;
+
+					var declaration = Add(new HirDeclaration(NextId(), origin, staged.Id, value.Id));
+					region = region with
+					{
+						Statements = region.Statements.Add(declaration.Id),
+						OwnedCleanup = IsCleanupLocal(staged.Id) ? region.OwnedCleanup.Insert(0, staged.Id) : region.OwnedCleanup
+					};
+					value = IsOwnedStorage(staged.Type)
+						? CreateOwnedLocalMove(staged, origin)
+						: Add(new HirLocalReference(NextId(), origin, staged.Type, staged.Id));
+				}
+
+				if (IsCleanupLocal(error.Id))
+					region = region with { OwnedCleanup = region.OwnedCleanup.Add(error.Id) };
+
+				return Add(new HirCatchValue(NextId(), Origin(syntax), shape.Ok.Payload, operand.Id, value.Id)
+				{
+					Handler = region,
+					ErrorBinding = error.Id
+				});
+			}
+			finally
+			{
+				_nestedActionDepth--;
+			}
 		}
 		finally
 		{
@@ -5382,15 +5526,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		PushScope();
 		try
 		{
-			if (!AddLocal(lambda.ErrorName, shape.Err.Payload, lambda, false, true, out var error)
-				|| BindRegion(new BlockStatementSyntax(lambda.Body.Span, lambda.Body.Statements.Take(lambda.Body.Statements.Count - 1).ToArray()),
-					NewRegion(), nested: false) is not { } region)
-				return null;
+			_nestedActionDepth++;
+			try
+			{
+				if (!AddLocal(lambda.ErrorName, shape.Err.Payload, lambda, false, true, out var error)
+					|| BindRegion(new BlockStatementSyntax(lambda.Body.Span, lambda.Body.Statements.Take(lambda.Body.Statements.Count - 1).ToArray()),
+						NewRegion(), nested: false) is not { } region)
+					return null;
 
-			if (IsCleanupLocal(error.Id))
-				region = region with { OwnedCleanup = region.OwnedCleanup.Add(error.Id) };
+				if (IsCleanupLocal(error.Id))
+					region = region with { OwnedCleanup = region.OwnedCleanup.Add(error.Id) };
 
-			return Add(new HirCatchDiscard(NextId(), Origin(syntax), operand.Id, region, error.Id)).Id;
+				return Add(new HirCatchDiscard(NextId(), Origin(syntax), operand.Id, region, error.Id)).Id;
+			}
+			finally
+			{
+				_nestedActionDepth--;
+			}
 		}
 		finally
 		{

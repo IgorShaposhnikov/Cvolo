@@ -24,7 +24,9 @@ public sealed record PackageMetadata(string PackageId, string Version, IReadOnly
 		var metadata = JsonSerializer.Deserialize<PackageMetadata>(payload.Slice(4, length))
 			?? throw new InvalidDataException("Package metadata is missing. Repack the project.");
 		ValidateIdentity(metadata.PackageId, metadata.Version);
-		if (metadata.MetadataSchemaVersion is not null && metadata.MetadataSchemaVersion != CurrentSchemaVersion)
+		var missingSchema = metadata.MetadataSchemaVersion is null;
+		var incompatibleSchema = metadata.MetadataSchemaVersion is not null && metadata.MetadataSchemaVersion != CurrentSchemaVersion;
+		if (incompatibleSchema || (missingSchema && HasVerifiedPublicationMetadata(archive)))
 		{
 			throw new PackageException(
 				PackageDiagnosticIds.MetadataRevisionMismatch,
@@ -33,6 +35,74 @@ public sealed record PackageMetadata(string PackageId, string Version, IReadOnly
 		}
 
 		return metadata;
+	}
+
+	/// <summary>
+	/// Checks whether the API layout envelope claims verified publication
+	/// metadata, which requires an explicit manifest schema revision.
+	/// </summary>
+	private static bool HasVerifiedPublicationMetadata(CvlArchive archive)
+	{
+		var metadata = archive.Manifest.LayoutMetadata;
+		if (metadata.IsEmpty)
+		{
+			return false;
+		}
+
+		try
+		{
+			using var document = JsonDocument.Parse(metadata);
+			if (document.RootElement.ValueKind != JsonValueKind.Object
+				|| !document.RootElement.TryGetProperty("TargetLayouts", out var layouts)
+				|| layouts.ValueKind != JsonValueKind.Array)
+			{
+				return false;
+			}
+
+			foreach (var layout in layouts.EnumerateArray())
+			{
+				if (layout.ValueKind != JsonValueKind.Object)
+				{
+					continue;
+				}
+
+				if (layout.TryGetProperty("PublicationMode", out var mode) && mode.ValueKind != JsonValueKind.Null)
+				{
+					return true;
+				}
+
+				foreach (var property in layout.EnumerateObject())
+				{
+					if (IsVerifiedPublicationField(property.Name) && property.Value.ValueKind != JsonValueKind.Null)
+					{
+						return true;
+					}
+				}
+			}
+
+			return false;
+		}
+		catch (JsonException)
+		{
+			return false;
+		}
+	}
+
+	/// <summary>
+	/// Identifies API layout fields that belong to the verified publication
+	/// contract rather than transitional manifest metadata.
+	/// </summary>
+	private static bool IsVerifiedPublicationField(string name)
+	{
+		return name is nameof(PackageApiTargetLayout.VerifiedClosureRevision)
+			or nameof(PackageApiTargetLayout.VerifiedDependencies)
+			or nameof(PackageApiTargetLayout.RequiresHostedRuntime)
+			or nameof(PackageApiTargetLayout.VerifiedContractRevision)
+			or nameof(PackageApiTargetLayout.VerifiedEffectRevision)
+			or nameof(PackageApiTargetLayout.VerifiedTargetDigest)
+			or nameof(PackageApiTargetLayout.VerifiedAbiDigest)
+			or nameof(PackageApiTargetLayout.VerifiedEffectDigest)
+			or nameof(PackageApiTargetLayout.VerifiedEffectSummaries);
 	}
 
 	/// <summary>

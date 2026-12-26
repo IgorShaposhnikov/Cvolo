@@ -786,10 +786,10 @@ internal sealed class ExpressionValidator(
 						return preboundRight is null ? GetType(bin.Right, scope) : preboundRight.Type;
 					}
 
-					void CheckRight()
+					void CheckRight(TypeSymbol? expectedType = null)
 					{
 						if (preboundRight is null)
-							Check(bin.Right, scope);
+							Check(bin.Right, scope, expectedType);
 					}
 
 					if (bin.Operator == "=")
@@ -838,7 +838,10 @@ internal sealed class ExpressionValidator(
 						}
 
 						// 1. Evaluate the right-hand side first (reads and moves happen here)
-						CheckRight();
+						TypeSymbol? contextualTarget = bin.Right is DefaultExpressionSyntax { TypeName: null } or MemberAccessExpressionSyntax
+							? GetType(bin.Left, scope)
+							: null;
+						CheckRight(contextualTarget);
 
 						// Plain delegate-value assignment still has nominal/category compatibility rules
 						// even when no contextual conversion is involved. Native delegates are nominal,
@@ -1081,23 +1084,30 @@ internal sealed class ExpressionValidator(
 			case DefaultExpressionSyntax defaultExpr:
 				{
 					context.FactsWriter.DefaultPlans.Remove(defaultExpr);
+					var currentFileContext = context.FileContexts[context.CurrentUnit!];
+					TypeSymbol? defaultTy;
 					if (defaultExpr.TypeName is null)
 					{
-						// Bare 'default' is only target-typed inside a typed declaration or a bound
-						// struct-field slot (ContextualDefaultTypes). Anywhere else there is no
-						// type to infer.
-						var currentFileContext = context.FileContexts[context.CurrentUnit!];
-						context.Diagnostics.Report(currentFileContext, defaultExpr.Span,
-							"Cannot infer the type of a bare 'default' expression. Use default(T) or declare the variable with an explicit type.", DiagnosticIds.CannotInferTheTypeOfABareDefaultExpressionUseDefaultTOrDecla);
-						break;
-					}
+						// Bare 'default' is target-typed by a typed declaration or a bound
+						// struct-field slot. Anywhere else there is no type to infer.
+						if (expectedType is null || expectedType == TypeSymbol.Void)
+						{
+							context.Diagnostics.Report(currentFileContext, defaultExpr.Span,
+								"Cannot infer the type of a bare 'default' expression. Use default(T) or declare the variable with an explicit type.", DiagnosticIds.CannotInferTheTypeOfABareDefaultExpressionUseDefaultTOrDecla);
+							break;
+						}
 
-					var defaultTy = context.ResolveType(defaultExpr.TypeName);
-					if (defaultTy is null)
+						context.ContextualDefaultTypes[defaultExpr] = expectedType;
+						defaultTy = expectedType;
+					}
+					else
 					{
-						var currentFileContext = context.FileContexts[context.CurrentUnit!];
-						context.Diagnostics.Report(currentFileContext, defaultExpr.Span, $"Unknown type '{defaultExpr.TypeName}' in default expression", DiagnosticIds.UnknownTypeInDefaultExpression);
-						break;
+						defaultTy = context.ResolveType(defaultExpr.TypeName);
+						if (defaultTy is null)
+						{
+							context.Diagnostics.Report(currentFileContext, defaultExpr.Span, $"Unknown type '{defaultExpr.TypeName}' in default expression", DiagnosticIds.UnknownTypeInDefaultExpression);
+							break;
+						}
 					}
 
 					if (defaultTy is TypeParameterSymbol)
@@ -1111,19 +1121,29 @@ internal sealed class ExpressionValidator(
 					if (defaultTy == TypeSymbol.Void)
 					{
 						// 'void' has no zero representation; reject before any emitter sees it.
-						var currentFileContext = context.FileContexts[context.CurrentUnit!];
-						context.Diagnostics.Report(currentFileContext, defaultExpr.Span,
-							"'void' has no default value; default(void) is not allowed.",
-							DiagnosticIds.DefaultCannotBeFormedForVoid);
+						// In a typed initializer, report the target-type incompatibility.
+						if (expectedType is not null && expectedType != TypeSymbol.Void)
+						{
+							context.Diagnostics.Report(currentFileContext, defaultExpr.Span,
+								$"Cannot initialize field of type '{expectedType.Name}' with value of type 'void'",
+								DiagnosticIds.CannotInitializeFieldOfTypeWithValueOfType);
+						}
+						else
+						{
+							context.Diagnostics.Report(currentFileContext, defaultExpr.Span,
+								"'void' has no default value; default(void) is not allowed.",
+								DiagnosticIds.DefaultCannotBeFormedForVoid);
+						}
+
 						break;
 					}
 
+					var defaultName = defaultExpr.TypeName ?? defaultTy.Name;
 					if (defaultTy is PointerTypeSymbol)
 					{
 						// ref/refvar nonnullable references have no default in any safety mode.
-						var currentFileContext = context.FileContexts[context.CurrentUnit!];
 						context.Diagnostics.Report(currentFileContext, defaultExpr.Span,
-							$"default({defaultExpr.TypeName}) is not allowed; nonnullable references have no default value.",
+							$"default({defaultName}) is not allowed; nonnullable references have no default value.",
 							DiagnosticIds.DefaultCannotBeFormedForReference);
 						break;
 					}
@@ -1131,7 +1151,7 @@ internal sealed class ExpressionValidator(
 					if (defaultTy is DelegateTypeSymbol { IsNative: true })
 					{
 						_validation.RequireUnsafe(context, defaultExpr, UnsafeUsageKind.NullUnsafeLiteral,
-							$"default({defaultExpr.TypeName}) creates a null native function pointer and requires unsafe.", DiagnosticIds.NullForNativeDelegate);
+							$"default({defaultName}) creates a null native function pointer and requires unsafe.", DiagnosticIds.NullForNativeDelegate);
 						ValidateDefaultPlan(defaultExpr, defaultTy, GeneralFormationContext.Instance, Defaultability);
 						break;
 					}
@@ -1139,9 +1159,8 @@ internal sealed class ExpressionValidator(
 					if (defaultTy is DelegateTypeSymbol { IsNative: false })
 					{
 						// Safe delegates are non-null / non-default-initializable (§16).
-						var currentFileContext = context.FileContexts[context.CurrentUnit!];
 						context.Diagnostics.Report(currentFileContext, defaultExpr.Span,
-							$"Type '{defaultExpr.TypeName}' is a delegate and cannot be default-initialized; delegates are non-null values and require an initializer (function, lambda, or method group).",
+							$"Type '{defaultName}' is a delegate and cannot be default-initialized; delegates are non-null values and require an initializer (function, lambda, or method group).",
 							DiagnosticIds.DelegateNotDefaultInitializable);
 						break;
 					}

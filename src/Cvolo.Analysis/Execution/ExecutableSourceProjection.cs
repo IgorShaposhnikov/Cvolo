@@ -74,13 +74,7 @@ internal static class ExecutableSourceProjection
 		BindingContext context,
 		ISet<CompilationUnitSyntax>? trackedUnits)
 	{
-		var lowered = new List<CompilationUnitSyntax>(units.Count);
-		foreach (var unit in units)
-		{
-			lowered.Add(unit);
-		}
-
-		return lowered;
+		return MIR.ExecutableSyntaxProjection.Lower(units, context, trackedUnits);
 	}
 
 	/// <summary>

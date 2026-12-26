@@ -526,6 +526,11 @@ public sealed class PackageApiTargetLayout
 	/// </summary>
 	internal void ValidatePublishedBoundary(bool requireDigests, string? producerPackageId = null, string? producerVersion = null)
 	{
+		if (PublicationMode is null && !HasVerifiedRevisionFields)
+		{
+			return;
+		}
+
 		if (!string.Equals(PublicationMode, VerifiedPublicationMode, StringComparison.Ordinal))
 		{
 			throw RevisionMismatch(

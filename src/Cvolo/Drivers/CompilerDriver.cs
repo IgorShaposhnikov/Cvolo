@@ -438,7 +438,11 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			foreach (var ast in asts)
 			{
 				Console.WriteLine(CvoloSourcePrinter.PrintLowered(ast, binder.Context.GetEffectiveCallArguments, binder.Context.GetEffectiveConstructorArguments));
-				PrintSelectedLoweredFacts(binder.Context, ast);
+			}
+
+			if (asts.Count > 0)
+			{
+				PrintSelectedLoweredFacts(binder.Context, asts[0]);
 			}
 
 			return 0; // Terminate successfully before codegen or linking (post-binding dump)
@@ -736,26 +740,21 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 	/// </summary>
 	private static void PrintSelectedLoweredFacts(BindingContext context, SyntaxNode root)
 	{
+		var emitted = new HashSet<TryStatementSyntax>(ReferenceEqualityComparer.Instance);
+		foreach (var (attempt, plan) in context.GetBoundTryPlans())
+		{
+			PrintSelectedTryFacts(context, attempt, plan);
+			emitted.Add(attempt);
+		}
+
 		var pending = new Stack<SyntaxNode>();
 		pending.Push(root);
 		while (pending.TryPop(out var node))
 		{
-			if (node is TryStatementSyntax attempt && context.GetTryPlan(attempt) is { } plan)
+			if (node is TryStatementSyntax attempt && !emitted.Contains(attempt) && context.GetTryPlan(attempt) is { } plan)
 			{
-				var start = attempt.Span.Start;
-				Console.WriteLine($"// lowered try at {start}: bool __try_failed_bound_{start}; int __try_tag_bound_{start};");
-				foreach (var errorName in attempt.CatchClauses
-					.Select(clause => clause.ErrorTypeName)
-					.Where(name => !string.IsNullOrEmpty(name))
-					.Distinct(StringComparer.Ordinal))
-				{
-					Console.WriteLine($"// Option<{errorName}> __try_err_bound_{start};");
-				}
-
-				for (var index = 0; index < plan.Steps.Length; index++)
-				{
-					Console.WriteLine($"// __try_res_bound_{start}_{index} selected Result step");
-				}
+				PrintSelectedTryFacts(context, attempt, plan);
+				emitted.Add(attempt);
 			}
 
 			foreach (var child in node.GetChildren().Reverse())
@@ -763,6 +762,62 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				pending.Push(child);
 			}
 		}
+	}
+
+	/// <summary>
+	/// Emits the checked-try selection facts for one already bound plan.
+	/// </summary>
+	private static void PrintSelectedTryFacts(BindingContext context, TryStatementSyntax attempt, HirTryPlan plan)
+	{
+		var start = attempt.Span.Start;
+		var failedName = $"__try_failed_bound_{start}";
+		Console.WriteLine($"// var bool {failedName} = false; int __try_tag_bound_{start} = 0;");
+		foreach (var errorName in attempt.CatchClauses
+			.Select(clause => clause.ErrorTypeName)
+			.Where(name => !string.IsNullOrEmpty(name))
+			.Select(name => name!.Split('.', 2)[0])
+			.Distinct(StringComparer.Ordinal))
+		{
+			Console.WriteLine($"// Option<{errorName}> __try_err_bound_{start};");
+		}
+
+		Console.WriteLine($"// if ({failedName}) {{");
+		for (var index = 0; index < plan.Steps.Length; index++)
+		{
+			var selected = ExtractStepCall(attempt, plan.Steps[index]);
+			var call = selected is null
+				? "selected_result"
+				: CvoloSourcePrinter.PrintLowered(selected, context.GetEffectiveCallArguments, context.GetEffectiveConstructorArguments).Trim();
+			Console.WriteLine($"// val __try_res_bound_{start}_{index} = {call};");
+		}
+	}
+
+	/// <summary>
+	/// Finds the direct call expression occupying one bound selected step.
+	/// </summary>
+	private static CallExpressionSyntax? ExtractStepCall(TryStatementSyntax attempt, HirResultStep step)
+	{
+		if (step.StatementOrdinal < 0 || step.StatementOrdinal >= attempt.Body.Statements.Count)
+		{
+			return null;
+		}
+
+		var pending = new Stack<SyntaxNode>();
+		pending.Push(attempt.Body.Statements[step.StatementOrdinal]);
+		while (pending.TryPop(out var node))
+		{
+			if (node is CallExpressionSyntax call)
+			{
+				return call;
+			}
+
+			foreach (var child in node.GetChildren().Reverse())
+			{
+				pending.Push(child);
+			}
+		}
+
+		return null;
 	}
 
 	/// <summary>

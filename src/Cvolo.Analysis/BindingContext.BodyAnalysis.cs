@@ -1042,8 +1042,10 @@ public sealed partial class BindingContext
 	internal IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> PrepareVerifiedHeapCleanupPlans(PreparedMirInspection inspection)
 	{
 		var result = new Dictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
-		var candidates = GetPublishedFunctionDeclarations().Where(declaration =>
-			GetDirectHeapReturnPlan(declaration) is not null).ToArray();
+		var candidates = DirectHeapReturnPlans.Keys
+			.Select(declaration => (Declaration: declaration, Plan: GetDirectHeapReturnPlan(declaration)!, Source: ResolveDirectSource(declaration)))
+			.Where(candidate => _hirPublications.Contains(candidate.Source))
+			.ToArray();
 		var ordinaryCandidates = GetPublishedFunctionDeclarations()
 			.Select(declaration => (Execution: declaration, Source: declaration))
 			.Concat(_loweredOrdinaryCleanupSources.Where(pair => !HasHirPublication(pair.Key))
@@ -1059,10 +1061,12 @@ public sealed partial class BindingContext
 		var effects = inspection.Effects;
 		var verified = new Dictionary<IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>,
 			(VerifiedHeapCleanupPlan Plan, ScalarHirBuilder.Publication Publication, MirBody Graph, IReadOnlySet<MirExitSite> ProjectedExits, bool CoversAllReleases)>(ReferenceEqualityComparer.Instance);
-		foreach (var declaration in candidates)
+		foreach (var (declaration, plan, source) in candidates)
 		{
-			var plan = GetDirectHeapReturnPlan(declaration)!;
-			var publication = _hirPublications.GetValueOrDefault(declaration)!;
+			if (verified.ContainsKey(plan))
+				continue;
+
+			var publication = _hirPublications.GetValueOrDefault(source)!;
 			var inspected = inspection.Lower(publication.Body);
 			var projectedExits = new HashSet<MirExitSite>();
 			if (inspected.Result is MirLoweredBody lowered
@@ -1170,7 +1174,10 @@ public sealed partial class BindingContext
 				|| !reachablePrivateDeclarations.Contains(declaration))
 				continue;
 
-			if (partialByInput.TryGetValue(input, out var aliased))
+			// An iterator-free projection has no syntax-keyed release
+			// identities that differ between the original and lowered body.
+			if (partialByInput.TryGetValue(input, out var aliased)
+				&& aliased is not null && aliased.StructuralIterators.Count == 0)
 			{
 				result.Add(declaration, aliased);
 				continue;
@@ -1182,7 +1189,10 @@ public sealed partial class BindingContext
 			if (ProjectPrivateBackingReleases(input, effects, declaration) is not { } partial)
 				continue;
 
-			if (completedPartial.TryGetValue(input, out var shared) && SamePartialCleanup(shared, partial))
+			if (completedPartial.TryGetValue(input, out var shared)
+				&& partial.StructuralIterators.Count == 0
+				&& shared is not null && shared.StructuralIterators.Count == 0
+				&& SamePartialCleanup(shared, partial))
 			{
 				partial = shared;
 			}
@@ -1196,6 +1206,39 @@ public sealed partial class BindingContext
 		}
 
 		return result;
+	}
+
+	/// <summary>
+	/// Resolves the published HIR declaration whose selected plan is shared
+	/// by an executable rebuilt callable container.
+	/// </summary>
+	private FunctionDeclarationSyntax ResolveDirectSource(FunctionDeclarationSyntax declaration)
+	{
+		var sourceNode = _executionDeclarationOrigins.GetValueOrDefault(declaration, declaration);
+		var source = sourceNode as FunctionDeclarationSyntax ?? declaration;
+		if (_hirPublications.Contains(source))
+		{
+			return source;
+		}
+
+		if (_loweredOrdinaryCleanupSources.TryGetValue(declaration, out var lowerSource) && _hirPublications.Contains(lowerSource))
+		{
+			return lowerSource;
+		}
+
+		var plan = GetDirectHeapReturnPlan(declaration);
+		if (plan is not null)
+		{
+			foreach (var pair in DirectHeapReturnPlans)
+			{
+				if (ReferenceEquals(pair.Value, plan) && _hirPublications.Contains(pair.Key))
+				{
+					return pair.Key;
+				}
+			}
+		}
+
+		return source;
 	}
 
 	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null)
@@ -1350,6 +1393,12 @@ public sealed partial class BindingContext
 				list.Add(declaration);
 		}
 
+		foreach (var declaration in DeclaredFunctionSymbols.Keys)
+		{
+			if (declaration.Name is "main" or "Main" && !list.Any(existing => ReferenceEquals(existing, declaration)))
+				list.Add(declaration);
+		}
+
 		var declarations = list.ToArray();
 		var byIdentity = new Dictionary<TypeIdentity, List<FunctionDeclarationSyntax>>();
 		foreach (var declaration in declarations)
@@ -1374,8 +1423,8 @@ public sealed partial class BindingContext
 		{
 			var symbol = DeclaredFunctionSymbols.GetValueOrDefault(declaration) ?? FindDeclaredExtensionSymbol(declaration);
 			var isEntry = declaration.Name is "main" or "Main";
-			var isPrivateHelper = symbol?.IsExported != true && symbol?.Visibility is Cvolo.Core.AST.Base.Visibility.Private or null;
-			if (!isEntry && isPrivateHelper)
+			var isRoot = isEntry || symbol?.IsExported == true || symbol?.Visibility == Cvolo.Core.AST.Base.Visibility.Public;
+			if (!isRoot)
 				continue;
 
 			if (reachable.Add(declaration))
@@ -2106,16 +2155,17 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Every nonempty checked obligation, including an unresolved-only
-	/// reservation, needs a successfully mapped source exit. Empty
-	/// administrative edges need no source cleanup operation.
+	/// Every selected backing release or unresolved reservation needs a
+	/// successfully mapped source exit. Ordinary value-only destruction
+	/// travels with the checked graph and needs no backing projection.
+	/// Empty administrative edges need no source cleanup operation.
 	/// </summary>
 	internal static bool CoversPrivateBackingExits(
 		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases,
 		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions,
 		IReadOnlySet<MirExitSite> projectedExits)
 	{
-		return releases.All(pair => pair.Value.IsEmpty || projectedExits.Contains(pair.Key))
+		return releases.All(pair => !pair.Value.Any(owner => owner.ReleasesBacking) || projectedExits.Contains(pair.Key))
 			&& dispositions.All(pair => pair.Value.IsEmpty || projectedExits.Contains(pair.Key));
 	}
 
@@ -2184,15 +2234,17 @@ public sealed partial class BindingContext
 					|| step.Selection.Disposition == HirResultDisposition.Raw)
 					return null;
 
-				// Checked-error exits belong to typed MIR cleanup. Without a
-				// synthetic execution view, only complete mirrored plans may
-				// authorize a partial release.
-				if (privateReleases is not null && released.Count != 0)
+				if (GetSelectedResultErrorExit(identity.Attempt, identity.Call) is not { } selectedExit)
 				{
-					return null;
+					if (privateReleases is not null && released.Count != 0)
+					{
+						return null;
+					}
+
+					continue;
 				}
 
-				continue;
+				syntax = selectedExit;
 			}
 			else
 			{

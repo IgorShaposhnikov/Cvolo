@@ -1414,10 +1414,15 @@ internal sealed class StatementValidator(
 	/// </summary>
 	private static bool IsImplicitOptionValue(TypeSymbol? target, TypeSymbol? value)
 	{
-		return target is UnionTypeSymbol { IsOption: true, IsNpoEligible: false } option
-			&& option.PayloadVariant is { } payload
-			&& value is not null
-			&& payload.Type.Identity.Equals(value.Identity);
+		if (target is not UnionTypeSymbol { IsOption: true } option
+			|| option.PayloadVariant is not { } payload
+			|| value is null)
+		{
+			return false;
+		}
+
+		var payloadType = payload.Type is PointerTypeSymbol pointer ? pointer.ReferencedType : payload.Type;
+		return payloadType.Identity.Equals(value.Identity);
 	}
 
 	private void CheckReturnStatement(ReturnStatementSyntax ret, SymbolTable scope, FunctionDeclarationSyntax currentFunc)

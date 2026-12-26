@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Cvolo.Analysis.Dataflow;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Queries;
@@ -283,12 +284,68 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			outgoing = Join(outgoing, handler);
 		}
 
+		var plan = Context?.GetTryPlan(attempt);
+		if (plan is not null && HasUnmatchedSelectedError(plan))
+		{
+			outgoing = Join(outgoing, entry);
+		}
+
 		if (outgoing is not null && attempt.FinallyBody is { } finallyBody)
 		{
 			outgoing = AnalyzeBlock(finallyBody, new SymbolTable(scope), outgoing);
 		}
 
 		return outgoing;
+	}
+
+	/// <summary>
+	/// Reports whether a checked try can leave through an error alternative
+	/// that no catch clause fully covers.
+	/// </summary>
+	private bool HasUnmatchedSelectedError(HirTryPlan plan)
+	{
+		if (plan.Catches.Any(pattern => pattern.Error is null))
+		{
+			return false;
+		}
+
+		foreach (var alternative in plan.ErrorAlternatives)
+		{
+			if (!IsErrorFullyCovered(plan, alternative))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// A typed catch covers every alternative variant of one error type, while
+	/// variant picks cover only the variants they name.
+	/// </summary>
+	private bool IsErrorFullyCovered(HirTryPlan plan, TypeIdentity alternative)
+	{
+		var catches = plan.Catches.Where(pattern => pattern.Error == alternative).ToArray();
+		if (catches.Any(pattern => pattern.VariantOrdinal is null))
+		{
+			return true;
+		}
+
+		if (Context?.ResolveTypeIdentity(alternative) is not EnumTypeSymbol enumType)
+		{
+			return false;
+		}
+
+		for (var ordinal = 0; ordinal < enumType.Variants.Count; ordinal++)
+		{
+			if (!catches.Any(pattern => pattern.VariantOrdinal == ordinal))
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	private State? AnalyzeDeclaration(VariableDeclarationSyntax v, SymbolTable scope, State state)

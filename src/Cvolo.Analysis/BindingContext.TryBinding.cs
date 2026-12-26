@@ -37,6 +37,15 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Returns the already bound try plans in source order for presentation
+	/// diagnostics and lowered inspection.
+	/// </summary>
+	internal IReadOnlyList<KeyValuePair<TryStatementSyntax, HirTryPlan>> GetBoundTryPlans()
+	{
+		return _boundTryPlans.OrderBy(pair => pair.Key.Span.Start).ToArray();
+	}
+
+	/// <summary>
 	/// Publishes the completed typed plan of one catch expression. No
 	/// transient syntax projection or executable copy is retained.
 	/// </summary>
@@ -61,7 +70,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	public BlockStatementSyntax? GetExecutableTry(TryStatementSyntax statement)
 	{
-		return null;
+		return PresentTry(statement);
 	}
 
 	/// <summary>
@@ -79,6 +88,6 @@ public sealed partial class BindingContext
 	/// </summary>
 	public bool IsSelectedResultErrorExit(BreakStatementSyntax statement)
 	{
-		return false;
+		return _selectedResultErrorExits.Contains(statement);
 	}
 }
