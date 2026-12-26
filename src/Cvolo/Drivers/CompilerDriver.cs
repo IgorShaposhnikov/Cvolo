@@ -642,7 +642,6 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		}
 
 		var identity = InspectionDumpIdentity.From(snapshot);
-		var effects = snapshot.InspectionEffects;
 		var printed = false;
 		foreach (var unit in asts)
 		{
@@ -660,6 +659,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				if (emitMir || emitCfg)
 				{
 					var lowered = snapshot.GetInspectionMir(declaration);
+					var effects = snapshot.GetInspectionEffects(declaration);
 					if (emitMir)
 					{
 						var render = lowered ?? new MirUnavailableBody(MirUnavailableKind.UnavailableHir, default!, "Missing HIR publication.");
@@ -680,11 +680,11 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		if (emitMir)
 		{
 			var missing = new MirUnavailableBody(MirUnavailableKind.UnavailableHir, default!, "Missing HIR publication.");
-			Console.Write(MirDump.Write(missing, effects: effects, identity: identity));
+			Console.Write(MirDump.Write(missing, identity: identity));
 		}
 
 		if (emitCfg)
-			Console.Write(MirControlFlowDump.Write((MirLoweringResult?)null, effects: effects, identity: identity));
+			Console.Write(MirControlFlowDump.Write((MirLoweringResult?)null, identity: identity));
 	}
 
 	private static IEnumerable<SyntaxNode> SourceBodies(CompilationUnitSyntax unit)
@@ -725,6 +725,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			_ => declaration.Kind.ToString()
 		};
 		var span = declaration.Span;
+
 		return $"{declaration.Kind} {name} @{span.Start}+{span.Length - span.Start}";
 	}
 

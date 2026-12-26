@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
@@ -101,7 +102,8 @@ public sealed class SemanticSnapshot
 		IReadOnlyList<Diagnostic> diagnostics, SemanticFact<IReadOnlyList<FunctionSymbol>> declarations,
 		SemanticFact<IReadOnlyList<TypeSymbol>> types, Dictionary<SyntaxNode, HirBodyResult> boundBodies,
 		Dictionary<SyntaxNode, MirBody> mirBodies, Dictionary<SyntaxNode, MirLoweringResult> mirResults,
-		MirCallEffects? inspectionEffects, Dictionary<SyntaxNode, BodyAnalysisFact> analyses,
+		MirCallEffects? inspectionEffects, Func<SyntaxNode, InspectionMirEntry?>? inspectionProvider,
+		Dictionary<SyntaxNode, BodyAnalysisFact> analyses,
 		Dictionary<TypeIdentity, SemanticFact<TypeLayout>> layouts,
 		Dictionary<string, SemanticFact<AbiSignaturePlan>> abiPlans,
 		CompilationCheckResult check, SemanticFact<VerifiedModule> verification,
@@ -118,6 +120,7 @@ public sealed class SemanticSnapshot
 		_mirBodies = mirBodies;
 		_mirResults = mirResults;
 		InspectionEffects = inspectionEffects;
+		_inspectionProvider = inspectionProvider;
 		_analyses = analyses;
 		_layouts = layouts;
 		_abiPlans = abiPlans;
@@ -135,19 +138,55 @@ public sealed class SemanticSnapshot
 	private readonly Dictionary<SyntaxNode, HirBodyResult> _boundBodies;
 	private readonly Dictionary<SyntaxNode, MirBody> _mirBodies;
 	private readonly Dictionary<SyntaxNode, MirLoweringResult> _mirResults;
+	private readonly Func<SyntaxNode, InspectionMirEntry?>? _inspectionProvider;
+	private readonly ConcurrentDictionary<SyntaxNode, InspectionMirEntry> _inspectionCache = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, BodyAnalysisFact> _analyses;
 
 	/// <summary>
-	/// Shared effect environment captured with the managed inspection lowering.
-	/// It is read-only evidence for dumps and never a second semantic authority.
+	/// One declaration-scoped managed MIR inspection result and the exact
+	/// effect evidence used to lower it. The result is memoized only for this
+	/// immutable snapshot; inspecting one declaration never lowers unrelated
+	/// declarations in other documents.
+	/// </summary>
+	internal sealed record InspectionMirEntry(MirLoweringResult? Result, MirCallEffects? Effects);
+
+	/// <summary>
+	/// Shared effect environment captured with executable publication. For lazy
+	/// inspection publications each declaration retains its own narrow effect
+	/// evidence instead.
 	/// </summary>
 	internal MirCallEffects? InspectionEffects { get; }
+
+	/// <summary>Number of declarations whose inspection MIR was actually lowered.</summary>
+	internal int InspectionMirLoweringCount => _inspectionCache.Count(pair => pair.Value.Result is not null);
 
 	/// <summary>Returns the exact managed lowering result retained for one declaration.</summary>
 	internal MirLoweringResult? GetInspectionMir(SyntaxNode declaration)
 	{
+		return GetInspectionMirEntry(declaration)?.Result;
+	}
+
+	/// <summary>Returns the effect evidence captured for one declaration's inspection lowering.</summary>
+	internal MirCallEffects? GetInspectionEffects(SyntaxNode declaration)
+	{
+		return GetInspectionMirEntry(declaration)?.Effects;
+	}
+
+	private InspectionMirEntry? GetInspectionMirEntry(SyntaxNode declaration)
+	{
 		ArgumentNullException.ThrowIfNull(declaration);
-		return _mirResults.TryGetValue(declaration, out var result) ? result : null;
+		if (_mirResults.TryGetValue(declaration, out var result))
+		{
+			return new InspectionMirEntry(result, InspectionEffects);
+		}
+
+		if (_inspectionProvider is null)
+		{
+			return null;
+		}
+
+		return _inspectionCache.GetOrAdd(declaration,
+			key => _inspectionProvider(key) ?? new InspectionMirEntry(null, null));
 	}
 
 	/// <summary>Exact target used to bind and verify this snapshot.</summary>
@@ -263,7 +302,12 @@ public sealed class SemanticSnapshot
 	{
 		ArgumentNullException.ThrowIfNull(declaration);
 		if (!_mirBodies.TryGetValue(declaration, out var graph))
-			return SemanticFact<MirBodyFact>.Unavailable("Declaration has no lowered MIR body.");
+		{
+			if (_inspectionProvider is null || GetInspectionMir(declaration) is not MirLoweredBody lowered)
+				return SemanticFact<MirBodyFact>.Unavailable("Declaration has no lowered MIR body.");
+
+			graph = lowered.Body;
+		}
 
 		var instructionCount = graph.Blocks.Sum(block => block.Instructions.Length);
 		return SemanticFact<MirBodyFact>.Available(new MirBodyFact(graph.Blocks.Length, instructionCount) { Graph = graph });
@@ -504,6 +548,7 @@ public sealed partial class CompilationService : IDisposable
 		var mirBodies = new Dictionary<SyntaxNode, MirBody>(ReferenceEqualityComparer.Instance);
 		var mirResults = new Dictionary<SyntaxNode, MirLoweringResult>(ReferenceEqualityComparer.Instance);
 		MirCallEffects? inspectionEffects = null;
+		Func<SyntaxNode, SemanticSnapshot.InspectionMirEntry?>? inspectionProvider = null;
 		if (_executable is not null)
 		{
 			foreach (var entry in _executable.Bodies)
@@ -518,25 +563,11 @@ public sealed partial class CompilationService : IDisposable
 		}
 		else if (inspectionOnly && boundBodies.Count > 0)
 		{
-			// Managed inspection uses the same shared effect environment and strict
-			// MIR producer as emission preparation, without admitting a verified module.
-			inspectionEffects = MirCallEffects.Analyze(context);
-			foreach (var declaration in context.DeclaredFunctionSymbols.Keys)
-			{
-				if (!boundBodies.TryGetValue(declaration, out var hirResult))
-					continue;
-
-				MirLoweringResult lowered = hirResult switch
-				{
-					HirConcreteBody concrete => MirLowerer.Lower(concrete),
-					HirUnavailableBody unavailable => new MirUnavailableBody(
-						MirUnavailableKind.UnavailableHir, unavailable.Origin, unavailable.Kind.ToString(), unavailable),
-					_ => new MirUnavailableBody(MirUnavailableKind.UnavailableHir, default!, "Missing HIR publication.")
-				};
-				mirResults[declaration] = lowered;
-				if (lowered is MirLoweredBody loweredBody)
-					mirBodies[declaration] = loweredBody.Body;
-			}
+			// Managed inspection lowers declarations on demand using narrow
+			// file-scoped effect evidence; inspecting one document never lowers
+			// unrelated declarations in other documents.
+			var effectsByFile = new ConcurrentDictionary<string, MirCallEffects>(StringComparer.Ordinal);
+			inspectionProvider = declaration => LowerInspectionDeclaration(declaration, context, boundBodies, effectsByFile);
 		}
 
 		var layouts = new Dictionary<TypeIdentity, SemanticFact<TypeLayout>>();
@@ -588,8 +619,47 @@ public sealed partial class CompilationService : IDisposable
 		}
 
 		return new SemanticSnapshot(_session, Target, _session.Policy, revision, diagnostics,
-			declarations, types, boundBodies, mirBodies, mirResults, inspectionEffects, analyses, layouts, abiPlans,
-			check, verification, symbolDeclarations);
+			declarations, types, boundBodies, mirBodies, mirResults, inspectionEffects, inspectionProvider, analyses,
+			layouts, abiPlans, check, verification, symbolDeclarations);
+	}
+
+	private static SemanticSnapshot.InspectionMirEntry? LowerInspectionDeclaration(SyntaxNode declaration,
+		BindingContext context, IReadOnlyDictionary<SyntaxNode, HirBodyResult> boundBodies,
+		ConcurrentDictionary<string, MirCallEffects> effectsByFile)
+	{
+		if (!boundBodies.TryGetValue(declaration, out var hirResult))
+		{
+			return null;
+		}
+
+		var filePath = BodyFilePath(hirResult) ?? string.Empty;
+		var effects = effectsByFile.GetOrAdd(filePath, _ => AnalyzeInspectionEffects(context, filePath));
+		MirLoweringResult lowered = hirResult switch
+		{
+			HirConcreteBody concrete => MirLowerer.Lower(concrete, effects),
+			HirUnavailableBody unavailable => new MirUnavailableBody(
+				MirUnavailableKind.UnavailableHir, unavailable.Origin, unavailable.Kind.ToString(), unavailable),
+			_ => new MirUnavailableBody(MirUnavailableKind.UnavailableHir, default!, "Missing HIR publication.")
+		};
+		return new SemanticSnapshot.InspectionMirEntry(lowered, effects);
+	}
+
+	private static MirCallEffects AnalyzeInspectionEffects(BindingContext context, string filePath)
+	{
+		var declarations = context.GetPublishedFunctionDeclarations()
+			.Where(function => string.Equals(BodyFilePath(context.GetHirBodyResult(function)), filePath, StringComparison.Ordinal))
+			.ToArray();
+		return MirCallEffects.Analyze(context, declarations.Length == 0 ? null : declarations);
+	}
+
+	private static string? BodyFilePath(HirBodyResult? result)
+	{
+		return result switch
+		{
+			HirConcreteBody concrete => concrete.Body.Root.Origin.FilePath,
+			HirUnavailableBody unavailable => unavailable.Origin.FilePath,
+			_ => null
+		};
 	}
 
 	private (CompilationCheckResult Check, SemanticFact<VerifiedModule> Verification) EvaluateCheck(ImmutableArray<Diagnostic> diagnostics, bool inspectionOnly = false)

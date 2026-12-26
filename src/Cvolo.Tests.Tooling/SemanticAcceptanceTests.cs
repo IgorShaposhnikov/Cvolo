@@ -898,6 +898,31 @@ public sealed class SemanticAcceptanceTests
 	/// Captures completed semantic query events by family and outcome.
 	/// </summary>
 	/// <summary>
+	/// Independent tooling workspaces and observer settings produce identical
+	/// normalized HIR/MIR dump text and shared target/policy/revision identity.
+	/// </summary>
+	[Fact]
+	public void DumpsRemainStableAcrossIndependentWorkspacesAndObservers()
+	{
+		const string source = "int Compute(int value, int extra = 5) { return value + extra; }\nint main() { return Compute(1); }\n";
+		using var firstFixture = TempProject.Create(("Main.cvl", source));
+		using var secondFixture = TempProject.Create(("Main.cvl", source));
+		var first = CvoloWorkspace.Create().OpenProject(firstFixture.ProjectFilePath).InitialSnapshot;
+		var second = CvoloWorkspace.Create(new SemanticQueryEventObserver()).OpenProject(secondFixture.ProjectFilePath).InitialSnapshot;
+		Assert.Equal(first.GetHirDump(first.DocumentIds[0]).Select(entry => entry.Text),
+			second.GetHirDump(second.DocumentIds[0]).Select(entry => entry.Text));
+		Assert.Equal(first.GetMirDump(first.DocumentIds[0]).Select(entry => entry.Text),
+			second.GetMirDump(second.DocumentIds[0]).Select(entry => entry.Text));
+		Assert.All(first.GetMirDump(first.DocumentIds[0]), entry =>
+		{
+			Assert.Contains("status=verified concrete=true verified=true", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("target=", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("policy-revision=", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("revision=", entry.Text, StringComparison.Ordinal);
+		});
+	}
+
+	/// <summary>
 	/// Shared semantic publication identity reaches deterministic tooling dumps
 	/// without changing the selected target or policy facts.
 	/// </summary>

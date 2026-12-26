@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Cvolo.Analysis;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
@@ -282,6 +284,47 @@ public sealed class CompilationSessionReuseTests
 		Assert.Equal(SemanticFactStatus.Available, snapshot.GetTypeFacts().Status);
 		Assert.True(snapshot.Check().Succeeded);
 		Assert.True(snapshot.VerifyExecutable().IsAvailable);
+	}
+
+	[Fact]
+	public void ColdWarmAndObserverSessionsProduceIdenticalInspectionDump()
+	{
+		const string source = "int Compute(int value, int step = 2) { return value + step; }\nint main() { return Compute(1); }\n";
+		var target = CompilationTargetProfile.ResolveHost();
+		var policy = new CompilationSessionPolicy(false, false, [], []);
+		var sources = new[] { new CompilationSourceInput("main.cvl", "main.cvl", source, SourceOrigin.Project) };
+
+		string BuildAndDump(CompilationService service)
+		{
+			var parser = new AntlrSyntaxParser();
+			var context = new CompilationContext(source, "main.cvl");
+			var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(context));
+			service.RegisterSourceUnit(unit, context);
+			var prepared = service.PrepareExecutableSources([unit], parser, false);
+			service.BindAndValidateImports(prepared);
+			var snapshot = service.PublishInspectionSnapshot();
+			var declaration = Assert.Single(service.Context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+			var mir = snapshot.GetInspectionMir(declaration);
+			Assert.NotNull(mir);
+			return HirDump.Write(snapshot.GetBoundBody(declaration).Value?.Result) + "\n"
+				+ MirDump.Write(mir, effects: snapshot.GetInspectionEffects(declaration)) + "\n"
+				+ MirControlFlowDump.Write(mir, effects: snapshot.GetInspectionEffects(declaration));
+		}
+
+		using var cold = CompilationService.Create(target, sources, policy: policy, observer: new SemanticQueryEventObserver());
+		var coldDump = BuildAndDump(cold);
+		using var warm = CompilationService.Create(target, sources, policy: policy, previous: cold.Session, observer: new SemanticQueryEventObserver());
+		var warmDump = BuildAndDump(warm);
+		using var disabled = CompilationService.Create(target, sources, policy: policy, observer: NoopCompilerObserver.Instance);
+		var disabledDump = BuildAndDump(disabled);
+		Assert.Equal(cold.Revision, warm.Revision);
+		Assert.Equal(Normalize(coldDump), Normalize(warmDump));
+		Assert.Equal(Normalize(coldDump), Normalize(disabledDump));
+	}
+
+	private static string Normalize(string dump)
+	{
+		return System.Text.RegularExpressions.Regex.Replace(dump, @"body#\d+", "body#");
 	}
 
 	private static CompilationPackageInput PackageInput(string implementationRevision)

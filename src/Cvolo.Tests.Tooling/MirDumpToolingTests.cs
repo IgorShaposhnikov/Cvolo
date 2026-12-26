@@ -6,6 +6,37 @@ namespace Cvolo.Tests.Tooling;
 public sealed class MirDumpToolingTests
 {
 	[Fact]
+	public void GetMirDump_RepeatedReadsExposeNoUnstableIdentityAndExplicitRecovery()
+	{
+		const string source = "int Compute(int value) { return value + 1; }\nint main() { return Compute(2); }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var first = snapshot.GetMirDump(documentId);
+		var second = snapshot.GetMirDump(documentId);
+		Assert.Equal(first.Select(entry => entry.Text), second.Select(entry => entry.Text));
+		Assert.All(first, entry =>
+		{
+			Assert.Contains("MIR body ", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("status=verified concrete=true verified=true", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("blocks [", entry.Text, StringComparison.Ordinal);
+			Assert.Contains("origin(", entry.Text, StringComparison.Ordinal);
+			Assert.DoesNotContain("System.Object", entry.Text, StringComparison.Ordinal);
+			Assert.DoesNotContain("RuntimeHelpers", entry.Text, StringComparison.Ordinal);
+		});
+
+		const string malformed = "int main() { return missing; }\n";
+		using var invalidFixture = TempProject.Create(("Main.cvl", malformed));
+		var invalidProject = CvoloWorkspace.Create().OpenProject(invalidFixture.ProjectFilePath);
+		var invalidSnapshot = invalidProject.InitialSnapshot;
+		var invalidEntry = Assert.Single(invalidSnapshot.GetMirDump(invalidProject.GetDocumentId("Main.cvl")));
+		Assert.Contains("MIR unavailable kind=UnavailableHir status=recovery concrete=false verified=false", invalidEntry.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain("MIR body ", invalidEntry.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain("state=Verified", invalidEntry.Text, StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void GetMirDump_IsDeterministicAndReportsVerifiedBodies()
 	{
 		const string source = "int Add(int value, int extra = 5) { return value + extra; }\n"

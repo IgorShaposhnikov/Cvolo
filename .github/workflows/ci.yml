@@ -63,6 +63,9 @@ jobs:
       - name: Build solution (Release)
         run: dotnet build src/Cvolo.slnx -c Release --no-restore --nologo
 
+      - name: Build solution (Debug)
+        run: dotnet build src/Cvolo.slnx -c Debug --no-restore --nologo
+
       - name: Plan test matrix
         id: matrix
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
@@ -70,16 +73,33 @@ jobs:
         env:
           TEST_MODE: ${{ inputs.test_mode || 'full' }}
         run: |
-          $jobs = @(1..13 | ForEach-Object { @{ shard = $_; name = "Compiler tests ($_/13)" } })
+          $configurations = @("Release", "Debug")
+          $jobs = @(
+            foreach ($config in $configurations) {
+              1..13 | ForEach-Object {
+                @{ shard = $_; configuration = $config; artifact = $config.ToLowerInvariant(); name = "Compiler tests ($_/13, $config)" }
+              }
+            }
+          )
           $suites = if ($env:TEST_MODE -eq "architecture") { @("Packaging") } else { @("Base", "Observability", "Std", "Packaging", "Packages") }
-          $jobs += @($suites | ForEach-Object { @{ suite = $_; name = "$_ tests" } })
+          $jobs += @(
+            foreach ($config in $configurations) {
+              $suites | ForEach-Object {
+                @{ suite = $_; configuration = $config; artifact = $config.ToLowerInvariant(); name = "$_ tests ($config)" }
+              }
+            }
+          )
           $matrix = @{ include = $jobs } | ConvertTo-Json -Depth 4 -Compress
           "value=$matrix" >> $env:GITHUB_OUTPUT
 
       # Preserve every output path but upload identical file contents once.
       - name: Pack Release build
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
-        run: python .github/scripts/ci-release-artifact.py pack "${{ runner.temp }}/cvolo-release" "${{ github.sha }}"
+        run: python .github/scripts/ci-release-artifact.py pack "${{ runner.temp }}/cvolo-release" "${{ github.sha }}" Release
+
+      - name: Pack Debug build
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
+        run: python .github/scripts/ci-release-artifact.py pack "${{ runner.temp }}/cvolo-debug" "${{ github.sha }}" Debug
 
       # Share only the current run's outputs, never cached binaries from another commit.
       - name: Upload Release build
@@ -93,11 +113,30 @@ jobs:
           retention-days: 7
           overwrite: true
 
+      - name: Upload Debug build
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: solution-debug-${{ github.sha }}
+          path: ${{ runner.temp }}/cvolo-debug
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   build-and-verify-tooling:
-    name: Tooling boundary checks
+    name: Tooling boundary checks (${{ matrix.configuration }})
     needs: solution-build
     if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.build_only && inputs.test_mode != 'architecture') }}
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - configuration: Release
+            artifact: release
+          - configuration: Debug
+            artifact: debug
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -115,23 +154,24 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-nuget-
 
-      - name: Download Release build
+      - name: Download ${{ matrix.configuration }} build
         uses: actions/download-artifact@v4
         with:
-          name: solution-release-${{ github.sha }}
-          path: ${{ runner.temp }}/cvolo-release
+          name: solution-${{ matrix.artifact }}-${{ github.sha }}
+          path: ${{ runner.temp }}/cvolo-build
 
-      - name: Restore Release outputs
-        run: python .github/scripts/ci-release-artifact.py restore "${{ runner.temp }}/cvolo-release" "${{ github.sha }}"
+      - name: Restore ${{ matrix.configuration }} outputs
+        run: python .github/scripts/ci-release-artifact.py restore "${{ runner.temp }}/cvolo-build" "${{ github.sha }}" ${{ matrix.configuration }}
 
       # Recreate runner-local NuGet/MSBuild restore metadata, not build outputs.
       - name: Restore tooling boundary projects
         run: dotnet restore src/Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj --nologo
 
       - name: Run tooling tests (boundary, artifact, consumer)
-        run: dotnet test src/Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj -c Release --no-build --nologo -- RunConfiguration.TestSessionTimeout=1800000
+        run: dotnet test src/Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj -c ${{ matrix.configuration }} --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=tooling.trx" --results-directory "${{ github.workspace }}/TestResults/tooling/${{ matrix.configuration }}" -- RunConfiguration.TestSessionTimeout=1800000
 
       - name: Upload tooling artifact bundle
+        if: matrix.configuration == 'Release'
         uses: actions/upload-artifact@v4
         with:
           name: tooling-artifact
@@ -142,9 +182,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tooling-test-results
+          name: tooling-test-results-${{ matrix.artifact }}
           path: |
-            **/TestResults/**
+            TestResults/tooling/**
             **/*.trx
           if-no-files-found: ignore
 
@@ -173,14 +213,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-nuget-
 
-      - name: Download Release build
+      - name: Download ${{ matrix.configuration }} build
         uses: actions/download-artifact@v4
         with:
-          name: solution-release-${{ github.sha }}
-          path: ${{ runner.temp }}/cvolo-release
+          name: solution-${{ matrix.artifact }}-${{ github.sha }}
+          path: ${{ runner.temp }}/cvolo-build
 
-      - name: Restore Release outputs
-        run: python .github/scripts/ci-release-artifact.py restore "${{ runner.temp }}/cvolo-release" "${{ github.sha }}"
+      - name: Restore ${{ matrix.configuration }} outputs
+        run: python .github/scripts/ci-release-artifact.py restore "${{ runner.temp }}/cvolo-build" "${{ github.sha }}" ${{ matrix.configuration }}
 
       - name: Ensure clang toolkit on PATH
         shell: pwsh
@@ -212,28 +252,29 @@ jobs:
         env:
           COMPILER_SHARD: ${{ matrix.shard }}
           TEST_MODE: ${{ inputs.test_mode || 'full' }}
-          CVOLO_TEST_TIMINGS_DIRECTORY: ${{ github.workspace }}/TestResults/compiler/timings
+          CVOLO_TEST_TIMINGS_DIRECTORY: ${{ github.workspace }}/TestResults/compiler/${{ matrix.artifact }}/timings
         run: |
           $filter = & .github/scripts/Get-CompilerShardFilter.ps1 -Shard ([int]$env:COMPILER_SHARD) -Mode $env:TEST_MODE
           if ([string]::IsNullOrWhiteSpace($filter)) { throw "Empty compiler shard filter." }
           $verbosity = if ($env:COMPILER_SHARD -eq "2") { "normal" } else { "minimal" }
-          dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj -c Release --no-build --nologo --filter $filter --logger "console;verbosity=$verbosity" --logger "trx;LogFileName=compiler.trx" --results-directory "${{ github.workspace }}/TestResults/compiler" --blame-hang --blame-hang-timeout 5m --blame-hang-dump-type none -- RunConfiguration.TestSessionTimeout=1800000
+          $resultsDirectory = "${{ github.workspace }}/TestResults/compiler/${{ matrix.artifact }}"
+          dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj -c ${{ matrix.configuration }} --no-build --nologo --filter $filter --logger "console;verbosity=$verbosity" --logger "trx;LogFileName=compiler.trx" --results-directory "$resultsDirectory" --blame-hang --blame-hang-timeout 5m --blame-hang-dump-type none -- RunConfiguration.TestSessionTimeout=1800000
           $testExitCode = $LASTEXITCODE
-          [xml]$results = Get-Content "${{ github.workspace }}/TestResults/compiler/compiler.trx" -Raw
+          [xml]$results = Get-Content (Join-Path $resultsDirectory "compiler.trx") -Raw
           $counters = $results.SelectSingleNode("//*[local-name()='Counters']")
           if ($null -eq $counters -or [int]$counters.total -eq 0) { throw "No compiler tests executed in shard." }
-          "Compiler shard $env:COMPILER_SHARD : $($counters.total) tests, $($counters.passed) passed, $($counters.failed) failed" >> $env:GITHUB_STEP_SUMMARY
+          "Compiler shard $env:COMPILER_SHARD (${{ matrix.configuration }}): $($counters.total) tests, $($counters.passed) passed, $($counters.failed) failed" >> $env:GITHUB_STEP_SUMMARY
           if ($testExitCode -ne 0) { exit $testExitCode }
 
       - name: Report compiler phase timings
         if: always() && matrix.shard > 0
-        run: python .github/scripts/report-compiler-timings.py "${{ github.workspace }}/TestResults/compiler/timings"
+        run: python .github/scripts/report-compiler-timings.py "${{ github.workspace }}/TestResults/compiler/${{ matrix.artifact }}/timings"
 
       - name: Report HIR coverage audit
         if: always() && matrix.shard == 4
         shell: pwsh
         run: |
-          $path = Join-Path $env:GITHUB_WORKSPACE 'TestResults/compiler/compiler.trx'
+          $path = Join-Path $env:GITHUB_WORKSPACE "TestResults/compiler/${{ matrix.artifact }}/compiler.trx"
           if (-not (Test-Path $path)) {
             Write-Warning 'No compiler test results available for HIR coverage reporting.'
             exit 0
@@ -264,32 +305,32 @@ jobs:
         run: |
           $suite = $env:TEST_SUITE
           $project = "src/Cvolo.Tests.$suite/Cvolo.Tests.$suite.csproj"
-          $resultsDirectory = Join-Path $env:GITHUB_WORKSPACE "TestResults/$suite"
-          dotnet test $project -c Release --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=suite.trx" --results-directory $resultsDirectory -- RunConfiguration.TestSessionTimeout=1800000
+          $resultsDirectory = Join-Path $env:GITHUB_WORKSPACE "TestResults/$suite/${{ matrix.artifact }}"
+          dotnet test $project -c ${{ matrix.configuration }} --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=suite.trx" --results-directory $resultsDirectory -- RunConfiguration.TestSessionTimeout=1800000
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           [xml]$results = Get-Content (Join-Path $resultsDirectory 'suite.trx') -Raw
           $counters = $results.SelectSingleNode("//*[local-name()='Counters']")
           if ($null -eq $counters -or [int]$counters.executed -eq 0) { throw "No tests executed in $suite suite." }
-          "$suite : $($counters.total) discovered, $($counters.executed) executed, $($counters.passed) passed, $($counters.failed) failed, $($counters.notExecuted) not executed" >> $env:GITHUB_STEP_SUMMARY
+          "$suite (${{ matrix.configuration }}) : $($counters.total) discovered, $($counters.executed) executed, $($counters.passed) passed, $($counters.failed) failed, $($counters.notExecuted) not executed" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Run Cvolo.Tests.Std
         if: matrix.suite == 'Std'
-        run: dotnet test src/Cvolo.Tests.Std/Cvolo.Tests.Std.csproj -c Release --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=std.trx" --results-directory "${{ github.workspace }}/TestResults/std" -- RunConfiguration.TestSessionTimeout=1800000
+        run: dotnet test src/Cvolo.Tests.Std/Cvolo.Tests.Std.csproj -c ${{ matrix.configuration }} --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=std.trx" --results-directory "${{ github.workspace }}/TestResults/std/${{ matrix.artifact }}" -- RunConfiguration.TestSessionTimeout=1800000
 
       - name: Run Cvolo.Tests.Packaging
         if: matrix.suite == 'Packaging'
-        run: dotnet test src/Cvolo.Tests.Packaging/Cvolo.Tests.Packaging.csproj -c Release --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=packaging.trx" --results-directory "${{ github.workspace }}/TestResults/packaging" -- RunConfiguration.TestSessionTimeout=1800000
+        run: dotnet test src/Cvolo.Tests.Packaging/Cvolo.Tests.Packaging.csproj -c ${{ matrix.configuration }} --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=packaging.trx" --results-directory "${{ github.workspace }}/TestResults/packaging/${{ matrix.artifact }}" -- RunConfiguration.TestSessionTimeout=1800000
 
       - name: Run Cvolo.Tests.Packages
         if: matrix.suite == 'Packages'
-        run: dotnet test src/Cvolo.Tests.Packages/Cvolo.Tests.Packages.csproj -c Release --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=packages.trx" --results-directory "${{ github.workspace }}/TestResults/packages" -- RunConfiguration.TestSessionTimeout=1800000
+        run: dotnet test src/Cvolo.Tests.Packages/Cvolo.Tests.Packages.csproj -c ${{ matrix.configuration }} --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=packages.trx" --results-directory "${{ github.workspace }}/TestResults/packages/${{ matrix.artifact }}" -- RunConfiguration.TestSessionTimeout=1800000
 
       - name: Upload compiler test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: compiler-test-results-${{ matrix.shard || matrix.suite }}
+          name: compiler-test-results-${{ matrix.shard || matrix.suite }}-${{ matrix.artifact }}
           path: |
-            **/TestResults/**
+            TestResults/**
             **/*.trx
           if-no-files-found: ignore

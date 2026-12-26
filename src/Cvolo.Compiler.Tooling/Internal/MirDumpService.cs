@@ -1,4 +1,3 @@
-using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Base;
@@ -28,13 +27,13 @@ internal static class MirDumpService
 			.ToArray();
 
 		var result = new List<ToolingMirDump>(declarations.Length);
-		var effects = semantics.InspectionEffects;
 		var identity = InspectionDumpIdentity.From(semantics);
 		foreach (var (declaration, _) in declarations)
 		{
 			var name = Describe(declaration);
 			var lowered = semantics.GetInspectionMir(declaration)
 				?? new MirUnavailableBody(MirUnavailableKind.UnavailableHir, default!, "Missing HIR publication.");
+			var effects = semantics.GetInspectionEffects(declaration);
 			var dump = MirDump.Write(lowered, unit.Context.Origin, unit.Context.FilePath, declaration.Span, effects, identity);
 			result.Add(new ToolingMirDump(name, declaration is FunctionDeclarationSyntax function ? function.Name : name, dump));
 		}

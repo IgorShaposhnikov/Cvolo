@@ -30,6 +30,7 @@
 		<ProjectReference Include="..\Cvolo.Emitter.LLVM\Cvolo.Emitter.LLVM.csproj" />
 		<ProjectReference Include="..\Cvolo.Syntax\Cvolo.Syntax.csproj" />
 		<ProjectReference Include="..\Cvolo.Syntax.Antlr\Cvolo.Syntax.Antlr.csproj" />
+		<ProjectReference Include="..\Cvolo.Compiler.Tooling\Cvolo.Compiler.Tooling.csproj" />
 		<ProjectReference Include="..\Cvolo\Cvolo.csproj" />
 	</ItemGroup>
 </Project>

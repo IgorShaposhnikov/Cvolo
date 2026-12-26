@@ -1371,6 +1371,52 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		Assert.False(NoAliasPolicy.CanEmitInferredAttribute(explicitAssertion, facts));
 	}
 
+	[Fact]
+	public void PackageMetadataRoundTripPreservesOrderIndependentAbiDigests()
+	{
+		const string target = "x86_64-pc-linux-gnu";
+		var fields = new[]
+		{
+			new PackageApiStructField("byte", "Kind", Visibility.Public),
+			new PackageApiStructField("nint", "Word", Visibility.Public),
+			new PackageApiStructField("byte", "Flags", Visibility.Public),
+		};
+		var identity = PackageApiMetadata.ComputeStructFingerprint("Data", null, fields, []);
+		var plan = new StructLayoutPlan("StableApi.Data", target, 8, StructLayoutPolicy.Sequential,
+		[
+			new StructLayoutField("Kind", "byte", 0, 0, 0, 1, 1),
+			new StructLayoutField("Word", "nint", 1, 1, 8, 8, 8),
+			new StructLayoutField("Flags", "byte", 2, 2, 16, 1, 1),
+		], 24, 8, 10,
+		[
+			new TypeLayoutPaddingInfo(1, 7, TypeLayoutPaddingKind.Internal),
+			new TypeLayoutPaddingInfo(17, 7, TypeLayoutPaddingKind.Tail),
+		]);
+		var units = new[]
+		{
+			new PackageApiUnit { Namespace = "StableApi", Structs = [new PackageApiStruct { Name = "Data", Fields = fields }] }
+		};
+		var layout = PackageApiTargetLayout.FromProducer(units, new PackageApiTargetLayout
+		{
+			Target = target,
+			PointerBytes = 8,
+			LayoutRevision = LayoutCompatibility.CurrentRevision,
+			AbiRevision = AbiSignaturePlan.ContractRevision,
+			StructLayouts = [PackageStructLayout.From("StableApi.Data", identity, plan)],
+			ProducerPlans = new Dictionary<string, StructLayoutPlan> { ["StableApi.Data"] = plan }
+		});
+		var metadata = new PackageApiMetadata { Units = units, TargetLayouts = [layout] };
+		var first = JsonSerializer.Deserialize<PackageApiMetadata>(metadata.Serialize())!;
+		var second = JsonSerializer.Deserialize<PackageApiMetadata>(metadata.Serialize())!;
+		var firstPlan = Assert.Single(first.ResolveStructLayouts(target, 8)).Value;
+		var secondPlan = Assert.Single(second.ResolveStructLayouts(target, 8)).Value;
+		Assert.Equal(layout.VerifiedTargetDigest, first.TargetLayouts[0].VerifiedTargetDigest);
+		Assert.Equal(first.TargetLayouts[0].VerifiedTargetDigest, second.TargetLayouts[0].VerifiedTargetDigest);
+		Assert.Equal(layout.VerifiedAbiDigest, first.TargetLayouts[0].VerifiedAbiDigest);
+		Assert.Equal(firstPlan.Size, secondPlan.Size);
+		Assert.Equal(firstPlan.Fields.Select(field => field.Offset), secondPlan.Fields.Select(field => field.Offset));
+	}
+
 	public void Dispose()
 	{
 		if (Directory.Exists(_root))

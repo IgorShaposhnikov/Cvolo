@@ -33,7 +33,7 @@ public sealed class HirDumpToolingTests
 	}
 
 	[Fact]
-	public void GetHirDump_RecordsRecoveryWithoutExecutableBody()
+	public void GetHirDump_ReportsRecoveryWithoutExecutableBody()
 	{
 		const string source = "int main() { return missing; }\n";
 		using var fixture = TempProject.Create(("Main.cvl", source));
@@ -42,9 +42,28 @@ public sealed class HirDumpToolingTests
 		var entry = Assert.Single(snapshot.GetHirDump(project.GetDocumentId("Main.cvl")));
 
 		Assert.Equal("main", entry.DisplayName);
-		Assert.Contains("HIR unavailable kind=Recovery", entry.Text, StringComparison.Ordinal);
-		Assert.Contains("status=recovery concrete=false verified=false", entry.Text, StringComparison.Ordinal);
+		Assert.Contains("HIR unavailable kind=Recovery status=recovery concrete=false verified=false", entry.Text, StringComparison.Ordinal);
+		Assert.Contains("target=", entry.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("HIR body ", entry.Text, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void GetHirDump_RepeatedReadsExposeNoUnstableIdentity()
+	{
+		const string source = "int Compute(int value) { return value + 1; }\nint main() { return Compute(2); }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var first = snapshot.GetHirDump(documentId);
+		var second = snapshot.GetHirDump(documentId);
+		Assert.Equal(first.Select(entry => entry.Text), second.Select(entry => entry.Text));
+		Assert.All(first, entry =>
+		{
+			Assert.Contains("origin(", entry.Text, StringComparison.Ordinal);
+			Assert.DoesNotContain("System.Object", entry.Text, StringComparison.Ordinal);
+			Assert.DoesNotContain("RuntimeHelpers", entry.Text, StringComparison.Ordinal);
+		});
 	}
 
 	[Fact]
