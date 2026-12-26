@@ -124,7 +124,11 @@ public sealed record ResolvedPackageArtifacts(
 					dependency.Version, dependency.ArchiveFingerprint, dependency.BitcodeFingerprint,
 					dependency.TargetTriple, dependency.PointerBytes, dependency.ImplementationRevision,
 					dependency.EffectSchemaRevision)).ToImmutableArray())).ToArray(),
-			apiUnitFingerprints);
+			apiUnitFingerprints,
+			slice?.RuntimeRequirements?.Select(requirement => new Cvolo.Analysis.Link.RuntimeRequirement(
+				Enum.Parse<Cvolo.Analysis.Link.RuntimeHookFamily>(requirement.Family, ignoreCase: false),
+				requirement.ContractRevision, requirement.SignatureAbiKey, requirement.TargetCompatibility,
+				requirement.OriginBodyOrArtifact, requirement.RequiredSymbolIdentity)).ToArray());
 	}
 
 	/// <summary>

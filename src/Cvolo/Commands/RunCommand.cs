@@ -21,6 +21,8 @@ internal sealed class RunCommand : Command
 		var emitHirOption = new Option<bool>("--emit-hir") { Description = "Print deterministic bound HIR operation and origin dumps to stdout without native code generation" };
 		var emitMirOption = new Option<bool>("--emit-mir") { Description = "Print deterministic verified/recovery MIR inspection dumps to stdout without requiring LLVM" };
 		var emitCfgOption = new Option<bool>("--emit-cfg") { Description = "Print deterministic MIR control-flow blocks, labeled edges, effects and cleanup obligations to stdout" };
+		var defaultAllocatorOption = new Option<string>("--default-allocator") { Description = "Fully-qualified default allocator provider symbol; overridden by .cvlproj <DefaultAllocator>." };
+		var panicHandlerOption = new Option<string>("--panic-handler") { Description = "Fully-qualified panic handler provider symbol; overridden by .cvlproj <PanicHandler>." };
 		var nowarnOption = new Option<string>("--nowarn") { Description = "Comma-separated diagnostic ids whose warnings are suppressed (e.g. CVL1003)" };
 		var warnOption = new Option<bool>("--warn") { Description = "Show warnings during compilation (hidden by default in run)" };
 		var verboseOption = new Option<bool>("--verbose", "-v") { Description = "Show verbose compiler debug information (implies --warn)" };
@@ -40,6 +42,8 @@ internal sealed class RunCommand : Command
 		Add(emitHirOption);
 		Add(emitMirOption);
 		Add(emitCfgOption);
+		Add(defaultAllocatorOption);
+		Add(panicHandlerOption);
 		Add(nowarnOption);
 		Add(warnOption);
 		Add(verboseOption);
@@ -61,6 +65,8 @@ internal sealed class RunCommand : Command
 			var emitHirVal = parseResult.GetValue(emitHirOption);
 			var emitMirVal = parseResult.GetValue(emitMirOption);
 			var emitCfgVal = parseResult.GetValue(emitCfgOption);
+			var defaultAllocatorVal = parseResult.GetValue(defaultAllocatorOption);
+			var panicHandlerVal = parseResult.GetValue(panicHandlerOption);
 			var noWarnVal = parseResult.GetValue(nowarnOption);
 			var warnVal = parseResult.GetValue(warnOption);
 			var verboseVal = parseResult.GetValue(verboseOption);
@@ -117,7 +123,7 @@ internal sealed class RunCommand : Command
 					useProjectReferenceArtifacts = projectReferences.UseArtifacts;
 				}
 
-				var exitCode = _compilerDriver.Compile(path, llvmOnly: false, isShared: false, emitIr: false, optLevel, checkOnly: false, runAfterCompile: true, verbose: verboseVal, emitLowered: emitLoweredVal, noWarn: noWarnVal, suppressWarnings: !warnVal, legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, noTbaa: noTbaaVal, targetOs: targetOsVal, checkedFfiBounds: checkedFfiBoundsVal, configuration: configurationVal, useProjectReferencePackages: useProjectReferenceArtifacts, freestanding: freestandingVal, debug: debugVal, requireVerifiedModule: verifiedVal, emitHir: emitHirVal, emitMir: emitMirVal, emitCfg: emitCfgVal);
+				var exitCode = _compilerDriver.Compile(path, llvmOnly: false, isShared: false, emitIr: false, optLevel, checkOnly: false, runAfterCompile: true, verbose: verboseVal, emitLowered: emitLoweredVal, noWarn: noWarnVal, suppressWarnings: !warnVal, legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, noTbaa: noTbaaVal, targetOs: targetOsVal, checkedFfiBounds: checkedFfiBoundsVal, configuration: configurationVal, useProjectReferencePackages: useProjectReferenceArtifacts, freestanding: freestandingVal, debug: debugVal, requireVerifiedModule: verifiedVal, emitHir: emitHirVal, emitMir: emitMirVal, emitCfg: emitCfgVal, defaultAllocator: defaultAllocatorVal, panicHandler: panicHandlerVal);
 				if (exitCode == 0 && projectGraph is not null && projectBuildKey is not null)
 					ProjectBuildPlan.RecordSuccessful(projectGraph, projectBuildKey, configurationVal);
 				return exitCode;

@@ -1,0 +1,6 @@
+namespace BoundaryApi;
+public delegate int Callback(int value);
+public int Echo(int value)
+{
+    return value;
+}

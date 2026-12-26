@@ -129,6 +129,51 @@ public sealed class ProjectManifest
 		return (groups, warnings);
 	}
 
+	/// <summary>
+	/// Loads optional runtime hook selections from the nearest project file.
+	/// Presence is preserved separately from the raw value so an empty explicit
+	/// property remains a configuration error instead of behaving as absent.
+	/// </summary>
+	public static RuntimeSelectionProperties LoadRuntimeSelection(string pathOrDirectory)
+	{
+		FileInfo? projectFile = null;
+		if (File.Exists(pathOrDirectory))
+		{
+			projectFile = new FileInfo(pathOrDirectory);
+		}
+		else if (Directory.Exists(pathOrDirectory))
+		{
+			projectFile = FindProject(new DirectoryInfo(pathOrDirectory));
+		}
+		else
+		{
+			projectFile = FindProject(new FileInfo(pathOrDirectory).Directory ?? new DirectoryInfo(pathOrDirectory));
+		}
+
+		if (projectFile is null)
+			return RuntimeSelectionProperties.None;
+
+		XDocument doc;
+		try
+		{
+			doc = XDocument.Load(projectFile.FullName);
+		}
+		catch (Exception ex) when (ex is IOException or System.Xml.XmlException)
+		{
+			throw new PackageException(PackageDiagnosticIds.InvalidSemVer, $"Failed to read '{projectFile.Name}'.", ex.Message);
+		}
+
+		var root = doc.Root ?? throw new PackageException(PackageDiagnosticIds.InvalidSemVer, $"'{projectFile.Name}' has no root element.");
+		var allocatorElement = root.Elements("PropertyGroup").SelectMany(group => group.Elements("DefaultAllocator")).FirstOrDefault();
+		var panicElement = root.Elements("PropertyGroup").SelectMany(group => group.Elements("PanicHandler")).FirstOrDefault();
+
+		return new RuntimeSelectionProperties(
+			HasDefaultAllocator: allocatorElement is not null,
+			DefaultAllocator: allocatorElement is null ? null : ((string?)allocatorElement ?? string.Empty).Trim(),
+			HasPanicHandler: panicElement is not null,
+			PanicHandler: panicElement is null ? null : ((string?)panicElement ?? string.Empty).Trim());
+	}
+
 	private static FileInfo? FindProject(DirectoryInfo start)
 	{
 		for (var dir = start; dir is not null; dir = dir.Parent)
@@ -214,4 +259,13 @@ public sealed class ProjectManifest
 			nativeLibraries: nativeLibraries,
 			warnings: warnings);
 	}
+}
+
+/// <summary>
+/// Optional runtime provider properties from a .cvlproj file, preserving
+/// presence so empty values stay explicit.
+/// </summary>
+public sealed record RuntimeSelectionProperties(bool HasDefaultAllocator, string? DefaultAllocator, bool HasPanicHandler, string? PanicHandler)
+{
+	public static RuntimeSelectionProperties None { get; } = new(false, null, false, null);
 }

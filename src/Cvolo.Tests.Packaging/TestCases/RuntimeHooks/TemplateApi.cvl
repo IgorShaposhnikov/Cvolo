@@ -1,0 +1,5 @@
+namespace TemplateApi;
+public T Identity<T>(T value)
+{
+    return value;
+}

@@ -1,10 +1,12 @@
-using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Link;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Drivers;
 using Cvolo.Packaging;
 using Cvolo.Tests.Core;
+using TestCases = Cvolo.Tests.Shared.TestCases;
 
 namespace Cvolo.Tests.MIR;
 
@@ -205,13 +207,15 @@ public sealed class MirAllocationPanicTextTests : CompilerTestBase
 	public void RuntimeRequirementArchitectureSeparatesPanicAndAllocation()
 	{
 		var panicOnly = RuntimeRequirementCollector.FromSignals("body:panic-only",
-			$"{TargetTriple.HostTriple()}/{IntPtr.Size}", IntPtr.Size, requiresAllocator: false,
+			TargetTriple.HostTriple(), IntPtr.Size, requiresAllocator: false,
 			requiresDeallocator: false, requiresPanic: true);
 		var panicRequirement = Assert.Single(panicOnly);
 		Assert.Equal(RuntimeHookFamily.PanicHandler, panicRequirement.Family);
+		Assert.Equal(RuntimeRequirementCollector.PanicAdapterSymbol, panicRequirement.RequiredSymbolIdentity);
 		var hosted = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
 			AllocatorSelection.Absent, PanicSelection.Absent,
-			new RuntimeTargetFacts(TargetTriple.HostTriple(), IntPtr.Size, true));
+			new RuntimeTargetFacts(TargetTriple.HostTriple(), IntPtr.Size, true,
+				CompilationTargetProfile.ResolveDataLayout(TargetTriple.HostTriple(), IntPtr.Size)));
 		var resolution = RuntimePlanResolver.Resolve(panicOnly, hosted);
 		Assert.True(resolution.IsValid, string.Join(Environment.NewLine, resolution.Errors));
 		var binding = Assert.Single(resolution.Bindings);
@@ -223,6 +227,28 @@ public sealed class MirAllocationPanicTextTests : CompilerTestBase
 		Assert.True(Assert.Single(trap.Bindings).IsTargetTrap);
 		Assert.False(trap.HasHiddenHostedImports);
 		Assert.DoesNotContain(trap.Bindings, candidate => candidate.Family == RuntimeHookFamily.DefaultAllocator);
+	}
+
+	[Fact]
+	public void RealHeapProgramRoundTripsRuntimeRequirementDiagnostics()
+	{
+		var directory = Directory.CreateTempSubdirectory("cvolo-real-heap-runtime-");
+		try
+		{
+			var source = Path.Combine(directory.FullName, "BoundHeapBody.cvl");
+			File.Copy(TestCases.PathOf("Memory/BoundHeapBody.cvl"), source);
+			var driver = new CompilerDriver(new PackageCache(Path.Combine(directory.FullName, "cache")));
+			var hosted = driver.Compile(source, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0",
+				checkOnly: true);
+			Assert.Equal(0, hosted);
+			var invalid = driver.Compile(source, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0",
+				checkOnly: true, defaultAllocator: "   ");
+			Assert.NotEqual(0, invalid);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
 	}
 
 	private MirBody Lower(string file, string function)

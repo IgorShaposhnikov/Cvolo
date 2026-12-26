@@ -130,6 +130,12 @@ public sealed class PackageApiTargetLayout
 	public IReadOnlyList<PackageImplementationInput>? VerifiedDependencies { get; init; }
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	public bool? RequiresHostedRuntime { get; init; }
+	/// <summary>
+	/// Retained runtime hook requirements produced by this slice. Producers
+	/// record requirements only and never select or bake an application provider.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public IReadOnlyList<PackageRuntimeRequirement>? RuntimeRequirements { get; init; }
 
 	/// <summary>
 	/// Explicit publication contract authority. Verified MIR metadata uses
@@ -228,6 +234,7 @@ public sealed class PackageApiTargetLayout
 			VerifiedClosureRevision = source.VerifiedClosureRevision ?? CurrentVerifiedClosureRevision,
 			VerifiedDependencies = source.VerifiedDependencies ?? [],
 			RequiresHostedRuntime = source.RequiresHostedRuntime ?? false,
+			RuntimeRequirements = source.RuntimeRequirements?.ToArray(),
 			PublicationMode = VerifiedPublicationMode,
 			VerifiedContractRevision = source.VerifiedContractRevision ?? CurrentVerifiedContractRevision,
 			VerifiedEffectRevision = source.VerifiedEffectRevision ?? CurrentVerifiedEffectRevision,
@@ -285,6 +292,7 @@ public sealed class PackageApiTargetLayout
 			VerifiedClosureRevision = normalized.VerifiedClosureRevision,
 			VerifiedDependencies = normalized.VerifiedDependencies?.ToArray(),
 			RequiresHostedRuntime = normalized.RequiresHostedRuntime,
+			RuntimeRequirements = normalized.RuntimeRequirements?.ToArray(),
 			PublicationMode = normalized.PublicationMode,
 			VerifiedContractRevision = normalized.VerifiedContractRevision,
 			VerifiedEffectRevision = normalized.VerifiedEffectRevision,
@@ -498,6 +506,7 @@ public sealed class PackageApiTargetLayout
 			VerifiedClosureRevision = closureRevision,
 			VerifiedDependencies = dependencies,
 			RequiresHostedRuntime = requiresHostedRuntime,
+			RuntimeRequirements = RuntimeRequirements?.ToArray(),
 			PublicationMode = VerifiedPublicationMode,
 			VerifiedContractRevision = contractRevision,
 			VerifiedEffectRevision = effectRevision,
@@ -563,6 +572,15 @@ public sealed class PackageApiTargetLayout
 		if (VerifiedDependencies is null || RequiresHostedRuntime is null || DeferredSdkContracts is null)
 		{
 			throw RevisionMismatch("verified publication metadata is missing its dependency, runtime, or SDK closure inventory");
+		}
+
+		if (RuntimeRequirements is not null)
+		{
+			foreach (var requirement in RuntimeRequirements)
+			{
+				if (requirement is null || !requirement.IsClosedFor(Target, PointerBytes))
+					throw RevisionMismatch("verified publication metadata carries an invalid or incompatible runtime requirement");
+			}
 		}
 
 		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -713,6 +731,7 @@ public sealed class PackageApiTargetLayout
 
 	private bool HasVerifiedRevisionFields => VerifiedClosureRevision is not null
 		|| VerifiedDependencies is not null || RequiresHostedRuntime is not null
+		|| RuntimeRequirements is not null
 		|| VerifiedContractRevision is not null || VerifiedEffectRevision is not null
 		|| VerifiedTargetDigest is not null || VerifiedAbiDigest is not null || VerifiedEffectDigest is not null
 		|| VerifiedEffectSummaries is not null;

@@ -97,6 +97,7 @@ public sealed record PackageMetadata(string PackageId, string Version, IReadOnly
 		return name is nameof(PackageApiTargetLayout.VerifiedClosureRevision)
 			or nameof(PackageApiTargetLayout.VerifiedDependencies)
 			or nameof(PackageApiTargetLayout.RequiresHostedRuntime)
+			or nameof(PackageApiTargetLayout.RuntimeRequirements)
 			or nameof(PackageApiTargetLayout.VerifiedContractRevision)
 			or nameof(PackageApiTargetLayout.VerifiedEffectRevision)
 			or nameof(PackageApiTargetLayout.VerifiedTargetDigest)

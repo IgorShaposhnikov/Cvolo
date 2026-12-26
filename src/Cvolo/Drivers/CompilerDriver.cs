@@ -40,7 +40,45 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 	/// </summary>
 	internal bool RequireVerifiedModule { get; init; }
 
-	public int Compile(string path, bool llvmOnly, bool isShared, bool emitIr, string optLevel, bool checkOnly = false, bool runAfterCompile = false, bool verbose = false, bool emitLowered = false, string? noWarn = null, bool suppressWarnings = false, bool legacyVisibility = false, bool strictOption = false, bool noTbaa = false, string? targetOs = null, bool checkedFfiBounds = false, string format = "text", string configuration = BuildOutputLayout.DefaultConfiguration, bool useProjectReferencePackages = false, bool freestanding = false, bool debug = false, bool requireVerifiedModule = false, bool emitHir = false, bool emitMir = false, bool emitCfg = false)
+	private static AllocatorSelection ResolveAllocatorSelection(BindingContext context, RuntimeSelectionProperties configured,
+		string? cliMirror, RuntimeTargetFacts facts)
+	{
+		var hasManifestValue = configured.HasDefaultAllocator;
+		var hasCliValue = cliMirror is not null;
+		if (!hasManifestValue && !hasCliValue)
+			return AllocatorSelection.Absent;
+
+		var raw = hasManifestValue ? configured.DefaultAllocator : cliMirror;
+		if (string.IsNullOrWhiteSpace(raw) || raw.Any(char.IsWhiteSpace))
+			throw new InvalidOperationException("Explicit DefaultAllocator selection is empty or malformed.");
+
+		var provider = RuntimeProviderResolver.ResolveAllocator(context, raw, facts, out var error);
+		if (error is not null)
+			throw new InvalidOperationException(error);
+
+		return AllocatorSelection.Explicit(provider);
+	}
+
+	private static PanicSelection ResolvePanicSelection(BindingContext context, RuntimeSelectionProperties configured,
+		string? cliMirror, RuntimeTargetFacts facts)
+	{
+		var hasManifestValue = configured.HasPanicHandler;
+		var hasCliValue = cliMirror is not null;
+		if (!hasManifestValue && !hasCliValue)
+			return PanicSelection.Absent;
+
+		var raw = hasManifestValue ? configured.PanicHandler : cliMirror;
+		if (string.IsNullOrWhiteSpace(raw) || raw.Any(char.IsWhiteSpace))
+			throw new InvalidOperationException("Explicit PanicHandler selection is empty or malformed.");
+
+		var provider = RuntimeProviderResolver.ResolvePanic(context, raw, facts, out var error);
+		if (error is not null)
+			throw new InvalidOperationException(error);
+
+		return PanicSelection.Explicit(provider);
+	}
+
+	public int Compile(string path, bool llvmOnly, bool isShared, bool emitIr, string optLevel, bool checkOnly = false, bool runAfterCompile = false, bool verbose = false, bool emitLowered = false, string? noWarn = null, bool suppressWarnings = false, bool legacyVisibility = false, bool strictOption = false, bool noTbaa = false, string? targetOs = null, bool checkedFfiBounds = false, string format = "text", string configuration = BuildOutputLayout.DefaultConfiguration, bool useProjectReferencePackages = false, bool freestanding = false, bool debug = false, bool requireVerifiedModule = false, bool emitHir = false, bool emitMir = false, bool emitCfg = false, string? defaultAllocator = null, string? panicHandler = null)
 	{
 		using var timings = CompilerPhaseTimings.Start();
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
@@ -406,11 +444,18 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				var runtimeEnvironment = freestanding || project.IsFreestanding
 					? RuntimeEnvironmentKind.Freestanding
 					: RuntimeEnvironmentKind.Hosted;
+				var configuredRuntime = RuntimeSelectionProperties.None;
+				if (!path.EndsWith(".cvl", StringComparison.OrdinalIgnoreCase))
+					configuredRuntime = ProjectManifest.LoadRuntimeSelection(project.ProjectDirectory);
+
+				var targetFacts = new RuntimeTargetFacts(verifiedModule.Target.Triple, verifiedModule.Target.PointerBytes,
+					verifiedModule.Target.PointerBytes is 4 or 8, verifiedModule.Target.DataLayout);
+				var allocatorSelection = ResolveAllocatorSelection(binder.Context, configuredRuntime, defaultAllocator, targetFacts);
+				var panicSelection = ResolvePanicSelection(binder.Context, configuredRuntime, panicHandler, targetFacts);
 				var runtimeInputs = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, runtimeEnvironment,
-					AllocatorSelection.Absent, PanicSelection.Absent,
-					new RuntimeTargetFacts(verifiedModule.Target.Triple, verifiedModule.Target.PointerBytes,
-						verifiedModule.Target.PointerBytes is 4 or 8, verifiedModule.Target.DataLayout));
-				verifiedLink = VerifiedLinkPlan.Create(verifiedModule, packageArtifacts, linkInputs, runtimeInputs);
+					allocatorSelection, panicSelection, targetFacts);
+				verifiedLink = VerifiedLinkPlan.Create(verifiedModule, packageArtifacts, linkInputs, runtimeInputs,
+					deferFinalProviderResolution: checkOnly);
 			}
 			catch (PackageException ex)
 			{

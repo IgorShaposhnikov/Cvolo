@@ -38,7 +38,8 @@ public sealed class PackCompileResult : IDisposable
 		IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null,
 		IReadOnlyDictionary<string, UnionLayoutPlan>? unionLayouts = null,
 		IReadOnlyList<PackageSpecializationEvidence>? specializationEvidence = null,
-		IReadOnlyList<PackageApiTargetLayout.PackageEffectSummaryPublication>? verifiedEffectSummaries = null)
+		IReadOnlyList<PackageApiTargetLayout.PackageEffectSummaryPublication>? verifiedEffectSummaries = null,
+		IReadOnlyList<PackageRuntimeRequirement>? runtimeRequirements = null)
 	{
 		LlIr = llIr;
 		LlFilePath = llFilePath;
@@ -57,6 +58,7 @@ public sealed class PackCompileResult : IDisposable
 		DeferredSdkContracts = deferredSdkContracts;
 		VerifiedDependencies = verifiedDependencies;
 		RequiresHostedRuntime = requiresHostedRuntime;
+		RuntimeRequirements = runtimeRequirements ?? [];
 	}
 
 	/// <summary>The emitted LLVM IR as text.</summary>
@@ -119,6 +121,12 @@ public sealed class PackCompileResult : IDisposable
 	/// </summary>
 	internal IReadOnlyList<PackageImplementationInput>? VerifiedDependencies { get; }
 	internal bool? RequiresHostedRuntime { get; }
+
+	/// <summary>
+	/// Retained producer runtime requirements, containing demand only and no
+	/// selected final application provider.
+	/// </summary>
+	internal IReadOnlyList<PackageRuntimeRequirement> RuntimeRequirements { get; }
 
 	/// <summary>
 	/// Persisted effect summary subject/trust records produced only by the
@@ -559,7 +567,10 @@ internal static class PackCompilation
 			verifiedModule.RequiresHostedRuntime,
 			unionLayouts,
 			specializationEvidence,
-			effectSummaries);
+			effectSummaries,
+			verifiedModule.RuntimeRequirements.Select(requirement => new PackageRuntimeRequirement(
+				requirement.Family.ToString(), requirement.ContractRevision, requirement.SignatureAbiKey,
+				verifiedModule.Target.Triple + "/" + verifiedModule.Target.PointerBytes, requirement.OriginBodyOrArtifact, requirement.RequiredSymbolIdentity)).ToArray());
 	}
 
 	/// <summary>

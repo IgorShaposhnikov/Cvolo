@@ -195,7 +195,8 @@ internal sealed class VerifiedLinkPlan
 		ArgumentNullException.ThrowIfNull(module);
 		var hosted = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
 			AllocatorSelection.Absent, PanicSelection.Absent,
-			new RuntimeTargetFacts(module.Target.Triple, module.Target.PointerBytes, module.Target.PointerBytes is 4 or 8));
+			new RuntimeTargetFacts(module.Target.Triple, module.Target.PointerBytes,
+				module.Target.PointerBytes is 4 or 8, module.Target.DataLayout));
 		return Create(module, artifacts, nativeBindings, hosted);
 	}
 
@@ -205,7 +206,8 @@ internal sealed class VerifiedLinkPlan
 	/// assumptions are resolved without mutating verified module proofs.
 	/// </summary>
 	internal static VerifiedLinkPlan Create(VerifiedModule module, IEnumerable<ResolvedPackageArtifacts> artifacts,
-		IEnumerable<NativeLinkInput> nativeBindings, FinalRuntimeInputs runtimeInputs)
+		IEnumerable<NativeLinkInput> nativeBindings, FinalRuntimeInputs runtimeInputs,
+		bool deferFinalProviderResolution = false)
 	{
 		ArgumentNullException.ThrowIfNull(module);
 		ArgumentNullException.ThrowIfNull(runtimeInputs);
@@ -221,9 +223,23 @@ internal sealed class VerifiedLinkPlan
 			.OfType<PackageImplementationInput>()
 			.Select(ToDependencyRecord)
 			.ToImmutableArray();
-		var runtimePlan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, runtimeInputs);
-		runtimePlan.RequireValid();
-		var runtimeProviders = CaptureRuntimeProviderExpectations(runtimePlan);
+		var runtimeRequirements = CaptureRuntimeRequirements(module, authorizations);
+		RuntimePlanResolution runtimePlan;
+		ImmutableArray<EffectRuntimeProviderExpectation> runtimeProviders;
+
+		if (deferFinalProviderResolution)
+		{
+			runtimePlan = RuntimePlanResolver.ValidateConfiguration(runtimeRequirements, runtimeInputs);
+			runtimePlan.RequireValid();
+			runtimeProviders = [];
+		}
+		else
+		{
+			runtimePlan = RuntimePlanResolver.Resolve(runtimeRequirements, runtimeInputs);
+			runtimePlan.RequireValid();
+			runtimeProviders = CaptureRuntimeProviderExpectations(runtimePlan);
+		}
+
 		var reconciliation = module.ValidateLinkGuarantees(effectDependencies, runtimeProviders);
 		reconciliation.RequireValid();
 		var result = new VerifiedLinkPlan(module, inputs, authorizations, requirements, runtimeInputs, runtimePlan,
@@ -239,11 +255,27 @@ internal sealed class VerifiedLinkPlan
 	internal void ValidateRuntimeInputs(FinalRuntimeInputs runtimeInputs)
 	{
 		ArgumentNullException.ThrowIfNull(runtimeInputs);
-		var candidate = RuntimePlanResolver.Resolve(_module.RuntimeRequirements, runtimeInputs);
+		var runtimeRequirements = CaptureRuntimeRequirements(_module, _authorizations);
+		var candidate = RuntimePlanResolver.Resolve(runtimeRequirements, runtimeInputs);
 		candidate.RequireValid();
 		if (!BindingsEquivalent(_runtimePlan.Bindings, candidate.Bindings)
 			|| !AdaptersEquivalent(_runtimePlan.Adapters, candidate.Adapters))
 			throw new InvalidOperationException("Final runtime provider binding differs from the captured link plan.");
+	}
+
+	private static ImmutableArray<RuntimeRequirement> CaptureRuntimeRequirements(VerifiedModule module,	ImmutableArray<PackageArtifactAuthorization> authorizations)
+	{
+		var builder = ImmutableArray.CreateBuilder<RuntimeRequirement>();
+		builder.AddRange(module.RuntimeRequirements);
+		foreach (var authorization in authorizations)
+		{
+			if (authorization.RuntimeRequirements is { } requirements)
+			{
+				builder.AddRange(requirements);
+			}
+		}
+
+		return builder.ToImmutable();
 	}
 
 	private static ImmutableArray<EffectDependencyRecord> MapDependencies(IEnumerable<PackageImplementationInput> implementations)

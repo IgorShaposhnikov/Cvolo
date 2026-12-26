@@ -19,6 +19,8 @@ internal sealed class CheckCommand : Command
 		var emitHirOption = new Option<bool>("--emit-hir") { Description = "Print deterministic bound HIR operation and origin dumps to stdout without native code generation" };
 		var emitMirOption = new Option<bool>("--emit-mir") { Description = "Print deterministic verified/recovery MIR inspection dumps to stdout without requiring LLVM" };
 		var emitCfgOption = new Option<bool>("--emit-cfg") { Description = "Print deterministic MIR control-flow blocks, labeled edges, effects and cleanup obligations to stdout" };
+		var defaultAllocatorOption = new Option<string>("--default-allocator") { Description = "Fully-qualified default allocator provider symbol; overridden by .cvlproj <DefaultAllocator>." };
+		var panicHandlerOption = new Option<string>("--panic-handler") { Description = "Fully-qualified panic handler provider symbol; overridden by .cvlproj <PanicHandler>." };
 		// Legacy module boundary is retired; executable checking is always verified.
 
 		Add(pathArg);
@@ -29,6 +31,8 @@ internal sealed class CheckCommand : Command
 		Add(emitHirOption);
 		Add(emitMirOption);
 		Add(emitCfgOption);
+		Add(defaultAllocatorOption);
+		Add(panicHandlerOption);
 
 		SetAction(parseResult =>
 		{
@@ -41,8 +45,10 @@ internal sealed class CheckCommand : Command
 			var emitHirVal = parseResult.GetValue(emitHirOption);
 			var emitMirVal = parseResult.GetValue(emitMirOption);
 			var emitCfgVal = parseResult.GetValue(emitCfgOption);
+			var defaultAllocatorVal = parseResult.GetValue(defaultAllocatorOption);
+			var panicHandlerVal = parseResult.GetValue(panicHandlerOption);
 			var verifiedVal = false;
-			return _compilerDriver.Compile(path, llvmOnly: false, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true, legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, format: formatVal, freestanding: freestandingVal, requireVerifiedModule: verifiedVal, emitHir: emitHirVal, emitMir: emitMirVal, emitCfg: emitCfgVal);
+			return _compilerDriver.Compile(path, llvmOnly: false, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true, legacyVisibility: legacyVisibilityVal, strictOption: strictOptionVal, format: formatVal, freestanding: freestandingVal, requireVerifiedModule: verifiedVal, emitHir: emitHirVal, emitMir: emitMirVal, emitCfg: emitCfgVal, defaultAllocator: defaultAllocatorVal, panicHandler: panicHandlerVal);
 		});
 	}
 }

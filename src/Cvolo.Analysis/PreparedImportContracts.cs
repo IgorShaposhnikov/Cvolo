@@ -27,7 +27,8 @@ internal sealed class PackageArtifactAuthorization(PackageImplementationInput in
 	IReadOnlyDictionary<string, PackageStructInterface> structures, IReadOnlyDictionary<string, string>? deferredSdkContracts = null,
 	IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null,
 	IReadOnlyList<PackageEffectSummaryTrustRecord>? effectTrustRecords = null,
-	IEnumerable<string>? apiUnitFingerprints = null)
+	IEnumerable<string>? apiUnitFingerprints = null,
+	IReadOnlyList<Link.RuntimeRequirement>? runtimeRequirements = null)
 {
 	/// <summary>
 	/// Canonical structural fingerprints of the archive API units reconstructed
@@ -61,6 +62,13 @@ internal sealed class PackageArtifactAuthorization(PackageImplementationInput in
 	/// </summary>
 	internal ImmutableArray<PackageImplementationInput>? VerifiedDependencies { get; } = verifiedDependencies?.ToImmutableArray();
 	internal bool? RequiresHostedRuntime { get; } = requiresHostedRuntime;
+
+	/// <summary>
+	/// Retained runtime hook requirements owned by this producer package.
+	/// Null denotes a transitional receipt without the requirement inventory.
+	/// </summary>
+	internal ImmutableArray<Link.RuntimeRequirement>? RuntimeRequirements { get; } =
+		runtimeRequirements?.ToImmutableArray();
 
 	/// <summary>
 	/// Every recorded dependency must resolve to the same compiled

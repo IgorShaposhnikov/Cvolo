@@ -154,6 +154,7 @@ public sealed class PackPipeline
 					VerifiedClosureRevision = PackageApiTargetLayout.CurrentVerifiedClosureRevision,
 					VerifiedDependencies = compile.VerifiedDependencies,
 					RequiresHostedRuntime = compile.RequiresHostedRuntime,
+					RuntimeRequirements = compile.RuntimeRequirements,
 					VerifiedContractRevision = PackageApiTargetLayout.CurrentVerifiedContractRevision,
 					VerifiedEffectRevision = PackageApiTargetLayout.CurrentVerifiedEffectRevision,
 					VerifiedEffectSummaries = compile.VerifiedEffectSummaries!.Select(summary => summary with

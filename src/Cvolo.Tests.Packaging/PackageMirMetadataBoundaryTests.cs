@@ -41,7 +41,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void VerifiedArchiveCarriesExactTargetAndClosureRevision()
 	{
 		RequireClang();
-		var package = PackLibrary("BoundaryApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("BoundaryApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 
 		using var archive = CvlArchiveReader.Read(package);
 		var metadata = PackageMetadata.Read(archive);
@@ -137,7 +137,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageMetadataCannotAuthorizeLocalMirProof()
 	{
 		RequireClang();
-		var package = PackLibrary("MetadataOnlyApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("MetadataOnlyApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		PackageApiMetadata api;
 		using (var archive = CvlArchiveReader.Read(package))
 		{
@@ -145,7 +145,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		}
 
 		var (_, executable) = PrepareConsumer(api, "MetadataOnlyApi", "1.0.0",
-			"using BoundaryApi;\nint Call() { return Echo(1); }\n", artifact: null, registerImplementation: false);
+			TestCases.ReadText("RuntimeHooks/ConsumerCall.cvl"), artifact: null, registerImplementation: false);
 		var exception = Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
 
 		Assert.Contains("validated import boundaries", exception.Message, StringComparison.OrdinalIgnoreCase);
@@ -155,7 +155,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void SourceStrippedPackageReAdmittedWithoutHiddenFallback()
 	{
 		RequireClang();
-		var package = PackLibrary("StrippedApi", PublicEchoSource, requireVerified: true, stripSource: true);
+		var package = PackLibrary("StrippedApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true, stripSource: true);
 		using (var archive = CvlArchiveReader.Read(package))
 		{
 			Assert.Equal(string.Empty, archive.ReadSourceBuffer());
@@ -173,7 +173,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		Assert.Equal(CvlFormatDiagnosticIds.MissingTargetSlice, missingTarget.Code);
 
 		var (_, executable) = PrepareConsumer(loaded.Artifact.ApiMetadata, "StrippedApi", "1.0.0",
-			"using BoundaryApi;\nint Call() { return Echo(1); }\n", loaded.Artifact, registerImplementation: true);
+			TestCases.ReadText("RuntimeHooks/ConsumerCall.cvl"), loaded.Artifact, registerImplementation: true);
 		var module = executable.GetVerifiedModule();
 		Assert.Single(module.Plan.Bodies);
 	}
@@ -182,10 +182,10 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageDependencyImplementationDoesNotSupplyLocalEffects()
 	{
 		RequireClang();
-		var package = PackLibrary("EffectsApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("EffectsApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var loaded = LoadPackage(package, "EffectsApi");
 		var (_, executable) = PrepareConsumer(loaded.Artifact.ApiMetadata, "EffectsApi", "1.0.0",
-			"using BoundaryApi;\nint Call() { return Echo(1) == 1 ? 0 : 1; }\n", loaded.Artifact, registerImplementation: true);
+			TestCases.ReadText("RuntimeHooks/ConsumerCompare.cvl"), loaded.Artifact, registerImplementation: true);
 		var module = executable.GetVerifiedModule();
 
 		var imported = Assert.Single(module.Boundaries.ImportedCallables.Values);
@@ -252,7 +252,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackDefaultUsesVerifiedPublication()
 	{
 		RequireClang();
-		var package = PackLibrary("LegacyApi", PublicEchoSource, requireVerified: false);
+		var package = PackLibrary("LegacyApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: false);
 		using var archive = CvlArchiveReader.Read(package);
 		var metadata = PackageMetadata.Read(archive);
 		var api = PackageApiMetadata.Read(archive);
@@ -277,7 +277,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void VerifiedArchiveCarriesExactEffectSummarySubjectAndDependencyClosure()
 	{
 		RequireClang();
-		var package = PackLibrary("BoundaryApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("BoundaryApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		using var archive = CvlArchiveReader.Read(package);
 		var api = PackageApiMetadata.Read(archive);
 		var layout = Assert.Single(api.TargetLayouts);
@@ -315,7 +315,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageReadRejectsStaleEffectSchemaOrTargetAbi()
 	{
 		RequireClang();
-		var package = PackLibrary("BoundaryApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("BoundaryApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var target = TargetTriple.HostTriple();
 
 		var staleSchema = MutateApi(ReadApi(package), root =>
@@ -348,7 +348,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageReadRejectsForeignImplementationOrDependencyRevision()
 	{
 		RequireClang();
-		var package = PackLibrary("BoundaryApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("BoundaryApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var target = TargetTriple.HostTriple();
 
 		var foreign = MutateApi(ReadApi(package), root =>
@@ -418,7 +418,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackDefaultWritesVerifiedEffectFacts()
 	{
 		RequireClang();
-		var package = PackLibrary("LegacyEffectsApi", PublicEchoSource, requireVerified: false);
+		var package = PackLibrary("LegacyEffectsApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: false);
 		using var archive = CvlArchiveReader.Read(package);
 		var api = PackageApiMetadata.Read(archive);
 		var layout = Assert.Single(api.TargetLayouts);
@@ -437,7 +437,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageCarriesExactVerifiedEffectAndOwnershipFacts()
 	{
 		RequireClang();
-		var package = PackLibrary("VerifiedFactsApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("VerifiedFactsApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		using var archive = CvlArchiveReader.Read(package);
 		var metadata = PackageMetadata.Read(archive);
 		var api = PackageApiMetadata.Read(archive);
@@ -463,7 +463,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageReadRejectsStaleOwnershipPolicyOrEffectSchema()
 	{
 		RequireClang();
-		var package = PackLibrary("StalePolicyApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("StalePolicyApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var target = TargetTriple.HostTriple();
 
 		var staleOwnership = MutateApi(ReadApi(package), root =>
@@ -495,7 +495,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageReadRejectsForeignArtifactOrDependencyProof()
 	{
 		RequireClang();
-		var package = PackLibrary("ForeignProofApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("ForeignProofApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var target = TargetTriple.HostTriple();
 
 		var foreignArtifact = MutateApi(ReadApi(package), root =>
@@ -542,7 +542,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageReadRejectsMissingManifestSchemaRevision()
 	{
 		RequireClang();
-		var package = PackLibrary("SchemaRevisionApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("SchemaRevisionApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var api = ReadApi(package);
 		var target = TargetTriple.HostTriple();
 		var missingSchema = WriteRawArchive("SchemaRevisionApi", target, api, includeManifestSchema: false);
@@ -557,7 +557,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageReadRejectsLegacyAndTransitionalPublicationModes()
 	{
 		RequireClang();
-		var package = PackLibrary("LegacyModeApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("LegacyModeApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var target = TargetTriple.HostTriple();
 		var legacy = MutateApi(ReadApi(package), root =>
 		{
@@ -589,7 +589,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageReadRejectsPreInc11ArtifactRequiresRebuild()
 	{
 		RequireClang();
-		var package = PackLibrary("PreCurrentApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("PreCurrentApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var target = TargetTriple.HostTriple();
 		var oldFormat = MutateApi(ReadApi(package), root =>
 		{
@@ -606,7 +606,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageDependencyLoaderRejectsMissingHostSliceWithoutSourceFallback()
 	{
 		RequireClang();
-		var producer = PackLibrary("MissingBitcodeApi", PublicEchoSource, requireVerified: true);
+		var producer = PackLibrary("MissingBitcodeApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var api = ReadApi(producer);
 		var target = TargetTriple.HostTriple();
 		var raw = WriteRawArchive("MissingBitcodeApi", target, api, emptySector3: true, includeSource: true);
@@ -629,13 +629,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageTemplateSourceRequiresValidatedProducerClosure()
 	{
 		RequireClang();
-		const string genericSource = """
-			namespace TemplateApi;
-			public T Identity<T>(T value)
-			{
-			    return value;
-			}
-			""";
+		var genericSource = TestCases.ReadText("RuntimeHooks/TemplateApi.cvl");
 		var package = PackLibrary("TemplateApi", genericSource, requireVerified: true);
 		using (var archive = CvlArchiveReader.Read(package))
 		{
@@ -665,7 +659,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void VerifiedArchiveEffectSummariesBindActualImplementationIdentity()
 	{
 		RequireClang();
-		var package = PackLibrary("EffectIdentityApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("EffectIdentityApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		using var archive = CvlArchiveReader.Read(package);
 		var layout = Assert.Single(PackageApiMetadata.Read(archive).TargetLayouts);
 		var summary = Assert.Single(layout.VerifiedEffectSummaries!);
@@ -677,14 +671,8 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		Assert.Contains(OutcomeKey.NormalReturn.ToString(), summary.Outcomes);
 		Assert.False(summary.OutcomesExhaustive);
 
-		var changedPackage = PackLibrary("EffectIdentityChangedApi", """
-			namespace EffectIdentityChangedApi;
-
-			public int Echo(int value)
-			{
-			    return value + 1;
-			}
-			""", requireVerified: true);
+		var changedPackage = PackLibrary("EffectIdentityChangedApi",
+			TestCases.ReadText("RuntimeHooks/EffectIdentityChangedApi.cvl"), requireVerified: true);
 		using var changedArchive = CvlArchiveReader.Read(changedPackage);
 		var changedLayout = Assert.Single(PackageApiMetadata.Read(changedArchive).TargetLayouts);
 		var changed = Assert.Single(changedLayout.VerifiedEffectSummaries!);
@@ -695,7 +683,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageReadRejectsSyntheticOrPlaceholderEffectSummary()
 	{
 		RequireClang();
-		var package = PackLibrary("PlaceholderSummaryApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("PlaceholderSummaryApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var target = TargetTriple.HostTriple();
 		var api = ReadApi(package);
 		var layout = Assert.Single(api.TargetLayouts);
@@ -712,7 +700,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageReadRejectsChangedTransitiveDependencyClosure()
 	{
 		RequireClang();
-		var package = PackLibrary("DependencyClosureApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("DependencyClosureApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var target = TargetTriple.HostTriple();
 		var api = ReadApi(package);
 		var layout = Assert.Single(api.TargetLayouts);
@@ -746,7 +734,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageReadRejectsSummaryFromDifferentArtifactTargetOrImplementation()
 	{
 		RequireClang();
-		var package = PackLibrary("SummaryIdentityApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("SummaryIdentityApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var target = TargetTriple.HostTriple();
 		var api = ReadApi(package);
 		var layout = Assert.Single(api.TargetLayouts);
@@ -776,7 +764,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageReadRejectsUntrustedSummaryEvenWithCorrectDigest()
 	{
 		RequireClang();
-		var package = PackLibrary("UntrustedSummaryApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("UntrustedSummaryApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var target = TargetTriple.HostTriple();
 		var api = ReadApi(package);
 		var layout = Assert.Single(api.TargetLayouts);
@@ -793,11 +781,11 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageEffectSummaryNotUsedAsLocalProof()
 	{
 		RequireClang();
-		var package = PackLibrary("SummaryProofApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("SummaryProofApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var loaded = LoadPackage(package, "SummaryProofApi");
 		Assert.Single(loaded.Artifact.ApiMetadata.TargetLayouts[0].VerifiedEffectSummaries!);
 		var (_, executable) = PrepareConsumer(loaded.Artifact.ApiMetadata, "SummaryProofApi", "1.0.0",
-			"using BoundaryApi;\nint Call() { return Echo(1); }\n", artifact: null, registerImplementation: false);
+			TestCases.ReadText("RuntimeHooks/ConsumerCall.cvl"), artifact: null, registerImplementation: false);
 		var exception = Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
 		Assert.Contains("validated import boundaries", exception.Message, StringComparison.OrdinalIgnoreCase);
 	}
@@ -806,17 +794,11 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void SourceAndInstalledPackageDefaultSemanticParity()
 	{
 		RequireClang();
-		const string source = """
-			namespace BoundaryApi;
-			public int Echo(int value = 41)
-			{
-			    return value;
-			}
-			""";
+		var source = TestCases.ReadText("RuntimeHooks/DefaultParityApi.cvl");
 		var package = PackLibrary("DefaultParityApi", source, requireVerified: true);
 		var loaded = LoadPackage(package, "DefaultParityApi");
 		var (_, executable) = PrepareConsumer(loaded.Artifact.ApiMetadata, "DefaultParityApi", "1.0.0",
-			"using BoundaryApi;\nint main() { return Echo(); }\n", loaded.Artifact, registerImplementation: true);
+			TestCases.ReadText("RuntimeHooks/DefaultParityConsumer.cvl"), loaded.Artifact, registerImplementation: true);
 		var module = executable.GetVerifiedModule();
 		Assert.Single(module.Plan.Bodies);
 		Assert.Contains(module.Boundaries.ImportedCallables.Values,
@@ -827,22 +809,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageTemplatePrivateEnvironmentDoesNotCaptureCallerScope()
 	{
 		RequireClang();
-		const string source = """
-			namespace BoundaryApi;
-			enum HiddenChoice
-			{
-			    Zero,
-			    One
-			}
-			int PrivateHelper()
-			{
-			    return 7;
-			}
-			public int ReadChoice<T>(T value, HiddenChoice choice = HiddenChoice.One)
-			{
-			    return choice == HiddenChoice.One ? PrivateHelper() : 0;
-			}
-			""";
+		var source = TestCases.ReadText("RuntimeHooks/PrivateScopeApi.cvl");
 		var package = PackLibrary("PrivateScopeApi", source, requireVerified: true);
 		using var archive = CvlArchiveReader.Read(package);
 		var api = PackageApiMetadata.Read(archive);
@@ -859,11 +826,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		var consumerDirectory = Path.Combine(_root, "private-scope-consumer");
 		Directory.CreateDirectory(consumerDirectory);
 		File.WriteAllText(Path.Combine(consumerDirectory, "App.cvlproj"), ProjectXml("PrivateScopeConsumer", "1.0.0", isLibrary: false));
-		var consumer = new CompilationContext("""
-			using BoundaryApi;
-			enum HiddenChoice { CallerOnly }
-			int main() { return ReadChoice(1); }
-			""", "consumer.cvl");
+		var consumer = new CompilationContext(TestCases.ReadText("RuntimeHooks/PrivateScopeConsumer.cvl"), "consumer.cvl");
 		Assert.Contains("CallerOnly", consumer.Source, StringComparison.Ordinal);
 		Assert.DoesNotContain("PrivateHelper", consumer.Source, StringComparison.Ordinal);
 	}
@@ -872,7 +835,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void TargetPlanMismatchRejectsWithoutHostFallback()
 	{
 		RequireClang();
-		var package = PackLibrary("TargetMismatchApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("TargetMismatchApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var layout = Assert.Single(ReadApi(package).TargetLayouts);
 		var error = Assert.Throws<PackageException>(() =>
 			layout.Resolve([], "aarch64-unknown-linux-gnu", layout.PointerBytes));
@@ -883,15 +846,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void DelegatePackageIdentityDistinctNominalRoundTrip()
 	{
 		RequireClang();
-		const string source = """
-			namespace BoundaryApi;
-			public delegate int First(int value);
-			public delegate int Second(int value);
-			public int Echo(int value)
-			{
-			    return value;
-			}
-			""";
+		var source = TestCases.ReadText("RuntimeHooks/DelegateIdentityApi.cvl");
 		var package = PackLibrary("DelegateIdentityApi", source, requireVerified: true);
 		using var archive = CvlArchiveReader.Read(package);
 		var unit = Assert.Single(PackageApiMetadata.Read(archive).Units);
@@ -907,13 +862,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageConsumerRejectsInvalidNonDefaultableFormation()
 	{
 		RequireClang();
-		const string source = """
-			namespace BoundaryApi;
-			public int Echo(int value = 4)
-			{
-			    return value;
-			}
-			""";
+		var source = TestCases.ReadText("RuntimeHooks/InvalidDefaultApi.cvl");
 		var package = PackLibrary("InvalidDefaultApi", source, requireVerified: true);
 		var mutated = MutateApi(ReadApi(package), root =>
 		{
@@ -932,14 +881,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageConsumerRejectsForbiddenDelegateReturnShape()
 	{
 		RequireClang();
-		const string source = """
-			namespace BoundaryApi;
-			public delegate int Callback(int value);
-			public int Echo(int value)
-			{
-			    return value;
-			}
-			""";
+		var source = TestCases.ReadText("RuntimeHooks/ForbiddenDelegateApi.cvl");
 		var package = PackLibrary("ForbiddenDelegateApi", source, requireVerified: true);
 		var mutated = MutateApi(ReadApi(package), root =>
 		{
@@ -959,17 +901,17 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void SourceStrippedAndMixedConsumerShareSemanticBoundary()
 	{
 		RequireClang();
-		var package = PackLibrary("SharedMixedApi", PublicEchoSource, requireVerified: true);
-		var stripped = PackLibrary("SharedStrippedApi", PublicEchoSource, requireVerified: true, stripSource: true);
+		var package = PackLibrary("SharedMixedApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
+		var stripped = PackLibrary("SharedStrippedApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true, stripSource: true);
 		var mixedLoaded = LoadPackage(package, "SharedMixedApi");
 		var strippedLoaded = LoadPackage(stripped, "SharedStrippedApi");
 		Assert.Empty(strippedLoaded.Artifact.SourceFiles ?? []);
 		Assert.NotEmpty(mixedLoaded.Artifact.SourceFiles ?? []);
 
 		var (_, mixedExecutable) = PrepareConsumer(mixedLoaded.Artifact.ApiMetadata, "SharedMixedApi", "1.0.0",
-			"using BoundaryApi;\nint main() { return Echo(1); }\n", mixedLoaded.Artifact, registerImplementation: true);
+			TestCases.ReadText("RuntimeHooks/BoundaryMainConsumer.cvl"), mixedLoaded.Artifact, registerImplementation: true);
 		var (_, strippedExecutable) = PrepareConsumer(strippedLoaded.Artifact.ApiMetadata, "SharedStrippedApi", "1.0.0",
-			"using BoundaryApi;\nint main() { return Echo(1); }\n", strippedLoaded.Artifact, registerImplementation: true);
+			TestCases.ReadText("RuntimeHooks/BoundaryMainConsumer.cvl"), strippedLoaded.Artifact, registerImplementation: true);
 		var mixedModule = mixedExecutable.GetVerifiedModule();
 		var strippedModule = strippedExecutable.GetVerifiedModule();
 		Assert.Single(mixedModule.Plan.Bodies);
@@ -1041,7 +983,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageConsumerRecomputesBodyGraphWithExactDigests()
 	{
 		RequireClang();
-		var package = PackLibrary("ConsumerDigestApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("ConsumerDigestApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		var loaded = LoadPackage(package, "ConsumerDigestApi");
 		var api = ReadApi(package);
 		var layout = Assert.Single(api.TargetLayouts);
@@ -1053,7 +995,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		Assert.NotEqual(layout.VerifiedEffectDigest, summary.ProofDigest);
 
 		var (_, executable) = PrepareConsumer(loaded.Artifact.ApiMetadata, "ConsumerDigestApi", "1.0.0",
-			"using BoundaryApi;\nint Call() { return Echo(1) == 1 ? 0 : 1; }\n", loaded.Artifact, registerImplementation: true);
+			TestCases.ReadText("RuntimeHooks/ConsumerCompare.cvl"), loaded.Artifact, registerImplementation: true);
 		var module = executable.GetVerifiedModule();
 		var local = Assert.Single(module.Plan.Bodies);
 		Assert.NotNull(local.EffectRevision);
@@ -1064,14 +1006,58 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		Assert.Equal(PackageApiTargetLayout.CurrentOwnershipPolicyRevision, summary.OwnershipPolicyRevision);
 	}
 
-	private const string PublicEchoSource = """
-		namespace BoundaryApi;
+	[Fact]
+	public void PackageRoundTripRetainsRealHeapRequirementsWithoutProvider()
+	{
+		RequireClang();
+		var source = TestCases.ReadText("RuntimeHooks/HeapLibrary.cvl");
+		var package = PackLibrary("HeapRuntimeApi", source, requireVerified: true);
+		var api = ReadApi(package);
+		var layout = Assert.Single(api.TargetLayouts);
+		Assert.NotNull(layout.RuntimeRequirements);
+		Assert.Contains(layout.RuntimeRequirements!, requirement => requirement.Family == "DefaultAllocator"
+			&& requirement.RequiredSymbolIdentity == "cvolo_rt_alloc_v1");
+		Assert.Contains(layout.RuntimeRequirements!, requirement => requirement.Family == "DefaultDeallocator"
+			&& requirement.RequiredSymbolIdentity == "cvolo_rt_dealloc_v1");
+		Assert.DoesNotContain(layout.RuntimeRequirements!, requirement =>
+			requirement.RequiredSymbolIdentity.Contains("standard.", StringComparison.Ordinal));
+		var loaded = LoadPackage(package, "HeapRuntimeApi");
+		var loadedLayout = Assert.Single(loaded.Artifact.ApiMetadata.TargetLayouts);
+		Assert.NotNull(loadedLayout.RuntimeRequirements);
+		Assert.Equal(layout.RuntimeRequirements, loadedLayout.RuntimeRequirements);
+		Assert.NotNull(loaded.Artifact.Authorization);
+		Assert.NotNull(loaded.Artifact.Authorization!.RuntimeRequirements);
+	}
 
-		public int Echo(int value)
-		{
-		    return value;
-		}
-		""";
+	[Fact]
+	public void ImportedHookTargetContractAndVersionMismatchRejected()
+	{
+		RequireClang();
+		var source = TestCases.ReadText("RuntimeHooks/HeapLibrary.cvl");
+		var package = PackLibrary("HeapRuntimeMismatchApi", source, requireVerified: true);
+		var api = ReadApi(package);
+		var baseline = Assert.Single(api.TargetLayouts);
+		Assert.NotNull(baseline.RuntimeRequirements);
+		Assert.NotEmpty(baseline.RuntimeRequirements!);
+
+		var wrongVersion = MutateApi(api, root =>
+			root["TargetLayouts"]![0]!["RuntimeRequirements"]![0]!["ContractRevision"] = 2);
+		var versionError = Assert.Throws<PackageException>(() =>
+			Assert.Single(wrongVersion.TargetLayouts).ValidatePublishedBoundary(requireDigests: true));
+		Assert.Contains("runtime requirement", versionError.Detail ?? versionError.Message, StringComparison.OrdinalIgnoreCase);
+
+		var wrongContract = MutateApi(api, root =>
+			root["TargetLayouts"]![0]!["RuntimeRequirements"]![0]!["SignatureAbiKey"] = "fn(wrong)->void");
+		var contractError = Assert.Throws<PackageException>(() =>
+			Assert.Single(wrongContract.TargetLayouts).ValidatePublishedBoundary(requireDigests: true));
+		Assert.Contains("runtime requirement", contractError.Detail ?? contractError.Message, StringComparison.OrdinalIgnoreCase);
+
+		var wrongTarget = MutateApi(api, root =>
+			root["TargetLayouts"]![0]!["RuntimeRequirements"]![0]!["TargetCompatibility"] = TargetTriple.HostTriple() + "/4");
+		var targetError = Assert.Throws<PackageException>(() =>
+			Assert.Single(wrongTarget.TargetLayouts).ValidatePublishedBoundary(requireDigests: true));
+		Assert.Contains("runtime requirement", targetError.Detail ?? targetError.Message, StringComparison.OrdinalIgnoreCase);
+	}
 
 	private string PackLibrary(string packageId, string source, bool requireVerified = true, bool stripSource = false)
 	{
@@ -1261,7 +1247,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void PackageMetadataCannotGrantNoAliasOrThreadAuthorization()
 	{
 		RequireClang();
-		var package = PackLibrary("NoAliasTrustBoundaryApi", PublicEchoSource, requireVerified: true);
+		var package = PackLibrary("NoAliasTrustBoundaryApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
 		using var archive = CvlArchiveReader.Read(package);
 		var layout = Assert.Single(PackageApiMetadata.Read(archive).TargetLayouts);
 		var summary = Assert.Single(layout.VerifiedEffectSummaries!);
@@ -1294,10 +1280,11 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	{
 		var requirement = new RuntimeRequirement(RuntimeHookFamily.DefaultAllocator,
 			RuntimeRequirementCollector.CurrentContractRevision, RuntimeRequirementCollector.AllocatorSignature,
-			$"{TargetTriple.HostTriple()}/{IntPtr.Size}", "body:fixture", "runtime.allocator.v1");
+			$"{TargetTriple.HostTriple()}/{IntPtr.Size}", "body:fixture", RuntimeRequirementCollector.AllocatorAdapterSymbol);
 		var inputs = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
 			AllocatorSelection.Absent, PanicSelection.Absent,
-			new RuntimeTargetFacts(TargetTriple.HostTriple(), IntPtr.Size, true));
+			new RuntimeTargetFacts(TargetTriple.HostTriple(), IntPtr.Size, true,
+				CompilationTargetProfile.ResolveDataLayout(TargetTriple.HostTriple(), IntPtr.Size)));
 		var resolution = RuntimePlanResolver.Resolve([requirement], inputs);
 		Assert.True(resolution.IsValid, string.Join(Environment.NewLine, resolution.Errors));
 		var binding = Assert.Single(resolution.Bindings);
@@ -1322,18 +1309,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	public void ExplicitNoAliasObligationSurvivesPackageRoundTrip()
 	{
 		RequireClang();
-		const string source = """
-			using System;
-			namespace NoAliasObligationApi;
-
-			[NoAlias]
-			[NeverInline]
-			public unbound void SetBoth(refvar int first, refvar int second)
-			{
-			    first = 20;
-			    second = 22;
-			}
-			""";
+		var source = TestCases.ReadText("RuntimeHooks/NoAliasObligationApi.cvl");
 		var package = PackLibrary("NoAliasObligationApi", source, requireVerified: true);
 		var api = ReadApi(package);
 		var function = Assert.Single(api.Units.SelectMany(unit => unit.Functions), candidate => candidate.Name == "SetBoth");

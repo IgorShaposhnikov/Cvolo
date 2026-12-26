@@ -1,0 +1,10 @@
+using System;
+namespace NoAliasObligationApi;
+
+[NoAlias]
+[NeverInline]
+public unbound void SetBoth(refvar int first, refvar int second)
+{
+    first = 20;
+    second = 22;
+}

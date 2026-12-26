@@ -1,23 +1,9 @@
-using System.Collections.Immutable;
-using System.Diagnostics;
-using Cvolo.Analysis;
-using Cvolo.Analysis.HIR;
-using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
-using Cvolo.Analysis.Symbols;
-using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Core.AST.Base;
-using Cvolo.Core.Diagnostics;
 using Cvolo.Drivers;
 using Cvolo.Emitter.LLVM;
 using Cvolo.Packaging;
-using Cvolo.Projects;
-using Cvolo.Strategies;
-using Cvolo.Syntax.Antlr;
 using Cvolo.Tests.Shared;
 using LLVMSharp.Interop;
-using ReflectionBindingFlags = System.Reflection.BindingFlags;
 
 namespace Cvolo.Tests.MIR;
 
@@ -319,5 +305,18 @@ public sealed class MirScalarEmissionTests : MirScalarEmissionTestBase
 		Assert.Contains("mir_prologue", ir);
 	}
 
+	[Fact]
+	public void RealHeapProgramExposesVersionedRuntimeRequirements()
+	{
+		using var generator = new CodeGenerator("real-heap-runtime-requirements", new TargetLayout());
+		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == Cvolo.Analysis.Link.RuntimeHookFamily.DefaultAllocator
+			&& requirement.RequiredSymbolIdentity == Cvolo.Analysis.Link.RuntimeRequirementCollector.AllocatorAdapterSymbol);
+		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == Cvolo.Analysis.Link.RuntimeHookFamily.DefaultDeallocator
+			&& requirement.RequiredSymbolIdentity == Cvolo.Analysis.Link.RuntimeRequirementCollector.DeallocatorAdapterSymbol);
+		Assert.All(module.RuntimeRequirements, requirement =>
+			Assert.Equal(Cvolo.Analysis.Link.RuntimeRequirementCollector.CurrentContractRevision, requirement.ContractRevision));
+	}
 }
 

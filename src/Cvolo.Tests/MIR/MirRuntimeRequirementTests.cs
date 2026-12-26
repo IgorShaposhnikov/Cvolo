@@ -1,10 +1,11 @@
-using System.Collections.Immutable;
-using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Link;
 using Cvolo.Analysis.MIR;
+using Cvolo.Drivers;
 using Cvolo.Emitter.LLVM;
+using Cvolo.Packaging;
 using Cvolo.Strategies;
-using Xunit;
+using Cvolo.Tests.Shared;
 
 namespace Cvolo.Tests.MIR;
 
@@ -22,44 +23,58 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	private static RuntimeRequirement AllocatorRequirement(string origin = "body:test")
 	{
 		return new RuntimeRequirement(RuntimeHookFamily.DefaultAllocator, RuntimeRequirementCollector.CurrentContractRevision,
-			RuntimeRequirementCollector.AllocatorSignature, Target + "/" + PointerBytes, origin, "runtime.allocator.v1");
+			RuntimeRequirementCollector.AllocatorSignature, Target + "/" + PointerBytes, origin,
+			RuntimeRequirementCollector.AllocatorAdapterSymbol);
 	}
 
 	private static RuntimeRequirement DeallocatorRequirement()
 	{
 		return new RuntimeRequirement(RuntimeHookFamily.DefaultDeallocator, RuntimeRequirementCollector.CurrentContractRevision,
-			RuntimeRequirementCollector.DeallocatorSignature, Target + "/" + PointerBytes, "body:test", "runtime.deallocator.v1");
+			RuntimeRequirementCollector.DeallocatorSignature, Target + "/" + PointerBytes, "body:test",
+			RuntimeRequirementCollector.DeallocatorAdapterSymbol);
 	}
 
 	private static RuntimeRequirement PanicRequirement(string origin = "body:test")
 	{
 		return new RuntimeRequirement(RuntimeHookFamily.PanicHandler, RuntimeRequirementCollector.CurrentContractRevision,
-			RuntimeRequirementCollector.PanicSignature, Target + "/" + PointerBytes, origin, "runtime.panic.v1");
+			RuntimeRequirementCollector.PanicSignature, Target + "/" + PointerBytes, origin,
+			RuntimeRequirementCollector.PanicAdapterSymbol);
 	}
 
 	private static RuntimeProviderReference AllocatorProvider(string identity = "custom.allocator",
 		string? abi = null, int contractRevision = 1, bool hosted = false, string? target = null)
 	{
-		return new RuntimeProviderReference(RuntimeHookFamily.DefaultAllocator, identity, identity + ".symbol",
-			abi ?? RuntimeRequirementCollector.AllocatorSignature, contractRevision, target ?? Target, PointerBytes,
+		var effectiveTarget = target ?? Target;
+		var effectiveAbi = abi ?? RuntimeRequirementCollector.AllocatorSignature;
+		var definition = new RuntimeProviderDefinition(identity, RuntimeHookFamily.DefaultAllocator,
+			effectiveTarget, PointerBytes, effectiveAbi, contractRevision, effectiveTarget + "/" + PointerBytes,
 			ReturnsNormally: true, VerifiedNonReturning: false, AllocationFree: true, HostedRuntime: hosted);
+		return new RuntimeProviderReference(RuntimeHookFamily.DefaultAllocator, identity, identity + ".symbol",
+			effectiveAbi, contractRevision, effectiveTarget, PointerBytes,
+			ReturnsNormally: true, VerifiedNonReturning: false, AllocationFree: true, HostedRuntime: hosted,
+			Definition: definition);
 	}
 
 	private static RuntimeProviderReference PanicProvider(string identity = "custom.panic", bool returnsNormally = false,
 		bool verifiedNonReturning = true, bool hosted = false, string? abi = null, int contractRevision = 1,
 		RuntimeHookFamily family = RuntimeHookFamily.PanicHandler)
 	{
+		var effectiveAbi = abi ?? RuntimeRequirementCollector.PanicSignature;
+		var definition = new RuntimeProviderDefinition(identity, family, Target, PointerBytes, effectiveAbi,
+			contractRevision, Target + "/" + PointerBytes, ReturnsNormally: returnsNormally,
+			VerifiedNonReturning: verifiedNonReturning, AllocationFree: !hosted, HostedRuntime: hosted);
 		return new RuntimeProviderReference(family, identity, identity + ".symbol",
-			abi ?? RuntimeRequirementCollector.PanicSignature, contractRevision, Target, PointerBytes,
+			effectiveAbi, contractRevision, Target, PointerBytes,
 			ReturnsNormally: returnsNormally, VerifiedNonReturning: verifiedNonReturning,
-			AllocationFree: !hosted, HostedRuntime: hosted);
+			AllocationFree: !hosted, HostedRuntime: hosted, Definition: definition);
 	}
 
 	private static FinalRuntimeInputs Inputs(RuntimeEnvironmentKind environment, AllocatorSelection allocator,
 		PanicSelection panic, bool supportsTrap = true)
 	{
 		return new FinalRuntimeInputs(RuntimeArtifactKind.Executable, environment, allocator, panic,
-			new RuntimeTargetFacts(Target, PointerBytes, supportsTrap));
+			new RuntimeTargetFacts(Target, PointerBytes, supportsTrap,
+				CompilationTargetProfile.ResolveDataLayout(Target, PointerBytes)));
 	}
 
 	private static FinalRuntimeInputs Hosted(AllocatorSelection? allocator = null, PanicSelection? panic = null)
@@ -330,7 +345,7 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		using var generator = new CodeGenerator("freestanding-runtime-surface", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
 		var module = executable.GetVerifiedModule();
-		Assert.Empty(module.RuntimeRequirements);
+		Assert.DoesNotContain(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.DefaultAllocator);
 		Assert.Empty(module.Boundaries.Runtime);
 		var ir = generator.Emit(module, file);
 		Assert.DoesNotContain("@malloc(", ir);
@@ -365,13 +380,437 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 
 		var moduleTriple = module.Target.Triple;
 		var pointerBytes = module.Target.PointerBytes;
+		var customDefinition = new RuntimeProviderDefinition("changed.allocator", RuntimeHookFamily.DefaultAllocator,
+			moduleTriple, pointerBytes, RuntimeRequirementCollector.AllocatorSignature,
+			RuntimeRequirementCollector.CurrentContractRevision, moduleTriple + "/" + pointerBytes,
+			ReturnsNormally: true, AllocationFree: true);
 		var custom = new RuntimeProviderReference(RuntimeHookFamily.DefaultAllocator, "changed.allocator", "changed.allocator.symbol",
 			RuntimeRequirementCollector.AllocatorSignature, RuntimeRequirementCollector.CurrentContractRevision,
-			moduleTriple, pointerBytes, ReturnsNormally: true, VerifiedNonReturning: false, AllocationFree: true, HostedRuntime: false);
+			moduleTriple, pointerBytes, ReturnsNormally: true, VerifiedNonReturning: false, AllocationFree: true, HostedRuntime: false,
+			Definition: customDefinition);
 		var changed = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
 			AllocatorSelection.Explicit(custom), PanicSelection.Absent,
-			new RuntimeTargetFacts(moduleTriple, pointerBytes, pointerBytes is 4 or 8));
+			new RuntimeTargetFacts(moduleTriple, pointerBytes, pointerBytes is 4 or 8, module.Target.DataLayout));
 		var error = Assert.Throws<InvalidOperationException>(() => plan.ValidateRuntimeInputs(changed));
 		Assert.Contains("provider binding", error.Message, StringComparison.OrdinalIgnoreCase);
+	}
+
+	[Fact]
+	public void RealHeapProgramRetainsAllocatorAndDeallocatorRequirements()
+	{
+		using var generator = new CodeGenerator("real-heap-requirements", new TargetLayout());
+		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.DefaultAllocator);
+		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.DefaultDeallocator);
+		Assert.All(module.RuntimeRequirements, requirement =>
+		{
+			Assert.Equal(RuntimeRequirementCollector.CurrentContractRevision, requirement.ContractRevision);
+			Assert.DoesNotContain("standard.", requirement.RequiredSymbolIdentity, StringComparison.Ordinal);
+		});
+	}
+
+	[Theory]
+	[InlineData((int)MirTrapKind.Bounds)]
+	[InlineData((int)MirTrapKind.UnavailableOwner)]
+	[InlineData((int)MirTrapKind.IntegerDomain)]
+	[InlineData((int)MirTrapKind.FloatingIntegerRange)]
+	[InlineData((int)MirTrapKind.UnmatchedEnum)]
+	[InlineData((int)MirTrapKind.IndexConflict)]
+	public void EveryReachableTrapKindRetainsPanicRequirement(int trapKind)
+	{
+		var kind = (MirTrapKind)trapKind;
+		using var generator = new CodeGenerator("trap-requirement", new TargetLayout());
+		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var source = module.Plan.Bodies[0].Graph;
+		var entry = source.Blocks[0];
+		var trapped = source with
+		{
+			Blocks = [entry with { Instructions = [], Terminator = new MirTrap(entry.Terminator.Origin, kind) }]
+		};
+		var requirements = RuntimeRequirementCollector.CollectBodies(
+			[("Trapped" + kind, trapped)], Target, PointerBytes, RuntimeArtifactKind.Source, out var unprovable);
+		Assert.False(unprovable);
+		Assert.Contains(requirements, requirement => requirement.Family == RuntimeHookFamily.PanicHandler);
+	}
+
+	[Fact]
+	public void PanicOnlyProgramDoesNotRetainAllocatorRequirement()
+	{
+		using var generator = new CodeGenerator("panic-only-requirements", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Contains(module.RuntimeRequirements, requirement => requirement.Family == RuntimeHookFamily.PanicHandler);
+		Assert.DoesNotContain(module.RuntimeRequirements,
+			requirement => requirement.Family is RuntimeHookFamily.DefaultAllocator or RuntimeHookFamily.DefaultDeallocator);
+	}
+
+	[Fact]
+	public void RequirementOriginIdentifiesBodyAndArtifact()
+	{
+		using var generator = new CodeGenerator("requirement-origin", new TargetLayout());
+		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var requirements = RuntimeRequirementCollector.Collect(module, RuntimeArtifactKind.Package);
+		var allocator = Assert.Single(requirements, requirement => requirement.Family == RuntimeHookFamily.DefaultAllocator);
+		Assert.StartsWith("Package:", allocator.OriginBodyOrArtifact, StringComparison.Ordinal);
+		Assert.Contains("Calculate", allocator.OriginBodyOrArtifact, StringComparison.Ordinal);
+		Assert.Contains(module.Target.Triple, allocator.OriginBodyOrArtifact, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void ProducerRequirementSnapshotRetainsNoProviderSelection()
+	{
+		using var generator = new CodeGenerator("snapshot-no-provider", new TargetLayout());
+		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var snapshot = RuntimeRequirementCollector.Snapshot(module, RuntimeArtifactKind.Package);
+		Assert.True(snapshot.IsClosed);
+		Assert.NotEmpty(snapshot.Requirements);
+		Assert.DoesNotContain(snapshot.Requirements, requirement =>
+			requirement.RequiredSymbolIdentity.Contains("standard.", StringComparison.Ordinal)
+			|| requirement.RequiredSymbolIdentity.Contains("custom.", StringComparison.Ordinal)
+			|| requirement.OriginBodyOrArtifact.Contains("provider", StringComparison.OrdinalIgnoreCase));
+	}
+
+	[Fact]
+	public void SourceObjectBitcodePackageAndExecutableShareRequirementContract()
+	{
+		using var generator = new CodeGenerator("artifact-requirement-contract", new TargetLayout());
+		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var artifacts = new[]
+		{
+			RuntimeArtifactKind.Source, RuntimeArtifactKind.Object, RuntimeArtifactKind.Bitcode,
+			RuntimeArtifactKind.Package, RuntimeArtifactKind.Executable
+		};
+		var collected = artifacts.Select(kind => (Kind: kind, Requirements: RuntimeRequirementCollector.Collect(module, kind))).ToArray();
+		var expected = RuntimeRequirementCollector.Collect(module, RuntimeArtifactKind.Source);
+		foreach (var (kind, requirements) in collected)
+		{
+			Assert.Equal(expected.Length, requirements.Length);
+			Assert.Equal(expected.Select(Key), requirements.Select(Key));
+			Assert.All(requirements, requirement => Assert.StartsWith(kind + ":", requirement.OriginBodyOrArtifact, StringComparison.Ordinal));
+		}
+
+		static string Key(RuntimeRequirement requirement)
+		{
+			return $"{requirement.Family}|{requirement.ContractRevision}|{requirement.SignatureAbiKey}|{requirement.TargetCompatibility}|{requirement.RequiredSymbolIdentity}";
+		}
+	}
+
+	[Fact]
+	public void BaseInjectionAloneRetainsNoUnusedProviderRequirement()
+	{
+		using var generator = new CodeGenerator("base-injection-requirements", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		Assert.DoesNotContain(module.RuntimeRequirements,
+			requirement => requirement.Family is RuntimeHookFamily.DefaultAllocator or RuntimeHookFamily.DefaultDeallocator);
+	}
+
+	[Fact]
+	public void O0AndO3RetainEquivalentRequirementSets()
+	{
+		using var o0 = new CodeGenerator("o0-requirements", new TargetLayout());
+		using var o3 = new CodeGenerator("o3-requirements", new TargetLayout());
+		var (executable0, _) = Prepare("Memory/BoundHeapBody.cvl", o0);
+		var (executable3, _) = Prepare("Memory/BoundHeapBody.cvl", o3);
+		var requirements0 = RuntimeRequirementCollector.Collect(executable0.GetVerifiedModule());
+		var requirements3 = RuntimeRequirementCollector.Collect(executable3.GetVerifiedModule());
+		Assert.Equal(requirements0.Select(requirement => requirement.Family), requirements3.Select(requirement => requirement.Family));
+		Assert.Equal(requirements0.Select(requirement => requirement.RequiredSymbolIdentity),
+			requirements3.Select(requirement => requirement.RequiredSymbolIdentity));
+	}
+
+	[Fact]
+	public void UnprovableAbsenceIsRejectedConservatively()
+	{
+		var requirements = RuntimeRequirementCollector.FromSignals("body:unprovable", Target, PointerBytes,
+			requiresAllocator: false, requiresDeallocator: false, requiresPanic: false, unprovableAbsence: true);
+		Assert.Equal(3, requirements.Length);
+		Assert.Contains(requirements, requirement => requirement.Family == RuntimeHookFamily.DefaultAllocator);
+		Assert.Contains(requirements, requirement => requirement.Family == RuntimeHookFamily.DefaultDeallocator);
+		Assert.Contains(requirements, requirement => requirement.Family == RuntimeHookFamily.PanicHandler);
+		var missing = RuntimePlanResolver.Resolve(requirements, Freestanding());
+		Assert.False(missing.IsValid);
+	}
+
+	[Fact]
+	public void CheckOnlySeparatesDeferredFinalLinkFromInvalidDefinition()
+	{
+		var configuration = RuntimePlanResolver.ValidateConfiguration([AllocatorRequirement()], Freestanding());
+		Assert.True(configuration.IsValid, string.Join(Environment.NewLine, configuration.Errors));
+		Assert.True(configuration.HasDeferredFinalLinkDemands);
+		Assert.Empty(configuration.Bindings);
+		var directory = Directory.CreateTempSubdirectory("cvolo-check-runtime-");
+		try
+		{
+			var source = Path.Combine(directory.FullName, "HeapProgram.cvl");
+			File.Copy(TestCases.PathOf("Memory/BoundHeapBody.cvl"), source);
+			var driver = new CompilerDriver(new PackageCache(Path.Combine(directory.FullName, "cache")));
+			var validHosted = driver.Compile(source, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0",
+				checkOnly: true);
+			Assert.Equal(0, validHosted);
+			var invalid = driver.Compile(source, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0",
+				checkOnly: true, defaultAllocator: "Missing.RuntimeType");
+			Assert.NotEqual(0, invalid);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	[Fact]
+	public void ExplicitProviderSymbolKindAndSignatureMustResolve()
+	{
+		var noDefinition = AllocatorProvider() with { Definition = null };
+		var unresolved = RuntimePlanResolver.Resolve([AllocatorRequirement()], Hosted(AllocatorSelection.Explicit(noDefinition)));
+		Assert.False(unresolved.IsValid);
+		Assert.Contains(unresolved.Errors, error => error.Contains("definition", StringComparison.OrdinalIgnoreCase)
+			|| error.Contains("linked", StringComparison.OrdinalIgnoreCase));
+
+		var baseProvider = AllocatorProvider();
+		var wrongKind = baseProvider with
+		{
+			Definition = baseProvider.Definition! with { IsCallable = false, HasRequiredSignature = false }
+		};
+		var kindResolution = RuntimePlanResolver.Resolve([AllocatorRequirement()], Hosted(AllocatorSelection.Explicit(wrongKind)));
+		Assert.False(kindResolution.IsValid);
+		Assert.Contains(kindResolution.Errors, error => error.Contains("signature", StringComparison.OrdinalIgnoreCase)
+			|| error.Contains("symbol kind", StringComparison.OrdinalIgnoreCase));
+	}
+
+	[Fact]
+	public void ProviderConformanceAndDefaultabilityAreVerified()
+	{
+		var conforming = AllocatorProvider();
+		var nonConforming = conforming with { Definition = conforming.Definition! with { IsConforming = false } };
+		var conformanceResolution = RuntimePlanResolver.Resolve([AllocatorRequirement()],
+			Hosted(AllocatorSelection.Explicit(nonConforming)));
+		Assert.False(conformanceResolution.IsValid);
+		Assert.Contains(conformanceResolution.Errors, error => error.Contains("conformance", StringComparison.OrdinalIgnoreCase));
+
+		var nonDefaultable = conforming with { Definition = conforming.Definition! with { IsDefaultable = false } };
+		var defaultabilityResolution = RuntimePlanResolver.Resolve([AllocatorRequirement()],
+			Hosted(AllocatorSelection.Explicit(nonDefaultable)));
+		Assert.False(defaultabilityResolution.IsValid);
+		Assert.Contains(defaultabilityResolution.Errors, error => error.Contains("defaultability", StringComparison.OrdinalIgnoreCase));
+	}
+
+	[Fact]
+	public void ProviderContractVersionMustMatchRetainedRequirement()
+	{
+		var provider = AllocatorProvider(contractRevision: 2);
+		var resolution = RuntimePlanResolver.Resolve([AllocatorRequirement()], Hosted(AllocatorSelection.Explicit(provider)));
+		Assert.False(resolution.IsValid);
+		Assert.Contains(resolution.Errors, error => error.Contains("revision", StringComparison.OrdinalIgnoreCase));
+
+		var versionedRequirement = AllocatorRequirement() with { ContractRevision = 2 };
+		var requirementResolution = RuntimePlanResolver.Resolve([versionedRequirement], Hosted());
+		Assert.False(requirementResolution.IsValid);
+		Assert.Contains(requirementResolution.Errors, error => error.Contains("canonical", StringComparison.OrdinalIgnoreCase));
+	}
+
+	[Fact]
+	public void CompleteTargetFactsRequiredForFinalRuntimeValidation()
+	{
+		var incomplete = new RuntimeTargetFacts(Target, PointerBytes, SupportsAllocationFreeTrap: true);
+		Assert.False(incomplete.IsClosed);
+		var inputs = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
+			AllocatorSelection.Absent, PanicSelection.Absent, incomplete);
+		var resolution = RuntimePlanResolver.Resolve([], inputs);
+		Assert.False(resolution.IsValid);
+		Assert.Contains(resolution.Errors, error => error.Contains("incomplete", StringComparison.OrdinalIgnoreCase));
+	}
+
+	[Fact]
+	public void ArtifactKindSharesFinalBindingValidation()
+	{
+		foreach (var artifact in Enum.GetValues<RuntimeArtifactKind>())
+		{
+			var validInputs = new FinalRuntimeInputs(artifact, RuntimeEnvironmentKind.Hosted,
+				AllocatorSelection.Absent, PanicSelection.Absent,
+				new RuntimeTargetFacts(Target, PointerBytes, true, CompilationTargetProfile.ResolveDataLayout(Target, PointerBytes)));
+			var valid = RuntimePlanResolver.Resolve([AllocatorRequirement()], validInputs);
+			Assert.True(valid.IsValid, string.Join(Environment.NewLine, valid.Errors));
+			var invalidProvider = AllocatorProvider(abi: "fn(wrong)->void");
+			var invalidInputs = validInputs with { Allocator = AllocatorSelection.Explicit(invalidProvider) };
+			var invalid = RuntimePlanResolver.Resolve([AllocatorRequirement()], invalidInputs);
+			Assert.False(invalid.IsValid);
+		}
+	}
+
+	[Fact]
+	public void InvalidExplicitSelectionNeverFallsBackToHosted()
+	{
+		var invalid = AllocatorProvider() with { Definition = null };
+		var resolution = RuntimePlanResolver.Resolve([AllocatorRequirement()],
+			Hosted(AllocatorSelection.Explicit(invalid)));
+		Assert.False(resolution.IsValid);
+		Assert.Empty(resolution.Bindings);
+		Assert.DoesNotContain(resolution.Bindings, binding => binding.Provider.ProviderIdentity == "standard.allocator");
+	}
+
+	[Fact]
+	public void ToolingDoesNotResolveFinalProvider()
+	{
+		var configuration = RuntimePlanResolver.ValidateConfiguration([AllocatorRequirement()], Freestanding());
+		Assert.True(configuration.IsValid, string.Join(Environment.NewLine, configuration.Errors));
+		Assert.True(configuration.HasDeferredFinalLinkDemands);
+		Assert.Empty(configuration.Bindings);
+		var full = RuntimePlanResolver.Resolve([AllocatorRequirement()], Freestanding());
+		Assert.False(full.IsValid);
+	}
+
+	[Fact]
+	public void DefaultAllocatorAndPanicHandlerPropertiesAreOptionalAndIndependent()
+	{
+		var directory = Directory.CreateTempSubdirectory("cvolo-runtime-properties-");
+		try
+		{
+			var project = Path.Combine(directory.FullName, "Example.cvlproj");
+			File.WriteAllText(project, "<Project><PropertyGroup><PackageId>Example</PackageId><Version>1.0.0</Version></PropertyGroup></Project>");
+			var absent = ProjectManifest.LoadRuntimeSelection(directory.FullName);
+			Assert.False(absent.HasDefaultAllocator);
+			Assert.False(absent.HasPanicHandler);
+
+			File.WriteAllText(project, "<Project><PropertyGroup><DefaultAllocator>App.Alloc</DefaultAllocator></PropertyGroup></Project>");
+			var allocatorOnly = ProjectManifest.LoadRuntimeSelection(directory.FullName);
+			Assert.True(allocatorOnly.HasDefaultAllocator);
+			Assert.Equal("App.Alloc", allocatorOnly.DefaultAllocator);
+			Assert.False(allocatorOnly.HasPanicHandler);
+
+			File.WriteAllText(project, "<Project><PropertyGroup><PanicHandler>App.Panic</PanicHandler></PropertyGroup></Project>");
+			var panicOnly = ProjectManifest.LoadRuntimeSelection(directory.FullName);
+			Assert.False(panicOnly.HasDefaultAllocator);
+			Assert.True(panicOnly.HasPanicHandler);
+			Assert.Equal("App.Panic", panicOnly.PanicHandler);
+
+			File.WriteAllText(project, "<Project><PropertyGroup><DefaultAllocator>App.Alloc</DefaultAllocator><PanicHandler>App.Panic</PanicHandler></PropertyGroup></Project>");
+			var both = ProjectManifest.LoadRuntimeSelection(directory.FullName);
+			Assert.True(both.HasDefaultAllocator);
+			Assert.True(both.HasPanicHandler);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	[Fact]
+	public void EmptyExplicitPropertyIsConfigurationErrorNotOmission()
+	{
+		var directory = Directory.CreateTempSubdirectory("cvolo-empty-property-");
+		try
+		{
+			var project = Path.Combine(directory.FullName, "Empty.cvlproj");
+			const string header = "<Project><PropertyGroup><OutputType>Exe</OutputType><PackageId>EmptyProvider</PackageId><Version>1.0.0</Version>";
+			File.WriteAllText(project, header + "</PropertyGroup></Project>");
+			File.Copy(TestCases.PathOf("Memory/BoundHeapBody.cvl"), Path.Combine(directory.FullName, "Heap.cvl"));
+			var driver = new CompilerDriver(new PackageCache(Path.Combine(directory.FullName, "cache")));
+			var baseline = driver.Compile(directory.FullName, llvmOnly: true, isShared: false, emitIr: false,
+				optLevel: "O0", checkOnly: true);
+			Assert.Equal(0, baseline);
+
+			File.WriteAllText(project, header + "<DefaultAllocator>   </DefaultAllocator><PanicHandler></PanicHandler></PropertyGroup></Project>");
+			var selection = ProjectManifest.LoadRuntimeSelection(directory.FullName);
+			Assert.True(selection.HasDefaultAllocator);
+			Assert.Equal(string.Empty, selection.DefaultAllocator);
+			Assert.True(selection.HasPanicHandler);
+			Assert.Equal(string.Empty, selection.PanicHandler);
+			var exitCode = driver.Compile(directory.FullName, llvmOnly: true, isShared: false, emitIr: false,
+				optLevel: "O0", checkOnly: true);
+			Assert.NotEqual(0, exitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	[Fact]
+	public void UnusedInvalidExplicitSelectionIsStillRejected()
+	{
+		var provider = AllocatorProvider(abi: "fn(wrong)->void");
+		var configuration = RuntimePlanResolver.ValidateConfiguration([],
+			Hosted(AllocatorSelection.Explicit(provider)));
+		Assert.False(configuration.IsValid);
+		Assert.Contains(configuration.Errors, error => error.Contains("ABI", StringComparison.OrdinalIgnoreCase));
+	}
+
+	[Fact]
+	public void DefaultAllocatorProxyResolvesOnlyAtFinalApplicationLink()
+	{
+		using var generator = new CodeGenerator("default-proxy-link", new TargetLayout());
+		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var snapshot = RuntimeRequirementCollector.Snapshot(executable.GetVerifiedModule(), RuntimeArtifactKind.Package);
+		var module = executable.GetVerifiedModule();
+		var configuration = RuntimePlanResolver.ValidateConfiguration(snapshot.Requirements,
+			new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Freestanding,
+				AllocatorSelection.Absent, PanicSelection.Absent,
+				new RuntimeTargetFacts(module.Target.Triple, module.Target.PointerBytes, true, module.Target.DataLayout)));
+		Assert.True(configuration.IsValid, string.Join(Environment.NewLine, configuration.Errors));
+		Assert.True(configuration.HasDeferredFinalLinkDemands);
+		Assert.Empty(configuration.Bindings);
+		var explicitProvider = AllocatorProvider("final.application.allocator", target: module.Target.Triple);
+		var linked = RuntimePlanResolver.Resolve(snapshot.Requirements,
+			new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Freestanding,
+				AllocatorSelection.Explicit(explicitProvider), PanicSelection.Absent,
+				new RuntimeTargetFacts(module.Target.Triple, module.Target.PointerBytes, true, module.Target.DataLayout)));
+		Assert.True(linked.IsValid, string.Join(Environment.NewLine, linked.Errors));
+		Assert.DoesNotContain(linked.Bindings, binding => binding.IsDefault);
+		Assert.Contains(linked.Bindings, binding => binding.Family == RuntimeHookFamily.DefaultAllocator
+			&& binding.Provider.ProviderIdentity == "final.application.allocator");
+	}
+
+	[Fact]
+	public void LibraryRequirementDoesNotAcquireGlobalProvider()
+	{
+		using var generator = new CodeGenerator("library-requirement", new TargetLayout());
+		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var snapshot = RuntimeRequirementCollector.Snapshot(executable.GetVerifiedModule(), RuntimeArtifactKind.Package);
+		var hosted = RuntimePlanResolver.Resolve(snapshot.Requirements, Hosted());
+		Assert.True(hosted.IsValid, string.Join(Environment.NewLine, hosted.Errors));
+		Assert.DoesNotContain(snapshot.Requirements, requirement =>
+			requirement.RequiredSymbolIdentity.Contains("standard.", StringComparison.Ordinal));
+	}
+
+	[Fact]
+	public void ProviderStateRemainsValidUntilDependentsAreDestroyed()
+	{
+		var provider = AllocatorProvider("stateful.allocator");
+		var resolution = RuntimePlanResolver.Resolve(
+			[AllocatorRequirement("body:first"), AllocatorRequirement("body:second")],
+			Hosted(AllocatorSelection.Explicit(provider)));
+		Assert.True(resolution.IsValid, string.Join(Environment.NewLine, resolution.Errors));
+		var binding = Assert.Single(resolution.Bindings);
+		Assert.Equal(provider.ProviderIdentity, binding.Provider.ProviderIdentity);
+		Assert.Equal(2, resolution.RetainedRequirements.Length);
+		Assert.False(binding.Provider.Definition!.HasEscapingProviderState);
+
+		var escaping = provider with
+		{
+			Definition = provider.Definition! with { HasEscapingProviderState = true }
+		};
+		var rejected = RuntimePlanResolver.Resolve([AllocatorRequirement()],
+			Hosted(AllocatorSelection.Explicit(escaping)));
+		Assert.False(rejected.IsValid);
+	}
+
+	[Fact]
+	public void PanicFallbackOnlyWhenRequiredAndSupported()
+	{
+		var noDemand = RuntimePlanResolver.Resolve([], Freestanding(supportsTrap: false));
+		Assert.True(noDemand.IsValid, string.Join(Environment.NewLine, noDemand.Errors));
+		Assert.Empty(noDemand.Bindings);
+		var noTrap = RuntimePlanResolver.Resolve([PanicRequirement()], Freestanding(supportsTrap: false));
+		Assert.False(noTrap.IsValid);
+		Assert.Contains(noTrap.Errors, error => error.Contains("trap", StringComparison.OrdinalIgnoreCase));
+		var trap = RuntimePlanResolver.Resolve([PanicRequirement()], Freestanding(supportsTrap: true));
+		Assert.True(trap.IsValid, string.Join(Environment.NewLine, trap.Errors));
+		Assert.True(Assert.Single(trap.Bindings).IsTargetTrap);
 	}
 }

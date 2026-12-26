@@ -1,7 +1,6 @@
 using System.Reflection;
 using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.Link;
-using Xunit;
 
 namespace Cvolo.Tests.MIR;
 
@@ -29,6 +28,12 @@ public sealed class MirContractMatrixEvidenceTests
 		new("Mir.BackingInstanceIdentity", "MirDataflow", "Block argument definition separates parameter identity", "MirDataflowSccTests", "BlockArgumentDefinitionSeparatesParameterIdentity", "verified"),
 		new("Retention.AndEffects", "EffectOutcome", "Outcome-specific effects preserve per-outcome facts", "EffectOutcomeAcceptanceTests", "OutcomeSpecificEffects", "verified"),
 		new("FinalLink.ProviderPlan", "RuntimeRequirement", "Hosted omission selects standard allocator and panic independently", "MirRuntimeRequirementTests", "HostedOmissionUsesStandardAllocatorAndPanic", "verified-internal-readiness"),
+		new("FinalLink.ProviderResolution", "RuntimeProviderDefinition", "Explicit provider symbol kind and signature resolve from linked definitions", "MirRuntimeRequirementTests", "ExplicitProviderSymbolKindAndSignatureMustResolve", "verified-internal-readiness"),
+		new("FinalLink.ProviderConformance", "RuntimeProviderDefinition", "Provider conformance and defaultability are verified", "MirRuntimeRequirementTests", "ProviderConformanceAndDefaultabilityAreVerified", "verified-internal-readiness"),
+		new("FinalLink.ProviderVersion", "RuntimeRequirement", "Provider contract revision matches retained demand", "MirRuntimeRequirementTests", "ProviderContractVersionMustMatchRetainedRequirement", "verified-internal-readiness"),
+		new("FinalLink.TargetFacts", "RuntimeTargetFacts", "Complete target facts are required for final validation", "MirRuntimeRequirementTests", "CompleteTargetFactsRequiredForFinalRuntimeValidation", "verified-internal-readiness"),
+		new("FinalLink.ArtifactKind", "FinalRuntimeInputs", "All final artifact kinds share binding validation", "MirRuntimeRequirementTests", "ArtifactKindSharesFinalBindingValidation", "verified-internal-readiness"),
+		new("FinalLink.ConfigurationDeferred", "RuntimePlanResolution", "Tooling validates definitions without resolving final providers", "MirRuntimeRequirementTests", "ToolingDoesNotResolveFinalProvider", "verified-internal-readiness"),
 		new("Text.ScalarPlan.Text", "MirAllocationPlan", "UTF-8 character plan decodes each lead byte with actual width", "MirAllocationPanicTextTests", "CharsDecodesUtf8OnceWithActualWidth", "verified-internal-readiness"),
 		new("Text.ScalarPlan.Panic", "MirPanicPlan", "Panic aborts without fallthrough", "MirAllocationPanicTextTests", "PanicAbortsWithoutFallthrough", "verified-internal-readiness"),
 		new("Text.ScalarPlan.Runtime", "RuntimeRequirement", "Runtime model separates panic-only demand from allocation", "MirAllocationPanicTextTests", "RuntimeRequirementArchitectureSeparatesPanicAndAllocation", "verified-internal-readiness"),
