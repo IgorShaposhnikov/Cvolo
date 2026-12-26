@@ -1162,12 +1162,19 @@ public sealed partial class BindingContext
 		// Recheck the exact provisional input at the emitter boundary.
 		// No complete HIR/MIR publication is inferred from this subset.
 		var completedPartial = new Dictionary<ScalarHirBuilder.Publication, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
+		var partialByInput = new Dictionary<ScalarHirBuilder.Publication, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		var reachablePrivateDeclarations = GetReachablePublishedFunctions();
 		foreach (var (declaration, input) in _privateReleaseInputs)
 		{
 			if (result.ContainsKey(declaration) || GetDirectHeapReturnPlan(declaration) is not null
 				|| !reachablePrivateDeclarations.Contains(declaration))
 				continue;
+
+			if (partialByInput.TryGetValue(input, out var aliased))
+			{
+				result.Add(declaration, aliased);
+				continue;
+			}
 
 			// Verify each container independently before sharing its immutable
 			// projection. Rebuilt terminal or action identities must retain
@@ -1176,10 +1183,15 @@ public sealed partial class BindingContext
 				continue;
 
 			if (completedPartial.TryGetValue(input, out var shared) && SamePartialCleanup(shared, partial))
+			{
 				partial = shared;
+			}
 			else if (partial.IsCompletePartialCleanup)
+			{
 				completedPartial.TryAdd(input, partial);
+			}
 
+			partialByInput.TryAdd(input, partial);
 			result.Add(declaration, partial);
 		}
 
@@ -1192,9 +1204,12 @@ public sealed partial class BindingContext
 		ScalarHirBuilder.Publication? privateReleaseInput = null;
 		ScalarHirBuilder.Publication? privateConditionalInput = null;
 		var privatePredecessorInputs = new List<ScalarHirBuilder.Publication>();
+
 		_privateReleaseInputs.Remove(declaration);
+
 		var attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: false);
 		var hasConditional = ContainsConditionalReturn(declaration.Body);
+
 		if (attempt is null && hasConditional)
 			attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: false);
 
@@ -1202,7 +1217,9 @@ public sealed partial class BindingContext
 		{
 			attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: true);
 			if (attempt is null && hasConditional)
+			{
 				attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: true);
+			}
 		}
 
 		if (attempt is not { } verified)
@@ -1225,8 +1242,7 @@ public sealed partial class BindingContext
 				// its actual source shape and both terminal programs agree.
 				// Preserve the original unsplit fallback for other bodies.
 				effects ??= MirCallEffects.Analyze(this);
-				if (privateConditionalInput is { } conditional
-					&& ProjectPrivateBackingReleases(conditional, effects, declaration) is not null)
+				if (privateConditionalInput is { } conditional && ProjectPrivateBackingReleases(conditional, effects, declaration) is not null)
 				{
 					_privateReleaseInputs[declaration] = conditional;
 				}
@@ -1256,6 +1272,7 @@ public sealed partial class BindingContext
 		DirectHeapReturnPlans[declaration] = plan;
 		RemoveHirPublication(declaration);
 		RegisterHirPublication(declaration, verified.Publication);
+
 		return true;
 
 		(ScalarHirBuilder.Publication Publication, MirBody Graph)? TryInfer(bool splitConditionalReturns, bool splitPredecessorReturns)
@@ -1287,7 +1304,9 @@ public sealed partial class BindingContext
 			if (splitPredecessorReturns)
 			{
 				if (privateInput.HeapReturnSites.Values.Any(site => site.PredecessorStatements is not null))
+				{
 					privatePredecessorInputs.Add(privateInput);
+				}
 			}
 			else if (splitConditionalReturns)
 			{

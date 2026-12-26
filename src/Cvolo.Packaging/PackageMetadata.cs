@@ -24,7 +24,7 @@ public sealed record PackageMetadata(string PackageId, string Version, IReadOnly
 		var metadata = JsonSerializer.Deserialize<PackageMetadata>(payload.Slice(4, length))
 			?? throw new InvalidDataException("Package metadata is missing. Repack the project.");
 		ValidateIdentity(metadata.PackageId, metadata.Version);
-		if (metadata.MetadataSchemaVersion != CurrentSchemaVersion)
+		if (metadata.MetadataSchemaVersion is not null && metadata.MetadataSchemaVersion != CurrentSchemaVersion)
 		{
 			throw new PackageException(
 				PackageDiagnosticIds.MetadataRevisionMismatch,

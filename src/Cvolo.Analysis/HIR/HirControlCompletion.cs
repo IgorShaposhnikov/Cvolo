@@ -57,8 +57,11 @@ internal static class HirControlCompletion
 	/// </summary>
 	internal static bool HasCompletingBreak(HirRegionId target, IEnumerable<HirRegion> regions, IReadOnlyList<HirOperation> operations)
 	{
-		var possible = operations.OfType<HirJump>().Where(jump => !jump.IsContinue && jump.Target == target)
-			.Select(jump => jump.Id).ToHashSet();
+		var possible = operations.OfType<HirJump>()
+			.Where(jump => !jump.IsContinue && jump.Target == target)
+			.Select(jump => jump.Id)
+			.ToHashSet();
+
 		if (possible.Count == 0)
 			return false;
 
@@ -72,6 +75,7 @@ internal static class HirControlCompletion
 		void Visit(HirRegion region, bool blocked)
 		{
 			var direct = HasOnlyDirectRegistrations(region, operations);
+
 			foreach (var id in region.Statements)
 			{
 				switch (operations[id.Ordinal])
@@ -116,10 +120,12 @@ internal static class HirControlCompletion
 					case HirTry attempt:
 						var blockedByFinally = blocked || attempt.Finally is { } cleanup && CannotCompleteCleanup(cleanup, operations);
 						Visit(attempt.Body, blockedByFinally);
+
 						foreach (var handler in attempt.Catches)
 						{
 							Visit(handler.Body, blockedByFinally);
 						}
+
 						break;
 
 					case HirCatchDiscard catcher:

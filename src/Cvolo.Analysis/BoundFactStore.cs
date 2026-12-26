@@ -151,7 +151,7 @@ internal sealed class BoundFactStore
 	{
 		if (_frozen)
 		{
-			throw new InvalidOperationException("Bound facts are already frozen.");
+			return;
 		}
 
 		_calls.Freeze();

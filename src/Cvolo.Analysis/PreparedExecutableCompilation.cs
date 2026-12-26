@@ -31,6 +31,7 @@ public sealed class PreparedExecutableCompilation
 	private readonly PreparedCallableRevisions _callableRevisions;
 	private readonly BindingContext.PreparedImportContracts _imports;
 	private readonly ImmutableDictionary<TypeSymbol, (DefaultabilityState State, string? Reason)> _publicationDefaults;
+	private readonly ImmutableHashSet<string> _compileTimeOnlyBuiltinTypes;
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
@@ -49,6 +50,7 @@ public sealed class PreparedExecutableCompilation
 		Target = context.Target;
 		NativeLibraries = context.NativeLibraries.Values.ToImmutableArray();
 		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
+		_compileTimeOnlyBuiltinTypes = context.CompileTimeOnlyBuiltinTypes.ToImmutableHashSet(StringComparer.Ordinal);
 		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals, _callableRevisions.EnumerateAbiPlans());
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
@@ -457,6 +459,7 @@ public sealed class PreparedExecutableCompilation
 		RequireCurrent(Delegates.MatchesCurrent(Context), "delegate selections");
 		RequireCurrent(_callableRevisions.MatchesCurrent(Context), "callable revisions");
 		RequireCurrent(PhysicalContracts.MatchesCurrent(Context), "physical type and ABI receipts");
+		RequireCurrent(_compileTimeOnlyBuiltinTypes.SetEquals(Context.CompileTimeOnlyBuiltinTypes), "compile-time-only builtin policy");
 		RequireCurrent(!_publicationDefaults.Any(pair => pair.Value != CapturePublicationDefault(Context, pair.Key)), "publication defaults");
 
 		static void RequireCurrent(bool matches, string component)

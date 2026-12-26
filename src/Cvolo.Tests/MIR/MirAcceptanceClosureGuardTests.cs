@@ -73,6 +73,26 @@ public sealed class MirAcceptanceClosureGuardTests
 		"RuntimeLock"
 	];
 
+	private static readonly string[] FinalIntegrationScenarioNames =
+	[
+		"CheckAndCompileSemanticParity",
+		"SourceAndInstalledPackageDefault",
+		"PackageTemplatePrivateEnvironment",
+		"TargetPlanMismatch",
+		"ToolingSelectedCallableParity",
+		"ToolingSnapshotRecovery",
+		"ToolingManagedOnly",
+		"DelegatePackageIdentity",
+		"GeneratedBodyVerification",
+		"VerifiedModuleWrongRevision",
+		"EmitterCannotAcceptSyntax",
+		"LegacyAdapterRetirement",
+		"DeterministicNormalizedDumps",
+		"NativeAbiFixtureParity",
+		"FullCiDiscovery",
+		"ObservabilityNeutrality"
+	];
+
 	private static readonly string[] RequiredScenarioNames =
 	[
 		"ScopedStorageIdentity", "FieldProjectionPhysicalReorder", "UnionPayloadOverlap",
@@ -266,6 +286,36 @@ public sealed class MirAcceptanceClosureGuardTests
 			Assert.Contains(handoff, document, StringComparison.Ordinal);
 			Assert.Contains(handoff, migration, StringComparison.Ordinal);
 		}
+	}
+
+	/// <summary>
+	/// The final acceptance record lists every post-cutover integration
+	/// scenario, the exact executed revision, the seven-project matrix and the
+	/// release-order handoff without closing INC 08.
+	/// </summary>
+	[Fact]
+	public void FinalAcceptanceRecordListsPostCutoverScenariosAndHandoff()
+	{
+		var path = Path.Combine(FindRepositoryRoot(), "docs", "architecture", "INC11.8-Acceptance.md");
+		Assert.True(File.Exists(path), $"Missing acceptance record: {path}");
+		var document = File.ReadAllText(path);
+		foreach (var scenario in FinalIntegrationScenarioNames)
+		{
+			Assert.Contains(scenario, document, StringComparison.Ordinal);
+		}
+
+		foreach (var gate in new[] { "G-OWN", "G-FLOW", "G-COPY", "G-SHARED", "G-PERF", "G-TARGET", "D01a", "D01", "D14", "P01", "P05" })
+		{
+			Assert.Contains(gate, document, StringComparison.Ordinal);
+		}
+
+		Assert.Contains("edb1d1800a2d73018b09ea62c5efc6531e4d45db", document, StringComparison.Ordinal);
+		Assert.Contains("INC 08 remains open", document, StringComparison.Ordinal);
+		Assert.Contains("INC 09", document, StringComparison.Ordinal);
+		Assert.Contains("INC 10", document, StringComparison.Ordinal);
+		Assert.Contains("INC 07", document, StringComparison.Ordinal);
+		Assert.Contains("Optionals/OptionalRefNpo.cvl", document, StringComparison.Ordinal);
+		Assert.Contains("Optionals/OptionalIsPattern.cvl", document, StringComparison.Ordinal);
 	}
 
 	/// <summary>
