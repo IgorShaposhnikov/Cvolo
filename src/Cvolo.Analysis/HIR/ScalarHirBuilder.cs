@@ -3490,7 +3490,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return BindOwnedVariantStore(assignment, member, variant.Owner);
 
 		if (leftType is PointerTypeSymbol rebound
-			&& context.Facts.ReferenceRebinds.Contains(assignment))
+			&& (context.Facts.ReferenceRebinds.Contains(assignment)
+				|| assignment.Left is MemberAccessExpressionSyntax && selected.RightType is PointerTypeSymbol))
 			return BindReferenceRebind(assignment, selected, rebound);
 
 		if (leftType is PointerTypeSymbol nullablePayload && IsNullableReferenceVariantTarget(assignment.Left))

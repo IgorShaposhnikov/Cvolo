@@ -1423,8 +1423,8 @@ public sealed partial class BindingContext
 		{
 			var symbol = DeclaredFunctionSymbols.GetValueOrDefault(declaration) ?? FindDeclaredExtensionSymbol(declaration);
 			var isEntry = declaration.Name is "main" or "Main";
-			var isRoot = isEntry || symbol?.IsExported == true || symbol?.Visibility == Cvolo.Core.AST.Base.Visibility.Public;
-			if (!isRoot)
+			var isPrivateHelper = symbol?.IsExported != true && symbol?.Visibility is Cvolo.Core.AST.Base.Visibility.Private or null;
+			if (!isEntry && isPrivateHelper)
 				continue;
 
 			if (reachable.Add(declaration))
@@ -1479,8 +1479,21 @@ public sealed partial class BindingContext
 			return null;
 
 		if (!MirBackingReceipts.MatchesPrivate(graph, releases, dispositions)
-			|| dispositions.Values.SelectMany(owners => owners).Any(owner => !input.HeapOwners.ContainsKey(owner.Local)))
+			|| dispositions.Values.SelectMany(owners => owners).Any(owner => !input.HeapOwners.ContainsKey(owner.Local)
+				|| owner.Kind == MirBackingDispositionKind.Unresolved
+					&& IsUnresolvedOwnedLoan(owner.Local)))
 			return null;
+
+		bool IsUnresolvedOwnedLoan(HirLocalId local)
+		{
+			if (input.Body.StorageShapes.GetValueOrDefault(input.Body.Locals[local.Ordinal].Type) is not HirStructShape { Destructor: not null })
+			{
+				return false;
+			}
+
+			return input.Body.Operations.OfType<HirBorrow>().Any(borrow =>
+				input.Body.GetOperation(borrow.Place) is HirLocalPlace place && place.Local == local);
+		}
 
 		var projectedExits = new HashSet<MirExitSite>();
 		if (ProjectPrivateTerminalDispositions(input, graph, releases, dispositions, projectedExits) is not { } terminals)

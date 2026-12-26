@@ -106,14 +106,14 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				throw new InvalidOperationException("Verified FFI entry slot is not a physical pointer.");
 
 			var isNull = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, parameter,
-				LLVMValueRef.CreateConstPointerNull(parameter.TypeOf), "mir_ffi_null");
+				LLVMValueRef.CreateConstPointerNull(parameter.TypeOf), "mir_ffi_trap_check");
 			anyNull = anyNull is { } previous ? Builder.BuildOr(previous, isNull, "mir_ffi_any_null") : isNull;
 		}
 
 		if (anyNull is not { } condition)
 			throw new InvalidOperationException("Verified FFI entry has no checked arguments.");
 
-		var trap = function.AppendBasicBlock("mir_ffi_trap");
+		var trap = function.AppendBasicBlock("ffi.trap");
 		var body = function.AppendBasicBlock("mir_ffi_body");
 		Builder.BuildCondBr(condition, trap, body);
 		Builder.PositionAtEnd(trap);

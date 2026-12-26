@@ -85,6 +85,8 @@ internal sealed class BoundFactStore
 	private readonly BoundFactMap<UnaryExpressionSyntax, (FunctionSymbol Function, DelegateTypeSymbol Delegate)> _nativeFunctionAddresses = new();
 	private readonly BoundFactMap<DefaultExpressionSyntax, DefaultPlan> _defaultPlans = new(ReferenceEqualityComparer.Instance);
 	private readonly BoundFactMap<ForEachStatementSyntax, HirForeachPlan> _foreachPlans = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<BinaryExpressionSyntax, ResolvedBinaryExpression> _synthesizedBinaries = new(ReferenceEqualityComparer.Instance);
+	private IReadOnlyDictionary<BinaryExpressionSyntax, ResolvedBinaryExpression>? _binaryExpressionsView;
 
 	private bool _frozen;
 
@@ -97,7 +99,8 @@ internal sealed class BoundFactStore
 	internal IReadOnlyDictionary<CallExpressionSyntax, Formatting.ResolvedFormattingOperation> FormattingOperations => _formattingOperations;
 	internal IReadOnlyDictionary<CallExpressionSyntax, Formatting.ResolvedFormatterInterpolationOperation> FormatterInterpolations => _formatterInterpolations;
 	internal IReadOnlyDictionary<CallExpressionSyntax, VariableSymbol> FormatterReceivers => _formatterReceivers;
-	internal IReadOnlyDictionary<BinaryExpressionSyntax, ResolvedBinaryExpression> BinaryExpressions => _binaryExpressions;
+	internal IReadOnlyDictionary<BinaryExpressionSyntax, ResolvedBinaryExpression> BinaryExpressions
+		=> _binaryExpressionsView ??= new SynthesizedBinaryView(_binaryExpressions, _synthesizedBinaries);
 	internal IReadOnlyDictionary<SyntaxNode, BinaryOperandConversion> ValueConversions => _valueConversions;
 	internal IReadOnlyDictionary<UnaryExpressionSyntax, ResolvedScalarUnary> ScalarUnaryExpressions => _scalarUnaryExpressions;
 	internal IReadOnlyDictionary<UnaryExpressionSyntax, (FunctionSymbol Target, BinaryOperandConversion Conversion)> UserUnaryExpressions => _userUnaryExpressions;
@@ -210,9 +213,66 @@ internal sealed class BoundFactStore
 	}
 
 	/// <summary>
+	/// Records a compiler-owned operation synthesized after the binding
+	/// snapshot was sealed. These nodes did not exist during binding and
+	/// live in a separate read overlay; the sealed binding facts remain
+	/// immutable and no writer is reopened.
+	/// </summary>
+	internal void RegisterSynthesizedBinary(BinaryExpressionSyntax syntax, ResolvedBinaryExpression resolved)
+	{
+		if (!_synthesizedBinaries.TryAdd(syntax, resolved))
+		{
+			throw new InvalidOperationException("Synthesized binary operation was registered twice.");
+		}
+	}
+
+	/// <summary>
 	/// Binding-only write surface for this store. The owner obtains it only before the store is
 	/// frozen, and its collections reject mutation as soon as the snapshot is sealed.
 	/// </summary>
+	internal sealed class SynthesizedBinaryView(
+		IReadOnlyDictionary<BinaryExpressionSyntax, ResolvedBinaryExpression> bound,
+		IReadOnlyDictionary<BinaryExpressionSyntax, ResolvedBinaryExpression> synthesized)
+		: IReadOnlyDictionary<BinaryExpressionSyntax, ResolvedBinaryExpression>
+	{
+		public ResolvedBinaryExpression this[BinaryExpressionSyntax key]
+			=> synthesized.TryGetValue(key, out var value) ? value : bound[key];
+
+		public IEnumerable<BinaryExpressionSyntax> Keys
+			=> bound.Keys.Concat(synthesized.Keys.Where(key => !bound.ContainsKey(key)));
+
+		public IEnumerable<ResolvedBinaryExpression> Values
+			=> this.Select(pair => pair.Value);
+
+		public int Count
+			=> bound.Count + synthesized.Keys.Count(key => !bound.ContainsKey(key));
+
+		public bool ContainsKey(BinaryExpressionSyntax key)
+			=> synthesized.ContainsKey(key) || bound.ContainsKey(key);
+
+		public bool TryGetValue(BinaryExpressionSyntax key, out ResolvedBinaryExpression value)
+			=> synthesized.TryGetValue(key, out value!) || bound.TryGetValue(key, out value!);
+
+		public IEnumerator<KeyValuePair<BinaryExpressionSyntax, ResolvedBinaryExpression>> GetEnumerator()
+		{
+			foreach (var pair in bound)
+			{
+				yield return pair;
+			}
+
+			foreach (var pair in synthesized)
+			{
+				if (!bound.ContainsKey(pair.Key))
+				{
+					yield return pair;
+				}
+			}
+		}
+
+		IEnumerator IEnumerable.GetEnumerator()
+			=> GetEnumerator();
+	}
+
 	internal sealed class Writer
 	{
 		private readonly BoundFactStore _store;

@@ -1077,6 +1077,21 @@ internal sealed record MirReferenceOrigins(
 	}
 
 	/// <summary>
+	/// Collects the backing roots of evaluated operands without requiring
+	/// a matching reference type. Used when values leave a lexical scope.
+	/// </summary>
+	internal ImmutableHashSet<HirLocalId> ValueRoots(IEnumerable<MirValueId> values)
+	{
+		var roots = ImmutableHashSet<HirLocalId>.Empty;
+		foreach (var value in values)
+		{
+			roots = roots.Union(Get(Values, value).Roots);
+		}
+
+		return roots;
+	}
+
+	/// <summary>
 	/// Only evaluated leaf handles are directly used by this check.
 	/// Aggregate selection, tag inspection and destruction need not use
 	/// every contained reference; whole return retention is checked separately.

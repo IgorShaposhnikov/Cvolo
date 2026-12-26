@@ -1894,13 +1894,14 @@ internal static class ExecutableSyntaxProjection
 		var lowered = new List<CompilationUnitSyntax>(units.Count);
 		foreach (var unit in units)
 		{
-			if (context.ExternalPackageUnits.Contains(unit) || !NeedsPresentation(unit))
+			if (context.ExternalPackageUnits.Contains(unit))
 			{
 				lowered.Add(unit);
 				continue;
 			}
 
 			var presentation = new ForeachLoweringRewriter(
+				registerSynthesizedBinary: binary => context.RegisterSynthesizedBinary(binary),
 				getExecutableTry: context.GetExecutableTry,
 				getExecutableCatchStatements: context.GetExecutableCatchStatements,
 				transferCallableBinding: context.TransferLoweredCallableBinding,
@@ -1942,12 +1943,6 @@ internal static class ExecutableSyntaxProjection
 		}
 
 		return lowered;
-	}
-
-	private static bool NeedsPresentation(SyntaxNode node)
-	{
-		return node is DeferStatementSyntax or TryStatementSyntax or ForEachStatementSyntax
-			|| node.GetChildren().Any(NeedsPresentation);
 	}
 
 	private static void TransferCallable(BindingContext context, SyntaxNode before, SyntaxNode after)

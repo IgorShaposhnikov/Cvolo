@@ -235,7 +235,7 @@ internal sealed class NavigationIndex
 		}
 
 		var binderContext = _binderContext;
-		var resolved = ObservedBinderLock.Run(
+		var resolved = HostObservationGate.Run(
 			observer,
 			_binderGate,
 			"binder_context.lock_wait",

@@ -37,6 +37,25 @@ public sealed partial class BindingContext
 	internal BoundFactStore.Writer FactsWriter => Facts.IsFrozen
 		? throw new InvalidOperationException("Bound facts are frozen after binding.")
 		: _factsWriter ??= new BoundFactStore.Writer(Facts);
+
+	/// <summary>
+	/// Binds and records a binary node synthesized by a post-binding
+	/// executable lowering. The operation uses canonical scalar binding so
+	/// later consumers never infer operator semantics from syntax.
+	/// </summary>
+	internal ResolvedBinaryExpression RegisterSynthesizedBinary(BinaryExpressionSyntax syntax)
+	{
+		var resolved = BinaryExpressionBinder.Bind(this, syntax, TypeSymbol.Int, TypeSymbol.Int);
+		if (!resolved.IsSuccess)
+		{
+			throw new InvalidOperationException(
+				$"Synthesized binary operation '{syntax.Operator}' failed canonical binding.");
+		}
+
+		Facts.RegisterSynthesizedBinary(syntax, resolved);
+		return resolved;
+	}
+
 	private readonly QuerySnapshot _queries;
 
 	internal QuerySnapshot SemanticQueries => _queries;

@@ -405,7 +405,7 @@ internal sealed class VerifiedModuleBoundaries
 		{
 			if (candidate.Terminator is MirBoundsBranch bounds && bounds.Invalid.Target == block.Id)
 			{
-				if (!IsConstantIndex(graph, bounds.Index))
+				if (!TryGetConstantIndex(graph, bounds.Index, out var relative) || relative >= unchecked((ulong)bounds.Extent))
 				{
 					return true;
 				}
@@ -415,7 +415,7 @@ internal sealed class VerifiedModuleBoundaries
 
 			if (candidate.Terminator is MirSliceBoundsBranch sliceBounds && sliceBounds.Invalid.Target == block.Id)
 			{
-				if (!IsConstantIndex(graph, sliceBounds.Index))
+				if (!TryGetConstantIndex(graph, sliceBounds.Index, out _))
 				{
 					return true;
 				}
@@ -426,17 +426,25 @@ internal sealed class VerifiedModuleBoundaries
 	}
 
 	/// <summary>
-	/// Checks whether a value reference names a literal integer constant
-	/// in the frozen graph revision.
+	/// Reads a literal integer index in the frozen graph revision. Constant
+	/// guards still retain no runtime diagnostic only when the fixed-array
+	/// extent makes the admitted constant in bounds; slice constants keep
+	/// the established constant-guard demand policy.
 	/// </summary>
-	private static bool IsConstantIndex(MirBody graph, MirValueId value)
+	private static bool TryGetConstantIndex(MirBody graph, MirValueId value, out ulong constant)
 	{
+		constant = 0;
 		if (value.Block.Revision != graph.Revision)
 		{
 			return false;
 		}
 
-		var source = graph.Blocks[value.Block.Ordinal].Instructions[value.Ordinal];
-		return source is MirIntegerConstant;
+		if (graph.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is not MirIntegerConstant literal)
+		{
+			return false;
+		}
+
+		constant = literal.Value;
+		return true;
 	}
 }

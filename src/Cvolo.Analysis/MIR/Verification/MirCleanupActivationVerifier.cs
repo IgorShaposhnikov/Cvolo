@@ -156,6 +156,10 @@ internal static class MirCleanupActivationVerifier
 		var visited = new HashSet<MirBlockId>();
 		var exactBackingTransfer = body.Blocks.Any(block => block.Terminator is MirReturn { HasExactBackingSelection: true } or MirReturn { TransferredBackings.IsEmpty: false });
 		var arrayFlow = new MirArrayStateFlow(body, scopes, elaborated, effects, privateReleaseCandidates is null ? null : confinedCallLoans);
+		var declaredStorage = body.Blocks
+			.SelectMany(block => block.Instructions.OfType<MirStorageBegin>()
+				.Select(begin => (begin.Local, Scope: block.Scope)))
+			.ToLookup(item => item.Local, item => item.Scope);
 		if (!Enqueue(new MirFlowPosition(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, new StorageActivation(parameters, parameters),
 			ImmutableHashSet<HirRegionId>.Empty, arrayFlow.Entry(), ImmutableDictionary<HirLocalId, Backing>.Empty))
 			return false;
@@ -449,8 +453,9 @@ internal static class MirCleanupActivationVerifier
 				var edge = transition.Edge;
 				var exitStorage = storage;
 				var exitBackings = backings;
+				var escaping = EscapingHeapOwners(body, arrays.Origins, declaredStorage, edge.ExitedScopes, edge.Arguments);
 				if (!RecordExit(new MirExitSite(block.Id, edge.Target), edge.ExitedScopes,
-					ref exitStorage, ref exitBackings, out _))
+					ref exitStorage, ref exitBackings, out _, escaping: escaping))
 					return false;
 			}
 		}
@@ -811,7 +816,8 @@ internal static class MirCleanupActivationVerifier
 			}
 
 			var site = new MirExitSite(source.Block, edge.Target);
-			if (!RecordExit(site, edge.ExitedScopes, ref storage, ref backings, out var obligations, record: false))
+			var escaping = EscapingHeapOwners(body, arrays.Origins, declaredStorage, edge.ExitedScopes, edge.Arguments);
+			if (!RecordExit(site, edge.ExitedScopes, ref storage, ref backings, out var obligations, escaping: escaping, record: false))
 				return false;
 
 			var target = new MirFlowPosition(edge.Target, invocation);
@@ -914,10 +920,63 @@ internal static class MirCleanupActivationVerifier
 	/// Raw address formation and opaque captures have no retention proof.
 	/// </summary>
 	/// <summary>
-	/// Heap owners reachable from this return value escape their lexical loop
-	/// or block activation. Their references remain valid after the allocation
-	/// scope ends, so they receive no lexical release on this return edge.
+	/// Heap owners reachable from a return value or from storage and edge
+	/// values that survive a lexical scope exit escape that activation.
+	/// Their references remain valid after the allocation scope ends, so
+	/// they receive no lexical release on that exit.
 	/// </summary>
+	private static ImmutableHashSet<HirLocalId> EscapingHeapOwners(MirBody body, MirReferenceOrigins origins,
+		ILookup<HirLocalId, HirRegionId> declaredStorage, ImmutableArray<HirRegionId> exited, ImmutableArray<MirValueId> edgeValues)
+	{
+		var heapOwners = body.Locals.Where(local => local.IsHeapAllocated).Select(local => local.Id).ToHashSet();
+		if (heapOwners.Count == 0 || exited.IsEmpty)
+			return ImmutableHashSet<HirLocalId>.Empty;
+
+		var exitedScopes = exited.ToHashSet();
+		var seeds = ImmutableHashSet.CreateBuilder<HirLocalId>();
+		foreach (var (local, fact) in origins.Locals)
+		{
+			if (declaredStorage[local].Any(exitedScopes.Contains))
+				continue;
+
+			// The local's own identity is its storage root, not a reference
+			// escaping into other storage. Only nested dependencies can keep
+			// an owner alive after its lexical slot ends.
+			seeds.UnionWith(fact.Roots.Remove(local));
+		}
+
+		seeds.UnionWith(origins.ValueRoots(edgeValues));
+		if (seeds.Count == 0)
+			return ImmutableHashSet<HirLocalId>.Empty;
+
+		var escaping = ImmutableHashSet.CreateBuilder<HirLocalId>();
+		var visited = new HashSet<HirLocalId>();
+		var work = new Queue<HirLocalId>();
+		foreach (var root in seeds)
+		{
+			if (visited.Add(root))
+				work.Enqueue(root);
+		}
+
+		while (work.TryDequeue(out var local))
+		{
+			if (!heapOwners.Contains(local))
+				continue;
+
+			escaping.Add(local);
+			if (!origins.Locals.TryGetValue(local, out var contents))
+				continue;
+
+			foreach (var root in contents.Roots)
+			{
+				if (visited.Add(root))
+					work.Enqueue(root);
+			}
+		}
+
+		return escaping.ToImmutable();
+	}
+
 	private static ImmutableHashSet<HirLocalId> EscapingHeapOwners(MirBody body, MirReturn returned, MirReferenceOrigins origins)
 	{
 		if (returned.Value is not { } value || !origins.Values.TryGetValue(value, out var fact))
