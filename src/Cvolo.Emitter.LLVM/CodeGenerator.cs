@@ -96,6 +96,18 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	}
 
 	/// <summary>
+	/// Registers an externally supplied native provider declaration with the
+	/// current emission so final-link adapter binding can validate its ABI.
+	/// </summary>
+	internal LLVMValueRef RegisterNativeProvider(string name, LLVMTypeRef type)
+	{
+		var function = Module.AddFunction(name, type);
+		_codegen.Globals[name] = function;
+		_codegen.FunctionTypes[name] = type;
+		return function;
+	}
+
+	/// <summary>
 	/// Emits the verified module against already resolved final runtime
 	/// inputs. The panic binding selects hosted diagnostics, a target trap
 	/// or an explicit provider and controls which hosted declarations enter
@@ -123,7 +135,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		_declarations.DeclareAggregateTypes(module.PhysicalContracts);
 		_declarations.DeclarePreparedSignatures(module.Demand.Signatures, module.Boundaries);
 		var mirEmitter = new MirScalarBodyEmitter(_codegen, module.Plan, EmitEnumSwitchTrapDefault, _calls,
-			module.CheckedFfiEntries, _tbaa, resolvedPlan);
+			module.CheckedFfiEntries, _tbaa, resolvedPlan, module.PackageDependencies.Length > 0);
 		mirEmitter.DeclareGenerated();
 		_globalEmitter.EmitGlobals(module.Demand.Globals, mirEmitter.StaticDelegate);
 		mirEmitter.Emit();
@@ -159,7 +171,8 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		if (!hostedPanic)
 			runtimeView = runtimeView.RemoveRange(["puts", "exit"]);
 
-		if (inputs.Environment == RuntimeEnvironmentKind.Freestanding)
+		var producerDeferred = plan.HasDeferredFinalLinkDemands && plan.Bindings.Length == 0;
+		if (inputs.Environment == RuntimeEnvironmentKind.Freestanding || producerDeferred)
 			runtimeView = runtimeView.RemoveRange(["puts", "exit", "malloc", "free", "memset"]);
 
 		return runtimeView;

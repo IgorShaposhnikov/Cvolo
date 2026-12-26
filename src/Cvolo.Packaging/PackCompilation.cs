@@ -5,6 +5,7 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Link;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Queries;
@@ -544,8 +545,15 @@ internal static class PackCompilation
 		IReadOnlyDictionary<string, StructLayoutPlan> structLayouts = verifiedPublication.StructLayouts;
 		IReadOnlyDictionary<string, UnionLayoutPlan> unionLayouts = verifiedPublication.UnionLayouts;
 		verifiedModule.ValidateForLink();
+		if (!RuntimeTargetFacts.TryCreate(verifiedModule.Target, verifiedModule.Target.PointerBytes is 4 or 8,
+			out var producerTargetFacts))
+			throw new InvalidOperationException("Package target facts are unavailable for producer runtime requirements.");
+		var producerInputs = new FinalRuntimeInputs(RuntimeArtifactKind.Package, RuntimeEnvironmentKind.Hosted,
+			AllocatorSelection.Absent, PanicSelection.Absent, producerTargetFacts);
+		var producerPlan = RuntimePlanResolver.ValidateConfiguration(verifiedModule.RuntimeRequirements, producerInputs);
+		producerPlan.RequireValid();
 
-		var ir = emitter.Emit(verifiedModule, emitContext);
+		var ir = emitter.Emit(verifiedModule, emitContext, producerPlan, producerInputs);
 		verifiedModule.ValidateForLink();
 		var effectSummaries = CaptureEffectSummaries(manifest, verifiedModule, verifiedPublication, ir);
 
@@ -572,9 +580,8 @@ internal static class PackCompilation
 			unionLayouts,
 			specializationEvidence,
 			effectSummaries,
-			verifiedModule.RuntimeRequirements.Select(requirement => new PackageRuntimeRequirement(
-				requirement.Family.ToString(), requirement.ContractRevision, requirement.SignatureAbiKey,
-				verifiedModule.Target.Triple + "/" + verifiedModule.Target.PointerBytes, requirement.OriginBodyOrArtifact, requirement.RequiredSymbolIdentity)).ToArray(),
+			verifiedModule.RuntimeRequirements.Select(requirement => PackageRuntimeRequirement.FromRequirement(
+				requirement, verifiedModule.Target.Triple, verifiedModule.Target.PointerBytes)).ToArray(),
 			verifiedModule.Target.ToolchainAbiMode);
 	}
 

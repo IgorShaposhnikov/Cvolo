@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Link;
 using Cvolo.Analysis.MIR;
@@ -58,16 +59,26 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 
 	private static RuntimeProviderReference PanicProvider(string identity = "custom.panic", bool returnsNormally = false,
 		bool verifiedNonReturning = true, bool hosted = false, string? abi = null, int contractRevision = 1,
-		RuntimeHookFamily family = RuntimeHookFamily.PanicHandler)
+		RuntimeHookFamily family = RuntimeHookFamily.PanicHandler, string? target = null, int pointerBytes = PointerBytes)
 	{
+		var effectiveTarget = target ?? Target;
 		var effectiveAbi = abi ?? RuntimeRequirementCollector.PanicSignature;
-		var definition = new RuntimeProviderDefinition(identity, family, Target, PointerBytes, effectiveAbi,
-			contractRevision, Target + "/" + PointerBytes, ReturnsNormally: returnsNormally,
+		var definition = new RuntimeProviderDefinition(identity, family, effectiveTarget, pointerBytes, effectiveAbi,
+			contractRevision, effectiveTarget + "/" + pointerBytes, ReturnsNormally: returnsNormally,
 			VerifiedNonReturning: verifiedNonReturning, AllocationFree: !hosted, HostedRuntime: hosted);
 		return new RuntimeProviderReference(family, identity, identity + ".symbol",
-			effectiveAbi, contractRevision, Target, PointerBytes,
+			effectiveAbi, contractRevision, effectiveTarget, pointerBytes,
 			ReturnsNormally: returnsNormally, VerifiedNonReturning: verifiedNonReturning,
 			AllocationFree: !hosted, HostedRuntime: hosted, Definition: definition);
+	}
+
+	private static FinalRuntimeInputs HostedFor(TargetContext target, AllocatorSelection? allocator = null,
+		PanicSelection? panic = null, bool supportsTrap = true)
+	{
+		if (!RuntimeTargetFacts.TryCreate(target, supportsTrap, out var facts))
+			throw new InvalidOperationException("Target facts unavailable for runtime requirement fixture.");
+		return new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
+			allocator ?? AllocatorSelection.Absent, panic ?? PanicSelection.Absent, facts);
 	}
 
 	private static FinalRuntimeInputs Inputs(RuntimeEnvironmentKind environment, AllocatorSelection allocator,
@@ -961,5 +972,491 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		Assert.Equal(TypeLayoutStatus.Concrete, layout.QueryLayout(TypeSymbol.Long).Status);
 		Assert.True(layout.TryComputeAllocationLayout(TypeSymbol.Int, 4, out var allocation, out _));
 		Assert.Equal(16, allocation.ByteLength);
+	}
+
+	/// <summary>
+	/// A final application emits one versioned adapter definition per bound
+	/// hook family and executes successfully through those adapters.
+	/// </summary>
+	[Fact]
+	public void SingleProviderAdapterEmittedOncePerApplication()
+	{
+		using var generator = new CodeGenerator("single-provider-adapter", new TargetLayout());
+		var (executable, file) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var inputs = Hosted();
+		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
+		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
+		var ir = generator.Emit(module, file, plan, inputs);
+		Assert.Equal(1, CountDefinitions(ir, RuntimeRequirementCollector.AllocatorAdapterSymbol));
+		Assert.Equal(1, CountDefinitions(ir, RuntimeRequirementCollector.DeallocatorAdapterSymbol));
+		Assert.Equal(1, CountDefinitions(ir, RuntimeRequirementCollector.PanicAdapterSymbol));
+		var directory = Directory.CreateTempSubdirectory("cvolo-provider-adapter-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "provider", "-O0").ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+
+		static int CountDefinitions(string text, string symbol)
+		{
+			return text.Split('\n').Count(line => line.StartsWith("define ", StringComparison.Ordinal)
+				&& line.Contains("@" + symbol + "(", StringComparison.Ordinal));
+		}
+	}
+
+	/// <summary>
+	/// An explicit allocator adapter forwards the provider result exactly once
+	/// without retrying through a hosted or alternate allocator.
+	/// </summary>
+	[Fact]
+	public void CustomAllocatorFailureReturnsOrdinaryFailureWithoutRetry()
+	{
+		using var generator = new CodeGenerator("custom-allocator-forwarding", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var provider = AllocatorProvider("custom_alloc", target: module.Target.Triple);
+		var allocatorRequirement = RuntimeRequirementCollector.FromSignals("body:custom-alloc", module.Target.Triple,
+			module.Target.PointerBytes, requiresAllocator: true, requiresDeallocator: false, requiresPanic: false).Single();
+		var pointerType = LLVMSharp.Interop.LLVMTypeRef.CreatePointer(LLVMSharp.Interop.LLVMTypeRef.Int8, 0);
+		var usizeType = LLVMSharp.Interop.LLVMTypeRef.CreateInt(64);
+		var providerType = LLVMSharp.Interop.LLVMTypeRef.CreateFunction(pointerType, [usizeType, usizeType], false);
+		Assert.NotEqual(IntPtr.Zero, generator.RegisterNativeProvider("custom_alloc", providerType).Handle);
+		var inputs = HostedFor(module.Target, AllocatorSelection.Explicit(provider));
+		var requirements = module.RuntimeRequirements.Add(allocatorRequirement);
+		var runtimePlan = RuntimePlanResolver.Resolve(requirements, inputs);
+		Assert.True(runtimePlan.IsValid, string.Join(Environment.NewLine, runtimePlan.Errors));
+		var adapter = Assert.Single(runtimePlan.Adapters, entry => entry.Family == RuntimeHookFamily.DefaultAllocator);
+		Assert.True(adapter.EnforcesOrdinaryFailureNoRetry);
+		Assert.True(runtimePlan.IsValid, string.Join(Environment.NewLine, runtimePlan.Errors));
+		var ir = generator.Emit(module, file, runtimePlan, inputs);
+		Assert.Contains("call ptr @custom_alloc(", ir, StringComparison.Ordinal);
+		Assert.DoesNotContain("call ptr @malloc(", ir, StringComparison.Ordinal);
+		Assert.DoesNotContain("standard.allocator", ir, StringComparison.Ordinal);
+		var nativeSource = "void* custom_alloc(unsigned long size, unsigned long alignment) { (void)size; (void)alignment; return 0; }";
+		var directory = Directory.CreateTempSubdirectory("cvolo-custom-allocator-");
+		try
+		{
+			var nativePath = Path.Combine(directory.FullName, "provider.c");
+			File.WriteAllText(nativePath, nativeSource);
+			Assert.Equal(0, Execute(ir, directory.FullName, "custom_allocator", "-O0", nativePath).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// An explicit panic adapter always traps after a handler that can return;
+	/// a non-returning handler retains the same no-successor guarantee.
+	/// </summary>
+	[Fact]
+	public void CustomPanicAdapterCannotReturnNormally()
+	{
+		var returning = PanicProvider("custom.panic", returnsNormally: true);
+		var returningPlan = RuntimePlanResolver.Resolve([PanicRequirement()],
+			Hosted(panic: PanicSelection.Explicit(returning)));
+		Assert.True(returningPlan.IsValid, string.Join(Environment.NewLine, returningPlan.Errors));
+		var adapter = Assert.Single(returningPlan.Adapters);
+		Assert.True(adapter.EnforcesNoNormalSuccessor);
+		Assert.True(adapter.ForcesFailStopTrap);
+
+		var nonReturning = PanicProvider("custom.stop", returnsNormally: false, verifiedNonReturning: true);
+		var stopPlan = RuntimePlanResolver.Resolve([PanicRequirement()],
+			Hosted(panic: PanicSelection.Explicit(nonReturning)));
+		Assert.True(stopPlan.IsValid, string.Join(Environment.NewLine, stopPlan.Errors));
+		var stopAdapter = Assert.Single(stopPlan.Adapters);
+		Assert.True(stopAdapter.EnforcesNoNormalSuccessor);
+		Assert.False(stopAdapter.ForcesFailStopTrap);
+	}
+
+	/// <summary>
+	/// A returning native panic provider is linked into the verified panic
+	/// adapter and the process still ends at the generated fail-stop trap.
+	/// </summary>
+	[Fact]
+	public void ReturningPanicHandlerEndsAtVerifiedFailStop()
+	{
+		using var generator = new CodeGenerator("returning-panic-native", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarShiftTrap.cvl", generator);
+		var pointerType = LLVMSharp.Interop.LLVMTypeRef.CreatePointer(LLVMSharp.Interop.LLVMTypeRef.Int8, 0);
+		var usizeType = LLVMSharp.Interop.LLVMTypeRef.CreateInt(64);
+		var providerType = LLVMSharp.Interop.LLVMTypeRef.CreateFunction(LLVMSharp.Interop.LLVMTypeRef.Void,
+			[LLVMSharp.Interop.LLVMTypeRef.Int32, pointerType, usizeType, pointerType, usizeType], false);
+		Assert.NotEqual(IntPtr.Zero, generator.RegisterNativeProvider("custom_panic", providerType).Handle);
+		var module = executable.GetVerifiedModule();
+		var provider = PanicProvider("custom_panic", returnsNormally: true, target: module.Target.Triple,
+			pointerBytes: module.Target.PointerBytes);
+		var inputs = HostedFor(module.Target, panic: PanicSelection.Explicit(provider));
+		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
+		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
+		var ir = generator.Emit(module, file, plan, inputs);
+		Assert.Contains("call void @custom_panic(", ir, StringComparison.Ordinal);
+		Assert.Contains("llvm.trap", ir, StringComparison.Ordinal);
+		var nativeSource = "void custom_panic(int reason, void* message, unsigned long messageLength, void* location, unsigned long locationLength) { (void)reason; (void)message; (void)messageLength; (void)location; (void)locationLength; }";
+		var directory = Directory.CreateTempSubdirectory("cvolo-returning-panic-");
+		try
+		{
+			var nativePath = Path.Combine(directory.FullName, "provider.c");
+			File.WriteAllText(nativePath, nativeSource);
+			Assert.NotEqual(0, Execute(ir, directory.FullName, "returning_panic", "-O0", nativePath).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A provider symbol whose emitted LLVM function shape disagrees with the
+	/// selected family contract is rejected before code can run.
+	/// </summary>
+	[Fact]
+	public void ProviderAbiMismatchRejectedAtNativeLink()
+	{
+		using var generator = new CodeGenerator("provider-abi-mismatch", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var pointerType = LLVMSharp.Interop.LLVMTypeRef.CreatePointer(LLVMSharp.Interop.LLVMTypeRef.Int8, 0);
+		var wrongType = LLVMSharp.Interop.LLVMTypeRef.CreateFunction(LLVMSharp.Interop.LLVMTypeRef.Void,
+			[LLVMSharp.Interop.LLVMTypeRef.Int32, pointerType], false);
+		Assert.NotEqual(IntPtr.Zero, generator.RegisterNativeProvider("custom_wrong", wrongType).Handle);
+		var module = executable.GetVerifiedModule();
+		var provider = PanicProvider("custom_wrong", target: module.Target.Triple,
+			pointerBytes: module.Target.PointerBytes);
+		var inputs = HostedFor(module.Target, panic: PanicSelection.Explicit(provider));
+		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
+		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
+		var error = Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, plan, inputs));
+		Assert.Contains("ABI", error.Message, StringComparison.OrdinalIgnoreCase);
+	}
+
+	/// <summary>
+	/// A selected provider contract revision must equal the retained hook
+	/// requirement revision; a newer provider cannot satisfy older demand.
+	/// </summary>
+	[Fact]
+	public void ProviderDefinitionVersionMustMatchRetainedRequirement()
+	{
+		var newer = AllocatorProvider("custom.allocator.newer", contractRevision: 2);
+		var plan = RuntimePlanResolver.Resolve([AllocatorRequirement()],
+			Hosted(allocator: AllocatorSelection.Explicit(newer)));
+		Assert.False(plan.IsValid);
+		Assert.Contains(plan.Errors, error => error.Contains("revision", StringComparison.OrdinalIgnoreCase));
+		Assert.DoesNotContain(plan.Bindings, binding => binding.Provider.HostedRuntime);
+	}
+
+	/// <summary>
+	/// Source, object, bitcode, package, and executable artifacts map to the
+	/// same versioned hook contract without selecting a provider.
+	/// </summary>
+	[Fact]
+	public void SourceObjectBitcodePackageProduceSameHookContract()
+	{
+		using var generator = new CodeGenerator("artifact-hook-contract", new TargetLayout());
+		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var artifacts = new[]
+		{
+			RuntimeArtifactKind.Source, RuntimeArtifactKind.Object, RuntimeArtifactKind.Bitcode,
+			RuntimeArtifactKind.Package, RuntimeArtifactKind.Executable
+		};
+		var signatures = artifacts.Select(kind =>
+		{
+			var requirements = RuntimeRequirementCollector.Collect(module, kind);
+			return string.Join(";", requirements.Select(requirement =>
+			{
+				var persisted = PackageRuntimeRequirement.FromRequirement(requirement, module.Target.Triple, module.Target.PointerBytes);
+				return string.Join("|", persisted.Family, persisted.ContractRevision, persisted.SignatureAbiKey,
+					persisted.TargetCompatibility, persisted.RequiredSymbolIdentity,
+					string.Join(",", persisted.RequiredHookImports ?? []),
+					string.Join(",", persisted.RequiredTypeIdentities ?? []));
+			}));
+		}).ToArray();
+		Assert.All(signatures, signature => Assert.Equal(signatures[0], signature));
+		Assert.DoesNotContain("standard.", signatures[0], StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Hook symbol names, ABI signature keys, imports, and type identities are
+	/// persisted in package metadata with one canonical entry per demand.
+	/// </summary>
+	[Fact]
+	public void HookNamesAndAbiArePersistedOnceInPackageMetadata()
+	{
+		var requirement = AllocatorRequirement();
+		var persisted = PackageRuntimeRequirement.FromRequirement(requirement, Target, PointerBytes);
+		var json = JsonSerializer.Serialize(persisted);
+		using var document = JsonDocument.Parse(json);
+		var root = document.RootElement;
+		Assert.Equal("cvolo_rt_alloc_v1", root.GetProperty("RequiredSymbolIdentity").GetString());
+		Assert.Equal("fn(runtime.allocator.v1,usize,usize)->ptr", root.GetProperty("SignatureAbiKey").GetString());
+		var imports = root.GetProperty("RequiredHookImports").EnumerateArray().Select(element => element.GetString()).ToArray();
+		Assert.Equal(["cvolo_rt_alloc_v1"], imports);
+		Assert.DoesNotContain(root.EnumerateObject(), property => property.Name.Contains("Provider", StringComparison.Ordinal));
+		Assert.Equal(1, root.GetProperty("RequiredHookImports").GetArrayLength());
+	}
+
+	/// <summary>
+	/// Multiple consumers of the same family share exactly one final adapter
+	/// receipt and one emitted adapter definition.
+	/// </summary>
+	[Fact]
+	public void MixedConsumersShareSingleFinalAdapter()
+	{
+		var requirements = new[] { AllocatorRequirement("consumer:first"), AllocatorRequirement("consumer:second") };
+		var plan = RuntimePlanResolver.Resolve(requirements, Hosted());
+		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
+		Assert.Single(plan.Bindings);
+		Assert.Single(plan.Adapters);
+		Assert.Equal(2, plan.RetainedRequirements.Length);
+	}
+
+	/// <summary>
+	/// Switching a provider while an allocation remains live changes the
+	/// runtime plan revision and is not silently equated with the prior plan.
+	/// </summary>
+	[Fact]
+	public void ProviderSwitchedWhileLiveAllocationRejected()
+	{
+		var first = RuntimePlanResolver.Resolve([AllocatorRequirement()],
+			Hosted(allocator: AllocatorSelection.Explicit(AllocatorProvider("custom.first"))));
+		var second = RuntimePlanResolver.Resolve([AllocatorRequirement()],
+			Hosted(allocator: AllocatorSelection.Explicit(AllocatorProvider("custom.second"))));
+		Assert.True(first.IsValid, string.Join(Environment.NewLine, first.Errors));
+		Assert.True(second.IsValid, string.Join(Environment.NewLine, second.Errors));
+		Assert.NotEqual(first.Revision, second.Revision);
+		Assert.NotEqual(first.Bindings[0].Provider.ProviderIdentity, second.Bindings[0].Provider.ProviderIdentity);
+		Assert.NotEqual(first.Adapters[0].AdapterIdentity, second.Adapters[0].AdapterIdentity);
+	}
+
+	/// <summary>
+	/// An explicit invalid selection fails configuration validation even when
+	/// no retained requirement currently demands that family.
+	/// </summary>
+	[Fact]
+	public void InvalidExplicitProviderNeverFallsBackEvenWhenUnused()
+	{
+		var invalid = AllocatorProvider("custom.invalid", abi: "fn(runtime.allocator.v0,usize)->ptr");
+		var plan = RuntimePlanResolver.Resolve([], Hosted(allocator: AllocatorSelection.Explicit(invalid)));
+		Assert.False(plan.IsValid);
+		Assert.Empty(plan.Bindings);
+		Assert.Contains(plan.Errors, error => error.Contains("ABI", StringComparison.OrdinalIgnoreCase));
+	}
+
+	/// <summary>
+	/// Serialized producer requirements bind independently in two applications
+	/// without mutating the package demand or baking either provider.
+	/// </summary>
+	[Fact]
+	public void ProducerPackageRequirementsBindSeparatelyInTwoApplications()
+	{
+		using var generator = new CodeGenerator("two-applications-producer", new TargetLayout());
+		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var persisted = module.RuntimeRequirements.Select(requirement =>
+			PackageRuntimeRequirement.FromRequirement(requirement, Target, PointerBytes)).ToArray();
+		var json = JsonSerializer.Serialize(persisted);
+		var imported = JsonSerializer.Deserialize<PackageRuntimeRequirement[]>(json)!;
+		var requirements = imported.Select(item => new RuntimeRequirement(
+			Enum.Parse<RuntimeHookFamily>(item.Family), item.ContractRevision, item.SignatureAbiKey,
+			item.TargetCompatibility, item.OriginBodyOrArtifact, item.RequiredSymbolIdentity)
+		{
+			RequiredHookImports = System.Collections.Immutable.ImmutableArray.CreateRange(item.RequiredHookImports ?? []),
+			RequiredTypeIdentities = System.Collections.Immutable.ImmutableArray.CreateRange(item.RequiredTypeIdentities ?? [])
+		}).ToArray();
+		var first = RuntimePlanResolver.Resolve(requirements, Hosted());
+		var second = RuntimePlanResolver.Resolve(requirements, Freestanding(
+			AllocatorSelection.Explicit(AllocatorProvider("application.two.allocator"))));
+		Assert.True(first.IsValid, string.Join(Environment.NewLine, first.Errors));
+		Assert.True(second.IsValid, string.Join(Environment.NewLine, second.Errors));
+		var firstAllocator = first.Bindings.Single(binding => binding.Family == RuntimeHookFamily.DefaultAllocator);
+		var secondAllocator = second.Bindings.Single(binding => binding.Family == RuntimeHookFamily.DefaultAllocator);
+		Assert.NotEqual(firstAllocator.Provider.ProviderIdentity, secondAllocator.Provider.ProviderIdentity);
+		Assert.Equal("target.trap", second.Bindings.Single(binding => binding.Family == RuntimeHookFamily.PanicHandler).Provider.ProviderIdentity);
+		Assert.Equal(json, JsonSerializer.Serialize(persisted));
+	}
+
+	/// <summary>
+	/// Freestanding emission with a resolved target trap retains no hosted
+	/// runtime imports or hosted provider calls and still executes.
+	/// </summary>
+	[Fact]
+	public void FreestandingArtifactRetainsNoHostedSymbolsAfterBinding()
+	{
+		using var generator = new CodeGenerator("freestanding-bound-symbols", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var inputs = Freestanding();
+		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
+		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
+		Assert.False(plan.HasHiddenHostedImports);
+		var ir = generator.Emit(module, file, plan, inputs);
+		Assert.DoesNotContain("@malloc", ir, StringComparison.Ordinal);
+		Assert.DoesNotContain("@free", ir, StringComparison.Ordinal);
+		Assert.DoesNotContain("@puts", ir, StringComparison.Ordinal);
+		Assert.DoesNotContain("@exit", ir, StringComparison.Ordinal);
+		Assert.Contains("@cvolo_rt_panic_v1(", ir, StringComparison.Ordinal);
+		Assert.Contains("llvm.trap", ir, StringComparison.Ordinal);
+		var directory = Directory.CreateTempSubdirectory("cvolo-freestanding-bound-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "freestanding_bound", "-O0").ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A missing linked native provider symbol is reported with the exact
+	/// family and provider identity before the call can be materialized.
+	/// </summary>
+	[Fact]
+	public void UnresolvedProviderSymbolReportedClearly()
+	{
+		using var generator = new CodeGenerator("unresolved-provider", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var provider = PanicProvider("missing_provider", target: module.Target.Triple,
+			pointerBytes: module.Target.PointerBytes);
+		var inputs = HostedFor(module.Target, panic: PanicSelection.Explicit(provider));
+		var plan = RuntimePlanResolver.Resolve(module.RuntimeRequirements, inputs);
+		Assert.True(plan.IsValid, string.Join(Environment.NewLine, plan.Errors));
+		var error = Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file, plan, inputs));
+		Assert.Contains("missing_provider", error.Message, StringComparison.Ordinal);
+		Assert.Contains("no linked definition", error.Message, StringComparison.OrdinalIgnoreCase);
+	}
+
+	/// <summary>
+	/// A producer requirement snapshot survives JSON persistence with its
+	/// target facts, hook imports, type identities, and no selected provider.
+	/// </summary>
+	[Fact]
+	public void ProducerRequirementSnapshotRoundTripsWithoutProvider()
+	{
+		using var generator = new CodeGenerator("snapshot-roundtrip", new TargetLayout());
+		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var snapshot = RuntimeRequirementCollector.Snapshot(module, RuntimeArtifactKind.Package);
+		Assert.True(snapshot.IsClosed);
+		var json = JsonSerializer.Serialize(new
+		{
+			snapshot.ProducerIdentity,
+			snapshot.TargetTriple,
+			snapshot.PointerBytes,
+			snapshot.HasUnprovableAbsence,
+			Requirements = snapshot.Requirements.Select(requirement =>
+				PackageRuntimeRequirement.FromRequirement(requirement, snapshot.TargetTriple, snapshot.PointerBytes)).ToArray()
+		});
+		Assert.DoesNotContain("standard.allocator", json, StringComparison.Ordinal);
+		Assert.DoesNotContain("standard.panic", json, StringComparison.Ordinal);
+		using var document = JsonDocument.Parse(json);
+		var restored = document.RootElement.GetProperty("Requirements").EnumerateArray()
+			.Select(element => JsonSerializer.Deserialize<PackageRuntimeRequirement>(element.GetRawText())!).ToArray();
+		Assert.Equal(snapshot.Requirements.Length, restored.Length);
+		for (var index = 0; index < restored.Length; index++)
+		{
+			var expected = snapshot.Requirements[index];
+			Assert.Equal(expected.Family.ToString(), restored[index].Family);
+			Assert.Equal(expected.RequiredSymbolIdentity, restored[index].RequiredSymbolIdentity);
+			Assert.Equal(expected.RequiredHookImports, restored[index].RequiredHookImports);
+			Assert.Equal(expected.RequiredTypeIdentities, restored[index].RequiredTypeIdentities);
+		}
+	}
+
+	/// <summary>
+	/// Imported hook requirements reject wrong target slices, contract
+	/// revisions, hook imports, type identities, and layout revisions.
+	/// </summary>
+	[Fact]
+	public void ImportedHookRequirementRejectsWrongTargetOrContractRevision()
+	{
+		var valid = PackageRuntimeRequirement.FromRequirement(AllocatorRequirement(), Target, PointerBytes);
+		Assert.True(valid.IsClosedFor(Target, PointerBytes));
+		Assert.False((valid with { TargetCompatibility = "aarch64-unknown-linux-gnu/8" }).IsClosedFor(Target, PointerBytes));
+		Assert.False((valid with { ContractRevision = 2 }).IsClosedFor(Target, PointerBytes));
+		Assert.False((valid with { RequiredHookImports = ["cvolo_rt_alloc_v2"] }).IsClosedFor(Target, PointerBytes));
+		Assert.False((valid with { RequiredTypeIdentities = ["runtime.allocator.v1", "usize", "ptr"] }).IsClosedFor(Target, PointerBytes));
+	}
+
+	/// <summary>
+	/// Producer package requirements never bake a hosted allocator, hosted
+	/// panic provider, or concrete standard provider identity.
+	/// </summary>
+	[Fact]
+	public void ProducerPackageDoesNotBakeHostedProvider()
+	{
+		using var generator = new CodeGenerator("producer-no-provider", new TargetLayout());
+		var (executable, _) = Prepare("Memory/BoundHeapBody.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var persisted = module.RuntimeRequirements.Select(requirement =>
+			PackageRuntimeRequirement.FromRequirement(requirement, module.Target.Triple, module.Target.PointerBytes)).ToArray();
+		Assert.NotEmpty(persisted);
+		Assert.All(persisted, requirement =>
+		{
+			Assert.True(requirement.IsClosedFor(module.Target.Triple, module.Target.PointerBytes));
+			Assert.DoesNotContain("standard.", requirement.OriginBodyOrArtifact, StringComparison.OrdinalIgnoreCase);
+			Assert.DoesNotContain("standard.", requirement.RequiredSymbolIdentity, StringComparison.OrdinalIgnoreCase);
+			Assert.Equal([requirement.RequiredSymbolIdentity], requirement.RequiredHookImports ?? []);
+		});
+		var text = JsonSerializer.Serialize(persisted);
+		Assert.DoesNotContain("standard.allocator", text, StringComparison.Ordinal);
+		Assert.DoesNotContain("standard.deallocator", text, StringComparison.Ordinal);
+		Assert.DoesNotContain("standard.panic", text, StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Canonical hook imports and parameter/return type identities round-trip
+	/// through package metadata without losing ordering or content.
+	/// </summary>
+	[Fact]
+	public void RequiredHookImportsAndTypeIdentitiesRoundTrip()
+	{
+		var persisted = PackageRuntimeRequirement.FromRequirement(PanicRequirement(), Target, PointerBytes);
+		var json = JsonSerializer.Serialize(persisted);
+		var restored = JsonSerializer.Deserialize<PackageRuntimeRequirement>(json)!;
+		Assert.Equal(persisted, restored);
+		Assert.Equal(["cvolo_rt_panic_v1"], restored.RequiredHookImports);
+		Assert.Equal(["runtime.panic.v1", "i32", "ptr", "usize", "ptr", "usize", "noreturn"], restored.RequiredTypeIdentities);
+	}
+
+	/// <summary>
+	/// A requirement admitted under a changed target layout revision cannot
+	/// keep an old contract revision without producer renewal.
+	/// </summary>
+	[Fact]
+	public void LayoutRevisionChangeRequiresNewContractRevision()
+	{
+		var persisted = PackageRuntimeRequirement.FromRequirement(AllocatorRequirement(), Target, PointerBytes);
+		Assert.True(persisted.IsClosedFor(Target, PointerBytes));
+		var changedLayout = persisted with { LayoutRevision = Cvolo.Core.Layout.LayoutCompatibility.CurrentRevision + 1 };
+		Assert.False(changedLayout.IsClosedFor(Target, PointerBytes));
+	}
+
+	/// <summary>
+	/// Resolving different final provider selections leaves package demand
+	/// metadata and its serialized identity unchanged.
+	/// </summary>
+	[Fact]
+	public void FinalSelectionDoesNotMutatePackageIdentity()
+	{
+		var persisted = PackageRuntimeRequirement.FromRequirement(AllocatorRequirement(), Target, PointerBytes);
+		var before = JsonSerializer.Serialize(persisted);
+		var requirement = new RuntimeRequirement(RuntimeHookFamily.DefaultAllocator, persisted.ContractRevision,
+			persisted.SignatureAbiKey, persisted.TargetCompatibility, persisted.OriginBodyOrArtifact,
+			persisted.RequiredSymbolIdentity);
+		var hosted = RuntimePlanResolver.Resolve([requirement], Hosted());
+		var explicitPlan = RuntimePlanResolver.Resolve([requirement],
+			Hosted(allocator: AllocatorSelection.Explicit(AllocatorProvider("application.provider"))));
+		Assert.True(hosted.IsValid, string.Join(Environment.NewLine, hosted.Errors));
+		Assert.True(explicitPlan.IsValid, string.Join(Environment.NewLine, explicitPlan.Errors));
+		Assert.NotEqual(hosted.Bindings[0].Provider.ProviderIdentity, explicitPlan.Bindings[0].Provider.ProviderIdentity);
+		Assert.Equal(before, JsonSerializer.Serialize(persisted));
+		Assert.True(persisted.IsClosedFor(Target, PointerBytes));
 	}
 }

@@ -1085,6 +1085,112 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		Assert.Contains("runtime requirement", targetError.Detail ?? targetError.Message, StringComparison.OrdinalIgnoreCase);
 	}
 
+	/// <summary>
+	/// A package serialized by the current producer carries one canonical set
+	/// of hook requirements without selecting an application provider.
+	/// </summary>
+	[Fact]
+	public void PackageWithoutProviderLinksByTwoApplications()
+	{
+		RequireClang();
+		var package = PackLibrary("HeapWithoutProvider", TestCases.ReadText("RuntimeHooks/HeapLibrary.cvl"), requireVerified: true);
+		var loaded = LoadPackage(package, "HeapWithoutProvider");
+		var layout = Assert.Single(loaded.Artifact.ApiMetadata.TargetLayouts);
+		Assert.NotNull(layout.RuntimeRequirements);
+		Assert.NotEmpty(layout.RuntimeRequirements);
+		Assert.All(layout.RuntimeRequirements, requirement =>
+		{
+			Assert.True(requirement.IsClosedFor(layout.Target, layout.PointerBytes));
+			Assert.Equal([requirement.RequiredSymbolIdentity], requirement.RequiredHookImports ?? []);
+		});
+		var serialized = System.Text.Encoding.UTF8.GetString(loaded.Artifact.ApiMetadata.Serialize());
+		Assert.DoesNotContain("standard.allocator", serialized, StringComparison.Ordinal);
+		Assert.DoesNotContain("standard.panic", serialized, StringComparison.Ordinal);
+		var before = JsonSerializer.Serialize(layout.RuntimeRequirements);
+
+		var authorization = ResolvedPackageArtifacts.CaptureAuthorization("HeapWithoutProvider", "1.0.0",
+			loaded.Artifact.ArtifactFingerprint!, loaded.Artifact.BitcodeFingerprint!, layout.Target,
+			loaded.Artifact.ApiMetadata, layout.PointerBytes);
+		var requirements = authorization.RuntimeRequirements;
+		Assert.NotNull(requirements);
+		var facts = new RuntimeTargetFacts(layout.Target, layout.PointerBytes, true,
+			CompilationTargetProfile.ResolveDataLayout(layout.Target, layout.PointerBytes));
+		var firstInputs = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
+			AllocatorSelection.Absent, PanicSelection.Absent, facts);
+		var first = RuntimePlanResolver.Resolve(requirements.Value, firstInputs);
+		Assert.True(first.IsValid, string.Join(Environment.NewLine, first.Errors));
+		var definition = new RuntimeProviderDefinition("application.two.allocator", RuntimeHookFamily.DefaultAllocator,
+			layout.Target, layout.PointerBytes, RuntimeRequirementCollector.AllocatorSignature,
+			RuntimeRequirementCollector.CurrentContractRevision, layout.Target + "/" + layout.PointerBytes,
+			ReturnsNormally: true, VerifiedNonReturning: false, AllocationFree: true, HostedRuntime: false);
+		var provider = new RuntimeProviderReference(RuntimeHookFamily.DefaultAllocator, "application.two.allocator",
+			RuntimeRequirementCollector.AllocatorAdapterSymbol, RuntimeRequirementCollector.AllocatorSignature,
+			RuntimeRequirementCollector.CurrentContractRevision, layout.Target, layout.PointerBytes,
+			ReturnsNormally: true, VerifiedNonReturning: false, AllocationFree: true, HostedRuntime: false,
+			Definition: definition, ToolchainAbiMode: facts.ToolchainAbiMode);
+		var secondInputs = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Freestanding,
+			AllocatorSelection.Explicit(provider), PanicSelection.Absent, facts);
+		var second = RuntimePlanResolver.Resolve(requirements.Value, secondInputs);
+		Assert.True(second.IsValid, string.Join(Environment.NewLine, second.Errors));
+		Assert.NotEqual(first.Bindings.Single(binding => binding.Family == RuntimeHookFamily.DefaultAllocator).Provider.ProviderIdentity,
+			second.Bindings.Single(binding => binding.Family == RuntimeHookFamily.DefaultAllocator).Provider.ProviderIdentity);
+		Assert.Equal(before, JsonSerializer.Serialize(layout.RuntimeRequirements));
+	}
+
+	/// <summary>
+	/// A stale experimental package API format is rejected with an actionable
+	/// rebuild diagnostic rather than parsed as current runtime metadata.
+	/// </summary>
+	[Fact]
+	public void StaleExperimentalPackageRejectedWithRebuildDiagnostic()
+	{
+		RequireClang();
+		var package = PackLibrary("StaleExperimentalApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);
+		var stale = MutateApi(ReadApi(package), root =>
+		{
+			root["Format"] = "cvolo.package-api.v8";
+		});
+		var archivePath = WriteRawArchive("StaleExperimentalApi", TargetTriple.HostTriple(), stale);
+		using var archive = CvlArchiveReader.Read(archivePath, verifySignature: false);
+		var error = Assert.Throws<PackageException>(() => PackageApiMetadata.Read(archive));
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, error.Code);
+		Assert.Contains("Rebuild the package", error.Message, StringComparison.OrdinalIgnoreCase);
+		Assert.Contains("cvolo.package-api.v8", error.Detail, StringComparison.OrdinalIgnoreCase);
+	}
+
+	/// <summary>
+	/// Legacy verified slices that only carry the hosted runtime boolean keep
+	/// conservative allocator, deallocator, and panic demand at authorization.
+	/// </summary>
+	[Fact]
+	public void LegacyPackageRuntimeDemandIsHandledConservatively()
+	{
+		RequireClang();
+		var package = PackLibrary("LegacyRuntimeDemand", TestCases.ReadText("RuntimeHooks/HeapLibrary.cvl"), requireVerified: true);
+		var legacy = MutateApi(ReadApi(package), root =>
+		{
+			var layout = root["TargetLayouts"]![0]!.AsObject();
+			layout.Remove("RuntimeRequirements");
+			layout.Remove("VerifiedRuntimeDigest");
+		});
+		var target = TargetTriple.HostTriple();
+		var authorization = ResolvedPackageArtifacts.CaptureAuthorization("LegacyRuntimeDemand", "1.0.0",
+			new string('a', 64), new string('b', 64), target, legacy);
+		var requirements = authorization.RuntimeRequirements;
+		Assert.NotNull(requirements);
+		Assert.Equal(3, requirements.Value.Length);
+		Assert.Contains(requirements.Value, requirement => requirement.Family == RuntimeHookFamily.DefaultAllocator);
+		Assert.Contains(requirements.Value, requirement => requirement.Family == RuntimeHookFamily.DefaultDeallocator);
+		Assert.Contains(requirements.Value, requirement => requirement.Family == RuntimeHookFamily.PanicHandler);
+		Assert.All(requirements.Value, requirement =>
+		{
+			Assert.True(requirement.IsClosed);
+			Assert.StartsWith("legacy-package:LegacyRuntimeDemand:", requirement.OriginBodyOrArtifact, StringComparison.Ordinal);
+			Assert.NotEmpty(requirement.RequiredHookImports);
+			Assert.NotEmpty(requirement.RequiredTypeIdentities);
+		});
+	}
+
 	private string PackLibrary(string packageId, string source, bool requireVerified = true, bool stripSource = false)
 	{
 		var projectDirectory = Path.Combine(_root, "producer-" + packageId);

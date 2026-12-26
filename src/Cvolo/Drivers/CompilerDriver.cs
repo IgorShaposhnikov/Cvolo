@@ -377,7 +377,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		var legacyCopyPaths = new List<string>();
 		var runtimePlan = new List<RuntimeStageEntry>();
 		var (nativeTargetLabel, requestedArch, effectiveTargetOs) = ResolveRequestedTarget(targetOs, executable.Target.Triple);
-		if (!emitLowered && !emitIr)
+		if (!emitLowered)
 		{
 			var verifiedModule = verified ?? throw new InvalidOperationException("Native executable compilation requires an admitted verified module.");
 			var distinctRequirements = PreparedLinkInputs.CollectRequirements(verifiedModule, packageArtifacts);

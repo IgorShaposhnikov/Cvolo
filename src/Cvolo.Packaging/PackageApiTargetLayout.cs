@@ -178,6 +178,12 @@ public sealed class PackageApiTargetLayout
 	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 	public string? VerifiedEffectDigest { get; init; }
 	/// <summary>
+	/// Digest of the exact persisted runtime hook requirements and their
+	/// versioned hook imports and type identities.
+	/// </summary>
+	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+	public string? VerifiedRuntimeDigest { get; init; }
+	/// <summary>
 	/// Persisted per-subject effect summary trust records. Present only for
 	/// verified publications; legacy source output cannot mint these records.
 	/// </summary>
@@ -311,6 +317,7 @@ public sealed class PackageApiTargetLayout
 			VerifiedEffectDigest = ComputeVerifiedEffectDigest(normalized.VerifiedClosureRevision, normalized.VerifiedContractRevision,
 				normalized.VerifiedEffectRevision, normalized.RequiresHostedRuntime, normalized.VerifiedDependencies,
 				normalized.DeferredSdkContracts, normalized.VerifiedEffectSummaries),
+			VerifiedRuntimeDigest = ComputeVerifiedRuntimeDigest(normalized.RuntimeRequirements),
 		};
 		published.ValidatePublishedBoundary(requireDigests: true);
 		return published;
@@ -525,6 +532,7 @@ public sealed class PackageApiTargetLayout
 			VerifiedEffectDigest = VerifiedPublicationBoundary.ComputeEffectContractDigest(
 				closureRevision, contractRevision, effectRevision, requiresHostedRuntime,
 				dependencies, deferredSdkContracts, effectRecords),
+			VerifiedRuntimeDigest = ComputeVerifiedRuntimeDigest(RuntimeRequirements),
 			ProducerPlans = ProducerPlans,
 			ProducerUnionPlans = ProducerUnionPlans,
 		};
@@ -585,10 +593,13 @@ public sealed class PackageApiTargetLayout
 
 		if (RuntimeRequirements is not null)
 		{
+			var families = new HashSet<string>(StringComparer.Ordinal);
 			foreach (var requirement in RuntimeRequirements)
 			{
 				if (requirement is null || !requirement.IsClosedFor(Target, PointerBytes))
 					throw RevisionMismatch("verified publication metadata carries an invalid or incompatible runtime requirement");
+				if (!families.Add(requirement.Family))
+					throw RevisionMismatch("verified publication metadata duplicates a runtime hook family requirement");
 			}
 		}
 
@@ -647,6 +658,20 @@ public sealed class PackageApiTargetLayout
 		if (!string.Equals(VerifiedEffectDigest, expectedEffect, StringComparison.Ordinal))
 		{
 			throw RevisionMismatch("verified effect contract digest does not match the persisted dependency and SDK closure");
+		}
+
+		if (RuntimeRequirements is not null)
+		{
+			if (!VerifiedPublicationBoundary.IsDigest(VerifiedRuntimeDigest))
+			{
+				throw RevisionMismatch("missing or malformed verified runtime requirement digest");
+			}
+
+			var expectedRuntime = ComputeVerifiedRuntimeDigest(RuntimeRequirements);
+			if (!string.Equals(VerifiedRuntimeDigest, expectedRuntime, StringComparison.Ordinal))
+			{
+				throw RevisionMismatch("verified runtime requirement digest does not match the persisted hook requirements");
+			}
 		}
 
 		if (VerifiedEffectSummaries is null)
@@ -743,7 +768,7 @@ public sealed class PackageApiTargetLayout
 		|| RuntimeRequirements is not null
 		|| VerifiedContractRevision is not null || VerifiedEffectRevision is not null
 		|| VerifiedTargetDigest is not null || VerifiedAbiDigest is not null || VerifiedEffectDigest is not null
-		|| VerifiedEffectSummaries is not null;
+		|| VerifiedRuntimeDigest is not null || VerifiedEffectSummaries is not null;
 
 	/// <summary>
 	/// Computes the canonical digest binding the target ABI and persisted
@@ -781,6 +806,17 @@ public sealed class PackageApiTargetLayout
 			.Select(summary => JsonSerializer.Serialize(summary)).ToArray();
 		return VerifiedPublicationBoundary.ComputeEffectContractDigest(closureRevision ?? 0, contractRevision ?? 0,
 			effectRevision ?? 0, requiresHostedRuntime, dependencies, deferredSdkContracts, records);
+	}
+
+	private static string ComputeVerifiedRuntimeDigest(IReadOnlyList<PackageRuntimeRequirement>? requirements)
+	{
+		if (requirements is null)
+			return VerifiedPublicationBoundary.Hash("null");
+		var canonical = requirements
+			.OrderBy(requirement => requirement.Family, StringComparer.Ordinal)
+			.ThenBy(requirement => requirement.OriginBodyOrArtifact, StringComparer.Ordinal)
+			.Select(requirement => JsonSerializer.Serialize(requirement)).ToArray();
+		return VerifiedPublicationBoundary.Hash(JsonSerializer.Serialize(canonical));
 	}
 
 	private static string FormatRevision(int? revision)

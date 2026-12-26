@@ -144,12 +144,26 @@ internal sealed record RuntimeRequirement(
 	string OriginBodyOrArtifact,
 	string RequiredSymbolIdentity)
 {
+	/// <summary>
+	/// Canonical runtime hook symbols that a final artifact must resolve for
+	/// this retained requirement. Producers persist the demand only.
+	/// </summary>
+	internal ImmutableArray<string> RequiredHookImports { get; init; } = RuntimeRequirementCollector.RequiredHookImportsFor(Family);
+
+	/// <summary>
+	/// Canonical parameter and return type identities of the versioned hook
+	/// contract. They separate target ABI shape from any selected provider.
+	/// </summary>
+	internal ImmutableArray<string> RequiredTypeIdentities { get; init; } = RuntimeRequirementCollector.RequiredTypeIdentitiesFor(Family);
+
 	internal bool IsClosed => Enum.IsDefined(Family)
 		&& ContractRevision > 0
 		&& !string.IsNullOrWhiteSpace(SignatureAbiKey)
 		&& !string.IsNullOrWhiteSpace(TargetCompatibility)
 		&& !string.IsNullOrWhiteSpace(OriginBodyOrArtifact)
-		&& !string.IsNullOrWhiteSpace(RequiredSymbolIdentity);
+		&& !string.IsNullOrWhiteSpace(RequiredSymbolIdentity)
+		&& RequiredHookImports is { IsDefault: false, Length: > 0 }
+		&& RequiredTypeIdentities is { IsDefault: false, Length: > 0 };
 }
 
 /// <summary>
@@ -423,6 +437,35 @@ internal static class RuntimeRequirementCollector
 	internal const string DeallocatorAdapterSymbol = "cvolo_rt_dealloc_v1";
 	internal const string PanicAdapterSymbol = "cvolo_rt_panic_v1";
 
+	/// <summary>
+	/// Returns the canonical hook symbol imports retained for a family.
+	/// </summary>
+	internal static ImmutableArray<string> RequiredHookImportsFor(RuntimeHookFamily family)
+	{
+		return family switch
+		{
+			RuntimeHookFamily.DefaultAllocator => [AllocatorAdapterSymbol],
+			RuntimeHookFamily.DefaultDeallocator => [DeallocatorAdapterSymbol],
+			RuntimeHookFamily.PanicHandler => [PanicAdapterSymbol],
+			_ => []
+		};
+	}
+
+	/// <summary>
+	/// Returns the canonical parameter and return type identities for a hook
+	/// contract revision.
+	/// </summary>
+	internal static ImmutableArray<string> RequiredTypeIdentitiesFor(RuntimeHookFamily family)
+	{
+		return family switch
+		{
+			RuntimeHookFamily.DefaultAllocator => ["runtime.allocator.v1", "usize", "usize", "ptr"],
+			RuntimeHookFamily.DefaultDeallocator => ["runtime.deallocator.v1", "ptr", "usize", "usize", "void"],
+			RuntimeHookFamily.PanicHandler => ["runtime.panic.v1", "i32", "ptr", "usize", "ptr", "usize", "noreturn"],
+			_ => []
+		};
+	}
+
 	internal static ImmutableArray<RuntimeRequirement> Collect(VerifiedModule module)
 	{
 		return Collect(module, RuntimeArtifactKind.Source, out _);
@@ -469,7 +512,10 @@ internal static class RuntimeRequirementCollector
 				foreach (var instruction in block.Instructions)
 				{
 					if (instruction is MirHeapReserve)
+					{
 						allocatorBodies.Add(bodyName);
+						panicBodies.Add(bodyName);
+					}
 					if (instruction is MirDestroyOld destroy && HasRelease(destroy.Operations))
 						deallocatorBodies.Add(bodyName);
 					if (instruction is MirDiscardOwner discard && HasRelease(discard.Operations))
@@ -779,9 +825,13 @@ internal static class RuntimePlanResolver
 				|| !string.Equals(requirement.SignatureAbiKey, first.SignatureAbiKey, StringComparison.Ordinal)
 				|| !string.Equals(requirement.TargetCompatibility, first.TargetCompatibility, StringComparison.Ordinal)))
 				errors.Add($"Runtime family '{first.Family}' has conflicting hook contract requirements.");
+			var canonicalHookImports = RuntimeRequirementCollector.RequiredHookImportsFor(first.Family);
+			var canonicalTypeIdentities = RuntimeRequirementCollector.RequiredTypeIdentitiesFor(first.Family);
 			if (group.Any(requirement => !string.Equals(requirement.SignatureAbiKey, canonicalSignature, StringComparison.Ordinal)
 				|| !string.Equals(requirement.RequiredSymbolIdentity, canonicalSymbol, StringComparison.Ordinal)
-				|| requirement.ContractRevision != RuntimeRequirementCollector.CurrentContractRevision))
+				|| requirement.ContractRevision != RuntimeRequirementCollector.CurrentContractRevision
+				|| !requirement.RequiredHookImports.SequenceEqual(canonicalHookImports, StringComparer.Ordinal)
+				|| !requirement.RequiredTypeIdentities.SequenceEqual(canonicalTypeIdentities, StringComparer.Ordinal)))
 				errors.Add($"Runtime family '{first.Family}' does not use the canonical ABI or contract revision.");
 		}
 	}

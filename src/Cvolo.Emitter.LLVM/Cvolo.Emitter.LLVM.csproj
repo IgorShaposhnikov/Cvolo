@@ -11,6 +11,7 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="Cvolo" />
+		<InternalsVisibleTo Include="Cvolo.Packaging" />
 		<InternalsVisibleTo Include="Cvolo.Tests" />
 	</ItemGroup>
 

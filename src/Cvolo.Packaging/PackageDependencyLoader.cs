@@ -125,10 +125,35 @@ public sealed record ResolvedPackageArtifacts(
 					dependency.TargetTriple, dependency.PointerBytes, dependency.ImplementationRevision,
 					dependency.EffectSchemaRevision)).ToImmutableArray())).ToArray(),
 			apiUnitFingerprints,
-			slice?.RuntimeRequirements?.Select(requirement => new Cvolo.Analysis.Link.RuntimeRequirement(
+			CaptureRuntimeRequirements(packageId, triple, effectivePointerBytes, slice));
+	}
+
+	/// <summary>
+	/// Maps persisted producer hook requirements without selecting any
+	/// provider. Legacy slices that only asserted hosted runtime demand keep
+	/// a conservative allocator, deallocator, and panic demand.
+	/// </summary>
+	private static Cvolo.Analysis.Link.RuntimeRequirement[]? CaptureRuntimeRequirements(string packageId,
+		string triple, int pointerBytes, PackageApiTargetLayout? slice)
+	{
+		if (slice?.RuntimeRequirements is { } requirements)
+		{
+			return requirements.Select(requirement => new Cvolo.Analysis.Link.RuntimeRequirement(
 				Enum.Parse<Cvolo.Analysis.Link.RuntimeHookFamily>(requirement.Family, ignoreCase: false),
 				requirement.ContractRevision, requirement.SignatureAbiKey, requirement.TargetCompatibility,
-				requirement.OriginBodyOrArtifact, requirement.RequiredSymbolIdentity)).ToArray());
+				requirement.OriginBodyOrArtifact, requirement.RequiredSymbolIdentity)
+			{
+				RequiredHookImports = System.Collections.Immutable.ImmutableArray.CreateRange(requirement.RequiredHookImports ?? []),
+				RequiredTypeIdentities = System.Collections.Immutable.ImmutableArray.CreateRange(requirement.RequiredTypeIdentities ?? [])
+			}).ToArray();
+		}
+
+		if (slice?.RequiresHostedRuntime != true)
+			return null;
+
+		var origin = $"legacy-package:{packageId}:{triple}/{pointerBytes}";
+		return Cvolo.Analysis.Link.RuntimeRequirementCollector.FromSignals(origin, triple + "/" + pointerBytes,
+			pointerBytes, requiresAllocator: true, requiresDeallocator: true, requiresPanic: true).ToArray();
 	}
 
 	/// <summary>

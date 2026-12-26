@@ -29,7 +29,7 @@ public sealed class PackageApiMetadata
 	/// The package API revision at the INC 11 compatibility boundary.
 	/// Earlier compiled artifacts must be rebuilt rather than interpreted as current metadata.
 	/// </summary>
-	public const string FormatId = "cvolo.package-api.v8";
+	public const string FormatId = "cvolo.package-api.v9";
 
 	public string Format { get; init; } = FormatId;
 	public IReadOnlyList<PackageApiUnit> Units { get; init; } = [];
@@ -762,6 +762,7 @@ public sealed class PackageApiMetadata
 			|| layout.RequiresHostedRuntime is not null || layout.VerifiedContractRevision is not null
 			|| layout.VerifiedEffectRevision is not null || layout.VerifiedTargetDigest is not null
 			|| layout.VerifiedAbiDigest is not null || layout.VerifiedEffectDigest is not null
+			|| layout.VerifiedRuntimeDigest is not null || layout.RuntimeRequirements is not null
 			|| layout.VerifiedEffectSummaries is not null));
 	}
 

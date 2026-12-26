@@ -27,7 +27,7 @@ namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 /// </summary>
 internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModulePlan plan, Action emitTrap, CallEmitter calls,
 	IReadOnlyDictionary<MirBody, ImmutableArray<int>>? checkedFfiEntries = null, TbaaMetadata? tbaa = null,
-	RuntimePlanResolution? runtimePlan = null)
+	RuntimePlanResolution? runtimePlan = null, bool forcePlanAdapters = false)
 {
 	private LLVMBuilderRef Builder => codegen.Builder;
 	private readonly NativeAbiAggregateLowering _nativeAggregates = new(codegen, type => codegen.Types.Lower(type));
@@ -82,6 +82,16 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 	/// explicit handler is called with a verified fail-stop trap after it
 	/// and is never annotated noreturn when it can return.
 	/// </summary>
+	private readonly bool _forcePlanAdapters = forcePlanAdapters;
+
+	private bool RuntimeDeferred => _runtimePlan is { HasDeferredFinalLinkDemands: true } deferred
+		&& deferred.Bindings.Length == 0;
+
+	private RuntimeProviderBinding? BindingFor(RuntimeHookFamily family)
+	{
+		return _runtimePlan?.Bindings.FirstOrDefault(candidate => candidate.Family == family);
+	}
+
 	private void EnsureSharedPanicEntry()
 	{
 		if (_panicEntry is not null)
@@ -103,11 +113,13 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		if (!codegen.FunctionTypes.ContainsKey(symbol))
 			codegen.FunctionTypes[symbol] = functionType;
 		_panicEntry = (functionType, function);
+		if (RuntimeDeferred)
+			return;
 
 		var panicBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
 		var entry = function.AppendBasicBlock("panic.v1.entry");
 		panicBuilder.PositionAtEnd(entry);
-		var binding = _runtimePlan?.Bindings.FirstOrDefault(candidate => candidate.Family == RuntimeHookFamily.PanicHandler);
+		var binding = BindingFor(RuntimeHookFamily.PanicHandler);
 		var hostedDefault = binding is null || (binding.IsDefault && binding.Provider.HostedRuntime);
 		if (hostedDefault)
 		{
@@ -132,7 +144,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		}
 		else if (!binding!.IsTargetTrap)
 		{
-			var provider = LocateExplicitProvider(binding.Provider);
+			var provider = LocateExplicitProvider(binding.Provider, RuntimeHookFamily.PanicHandler);
 			panicBuilder.BuildCall2(provider.Type, provider.Function,
 				new LLVMValueRef[]
 				{
@@ -150,7 +162,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		panicBuilder.BuildUnreachable();
 	}
 
-	private (LLVMTypeRef Type, LLVMValueRef Function) LocateExplicitProvider(RuntimeProviderReference provider)
+	private (LLVMTypeRef Type, LLVMValueRef Function) LocateExplicitProvider(RuntimeProviderReference provider,
+		RuntimeHookFamily family)
 	{
 		var candidates = new List<string> { provider.ProviderIdentity };
 		if (!string.IsNullOrWhiteSpace(provider.Definition?.ProviderIdentity))
@@ -162,10 +175,224 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		{
 			if (codegen.Globals.TryGetValue(candidate, out var function)
 				&& codegen.FunctionTypes.TryGetValue(candidate, out var type))
+			{
+				ValidateProviderAbi(provider, family, type);
 				return (type, function);
+			}
+
 		}
 
-		throw new InvalidOperationException($"Explicit panic provider '{provider.ProviderIdentity}' has no linked definition at emission.");
+		throw new InvalidOperationException($"Explicit {family} provider '{provider.ProviderIdentity}' has no linked definition at emission.");
+	}
+
+	private unsafe void ValidateProviderAbi(RuntimeProviderReference provider, RuntimeHookFamily family, LLVMTypeRef type)
+	{
+		if (type.Kind != LLVMTypeKind.LLVMFunctionTypeKind)
+			throw new InvalidOperationException($"Explicit {family} provider '{provider.ProviderIdentity}' has an ABI mismatch: symbol is not a function.");
+
+		var pointerKind = LLVMTypeKind.LLVMPointerTypeKind;
+		var integerKind = LLVMTypeKind.LLVMIntegerTypeKind;
+		var voidKind = LLVMTypeKind.LLVMVoidTypeKind;
+		var integerWidth = (uint)codegen.NativePointerBits;
+		var returnType = type.ReturnType;
+		var expectedCount = family switch
+		{
+			RuntimeHookFamily.DefaultAllocator => 2,
+			RuntimeHookFamily.DefaultDeallocator => 3,
+			RuntimeHookFamily.PanicHandler => 5,
+			_ => -1
+		};
+		var returnValid = family switch
+		{
+			RuntimeHookFamily.DefaultAllocator => returnType.Kind == pointerKind,
+			RuntimeHookFamily.DefaultDeallocator => returnType.Kind == voidKind,
+			RuntimeHookFamily.PanicHandler => returnType.Kind == voidKind,
+			_ => false
+		};
+		var parameterCount = type.ParamTypesCount;
+		var parametersValid = parameterCount == (uint)expectedCount;
+
+		if (!returnValid || !parametersValid)
+			throw new InvalidOperationException($"Explicit {family} provider '{provider.ProviderIdentity}' has an ABI mismatch with the versioned hook signature.");
+	}
+
+	private static bool IsPanicParameter(LLVMTypeRef parameter, int index, LLVMTypeKind pointerKind,
+		LLVMTypeKind integerKind, uint integerWidth)
+	{
+		return index switch
+		{
+			0 => parameter.Kind == integerKind && parameter.IntWidth == 32,
+			1 => parameter.Kind == pointerKind,
+			2 => parameter.Kind == integerKind && parameter.IntWidth == integerWidth,
+			3 => parameter.Kind == pointerKind,
+			4 => parameter.Kind == integerKind && parameter.IntWidth == integerWidth,
+			_ => false
+		};
+	}
+
+	private void EnsurePlanAllocatorAdapter()
+	{
+		if (_allocatorAdapter is not null || RuntimeDeferred)
+			return;
+		var binding = BindingFor(RuntimeHookFamily.DefaultAllocator);
+		if (binding is null)
+			return;
+
+		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
+		var usizeInteger = LLVMTypeRef.Int64;
+		var functionType = LLVMTypeRef.CreateFunction(pointerType, [usizeInteger, usizeInteger], false);
+		var adapter = codegen.Module.AddFunction(RuntimeRequirementCollector.AllocatorAdapterSymbol, functionType);
+		codegen.Globals[RuntimeRequirementCollector.AllocatorAdapterSymbol] = adapter;
+		codegen.FunctionTypes[RuntimeRequirementCollector.AllocatorAdapterSymbol] = functionType;
+		_allocatorAdapter = adapter;
+		var builder = LLVMBuilderRef.Create(codegen.LLVMContext);
+		var entry = adapter.AppendBasicBlock("allocator.v1.entry");
+		builder.PositionAtEnd(entry);
+		if (!binding.IsDefault && !binding.Provider.HostedRuntime)
+		{
+			var provider = LocateExplicitProvider(binding.Provider, RuntimeHookFamily.DefaultAllocator);
+			var forwarded = builder.BuildCall2(provider.Type, provider.Function,
+				new[] { adapter.GetParam(0), adapter.GetParam(1) }, "allocator.provider_call");
+			builder.BuildRet(forwarded);
+			return;
+		}
+
+		var size = adapter.GetParam(0);
+		var alignment = adapter.GetParam(1);
+		var zero = LLVMValueRef.CreateConstInt(usizeInteger, 0);
+		var nullValue = LLVMValueRef.CreateConstNull(pointerType);
+		var directMax = (ulong)(codegen.NativePointerBytes == 8 ? 16 : 8);
+		var alignmentIsZero = builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, alignment, zero, "allocator.alignment_zero");
+		var alignmentMinusOne = builder.BuildSub(alignment, LLVMValueRef.CreateConstInt(usizeInteger, 1), "allocator.alignment_minus_one");
+		var alignmentBits = builder.BuildAnd(alignment, alignmentMinusOne, "allocator.alignment_mask");
+		var alignmentInvalid = builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, alignmentBits, zero, "allocator.alignment_invalid");
+		var alignmentTooLarge = builder.BuildICmp(LLVMIntPredicate.LLVMIntUGT, alignment,
+			LLVMValueRef.CreateConstInt(usizeInteger, 1UL << 28), "allocator.alignment_overflow");
+		var rejectAlignment = builder.BuildOr(builder.BuildOr(alignmentIsZero, alignmentInvalid, "allocator.alignment_bad"),
+			alignmentTooLarge, "allocator.alignment_rejected");
+		var rejectSize = builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, size, zero, "allocator.size_zero");
+		var reject = builder.BuildOr(rejectAlignment, rejectSize, "allocator.rejected");
+		var invalidBlock = adapter.AppendBasicBlock("allocator.invalid");
+		var validBlock = adapter.AppendBasicBlock("allocator.valid");
+		builder.BuildCondBr(reject, invalidBlock, validBlock);
+		builder.PositionAtEnd(invalidBlock);
+		builder.BuildRet(nullValue);
+		builder.PositionAtEnd(validBlock);
+		var direct = builder.BuildICmp(LLVMIntPredicate.LLVMIntULE, alignment,
+			LLVMValueRef.CreateConstInt(usizeInteger, directMax), "allocator.alignment_direct");
+		var directBlock = adapter.AppendBasicBlock("allocator.direct");
+		var alignedBlock = adapter.AppendBasicBlock("allocator.aligned");
+		builder.BuildCondBr(direct, directBlock, alignedBlock);
+		var pointerSize = LLVMValueRef.CreateConstInt(usizeInteger, (ulong)codegen.NativePointerBytes);
+		var uintMax = LLVMValueRef.CreateConstInt(usizeInteger, uint.MaxValue);
+		var mallocParameter = codegen.Types.Lower(codegen.FunctionParameterTypes["malloc"].Single());
+		LLVMValueRef CallMalloc(LLVMBuilderRef target, LLVMValueRef requested)
+		{
+			if (mallocParameter == LLVMTypeRef.Int32)
+			{
+				var tooBig = target.BuildICmp(LLVMIntPredicate.LLVMIntUGT, requested, uintMax, "allocator.malloc_size_overflow");
+				var fitsBlock = adapter.AppendBasicBlock("allocator.malloc_fits");
+				var overflowBlock = adapter.AppendBasicBlock("allocator.malloc_overflow");
+				target.BuildCondBr(tooBig, overflowBlock, fitsBlock);
+				target.PositionAtEnd(overflowBlock);
+				target.BuildRet(nullValue);
+				target.PositionAtEnd(fitsBlock);
+				requested = target.BuildTrunc(requested, LLVMTypeRef.Int32, "allocator.malloc_size_native");
+			}
+
+			return target.BuildCall2(codegen.FunctionTypes["malloc"], codegen.Globals["malloc"],
+				new[] { requested }, "allocator.malloc_call");
+		}
+
+		builder.PositionAtEnd(directBlock);
+		builder.BuildRet(CallMalloc(builder, size));
+		builder.PositionAtEnd(alignedBlock);
+		var headerExtra = builder.BuildAdd(alignment, pointerSize, "allocator.header_extra");
+		var maxSize = builder.BuildSub(LLVMValueRef.CreateConstInt(usizeInteger, ulong.MaxValue), headerExtra, "allocator.max_size");
+		var sizeOverflow = builder.BuildICmp(LLVMIntPredicate.LLVMIntUGT, size, maxSize, "allocator.aligned_size_overflow");
+		var overflowAlignedBlock = adapter.AppendBasicBlock("allocator.aligned_overflow");
+		var totalBlock = adapter.AppendBasicBlock("allocator.aligned_total");
+		builder.BuildCondBr(sizeOverflow, overflowAlignedBlock, totalBlock);
+		builder.PositionAtEnd(overflowAlignedBlock);
+		builder.BuildRet(nullValue);
+		builder.PositionAtEnd(totalBlock);
+		var total = builder.BuildAdd(size, headerExtra, "allocator.aligned_bytes");
+		var raw = CallMalloc(builder, total);
+		var rawIsNull = builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, raw, nullValue, "allocator.raw_null");
+		var failedBlock = adapter.AppendBasicBlock("allocator.aligned_failed");
+		var storeBlock = adapter.AppendBasicBlock("allocator.aligned_store");
+		builder.BuildCondBr(rawIsNull, failedBlock, storeBlock);
+		builder.PositionAtEnd(failedBlock);
+		builder.BuildRet(nullValue);
+		builder.PositionAtEnd(storeBlock);
+		var rawInt = builder.BuildPtrToInt(raw, usizeInteger, "allocator.raw_integer");
+		var offset = builder.BuildAdd(rawInt, pointerSize, "allocator.align_offset");
+		var roundedOffset = builder.BuildAdd(offset, alignmentMinusOne, "allocator.align_round_add");
+		var invertedMask = builder.BuildNot(alignmentMinusOne, "allocator.align_inverse_mask");
+		var alignedInt = builder.BuildAnd(roundedOffset, invertedMask, "allocator.aligned_integer");
+		var alignedPointer = builder.BuildIntToPtr(alignedInt, pointerType, "allocator.aligned_pointer");
+		var headerPointer = builder.BuildGEP2(LLVMTypeRef.Int8, alignedPointer,
+			new[] { builder.BuildSub(zero, pointerSize, "allocator.header_offset") }, "allocator.header_pointer");
+		var pointerSlotType = LLVMTypeRef.CreatePointer(pointerType, 0);
+		builder.BuildStore(raw, builder.BuildBitCast(headerPointer, pointerSlotType, "allocator.header_slot"));
+		builder.BuildRet(alignedPointer);
+	}
+
+	private void EnsurePlanDeallocatorAdapter()
+	{
+		if (_deallocatorAdapter is not null || RuntimeDeferred)
+			return;
+		var binding = BindingFor(RuntimeHookFamily.DefaultDeallocator);
+		if (binding is null)
+			return;
+
+		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
+		var usizeInteger = LLVMTypeRef.Int64;
+		var functionType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, [pointerType, usizeInteger, usizeInteger], false);
+		var adapter = codegen.Module.AddFunction(RuntimeRequirementCollector.DeallocatorAdapterSymbol, functionType);
+		codegen.Globals[RuntimeRequirementCollector.DeallocatorAdapterSymbol] = adapter;
+		codegen.FunctionTypes[RuntimeRequirementCollector.DeallocatorAdapterSymbol] = functionType;
+		_deallocatorAdapter = adapter;
+		var builder = LLVMBuilderRef.Create(codegen.LLVMContext);
+		var entry = adapter.AppendBasicBlock("deallocator.v1.entry");
+		builder.PositionAtEnd(entry);
+		if (!binding.IsDefault && !binding.Provider.HostedRuntime)
+		{
+			var provider = LocateExplicitProvider(binding.Provider, RuntimeHookFamily.DefaultDeallocator);
+			builder.BuildCall2(provider.Type, provider.Function,
+				new[] { adapter.GetParam(0), adapter.GetParam(1), adapter.GetParam(2) }, "");
+			builder.BuildRetVoid();
+			return;
+		}
+
+		var address = adapter.GetParam(0);
+		var alignment = adapter.GetParam(2);
+		var nullValue = LLVMValueRef.CreateConstNull(pointerType);
+		var isNull = builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, address, nullValue, "deallocator.null");
+		var done = adapter.AppendBasicBlock("deallocator.done");
+		var release = adapter.AppendBasicBlock("deallocator.release");
+		builder.BuildCondBr(isNull, done, release);
+		builder.PositionAtEnd(done);
+		builder.BuildRetVoid();
+		builder.PositionAtEnd(release);
+		var directMax = (ulong)(codegen.NativePointerBytes == 8 ? 16 : 8);
+		var direct = builder.BuildICmp(LLVMIntPredicate.LLVMIntULE, alignment,
+			LLVMValueRef.CreateConstInt(usizeInteger, directMax), "deallocator.direct_alignment");
+		var directBlock = adapter.AppendBasicBlock("deallocator.direct");
+		var alignedBlock = adapter.AppendBasicBlock("deallocator.aligned");
+		builder.BuildCondBr(direct, directBlock, alignedBlock);
+		builder.PositionAtEnd(directBlock);
+		builder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], new[] { address }, "");
+		builder.BuildRetVoid();
+		builder.PositionAtEnd(alignedBlock);
+		var pointerSize = LLVMValueRef.CreateConstInt(usizeInteger, (ulong)codegen.NativePointerBytes);
+		var headerPointer = builder.BuildGEP2(LLVMTypeRef.Int8, address,
+			new[] { builder.BuildSub(LLVMValueRef.CreateConstInt(usizeInteger, 0), pointerSize, "deallocator.header_offset") }, "deallocator.header_pointer");
+		var pointerSlotType = LLVMTypeRef.CreatePointer(pointerType, 0);
+		var raw = builder.BuildLoad2(pointerType,
+			builder.BuildBitCast(headerPointer, pointerSlotType, "deallocator.header_slot"), "deallocator.raw");
+		builder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], new[] { raw }, "");
+		builder.BuildRetVoid();
 	}
 
 	private void EmitSharedPanicEntryCall(MirPanicPayload payload, uint line, uint column)
@@ -248,6 +475,26 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			if (!codegen.Globals.ContainsKey(body.Name) || !codegen.FunctionTypes.TryGetValue(body.Name, out var actual)
 				|| !actual.Equals(native is not null ? native.CreateFunctionType() : InternalAbiLowering.Build(codegen, body.Abi)))
 				throw new InvalidOperationException("Declared LLVM transport differs from the admitted MIR signature.");
+		}
+
+		if (!RuntimeDeferred && _runtimePlan is { } resolvedPlan)
+		{
+			foreach (var binding in resolvedPlan.Bindings)
+			{
+				var emitUnused = _forcePlanAdapters || !binding.IsDefault;
+				switch (binding.Family)
+				{
+					case RuntimeHookFamily.DefaultAllocator when emitUnused:
+						EnsurePlanAllocatorAdapter();
+						break;
+					case RuntimeHookFamily.DefaultDeallocator when emitUnused:
+						EnsurePlanDeallocatorAdapter();
+						break;
+					case RuntimeHookFamily.PanicHandler:
+						EnsureSharedPanicEntry();
+						break;
+				}
+			}
 		}
 
 		if (NeedsSharedPanicEntry())
@@ -1209,34 +1456,25 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		/// </summary>
 		LLVMValueRef AllocateBacking(LLVMValueRef size, string name, long alignment = 0)
 		{
-			if (alignment > 0)
-			{
-				var adapter = EnsureAllocatorAdapter();
-				var alignedSize = size.TypeOf.IntWidth < 64
-					? Builder.BuildZExtOrBitCast(size, LLVMTypeRef.Int64, "mir_allocation_size_u64") : size;
-				return Builder.BuildCall2(codegen.FunctionTypes[RuntimeRequirementCollector.AllocatorAdapterSymbol], adapter,
-					new LLVMValueRef[] { alignedSize, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)alignment) }, name);
-			}
-			var sizeType = codegen.Types.Lower(codegen.FunctionParameterTypes["malloc"].Single());
-			if (sizeType == LLVMTypeRef.Int32)
-			{
-				var limit = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, uint.MaxValue);
-				var exceedsTarget = Builder.BuildICmp(LLVMIntPredicate.LLVMIntUGT, size, limit, "mir_allocation_size_overflow");
-				var trap = function.AppendBasicBlock("mir_allocation_size_trap");
-				var valid = function.AppendBasicBlock("mir_allocation_size_valid");
-				Builder.BuildCondBr(exceedsTarget, trap, valid);
-				Builder.PositionAtEnd(trap);
-				EmitSharedPanicEntryCall(MirPanicPayload.ForReason(MirPanicReasonCode.AllocationFailure), 0, 0);
-				emitTrap();
-				Builder.PositionAtEnd(valid);
-				size = Builder.BuildTrunc(size, sizeType, "mir_allocation_size_native");
-			}
-			else if (sizeType != LLVMTypeRef.Int64)
-			{
-				throw new InvalidOperationException("MIR allocation has an unsupported physical size parameter.");
-			}
+			var adapter = EnsureAllocatorAdapter();
+			var effectiveAlignment = alignment > 0 ? alignment : codegen.NativePointerBytes;
+			var alignedSize = size.TypeOf.IntWidth < 64
+				? Builder.BuildZExtOrBitCast(size, LLVMTypeRef.Int64, "mir_allocation_size_u64") : size;
+			return Builder.BuildCall2(codegen.FunctionTypes[RuntimeRequirementCollector.AllocatorAdapterSymbol], adapter,
+				new LLVMValueRef[] { alignedSize, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)effectiveAlignment) }, name);
+		}
 
-			return Builder.BuildCall2(codegen.FunctionTypes["malloc"], codegen.Globals["malloc"], new LLVMValueRef[] { size }, name);
+		LLVMValueRef EnsureNonNullAllocation(LLVMValueRef allocated)
+		{
+			var nonNull = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, allocated, nullPointer, "mir_allocation_non_null");
+			var failed = function.AppendBasicBlock("mir_allocation_failed");
+			var succeeded = function.AppendBasicBlock("mir_allocation_succeeded");
+			Builder.BuildCondBr(nonNull, succeeded, failed);
+			Builder.PositionAtEnd(failed);
+			EmitSharedPanicEntryCall(MirPanicPayload.ForReason(MirPanicReasonCode.AllocationFailure), 0, 0);
+			emitTrap();
+			Builder.PositionAtEnd(succeeded);
+			return allocated;
 		}
 
 		/// <summary>
@@ -1254,9 +1492,23 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var functionType = LLVMTypeRef.CreateFunction(pointerType,
 				[LLVMTypeRef.Int64, LLVMTypeRef.Int64], false);
 			var adapter = codegen.Module.AddFunction(RuntimeRequirementCollector.AllocatorAdapterSymbol, functionType);
-			adapter.Linkage = LLVMLinkage.LLVMInternalLinkage;
 			codegen.Globals[RuntimeRequirementCollector.AllocatorAdapterSymbol] = adapter;
 			codegen.FunctionTypes[RuntimeRequirementCollector.AllocatorAdapterSymbol] = functionType;
+			_allocatorAdapter = adapter;
+			if (RuntimeDeferred)
+				return adapter;
+			var binding = BindingFor(RuntimeHookFamily.DefaultAllocator);
+			if (binding is { IsDefault: false, Provider.HostedRuntime: false })
+			{
+				var provider = LocateExplicitProvider(binding.Provider, RuntimeHookFamily.DefaultAllocator);
+				var explicitBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
+				var explicitEntry = adapter.AppendBasicBlock("allocator.v1.entry");
+				explicitBuilder.PositionAtEnd(explicitEntry);
+				var forwarded = explicitBuilder.BuildCall2(provider.Type, provider.Function,
+					new[] { adapter.GetParam(0), adapter.GetParam(1) }, "allocator.provider_call");
+				explicitBuilder.BuildRet(forwarded);
+				return adapter;
+			}
 			var adapterBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
 			var entry = adapter.AppendBasicBlock("allocator.v1.entry");
 			adapterBuilder.PositionAtEnd(entry);
@@ -1342,7 +1594,6 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var pointerSlotType = LLVMTypeRef.CreatePointer(pointerType, 0);
 			adapterBuilder.BuildStore(raw, adapterBuilder.BuildBitCast(headerPointer, pointerSlotType, "allocator.header_slot"));
 			adapterBuilder.BuildRet(alignedPointer);
-			_allocatorAdapter = adapter;
 			return adapter;
 		}
 
@@ -1361,9 +1612,23 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var functionType = LLVMTypeRef.CreateFunction(voidType,
 				[pointerType, LLVMTypeRef.Int64, LLVMTypeRef.Int64], false);
 			var adapter = codegen.Module.AddFunction(RuntimeRequirementCollector.DeallocatorAdapterSymbol, functionType);
-			adapter.Linkage = LLVMLinkage.LLVMInternalLinkage;
 			codegen.Globals[RuntimeRequirementCollector.DeallocatorAdapterSymbol] = adapter;
 			codegen.FunctionTypes[RuntimeRequirementCollector.DeallocatorAdapterSymbol] = functionType;
+			_deallocatorAdapter = adapter;
+			if (RuntimeDeferred)
+				return adapter;
+			var binding = BindingFor(RuntimeHookFamily.DefaultDeallocator);
+			if (binding is { IsDefault: false, Provider.HostedRuntime: false })
+			{
+				var provider = LocateExplicitProvider(binding.Provider, RuntimeHookFamily.DefaultDeallocator);
+				var explicitBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
+				var explicitEntry = adapter.AppendBasicBlock("deallocator.v1.entry");
+				explicitBuilder.PositionAtEnd(explicitEntry);
+				explicitBuilder.BuildCall2(provider.Type, provider.Function,
+					new[] { adapter.GetParam(0), adapter.GetParam(1), adapter.GetParam(2) }, "");
+				explicitBuilder.BuildRetVoid();
+				return adapter;
+			}
 			var adapterBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
 			var entry = adapter.AppendBasicBlock("deallocator.v1.entry");
 			adapterBuilder.PositionAtEnd(entry);
@@ -1395,7 +1660,6 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				adapterBuilder.BuildBitCast(headerPointer, pointerSlotType, "deallocator.header_slot"), "deallocator.raw");
 			adapterBuilder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], new LLVMValueRef[] { raw }, "");
 			adapterBuilder.BuildRetVoid();
-			_deallocatorAdapter = adapter;
 			return adapter;
 		}
 
@@ -1469,7 +1733,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					throw new InvalidOperationException("Non-sentinel heap reservation has zero byte length.");
 				var objectSize = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)byteLength);
 				Builder.BuildStore(objectSize, sizeSlot);
-				var objectAddress = AllocateBacking(objectSize, "mir_heap_reserve", descriptor.ElementAlignment);
+				var objectAddress = EnsureNonNullAllocation(AllocateBacking(objectSize, "mir_heap_reserve", descriptor.ElementAlignment));
 				Builder.BuildStore(objectAddress, backing[reserve.Local]);
 				return objectAddress;
 			}
@@ -1515,7 +1779,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.PositionAtEnd(allocateBlock);
 			var byteSize = Builder.BuildMul(count, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)stride), "mir_allocation_size");
 			Builder.BuildStore(byteSize, sizeSlot);
-			var allocated = AllocateBacking(byteSize, "mir_heap_reserve", descriptor.ElementAlignment);
+			var allocated = EnsureNonNullAllocation(AllocateBacking(byteSize, "mir_heap_reserve", descriptor.ElementAlignment));
 			var allocatedBlock = Builder.InsertBlock;
 			Builder.BuildStore(allocated, backing[reserve.Local]);
 			Builder.BuildBr(continuation);
@@ -2105,7 +2369,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var head = stackHeads[actionOwners[register.Action]];
 			var previous = Builder.BuildLoad2(pointer, head);
 			var size = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, AllocationSize(type));
-			var node = AllocateBacking(size, "mir_defer_push");
+			var node = EnsureNonNullAllocation(AllocateBacking(size, "mir_defer_push", 16));
 			Builder.BuildStore(previous, NodeField(type, node, 0));
 			Builder.BuildStore(ActionTag(register.Action), NodeField(type, node, 1));
 			var ordinal = 2u;
@@ -2141,7 +2405,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					Builder.BuildStore(Builder.BuildLoad2(StateType(storage), NodeField(type, node, ordinal++)), snapshotStates[key]);
 			}
 
-			Builder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], new LLVMValueRef[] { node }, "");
+			var adapter = EnsureDeallocatorAdapter();
+			var size = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, AllocationSize(type));
+			Builder.BuildCall2(codegen.FunctionTypes[RuntimeRequirementCollector.DeallocatorAdapterSymbol], adapter,
+				new LLVMValueRef[] { node, size, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 16) }, "");
 		}
 
 		/// <summary>
