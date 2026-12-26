@@ -444,6 +444,26 @@ public sealed class SemanticTokenTests
 	}
 
 	[Fact]
+	public void CanonicalAllocatorLibrary_ClassifiesOwnerTypesAndBorrowMethods()
+	{
+		using var fixture = TempProject.FromFixtureDirectory("AllocatorSurface");
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+		var tokens = document.GetSemanticTokens();
+		var rendered = string.Join(" | ", tokens.Select(token => document.Text.GetText(token.Span) + ":" + token.Kind));
+		Assert.True(tokens.Any(token => document.Text.GetText(token.Span) == "Heap"
+			&& token.Kind == ToolingSymbolKind.Struct), rendered);
+		Assert.True(tokens.Any(token => document.Text.GetText(token.Span) == "HeapArray"
+			&& token.Kind == ToolingSymbolKind.Struct), rendered);
+		Assert.True(tokens.Any(token => document.Text.GetText(token.Span) == "Create"
+			&& token.Kind == ToolingSymbolKind.AssociatedFunction), rendered);
+		Assert.True(tokens.Any(token => document.Text.GetText(token.Span) == "Get"
+			&& token.Kind == ToolingSymbolKind.ExtensionMethod), rendered);
+		Assert.True(tokens.Any(token => document.Text.GetText(token.Span) == "Mutate"
+			&& token.Kind == ToolingSymbolKind.ExtensionMethod), rendered);
+	}
+
+	[Fact]
 	public void MalformedBareTypeParameter_IsNotClassifiedAsParameter()
 	{
 		const string s =

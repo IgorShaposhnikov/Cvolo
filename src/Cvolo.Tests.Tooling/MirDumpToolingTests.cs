@@ -184,6 +184,33 @@ public sealed class MirDumpToolingTests
 	}
 
 	[Fact]
+	public void AllocationInspectionIsDeterministicAndNeverSynthetic()
+	{
+		const string source = "struct Point { int X; }\nint main()\n{\n    var Point point = heap Point { X: 1 };\n    return point.X;\n}\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var documentId = project.GetDocumentId("Main.cvl");
+		var first = snapshot.GetMirDump(documentId);
+		var second = snapshot.GetMirDump(documentId);
+		Assert.Equal(first.Select(entry => entry.Text), second.Select(entry => entry.Text));
+		Assert.All(first, entry =>
+		{
+			if (entry.Text.Contains("status=verified", StringComparison.Ordinal))
+			{
+				Assert.Contains("verified=true", entry.Text, StringComparison.Ordinal);
+				Assert.Contains("allocations [", entry.Text, StringComparison.Ordinal);
+				Assert.Contains("provider=", entry.Text, StringComparison.Ordinal);
+			}
+			else
+			{
+				Assert.Contains("verified=false", entry.Text, StringComparison.Ordinal);
+				Assert.DoesNotContain("allocations [", entry.Text, StringComparison.Ordinal);
+			}
+		});
+	}
+
+	[Fact]
 	public void GetMirDump_UnknownDocumentThrows()
 	{
 		using var fixture = TempProject.Create(("Main.cvl", "int main() { return 0; }\n"));

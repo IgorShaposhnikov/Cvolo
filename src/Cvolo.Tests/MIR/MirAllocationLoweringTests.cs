@@ -431,9 +431,9 @@ public sealed class MirAllocationLoweringTests : CompilerTestBase
 	public void HeapLibraryOwnerDeallocatesExactBackingOnce()
 	{
 		var source = ReadRepositoryFile("libraries/System.Memory/Heap.cvl");
-		Assert.Contains("public Result<Heap<T, A>, AllocationError> .TryCreate(T value)", source);
-		Assert.Contains("public Heap<T, A> .Create(T value)", source);
-		Assert.Contains("AllocatorInstance.Dealloc((void*)Ptr, AllocationLayout)", source);
+		Assert.Contains("public unsafe Result<Heap<T, A>, AllocationError> .TryCreate(T value)", source);
+		Assert.Contains("public unsafe Heap<T, A> .Create(T value)", source);
+		Assert.Contains("AllocatorInstance.Dealloc((void*)Ptr, layout)", source);
 		Assert.Contains("~Heap()", source);
 		Assert.Contains("HeapArray<T, A>", source);
 	}

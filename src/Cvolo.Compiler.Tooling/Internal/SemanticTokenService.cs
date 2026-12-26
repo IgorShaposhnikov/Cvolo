@@ -88,7 +88,7 @@ internal static class SemanticTokenService
 					continue;
 				}
 
-				var span = new TextSpan(resolved.SubjectSpan.Start, resolved.SubjectSpan.Length);
+				var span = IdentifierSpan(source, resolved.SubjectSpan);
 				if (span.Length <= 0 || !seen.Add((span.Start, span.Length)))
 					continue;
 
@@ -132,6 +132,39 @@ internal static class SemanticTokenService
 		scope.Complete("success", attributes: summaryAttributes);
 		return ordered;
 	}
+
+	/// <summary>
+	/// Keeps semantic token spans on one identifier. Some tooling symbol
+	/// results intentionally cover a whole generic receiver for hover; token
+	/// decoration must still stay within the first identifier.
+	/// </summary>
+	private static TextSpan IdentifierSpan(string source, Cvolo.Core.Diagnostics.TextSpan subject)
+	{
+		var start = Math.Clamp(subject.Start, 0, source.Length);
+		var end = Math.Clamp(subject.End, start, source.Length);
+		if (start < end && IsIdentifierStart(source[start]) && IsIdentifierPart(source[end - 1]))
+		{
+			return new TextSpan(subject.Start, subject.Length);
+		}
+
+		if (start < source.Length && IsIdentifierStart(source[start])
+			&& source.IndexOf('<', start, Math.Max(0, end - start)) >= 0)
+		{
+			var length = 1;
+			while (start + length < source.Length && IsIdentifierPart(source[start + length]))
+			{
+				length++;
+			}
+
+			return new TextSpan(start, length);
+		}
+
+		return new TextSpan(subject.Start, subject.Length);
+	}
+
+	private static bool IsIdentifierStart(char value) => char.IsLetter(value) || value == '_';
+
+	private static bool IsIdentifierPart(char value) => char.IsLetterOrDigit(value) || value == '_';
 
 	/// <summary>
 	/// Colour a known type in a partial declaration before the next independent

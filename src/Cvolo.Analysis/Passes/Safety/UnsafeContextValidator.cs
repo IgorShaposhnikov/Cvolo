@@ -49,8 +49,13 @@ internal sealed class UnsafeContextValidator(BindingContext context)
 		if (symbol.Type is not RawPointerTypeSymbol || CurrentTier == SafetyTier.Unsafe)
 			return;
 
-		context.Diagnostics.Report(context.CurrentUnit!.Context, span,
-			"Raw pointer variables cannot be declared outside unsafe context.", DiagnosticIds.RawPointerVariablesCannotBeDeclaredOutsideUnsafeContext);
+		var unit = context.CurrentUnit ?? context.CurrentResolution.DeclaringUnit;
+		if (unit is not null && context.FileContexts.TryGetValue(unit, out var fileContext))
+		{
+			context.Diagnostics.Report(fileContext, span,
+				"Raw pointer variables cannot be declared outside unsafe context.",
+				DiagnosticIds.RawPointerVariablesCannotBeDeclaredOutsideUnsafeContext);
+		}
 	}
 
 	/// <summary>Rejects the null literal outside unsafe code, preserving CVL1104 behavior.</summary>

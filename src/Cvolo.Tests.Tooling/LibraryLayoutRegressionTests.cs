@@ -46,6 +46,144 @@ public sealed class LibraryLayoutRegressionTests
 			Assert.All(ids, id => Assert.False(string.IsNullOrWhiteSpace(id)));
 		}
 	}
+
+	private static (ProjectSnapshot Snapshot, DocumentSnapshot Document, TempProject Fixture) OpenAllocatorSurface()
+	{
+		var fixture = TempProject.FromFixtureDirectory("AllocatorSurface");
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		return (snapshot, snapshot.GetDocument(project.GetDocumentId("Main.cvl")), fixture);
+	}
+
+	[Fact]
+	public void ToolingNeverResolvesFinalAllocatorOrPanicProvider()
+	{
+		var references = typeof(CvoloWorkspace).Assembly.GetReferencedAssemblies()
+			.Select(assembly => assembly.Name ?? string.Empty)
+			.ToArray();
+		Assert.DoesNotContain("Cvolo.Emitter.LLVM", references, StringComparer.OrdinalIgnoreCase);
+		Assert.DoesNotContain("Cvolo.Packaging", references, StringComparer.OrdinalIgnoreCase);
+		Assert.DoesNotContain("Cvolo", references, StringComparer.OrdinalIgnoreCase);
+
+		var x = OpenAllocatorSurface();
+		using (x.Fixture)
+		{
+			Assert.DoesNotContain(x.Document.GetDiagnostics(), diagnostic =>
+				diagnostic.Message.Contains("provider", StringComparison.OrdinalIgnoreCase)
+				|| diagnostic.Message.Contains("runtime.allocator", StringComparison.OrdinalIgnoreCase));
+			Assert.DoesNotContain(x.Snapshot.GetMirDump(x.Document.Id), entry =>
+				entry.Text.Contains("runtime.allocator.v1", StringComparison.Ordinal));
+		}
+	}
+
+	[Fact]
+	public void CompletionAndHoverStayManagedOnly()
+	{
+		var references = typeof(CvoloWorkspace).Assembly.GetReferencedAssemblies()
+			.Select(assembly => assembly.Name ?? string.Empty)
+			.ToArray();
+		Assert.DoesNotContain("Cvolo.Emitter.LLVM", references, StringComparer.OrdinalIgnoreCase);
+		Assert.DoesNotContain("Cvolo.Packaging", references, StringComparer.OrdinalIgnoreCase);
+
+		var x = OpenAllocatorSurface();
+		using (x.Fixture)
+		{
+			Assert.DoesNotContain(x.Document.GetDiagnostics(), diagnostic =>
+				diagnostic.Severity == Cvolo.Compiler.Tooling.DiagnosticSeverity.Error);
+			var source = x.Document.Text.ToString();
+			var symbol = x.Document.GetSymbolAtPosition(source.IndexOf("main", StringComparison.Ordinal) + 1);
+			Assert.NotNull(symbol);
+			var completions = x.Document.GetCompletions(source.IndexOf("main", StringComparison.Ordinal) + 1);
+			Assert.NotNull(completions);
+		}
+	}
+
+	[Fact]
+	public void HoverShowsCanonicalHeapOwnerType()
+	{
+		var x = OpenAllocatorSurface();
+		using (x.Fixture)
+		{
+			var source = x.Document.Text.ToString();
+			var declaration = source.IndexOf("item =", StringComparison.Ordinal);
+			Assert.True(declaration > 0);
+			var symbol = x.Document.GetSymbolAtPosition(declaration);
+			Assert.NotNull(symbol);
+			Assert.Equal("item", symbol!.Name);
+			Assert.Contains("Heap<int, SystemAllocator> item", symbol.DisplayText);
+			Assert.DoesNotContain("Ptr", symbol.DisplayText, StringComparison.Ordinal);
+		}
+	}
+
+	[Fact]
+	public void CompletionRespectsBoundedHeapProjection()
+	{
+		var x = OpenAllocatorSurface();
+		using (x.Fixture)
+		{
+			var source = x.Document.Text.ToString();
+			var memberPosition = source.IndexOf("item.", StringComparison.Ordinal) + "item.".Length;
+			Assert.True(memberPosition > "item.".Length);
+			var candidates = x.Document.GetCompletions(memberPosition).Candidates
+				.Select(candidate => candidate.Label)
+				.ToHashSet(StringComparer.Ordinal);
+			Assert.Contains("Get", candidates);
+			Assert.Contains("Mutate", candidates);
+			Assert.DoesNotContain("Ptr", candidates);
+			Assert.DoesNotContain("AllocatorInstance", candidates);
+			Assert.DoesNotContain("Data", candidates);
+		}
+	}
+
+	[Fact]
+	public void CheckOnlyDistinguishesDeferredFinalLinkFromInvalidDefinition()
+	{
+		var valid = OpenMain("using System.Memory;\nint main()\n{\n    val item = Heap<int, DefaultAllocator>.Create(1);\n    return item.Get();\n}\n");
+		using (valid.Fixture)
+		{
+			Assert.DoesNotContain(valid.Document.GetDiagnostics(), diagnostic =>
+				diagnostic.Severity == Cvolo.Compiler.Tooling.DiagnosticSeverity.Error && diagnostic.Id == DiagnosticIds.UnknownType);
+		}
+
+		var invalid = OpenMain("using System.Memory;\nint main()\n{\n    val item = Heap<int, MissingAllocator>.Create(1);\n    return 0;\n}\n");
+		using (invalid.Fixture)
+		{
+			var diagnostics = invalid.Document.GetDiagnostics();
+			Assert.Contains(diagnostics, diagnostic =>
+				diagnostic.Id is DiagnosticIds.UnknownType or DiagnosticIds.UnknownTypeArgument or "CVL4128" or "CVL4137");
+			Assert.All(diagnostics, diagnostic => Assert.False(string.IsNullOrWhiteSpace(diagnostic.Message)));
+		}
+	}
+
+	[Fact]
+	public void InspectionShowsOnlyVerifiedAllocationPlanFacts()
+	{
+		const string source = "struct Point { int X; }\nint main()\n{\n    var Point point = heap Point { X: 1 };\n    return point.X;\n}\n";
+		var fixture = TempProject.Create(("Main.cvl", source));
+		using (fixture)
+		{
+			var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+			var snapshot = project.InitialSnapshot;
+			var document = snapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+			var entries = snapshot.GetMirDump(document.Id);
+			Assert.NotEmpty(entries);
+			Assert.All(entries, entry =>
+			{
+				if (entry.Text.Contains("MIR body ", StringComparison.Ordinal))
+				{
+					Assert.Contains("status=verified concrete=true verified=true", entry.Text, StringComparison.Ordinal);
+					Assert.Contains("allocations [", entry.Text, StringComparison.Ordinal);
+					Assert.Contains("provider=", entry.Text, StringComparison.Ordinal);
+				}
+				else
+				{
+					Assert.Contains("MIR unavailable", entry.Text, StringComparison.Ordinal);
+					Assert.Contains("verified=false", entry.Text, StringComparison.Ordinal);
+					Assert.DoesNotContain("allocations [", entry.Text, StringComparison.Ordinal);
+				}
+			});
+		}
+	}
 }
 
 /// <summary>

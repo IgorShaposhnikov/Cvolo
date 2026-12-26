@@ -84,9 +84,11 @@ internal static class SymbolResolver
 		switch (declaration)
 		{
 			case VariableDeclarationSyntax variable:
-				return variable.Type is { Length: > 0 } declared && declared != "var"
-					? ResolveDeclaredType(context, declared)
-					: ExpressionTypeResolver.Resolve(context, visible, variable.Initializer);
+				if (variable.Type is { Length: > 0 } declared && declared != "var")
+					return ResolveDeclaredType(context, declared);
+				if (context.VariableSymbols.TryGetValue(variable, out var symbol) && symbol.Type is not null)
+					return symbol.Type;
+				return ExpressionTypeResolver.Resolve(context, visible, variable.Initializer);
 			case ParameterSyntax parameter:
 				return ResolveDeclaredType(context, parameter.Type);
 			case GlobalVariableDeclarationSyntax global:
@@ -557,12 +559,39 @@ internal static class SymbolResolver
 			: null;
 	}
 
+	/// <summary>
+	/// Finds the declaration that owns a bound call. Materialized generic
+	/// extension calls carry a concrete mangled name that can share a prefix
+	/// with the owner constructor; prefer the exact generated declaration before
+	/// falling back to the name-based index.
+	/// </summary>
+	private static SyntaxNode? FindCallableDeclaration(BindingContext context, DeclarationIndex index, FunctionSymbol function)
+	{
+		foreach (var declaration in context.MonomorphizedExtensionDecls)
+		{
+			if (ReferenceEquals(context.FindGeneratedFunctionSymbol(declaration), function))
+			{
+				return declaration;
+			}
+		}
+
+		foreach (var declaration in context.MonomorphizedFunctionDecls)
+		{
+			if (ReferenceEquals(context.FindGeneratedFunctionSymbol(declaration), function))
+			{
+				return declaration;
+			}
+		}
+
+		return index.FindFunction(function.Name);
+	}
+
 	private static ResolvedSymbol? ResolveCall(BindingContext context, DeclarationIndex index, string source, CallExpressionSyntax call)
 	{
 		if (!context.Facts.Calls.TryGetValue(call, out var function))
 			return null;
 
-		var declaration = index.FindFunction(function.Name);
+		var declaration = FindCallableDeclaration(context, index, function);
 		if (declaration is null)
 			return null;
 
