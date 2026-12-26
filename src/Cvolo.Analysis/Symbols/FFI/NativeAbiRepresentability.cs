@@ -65,6 +65,11 @@ public static class NativeAbiRepresentability
 				// A native by-value aggregate (including nested fields and array elements)
 				// must keep its C declaration order. Compiler-optimized field placement is
 				// not observable to a foreign caller and is therefore rejected up front.
+				// Zero-sized aggregates are rejected as by-value native values because
+				// no approved native ABI rule provides them a non-null niche or address.
+				if (IsZeroSizedByValue(str, []))
+					return false;
+
 				return !str.HasDestructor && str.IsSequentialLayout && IsAbiSafeStruct(str, activeByValue);
 
 			case UnionTypeSymbol { IsUnsafe: true } rawUnion:
@@ -72,6 +77,28 @@ public static class NativeAbiRepresentability
 
 			default:
 				return false;
+		}
+	}
+
+	private static bool IsZeroSizedByValue(TypeSymbol type, HashSet<TypeSymbol> active)
+	{
+		if (!active.Add(type))
+			return false;
+
+		try
+		{
+			return type switch
+			{
+				StructTypeSymbol structure => structure.StorageFields.Count == 0
+					|| structure.StorageFields.All(field => IsZeroSizedByValue(field.Type, active)),
+				ArrayTypeSymbol array => array.Size == 0
+					|| array.Size > 0 && IsZeroSizedByValue(array.ElementType, active),
+				_ => false
+			};
+		}
+		finally
+		{
+			active.Remove(type);
 		}
 	}
 
@@ -158,7 +185,7 @@ public static class NativeAbiRepresentability
 			case StructTypeSymbol s:
 				if (!active.Add(s))
 					return false;
-				
+
 				try
 				{
 					return s.Fields.Any(f => ContainsEnumWithoutExplicitStorage(f.Type, active));

@@ -105,4 +105,52 @@ public sealed class CompileTimeLayoutOperatorTests : CompilerTestBase
 		Assert.Equal(1, missingExitCode);
 		Assert.Contains("CVL2107", missingStderr);
 	}
+
+	[Theory]
+	[InlineData("x86_64-pc-linux-gnu", 8)]
+	[InlineData("i686-pc-linux-gnu", 4)]
+	public void TargetFactsExposePrimitiveAndPointerWidthsInLayoutOperators(string triple, int pointerBytes)
+	{
+		var target = CompilationTargetProfile.Resolve(triple, pointerBytes);
+		Assert.True(target.IsLayoutSupported);
+		Assert.Equal(pointerBytes * 8, target.NativeIntegerBitWidth);
+		Assert.Equal(pointerBytes, target.FunctionPointerBytes);
+		Assert.Equal(pointerBytes, target.FunctionPointerAlignment);
+		Assert.True(target.TryGetPrimitiveFacts(TypeSymbol.Int, out var intFacts));
+		Assert.Equal(32, intFacts.ValueBits);
+		Assert.Equal(4, intFacts.StorageBytes);
+		Assert.True(target.TryGetPrimitiveFacts(TypeSymbol.Bool, out var boolFacts));
+		Assert.Equal(1, boolFacts.StorageBytes);
+		Assert.Equal(1, boolFacts.ValueBits);
+
+		var context = new BindingContext();
+		context.ConfigureTarget(target);
+		var size = ConstantExpressionEvaluator.EvaluateLayout(new SizeofExpressionSyntax(default, "nuint"),
+			context, TypeSymbol.NUInt, TestContext.Current.CancellationToken);
+		var integer = Assert.IsType<IntegerConstant>(size.Value);
+		Assert.Equal(pointerBytes, integer.Value);
+		Assert.Equal(pointerBytes * 8, integer.Width);
+		var align = ConstantExpressionEvaluator.EvaluateLayout(new AlignofExpressionSyntax(default, "long"),
+			context, TypeSymbol.Long, TestContext.Current.CancellationToken);
+		Assert.True(Assert.IsType<IntegerConstant>(align.Value).Value > 0);
+	}
+
+	[Theory]
+	[InlineData("unknown-pc-linux-gnu", 8)]
+	[InlineData("x86_64-pc-linux-gnu", 8)]
+	public void UnsupportedAndBigEndianTargetsRejectLayoutOperators(string triple, int pointerBytes)
+	{
+		var target = triple.StartsWith("unknown", StringComparison.Ordinal)
+			? TargetContext.Create(triple, pointerBytes)
+			: TargetContext.Create(triple, pointerBytes, "E-m:e-p:64:64-i64:64");
+		Assert.False(target.IsLayoutSupported);
+		var context = new BindingContext();
+		context.ConfigureTarget(target);
+		var size = ConstantExpressionEvaluator.EvaluateLayout(new SizeofExpressionSyntax(default, "int"),
+			context, TypeSymbol.Int, TestContext.Current.CancellationToken);
+		Assert.IsType<ConstantInvalid>(size.Value);
+		var align = ConstantExpressionEvaluator.EvaluateLayout(new AlignofExpressionSyntax(default, "long"),
+			context, TypeSymbol.Long, TestContext.Current.CancellationToken);
+		Assert.IsType<ConstantInvalid>(align.Value);
+	}
 }

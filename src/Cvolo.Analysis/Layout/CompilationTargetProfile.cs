@@ -15,6 +15,8 @@ public static class CompilationTargetProfile
 	private const string WindowsArm64Layout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32";
 	private const string LinuxArm64Layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32";
 	private const string MacArm64Layout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32";
+	private const string WindowsX86Layout = "e-m:w-p:32:32-f64:64:64-i64:64:64-i16:16:16-i8:8:8-n8:16:32-S128";
+	private const string LinuxX86Layout = "e-m:e-p:32:32-f64:32:64-i64:32:32-i16:16:16-i8:8:8-n8:16:32-S128";
 
 	/// <summary>
 	/// Resolves the canonical host triple from the running platform for test
@@ -65,29 +67,38 @@ public static class CompilationTargetProfile
 	/// A contained target without a known profile keeps its explicit pointer width and leaves
 	/// layout availability to the shared target contract rather than guessing host values.
 	/// </summary>
-	public static TargetContext Resolve(string triple, int pointerBytes)
+	public static TargetContext Resolve(string triple, int pointerBytes, TargetAbiMode? abiMode = null)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(triple);
-		var dataLayout = ResolveDataLayout(triple, pointerBytes);
-		return TargetContext.Create(triple, pointerBytes, dataLayout);
+		var dataLayout = ResolveDataLayout(triple, pointerBytes, abiMode);
+		return TargetContext.Create(triple, pointerBytes, dataLayout, abiMode: abiMode);
 	}
 
 	/// <summary>
 	/// Resolves the canonical managed data layout string for a supported target profile.
 	/// Unknown targets return null; they must not inherit the host triple's layout.
 	/// </summary>
-	public static string? ResolveDataLayout(string triple, int pointerBytes)
+	public static string? ResolveDataLayout(string triple, int pointerBytes, TargetAbiMode? abiMode = null)
 	{
+		_ = abiMode;
 		var normalized = triple.Trim().ToLowerInvariant();
 		var windows = normalized.Contains("windows", StringComparison.Ordinal)
 			|| normalized.Contains("mingw", StringComparison.Ordinal);
 		var mac = normalized.Contains("darwin", StringComparison.Ordinal)
 			|| normalized.Contains("apple", StringComparison.Ordinal)
 			|| normalized.Contains("macos", StringComparison.Ordinal);
+		var x86 = normalized.StartsWith("i386", StringComparison.Ordinal)
+			|| normalized.StartsWith("i486", StringComparison.Ordinal)
+			|| normalized.StartsWith("i586", StringComparison.Ordinal)
+			|| normalized.StartsWith("i686", StringComparison.Ordinal)
+			|| normalized.StartsWith("x86-", StringComparison.Ordinal);
 		var x64 = normalized.StartsWith("x86_64", StringComparison.Ordinal)
 			|| normalized.StartsWith("amd64", StringComparison.Ordinal);
 		var arm64 = normalized.StartsWith("aarch64", StringComparison.Ordinal)
 			|| normalized.StartsWith("arm64", StringComparison.Ordinal);
+		if (pointerBytes == 4 && x86)
+			return windows ? WindowsX86Layout : LinuxX86Layout;
+
 		if (pointerBytes == 8 && x64)
 		{
 			if (windows)

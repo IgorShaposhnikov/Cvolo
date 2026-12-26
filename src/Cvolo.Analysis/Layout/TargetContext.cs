@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Analysis.Layout;
 
@@ -25,11 +26,14 @@ public sealed class TargetContext : IEquatable<TargetContext>
 {
 	private readonly Dictionary<(char Kind, int Bits), int> _scalarAlignments = [];
 
-	private TargetContext(string triple, int pointerBytes, string? dataLayout, bool allowNativeAggregates, bool explicitLayoutProbe)
+	private TargetContext(string triple, int pointerBytes, string? dataLayout, bool allowNativeAggregates, bool explicitLayoutProbe, TargetAbiMode? abiMode = null)
 	{
 		Triple = string.IsNullOrWhiteSpace(triple) ? "host" : triple.Trim();
 		PointerBytes = pointerBytes;
 		DataLayout = string.IsNullOrWhiteSpace(dataLayout) ? null : dataLayout;
+		AbiMode = abiMode ?? TargetAbiMode.Standard;
+		if (!AbiMode.IsValid)
+			throw new InvalidOperationException("Target ABI mode is incomplete.");
 		var architecture = Triple == "host" ? HostArchitecture() : Triple.Split('-')[0].ToLowerInvariant();
 		var windows = Triple == "host" ? OperatingSystem.IsWindows() : Triple.Contains("windows", StringComparison.OrdinalIgnoreCase) || Triple.Contains("mingw", StringComparison.OrdinalIgnoreCase);
 		var unix = Triple == "host" ? OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() : Triple.Contains("linux", StringComparison.OrdinalIgnoreCase) || Triple.Contains("darwin", StringComparison.OrdinalIgnoreCase) || Triple.Contains("apple", StringComparison.OrdinalIgnoreCase);
@@ -45,7 +49,12 @@ public sealed class TargetContext : IEquatable<TargetContext>
 		IsLayoutSupported = (windows || unix) && (x86 || x64 || arm64)
 			&& pointerBytes is 4 or 8 && (explicitLayoutProbe || pointerBytes == expectedWidth);
 		IsLittleEndian = DataLayout is null || !DataLayout.StartsWith("E", StringComparison.Ordinal);
-		IsLayoutSupported &= IsLittleEndian;
+		Endianness = DataLayout is null ? TargetEndianness.Unknown
+			: DataLayout.StartsWith("E", StringComparison.Ordinal) ? TargetEndianness.Big
+			: DataLayout.StartsWith("e", StringComparison.Ordinal) ? TargetEndianness.Little
+			: TargetEndianness.Unknown;
+		IsLittleEndian = Endianness != TargetEndianness.Big;
+		IsLayoutSupported &= Endianness is TargetEndianness.Little or TargetEndianness.Unknown;
 		PointerAlignment = pointerBytes;
 
 		if (DataLayout is null)
@@ -104,6 +113,20 @@ public sealed class TargetContext : IEquatable<TargetContext>
 	public string Architecture { get; }
 	public bool IsWindows { get; }
 	public int PointerBytes { get; }
+	public TargetAbiMode AbiMode { get; }
+	public string ToolchainAbiMode => AbiMode.Name;
+	public TargetCharSignedness PlainCharSignedness => AbiMode.PlainCharSignedness;
+	public TargetEndianness Endianness { get; }
+	public int PointerAddressSpace => 0;
+	public int FunctionPointerBytes => PointerBytes;
+	public int FunctionPointerAlignment => PointerAlignment;
+	public int FunctionPointerAddressSpace => 0;
+	public System.Collections.Immutable.ImmutableArray<string> SupportedCallingConventions => AbiMode.EffectiveCallingConventions;
+	public bool ExtendsSubWordIntegerArguments => AbiMode.ExtendsSubWordIntegerArguments;
+	public bool BooleanArgumentsZeroExtended => AbiMode.BooleanArgumentsZeroExtended;
+	public int NativeIntegerBitWidth => PointerBytes * 8;
+	public int NativeIntegerBytes => PointerBytes;
+	public string LayoutProvenance => $"{Triple}/{PointerBytes}/{DataLayout ?? "none"}/{ToolchainAbiMode}/{PlainCharSignedness}";
 
 	/// <summary>
 	/// Returns the integer value width, not its padded storage extent.
@@ -120,6 +143,70 @@ public sealed class TargetContext : IEquatable<TargetContext>
 	public int PointerAlignment { get; }
 	public string? DataLayout { get; }
 	public bool IsLittleEndian { get; }
+
+	/// <summary>
+	/// Exposes storage, alignment, value width and signedness facts for a
+	/// primitive type from this target only. Bool storage remains one byte
+	/// while its logical value width stays one bit; plain-char signedness is
+	/// reported only from the explicit ABI mode.
+	/// </summary>
+	public bool TryGetPrimitiveFacts(TypeSymbol type, out TargetPrimitiveFacts facts)
+	{
+		facts = default;
+		if (type is null)
+			return false;
+
+		if (type.Equals(TypeSymbol.Bool))
+		{
+			facts = new TargetPrimitiveFacts(1, 1, 1, TargetPrimitiveKind.Boolean, false);
+			return true;
+		}
+
+		if (type.Equals(TypeSymbol.Char))
+		{
+			bool? signed = AbiMode.PlainCharSignedness switch
+			{
+				TargetCharSignedness.Signed => true,
+				TargetCharSignedness.Unsigned => false,
+				_ => null
+			};
+			facts = new TargetPrimitiveFacts(1, 1, 8, TargetPrimitiveKind.Character, signed);
+			return true;
+		}
+
+		if (type.Equals(TypeSymbol.Float) || type.Equals(TypeSymbol.Double))
+		{
+			var bits = type.Equals(TypeSymbol.Float) ? 32 : 64;
+			facts = new TargetPrimitiveFacts(bits / 8, ScalarAlignment('f', bits), bits,
+				TargetPrimitiveKind.FloatingPoint, true);
+			return true;
+		}
+
+		if (type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt))
+		{
+			var signed = type.Equals(TypeSymbol.NInt);
+			facts = new TargetPrimitiveFacts(PointerBytes, PointerAlignment, PointerBytes * 8,
+				TargetPrimitiveKind.Integer, signed);
+			return true;
+		}
+
+		if (type is RawPointerTypeSymbol or PointerTypeSymbol || type.Equals(TypeSymbol.String))
+		{
+			facts = new TargetPrimitiveFacts(PointerBytes, PointerAlignment, PointerBytes * 8,
+				TargetPrimitiveKind.Pointer, false);
+			return true;
+		}
+
+		if (!TypeSymbol.IsIntegerType(type))
+			return false;
+
+		var width = GetIntegerBitWidth(type);
+		var isSigned = type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Short)
+			|| type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.Long);
+		facts = new TargetPrimitiveFacts(width / 8, ScalarAlignment('i', width), width,
+			TargetPrimitiveKind.Integer, isSigned);
+		return true;
+	}
 	public bool IsLayoutSupported { get; }
 	public NativeAggregateAbiFamily NativeAggregateFamily { get; }
 	public bool SupportsNativeAggregateAbi => NativeAggregateFamily != NativeAggregateAbiFamily.Unsupported;
@@ -140,9 +227,11 @@ public sealed class TargetContext : IEquatable<TargetContext>
 			&& string.Equals(Architecture, other.Architecture, StringComparison.Ordinal)
 			&& IsWindows == other.IsWindows
 			&& IsLittleEndian == other.IsLittleEndian
+			&& Endianness == other.Endianness
 			&& IsLayoutSupported == other.IsLayoutSupported
 			&& PointerAlignment == other.PointerAlignment
-			&& NativeAggregateFamily == other.NativeAggregateFamily;
+			&& NativeAggregateFamily == other.NativeAggregateFamily
+			&& AbiMode == other.AbiMode;
 	}
 
 	public override bool Equals(object? obj)
@@ -159,9 +248,11 @@ public sealed class TargetContext : IEquatable<TargetContext>
 		hash.Add(Architecture, StringComparer.Ordinal);
 		hash.Add(IsWindows);
 		hash.Add(IsLittleEndian);
+		hash.Add(Endianness);
 		hash.Add(IsLayoutSupported);
 		hash.Add(PointerAlignment);
 		hash.Add(NativeAggregateFamily);
+		hash.Add(AbiMode);
 		return hash.ToHashCode();
 	}
 
@@ -169,18 +260,19 @@ public sealed class TargetContext : IEquatable<TargetContext>
 	/// Creates a production target from the selected triple and either a verified managed
 	/// profile or native target data. Unsupported combinations have no executable layout.
 	/// </summary>
-	public static TargetContext Create(string triple, int pointerBytes, string? dataLayout = null, bool allowNativeAggregates = true)
+	public static TargetContext Create(string triple, int pointerBytes, string? dataLayout = null, bool allowNativeAggregates = true,
+		TargetAbiMode? abiMode = null)
 	{
-		return new TargetContext(triple, pointerBytes, dataLayout, allowNativeAggregates, explicitLayoutProbe: false);
+		return new TargetContext(triple, pointerBytes, dataLayout, allowNativeAggregates, explicitLayoutProbe: false, abiMode);
 	}
 
 	/// <summary>
 	/// Preserves the explicit-width standalone layout inspection API. A synthetic width is
 	/// not a validated compilation target and must not be used to configure a binder.
 	/// </summary>
-	internal static TargetContext CreateLayoutProbe(string? triple, int pointerBytes, string? dataLayout)
+	internal static TargetContext CreateLayoutProbe(string? triple, int pointerBytes, string? dataLayout, TargetAbiMode? abiMode = null)
 	{
-		return new TargetContext(triple ?? "host", pointerBytes, dataLayout, allowNativeAggregates: true, explicitLayoutProbe: true);
+		return new TargetContext(triple ?? "host", pointerBytes, dataLayout, allowNativeAggregates: true, explicitLayoutProbe: true, abiMode);
 	}
 
 	/// <summary>

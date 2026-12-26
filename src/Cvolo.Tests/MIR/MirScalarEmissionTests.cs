@@ -318,5 +318,34 @@ public sealed class MirScalarEmissionTests : MirScalarEmissionTestBase
 		Assert.All(module.RuntimeRequirements, requirement =>
 			Assert.Equal(Cvolo.Analysis.Link.RuntimeRequirementCollector.CurrentContractRevision, requirement.ContractRevision));
 	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void HeapAllocationEmitsCheckedStrideGuardsAtO0AndO3(string optimization)
+	{
+		var ir = Emit("Memory/BoundHeapBody.cvl", mir: true);
+		Assert.Contains("mir_allocation_count_invalid", ir);
+		Assert.Contains("mir_allocation_count_trap", ir);
+		Assert.Contains("mir_allocation_size", ir);
+		var directory = Directory.CreateTempSubdirectory("cvolo-allocation-layout-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "bound", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	[Fact]
+	public void ZeroLengthHeapArrayUsesDefinedEmptyBranch()
+	{
+		var ir = Emit("Memory/ZstHeapArray.cvl", mir: true);
+		Assert.DoesNotContain("call ptr @malloc", ir);
+		Assert.DoesNotContain("@malloc(i64 0)", ir);
+		Assert.Contains("@free(ptr", ir);
+	}
 }
 

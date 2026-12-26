@@ -1145,4 +1145,64 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal(NativeAggregateAbiFamily.Unsupported, target.NativeAggregateFamily);
 		Assert.False(target.IsLayoutSupported);
 	}
+
+	/// <summary>
+	/// Target facts expose native integer, pointer/function-pointer width and
+	/// alignment, address spaces, primitive storage/value widths, calling
+	/// conventions and endianness from one selected profile.
+	/// </summary>
+	[Theory]
+	[InlineData("x86_64-pc-windows-msvc", 8, 8)]
+	[InlineData("i686-pc-linux-gnu", 4, 4)]
+	public void TargetContextExposesCompletePrimitiveAndPointerFacts(string triple, int pointerBytes, int longAlignment)
+	{
+		var target = CompilationTargetProfile.Resolve(triple, pointerBytes);
+		Assert.True(target.IsLayoutSupported);
+		Assert.Equal(TargetEndianness.Little, target.Endianness);
+		Assert.Equal(pointerBytes * 8, target.NativeIntegerBitWidth);
+		Assert.Equal(pointerBytes, target.NativeIntegerBytes);
+		Assert.Equal(pointerBytes, target.PointerAlignment);
+		Assert.Equal(pointerBytes, target.FunctionPointerBytes);
+		Assert.Equal(pointerBytes, target.FunctionPointerAlignment);
+		Assert.Equal(0, target.PointerAddressSpace);
+		Assert.Equal(0, target.FunctionPointerAddressSpace);
+		Assert.Contains("C", target.SupportedCallingConventions);
+		Assert.Contains("system", target.SupportedCallingConventions);
+		Assert.Equal(TargetCharSignedness.Unspecified, target.PlainCharSignedness);
+
+		Assert.True(target.TryGetPrimitiveFacts(TypeSymbol.Int, out var intFacts));
+		Assert.Equal(new TargetPrimitiveFacts(4, 4, 32, TargetPrimitiveKind.Integer, true), intFacts);
+		Assert.True(target.TryGetPrimitiveFacts(TypeSymbol.Long, out var longFacts));
+		Assert.Equal(8, longFacts.StorageBytes);
+		Assert.Equal(longAlignment, longFacts.Alignment);
+		Assert.Equal(64, longFacts.ValueBits);
+		Assert.True(target.TryGetPrimitiveFacts(TypeSymbol.Bool, out var boolFacts));
+		Assert.Equal(new TargetPrimitiveFacts(1, 1, 1, TargetPrimitiveKind.Boolean, false), boolFacts);
+		Assert.True(target.TryGetPrimitiveFacts(TypeSymbol.NUInt, out var nativeFacts));
+		Assert.Equal(pointerBytes, nativeFacts.StorageBytes);
+		Assert.Equal(pointerBytes * 8, nativeFacts.ValueBits);
+		Assert.True(target.TryGetPrimitiveFacts(TypeSymbol.Char, out var charFacts));
+		Assert.Equal(8, charFacts.ValueBits);
+		Assert.Null(charFacts.IsSigned);
+		Assert.True(target.TryGetPrimitiveFacts(TypeSymbol.Double, out var doubleFacts));
+		Assert.Equal(new TargetPrimitiveFacts(8, longAlignment, 64, TargetPrimitiveKind.FloatingPoint, true), doubleFacts);
+	}
+
+	/// <summary>
+	/// Unknown targets and big-endian layouts remain explicitly unavailable;
+	/// no host layout or little-endian assumption is substituted.
+	/// </summary>
+	[Fact]
+	public void UnsupportedAndBigEndianTargetFactsStayUnavailable()
+	{
+		var unknown = CompilationTargetProfile.Resolve("riscv64-unknown-linux-gnu", 8);
+		Assert.Null(unknown.DataLayout);
+		Assert.False(unknown.IsLayoutSupported);
+		Assert.Equal("riscv64-unknown-linux-gnu", unknown.Triple);
+
+		var bigEndian = TargetContext.Create("x86_64-pc-linux-gnu", 8, "E-m:e-p:64:64-i64:64");
+		Assert.Equal(TargetEndianness.Big, bigEndian.Endianness);
+		Assert.False(bigEndian.IsLittleEndian);
+		Assert.False(bigEndian.IsLayoutSupported);
+	}
 }

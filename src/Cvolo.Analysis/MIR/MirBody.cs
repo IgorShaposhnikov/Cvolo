@@ -447,7 +447,7 @@ internal sealed record MirSliceAddress(HirOrigin Origin, TypeIdentity Type, MirV
 /// the declaration publishes the backing owner.
 /// </summary>
 internal sealed record MirHeapReserve(HirOrigin Origin, TypeIdentity Type, HirLocalId Local, HirHeapKind Kind,
-	TypeIdentity AllocatedType, MirValueId? Count) : MirPlaceInstruction(Origin, Type, true);
+	TypeIdentity AllocatedType, MirValueId? Count, MirAllocationDescriptor? Descriptor = null) : MirPlaceInstruction(Origin, Type, true);
 internal sealed record MirHeapInitializeField(HirOrigin Origin, MirPlaceId Allocation, int FieldOrdinal, MirValueId Value) : MirInstruction(Origin);
 internal sealed record MirHeapPublish(HirOrigin Origin, MirPlaceId Allocation) : MirInstruction(Origin);
 

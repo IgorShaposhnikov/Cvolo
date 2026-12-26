@@ -448,8 +448,9 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				if (!path.EndsWith(".cvl", StringComparison.OrdinalIgnoreCase))
 					configuredRuntime = ProjectManifest.LoadRuntimeSelection(project.ProjectDirectory);
 
-				var targetFacts = new RuntimeTargetFacts(verifiedModule.Target.Triple, verifiedModule.Target.PointerBytes,
-					verifiedModule.Target.PointerBytes is 4 or 8, verifiedModule.Target.DataLayout);
+				if (!RuntimeTargetFacts.TryCreate(verifiedModule.Target, verifiedModule.Target.PointerBytes is 4 or 8,
+					out var targetFacts))
+					throw new InvalidOperationException("Verified module has incomplete target facts.");
 				var allocatorSelection = ResolveAllocatorSelection(binder.Context, configuredRuntime, defaultAllocator, targetFacts);
 				var panicSelection = ResolvePanicSelection(binder.Context, configuredRuntime, panicHandler, targetFacts);
 				var runtimeInputs = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, runtimeEnvironment,

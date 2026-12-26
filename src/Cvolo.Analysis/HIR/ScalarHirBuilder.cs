@@ -2504,6 +2504,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		HirValue? operand;
 		HirHeapKind kind;
 		TypeIdentity allocated;
+		TypeSymbol allocatedType;
 		if (declaration.Initializer is HeapAllocationExpressionSyntax { Expression: StructInitializationExpressionSyntax initializer }
 			&& symbol.Type is StructTypeSymbol structure && (CaptureOptionPayload(structure) || CaptureOwnedLocal(structure))
 			&& _shapes.GetValueOrDefault(structure.Identity) is HirStructShape shape
@@ -2515,6 +2516,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			kind = HirHeapKind.Object;
 			allocated = structure.Identity;
+			allocatedType = structure;
 		}
 		else if (declaration.Initializer is HeapAllocationExpressionSyntax { Expression: CallExpressionSyntax constructor }
 			&& symbol.Type is StructTypeSymbol constructedStructure && (CaptureOptionPayload(constructedStructure) || CaptureOwnedLocal(constructedStructure))
@@ -2529,6 +2531,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			kind = HirHeapKind.Object;
 			allocated = constructedStructure.Identity;
+			allocatedType = constructedStructure;
 		}
 		else if (declaration.Initializer is HeapArrayAllocationExpressionSyntax array
 			&& symbol.Type is SliceTypeSymbol slice && CaptureSlice(slice))
@@ -2539,18 +2542,26 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			kind = HirHeapKind.Array;
 			allocated = slice.ElementType.Identity;
+			allocatedType = slice.ElementType;
 		}
 		else
 		{
 			return null;
 		}
 
+		if (!context.LayoutService.TryGetLayout(allocatedType, out var elementLayout)
+			|| !context.LayoutService.TryComputeAllocationLayout(elementLayout,
+				kind == HirHeapKind.Object ? 1 : 0, out _, out _))
+			return null;
+
 		if (!AddLocal(symbol.Name, symbol.Type.Identity, declaration, false, symbol.IsMutable, out var local, isHeapAllocated: true))
 			return null;
 
 		_heapOwners.Add(local.Id, declaration);
 
-		return Add(new HirHeapDeclaration(NextId(), Origin(declaration), local.Id, kind, allocated, operand.Id)).Id;
+		return Add(new HirHeapDeclaration(NextId(), Origin(declaration), local.Id, kind, allocated, operand.Id,
+			elementLayout.Size, elementLayout.Alignment, elementLayout.AuthoritativeAllocationStride,
+			context.Target.LayoutProvenance)).Id;
 	}
 
 	/// <summary>

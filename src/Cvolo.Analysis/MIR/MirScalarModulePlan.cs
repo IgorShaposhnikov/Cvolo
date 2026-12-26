@@ -187,6 +187,14 @@ internal sealed class MirScalarModulePlan
 						|| instruction is MirHeapReserve reserve && (!CaptureType(graph, reserve.AllocatedType, captured)
 							|| MirTypeContracts.IsOwned(reserve.Type, graph.StorageShapes) && !IsLeafOwner(graph, reserve.Type)))
 						throw new InvalidOperationException($"Unsupported scalar MIR storage transport: {instruction.GetType().Name}.");
+
+					if (instruction is MirHeapReserve heap
+						&& (heap.Descriptor is not { } descriptor
+							|| !descriptor.IsValid()
+							|| !compilation.PhysicalContracts.TryGetStorage(heap.AllocatedType, out var receipt)
+							|| receipt.Layout is not { } heapLayout
+							|| !descriptor.MatchesLayout(heapLayout, compilation.Target.LayoutProvenance)))
+						throw new InvalidOperationException($"MIR heap reservation differs from the authoritative layout: {name}.");
 				}
 			}
 

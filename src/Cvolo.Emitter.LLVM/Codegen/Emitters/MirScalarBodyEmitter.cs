@@ -28,6 +28,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 {
 	private LLVMBuilderRef Builder => codegen.Builder;
 	private readonly NativeAbiAggregateLowering _nativeAggregates = new(codegen, type => codegen.Types.Lower(type));
+	private LLVMValueRef? _zstSentinel;
 
 	/// <summary>
 	/// Declare all verified generated callables before encoding any
@@ -1094,8 +1095,31 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		}
 
 		/// <summary>
-		/// Allocate exactly once at reservation. The backing slot remains
-		/// independent of the user-visible slice or object value.
+		/// Returns the shared aligned, non-null sentinel used by zero-sized
+		/// owners and dynamic zero-sized arrays. It is never allocated through
+		/// a provider and is never passed to deallocation.
+		/// </summary>
+		LLVMValueRef ZstSentinelPointer()
+		{
+			if (_zstSentinel is { } existing)
+				return existing;
+
+			var storage = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, 16);
+			var global = codegen.Module.AddGlobal(storage, "cvolo_zst_sentinel");
+			global.Linkage = LLVMLinkage.LLVMInternalLinkage;
+			global.IsGlobalConstant = true;
+			global.Initializer = LLVMValueRef.CreateConstNull(storage);
+			global.Alignment = 16;
+			var pointer = LLVMValueRef.CreateConstBitCast(global, LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0));
+			_zstSentinel = pointer;
+			return pointer;
+		}
+
+		/// <summary>
+		/// Allocate exactly once at reservation using the authoritative element
+		/// stride and checked arithmetic. Zero-sized sentinel backing performs
+		/// no provider call; a runtime zero count uses an empty null backing
+		/// without calling the provider for zero bytes.
 		/// </summary>
 		LLVMValueRef ReserveHeap(MirHeapReserve reserve)
 		{
@@ -1103,12 +1127,78 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			if (codegen.PhysicalContracts is not { } physical || !physical.TryGetLayout(symbol, out var layout))
 				throw new InvalidOperationException("MIR reservation lacks a prepared allocation layout.");
 
-			var size = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)(reserve.Count is null ? Math.Max(1, layout.Size) : layout.Size));
-			if (reserve.Count is { } count)
-				size = Builder.BuildMul(size, Builder.BuildZExt(Value(count), LLVMTypeRef.Int64), "mir_allocation_size");
+			if (reserve.Descriptor is not { } descriptor
+				|| !descriptor.IsValid()
+				|| !descriptor.MatchesLayout(layout, codegen.SemanticTarget.LayoutProvenance))
+				throw new InvalidOperationException("MIR reservation descriptor differs from its authoritative physical layout.");
 
-			var address = AllocateBacking(size, "mir_heap_reserve");
-			Builder.BuildStore(address, backing[reserve.Local]);
+			if (descriptor.Provider == MirAllocationProvider.Sentinel)
+			{
+				var sentinel = ZstSentinelPointer();
+				Builder.BuildStore(sentinel, backing[reserve.Local]);
+				return sentinel;
+			}
+
+			if (descriptor.Provider != MirAllocationProvider.Hosted)
+				throw new InvalidOperationException("Real heap reservation requires a hosted or sentinel descriptor.");
+
+			if (reserve.Count is null)
+			{
+				var byteLength = descriptor.ByteLength;
+				if (byteLength <= 0)
+					throw new InvalidOperationException("Non-sentinel heap reservation has zero byte length.");
+				var objectSize = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)byteLength);
+				var objectAddress = AllocateBacking(objectSize, "mir_heap_reserve");
+				Builder.BuildStore(objectAddress, backing[reserve.Local]);
+				return objectAddress;
+			}
+
+			var stride = descriptor.ElementStride;
+			if (stride <= 0)
+				throw new InvalidOperationException("Dynamic heap reservation has no positive authoritative stride.");
+
+			var countId = reserve.Count.Value;
+			var countInstruction = graph.Blocks[countId.Block.Ordinal].Instructions[countId.Ordinal];
+			if (countInstruction is MirIntegerConstant { Value: 0 })
+			{
+				Builder.BuildStore(nullPointer, backing[reserve.Local]);
+				return nullPointer;
+			}
+
+			var countRaw = Value(countId);
+			var count = countRaw.TypeOf.IntWidth < 64
+				? Builder.BuildSExt(countRaw, LLVMTypeRef.Int64, "mir_allocation_count")
+				: countRaw;
+			var maxByteLength = codegen.SemanticTarget.PointerBytes == 4 ? (ulong)uint.MaxValue : (ulong)long.MaxValue;
+			var maxCount = (int)Math.Min((ulong)int.MaxValue, maxByteLength / (ulong)stride);
+			var maxCountValue = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)maxCount);
+			var negative = Builder.BuildICmp(LLVMIntPredicate.LLVMIntSLT, count, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 0), "mir_allocation_negative");
+			var tooLarge = Builder.BuildICmp(LLVMIntPredicate.LLVMIntSGT, count, maxCountValue, "mir_allocation_count_overflow");
+			var invalid = Builder.BuildOr(negative, tooLarge, "mir_allocation_count_invalid");
+			var trap = function.AppendBasicBlock("mir_allocation_count_trap");
+			var valid = function.AppendBasicBlock("mir_allocation_count_valid");
+			Builder.BuildCondBr(invalid, trap, valid);
+			Builder.PositionAtEnd(trap);
+			emitTrap();
+			Builder.PositionAtEnd(valid);
+
+			var isEmpty = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, count, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 0), "mir_allocation_empty");
+			var emptyBlock = function.AppendBasicBlock("mir_heap_empty");
+			var allocateBlock = function.AppendBasicBlock("mir_heap_allocate");
+			var continuation = function.AppendBasicBlock("mir_heap_reserve_done");
+			Builder.BuildCondBr(isEmpty, emptyBlock, allocateBlock);
+			Builder.PositionAtEnd(emptyBlock);
+			Builder.BuildStore(nullPointer, backing[reserve.Local]);
+			Builder.BuildBr(continuation);
+			Builder.PositionAtEnd(allocateBlock);
+			var byteSize = Builder.BuildMul(count, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)stride), "mir_allocation_size");
+			var allocated = AllocateBacking(byteSize, "mir_heap_reserve");
+			var allocatedBlock = Builder.InsertBlock;
+			Builder.BuildStore(allocated, backing[reserve.Local]);
+			Builder.BuildBr(continuation);
+			Builder.PositionAtEnd(continuation);
+			var address = Builder.BuildPhi(pointer, "mir_heap_reserve_address");
+			address.AddIncoming([nullPointer, allocated], [emptyBlock, allocatedBlock], 2);
 			return address;
 		}
 
@@ -1339,6 +1429,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var slot = backing[local];
 			var address = Builder.BuildLoad2(pointer, slot, "mir_backing_address");
 			var acquired = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, address, nullPointer);
+			if (_zstSentinel is { } sentinel)
+			{
+				var notSentinel = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, address, sentinel, "mir_backing_not_zst_sentinel");
+				acquired = Builder.BuildAnd(acquired, notSentinel, "mir_backing_releasable");
+			}
+
 			var release = function.AppendBasicBlock("mir_release_backing");
 			var done = function.AppendBasicBlock("mir_backing_discharged");
 			Builder.BuildCondBr(acquired, release, done);

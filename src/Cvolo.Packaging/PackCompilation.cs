@@ -39,7 +39,8 @@ public sealed class PackCompileResult : IDisposable
 		IReadOnlyDictionary<string, UnionLayoutPlan>? unionLayouts = null,
 		IReadOnlyList<PackageSpecializationEvidence>? specializationEvidence = null,
 		IReadOnlyList<PackageApiTargetLayout.PackageEffectSummaryPublication>? verifiedEffectSummaries = null,
-		IReadOnlyList<PackageRuntimeRequirement>? runtimeRequirements = null)
+		IReadOnlyList<PackageRuntimeRequirement>? runtimeRequirements = null,
+		string? targetAbiMode = null)
 	{
 		LlIr = llIr;
 		LlFilePath = llFilePath;
@@ -59,6 +60,8 @@ public sealed class PackCompileResult : IDisposable
 		VerifiedDependencies = verifiedDependencies;
 		RequiresHostedRuntime = requiresHostedRuntime;
 		RuntimeRequirements = runtimeRequirements ?? [];
+		TargetAbiMode = string.IsNullOrWhiteSpace(targetAbiMode)
+			? Cvolo.Analysis.Layout.TargetAbiMode.StandardName : targetAbiMode;
 	}
 
 	/// <summary>The emitted LLVM IR as text.</summary>
@@ -127,6 +130,7 @@ public sealed class PackCompileResult : IDisposable
 	/// selected final application provider.
 	/// </summary>
 	internal IReadOnlyList<PackageRuntimeRequirement> RuntimeRequirements { get; }
+	internal string TargetAbiMode { get; }
 
 	/// <summary>
 	/// Persisted effect summary subject/trust records produced only by the
@@ -570,7 +574,8 @@ internal static class PackCompilation
 			effectSummaries,
 			verifiedModule.RuntimeRequirements.Select(requirement => new PackageRuntimeRequirement(
 				requirement.Family.ToString(), requirement.ContractRevision, requirement.SignatureAbiKey,
-				verifiedModule.Target.Triple + "/" + verifiedModule.Target.PointerBytes, requirement.OriginBodyOrArtifact, requirement.RequiredSymbolIdentity)).ToArray());
+				verifiedModule.Target.Triple + "/" + verifiedModule.Target.PointerBytes, requirement.OriginBodyOrArtifact, requirement.RequiredSymbolIdentity)).ToArray(),
+			verifiedModule.Target.ToolchainAbiMode);
 	}
 
 	/// <summary>

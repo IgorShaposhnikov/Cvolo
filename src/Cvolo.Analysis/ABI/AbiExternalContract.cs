@@ -20,6 +20,10 @@ internal static class AbiExternalContract
 		AppendString(builder, plan.Target.Triple);
 		AppendNumber(builder, plan.Target.PointerAlignment);
 		AppendNumber(builder, plan.Target.IsLittleEndian ? 1 : 0);
+		AppendString(builder, plan.Target.ToolchainAbiMode);
+		AppendNumber(builder, (int)plan.Target.PlainCharSignedness);
+		AppendNumber(builder, plan.Target.ExtendsSubWordIntegerArguments ? 1 : 0);
+		AppendNumber(builder, plan.Target.BooleanArgumentsZeroExtended ? 1 : 0);
 		foreach (var bits in new[] { 8, 16, 32, 64 })
 		{
 			AppendNumber(builder, plan.Target.ScalarAlignment('i', bits));

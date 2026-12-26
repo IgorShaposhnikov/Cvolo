@@ -3,6 +3,7 @@ using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -68,7 +69,8 @@ internal sealed record RuntimeProviderDefinition(
 	bool AllocationFree = false,
 	bool HostedRuntime = false,
 	bool IsRecursiveProvider = false,
-	bool HasEscapingProviderState = false)
+	bool HasEscapingProviderState = false,
+	string ToolchainAbiMode = TargetAbiMode.StandardName)
 {
 	/// <summary>
 	/// Verifies all semantic facts that must hold for an explicit selection.
@@ -117,7 +119,8 @@ internal sealed record RuntimeProviderReference(
 	bool VerifiedNonReturning = true,
 	bool AllocationFree = true,
 	bool HostedRuntime = false,
-	RuntimeProviderDefinition? Definition = null)
+	RuntimeProviderDefinition? Definition = null,
+	string ToolchainAbiMode = TargetAbiMode.StandardName)
 {
 	internal bool IsClosed => Enum.IsDefined(Family)
 		&& !string.IsNullOrWhiteSpace(ProviderIdentity)
@@ -182,22 +185,124 @@ internal sealed record RuntimeTargetFacts(
 	string TargetTriple,
 	int PointerBytes,
 	bool SupportsAllocationFreeTrap,
-	string? DataLayout = null)
+	string? DataLayout = null,
+	int NativeIntegerBytes = 0,
+	int PointerAlignmentBytes = 0,
+	int FunctionPointerBytes = 0,
+	int FunctionPointerAlignmentBytes = 0,
+	int PointerAddressSpace = 0,
+	int FunctionPointerAddressSpace = 0,
+	TargetEndianness Endianness = TargetEndianness.Unknown,
+	TargetCharSignedness PlainCharSignedness = TargetCharSignedness.Unspecified,
+	string ToolchainAbiMode = TargetAbiMode.StandardName,
+	bool ExtendsSubWordIntegerArguments = false,
+	bool BooleanArgumentsZeroExtended = false,
+	ImmutableArray<string>? SupportedCallingConventions = null)
 {
+	internal int EffectiveNativeIntegerBytes => NativeIntegerBytes > 0 ? NativeIntegerBytes : PointerBytes;
+	internal int EffectiveNativeIntegerBitWidth => EffectiveNativeIntegerBytes * 8;
+	internal int EffectivePointerAlignmentBytes => PointerAlignmentBytes > 0 ? PointerAlignmentBytes : ResolvePointerAlignment();
+	internal int EffectiveFunctionPointerBytes => FunctionPointerBytes > 0 ? FunctionPointerBytes : PointerBytes;
+	internal int EffectiveFunctionPointerAlignmentBytes => FunctionPointerAlignmentBytes > 0
+		? FunctionPointerAlignmentBytes : EffectivePointerAlignmentBytes;
+	internal TargetEndianness EffectiveEndianness => Endianness != TargetEndianness.Unknown
+		? Endianness : InferEndianness();
+	internal ImmutableArray<string> EffectiveCallingConventions => SupportedCallingConventions is { IsDefault: false } conventions
+		&& conventions.Length > 0 ? conventions : ImmutableArray.Create("C", "system");
+	internal string TargetIdentityKey => $"{TargetTriple}/{PointerBytes}/{DataLayout}/{ToolchainAbiMode}/{PlainCharSignedness}/{EffectiveEndianness}";
+
 	internal bool IsClosed
 	{
 		get
 		{
 			if (string.IsNullOrWhiteSpace(TargetTriple) || PointerBytes is not (4 or 8)
-				|| string.IsNullOrWhiteSpace(DataLayout))
+				|| string.IsNullOrWhiteSpace(DataLayout)
+				|| string.IsNullOrWhiteSpace(ToolchainAbiMode))
+				return false;
+
+			var target = TargetContext.Create(TargetTriple, PointerBytes, DataLayout);
+			if (!target.IsLayoutSupported || EffectiveEndianness != TargetEndianness.Little)
 				return false;
 
 			var canonical = CompilationTargetProfile.ResolveDataLayout(TargetTriple, PointerBytes);
-			if (canonical is not null)
-				return string.Equals(canonical, DataLayout, StringComparison.Ordinal);
+			if (canonical is not null && !string.Equals(canonical, DataLayout, StringComparison.Ordinal))
+				return false;
 
-			return true;
+			return EffectiveNativeIntegerBytes > 0
+				&& IsPowerOfTwo(EffectivePointerAlignmentBytes)
+				&& IsPowerOfTwo(EffectiveFunctionPointerAlignmentBytes)
+				&& EffectiveFunctionPointerBytes > 0
+				&& EffectiveCallingConventions.Contains("C", StringComparer.Ordinal);
 		}
+	}
+
+	/// <summary>
+	/// Captures complete verified target facts from the shared target context
+	/// without consulting LLVM or the host runtime from managed tooling.
+	/// </summary>
+	internal static bool TryCreate(TargetContext target, bool supportsAllocationFreeTrap,
+		out RuntimeTargetFacts facts)
+	{
+		ArgumentNullException.ThrowIfNull(target);
+		facts = default!;
+		if (!target.IsLayoutSupported || target.Endianness != TargetEndianness.Little
+			|| string.IsNullOrWhiteSpace(target.DataLayout))
+			return false;
+
+		facts = new RuntimeTargetFacts(target.Triple, target.PointerBytes, supportsAllocationFreeTrap,
+			target.DataLayout, target.NativeIntegerBytes, target.PointerAlignment,
+			target.FunctionPointerBytes, target.FunctionPointerAlignment,
+			target.PointerAddressSpace, target.FunctionPointerAddressSpace, target.Endianness,
+			target.PlainCharSignedness, target.ToolchainAbiMode,
+			target.ExtendsSubWordIntegerArguments, target.BooleanArgumentsZeroExtended,
+			target.SupportedCallingConventions);
+		return facts.IsClosed;
+	}
+
+	/// <summary>
+	/// Queries primitive storage/value width and alignment from the same
+	/// verified target facts used by layout and ABI validation.
+	/// </summary>
+	internal bool TryGetPrimitiveFacts(TypeSymbol type, out TargetPrimitiveFacts facts)
+	{
+		var abiMode = new TargetAbiMode(ToolchainAbiMode, PlainCharSignedness,
+			ExtendsSubWordIntegerArguments, BooleanArgumentsZeroExtended, EffectiveCallingConventions);
+		var target = TargetContext.Create(TargetTriple, PointerBytes, DataLayout, abiMode: abiMode);
+		return target.TryGetPrimitiveFacts(type, out facts);
+	}
+
+	private TargetEndianness InferEndianness()
+	{
+		if (string.IsNullOrWhiteSpace(DataLayout))
+			return TargetEndianness.Unknown;
+		if (DataLayout.StartsWith("E", StringComparison.Ordinal))
+			return TargetEndianness.Big;
+		if (DataLayout.StartsWith("e", StringComparison.Ordinal))
+			return TargetEndianness.Little;
+		return TargetEndianness.Unknown;
+	}
+
+	private int ResolvePointerAlignment()
+	{
+		if (!string.IsNullOrWhiteSpace(DataLayout))
+		{
+			foreach (var component in DataLayout.Split('-'))
+			{
+				var parts = component.Split(':');
+				if (parts.Length < 3 || parts[0] is not ("p" or "p0"))
+					continue;
+				if (int.TryParse(parts[1], out var bits) && bits == PointerBytes * 8
+					&& int.TryParse(parts[2], out var alignmentBits) && alignmentBits > 0 && alignmentBits % 8 == 0)
+					return alignmentBits / 8;
+			}
+		}
+
+		return PointerBytes;
+	}
+
+	private static bool IsPowerOfTwo(int value)
+	{
+		return value > 0 && (value & (value - 1)) == 0;
 	}
 }
 
@@ -455,12 +560,12 @@ internal static class RuntimeProviderResolver
 			IsAmbiguous: matches.Count > 1, IsDuplicate: isDuplicate, IsConforming: conforming,
 			IsDefaultable: defaultable, IsCallable: true, HasRequiredSignature: conforming,
 			HasSupportedCallingConvention: true, ReturnsNormally: true, VerifiedNonReturning: false,
-			AllocationFree: false, HostedRuntime: false);
+			AllocationFree: false, HostedRuntime: false, ToolchainAbiMode: facts.ToolchainAbiMode);
 		return new RuntimeProviderReference(RuntimeHookFamily.DefaultAllocator, requested,
 			RuntimeRequirementCollector.AllocatorAdapterSymbol, RuntimeRequirementCollector.AllocatorSignature,
 			RuntimeRequirementCollector.CurrentContractRevision, facts.TargetTriple, facts.PointerBytes,
 			ReturnsNormally: true, VerifiedNonReturning: false, AllocationFree: false, HostedRuntime: false,
-			Definition: definition);
+			Definition: definition, ToolchainAbiMode: facts.ToolchainAbiMode);
 	}
 
 	internal static RuntimeProviderReference ResolvePanic(BindingContext context, string requested,
@@ -505,12 +610,13 @@ internal static class RuntimeProviderResolver
 			IsResolved: hasDefinition, IsAccessible: accessible, IsAmbiguous: matches.Count > 1,
 			IsDuplicate: false, IsConforming: true, IsDefaultable: true, IsCallable: hasDefinition,
 			HasRequiredSignature: signatureMatches, HasSupportedCallingConvention: conventionSupported,
-			ReturnsNormally: true, VerifiedNonReturning: false, AllocationFree: true, HostedRuntime: false);
+			ReturnsNormally: true, VerifiedNonReturning: false, AllocationFree: true, HostedRuntime: false,
+			ToolchainAbiMode: facts.ToolchainAbiMode);
 		return new RuntimeProviderReference(RuntimeHookFamily.PanicHandler, requested,
 			RuntimeRequirementCollector.PanicAdapterSymbol, RuntimeRequirementCollector.PanicSignature,
 			RuntimeRequirementCollector.CurrentContractRevision, facts.TargetTriple, facts.PointerBytes,
 			ReturnsNormally: true, VerifiedNonReturning: false, AllocationFree: true, HostedRuntime: false,
-			Definition: definition);
+			Definition: definition, ToolchainAbiMode: facts.ToolchainAbiMode);
 	}
 
 	private static bool HasPanicSignature(FunctionSymbol symbol)
@@ -713,7 +819,9 @@ internal static class RuntimePlanResolver
 			&& string.Equals(definition.TargetCompatibility, facts.TargetTriple + "/" + facts.PointerBytes, StringComparison.Ordinal);
 		var contractMatches = string.Equals(definition.AbiKey, provider.AbiKey, StringComparison.Ordinal)
 			&& definition.ContractRevision == provider.ContractRevision
-			&& definition.Family == provider.Family;
+			&& definition.Family == provider.Family
+			&& string.Equals(definition.ToolchainAbiMode, provider.ToolchainAbiMode, StringComparison.Ordinal)
+			&& string.Equals(provider.ToolchainAbiMode, facts.ToolchainAbiMode, StringComparison.Ordinal);
 		if (!identityMatches || !targetMatches || !contractMatches)
 		{
 			errors.Add($"Explicit {label} provider metadata disagrees with its resolved linked definition.");

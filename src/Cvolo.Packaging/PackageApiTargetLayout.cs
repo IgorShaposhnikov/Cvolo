@@ -138,6 +138,12 @@ public sealed class PackageApiTargetLayout
 	public IReadOnlyList<PackageRuntimeRequirement>? RuntimeRequirements { get; init; }
 
 	/// <summary>
+	/// Toolchain ABI mode participating in this slice's target compatibility
+	/// fingerprint. Defaults to the standard mode for existing publications.
+	/// </summary>
+	public string AbiMode { get; init; } = Cvolo.Analysis.Layout.TargetAbiMode.StandardName;
+
+	/// <summary>
 	/// Explicit publication contract authority. Verified MIR metadata uses
 	/// <see cref="VerifiedPublicationMode"/>; the preliminary source route
 	/// stamps <see cref="LegacyPublicationMode"/> so consumers can distinguish
@@ -235,6 +241,7 @@ public sealed class PackageApiTargetLayout
 			VerifiedDependencies = source.VerifiedDependencies ?? [],
 			RequiresHostedRuntime = source.RequiresHostedRuntime ?? false,
 			RuntimeRequirements = source.RuntimeRequirements?.ToArray(),
+			AbiMode = string.IsNullOrWhiteSpace(source.AbiMode) ? Cvolo.Analysis.Layout.TargetAbiMode.StandardName : source.AbiMode,
 			PublicationMode = VerifiedPublicationMode,
 			VerifiedContractRevision = source.VerifiedContractRevision ?? CurrentVerifiedContractRevision,
 			VerifiedEffectRevision = source.VerifiedEffectRevision ?? CurrentVerifiedEffectRevision,
@@ -293,12 +300,13 @@ public sealed class PackageApiTargetLayout
 			VerifiedDependencies = normalized.VerifiedDependencies?.ToArray(),
 			RequiresHostedRuntime = normalized.RequiresHostedRuntime,
 			RuntimeRequirements = normalized.RuntimeRequirements?.ToArray(),
+			AbiMode = normalized.AbiMode,
 			PublicationMode = normalized.PublicationMode,
 			VerifiedContractRevision = normalized.VerifiedContractRevision,
 			VerifiedEffectRevision = normalized.VerifiedEffectRevision,
 			VerifiedEffectSummaries = normalized.VerifiedEffectSummaries?.ToArray(),
 			VerifiedTargetDigest = ComputeVerifiedTargetDigest(normalized.Target, normalized.PointerBytes, normalized.LayoutRevision,
-				normalized.AbiRevision, result, unionResult),
+				normalized.AbiRevision, normalized.AbiMode, result, unionResult),
 			VerifiedAbiDigest = ComputeVerifiedAbiDigest(normalized.AbiRevision, normalized.AbiContracts),
 			VerifiedEffectDigest = ComputeVerifiedEffectDigest(normalized.VerifiedClosureRevision, normalized.VerifiedContractRevision,
 				normalized.VerifiedEffectRevision, normalized.RequiresHostedRuntime, normalized.VerifiedDependencies,
@@ -507,11 +515,12 @@ public sealed class PackageApiTargetLayout
 			VerifiedDependencies = dependencies,
 			RequiresHostedRuntime = requiresHostedRuntime,
 			RuntimeRequirements = RuntimeRequirements?.ToArray(),
+			AbiMode = AbiMode,
 			PublicationMode = VerifiedPublicationMode,
 			VerifiedContractRevision = contractRevision,
 			VerifiedEffectRevision = effectRevision,
 			VerifiedEffectSummaries = effectSummaries,
-			VerifiedTargetDigest = ComputeVerifiedTargetDigest(Target, PointerBytes, LayoutRevision, AbiRevision, StructLayouts, UnionLayouts),
+			VerifiedTargetDigest = ComputeVerifiedTargetDigest(Target, PointerBytes, LayoutRevision, AbiRevision, AbiMode, StructLayouts, UnionLayouts),
 			VerifiedAbiDigest = ComputeVerifiedAbiDigest(AbiRevision, AbiContracts),
 			VerifiedEffectDigest = VerifiedPublicationBoundary.ComputeEffectContractDigest(
 				closureRevision, contractRevision, effectRevision, requiresHostedRuntime,
@@ -621,7 +630,7 @@ public sealed class PackageApiTargetLayout
 			throw RevisionMismatch("missing or malformed verified effect contract digest");
 		}
 
-		var expectedTarget = ComputeVerifiedTargetDigest(Target, PointerBytes, LayoutRevision, AbiRevision, StructLayouts, UnionLayouts);
+		var expectedTarget = ComputeVerifiedTargetDigest(Target, PointerBytes, LayoutRevision, AbiRevision, AbiMode, StructLayouts, UnionLayouts);
 		if (!string.Equals(VerifiedTargetDigest, expectedTarget, StringComparison.Ordinal))
 		{
 			throw RevisionMismatch("verified target contract digest does not match the persisted target and layout metadata");
@@ -741,12 +750,13 @@ public sealed class PackageApiTargetLayout
 	/// layout DTOs so stale or substituted metadata cannot match another slice.
 	/// </summary>
 	private static string ComputeVerifiedTargetDigest(string target, int pointerBytes, int? layoutRevision, int? abiRevision,
-		IReadOnlyList<PackageStructLayout> structLayouts, IReadOnlyList<PackageUnionLayout> unionLayouts)
+		string? abiMode, IReadOnlyList<PackageStructLayout> structLayouts, IReadOnlyList<PackageUnionLayout> unionLayouts)
 	{
 		var canonical = JsonSerializer.Serialize(new
 		{
 			Target = target,
 			PointerBytes = pointerBytes,
+			AbiMode = string.IsNullOrWhiteSpace(abiMode) ? Cvolo.Analysis.Layout.TargetAbiMode.StandardName : abiMode,
 			LayoutRevision = layoutRevision,
 			AbiRevision = abiRevision,
 			StructLayouts = structLayouts.OrderBy(layout => layout.Name, StringComparer.Ordinal).ToArray(),

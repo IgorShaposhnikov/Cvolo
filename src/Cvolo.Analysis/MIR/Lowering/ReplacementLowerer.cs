@@ -32,7 +32,14 @@ internal sealed partial class BodyLowerer
 		var local = _source.Locals[allocation.Local.Ordinal];
 		_builder.Append(new MirStorageBegin(allocation.Origin, local.Id));
 		MirValueId? count = allocation.Kind == HirHeapKind.Array ? LowerValue(allocation.Operand) : null;
-		var place = _builder.AppendPlace(new MirHeapReserve(allocation.Origin, local.Type, local.Id, allocation.Kind, allocation.AllocatedType, count));
+		var zeroSized = allocation.ElementSize == 0;
+		var descriptor = new MirAllocationDescriptor(local.Type, allocation.AllocatedType,
+			zeroSized ? MirAllocationProvider.Sentinel : MirAllocationProvider.Hosted,
+			zeroSized ? null : "hosted.default",
+			allocation.Kind == HirHeapKind.Array ? 0 : 1,
+			allocation.ElementSize, allocation.AllocationStride, allocation.ElementAlignment,
+			allocation.LayoutProvenance, DynamicElementCount: allocation.Kind == HirHeapKind.Array);
+		var place = _builder.AppendPlace(new MirHeapReserve(allocation.Origin, local.Type, local.Id, allocation.Kind, allocation.AllocatedType, count, descriptor));
 		if (allocation.Kind == HirHeapKind.Object)
 		{
 			if (_source.GetOperation(allocation.Operand) is HirStructValue structure)

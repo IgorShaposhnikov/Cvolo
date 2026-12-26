@@ -1171,7 +1171,8 @@ internal enum HirHeapKind
 /// A successful declaration registers the backing owner for lexical release.
 /// </summary>
 internal sealed record HirHeapDeclaration(HirOperationId Id, HirOrigin Origin, HirLocalId Local,
-	HirHeapKind Kind, TypeIdentity AllocatedType, HirOperationId Operand) : HirOperation(Id, Origin);
+	HirHeapKind Kind, TypeIdentity AllocatedType, HirOperationId Operand,
+	long ElementSize = 0, long ElementAlignment = 0, long AllocationStride = 0, string? LayoutProvenance = null) : HirOperation(Id, Origin);
 internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperationId? Value) : HirOperation(Id, Origin)
 {
 	/// <summary>

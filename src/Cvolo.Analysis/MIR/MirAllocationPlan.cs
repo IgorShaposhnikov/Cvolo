@@ -1,4 +1,5 @@
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.MIR;
@@ -16,38 +17,106 @@ internal enum MirAllocationProvider
 }
 
 /// <summary>
-/// Logical allocation descriptor. Size/count/stride describe logical
-/// elements, not a byte-to-element shortcut; zero-sized element sequences
-/// still retain their logical count and use an explicit sentinel backing.
+/// Logical allocation descriptor. Size/count/stride/alignment describe
+/// logical elements and authoritative allocation stride, not a byte-to-element
+/// shortcut. Zero-sized element sequences retain their logical count and use
+/// an explicit sentinel backing.
 /// </summary>
 internal sealed record MirAllocationDescriptor(
 	TypeIdentity Type,
 	TypeIdentity ElementType,
 	MirAllocationProvider Provider,
 	string? ProviderIdentity,
-	int ElementCount,
-	int ElementSize,
-	int ElementStride)
+	long ElementCount,
+	long ElementSize,
+	long ElementStride,
+	long ElementAlignment = 0,
+	string? LayoutProvenance = null,
+	bool DynamicElementCount = false)
 {
-	internal long ByteLength => (long)ElementCount * ElementSize;
+	internal long ByteLength => checked(ElementCount * ElementStride);
 
-	internal bool IsZeroByte => ByteLength == 0;
+	internal bool IsZeroByte => DynamicElementCount
+		? ElementStride == 0
+		: ElementStride == 0 || ElementCount == 0 || ElementSize == 0;
 
 	internal bool IsValid()
 	{
 		if (Type is null || ElementType is null || ElementCount < 0 || ElementSize < 0 || ElementStride < 0
+			|| ElementAlignment < 0
 			|| Type.Equals(TypeSymbol.Void.Identity) || ElementType.Equals(TypeSymbol.Void.Identity))
 			return false;
 
+		if (DynamicElementCount && ElementCount != 0)
+			return false;
+
+		if (ElementAlignment > 0 && (!IsPowerOfTwo(ElementAlignment) || ElementAlignment > MaxAlignment))
+			return false;
+
+		if (ElementSize == 0 && ElementStride != 0)
+			return false;
+
+		if (ElementSize > 0)
+		{
+			if (ElementStride < ElementSize)
+				return false;
+
+			var requiredAlignment = ElementAlignment > 0 ? ElementAlignment : 1;
+			if (ElementStride % requiredAlignment != 0)
+				return false;
+		}
+
+		if (!DynamicElementCount)
+		{
+			try
+			{
+				_ = ByteLength;
+			}
+			catch (OverflowException)
+			{
+				return false;
+			}
+		}
+
 		if (Provider == MirAllocationProvider.Hosted)
-			return !string.IsNullOrWhiteSpace(ProviderIdentity) && !IsZeroByte;
+			return !string.IsNullOrWhiteSpace(ProviderIdentity) && !IsZeroByte
+				&& (DynamicElementCount ? ElementStride > 0 : ElementStride > 0 && ElementCount > 0);
 
 		if (Provider is MirAllocationProvider.Static or MirAllocationProvider.Borrowed)
 			return true;
 
 		return Provider == MirAllocationProvider.Sentinel
 			&& string.IsNullOrWhiteSpace(ProviderIdentity)
-			&& ElementSize == 0;
+			&& ElementSize == 0
+			&& ElementStride == 0;
+	}
+
+	private const long MaxAlignment = 1L << 28;
+
+	private static bool IsPowerOfTwo(long value)
+	{
+		return value > 0 && (value & (value - 1)) == 0;
+	}
+
+	/// <summary>
+	/// Verifies that descriptor size, alignment, allocation stride and
+	/// provenance agree with the shared target layout authority.
+	/// </summary>
+	internal bool MatchesLayout(TypeLayout layout, string provenance)
+	{
+		if (string.IsNullOrWhiteSpace(provenance)
+			|| !string.Equals(LayoutProvenance, provenance, StringComparison.Ordinal))
+			return false;
+
+		if (ElementSize != layout.Size
+			|| ElementStride != layout.AuthoritativeAllocationStride
+			|| ElementAlignment != layout.Alignment)
+			return false;
+
+		if (layout.Size == 0)
+			return Provider == MirAllocationProvider.Sentinel && ElementStride == 0;
+
+		return Provider != MirAllocationProvider.Sentinel;
 	}
 }
 
@@ -140,6 +209,34 @@ internal static class MirAllocationPlanValidator
 		return cleanup.LivePrefixCheck.Ordinal < cleanup.DestroyElement.Ordinal
 			&& cleanup.DestroyElement.Ordinal < cleanup.ReleaseAllocator.Ordinal
 			&& cleanup.NextElement.Ordinal < cleanup.ReleaseAllocator.Ordinal;
+	}
+
+	/// <summary>
+	/// Validates descriptor layout provenance and checked byte arithmetic
+	/// against the shared layout service for concrete semantic element types.
+	/// </summary>
+	internal static bool IsValid(MirBody body, MirAllocationPlan plan, TypeLayoutService layoutService,
+		IReadOnlyDictionary<TypeIdentity, TypeSymbol> types)
+	{
+		if (!IsValid(body, plan) || !types.TryGetValue(plan.Descriptor.ElementType, out var elementType))
+			return false;
+
+		if (!layoutService.TryGetLayout(elementType, out var elementLayout)
+			|| !plan.Descriptor.MatchesLayout(elementLayout, layoutService.Target.LayoutProvenance))
+			return false;
+
+		if (!plan.Descriptor.DynamicElementCount)
+		{
+			if (!layoutService.TryComputeAllocationLayout(elementType, plan.Descriptor.ElementCount,
+				out var computed, out _))
+				return false;
+
+			if (computed.ByteLength != plan.Descriptor.ByteLength
+				|| computed.IsZeroByte != plan.Descriptor.IsZeroByte)
+				return false;
+		}
+
+		return true;
 	}
 
 	private static bool OriginValid(MirBody body, HirOrigin origin)

@@ -193,10 +193,10 @@ internal sealed class VerifiedLinkPlan
 		IEnumerable<NativeLinkInput> nativeBindings)
 	{
 		ArgumentNullException.ThrowIfNull(module);
+		if (!RuntimeTargetFacts.TryCreate(module.Target, module.Target.PointerBytes is 4 or 8, out var targetFacts))
+			throw new InvalidOperationException("Verified module has incomplete target facts for final runtime validation.");
 		var hosted = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
-			AllocatorSelection.Absent, PanicSelection.Absent,
-			new RuntimeTargetFacts(module.Target.Triple, module.Target.PointerBytes,
-				module.Target.PointerBytes is 4 or 8, module.Target.DataLayout));
+			AllocatorSelection.Absent, PanicSelection.Absent, targetFacts);
 		return Create(module, artifacts, nativeBindings, hosted);
 	}
 
@@ -263,7 +263,7 @@ internal sealed class VerifiedLinkPlan
 			throw new InvalidOperationException("Final runtime provider binding differs from the captured link plan.");
 	}
 
-	private static ImmutableArray<RuntimeRequirement> CaptureRuntimeRequirements(VerifiedModule module,	ImmutableArray<PackageArtifactAuthorization> authorizations)
+	private static ImmutableArray<RuntimeRequirement> CaptureRuntimeRequirements(VerifiedModule module, ImmutableArray<PackageArtifactAuthorization> authorizations)
 	{
 		var builder = ImmutableArray.CreateBuilder<RuntimeRequirement>();
 		builder.AddRange(module.RuntimeRequirements);

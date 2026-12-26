@@ -359,7 +359,7 @@ internal static class MirSemanticVerifier
 					if (MirReferenceOrigins.CarriesOrigin(body, read.Type))
 					{
 						var loaded = new MirValueId(block.Id, ordinal);
-						if (MirDirectPlace.Resolve(body, read.Place) is not { } direct 
+						if (MirDirectPlace.Resolve(body, read.Place) is not { } direct
 							|| MapSlotComponents(slot, loaded, FieldPrefix(direct)) is not { } mapping)
 						{
 							slots.Remove(slot);
@@ -2175,9 +2175,18 @@ internal static class MirSemanticVerifier
 					|| !LocalAvailable(local.Id, use) || !local.Type.Equals(reserve.Type))
 					return false;
 
+				if (reserve.Descriptor is not { } descriptor
+					|| !descriptor.IsValid()
+					|| !descriptor.Type.Equals(reserve.Type)
+					|| !descriptor.ElementType.Equals(reserve.AllocatedType)
+					|| string.IsNullOrWhiteSpace(descriptor.LayoutProvenance)
+					|| descriptor.DynamicElementCount != (reserve.Kind == HirHeapKind.Array))
+					return false;
+
 				return reserve.Kind switch
 				{
 					HirHeapKind.Object => reserve.Count is null && reserve.Type.Equals(reserve.AllocatedType)
+						&& descriptor.ElementCount == 1
 						&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape structure
 						&& structure.SupportsHeapFormation(body.StorageShapes),
 					HirHeapKind.Array => reserve.Count is { } count && Value(count, use) is { } operand

@@ -11,7 +11,47 @@ namespace Cvolo.Analysis.Layout;
 /// Natural object layout of a semantic type: the complete object size (including
 /// internal and trailing padding) and the required storage alignment.
 /// </summary>
-public readonly record struct TypeLayout(long Size, long Alignment);
+public readonly record struct TypeLayout(long Size, long Alignment, long? StoreSize = null, long? AllocationStride = null)
+{
+	/// <summary>
+	/// Physical store size used by LLVM stores when it differs from the
+	/// allocation stride. By default it is the shared object size.
+	/// </summary>
+	public long LLVMStoreSize => StoreSize ?? Size;
+
+	/// <summary>
+	/// Authoritative ABI allocation stride for one element or object.
+	/// </summary>
+	public long AuthoritativeAllocationStride => AllocationStride ?? Size;
+}
+
+/// <summary>
+/// Result classification for allocation byte-size computation before any
+/// provider call or narrowing into a target-sized value.
+/// </summary>
+public enum AllocationLayoutStatus
+{
+	Valid,
+	NegativeCount,
+	CountOutOfRange,
+	UnavailableLayout,
+	InvalidAlignment,
+	Overflow
+}
+
+/// <summary>
+/// Authoritative allocation facts derived from one element layout and a
+/// logical count. Byte length is allocation stride times count, never a
+/// member-size sum or store-size shortcut.
+/// </summary>
+public readonly record struct AllocationLayoutFacts(
+	long ElementSize,
+	long StoreSize,
+	long AllocationStride,
+	long Alignment,
+	long Count,
+	long ByteLength,
+	bool IsZeroByte);
 
 /// <summary>
 /// Availability of a physical layout in the current binding snapshot.
@@ -531,6 +571,107 @@ public sealed class TypeLayoutService
 	}
 
 	/// <summary>
+	/// Computes checked allocation byte length from the shared element layout,
+	/// its authoritative allocation stride and logical count. Negative and
+	/// unrepresentable counts, invalid alignments and overflows are rejected
+	/// before any provider call or emission.
+	/// </summary>
+	public bool TryComputeAllocationLayout(TypeSymbol elementType, long count,
+		out AllocationLayoutFacts facts, out AllocationLayoutStatus status)
+	{
+		if (!TryGetLayout(elementType, out var layout))
+		{
+			facts = default;
+			status = AllocationLayoutStatus.UnavailableLayout;
+			return false;
+		}
+
+		return TryComputeAllocationLayout(layout, count, out facts, out status);
+	}
+
+	/// <summary>
+	/// Computes allocation facts from an already resolved shared element layout
+	/// while keeping the target pointer width as the byte-length ceiling.
+	/// </summary>
+	public bool TryComputeAllocationLayout(TypeLayout elementLayout, long count,
+		out AllocationLayoutFacts facts, out AllocationLayoutStatus status)
+	{
+		facts = default;
+		if (count < 0)
+		{
+			status = AllocationLayoutStatus.NegativeCount;
+			return false;
+		}
+
+		if (count > int.MaxValue)
+		{
+			status = AllocationLayoutStatus.CountOutOfRange;
+			return false;
+		}
+
+		if (elementLayout.Size < 0 || elementLayout.Alignment <= 0
+			|| !IsPowerOfTwo(elementLayout.Alignment) || elementLayout.Alignment > MaxSupportedAlignment)
+		{
+			status = AllocationLayoutStatus.InvalidAlignment;
+			return false;
+		}
+
+		var stride = elementLayout.AuthoritativeAllocationStride;
+		if (stride < elementLayout.Size || stride < 0)
+		{
+			status = AllocationLayoutStatus.UnavailableLayout;
+			return false;
+		}
+
+		if (elementLayout.Size == 0 && stride != 0
+			|| elementLayout.Size > 0 && (stride == 0 || stride % elementLayout.Alignment != 0))
+		{
+			status = AllocationLayoutStatus.UnavailableLayout;
+			return false;
+		}
+
+		long byteLength;
+		try
+		{
+			byteLength = checked(stride * count);
+		}
+		catch (OverflowException)
+		{
+			status = AllocationLayoutStatus.Overflow;
+			return false;
+		}
+
+		var maxTargetSize = PointerSize == 4 ? uint.MaxValue : long.MaxValue;
+		if (byteLength < 0 || byteLength > maxTargetSize)
+		{
+			status = AllocationLayoutStatus.Overflow;
+			return false;
+		}
+
+		facts = new AllocationLayoutFacts(elementLayout.Size, elementLayout.LLVMStoreSize, stride,
+			elementLayout.Alignment, count, byteLength, byteLength == 0);
+		status = AllocationLayoutStatus.Valid;
+		return true;
+	}
+
+	/// <summary>
+	/// Reports whether the concrete physical extent can distinguish distinct
+	/// logical values by address. Zero-sized aggregates never satisfy this,
+	/// so size zero cannot justify disjointness or noalias conclusions.
+	/// </summary>
+	public bool ImpliesDisjointAddresses(TypeSymbol type)
+	{
+		return TryGetLayout(type, out var layout) && layout.Size > 0 && layout.Alignment > 0;
+	}
+
+	private const long MaxSupportedAlignment = 1L << 28;
+
+	private static bool IsPowerOfTwo(long value)
+	{
+		return value > 0 && (value & (value - 1)) == 0;
+	}
+
+	/// <summary>
 	/// Distinguishes an unsupported target, substitution-dependent layout and an invalid
 	/// concrete representation. Uses the same physical computation as inspection and emission.
 	/// </summary>
@@ -611,7 +752,7 @@ public sealed class TypeLayoutService
 		// instead of pretending the first element is a member at offset zero.
 		if (type is ArrayTypeSymbol array && array.Size > 0 && node.ElementLayout is { } element)
 		{
-			stride = node.Size / array.Size;
+			stride = element.AuthoritativeAllocationStride;
 			elementSize = element.Size;
 			elementAlignment = element.Alignment;
 		}

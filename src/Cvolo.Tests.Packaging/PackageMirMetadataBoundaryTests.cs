@@ -1007,6 +1007,32 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	}
 
 	[Fact]
+	public void PackageFingerprintChangesWithTargetAbiMode()
+	{
+		PackageApiTargetLayout Source(string mode)
+		{
+			return new PackageApiTargetLayout
+			{
+				Target = TargetTriple.HostTriple(),
+				PointerBytes = IntPtr.Size,
+				LayoutRevision = LayoutCompatibility.CurrentRevision,
+				AbiRevision = AbiSignaturePlan.ContractRevision,
+				AbiMode = mode,
+			};
+		}
+
+		var standard = PackageApiTargetLayout.FromProducer([], Source("standard"));
+		var alternate = PackageApiTargetLayout.FromProducer([], Source("signed-char-abi"));
+		Assert.Equal("standard", standard.AbiMode);
+		Assert.Equal("signed-char-abi", alternate.AbiMode);
+		Assert.True(IsDigest(standard.VerifiedTargetDigest));
+		Assert.True(IsDigest(alternate.VerifiedTargetDigest));
+		Assert.NotEqual(standard.VerifiedTargetDigest, alternate.VerifiedTargetDigest);
+		Assert.Equal(standard.VerifiedTargetDigest,
+			PackageApiTargetLayout.FromProducer([], Source("standard")).VerifiedTargetDigest);
+	}
+
+	[Fact]
 	public void PackageRoundTripRetainsRealHeapRequirementsWithoutProvider()
 	{
 		RequireClang();

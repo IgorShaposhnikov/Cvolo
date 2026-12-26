@@ -1,6 +1,7 @@
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Link;
 using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Drivers;
 using Cvolo.Emitter.LLVM;
 using Cvolo.Packaging;
@@ -812,5 +813,126 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		var trap = RuntimePlanResolver.Resolve([PanicRequirement()], Freestanding(supportsTrap: true));
 		Assert.True(trap.IsValid, string.Join(Environment.NewLine, trap.Errors));
 		Assert.True(Assert.Single(trap.Bindings).IsTargetTrap);
+	}
+
+	[Fact]
+	public void TargetFactsExposeNativeAndPrimitiveWidths()
+	{
+		var target32 = CompilationTargetProfile.Resolve("i686-pc-linux-gnu", 4);
+		Assert.True(RuntimeTargetFacts.TryCreate(target32, supportsAllocationFreeTrap: true, out var facts32));
+		Assert.Equal(32, facts32.EffectiveNativeIntegerBitWidth);
+		Assert.Equal(4, facts32.EffectiveNativeIntegerBytes);
+		Assert.Equal(4, facts32.EffectivePointerAlignmentBytes);
+		Assert.Equal(4, facts32.EffectiveFunctionPointerBytes);
+		Assert.Equal(4, facts32.EffectiveFunctionPointerAlignmentBytes);
+		Assert.Equal(0, facts32.PointerAddressSpace);
+		Assert.Equal(0, facts32.FunctionPointerAddressSpace);
+		Assert.Equal(TargetEndianness.Little, facts32.EffectiveEndianness);
+		Assert.Contains("C", facts32.EffectiveCallingConventions);
+		Assert.True(facts32.TryGetPrimitiveFacts(TypeSymbol.Int, out var intFacts));
+		Assert.Equal((4, 4, 32), (intFacts.StorageBytes, intFacts.Alignment, intFacts.ValueBits));
+		Assert.True(facts32.TryGetPrimitiveFacts(TypeSymbol.Long, out var longFacts));
+		Assert.Equal((8, 4, 64), (longFacts.StorageBytes, longFacts.Alignment, longFacts.ValueBits));
+		Assert.True(facts32.TryGetPrimitiveFacts(TypeSymbol.Bool, out var boolFacts));
+		Assert.Equal((1, 1, 1), (boolFacts.StorageBytes, boolFacts.Alignment, boolFacts.ValueBits));
+		Assert.True(facts32.TryGetPrimitiveFacts(TypeSymbol.NUInt, out var nativeFacts));
+		Assert.Equal((4, 4, 32), (nativeFacts.StorageBytes, nativeFacts.Alignment, nativeFacts.ValueBits));
+
+		var target64 = CompilationTargetProfile.Resolve("x86_64-pc-windows-msvc", 8);
+		Assert.True(RuntimeTargetFacts.TryCreate(target64, supportsAllocationFreeTrap: true, out var facts64));
+		Assert.Equal(64, facts64.EffectiveNativeIntegerBitWidth);
+		Assert.Equal(8, facts64.EffectivePointerAlignmentBytes);
+		Assert.True(facts64.TryGetPrimitiveFacts(TypeSymbol.Double, out var doubleFacts));
+		Assert.Equal((8, 8, 64), (doubleFacts.StorageBytes, doubleFacts.Alignment, doubleFacts.ValueBits));
+	}
+
+	[Fact]
+	public void UnsupportedTargetNeverFallsBackToHost()
+	{
+		var target = CompilationTargetProfile.Resolve("riscv64-unknown-linux-gnu", 8);
+		Assert.Equal("riscv64-unknown-linux-gnu", target.Triple);
+		Assert.Null(target.DataLayout);
+		Assert.False(target.IsLayoutSupported);
+		Assert.False(RuntimeTargetFacts.TryCreate(target, supportsAllocationFreeTrap: true, out _));
+		var layout = new TypeLayoutService(target);
+		Assert.Equal(TypeLayoutStatus.Unsupported, layout.QueryLayout(TypeSymbol.Int).Status);
+		Assert.NotEqual(CompilationTargetProfile.HostTriple(), target.Triple);
+	}
+
+	[Fact]
+	public void ToolchainAbiModeParticipatesInTargetKey()
+	{
+		var standardTarget = CompilationTargetProfile.Resolve(Target, PointerBytes);
+		var mode = new TargetAbiMode("signed-char-abi", TargetCharSignedness.Signed, true, true, ["C"]);
+		var alternateTarget = CompilationTargetProfile.Resolve(Target, PointerBytes, mode);
+		Assert.True(RuntimeTargetFacts.TryCreate(standardTarget, supportsAllocationFreeTrap: true, out var standardFacts));
+		Assert.True(RuntimeTargetFacts.TryCreate(alternateTarget, supportsAllocationFreeTrap: true, out var alternateFacts));
+		Assert.NotEqual(standardFacts.TargetIdentityKey, alternateFacts.TargetIdentityKey);
+		Assert.NotEqual(standardTarget, alternateTarget);
+
+		var mismatchedProvider = AllocatorProvider();
+		var mismatchedInputs = new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
+			AllocatorSelection.Explicit(mismatchedProvider), PanicSelection.Absent, alternateFacts);
+		var rejected = RuntimePlanResolver.Resolve([AllocatorRequirement()], mismatchedInputs);
+		Assert.False(rejected.IsValid);
+		Assert.Contains(rejected.Errors, error => error.Contains("ABI mode", StringComparison.OrdinalIgnoreCase)
+			|| error.Contains("metadata disagrees", StringComparison.OrdinalIgnoreCase));
+
+		var matchingProvider = mismatchedProvider with
+		{
+			ToolchainAbiMode = mode.Name,
+			Definition = mismatchedProvider.Definition! with { ToolchainAbiMode = mode.Name }
+		};
+		var matchingInputs = mismatchedInputs with { Allocator = AllocatorSelection.Explicit(matchingProvider) };
+		var accepted = RuntimePlanResolver.Resolve([AllocatorRequirement()], matchingInputs);
+		Assert.True(accepted.IsValid, string.Join(Environment.NewLine, accepted.Errors));
+	}
+
+	[Fact]
+	public void BigEndianTargetIsNotClaimed()
+	{
+		const string bigEndianLayout = "E-m:e-p:64:64-i64:64";
+		var target = TargetContext.Create(Target, PointerBytes, bigEndianLayout);
+		Assert.Equal(TargetEndianness.Big, target.Endianness);
+		Assert.False(target.IsLittleEndian);
+		Assert.False(target.IsLayoutSupported);
+		Assert.False(RuntimeTargetFacts.TryCreate(target, supportsAllocationFreeTrap: true, out _));
+		var direct = new RuntimeTargetFacts(Target, PointerBytes, true, bigEndianLayout);
+		Assert.False(direct.IsClosed);
+	}
+
+	[Fact]
+	public void CharSignednessIsNotInferredFromHost()
+	{
+		var host = CompilationTargetProfile.ResolveHost();
+		Assert.Equal(TargetCharSignedness.Unspecified, host.PlainCharSignedness);
+		Assert.True(host.TryGetPrimitiveFacts(TypeSymbol.Char, out var hostChar));
+		Assert.Null(hostChar.IsSigned);
+		Assert.True(RuntimeTargetFacts.TryCreate(host, supportsAllocationFreeTrap: true, out var hostFacts));
+		Assert.Equal(TargetCharSignedness.Unspecified, hostFacts.PlainCharSignedness);
+
+		var signed = CompilationTargetProfile.Resolve(Target, PointerBytes,
+			new TargetAbiMode("signed-char", TargetCharSignedness.Signed));
+		var unsigned = CompilationTargetProfile.Resolve(Target, PointerBytes,
+			new TargetAbiMode("unsigned-char", TargetCharSignedness.Unsigned));
+		Assert.True(signed.TryGetPrimitiveFacts(TypeSymbol.Char, out var signedChar));
+		Assert.True(unsigned.TryGetPrimitiveFacts(TypeSymbol.Char, out var unsignedChar));
+		Assert.True(signedChar.IsSigned);
+		Assert.False(unsignedChar.IsSigned);
+	}
+
+	[Fact]
+	public void ManagedToolingReadsVerifiedFactsWithoutLlm()
+	{
+		var target = CompilationTargetProfile.Resolve("x86_64-pc-linux-gnu", 8);
+		Assert.True(RuntimeTargetFacts.TryCreate(target, supportsAllocationFreeTrap: true, out var facts));
+		Assert.True(facts.IsClosed);
+		Assert.Equal(TargetEndianness.Little, facts.EffectiveEndianness);
+		Assert.True(facts.TryGetPrimitiveFacts(TypeSymbol.Int, out var intFacts));
+		Assert.Equal(32, intFacts.ValueBits);
+		var layout = new TypeLayoutService(target);
+		Assert.Equal(TypeLayoutStatus.Concrete, layout.QueryLayout(TypeSymbol.Long).Status);
+		Assert.True(layout.TryComputeAllocationLayout(TypeSymbol.Int, 4, out var allocation, out _));
+		Assert.Equal(16, allocation.ByteLength);
 	}
 }
