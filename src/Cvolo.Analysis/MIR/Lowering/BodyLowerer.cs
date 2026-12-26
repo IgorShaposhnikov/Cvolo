@@ -433,6 +433,17 @@ internal sealed partial class BodyLowerer
 		}
 
 		var graph = _builder.SealGraph(entry);
-		return _allocationPlans.Count == 0 ? graph : graph with { AllocationPlans = [.. _allocationPlans] };
+		var withAllocations = _allocationPlans.Count == 0 ? graph : graph with { AllocationPlans = [.. _allocationPlans] };
+		var panicPlans = new List<MirPanicPlan>();
+		var flow = MirControlFlow.Create(withAllocations);
+		foreach (var block in withAllocations.Blocks)
+		{
+			if (block.Terminator is not MirTrap trap || flow is not null && !flow.IsReachable(block.Id))
+				continue;
+
+			panicPlans.Add(MirPanicPlan.ForTrap(trap, block.Id));
+		}
+
+		return panicPlans.Count == 0 ? withAllocations : withAllocations with { PanicPlans = [.. panicPlans] };
 	}
 }

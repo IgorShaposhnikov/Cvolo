@@ -251,6 +251,22 @@ public sealed class MirAllocationPanicTextTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// Real lowering attaches versioned payload metadata to every reachable
+	/// trap plan and rejects an incompatible reason or fallthrough target.
+	/// </summary>
+	[Fact]
+	public void RealLoweringPanicPlansCarryVersionedPayloads()
+	{
+		var graph = Lower("DefaultFunctionParameters/ScalarNumericBoundBody.cvl", "Shift");
+		var plan = Assert.Single(graph.PanicPlans);
+		Assert.True(MirPanicPlanValidator.IsValid(graph, plan));
+		Assert.Equal(MirPanicPayload.CurrentRevision, plan.Payload.Revision);
+		Assert.True(plan.Payload.IsValidFor(MirTrapKind.IntegerDomain));
+		Assert.False(plan.Payload.IsValidFor(MirTrapKind.Bounds));
+		Assert.False(MirPanicPlanValidator.IsValid(graph, plan with { PanicBlock = graph.Entry }));
+	}
+
 	private MirBody Lower(string file, string function)
 	{
 		var (_, context) = AnalyzeProject(file);

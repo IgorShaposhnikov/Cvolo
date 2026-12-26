@@ -1,0 +1,10 @@
+/// <summary>
+/// Minimal freestanding program with an integer-domain guard so the final
+/// application must resolve a verified target trap without hosted imports.
+/// </summary>
+int main()
+{
+	int value = 8;
+	int count = 100;
+	return value << count;
+}

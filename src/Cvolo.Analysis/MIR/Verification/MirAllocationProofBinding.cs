@@ -91,8 +91,28 @@ internal sealed record MirAllocationProofBinding(
 			if (panic is null || !MirPanicPlanValidator.IsValid(graph, panic))
 				return null;
 
-			panicText.Add($"{index.ToString(CultureInfo.InvariantCulture)}|{panic.HandlerIdentity}|{panic.PanicBlock.Ordinal.ToString(CultureInfo.InvariantCulture)}|{panic.Origin.FilePath}");
+			var payload = panic.Payload;
+			var payloadText = payload is null
+				? "none"
+				: $"{payload.Revision.ToString(CultureInfo.InvariantCulture)}|{payload.Reason}|{payload.StaticDiagnostic ?? string.Empty}|{payload.StaticDiagnosticByteLength.ToString(CultureInfo.InvariantCulture)}";
+			panicText.Add($"{index.ToString(CultureInfo.InvariantCulture)}|{panic.HandlerIdentity}|{panic.PanicBlock.Ordinal.ToString(CultureInfo.InvariantCulture)}|{panic.Origin.FilePath}|{payloadText}");
 		}
+
+		var reachableTraps = 0;
+		var flow = MirControlFlow.Create(graph);
+		foreach (var block in graph.Blocks)
+		{
+			if (block.Terminator is not MirTrap || flow is not null && !flow.IsReachable(block.Id))
+				continue;
+
+			reachableTraps++;
+			var trapPlans = graph.PanicPlans.Where(plan => plan is not null && plan.PanicBlock == block.Id).ToArray();
+			if (trapPlans.Length != 1 || trapPlans[0] is not { Payload.Reason: not MirPanicReasonCode.None })
+				return null;
+		}
+
+		if (reachableTraps != graph.PanicPlans.Length)
+			return null;
 
 		var planRevision = VerifiedPublicationBoundary.Hash(string.Join("\n", planText));
 		var panicRevision = VerifiedPublicationBoundary.Hash(string.Join("\n", panicText));

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
+using System.Text;
 using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Formatting;
@@ -25,13 +26,16 @@ namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 /// emission only through frozen presentation labels on admitted locals and blocks.
 /// </summary>
 internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModulePlan plan, Action emitTrap, CallEmitter calls,
-	IReadOnlyDictionary<MirBody, ImmutableArray<int>>? checkedFfiEntries = null, TbaaMetadata? tbaa = null)
+	IReadOnlyDictionary<MirBody, ImmutableArray<int>>? checkedFfiEntries = null, TbaaMetadata? tbaa = null,
+	RuntimePlanResolution? runtimePlan = null)
 {
 	private LLVMBuilderRef Builder => codegen.Builder;
 	private readonly NativeAbiAggregateLowering _nativeAggregates = new(codegen, type => codegen.Types.Lower(type));
+	private readonly RuntimePlanResolution? _runtimePlan = runtimePlan;
 	private LLVMValueRef? _zstSentinel;
 	private LLVMValueRef? _allocatorAdapter;
 	private LLVMValueRef? _deallocatorAdapter;
+	private (LLVMTypeRef Type, LLVMValueRef Func)? _panicEntry;
 
 	/// <summary>
 	/// Declare all verified generated callables before encoding any
@@ -54,6 +58,163 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var target = plan.StaticForwarders[global.QualifiedName];
 		var pointer = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
 		return LLVMValueRef.CreateConstStruct([codegen.Globals[target.Name], LLVMValueRef.CreateConstNull(pointer)], false);
+	}
+
+	/// <summary>
+	/// Emits one versioned panic entry per module only when the admitted
+	/// graph contains a trap or FFI/allocation fail-stop edge. Panic-free
+	/// modules retain no fallback runtime.
+	/// </summary>
+	private bool NeedsSharedPanicEntry()
+	{
+		if (checkedFfiEntries is { Count: > 0 })
+			return true;
+
+		return plan.Bodies.Any(body => body.Graph.Blocks.Any(block =>
+			block.Terminator is MirTrap
+			|| block.Instructions.Any(instruction => instruction is MirHeapReserve)));
+	}
+
+	/// <summary>
+	/// Emits the single allocation-free panic adapter entry selected by the
+	/// final runtime plan. Hosted defaults retain diagnostics and exit;
+	/// freestanding target traps emit only llvm.trap and unreachable; an
+	/// explicit handler is called with a verified fail-stop trap after it
+	/// and is never annotated noreturn when it can return.
+	/// </summary>
+	private void EnsureSharedPanicEntry()
+	{
+		if (_panicEntry is not null)
+			return;
+
+		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
+		var usizeType = LLVMTypeRef.CreateInt((uint)codegen.NativePointerBits);
+		var functionType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void,
+			[LLVMTypeRef.Int32, pointerType, usizeType, pointerType, usizeType], false);
+		var symbol = RuntimeRequirementCollector.PanicAdapterSymbol;
+		var existing = codegen.Module.GetNamedFunction(symbol);
+		var function = existing.Handle == IntPtr.Zero
+			? codegen.Module.AddFunction(symbol, functionType)
+			: existing;
+		if (codegen.Module.GetNamedFunction(symbol).Handle == IntPtr.Zero)
+			throw new InvalidOperationException("Shared panic entry could not be materialized.");
+		if (!codegen.Globals.ContainsKey(symbol))
+			codegen.Globals[symbol] = function;
+		if (!codegen.FunctionTypes.ContainsKey(symbol))
+			codegen.FunctionTypes[symbol] = functionType;
+		_panicEntry = (functionType, function);
+
+		var panicBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
+		var entry = function.AppendBasicBlock("panic.v1.entry");
+		panicBuilder.PositionAtEnd(entry);
+		var binding = _runtimePlan?.Bindings.FirstOrDefault(candidate => candidate.Family == RuntimeHookFamily.PanicHandler);
+		var hostedDefault = binding is null || (binding.IsDefault && binding.Provider.HostedRuntime);
+		if (hostedDefault)
+		{
+			if (codegen.Globals.TryGetValue("puts", out var putsFunction)
+				&& codegen.FunctionTypes.TryGetValue("puts", out var putsType))
+			{
+				var blank = panicBuilder.BuildGlobalStringPtr("", "panic_diag_blank");
+				var header = panicBuilder.BuildGlobalStringPtr("\u001b[33m[Runtime Error]:\u001b[0m", "panic_diag_header");
+				var lines = new[] { blank, header, function.GetParam(1), blank };
+				foreach (var line in lines)
+				{
+					panicBuilder.BuildCall2(putsType, putsFunction, new[] { line }, "mir_panic_puts");
+				}
+			}
+
+			if (codegen.Globals.TryGetValue("exit", out var exitFunction)
+				&& codegen.FunctionTypes.TryGetValue("exit", out var exitType))
+			{
+				panicBuilder.BuildCall2(exitType, exitFunction,
+					new[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1) }, "");
+			}
+		}
+		else if (!binding!.IsTargetTrap)
+		{
+			var provider = LocateExplicitProvider(binding.Provider);
+			panicBuilder.BuildCall2(provider.Type, provider.Function,
+				new LLVMValueRef[]
+				{
+					function.GetParam(0), function.GetParam(1), function.GetParam(2),
+					function.GetParam(3), function.GetParam(4)
+				}, "");
+		}
+
+		var trapType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, [], false);
+		var trapExisting = codegen.Module.GetNamedFunction("llvm.trap");
+		var trapFunction = trapExisting.Handle == IntPtr.Zero
+			? codegen.Module.AddFunction("llvm.trap", trapType)
+			: trapExisting;
+		panicBuilder.BuildCall2(trapType, trapFunction, Array.Empty<LLVMValueRef>(), "");
+		panicBuilder.BuildUnreachable();
+	}
+
+	private (LLVMTypeRef Type, LLVMValueRef Function) LocateExplicitProvider(RuntimeProviderReference provider)
+	{
+		var candidates = new List<string> { provider.ProviderIdentity };
+		if (!string.IsNullOrWhiteSpace(provider.Definition?.ProviderIdentity))
+			candidates.Add(provider.Definition.ProviderIdentity);
+		var simpleName = provider.ProviderIdentity.Split(['.', ':', '/'], StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+		if (!string.IsNullOrWhiteSpace(simpleName))
+			candidates.Add(simpleName);
+		foreach (var candidate in candidates.Distinct(StringComparer.Ordinal))
+		{
+			if (codegen.Globals.TryGetValue(candidate, out var function)
+				&& codegen.FunctionTypes.TryGetValue(candidate, out var type))
+				return (type, function);
+		}
+
+		throw new InvalidOperationException($"Explicit panic provider '{provider.ProviderIdentity}' has no linked definition at emission.");
+	}
+
+	private void EmitSharedPanicEntryCall(MirPanicPayload payload, uint line, uint column)
+	{
+		var entry = EnsurePanicEntryValue();
+		var reason = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)(int)payload.Reason);
+		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
+		var usizeType = LLVMTypeRef.CreateInt((uint)codegen.NativePointerBits);
+		var diagnostic = payload.StaticDiagnostic is { Length: > 0 } text
+			? $"\u001b[90m  1. [Line {line}, Col {column}]: {text}\u001b[0m"
+			: string.Empty;
+		LLVMValueRef message;
+		ulong messageLength;
+		if (diagnostic.Length > 0)
+		{
+			message = Builder.BuildGlobalStringPtr(diagnostic, "mir_panic_payload");
+			messageLength = (ulong)Encoding.UTF8.GetByteCount(diagnostic);
+		}
+		else
+		{
+			message = LLVMValueRef.CreateConstNull(pointerType);
+			messageLength = 0;
+		}
+		var location = LLVMValueRef.CreateConstNull(pointerType);
+		var args = new[]
+		{
+			reason, message, LLVMValueRef.CreateConstInt(usizeType, messageLength),
+			location, LLVMValueRef.CreateConstInt(usizeType, 0)
+		};
+		Builder.BuildCall2(entry.Type, entry.Func, args, "");
+	}
+
+	private (LLVMTypeRef Type, LLVMValueRef Func) EnsurePanicEntryValue()
+	{
+		if (_panicEntry is null)
+			EnsureSharedPanicEntry();
+		return _panicEntry!.Value;
+	}
+
+	private void EmitSharedPanicEntryCall(MirPanicPayload payload, HirOrigin origin, MirScalarModulePlan.Body body)
+	{
+		uint line = 0;
+		uint column = 0;
+		if (body.Debug.Locations.TryGetValue(origin, out var location))
+		{
+			line = location.Line;
+			column = location.Column;
+		}
+		EmitSharedPanicEntryCall(payload, line, column);
 	}
 
 	internal void Emit()
@@ -89,6 +250,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				throw new InvalidOperationException("Declared LLVM transport differs from the admitted MIR signature.");
 		}
 
+		if (NeedsSharedPanicEntry())
+			EnsureSharedPanicEntry();
+
 		foreach (var body in plan.Bodies)
 		{
 			EmitBody(body);
@@ -121,6 +285,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var body = function.AppendBasicBlock("mir_ffi_body");
 		Builder.BuildCondBr(condition, trap, body);
 		Builder.PositionAtEnd(trap);
+		EmitSharedPanicEntryCall(MirPanicPayload.ForReason(MirPanicReasonCode.AllocationFailure), 0, 0);
 		emitTrap();
 		Builder.PositionAtEnd(body);
 	}
@@ -929,15 +1094,15 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					break;
 
 				case MirTrap trap:
-					// Checked indexing and loan violations print the existing runtime
-					// diagnostic and exit with a non-zero status, unlike arithmetic
-					// and unreachable-enum traps.
-					if (trap.Kind is MirTrapKind.Bounds or MirTrapKind.UnavailableOwner or MirTrapKind.IndexConflict)
-					{
-						EmitRuntimePanic(trap, selected);
-					}
+					var panicPlan = selected.Graph.PanicPlans.FirstOrDefault(plan => plan is not null
+						&& plan.PanicBlock.Ordinal == block.Id.Ordinal
+						&& ReferenceEquals(plan.PanicBlock.Revision, selected.Graph.Revision));
+					if (panicPlan is null || !MirPanicPlanValidator.IsValid(selected.Graph, panicPlan)
+						|| panicPlan.Payload.Reason == MirPanicReasonCode.None)
+						throw new InvalidOperationException("Admitted MIR trap has no verified panic plan; emitting an implicit fallback is forbidden.");
 
-					// Retain a fatal terminator even if the runtime exit unexpectedly returns.
+					EmitSharedPanicEntryCall(panicPlan.Payload, trap.Origin, selected);
+					// Retain a fatal terminator even if the selected handler unexpectedly returns.
 					emitTrap();
 					break;
 
@@ -1035,52 +1200,6 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			}
 		}
 
-		/// <summary>
-		/// Prints the checked runtime diagnostic and exits with a non-zero status
-		/// for the admitted indexing and loan traps. The message and coordinates
-		/// belong to the frozen trap origin; no source lookup or fallback occurs.
-		/// </summary>
-		void EmitRuntimePanic(MirTrap trap, MirScalarModulePlan.Body body)
-		{
-			var message = trap.Kind switch
-			{
-				MirTrapKind.Bounds => "Index was outside the bounds of the array.",
-				MirTrapKind.UnavailableOwner => "Borrow of an unavailable array element.",
-				MirTrapKind.IndexConflict => "Conflicting indexed borrow.",
-				_ => null
-			};
-			if (message is not null && codegen.Globals.TryGetValue("puts", out var putsFunction)
-				&& codegen.FunctionTypes.TryGetValue("puts", out var putsType))
-			{
-				uint line = 0;
-				uint column = 0;
-				if (body.Debug.Locations.TryGetValue(trap.Origin, out var location))
-				{
-					line = location.Line;
-					column = location.Column;
-				}
-
-				var output = new[]
-				{
-					"",
-					"[33m[Runtime Error]:[0m",
-					$"[90m  1. [Line {line}, Col {column}]: {message}[0m",
-					""
-				};
-				foreach (var text in output)
-				{
-					var value = Builder.BuildGlobalStringPtr(text, "mir_panic_text");
-					Builder.BuildCall2(putsType, putsFunction, new LLVMValueRef[] { value }, "mir_panic_puts");
-				}
-			}
-
-			if (trap.Kind is MirTrapKind.Bounds or MirTrapKind.UnavailableOwner or MirTrapKind.IndexConflict
-				&& codegen.Globals.TryGetValue("exit", out var exitFunction))
-			{
-				Builder.BuildCall2(codegen.FunctionTypes["exit"], exitFunction,
-					new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1) }, "");
-			}
-		}
 
 		/// <summary>
 		/// Realize the admitted allocator ABI without silently truncating
@@ -1107,6 +1226,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				var valid = function.AppendBasicBlock("mir_allocation_size_valid");
 				Builder.BuildCondBr(exceedsTarget, trap, valid);
 				Builder.PositionAtEnd(trap);
+				EmitSharedPanicEntryCall(MirPanicPayload.ForReason(MirPanicReasonCode.AllocationFailure), 0, 0);
 				emitTrap();
 				Builder.PositionAtEnd(valid);
 				size = Builder.BuildTrunc(size, sizeType, "mir_allocation_size_native");
@@ -1380,6 +1500,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var valid = function.AppendBasicBlock("mir_allocation_count_valid");
 			Builder.BuildCondBr(invalid, trap, valid);
 			Builder.PositionAtEnd(trap);
+			EmitSharedPanicEntryCall(MirPanicPayload.ForReason(MirPanicReasonCode.AllocationFailure), 0, 0);
 			emitTrap();
 			Builder.PositionAtEnd(valid);
 

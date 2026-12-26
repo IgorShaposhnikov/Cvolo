@@ -1,4 +1,7 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Link;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM.Codegen;
@@ -89,6 +92,18 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	/// </summary>
 	public string Emit(VerifiedModule module, CompilationContext context, CancellationToken cancellationToken = default)
 	{
+		return Emit(module, context, runtimePlan: null, runtimeInputs: null, cancellationToken);
+	}
+
+	/// <summary>
+	/// Emits the verified module against already resolved final runtime
+	/// inputs. The panic binding selects hosted diagnostics, a target trap
+	/// or an explicit provider and controls which hosted declarations enter
+	/// the final module.
+	/// </summary>
+	internal string Emit(VerifiedModule module, CompilationContext context, RuntimePlanResolution? runtimePlan,
+		FinalRuntimeInputs? runtimeInputs, CancellationToken cancellationToken = default)
+	{
 		ArgumentNullException.ThrowIfNull(module);
 		ArgumentNullException.ThrowIfNull(context);
 		cancellationToken.ThrowIfCancellationRequested();
@@ -97,18 +112,57 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 		module.ValidateForEmission(_codegen.Module.Target, _codegen.NativePointerBytes,
 			_codegen.Module.DataLayout, _definedGlobalNames, cancellationToken);
+		var resolvedInputs = runtimeInputs ?? ResolveDefaultRuntimeInputs(module);
+		var resolvedPlan = runtimePlan ?? RuntimePlanResolver.Resolve(module.RuntimeRequirements, resolvedInputs);
+		resolvedPlan.RequireValid();
 		_codegen.AttachVerified(module.PhysicalContracts);
 		_codegen.CompilationContext = context;
 
-		_declarations.DeclareRuntimeSupport(module.Boundaries.Runtime);
+		var runtime = FilterRuntimeDeclarations(module.Boundaries.Runtime, resolvedInputs, resolvedPlan);
+		_declarations.DeclareRuntimeSupport(runtime);
 		_declarations.DeclareAggregateTypes(module.PhysicalContracts);
 		_declarations.DeclarePreparedSignatures(module.Demand.Signatures, module.Boundaries);
-		var mirEmitter = new MirScalarBodyEmitter(_codegen, module.Plan, EmitEnumSwitchTrapDefault, _calls, module.CheckedFfiEntries, _tbaa);
+		var mirEmitter = new MirScalarBodyEmitter(_codegen, module.Plan, EmitEnumSwitchTrapDefault, _calls,
+			module.CheckedFfiEntries, _tbaa, resolvedPlan);
 		mirEmitter.DeclareGenerated();
 		_globalEmitter.EmitGlobals(module.Demand.Globals, mirEmitter.StaticDelegate);
 		mirEmitter.Emit();
 		_verifiedEmissionCompleted = true;
 		return CompleteModule();
+	}
+
+	/// <summary>
+	/// Resolves hosted absent defaults for direct emitter callers that do not
+	/// supply final-link runtime inputs. Compile paths pass the resolved
+	/// final plan and inputs from the verified link plan.
+	/// </summary>
+	private static FinalRuntimeInputs ResolveDefaultRuntimeInputs(VerifiedModule module)
+	{
+		if (!RuntimeTargetFacts.TryCreate(module.Target, module.Target.PointerBytes is 4 or 8, out var facts))
+			throw new InvalidOperationException("Verified module target facts are unavailable for final emission.");
+
+		return new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
+			AllocatorSelection.Absent, PanicSelection.Absent, facts);
+	}
+
+	/// <summary>
+	/// Keeps only runtime declarations compatible with the selected panic
+	/// and allocator policy. Freestanding and non-hosted panic selections
+	/// never declare hosted diagnostic or allocation fallbacks.
+	/// </summary>
+	private static ImmutableDictionary<string, AbiSignaturePlan> FilterRuntimeDeclarations(
+		ImmutableDictionary<string, AbiSignaturePlan> runtime, FinalRuntimeInputs inputs, RuntimePlanResolution plan)
+	{
+		var panic = plan.Bindings.FirstOrDefault(binding => binding.Family == RuntimeHookFamily.PanicHandler);
+		var hostedPanic = panic is null || (panic.IsDefault && panic.Provider.HostedRuntime);
+		var runtimeView = runtime;
+		if (!hostedPanic)
+			runtimeView = runtimeView.RemoveRange(["puts", "exit"]);
+
+		if (inputs.Environment == RuntimeEnvironmentKind.Freestanding)
+			runtimeView = runtimeView.RemoveRange(["puts", "exit", "malloc", "free", "memset"]);
+
+		return runtimeView;
 	}
 
 	/// <summary>
@@ -135,7 +189,11 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		if (_llvmTrap is null)
 		{
 			var trapFnType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, []);
-			_llvmTrap = (trapFnType, _codegen.Module.AddFunction("llvm.trap", trapFnType));
+			var existing = _codegen.Module.GetNamedFunction("llvm.trap");
+			var trapFunction = existing.Handle == IntPtr.Zero
+				? _codegen.Module.AddFunction("llvm.trap", trapFnType)
+				: existing;
+			_llvmTrap = (trapFnType, trapFunction);
 		}
 
 		_codegen.Builder.BuildCall2(_llvmTrap.Value.Type, _llvmTrap.Value.Func, Array.Empty<LLVMValueRef>(), "");

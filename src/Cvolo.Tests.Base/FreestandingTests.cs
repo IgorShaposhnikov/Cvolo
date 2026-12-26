@@ -27,4 +27,15 @@ public sealed class FreestandingTests : CompilerTestBase
 		Assert.Equal(0, exitCode);
 		Assert.DoesNotContain("malloc", stderr, StringComparison.OrdinalIgnoreCase);
 	}
+
+	[Fact]
+	public void FreestandingTrapPathCompilesWithoutHostedHooks()
+	{
+		const string fixture = "Freestanding/PanicTrapMain.cvl";
+		var (exitCode, _, stderr) = RunCompilerCheck(fixture, "--freestanding");
+
+		Assert.Equal(0, exitCode);
+		Assert.DoesNotContain("malloc", stderr, StringComparison.OrdinalIgnoreCase);
+		Assert.DoesNotContain("puts", stderr, StringComparison.OrdinalIgnoreCase);
+	}
 }

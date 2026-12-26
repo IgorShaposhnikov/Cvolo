@@ -339,6 +339,22 @@ public sealed class MirScalarEmissionTests : MirScalarEmissionTestBase
 		}
 	}
 
+	/// <summary>
+	/// Every trap graph shares one generated versioned panic entry rather
+	/// than emitting per-call fallback diagnostics or cleanup continuations.
+	/// </summary>
+	[Fact]
+	public void SingleSharedPanicEntryIsEmittedForTrapGraphs()
+	{
+		var ir = Emit("MirEmission/ScalarControlFlow.cvl", mir: true);
+		var definitions = ir.Split('\n')
+			.Count(line => line.Contains("define ", StringComparison.Ordinal)
+				&& line.Contains("@cvolo_rt_panic_v1(", StringComparison.Ordinal));
+		Assert.Equal(1, definitions);
+		Assert.Contains("call void @cvolo_rt_panic_v1(i32 ", ir, StringComparison.Ordinal);
+		Assert.Contains("call void @llvm.trap()", ir, StringComparison.Ordinal);
+	}
+
 	[Fact]
 	public void ZeroLengthHeapArrayUsesDefinedEmptyBranch()
 	{

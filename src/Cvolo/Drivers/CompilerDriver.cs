@@ -555,7 +555,9 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		using var emitter = new CodeGenerator("cvolo_module", targetLayout, optimizer, irVerifier, enableTbaa: !noTbaa, checkedFfiBounds: checkedFfiBounds, debugInfo: debugInfo, targetTriple: binder.Context.NativeTargetDisplay);
 		string ir;
 		var verifiedEmission = verified ?? throw new InvalidOperationException("Native LLVM emission requires an admitted verified module.");
-		ir = emitter.Emit(verifiedEmission, firstContext!);
+		ir = verifiedLink is not null
+			? emitter.Emit(verifiedEmission, firstContext!, verifiedLink.RuntimePlan, verifiedLink.RuntimeInputs)
+			: emitter.Emit(verifiedEmission, firstContext!);
 
 		File.WriteAllText(llPath, ir);
 		timings.Mark("llvm_emission");

@@ -257,7 +257,7 @@ internal sealed class VerifiedLinkPlan
 	{
 		ArgumentNullException.ThrowIfNull(runtimeInputs);
 		if (!string.Equals(_runtimeInputs.Revision, runtimeInputs.Revision, StringComparison.Ordinal))
-			throw new InvalidOperationException("Final runtime inputs differ from the captured adapter and proof revision.");
+			throw new InvalidOperationException("Final runtime provider binding differs from the captured link plan: runtime inputs revision changed.");
 
 		var runtimeRequirements = CaptureRuntimeRequirements(_module, _authorizations);
 		var candidate = RuntimePlanResolver.Resolve(runtimeRequirements, runtimeInputs);

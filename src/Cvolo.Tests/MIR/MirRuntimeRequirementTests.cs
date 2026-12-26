@@ -922,6 +922,33 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	}
 
 	[Fact]
+	public void ExplicitPanicFlagsDetermineFailStopGuards()
+	{
+		var requirement = PanicRequirement();
+		var returning = PanicProvider("custom.returning", returnsNormally: true, verifiedNonReturning: false);
+		var returningPlan = RuntimePlanResolver.Resolve([requirement],
+			Hosted(panic: PanicSelection.Explicit(returning)));
+		Assert.True(returningPlan.IsValid, string.Join(Environment.NewLine, returningPlan.Errors));
+		var guarded = Assert.Single(returningPlan.Adapters);
+		Assert.True(guarded.EnforcesNoNormalSuccessor);
+		Assert.True(guarded.ForcesFailStopTrap);
+
+		var nonReturning = PanicProvider("custom.stop", returnsNormally: false, verifiedNonReturning: true);
+		var stopPlan = RuntimePlanResolver.Resolve([requirement],
+			Hosted(panic: PanicSelection.Explicit(nonReturning)));
+		Assert.True(stopPlan.IsValid, string.Join(Environment.NewLine, stopPlan.Errors));
+		var verified = Assert.Single(stopPlan.Adapters);
+		Assert.True(verified.EnforcesNoNormalSuccessor);
+		Assert.False(verified.ForcesFailStopTrap);
+
+		var uncheckedProvider = PanicProvider("custom.unchecked", returnsNormally: false, verifiedNonReturning: false);
+		var invalid = RuntimePlanResolver.Resolve([requirement],
+			Hosted(panic: PanicSelection.Explicit(uncheckedProvider)));
+		Assert.False(invalid.IsValid);
+		Assert.Contains(invalid.Errors, error => error.Contains("non-returning", StringComparison.OrdinalIgnoreCase));
+	}
+
+	[Fact]
 	public void ManagedToolingReadsVerifiedFactsWithoutLlm()
 	{
 		var target = CompilationTargetProfile.Resolve("x86_64-pc-linux-gnu", 8);

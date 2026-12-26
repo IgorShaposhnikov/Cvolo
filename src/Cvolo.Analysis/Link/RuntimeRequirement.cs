@@ -646,19 +646,21 @@ internal static class RuntimeProviderResolver
 		else if (!conventionSupported)
 			error = $"PanicHandler provider '{requested}' uses an unsupported calling convention.";
 
+		var returnsNormally = !hasDefinition || function.Symbol.ReturnType.Name != "noreturn";
+		var verifiedNonReturning = hasDefinition && !returnsNormally;
 		var definition = new RuntimeProviderDefinition(requested, RuntimeHookFamily.PanicHandler,
 			facts.TargetTriple, facts.PointerBytes, RuntimeRequirementCollector.PanicSignature,
 			RuntimeRequirementCollector.CurrentContractRevision, targetCompatibility,
 			IsResolved: hasDefinition, IsAccessible: accessible, IsAmbiguous: matches.Count > 1,
 			IsDuplicate: false, IsConforming: true, IsDefaultable: true, IsCallable: hasDefinition,
 			HasRequiredSignature: signatureMatches, HasSupportedCallingConvention: conventionSupported,
-			ReturnsNormally: true, VerifiedNonReturning: false, AllocationFree: true, HostedRuntime: false,
-			ToolchainAbiMode: facts.ToolchainAbiMode);
+			ReturnsNormally: returnsNormally, VerifiedNonReturning: verifiedNonReturning, AllocationFree: true,
+			HostedRuntime: false, ToolchainAbiMode: facts.ToolchainAbiMode);
 		return new RuntimeProviderReference(RuntimeHookFamily.PanicHandler, requested,
 			RuntimeRequirementCollector.PanicAdapterSymbol, RuntimeRequirementCollector.PanicSignature,
 			RuntimeRequirementCollector.CurrentContractRevision, facts.TargetTriple, facts.PointerBytes,
-			ReturnsNormally: true, VerifiedNonReturning: false, AllocationFree: true, HostedRuntime: false,
-			Definition: definition, ToolchainAbiMode: facts.ToolchainAbiMode);
+			ReturnsNormally: returnsNormally, VerifiedNonReturning: verifiedNonReturning, AllocationFree: true,
+			HostedRuntime: false, Definition: definition, ToolchainAbiMode: facts.ToolchainAbiMode);
 	}
 
 	private static bool HasPanicSignature(FunctionSymbol symbol)
