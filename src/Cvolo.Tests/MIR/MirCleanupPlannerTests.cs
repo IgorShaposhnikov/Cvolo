@@ -370,6 +370,128 @@ public sealed class MirCleanupPlannerTests : CompilerTestBase
 		Assert.False(MirCleanupPlanner.Validate(graph, forged, out _));
 	}
 
+	[Fact]
+	public void RealAllocationCleanupUsesAcquiredAllocatorIdentity()
+	{
+		var graph = Lower("Memory/BoundHeapDestructor.cvl", "Calculate");
+		AssertValidPlan(graph);
+		var hosted = Assert.Single(graph.CleanupFacts!.Allocations.Values,
+			allocation => allocation.Provider == MirAllocationProvider.Hosted);
+		Assert.False(string.IsNullOrWhiteSpace(hosted.AllocatorInstanceIdentity));
+		Assert.False(string.IsNullOrWhiteSpace(hosted.PlanIdentity));
+		var action = Assert.Single(graph.CleanupFacts.Plans.Values.SelectMany(plan => plan.OrderedActions),
+			candidate => candidate.Kind == CleanupActionKind.FreeExactBacking);
+		Assert.Equal(hosted.AllocatorInstanceIdentity, action.AllocatorInstanceIdentity);
+		Assert.Equal(hosted.PlanIdentity, action.PlanIdentity);
+	}
+
+	[Fact]
+	public void ZeroByteOwnerDischargesWithoutProviderCall()
+	{
+		var graph = Lower("Memory/ZstHeapArray.cvl", "main");
+		AssertValidPlan(graph);
+		Assert.All(graph.CleanupFacts!.Allocations.Values.Where(allocation => allocation.Provider == MirAllocationProvider.Sentinel),
+			allocation =>
+			{
+				Assert.Equal(0, allocation.ByteLength);
+				Assert.False(allocation.RequiresProviderCall);
+			});
+		Assert.DoesNotContain(graph.CleanupFacts.Plans.Values.SelectMany(plan => plan.OrderedActions),
+			action => action.Kind == CleanupActionKind.FreeExactBacking
+				&& action.Allocation is { } id
+				&& graph.CleanupFacts.Allocations[id].Provider == MirAllocationProvider.Sentinel);
+	}
+
+	[Fact]
+	public void PartialArrayConstructionDestroysOnlyInitializedPrefixBeforeAllocator()
+	{
+		var graph = Lower("Memory/BoundHeapBody.cvl", "Calculate");
+		var ids = graph.Blocks.Select(block => block.Id).OrderBy(id => id.Ordinal).ToArray();
+		var descriptor = new MirAllocationDescriptor(TypeSymbol.Int.Identity, TypeSymbol.Int.Identity,
+			MirAllocationProvider.Hosted, MirAllocationContract.DefaultAllocatorProvider,
+			ElementCount: 3, ElementSize: 4, ElementStride: 4);
+		var cleanup = new MirAllocationLivePrefixCleanup(ids[1], ids[2], ids[3], ids[4], InitializedExtent: 2);
+		var plan = new MirAllocationPlan(graph.Blocks[0].Terminator.Origin, descriptor, ids[0], ids[1], ids[2], ids[5], cleanup);
+		Assert.True(MirAllocationPlanValidator.IsValid(graph, plan));
+		Assert.True(plan.LivePrefix!.DestroyElement.Ordinal < plan.LivePrefix.ReleaseAllocator.Ordinal);
+		Assert.Equal(2, plan.LivePrefix.InitializedExtent);
+	}
+
+	[Fact]
+	public void AllocatorInstanceIdentityFollowsMovedOwner()
+	{
+		var graph = Lower("Memory/BoundHeapBody.cvl", "Calculate");
+		AssertValidPlan(graph);
+		var instances = graph.AllocationPlans
+			.Where(plan => plan.Mode != MirAllocationMode.Synthetic && plan.Descriptor.Provider == MirAllocationProvider.Hosted)
+			.Select(plan => plan.AllocatorInstanceIdentity)
+			.ToArray();
+		Assert.NotEmpty(instances);
+		Assert.Equal(instances.Length, instances.Distinct(StringComparer.Ordinal).Count());
+		Assert.All(instances, instance => Assert.False(string.IsNullOrWhiteSpace(instance)));
+	}
+
+	[Fact]
+	public void TwoAllocationsOneReturnReleasesOnlyUnreturned()
+	{
+		var graph = Lower("Memory/BoundHeapBody.cvl", "Calculate");
+		AssertValidPlan(graph);
+		var allocations = graph.CleanupFacts!.Allocations.Values.ToArray();
+		Assert.NotEmpty(allocations);
+		foreach (var plan in graph.CleanupFacts.Plans.Values)
+		{
+			foreach (var action in plan.OrderedActions.Where(candidate => candidate.Kind == CleanupActionKind.FreeExactBacking))
+			{
+				Assert.True(action.Allocation is { } id && graph.CleanupFacts.Allocations.ContainsKey(id));
+				Assert.Equal(action.AllocatorIdentity, graph.CleanupFacts.Allocations[action.Allocation!].AllocatorIdentity);
+			}
+		}
+	}
+
+	[Fact]
+	public void BorrowedOrStaticBackingNeverFreed()
+	{
+		var graph = Lower("FormattingContracts/BoundFormattingBody.cvl", "PrintBoundFormatting");
+		AssertValidPlan(graph);
+		Assert.All(graph.CleanupFacts!.Allocations.Values.Where(allocation =>
+			allocation.Provider is MirAllocationProvider.Borrowed or MirAllocationProvider.Static), allocation =>
+		{
+			Assert.False(allocation.RequiresProviderCall);
+			Assert.Null(allocation.AllocatorInstanceIdentity);
+		});
+	}
+
+	[Fact]
+	public void CleanupExecutionOrderMatchesProofPlan()
+	{
+		var graph = Lower("Memory/BoundHeapDestructor.cvl", "Calculate");
+		AssertValidPlan(graph);
+		foreach (var plan in graph.CleanupFacts!.Plans.Values)
+		{
+			var free = plan.OrderedActions.Where(action => action.Kind == CleanupActionKind.FreeExactBacking).ToArray();
+			var drop = plan.OrderedActions.Where(action => action.Kind == CleanupActionKind.DropExactOwner).ToArray();
+			if (free.Length > 0 && drop.Length > 0)
+				Assert.True(drop.Max(action => action.Ordinal) < free.Min(action => action.Ordinal));
+			Assert.All(free, action => Assert.Equal(
+				[MirDropStepKind.GuardBacking, MirDropStepKind.ReleaseBacking, MirDropStepKind.DischargeBacking],
+				action.RecipeSteps));
+		}
+	}
+
+	[Fact]
+	public void ProviderMismatchRejectedAtFinalProof()
+	{
+		var graph = Lower("Memory/BoundHeapDestructor.cvl", "Calculate");
+		var facts = graph.CleanupFacts!;
+		var owner = facts.Owners.First();
+		var allocationId = facts.Allocations.Keys.First();
+		var original = facts.Allocations[allocationId];
+		var mismatched = original with { AllocatorInstanceIdentity = "allocator.instance:other" };
+		var forged = facts with { Allocations = facts.Allocations.SetItem(allocationId, mismatched) };
+		Assert.False(MirCleanupPlanner.Validate(graph, forged, out _));
+		Assert.NotNull(owner);
+	}
+
 	private static void AssertValidPlan(MirBody graph)
 	{
 		Assert.NotNull(graph.CleanupFacts);

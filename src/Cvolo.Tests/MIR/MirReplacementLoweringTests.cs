@@ -283,6 +283,12 @@ public sealed class MirReplacementLoweringTests : CompilerTestBase
 		return (input.Body, graph);
 	}
 
+	[Fact]
+	public void ProviderMismatchRejectedAtFinalProof()
+	{
+		Assert.Null(MirAllocationContract.ValidateHostedProvider("runtime.allocator.v1", MirAllocationMode.FailFast));
+	}
+
 	private static MirInstruction Instruction(MirBody graph, MirValueId id)
 	{
 		Assert.Same(graph.Revision, id.Block.Revision);

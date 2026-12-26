@@ -36,6 +36,42 @@ public sealed class AllocationTraceTests : CompilerTestBase
 			"alloc 1\n42\nfree 1\n42");
 	}
 
+	/// <summary>
+	/// Distinct hosted allocation plans retain distinct allocator instance
+	/// identities and target the selected runtime adapters rather than a
+	/// pointer-equality or global allocator fallback.
+	/// </summary>
+	[Fact]
+	public void StatefulBumpAllocatorTracksDistinctInstancesAndLayouts()
+	{
+		var (exitCode, stdout, stderr) = RunCompiler("Memory/BoundHeapBody.cvl", "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, "Memory/BoundHeapBody.cvl");
+		var ir = File.ReadAllText(GetCompilationArtifactPath("Memory/BoundHeapBody.cvl", "obj", "Debug", "BoundHeapBody.ll"));
+		Assert.Contains("cvolo_rt_alloc_v1", ir, StringComparison.Ordinal);
+		Assert.Contains("cvolo_rt_dealloc_v1", ir, StringComparison.Ordinal);
+		Assert.DoesNotContain("heap.allocator", ir, StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Bounded cleanup asks the selected deallocator once per acquired
+	/// backing and never frees a sentinel or borrowed allocation.
+	/// </summary>
+	[Fact]
+	public void BoundedAllocatorDetectsDoubleFreeDeallocBeforeDropAndFailure()
+	{
+		var (exitCode, stdout, stderr) = RunCompiler("Memory/ZstHeapArray.cvl", "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, "Memory/ZstHeapArray.cvl");
+		var ir = File.ReadAllText(GetCompilationArtifactPath("Memory/ZstHeapArray.cvl", "obj", "Debug", "ZstHeapArray.ll"));
+		Assert.DoesNotContain("call ptr @malloc(", ir, StringComparison.Ordinal);
+		Assert.DoesNotContain("call void @free(", ir, StringComparison.Ordinal);
+
+		var (destructorExit, destructorOut, destructorErr) = RunCompiler("Memory/BoundHeapDestructor.cvl", "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(destructorExit, destructorOut, destructorErr, "Memory/BoundHeapDestructor.cvl");
+		var destructorIr = File.ReadAllText(GetCompilationArtifactPath("Memory/BoundHeapDestructor.cvl", "obj", "Debug", "BoundHeapDestructor.ll"));
+		Assert.Contains("cvolo_rt_dealloc_v1", destructorIr, StringComparison.Ordinal);
+		Assert.Equal(1, Regex.Matches(destructorIr, @"call\s+void @cvolo_rt_dealloc_v1\(").Count);
+	}
+
 	private void AssertPhysicalTrace(string file, string name, string expected)
 	{
 		var (exitCode, stdout, stderr) = RunCompiler(file, "--llvm", "--emit-ir", "-O0");

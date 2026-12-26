@@ -47,7 +47,8 @@ internal sealed record MirProof(
 			|| !new MirCleanupElaboration(body, effects).IsValid()
 			|| !MirBackingReceipts.Matches(body, dispositions)
 			|| !MirEffectRevisionBoundary.TrySupplyReceipt(supplier, body, effects, target, out var effectRevision)
-			|| effectRevision.FinalFacts is not { } closure || !closure.MatchesRevision(body, target))
+			|| effectRevision.FinalFacts is not { } closure || !closure.MatchesRevision(body, target)
+			|| closure.AllocationBinding is not { } allocationBinding || !allocationBinding.Matches(body, target))
 		{
 			return null;
 		}
@@ -82,6 +83,7 @@ internal sealed record MirProof(
 			|| !Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId)
 			|| !EffectRevision.Matches(graph)
 			|| EffectRevision.FinalFacts is not { } closure || !closure.MatchesRevision(graph, target)
+			|| closure.AllocationBinding is not { } allocationBinding || !allocationBinding.Matches(graph, target)
 			|| MirFinalFactProducer.Capture(graph, target, Effects) is not { } fresh || !fresh.Equals(closure)
 			|| !ReferenceEquals(EffectRevision.CleanupReceipt, Receipt.CleanupReceipt)
 			|| !ReferenceEquals(EffectRevision.Revision, graph.Revision)

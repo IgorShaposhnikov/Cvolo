@@ -184,6 +184,7 @@ internal sealed class VerifiedLinkPlan
 	internal ImmutableArray<NativeLinkInput> NativeBindings => _inputs.NativeBindings;
 	internal FinalRuntimeInputs RuntimeInputs => _runtimeInputs;
 	internal RuntimePlanResolution RuntimePlan => _runtimePlan;
+	internal string RuntimeInputRevision => $"{_runtimeInputs.Revision}|{_runtimePlan.Revision}";
 
 	/// <summary>
 	/// A final link cannot be authorized by a transitional preparation
@@ -237,7 +238,7 @@ internal sealed class VerifiedLinkPlan
 		{
 			runtimePlan = RuntimePlanResolver.Resolve(runtimeRequirements, runtimeInputs);
 			runtimePlan.RequireValid();
-			runtimeProviders = CaptureRuntimeProviderExpectations(runtimePlan);
+			runtimeProviders = CaptureRuntimeProviderExpectations(runtimePlan, runtimeInputs);
 		}
 
 		var reconciliation = module.ValidateLinkGuarantees(effectDependencies, runtimeProviders);
@@ -255,10 +256,14 @@ internal sealed class VerifiedLinkPlan
 	internal void ValidateRuntimeInputs(FinalRuntimeInputs runtimeInputs)
 	{
 		ArgumentNullException.ThrowIfNull(runtimeInputs);
+		if (!string.Equals(_runtimeInputs.Revision, runtimeInputs.Revision, StringComparison.Ordinal))
+			throw new InvalidOperationException("Final runtime inputs differ from the captured adapter and proof revision.");
+
 		var runtimeRequirements = CaptureRuntimeRequirements(_module, _authorizations);
 		var candidate = RuntimePlanResolver.Resolve(runtimeRequirements, runtimeInputs);
 		candidate.RequireValid();
-		if (!BindingsEquivalent(_runtimePlan.Bindings, candidate.Bindings)
+		if (!string.Equals(_runtimePlan.Revision, candidate.Revision, StringComparison.Ordinal)
+			|| !BindingsEquivalent(_runtimePlan.Bindings, candidate.Bindings)
 			|| !AdaptersEquivalent(_runtimePlan.Adapters, candidate.Adapters))
 			throw new InvalidOperationException("Final runtime provider binding differs from the captured link plan.");
 	}
@@ -291,11 +296,23 @@ internal sealed class VerifiedLinkPlan
 			EffectTrustEvidence.CurrentSchemaRevision);
 	}
 
-	private static ImmutableArray<EffectRuntimeProviderExpectation> CaptureRuntimeProviderExpectations(RuntimePlanResolution plan)
+	private static ImmutableArray<EffectRuntimeProviderExpectation> CaptureRuntimeProviderExpectations(RuntimePlanResolution plan,
+		FinalRuntimeInputs runtimeInputs)
 	{
-		return plan.Bindings.Select(binding => new EffectRuntimeProviderExpectation(binding.Family.ToString(),
-			binding.Provider.ProviderIdentity, binding.Provider.SymbolIdentity, binding.Provider.AbiKey,
-			binding.Provider.ContractRevision)).ToImmutableArray();
+		var revision = $"{runtimeInputs.Revision}|{plan.Revision}";
+		return plan.Bindings.Select(binding =>
+		{
+			var adapter = plan.Adapters.FirstOrDefault(candidate => candidate.Family == binding.Family)?.AdapterIdentity;
+			var providerPlan = $"{binding.Family}:{binding.Provider.ProviderIdentity}:{binding.Provider.SymbolIdentity}:{binding.Provider.AbiKey}:{binding.Provider.ContractRevision}:{adapter}";
+			return new EffectRuntimeProviderExpectation(binding.Family.ToString(),
+				binding.Provider.ProviderIdentity, binding.Provider.SymbolIdentity, binding.Provider.AbiKey,
+				binding.Provider.ContractRevision)
+			{
+				AdapterIdentity = adapter,
+				ProviderPlanIdentity = providerPlan,
+				RuntimeInputRevision = revision
+			};
+		}).ToImmutableArray();
 	}
 
 	private static bool BindingsEquivalent(ImmutableArray<RuntimeProviderBinding> left, ImmutableArray<RuntimeProviderBinding> right)

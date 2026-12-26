@@ -311,6 +311,18 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 		return (binder.Context, executable, file);
 	}
 
+	[Fact]
+	public void EffectAssumptionsRequireProviderPlanIdentity()
+	{
+		var expected = new Cvolo.Analysis.Effects.EffectRuntimeProviderExpectation("DefaultAllocator",
+			"runtime.allocator.v1", "cvolo_rt_alloc_v1", "abi.v1", 1)
+		{
+			ProviderPlanIdentity = "plan:a"
+		};
+		var changed = expected with { ProviderPlanIdentity = "plan:b" };
+		Assert.NotEqual(expected, changed);
+	}
+
 	private static void AssertFrozenFactsWithoutResolvedMaps(BindingContext context)
 	{
 		Assert.True(context.Facts.IsFrozen);

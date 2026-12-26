@@ -1114,6 +1114,16 @@ public sealed class MirCleanupTests : CompilerTestBase
 		throw new InvalidOperationException("Cleanup trace did not reach a return.");
 	}
 
+	[Fact]
+	public void ZeroByteOwnerDischargesWithoutProviderCall()
+	{
+		var sentinel = new AllocationObligation(new AllocationObligationId("allocation:sentinel"),
+			new OwnerObligationId("owner:sentinel"), Cvolo.Analysis.Symbols.Base.TypeSymbol.Int.Identity,
+			MirAllocationProvider.Sentinel, null, 0, 0, 0);
+		Assert.True(sentinel.IsValid());
+		Assert.False(sentinel.RequiresProviderCall);
+	}
+
 	private static MirInstruction Instruction(MirBody graph, MirValueId id)
 	{
 		Assert.Same(graph.Revision, id.Block.Revision);

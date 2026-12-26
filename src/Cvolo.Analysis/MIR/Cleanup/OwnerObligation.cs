@@ -73,20 +73,67 @@ internal sealed record AllocationObligation(
 	int ElementCount,
 	int ElementSize)
 {
+	/// <summary>
+	/// Stable identity of the selected allocation plan that acquired this
+	/// obligation, including the exact graph revision and reservation.
+	/// </summary>
+	internal string? PlanIdentity { get; init; }
+
+	/// <summary>
+	/// Identity of the allocator object acquired for one hosted allocation.
+	/// Sentinel, borrowed and static backings never carry an allocator instance.
+	/// </summary>
+	internal string? AllocatorInstanceIdentity { get; init; }
+
+	/// <summary>
+	/// Exact reservation place and local bound to this allocation.
+	/// </summary>
+	internal MirPlaceId? Reservation { get; init; }
+	internal HirLocalId? Local { get; init; }
+
+	/// <summary>
+	/// Original layout and element shape facts used to release the backing.
+	/// </summary>
+	internal TypeIdentity? ElementType { get; init; }
+	internal long ElementStride { get; init; }
+	internal long ElementAlignment { get; init; }
+	internal string? LayoutProvenance { get; init; }
+	internal bool DynamicElementCount { get; init; }
+
+	/// <summary>
+	/// Initialized live-prefix extent, when partial element construction is
+	/// represented by the selected allocation plan. Null means whole backing.
+	/// </summary>
+	internal int? InitializedExtent { get; init; }
+
 	internal bool RequiresProviderCall => Provider == MirAllocationProvider.Hosted && ByteLength > 0;
 
 	internal bool IsValid()
 	{
-		if (string.IsNullOrWhiteSpace(Type.ToDebugString()) || ByteLength < 0 || ElementCount < 0 || ElementSize < 0)
+		if (Type is null || string.IsNullOrWhiteSpace(Type.ToDebugString()) || Owner is null || Id is null
+			|| ByteLength < 0 || ElementCount < 0 || ElementSize < 0 || ElementStride < 0 || ElementAlignment < 0)
 		{
 			return false;
 		}
 
 		return Provider switch
 		{
-			MirAllocationProvider.Hosted => ByteLength > 0 && !string.IsNullOrWhiteSpace(AllocatorIdentity),
-			MirAllocationProvider.Static or MirAllocationProvider.Borrowed => true,
-			MirAllocationProvider.Sentinel => ByteLength == 0 && string.IsNullOrWhiteSpace(AllocatorIdentity),
+			MirAllocationProvider.Hosted => ByteLength > 0 && ElementSize > 0
+				&& ElementStride > 0
+				&& !string.IsNullOrWhiteSpace(AllocatorIdentity)
+				&& !string.Equals(AllocatorIdentity, "heap.allocator", StringComparison.Ordinal)
+				&& !string.Equals(AllocatorIdentity, "default(A)", StringComparison.Ordinal)
+				&& !string.IsNullOrWhiteSpace(AllocatorInstanceIdentity)
+				&& !string.Equals(AllocatorInstanceIdentity, "heap.allocator", StringComparison.Ordinal)
+				&& !string.Equals(AllocatorInstanceIdentity, "default(A)", StringComparison.Ordinal)
+				&& !string.Equals(AllocatorInstanceIdentity, "default.allocator", StringComparison.Ordinal),
+			MirAllocationProvider.Static or MirAllocationProvider.Borrowed => string.IsNullOrWhiteSpace(AllocatorInstanceIdentity)
+				&& !string.Equals(AllocatorIdentity, "heap.allocator", StringComparison.Ordinal),
+			MirAllocationProvider.Sentinel => ByteLength == 0
+				&& ElementSize == 0
+				&& ElementStride == 0
+				&& string.IsNullOrWhiteSpace(AllocatorIdentity)
+				&& string.IsNullOrWhiteSpace(AllocatorInstanceIdentity),
 			_ => false
 		};
 	}
@@ -143,7 +190,11 @@ internal sealed record CleanupAction(
 	internal string ActionId { get; init; } = string.Empty;
 	internal AllocationObligationId? Allocation { get; init; }
 	internal string? AllocatorIdentity { get; init; }
+	internal string? AllocatorInstanceIdentity { get; init; }
+	internal string? PlanIdentity { get; init; }
 	internal long ByteLength { get; init; }
+	internal int? InitializedExtent { get; init; }
+	internal MirAllocationProvider? AllocationProvider { get; init; }
 	internal NoActionReason Reason { get; init; }
 	internal OwnerRequiredDisposition RequiredDisposition { get; init; }
 	internal ImmutableArray<OwnerObligationId> ChildCoverage { get; init; } = [];

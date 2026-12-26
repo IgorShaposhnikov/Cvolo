@@ -322,6 +322,16 @@ public sealed class MirDestructionTransactionTests : CompilerTestBase
 			null, null, MirOwnerTransactionPhase.Prepared, [], MirTransactionOutcome.Normal, ["mir.cleanup"], NoActionReason.None);
 	}
 
+	[Fact]
+	public void BorrowedOrStaticBackingNeverFreed()
+	{
+		var borrowed = new AllocationObligation(new AllocationObligationId("allocation:borrowed"),
+			new OwnerObligationId("owner:borrowed"), Cvolo.Analysis.Symbols.Base.TypeSymbol.Int.Identity,
+			MirAllocationProvider.Borrowed, null, 16, 4, 4);
+		Assert.True(borrowed.IsValid());
+		Assert.False(borrowed.RequiresProviderCall);
+	}
+
 	private MirBody Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

@@ -93,7 +93,9 @@ internal sealed partial class BodyLowerer
 		{
 			Mode = MirAllocationMode.FailFast,
 			Reservation = place,
-			Local = local.Id
+			Local = local.Id,
+			AllocatorInstanceIdentity = descriptor.Provider == MirAllocationProvider.Hosted
+				? MirAllocationContract.InstanceIdentity(local.Id, place) : null
 		});
 	}
 

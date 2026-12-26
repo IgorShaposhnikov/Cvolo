@@ -60,7 +60,7 @@ internal static class MirBackingReceipts
 					|| owner.ConditionalValue != obligation.ConditionalValue || owner.MayBeUnpublished != obligation.MayBeUnpublished
 					|| owner.Reservation != release.Reservation || release.Local != owner.Local
 					|| release.Step.Type != graph.Locals[owner.Local.Ordinal].Type
-					|| !MatchesPhysicalBackingTriple(operations, release, owner))
+					|| !MatchesPhysicalBackingTriple(graph, operations, release, owner))
 					return false;
 			}
 
@@ -74,7 +74,7 @@ internal static class MirBackingReceipts
 	/// complete enclosing guard and discharge to identify that same
 	/// owner and reservation on one lexical source exit.
 	/// </summary>
-	private static bool MatchesPhysicalBackingTriple(ImmutableArray<MirBoundCleanupStep> operations,
+	private static bool MatchesPhysicalBackingTriple(MirBody graph, ImmutableArray<MirBoundCleanupStep> operations,
 		MirBoundCleanupStep release, MirBackingDisposition owner)
 	{
 		var guardIndex = release.Step.Parent;
@@ -91,16 +91,47 @@ internal static class MirBackingReceipts
 			|| discharge.Step.Kind != MirDropStepKind.DischargeBacking || discharge.Step.Parent != guardIndex)
 			return false;
 
-		foreach (var step in new[] { guard, discharge })
+		foreach (var step in new[] { guard, release, discharge })
 		{
 			if (step.Local != owner.Local || step.Reservation != owner.Reservation
 				|| step.Step.Type != release.Step.Type || step.Scope != release.Scope || step.Origin != release.Origin
 				|| step.Step.Slot is not null || step.Step.Callable is not null
 				|| step.Place is not null || step.Value is not null || step.Receiver is not null)
 				return false;
+
+			if (!Equals(step.Allocation, release.Allocation)
+				|| !string.Equals(step.AllocatorIdentity, release.AllocatorIdentity, StringComparison.Ordinal)
+				|| !string.Equals(step.AllocatorInstanceIdentity, release.AllocatorInstanceIdentity, StringComparison.Ordinal)
+				|| !string.Equals(step.PlanIdentity, release.PlanIdentity, StringComparison.Ordinal)
+				|| step.ByteLength != release.ByteLength
+				|| step.AllocationProvider != release.AllocationProvider
+				|| step.InitializedExtent != release.InitializedExtent)
+				return false;
 		}
 
-		return true;
+		var hasRealPlan = !graph.AllocationPlans.IsDefault
+			&& graph.AllocationPlans.Any(plan => plan is not null && plan.Mode != MirAllocationMode.Synthetic);
+		if (!hasRealPlan)
+			return release.Allocation is null;
+
+		if (owner.Local.Ordinal < 0 || owner.Local.Ordinal >= graph.Locals.Length)
+			return false;
+
+		var local = graph.Locals[owner.Local.Ordinal];
+		var allocation = MirCleanupPlanner.ResolveAllocation(graph, local, owner.Reservation,
+			OwnerObligationId.ForLocal(owner.Local));
+		if (!allocation.IsValid() || release.Allocation != allocation.Id
+			|| !string.Equals(release.AllocatorIdentity, allocation.AllocatorIdentity, StringComparison.Ordinal)
+			|| !string.Equals(release.AllocatorInstanceIdentity, allocation.AllocatorInstanceIdentity, StringComparison.Ordinal)
+			|| !string.Equals(release.PlanIdentity, allocation.PlanIdentity, StringComparison.Ordinal)
+			|| release.ByteLength != allocation.ByteLength
+			|| release.AllocationProvider != allocation.Provider
+			|| release.InitializedExtent != allocation.InitializedExtent)
+			return false;
+
+		return allocation.Provider == MirAllocationProvider.Hosted
+			? allocation.RequiresProviderCall
+			: !allocation.RequiresProviderCall;
 	}
 
 	/// <summary>

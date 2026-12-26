@@ -319,6 +319,32 @@ internal sealed record FinalRuntimeInputs(
 {
 	internal bool IsClosed => Enum.IsDefined(ArtifactKind) && Enum.IsDefined(Environment)
 		&& Allocator is not null && Panic is not null && TargetFacts is { IsClosed: true };
+
+	/// <summary>
+	/// Exact deterministic revision of the selected runtime artifact,
+	/// environment, allocator/panic providers and target facts. Changing any
+	/// provider selection or target input changes this revision and
+	/// invalidates dependent adapter receipts.
+	/// </summary>
+	internal string Revision => $"{ArtifactKind}|{Environment}|{Describe(Allocator)}|{Describe(Panic)}|{TargetFacts.TargetIdentityKey}|{TargetFacts.SupportsAllocationFreeTrap}|{TargetFacts.EffectiveNativeIntegerBitWidth}";
+
+	private static string Describe(AllocatorSelection selection)
+	{
+		return $"{selection.Kind}:{DescribeProvider(selection.Provider)}";
+	}
+
+	private static string Describe(PanicSelection selection)
+	{
+		return $"{selection.Kind}:{DescribeProvider(selection.Provider)}";
+	}
+
+	private static string DescribeProvider(RuntimeProviderReference? provider)
+	{
+		if (provider is null)
+			return "none";
+
+		return $"{provider.ProviderIdentity}:{provider.SymbolIdentity}:{provider.AbiKey}:{provider.ContractRevision}:{provider.TargetTriple}:{provider.PointerBytes}";
+	}
 }
 
 internal sealed record RuntimeProviderBinding(
@@ -347,6 +373,22 @@ internal sealed record RuntimePlanResolution(
 	bool HasHiddenHostedImports,
 	bool HasDeferredFinalLinkDemands = false)
 {
+	/// <summary>
+	/// Exact identity of the selected provider bindings and generated adapter
+	/// plans. Reusing an adapter receipt after any binding change is rejected.
+	/// </summary>
+	internal string Revision
+	{
+		get
+		{
+			var bindings = string.Join(";", Bindings.Select(binding =>
+				$"{binding.Family}:{binding.Provider.ProviderIdentity}:{binding.Provider.SymbolIdentity}:{binding.Provider.AbiKey}:{binding.Provider.ContractRevision}:{binding.IsDefault}:{binding.IsTargetTrap}"));
+			var adapters = string.Join(";", Adapters.Select(adapter =>
+				$"{adapter.Family}:{adapter.AdapterIdentity}:{adapter.ProviderIdentity}:{adapter.EnforcesNoNormalSuccessor}:{adapter.EnforcesOrdinaryFailureNoRetry}:{adapter.ForcesFailStopTrap}"));
+			return $"{bindings}|{adapters}|{HasHiddenHostedImports}|{HasDeferredFinalLinkDemands}";
+		}
+	}
+
 	internal void RequireValid()
 	{
 		if (!IsValid)

@@ -1,5 +1,7 @@
 namespace System.Memory;
 
+extern void abort();
+
 /// <summary>
 /// Owns one constructed T element in provider storage. The allocator
 /// instance and the exact allocation layout are retained by value so
@@ -64,7 +66,48 @@ public extension Heap<T, A>
 
     public Heap<T, A> .Create(T value)
     {
-        return Heap<T, A>(value);
+        val allocator = default(A);
+        val layout = Layout.FromType<T>();
+        if (layout.Size == 0)
+        {
+            return Heap<T, A>(allocator, layout, (void*)1, value);
+        }
+
+        val storage = allocator.Alloc(layout);
+        if (storage == (void*)0)
+        {
+            abort();
+        }
+        return Heap<T, A>(allocator, layout, storage, value);
+    }
+
+    public Heap<T, A> .Create(A allocator, T value)
+    {
+        val layout = Layout.FromType<T>();
+        if (layout.Size == 0)
+        {
+            return Heap<T, A>(allocator, layout, (void*)1, value);
+        }
+
+        val storage = allocator.Alloc(layout);
+        if (storage == (void*)0)
+        {
+            abort();
+        }
+        return Heap<T, A>(allocator, layout, storage, value);
+    }
+
+    public Result<Heap<T, A>, AllocationError> .TryCreate(A allocator, T value)
+    {
+        val layout = Layout.FromType<T>();
+        if (layout.Size == 0)
+            return Result<Heap<T, A>, AllocationError> { Ok: Heap<T, A>(allocator, layout, (void*)1, value) };
+
+        val storage = allocator.Alloc(layout);
+        if (storage == (void*)0)
+            return Result<Heap<T, A>, AllocationError> { Err: AllocationError.OutOfMemory };
+
+        return Result<Heap<T, A>, AllocationError> { Ok: Heap<T, A>(allocator, layout, storage, value) };
     }
 
     public Result<Heap<T, A>, AllocationError> .TryCreate(T value)
@@ -120,6 +163,47 @@ public extension HeapArray<T, A>
     }
 
     [UnsafeBody]
+    HeapArray(int length, Layout layout, A allocator)
+    {
+        AllocatorInstance = allocator;
+        AllocationLayout = layout;
+        if (length <= 0 || layout.Size == 0)
+        {
+            Length = length <= 0 ? 0 : length;
+            Data = (T*)1;
+            return;
+        }
+
+        var nuint bytes = layout.Size * (nuint)length;
+        if (bytes / (nuint)length != layout.Size)
+        {
+            Length = 0;
+            Data = (T*)1;
+            return;
+        }
+
+        var nuint* raw = (nuint*)AllocatorInstance.Alloc(Layout(bytes, layout.Alignment));
+        if (raw == null)
+        {
+            Length = 0;
+            Data = (T*)1;
+            return;
+        }
+
+        Data = (T*)raw;
+        Length = length;
+    }
+
+    [UnsafeBody]
+    HeapArray(int length, Layout layout, A allocator, void* storage)
+    {
+        AllocatorInstance = allocator;
+        AllocationLayout = layout;
+        Length = length;
+        Data = (T*)storage;
+    }
+
+    [UnsafeBody]
     ~HeapArray()
     {
         if (Length > 0 && AllocationLayout.Size != 0 && Data != (T*)1)
@@ -131,14 +215,40 @@ public extension HeapArray<T, A>
         }
     }
 
-    public HeapArray<T, A> .Create(int length)
+    public HeapArray<T, A> .Create(A allocator, int length)
     {
+        if (length < 0)
+        {
+            abort();
+        }
+
         val elementLayout = Layout.FromType<T>();
-        val totalSize = elementLayout.Size * (nuint)length;
-        return HeapArray<T, A>(length, elementLayout);
+        val bytes = elementLayout.Size * (nuint)length;
+        if (length > 0 && bytes / (nuint)length != elementLayout.Size)
+        {
+            abort();
+        }
+
+        if (elementLayout.Alignment == 0 || elementLayout.Alignment > 268435456
+            || (elementLayout.Alignment & (elementLayout.Alignment - 1)) != 0)
+        {
+            abort();
+        }
+
+        if (length == 0 || elementLayout.Size == 0)
+        {
+            return HeapArray<T, A>(length, elementLayout, allocator, (void*)1);
+        }
+
+        val storage = allocator.Alloc(Layout(bytes, elementLayout.Alignment));
+        if (storage == null)
+        {
+            abort();
+        }
+        return HeapArray<T, A>(length, elementLayout, allocator, storage);
     }
 
-    public Result<HeapArray<T, A>, AllocationError> .TryCreate(int length)
+    public Result<HeapArray<T, A>, AllocationError> .TryCreate(A allocator, int length)
     {
         if (length < 0)
             return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.InvalidSize };
@@ -148,9 +258,74 @@ public extension HeapArray<T, A>
         if (length > 0 && bytes / (nuint)length != elementLayout.Size)
             return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.SizeOverflow };
 
-        if (elementLayout.Alignment == 0 || (elementLayout.Alignment & (elementLayout.Alignment - 1)) != 0)
+        if (elementLayout.Alignment == 0 || elementLayout.Alignment > 268435456
+            || (elementLayout.Alignment & (elementLayout.Alignment - 1)) != 0)
             return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.UnsupportedAlignment };
 
-        return Result<HeapArray<T, A>, AllocationError> { Ok: HeapArray<T, A>(length, elementLayout) };
+        if (length == 0 || elementLayout.Size == 0)
+            return Result<HeapArray<T, A>, AllocationError> { Ok: HeapArray<T, A>(length, elementLayout, allocator, (void*)1) };
+
+        val storage = allocator.Alloc(Layout(bytes, elementLayout.Alignment));
+        if (storage == null)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.OutOfMemory };
+        return Result<HeapArray<T, A>, AllocationError> { Ok: HeapArray<T, A>(length, elementLayout, allocator, storage) };
+    }
+
+    public HeapArray<T, A> .Create(int length)
+    {
+        if (length < 0)
+        {
+            abort();
+        }
+
+        val allocator = default(A);
+        val elementLayout = Layout.FromType<T>();
+        val bytes = elementLayout.Size * (nuint)length;
+        if (length > 0 && bytes / (nuint)length != elementLayout.Size)
+        {
+            abort();
+        }
+
+        if (elementLayout.Alignment == 0 || elementLayout.Alignment > 268435456
+            || (elementLayout.Alignment & (elementLayout.Alignment - 1)) != 0)
+        {
+            abort();
+        }
+
+        if (length == 0 || elementLayout.Size == 0)
+        {
+            return HeapArray<T, A>(length, elementLayout, allocator, (void*)1);
+        }
+
+        val storage = allocator.Alloc(Layout(bytes, elementLayout.Alignment));
+        if (storage == null)
+        {
+            abort();
+        }
+        return HeapArray<T, A>(length, elementLayout, allocator, storage);
+    }
+
+    public Result<HeapArray<T, A>, AllocationError> .TryCreate(int length)
+    {
+        if (length < 0)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.InvalidSize };
+
+        val allocator = default(A);
+        val elementLayout = Layout.FromType<T>();
+        val bytes = elementLayout.Size * (nuint)length;
+        if (length > 0 && bytes / (nuint)length != elementLayout.Size)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.SizeOverflow };
+
+        if (elementLayout.Alignment == 0 || elementLayout.Alignment > 268435456
+            || (elementLayout.Alignment & (elementLayout.Alignment - 1)) != 0)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.UnsupportedAlignment };
+
+        if (length == 0 || elementLayout.Size == 0)
+            return Result<HeapArray<T, A>, AllocationError> { Ok: HeapArray<T, A>(length, elementLayout, allocator, (void*)1) };
+
+        val storage = allocator.Alloc(Layout(bytes, elementLayout.Alignment));
+        if (storage == null)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.OutOfMemory };
+        return Result<HeapArray<T, A>, AllocationError> { Ok: HeapArray<T, A>(length, elementLayout, allocator, storage) };
     }
 }

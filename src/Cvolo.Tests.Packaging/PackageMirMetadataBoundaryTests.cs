@@ -1419,6 +1419,26 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 		Assert.Equal(firstPlan.Fields.Select(field => field.Offset), secondPlan.Fields.Select(field => field.Offset));
 	}
 
+	[Fact]
+	public void ProviderMetadataNeverGrantsNoAliasOrThreadAuthorization()
+	{
+		var expected = new EffectRuntimeProviderExpectation("DefaultAllocator", "runtime.allocator.v1",
+			"cvolo_rt_alloc_v1", "abi.v1", 1)
+		{
+			AdapterIdentity = "adapter:runtime.allocator.v1",
+			ProviderPlanIdentity = "plan:runtime.allocator.v1",
+			RuntimeInputRevision = "runtime-input:1"
+		};
+		var stale = expected with { RuntimeInputRevision = "runtime-input:2" };
+		Assert.NotEqual(expected, stale);
+		foreach (var authority in Enum.GetValues<EffectTrustAuthority>())
+		{
+			Assert.False(EffectTrustPolicy.CanGrantNoAlias(authority));
+			Assert.False(EffectTrustPolicy.CanGrantThreadAuthorization(authority));
+			Assert.False(EffectTrustPolicy.CanGrantSharedBorrow(authority));
+		}
+	}
+
 	public void Dispose()
 	{
 		if (Directory.Exists(_root))

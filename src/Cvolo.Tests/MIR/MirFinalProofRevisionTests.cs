@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
@@ -201,6 +202,100 @@ public sealed class MirFinalProofRevisionTests : CompilerTestBase
 		Assert.Null(MirProof.Issue(stripped, prepared.Target, prepared.Effects, prepared.Dispositions,
 			MirLocalOwnershipEffectFactsSupplier.Instance));
 		Assert.False(MirLocalOwnershipEffectFactsSupplier.Instance.TrySupply(stripped, prepared.Effects, out _));
+	}
+
+	/// <summary>
+	/// A final proof receipt binds the exact allocation plans, selected
+	/// provider, allocator instance, cleanup receipt and runtime revision.
+	/// Altering any bound plan invalidates the proof and refuses reissue.
+	/// </summary>
+	[Fact]
+	public void AllocationPlanReceiptBoundToProofRevision()
+	{
+		var (prepared, graph, proof) = Inspect("Memory/BoundHeapBody.cvl", "Calculate");
+		var closure = Assert.IsType<MirFinalFactClosure>(proof.EffectRevision.FinalFacts);
+		var binding = Assert.IsType<MirAllocationProofBinding>(closure.AllocationBinding);
+		Assert.True(binding.Matches(graph, prepared.Target));
+		Assert.True(proof.MatchesGraph(graph, prepared.Target, prepared.Effects));
+		var plan = graph.AllocationPlans[0];
+		var changed = graph with
+		{
+			AllocationPlans = graph.AllocationPlans.SetItem(0, plan with
+			{
+				AllocatorInstanceIdentity = "allocator.instance:forged"
+			})
+		};
+		Assert.False(binding.Matches(changed, prepared.Target));
+		Assert.False(proof.MatchesGraph(changed, prepared.Target, prepared.Effects));
+		Assert.Null(MirProof.Issue(changed, prepared.Target, prepared.Effects, prepared.Dispositions,
+			MirLocalOwnershipEffectFactsSupplier.Instance));
+	}
+
+	/// <summary>
+	/// Changing the selected provider identity or allocator instance
+	/// invalidates the allocation proof instead of reusing stale evidence.
+	/// </summary>
+	[Fact]
+	public void ProviderBindingChangeInvalidatesAllocationProof()
+	{
+		var (prepared, graph, proof) = Inspect("Memory/BoundHeapBody.cvl", "Calculate");
+		var closure = Assert.IsType<MirFinalFactClosure>(proof.EffectRevision.FinalFacts);
+		var binding = Assert.IsType<MirAllocationProofBinding>(closure.AllocationBinding);
+		var plan = graph.AllocationPlans[0];
+		var changedProvider = graph with
+		{
+			AllocationPlans = graph.AllocationPlans.SetItem(0, plan with
+			{
+				Descriptor = plan.Descriptor with { ProviderIdentity = "custom.provider.v1" }
+			})
+		};
+		Assert.False(binding.Matches(changedProvider, prepared.Target));
+		Assert.False(proof.MatchesGraph(changedProvider, prepared.Target, prepared.Effects));
+		Assert.Null(MirAllocationProofBinding.Capture(changedProvider, prepared.Target));
+	}
+
+	/// <summary>
+	/// Synthetic-only allocation plans are test fixtures and cannot enter
+	/// final proof issuance as if they were admitted real heap evidence.
+	/// </summary>
+	[Fact]
+	public void FinalProofRejectsSyntheticOnlyAllocationEvidence()
+	{
+		var (prepared, graph, _) = Inspect("Memory/BoundHeapBody.cvl", "Calculate");
+		var syntheticPlans = graph.AllocationPlans.Select(plan => plan with
+		{
+			Mode = MirAllocationMode.Synthetic
+		}).ToImmutableArray();
+		var synthetic = graph with { AllocationPlans = syntheticPlans };
+		Assert.Null(MirAllocationProofBinding.Capture(synthetic, prepared.Target));
+		Assert.Null(MirProof.Issue(synthetic, prepared.Target, prepared.Effects, prepared.Dispositions,
+			MirLocalOwnershipEffectFactsSupplier.Instance));
+	}
+
+	/// <summary>
+	/// Runtime provider expectations carry exact adapter plan and runtime
+	/// input identity, so a stale plan cannot satisfy an effect assumption.
+	/// </summary>
+	[Fact]
+	public void EffectAssumptionsRequireProviderPlanIdentity()
+	{
+		var (prepared, graph, proof) = Inspect("Memory/BoundHeapBody.cvl", "Calculate");
+		var expected = new Cvolo.Analysis.Effects.EffectRuntimeProviderExpectation("DefaultAllocator", "runtime.allocator.v1",
+			"cvolo_rt_alloc_v1", "abi.v1", 1)
+		{
+			AdapterIdentity = "adapter:default-allocator:runtime.allocator.v1",
+			ProviderPlanIdentity = "plan:runtime.allocator.v1",
+			RuntimeInputRevision = "runtime-input-rev-1"
+		};
+		var stale = expected with { RuntimeInputRevision = "runtime-input-rev-2" };
+		Assert.NotEqual(expected, stale);
+		Assert.Equal(expected.ProviderPlanIdentity, expected.ProviderPlanIdentity);
+		var closure = Assert.IsType<MirFinalFactClosure>(proof.EffectRevision.FinalFacts);
+		var binding = Assert.IsType<MirAllocationProofBinding>(closure.AllocationBinding);
+		Assert.True(binding.Matches(graph, prepared.Target));
+		Assert.Contains(closure.Facts, fact => fact.FactId.StartsWith("EffectObligation:allocation-plan-revision", StringComparison.Ordinal));
+		Assert.Contains(closure.Facts, fact => fact.FactId.StartsWith("EffectObligation:adapter-plan-revision", StringComparison.Ordinal));
+		Assert.DoesNotContain(closure.Facts, fact => fact.FactId.Contains("heap.allocator", StringComparison.Ordinal));
 	}
 
 	private (PreparedMirProof Prepared, MirBody Graph, MirProof Proof) Inspect(string fixture, string name)

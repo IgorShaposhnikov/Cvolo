@@ -23,7 +23,6 @@ internal static class MirCleanupPlanner
 			.OfType<(MirBlock, int, MirInstruction)>()
 			.Where(item => item.Item3 is MirHeapReserve)
 			.ToDictionary(item => ((MirHeapReserve)item.Item3).Local, item => new MirPlaceId(item.Item1.Id, item.Item2));
-		var allocationPlans = body.AllocationPlans.IsDefault ? [] : body.AllocationPlans;
 		var sites = CollectSites(body);
 		foreach (var site in sites)
 		{
@@ -56,7 +55,7 @@ internal static class MirCleanupPlanner
 				if (cleanup.ReleasesBacking)
 				{
 					AppendBackingRelease(body, site, local, cleanup, ownerId, reservations.GetValueOrDefault(cleanup.Local),
-						allocationPlans, allocations, actions);
+						allocations, actions);
 				}
 				else if (!cleanup.DestroysValue && moves.Contains(cleanup.Local))
 				{
@@ -111,6 +110,7 @@ internal static class MirCleanupPlanner
 
 			var seen = new HashSet<string>(StringComparer.Ordinal);
 			var discharged = new HashSet<OwnerObligationId>();
+			var releasedBackings = new HashSet<AllocationObligationId>();
 			foreach (var action in plan.OrderedActions)
 			{
 				if (string.IsNullOrWhiteSpace(action.ActionId) || !seen.Add(action.ActionId))
@@ -161,11 +161,20 @@ internal static class MirCleanupPlanner
 				if (action.Kind == CleanupActionKind.FreeExactBacking)
 				{
 					if (action.Allocation is not { } allocationId
+						|| !releasedBackings.Add(allocationId)
 						|| !snapshot.Allocations.TryGetValue(allocationId, out var allocation)
 						|| !allocation.IsValid()
 						|| !allocation.RequiresProviderCall
 						|| !string.Equals(action.AllocatorIdentity, allocation.AllocatorIdentity, StringComparison.Ordinal)
-						|| action.ByteLength != allocation.ByteLength)
+						|| !string.Equals(action.AllocatorInstanceIdentity, allocation.AllocatorInstanceIdentity, StringComparison.Ordinal)
+						|| !string.Equals(action.PlanIdentity, allocation.PlanIdentity, StringComparison.Ordinal)
+						|| action.AllocationProvider != allocation.Provider
+						|| action.ByteLength != allocation.ByteLength
+						|| action.InitializedExtent != allocation.InitializedExtent
+						|| action.RecipeSteps.Length != 3
+						|| action.RecipeSteps[0] != MirDropStepKind.GuardBacking
+						|| action.RecipeSteps[1] != MirDropStepKind.ReleaseBacking
+						|| action.RecipeSteps[2] != MirDropStepKind.DischargeBacking)
 					{
 						reason = "Backing release does not match the exact allocation identity and allocator.";
 						return false;
@@ -175,6 +184,14 @@ internal static class MirCleanupPlanner
 				if (action.Kind == CleanupActionKind.NoAction && action.Reason == NoActionReason.None)
 				{
 					reason = "NoAction cleanup requires an explicit disposition reason.";
+					return false;
+				}
+
+				if (action.Allocation is { } boundAllocation && snapshot.Allocations.TryGetValue(boundAllocation, out var bound)
+					&& !string.Equals(action.PlanIdentity, bound.PlanIdentity, StringComparison.Ordinal)
+					&& action.Kind != CleanupActionKind.Conditional)
+				{
+					reason = "Cleanup action allocation plan identity differs from the resolved plan.";
 					return false;
 				}
 			}
@@ -215,6 +232,16 @@ internal static class MirCleanupPlanner
 				reason = "Allocation obligation is malformed.";
 				return false;
 			}
+		}
+
+		var released = snapshot.Plans.Values.SelectMany(plan => plan.OrderedActions)
+			.Where(action => action.Kind == CleanupActionKind.FreeExactBacking && action.Allocation is not null)
+			.Select(action => action.Allocation!.Value)
+			.ToHashSet(StringComparer.Ordinal);
+		if (snapshot.Allocations.Any(pair => pair.Value.RequiresProviderCall && !released.Contains(pair.Key.Value)))
+		{
+			reason = "A provider-backed allocation obligation has no exact release action.";
+			return false;
 		}
 
 		return true;
@@ -279,19 +306,67 @@ internal static class MirCleanupPlanner
 		});
 	}
 
+	/// <summary>
+	/// Resolves one allocation obligation from the exact selected allocation
+	/// plan bound to the reservation, local, graph revision and original
+	/// descriptor. Missing or synthetic-only plans never fall back to a
+	/// placeholder provider, allocator name or byte length.
+	/// </summary>
+	internal static AllocationObligation ResolveAllocation(MirBody body, HirLocal local, MirPlaceId? reservation,
+		OwnerObligationId ownerId)
+	{
+		var id = AllocationObligationId.ForLocal(local.Id, reservation);
+		var plan = FindAllocation(body, local, reservation);
+		if (plan is null)
+		{
+			var missingProvider = local.IsHeapAllocated ? MirAllocationProvider.Hosted : MirAllocationProvider.Borrowed;
+			return new AllocationObligation(id, ownerId, local.Type, missingProvider, null, 0, 0, 0)
+			{
+				Reservation = reservation,
+				Local = local.Id
+			};
+		}
+
+		var descriptor = plan.Descriptor;
+		var elementCount = descriptor.ElementCount > int.MaxValue ? int.MaxValue : (int)descriptor.ElementCount;
+		var elementSize = descriptor.ElementSize > int.MaxValue ? int.MaxValue : (int)descriptor.ElementSize;
+		return new AllocationObligation(id, ownerId, local.Type, descriptor.Provider, descriptor.ProviderIdentity,
+			descriptor.DynamicElementCount ? descriptor.ElementStride : descriptor.ByteLength, elementCount, elementSize)
+		{
+			PlanIdentity = MirAllocationContract.PlanIdentity(plan),
+			AllocatorInstanceIdentity = plan.AllocatorInstanceIdentity,
+			Reservation = reservation,
+			Local = local.Id,
+			ElementType = descriptor.ElementType,
+			ElementStride = descriptor.ElementStride,
+			ElementAlignment = descriptor.ElementAlignment,
+			LayoutProvenance = descriptor.LayoutProvenance,
+			DynamicElementCount = descriptor.DynamicElementCount,
+			InitializedExtent = plan.LivePrefix?.InitializedExtent
+		};
+	}
+
+	/// <summary>
+	/// Verifies that every release obligation resolves to an exact valid
+	/// plan, and that no real allocation plan is synthetic-only evidence.
+	/// </summary>
+	internal static bool TryResolveSelection(MirBody body, HirLocal local, MirPlaceId? reservation, out MirAllocationPlan? plan)
+	{
+		plan = reservation is null || body.AllocationPlans.IsDefault ? null : body.AllocationPlans.FirstOrDefault(candidate =>
+			candidate is not null && candidate.Reservation == reservation && candidate.Local == local.Id
+				&& candidate.Descriptor is not null && candidate.Descriptor.Type.Equals(local.Type)
+				&& MirAllocationPlanValidator.IsValid(body, candidate));
+		return plan is not null;
+	}
+
 	private static void AppendBackingRelease(MirBody body, MirExitSite site, HirLocal local, MirLocalCleanup cleanup,
-		OwnerObligationId ownerId, MirPlaceId? reservation, ImmutableArray<MirAllocationPlan> allocationPlans,
+		OwnerObligationId ownerId, MirPlaceId? reservation,
 		ImmutableDictionary<AllocationObligationId, AllocationObligation>.Builder allocations,
 		ImmutableArray<CleanupAction>.Builder actions)
 	{
 		var scope = site.Target is null ? body.RootScope : ScopeAt(body, site.Target.Value);
-		var id = AllocationObligationId.ForLocal(local.Id, reservation);
-		var descriptor = FindAllocation(body, local, reservation, allocationPlans);
-		var provider = descriptor?.Descriptor.Provider ?? (local.IsHeapAllocated ? MirAllocationProvider.Hosted : MirAllocationProvider.Borrowed);
-		var allocator = descriptor?.Descriptor.ProviderIdentity ?? (provider == MirAllocationProvider.Hosted ? "heap.allocator" : null);
-		var bytes = descriptor is { Descriptor.DynamicElementCount: true }
-			? descriptor.Descriptor.ElementStride : descriptor?.Descriptor.ByteLength ?? 1;
-		var allocation = new AllocationObligation(id, ownerId, local.Type, provider, allocator, bytes, 1, (int)bytes);
+		var allocation = ResolveAllocation(body, local, reservation, ownerId);
+		var id = allocation.Id;
 		if (!allocations.ContainsKey(id))
 			allocations.Add(id, allocation);
 
@@ -301,22 +376,32 @@ internal static class MirCleanupPlanner
 				local.Origin, actions.Count, local: local.Id) with
 			{
 				Allocation = id,
-				AllocatorIdentity = allocator,
-				ByteLength = bytes
+				AllocatorIdentity = allocation.AllocatorIdentity,
+				AllocatorInstanceIdentity = allocation.AllocatorInstanceIdentity,
+				PlanIdentity = allocation.PlanIdentity,
+				ByteLength = allocation.ByteLength,
+				InitializedExtent = allocation.InitializedExtent,
+				AllocationProvider = allocation.Provider
 			});
 		}
 
-		switch (provider)
+		switch (allocation.Provider)
 		{
-			case MirAllocationProvider.Hosted when bytes > 0:
+			case MirAllocationProvider.Hosted:
 				actions.Add(NewAction(ownerId, CleanupActionKind.FreeExactBacking, cleanup.ConditionalBacking
 					? CleanupActivationCondition.IfBackingAcquired : CleanupActivationCondition.Always, scope, local.Origin,
 					actions.Count, local: local.Id) with
 				{
 					Allocation = id,
-					AllocatorIdentity = allocator,
-					ByteLength = bytes,
-					Dependencies = ["mir.allocation:" + id.Value],
+					AllocatorIdentity = allocation.AllocatorIdentity,
+					AllocatorInstanceIdentity = allocation.AllocatorInstanceIdentity,
+					PlanIdentity = allocation.PlanIdentity,
+					ByteLength = allocation.ByteLength,
+					InitializedExtent = allocation.InitializedExtent,
+					AllocationProvider = allocation.Provider,
+					Dependencies = allocation.PlanIdentity is { Length: > 0 } plan
+						? ["mir.allocation:" + id.Value, "mir.plan:" + plan]
+						: ["mir.allocation:" + id.Value],
 					RecipeSteps = [MirDropStepKind.GuardBacking, MirDropStepKind.ReleaseBacking, MirDropStepKind.DischargeBacking]
 				});
 				break;
@@ -326,6 +411,11 @@ internal static class MirCleanupPlanner
 					actions.Count, local: local.Id) with
 				{
 					Allocation = id,
+					AllocatorIdentity = allocation.AllocatorIdentity,
+					AllocatorInstanceIdentity = allocation.AllocatorInstanceIdentity,
+					PlanIdentity = allocation.PlanIdentity,
+					ByteLength = allocation.ByteLength,
+					AllocationProvider = allocation.Provider,
 					Reason = NoActionReason.Static,
 					RequiredDisposition = OwnerRequiredDisposition.NoAction
 				});
@@ -336,6 +426,11 @@ internal static class MirCleanupPlanner
 					actions.Count, local: local.Id) with
 				{
 					Allocation = id,
+					AllocatorIdentity = allocation.AllocatorIdentity,
+					AllocatorInstanceIdentity = allocation.AllocatorInstanceIdentity,
+					PlanIdentity = allocation.PlanIdentity,
+					ByteLength = allocation.ByteLength,
+					AllocationProvider = allocation.Provider,
 					Reason = NoActionReason.Borrowed,
 					RequiredDisposition = OwnerRequiredDisposition.NoAction
 				});
@@ -346,6 +441,11 @@ internal static class MirCleanupPlanner
 					actions.Count, local: local.Id) with
 				{
 					Allocation = id,
+					AllocatorIdentity = allocation.AllocatorIdentity,
+					AllocatorInstanceIdentity = allocation.AllocatorInstanceIdentity,
+					PlanIdentity = allocation.PlanIdentity,
+					ByteLength = allocation.ByteLength,
+					AllocationProvider = allocation.Provider,
 					Reason = NoActionReason.Sentinel,
 					RequiredDisposition = OwnerRequiredDisposition.NoAction
 				});
@@ -353,17 +453,29 @@ internal static class MirCleanupPlanner
 		}
 	}
 
-	private static MirAllocationPlan? FindAllocation(MirBody body, HirLocal local, MirPlaceId? reservation,
-		ImmutableArray<MirAllocationPlan> plans)
+	private static MirAllocationPlan? FindAllocation(MirBody body, HirLocal local, MirPlaceId? reservation)
 	{
-		foreach (var plan in plans)
+		if (reservation is null || body.AllocationPlans.IsDefault)
+			return null;
+
+		MirAllocationPlan? found = null;
+		foreach (var plan in body.AllocationPlans)
 		{
-			if (plan is not null && plan.Origin.FilePath == local.Origin.FilePath
-				&& (reservation is null || plan.Descriptor.Type.Equals(local.Type)))
-				return plan;
+			if (plan is null || plan.Reservation != reservation || plan.Local != local.Id
+				|| plan.Mode == MirAllocationMode.Synthetic || plan.Descriptor is null
+				|| !plan.Descriptor.Type.Equals(local.Type))
+				continue;
+
+			if (!MirAllocationPlanValidator.IsValid(body, plan))
+				return null;
+
+			if (found is not null)
+				return null;
+
+			found = plan;
 		}
 
-		return null;
+		return found;
 	}
 
 	private static void AppendDeferAndFinally(MirBody body, MirExitSite site, HirOrigin origin,

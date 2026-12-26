@@ -184,6 +184,7 @@ internal sealed record MirEffectRevisionReceipt(
 			&& closure.CleanupFacts.Matches(graph)
 			&& ReferenceEquals(closure.CleanupFacts.Revision, graph.Revision)
 			&& Equals(closure.CleanupFacts, cleanupFacts)
+			&& closure.AllocationBinding is { } allocationBinding && allocationBinding.Matches(graph)
 			&& closure.Facts.Length > 0
 			&& closure.Facts.All(fact => fact.IsFor(graph, MirFinalFactProducer.FinalPolicyRevision))
 			&& closure.FeasibleOutcomes.Length > 0

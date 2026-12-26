@@ -639,7 +639,10 @@ internal sealed class MirScalarModulePlan
 			if (proof.Proof is not { } finalProof
 				|| !ReferenceEquals(finalProof.Target, compilation.Target)
 				|| !proof.MatchesGraph()
-				|| !MirEffectRevisionBoundary.MatchesCleanupContract(graph, proof.Effects, finalProof.EffectRevision))
+				|| !MirEffectRevisionBoundary.MatchesCleanupContract(graph, proof.Effects, finalProof.EffectRevision)
+				|| finalProof.EffectRevision.FinalFacts is not { AllocationBinding: { } allocationBinding }
+				|| !allocationBinding.Matches(graph, compilation.Target)
+				|| !allocationBinding.Matches(graph))
 				throw new InvalidOperationException("Executable verification requires an exact revision-scoped proof receipt.");
 
 			if (graph.GraphState != MirGraphState.Verified || graph.CleanupReceipt is null

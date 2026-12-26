@@ -1636,7 +1636,31 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				var root = operations[index];
 				if (root.Step.Kind == MirDropStepKind.GuardBacking)
 				{
-					ReleaseBacking(root.Local!.Value);
+					if (root.Local is not { } backingLocal || root.Allocation is null || root.ByteLength < 0
+						|| index + 2 >= operations.Length)
+						throw new InvalidOperationException("Backing release lacks an exact guarded discharge triple.");
+
+					var release = operations[index + 1];
+					var discharge = operations[index + 2];
+					if (release.Step.Kind != MirDropStepKind.ReleaseBacking || release.Step.Parent != index
+						|| discharge.Step.Kind != MirDropStepKind.DischargeBacking || discharge.Step.Parent != index
+						|| release.Local != backingLocal || discharge.Local != backingLocal
+						|| release.Reservation != root.Reservation || discharge.Reservation != root.Reservation
+						|| release.Allocation != root.Allocation || discharge.Allocation != root.Allocation
+						|| !string.Equals(release.AllocatorIdentity, root.AllocatorIdentity, StringComparison.Ordinal)
+						|| !string.Equals(discharge.AllocatorIdentity, root.AllocatorIdentity, StringComparison.Ordinal)
+						|| !string.Equals(release.AllocatorInstanceIdentity, root.AllocatorInstanceIdentity, StringComparison.Ordinal)
+						|| !string.Equals(discharge.AllocatorInstanceIdentity, root.AllocatorInstanceIdentity, StringComparison.Ordinal)
+						|| !string.Equals(release.PlanIdentity, root.PlanIdentity, StringComparison.Ordinal)
+						|| !string.Equals(discharge.PlanIdentity, root.PlanIdentity, StringComparison.Ordinal)
+						|| release.ByteLength != root.ByteLength || discharge.ByteLength != root.ByteLength
+						|| release.AllocationProvider != root.AllocationProvider
+						|| discharge.AllocationProvider != root.AllocationProvider
+						|| release.InitializedExtent != root.InitializedExtent
+						|| discharge.InitializedExtent != root.InitializedExtent)
+						throw new InvalidOperationException("Backing release triple differs from its exact allocation obligation.");
+
+					ReleaseBacking(root);
 					index += 3;
 					continue;
 				}
@@ -1676,21 +1700,35 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			}
 		}
 
-		void ReleaseBacking(HirLocalId local)
+		void ReleaseBacking(MirBoundCleanupStep obligation)
 		{
+			var local = obligation.Local!.Value;
+			var reservation = obligation.Reservation
+				?? throw new InvalidOperationException("Backing release lacks an exact reservation identity.");
+			var plan = graph.AllocationPlans.FirstOrDefault(candidate => candidate is not null
+				&& candidate.Local == local && candidate.Reservation == reservation
+				&& candidate.Mode != MirAllocationMode.Synthetic
+				&& MirAllocationPlanValidator.IsValid(graph, candidate))
+				?? throw new InvalidOperationException("Release lacks an exact selected allocation plan.");
+			if (!string.Equals(obligation.PlanIdentity, MirAllocationContract.PlanIdentity(plan), StringComparison.Ordinal)
+				|| obligation.AllocationProvider != plan.Descriptor.Provider
+				|| !string.Equals(obligation.AllocatorIdentity, plan.Descriptor.ProviderIdentity, StringComparison.Ordinal)
+				|| !string.Equals(obligation.AllocatorInstanceIdentity, plan.AllocatorInstanceIdentity, StringComparison.Ordinal))
+				throw new InvalidOperationException("Backing release provider or allocator instance differs from the selected plan.");
+
 			var slot = backing[local];
 			var address = Builder.BuildLoad2(pointer, slot, "mir_backing_address");
-			var plan = graph.AllocationPlans.FirstOrDefault(candidate => candidate.Local == local
-				&& candidate.Mode != MirAllocationMode.Synthetic)
-				?? throw new InvalidOperationException("Hosted release lacks a selected allocation plan.");
-			if (plan.Descriptor.Provider == MirAllocationProvider.Sentinel)
+			if (plan.Descriptor.Provider is MirAllocationProvider.Sentinel or MirAllocationProvider.Static or MirAllocationProvider.Borrowed)
 			{
 				Builder.BuildStore(nullPointer, slot);
 				return;
 			}
 
-			if (plan.Descriptor is not { Provider: MirAllocationProvider.Hosted } hosted)
-				throw new InvalidOperationException("Hosted release lacks a hosted allocation plan.");
+			if (plan.Descriptor is not { Provider: MirAllocationProvider.Hosted } hosted
+				|| string.IsNullOrWhiteSpace(hosted.ProviderIdentity) || string.IsNullOrWhiteSpace(plan.AllocatorInstanceIdentity)
+				|| string.Equals(plan.AllocatorInstanceIdentity, "heap.allocator", StringComparison.Ordinal)
+				|| hosted.ByteLength <= 0 && !hosted.DynamicElementCount)
+				throw new InvalidOperationException("Hosted release lacks an exact hosted provider and allocator instance identity.");
 
 			if (plan.Reservation is { } reservationPlace)
 			{

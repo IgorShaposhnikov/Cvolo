@@ -39,6 +39,21 @@ internal sealed record EffectRuntimeProviderExpectation(
 		&& !string.IsNullOrWhiteSpace(SymbolIdentity)
 		&& !string.IsNullOrWhiteSpace(AbiKey)
 		&& ContractRevision > 0;
+
+	/// <summary>
+	/// Generated adapter identity selected for this provider hook.
+	/// </summary>
+	internal string? AdapterIdentity { get; init; }
+
+	/// <summary>
+	/// Exact provider/allocation plan identity relied on by this expectation.
+	/// </summary>
+	internal string? ProviderPlanIdentity { get; init; }
+
+	/// <summary>
+	/// Exact final runtime input revision bound to this expectation.
+	/// </summary>
+	internal string? RuntimeInputRevision { get; init; }
 }
 
 /// <summary>
@@ -267,12 +282,23 @@ internal static class EffectLinkReconciler
 				&& string.Equals(actual.ProviderIdentity, expected.ProviderIdentity, StringComparison.Ordinal)
 				&& string.Equals(actual.SymbolIdentity, expected.SymbolIdentity, StringComparison.Ordinal)
 				&& string.Equals(actual.AbiKey, expected.AbiKey, StringComparison.Ordinal)
-				&& actual.ContractRevision == expected.ContractRevision);
+				&& actual.ContractRevision == expected.ContractRevision
+				&& MatchesOptional(expected.AdapterIdentity, actual.AdapterIdentity)
+				&& MatchesOptional(expected.ProviderPlanIdentity, actual.ProviderPlanIdentity)
+				&& MatchesOptional(expected.RuntimeInputRevision, actual.RuntimeInputRevision));
 			if (!match)
 				return $"runtime provider '{expected.HookFamily}' changed or is unavailable.";
 		}
 
 		return null;
+	}
+
+	private static bool MatchesOptional(string? expected, string? actual)
+	{
+		if (string.IsNullOrWhiteSpace(expected))
+			return true;
+
+		return string.Equals(expected, actual, StringComparison.Ordinal);
 	}
 
 	private static (EffectDependencyRecord? Record, string? Error) Resolve(EffectDependencyEdge edge,

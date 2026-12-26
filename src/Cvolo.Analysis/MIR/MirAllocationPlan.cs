@@ -56,6 +56,34 @@ internal static class MirAllocationContract
 
 		return null;
 	}
+
+	/// <summary>
+	/// Stable identity of the acquired allocator instance for one exact
+	/// graph reservation. Identity follows the owner and is never inferred
+	/// from a physical pointer comparison.
+	/// </summary>
+	internal static string InstanceIdentity(HirLocalId local, MirPlaceId reservation)
+	{
+		return $"allocator.instance:{local.Ordinal}:{reservation.Block.Ordinal}:{reservation.Ordinal}";
+	}
+
+	/// <summary>
+	/// Exact allocation-plan identity bound into cleanup obligations and
+	/// final proof facts. Any revision, reservation, layout or provider
+	/// change produces a different identity.
+	/// </summary>
+	internal static string PlanIdentity(MirAllocationPlan plan)
+	{
+		var descriptor = plan.Descriptor;
+		var local = plan.Local?.Ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none";
+		var reservation = plan.Reservation is { } place
+			? $"{place.Block.Ordinal}:{place.Ordinal}"
+			: "none";
+		return $"plan:{local}:{reservation}:{plan.Mode}:{descriptor.Provider}:{descriptor.ProviderIdentity ?? "none"}:"
+			+ $"{descriptor.Type.ToDebugString()}:{descriptor.ElementType.ToDebugString()}:"
+			+ $"{descriptor.ElementCount}:{descriptor.ElementSize}:{descriptor.ElementStride}:{descriptor.ElementAlignment}:"
+			+ $"{descriptor.LayoutProvenance ?? "none"}:{descriptor.DynamicElementCount}:{plan.AllocatorInstanceIdentity ?? "none"}";
+	}
 }
 
 /// <summary>
@@ -197,6 +225,13 @@ internal sealed record MirAllocationPlan(
 
 	internal MirValueId? Allocator { get; init; }
 
+	/// <summary>
+	/// Exact acquired allocator instance identity for hosted storage. It is
+	/// carried by value with the owning resource and survives owner moves.
+	/// Non-hosted providers never acquire an instance.
+	/// </summary>
+	internal string? AllocatorInstanceIdentity { get; init; }
+
 	internal bool HasAllocatorCall => Descriptor.Provider == MirAllocationProvider.Hosted;
 
 	internal bool HasRelease => Descriptor.Provider == MirAllocationProvider.Hosted;
@@ -219,6 +254,9 @@ internal static class MirAllocationPlanValidator
 
 		if (plan.Descriptor.Provider == MirAllocationProvider.Hosted
 			&& MirAllocationContract.ValidateHostedProvider(plan.Descriptor.ProviderIdentity, plan.Mode) is not null)
+			return false;
+
+		if (plan.Mode != MirAllocationMode.Synthetic && !ValidInstanceState(plan))
 			return false;
 
 		if (!Exists(body, plan.Allocate) || !Exists(body, plan.Success) || !Exists(body, plan.Failure)
@@ -384,6 +422,25 @@ internal static class MirAllocationPlanValidator
 		}
 
 		return false;
+	}
+
+	/// <summary>
+	/// A real hosted plan owns one non-placeholder acquired allocator
+	/// instance. Borrowed, static and sentinel backings never acquire an
+	/// allocator instance and therefore cannot carry one.
+	/// </summary>
+	private static bool ValidInstanceState(MirAllocationPlan plan)
+	{
+		var instance = plan.AllocatorInstanceIdentity;
+		if (plan.Descriptor.Provider == MirAllocationProvider.Hosted)
+		{
+			return !string.IsNullOrWhiteSpace(instance)
+				&& !string.Equals(instance, "heap.allocator", StringComparison.Ordinal)
+				&& !string.Equals(instance, "default(A)", StringComparison.Ordinal)
+				&& !string.Equals(instance, "default.allocator", StringComparison.Ordinal);
+		}
+
+		return string.IsNullOrWhiteSpace(instance);
 	}
 
 	private static bool OriginValid(MirBody body, HirOrigin origin)

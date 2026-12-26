@@ -13,7 +13,16 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal sealed record MirBoundCleanupStep(MirDropStep Step, HirRegionId Scope, HirOrigin Origin,
 	HirLocalId? Local = null, MirPlaceId? Place = null, MirValueId? Value = null, MirPlaceId? Reservation = null,
-	HirLocalId? Receiver = null);
+	HirLocalId? Receiver = null)
+{
+	internal AllocationObligationId? Allocation { get; init; }
+	internal string? AllocatorIdentity { get; init; }
+	internal string? AllocatorInstanceIdentity { get; init; }
+	internal string? PlanIdentity { get; init; }
+	internal long ByteLength { get; init; }
+	internal MirAllocationProvider? AllocationProvider { get; init; }
+	internal int? InitializedExtent { get; init; }
+}
 
 internal sealed record MirCleanupEffect(MirBlockId Block, int InstructionOrdinal, int EdgeOrdinal);
 
@@ -39,7 +48,7 @@ internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effect
 
 	internal MirBody Elaborate()
 	{
-		if (!ExtensionPlansValid(body))
+		if (!ExtensionPlansValid(body) || !AllocationBindingsValid())
 		{
 			throw new InvalidOperationException("Synthetic extension plans failed admission before cleanup elaboration.");
 		}
@@ -102,7 +111,7 @@ internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effect
 	/// </summary>
 	internal bool IsValid()
 	{
-		if (!ExtensionPlansValid(body) || body.CleanupReceipt is not { } receipt
+		if (!ExtensionPlansValid(body) || !AllocationBindingsValid() || body.CleanupReceipt is not { } receipt
 			|| !ReferenceEquals(receipt.ElaboratedRevision, body.Revision)
 			|| !Equals(receipt.ElaboratedInstance, body.BodyInstanceId)
 			|| !receipt.Effects.SequenceEqual(CollectEffects(body))
@@ -125,6 +134,44 @@ internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effect
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
 			{
 				if (!Matches(edge.CleanupOperations, ExitOperations(block, edge.Target)))
+					return false;
+			}
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Every physical release in the exit contract must resolve to exactly
+	/// one non-synthetic allocation plan and exact provider/instance
+	/// identity. Missing or mismatched plans never synthesize a release.
+	/// </summary>
+	private bool AllocationBindingsValid()
+	{
+		// Explicit empty allocation-plan arrays belong to legacy symbolic
+		// graph fixtures that carry no heap plan authority; they cannot
+		// reach final proof issuance, which requires real plan bindings.
+		if (body.AllocationPlans.IsEmpty)
+			return true;
+
+		foreach (var pair in body.ExitCleanup)
+		{
+			foreach (var cleanup in pair.Value)
+			{
+				if (!cleanup.ReleasesBacking)
+					continue;
+
+				if (cleanup.Local.Ordinal < 0 || cleanup.Local.Ordinal >= body.Locals.Length)
+					return false;
+
+				var local = body.Locals[cleanup.Local.Ordinal];
+				var ownerId = OwnerObligationId.ForLocal(cleanup.Local);
+				if (!_reservations.TryGetValue(local.Id, out var reservation)
+					|| !MirCleanupPlanner.TryResolveSelection(body, local, reservation, out _))
+					return false;
+
+				var allocation = MirCleanupPlanner.ResolveAllocation(body, local, reservation, ownerId);
+				if (!allocation.IsValid() || allocation.Provider == MirAllocationProvider.Hosted && !allocation.RequiresProviderCall)
 					return false;
 			}
 		}
@@ -201,14 +248,30 @@ internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effect
 
 			if (obligation.ReleasesBacking)
 			{
-				var reservation = _reservations[local.Id];
+				_reservations.TryGetValue(local.Id, out var reservation);
+				var allocation = MirCleanupPlanner.ResolveAllocation(body, local, reservation,
+					OwnerObligationId.ForLocal(obligation.Local));
 				var guard = operations.Count;
-				operations.Add(new MirBoundCleanupStep(new MirDropStep(MirDropStepKind.GuardBacking, local.Type, -1), scope, local.Origin,
-					Local: local.Id, Reservation: reservation));
-				operations.Add(new MirBoundCleanupStep(new MirDropStep(MirDropStepKind.ReleaseBacking, local.Type, guard), scope, local.Origin,
-					Local: local.Id, Reservation: reservation));
-				operations.Add(new MirBoundCleanupStep(new MirDropStep(MirDropStepKind.DischargeBacking, local.Type, guard), scope, local.Origin,
-					Local: local.Id, Reservation: reservation));
+				var guardStep = new MirBoundCleanupStep(new MirDropStep(MirDropStepKind.GuardBacking, local.Type, -1), scope, local.Origin,
+					Local: local.Id, Reservation: reservation)
+				{
+					Allocation = allocation.Id,
+					AllocatorIdentity = allocation.AllocatorIdentity,
+					AllocatorInstanceIdentity = allocation.AllocatorInstanceIdentity,
+					PlanIdentity = allocation.PlanIdentity,
+					ByteLength = allocation.ByteLength,
+					AllocationProvider = allocation.Provider,
+					InitializedExtent = allocation.InitializedExtent
+				};
+				operations.Add(guardStep);
+				operations.Add(guardStep with
+				{
+					Step = new MirDropStep(MirDropStepKind.ReleaseBacking, local.Type, guard)
+				});
+				operations.Add(guardStep with
+				{
+					Step = new MirDropStep(MirDropStepKind.DischargeBacking, local.Type, guard)
+				});
 			}
 		}
 

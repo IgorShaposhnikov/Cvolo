@@ -63,6 +63,13 @@ internal sealed record MirFinalFactClosure(
 	MirCleanupFactSnapshot CleanupFacts,
 	string ClosureDigest)
 {
+	/// <summary>
+	/// Exact allocation/provider/adapter/runtime-input binding captured with
+	/// this closure. It is part of the closure digest and must match the
+	/// graph and target on every reuse.
+	/// </summary>
+	internal MirAllocationProofBinding? AllocationBinding { get; init; }
+
 	internal bool MatchesRevision(MirBody graph, TargetContext target)
 	{
 		return ReferenceEquals(Revision, graph.Revision) && Equals(Instance, graph.BodyInstanceId)
@@ -70,6 +77,7 @@ internal sealed record MirFinalFactClosure(
 			&& string.Equals(TargetTriple, target.Triple, StringComparison.Ordinal)
 			&& PointerBytes == target.PointerBytes
 			&& graph.NativeIntegerBits == PointerBytes * 8
+			&& AllocationBinding is { } allocationBinding && allocationBinding.Matches(graph, target)
 			&& FeasibleOutcomes.Length > 0
 			&& FeasibleOutcomes.All(IsKnownOutcome)
 			&& DeterministicDigest(this) == ClosureDigest;
@@ -90,6 +98,7 @@ internal sealed record MirFinalFactClosure(
 			|| !string.Equals(EffectSubject, other.EffectSubject, StringComparison.Ordinal)
 			|| !string.Equals(TargetTriple, other.TargetTriple, StringComparison.Ordinal)
 			|| PointerBytes != other.PointerBytes
+			|| !Equals(AllocationBinding, other.AllocationBinding)
 			|| !string.Equals(ClosureDigest, other.ClosureDigest, StringComparison.Ordinal)
 			|| FeasibleOutcomes.Length != other.FeasibleOutcomes.Length
 			|| !FeasibleOutcomes.SequenceEqual(other.FeasibleOutcomes)
@@ -145,6 +154,21 @@ internal sealed record MirFinalFactClosure(
 
 		foreach (var pair in closure.ObligationDispositions.OrderBy(pair => pair.Key.Value, StringComparer.Ordinal))
 			VerifiedPublicationBoundary.AppendField(text, "obligation:" + pair.Key.Value, pair.Value.ToString());
+		if (closure.AllocationBinding is { } binding)
+		{
+			VerifiedPublicationBoundary.AppendField(text, "allocation-binding.graph", binding.GraphRevision);
+			VerifiedPublicationBoundary.AppendField(text, "allocation-binding.instance", binding.BodyInstance);
+			VerifiedPublicationBoundary.AppendField(text, "allocation-binding.target", binding.TargetTriple);
+			VerifiedPublicationBoundary.AppendField(text, "allocation-binding.pointer", binding.PointerBytes.ToString(System.Globalization.CultureInfo.InvariantCulture));
+			VerifiedPublicationBoundary.AppendField(text, "allocation-binding.plans", binding.AllocationPlanRevision);
+			VerifiedPublicationBoundary.AppendField(text, "allocation-binding.panics", binding.PanicPlanRevision);
+			VerifiedPublicationBoundary.AppendField(text, "allocation-binding.receipt", binding.CleanupReceiptRevision);
+			VerifiedPublicationBoundary.AppendField(text, "allocation-binding.receipt-instance", binding.CleanupReceiptInstance);
+			VerifiedPublicationBoundary.AppendField(text, "allocation-binding.adapters", binding.AdapterPlanRevision);
+			VerifiedPublicationBoundary.AppendField(text, "allocation-binding.runtime", binding.RuntimeInputRevision);
+			VerifiedPublicationBoundary.AppendField(text, "allocation-binding.digest", binding.Digest);
+		}
+
 		return VerifiedPublicationBoundary.Hash(text.ToString());
 	}
 }
@@ -185,6 +209,9 @@ internal static class MirFinalFactProducer
 			|| !Equals(flow.Instance, instance) || !ReferenceEquals(flow.Revision, graph.Revision))
 			return null;
 
+		if (MirAllocationProofBinding.Capture(graph, target) is not { } allocationBinding)
+			return null;
+
 		var dependencyBuilder = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
 		foreach (var pair in concreteFlow.DependencyVersions)
 			dependencyBuilder[pair.Key] = pair.Value;
@@ -192,9 +219,38 @@ internal static class MirFinalFactProducer
 		dependencyBuilder["mir.graph"] = graph.Revision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture);
 		dependencyBuilder["mir.cleanup"] = cleanup.ElaboratedRevision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture);
 		dependencyBuilder["mir.policy"] = FinalPolicyRevision;
+		dependencyBuilder["mir.allocation.plans"] = allocationBinding.AllocationPlanRevision;
+		dependencyBuilder["mir.panic.plans"] = allocationBinding.PanicPlanRevision;
+		dependencyBuilder["mir.adapters"] = allocationBinding.AdapterPlanRevision;
+		dependencyBuilder["mir.runtime.inputs"] = allocationBinding.RuntimeInputRevision;
+		dependencyBuilder["mir.cleanup.receipt"] = allocationBinding.CleanupReceiptRevision;
 		var dependencies = dependencyBuilder.ToImmutable();
 
 		var records = new List<MirAnalysisFactRecord>();
+		Add(records, graph, MirFactDomain.EffectObligation, "allocation-plan-revision", allocationBinding.AllocationPlanRevision);
+		Add(records, graph, MirFactDomain.EffectObligation, "panic-plan-revision", allocationBinding.PanicPlanRevision);
+		Add(records, graph, MirFactDomain.EffectObligation, "adapter-plan-revision", allocationBinding.AdapterPlanRevision);
+		Add(records, graph, MirFactDomain.TargetAbi, "runtime-input-revision", allocationBinding.RuntimeInputRevision);
+		Add(records, graph, MirFactDomain.CleanupPlan, "cleanup-receipt-revision", allocationBinding.CleanupReceiptRevision);
+		for (var index = 0; index < graph.AllocationPlans.Length; index++)
+		{
+			var plan = graph.AllocationPlans[index];
+			if (plan is null)
+				continue;
+
+			Add(records, graph, MirFactDomain.EffectObligation, "allocation-plan:" + index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+				MirAllocationContract.PlanIdentity(plan) + "|" + plan.Mode);
+		}
+
+		for (var index = 0; index < graph.PanicPlans.Length; index++)
+		{
+			var panic = graph.PanicPlans[index];
+			if (panic is null)
+				continue;
+
+			Add(records, graph, MirFactDomain.EffectObligation, "panic-plan:" + index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+				panic.HandlerIdentity);
+		}
 		var dispositions = ImmutableDictionary.CreateBuilder<OwnerObligationId, OwnerRequiredDisposition>();
 		foreach (var local in graph.Locals)
 		{
@@ -255,7 +311,10 @@ internal static class MirFinalFactProducer
 
 		var orderedFacts = records.OrderBy(record => record.FactId, StringComparer.Ordinal).ToImmutableArray();
 		var closure = new MirFinalFactClosure(graph.Revision, instance, FinalPolicyRevision, graph.Signature.Callable.ToDebugString(),
-			target.Triple, target.PointerBytes, dependencies, orderedFacts, outcomes, dispositions.ToImmutable(), facts, string.Empty);
+			target.Triple, target.PointerBytes, dependencies, orderedFacts, outcomes, dispositions.ToImmutable(), facts, string.Empty)
+		{
+			AllocationBinding = allocationBinding
+		};
 		return closure with { ClosureDigest = MirFinalFactClosure.DeterministicDigest(closure) };
 	}
 

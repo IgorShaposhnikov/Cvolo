@@ -151,6 +151,43 @@ public sealed class MirContractMatrixEvidenceTests
 		Assert.True(File.Exists(docs));
 	}
 
+	/// <summary>
+	/// Changing the selected adapter or runtime input revision changes the
+	/// resolution identity and invalidates old adapter receipts.
+	/// </summary>
+	[Fact]
+	public void RuntimeInputChangeInvalidatesAdapterReceipt()
+	{
+		var baseline = new RuntimePlanResolution(true, [], [], [], [], false);
+		var adapter = new RuntimeAdapterPlan(RuntimeHookFamily.DefaultAllocator,
+			"adapter:default-allocator:runtime.allocator.v1", "runtime.allocator.v1", false, false, false);
+		var changed = baseline with { Adapters = [adapter] };
+		Assert.NotEqual(baseline.Revision, changed.Revision);
+		var expectation = new EffectRuntimeProviderExpectation("DefaultAllocator", "runtime.allocator.v1",
+			"cvolo_rt_alloc_v1", "abi.v1", 1)
+		{
+			AdapterIdentity = adapter.AdapterIdentity,
+			RuntimeInputRevision = baseline.Revision
+		};
+		var stale = expectation with { RuntimeInputRevision = changed.Revision };
+		Assert.NotEqual(expectation, stale);
+	}
+
+	/// <summary>
+	/// Provider metadata or verified package trust never grants NoAlias,
+	/// thread authorization or shared borrow policy.
+	/// </summary>
+	[Fact]
+	public void ProviderMetadataNeverGrantsNoAliasOrThreadAuthorization()
+	{
+		foreach (var authority in Enum.GetValues<EffectTrustAuthority>())
+		{
+			Assert.False(EffectTrustPolicy.CanGrantNoAlias(authority, "runtime.allocator.v1"));
+			Assert.False(EffectTrustPolicy.CanGrantThreadAuthorization(authority, "runtime.allocator.v1"));
+			Assert.False(EffectTrustPolicy.CanGrantSharedBorrow(authority, "runtime.allocator.v1"));
+		}
+	}
+
 	private static string FindRepositoryRoot()
 	{
 		var current = new DirectoryInfo(AppContext.BaseDirectory);
