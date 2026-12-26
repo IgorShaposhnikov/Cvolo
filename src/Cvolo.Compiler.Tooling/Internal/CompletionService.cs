@@ -245,71 +245,85 @@ internal static class CompletionService
 			return new CompletionResult(span, attributeCandidates);
 		}
 
-		var analysis = project.GetAnalysis();
-
-		var unit = analysis.UnitsByDocument.TryGetValue(doc.Id, out var parsed)
-			? parsed
-			: null;
-		provenance.ParseStatus = unit is not null ? "unit_present" : "no_unit";
-
+		AnalyzedProject analysis;
+		CompilationUnitSyntax? unit;
 		var queryPosition = position;
 		AnalyzedProject? analyzedForCandidates = null;
-
-		if (unit is null)
-		{
-			var recovered = TryRecoverUnit(project, doc, position);
-			if (recovered is null)
-			{
-				// An incomplete struct/union field may make the parser abandon the
-				// whole unit. Its lexical type slot is still known and the lexer is
-				// authoritative for primitive type keywords; keep completion useful.
-				if (textContext.IsTypeContext)
-				{
-					var typeKeywords = CompletionKeywordProvider.TypeKeywordList
-						.Where(keyword => keyword.StartsWith(textContext.Prefix, StringComparison.OrdinalIgnoreCase))
-						.Select(keyword => new Completion.CompletionCandidate(
-							null, keyword, keyword, Completion.CompletionKind.Keyword,
-							null, null, CompletionResolvableFields.None))
-						.ToArray();
-					return new CompletionResult(span, typeKeywords);
-				}
-				// The primary parse produced no unit. A member-shaped or aggregate-initializer
-				// request can still be recovered by the probes below; anything else degrades to empty.
-				if (textContext.IsStatementStartContext)
-				{
-					var statementKeywords = CompletionKeywordProvider.For(AnalysisContext.Statement)
-						.Where(keyword => keyword.StartsWith(textContext.Prefix, StringComparison.OrdinalIgnoreCase))
-						.Select(keyword => new Completion.CompletionCandidate(
-							null, keyword, keyword, Completion.CompletionKind.Keyword,
-							null, null, CompletionResolvableFields.None))
-						.ToArray();
-					return new CompletionResult(span, statementKeywords);
-				}
-				if (!textContext.IsMemberAccessContext && !textContext.IsAggregateInitializerName)
-					return new CompletionResult(span, []);
-			}
-			else
-			{
-				analysis = recovered.Value.Project;
-				unit = recovered.Value.Unit;
-				queryPosition = recovered.Value.Position;
-				analyzedForCandidates = analysis;
-				provenance.Recovery = "unit_probe";
-			}
-		}
-		else
-		{
-			analyzedForCandidates = analysis;
-		}
-
 		AnalysisContext queryContext = AnalysisContext.None;
 		IReadOnlyList<Analysis.Completion.CompletionCandidate> queryCandidates = [];
 
-		// A parse error at the cursor can leave the whole project unbound (null binder
-		// context). That must not suppress a recoverable member request; the probe below
-		// runs a parseable snapshot instead.
-		if (unit is not null && analysis.BinderContext is { } binderContext)
-			(queryContext, queryCandidates) = RunQuery(project.Observer, binderContext, unit, queryPosition, textContext.IsAggregateInitializerValue);
+		var declarationInitializer = TryDeclarationInitializerQuery(project, doc, position, textContext);
+		if (declarationInitializer is { } fast)
+		{
+			analysis = fast.Project;
+			unit = fast.Unit;
+			provenance.ParseStatus = "unit_present";
+			analyzedForCandidates = analysis;
+			queryContext = fast.Context;
+			queryCandidates = fast.Candidates;
+		}
+		else
+		{
+			analysis = project.GetAnalysis();
+
+			unit = analysis.UnitsByDocument.TryGetValue(doc.Id, out var parsed)
+				? parsed
+				: null;
+			provenance.ParseStatus = unit is not null ? "unit_present" : "no_unit";
+
+			if (unit is null)
+			{
+				var recovered = TryRecoverUnit(project, doc, position);
+				if (recovered is null)
+				{
+					// An incomplete struct/union field may make the parser abandon the
+					// whole unit. Its lexical type slot is still known and the lexer is
+					// authoritative for primitive type keywords; keep completion useful.
+					if (textContext.IsTypeContext)
+					{
+						var typeKeywords = CompletionKeywordProvider.TypeKeywordList
+							.Where(keyword => keyword.StartsWith(textContext.Prefix, StringComparison.OrdinalIgnoreCase))
+							.Select(keyword => new Completion.CompletionCandidate(
+								null, keyword, keyword, Completion.CompletionKind.Keyword,
+								null, null, CompletionResolvableFields.None))
+							.ToArray();
+						return new CompletionResult(span, typeKeywords);
+					}
+					// The primary parse produced no unit. A member-shaped or aggregate-initializer
+					// request can still be recovered by the probes below; anything else degrades to empty.
+					if (textContext.IsStatementStartContext)
+					{
+						var statementKeywords = CompletionKeywordProvider.For(AnalysisContext.Statement)
+							.Where(keyword => keyword.StartsWith(textContext.Prefix, StringComparison.OrdinalIgnoreCase))
+							.Select(keyword => new Completion.CompletionCandidate(
+								null, keyword, keyword, Completion.CompletionKind.Keyword,
+								null, null, CompletionResolvableFields.None))
+							.ToArray();
+						return new CompletionResult(span, statementKeywords);
+					}
+					if (!textContext.IsMemberAccessContext && !textContext.IsAggregateInitializerName)
+						return new CompletionResult(span, []);
+				}
+				else
+				{
+					analysis = recovered.Value.Project;
+					unit = recovered.Value.Unit;
+					queryPosition = recovered.Value.Position;
+					analyzedForCandidates = analysis;
+					provenance.Recovery = "unit_probe";
+				}
+			}
+			else
+			{
+				analyzedForCandidates = analysis;
+			}
+
+			// A parse error at the cursor can leave the whole project unbound (null binder
+			// context). That must not suppress a recoverable member request; the probe below
+			// runs a parseable snapshot instead.
+			if (unit is not null && analysis.BinderContext is { } binderContext)
+				(queryContext, queryCandidates) = RunQuery(project.Observer, binderContext, unit, queryPosition, textContext.IsAggregateInitializerValue);
+		}
 
 		// A malformed statement block can have a partial unit but no semantic
 		// binder. Preserve only compiler-defined statement keywords in that case.
@@ -945,6 +959,55 @@ internal static class CompletionService
 			.Replace(",", "_")
 			.Replace(".", "_")
 			.Replace("*", "Ptr");
+
+	private const int ExplicitAggregateFieldCompletionThreshold = 100_000;
+
+	/// <summary>
+	/// Large-file aggregate field-name completion only needs the aggregate's
+	/// declared fields, not body validation, flow, ownership, or body-graph
+	/// publication. Try the declaration-only analysis first on documents past
+	/// the explicit-completion threshold; the caller falls back to full
+	/// analysis whenever the declaration query cannot answer the request.
+	/// </summary>
+	private static (AnalyzedProject Project, CompilationUnitSyntax Unit, AnalysisContext Context,
+		IReadOnlyList<Analysis.Completion.CompletionCandidate> Candidates)? TryDeclarationInitializerQuery(
+		ProjectSnapshot project, DocumentSnapshot doc, int position, CompletionTextContext textContext)
+	{
+		if (doc.Text.Length <= ExplicitAggregateFieldCompletionThreshold
+			|| !textContext.IsAggregateInitializerName
+			|| textContext.IsAggregateInitializerValue
+			|| textContext.IsMemberAccessContext)
+		{
+			return null;
+		}
+
+		var declarations = project.GetDeclarationAnalysis();
+		if (declarations.BinderContext is not { } binderContext
+			|| !declarations.UnitsByDocument.TryGetValue(doc.Id, out var unit)
+			|| unit is null)
+		{
+			return null;
+		}
+
+		Analysis.Completion.CompletionQueryResult result;
+		try
+		{
+			result = CompletionQuery.Compute(binderContext, unit, position, inAggregateInitializerValue: false);
+		}
+		catch (Exception exception) when (exception is not OperationCanceledException)
+		{
+			// A declaration-only context is a fast path; any query that needs
+			// full binding facts falls back to the complete analysis.
+			return null;
+		}
+
+		if (result.Context != AnalysisContext.Initializer || result.Candidates.Count == 0)
+		{
+			return null;
+		}
+
+		return (declarations, unit, result.Context, result.Candidates);
+	}
 
 	private static (AnalysisContext Context, IReadOnlyList<Analysis.Completion.CompletionCandidate> Candidates) RunQuery(
 		ICompilerObserver observer, BindingContext binderContext, CompilationUnitSyntax unit, int position, bool inAggregateInitializerValue = false)

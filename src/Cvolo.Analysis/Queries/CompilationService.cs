@@ -451,6 +451,15 @@ public sealed partial class CompilationService : IDisposable
 		return _preparedUnits;
 	}
 
+	/// <summary>Binds declaration-level facts for a tooling request that does not need body analysis.</summary>
+	public void BindDeclarations(IReadOnlyList<CompilationUnitSyntax> units)
+	{
+		_binder.BindDeclarations(units);
+		_executable = null;
+		_lastSnapshot = null;
+		_inspectionSnapshot = null;
+	}
+
 	/// <summary>Binds the prepared units and validates imported contracts through the shared stage.</summary>
 	public void BindAndValidateImports(IReadOnlyList<CompilationUnitSyntax> units, ICompilerObserver? observer = null, string? parentOperationId = null)
 	{

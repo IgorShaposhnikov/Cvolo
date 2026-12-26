@@ -756,14 +756,15 @@ internal static partial class BodyGraphBoundary
 		{
 			var text = PrintSyntax(current);
 			var ownName = SourceName(current);
-			foreach (var pair in declarations.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+			HashSet<string>? identifiers = null;
+			foreach (var pair in declarations)
 			{
 				if (string.Equals(pair.Key, ownName, StringComparison.Ordinal))
 				{
 					continue;
 				}
 
-				if (!ContainsIdentifier(text, pair.Key))
+				if (!ContainsIdentifier(text, pair.Key, ref identifiers))
 				{
 					continue;
 				}
@@ -813,6 +814,57 @@ internal static partial class BodyGraphBoundary
 				Walk(child);
 			}
 		}
+	}
+
+	private static bool ContainsIdentifier(string text, string name, ref HashSet<string>? identifiers)
+	{
+		// Identifier names can be answered from one token set built per scanned body,
+		// avoiding a full substring scan for every candidate declaration.
+		var plainIdentifier = name.Length > 0;
+		foreach (var value in name)
+		{
+			if (!IsIdentifierChar(value))
+			{
+				plainIdentifier = false;
+				break;
+			}
+		}
+
+		if (!plainIdentifier)
+		{
+			return ContainsIdentifier(text, name);
+		}
+
+		if (identifiers is null)
+		{
+			identifiers = new HashSet<string>(StringComparer.Ordinal);
+			var start = -1;
+			for (var index = 0; index < text.Length; index++)
+			{
+				if (!IsIdentifierChar(text[index]))
+				{
+					if (start >= 0)
+					{
+						identifiers.Add(text[start..index]);
+						start = -1;
+					}
+
+					continue;
+				}
+
+				if (start < 0)
+				{
+					start = index;
+				}
+			}
+
+			if (start >= 0)
+			{
+				identifiers.Add(text[start..]);
+			}
+		}
+
+		return identifiers.Contains(name);
 	}
 
 	private static bool ContainsIdentifier(string text, string name)

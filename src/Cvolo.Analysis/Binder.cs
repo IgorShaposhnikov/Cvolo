@@ -179,6 +179,20 @@ public sealed class Binder
 	}
 
 	/// <summary>
+	/// Binds declaration signatures, type layouts, and imports without running
+	/// body validation, flow, safety, ownership, or body-graph publication.
+	/// Tooling requests whose answer depends only on declaration facts (for
+	/// example aggregate field-name completion) use this lighter path instead
+	/// of eagerly analyzing every function body in a large document.
+	/// </summary>
+	internal void BindDeclarations(IReadOnlyList<CompilationUnitSyntax> units)
+	{
+		_context.SealDefinitionScope();
+		BodyEnvironmentInputs.Prepare(_context, units);
+		new DeclarationPass(_context).Process(units);
+	}
+
+	/// <summary>
 	/// Binds the selected source environment and checks reconstructed
 	/// callable ABI contracts against the imported producer evidence.
 	/// Recovery and executable clients share this sequence; raw binding

@@ -631,3 +631,18 @@ The final authoritative ledger is in `docs/architecture/INC11.8-LegacyAuthorityM
 - INC 08 remains open until final acceptance after INC 09 Memory and INC 10 Unicode are implemented; then rerun DP01–DP24 and approved corrections.
 - The final INC 07 release gate runs last, after INC 03, INC 11, INC 09, INC 10 and final INC 08; stable alpha release is only possible after that gate.
 - INC 11 acceptance does not imply INC 09/INC 10 public features, INC 08 final closure, or a stable alpha release.
+
+## Tooling timing closure on base 787207b6
+
+- Base commit: `787207b6dd74f966cc1b94a2c41984a2026b0d40`; branch `develop/0.0.21-architecture`. Untouched user files `src/Cvolo/Properties/launchSettings.json` and `.folder2md_ignore` remain unstaged.
+- Root cause and fix: on a 145,000+ code-unit document, explicit aggregate field-name completion called `ProjectSnapshot.GetAnalysis()`, which eagerly ran the full semantic pipeline for every function body (validation, flow, safety, ownership, and complete body-graph publication) even though a field-name slot only needs declared aggregate fields. Aggregate field-name completion past the 100,000 code-unit explicit threshold now first uses declaration-only binding (`Binder.BindDeclarations`, `BinderAdapter.AnalyzeDeclarationsSnapshot`, `ProjectSnapshot.GetDeclarationAnalysis`) and falls back to full analysis if the declaration query cannot answer. `BodyGraphBoundary.TransitiveEffectDigest` also replaced its per-candidate ordering/substring scan with a single identifier-token set per scanned body. No test thresholds, assertions, or concurrency deadlines were changed and no test was skipped.
+- Isolated test executions after the fix (`dotnet test src/Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj -c Debug|Release --no-build --nologo --filter "<test>" --logger "trx;LogFileName=t.trx"`, TRX `UnitTestResult.duration`):
+
+| Test | Debug result / duration | Release result / duration |
+|---|---|---|
+| `LargeFileCompletionTests.ExplicitFieldCompletion_OnAFileLargerThanTheAutomaticThreshold_Returns_TheAggregateFields` | Passed / 00:00:00.7598622 (759.8622 ms) | Passed / 00:00:00.8143466 (814.3466 ms) |
+| `ConcurrentObservabilityTests.Concurrent_consumers_of_one_shared_computation_classify_exactly_one_winner` | Passed / 00:00:00.0284520 (28.4520 ms) | Passed / 00:00:00.0199914 (19.9914 ms) |
+| `ObservedLazyModeTransitionTests.A_consumer_after_activation_waits_for_the_factory_started_while_off` | Passed / 00:00:00.0243294 (24.3294 ms) | Passed / 00:00:00.0240018 (24.0018 ms) |
+
+- Pre-fix isolated baseline on this host: the large-file test failed its 5000 ms assertion at 14,747 ms Debug and 9,132 ms Release; the two concurrency tests passed in isolation and reproduced the parallel-load deadline failures only in the prior full Debug gate recorded above.
+- Full project rerun after the fix (`dotnet test src/Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj -c Debug|Release --nologo --logger "console;verbosity=minimal"`): Debug **1275 passed, 0 failed, 0 skipped** (35.0 s); Release **1275 passed, 0 failed, 0 skipped** (31.6 s). The Tooling row and timing-failure disposition above are superseded by these executed results; all other seven-project historical rows remain as recorded for their execution SHA.

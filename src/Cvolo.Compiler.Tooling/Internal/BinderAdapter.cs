@@ -114,6 +114,89 @@ internal static class BinderAdapter
 		return result;
 	}
 
+	/// <summary>
+	/// Analyzes only declaration-level facts for a snapshot. Used by tooling
+	/// requests (such as aggregate field-name completion) whose result depends
+	/// on type and field declarations but not on any function body. Body
+	/// validation, flow, safety, ownership, and body-graph publication remain
+	/// untouched for callers that request the full analysis.
+	/// </summary>
+	public static AnalyzedProject AnalyzeDeclarationsSnapshot(ProjectSnapshot snapshot)
+	{
+		var (units, unitsByDocument, parseDiagnostics) = snapshot.ParseAll();
+		BindingContext? binderContext = null;
+		if (units.Count != 0 || snapshot.ExternalUnits.Count != 0)
+		{
+			var (compilation, allUnits) = PrepareCompilation(snapshot, units, pass: 0);
+			if (allUnits.Count != 0)
+				compilation.BindDeclarations(allUnits);
+
+			binderContext = compilation.Binder.Context;
+		}
+
+		var diagnostics = parseDiagnostics.ToList();
+		if (binderContext is not null)
+		{
+			var docByFilePath = snapshot.Documents.ToDictionary(
+				pair => pair.Value.FilePath, pair => pair.Key, StringComparer.OrdinalIgnoreCase);
+			diagnostics.AddRange(DiagnosticAdapter.ConvertDiagnostics(
+				binderContext.Diagnostics, docByFilePath));
+		}
+
+		return new AnalyzedProject
+		{
+			ResultDiagnostics = diagnostics,
+			Units = units,
+			UnitsByDocument = unitsByDocument,
+			BinderContext = binderContext,
+			SemanticSnapshot = null,
+		};
+	}
+
+	private static (CompilationService Compilation, List<CompilationUnitSyntax> AllUnits) PrepareCompilation(
+		ProjectSnapshot snapshot, IReadOnlyList<CompilationUnitSyntax> units, int pass)
+	{
+		var compilation = CompilationService.FromQuerySnapshot(snapshot.SemanticQueries,
+			WorkspaceSemanticInputs.ReadTarget(snapshot.CompilationInputs));
+
+		// Map AST units to compilation contexts for the binder.
+		foreach (var unit in units)
+		{
+			if (unit.Context is not null)
+				compilation.RegisterSourceUnit(unit, unit.Context);
+		}
+
+		// Package/artifact units carry the same declarations the compiler binds. Add them to
+		// the bound unit set and classify them exactly as the compiler driver does.
+		// A newly typed empty duplicate must never replace the already
+		// established layout of a richer struct in another editor document.
+		// This ordering affects Tooling's recovery binding only; every
+		// duplicate still receives the compiler's CVL4054 diagnostic.
+		var allUnits = units
+			.OrderByDescending(unit => (unit.NamespaceDeclaration?.Members ?? unit.Members)
+				.OfType<StructDeclarationSyntax>().Sum(declaration => declaration.Fields.Count))
+			.ThenBy(unit => unit.Context?.FilePath, StringComparer.OrdinalIgnoreCase)
+			.ToList();
+		var packageInputs = new List<WorkspacePackageBindingInput>(snapshot.ExternalUnits.Count);
+		for (var externalIndex = 0; externalIndex < snapshot.ExternalUnits.Count; externalIndex++)
+		{
+			var external = pass == 0 ? snapshot.ExternalUnits[externalIndex] : snapshot.ExternalUnits[externalIndex].CreateIndependentUnit();
+			var package = WorkspaceSemanticInputs.ReadPackage(snapshot.CompilationInputs, externalIndex);
+			IReadOnlyDictionary<string, ImportedDefaultCertificate>? certificates = null;
+			var defaults = external.GetImportedDefaultabilityCertificates();
+			certificates = defaults?.ToDictionary(pair => pair.Key,
+				pair => new ImportedDefaultCertificate(pair.Value.State, pair.Value.Reason, pair.Value.Fingerprint),
+				StringComparer.Ordinal);
+
+			packageInputs.Add(new WorkspacePackageBindingInput(external.Unit, package.IsApi, package.PackageId,
+				package.Version, package.ArtifactFingerprint, certificates, external.StructLayouts, external.UnionLayouts,
+				external.AbiContracts));
+		}
+
+		compilation.RegisterWorkspacePackages(packageInputs, allUnits, snapshot.BaseSourceFiles);
+		return (compilation, allUnits);
+	}
+
 	private static AnalyzedProject AnalyzeCore(ProjectSnapshot snapshot, ICompilerObserver observer, string? bindOperationId, out string? degradedReason)
 	{
 		degradedReason = null;
@@ -143,45 +226,8 @@ internal static class BinderAdapter
 			if (units.Count == 0 && snapshot.ExternalUnits.Count == 0)
 				break;
 
-			var compilation = CompilationService.FromQuerySnapshot(snapshot.SemanticQueries,
-				WorkspaceSemanticInputs.ReadTarget(snapshot.CompilationInputs));
+			var (compilation, allUnits) = PrepareCompilation(snapshot, units, pass);
 			var binder = compilation.Binder;
-
-			// Map AST units to compilation contexts for the binder.
-			foreach (var unit in units)
-			{
-				if (unit.Context is not null)
-					compilation.RegisterSourceUnit(unit, unit.Context);
-			}
-
-			// Package/artifact units carry the same declarations the compiler binds. Add them to
-			// the bound unit set and classify them exactly as the compiler driver does.
-			// A newly typed empty duplicate must never replace the already
-			// established layout of a richer struct in another editor document.
-			// This ordering affects Tooling's recovery binding only; every
-			// duplicate still receives the compiler's CVL4054 diagnostic.
-			var allUnits = units
-				.OrderByDescending(unit => (unit.NamespaceDeclaration?.Members ?? unit.Members)
-					.OfType<StructDeclarationSyntax>().Sum(declaration => declaration.Fields.Count))
-				.ThenBy(unit => unit.Context?.FilePath, StringComparer.OrdinalIgnoreCase)
-				.ToList();
-			var packageInputs = new List<WorkspacePackageBindingInput>(snapshot.ExternalUnits.Count);
-			for (var externalIndex = 0; externalIndex < snapshot.ExternalUnits.Count; externalIndex++)
-			{
-				var external = pass == 0 ? snapshot.ExternalUnits[externalIndex] : snapshot.ExternalUnits[externalIndex].CreateIndependentUnit();
-				var package = WorkspaceSemanticInputs.ReadPackage(snapshot.CompilationInputs, externalIndex);
-				IReadOnlyDictionary<string, ImportedDefaultCertificate>? certificates = null;
-				var defaults = external.GetImportedDefaultabilityCertificates();
-				certificates = defaults?.ToDictionary(pair => pair.Key,
-					pair => new ImportedDefaultCertificate(pair.Value.State, pair.Value.Reason, pair.Value.Fingerprint),
-					StringComparer.Ordinal);
-
-				packageInputs.Add(new WorkspacePackageBindingInput(external.Unit, package.IsApi, package.PackageId,
-					package.Version, package.ArtifactFingerprint, certificates, external.StructLayouts, external.UnionLayouts,
-					external.AbiContracts));
-			}
-
-			compilation.RegisterWorkspacePackages(packageInputs, allUnits, snapshot.BaseSourceFiles);
 
 			try
 			{

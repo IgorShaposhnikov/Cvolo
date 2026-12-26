@@ -24,6 +24,7 @@ public sealed class ProjectSnapshot : IDisposable
 	private readonly IReadOnlyList<PackageSourceDocument> _packageSources;
 	private readonly (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics)? _preparsed;
 	private readonly ObservedLazy<AnalyzedProject> _lazyAnalysis;
+	private readonly ObservedLazy<AnalyzedProject> _lazyDeclarationAnalysis;
 	private readonly ObservedLazy<NavigationIndex> _lazyNavigation;
 	private readonly ObservedLazy<CodeFixIndex> _lazyCodeFixes;
 	private readonly ObservedLazy<OccurrenceIndex> _lazyOccurrences;
@@ -101,6 +102,8 @@ public sealed class ProjectSnapshot : IDisposable
 		var initialSnapshotId = SnapshotId;
 		DocumentIds = [.. documents.Keys];
 		_lazyAnalysis = new ObservedLazy<AnalyzedProject>(() => BinderAdapter.AnalyzeSnapshot(this), _eventObserver, "analysis", initialSnapshotId, this);
+		_lazyDeclarationAnalysis = new ObservedLazy<AnalyzedProject>(
+			() => BinderAdapter.AnalyzeDeclarationsSnapshot(this), _eventObserver, "declarations", initialSnapshotId, this);
 		_lazyNavigation = new ObservedLazy<NavigationIndex>(() => NavigationIndex.Build(this), _eventObserver, "navigation", initialSnapshotId, this);
 		_lazyCodeFixes = new ObservedLazy<CodeFixIndex>(() => CodeFixIndex.Build(this), _eventObserver, "code_fixes", initialSnapshotId, this);
 		_lazyOccurrences = new ObservedLazy<OccurrenceIndex>(() => OccurrenceIndex.Build(this), _eventObserver, "occurrences", initialSnapshotId, this);
@@ -240,6 +243,16 @@ public sealed class ProjectSnapshot : IDisposable
 	internal AnalyzedProject GetAnalysis()
 	{
 		return _lazyAnalysis.Value;
+	}
+
+	/// <summary>
+	/// Declaration-level analysis for tooling requests whose answer depends
+	/// only on type and field declarations. Never triggers the full body
+	/// validation and body-graph publication pipeline.
+	/// </summary>
+	internal AnalyzedProject GetDeclarationAnalysis()
+	{
+		return _lazyDeclarationAnalysis.Value;
 	}
 
 	internal NavigationIndex GetNavigationIndex()
