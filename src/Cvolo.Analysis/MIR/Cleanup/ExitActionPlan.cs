@@ -289,7 +289,8 @@ internal static class MirCleanupPlanner
 		var descriptor = FindAllocation(body, local, reservation, allocationPlans);
 		var provider = descriptor?.Descriptor.Provider ?? (local.IsHeapAllocated ? MirAllocationProvider.Hosted : MirAllocationProvider.Borrowed);
 		var allocator = descriptor?.Descriptor.ProviderIdentity ?? (provider == MirAllocationProvider.Hosted ? "heap.allocator" : null);
-		var bytes = descriptor?.Descriptor.ByteLength ?? 1;
+		var bytes = descriptor is { Descriptor.DynamicElementCount: true }
+			? descriptor.Descriptor.ElementStride : descriptor?.Descriptor.ByteLength ?? 1;
 		var allocation = new AllocationObligation(id, ownerId, local.Type, provider, allocator, bytes, 1, (int)bytes);
 		if (!allocations.ContainsKey(id))
 			allocations.Add(id, allocation);

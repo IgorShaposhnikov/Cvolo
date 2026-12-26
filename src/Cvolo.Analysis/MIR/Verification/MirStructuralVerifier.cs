@@ -542,6 +542,12 @@ internal static class MirStructuralVerifier
 				return ValidateFormatSinkShape(sink);
 			case MirHeapReserve { Count: { } count }:
 				return ValueExists(count, values);
+			case MirHeapInitializeElements elements:
+				return PlaceExists(elements.Allocation, places);
+			case MirAllocationSucceeded succeeded:
+				return PlaceExists(succeeded.Allocation, places);
+			case MirAllocationErrorCode error:
+				return PlaceExists(error.Allocation, places);
 			case MirRead read:
 				return PlaceExists(read.Place, places);
 			case MirStore store:

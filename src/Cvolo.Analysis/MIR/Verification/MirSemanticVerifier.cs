@@ -1253,6 +1253,18 @@ internal static class MirSemanticVerifier
 			|| heapFields.Keys.Any(key => !heapPublications.ContainsKey(key)))
 			return false;
 
+		foreach (var plan in body.AllocationPlans)
+		{
+			if (!MirAllocationPlanValidator.IsValid(body, plan))
+				return false;
+
+			if (plan.Mode != MirAllocationMode.Synthetic
+				&& (plan.Local is not { } plannedLocal
+					|| !heapReservations.TryGetValue(plannedLocal, out var reservation)
+					|| reservation != plan.Reservation))
+				return false;
+		}
+
 		if (delegations != (body.HasDelegation ? 1 : 0) || body.HasDelegation && body.ConstructorOwner is null
 			|| !freshPlaces.SetEquals(constructedPlaces) || declarations.Count != body.Locals.Length
 			|| scopes.Values.Any(scope => !OriginIsValid(scope.Origin) || scope.OwnedCleanup.IsDefault))
@@ -1269,7 +1281,8 @@ internal static class MirSemanticVerifier
 		if ((inferredTransfers is not null || privateRelease) && ((elaborated && !body.PrivateBackingRelease) || body.AllowsUnsafe
 			|| body.Scopes.Any(scope => scope.IsUnsafe)
 			|| body.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is not
-				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
+				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish or MirHeapInitializeElements
+					or MirAllocationSucceeded or MirAllocationErrorCode
 					or MirLocalAddress or MirGlobalAddress or MirFieldAddress or MirIndexAddress or MirDereferenceAddress or MirBorrow or MirQualifyReference
 					or MirSliceLength or MirSliceAddress
 					or MirDeferRegister or MirDeferCaptureAddress or MirCleanupValue or MirFinallyActivate
@@ -1548,6 +1561,20 @@ internal static class MirSemanticVerifier
 						break;
 
 					case MirHeapPublish publish when VerifyHeapPublish(publish, index):
+						break;
+
+					case MirAllocationSucceeded succeeded when Allocation(succeeded.Allocation, index) is { } succeededReserve
+						&& succeeded.Type.Equals(TypeSymbol.Bool.Identity) && succeeded.Origin == succeededReserve.Origin:
+						break;
+
+					case MirAllocationErrorCode error when Allocation(error.Allocation, index) is { } failedReserve
+						&& error.Type.Equals(TypeSymbol.Int.Identity) && error.Origin == failedReserve.Origin:
+						break;
+
+					case MirHeapInitializeElements elements when Allocation(elements.Allocation, index) is { Kind: HirHeapKind.Array } arrayReserve
+						&& elements.ElementType.Equals(arrayReserve.AllocatedType)
+						&& elements.Origin == arrayReserve.Origin
+						&& HirDefaultRecipe.FormsWithoutActiveResources(elements.ElementType, body.StorageShapes):
 						break;
 
 					case MirSliceView view when Place(view.Array, index) is { } backing
@@ -1896,6 +1923,8 @@ internal static class MirSemanticVerifier
 							MirIntegerBranch guard => trap.Kind == MirTrapKind.IntegerDomain && guard.Invalid.Target == block.Id,
 							MirFloatCastBranch guard => trap.Kind == MirTrapKind.FloatingIntegerRange && guard.Invalid.Target == block.Id,
 							MirSwitch dispatch => trap.Kind == MirTrapKind.UnmatchedEnum && dispatch.TrapUnmatched && dispatch.Otherwise.Target == block.Id,
+							MirBranch branch when trap.Kind == MirTrapKind.AllocationFailure => branch.WhenFalse.Target == block.Id
+								&& IsAllocationSuccessCondition(branch.Condition),
 							_ => false
 						});
 
@@ -2094,6 +2123,16 @@ internal static class MirSemanticVerifier
 					&& local.Type.Equals(take.Type) && HirDeferOwnerCapture.SupportsTransport(take.Type, body.StorageShapes)
 					&& take.FieldStateCount == HirDeferOwnerCapture.GetFieldStateCount(take.Type, body.StorageShapes)
 					&& cleanup!.AllowsOwnerTake(block.Id, use, take, body);
+			}
+
+			bool IsAllocationSuccessCondition(MirValueId condition)
+			{
+				if (condition.Block.Ordinal < 0 || condition.Block.Ordinal >= body.Blocks.Length)
+					return false;
+
+				var block = body.Blocks[condition.Block.Ordinal];
+				return condition.Ordinal >= 0 && condition.Ordinal < block.Instructions.Length
+					&& block.Instructions[condition.Ordinal] is MirAllocationSucceeded;
 			}
 
 			bool ValidCaptureAddress(MirDeferCaptureAddress address)

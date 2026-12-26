@@ -17,6 +17,48 @@ internal enum MirAllocationProvider
 }
 
 /// <summary>
+/// Records whether one allocation plan is a faulting creation or a
+/// recoverable fallible creation. Synthetic entries are admitted only for
+/// extension-schema evidence and are not emitted as real heap formations.
+/// </summary>
+internal enum MirAllocationMode
+{
+	Synthetic,
+	FailFast,
+	Fallible
+}
+
+/// <summary>
+/// Stable recoverable allocation failure categories. The numeric values
+/// are part of the internal lowering contract shared with the public
+/// library error surface.
+/// </summary>
+internal enum MirAllocationFailureKind
+{
+	OutOfMemory = 1,
+	InvalidSize = 2,
+	SizeOverflow = 3,
+	UnsupportedAlignment = 4
+}
+
+internal static class MirAllocationContract
+{
+	internal const string DefaultAllocatorProvider = "runtime.allocator.v1";
+	internal const string DefaultDeallocatorProvider = "runtime.deallocator.v1";
+
+	internal static string? ValidateHostedProvider(string? identity, MirAllocationMode mode)
+	{
+		if (string.IsNullOrWhiteSpace(identity))
+			return "Hosted allocation requires an explicit provider identity.";
+
+		if (mode != MirAllocationMode.Synthetic && !string.Equals(identity, DefaultAllocatorProvider, StringComparison.Ordinal))
+			return "Real hosted allocation must select the approved runtime allocator provider.";
+
+		return null;
+	}
+}
+
+/// <summary>
 /// Logical allocation descriptor. Size/count/stride/alignment describe
 /// logical elements and authoritative allocation stride, not a byte-to-element
 /// shortcut. Zero-sized element sequences retain their logical count and use
@@ -147,6 +189,14 @@ internal sealed record MirAllocationPlan(
 	MirBlockId? InitializeInPlace,
 	MirAllocationLivePrefixCleanup? LivePrefix)
 {
+	internal MirAllocationMode Mode { get; init; } = MirAllocationMode.Synthetic;
+
+	internal MirPlaceId? Reservation { get; init; }
+
+	internal HirLocalId? Local { get; init; }
+
+	internal MirValueId? Allocator { get; init; }
+
 	internal bool HasAllocatorCall => Descriptor.Provider == MirAllocationProvider.Hosted;
 
 	internal bool HasRelease => Descriptor.Provider == MirAllocationProvider.Hosted;
@@ -167,8 +217,17 @@ internal static class MirAllocationPlanValidator
 			|| !OriginValid(body, plan.Origin))
 			return false;
 
+		if (plan.Descriptor.Provider == MirAllocationProvider.Hosted
+			&& MirAllocationContract.ValidateHostedProvider(plan.Descriptor.ProviderIdentity, plan.Mode) is not null)
+			return false;
+
 		if (!Exists(body, plan.Allocate) || !Exists(body, plan.Success) || !Exists(body, plan.Failure)
-			|| plan.Success == plan.Failure || plan.Success == plan.Allocate)
+			|| plan.Success == plan.Failure
+			|| plan.Success == plan.Allocate && !(plan.Mode != MirAllocationMode.Synthetic && plan.ProviderIsSentinel()))
+			return false;
+
+		if (plan.Mode != MirAllocationMode.Synthetic
+			&& !ValidateRealShape(body, plan))
 			return false;
 
 		if (plan.ProviderIsSentinel())
@@ -237,6 +296,94 @@ internal static class MirAllocationPlanValidator
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// Verifies that a real allocation plan names its exact reservation,
+	/// branches on the allocation result and routes failure only through its
+	/// declared recoverable or non-returning failure successor.
+	/// </summary>
+	private static bool ValidateRealShape(MirBody body, MirAllocationPlan plan)
+	{
+		if (plan.Reservation is not { } reservation || plan.Local is not { } local
+			|| reservation.Block != plan.Allocate || !Exists(body, reservation.Block)
+			|| reservation.Block.Ordinal < 0 || reservation.Block.Ordinal >= body.Blocks.Length)
+			return false;
+
+		var allocateBlock = body.Blocks[plan.Allocate.Ordinal];
+		if (reservation.Ordinal < 0 || reservation.Ordinal >= allocateBlock.Instructions.Length
+			|| allocateBlock.Instructions[reservation.Ordinal] is not MirHeapReserve reserve
+			|| reserve.Local != local || !Equals(reserve.Descriptor, plan.Descriptor)
+			|| reserve.Origin != plan.Origin)
+			return false;
+
+		if (!IsReachable(body, plan.Allocate) || !IsReachable(body, plan.Success))
+			return false;
+
+		if (plan.ProviderIsSentinel())
+			return plan.Success == plan.Allocate
+				&& body.Blocks[plan.Failure.Ordinal].Terminator is MirTrap { Kind: MirTrapKind.AllocationFailure };
+
+		if (!IsReachable(body, plan.Failure) || plan.InitializeInPlace != plan.Success)
+			return false;
+
+		var successBlock = body.Blocks[plan.Success.Ordinal];
+		if (reserve.Kind == HirHeapKind.Array
+			&& !successBlock.Instructions.OfType<MirHeapInitializeElements>().Any(elements => elements.Allocation == reservation))
+			return false;
+
+		if (reserve.Kind == HirHeapKind.Object
+			&& !successBlock.Instructions.Any(instruction => instruction is MirHeapInitializeField { Allocation: var target } && target == reservation
+				|| instruction is MirConstruct { Destination: var constructed } && constructed == reservation))
+			return false;
+
+		if (allocateBlock.Terminator is not MirBranch branch
+			|| branch.WhenTrue.Target != plan.Success || branch.WhenFalse.Target != plan.Failure
+			|| !ConditionIsAllocationResult(body, branch.Condition, reservation))
+			return false;
+
+		var failure = body.Blocks[plan.Failure.Ordinal];
+		if (plan.Mode == MirAllocationMode.FailFast)
+			return failure.Terminator is MirTrap { Kind: MirTrapKind.AllocationFailure };
+
+		return plan.Mode == MirAllocationMode.Fallible
+			&& failure.Terminator is not MirTrap
+			&& MirControlFlow.Successors(failure.Terminator).Any();
+	}
+
+	private static bool ConditionIsAllocationResult(MirBody body, MirValueId condition, MirPlaceId reservation)
+	{
+		if (condition.Block.Ordinal < 0 || condition.Block.Ordinal >= body.Blocks.Length)
+			return false;
+
+		var block = body.Blocks[condition.Block.Ordinal];
+		return condition.Ordinal >= 0 && condition.Ordinal < block.Instructions.Length
+			&& block.Instructions[condition.Ordinal] is MirAllocationSucceeded succeeded
+			&& succeeded.Allocation == reservation;
+	}
+
+	private static bool IsReachable(MirBody body, MirBlockId target)
+	{
+		if (!Exists(body, target))
+			return false;
+
+		var seen = new HashSet<MirBlockId>();
+		var pending = new Stack<MirBlockId>();
+		pending.Push(body.Entry);
+		while (pending.Count > 0)
+		{
+			var current = pending.Pop();
+			if (!Exists(body, current) || !seen.Add(current))
+				continue;
+
+			if (current == target)
+				return true;
+
+			foreach (var edge in MirControlFlow.Successors(body.Blocks[current.Ordinal].Terminator))
+				pending.Push(edge.Target);
+		}
+
+		return false;
 	}
 
 	private static bool OriginValid(MirBody body, HirOrigin origin)

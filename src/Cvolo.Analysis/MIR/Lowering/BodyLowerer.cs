@@ -23,6 +23,7 @@ internal sealed partial class BodyLowerer
 	private readonly Dictionary<HirRegionId, JumpTarget> _jumpTargets = [];
 	private readonly Dictionary<HirOperationId, MirValueId> _capturedLoans = [];
 	private readonly Dictionary<HirLocalId, MirPlaceId> _heapReservations = [];
+	private readonly List<MirAllocationPlan> _allocationPlans = [];
 	private int _cleanupDepth;
 	private HirDefer? _activeDefer;
 	private readonly Dictionary<HirRegionId, List<(HirDefer Defer, bool Variable)>> _dynamicDefers = [];
@@ -431,6 +432,7 @@ internal sealed partial class BodyLowerer
 			_builder.Terminate(new MirReturn(_source.Root.Origin, null, _builder.ExitPath()));
 		}
 
-		return _builder.SealGraph(entry);
+		var graph = _builder.SealGraph(entry);
+		return _allocationPlans.Count == 0 ? graph : graph with { AllocationPlans = [.. _allocationPlans] };
 	}
 }

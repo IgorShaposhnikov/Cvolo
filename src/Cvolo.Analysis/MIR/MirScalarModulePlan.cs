@@ -188,13 +188,19 @@ internal sealed class MirScalarModulePlan
 							|| MirTypeContracts.IsOwned(reserve.Type, graph.StorageShapes) && !IsLeafOwner(graph, reserve.Type)))
 						throw new InvalidOperationException($"Unsupported scalar MIR storage transport: {instruction.GetType().Name}.");
 
-					if (instruction is MirHeapReserve heap
-						&& (heap.Descriptor is not { } descriptor
+					if (instruction is MirHeapReserve heap)
+					{
+						var reservation = new MirPlaceId(block.Id, block.Instructions.IndexOf(instruction));
+						var selectedPlan = graph.AllocationPlans.FirstOrDefault(plan => plan.Reservation == reservation);
+						if (heap.Descriptor is not { } descriptor
 							|| !descriptor.IsValid()
 							|| !compilation.PhysicalContracts.TryGetStorage(heap.AllocatedType, out var receipt)
 							|| receipt.Layout is not { } heapLayout
-							|| !descriptor.MatchesLayout(heapLayout, compilation.Target.LayoutProvenance)))
-						throw new InvalidOperationException($"MIR heap reservation differs from the authoritative layout: {name}.");
+							|| !descriptor.MatchesLayout(heapLayout, compilation.Target.LayoutProvenance)
+							|| selectedPlan is null || selectedPlan.Mode == MirAllocationMode.Synthetic
+							|| !Equals(selectedPlan.Descriptor, descriptor))
+							throw new InvalidOperationException($"MIR heap reservation differs from the authoritative layout: {name}.");
+					}
 				}
 			}
 
@@ -764,7 +770,8 @@ internal sealed class MirScalarModulePlan
 				or MirConstructionAddress or MirConstruct or MirOptionalInvoke
 				or MirFunctionDelegate or MirBoundMethodDelegate or MirLambda or MirNativeFunctionAddress or MirDelegateInvoke
 				or MirSliceView or MirSliceLength or MirSliceAddress
-				or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
+				or MirHeapReserve or MirHeapInitializeField or MirHeapPublish or MirHeapInitializeElements
+				or MirAllocationSucceeded or MirAllocationErrorCode
 				or MirFinallyActivate or MirDeferCaptureAddress or MirCleanupValue or MirIteratorInvoke or MirTakeDeferOwner
 				or MirTaggedValue or MirResultValue or MirResultPayload or MirOptionPayload
 				or MirVariantTest or MirPatternPayload or MirPayloadAddress or MirValueField
@@ -1148,7 +1155,7 @@ internal sealed class MirScalarModulePlan
 			MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirBoundsBranch or MirArrayIterationBranch
 				or MirSliceBoundsBranch or MirSliceIterationBranch or MirOptionBranch or MirResultBranch
 				or MirEnterCleanup or MirResumeCleanup or MirDeferPending or MirDeferDispatch or MirIndexConflictBranch
-				or MirTrap { Kind: MirTrapKind.UnavailableOwner or MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange or MirTrapKind.Bounds or MirTrapKind.UnmatchedEnum or MirTrapKind.IndexConflict } => true,
+				or MirTrap { Kind: MirTrapKind.UnavailableOwner or MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange or MirTrapKind.Bounds or MirTrapKind.UnmatchedEnum or MirTrapKind.IndexConflict or MirTrapKind.AllocationFailure } => true,
 			MirLiveBranch live => SupportsOwnerPlace(graph, live.Place),
 			MirSwitch => true,
 			MirReturn returned => SupportsCleanup(graph, returned.CleanupOperations)

@@ -1,0 +1,12 @@
+/// <summary>
+/// Stable recoverable allocation failure categories shared by fallible
+/// creation operations. Provider configuration failures are build-time
+/// diagnostics and never use these values.
+/// </summary>
+public enum AllocationError
+{
+    OutOfMemory = 1,
+    InvalidSize = 2,
+    SizeOverflow = 3,
+    UnsupportedAlignment = 4
+}

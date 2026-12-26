@@ -1,29 +1,65 @@
 namespace System.Memory;
 
-extern void* malloc(int size);
+extern void* malloc(nuint size);
 extern void free(void* ptr);
 
-public struct SystemAllocator { }
+public struct SystemAllocator
+{
+}
 
 public extension SystemAllocator
 {
+    /// <summary>
+    /// Allocates exactly the requested size using the target-size C ABI.
+    /// Zero-byte layouts return an aligned non-null sentinel without calling
+    /// provider allocation, and direct allocations preserve natural malloc
+    /// alignment before using a header for over-aligned requests.
+    /// </summary>
     unsafe void* Alloc(Layout layout)
     {
-        if (layout.Size == 0) 
-        {
-            return null;
-        }
-        
-        return malloc(layout.Size);
+        if (layout.Size == 0)
+            return (void*)1;
+
+        if (layout.Alignment == 0 || layout.Alignment > 268435456
+            || (layout.Alignment & (layout.Alignment - 1)) != 0)
+            return (void*)0;
+
+        if (layout.Alignment <= alignof<nuint>() * 2)
+            return malloc(layout.Size);
+
+        val extra = layout.Alignment + sizeof<nuint>();
+        if (layout.Size > (~(nuint)0) - extra)
+            return (void*)0;
+
+        var void* raw = malloc(layout.Size + extra);
+        if (raw == (void*)0)
+            return (void*)0;
+
+        var nuint address = (nuint)raw;
+        var nuint aligned = (address + sizeof<nuint>() + layout.Alignment - 1) & ~(layout.Alignment - 1);
+        var nuint* header = (nuint*)(aligned - sizeof<nuint>());
+        *header = address;
+        return (void*)aligned;
     }
-        
-    unsafe void Dealloc(void* ptr, Layout layout) 
+
+    /// <summary>
+    /// Releases exactly the backing acquired by Alloc. Zero-byte sentinels
+    /// never reach the provider, and over-aligned pointers read back their
+    /// original base pointer from the aligned header.
+    /// </summary>
+    unsafe void Dealloc(void* ptr, Layout layout)
     {
-        if (ptr == null) 
+        if (ptr == (void*)0 || layout.Size == 0)
+            return;
+
+        if (layout.Alignment <= alignof<nuint>() * 2)
         {
+            free(ptr);
             return;
         }
 
-        return free(ptr);
+        var nuint address = (nuint)ptr;
+        var nuint* header = (nuint*)(address - sizeof<nuint>());
+        free((void*)*header);
     }
 }

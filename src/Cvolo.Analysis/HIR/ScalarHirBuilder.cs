@@ -2543,6 +2543,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			kind = HirHeapKind.Array;
 			allocated = slice.ElementType.Identity;
 			allocatedType = slice.ElementType;
+			if (!HirDefaultRecipe.FormsWithoutActiveResources(allocated, _shapes))
+				return null;
 		}
 		else
 		{

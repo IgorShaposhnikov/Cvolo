@@ -1,18 +1,156 @@
 namespace System.Memory;
 
-public struct Heap<T, A> 
+/// <summary>
+/// Owns one constructed T element in provider storage. The allocator
+/// instance and the exact allocation layout are retained by value so
+/// deallocation uses the same provider configuration and layout.
+/// </summary>
+public struct Heap<T, A>
     where A : Allocator
     where default A : SystemAllocator
 {
     T* Ptr;
+    A AllocatorInstance;
+    Layout AllocationLayout;
+}
+
+/// <summary>
+/// Owns a dynamically sized sequence of in-place constructed T elements.
+/// Zero-count and zero-byte storage retain logical length with no provider
+/// call and only deallocate non-empty physical backing.
+/// </summary>
+public struct HeapArray<T, A>
+    where A : Allocator
+    where default A : SystemAllocator
+{
+    T* Data;
+    int Length;
+    A AllocatorInstance;
+    Layout AllocationLayout;
 }
 
 public extension Heap<T, A>
 {
-    Heap(T value) 
+    /// <summary>
+    /// Constructs one heap element directly in newly acquired storage.
+    /// </summary>
+    [UnsafeBody]
+    Heap(A allocator, Layout layout, void* storage, T value)
+    {
+        AllocatorInstance = allocator;
+        AllocationLayout = layout;
+        Ptr = (T*)storage;
+        *Ptr = value;
+    }
+
+    [UnsafeBody]
+    Heap(T value)
+    {
+        AllocatorInstance = default(A);
+        AllocationLayout = Layout.FromType<T>();
+        Ptr = (T*)AllocatorInstance.Alloc(AllocationLayout);
+        *Ptr = value;
+    }
+
+    [UnsafeBody]
+    ~Heap()
+    {
+        if (Ptr != null && AllocationLayout.Size != 0)
+        {
+            AllocatorInstance.Dealloc((void*)Ptr, AllocationLayout);
+            Ptr = default(T*);
+        }
+    }
+
+    public Heap<T, A> .Create(T value)
+    {
+        return Heap<T, A>(value);
+    }
+
+    public Result<Heap<T, A>, AllocationError> .TryCreate(T value)
     {
         val allocator = default(A);
-        val layout = Layout.FromType<A>();
-        Ptr = allocator.Alloc(layout);
+        val layout = Layout.FromType<T>();
+        if (layout.Size == 0)
+        {
+            val sentinel = (void*)1;
+            return Result<Heap<T, A>, AllocationError> { Ok: Heap<T, A>(allocator, layout, sentinel, value) };
+        }
+
+        val storage = allocator.Alloc(layout);
+        if (storage == (void*)0)
+            return Result<Heap<T, A>, AllocationError> { Err: AllocationError.OutOfMemory };
+
+        return Result<Heap<T, A>, AllocationError> { Ok: Heap<T, A>(allocator, layout, storage, value) };
+    }
+}
+
+public extension HeapArray<T, A>
+{
+    [UnsafeBody]
+    HeapArray(int length, Layout layout)
+    {
+        AllocatorInstance = default(A);
+        AllocationLayout = layout;
+        if (length <= 0 || layout.Size == 0)
+        {
+            Length = length <= 0 ? 0 : length;
+            Data = (T*)1;
+            return;
+        }
+
+        var nuint bytes = layout.Size * (nuint)length;
+        if (bytes / (nuint)length != layout.Size)
+        {
+            Length = 0;
+            Data = (T*)1;
+            return;
+        }
+
+        var nuint* raw = (nuint*)AllocatorInstance.Alloc(Layout(bytes, layout.Alignment));
+        if (raw == null)
+        {
+            Length = 0;
+            Data = (T*)1;
+            return;
+        }
+
+        Data = (T*)raw;
+        Length = length;
+    }
+
+    [UnsafeBody]
+    ~HeapArray()
+    {
+        if (Length > 0 && AllocationLayout.Size != 0 && Data != (T*)1)
+        {
+            val bytes = AllocationLayout.Size * (nuint)Length;
+            AllocatorInstance.Dealloc((void*)Data, Layout(bytes, AllocationLayout.Alignment));
+            Data = default(T*);
+            Length = 0;
+        }
+    }
+
+    public HeapArray<T, A> .Create(int length)
+    {
+        val elementLayout = Layout.FromType<T>();
+        val totalSize = elementLayout.Size * (nuint)length;
+        return HeapArray<T, A>(length, elementLayout);
+    }
+
+    public Result<HeapArray<T, A>, AllocationError> .TryCreate(int length)
+    {
+        if (length < 0)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.InvalidSize };
+
+        val elementLayout = Layout.FromType<T>();
+        val bytes = elementLayout.Size * (nuint)length;
+        if (length > 0 && bytes / (nuint)length != elementLayout.Size)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.SizeOverflow };
+
+        if (elementLayout.Alignment == 0 || (elementLayout.Alignment & (elementLayout.Alignment - 1)) != 0)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.UnsupportedAlignment };
+
+        return Result<HeapArray<T, A>, AllocationError> { Ok: HeapArray<T, A>(length, elementLayout) };
     }
 }

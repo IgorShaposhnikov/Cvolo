@@ -451,6 +451,29 @@ internal sealed record MirHeapReserve(HirOrigin Origin, TypeIdentity Type, HirLo
 internal sealed record MirHeapInitializeField(HirOrigin Origin, MirPlaceId Allocation, int FieldOrdinal, MirValueId Value) : MirInstruction(Origin);
 internal sealed record MirHeapPublish(HirOrigin Origin, MirPlaceId Allocation) : MirInstruction(Origin);
 
+/// <summary>
+/// Initializes every allocated array element in place in logical order
+/// using the admitted default formation. The element type must support
+/// resource-free default formation; no raw byte fill is used as a T value.
+/// </summary>
+internal sealed record MirHeapInitializeElements(HirOrigin Origin, MirPlaceId Allocation, TypeIdentity ElementType)
+	: MirInstruction(Origin);
+
+/// <summary>
+/// Reports whether the selected heap reservation acquired usable backing.
+/// Sentinel and logically empty zero-count reservations succeed without a
+/// provider call; hosted allocations succeed only on a non-null backing.
+/// </summary>
+internal sealed record MirAllocationSucceeded(HirOrigin Origin, TypeIdentity Type, MirPlaceId Allocation)
+	: MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// Stable allocation failure code for a completed fallible attempt. The
+/// value is produced only on the failure successor and never invokes panic.
+/// </summary>
+internal sealed record MirAllocationErrorCode(HirOrigin Origin, TypeIdentity Type, MirPlaceId Allocation)
+	: MirValueInstruction(Origin, Type);
+
 internal sealed record MirRead(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place) : MirValueInstruction(Origin, Type);
 internal sealed record MirStorageBegin(HirOrigin Origin, HirLocalId Local) : MirInstruction(Origin);
 internal sealed record MirInitialize(HirOrigin Origin, HirLocalId Local, MirValueId Value) : MirInstruction(Origin);
@@ -600,7 +623,8 @@ internal enum MirTrapKind
 	IntegerDomain,
 	FloatingIntegerRange,
 	UnmatchedEnum,
-	IndexConflict
+	IndexConflict,
+	AllocationFailure
 }
 
 internal sealed record MirTrap(HirOrigin Origin, MirTrapKind Kind) : MirTerminator(Origin);

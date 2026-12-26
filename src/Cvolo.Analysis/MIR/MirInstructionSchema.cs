@@ -164,7 +164,8 @@ internal static class MirInstructionSchema
 			typeof(MirDestroyOld), typeof(MirInstallReplacement), typeof(MirPublishReplacement));
 		Add(builder, MirSchemaFamily.Operation, MirTransferOwner.BodyHeap, [MirOperandClass.Storage, MirOperandClass.Owner],
 			OwnershipObligation, StorageEvents, MirTerminationKind.Continues, typeof(MirHeapReserve),
-			typeof(MirHeapInitializeField), typeof(MirHeapPublish));
+			typeof(MirHeapInitializeField), typeof(MirHeapPublish), typeof(MirHeapInitializeElements),
+			typeof(MirAllocationSucceeded), typeof(MirAllocationErrorCode));
 		Add(builder, MirSchemaFamily.Operation, MirTransferOwner.BodySlices, [MirOperandClass.Place, MirOperandClass.Value],
 			BoundsObligation, StorageEvents, MirTerminationKind.Continues, typeof(MirSliceView), typeof(MirSliceLength),
 			typeof(MirSliceAddress));

@@ -35,11 +35,37 @@ internal sealed partial class BodyLowerer
 		var zeroSized = allocation.ElementSize == 0;
 		var descriptor = new MirAllocationDescriptor(local.Type, allocation.AllocatedType,
 			zeroSized ? MirAllocationProvider.Sentinel : MirAllocationProvider.Hosted,
-			zeroSized ? null : "hosted.default",
+			zeroSized ? null : MirAllocationContract.DefaultAllocatorProvider,
 			allocation.Kind == HirHeapKind.Array ? 0 : 1,
 			allocation.ElementSize, allocation.AllocationStride, allocation.ElementAlignment,
 			allocation.LayoutProvenance, DynamicElementCount: allocation.Kind == HirHeapKind.Array);
 		var place = _builder.AppendPlace(new MirHeapReserve(allocation.Origin, local.Type, local.Id, allocation.Kind, allocation.AllocatedType, count, descriptor));
+		var allocateBlock = _builder.Current
+			?? throw new InvalidOperationException("Heap reservation requires an open allocation block.");
+		var scope = _builder.CurrentScope;
+		MirBlockId successBlock;
+		MirBlockId failureBlock;
+		if (descriptor.Provider == MirAllocationProvider.Hosted)
+		{
+			successBlock = _builder.CreateBlock(scope);
+			failureBlock = _builder.CreateBlock(scope);
+			var succeeded = _builder.AppendValue(new MirAllocationSucceeded(allocation.Origin,
+				TypeSymbol.Bool.Identity, place));
+			_builder.Terminate(new MirBranch(allocation.Origin, succeeded,
+				_builder.Edge(successBlock), _builder.Edge(failureBlock)));
+			_builder.SelectBlock(failureBlock);
+			_builder.Terminate(new MirTrap(allocation.Origin, MirTrapKind.AllocationFailure));
+			_builder.SelectBlock(successBlock);
+		}
+		else
+		{
+			successBlock = allocateBlock;
+			failureBlock = _builder.CreateBlock(scope);
+			_builder.SelectBlock(failureBlock);
+			_builder.Terminate(new MirTrap(allocation.Origin, MirTrapKind.AllocationFailure));
+			_builder.SelectBlock(allocateBlock);
+		}
+
 		if (allocation.Kind == HirHeapKind.Object)
 		{
 			if (_source.GetOperation(allocation.Operand) is HirStructValue structure)
@@ -57,8 +83,18 @@ internal sealed partial class BodyLowerer
 			}
 		}
 
+		if (allocation.Kind == HirHeapKind.Array)
+			_builder.Append(new MirHeapInitializeElements(allocation.Origin, place, allocation.AllocatedType));
+
 		_builder.Append(new MirHeapPublish(allocation.Origin, place));
 		_heapReservations[local.Id] = place;
+		_allocationPlans.Add(new MirAllocationPlan(allocation.Origin, descriptor, allocateBlock,
+			successBlock, failureBlock, descriptor.Provider == MirAllocationProvider.Hosted ? successBlock : null, null)
+		{
+			Mode = MirAllocationMode.FailFast,
+			Reservation = place,
+			Local = local.Id
+		});
 	}
 
 

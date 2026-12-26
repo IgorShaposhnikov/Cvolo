@@ -2335,7 +2335,7 @@ public sealed class MirBackingTests : CompilerTestBase
 				if (graph.StorageShapes.GetValueOrDefault(graph.Signature.ReturnType) is HirOptionShape { IsNpo: true })
 				{
 					Assert.False(graph.DropRecipes.ContainsKey(graph.Signature.ReturnType));
-					var reservationBlock = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirHeapReserve>().Any());
+					var reservationBlock = graph.Blocks.First(candidate => candidate.Instructions.OfType<MirHeapReserve>().Any());
 					var reserve = reservationBlock.Instructions.OfType<MirHeapReserve>().First();
 					var extra = returned with { TransferredBackings = [new MirPlaceId(reservationBlock.Id, reservationBlock.Instructions.IndexOf(reserve))] };
 					var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = extra }) };
@@ -2465,9 +2465,10 @@ public sealed class MirBackingTests : CompilerTestBase
 		}
 
 		var (_, heap) = Lower("Memory/BoundHeapBody.cvl", "Calculate");
-		var entry = heap.Blocks[heap.Entry.Ordinal];
+		MirBlock entry;
 		if (fault == "missing-publication")
 		{
+			entry = heap.Blocks.First(block => block.Instructions.OfType<MirHeapPublish>().Any());
 			var publication = entry.Instructions.OfType<MirHeapPublish>().First();
 			entry = entry with
 			{
@@ -2477,6 +2478,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		}
 		else
 		{
+			entry = Assert.Single(heap.Blocks, block => block.Instructions.OfType<MirHeapInitializeField>().Count() > 1);
 			var fields = entry.Instructions.OfType<MirHeapInitializeField>().ToArray();
 			entry = entry with { Instructions = entry.Instructions.SetItem(entry.Instructions.IndexOf(fields[1]), fields[1] with { FieldOrdinal = fields[0].FieldOrdinal }) };
 		}
@@ -2594,6 +2596,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var origin = original.Origin;
 		var symbolic = graph with
 		{
+			AllocationPlans = [],
 			Blocks =
 			[
 				new MirBlock(entry, graph.RootScope,
@@ -2709,6 +2712,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		graph = graph with
 		{
 			Blocks = blocks.ToImmutable(),
+			AllocationPlans = [],
 			Scopes = lexicalExit
 				? [root with { OwnedCleanup = [] }, new MirScope(scopeId, root.Id, origin) { OwnedCleanup = [owner.Local] }]
 				: [root]
@@ -2896,6 +2900,7 @@ public sealed class MirBackingTests : CompilerTestBase
 
 		return graph with
 		{
+			AllocationPlans = [],
 			Blocks =
 			[
 				new MirBlock(entry, graph.RootScope,

@@ -1918,7 +1918,8 @@ internal static class HirVerifier
 						}
 						else if (allocation.Kind != HirHeapKind.Array || !operand.Type.Equals(TypeSymbol.Int.Identity)
 							|| body.StorageShapes.GetValueOrDefault(heapOwner.Type) is not HirSliceShape slice
-							|| !slice.Element.Equals(allocation.AllocatedType))
+							|| !slice.Element.Equals(allocation.AllocatedType)
+							|| !HirDefaultRecipe.FormsWithoutActiveResources(allocation.AllocatedType, body.StorageShapes))
 							return false;
 
 						break;
