@@ -218,7 +218,7 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 	{
 		return type.Identity.Primitive switch
 		{
-			PrimitiveKind.Bool or PrimitiveKind.SByte or PrimitiveKind.Byte or PrimitiveKind.Char => 1,
+			PrimitiveKind.Bool or PrimitiveKind.SByte or PrimitiveKind.Byte or PrimitiveKind.Char or PrimitiveKind.NChar => 1,
 			PrimitiveKind.Short or PrimitiveKind.UShort => 2,
 			PrimitiveKind.Int or PrimitiveKind.UInt or PrimitiveKind.Float => 4,
 			PrimitiveKind.Long or PrimitiveKind.ULong or PrimitiveKind.NInt or PrimitiveKind.NUInt or PrimitiveKind.Double or PrimitiveKind.String => 8,

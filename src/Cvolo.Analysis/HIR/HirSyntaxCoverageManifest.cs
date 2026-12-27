@@ -592,6 +592,7 @@ internal static class HirResolvedMapLedger
 		Entry("ResolvedRawPointerPlaces", "HirRawIndexPlace", Gate),
 		Entry("ResolvedSliceLengths", "HirStringLength and HirSliceLength", Gate),
 		Entry("ResolvedStringCalls", "HirStringClone, HirStringAsCString and HirStringAsUtf8Pointer", Gate),
+		Entry("ResolvedStringViews", "HirStringByteView", Gate),
 		Entry("ResolvedTaggedInitializers", "HirUnionValue, HirOptionValue and HirResultValue", Gate),
 		Entry("ResolvedRawUnionInitializers", "HirRawUnionValue", Gate),
 		Entry("ResolvedStructInitializers", "HirStructValue", Gate),

@@ -511,6 +511,14 @@ internal sealed record HirStringAsUtf8Pointer(HirOperationId Id, HirOrigin Origi
 	HirOperationId Value) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// Forms a non-owning contiguous view over immutable UTF-8 string bytes.
+/// The byte view exposes unsigned bytes; the nchar view reinterprets the same
+/// encoded bytes without transcoding or copying storage.
+/// </summary>
+internal sealed record HirStringByteView(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Value, bool AsNChar) : HirValue(Id, Origin, Type);
+
+/// <summary>
 /// An argument view of existing character storage. The selected array or
 /// slice conversion preserves backing storage without allocating or copying.
 /// Lifetime and valid termination remain downstream obligations.

@@ -4,6 +4,7 @@ using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Expressions;
 
@@ -502,6 +503,11 @@ internal static class MirStructuralVerifier
 				return utf8Pointer.Type.Equals(new RawPointerTypeSymbol(TypeSymbol.Byte).Identity)
 					&& ValueExists(utf8Pointer.Value, values)
 					&& ValueType(utf8Pointer.Value, values).Equals(TypeSymbol.String.Identity);
+			case MirStringByteView byteView:
+				var viewElement = byteView.AsNChar ? TypeSymbol.NChar : TypeSymbol.Byte;
+				return byteView.Type.Equals(new SliceTypeSymbol(viewElement).Identity)
+					&& ValueExists(byteView.Value, values)
+					&& ValueType(byteView.Value, values).Equals(TypeSymbol.String.Identity);
 			case MirIntegerConvert conversion:
 				return conversion.SourceType.Equals(ValueType(conversion.Operand, values))
 					&& ScalarPrimitiveFacts.IsInteger(conversion.SourceType)

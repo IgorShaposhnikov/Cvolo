@@ -13,6 +13,7 @@ public sealed class StringsTests : CompilerTestBase
 	[InlineData("StringConcatDynamic", "hello bob\n")]
 	[InlineData("StringToCharPointerUnsafe", "H\n")]
 	[InlineData("StringBuiltins", "AЯB\n1\n1\n3\n")]
+	[InlineData("StringByteViews", "3\n4\n4\n65\n208\n175\n66\n208\n66\n")]
 	public void Strings_CompileAndRun(string caseName, string expected)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";

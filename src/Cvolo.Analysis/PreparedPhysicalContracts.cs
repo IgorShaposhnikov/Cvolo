@@ -716,7 +716,7 @@ public sealed partial class BindingContext
 		[
 			TypeSymbol.Void, TypeSymbol.Int, TypeSymbol.UInt, TypeSymbol.Long, TypeSymbol.ULong,
 			TypeSymbol.Short, TypeSymbol.UShort, TypeSymbol.Byte, TypeSymbol.SByte, TypeSymbol.NInt,
-			TypeSymbol.NUInt, TypeSymbol.Float, TypeSymbol.Double, TypeSymbol.Bool, TypeSymbol.String, TypeSymbol.Char
+			TypeSymbol.NUInt, TypeSymbol.Float, TypeSymbol.Double, TypeSymbol.Bool, TypeSymbol.String, TypeSymbol.Char, TypeSymbol.NChar
 		];
 		// Standalone externs and extension methods are registered in the
 		// candidate tables even when no body or call expression selects them.

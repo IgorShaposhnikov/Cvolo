@@ -589,7 +589,7 @@ public sealed partial class CompilationService : IDisposable
 
 		var primitiveTypes = new TypeSymbol[]
 		{
-			TypeSymbol.Void, TypeSymbol.Bool, TypeSymbol.Char, TypeSymbol.Byte, TypeSymbol.SByte,
+			TypeSymbol.Void, TypeSymbol.Bool, TypeSymbol.Char, TypeSymbol.NChar, TypeSymbol.Byte, TypeSymbol.SByte,
 			TypeSymbol.Short, TypeSymbol.UShort, TypeSymbol.Int, TypeSymbol.UInt, TypeSymbol.Long,
 			TypeSymbol.ULong, TypeSymbol.NInt, TypeSymbol.NUInt, TypeSymbol.Float, TypeSymbol.Double,
 			TypeSymbol.String

@@ -181,6 +181,9 @@ internal static class ExpressionTypeResolver
 		if (context.Facts.SliceLengths.TryGetValue(memberAccess, out var sliceLength))
 			return context.ResolveTypeIdentity(sliceLength);
 
+		if (context.Facts.StringViews.TryGetValue(memberAccess, out var stringView))
+			return stringView.ViewType;
+
 		if (TryResolvePlace(context, memberAccess, out var placeType))
 			return placeType;
 

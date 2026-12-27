@@ -1703,6 +1703,10 @@ internal static class MirSemanticVerifier
 						&& utf8Text.Type.Equals(TypeSymbol.String.Identity):
 						break;
 
+					case MirStringByteView byteView when Value(byteView.Value, index) is { } viewedText
+						&& viewedText.Type.Equals(TypeSymbol.String.Identity):
+						break;
+
 					case MirRawNull rawNull when body.StorageShapes.GetValueOrDefault(rawNull.Type) is HirDelegateShape { NativeAbi: not null }
 						|| allowsUnsafe && body.StorageShapes.GetValueOrDefault(rawNull.Type) is HirRawPointerShape:
 						break;

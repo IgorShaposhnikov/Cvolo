@@ -57,6 +57,7 @@ internal sealed class BoundFactStore
 	private readonly BoundFactMap<IndexExpressionSyntax, (TypeIdentity Pointer, TypeIdentity Element, TypeIdentity Index)> _rawPointerPlaces = new(ReferenceEqualityComparer.Instance);
 	private readonly BoundFactMap<MemberAccessExpressionSyntax, TypeIdentity> _sliceLengths = new(ReferenceEqualityComparer.Instance);
 	private readonly BoundFactMap<CallExpressionSyntax, Semantics.StringCallBinding> _stringCalls = new(ReferenceEqualityComparer.Instance);
+	private readonly BoundFactMap<MemberAccessExpressionSyntax, Semantics.StringViewBinding> _stringViews = new(ReferenceEqualityComparer.Instance);
 	private readonly BoundFactMap<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> _taggedInitializers = new(ReferenceEqualityComparer.Instance);
 	private readonly BoundFactMap<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> _rawUnionInitializers = new(ReferenceEqualityComparer.Instance);
 	private readonly BoundFactMap<ExpressionSyntax, (StructTypeSymbol Type, ImmutableArray<int> Ordinals)> _structInitializers = new(ReferenceEqualityComparer.Instance);
@@ -118,6 +119,7 @@ internal sealed class BoundFactStore
 	internal IReadOnlyDictionary<IndexExpressionSyntax, (TypeIdentity Pointer, TypeIdentity Element, TypeIdentity Index)> RawPointerPlaces => _rawPointerPlaces;
 	internal IReadOnlyDictionary<MemberAccessExpressionSyntax, TypeIdentity> SliceLengths => _sliceLengths;
 	internal IReadOnlyDictionary<CallExpressionSyntax, Semantics.StringCallBinding> StringCalls => _stringCalls;
+	internal IReadOnlyDictionary<MemberAccessExpressionSyntax, Semantics.StringViewBinding> StringViews => _stringViews;
 	internal IReadOnlyDictionary<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> TaggedInitializers => _taggedInitializers;
 	internal IReadOnlyDictionary<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> RawUnionInitializers => _rawUnionInitializers;
 	internal IReadOnlyDictionary<ExpressionSyntax, (StructTypeSymbol Type, ImmutableArray<int> Ordinals)> StructInitializers => _structInitializers;
@@ -183,6 +185,7 @@ internal sealed class BoundFactStore
 		_rawPointerPlaces.Freeze();
 		_sliceLengths.Freeze();
 		_stringCalls.Freeze();
+		_stringViews.Freeze();
 		_taggedInitializers.Freeze();
 		_rawUnionInitializers.Freeze();
 		_structInitializers.Freeze();
@@ -309,6 +312,7 @@ internal sealed class BoundFactStore
 		internal BoundFactMap<IndexExpressionSyntax, (TypeIdentity Pointer, TypeIdentity Element, TypeIdentity Index)> RawPointerPlaces => _store._rawPointerPlaces;
 		internal BoundFactMap<MemberAccessExpressionSyntax, TypeIdentity> SliceLengths => _store._sliceLengths;
 		internal BoundFactMap<CallExpressionSyntax, Semantics.StringCallBinding> StringCalls => _store._stringCalls;
+		internal BoundFactMap<MemberAccessExpressionSyntax, Semantics.StringViewBinding> StringViews => _store._stringViews;
 		internal BoundFactMap<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> TaggedInitializers => _store._taggedInitializers;
 		internal BoundFactMap<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> RawUnionInitializers => _store._rawUnionInitializers;
 		internal BoundFactMap<ExpressionSyntax, (StructTypeSymbol Type, ImmutableArray<int> Ordinals)> StructInitializers => _store._structInitializers;

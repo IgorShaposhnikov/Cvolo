@@ -2844,6 +2844,16 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			return data;
 		}
 
+		LLVMValueRef EmitStringByteView(MirStringByteView view)
+		{
+			var data = Value(view.Value);
+			var byteLength = Builder.BuildTrunc(NativeStringLayout.LoadByteLength(codegen, data, "str_view_bytes"),
+				codegen.Int32Type, "str_view_length");
+			var descriptor = LLVMValueRef.CreateConstNull(Lower(view.Type));
+			descriptor = Builder.BuildInsertValue(descriptor, data, 0, "str_view_data");
+			return Builder.BuildInsertValue(descriptor, byteLength, 1, "str_view_extent");
+		}
+
 		LLVMValueRef Value(MirValueId id)
 		{
 			return values[id];
@@ -2903,6 +2913,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirStringClone clone => EmitStringClone(clone),
 				MirStringAsCString cString => EmitStringAsCString(cString),
 				MirStringAsUtf8Pointer utf8Pointer => Value(utf8Pointer.Value),
+				MirStringByteView byteView => EmitStringByteView(byteView),
 				MirConstruct construct => EmitConstruct(construct),
 				MirOptionalInvoke optional => EmitOptional(optional),
 				MirNativeInvoke native => EmitNative(native),

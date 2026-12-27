@@ -2202,6 +2202,7 @@ internal sealed class ExpressionValidator(
 		context.FactsWriter.RawUnionPlaces.Remove(expr);
 		context.FactsWriter.GlobalPlaces.Remove(expr);
 		context.FactsWriter.SliceLengths.Remove(expr);
+		context.FactsWriter.StringViews.Remove(expr);
 
 		// Context-typed `Option.None`. The bare `Option` template has no payload type of its own, so
 		// the surrounding target type is the only thing that can supply `T`. Like the enum path below,
@@ -2267,6 +2268,16 @@ internal sealed class ExpressionValidator(
 
 		if (leftType is SliceTypeSymbol slice && expr.MemberName == "Length")
 			context.FactsWriter.SliceLengths[expr] = slice.Identity;
+
+		if (leftType.Equals(TypeSymbol.String) && expr.MemberName is "Bytes" or "NChars")
+		{
+			var isNChar = expr.MemberName == "NChars";
+			var element = isNChar ? TypeSymbol.NChar : TypeSymbol.Byte;
+			var kind = isNChar ? Semantics.StringViewKind.NChars : Semantics.StringViewKind.Bytes;
+			var binding = new Semantics.StringViewBinding(kind, context.GetSliceType(element));
+			context.FactsWriter.StringViews[expr] = binding;
+			return binding.ViewType;
+		}
 
 		if (leftType.Equals(TypeSymbol.String) && expr.MemberName == "Length")
 		{
@@ -4732,7 +4743,7 @@ internal sealed class ExpressionValidator(
 			_ => null
 		};
 
-		if (kind is null && (numeric || operand == TypeSymbol.Char) && unary.Operator.Length >= 3
+		if (kind is null && (numeric || operand == TypeSymbol.Char || operand == TypeSymbol.NChar) && unary.Operator.Length >= 3
 			&& unary.Operator.StartsWith('(') && unary.Operator.EndsWith(')'))
 		{
 			var target = context.ResolveType(unary.Operator[1..^1]);

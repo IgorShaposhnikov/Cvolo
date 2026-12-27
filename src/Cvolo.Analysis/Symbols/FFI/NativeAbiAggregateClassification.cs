@@ -184,6 +184,6 @@ public static class NativeAbiAggregateClassification
 			|| type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt)
 			|| type.Equals(TypeSymbol.Long) || type.Equals(TypeSymbol.ULong)
 			|| type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt)
-			|| type.Equals(TypeSymbol.Char) || type.Equals(TypeSymbol.Bool);
+			|| type.Equals(TypeSymbol.Char) || type.Equals(TypeSymbol.NChar) || type.Equals(TypeSymbol.Bool);
 	}
 }

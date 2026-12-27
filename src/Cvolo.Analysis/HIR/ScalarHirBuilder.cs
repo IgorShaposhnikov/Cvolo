@@ -445,7 +445,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.String) || _shapes.ContainsKey(type.Identity) || CaptureFixedArray(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
 			|| type is StructTypeSymbol && CaptureOptionPayload(type) || CaptureTaggedUnion(type)
-			|| CaptureDelegate(type) || CaptureReference(type) || CaptureRawPointer(type) || CaptureRawUnion(type);
+			|| CaptureDelegate(type) || CaptureReference(type) || CaptureRawPointer(type) || CaptureRawUnion(type) || CaptureSlice(type);
 	}
 
 	/// <summary>
@@ -4970,6 +4970,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return null;
 
 				return Add(new HirOptionValue(NextId(), Origin(member), target.Identity, none.NoneOrdinal, null));
+
+			case MemberAccessExpressionSyntax member when context.Facts.StringViews.TryGetValue(member, out var stringView):
+				if (!CaptureSlice(stringView.ViewType)
+					|| BindValue(member.Expression) is not { } viewedText
+					|| !viewedText.Type.Equals(TypeSymbol.String.Identity))
+					return null;
+
+				return Add(new HirStringByteView(NextId(), Origin(member), stringView.ViewType.Identity, viewedText.Id,
+					stringView.Kind == Semantics.StringViewKind.NChars));
 
 			case MemberAccessExpressionSyntax member when context.Facts.SliceLengths.TryGetValue(member, out var stringType)
 				&& stringType.Equals(TypeSymbol.String.Identity):

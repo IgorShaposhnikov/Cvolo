@@ -9,6 +9,7 @@ using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -1380,6 +1381,14 @@ internal static class HirVerifier
 				case HirStringAsUtf8Pointer utf8Pointer:
 					if (Operand(utf8Pointer.Value) is not { } utf8Text || !utf8Text.Type.Equals(TypeSymbol.String.Identity)
 						|| !utf8Pointer.Type.Equals(new RawPointerTypeSymbol(TypeSymbol.Byte).Identity))
+						return false;
+
+					break;
+
+				case HirStringByteView byteView:
+					var expectedElement = byteView.AsNChar ? TypeSymbol.NChar : TypeSymbol.Byte;
+					if (Operand(byteView.Value) is not { } viewedText || !viewedText.Type.Equals(TypeSymbol.String.Identity)
+						|| !byteView.Type.Equals(new SliceTypeSymbol(expectedElement).Identity))
 						return false;
 
 					break;
@@ -4056,6 +4065,7 @@ internal static class HirVerifier
 				HirStringClone clone => Visit(clone.Value),
 				HirStringAsCString cString => Visit(cString.Value),
 				HirStringAsUtf8Pointer utf8Pointer => Visit(utf8Pointer.Value),
+				HirStringByteView byteView => Visit(byteView.Value),
 				HirSliceIndexPlace sliceIndex => Visit(sliceIndex.Slice) && Visit(sliceIndex.Index),
 				HirRawIndexPlace rawIndex => unsafeDepth > 0 && Visit(rawIndex.Pointer) && Visit(rawIndex.Index),
 				HirRawAddress address => unsafeDepth > 0 && Visit(address.Place),

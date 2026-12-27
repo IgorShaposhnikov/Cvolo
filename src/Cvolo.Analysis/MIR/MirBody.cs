@@ -168,6 +168,7 @@ internal sealed record MirStringLength(HirOrigin Origin, MirValueId Value) : Mir
 internal sealed record MirStringClone(HirOrigin Origin, MirValueId Value) : MirValueInstruction(Origin, TypeSymbol.String.Identity);
 internal sealed record MirStringAsCString(HirOrigin Origin, TypeIdentity Type, MirValueId Value) : MirValueInstruction(Origin, Type);
 internal sealed record MirStringAsUtf8Pointer(HirOrigin Origin, TypeIdentity Type, MirValueId Value) : MirValueInstruction(Origin, Type);
+internal sealed record MirStringByteView(HirOrigin Origin, TypeIdentity Type, MirValueId Value, bool AsNChar) : MirValueInstruction(Origin, Type);
 
 /// <summary>
 /// Raw operations retain their source operand types and ordering. They do

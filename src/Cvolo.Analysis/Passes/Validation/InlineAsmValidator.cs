@@ -153,7 +153,7 @@ internal sealed class InlineAsmValidator(
 		return type is RawPointerTypeSymbol or SliceTypeSymbol
 			|| TypeSymbol.IsNumericIntegerType(type)
 			|| TypeSymbol.IsFloatingPointType(type)
-			|| type.Equals(TypeSymbol.Bool) || type.Equals(TypeSymbol.Char);
+			|| type.Equals(TypeSymbol.Bool) || type.Equals(TypeSymbol.Char) || type.Equals(TypeSymbol.NChar);
 	}
 
 	/// <summary>
