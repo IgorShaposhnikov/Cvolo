@@ -399,6 +399,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private bool IsOwnedStorage(TypeIdentity type)
 	{
+		if (type.Equals(TypeSymbol.String.Identity))
+			return true;
+
 		return _shapes.GetValueOrDefault(type) switch
 		{
 			HirStructShape structure => structure.Destructor is not null || structure.Fields.Any(field => IsOwnedStorage(field.Type)),
@@ -420,6 +423,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			return false;
 		}
+
+		if (type.Equals(TypeSymbol.String))
+			return true;
 
 		if (CaptureOwnedLocal(type, allowBeforeOwnership))
 			return true;
@@ -1940,7 +1946,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			if (id.Ordinal == 0)
 				cleanup = cleanup.Concat(_locals.Where(local => local.IsParameter
-					&& IsOwnedStorage(local.Type)).Reverse().Select(local => local.Id));
+					&& IsOwnedStorage(local.Type) && !local.Type.Equals(TypeSymbol.String.Identity)).Reverse().Select(local => local.Id));
 
 			return new HirRegion(id, Origin(block), statements.ToImmutable()) { OwnedCleanup = cleanup.ToImmutableArray() };
 		}
@@ -2158,14 +2164,18 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 						}
 
 						if (!CaptureOwnedStorage(symbol.Type))
+						{
 							return null;
+						}
 
 						HirValue? initialized = null;
 						if (declaration.Initializer is { } source)
 						{
 							initialized = BindOwnedValue(source, symbol.Type.Identity);
 							if (initialized is null)
+							{
 								return null;
+							}
 						}
 						else if (declaration.IsExplicitVal
 							|| symbol.IsMutable && symbol.Type is not ArrayTypeSymbol
@@ -2355,6 +2365,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 						StructInitializationExpressionSyntax fresh when _earlyFreshReturn is { } resource => BindOwnedInitializer(fresh, resource),
 						null => null,
 						BorrowExpressionSyntax borrow when _referenceReturn is { } reference => BindBorrow(borrow, reference),
+						_ when _bodyReturnType is { } stringReturn && stringReturn.Equals(TypeSymbol.String.Identity)
+							=> BindOwnedValue(ret.Expression, stringReturn),
 						_ => BindValue(ret.Expression)
 					};
 					if (value is not null)
@@ -4492,6 +4504,22 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!ownershipReady || !IsOwnedStorage(type))
 			return null;
 
+		if (type.Equals(TypeSymbol.String.Identity))
+		{
+			if (expression is DefaultExpressionSyntax)
+				return null;
+
+			if (expression is IdentifierExpressionSyntax or MemberAccessExpressionSyntax or IndexExpressionSyntax)
+				return BindOwnedMove(expression);
+
+			if (expression is StringLiteralExpressionSyntax or BinaryExpressionSyntax or InterpolatedStringExpressionSyntax
+				or TernaryExpressionSyntax or CoalesceExpressionSyntax or CatchExpressionSyntax or OptionalChainExpressionSyntax
+				or CallExpressionSyntax or NameofExpressionSyntax)
+				return BindValue(expression) is { } text && text.Type.Equals(type) ? text : null;
+
+			return null;
+		}
+
 		HirValue? value = expression switch
 		{
 			DefaultExpressionSyntax formation when HirDefaultRecipe.FormsWithoutActiveResources(type, _shapes)
@@ -4507,6 +4535,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			MemberAccessExpressionSyntax member => BindOwnedMove(member),
 			IndexExpressionSyntax index => BindOwnedMove(index),
 			CallExpressionSyntax call => BindCall(call),
+			TypeofExpressionSyntax descriptor => BindValue(descriptor),
 			TernaryExpressionSyntax conditional => BindValue(conditional),
 			CoalesceExpressionSyntax coalesce => BindCoalesce(coalesce),
 			CatchExpressionSyntax catcher => BindCatchValue(catcher),
@@ -4925,7 +4954,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case TypeofExpressionSyntax descriptor:
 				return context.Facts.TypeofConstants.TryGetValue(descriptor, out var constant)
-					&& !constant.Subject.IsDependent && CaptureOptionPayload(constant.Descriptor)
+					&& !constant.Subject.IsDependent
+					&& (CaptureOptionPayload(constant.Descriptor)
+						|| OwnershipTypeFacts.NeedsDestruction(constant.Descriptor, context) && CaptureOwnedStorage(constant.Descriptor))
 					? Add(new HirTypeDescriptor(NextId(), Origin(descriptor), constant.Descriptor.Identity, constant.Subject, constant.Name, constant.Id))
 					: null;
 
@@ -4945,6 +4976,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return Add(new HirEnumValue(NextId(), Origin(identifier), lifted.Type.Identity, lifted.Ordinal));
 
 			case IdentifierExpressionSyntax identifier when FindLocal(identifier.Name) is { } local:
+				if (local.Type.Equals(TypeSymbol.String.Identity))
+					return Add(new HirLocalReference(NextId(), Origin(identifier), local.Type, local.Id));
+
 				return IsOwnedStorage(local.Type)
 					? BindOwnedMove(identifier)
 					: Add(new HirLocalReference(NextId(), Origin(identifier), local.Type, local.Id));
@@ -6228,7 +6262,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirValue? BindSelectedCallOperand(ExpressionSyntax expression, TypeIdentity source, TypeIdentity target,
 		CallArgumentConversionKind kind, TypeSymbol parameter)
 	{
-		if (IsOwnedStorage(parameter.Identity))
+		if (parameter.Identity.Equals(TypeSymbol.String.Identity)
+			&& kind is not (CallArgumentConversionKind.ArrayToString or CallArgumentConversionKind.SliceToString))
+			return kind == CallArgumentConversionKind.Identity && source.Equals(target) && target.Equals(parameter.Identity)
+				? BindValue(expression) is { } borrowed && borrowed.Type.Equals(target) ? borrowed : null : null;
+
+		if (IsOwnedStorage(parameter.Identity) && !parameter.Identity.Equals(TypeSymbol.String.Identity))
 			return kind == CallArgumentConversionKind.Identity && source.Equals(target) && target.Equals(parameter.Identity)
 				? BindOwnedValue(expression, target) : null;
 

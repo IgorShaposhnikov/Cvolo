@@ -55,6 +55,9 @@ internal static class OwnershipTypeFacts
 
 	private static bool NeedsDestruction(TypeSymbol type, BindingContext context, HashSet<TypeIdentity> active)
 	{
+		if (type.Equals(TypeSymbol.String))
+			return true;
+
 		switch (type)
 		{
 			case StructTypeSymbol structType:

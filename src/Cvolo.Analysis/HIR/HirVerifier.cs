@@ -620,7 +620,8 @@ internal static class HirVerifier
 
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
 				|| value.Type.Equals(body.DestructorOwner)
-				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional or HirCoalesce or HirCatchValue or HirOptionalChain)
+				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional or HirCoalesce or HirCatchValue or HirOptionalChain or HirString or HirStringConcatenation or HirStringClone or HirStringView or HirTypeDescriptor)
+					&& !(value is HirLocalReference borrowedString && borrowedString.Type.Equals(TypeSymbol.String.Identity))
 					&& !(value is HirFormDefault defaultFormation && HirDefaultRecipe.FormsWithoutActiveResources(defaultFormation.Type, body.StorageShapes))
 					&& !(value is HirDefault defaultArgument && IsValidDefault(body, defaultArgument)
 						&& HirDefaultRecipe.FormsWithoutActiveResources(defaultArgument.Type, body.StorageShapes))))
@@ -671,7 +672,9 @@ internal static class HirVerifier
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
 					&& operation is not (HirDeclaration or HirHeapDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
 						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore
-						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirCatchDiscard or HirTryStep))
+						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirCatchDiscard or HirTryStep
+						or HirStringComparison or HirStringConcatenation or HirStringLength or HirStringClone or HirStringAsCString or HirStringAsUtf8Pointer
+						or HirStringTryAsCString or HirStringByteView or HirStringScalarAt or HirConsoleFormat or HirRawCast))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -2233,7 +2236,8 @@ internal static class HirVerifier
 				|| IsOwned(body, body.Locals[local.Ordinal].Type)).Reverse();
 
 			if (region.Id == body.Root.Id)
-				cleanup = cleanup.Concat(body.Locals.Where(local => local.IsParameter && IsOwned(body, local.Type)).Reverse().Select(local => local.Id));
+				cleanup = cleanup.Concat(body.Locals.Where(local => local.IsParameter && IsOwned(body, local.Type)
+					&& !local.Type.Equals(TypeSymbol.String.Identity)).Reverse().Select(local => local.Id));
 
 			if (!incomingOwners.IsDefault)
 				cleanup = cleanup.Concat(incomingOwners.Reverse());
@@ -2753,6 +2757,9 @@ internal static class HirVerifier
 
 	private static bool IsOwned(HirBody body, TypeIdentity type)
 	{
+		if (type.Equals(TypeSymbol.String.Identity))
+			return true;
+
 		return body.StorageShapes.GetValueOrDefault(type) switch
 		{
 			HirStructShape structure => structure.Destructor is not null || structure.Fields.Any(field => IsOwned(body, field.Type)),

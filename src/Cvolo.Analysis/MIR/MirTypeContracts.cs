@@ -101,6 +101,9 @@ internal static class MirTypeContracts
 	/// </summary>
 	internal static bool IsOwned(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
+		if (type.Equals(TypeSymbol.String.Identity))
+			return true;
+
 		return shapes.GetValueOrDefault(type) switch
 		{
 			HirStructShape structure => structure.Destructor is not null || structure.Fields.Any(field => IsOwned(field.Type, shapes)),

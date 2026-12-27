@@ -2579,7 +2579,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var value = LLVMValueRef.CreateConstNull(Lower(descriptor.Type));
 			value = Builder.BuildInsertValue(value, LLVMValueRef.CreateConstInt(codegen.Int32Type, descriptor.NameId),
 				(uint)layout.Fields[0].PhysicalIndex, "mir_type_id");
-			return Builder.BuildInsertValue(value, Builder.BuildGlobalStringPtr(descriptor.Name, "mir_type_name"),
+			return Builder.BuildInsertValue(value, NativeStringLayout.CreateStaticLiteral(codegen, descriptor.Name, "type_name", ref _stringLiteralOrdinal),
 				(uint)layout.Fields[1].PhysicalIndex, "mir_type_name_value");
 		}
 

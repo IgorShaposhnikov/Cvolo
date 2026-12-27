@@ -1272,7 +1272,8 @@ internal static class MirSemanticVerifier
 
 		foreach (var scope in scopes.Values)
 		{
-			var expected = body.Locals.Where(local => declarations[local.Id] == scope.Id && (local.IsHeapAllocated || IsOwned(local.Type)))
+			var expected = body.Locals.Where(local => declarations[local.Id] == scope.Id
+				&& (local.IsHeapAllocated || IsOwned(local.Type) && !(local.IsParameter && local.Type.Equals(TypeSymbol.String.Identity))))
 				.Reverse().Select(local => local.Id);
 			if (!scope.OwnedCleanup.SequenceEqual(expected))
 				return false;

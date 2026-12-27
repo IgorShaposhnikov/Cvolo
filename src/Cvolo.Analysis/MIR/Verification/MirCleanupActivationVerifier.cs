@@ -210,13 +210,14 @@ internal static class MirCleanupActivationVerifier
 				if (instruction is MirBeginReplacement begin && !AvailableOwner(begin.Staged, owners))
 					return false;
 
-				if (instruction is MirValueInstruction value && IsOwned(value.Type))
+				if (instruction is MirValueInstruction)
 				{
 					var identity = new MirValueId(block.Id, ordinal);
 					if (owners.Contains(identity))
 						return false;
 
-					owners = owners.Add(identity);
+					if (IsOwnedOperand(identity))
+						owners = owners.Add(identity);
 				}
 
 				var registered = instruction switch
@@ -586,7 +587,19 @@ internal static class MirCleanupActivationVerifier
 
 		bool IsOwnedOperand(MirValueId id)
 		{
-			return body.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] is MirValueInstruction value && IsOwned(value.Type);
+			if (body.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] is not MirValueInstruction value || !IsOwned(value.Type))
+				return false;
+
+			// Reading a string local borrows the immutable payload; it does not
+			// create a new owning value. Static string literals also carry no
+			// allocation to release, so they do not participate as temporaries.
+			if (value is MirRead && value.Type.Equals(TypeSymbol.String.Identity))
+				return false;
+
+			if (value is MirStringConstant)
+				return false;
+
+			return true;
 		}
 
 		bool AvailableOwner(MirValueId id, ImmutableHashSet<MirValueId> owners)
@@ -1176,3 +1189,4 @@ internal static class MirCleanupActivationVerifier
 	}
 
 }
+

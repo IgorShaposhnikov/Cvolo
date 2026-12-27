@@ -1234,6 +1234,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 			if (func is not null && i + func.DeclaredParameterStart < func.Parameters.Count)
 			{
 				var parameter = func.Parameters[i + func.DeclaredParameterStart];
+				if (parameter.Type.Equals(TypeSymbol.String))
+					continue;
+
 				if (parameter.Type is not PointerTypeSymbol && RejectDestructorReceiverMove(argument, scope))
 					continue;
 
@@ -1325,7 +1328,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		{
 			var type = parameter.Type;
 			if (type is PointerTypeSymbol or RawPointerTypeSymbol or ArrayTypeSymbol or StructTypeSymbol
-				|| OwnershipTypeFacts.NeedsDestruction(type, context))
+				|| OwnershipTypeFacts.NeedsDestruction(type, context) && !type.Equals(TypeSymbol.String))
 				return false;
 		}
 

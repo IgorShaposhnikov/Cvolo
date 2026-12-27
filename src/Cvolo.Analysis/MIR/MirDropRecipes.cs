@@ -44,7 +44,7 @@ internal static class MirDropRecipes
 	internal static ImmutableDictionary<TypeIdentity, ImmutableArray<MirDropStep>> Create(MirBody body, MirCallEffects? effects = null)
 	{
 		var recipes = ImmutableDictionary.CreateBuilder<TypeIdentity, ImmutableArray<MirDropStep>>();
-		foreach (var type in body.StorageShapes.Keys)
+		foreach (var type in body.StorageShapes.Keys.Append(TypeSymbol.String.Identity).Distinct())
 		{
 			if (!MirTypeContracts.IsOwned(type, body.StorageShapes))
 				continue;
@@ -62,6 +62,13 @@ internal static class MirDropRecipes
 			var guard = Add(shape is HirStructShape { Destructor: not null } ? MirDropStepKind.GuardWholeLive
 				: MirDropStepKind.GuardAvailable, type, parent, steps);
 			Add(MirDropStepKind.BeginDestroy, type, guard, steps);
+
+			if (type.Equals(TypeSymbol.String.Identity))
+			{
+				Add(MirDropStepKind.ReleaseStringPayload, type, guard, steps);
+				Add(MirDropStepKind.Discharge, type, guard, steps);
+				return;
+			}
 
 			switch (shape)
 			{
