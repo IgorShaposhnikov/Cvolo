@@ -966,7 +966,10 @@ public sealed class TypeLayoutService
 			if (type.Equals(TypeSymbol.Short) || type.Equals(TypeSymbol.UShort))
 				return ScalarShape('i', 16);
 
-			if (type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Byte) || type.Equals(TypeSymbol.Bool) || type.Equals(TypeSymbol.Char))
+			if (type.Equals(TypeSymbol.Char))
+				return ScalarShape('i', 32);
+
+			if (type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Byte) || type.Equals(TypeSymbol.Bool) || type.Equals(TypeSymbol.NChar))
 				return new OpaqueShape(1, 1);
 
 			return new UnknownShape();

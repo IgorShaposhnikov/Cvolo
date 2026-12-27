@@ -25,7 +25,7 @@ internal sealed class FormattingResolver(
 	private static readonly HashSet<string> PrimitiveNames =
 	[
 		"int", "uint", "long", "ulong", "short", "ushort", "byte", "sbyte",
-		"nint", "nuint", "float", "double", "bool", "char",
+		"nint", "nuint", "float", "double", "bool", "char", "nchar",
 	];
 
 	/// <summary>

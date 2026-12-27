@@ -23,5 +23,6 @@ public enum PrimitiveKind
 	Bool = 14,
 	String = 15,
 	Char = 16,
-	Null = 17
+	Null = 17,
+	NChar = 18
 }

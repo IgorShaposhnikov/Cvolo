@@ -164,6 +164,12 @@ public sealed class TargetContext : IEquatable<TargetContext>
 
 		if (type.Equals(TypeSymbol.Char))
 		{
+			facts = new TargetPrimitiveFacts(4, ScalarAlignment('i', 32), 32, TargetPrimitiveKind.Character, false);
+			return true;
+		}
+
+		if (type.Equals(TypeSymbol.NChar))
+		{
 			bool? signed = AbiMode.PlainCharSignedness switch
 			{
 				TargetCharSignedness.Signed => true,

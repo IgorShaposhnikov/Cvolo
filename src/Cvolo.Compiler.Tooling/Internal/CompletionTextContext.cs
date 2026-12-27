@@ -563,7 +563,7 @@ internal sealed record CompletionTextContext(
 	private static readonly HashSet<string> PrimitiveTypeKeywords = new(StringComparer.Ordinal)
 	{
 		"void", "int", "uint", "long", "ulong", "short", "ushort", "byte", "sbyte",
-		"double", "float", "nint", "nuint", "bool", "string", "char"
+		"double", "float", "nint", "nuint", "bool", "string", "char", "nchar"
 	};
 
 	private static CompletionTextContext AnalyzeCore(SourceText text, int position)

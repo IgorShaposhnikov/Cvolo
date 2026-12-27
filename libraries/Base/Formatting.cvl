@@ -72,6 +72,11 @@ public extension Formatter {
     public void Write(char value) { }
 
     /// <summary>
+    /// Writes the native character's raw byte value as an unsigned decimal integer.
+    /// </summary>
+    public void Write(nchar value) { }
+
+    /// <summary>
     /// Writes the specified 8-bit unsigned integer to the sink without a line terminator.
     /// </summary>
     public void Write(byte value) { }

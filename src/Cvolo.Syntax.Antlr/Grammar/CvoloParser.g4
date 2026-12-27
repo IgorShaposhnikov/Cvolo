@@ -281,6 +281,7 @@ primitiveType
 	| BOOL
 	| STRING
 	| CHAR
+	| NCHAR
 	| VOID
 	;
 

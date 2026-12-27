@@ -61,6 +61,7 @@ public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable
 	public static readonly TypeSymbol Bool = new("bool", TypeIdentity.ForPrimitive(PrimitiveKind.Bool));
 	public static readonly TypeSymbol String = new("string", TypeIdentity.ForPrimitive(PrimitiveKind.String));
 	public static readonly TypeSymbol Char = new("char", TypeIdentity.ForPrimitive(PrimitiveKind.Char));
+	public static readonly TypeSymbol NChar = new("nchar", TypeIdentity.ForPrimitive(PrimitiveKind.NChar));
 	public static readonly TypeSymbol Null = new("null", TypeIdentity.ForPrimitive(PrimitiveKind.Null));
 
 	public static TypeSymbol? FromName(string name) => name switch
@@ -81,6 +82,7 @@ public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable
 		"bool" => Bool,
 		"string" => String,
 		"char" => Char,
+		"nchar" => NChar,
 		"null" => Null,
 		_ => null,
 	};
@@ -92,7 +94,30 @@ public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable
 
 	public static bool IsIntegerType(TypeSymbol t)
 	{
-		return IsNumericIntegerType(t) || t.Identity.Primitive == PrimitiveKind.Char;
+		return IsNumericIntegerType(t) || t.Identity.Primitive is PrimitiveKind.Char or PrimitiveKind.NChar;
+	}
+
+	/// <summary>
+	/// True for ordinary numeric integer types that participate in arithmetic and numeric overloads.
+	/// Unicode scalar char and native C character nchar are intentionally excluded.
+	/// </summary>
+	public static bool IsArithmeticIntegerType(TypeSymbol t)
+	{
+		return IsNumericIntegerType(t);
+	}
+
+	public static bool IsCharacterType(TypeSymbol t)
+	{
+		return t.Identity.Primitive is PrimitiveKind.Char or PrimitiveKind.NChar;
+	}
+
+	/// <summary>
+	/// True when an explicit scalar value is a valid Unicode scalar for the Cvolo char type.
+	/// Surrogates and values above U+10FFFF are rejected.
+	/// </summary>
+	public static bool IsUnicodeScalar(int value)
+	{
+		return value >= 0 && value <= 0x10FFFF && (value < 0xD800 || value > 0xDFFF);
 	}
 
 	public static bool IsNumericIntegerType(TypeSymbol t)
@@ -119,7 +144,8 @@ public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable
 
 	public static int IntegerBitWidth(TypeSymbol t) => t.Identity.Primitive switch
 	{
-		PrimitiveKind.SByte or PrimitiveKind.Byte or PrimitiveKind.Char => 8,
+		PrimitiveKind.SByte or PrimitiveKind.Byte or PrimitiveKind.NChar => 8,
+		PrimitiveKind.Char => 32,
 		PrimitiveKind.Short or PrimitiveKind.UShort => 16,
 		PrimitiveKind.Int or PrimitiveKind.UInt => 32,
 		PrimitiveKind.Long or PrimitiveKind.ULong => 64,

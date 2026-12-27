@@ -22,7 +22,15 @@ public static class ScalarPrimitiveFacts
 
 	internal static bool IsInteger(TypeIdentity type)
 	{
-		return IsNumericInteger(type) || type.Primitive == PrimitiveKind.Char;
+		return IsNumericInteger(type) || type.Primitive is PrimitiveKind.Char or PrimitiveKind.NChar;
+	}
+
+	/// <summary>
+	/// True when the primitive participates in ordinary numeric arithmetic.
+	/// </summary>
+	internal static bool IsArithmeticInteger(TypeIdentity type)
+	{
+		return IsNumericInteger(type);
 	}
 
 	internal static bool IsFloating(TypeIdentity type)
@@ -42,7 +50,8 @@ public static class ScalarPrimitiveFacts
 	{
 		return type.Primitive switch
 		{
-			PrimitiveKind.Byte or PrimitiveKind.SByte or PrimitiveKind.Char => 8,
+			PrimitiveKind.Byte or PrimitiveKind.SByte or PrimitiveKind.NChar => 8,
+			PrimitiveKind.Char => 32,
 			PrimitiveKind.Short or PrimitiveKind.UShort => 16,
 			PrimitiveKind.Int or PrimitiveKind.UInt => 32,
 			PrimitiveKind.Long or PrimitiveKind.ULong => 64,

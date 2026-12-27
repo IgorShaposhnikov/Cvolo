@@ -13,7 +13,7 @@ int main()
     Console.WriteLine(sizeof<ulong>());
     Console.WriteLine(sizeof<nint>());
     Console.WriteLine(sizeof<nuint>());
-    Console.WriteLine(sizeof<char>());
+    Console.WriteLine(sizeof<nchar>());
     Console.WriteLine(sizeof<float>());
     Console.WriteLine(sizeof<double>());
     return 0;

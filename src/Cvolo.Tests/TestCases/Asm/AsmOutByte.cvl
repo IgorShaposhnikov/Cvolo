@@ -3,7 +3,7 @@ int main()
 	unsafe
 	{
 		short port = 0x3F8;
-		char value = 'A';
+		byte value = 65;
 		asm("outb %[value], %[port]", [port] "{dx}" : port, [value] "{al}" : value);
 	}
 	return 0;

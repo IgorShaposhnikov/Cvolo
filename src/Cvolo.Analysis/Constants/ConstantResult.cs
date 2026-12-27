@@ -32,7 +32,7 @@ internal readonly record struct BooleanConstant(bool Value);
 /// <summary>
 /// A character in the existing language representation, before INC10.
 /// </summary>
-internal readonly record struct CharacterConstant(char Value);
+internal readonly record struct CharacterConstant(int Value);
 
 /// <summary>
 /// Immutable text in the existing literal representation, without a native address.

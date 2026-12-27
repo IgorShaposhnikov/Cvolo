@@ -13,7 +13,7 @@ public sealed class LexerKeywordCatalogTests
 		[
 			"val", "var", "refvar", "heap", "ref", "extern", "return", "if", "else", "while", "for",
 			"true", "false", "null", "void", "int", "uint", "long", "ulong", "short", "ushort", "byte",
-			"sbyte", "double", "float", "nint", "nuint", "bool", "string", "char", "struct", "union",
+			"sbyte", "double", "float", "nint", "nuint", "bool", "string", "char", "nchar", "struct", "union",
 			"enum", "private", "internal", "public", "unsafe", "unbound", "builtin", "panic", "extension",
 			"interface", "protocol", "embed", "namespace", "using", "expose", "global", "switch",
 			"case", "default", "where", "is", "alias", "defer", "move", "delegate", "asm", "volatile", "alignstack",

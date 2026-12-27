@@ -184,7 +184,7 @@ internal static class DefaultArgumentBinder
 				return new BoundDefaultArgument(BoundDefaultArgumentKind.Boolean, target.Name, boolean.Value ? "true" : "false");
 
 			case CharacterConstant character when target.Equals(TypeSymbol.Char):
-				return new BoundDefaultArgument(BoundDefaultArgumentKind.Character, target.Name, character.Value.ToString());
+				return new BoundDefaultArgument(BoundDefaultArgumentKind.Character, target.Name, character.Value.ToString(CultureInfo.InvariantCulture));
 
 			case StringConstant text when target.Equals(TypeSymbol.String):
 				return new BoundDefaultArgument(BoundDefaultArgumentKind.String, target.Name, text.Value);
@@ -202,7 +202,10 @@ internal static class DefaultArgumentBinder
 
 				return BindFloating(FloatingConstant.FromInteger(integer.Value, target));
 
-			case IntegerConstant integer when TypeSymbol.IsIntegerType(target)
+			case CharacterConstant character when target.Equals(TypeSymbol.NChar) && character.Value is >= 0 and <= 255:
+				return new BoundDefaultArgument(BoundDefaultArgumentKind.Integer, target.Name, character.Value.ToString(CultureInfo.InvariantCulture));
+
+			case IntegerConstant integer when TypeSymbol.IsArithmeticIntegerType(target)
 				&& NumericConversionSemantics.IsImplicitConversionAllowed(target, integer.Type):
 				var value = ConstantExpressionEvaluator.Normalize(integer.Value, target, context);
 				return new BoundDefaultArgument(BoundDefaultArgumentKind.Integer, target.Name, value.ToString(CultureInfo.InvariantCulture));

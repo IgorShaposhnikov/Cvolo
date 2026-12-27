@@ -1308,6 +1308,7 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 		or CvoloLexer.INT or CvoloLexer.UINT or CvoloLexer.LONG or CvoloLexer.ULONG
 		or CvoloLexer.SHORT or CvoloLexer.USHORT or CvoloLexer.BYTE or CvoloLexer.SBYTE
 		or CvoloLexer.NINT or CvoloLexer.NUINT
+		or CvoloLexer.CHAR or CvoloLexer.NCHAR or CvoloLexer.STRING
 		or CvoloLexer.FLOAT or CvoloLexer.DOUBLE
 		or CvoloLexer.GT or CvoloLexer.RBRACK or CvoloLexer.STAR or CvoloLexer.QMARK;
 
@@ -2257,29 +2258,33 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 			case CvoloParser.CharLiteralExpressionContext charCtx:
 				{
 					var text = charCtx.CharLiteral().GetText();
-					var (value, outOfRangeHex) = DecodeCharLiteral(text[1..^1]);
-					if (outOfRangeHex is not null)
-						ReportParseError(charCtx, $"Hexadecimal escape sequence `\\x{outOfRangeHex}` is out of range (0-255).", DiagnosticIds.HexEscapeOutOfRange);
+					var decoded = DecodeCharLiteral(text[1..^1]);
+					if (decoded.OutOfRangeHex is not null)
+						ReportParseError(charCtx, $"Unicode scalar escape `\\u{{{decoded.OutOfRangeHex}}}` is out of range (0-10FFFF, excluding surrogates).", DiagnosticIds.HexEscapeOutOfRange);
+					else if (decoded.MultipleScalars)
+						ReportParseError(charCtx, "Character literal must denote exactly one Unicode scalar value.", DiagnosticIds.MultipleCharacterLiteral);
+					else if (decoded.InvalidScalar)
+						ReportParseError(charCtx, "Character literal does not contain a valid Unicode scalar value.", DiagnosticIds.UnknownEscapeSequence);
 
-					return new CharacterLiteralExpressionSyntax(SpanOf(charCtx), value);
+					return new CharacterLiteralExpressionSyntax(SpanOf(charCtx), decoded.Value);
 				}
 
 			case CvoloParser.BadEmptyCharLiteralExpressionContext badEmptyCtx:
 				{
 					ReportParseError(badEmptyCtx, "Empty character literal.", DiagnosticIds.EmptyCharacterLiteral);
-					return new CharacterLiteralExpressionSyntax(SpanOf(badEmptyCtx), '\0');
+					return new CharacterLiteralExpressionSyntax(SpanOf(badEmptyCtx), 0);
 				}
 
 			case CvoloParser.BadCharLiteralExpressionContext badCharCtx:
 				{
 					var text = badCharCtx.BadCharLiteral().GetText();
 					var content = text[1..^1];
-					if (content[0] == '\\')
+					if (content.Length > 0 && content[0] == '\\')
 						ReportParseError(badCharCtx, $"Unknown escape sequence `{content}`.", DiagnosticIds.UnknownEscapeSequence);
 					else
 						ReportParseError(badCharCtx, "Character literal must be a single character (or escape sequence).", DiagnosticIds.MultipleCharacterLiteral);
 
-					return new CharacterLiteralExpressionSyntax(SpanOf(badCharCtx), '\0');
+					return new CharacterLiteralExpressionSyntax(SpanOf(badCharCtx), 0);
 				}
 
 			case CvoloParser.IntegerLiteralExpressionContext intCtx:
@@ -2765,37 +2770,149 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 		return AsmOptions.None;
 	}
 
-	private static (char Value, string? OutOfRangeHex) DecodeCharLiteral(string content)
-	{
-		if (content.Length == 1)
-			return (content[0], null);
+	private readonly record struct DecodedCharacterLiteral(
+		int Value,
+		string? OutOfRangeHex,
+		bool MultipleScalars,
+		bool InvalidScalar);
 
-		if (content.Length >= 2 && content[0] == '\\')
+	private static DecodedCharacterLiteral DecodeCharLiteral(string content)
+	{
+		var scalars = new List<int>();
+		var index = 0;
+		while (index < content.Length)
 		{
-			return content[1] switch
+			if (content[index] == '\\')
 			{
-				'n' => ('\n', null),
-				't' => ('\t', null),
-				'r' => ('\r', null),
-				'\'' => ('\'', null),
-				'"' => ('"', null),
-				'\\' => ('\\', null),
-				'0' => ('\0', null),
-				'x' or 'X' => DecodeHexChar(content),
-				_ => ('\0', null),
-			};
+				if (!TryDecodeCharacterEscape(content, ref index, scalars, out var outOfRangeHex))
+				{
+					var invalid = outOfRangeHex is not null;
+					return new DecodedCharacterLiteral(0, outOfRangeHex, false, !invalid);
+				}
+
+				continue;
+			}
+
+			if (!Rune.TryGetRuneAt(content, index, out var rune))
+				return new DecodedCharacterLiteral(0, null, false, true);
+
+			scalars.Add(rune.Value);
+			index += rune.Utf16SequenceLength;
 		}
 
-		return ('\0', null);
+		if (scalars.Count == 0)
+			return new DecodedCharacterLiteral(0, null, false, true);
+
+		if (scalars.Count > 1)
+			return new DecodedCharacterLiteral(0, null, true, false);
+
+		return new DecodedCharacterLiteral(scalars[0], null, false, false);
 	}
 
-	private static (char Value, string? OutOfRangeHex) DecodeHexChar(string content)
+	private static bool TryDecodeCharacterEscape(string content, ref int index, List<int> scalars, out string? outOfRangeHex)
 	{
-		var hexPart = content[2..];
-		if (int.TryParse(hexPart, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var hexValue))
-			return hexValue <= 255 ? ((char)hexValue, null) : ('\0', hexPart);
+		outOfRangeHex = null;
+		if (index + 1 >= content.Length)
+			return false;
 
-		return ('\0', hexPart);
+		var code = content[index + 1];
+		switch (code)
+		{
+			case 'n':
+				scalars.Add('\n');
+				index += 2;
+				return true;
+			case 't':
+				scalars.Add('\t');
+				index += 2;
+				return true;
+			case 'r':
+				scalars.Add('\r');
+				index += 2;
+				return true;
+			case '\'':
+				scalars.Add('\'');
+				index += 2;
+				return true;
+			case '"':
+				scalars.Add('"');
+				index += 2;
+				return true;
+			case '\\':
+				scalars.Add('\\');
+				index += 2;
+				return true;
+			case '0':
+				scalars.Add(0);
+				index += 2;
+				return true;
+			case 'x':
+			case 'X':
+				return TryDecodeHexCharacterEscape(content, ref index, scalars, out outOfRangeHex);
+			case 'u':
+				return TryDecodeUnicodeCharacterEscape(content, ref index, scalars, out outOfRangeHex);
+			default:
+				return false;
+		}
+	}
+
+	private static bool TryDecodeHexCharacterEscape(string content, ref int index, List<int> scalars, out string? outOfRangeHex)
+	{
+		outOfRangeHex = null;
+		var start = index + 2;
+		var end = start;
+		while (end < content.Length && Uri.IsHexDigit(content[end]))
+			end++;
+
+		var hexPart = content[start..end];
+		if (hexPart.Length == 0 || !int.TryParse(hexPart, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var scalar) || scalar > byte.MaxValue)
+		{
+			outOfRangeHex = hexPart;
+			return false;
+		}
+
+		scalars.Add(scalar);
+		index = end;
+		return true;
+	}
+
+	private static bool TryDecodeUnicodeCharacterEscape(string content, ref int index, List<int> scalars, out string? outOfRangeHex)
+	{
+		outOfRangeHex = null;
+		var start = index + 2;
+		if (start >= content.Length || content[start] != '{')
+			return false;
+
+		var digitsStart = start + 1;
+		var end = digitsStart;
+		while (end < content.Length && Uri.IsHexDigit(content[end]))
+			end++;
+
+		if (end >= content.Length || content[end] != '}' || end == digitsStart)
+			return false;
+
+		var hexPart = content[digitsStart..end];
+		if (!TryParseUnicodeScalar(hexPart, out var scalar))
+		{
+			outOfRangeHex = hexPart;
+			return false;
+		}
+
+		scalars.Add(scalar);
+		index = end + 1;
+		return true;
+	}
+
+	private static bool TryParseUnicodeScalar(string hexPart, out int scalar)
+	{
+		scalar = 0;
+		if (hexPart.Length == 0 || hexPart.Length > 6)
+			return false;
+
+		if (!int.TryParse(hexPart, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out scalar))
+			return false;
+
+		return scalar <= 0x10FFFF && (scalar < 0xD800 || scalar > 0xDFFF);
 	}
 
 	private static (ulong Value, string? LiteralType, string? OverflowType) DecodeIntegerLiteral(string text)

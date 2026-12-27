@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
@@ -47,7 +48,7 @@ public sealed record BoundDefaultArgument(
 		{
 			BoundDefaultArgumentKind.Integer => CreateIntegerExpression(span),
 			BoundDefaultArgumentKind.Boolean => new BooleanLiteralExpressionSyntax(span, bool.Parse(Value)),
-			BoundDefaultArgumentKind.Character => new CharacterLiteralExpressionSyntax(span, char.Parse(Value)),
+			BoundDefaultArgumentKind.Character => new CharacterLiteralExpressionSyntax(span, int.Parse(Value, CultureInfo.InvariantCulture)),
 			BoundDefaultArgumentKind.Floating => new DoubleLiteralExpressionSyntax(
 				span,
 				GetFloatingValue(),
@@ -88,7 +89,7 @@ public sealed record BoundDefaultArgument(
 		{
 			BoundDefaultArgumentKind.Integer => IsValidInteger(),
 			BoundDefaultArgumentKind.Boolean => TypeName == "bool" && Value is ("true" or "false"),
-			BoundDefaultArgumentKind.Character => TypeName == "char" && Value.Length == 1,
+			BoundDefaultArgumentKind.Character => TypeName == "char" && int.TryParse(Value, NumberStyles.None, CultureInfo.InvariantCulture, out var scalar) && TypeSymbol.IsUnicodeScalar(scalar),
 			BoundDefaultArgumentKind.Floating => TryGetFloatingValue(out _),
 			BoundDefaultArgumentKind.String => TypeName == "string",
 			BoundDefaultArgumentKind.DefaultValue => !string.IsNullOrWhiteSpace(Value),

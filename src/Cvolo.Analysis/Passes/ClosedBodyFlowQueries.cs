@@ -1056,7 +1056,7 @@ internal static class ClosedBodyFlowQueries
 	private sealed record CatchPlan(TextSpan Span, PlanNode Operand, PlanNode? Fallback) : PlanNode(Span);
 	private sealed record InterpolationPlan(TextSpan Span, string RawText, Sequence<InterpolationSegmentPlan> Segments) : PlanNode(Span);
 	private sealed record InterpolationSegmentPlan(string Text, bool IsExpression, PlanNode? Value);
-	private sealed record CharacterPlan(TextSpan Span, char Value) : PlanNode(Span);
+	private sealed record CharacterPlan(TextSpan Span, int Value) : PlanNode(Span);
 	private sealed record FloatingPlan(TextSpan Span, long Bits, bool IsFloat) : PlanNode(Span);
 	private sealed record StringPlan(TextSpan Span, string Value) : PlanNode(Span);
 	private sealed record DefaultPlan(TextSpan Span, string? TypeName) : PlanNode(Span);

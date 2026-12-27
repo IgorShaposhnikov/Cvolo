@@ -1182,8 +1182,12 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal(pointerBytes, nativeFacts.StorageBytes);
 		Assert.Equal(pointerBytes * 8, nativeFacts.ValueBits);
 		Assert.True(target.TryGetPrimitiveFacts(TypeSymbol.Char, out var charFacts));
-		Assert.Equal(8, charFacts.ValueBits);
-		Assert.Null(charFacts.IsSigned);
+		Assert.Equal(4, charFacts.StorageBytes);
+		Assert.Equal(32, charFacts.ValueBits);
+		Assert.False(charFacts.IsSigned);
+		Assert.True(target.TryGetPrimitiveFacts(TypeSymbol.NChar, out var ncharFacts));
+		Assert.Equal(1, ncharFacts.StorageBytes);
+		Assert.Equal(8, ncharFacts.ValueBits);
 		Assert.True(target.TryGetPrimitiveFacts(TypeSymbol.Double, out var doubleFacts));
 		Assert.Equal(new TargetPrimitiveFacts(8, longAlignment, 64, TargetPrimitiveKind.FloatingPoint, true), doubleFacts);
 	}

@@ -20,7 +20,7 @@ internal static class AmbiguousDeclarationRecovery
 	private static readonly HashSet<string> BuiltinTypeNames = new(StringComparer.Ordinal)
 	{
 		"int", "uint", "long", "ulong", "short", "ushort", "byte", "sbyte",
-		"nint", "nuint", "float", "double", "bool", "string", "char", "void",
+		"nint", "nuint", "float", "double", "bool", "string", "char", "nchar", "void",
 	};
 
 	internal static (

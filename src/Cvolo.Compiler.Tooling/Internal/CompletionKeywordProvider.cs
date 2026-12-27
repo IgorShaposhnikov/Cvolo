@@ -30,7 +30,7 @@ internal static class CompletionKeywordProvider
 	[
 		"int", "uint", "long", "ulong", "short", "ushort",
 		"byte", "sbyte", "nint", "nuint", "float", "double",
-		"bool", "string", "char", "void", "ref", "refvar"
+		"bool", "string", "char", "nchar", "void", "ref", "refvar"
 	];
 
 	/// <summary>
@@ -41,7 +41,7 @@ internal static class CompletionKeywordProvider
 	[
 		"int", "uint", "long", "ulong", "short", "ushort",
 		"byte", "sbyte", "nint", "nuint", "float", "double",
-		"bool", "string", "char", "ref", "refvar"
+		"bool", "string", "char", "nchar", "ref", "refvar"
 	];
 
 	private static readonly ImmutableArray<string> ExpressionKeywords =
