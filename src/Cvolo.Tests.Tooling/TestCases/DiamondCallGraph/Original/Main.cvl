@@ -1,0 +1,34 @@
+// Tooling acceptance fixture: a call diamond rooted at Root, with Left and Right
+// both calling Leaf. The Edited counterpart differs only in Leaf's return constant.
+// Keep both files laid out identically so Unrelated keeps the same source positions.
+
+int Leaf(int value)
+{
+    return value + 1;
+}
+
+int Left(int value)
+{
+    return Leaf(value) + 1;
+}
+
+int Right(int value)
+{
+    return Leaf(value) + 2;
+}
+
+int Root(int value)
+{
+    return Left(value) + Right(value);
+}
+
+// Outside the diamond: its body revision and inventory must stay reusable.
+int Unrelated()
+{
+    return 7;
+}
+
+int main()
+{
+    return Root(1);
+}

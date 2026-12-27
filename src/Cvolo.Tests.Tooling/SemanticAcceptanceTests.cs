@@ -10,6 +10,7 @@ using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Layout;
 using Cvolo.Observability.Abstractions;
 using Cvolo.Packaging;
+using Cvolo.Tests.Shared;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -96,15 +97,7 @@ public sealed class SemanticAcceptanceTests
 	[Fact]
 	public void DiamondCallGraphUpdatesUneditedRootAndPreservesUnrelatedReuse()
 	{
-		const string source = """
-			int Leaf(int value) { return value + 1; }
-			int Left(int value) { return Leaf(value) + 1; }
-			int Right(int value) { return Leaf(value) + 2; }
-			int Root(int value) { return Left(value) + Right(value); }
-			int Unrelated() { return 7; }
-			int main() { return Root(1); }
-			""";
-		using var fixture = TempProject.Create(("Main.cvl", source));
+		using var fixture = TempProject.FromFixtureDirectory("DiamondCallGraph/Original");
 		var observer = new SemanticQueryEventObserver();
 		var project = CvoloWorkspace.Create(observer).OpenProject(fixture.ProjectFilePath);
 		var original = project.InitialSnapshot;
@@ -130,7 +123,9 @@ public sealed class SemanticAcceptanceTests
 		var initialComputed = observer.Count(BodyGraphBoundary.Bind.Name, "computed");
 		var initialReuse = observer.Count(BodyGraphBoundary.Bind.Name, "reuse");
 
-		const string editedSource = "int Leaf(int value) { return value + 2; }\nint Left(int value) { return Leaf(value) + 1; }\nint Right(int value) { return Leaf(value) + 2; }\nint Root(int value) { return Left(value) + Right(value); }\nint Unrelated() { return 7; }\nint main() { return Root(1); }\n";
+		// Both fixtures keep identical layout except for Leaf's constant, so edits
+		// do not shift Unrelated's source positions and invalidate its spans.
+		var editedSource = TestCases.ReadText("DiamondCallGraph/Edited/Main.cvl");
 		var edited = original.WithDocument(documentId, SourceText.From(editedSource), QueryCacheMode.Warm);
 		var leafAfter = ReadBoundBody(edited, "Leaf");
 		var leftAfter = ReadBoundBody(edited, "Left");
