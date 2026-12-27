@@ -8,8 +8,10 @@ extern int putchar(int ch);
 /// <summary>
 /// Writes the specified string value, followed by the current line terminator, to stdout.
 /// </summary>
-void WriteLine(string value) {
-    unsafe { printf((nchar*)"%s\n", value); }
+void WriteLine(string value)
+{
+    Write(value);
+    unsafe { putchar(10); }
 }
 
 /// <summary>
@@ -116,8 +118,12 @@ void WriteLine(ulong value) {
 /// <summary>
 /// Writes the specified string value to stdout without a line terminator.
 /// </summary>
-void Write(string value) {
-    unsafe { printf((nchar*)"%s", value); }
+void Write(string value)
+{
+    for (int index = 0; index < value.Bytes.Length; index = index + 1)
+    {
+        unsafe { putchar((int)value.Bytes[index]); }
+    }
 }
 
 /// <summary>
