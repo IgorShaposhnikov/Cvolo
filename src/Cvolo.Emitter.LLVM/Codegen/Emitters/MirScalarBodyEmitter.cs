@@ -56,8 +56,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 	internal LLVMValueRef StaticDelegate(PreparedGlobalStorage global)
 	{
 		var target = plan.StaticForwarders[global.QualifiedName];
-		var pointer = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
-		return LLVMValueRef.CreateConstStruct([codegen.Globals[target.Name], LLVMValueRef.CreateConstNull(pointer)], false);
+		var pointer = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
+		return LlvmContextTypes.ConstStruct(codegen.LLVMContext, [codegen.Globals[target.Name], LLVMValueRef.CreateConstNull(pointer)], false);
 	}
 
 	/// <summary>
@@ -97,10 +97,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		if (_panicEntry is not null)
 			return;
 
-		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
-		var usizeType = LLVMTypeRef.CreateInt((uint)codegen.NativePointerBits);
-		var functionType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void,
-			[LLVMTypeRef.Int32, pointerType, usizeType, pointerType, usizeType], false);
+		var pointerType = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
+		var usizeType = codegen.LLVMContext.GetIntType((uint)codegen.NativePointerBits);
+		var functionType = LLVMTypeRef.CreateFunction(codegen.VoidType,
+			[codegen.Int32Type, pointerType, usizeType, pointerType, usizeType], false);
 		var symbol = RuntimeRequirementCollector.PanicAdapterSymbol;
 		var existing = codegen.Module.GetNamedFunction(symbol);
 		var function = existing.Handle == IntPtr.Zero
@@ -117,7 +117,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			return;
 
 		var panicBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
-		var entry = function.AppendBasicBlock("panic.v1.entry");
+		var entry = codegen.LLVMContext.AppendBasicBlock(function, "panic.v1.entry");
 		panicBuilder.PositionAtEnd(entry);
 		var binding = BindingFor(RuntimeHookFamily.PanicHandler);
 		var hostedDefault = binding is null || (binding.IsDefault && binding.Provider.HostedRuntime);
@@ -139,7 +139,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				&& codegen.FunctionTypes.TryGetValue("exit", out var exitType))
 			{
 				panicBuilder.BuildCall2(exitType, exitFunction,
-					new[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1) }, "");
+					new[] { LLVMValueRef.CreateConstInt(codegen.Int32Type, 1) }, "");
 			}
 		}
 		else if (!binding!.IsTargetTrap)
@@ -153,7 +153,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				}, "");
 		}
 
-		var trapType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, [], false);
+		var trapType = LLVMTypeRef.CreateFunction(codegen.VoidType, [], false);
 		var trapExisting = codegen.Module.GetNamedFunction("llvm.trap");
 		var trapFunction = trapExisting.Handle == IntPtr.Zero
 			? codegen.Module.AddFunction("llvm.trap", trapType)
@@ -238,15 +238,15 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		if (binding is null)
 			return;
 
-		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
-		var usizeInteger = LLVMTypeRef.Int64;
+		var pointerType = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
+		var usizeInteger = codegen.Int64Type;
 		var functionType = LLVMTypeRef.CreateFunction(pointerType, [usizeInteger, usizeInteger], false);
 		var adapter = codegen.Module.AddFunction(RuntimeRequirementCollector.AllocatorAdapterSymbol, functionType);
 		codegen.Globals[RuntimeRequirementCollector.AllocatorAdapterSymbol] = adapter;
 		codegen.FunctionTypes[RuntimeRequirementCollector.AllocatorAdapterSymbol] = functionType;
 		_allocatorAdapter = adapter;
 		var builder = LLVMBuilderRef.Create(codegen.LLVMContext);
-		var entry = adapter.AppendBasicBlock("allocator.v1.entry");
+		var entry = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.v1.entry");
 		builder.PositionAtEnd(entry);
 		if (!binding.IsDefault && !binding.Provider.HostedRuntime)
 		{
@@ -272,32 +272,32 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			alignmentTooLarge, "allocator.alignment_rejected");
 		var rejectSize = builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, size, zero, "allocator.size_zero");
 		var reject = builder.BuildOr(rejectAlignment, rejectSize, "allocator.rejected");
-		var invalidBlock = adapter.AppendBasicBlock("allocator.invalid");
-		var validBlock = adapter.AppendBasicBlock("allocator.valid");
+		var invalidBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.invalid");
+		var validBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.valid");
 		builder.BuildCondBr(reject, invalidBlock, validBlock);
 		builder.PositionAtEnd(invalidBlock);
 		builder.BuildRet(nullValue);
 		builder.PositionAtEnd(validBlock);
 		var direct = builder.BuildICmp(LLVMIntPredicate.LLVMIntULE, alignment,
 			LLVMValueRef.CreateConstInt(usizeInteger, directMax), "allocator.alignment_direct");
-		var directBlock = adapter.AppendBasicBlock("allocator.direct");
-		var alignedBlock = adapter.AppendBasicBlock("allocator.aligned");
+		var directBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.direct");
+		var alignedBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.aligned");
 		builder.BuildCondBr(direct, directBlock, alignedBlock);
 		var pointerSize = LLVMValueRef.CreateConstInt(usizeInteger, (ulong)codegen.NativePointerBytes);
 		var uintMax = LLVMValueRef.CreateConstInt(usizeInteger, uint.MaxValue);
 		var mallocParameter = codegen.Types.Lower(codegen.FunctionParameterTypes["malloc"].Single());
 		LLVMValueRef CallMalloc(LLVMBuilderRef target, LLVMValueRef requested)
 		{
-			if (mallocParameter == LLVMTypeRef.Int32)
+			if (mallocParameter == codegen.Int32Type)
 			{
 				var tooBig = target.BuildICmp(LLVMIntPredicate.LLVMIntUGT, requested, uintMax, "allocator.malloc_size_overflow");
-				var fitsBlock = adapter.AppendBasicBlock("allocator.malloc_fits");
-				var overflowBlock = adapter.AppendBasicBlock("allocator.malloc_overflow");
+				var fitsBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.malloc_fits");
+				var overflowBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.malloc_overflow");
 				target.BuildCondBr(tooBig, overflowBlock, fitsBlock);
 				target.PositionAtEnd(overflowBlock);
 				target.BuildRet(nullValue);
 				target.PositionAtEnd(fitsBlock);
-				requested = target.BuildTrunc(requested, LLVMTypeRef.Int32, "allocator.malloc_size_native");
+				requested = target.BuildTrunc(requested, codegen.Int32Type, "allocator.malloc_size_native");
 			}
 
 			return target.BuildCall2(codegen.FunctionTypes["malloc"], codegen.Globals["malloc"],
@@ -310,8 +310,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var headerExtra = builder.BuildAdd(alignment, pointerSize, "allocator.header_extra");
 		var maxSize = builder.BuildSub(LLVMValueRef.CreateConstInt(usizeInteger, ulong.MaxValue), headerExtra, "allocator.max_size");
 		var sizeOverflow = builder.BuildICmp(LLVMIntPredicate.LLVMIntUGT, size, maxSize, "allocator.aligned_size_overflow");
-		var overflowAlignedBlock = adapter.AppendBasicBlock("allocator.aligned_overflow");
-		var totalBlock = adapter.AppendBasicBlock("allocator.aligned_total");
+		var overflowAlignedBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.aligned_overflow");
+		var totalBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.aligned_total");
 		builder.BuildCondBr(sizeOverflow, overflowAlignedBlock, totalBlock);
 		builder.PositionAtEnd(overflowAlignedBlock);
 		builder.BuildRet(nullValue);
@@ -319,8 +319,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var total = builder.BuildAdd(size, headerExtra, "allocator.aligned_bytes");
 		var raw = CallMalloc(builder, total);
 		var rawIsNull = builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, raw, nullValue, "allocator.raw_null");
-		var failedBlock = adapter.AppendBasicBlock("allocator.aligned_failed");
-		var storeBlock = adapter.AppendBasicBlock("allocator.aligned_store");
+		var failedBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.aligned_failed");
+		var storeBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.aligned_store");
 		builder.BuildCondBr(rawIsNull, failedBlock, storeBlock);
 		builder.PositionAtEnd(failedBlock);
 		builder.BuildRet(nullValue);
@@ -331,7 +331,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var invertedMask = builder.BuildNot(alignmentMinusOne, "allocator.align_inverse_mask");
 		var alignedInt = builder.BuildAnd(roundedOffset, invertedMask, "allocator.aligned_integer");
 		var alignedPointer = builder.BuildIntToPtr(alignedInt, pointerType, "allocator.aligned_pointer");
-		var headerPointer = builder.BuildGEP2(LLVMTypeRef.Int8, alignedPointer,
+		var headerPointer = builder.BuildGEP2(codegen.Int8Type, alignedPointer,
 			new[] { builder.BuildSub(zero, pointerSize, "allocator.header_offset") }, "allocator.header_pointer");
 		var pointerSlotType = LLVMTypeRef.CreatePointer(pointerType, 0);
 		builder.BuildStore(raw, builder.BuildBitCast(headerPointer, pointerSlotType, "allocator.header_slot"));
@@ -346,15 +346,15 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		if (binding is null)
 			return;
 
-		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
-		var usizeInteger = LLVMTypeRef.Int64;
-		var functionType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, [pointerType, usizeInteger, usizeInteger], false);
+		var pointerType = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
+		var usizeInteger = codegen.Int64Type;
+		var functionType = LLVMTypeRef.CreateFunction(codegen.VoidType, [pointerType, usizeInteger, usizeInteger], false);
 		var adapter = codegen.Module.AddFunction(RuntimeRequirementCollector.DeallocatorAdapterSymbol, functionType);
 		codegen.Globals[RuntimeRequirementCollector.DeallocatorAdapterSymbol] = adapter;
 		codegen.FunctionTypes[RuntimeRequirementCollector.DeallocatorAdapterSymbol] = functionType;
 		_deallocatorAdapter = adapter;
 		var builder = LLVMBuilderRef.Create(codegen.LLVMContext);
-		var entry = adapter.AppendBasicBlock("deallocator.v1.entry");
+		var entry = codegen.LLVMContext.AppendBasicBlock(adapter, "deallocator.v1.entry");
 		builder.PositionAtEnd(entry);
 		if (!binding.IsDefault && !binding.Provider.HostedRuntime)
 		{
@@ -369,8 +369,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var alignment = adapter.GetParam(2);
 		var nullValue = LLVMValueRef.CreateConstNull(pointerType);
 		var isNull = builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, address, nullValue, "deallocator.null");
-		var done = adapter.AppendBasicBlock("deallocator.done");
-		var release = adapter.AppendBasicBlock("deallocator.release");
+		var done = codegen.LLVMContext.AppendBasicBlock(adapter, "deallocator.done");
+		var release = codegen.LLVMContext.AppendBasicBlock(adapter, "deallocator.release");
 		builder.BuildCondBr(isNull, done, release);
 		builder.PositionAtEnd(done);
 		builder.BuildRetVoid();
@@ -378,15 +378,15 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var directMax = (ulong)(codegen.NativePointerBytes == 8 ? 16 : 8);
 		var direct = builder.BuildICmp(LLVMIntPredicate.LLVMIntULE, alignment,
 			LLVMValueRef.CreateConstInt(usizeInteger, directMax), "deallocator.direct_alignment");
-		var directBlock = adapter.AppendBasicBlock("deallocator.direct");
-		var alignedBlock = adapter.AppendBasicBlock("deallocator.aligned");
+		var directBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "deallocator.direct");
+		var alignedBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "deallocator.aligned");
 		builder.BuildCondBr(direct, directBlock, alignedBlock);
 		builder.PositionAtEnd(directBlock);
 		builder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], new[] { address }, "");
 		builder.BuildRetVoid();
 		builder.PositionAtEnd(alignedBlock);
 		var pointerSize = LLVMValueRef.CreateConstInt(usizeInteger, (ulong)codegen.NativePointerBytes);
-		var headerPointer = builder.BuildGEP2(LLVMTypeRef.Int8, address,
+		var headerPointer = builder.BuildGEP2(codegen.Int8Type, address,
 			new[] { builder.BuildSub(LLVMValueRef.CreateConstInt(usizeInteger, 0), pointerSize, "deallocator.header_offset") }, "deallocator.header_pointer");
 		var pointerSlotType = LLVMTypeRef.CreatePointer(pointerType, 0);
 		var raw = builder.BuildLoad2(pointerType,
@@ -398,9 +398,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 	private void EmitSharedPanicEntryCall(MirPanicPayload payload, uint line, uint column)
 	{
 		var entry = EnsurePanicEntryValue();
-		var reason = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)(int)payload.Reason);
-		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
-		var usizeType = LLVMTypeRef.CreateInt((uint)codegen.NativePointerBits);
+		var reason = LLVMValueRef.CreateConstInt(codegen.Int32Type, (ulong)(int)payload.Reason);
+		var pointerType = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
+		var usizeType = codegen.LLVMContext.GetIntType((uint)codegen.NativePointerBits);
 		var diagnostic = payload.StaticDiagnostic is { Length: > 0 } text
 			? $"\u001b[90m  1. [Line {line}, Col {column}]: {text}\u001b[0m"
 			: string.Empty;
@@ -528,8 +528,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		if (anyNull is not { } condition)
 			throw new InvalidOperationException("Verified FFI entry has no checked arguments.");
 
-		var trap = function.AppendBasicBlock("ffi.trap");
-		var body = function.AppendBasicBlock("mir_ffi_body");
+		var trap = codegen.LLVMContext.AppendBasicBlock(function, "ffi.trap");
+		var body = codegen.LLVMContext.AppendBasicBlock(function, "mir_ffi_body");
 		Builder.BuildCondBr(condition, trap, body);
 		Builder.PositionAtEnd(trap);
 		EmitSharedPanicEntryCall(MirPanicPayload.ForReason(MirPanicReasonCode.AllocationFailure), 0, 0);
@@ -560,8 +560,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			debug.AttachSubprogram(function, subprogram);
 		}
 
-		var prologue = function.AppendBasicBlock("mir_prologue");
-		var blocks = graph.Blocks.ToDictionary(block => block.Id, block => function.AppendBasicBlock(block.DisplayName ?? $"mir_{block.Id.Ordinal}"));
+		var prologue = codegen.LLVMContext.AppendBasicBlock(function, "mir_prologue");
+		var blocks = graph.Blocks.ToDictionary(block => block.Id, block => codegen.LLVMContext.AppendBasicBlock(function, block.DisplayName ?? $"mir_{block.Id.Ordinal}"));
 		var scopesById = graph.Scopes.ToDictionary(scope => scope.Id);
 		var unsafeBlocks = graph.Blocks.Where(block => IsUnsafe(block.Scope)).Select(block => block.Id).ToHashSet();
 		var values = new Dictionary<MirValueId, LLVMValueRef>();
@@ -598,9 +598,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			.Where(snapshot => snapshot.Destination is not null).Select(snapshot => snapshot.Value).ToHashSet();
 		var edgeEntries = new Dictionary<(MirBlockId, MirBlockId), LLVMBasicBlockRef>();
 		var edgeExits = new Dictionary<(MirBlockId, MirBlockId), LLVMBasicBlockRef>();
-		var pointer = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
+		var pointer = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
 		var nullPointer = LLVMValueRef.CreateConstNull(pointer);
-		var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
+		var zero = LLVMValueRef.CreateConstInt(codegen.Int32Type, 0);
 
 		Builder.PositionAtEnd(prologue);
 		SetDebugLocation(null);
@@ -648,7 +648,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			{
 				var environment = EnvironmentType(graph);
 				var field = Builder.BuildGEP2(environment, function.GetParam(0),
-					new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)captureIndex) }, "mir_capture_field");
+					new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(codegen.Int32Type, (uint)captureIndex) }, "mir_capture_field");
 				var captureAddress = graph.CaptureSlots[captureIndex].Mode == LambdaCaptureMode.Ref
 					? Builder.BuildLoad2(pointer, field, "mir_capture_reference") : field;
 				locals.Add(local.Id, captureAddress);
@@ -685,7 +685,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				else
 				{
 					if (selected.Abi.Kind == AbiSignatureKind.Native && local.Type.Equals(TypeSymbol.Bool.Identity) && parameter.TypeOf.IntWidth > 1)
-						parameter = Builder.BuildTrunc(parameter, LLVMTypeRef.Int1, "mir_bool_from_abi");
+						parameter = Builder.BuildTrunc(parameter, codegen.Int1Type, "mir_bool_from_abi");
 
 					Builder.BuildStore(parameter, address);
 					if (ownerStates.TryGetValue(local.Id, out var state))
@@ -705,11 +705,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 		foreach (var action in graph.CleanupActions)
 		{
-			cleanupRoutes.Add(action.Scope, Builder.BuildAlloca(LLVMTypeRef.Int32, "mir_cleanup_route"));
+			cleanupRoutes.Add(action.Scope, Builder.BuildAlloca(codegen.Int32Type, "mir_cleanup_route"));
 			if (action.IsCounted)
 			{
-				var count = Builder.BuildAlloca(LLVMTypeRef.Int64, "mir_defer_count");
-				Builder.BuildStore(LLVMValueRef.CreateConstNull(LLVMTypeRef.Int64), count);
+				var count = Builder.BuildAlloca(codegen.Int64Type, "mir_defer_count");
+				Builder.BuildStore(LLVMValueRef.CreateConstNull(codegen.Int64Type), count);
 				cleanupCounts.Add(action.Scope, count);
 			}
 		}
@@ -792,7 +792,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		foreach (var route in selected.Control.Edges)
 		{
 			if (route.RequiresBlock)
-				edgeEntries.Add((route.Source, route.Edge.Target), function.AppendBasicBlock(
+				edgeEntries.Add((route.Source, route.Edge.Target), codegen.LLVMContext.AppendBasicBlock(function, 
 					route.Edge.CleanupOperations.IsEmpty ? "mir_dispatch_edge" : "mir_edge_cleanup"));
 		}
 
@@ -890,8 +890,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 						if (cleanupCounts.TryGetValue(register.Action, out var countSlot))
 						{
-							var count = Builder.BuildLoad2(LLVMTypeRef.Int64, countSlot);
-							Builder.BuildStore(Builder.BuildAdd(count, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 1)), countSlot);
+							var count = Builder.BuildLoad2(codegen.Int64Type, countSlot);
+							Builder.BuildStore(Builder.BuildAdd(count, LLVMValueRef.CreateConstInt(codegen.Int64Type, 1)), countSlot);
 						}
 
 						break;
@@ -924,7 +924,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						var reservation = (MirHeapReserve)graph.Blocks[fieldInit.Allocation.Block.Ordinal].Instructions[fieldInit.Allocation.Ordinal];
 						var physicalIndex = plan.Structures[reservation.Type].Fields[fieldInit.FieldOrdinal].PhysicalIndex;
 						var fieldAddress = Builder.BuildGEP2(Lower(reservation.Type), places[fieldInit.Allocation],
-							new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physicalIndex) }, "mir_heap_field");
+							new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(codegen.Int32Type, (uint)physicalIndex) }, "mir_heap_field");
 						Builder.BuildStore(Value(fieldInit.Value), fieldAddress);
 						break;
 
@@ -987,7 +987,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						var receiver = (MirPlaceInstruction)graph.Blocks[field.Receiver.Block.Ordinal].Instructions[field.Receiver.Ordinal];
 						var physical = plan.Structures[receiver.Type].Fields[field.FieldOrdinal].PhysicalIndex;
 						var projection = Builder.BuildGEP2(Lower(receiver.Type), places[field.Receiver],
-							new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physical) }, "mir_field");
+							new LLVMValueRef[] { LLVMValueRef.CreateConstInt(codegen.Int32Type, 0), LLVMValueRef.CreateConstInt(codegen.Int32Type, (uint)physical) }, "mir_field");
 						var fieldPlace = new MirPlaceId(block.Id, ordinal);
 						places.Add(fieldPlace, projection);
 						if (tbaa is not null && !graph.AllowsUnsafe && !unsafeBlocks.Contains(block.Id)
@@ -1010,7 +1010,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						var array = (MirPlaceInstruction)graph.Blocks[index.Receiver.Block.Ordinal].Instructions[index.Receiver.Ordinal];
 						var subscript = IndexNormalizer.ToI32AfterBoundsCheck(Builder, Value(index.Index));
 						var element = Builder.BuildGEP2(Lower(array.Type), places[index.Receiver],
-							new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), subscript }, "mir_element");
+							new LLVMValueRef[] { LLVMValueRef.CreateConstInt(codegen.Int32Type, 0), subscript }, "mir_element");
 						var indexedPlace = new MirPlaceId(block.Id, ordinal);
 						places.Add(indexedPlace, element);
 						if (IsOwner(index.Type) && array is MirLocalAddress && placeStates.TryGetValue(index.Receiver, out var arrayState))
@@ -1039,7 +1039,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 							if (CarriesIndependentState(move.Type) || capturedMoves.Contains(id))
 								valueStates.Add(id, FullState(move.Type));
 
-							Builder.BuildStore(LLVMValueRef.CreateConstNull(LLVMTypeRef.Int1), sourceState);
+							Builder.BuildStore(LLVMValueRef.CreateConstNull(codegen.Int1Type), sourceState);
 							break;
 						}
 
@@ -1110,10 +1110,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						var stored = Value(store.Value);
 						if (IsForeignBoolean(store.Place))
 						{
-							var slot = Builder.BuildAlloca(LLVMTypeRef.Int1, "mir_foreign_bool_store_slot");
+							var slot = Builder.BuildAlloca(codegen.Int1Type, "mir_foreign_bool_store_slot");
 							Builder.BuildStore(stored, slot);
-							var loaded = Builder.BuildLoad2(LLVMTypeRef.Int1, slot, "mir_foreign_bool_store_value");
-							stored = Builder.BuildZExt(loaded, LLVMTypeRef.Int8, "mir_foreign_bool_store");
+							var loaded = Builder.BuildLoad2(codegen.Int1Type, slot, "mir_foreign_bool_store_value");
+							stored = Builder.BuildZExt(loaded, codegen.Int8Type, "mir_foreign_bool_store");
 						}
 
 						var storeInstruction = Builder.BuildStore(stored, places[store.Place]);
@@ -1172,30 +1172,30 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			switch (block.Terminator)
 			{
 				case MirLiveBranch live:
-					var available = Builder.BuildLoad2(LLVMTypeRef.Int1, placeStates[live.Place], "mir_owner_available");
+					var available = Builder.BuildLoad2(codegen.Int1Type, placeStates[live.Place], "mir_owner_available");
 					Builder.BuildCondBr(available, EdgeTarget(block.Id, live.Live), EdgeTarget(block.Id, live.Unavailable));
 					break;
 
 				case MirDeferPending pending:
-					var pendingCount = Builder.BuildLoad2(LLVMTypeRef.Int64, cleanupCounts[pending.Action]);
-					var hasPending = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, pendingCount, LLVMValueRef.CreateConstNull(LLVMTypeRef.Int64));
+					var pendingCount = Builder.BuildLoad2(codegen.Int64Type, cleanupCounts[pending.Action]);
+					var hasPending = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, pendingCount, LLVMValueRef.CreateConstNull(codegen.Int64Type));
 					Builder.BuildCondBr(hasPending, EdgeTarget(block.Id, pending.Pending), EdgeTarget(block.Id, pending.Empty));
 					break;
 
 				case MirDeferDispatch dispatch:
 					var head = Builder.BuildLoad2(pointer, stackHeads[dispatch.Owner], "mir_defer_top");
-					var inspect = function.AppendBasicBlock("mir_defer_inspect");
-					var select = function.AppendBasicBlock("mir_defer_select");
+					var inspect = codegen.LLVMContext.AppendBasicBlock(function, "mir_defer_inspect");
+					var select = codegen.LLVMContext.AppendBasicBlock(function, "mir_defer_select");
 					var entry = Builder.InsertBlock;
 					Builder.BuildCondBr(Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, head, nullPointer), inspect, select);
 					Builder.PositionAtEnd(inspect);
-					var tag = Builder.BuildLoad2(LLVMTypeRef.Int32, NodeField(DeferHeader(), head, 1), "mir_defer_tag");
+					var tag = Builder.BuildLoad2(codegen.Int32Type, NodeField(DeferHeader(), head, 1), "mir_defer_tag");
 					Builder.BuildBr(select);
 					Builder.PositionAtEnd(select);
-					var selectedTag = Builder.BuildPhi(LLVMTypeRef.Int32, "mir_defer_selected");
+					var selectedTag = Builder.BuildPhi(codegen.Int32Type, "mir_defer_selected");
 					selectedTag.AddIncoming([zero, tag], [entry, inspect], 2);
 					physicalExits[block.Id] = select;
-					var invalidTag = function.AppendBasicBlock("mir_invalid_defer_tag");
+					var invalidTag = codegen.LLVMContext.AppendBasicBlock(function, "mir_invalid_defer_tag");
 					var dispatchSwitch = Builder.BuildSwitch(selectedTag, invalidTag, (uint)dispatch.Arms.Length + 1);
 					dispatchSwitch.AddCase(zero, EdgeTarget(block.Id, dispatch.Empty));
 					foreach (var arm in dispatch.Arms)
@@ -1225,11 +1225,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 					if (cleanupCounts.TryGetValue(enter.Action, out var countAddress))
 					{
-						var count = Builder.BuildLoad2(LLVMTypeRef.Int64, countAddress);
-						Builder.BuildStore(Builder.BuildSub(count, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 1)), countAddress);
+						var count = Builder.BuildLoad2(codegen.Int64Type, countAddress);
+						Builder.BuildStore(Builder.BuildSub(count, LLVMValueRef.CreateConstInt(codegen.Int64Type, 1)), countAddress);
 					}
 
-					Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)block.Id.Ordinal), cleanupRoutes[enter.Action]);
+					Builder.BuildStore(LLVMValueRef.CreateConstInt(codegen.Int32Type, (uint)block.Id.Ordinal), cleanupRoutes[enter.Action]);
 					if (enter.Staged is { } staged)
 					{
 						Builder.BuildStore(Value(staged), stagedSlots[block.Id]);
@@ -1241,12 +1241,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					break;
 
 				case MirResumeCleanup resume:
-					var invalid = function.AppendBasicBlock("mir_invalid_cleanup_route");
-					var routeToken = Builder.BuildLoad2(LLVMTypeRef.Int32, cleanupRoutes[resume.Action]);
+					var invalid = codegen.LLVMContext.AppendBasicBlock(function, "mir_invalid_cleanup_route");
+					var routeToken = Builder.BuildLoad2(codegen.Int32Type, cleanupRoutes[resume.Action]);
 					var routeSwitch = Builder.BuildSwitch(routeToken, invalid, (uint)resume.Routes.Length);
 					foreach (var route in resume.Routes)
 					{
-						routeSwitch.AddCase(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)route.Invocation.Ordinal),
+						routeSwitch.AddCase(LLVMValueRef.CreateConstInt(codegen.Int32Type, (uint)route.Invocation.Ordinal),
 							EdgeTarget(block.Id, route.Continuation));
 					}
 
@@ -1438,7 +1438,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			for (var index = 0; index < dispatch.Arms.Length; index++)
 			{
 				var arm = dispatch.Arms[index];
-				var next = index + 1 == dispatch.Arms.Length ? otherwise : function.AppendBasicBlock("mir_enum_alias_next");
+				var next = index + 1 == dispatch.Arms.Length ? otherwise : codegen.LLVMContext.AppendBasicBlock(function, "mir_enum_alias_next");
 				var constant = LLVMValueRef.CreateConstInt(discriminator.TypeOf, arm.Bits);
 				var matches = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, discriminator, constant, "mir_enum_alias_match");
 				Builder.BuildCondBr(matches, EdgeTarget(source, arm.Case.Edge), next);
@@ -1459,16 +1459,29 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var adapter = EnsureAllocatorAdapter();
 			var effectiveAlignment = alignment > 0 ? alignment : codegen.NativePointerBytes;
 			var alignedSize = size.TypeOf.IntWidth < 64
-				? Builder.BuildZExtOrBitCast(size, LLVMTypeRef.Int64, "mir_allocation_size_u64") : size;
+				? Builder.BuildZExtOrBitCast(size, codegen.Int64Type, "mir_allocation_size_u64") : size;
+			if (codegen.NativePointerBytes < 8)
+			{
+				var tooLarge = Builder.BuildICmp(LLVMIntPredicate.LLVMIntUGT, alignedSize,
+					LLVMValueRef.CreateConstInt(codegen.Int64Type, uint.MaxValue), "mir_allocation_size_overflow");
+				var trap = codegen.LLVMContext.AppendBasicBlock(function, "mir_allocation_size_trap");
+				var valid = codegen.LLVMContext.AppendBasicBlock(function, "mir_allocation_size_valid");
+				Builder.BuildCondBr(tooLarge, trap, valid);
+				Builder.PositionAtEnd(trap);
+				EmitSharedPanicEntryCall(MirPanicPayload.ForReason(MirPanicReasonCode.AllocationFailure), 0, 0);
+				emitTrap();
+				Builder.PositionAtEnd(valid);
+			}
+
 			return Builder.BuildCall2(codegen.FunctionTypes[RuntimeRequirementCollector.AllocatorAdapterSymbol], adapter,
-				new LLVMValueRef[] { alignedSize, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)effectiveAlignment) }, name);
+				new LLVMValueRef[] { alignedSize, LLVMValueRef.CreateConstInt(codegen.Int64Type, (ulong)effectiveAlignment) }, name);
 		}
 
 		LLVMValueRef EnsureNonNullAllocation(LLVMValueRef allocated)
 		{
 			var nonNull = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, allocated, nullPointer, "mir_allocation_non_null");
-			var failed = function.AppendBasicBlock("mir_allocation_failed");
-			var succeeded = function.AppendBasicBlock("mir_allocation_succeeded");
+			var failed = codegen.LLVMContext.AppendBasicBlock(function, "mir_allocation_failed");
+			var succeeded = codegen.LLVMContext.AppendBasicBlock(function, "mir_allocation_succeeded");
 			Builder.BuildCondBr(nonNull, succeeded, failed);
 			Builder.PositionAtEnd(failed);
 			EmitSharedPanicEntryCall(MirPanicPayload.ForReason(MirPanicReasonCode.AllocationFailure), 0, 0);
@@ -1488,9 +1501,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			if (_allocatorAdapter is { } existing)
 				return existing;
 
-			var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
+			var pointerType = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
 			var functionType = LLVMTypeRef.CreateFunction(pointerType,
-				[LLVMTypeRef.Int64, LLVMTypeRef.Int64], false);
+				[codegen.Int64Type, codegen.Int64Type], false);
 			var adapter = codegen.Module.AddFunction(RuntimeRequirementCollector.AllocatorAdapterSymbol, functionType);
 			codegen.Globals[RuntimeRequirementCollector.AllocatorAdapterSymbol] = adapter;
 			codegen.FunctionTypes[RuntimeRequirementCollector.AllocatorAdapterSymbol] = functionType;
@@ -1502,7 +1515,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			{
 				var provider = LocateExplicitProvider(binding.Provider, RuntimeHookFamily.DefaultAllocator);
 				var explicitBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
-				var explicitEntry = adapter.AppendBasicBlock("allocator.v1.entry");
+				var explicitEntry = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.v1.entry");
 				explicitBuilder.PositionAtEnd(explicitEntry);
 				var forwarded = explicitBuilder.BuildCall2(provider.Type, provider.Function,
 					new[] { adapter.GetParam(0), adapter.GetParam(1) }, "allocator.provider_call");
@@ -1510,11 +1523,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				return adapter;
 			}
 			var adapterBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
-			var entry = adapter.AppendBasicBlock("allocator.v1.entry");
+			var entry = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.v1.entry");
 			adapterBuilder.PositionAtEnd(entry);
 			var size = adapter.GetParam(0);
 			var alignment = adapter.GetParam(1);
-			var i64 = LLVMTypeRef.Int64;
+			var i64 = codegen.Int64Type;
 			var zero64 = LLVMValueRef.CreateConstInt(i64, 0);
 			var nullValue = LLVMValueRef.CreateConstNull(pointerType);
 			var directMax = (ulong)(codegen.NativePointerBytes == 8 ? 16 : 8);
@@ -1528,32 +1541,32 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				alignmentTooLarge, "allocator.alignment_rejected");
 			var rejectSize = adapterBuilder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, size, zero64, "allocator.size_zero");
 			var reject = adapterBuilder.BuildOr(rejectAlignment, rejectSize, "allocator.rejected");
-			var invalidBlock = adapter.AppendBasicBlock("allocator.invalid");
-			var validBlock = adapter.AppendBasicBlock("allocator.valid");
+			var invalidBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.invalid");
+			var validBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.valid");
 			adapterBuilder.BuildCondBr(reject, invalidBlock, validBlock);
 			adapterBuilder.PositionAtEnd(invalidBlock);
 			adapterBuilder.BuildRet(nullValue);
 			adapterBuilder.PositionAtEnd(validBlock);
 			var direct = adapterBuilder.BuildICmp(LLVMIntPredicate.LLVMIntULE, alignment,
 				LLVMValueRef.CreateConstInt(i64, directMax), "allocator.alignment_direct");
-			var directBlock = adapter.AppendBasicBlock("allocator.direct");
-			var alignedBlock = adapter.AppendBasicBlock("allocator.aligned");
+			var directBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.direct");
+			var alignedBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.aligned");
 			adapterBuilder.BuildCondBr(direct, directBlock, alignedBlock);
 			var pointerSize = LLVMValueRef.CreateConstInt(i64, (ulong)codegen.NativePointerBytes);
 			var uintMax = LLVMValueRef.CreateConstInt(i64, uint.MaxValue);
 			var mallocParameter = codegen.Types.Lower(codegen.FunctionParameterTypes["malloc"].Single());
 			LLVMValueRef CallMalloc(LLVMBuilderRef target, LLVMValueRef requested)
 			{
-				if (mallocParameter == LLVMTypeRef.Int32)
+				if (mallocParameter == codegen.Int32Type)
 				{
 					var tooBig = target.BuildICmp(LLVMIntPredicate.LLVMIntUGT, requested, uintMax, "allocator.malloc_size_overflow");
-					var fitsBlock = adapter.AppendBasicBlock("allocator.malloc_fits");
-					var overflowBlock = adapter.AppendBasicBlock("allocator.malloc_overflow");
+					var fitsBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.malloc_fits");
+					var overflowBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.malloc_overflow");
 					target.BuildCondBr(tooBig, overflowBlock, fitsBlock);
 					target.PositionAtEnd(overflowBlock);
 					target.BuildRet(nullValue);
 					target.PositionAtEnd(fitsBlock);
-					requested = target.BuildTrunc(requested, LLVMTypeRef.Int32, "allocator.malloc_size_native");
+					requested = target.BuildTrunc(requested, codegen.Int32Type, "allocator.malloc_size_native");
 				}
 
 				return target.BuildCall2(codegen.FunctionTypes["malloc"], codegen.Globals["malloc"],
@@ -1566,8 +1579,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var headerExtra = adapterBuilder.BuildAdd(alignment, pointerSize, "allocator.header_extra");
 			var maxSize = adapterBuilder.BuildSub(LLVMValueRef.CreateConstInt(i64, ulong.MaxValue), headerExtra, "allocator.max_size");
 			var sizeOverflow = adapterBuilder.BuildICmp(LLVMIntPredicate.LLVMIntUGT, size, maxSize, "allocator.aligned_size_overflow");
-			var overflowAlignedBlock = adapter.AppendBasicBlock("allocator.aligned_overflow");
-			var totalBlock = adapter.AppendBasicBlock("allocator.aligned_total");
+			var overflowAlignedBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.aligned_overflow");
+			var totalBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.aligned_total");
 			adapterBuilder.BuildCondBr(sizeOverflow, overflowAlignedBlock, totalBlock);
 			adapterBuilder.PositionAtEnd(overflowAlignedBlock);
 			adapterBuilder.BuildRet(nullValue);
@@ -1576,8 +1589,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var raw = CallMalloc(adapterBuilder, total);
 			var rawBlock = adapterBuilder.InsertBlock;
 			var rawIsNull = adapterBuilder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, raw, nullValue, "allocator.raw_null");
-			var failedBlock = adapter.AppendBasicBlock("allocator.aligned_failed");
-			var storeBlock = adapter.AppendBasicBlock("allocator.aligned_store");
+			var failedBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.aligned_failed");
+			var storeBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "allocator.aligned_store");
 			adapterBuilder.BuildCondBr(rawIsNull, failedBlock, storeBlock);
 			adapterBuilder.PositionAtEnd(failedBlock);
 			adapterBuilder.BuildRet(nullValue);
@@ -1589,7 +1602,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var invertedMask = adapterBuilder.BuildNot(alignMinusOne, "allocator.align_inverse_mask");
 			var alignedInt = adapterBuilder.BuildAnd(roundedOffset, invertedMask, "allocator.aligned_integer");
 			var alignedPointer = adapterBuilder.BuildIntToPtr(alignedInt, pointerType, "allocator.aligned_pointer");
-			var headerPointer = adapterBuilder.BuildGEP2(LLVMTypeRef.Int8, alignedPointer,
+			var headerPointer = adapterBuilder.BuildGEP2(codegen.Int8Type, alignedPointer,
 				new LLVMValueRef[] { adapterBuilder.BuildSub(zero64, pointerSize, "allocator.header_offset") }, "allocator.header_pointer");
 			var pointerSlotType = LLVMTypeRef.CreatePointer(pointerType, 0);
 			adapterBuilder.BuildStore(raw, adapterBuilder.BuildBitCast(headerPointer, pointerSlotType, "allocator.header_slot"));
@@ -1606,11 +1619,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			if (_deallocatorAdapter is { } existing)
 				return existing;
 
-			var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
-			var voidType = LLVMTypeRef.Void;
+			var pointerType = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
+			var voidType = codegen.VoidType;
 			var pointerSlotType = LLVMTypeRef.CreatePointer(pointerType, 0);
 			var functionType = LLVMTypeRef.CreateFunction(voidType,
-				[pointerType, LLVMTypeRef.Int64, LLVMTypeRef.Int64], false);
+				[pointerType, codegen.Int64Type, codegen.Int64Type], false);
 			var adapter = codegen.Module.AddFunction(RuntimeRequirementCollector.DeallocatorAdapterSymbol, functionType);
 			codegen.Globals[RuntimeRequirementCollector.DeallocatorAdapterSymbol] = adapter;
 			codegen.FunctionTypes[RuntimeRequirementCollector.DeallocatorAdapterSymbol] = functionType;
@@ -1622,7 +1635,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			{
 				var provider = LocateExplicitProvider(binding.Provider, RuntimeHookFamily.DefaultDeallocator);
 				var explicitBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
-				var explicitEntry = adapter.AppendBasicBlock("deallocator.v1.entry");
+				var explicitEntry = codegen.LLVMContext.AppendBasicBlock(adapter, "deallocator.v1.entry");
 				explicitBuilder.PositionAtEnd(explicitEntry);
 				explicitBuilder.BuildCall2(provider.Type, provider.Function,
 					new[] { adapter.GetParam(0), adapter.GetParam(1), adapter.GetParam(2) }, "");
@@ -1630,15 +1643,15 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				return adapter;
 			}
 			var adapterBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
-			var entry = adapter.AppendBasicBlock("deallocator.v1.entry");
+			var entry = codegen.LLVMContext.AppendBasicBlock(adapter, "deallocator.v1.entry");
 			adapterBuilder.PositionAtEnd(entry);
 			var address = adapter.GetParam(0);
 			var alignment = adapter.GetParam(2);
-			var i64 = LLVMTypeRef.Int64;
+			var i64 = codegen.Int64Type;
 			var nullValue = LLVMValueRef.CreateConstNull(pointerType);
 			var isNull = adapterBuilder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, address, nullValue, "deallocator.null");
-			var done = adapter.AppendBasicBlock("deallocator.done");
-			var release = adapter.AppendBasicBlock("deallocator.release");
+			var done = codegen.LLVMContext.AppendBasicBlock(adapter, "deallocator.done");
+			var release = codegen.LLVMContext.AppendBasicBlock(adapter, "deallocator.release");
 			adapterBuilder.BuildCondBr(isNull, done, release);
 			adapterBuilder.PositionAtEnd(done);
 			adapterBuilder.BuildRetVoid();
@@ -1646,15 +1659,15 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var directMax = (ulong)(codegen.NativePointerBytes == 8 ? 16 : 8);
 			var direct = adapterBuilder.BuildICmp(LLVMIntPredicate.LLVMIntULE, alignment,
 				LLVMValueRef.CreateConstInt(i64, directMax), "deallocator.direct_alignment");
-			var directBlock = adapter.AppendBasicBlock("deallocator.direct");
-			var alignedBlock = adapter.AppendBasicBlock("deallocator.aligned");
+			var directBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "deallocator.direct");
+			var alignedBlock = codegen.LLVMContext.AppendBasicBlock(adapter, "deallocator.aligned");
 			adapterBuilder.BuildCondBr(direct, directBlock, alignedBlock);
 			adapterBuilder.PositionAtEnd(directBlock);
 			adapterBuilder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], new LLVMValueRef[] { address }, "");
 			adapterBuilder.BuildRetVoid();
 			adapterBuilder.PositionAtEnd(alignedBlock);
 			var pointerSize = LLVMValueRef.CreateConstInt(i64, (ulong)codegen.NativePointerBytes);
-			var headerPointer = adapterBuilder.BuildGEP2(LLVMTypeRef.Int8, address,
+			var headerPointer = adapterBuilder.BuildGEP2(codegen.Int8Type, address,
 				new LLVMValueRef[] { adapterBuilder.BuildSub(LLVMValueRef.CreateConstInt(i64, 0), pointerSize, "deallocator.header_offset") }, "deallocator.header_pointer");
 			var raw = adapterBuilder.BuildLoad2(pointerType,
 				adapterBuilder.BuildBitCast(headerPointer, pointerSlotType, "deallocator.header_slot"), "deallocator.raw");
@@ -1673,13 +1686,13 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			if (_zstSentinel is { } existing)
 				return existing;
 
-			var storage = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, 16);
+			var storage = LLVMTypeRef.CreateArray(codegen.Int8Type, 16);
 			var global = codegen.Module.AddGlobal(storage, "cvolo_zst_sentinel");
 			global.Linkage = LLVMLinkage.LLVMInternalLinkage;
 			global.IsGlobalConstant = true;
 			global.Initializer = LLVMValueRef.CreateConstNull(storage);
 			global.Alignment = 16;
-			var pointer = LLVMValueRef.CreateConstBitCast(global, LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0));
+			var pointer = LLVMValueRef.CreateConstBitCast(global, LLVMTypeRef.CreatePointer(codegen.Int8Type, 0));
 			_zstSentinel = pointer;
 			return pointer;
 		}
@@ -1722,8 +1735,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			if (string.IsNullOrWhiteSpace(descriptor.ProviderIdentity))
 				throw new InvalidOperationException("Hosted allocation requires an explicit provider identity.");
 
-			var sizeSlot = Builder.BuildAlloca(LLVMTypeRef.Int64, $"mir_allocation_bytes_{reserve.Local.Ordinal}");
-			Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 0), sizeSlot);
+			var sizeSlot = Builder.BuildAlloca(codegen.Int64Type, $"mir_allocation_bytes_{reserve.Local.Ordinal}");
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(codegen.Int64Type, 0), sizeSlot);
 			allocationSizeSlots[reserve.Local] = sizeSlot;
 
 			if (reserve.Count is null)
@@ -1731,7 +1744,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				var byteLength = descriptor.ByteLength;
 				if (byteLength <= 0)
 					throw new InvalidOperationException("Non-sentinel heap reservation has zero byte length.");
-				var objectSize = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)byteLength);
+				var objectSize = LLVMValueRef.CreateConstInt(codegen.Int64Type, (ulong)byteLength);
 				Builder.BuildStore(objectSize, sizeSlot);
 				var objectAddress = EnsureNonNullAllocation(AllocateBacking(objectSize, "mir_heap_reserve", descriptor.ElementAlignment));
 				Builder.BuildStore(objectAddress, backing[reserve.Local]);
@@ -1752,32 +1765,32 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 			var countRaw = Value(countId);
 			var count = countRaw.TypeOf.IntWidth < 64
-				? Builder.BuildSExt(countRaw, LLVMTypeRef.Int64, "mir_allocation_count")
+				? Builder.BuildSExt(countRaw, codegen.Int64Type, "mir_allocation_count")
 				: countRaw;
 			var maxByteLength = codegen.SemanticTarget.PointerBytes == 4 ? (ulong)uint.MaxValue : (ulong)long.MaxValue;
 			var maxCount = (int)Math.Min((ulong)int.MaxValue, maxByteLength / (ulong)stride);
-			var maxCountValue = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)maxCount);
-			var negative = Builder.BuildICmp(LLVMIntPredicate.LLVMIntSLT, count, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 0), "mir_allocation_negative");
+			var maxCountValue = LLVMValueRef.CreateConstInt(codegen.Int64Type, (ulong)maxCount);
+			var negative = Builder.BuildICmp(LLVMIntPredicate.LLVMIntSLT, count, LLVMValueRef.CreateConstInt(codegen.Int64Type, 0), "mir_allocation_negative");
 			var tooLarge = Builder.BuildICmp(LLVMIntPredicate.LLVMIntSGT, count, maxCountValue, "mir_allocation_count_overflow");
 			var invalid = Builder.BuildOr(negative, tooLarge, "mir_allocation_count_invalid");
-			var trap = function.AppendBasicBlock("mir_allocation_count_trap");
-			var valid = function.AppendBasicBlock("mir_allocation_count_valid");
+			var trap = codegen.LLVMContext.AppendBasicBlock(function, "mir_allocation_count_trap");
+			var valid = codegen.LLVMContext.AppendBasicBlock(function, "mir_allocation_count_valid");
 			Builder.BuildCondBr(invalid, trap, valid);
 			Builder.PositionAtEnd(trap);
 			EmitSharedPanicEntryCall(MirPanicPayload.ForReason(MirPanicReasonCode.AllocationFailure), 0, 0);
 			emitTrap();
 			Builder.PositionAtEnd(valid);
 
-			var isEmpty = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, count, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 0), "mir_allocation_empty");
-			var emptyBlock = function.AppendBasicBlock("mir_heap_empty");
-			var allocateBlock = function.AppendBasicBlock("mir_heap_allocate");
-			var continuation = function.AppendBasicBlock("mir_heap_reserve_done");
+			var isEmpty = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, count, LLVMValueRef.CreateConstInt(codegen.Int64Type, 0), "mir_allocation_empty");
+			var emptyBlock = codegen.LLVMContext.AppendBasicBlock(function, "mir_heap_empty");
+			var allocateBlock = codegen.LLVMContext.AppendBasicBlock(function, "mir_heap_allocate");
+			var continuation = codegen.LLVMContext.AppendBasicBlock(function, "mir_heap_reserve_done");
 			Builder.BuildCondBr(isEmpty, emptyBlock, allocateBlock);
 			Builder.PositionAtEnd(emptyBlock);
 			Builder.BuildStore(nullPointer, backing[reserve.Local]);
 			Builder.BuildBr(continuation);
 			Builder.PositionAtEnd(allocateBlock);
-			var byteSize = Builder.BuildMul(count, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)stride), "mir_allocation_size");
+			var byteSize = Builder.BuildMul(count, LLVMValueRef.CreateConstInt(codegen.Int64Type, (ulong)stride), "mir_allocation_size");
 			Builder.BuildStore(byteSize, sizeSlot);
 			var allocated = EnsureNonNullAllocation(AllocateBacking(byteSize, "mir_heap_reserve", descriptor.ElementAlignment));
 			var allocatedBlock = Builder.InsertBlock;
@@ -1814,27 +1827,27 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 			var countRaw = Value(countId);
 			var count = countRaw.TypeOf.IntWidth < 64
-				? Builder.BuildSExt(countRaw, LLVMTypeRef.Int64, "mir_element_init_count")
+				? Builder.BuildSExt(countRaw, codegen.Int64Type, "mir_element_init_count")
 				: countRaw;
 			var baseAddress = places[allocation];
-			var header = function.AppendBasicBlock("mir_heap_init_elements_loop");
-			var bodyBlock = function.AppendBasicBlock("mir_heap_init_element");
-			var done = function.AppendBasicBlock("mir_heap_init_elements_done");
+			var header = codegen.LLVMContext.AppendBasicBlock(function, "mir_heap_init_elements_loop");
+			var bodyBlock = codegen.LLVMContext.AppendBasicBlock(function, "mir_heap_init_element");
+			var done = codegen.LLVMContext.AppendBasicBlock(function, "mir_heap_init_elements_done");
 			var initPredecessor = Builder.InsertBlock;
 			Builder.BuildBr(header);
 			Builder.PositionAtEnd(header);
-			var index = Builder.BuildPhi(LLVMTypeRef.Int64, "mir_heap_element_index");
+			var index = Builder.BuildPhi(codegen.Int64Type, "mir_heap_element_index");
 			var inRange = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, count, "mir_heap_element_in_range");
 			Builder.BuildCondBr(inRange, bodyBlock, done);
 			Builder.PositionAtEnd(bodyBlock);
-			var byteOffset = Builder.BuildMul(index, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)descriptor.ElementStride), "mir_heap_element_offset");
-			var elementAddress = Builder.BuildGEP2(LLVMTypeRef.Int8, baseAddress, new LLVMValueRef[] { byteOffset }, "mir_heap_element_address");
+			var byteOffset = Builder.BuildMul(index, LLVMValueRef.CreateConstInt(codegen.Int64Type, (ulong)descriptor.ElementStride), "mir_heap_element_offset");
+			var elementAddress = Builder.BuildGEP2(codegen.Int8Type, baseAddress, new LLVMValueRef[] { byteOffset }, "mir_heap_element_address");
 			var elementType = Lower(elements.ElementType);
 			var elementPointer = Builder.BuildBitCast(elementAddress, LLVMTypeRef.CreatePointer(elementType, 0), "mir_heap_element_pointer");
 			Builder.BuildStore(FormDefault(elements.ElementType), elementPointer);
-			var next = Builder.BuildAdd(index, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 1), "mir_heap_element_next");
+			var next = Builder.BuildAdd(index, LLVMValueRef.CreateConstInt(codegen.Int64Type, 1), "mir_heap_element_next");
 			Builder.BuildBr(header);
-			index.AddIncoming(new LLVMValueRef[] { LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 0), next },
+			index.AddIncoming(new LLVMValueRef[] { LLVMValueRef.CreateConstInt(codegen.Int64Type, 0), next },
 				new LLVMBasicBlockRef[] { initPredecessor, bodyBlock }, 2);
 			Builder.PositionAtEnd(done);
 		}
@@ -1884,12 +1897,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		LLVMTypeRef StateType(TypeIdentity type)
 		{
 			if (ArrayState(type) is { } array)
-				return LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)array.Extent);
+				return LLVMTypeRef.CreateArray(codegen.Int1Type, (uint)array.Extent);
 
 			if (graph.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } structure)
-				return LLVMTypeRef.CreateStruct(structure.Fields.Where(field => IsOwner(field.Type)).Select(field => StateType(field.Type)).ToArray(), false);
+				return LlvmContextTypes.Struct(codegen.LLVMContext, structure.Fields.Where(field => IsOwner(field.Type)).Select(field => StateType(field.Type)).ToArray(), false);
 
-			return LLVMTypeRef.Int1;
+			return codegen.Int1Type;
 		}
 
 		int FieldStateIndex(TypeIdentity owner, int ordinal)
@@ -1901,18 +1914,18 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		LLVMValueRef FieldState(TypeIdentity owner, LLVMValueRef state, int ordinal)
 		{
 			return Builder.BuildGEP2(StateType(owner), state,
-				new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)FieldStateIndex(owner, ordinal)) }, "mir_field_state");
+				new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(codegen.Int32Type, (uint)FieldStateIndex(owner, ordinal)) }, "mir_field_state");
 		}
 
 		LLVMValueRef FieldPayload(TypeIdentity owner, LLVMValueRef address, int ordinal)
 		{
 			return Builder.BuildGEP2(Lower(owner), address,
-				new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)plan.Structures[owner].Fields[ordinal].PhysicalIndex) }, "mir_drop_field");
+				new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(codegen.Int32Type, (uint)plan.Structures[owner].Fields[ordinal].PhysicalIndex) }, "mir_drop_field");
 		}
 
 		LLVMValueRef Live()
 		{
-			return LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 1);
+			return LLVMValueRef.CreateConstInt(codegen.Int1Type, 1);
 		}
 
 		LLVMValueRef FullArrayState(TypeIdentity type)
@@ -2000,13 +2013,13 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var index = Value(query.Index);
 			if (index.TypeOf.IntWidth < 64)
 				index = ScalarPrimitiveFacts.IsSignedInteger(ValueType(query.Index))
-					? Builder.BuildSExt(index, LLVMTypeRef.Int64) : Builder.BuildZExt(index, LLVMTypeRef.Int64);
+					? Builder.BuildSExt(index, codegen.Int64Type) : Builder.BuildZExt(index, codegen.Int64Type);
 
-			var valid = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)query.Extent));
-			var safe = Builder.BuildSelect(valid, index, LLVMValueRef.CreateConstNull(LLVMTypeRef.Int64));
+			var valid = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, LLVMValueRef.CreateConstInt(codegen.Int64Type, (ulong)query.Extent));
+			var safe = Builder.BuildSelect(valid, index, LLVMValueRef.CreateConstNull(codegen.Int64Type));
 			var slot = SlotState(((MirPlaceInstruction)graph.Blocks[query.Array.Block.Ordinal].Instructions[query.Array.Ordinal]).Type,
-				placeStates[query.Array], Builder.BuildTrunc(safe, LLVMTypeRef.Int32));
-			return Builder.BuildAnd(valid, Builder.BuildLoad2(LLVMTypeRef.Int1, slot), "mir_is_live");
+				placeStates[query.Array], Builder.BuildTrunc(safe, codegen.Int32Type));
+			return Builder.BuildAnd(valid, Builder.BuildLoad2(codegen.Int1Type, slot), "mir_is_live");
 		}
 
 		/// <summary>
@@ -2133,17 +2146,17 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				acquired = Builder.BuildAnd(acquired, notSentinel, "mir_backing_releasable");
 			}
 
-			var release = function.AppendBasicBlock("mir_release_backing");
-			var done = function.AppendBasicBlock("mir_backing_discharged");
+			var release = codegen.LLVMContext.AppendBasicBlock(function, "mir_release_backing");
+			var done = codegen.LLVMContext.AppendBasicBlock(function, "mir_backing_discharged");
 			Builder.BuildCondBr(acquired, release, done);
 			Builder.PositionAtEnd(release);
 			var adapter = EnsureDeallocatorAdapter();
 			var releaseSize = allocationSizeSlots.TryGetValue(local, out var sizeSlot)
-				? Builder.BuildLoad2(LLVMTypeRef.Int64, sizeSlot, "mir_release_size")
-				: LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)(hosted.DynamicElementCount
+				? Builder.BuildLoad2(codegen.Int64Type, sizeSlot, "mir_release_size")
+				: LLVMValueRef.CreateConstInt(codegen.Int64Type, (ulong)(hosted.DynamicElementCount
 					? hosted.ElementStride : hosted.ByteLength));
 			Builder.BuildCall2(codegen.FunctionTypes[RuntimeRequirementCollector.DeallocatorAdapterSymbol], adapter,
-				new LLVMValueRef[] { address, releaseSize, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)hosted.ElementAlignment) }, "");
+				new LLVMValueRef[] { address, releaseSize, LLVMValueRef.CreateConstInt(codegen.Int64Type, (ulong)hosted.ElementAlignment) }, "");
 			Builder.BuildStore(nullPointer, slot);
 			Builder.BuildBr(done);
 			Builder.PositionAtEnd(done);
@@ -2193,7 +2206,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			}
 
 			var tagged = graph.StorageShapes[type] is HirOptionShape or HirResultShape or HirUnionShape;
-			var tag = tagged ? Builder.BuildLoad2(LLVMTypeRef.Int8, codegen.GetUnionTagPointer(Lower(type), address, "mir_drop_tag_address")) : default;
+			var tag = tagged ? Builder.BuildLoad2(codegen.Int8Type, codegen.GetUnionTagPointer(Lower(type), address, "mir_drop_tag_address")) : default;
 			foreach (var step in recipe.Where(step => step.Parent == 0))
 			{
 				switch (step.Kind)
@@ -2207,8 +2220,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						break;
 
 					case MirDropStepKind.SelectActiveVariant:
-						var active = function.AppendBasicBlock("mir_drop_active_variant");
-						var next = function.AppendBasicBlock("mir_drop_variant_done");
+						var active = codegen.LLVMContext.AppendBasicBlock(function, "mir_drop_active_variant");
+						var next = codegen.LLVMContext.AppendBasicBlock(function, "mir_drop_variant_done");
 						Builder.BuildCondBr(Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, tag, TagConstant(step.Slot!.Value)), active, next);
 						Builder.PositionAtEnd(active);
 						DropWhole(step.Type, codegen.GetUnionPayloadPointer(Lower(type), address, "mir_drop_payload"));
@@ -2221,11 +2234,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 		void GuardOwner(LLVMValueRef state, Action destroyOwner)
 		{
-			var destroy = function.AppendBasicBlock("mir_destroy_owner");
-			var done = function.AppendBasicBlock("mir_owner_discharged");
-			Builder.BuildCondBr(Builder.BuildLoad2(LLVMTypeRef.Int1, state), destroy, done);
+			var destroy = codegen.LLVMContext.AppendBasicBlock(function, "mir_destroy_owner");
+			var done = codegen.LLVMContext.AppendBasicBlock(function, "mir_owner_discharged");
+			Builder.BuildCondBr(Builder.BuildLoad2(codegen.Int1Type, state), destroy, done);
 			Builder.PositionAtEnd(destroy);
-			Builder.BuildStore(LLVMValueRef.CreateConstNull(LLVMTypeRef.Int1), state);
+			Builder.BuildStore(LLVMValueRef.CreateConstNull(codegen.Int1Type), state);
 			destroyOwner();
 			Builder.BuildBr(done);
 			Builder.PositionAtEnd(done);
@@ -2259,21 +2272,21 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		{
 			var type = Lower(array.Type);
 			var entry = Builder.InsertBlock;
-			var check = function.AppendBasicBlock("mir_move_array_check");
-			var inspect = function.AppendBasicBlock("mir_move_array_inspect");
-			var copy = function.AppendBasicBlock("mir_move_live_slot");
-			var next = function.AppendBasicBlock("mir_move_array_next");
-			var done = function.AppendBasicBlock("mir_move_array_done");
+			var check = codegen.LLVMContext.AppendBasicBlock(function, "mir_move_array_check");
+			var inspect = codegen.LLVMContext.AppendBasicBlock(function, "mir_move_array_inspect");
+			var copy = codegen.LLVMContext.AppendBasicBlock(function, "mir_move_live_slot");
+			var next = codegen.LLVMContext.AppendBasicBlock(function, "mir_move_array_next");
+			var done = codegen.LLVMContext.AppendBasicBlock(function, "mir_move_array_done");
 			Builder.BuildBr(check);
 
 			Builder.PositionAtEnd(check);
-			var index = Builder.BuildPhi(LLVMTypeRef.Int32, "mir_move_index");
+			var index = Builder.BuildPhi(codegen.Int32Type, "mir_move_index");
 			index.AddIncoming([zero], [entry], 1);
 			Builder.BuildCondBr(Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index,
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)array.Extent)), inspect, done);
+				LLVMValueRef.CreateConstInt(codegen.Int32Type, (uint)array.Extent)), inspect, done);
 
 			Builder.PositionAtEnd(inspect);
-			var available = Builder.BuildLoad2(LLVMTypeRef.Int1, SlotState(array.Type, state, index));
+			var available = Builder.BuildLoad2(codegen.Int1Type, SlotState(array.Type, state, index));
 			Builder.BuildCondBr(available, copy, next);
 
 			Builder.PositionAtEnd(copy);
@@ -2283,7 +2296,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.BuildBr(next);
 
 			Builder.PositionAtEnd(next);
-			var increment = Builder.BuildAdd(index, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1));
+			var increment = Builder.BuildAdd(index, LLVMValueRef.CreateConstInt(codegen.Int32Type, 1));
 			Builder.BuildBr(check);
 			index.AddIncoming([increment], [next], 1);
 
@@ -2309,16 +2322,16 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		void DropArraySlots(OwnershipArrayStatePlan array, LLVMValueRef address, LLVMValueRef? state)
 		{
 			var entry = Builder.InsertBlock;
-			var check = function.AppendBasicBlock("mir_drop_array_check");
-			var body = function.AppendBasicBlock("mir_drop_array_slot");
-			var done = function.AppendBasicBlock("mir_drop_array_done");
+			var check = codegen.LLVMContext.AppendBasicBlock(function, "mir_drop_array_check");
+			var body = codegen.LLVMContext.AppendBasicBlock(function, "mir_drop_array_slot");
+			var done = codegen.LLVMContext.AppendBasicBlock(function, "mir_drop_array_done");
 			Builder.BuildBr(check);
 			Builder.PositionAtEnd(check);
-			var remaining = Builder.BuildPhi(LLVMTypeRef.Int32, "mir_drop_remaining");
-			remaining.AddIncoming([LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)array.Extent)], [entry], 1);
+			var remaining = Builder.BuildPhi(codegen.Int32Type, "mir_drop_remaining");
+			remaining.AddIncoming([LLVMValueRef.CreateConstInt(codegen.Int32Type, (uint)array.Extent)], [entry], 1);
 			Builder.BuildCondBr(Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, remaining, zero), body, done);
 			Builder.PositionAtEnd(body);
-			var index = Builder.BuildSub(remaining, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1));
+			var index = Builder.BuildSub(remaining, LLVMValueRef.CreateConstInt(codegen.Int32Type, 1));
 			var element = Builder.BuildGEP2(Lower(array.Type), address, new LLVMValueRef[] { zero, index }, "mir_drop_element");
 			if (state is { } mask)
 				GuardOwner(SlotState(array.Type, mask, index), () => DropWhole(array.Element, element));
@@ -2336,17 +2349,17 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		/// </summary>
 		LLVMTypeRef DeferHeader()
 		{
-			return LLVMTypeRef.CreateStruct([pointer, LLVMTypeRef.Int32], false);
+			return LlvmContextTypes.Struct(codegen.LLVMContext, [pointer, codegen.Int32Type], false);
 		}
 
 		LLVMValueRef ActionTag(HirRegionId action)
 		{
-			return LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)action.Ordinal + 1);
+			return LLVMValueRef.CreateConstInt(codegen.Int32Type, (uint)action.Ordinal + 1);
 		}
 
 		LLVMTypeRef DeferNode(MirDeferRegister register)
 		{
-			var fields = new List<LLVMTypeRef> { pointer, LLVMTypeRef.Int32 };
+			var fields = new List<LLVMTypeRef> { pointer, codegen.Int32Type };
 			foreach (var snapshot in register.Snapshots)
 			{
 				var type = ValueType(snapshot.Value);
@@ -2355,12 +2368,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					fields.Add(StateType(type));
 			}
 
-			return LLVMTypeRef.CreateStruct(fields.ToArray(), false);
+			return LlvmContextTypes.Struct(codegen.LLVMContext, fields.ToArray(), false);
 		}
 
 		LLVMValueRef NodeField(LLVMTypeRef type, LLVMValueRef node, uint ordinal)
 		{
-			return Builder.BuildGEP2(type, node, new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, ordinal) }, "mir_defer_field");
+			return Builder.BuildGEP2(type, node, new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(codegen.Int32Type, ordinal) }, "mir_defer_field");
 		}
 
 		void PushDefer(MirDeferRegister register)
@@ -2368,7 +2381,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var type = DeferNode(register);
 			var head = stackHeads[actionOwners[register.Action]];
 			var previous = Builder.BuildLoad2(pointer, head);
-			var size = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, AllocationSize(type));
+			var size = LLVMValueRef.CreateConstInt(codegen.Int64Type, AllocationSize(type));
 			var node = EnsureNonNullAllocation(AllocateBacking(size, "mir_defer_push", 16));
 			Builder.BuildStore(previous, NodeField(type, node, 0));
 			Builder.BuildStore(ActionTag(register.Action), NodeField(type, node, 1));
@@ -2406,9 +2419,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			}
 
 			var adapter = EnsureDeallocatorAdapter();
-			var size = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, AllocationSize(type));
+			var size = LLVMValueRef.CreateConstInt(codegen.Int64Type, AllocationSize(type));
 			Builder.BuildCall2(codegen.FunctionTypes[RuntimeRequirementCollector.DeallocatorAdapterSymbol], adapter,
-				new LLVMValueRef[] { node, size, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 16) }, "");
+				new LLVMValueRef[] { node, size, LLVMValueRef.CreateConstInt(codegen.Int64Type, 16) }, "");
 		}
 
 		/// <summary>
@@ -2440,9 +2453,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				return;
 			}
 
-			var copy = function.AppendBasicBlock("mir_defer_copy_live");
-			var done = function.AppendBasicBlock("mir_defer_copy_done");
-			Builder.BuildCondBr(Builder.BuildLoad2(LLVMTypeRef.Int1, state), copy, done);
+			var copy = codegen.LLVMContext.AppendBasicBlock(function, "mir_defer_copy_live");
+			var done = codegen.LLVMContext.AppendBasicBlock(function, "mir_defer_copy_done");
+			Builder.BuildCondBr(Builder.BuildLoad2(codegen.Int1Type, state), copy, done);
 			Builder.PositionAtEnd(copy);
 			Builder.BuildStore(Builder.BuildLoad2(Lower(type), source), destination);
 			Builder.BuildBr(done);
@@ -2516,7 +2529,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		{
 			var layout = plan.Structures[descriptor.Type];
 			var value = LLVMValueRef.CreateConstNull(Lower(descriptor.Type));
-			value = Builder.BuildInsertValue(value, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, descriptor.NameId),
+			value = Builder.BuildInsertValue(value, LLVMValueRef.CreateConstInt(codegen.Int32Type, descriptor.NameId),
 				(uint)layout.Fields[0].PhysicalIndex, "mir_type_id");
 			return Builder.BuildInsertValue(value, Builder.BuildGlobalStringPtr(descriptor.Name, "mir_type_name"),
 				(uint)layout.Fields[1].PhysicalIndex, "mir_type_name_value");
@@ -2558,7 +2571,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var allocation = succeeded.Allocation;
 			var reserve = (MirHeapReserve)graph.Blocks[allocation.Block.Ordinal].Instructions[allocation.Ordinal];
 			if (reserve.Descriptor is { Provider: MirAllocationProvider.Sentinel })
-				return LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 1);
+				return LLVMValueRef.CreateConstInt(codegen.Int1Type, 1);
 
 			var address = places[allocation];
 			var nonNull = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, address, nullPointer, "mir_allocation_acquired");
@@ -2567,21 +2580,21 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 			var countInstruction = graph.Blocks[countId.Block.Ordinal].Instructions[countId.Ordinal];
 			if (countInstruction is MirIntegerConstant { Value: 0 })
-				return LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 1);
+				return LLVMValueRef.CreateConstInt(codegen.Int1Type, 1);
 
 			var count = Value(countId);
 			if (count.TypeOf.IntWidth < 64)
-				count = Builder.BuildSExt(count, LLVMTypeRef.Int64, "mir_allocation_success_count");
+				count = Builder.BuildSExt(count, codegen.Int64Type, "mir_allocation_success_count");
 			var empty = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, count,
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 0), "mir_allocation_success_empty");
+				LLVMValueRef.CreateConstInt(codegen.Int64Type, 0), "mir_allocation_success_empty");
 			return Builder.BuildOr(empty, nonNull, "mir_allocation_succeeded");
 		}
 
 		LLVMValueRef EmitAllocationErrorCode(MirAllocationErrorCode error)
 		{
 			var succeeded = EmitAllocationSucceeded(new MirAllocationSucceeded(error.Origin, TypeSymbol.Bool.Identity, error.Allocation));
-			return Builder.BuildSelect(succeeded, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)MirAllocationFailureKind.OutOfMemory),
+			return Builder.BuildSelect(succeeded, LLVMValueRef.CreateConstInt(codegen.Int32Type, 0),
+				LLVMValueRef.CreateConstInt(codegen.Int32Type, (uint)MirAllocationFailureKind.OutOfMemory),
 				"mir_allocation_error_code");
 		}
 
@@ -2595,7 +2608,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			return instruction switch
 			{
 				MirIntegerConstant constant => LLVMValueRef.CreateConstInt(Lower(constant.Type), constant.Value),
-				MirBooleanConstant constant => LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, constant.Value ? 1UL : 0UL),
+				MirBooleanConstant constant => LLVMValueRef.CreateConstInt(codegen.Int1Type, constant.Value ? 1UL : 0UL),
 				MirFloatingConstant constant => FloatingBits(constant.Type, constant.Bits),
 				MirCharacterConstant constant => LLVMValueRef.CreateConstInt(Lower(constant.Type), constant.Value),
 				MirDefaultConstant constant => EmitDefault(constant, FormDefault),
@@ -2669,8 +2682,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				return loaded;
 			}
 
-			var raw = Builder.BuildLoad2(LLVMTypeRef.Int8, places[read.Place], "mir_foreign_bool_read");
-			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, raw, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, 0), "mir_foreign_bool");
+			var raw = Builder.BuildLoad2(codegen.Int8Type, places[read.Place], "mir_foreign_bool_read");
+			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, raw, LLVMValueRef.CreateConstInt(codegen.Int8Type, 0), "mir_foreign_bool");
 		}
 
 		/// <summary>
@@ -2738,7 +2751,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				if (graph.StorageShapes[reference.Referent] is HirOptionShape { IsNpo: true } borrowed)
 					return NullableTag(LoadNullableReference(value, reference.Referent), borrowed);
 
-				return Builder.BuildLoad2(LLVMTypeRef.Int8, codegen.GetUnionTagPointer(Lower(reference.Referent), value, "mir_tag_address"), "mir_tag");
+				return Builder.BuildLoad2(codegen.Int8Type, codegen.GetUnionTagPointer(Lower(reference.Referent), value, "mir_tag_address"), "mir_tag");
 			}
 
 			if (graph.StorageShapes[type] is HirOptionShape { IsNpo: true } option)
@@ -2848,7 +2861,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		{
 			var descriptor = LLVMValueRef.CreateConstNull(Lower(view.Type));
 			descriptor = Builder.BuildInsertValue(descriptor, places[view.Array], 0, "mir_slice_data");
-			return Builder.BuildInsertValue(descriptor, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)view.Extent), 1, "mir_slice_extent");
+			return Builder.BuildInsertValue(descriptor, LLVMValueRef.CreateConstInt(codegen.Int32Type, (ulong)view.Extent), 1, "mir_slice_extent");
 		}
 
 		/// <summary>
@@ -2865,11 +2878,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			if (index.TypeOf.IntWidth < 64)
 			{
 				index = ScalarPrimitiveFacts.IsSignedInteger(indexType)
-					? Builder.BuildSExt(index, LLVMTypeRef.Int64, "mir_slice_index_wide")
-					: Builder.BuildZExt(index, LLVMTypeRef.Int64, "mir_slice_index_wide");
+					? Builder.BuildSExt(index, codegen.Int64Type, "mir_slice_index_wide")
+					: Builder.BuildZExt(index, codegen.Int64Type, "mir_slice_index_wide");
 			}
 
-			var extent = Builder.BuildZExt(length, LLVMTypeRef.Int64, "mir_slice_length_wide");
+			var extent = Builder.BuildZExt(length, codegen.Int64Type, "mir_slice_length_wide");
 			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, extent, "mir_slice_in_bounds");
 		}
 
@@ -2943,7 +2956,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var shape = (HirEnumShape)graph.StorageShapes[unary.Enum];
 			var option = (HirOptionShape)graph.StorageShapes[unary.Type];
 			var normalized = ConvertInteger(operand, unary.SourceType, unary.Enum);
-			var valid = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 0);
+			var valid = LLVMValueRef.CreateConstInt(codegen.Int1Type, 0);
 			foreach (var variant in shape.Values)
 			{
 				var constant = LLVMValueRef.CreateConstInt(normalized.TypeOf, unchecked((ulong)variant));
@@ -3063,7 +3076,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		/// </summary>
 		LLVMTypeRef EnvironmentType(MirBody implementation)
 		{
-			return LLVMTypeRef.CreateStruct(implementation.CaptureSlots.Select(slot => slot.Mode == LambdaCaptureMode.Ref ? pointer : Lower(slot.Type)).ToArray(), false);
+			return LlvmContextTypes.Struct(codegen.LLVMContext, implementation.CaptureSlots.Select(slot => slot.Mode == LambdaCaptureMode.Ref ? pointer : Lower(slot.Type)).ToArray(), false);
 		}
 
 		LLVMValueRef FormDelegate(TypeIdentity type, MirBody implementation, LLVMValueRef context)
@@ -3137,7 +3150,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			for (var index = 0; index < lambda.Captures.Length; index++)
 			{
 				var field = Builder.BuildGEP2(environment, context,
-					new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)index) }, "mir_capture_init");
+					new LLVMValueRef[] { zero, LLVMValueRef.CreateConstInt(codegen.Int32Type, (uint)index) }, "mir_capture_init");
 				Builder.BuildStore(Value(lambda.Captures[index]), field);
 			}
 
@@ -3221,7 +3234,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				}
 				else if (promotions[index - transport.Parameters.Count] == AbiScalarConversion.ZeroExtendToInt32)
 				{
-					argument = Builder.BuildZExt(argument, LLVMTypeRef.Int32, "mir_native_promotion");
+					argument = Builder.BuildZExt(argument, codegen.Int32Type, "mir_native_promotion");
 				}
 
 				arguments.Add(argument);
@@ -3241,7 +3254,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			}
 
 			return transport.Return.SemanticPlan.IsBooleanValue && call.TypeOf.IntWidth > 1
-				? Builder.BuildTrunc(call, LLVMTypeRef.Int1, "mir_native_bool_result") : call;
+				? Builder.BuildTrunc(call, codegen.Int1Type, "mir_native_bool_result") : call;
 		}
 	}
 
@@ -3269,9 +3282,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		}
 	}
 
-	private static LLVMValueRef TagConstant(int ordinal)
+	private LLVMValueRef TagConstant(int ordinal)
 	{
-		return LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)ordinal);
+		return LLVMValueRef.CreateConstInt(codegen.Int8Type, (ulong)ordinal);
 	}
 
 	/// <summary>
@@ -3280,7 +3293,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 	/// </summary>
 	private LLVMValueRef FloatingBits(TypeIdentity type, ulong bits)
 	{
-		var carrier = type.Equals(TypeSymbol.Float.Identity) ? LLVMTypeRef.Int32 : LLVMTypeRef.Int64;
+		var carrier = type.Equals(TypeSymbol.Float.Identity) ? codegen.Int32Type : codegen.Int64Type;
 		return LLVMValueRef.CreateConstBitCast(LLVMValueRef.CreateConstInt(carrier, bits), Lower(type));
 	}
 

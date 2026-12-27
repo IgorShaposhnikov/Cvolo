@@ -1021,8 +1021,9 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 		var provider = AllocatorProvider("custom_alloc", target: module.Target.Triple);
 		var allocatorRequirement = RuntimeRequirementCollector.FromSignals("body:custom-alloc", module.Target.Triple,
 			module.Target.PointerBytes, requiresAllocator: true, requiresDeallocator: false, requiresPanic: false).Single();
-		var pointerType = LLVMSharp.Interop.LLVMTypeRef.CreatePointer(LLVMSharp.Interop.LLVMTypeRef.Int8, 0);
-		var usizeType = LLVMSharp.Interop.LLVMTypeRef.CreateInt(64);
+		var llvmContext = generator.Module.Context;
+		var pointerType = LLVMSharp.Interop.LLVMTypeRef.CreatePointer(llvmContext.Int8Type, 0);
+		var usizeType = llvmContext.Int64Type;
 		var providerType = LLVMSharp.Interop.LLVMTypeRef.CreateFunction(pointerType, [usizeType, usizeType], false);
 		Assert.NotEqual(IntPtr.Zero, generator.RegisterNativeProvider("custom_alloc", providerType).Handle);
 		var inputs = HostedFor(module.Target, AllocatorSelection.Explicit(provider));
@@ -1083,10 +1084,11 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("returning-panic-native", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarShiftTrap.cvl", generator);
-		var pointerType = LLVMSharp.Interop.LLVMTypeRef.CreatePointer(LLVMSharp.Interop.LLVMTypeRef.Int8, 0);
-		var usizeType = LLVMSharp.Interop.LLVMTypeRef.CreateInt(64);
-		var providerType = LLVMSharp.Interop.LLVMTypeRef.CreateFunction(LLVMSharp.Interop.LLVMTypeRef.Void,
-			[LLVMSharp.Interop.LLVMTypeRef.Int32, pointerType, usizeType, pointerType, usizeType], false);
+		var llvmContext = generator.Module.Context;
+		var pointerType = LLVMSharp.Interop.LLVMTypeRef.CreatePointer(llvmContext.Int8Type, 0);
+		var usizeType = llvmContext.Int64Type;
+		var providerType = LLVMSharp.Interop.LLVMTypeRef.CreateFunction(llvmContext.VoidType,
+			[llvmContext.Int32Type, pointerType, usizeType, pointerType, usizeType], false);
 		Assert.NotEqual(IntPtr.Zero, generator.RegisterNativeProvider("custom_panic", providerType).Handle);
 		var module = executable.GetVerifiedModule();
 		var provider = PanicProvider("custom_panic", returnsNormally: true, target: module.Target.Triple,
@@ -1120,9 +1122,10 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	{
 		using var generator = new CodeGenerator("provider-abi-mismatch", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
-		var pointerType = LLVMSharp.Interop.LLVMTypeRef.CreatePointer(LLVMSharp.Interop.LLVMTypeRef.Int8, 0);
-		var wrongType = LLVMSharp.Interop.LLVMTypeRef.CreateFunction(LLVMSharp.Interop.LLVMTypeRef.Void,
-			[LLVMSharp.Interop.LLVMTypeRef.Int32, pointerType], false);
+		var llvmContext = generator.Module.Context;
+		var pointerType = LLVMSharp.Interop.LLVMTypeRef.CreatePointer(llvmContext.Int8Type, 0);
+		var wrongType = LLVMSharp.Interop.LLVMTypeRef.CreateFunction(llvmContext.VoidType,
+			[llvmContext.Int32Type, pointerType], false);
 		Assert.NotEqual(IntPtr.Zero, generator.RegisterNativeProvider("custom_wrong", wrongType).Handle);
 		var module = executable.GetVerifiedModule();
 		var provider = PanicProvider("custom_wrong", target: module.Target.Triple,

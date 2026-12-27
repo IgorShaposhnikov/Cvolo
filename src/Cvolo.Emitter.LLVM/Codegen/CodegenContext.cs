@@ -32,7 +32,7 @@ internal sealed class CodegenContext
 		TargetLayout = targetLayout;
 		Debug = debug;
 		NativePointerBits = TargetLayout.ResolvePointerBits(module.DataLayout);
-		Types = new LlvmTypeLowering(LlvmStructTypes, NativePointerBits, () => PhysicalContracts);
+		Types = new LlvmTypeLowering(LlvmStructTypes, NativePointerBits, () => PhysicalContracts, llvmContext);
 		AggregateLayout = new AggregateLayout(() => null, () => PhysicalContracts, () => true);
 	}
 
@@ -51,6 +51,46 @@ internal sealed class CodegenContext
 	/// <summary>Native LLVM context that owns the module and builder handles.</summary>
 	public LLVMContextRef LLVMContext { get; }
 
+	/// <summary>
+	/// Void type owned by this emission session's LLVM context.
+	/// </summary>
+	public LLVMTypeRef VoidType => LLVMContext.VoidType;
+
+	/// <summary>
+	/// One-bit integer type owned by this emission session's LLVM context.
+	/// </summary>
+	public LLVMTypeRef Int1Type => LLVMContext.Int1Type;
+
+	/// <summary>
+	/// Eight-bit integer type owned by this emission session's LLVM context.
+	/// </summary>
+	public LLVMTypeRef Int8Type => LLVMContext.Int8Type;
+
+	/// <summary>
+	/// Sixteen-bit integer type owned by this emission session's LLVM context.
+	/// </summary>
+	public LLVMTypeRef Int16Type => LLVMContext.Int16Type;
+
+	/// <summary>
+	/// Thirty-two-bit integer type owned by this emission session's LLVM context.
+	/// </summary>
+	public LLVMTypeRef Int32Type => LLVMContext.Int32Type;
+
+	/// <summary>
+	/// Sixty-four-bit integer type owned by this emission session's LLVM context.
+	/// </summary>
+	public LLVMTypeRef Int64Type => LLVMContext.Int64Type;
+
+	/// <summary>
+	/// Single-precision floating-point type owned by this emission session's LLVM context.
+	/// </summary>
+	public LLVMTypeRef FloatType => LLVMContext.FloatType;
+
+	/// <summary>
+	/// Double-precision floating-point type owned by this emission session's LLVM context.
+	/// </summary>
+	public LLVMTypeRef DoubleType => LLVMContext.DoubleType;
+
 	/// <summary>LLVM module currently being populated.</summary>
 	public LLVMModuleRef Module { get; }
 
@@ -62,8 +102,8 @@ internal sealed class CodegenContext
 	{
 		return Builder.BuildGEP2(layout, address, new LLVMValueRef[]
 		{
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)
+			LLVMValueRef.CreateConstInt(Int32Type, 0),
+			LLVMValueRef.CreateConstInt(Int32Type, 1)
 		}, name);
 	}
 
@@ -72,8 +112,8 @@ internal sealed class CodegenContext
 	{
 		return Builder.BuildGEP2(layout, address, new LLVMValueRef[]
 		{
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
+			LLVMValueRef.CreateConstInt(Int32Type, 0),
+			LLVMValueRef.CreateConstInt(Int32Type, 0)
 		}, name);
 	}
 

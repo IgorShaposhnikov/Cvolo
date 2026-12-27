@@ -189,6 +189,8 @@ public sealed class CompilerHarness
 
 		if (Path.GetExtension(relativePath).Equals(".cvl", StringComparison.OrdinalIgnoreCase))
 			fullSourcePath = IsolateSingleFileCase(relativePath);
+		else if (Directory.Exists(fullSourcePath))
+			fullSourcePath = IsolateFolderCase(relativePath);
 
 		var psi = new ProcessStartInfo
 		{
@@ -290,9 +292,42 @@ public sealed class CompilerHarness
 		return stagedSource;
 	}
 
+	/// <summary>
+	/// Copies a directory-based test case into this harness instance's
+	/// isolated directory so parallel theory cases and repeated compilations
+	/// never share mutable compiler output under the test bin directory.
+	/// </summary>
+	private string IsolateFolderCase(string relativePath)
+	{
+		var sourceDirectory = TestCases.PathOf(relativePath);
+		var isolatedRoot = GetOrCreateIsolatedCaseDirectory(relativePath);
+		var normalizedRelative = relativePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+		var isolatedDirectory = Path.Combine(isolatedRoot, Path.GetFileName(normalizedRelative));
+		_isolatedCaseDirectories[NormalizeSourcePathKey(relativePath)] = isolatedDirectory;
+		Directory.CreateDirectory(isolatedDirectory);
+		foreach (var sourceFile in Directory.EnumerateFiles(sourceDirectory, "*", SearchOption.AllDirectories))
+		{
+			var relativeFile = Path.GetRelativePath(sourceDirectory, sourceFile);
+			var firstSegment = relativeFile.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0];
+			var isGeneratedOutput = firstSegment is "bin" or "obj" or "_isolated";
+			if (isGeneratedOutput)
+				continue;
+
+			var destination = Path.Combine(isolatedDirectory, relativeFile);
+			Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+			File.Copy(sourceFile, destination, overwrite: true);
+			File.SetLastWriteTimeUtc(destination, DateTime.UtcNow);
+		}
+
+		return isolatedDirectory;
+	}
+
 	private string ResolveBinaryPath(string binaryName, string folderPath)
 	{
 		var binaryFileName = binaryName + (OperatingSystem.IsWindows() ? ".exe" : string.Empty);
+		if (_isolatedCaseDirectories.TryGetValue(NormalizeSourcePathKey(folderPath), out var isolatedFolder))
+			return Path.Combine(isolatedFolder, "bin", "Debug", binaryFileName);
+
 		var logicalSource = NormalizeSourcePathKey(Path.Combine(folderPath, binaryName + ".cvl"));
 		if (_isolatedCaseDirectories.TryGetValue(logicalSource, out var isolatedDirectory))
 		{

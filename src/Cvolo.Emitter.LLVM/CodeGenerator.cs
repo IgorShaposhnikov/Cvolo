@@ -17,6 +17,7 @@ namespace Cvolo.Emitter.LLVM;
 public sealed class CodeGenerator : IEmitter, IDisposable
 {
 	private readonly CodegenContext _codegen;
+	private readonly LLVMContextRef _llvmContext;
 	private readonly DeclarationEmitter _declarations;
 	private readonly GlobalEmitter _globalEmitter;
 	private readonly IReadOnlySet<string>? _definedGlobalNames;
@@ -51,7 +52,8 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		bool enableTbaa = true, bool checkedFfiBounds = false, IReadOnlySet<string>? definedGlobalNames = null,
 		DebugInfoOptions? debugInfo = null, string? targetTriple = null)
 	{
-		var llvmContext = LLVMContextRef.Global;
+		var llvmContext = LLVMContextRef.Create();
+		_llvmContext = llvmContext;
 		var module = llvmContext.CreateModuleWithName(moduleName);
 		var builder = llvmContext.CreateBuilder();
 		targetLayout.Apply(module, targetTriple ?? LLVMTargetRef.DefaultTriple);
@@ -201,7 +203,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	{
 		if (_llvmTrap is null)
 		{
-			var trapFnType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, []);
+			var trapFnType = LLVMTypeRef.CreateFunction(_llvmContext.VoidType, []);
 			var existing = _codegen.Module.GetNamedFunction("llvm.trap");
 			var trapFunction = existing.Handle == IntPtr.Zero
 				? _codegen.Module.AddFunction("llvm.trap", trapFnType)
@@ -219,7 +221,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	private LLVMTypeRef GetFFIType(TypeSymbol type)
 	{
 		if (type is not null && type.Equals(TypeSymbol.Bool))
-			return LLVMTypeRef.Int1;
+			return _llvmContext.Int1Type;
 
 		return _codegen.Types.Lower(type);
 	}
@@ -232,5 +234,6 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		_debug?.Dispose();
 		_codegen.Builder.Dispose();
 		_codegen.Module.Dispose();
+		_llvmContext.Dispose();
 	}
 }

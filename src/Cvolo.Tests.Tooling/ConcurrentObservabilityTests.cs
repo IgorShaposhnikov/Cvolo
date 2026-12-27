@@ -195,11 +195,13 @@ public sealed class ConcurrentObservabilityTests
 			"analysis",
 			"snap-race");
 
-		var winner = Task.Run(() => lazy.Value);
+		var winner = Task.Factory.StartNew(() => lazy.Value, CancellationToken.None,
+			TaskCreationOptions.LongRunning, TaskScheduler.Default);
 		Assert.True(factoryEntered.Wait(TimeSpan.FromSeconds(10)), "the winner must enter the factory");
 
 		// The winner is mid-computation; the second consumer must classify as blocked-on-existing.
-		var blocked = Task.Run(() => lazy.Value);
+		var blocked = Task.Factory.StartNew(() => lazy.Value, CancellationToken.None,
+			TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
 		SpinUntil(() => queue.Count >= 2, TimeSpan.FromSeconds(10),
 			"both consumers must publish a lazy discovery event");
@@ -326,20 +328,20 @@ public sealed class ConcurrentObservabilityTests
 		var holderInside = new ManualResetEventSlim();
 		var releaseHolder = new ManualResetEventSlim();
 
-		var holder = Task.Run(() => ObservedBinderLock.Run(recording, gate, "binder_context.lock_wait", () =>
+		var holder = Task.Factory.StartNew(() => ObservedBinderLock.Run(recording, gate, "binder_context.lock_wait", () =>
 		{
 			holderInside.Set();
 			releaseHolder.Wait(Timeout.Infinite);
 			return 1;
-		}));
+		}), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 		Assert.True(holderInside.Wait(TimeSpan.FromSeconds(10)), "the holder must acquire the lock first");
 
 		var waiterEntered = new ManualResetEventSlim();
-		var waiter = Task.Run(() =>
+		var waiter = Task.Factory.StartNew(() =>
 		{
 			waiterEntered.Set();
 			return ObservedBinderLock.Run(recording, gate, "binder_context.lock_wait", () => 2);
-		});
+		}, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
 		// The waiter publishes lock.wait.started and then blocks on acquisition: causality, not a sleep.
 		Assert.True(waiterEntered.Wait(TimeSpan.FromSeconds(10)), "the waiter task must start");

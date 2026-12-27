@@ -100,7 +100,7 @@ internal sealed class DeclarationEmitter(
 				// Raw storage must preserve the alignment chosen by the semantic plan.
 				// An actual variant is a better alignment carrier than guessing an integer
 				// from the byte alignment (which can differ on 32-bit targets).
-				var payload = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, checked((uint)plan.Size));
+				var payload = LLVMTypeRef.CreateArray(codegen.Int8Type, checked((uint)plan.Size));
 				if (plan.AlignmentCarrier is { } rawCarrier)
 				{
 					var carrier = LLVMTypeRef.CreateArray(codegen.Types.Lower(rawCarrier), 0);
@@ -113,17 +113,17 @@ internal sealed class DeclarationEmitter(
 				continue;
 			}
 
-			var taggedPayload = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, checked((uint)plan.PayloadExtent));
+			var taggedPayload = LLVMTypeRef.CreateArray(codegen.Int8Type, checked((uint)plan.PayloadExtent));
 			if (plan.AlignmentCarrier is { } taggedCarrier)
 			{
 				// The zero-length final field imposes the required alignment without
 				// rounding the payload before the discriminator.
 				var carrier = LLVMTypeRef.CreateArray(codegen.Types.Lower(taggedCarrier), 0);
-				llvmUnion.StructSetBody([taggedPayload, LLVMTypeRef.Int8, carrier], false);
+				llvmUnion.StructSetBody([taggedPayload, codegen.Int8Type, carrier], false);
 			}
 			else
 			{
-				llvmUnion.StructSetBody([taggedPayload, LLVMTypeRef.Int8], false);
+				llvmUnion.StructSetBody([taggedPayload, codegen.Int8Type], false);
 			}
 		}
 
@@ -259,7 +259,7 @@ internal sealed class DeclarationEmitter(
 	/// </summary>
 	private static void VerifyByteArrayField(LLVMTypeRef fieldType, long expectedLength, string unionName, string role)
 	{
-		var expected = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, checked((uint)expectedLength));
+		var expected = LLVMTypeRef.CreateArray(fieldType.Context.Int8Type, checked((uint)expectedLength));
 		if (fieldType.Handle != expected.Handle)
 			throw new InvalidOperationException($"LLVM union '{unionName}' {role} storage does not match its planned byte extent {expectedLength}.");
 	}

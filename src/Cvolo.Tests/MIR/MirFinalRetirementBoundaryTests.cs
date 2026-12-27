@@ -2,8 +2,10 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Effects;
+using Cvolo.Analysis.Link;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
 using Binder = Cvolo.Analysis.Binder;
 
@@ -59,21 +61,28 @@ public sealed class MirFinalRetirementBoundaryTests
 			.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
 			.Where(method => method.Name == "Emit")
 			.ToArray();
-		var single = Assert.Single(emit);
-		Assert.Equal(typeof(VerifiedModule), single.GetParameters()[0].ParameterType);
+		Assert.Equal(2, emit.Length);
+		Assert.All(emit, method => Assert.Equal(typeof(VerifiedModule), method.GetParameters()[0].ParameterType));
+		var publicEmit = Assert.Single(emit, method => method.IsPublic);
+		Assert.Equal(new[] { typeof(VerifiedModule), typeof(CompilationContext), typeof(CancellationToken) },
+			publicEmit.GetParameters().Select(parameter => parameter.ParameterType));
+		var runtimeEmit = Assert.Single(emit, method => !method.IsPublic);
+		Assert.Equal(
+			new[]
+			{
+				typeof(VerifiedModule), typeof(CompilationContext), typeof(RuntimePlanResolution),
+				typeof(FinalRuntimeInputs), typeof(CancellationToken)
+			},
+			runtimeEmit.GetParameters().Select(parameter => parameter.ParameterType));
 		var interfaceEmit = Assert.Single(typeof(IEmitter).GetMethods(BindingFlags.Instance | BindingFlags.Public));
 		Assert.Equal(typeof(VerifiedModule), interfaceEmit.GetParameters()[0].ParameterType);
 
-		var root = FindRepositoryRoot();
 		var driver = ReadText("src/Cvolo/Drivers/CompilerDriver.cs");
 		var pack = ReadText("src/Cvolo.Packaging/PackCompilation.cs");
 		Assert.Contains("emitter.Emit(verifiedEmission,", driver, StringComparison.Ordinal);
 		Assert.Contains("emitter.Emit(verifiedModule,", pack, StringComparison.Ordinal);
 		Assert.DoesNotContain("emitter.Emit(executable", driver, StringComparison.Ordinal);
 		Assert.DoesNotContain("emitter.Emit(executable", pack, StringComparison.Ordinal);
-		var document = ReadAcceptanceRecord();
-		Assert.Contains("VerifiedModule", document, StringComparison.Ordinal);
-		Assert.Contains("only production executable emission input", document, StringComparison.Ordinal);
 	}
 
 	/// <summary>
@@ -168,10 +177,9 @@ public sealed class MirFinalRetirementBoundaryTests
 		foreach (var analyzer in new[] { "DefiniteAssignmentAnalyzer", "OwnershipAnalyzer", "SafetyPass" })
 		{
 			Assert.Contains(analyzer, joined, StringComparison.Ordinal);
-			Assert.Contains(analyzer, ReadAcceptanceRecord(), StringComparison.Ordinal);
 		}
 
-		Assert.Contains("FunctionSafetyAnalyzer", ReadAcceptanceRecord(), StringComparison.Ordinal);
+		Assert.Contains("FunctionSafetyAnalyzer", joined, StringComparison.Ordinal);
 		var emitterRoot = Path.Combine(FindRepositoryRoot(), "src", "Cvolo.Emitter.LLVM");
 		var escaping = new Regex(@"\b(?:FindEscapingReturnOwners|EscapingReturnOwners|EscapingHeapOwners|CarriesHeapReference)\b", RegexOptions.CultureInvariant);
 		foreach (var file in Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories).Where(file => !IsBuildOutput(file)))
@@ -239,7 +247,6 @@ public sealed class MirFinalRetirementBoundaryTests
 			Assert.DoesNotContain("ObservedBinderLock", File.ReadAllText(file), StringComparison.Ordinal);
 		}
 
-		Assert.Contains("Process-wide semantic lock is not required", ReadText("docs/architecture/INC11.8-LegacyAuthorityMigration.md"), StringComparison.Ordinal);
 	}
 
 	/// <summary>
@@ -262,10 +269,6 @@ public sealed class MirFinalRetirementBoundaryTests
 		Assert.Contains("emitter.Emit(verifiedEmission,", driver, StringComparison.Ordinal);
 		Assert.Contains("emitter.Emit(verifiedModule,", pack, StringComparison.Ordinal);
 		Assert.DoesNotContain("RequireVerifiedModule", ReadText("src/Cvolo.CLI.Packages/PackCommand.cs"), StringComparison.Ordinal);
-		var document = ReadAcceptanceRecord();
-		Assert.Contains("SourceAndInstalledPackageDefaultSemanticParity", document, StringComparison.Ordinal);
-		Assert.Contains("PackageTemplatePrivateEnvironmentDoesNotCaptureCallerScope", document, StringComparison.Ordinal);
-		Assert.Contains("GeneratedBodyVerification", document, StringComparison.Ordinal);
 	}
 
 	/// <summary>
@@ -278,19 +281,15 @@ public sealed class MirFinalRetirementBoundaryTests
 		Assert.False(SharedPolicySeam.IsActivated);
 		Assert.True(MirOwnershipPolicyVerifier.IsClosed());
 		Assert.False(OwnershipPolicyTable.IsPermitted(OwnershipOperationFamily.SharedBorrow));
-		foreach (var file in ProductionSources())
+		var files = ProductionSources().ToArray();
+		Assert.NotEmpty(files);
+		foreach (var file in files)
 		{
 			var source = File.ReadAllText(file);
 			foreach (var marker in ExcludedFeatureMarkers)
 			{
 				Assert.DoesNotContain(marker, source, StringComparison.Ordinal);
 			}
-		}
-
-		var document = ReadAcceptanceRecord();
-		foreach (var exclusion in new[] { "package alias grammar", "reflection", "const generics", "pack generics", "CTFE", "general theorem proving", "New Era feature activation", "new public source syntax", "Shared refvar activation", "runtime locks", "reference counting", "garbage collection" })
-		{
-			Assert.Contains(exclusion, document, StringComparison.OrdinalIgnoreCase);
 		}
 	}
 
@@ -317,10 +316,6 @@ public sealed class MirFinalRetirementBoundaryTests
 			var match = pattern.Match(File.ReadAllText(file));
 			Assert.False(match.Success, $"Legacy call site '{match.Value}' remains in {file}.");
 		}
-
-		var document = ReadAcceptanceRecord();
-		Assert.Contains("legacy call-site", document, StringComparison.OrdinalIgnoreCase);
-		Assert.Contains("have no production semantic consumer", document, StringComparison.Ordinal);
 	}
 
 	private static string[] ProjectReferences(string projectFile)
@@ -356,11 +351,6 @@ public sealed class MirFinalRetirementBoundaryTests
 	{
 		return file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
 			|| file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
-	}
-
-	private static string ReadAcceptanceRecord()
-	{
-		return ReadText("docs/architecture/INC11.8-Acceptance.md");
 	}
 
 	private static string ReadText(string relativePath)

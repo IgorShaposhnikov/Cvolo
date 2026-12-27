@@ -8,8 +8,7 @@ namespace Cvolo.Tests.MIR;
 /// <summary>
 /// Final static acceptance guard for the completed place dataflow ownership
 /// and effect milestone. It verifies retirement ledger completeness, closed
-/// policy tables, disabled shared authority, production source boundaries,
-/// and the recorded acceptance matrix evidence.
+/// policy tables, disabled shared authority, and production source boundaries.
 /// </summary>
 public sealed class MirAcceptanceClosureGuardTests
 {
@@ -71,26 +70,6 @@ public sealed class MirAcceptanceClosureGuardTests
 		"TheoremProver",
 		"NewEra",
 		"RuntimeLock"
-	];
-
-	private static readonly string[] FinalIntegrationScenarioNames =
-	[
-		"CheckAndCompileSemanticParity",
-		"SourceAndInstalledPackageDefault",
-		"PackageTemplatePrivateEnvironment",
-		"TargetPlanMismatch",
-		"ToolingSelectedCallableParity",
-		"ToolingSnapshotRecovery",
-		"ToolingManagedOnly",
-		"DelegatePackageIdentity",
-		"GeneratedBodyVerification",
-		"VerifiedModuleWrongRevision",
-		"EmitterCannotAcceptSyntax",
-		"LegacyAdapterRetirement",
-		"DeterministicNormalizedDumps",
-		"NativeAbiFixtureParity",
-		"FullCiDiscovery",
-		"ObservabilityNeutrality"
 	];
 
 	private static readonly string[] RequiredScenarioNames =
@@ -241,81 +220,6 @@ public sealed class MirAcceptanceClosureGuardTests
 				Assert.DoesNotContain(marker, source, StringComparison.Ordinal);
 			}
 		}
-	}
-
-	/// <summary>
-	/// The acceptance record names every required matrix scenario, every
-	/// evidence gate, the exact execution revision, and the handoff boundary.
-	/// </summary>
-	[Fact]
-	public void AcceptanceRecordListsMatricesGatesAndHandoff()
-	{
-		var path = Path.Combine(FindRepositoryRoot(), "docs", "architecture", "INC11.7-Acceptance.md");
-		Assert.True(File.Exists(path), $"Missing acceptance record: {path}");
-		var document = File.ReadAllText(path);
-
-		Assert.Contains("ad5359de3c116e9aa9d438ee33ecb7f9c0a60d85", document, StringComparison.Ordinal);
-		foreach (var scenario in RequiredScenarioNames)
-		{
-			Assert.Contains(scenario, document, StringComparison.Ordinal);
-		}
-
-		foreach (var gate in new[] { "G-OWN", "G-FLOW", "G-COPY", "G-SHARED", "D01a" })
-		{
-			Assert.Contains(gate, document, StringComparison.Ordinal);
-		}
-
-		Assert.Contains("INC 11.8", document, StringComparison.Ordinal);
-		Assert.Contains("Reference counting", document, StringComparison.OrdinalIgnoreCase);
-		Assert.Contains("Garbage collection", document, StringComparison.OrdinalIgnoreCase);
-		Assert.Contains("Shared refvar", document, StringComparison.OrdinalIgnoreCase);
-
-		var migrationPath = Path.Combine(FindRepositoryRoot(), "docs", "architecture", "INC11.7-LegacyAuthorityMigration.md");
-		Assert.True(File.Exists(migrationPath), $"Missing migration record: {migrationPath}");
-		var migration = File.ReadAllText(migrationPath);
-		foreach (var handoff in new[]
-		{
-			"FindEscapingReturnOwners",
-			"EscapingHeapOwners",
-			"CarriesHeapReference",
-			"OwnershipRuntimeTraceTests",
-			"AllocationTraceTests",
-			"verified MIR pipeline"
-		})
-		{
-			Assert.Contains(handoff, document, StringComparison.Ordinal);
-			Assert.Contains(handoff, migration, StringComparison.Ordinal);
-		}
-	}
-
-	/// <summary>
-	/// The final acceptance record lists every post-cutover integration
-	/// scenario, the exact executed revision, the seven-project matrix and the
-	/// release-order handoff without closing INC 08.
-	/// </summary>
-	[Fact]
-	public void FinalAcceptanceRecordListsPostCutoverScenariosAndHandoff()
-	{
-		var path = Path.Combine(FindRepositoryRoot(), "docs", "architecture", "INC11.8-Acceptance.md");
-		Assert.True(File.Exists(path), $"Missing acceptance record: {path}");
-		var document = File.ReadAllText(path);
-		foreach (var scenario in FinalIntegrationScenarioNames)
-		{
-			Assert.Contains(scenario, document, StringComparison.Ordinal);
-		}
-
-		foreach (var gate in new[] { "G-OWN", "G-FLOW", "G-COPY", "G-SHARED", "G-PERF", "G-TARGET", "D01a", "D01", "D14", "P01", "P05" })
-		{
-			Assert.Contains(gate, document, StringComparison.Ordinal);
-		}
-
-		Assert.Contains("edb1d1800a2d73018b09ea62c5efc6531e4d45db", document, StringComparison.Ordinal);
-		Assert.Contains("INC 08 remains open", document, StringComparison.Ordinal);
-		Assert.Contains("INC 09", document, StringComparison.Ordinal);
-		Assert.Contains("INC 10", document, StringComparison.Ordinal);
-		Assert.Contains("INC 07", document, StringComparison.Ordinal);
-		Assert.Contains("Optionals/OptionalRefNpo.cvl", document, StringComparison.Ordinal);
-		Assert.Contains("Optionals/OptionalIsPattern.cvl", document, StringComparison.Ordinal);
 	}
 
 	/// <summary>

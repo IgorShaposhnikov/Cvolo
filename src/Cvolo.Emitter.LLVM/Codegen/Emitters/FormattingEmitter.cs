@@ -12,11 +12,11 @@ namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 /// </summary>
 internal sealed class FormattingEmitter(CodegenContext codegen)
 {
-	private static readonly LLVMTypeRef VoidTy = LLVMTypeRef.Void;
-	private static readonly LLVMTypeRef Int8Ty = LLVMTypeRef.Int8;
-	private static readonly LLVMTypeRef Int32Ty = LLVMTypeRef.Int32;
-	private static readonly LLVMTypeRef Int64Ty = LLVMTypeRef.Int64;
-	private static readonly LLVMTypeRef I8PtrTy = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
+	private readonly LLVMTypeRef VoidTy = codegen.VoidType;
+	private readonly LLVMTypeRef Int8Ty = codegen.Int8Type;
+	private readonly LLVMTypeRef Int32Ty = codegen.Int32Type;
+	private readonly LLVMTypeRef Int64Ty = codegen.Int64Type;
+	private readonly LLVMTypeRef I8PtrTy = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
 
 	private const string ConsoleSinkName = "$__cvolo_console_sink";
 	private LLVMValueRef? _consoleSink;
@@ -69,7 +69,7 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 		codegen.FunctionTypes[ConsoleSinkName] = sinkType;
 
 		var savedBlock = Builder.InsertBlock;
-		var entry = function.AppendBasicBlock("entry");
+		var entry = codegen.LLVMContext.AppendBasicBlock(function, "entry");
 		Builder.PositionAtEnd(entry);
 
 		if (codegen.Globals.TryGetValue("printf", out var printf) && codegen.FunctionTypes.TryGetValue("printf", out var printfType))
@@ -138,7 +138,7 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 
 		var isNegative = signed
 			? Builder.BuildICmp(LLVMIntPredicate.LLVMIntSLT, value, zero, "fmt_int_neg")
-			: LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 0);
+			: LLVMValueRef.CreateConstInt(codegen.Int1Type, 0);
 		var magnitude = signed
 			? Builder.BuildSelect(isNegative, Builder.BuildSub(zero, value, "fmt_int_mag"), value, "fmt_int_abs")
 			: value;
@@ -148,14 +148,14 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 		var buffer = Builder.BuildAlloca(bufferType, "fmt_int_buffer");
 		var indexSlot = Builder.BuildAlloca(Int32Ty, "fmt_int_index");
 		var workSlot = Builder.BuildAlloca(loweredType, "fmt_int_work");
-		var negativeSlot = Builder.BuildAlloca(LLVMTypeRef.Int1, "fmt_int_neg_slot");
+		var negativeSlot = Builder.BuildAlloca(codegen.Int1Type, "fmt_int_neg_slot");
 		Builder.BuildStore(LLVMValueRef.CreateConstInt(Int32Ty, bufferCapacity), indexSlot);
 		Builder.BuildStore(magnitude, workSlot);
 		Builder.BuildStore(isNegative, negativeSlot);
 
 		var currentFunction = Builder.InsertBlock.Parent;
-		var loopBlock = currentFunction.AppendBasicBlock("fmt_int_loop");
-		var exitBlock = currentFunction.AppendBasicBlock("fmt_int_loop_exit");
+		var loopBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_int_loop");
+		var exitBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_int_loop_exit");
 
 		Builder.BuildBr(loopBlock);
 		Builder.PositionAtEnd(loopBlock);
@@ -176,10 +176,10 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 		Builder.BuildCondBr(continueLoop, loopBlock, exitBlock);
 
 		Builder.PositionAtEnd(exitBlock);
-		var startBlock = currentFunction.AppendBasicBlock("fmt_int_start");
-		var negativeBlock = currentFunction.AppendBasicBlock("fmt_int_negative");
+		var startBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_int_start");
+		var negativeBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_int_negative");
 		var start = Builder.BuildLoad2(Int32Ty, indexSlot, "fmt_int_start");
-		var sign0 = Builder.BuildLoad2(LLVMTypeRef.Int1, negativeSlot, "fmt_int_signed");
+		var sign0 = Builder.BuildLoad2(codegen.Int1Type, negativeSlot, "fmt_int_signed");
 		Builder.BuildCondBr(sign0, negativeBlock, startBlock);
 
 		Builder.PositionAtEnd(negativeBlock);
@@ -204,7 +204,7 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 	private void EmitFloat(TypeSymbol valueType, LLVMValueRef formatterPtr, LLVMValueRef valueAddress)
 	{
 		var isSingle = valueType.Name == "float";
-		var floatTy = isSingle ? LLVMTypeRef.Float : LLVMTypeRef.Double;
+		var floatTy = isSingle ? codegen.FloatType : codegen.DoubleType;
 		var intTy = isSingle ? Int32Ty : Int64Ty;
 		var value = Builder.BuildLoad2(floatTy, valueAddress, "fmt_float");
 
@@ -220,11 +220,11 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 		Builder.BuildStore(Zero32(), cursor);
 
 		var currentFunction = Builder.InsertBlock.Parent;
-		var nanBlock = currentFunction.AppendBasicBlock("fmt_float_nan");
-		var nonNanBlock = currentFunction.AppendBasicBlock("fmt_float_non_nan");
-		var infinityBlock = currentFunction.AppendBasicBlock("fmt_float_inf");
-		var finiteBlock = currentFunction.AppendBasicBlock("fmt_float_finite");
-		var emitBlock = currentFunction.AppendBasicBlock("fmt_float_emit");
+		var nanBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_float_nan");
+		var nonNanBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_float_non_nan");
+		var infinityBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_float_inf");
+		var finiteBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_float_finite");
+		var emitBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_float_emit");
 
 		var isNaN = Builder.BuildFCmp(LLVMRealPredicate.LLVMRealUNO, value, value, "fmt_float_nan");
 		var positiveInfinity = LLVMValueRef.CreateConstReal(floatTy, double.PositiveInfinity);
@@ -239,8 +239,8 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 		Builder.BuildCondBr(isInfinity, infinityBlock, finiteBlock);
 
 		Builder.PositionAtEnd(infinityBlock);
-		var negativeInfBlock = currentFunction.AppendBasicBlock("fmt_float_neginf");
-		var positiveInfBlock = currentFunction.AppendBasicBlock("fmt_float_posinf");
+		var negativeInfBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_float_neginf");
+		var positiveInfBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_float_posinf");
 		Builder.BuildCondBr(isNegative, negativeInfBlock, positiveInfBlock);
 
 		Builder.PositionAtEnd(negativeInfBlock);
@@ -253,8 +253,8 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 		Builder.BuildBr(emitBlock);
 
 		Builder.PositionAtEnd(finiteBlock);
-		var signNegativeBlock = currentFunction.AppendBasicBlock("fmt_float_sign_neg");
-		var signEndBlock = currentFunction.AppendBasicBlock("fmt_float_sign_end");
+		var signNegativeBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_float_sign_neg");
+		var signEndBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_float_sign_end");
 		Builder.BuildCondBr(isNegative, signNegativeBlock, signEndBlock);
 
 		Builder.PositionAtEnd(signNegativeBlock);
@@ -325,9 +325,9 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 		Builder.BuildStore(ZeroI64(), lengthSlot);
 
 		var currentFunction = Builder.InsertBlock.Parent;
-		var loopBlock = currentFunction.AppendBasicBlock("fmt_str_loop");
-		var advanceBlock = currentFunction.AppendBasicBlock("fmt_str_advance");
-		var doneBlock = currentFunction.AppendBasicBlock("fmt_str_done");
+		var loopBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_str_loop");
+		var advanceBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_str_advance");
+		var doneBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_str_done");
 
 		Builder.BuildBr(loopBlock);
 		Builder.PositionAtEnd(loopBlock);
@@ -380,8 +380,8 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 	/// </summary>
 	private void AppendInteger(LLVMTypeRef bufferType, LLVMValueRef buffer, LLVMValueRef cursor, LLVMValueRef value)
 	{
-		var startedSlot = Builder.BuildAlloca(LLVMTypeRef.Int1, "fmt_num_started");
-		Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 0), startedSlot);
+		var startedSlot = Builder.BuildAlloca(codegen.Int1Type, "fmt_num_started");
+		Builder.BuildStore(LLVMValueRef.CreateConstInt(codegen.Int1Type, 0), startedSlot);
 
 		for (ulong power = 1000000000000000; power > 0; power /= 10)
 		{
@@ -390,14 +390,14 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 				LLVMValueRef.CreateConstInt(Int64Ty, 10),
 				"fmt_num_digit");
 			var isNonZero = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, digit, ZeroI64(), "fmt_num_nonzero");
-			var started = Builder.BuildLoad2(LLVMTypeRef.Int1, startedSlot, "fmt_num_started_val");
+			var started = Builder.BuildLoad2(codegen.Int1Type, startedSlot, "fmt_num_started_val");
 			var willStart = Builder.BuildOr(started, isNonZero, "fmt_num_will_start");
 			Builder.BuildStore(willStart, startedSlot);
 			var digitByte = Builder.BuildAdd(Builder.BuildTrunc(digit, Int8Ty, "fmt_num_digit8"), LLVMValueRef.CreateConstInt(Int8Ty, '0'), "fmt_num_digit_byte");
 
-			var appendBlock = Builder.InsertBlock.Parent.AppendBasicBlock("fmt_num_digit_emit");
-			var skipBlock = Builder.InsertBlock.Parent.AppendBasicBlock("fmt_num_digit_skip");
-			var mergeBlock = Builder.InsertBlock.Parent.AppendBasicBlock("fmt_num_digit_merge");
+			var appendBlock = codegen.LLVMContext.AppendBasicBlock(Builder.InsertBlock.Parent, "fmt_num_digit_emit");
+			var skipBlock = codegen.LLVMContext.AppendBasicBlock(Builder.InsertBlock.Parent, "fmt_num_digit_skip");
+			var mergeBlock = codegen.LLVMContext.AppendBasicBlock(Builder.InsertBlock.Parent, "fmt_num_digit_merge");
 			Builder.BuildCondBr(willStart, appendBlock, skipBlock);
 
 			Builder.PositionAtEnd(appendBlock);
@@ -410,9 +410,9 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 			Builder.PositionAtEnd(mergeBlock);
 		}
 
-		var neverStarted = Builder.BuildNot(Builder.BuildLoad2(LLVMTypeRef.Int1, startedSlot, "fmt_num_started_final"), "fmt_num_zero");
-		var zeroBlock = Builder.InsertBlock.Parent.AppendBasicBlock("fmt_num_zero_emit");
-		var zeroDoneBlock = Builder.InsertBlock.Parent.AppendBasicBlock("fmt_num_zero_done");
+		var neverStarted = Builder.BuildNot(Builder.BuildLoad2(codegen.Int1Type, startedSlot, "fmt_num_started_final"), "fmt_num_zero");
+		var zeroBlock = codegen.LLVMContext.AppendBasicBlock(Builder.InsertBlock.Parent, "fmt_num_zero_emit");
+		var zeroDoneBlock = codegen.LLVMContext.AppendBasicBlock(Builder.InsertBlock.Parent, "fmt_num_zero_done");
 		Builder.BuildCondBr(neverStarted, zeroBlock, zeroDoneBlock);
 
 		Builder.PositionAtEnd(zeroBlock);
@@ -450,9 +450,9 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 		var sink = Builder.BuildLoad2(I8PtrTy, sinkPtr, "fmt_sink_write_val");
 
 		var currentFunction = Builder.InsertBlock.Parent;
-		var doBlock = currentFunction.AppendBasicBlock("fmt_sink_do");
-		var skipBlock = currentFunction.AppendBasicBlock("fmt_sink_skip");
-		var mergeBlock = currentFunction.AppendBasicBlock("fmt_sink_merge");
+		var doBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_sink_do");
+		var skipBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_sink_skip");
+		var mergeBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_sink_merge");
 		var isNull = Builder.BuildICmp(
 			LLVMIntPredicate.LLVMIntEQ,
 			sink,
@@ -484,9 +484,9 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 		EmitSinkWrite(formatterPtr, bytes, LLVMValueRef.CreateConstInt(Int64Ty, (ulong)text.Length));
 	}
 
-	private static LLVMValueRef Zero32() => LLVMValueRef.CreateConstInt(Int32Ty, 0);
-	private static LLVMValueRef One32() => LLVMValueRef.CreateConstInt(Int32Ty, 1);
-	private static LLVMValueRef ZeroI64() => LLVMValueRef.CreateConstInt(Int64Ty, 0);
-	private static LLVMValueRef OneI64() => LLVMValueRef.CreateConstInt(Int64Ty, 1);
-	private static LLVMValueRef ZeroI8() => LLVMValueRef.CreateConstInt(Int8Ty, 0);
+	private LLVMValueRef Zero32() => LLVMValueRef.CreateConstInt(Int32Ty, 0);
+	private LLVMValueRef One32() => LLVMValueRef.CreateConstInt(Int32Ty, 1);
+	private LLVMValueRef ZeroI64() => LLVMValueRef.CreateConstInt(Int64Ty, 0);
+	private LLVMValueRef OneI64() => LLVMValueRef.CreateConstInt(Int64Ty, 1);
+	private LLVMValueRef ZeroI8() => LLVMValueRef.CreateConstInt(Int8Ty, 0);
 }

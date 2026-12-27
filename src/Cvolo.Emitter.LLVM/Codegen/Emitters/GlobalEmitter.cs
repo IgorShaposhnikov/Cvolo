@@ -33,7 +33,7 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 			// Cvolo bool values in the internal i1 representation. Imported foreign bool
 			// globals therefore use i8 storage and are bridged on loads/stores.
 			var llvmType = selected.IsForeign && selected.Type.Equals(TypeSymbol.Bool)
-				? LLVMTypeRef.Int8
+				? codegen.Int8Type
 				: _codegen.Types.Lower(selected.Type);
 			if (!_codegen.PhysicalContracts.TryGetLayout(selected.Type, out var layout))
 				throw new InvalidOperationException($"Verified global '{qualifiedName}' has no physical storage receipt.");
@@ -153,12 +153,12 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 			throw new InvalidOperationException("Static tagged initializer requires the canonical Option None variant.");
 
 		var layout = _codegen.AggregateLayout.RequireUnionPlan(union);
-		var payload = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, checked((uint)layout.PayloadExtent));
+		var payload = LLVMTypeRef.CreateArray(codegen.Int8Type, checked((uint)layout.PayloadExtent));
 		var discriminator = _codegen.AggregateLayout.GetFieldIndex(union, tagged.Variant);
 		var fields = new List<LLVMValueRef>
 		{
 			LLVMValueRef.CreateConstNull(payload),
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, checked((ulong)discriminator))
+			LLVMValueRef.CreateConstInt(codegen.Int8Type, checked((ulong)discriminator))
 		};
 
 		if (layout.AlignmentCarrier is { } carrier)
@@ -198,7 +198,7 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 			var builder = _codegen.LLVMContext.CreateBuilder();
 			try
 			{
-				builder.PositionAtEnd(thunk.AppendBasicBlock("entry"));
+				builder.PositionAtEnd(_codegen.LLVMContext.AppendBasicBlock(thunk, "entry"));
 				var arguments = Enumerable.Range(1, parameterCount).Select(index => thunk.GetParam((uint)index)).ToArray();
 				var isVoid = returnType.Equals(TypeSymbol.Void);
 				var result = builder.BuildCall2(targetType, target, arguments, isVoid ? "" : "static_group_call");
@@ -213,8 +213,8 @@ internal sealed class GlobalEmitter(CodegenContext codegen)
 			}
 		}
 
-		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
-		return LLVMValueRef.CreateConstStruct([thunk, LLVMValueRef.CreateConstPointerNull(pointerType)], false);
+		var pointerType = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
+		return LlvmContextTypes.ConstStruct(_codegen.LLVMContext, [thunk, LLVMValueRef.CreateConstPointerNull(pointerType)], false);
 	}
 
 }

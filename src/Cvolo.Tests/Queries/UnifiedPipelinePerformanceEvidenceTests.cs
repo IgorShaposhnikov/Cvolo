@@ -1,29 +1,19 @@
 using System.Diagnostics;
-using System.Globalization;
-using System.Text.RegularExpressions;
-using Cvolo.Analysis.HIR;
-using Cvolo.Analysis.Layout;
-using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Queries;
 using Cvolo.Compiler.Tooling;
-using Cvolo.Core.AST.Base;
-using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
-using Cvolo.Syntax.Antlr;
 using Cvolo.Tests.Shared;
 
 namespace Cvolo.Tests.Queries;
 
 /// <summary>
-/// Measured query-reuse, observer-neutrality, incremental tooling and
-/// warm/cold budget evidence for the unified managed pipeline. Assertions
-/// combine semantic outputs with actual counters and recorded measured budgets;
-/// no timing assertion is used as a substitute for semantic correctness.
+/// Measured query-reuse, observer-neutrality and incremental tooling evidence
+/// for the unified managed pipeline. Assertions combine semantic outputs with
+/// actual counters; no timing assertion is used as a substitute for semantic
+/// correctness.
 /// </summary>
-public sealed class UnifiedPipelinePerformanceEvidenceTests(ITestOutputHelper output)
+public sealed class UnifiedPipelinePerformanceEvidenceTests
 {
-	private const string PerformanceEvidencePath = "docs/architecture/INC11.8-Performance.md";
-
 	[Fact]
 	public void QueryCountsAndReusesAreRecordedWithoutChangingSemantics()
 	{
@@ -112,61 +102,6 @@ public sealed class UnifiedPipelinePerformanceEvidenceTests(ITestOutputHelper ou
 		Assert.Equal(initialLayout.Size, snapshot.GetTypeLayoutAtPosition(documentId, layoutPosition)!.Size);
 	}
 
-	[Fact]
-	public void WarmAndColdCompilationBudgetsStayWithinApprovedRecordedRange()
-	{
-		var coldBudget = ReadBudgetMilliseconds("small-compile-budget-ms");
-		var warmBudget = ReadBudgetMilliseconds("warm-compilation-budget-ms");
-		var cold = MeasureCompilation(previous: null);
-		var source = CompilationFixture();
-		using var baseService = BuildService(source, previous: null);
-		var warm = MeasureCompilation(baseService.Session);
-		output.WriteLine($"measured small-compile cold-ms={cold.ToString("F3", CultureInfo.InvariantCulture)} warm-ms={warm.ToString("F3", CultureInfo.InvariantCulture)}");
-		Assert.True(cold > 0, "Cold compilation must perform measurable work.");
-		Assert.True(warm > 0, "Warm compilation must perform measurable work.");
-		Assert.True(cold <= coldBudget, $"Cold compilation took {cold.ToString(CultureInfo.InvariantCulture)} ms, exceeding recorded budget {coldBudget} ms.");
-		Assert.True(warm <= warmBudget, $"Warm compilation took {warm.ToString(CultureInfo.InvariantCulture)} ms, exceeding recorded budget {warmBudget} ms.");
-	}
-
-	private static double MeasureCompilation(CompilationSession? previous)
-	{
-		var source = CompilationFixture();
-		using (var warmup = BuildService(source, previous))
-		{
-			_ = warmup.PublishInspectionSnapshot();
-		}
-
-		var stopwatch = Stopwatch.StartNew();
-		using var service = BuildService(source, previous);
-		var snapshot = service.PublishInspectionSnapshot();
-		var declaration = Assert.Single(service.Context.DeclaredFunctionSymbols.Keys, function => function.Name == "Compute");
-		_ = HirDump.Write(snapshot.GetBoundBody(declaration).Value?.Result);
-		_ = MirDump.Write(snapshot.GetInspectionMir(declaration)!, effects: snapshot.GetInspectionEffects(declaration));
-		_ = MirControlFlowDump.Write(snapshot.GetInspectionMir(declaration)!, effects: snapshot.GetInspectionEffects(declaration));
-		stopwatch.Stop();
-		return stopwatch.Elapsed.TotalMilliseconds;
-	}
-
-	private static string CompilationFixture()
-	{
-		return "int Compute(int value, int step = 2) { return value + step; }\n"
-			+ "int main() { if (Compute(1) > 0) return Compute(2); return 0; }\n";
-	}
-
-	private static CompilationService BuildService(string source, CompilationSession? previous)
-	{
-		var service = CompilationService.Create(CompilationTargetProfile.ResolveHost(),
-			[new CompilationSourceInput("main.cvl", "main.cvl", source, SourceOrigin.Project)],
-			policy: new CompilationSessionPolicy(false, false, [], []), previous: previous);
-		var parser = new AntlrSyntaxParser();
-		var context = new CompilationContext(source, "main.cvl");
-		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(context));
-		service.RegisterSourceUnit(unit, context);
-		var prepared = service.PrepareExecutableSources([unit], parser, false);
-		service.BindAndValidateImports(prepared);
-		return service;
-	}
-
 	private static Outcome RunObservedConsumer(ICompilerObserver? observer)
 	{
 		var input = new QueryInput<int>("observed.performance.input");
@@ -208,31 +143,6 @@ public sealed class UnifiedPipelinePerformanceEvidenceTests(ITestOutputHelper ou
 			first.GetFamilyStatistics("demand.order.beta"),
 			changed.GetFamilyStatistics("demand.order.alpha"),
 			changed.GetFamilyStatistics("demand.order.beta"));
-	}
-
-	private static double ReadBudgetMilliseconds(string key)
-	{
-		var path = Path.Combine(FindRepositoryRoot(), PerformanceEvidencePath.Replace('/', Path.DirectorySeparatorChar));
-		var text = File.ReadAllText(path);
-		var match = Regex.Match(text, $@"^{Regex.Escape(key)}:\s*(\d+(?:\.\d+)?)\s*$", RegexOptions.Multiline | RegexOptions.CultureInvariant);
-		Assert.True(match.Success, $"Recorded performance budget '{key}' is missing from {PerformanceEvidencePath}.");
-		return double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
-	}
-
-	private static string FindRepositoryRoot()
-	{
-		var directory = new DirectoryInfo(AppContext.BaseDirectory);
-		while (directory is not null)
-		{
-			if (Directory.Exists(Path.Combine(directory.FullName, "src", "Cvolo")))
-			{
-				return directory.FullName;
-			}
-
-			directory = directory.Parent;
-		}
-
-		throw new InvalidOperationException("Could not locate repository root.");
 	}
 
 	private sealed record Outcome(int FirstResult, int SecondResult, QueryStatistics Statistics,

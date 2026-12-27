@@ -114,11 +114,13 @@ public sealed class ObservabilityLazyTests
 			"analysis",
 			"snap-t3");
 
-		var winner = Task.Run(() => lazy.Value);
+		var winner = Task.Factory.StartNew(() => lazy.Value, CancellationToken.None,
+			TaskCreationOptions.LongRunning, TaskScheduler.Default);
 		Assert.True(factoryEntered.Wait(TimeSpan.FromSeconds(10)), "winner must enter the factory");
 
 		// The winner is mid-computation; this consumer must classify as blocked-on-existing.
-		var blocked = Task.Run(() => lazy.Value);
+		var blocked = Task.Factory.StartNew(() => lazy.Value, CancellationToken.None,
+			TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
 		var deadline = DateTime.UtcNow.AddSeconds(10);
 		while (queue.Count < 2 && DateTime.UtcNow < deadline)

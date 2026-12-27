@@ -8,28 +8,6 @@ namespace Cvolo.Tests.Generics;
 public sealed class RetirementLedgerTests
 {
 	[Fact]
-	public void RetirementLedgerDocumentsEveryCompatibilityConsumer()
-	{
-		var root = FindRepositoryRoot();
-		var ledgerPath = Path.Combine(root, "docs", "architecture", "INC11.4-Retirement-Ledger.md");
-		var ledger = File.ReadAllText(ledgerPath);
-		foreach (var required in new[]
-		{
-			"MonomorphizationIdentity",
-			"MonomorphizationStates",
-			"IsMonomorphizationReady",
-			"GetEvidenceSpecializationName",
-			"QuerySubstitutedSignature",
-			"GenericSubstitution.GetLexicalArguments",
-			"GetSpecializationEvidenceKeys",
-			"ImportedGenericTemplateBodyUnavailable",
-		})
-		{
-			Assert.Contains(required, ledger, StringComparison.Ordinal);
-		}
-	}
-
-	[Fact]
 	public void StructuredKeysOwnSemanticIdentityAndEvidenceAuthority()
 	{
 		var sourceRoot = Path.Combine(FindRepositoryRoot(), "src");

@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Link;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
@@ -22,9 +23,15 @@ public sealed class MirVerifiedBoundaryCutoverTests
 		var emit = typeof(CodeGenerator).GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
 			.Where(method => method.Name == "Emit")
 			.ToArray();
-		var overload = Assert.Single(emit);
+		Assert.Equal(2, emit.Length);
+		Assert.All(emit, overload => Assert.Equal(typeof(VerifiedModule), overload.GetParameters()[0].ParameterType));
+		var publicEmit = Assert.Single(emit, overload => overload.IsPublic);
 		Assert.Equal([typeof(VerifiedModule), typeof(CompilationContext), typeof(CancellationToken)],
-			overload.GetParameters().Select(parameter => parameter.ParameterType).ToArray());
+			publicEmit.GetParameters().Select(parameter => parameter.ParameterType).ToArray());
+		var runtimeEmit = Assert.Single(emit, overload => !overload.IsPublic);
+		Assert.Equal(
+			[typeof(VerifiedModule), typeof(CompilationContext), typeof(RuntimePlanResolution), typeof(FinalRuntimeInputs), typeof(CancellationToken)],
+			runtimeEmit.GetParameters().Select(parameter => parameter.ParameterType).ToArray());
 
 		var interfaceEmit = Assert.Single(typeof(IEmitter).GetMethods(BindingFlags.Instance | BindingFlags.Public));
 		Assert.Equal("Emit", interfaceEmit.Name);

@@ -60,7 +60,7 @@ internal sealed class TbaaMetadata
 		var typeNode = GetTypeNode(fieldType);
 		var offsetTag = CreateOffsetTag(FieldOffset(structType, fieldIndex));
 
-		var tag = LLVMValueRef.CreateMDNode(new[] { structNode, typeNode, offsetTag });
+		var tag = CreateMDNode(new[] { structNode, typeNode, offsetTag });
 		_fieldNodes[key] = tag;
 		return tag;
 	}
@@ -76,7 +76,7 @@ internal sealed class TbaaMetadata
 
 	private LLVMValueRef CreateOffsetTag(ulong offset)
 	{
-		var offsetConst = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, offset, false);
+		var offsetConst = LLVMValueRef.CreateConstInt(_context.Int64Type, offset, false);
 		LLVMValueRef offsetTag;
 		unsafe
 		{
@@ -106,7 +106,7 @@ internal sealed class TbaaMetadata
 			operands.Add(CreateOffsetTag(FieldOffset(structType, physicalIndex)));
 		}
 
-		node = LLVMValueRef.CreateMDNode([.. operands]);
+		node = CreateMDNode([.. operands]);
 		_structNodes[structType.Identity] = node;
 		return node;
 	}
@@ -143,28 +143,50 @@ internal sealed class TbaaMetadata
 
 	private LLVMValueRef ScalarRoot()
 	{
-		return _scalarRoot ??= LLVMValueRef.CreateMDNode(new[] { MdString("scalar") });
+		return _scalarRoot ??= CreateMDNode(new[] { MdString("scalar") });
 	}
 
 	private LLVMValueRef GetTypeNode(TypeSymbol type)
 	{
 		if (!_typeNodes.TryGetValue(type.Identity, out var node))
 		{
-			node = LLVMValueRef.CreateMDNode(new[] { MdString(type.Name), ScalarRoot() });
+			node = CreateMDNode(new[] { MdString(type.Name), ScalarRoot() });
 			_typeNodes[type.Identity] = node;
 		}
 
 		return node;
 	}
 
-	private static uint GetMdKindId(string name)
+	/// <summary>
+	/// Creates a metadata node in this session's LLVM context so module
+	/// metadata nodes never belong to another emission context.
+	/// </summary>
+	private LLVMValueRef CreateMDNode(LLVMValueRef[] operands)
+	{
+		unsafe
+		{
+			var handles = stackalloc LLVMOpaqueValue*[operands.Length];
+			for (var index = 0; index < operands.Length; index++)
+			{
+				handles[index] = (LLVMOpaqueValue*)operands[index];
+			}
+
+			return LLVMSharp.Interop.LLVM.MDNodeInContext(_context, handles, (uint)operands.Length);
+		}
+	}
+
+	/// <summary>
+	/// Resolves the TBAA metadata kind identifier for this session's LLVM
+	/// context.
+	/// </summary>
+	private uint GetMdKindId(string name)
 	{
 		unsafe
 		{
 			var bytes = System.Text.Encoding.UTF8.GetBytes(name);
 			fixed (byte* namePtr = bytes)
 			{
-				return LLVMSharp.Interop.LLVM.GetMDKindID((sbyte*)namePtr, (uint)bytes.Length);
+				return LLVMSharp.Interop.LLVM.GetMDKindIDInContext(_context, (sbyte*)namePtr, (uint)bytes.Length);
 			}
 		}
 	}

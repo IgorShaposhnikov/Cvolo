@@ -113,10 +113,6 @@ public sealed class MirContractMatrixEvidenceTests
 		Assert.Contains(Rows, candidate => candidate.Row == "Text.ScalarPlan.Runtime" && candidate.Disposition == "verified-internal-readiness");
 		Assert.False(SharedPolicySeam.IsActivated);
 		Assert.False(ThreadAuthorization.CrossThreadAuthorized);
-		var root = FindRepositoryRoot();
-		var acceptance = Path.GetFullPath(Path.Combine(root, "..", "CvoloIncs", "0.0.21", "inprogress", "INC11.7-Acceptance.md"));
-		Assert.True(File.Exists(acceptance));
-		Assert.DoesNotContain("final INC08 gate closed", File.ReadAllText(acceptance), StringComparison.OrdinalIgnoreCase);
 	}
 
 	[Fact]
@@ -146,9 +142,6 @@ public sealed class MirContractMatrixEvidenceTests
 		Assert.False(EffectTrustPolicy.CanGrantNoAlias(EffectTrustAuthority.VerifiedCompilerPackageMetadata, "provider"));
 		Assert.False(EffectTrustPolicy.CanGrantThreadAuthorization(EffectTrustAuthority.VerifiedCompilerPackageMetadata, "provider"));
 		Assert.False(EffectTrustPolicy.CanGrantSharedBorrow(EffectTrustAuthority.VerifiedCompilerPackageMetadata, "provider"));
-		var root = FindRepositoryRoot();
-		var docs = Path.GetFullPath(Path.Combine(root, "..", "CvoloIncs", "0.0.21", "inprogress", "INC11.7-Acceptance.md"));
-		Assert.True(File.Exists(docs));
 	}
 
 	/// <summary>

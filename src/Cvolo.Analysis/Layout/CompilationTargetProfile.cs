@@ -15,8 +15,8 @@ public static class CompilationTargetProfile
 	private const string WindowsArm64Layout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32";
 	private const string LinuxArm64Layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32";
 	private const string MacArm64Layout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32";
-	private const string WindowsX86Layout = "e-m:w-p:32:32-f64:64:64-i64:64:64-i16:16:16-i8:8:8-n8:16:32-S128";
-	private const string LinuxX86Layout = "e-m:e-p:32:32-f64:32:64-i64:32:32-i16:16:16-i8:8:8-n8:16:32-S128";
+	private const string WindowsX86Layout = "e-m:x-p:32:32-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32-a:0:32-S32";
+	private const string LinuxX86Layout = "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32-n8:16:32-S128";
 
 	/// <summary>
 	/// Resolves the canonical host triple from the running platform for test

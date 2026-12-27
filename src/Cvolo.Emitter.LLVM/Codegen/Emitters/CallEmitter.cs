@@ -22,12 +22,12 @@ internal sealed class CallEmitter(CodegenContext codegen)
 		switch (baseName)
 		{
 			case "abs":
-				injected.Add(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 0));
+				injected.Add(LLVMValueRef.CreateConstInt(codegen.Int1Type, 0));
 				break;
 
 			case "ctlz":
 			case "cttz":
-				injected.Add(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 0));
+				injected.Add(LLVMValueRef.CreateConstInt(codegen.Int1Type, 0));
 				break;
 
 			case "rotl":
@@ -58,7 +58,7 @@ internal sealed class CallEmitter(CodegenContext codegen)
 			case "fpc.zero":
 			case "fpc.negzero":
 			case "fpc.neg":
-				injected.Add(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, FpClassMask(baseName)));
+				injected.Add(LLVMValueRef.CreateConstInt(codegen.Int32Type, FpClassMask(baseName)));
 				baseName = "is.fpclass";
 				break;
 		}

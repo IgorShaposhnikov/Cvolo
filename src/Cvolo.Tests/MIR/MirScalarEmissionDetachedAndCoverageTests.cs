@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Link;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -390,12 +391,19 @@ public sealed class MirScalarEmissionDetachedAndCoverageTests : MirScalarEmissio
 	[Fact]
 	public void ProductionEmitterApiAcceptsOnlyVerifiedModuleFacts()
 	{
-		var emit = Assert.Single(typeof(CodeGenerator).GetMethods(System.Reflection.BindingFlags.Instance |
-			System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
-			.Where(method => method.Name == "Emit"));
-		Assert.Equal(typeof(VerifiedModule), emit.GetParameters()[0].ParameterType);
+		var emits = typeof(CodeGenerator).GetMethods(ReflectionBindingFlags.Instance |
+			ReflectionBindingFlags.Static | ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic)
+			.Where(method => method.Name == "Emit")
+			.ToArray();
+		Assert.Equal(2, emits.Length);
+		Assert.All(emits, emit => Assert.Equal(typeof(VerifiedModule), emit.GetParameters()[0].ParameterType));
+		var publicEmit = Assert.Single(emits, emit => emit.IsPublic);
 		Assert.Equal([typeof(VerifiedModule), typeof(CompilationContext), typeof(CancellationToken)],
-			emit.GetParameters().Select(parameter => parameter.ParameterType).ToArray());
+			publicEmit.GetParameters().Select(parameter => parameter.ParameterType).ToArray());
+		var runtimeEmit = Assert.Single(emits, emit => !emit.IsPublic);
+		Assert.Equal(
+			[typeof(VerifiedModule), typeof(CompilationContext), typeof(RuntimePlanResolution), typeof(FinalRuntimeInputs), typeof(CancellationToken)],
+			runtimeEmit.GetParameters().Select(parameter => parameter.ParameterType).ToArray());
 		var verifiedFields = typeof(VerifiedModule).GetFields(ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic);
 		Assert.DoesNotContain(verifiedFields, field => typeof(PreparedExecutableCompilation).IsAssignableFrom(field.FieldType)
 			|| typeof(BindingContext).IsAssignableFrom(field.FieldType));

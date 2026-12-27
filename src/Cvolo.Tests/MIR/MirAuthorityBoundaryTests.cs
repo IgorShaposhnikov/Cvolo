@@ -1,6 +1,7 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Link;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Base;
@@ -120,8 +121,15 @@ public sealed class MirAuthorityBoundaryTests
 			System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
 			.Where(method => method.Name == "Emit")
 			.ToArray();
-		var emit = Assert.Single(emitMethods);
-		Assert.Equal(typeof(VerifiedModule), emit.GetParameters()[0].ParameterType);
+		Assert.Equal(2, emitMethods.Length);
+		Assert.All(emitMethods, emit => Assert.Equal(typeof(VerifiedModule), emit.GetParameters()[0].ParameterType));
+		var publicEmit = Assert.Single(emitMethods, emit => emit.IsPublic);
+		Assert.Equal([typeof(VerifiedModule), typeof(CompilationContext), typeof(CancellationToken)],
+			publicEmit.GetParameters().Select(parameter => parameter.ParameterType).ToArray());
+		var runtimeEmit = Assert.Single(emitMethods, emit => !emit.IsPublic);
+		Assert.Equal(
+			[typeof(VerifiedModule), typeof(CompilationContext), typeof(RuntimePlanResolution), typeof(FinalRuntimeInputs), typeof(CancellationToken)],
+			runtimeEmit.GetParameters().Select(parameter => parameter.ParameterType).ToArray());
 		var interfaceEmit = Assert.Single(typeof(IEmitter).GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public));
 		Assert.Equal(typeof(VerifiedModule), interfaceEmit.GetParameters()[0].ParameterType);
 		Assert.Empty(typeof(VerifiedModule).GetConstructors(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance));

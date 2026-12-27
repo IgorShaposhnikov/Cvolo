@@ -90,12 +90,14 @@ public sealed class ObservedLazyModeTransitionTests
 			return 42;
 		}, observer, "analysis", "snap-inflight");
 
-		var initial = Task.Run(() => lazy.Value);
+		var initial = Task.Factory.StartNew(() => lazy.Value, CancellationToken.None,
+			TaskCreationOptions.LongRunning, TaskScheduler.Default);
 		try
 		{
 			Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "disabled consumer did not enter factory");
 			observer.SetMode(ObservabilityMode.Detailed);
-			var second = Task.Run(() => lazy.Value);
+			var second = Task.Factory.StartNew(() => lazy.Value, CancellationToken.None,
+				TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
 			// The queue also holds recording.mode_changed; a second event means the
 			// detailed consumer has reached the Lazy instrumentation before release.

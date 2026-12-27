@@ -11,6 +11,12 @@ namespace Cvolo.Tests.Tooling;
 /// code units). This exercises the explicit-request path used by the editor when the
 /// automatic resource guard skips a document.
 /// </summary>
+[CollectionDefinition("Timing budgets", DisableParallelization = true)]
+public sealed class TimingBudgetCollection
+{
+}
+
+[Collection("Timing budgets")]
 [Trait("Category", "Timing")]
 public sealed class LargeFileCompletionTests
 {

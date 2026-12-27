@@ -2597,6 +2597,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var symbolic = graph with
 		{
 			AllocationPlans = [],
+			PanicPlans = [],
 			Blocks =
 			[
 				new MirBlock(entry, graph.RootScope,
@@ -2713,6 +2714,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		{
 			Blocks = blocks.ToImmutable(),
 			AllocationPlans = [],
+			PanicPlans = [],
 			Scopes = lexicalExit
 				? [root with { OwnedCleanup = [] }, new MirScope(scopeId, root.Id, origin) { OwnedCleanup = [owner.Local] }]
 				: [root]
@@ -2901,6 +2903,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		return graph with
 		{
 			AllocationPlans = [],
+			PanicPlans = [],
 			Blocks =
 			[
 				new MirBlock(entry, graph.RootScope,

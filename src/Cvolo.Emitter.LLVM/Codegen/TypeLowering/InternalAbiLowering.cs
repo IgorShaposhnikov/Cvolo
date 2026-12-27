@@ -34,7 +34,7 @@ internal static class InternalAbiLowering
 		var physicalParameters = new List<LLVMTypeRef>();
 		if (plan.HasHiddenContext)
 		{
-			physicalParameters.Add(LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0));
+			physicalParameters.Add(LLVMTypeRef.CreatePointer(codegen.Int8Type, 0));
 		}
 
 		foreach (var parameter in plan.Parameters)
@@ -64,12 +64,12 @@ internal static class InternalAbiLowering
 		if (state.Extent <= 0 || payload.Kind != LLVMTypeKind.LLVMArrayTypeKind || payload.ArrayLength != (uint)state.Extent)
 			throw new InvalidOperationException("Owning array payload does not match the selected logical extent.");
 
-		return LLVMTypeRef.CreateStruct([payload, ArrayStateType(state)], false);
+		return LlvmContextTypes.Struct(payload.Context, [payload, ArrayStateType(payload, state)], false);
 	}
 
-	private static LLVMTypeRef ArrayStateType(OwnershipArrayStatePlan plan)
+	private static LLVMTypeRef ArrayStateType(LLVMTypeRef payload, OwnershipArrayStatePlan plan)
 	{
-		return LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, checked((uint)plan.Extent));
+		return LLVMTypeRef.CreateArray(payload.Context.Int1Type, checked((uint)plan.Extent));
 	}
 
 	/// <summary>
@@ -85,7 +85,7 @@ internal static class InternalAbiLowering
 
 	internal static LLVMValueRef PackArrayOwner(LLVMBuilderRef builder, OwnershipArrayStatePlan plan, LLVMValueRef payload, LLVMValueRef state)
 	{
-		if (!state.TypeOf.Equals(ArrayStateType(plan)))
+		if (!state.TypeOf.Equals(ArrayStateType(payload.TypeOf, plan)))
 			throw new InvalidOperationException("Owning array state has an incorrect logical slot domain.");
 
 		var transport = LLVMValueRef.CreateConstNull(ArrayTransportType(payload.TypeOf, plan));

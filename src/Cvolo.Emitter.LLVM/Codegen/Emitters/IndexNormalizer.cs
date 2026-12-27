@@ -16,8 +16,9 @@ internal static class IndexNormalizer
 		if (width == 32)
 			return index;
 
+		var indexType = index.TypeOf.Context.Int32Type;
 		return width < 32
-			? builder.BuildZExt(index, LLVMTypeRef.Int32, "index_i32")
-			: builder.BuildTrunc(index, LLVMTypeRef.Int32, "index_i32");
+			? builder.BuildZExt(index, indexType, "index_i32")
+			: builder.BuildTrunc(index, indexType, "index_i32");
 	}
 }

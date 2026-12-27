@@ -456,7 +456,7 @@ internal sealed unsafe class DebugMetadata : IDisposable
 		fixed (byte* keyPtr = keyBytes)
 		{
 			constant = (IntPtr)LLVMSharp.Interop.LLVM.ValueAsMetadata(
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, value, false));
+				LLVMValueRef.CreateConstInt(_context.Int32Type, value, false));
 			LLVMSharp.Interop.LLVM.AddModuleFlag(
 				_module,
 				LLVMModuleFlagBehavior.LLVMModuleFlagBehaviorWarning,

@@ -79,7 +79,7 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 		if (llvmParameters.Count != semantic.PhysicalParameterCount)
 			throw new InvalidOperationException("LLVM parameter count disagrees with managed ABI signature.");
 
-		return new NativeAbiFunctionPlan(ret, parameters, semantic.HasSRet ? LLVMTypeRef.Void : ret.AbiType, llvmParameters, semantic.HasSRet, semantic.UsesSysVByVal, semantic);
+		return new NativeAbiFunctionPlan(ret, parameters, semantic.HasSRet ? _codegen.VoidType : ret.AbiType, llvmParameters, semantic.HasSRet, semantic.UsesSysVByVal, semantic);
 	}
 
 	/// <summary>

@@ -24,10 +24,11 @@ public sealed class UnsafeCAbiStorageAndBridgeTests : CompilerTestBase
 		Assert.DoesNotContain(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 		var formatter = Assert.Single(context.StructTypes.Values, type => type.IsCanonicalFormatter);
 		var service = new TypeLayoutService(TargetContext.Create(triple, pointerBytes));
-		var llvmContext = LLVMSharp.Interop.LLVMContextRef.Global;
+		using var llvmContext = LLVMSharp.Interop.LLVMContextRef.Create();
 		var llvmFormatter = llvmContext.CreateNamedStruct("Formatter");
 		var lowering = new Cvolo.Emitter.LLVM.Codegen.TypeLowering.LlvmTypeLowering(
-			new Dictionary<TypeIdentity, LLVMSharp.Interop.LLVMTypeRef> { [formatter.Identity] = llvmFormatter }, pointerBytes * 8);
+			new Dictionary<TypeIdentity, LLVMSharp.Interop.LLVMTypeRef> { [formatter.Identity] = llvmFormatter }, pointerBytes * 8,
+			null, llvmContext);
 		var plan = service.GetStructPlan(formatter);
 		llvmFormatter.StructSetBody(plan.PhysicalFields
 			.Select(field => lowering.Lower(formatter.StorageFields[field.DeclarationIndex].Type)).ToArray(), false);
