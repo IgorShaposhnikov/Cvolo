@@ -26,11 +26,11 @@ public sealed class ExternFunctionSemanticTokenTests
 	public void StandaloneVariadicExternFunction_HasExternModifier_AtDeclarationAndCalls()
 	{
 		const string s =
-			"extern void printf(string format, ...);\n" +
+			"extern void printf(nchar* format, ...);\n" +
 			"extern int getchar();\n" +
 			"int main()\n" +
 			"{\n" +
-			"    printf(\"hi\");\n" +
+			"    printf((nchar*)\"hi\");\n" +
 			"    return getchar();\n" +
 			"}\n";
 		var x = Open("Main.cvl", ("Main.cvl", s));

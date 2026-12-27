@@ -1,0 +1,19 @@
+using System;
+
+[LibraryImport("unicode_string_abi", win: "./unicode_string_abi.obj", linux: "./unicode_string_abi.o", mac: "./unicode_string_abi.o")]
+extern "C"
+{
+    int unicode_string_probe(nchar* bytes, nuint length, uint scalar);
+}
+
+[UnsafeBody]
+int main()
+{
+    string text = "AЯ😀";
+    nuint length = (nuint)text.Bytes.Length;
+    uint scalar = (uint)(int)text.Chars[2];
+    Console.WriteLine(text.Length);
+    Console.WriteLine(length);
+    Console.WriteLine(unicode_string_probe(text.AsCString(), length, scalar));
+    return 0;
+}

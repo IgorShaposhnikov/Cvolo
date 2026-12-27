@@ -23,6 +23,25 @@ public sealed class UnsafeCAbiFixtureTests : CompilerTestBase
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]
+	public void UnicodeString_NativeCProbe_ReadsUtf8LengthAndNul(string opt)
+	{
+		var clang = FindClangOrSkip();
+		const string caseFile = "UnsafeCAbi/UnicodeStringNativeFixture.cvl";
+		var objectName = OperatingSystem.IsWindows() ? "unicode_string_abi.obj" : "unicode_string_abi.o";
+		var objectPath = PrepareCObjectForIsolatedCase(clang, caseFile, "unicode_string_abi.c", objectName, opt);
+		Assert.True(File.Exists(objectPath), $"Native fixture object was not created: {objectPath}");
+
+		var (exitCode, stdout, stderr) = RunCompiler(caseFile, opt);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, caseFile);
+
+		var (runCode, runOutput) = ExecuteBinary("UnicodeStringNativeFixture", "UnsafeCAbi");
+		Assert.Equal(0, runCode);
+		Assert.Equal(new[] { "3", "7", "0" }, NormalizeLines(runOutput));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
 	public void RawUnion_SizeStrideAndContainingLayout_MatchPlatformCCompiler(string opt)
 	{
 		var clang = FindClangOrSkip();

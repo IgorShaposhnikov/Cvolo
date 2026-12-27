@@ -35,6 +35,8 @@ public sealed class LiteralsTests : CompilerTestBase
 	[InlineData("UnknownEscapeFail", "CVL1906")]
 	[InlineData("MultiCharLiteralFail", "CVL1907")]
 	[InlineData("HexEscapeRangeFail", "CVL1908")]
+	[InlineData("SurrogateCharLiteralFail", "CVL1908")]
+	[InlineData("UnicodeAboveMaximumFail", "CVL1908")]
 	[InlineData("NullOutsideUnsafeFail", "CVL1104")]
 	[InlineData("NullToRefFail", "CVL1104")]
 	public void Literals_BadInputRejected(string caseName, string expectedId)

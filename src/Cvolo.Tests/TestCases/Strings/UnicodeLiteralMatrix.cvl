@@ -1,0 +1,29 @@
+using System;
+
+int main()
+{
+	string boundaries = "\x7F\u{80}\u{7FF}\u{800}\u{D7FF}\u{E000}\u{FFFF}\u{10000}\u{10FFFF}";
+	Console.WriteLine(boundaries.Length);
+	Console.WriteLine(boundaries.Bytes.Length);
+	Console.WriteLine((int)boundaries.Chars[0]);
+	Console.WriteLine((int)boundaries.Chars[1]);
+	Console.WriteLine((int)boundaries.Chars[2]);
+	Console.WriteLine((int)boundaries.Chars[3]);
+	Console.WriteLine((int)boundaries.Chars[4]);
+	Console.WriteLine((int)boundaries.Chars[5]);
+	Console.WriteLine((int)boundaries.Chars[6]);
+	Console.WriteLine((int)boundaries.Chars[7]);
+	Console.WriteLine((int)boundaries.Chars[8]);
+
+	string escaped = "\x41\u{42}\x43";
+	Console.WriteLine(escaped);
+	Console.WriteLine(escaped.Length);
+	Console.WriteLine(escaped.Bytes.Length);
+	string equal = "A" + "B" + "C";
+	Console.WriteLine(escaped == equal);
+	Console.WriteLine(escaped != equal);
+	string empty = "\u{0}";
+	Console.WriteLine(empty.Length);
+	Console.WriteLine(empty.Bytes.Length);
+	return 0;
+}

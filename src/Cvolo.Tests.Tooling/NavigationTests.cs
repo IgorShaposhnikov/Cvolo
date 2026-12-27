@@ -551,8 +551,8 @@ public sealed class NavigationTests
 	public void ExternFunctionHover_OnDeclarationAndCall_ShowsFullSignature()
 	{
 		const string source =
-			"extern void printf(string format, ...);\n"
-			+ "int Main() { printf(\"ok\"); return 0; }\n";
+			"extern void printf(nchar* format, ...);\n"
+			+ "int Main() { printf((nchar*)\"ok\"); return 0; }\n";
 		var x = Open(("Main.cvl", source));
 		using (x.Fixture)
 		{
@@ -563,7 +563,7 @@ public sealed class NavigationTests
 			Assert.Equal(ToolingSymbolKind.Function, declaration!.Kind);
 			Assert.Equal(ToolingSymbolKind.Function, call!.Kind);
 			Assert.Contains("printf(", declaration.DisplayText, StringComparison.Ordinal);
-			Assert.Contains("string format", declaration.DisplayText, StringComparison.Ordinal);
+			Assert.Contains("nchar* format", declaration.DisplayText, StringComparison.Ordinal);
 			Assert.Contains("printf(", call.DisplayText, StringComparison.Ordinal);
 			Assert.NotEqual("void", call.DisplayText);
 		}
