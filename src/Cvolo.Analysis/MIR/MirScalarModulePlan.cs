@@ -770,6 +770,7 @@ internal sealed class MirScalarModulePlan
 				or MirRawNull or MirRawAddress or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
 				or MirRawUnionAddress or MirRawUnionValue or MirStringConstant or MirStringComparison or MirStringConcatenation or MirStringView or MirStringLength
 				or MirStringClone or MirStringAsCString or MirStringAsUtf8Pointer or MirStringTryAsCString or MirStringByteView or MirStringScalarAt
+				or MirStringByteLength or MirStringScalarAtOffset or MirStringScalarWidthAt
 				or MirTypeDescriptor or MirStringConstant or MirStringComparison or MirStringView
 				or MirConstructionAddress or MirConstruct or MirOptionalInvoke
 				or MirFunctionDelegate or MirBoundMethodDelegate or MirLambda or MirNativeFunctionAddress or MirDelegateInvoke

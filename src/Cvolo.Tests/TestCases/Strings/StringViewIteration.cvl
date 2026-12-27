@@ -1,0 +1,28 @@
+using System;
+
+int main()
+{
+	string text = "AЯ😀";
+	int scalarSum = 0;
+	foreach (char scalar in text.Chars)
+	{
+		scalarSum = scalarSum + (int)scalar;
+	}
+
+	Console.WriteLine(scalarSum);
+	int byteSum = 0;
+	foreach (byte rawByte in text.Bytes)
+	{
+		byteSum = byteSum + (int)rawByte;
+	}
+
+	Console.WriteLine(byteSum);
+	int ncharSum = 0;
+	foreach (nchar rawChar in text.NChars)
+	{
+		ncharSum = ncharSum + (int)(byte)rawChar;
+	}
+
+	Console.WriteLine(ncharSum);
+	return 0;
+}

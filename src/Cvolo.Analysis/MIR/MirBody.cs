@@ -173,6 +173,22 @@ internal sealed record MirStringByteView(HirOrigin Origin, TypeIdentity Type, Mi
 internal sealed record MirStringScalarAt(HirOrigin Origin, MirValueId Value, MirValueId Index) : MirValueInstruction(Origin, TypeSymbol.Char.Identity);
 
 /// <summary>
+/// UTF-8 byte length of a string value. Sequential character iteration uses
+/// the byte cursor bound so each encoded scalar is decoded at most once.
+/// </summary>
+internal sealed record MirStringByteLength(HirOrigin Origin, MirValueId Value) : MirValueInstruction(Origin, TypeSymbol.Int.Identity);
+
+/// <summary>
+/// Decodes the Unicode scalar beginning at a validated UTF-8 byte offset.
+/// </summary>
+internal sealed record MirStringScalarAtOffset(HirOrigin Origin, MirValueId Value, MirValueId Offset) : MirValueInstruction(Origin, TypeSymbol.Char.Identity);
+
+/// <summary>
+/// Encoded UTF-8 byte width of the scalar beginning at a validated byte offset.
+/// </summary>
+internal sealed record MirStringScalarWidthAt(HirOrigin Origin, MirValueId Value, MirValueId Offset) : MirValueInstruction(Origin, TypeSymbol.Int.Identity);
+
+/// <summary>
 /// Raw operations retain their source operand types and ordering. They do
 /// not establish a safe loan or imply bounds or null checks.
 /// </summary>

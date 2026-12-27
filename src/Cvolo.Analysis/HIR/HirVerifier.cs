@@ -674,7 +674,8 @@ internal static class HirVerifier
 						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore
 						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirCatchDiscard or HirTryStep
 						or HirStringComparison or HirStringConcatenation or HirStringLength or HirStringClone or HirStringAsCString or HirStringAsUtf8Pointer
-						or HirStringTryAsCString or HirStringByteView or HirStringScalarAt or HirStringInterpolation or HirConsoleFormat or HirRawCast))
+						or HirStringTryAsCString or HirStringByteView or HirStringScalarAt or HirStringInterpolation
+						or HirForeach { CollectionIsStringChars: true } or HirConsoleFormat or HirRawCast))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -1970,14 +1971,17 @@ internal static class HirVerifier
 								Role: HirGeneratedRole.LoopControl
 							}
 							|| selection.Origin != loop.Origin
-							|| Use(loop.Collection) is not HirPlace collection || !collection.Type.Equals(selection.Collection)
-							|| !MatchesForeachCollection(body, collection.Type, selection) || !MatchesForeachItem(body, selection)
+							|| Use(loop.Collection) is not { } collectionOperand
+							|| !MatchesForeachCollectionOperand(body, loop, collectionOperand)
+							|| !MatchesForeachCollection(body, selection.Collection, selection) || !MatchesForeachItem(body, selection)
 							|| !MatchesForeachIterator(body, loop)
 							|| Local(loop.Item) is not { IsParameter: false } item
 							|| !item.Type.Equals(selection.Binding) || item.Origin != loop.Origin
 							|| item.IsMutable != (selection.BindingKind is ForEachVariableKind.Var or ForEachVariableKind.RefVar)
 							|| !CheckRegion(loop.Body, index) || loop.Body.Statements.Any(statement => statement.Ordinal <= loop.Collection.Ordinal))
+						{
 							return false;
+						}
 
 						break;
 					}
@@ -2566,6 +2570,39 @@ internal static class HirVerifier
 				&& body.StorageShapes.GetValueOrDefault(unary.Type) is HirOptionShape option && option.Payload.Equals(unary.Enum),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Validates how the loop obtains its collection descriptor. Stored
+	/// collections use a place; borrowed string views and decoded character
+	/// sequences use transient value operands with the captured slice shape.
+	/// </summary>
+	private static bool MatchesForeachCollectionOperand(HirBody body, HirForeach loop, HirOperation collectionOperand)
+	{
+		var selection = loop.Selection;
+		if (loop.CollectionIsStringChars)
+		{
+			if (loop.CollectionIsValue || selection.Enumerator is not null || selection.CurrentReturnsReference
+				|| selection.Extent is not null
+				|| body.StorageShapes.GetValueOrDefault(selection.Collection) is not HirSliceShape { Element: var scalar }
+				|| !scalar.Equals(TypeSymbol.Char.Identity))
+				return false;
+
+			return collectionOperand is HirValue decodedSource
+				&& decodedSource.Type.Equals(TypeSymbol.String.Identity);
+		}
+
+		if (loop.CollectionIsValue)
+		{
+			if (collectionOperand is not HirValue view)
+				return false;
+
+			return view.Type.Equals(selection.Collection)
+				&& body.StorageShapes.GetValueOrDefault(selection.Collection) is HirSliceShape;
+		}
+
+		return collectionOperand is HirPlace collection
+			&& collection.Type.Equals(selection.Collection);
 	}
 
 	/// <summary>

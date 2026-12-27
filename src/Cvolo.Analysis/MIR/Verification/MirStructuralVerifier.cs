@@ -519,6 +519,22 @@ internal static class MirStructuralVerifier
 					&& ValueType(scalarAt.Value, values).Equals(TypeSymbol.String.Identity)
 					&& ValueExists(scalarAt.Index, values)
 					&& ValueType(scalarAt.Index, values).Equals(TypeSymbol.Int.Identity);
+			case MirStringByteLength byteLength:
+				return byteLength.Type.Equals(TypeSymbol.Int.Identity)
+					&& ValueExists(byteLength.Value, values)
+					&& ValueType(byteLength.Value, values).Equals(TypeSymbol.String.Identity);
+			case MirStringScalarAtOffset scalarAtOffset:
+				return scalarAtOffset.Type.Equals(TypeSymbol.Char.Identity)
+					&& ValueExists(scalarAtOffset.Value, values)
+					&& ValueType(scalarAtOffset.Value, values).Equals(TypeSymbol.String.Identity)
+					&& ValueExists(scalarAtOffset.Offset, values)
+					&& ValueType(scalarAtOffset.Offset, values).Equals(TypeSymbol.Int.Identity);
+			case MirStringScalarWidthAt scalarWidth:
+				return scalarWidth.Type.Equals(TypeSymbol.Int.Identity)
+					&& ValueExists(scalarWidth.Value, values)
+					&& ValueType(scalarWidth.Value, values).Equals(TypeSymbol.String.Identity)
+					&& ValueExists(scalarWidth.Offset, values)
+					&& ValueType(scalarWidth.Offset, values).Equals(TypeSymbol.Int.Identity);
 			case MirIntegerConvert conversion:
 				return conversion.SourceType.Equals(ValueType(conversion.Operand, values))
 					&& ScalarPrimitiveFacts.IsInteger(conversion.SourceType)

@@ -1206,6 +1206,20 @@ internal sealed record HirForeach(HirOperationId Id, HirOrigin Origin, HirRegion
 	/// MIR supplies the actual cleanup edges using the captured storage shape.
 	/// </summary>
 	internal bool RequiresIteratorCleanup { get; init; }
+
+	/// <summary>
+	/// The collection operand is a borrowed view value rather than stored
+	/// collection place. The view descriptor is materialized once before the
+	/// loop and reused for every iteration.
+	/// </summary>
+	internal bool CollectionIsValue { get; init; }
+
+	/// <summary>
+	/// The collection operand is the immutable string source whose decoded
+	/// character view is iterated sequentially. The view itself has no slice
+	/// backing because UTF-8 scalars are decoded from variable-width bytes.
+	/// </summary>
+	internal bool CollectionIsStringChars { get; init; }
 }
 
 /// <summary>

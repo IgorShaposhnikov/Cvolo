@@ -797,6 +797,36 @@ internal sealed partial class BodyLowerer
 	/// </summary>
 	private void LowerForeach(HirForeach loop, HirRegionId parent)
 	{
+		if (loop.CollectionIsStringChars)
+		{
+			var decodedText = LowerValue(loop.Collection);
+			var decodedCleanup = loop.RequiresIteratorCleanup ? ImmutableArray.Create(loop.Iterator!.Value) : ImmutableArray<HirLocalId>.Empty;
+			_builder.AddScope(new HirRegion(loop.LoopScope, loop.Origin, []) { OwnedCleanup = decodedCleanup }, parent);
+			_builder.AddScope(loop.Body, loop.LoopScope);
+			var decodedEntry = _builder.CreateBlock(loop.LoopScope);
+			Goto(loop.Origin, decodedEntry);
+			_builder.SelectBlock(decodedEntry);
+			LowerDecodedStringCharsForeach(loop, parent, decodedText);
+			return;
+		}
+
+		if (loop.CollectionIsValue)
+		{
+			var viewSource = (HirValue)_source.GetOperation(loop.Collection);
+			var viewValue = LowerValue(loop.Collection);
+			if (_source.StorageShapes.GetValueOrDefault(viewSource.Type) is not HirSliceShape viewSlice)
+				throw Unsupported(loop);
+
+			var viewCleanup = loop.RequiresIteratorCleanup ? ImmutableArray.Create(loop.Iterator!.Value) : ImmutableArray<HirLocalId>.Empty;
+			_builder.AddScope(new HirRegion(loop.LoopScope, loop.Origin, []) { OwnedCleanup = viewCleanup }, parent);
+			_builder.AddScope(loop.Body, loop.LoopScope);
+			var viewEntry = _builder.CreateBlock(loop.LoopScope);
+			Goto(loop.Origin, viewEntry);
+			_builder.SelectBlock(viewEntry);
+			LowerSliceForeach(loop, parent, viewValue, viewSlice);
+			return;
+		}
+
 		var source = (HirPlace)_source.GetOperation(loop.Collection);
 		var collection = LowerPlace(loop.Collection);
 		var collectionType = source.Type;
@@ -834,6 +864,44 @@ internal sealed partial class BodyLowerer
 			throw Unsupported(loop);
 
 		LowerArrayForeach(loop, parent, collection, writable, array);
+	}
+
+	/// <summary>
+	/// Sequentially decodes UTF-8 scalars from an immutable string payload.
+	/// The induction value is a byte offset; each iteration reads one scalar
+	/// and advances by that scalar's encoded width so every byte is visited once.
+	/// </summary>
+	private void LowerDecodedStringCharsForeach(HirForeach loop, HirRegionId parent, MirValueId text)
+	{
+		var byteLength = _builder.AppendValue(new MirStringByteLength(loop.Origin, text));
+		var test = _builder.CreateBlock(loop.LoopScope);
+		var body = _builder.CreateBlock(loop.Body.Id);
+		var target = new JumpTarget(_exitFrames.Count, parent, loop.LoopScope);
+		var zero = _builder.AppendValue(new MirIntegerConstant(loop.Origin, TypeSymbol.Int.Identity, 0));
+		Goto(loop.Origin, test, zero);
+
+		_builder.SelectBlock(test);
+		var offset = _builder.AppendValue(new MirBlockParameter(loop.Origin, TypeSymbol.Int.Identity));
+		var inBounds = _builder.AppendValue(new MirScalarBinary(loop.Origin, TypeSymbol.Bool.Identity, TypeSymbol.Int.Identity,
+			">", BuiltinBinaryOperatorKind.IntegerComparison, byteLength, offset, false));
+		_builder.Terminate(new MirBranch(loop.Origin, inBounds, _builder.Edge(body), _builder.Edge(BreakDestination(target))));
+
+		_builder.SelectBlock(body);
+		_builder.Append(new MirStorageBegin(loop.Origin, loop.Item));
+		var decoded = _builder.AppendValue(new MirStringScalarAtOffset(loop.Origin, text, offset));
+		_builder.Append(new MirInitialize(loop.Origin, loop.Item, decoded));
+		LowerIterationBody(loop, target);
+
+		if (target.Continue is { } advance)
+		{
+			_builder.SelectBlock(advance);
+			var width = _builder.AppendValue(new MirStringScalarWidthAt(loop.Origin, text, offset));
+			var next = _builder.AppendValue(new MirScalarBinary(loop.Origin, TypeSymbol.Int.Identity, TypeSymbol.Int.Identity,
+				"+", BuiltinBinaryOperatorKind.IntegerArithmetic, offset, width, false));
+			Goto(loop.Origin, test, next);
+		}
+
+		_builder.SelectBlock(target.Break!.Value);
 	}
 
 

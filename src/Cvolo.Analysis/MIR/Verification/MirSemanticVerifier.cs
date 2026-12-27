@@ -1723,6 +1723,24 @@ internal static class MirSemanticVerifier
 						&& Before(scalarAt.Value, scalarAt.Index):
 						break;
 
+					case MirStringByteLength byteLength when Value(byteLength.Value, index) is { } byteLengthText
+						&& byteLengthText.Type.Equals(TypeSymbol.String.Identity):
+						break;
+
+					case MirStringScalarAtOffset scalarAtOffset when Value(scalarAtOffset.Value, index) is { } offsetText
+						&& offsetText.Type.Equals(TypeSymbol.String.Identity)
+						&& Value(scalarAtOffset.Offset, index) is { } scalarOffset
+						&& scalarOffset.Type.Equals(TypeSymbol.Int.Identity)
+						&& Before(scalarAtOffset.Value, scalarAtOffset.Offset):
+						break;
+
+					case MirStringScalarWidthAt scalarWidth when Value(scalarWidth.Value, index) is { } widthText
+						&& widthText.Type.Equals(TypeSymbol.String.Identity)
+						&& Value(scalarWidth.Offset, index) is { } widthOffset
+						&& widthOffset.Type.Equals(TypeSymbol.Int.Identity)
+						&& Before(scalarWidth.Value, scalarWidth.Offset):
+						break;
+
 					case MirRawNull rawNull when body.StorageShapes.GetValueOrDefault(rawNull.Type) is HirDelegateShape { NativeAbi: not null }
 						|| allowsUnsafe && body.StorageShapes.GetValueOrDefault(rawNull.Type) is HirRawPointerShape:
 						break;

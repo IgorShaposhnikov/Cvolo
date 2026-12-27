@@ -27,6 +27,9 @@ internal static class MirOperandUses
 			MirStringTryAsCString tryAsCString => [tryAsCString.Value],
 			MirStringByteView byteView => [byteView.Value],
 			MirStringScalarAt scalarAt => [scalarAt.Value, scalarAt.Index],
+			MirStringByteLength byteLength => [byteLength.Value],
+			MirStringScalarAtOffset scalarAtOffset => [scalarAtOffset.Value, scalarAtOffset.Offset],
+			MirStringScalarWidthAt scalarWidth => [scalarWidth.Value, scalarWidth.Offset],
 			MirRawAddress address => AddressDependencies(body, address.Place),
 			MirRawCast cast => [cast.Operand],
 			MirRawBinary binary => [binary.Left, binary.Right],
@@ -135,7 +138,8 @@ internal static class MirOperandUses
 				or MirFloatingConstant or MirBlockParameter or MirCleanupValue or MirEnumConstant or MirEnumUnary
 				or MirEnumBinary or MirEnumTest or MirResultValue or MirResultPayload or MirTypeDescriptor or MirStringConstant
 				or MirStringComparison or MirStringConcatenation or MirStringLength or MirStringClone or MirStringAsCString
-				or MirStringAsUtf8Pointer or MirStringTryAsCString or MirStringByteView or MirStringScalarAt or MirRawNull or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
+				or MirStringAsUtf8Pointer or MirStringTryAsCString or MirStringByteView or MirStringScalarAt
+				or MirStringByteLength or MirStringScalarAtOffset or MirStringScalarWidthAt or MirRawNull or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
 				or MirRawUnionValue or MirNativeInvoke or MirBoundMethodDelegate or MirLambda or MirDelegateInvoke
 				or MirIntrinsic or MirFormatPart or MirFormatSink or MirFormatText or MirFormatStringFinish or MirInlineAsm or MirIntegerConvert
 				or MirFloatingConvert or MirScalarUnary or MirScalarBinary or MirOptionPayload or MirVariantTest

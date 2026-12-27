@@ -3275,22 +3275,67 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		var origin = GeneratedOrigin(syntax, HirGeneratedPurpose.ForeachLowering, HirGeneratedRole.LoopControl);
 		if (!context.Facts.ForeachPlans.TryGetValue(syntax, out var plan) || plan.Origin != origin
-			|| BindPlace(syntax.Collection) is not { } collection
-			|| !collection.Type.Equals(plan.Collection) || !CaptureForeachItem(plan))
+			|| !CaptureForeachItem(plan))
+		{
 			return null;
+		}
 
-		var collectionType = _shapes.GetValueOrDefault(collection.Type) is HirReferenceShape reference
-			? reference.Referent : collection.Type;
-		var matches = plan.Enumerator is not null
-			? CaptureForeachEnumerator(plan, collectionType)
-			: !plan.CurrentReturnsReference && (_shapes.GetValueOrDefault(collectionType) switch
-			{
-				HirArrayShape array => array.Extent == plan.Extent && array.Element.Equals(plan.Element),
-				HirSliceShape slice => plan.Extent is null && slice.Element.Equals(plan.Element),
-				_ => false
-			});
-		if (!matches)
+		HirOperationId collectionId;
+		var collectionIsValue = false;
+		var collectionIsStringChars = false;
+		var isStringView = syntax.Collection is MemberAccessExpressionSyntax viewMember
+			&& context.Facts.StringViews.TryGetValue(viewMember, out _);
+		if (!isStringView && BindPlace(syntax.Collection) is { } collection)
+		{
+			if (!collection.Type.Equals(plan.Collection))
+				return null;
+
+			collectionId = collection.Id;
+		}
+		else if (syntax.Collection is MemberAccessExpressionSyntax charsMember
+			&& context.Facts.StringViews.TryGetValue(charsMember, out var foreachView)
+			&& foreachView.Kind == Semantics.StringViewKind.Chars
+			&& CaptureSlice(foreachView.ViewType)
+			&& plan.Enumerator is null && !plan.CurrentReturnsReference && plan.Extent is null
+			&& _shapes.GetValueOrDefault(plan.Collection) is HirSliceShape { Element: var scalarElement }
+			&& scalarElement.Equals(TypeSymbol.Char.Identity)
+			&& BindValue(charsMember.Expression) is { } decodedSource
+			&& decodedSource.Type.Equals(TypeSymbol.String.Identity))
+		{
+			collectionId = decodedSource.Id;
+			collectionIsStringChars = true;
+		}
+		else if (isStringView && BindValue(syntax.Collection) is { } viewCollection
+			&& viewCollection.Type.Equals(plan.Collection))
+		{
+			collectionId = viewCollection.Id;
+			collectionIsValue = true;
+		}
+		else
+		{
 			return null;
+		}
+
+		if (collectionIsStringChars)
+		{
+			// The decoded view iterates UTF-8 scalars directly from the immutable
+			// string payload; no slice storage shape is required.
+		}
+		else
+		{
+			var collectionType = _shapes.GetValueOrDefault(plan.Collection) is HirReferenceShape reference
+				? reference.Referent : plan.Collection;
+			var matches = plan.Enumerator is not null
+				? CaptureForeachEnumerator(plan, collectionType)
+				: !plan.CurrentReturnsReference && (_shapes.GetValueOrDefault(collectionType) switch
+				{
+					HirArrayShape array => array.Extent == plan.Extent && array.Element.Equals(plan.Element),
+					HirSliceShape slice => plan.Extent is null && slice.Element.Equals(plan.Element),
+					_ => false
+				});
+			if (!matches)
+				return null;
+		}
 
 		var loopScope = NewRegion();
 		HirLocalId? iterator = null;
@@ -3312,10 +3357,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				|| BindTarget(syntax.Body, syntax.Label, true) is not { } body)
 				return null;
 
-			var operation = Add(new HirForeach(NextId(), origin, loopScope, plan, collection.Id, item.Id, body)
+			var operation = Add(new HirForeach(NextId(), origin, loopScope, plan, collectionId, item.Id, body)
 			{
 				Iterator = iterator,
-				RequiresIteratorCleanup = requiresCleanup
+				RequiresIteratorCleanup = requiresCleanup,
+				CollectionIsValue = collectionIsValue,
+				CollectionIsStringChars = collectionIsStringChars
 			});
 			if (iterator.HasValue)
 				_structuralIteratorSites.Add(operation.Id, syntax);
