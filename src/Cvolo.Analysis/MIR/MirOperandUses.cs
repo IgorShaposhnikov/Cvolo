@@ -88,6 +88,7 @@ internal static class MirOperandUses
 			MirRead read => AddressDependencies(body, read.Place),
 			MirInitialize initialize => [initialize.Value],
 			MirStore store => AddressDependencies(body, store.Place).Append(store.Value),
+			MirOwnedExternalStore externalStore => AddressDependencies(body, externalStore.Place).Append(externalStore.Value),
 			MirFinallyActivate or MirTakeDeferOwner or MirIntegerConstant or MirBooleanConstant or MirFloatingConstant
 				or MirBlockParameter or MirCleanupValue or MirEnumConstant or MirResultValue or MirTypeDescriptor
 				or MirStringConstant or MirRawNull or MirFunctionDelegate or MirNativeFunctionAddress or MirFormatSink
@@ -134,6 +135,7 @@ internal static class MirOperandUses
 			MirAllocationErrorCode error => [error.Allocation],
 			MirRead read => [read.Place],
 			MirStore store => [store.Place],
+			MirOwnedExternalStore externalStore => [externalStore.Place],
 			MirDeferRegister or MirFinallyActivate or MirTakeDeferOwner or MirIntegerConstant or MirBooleanConstant
 				or MirFloatingConstant or MirBlockParameter or MirCleanupValue or MirEnumConstant or MirEnumUnary
 				or MirEnumBinary or MirEnumTest or MirResultValue or MirResultPayload or MirTypeDescriptor or MirStringConstant
@@ -233,6 +235,7 @@ internal static class MirOperandUses
 			MirDeferRegister register => register.Snapshots.Select(snapshot => snapshot.Value),
 			MirInitialize initialize => [initialize.Value],
 			MirStore store => [store.Value],
+			MirOwnedExternalStore externalStore => [externalStore.Value],
 			MirInstallReplacement install => [install.Staged],
 			MirConstruct construct => construct.Arguments,
 			MirConstructInto construct => construct.Arguments,

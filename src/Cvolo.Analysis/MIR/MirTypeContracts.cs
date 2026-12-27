@@ -127,7 +127,7 @@ internal static class MirTypeContracts
 		if (shapes.GetValueOrDefault(subject) is HirReferenceShape reference)
 			return reference.Referent;
 
-		return IsOwned(subject, shapes) ? null : subject;
+		return subject;
 	}
 
 	internal static TypeIdentity? VariantPayload(TypeIdentity type, int variant, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)

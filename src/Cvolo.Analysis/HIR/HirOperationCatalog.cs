@@ -197,6 +197,7 @@ internal static class HirOperationCatalog
 
 		RegisterUpdate(builder, typeof(HirAssignment));
 		RegisterUpdate(builder, typeof(HirOwnedReplace));
+		RegisterUpdate(builder, typeof(HirOwnedExternalStore));
 		RegisterUpdate(builder, typeof(HirUnionStore));
 		RegisterUpdate(builder, typeof(HirCompoundAssignment));
 

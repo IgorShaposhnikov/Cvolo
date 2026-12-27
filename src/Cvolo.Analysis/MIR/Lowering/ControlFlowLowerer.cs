@@ -55,6 +55,10 @@ internal sealed partial class BodyLowerer
 					LowerReplacement(replacement);
 					break;
 
+				case HirOwnedExternalStore externalStore:
+					LowerOwnedExternalStore(externalStore);
+					break;
+
 				case HirUnionStore store:
 					LowerUnionStore(store);
 					break;
@@ -560,11 +564,16 @@ internal sealed partial class BodyLowerer
 	private void InitializePattern(HirLocalId binding, HirOrigin origin, MirValueId subject, TypeIdentity owner, int variant)
 	{
 		var local = _source.Locals[binding.Ordinal];
-		if (IsOwned(local.Type))
+		if (IsOwned(local.Type) && !local.Type.Equals(TypeSymbol.String.Identity))
 			throw new UnsupportedOperation(origin, "Pattern cannot copy owning storage.");
 
 		_builder.Append(new MirStorageBegin(origin, binding));
 		var payload = _builder.AppendValue(new MirPatternPayload(origin, local.Type, subject, owner, variant));
+		if (IsOwned(local.Type))
+		{
+			payload = _builder.AppendValue(new MirStringClone(origin, payload));
+		}
+
 		_builder.Append(new MirInitialize(origin, binding, payload));
 	}
 
@@ -763,6 +772,10 @@ internal sealed partial class BodyLowerer
 
 				case HirOwnedReplace replacement:
 					LowerReplacement(replacement);
+					break;
+
+				case HirOwnedExternalStore externalStore:
+					LowerOwnedExternalStore(externalStore);
 					break;
 
 				case HirUnionStore store:

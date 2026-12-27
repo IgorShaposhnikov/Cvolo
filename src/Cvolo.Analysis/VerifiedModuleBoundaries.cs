@@ -334,11 +334,7 @@ internal sealed class VerifiedModuleBoundaries
 		ImmutableDictionary<string, AbiSignaturePlan> reservedRuntime)
 	{
 		var requiresAllocation = plan.Bodies.Any(body => body.Graph.CleanupActions.Any(action => action.IsStacked)
-			|| body.Graph.Blocks.Any(block => block.Instructions.Any(instruction => instruction is MirHeapReserve or MirStringConcatenation or MirStringClone or MirFormatStringFinish
-					|| instruction is MirDestroyOld destroy && HasStringRelease(destroy.Operations)
-					|| instruction is MirDiscardOwner discard && HasStringRelease(discard.Operations))
-				|| block.Terminator is MirReturn returned && HasStringRelease(returned.CleanupOperations)
-				|| MirControlFlow.Successors(block.Terminator).Any(edge => HasStringRelease(edge.CleanupOperations))));
+			|| body.Graph.Blocks.Any(block => block.Instructions.Any(instruction => instruction is MirHeapReserve or MirStringConcatenation or MirStringClone or MirFormatStringFinish)));
 		var requiresCheckedExit = plan.Bodies.Any(body => !IsSdkBody(preparation, body.Graph)
 			&& body.Graph.Blocks.Any(block => RequiresCheckedExit(body.Graph, block)));
 		var runtime = ImmutableDictionary<string, AbiSignaturePlan>.Empty.WithComparers(StringComparer.Ordinal);
@@ -366,11 +362,6 @@ internal sealed class VerifiedModuleBoundaries
 	/// implementation whose checked failure paths remain outside the
 	/// application's hosted runtime demand.
 	/// </summary>
-	private static bool HasStringRelease(ImmutableArray<MirBoundCleanupStep> operations)
-	{
-		return operations.Any(operation => operation.Step.Kind == MirDropStepKind.ReleaseStringPayload);
-	}
-
 	private static bool IsSdkBody(PreparedExecutableCompilation preparation, MirBody graph)
 	{
 		foreach (var root in preparation.Dependencies.Roots)

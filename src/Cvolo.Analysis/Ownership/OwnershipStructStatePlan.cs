@@ -60,6 +60,7 @@ public static class OwnershipStructStatePlan
 	private enum ShapeKind
 	{
 		Detached,
+		OwnedLeaf,
 		Structure,
 		Destructor,
 		Tagged,
@@ -105,6 +106,8 @@ public static class OwnershipStructStatePlan
 		{
 			if (ScalarPrimitiveFacts.IsScalar(candidate.Identity) || candidate.Equals(TypeSymbol.Void))
 				return new Shape<TypeSymbol>(ShapeKind.Detached, []);
+			if (candidate.Equals(TypeSymbol.String))
+				return new Shape<TypeSymbol>(ShapeKind.OwnedLeaf, []);
 
 			if (candidate.Identity.IsDependent || candidate.OpenApplication is not null)
 				return null;
@@ -134,6 +137,8 @@ public static class OwnershipStructStatePlan
 		{
 			if (ScalarPrimitiveFacts.IsScalar(candidate) || candidate.Equals(TypeSymbol.Void.Identity))
 				return new Shape<TypeIdentity>(ShapeKind.Detached, []);
+			if (candidate.Equals(TypeSymbol.String.Identity))
+				return new Shape<TypeIdentity>(ShapeKind.OwnedLeaf, []);
 
 			if (candidate.IsDependent)
 				return null;
@@ -181,7 +186,7 @@ public static class OwnershipStructStatePlan
 
 			try
 			{
-				var owned = shape.Kind == ShapeKind.Destructor;
+				var owned = shape.Kind is ShapeKind.Destructor or ShapeKind.OwnedLeaf;
 				foreach (var child in shape.Children)
 				{
 					if (Classify(child) is not { } childOwned)

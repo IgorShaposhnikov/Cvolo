@@ -260,6 +260,19 @@ internal sealed partial class BodyLowerer
 
 
 	/// <summary>
+	/// Lowers an ownership transfer into storage reached through a mutable
+	/// reference. The destination place is evaluated before the staged value,
+	/// matching the HIR evaluation order.
+	/// </summary>
+	private void LowerOwnedExternalStore(HirOwnedExternalStore store)
+	{
+		var place = LowerPlace(store.Place);
+		var value = LowerValue(store.Value);
+		_builder.Append(new MirOwnedExternalStore(store.Origin, place, value));
+	}
+
+
+	/// <summary>
 	/// Scalar captures in a cleanup body access the actual invocation
 	/// snapshot, not the local that was used to form the registration.
 	/// Other locals retain the ordinary lexical storage representation.
@@ -457,11 +470,17 @@ internal sealed partial class BodyLowerer
 				{
 					var storage = _source.Locals[local.Local.Ordinal];
 					var place = LowerLocalAddress(local.Origin, local.Type, storage.IsMutable, local.Local);
-					return _builder.AppendValue(new MirRead(local.Origin, local.Type, place));
+					var borrowOnly = MirTypeContracts.IsOwned(local.Type, _source.StorageShapes)
+						&& !local.Type.Equals(TypeSymbol.String.Identity);
+					return _builder.AppendValue(new MirRead(local.Origin, local.Type, place) { BorrowOnly = borrowOnly });
 				}
 
 			case HirLoad load:
-				return _builder.AppendValue(new MirRead(load.Origin, load.Type, LowerPlace(load.Place)));
+				{
+					var borrowOnly = MirTypeContracts.IsOwned(load.Type, _source.StorageShapes)
+						&& !load.Type.Equals(TypeSymbol.String.Identity);
+					return _builder.AppendValue(new MirRead(load.Origin, load.Type, LowerPlace(load.Place)) { BorrowOnly = borrowOnly });
+				}
 
 			case HirSliceFromArray view:
 				return _builder.AppendValue(new MirSliceView(view.Origin, view.Type, LowerPlace(view.Array), view.Extent));

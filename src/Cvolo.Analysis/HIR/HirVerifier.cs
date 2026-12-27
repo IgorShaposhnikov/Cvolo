@@ -543,7 +543,7 @@ internal static class HirVerifier
 				|| local.Origin.FilePath != body.Root.Origin.FilePath || local.Origin.DefaultParameter is not null)
 				return false;
 
-			if (local.AllowsProjectionWrite && (local.IsMutable || local.IsHeapAllocated || IsOwned(body, local.Type)
+			if (local.AllowsProjectionWrite && (local.IsMutable || local.IsHeapAllocated
 				|| body.StorageShapes.GetValueOrDefault(local.Type) is not (HirStructShape { Destructor: null } or HirArrayShape or HirRawUnionShape)))
 				return false;
 
@@ -621,7 +621,7 @@ internal static class HirVerifier
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
 				|| value.Type.Equals(body.DestructorOwner)
 				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional or HirCoalesce or HirCatchValue or HirOptionalChain or HirString or HirStringConcatenation or HirStringClone or HirStringView or HirTypeDescriptor or HirStringInterpolation)
-					&& !(value is HirLocalReference borrowedString && borrowedString.Type.Equals(TypeSymbol.String.Identity))
+					&& value is not (HirLocalReference or HirLoad)
 					&& !(value is HirFormDefault defaultFormation && HirDefaultRecipe.FormsWithoutActiveResources(defaultFormation.Type, body.StorageShapes))
 					&& !(value is HirDefault defaultArgument && IsValidDefault(body, defaultArgument)
 						&& HirDefaultRecipe.FormsWithoutActiveResources(defaultArgument.Type, body.StorageShapes))))
@@ -670,12 +670,13 @@ internal static class HirVerifier
 					return null;
 
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
-					&& operation is not (HirDeclaration or HirHeapDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
+					&& operation is not (HirDeclaration or HirHeapDeclaration or HirOwnedReplace or HirOwnedExternalStore or HirCall or HirReturn or HirStructValue or HirArrayValue
 						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore
 						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirCatchDiscard or HirTryStep
 						or HirStringComparison or HirStringConcatenation or HirStringLength or HirStringClone or HirStringAsCString or HirStringAsUtf8Pointer
 						or HirStringTryAsCString or HirStringByteView or HirStringScalarAt or HirStringInterpolation
-						or HirForeach { CollectionIsStringChars: true } or HirConsoleFormat or HirRawCast))
+						or HirForeach { CollectionIsStringChars: true } or HirConsoleFormat or HirFormatterWrite
+						or HirVariantTest or HirSwitch or HirRawCast))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -1536,7 +1537,9 @@ internal static class HirVerifier
 						{
 							if (field.FieldOrdinal < 0 || field.FieldOrdinal >= shape.Fields.Length || !initialized.Add(field.FieldOrdinal)
 								|| Operand(field.Value) is not { } fieldValue || !fieldValue.Type.Equals(shape.Fields[field.FieldOrdinal].Type)
-								|| IsOwned(body, fieldValue.Type) && fieldValue is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue)
+								|| IsOwned(body, fieldValue.Type) && fieldValue is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall
+									or HirOptionValue or HirResultValue or HirUnionValue or HirString or HirStringConcatenation
+									or HirStringInterpolation or HirStringClone or HirStringView or HirTypeDescriptor or HirConditional)
 								|| field.Value.Ordinal <= previous)
 								return false;
 
@@ -1555,7 +1558,9 @@ internal static class HirVerifier
 						foreach (var element in array.Elements)
 						{
 							if (Operand(element) is not { } elementValue || !elementValue.Type.Equals(shape.Element)
-								|| IsOwned(body, elementValue.Type) && elementValue is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue)
+								|| IsOwned(body, elementValue.Type) && elementValue is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall
+								or HirOptionValue or HirResultValue or HirUnionValue or HirString or HirStringConcatenation
+								or HirStringInterpolation or HirStringClone or HirStringView or HirTypeDescriptor or HirConditional)
 								|| element.Ordinal <= previous)
 								return false;
 
@@ -1694,6 +1699,15 @@ internal static class HirVerifier
 
 						break;
 					}
+
+				case HirOwnedExternalStore externalStore:
+					if (Use(externalStore.Place) is not HirPlace { IsWritable: true } externalPlace
+						|| Operand(externalStore.Value) is not { } externalValue
+						|| !externalPlace.Type.Equals(externalValue.Type) || !IsOwned(body, externalPlace.Type)
+						|| externalStore.Place.Ordinal >= externalStore.Value.Ordinal)
+						return false;
+
+					break;
 
 				case HirAssignment assignment:
 					{
@@ -1875,22 +1889,26 @@ internal static class HirVerifier
 					break;
 
 				case HirIf branch:
-					if (Operand(branch.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
-						|| !CheckRegion(branch.Then, index) || branch.Else is { } otherwise && !CheckRegion(otherwise, index))
-						return false;
-
-					if (branch.PatternBinding is { } matchedBinding)
 					{
-						if (condition is not HirVariantTest match || body.GetOperation(match.Operand) is not HirValue matchSubject
-							|| GetTaggedVariant(body, match.Union, match.VariantOrdinal) is not { } matchPayload
-							|| matchPayload.Equals(TypeSymbol.Void.Identity)
-							|| Local(matchedBinding) is not { IsParameter: false, IsMutable: true } matchedLocal
-							|| matchedLocal.Origin != match.Origin
-							|| !MatchesPatternBinding(body, matchSubject.Type, match.Union, matchPayload, matchedLocal.Type))
+						var patternOwners = branch.PatternBinding is { } ownerBinding && Local(ownerBinding) is { } ownerLocal
+							&& IsOwned(body, ownerLocal.Type) ? ImmutableArray.Create(ownerBinding) : default;
+						if (Operand(branch.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
+							|| !CheckRegion(branch.Then, index, patternOwners) || branch.Else is { } otherwise && !CheckRegion(otherwise, index))
 							return false;
-					}
 
-					break;
+						if (branch.PatternBinding is { } matchedBinding)
+						{
+							if (condition is not HirVariantTest match || body.GetOperation(match.Operand) is not HirValue matchSubject
+								|| GetTaggedVariant(body, match.Union, match.VariantOrdinal) is not { } matchPayload
+								|| matchPayload.Equals(TypeSymbol.Void.Identity)
+								|| Local(matchedBinding) is not { IsParameter: false, IsMutable: true } matchedLocal
+								|| matchedLocal.Origin != match.Origin
+								|| !MatchesPatternBinding(body, matchSubject.Type, match.Union, matchPayload, matchedLocal.Type))
+								return false;
+						}
+
+						break;
+					}
 
 				case HirSwitch dispatch:
 					{
@@ -1908,7 +1926,9 @@ internal static class HirVerifier
 						var last = dispatch.Subject.Ordinal;
 						foreach (var arm in dispatch.Arms)
 						{
-							if (arm.Origin != arm.Body.Origin || !CheckRegion(arm.Body, index)
+							var armOwners = arm.Binding is { } armBinding && Local(armBinding) is { } armLocal
+								&& IsOwned(body, armLocal.Type) ? ImmutableArray.Create(armBinding) : default;
+							if (arm.Origin != arm.Body.Origin || !CheckRegion(arm.Body, index, armOwners)
 								|| arm.Body.Statements.Any(statement => statement.Ordinal <= last))
 								return false;
 
@@ -2502,7 +2522,7 @@ internal static class HirVerifier
 		var signature = member.Target;
 		if (signature.Callable.IsDependent || !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
 			|| signature.Parameters.IsEmpty || signature.Parameters.Any(parameter => parameter.Default is not null)
-			|| IsOwned(body, member.Type) || !IsStorage(body, member.Type))
+			|| !IsStorage(body, member.Type))
 			return false;
 
 		var receiver = signature.Parameters[0];
@@ -3409,7 +3429,8 @@ internal static class HirVerifier
 	private static bool IsConditionalValue(HirBody body, TypeIdentity type)
 	{
 		if (IsOwned(body, type))
-			return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } or HirArrayShape;
+			return type.Equals(TypeSymbol.String.Identity)
+				|| body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } or HirArrayShape;
 
 		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity)
 			|| body.StorageShapes.GetValueOrDefault(type) is HirStructShape or HirEnumShape or HirArrayShape
@@ -3422,6 +3443,12 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool IsConditionalOwner(HirBody body, HirValue value)
 	{
+		if (value.Type.Equals(TypeSymbol.String.Identity))
+		{
+			return value is HirString or HirStringConcatenation or HirStringClone or HirStringInterpolation or HirStringView
+				or HirConditional or HirCall { Selection: { IsNative: false, IsDelegate: false } };
+		}
+
 		if (body.StorageShapes.GetValueOrDefault(value.Type) is HirArrayShape array)
 		{
 			return value switch
@@ -4202,6 +4229,7 @@ internal static class HirVerifier
 					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
 				HirOwnedReplace replacement => Visit(replacement.Place) && Visit(replacement.Value),
+				HirOwnedExternalStore externalStore => Visit(externalStore.Place) && Visit(externalStore.Value),
 				HirUnionStore store => Visit(store.Value) && Visit(store.Place),
 				HirCompoundAssignment compound => Visit(compound.Place) && Visit(compound.Right),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),

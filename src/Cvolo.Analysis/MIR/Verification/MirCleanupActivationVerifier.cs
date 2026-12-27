@@ -590,10 +590,15 @@ internal static class MirCleanupActivationVerifier
 			if (body.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] is not MirValueInstruction value || !IsOwned(value.Type))
 				return false;
 
-			// Reading a string local borrows the immutable payload; it does not
+			// Reading stored storage borrows its current contents; it does not
 			// create a new owning value. Static string literals also carry no
 			// allocation to release, so they do not participate as temporaries.
-			if (value is MirRead && value.Type.Equals(TypeSymbol.String.Identity))
+			if (value is MirRead)
+				return false;
+
+			// Tagged payload extraction for observation borrows the selected
+			// contents; ownership remains with the containing owner.
+			if (value is MirResultPayload or MirOptionPayload or MirPatternPayload)
 				return false;
 
 			if (value is MirStringConstant)

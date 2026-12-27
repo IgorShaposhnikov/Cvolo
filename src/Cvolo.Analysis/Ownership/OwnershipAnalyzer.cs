@@ -999,7 +999,8 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 		if (bin.Left is MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax receiver } member
 			&& scope.Lookup(receiver.Name) is VariableSymbol { IsGlobal: false, Type: UnionTypeSymbol { IsUnsafe: false } union }
 			&& OwnershipTypeFacts.IsResourceOwningUnion(union, context)
-			&& union.FindField(member.MemberName) is not null)
+			&& union.FindField(member.MemberName) is { } unionField
+			&& !(IsDesugaredCompoundAssignment(bin) && !OwnershipTypeFacts.NeedsDestruction(unionField.Type, context)))
 		{
 			destPath = new MovePath(receiver.Name);
 			destType = union;
@@ -1635,7 +1636,14 @@ internal sealed class OwnershipAnalyzer(BindingContext context, IMirOwnershipFlo
 	private bool OwnsDestructibleValue(MovePath path, SymbolTable scope)
 	{
 		var type = ResolvePathType(path, scope);
-		return type is not null && OwnershipTypeFacts.NeedsDestruction(type, context);
+		if (type is null || !OwnershipTypeFacts.NeedsDestruction(type, context))
+			return false;
+
+		if (type.Equals(TypeSymbol.String) && (path.Depth > 0
+			|| scope.Lookup(path.Root) is VariableSymbol { Origin: OriginKind.Parameter }))
+			return false;
+
+		return true;
 	}
 
 	/// <summary>

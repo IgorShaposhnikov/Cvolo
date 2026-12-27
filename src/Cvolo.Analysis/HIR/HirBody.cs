@@ -1051,6 +1051,16 @@ internal sealed record HirOwnedReplace(HirOperationId Id, HirOrigin Origin, HirO
 }
 
 /// <summary>
+/// Transfers an owned value into writable storage reached through a borrowed
+/// reference. The caller-owned referent becomes responsible for the stored
+/// value; the source owner moves and is unavailable for cleanup at its old
+/// location. Replacing a previously initialized external value is not admitted
+/// by this operation.
+/// </summary>
+internal sealed record HirOwnedExternalStore(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value)
+	: HirOperation(Id, Origin);
+
+/// <summary>
 /// Establishes the selected logical variant. A resource-owning receiver
 /// requires tag-aware cleanup of the previously active variant.
 /// </summary>

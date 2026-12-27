@@ -156,7 +156,7 @@ internal static class MirInstructionSchema
 			VariantObligation, StorageEvents, MirTerminationKind.Continues, typeof(MirPatternPayload));
 		Add(builder, MirSchemaFamily.Operation, MirTransferOwner.BodyStorage, [MirOperandClass.Place, MirOperandClass.Storage],
 			StorageObligation, StorageEvents, MirTerminationKind.Continues, typeof(MirStorageBegin), typeof(MirInitialize),
-			typeof(MirRead), typeof(MirStore), typeof(MirConstructionAddress), typeof(MirConstruct),
+			typeof(MirRead), typeof(MirStore), typeof(MirOwnedExternalStore), typeof(MirConstructionAddress), typeof(MirConstruct),
 			typeof(MirConstructInto), typeof(MirBeginConstructorReplacement), typeof(MirBeginReplacement));
 		Add(builder, MirSchemaFamily.Operation, MirTransferOwner.BodyPlaces, [MirOperandClass.Place, MirOperandClass.Owner],
 			BorrowObligation, StorageEvents, MirTerminationKind.Continues, typeof(MirLocalAddress), typeof(MirDeferCaptureAddress),

@@ -546,7 +546,7 @@ internal static class RuntimeRequirementCollector
 
 		var targetCompatibility = targetTriple + "/" + pointerBytes;
 		return FromSignals(OriginFor(artifactKind, allocatorBodies, targetCompatibility), targetCompatibility,
-			pointerBytes, allocatorBodies.Count > 0, deallocatorBodies.Count > 0,
+			pointerBytes, allocatorBodies.Count > 0, allocatorBodies.Count > 0 && deallocatorBodies.Count > 0,
 			panicBodies.Count > 0, hasUnprovableAbsence,
 			OriginFor(artifactKind, deallocatorBodies, targetCompatibility),
 			OriginFor(artifactKind, panicBodies, targetCompatibility));

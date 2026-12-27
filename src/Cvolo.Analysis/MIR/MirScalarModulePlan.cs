@@ -799,8 +799,10 @@ internal sealed class MirScalarModulePlan
 				&& assembly.Clobbers.All(InlineAsmValidator.IsValidClobber)
 				&& assembly.Operands.All(operand => ScalarPrimitiveFacts.IsScalar(operand.Type)
 					&& !string.IsNullOrWhiteSpace(operand.Constraint) && InlineAsmValidator.IsValidConstraint(operand.Constraint)),
-			MirRead read => !MirTypeContracts.IsOwned(read.Type, graph.StorageShapes) || read.Type.Equals(TypeSymbol.String.Identity),
+			MirRead read => !MirTypeContracts.IsOwned(read.Type, graph.StorageShapes)
+				|| read.Type.Equals(TypeSymbol.String.Identity) || read.BorrowOnly,
 			MirStore store => SupportsDestination(graph, store.Place) || IsConstructorTaggedStore(graph, store),
+			MirOwnedExternalStore externalStore => SupportsExternalStoreDestination(graph, externalStore.Place),
 			MirStageMove move => SupportsOwnerPlace(graph, move.Source),
 			MirIsLive => true,
 			MirBeginReplacement begin => SupportsOwnerPlace(graph, begin.Destination) || wholeLiveReplacements.ContainsKey(begin),
@@ -1031,6 +1033,17 @@ internal sealed class MirScalarModulePlan
 	{
 		var place = (MirPlaceInstruction)graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal];
 		return !MirTypeContracts.IsOwned(place.Type, graph.StorageShapes) || SupportsOwnerPlace(graph, id);
+	}
+
+	/// <summary>
+	/// External owner stores address a writable place supplied by a borrowed
+	/// reference, so the local-owner place grammar does not apply. The
+	/// destination type still must have a complete machine representation.
+	/// </summary>
+	private static bool SupportsExternalStoreDestination(MirBody graph, MirPlaceId id)
+	{
+		var place = (MirPlaceInstruction)graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal];
+		return MirTypeContracts.SupportsValue(place.Type, graph.StorageShapes);
 	}
 
 	private static bool SupportsOwnerPlace(MirBody graph, MirPlaceId id)

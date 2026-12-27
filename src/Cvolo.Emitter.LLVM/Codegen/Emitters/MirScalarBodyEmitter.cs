@@ -1145,6 +1145,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 						break;
 
+					case MirOwnedExternalStore externalStore:
+						Builder.BuildStore(Value(externalStore.Value), places[externalStore.Place]);
+						break;
+
 					case MirValueInstruction value:
 						var emitted = EmitValue(value);
 						if (ArrayState(value.Type) is not null)
@@ -1662,6 +1666,14 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				explicitBuilder.BuildCall2(provider.Type, provider.Function,
 					new[] { adapter.GetParam(0), adapter.GetParam(1), adapter.GetParam(2) }, "");
 				explicitBuilder.BuildRetVoid();
+				return adapter;
+			}
+			if (!codegen.Globals.ContainsKey("free"))
+			{
+				var noopBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
+				var noopEntry = codegen.LLVMContext.AppendBasicBlock(adapter, "deallocator.v1.entry");
+				noopBuilder.PositionAtEnd(noopEntry);
+				noopBuilder.BuildRetVoid();
 				return adapter;
 			}
 			var adapterBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
@@ -2499,6 +2511,18 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		/// </summary>
 		void CopyLiveOwner(TypeIdentity type, LLVMValueRef source, LLVMValueRef destination, LLVMValueRef state)
 		{
+			if (type.Equals(TypeSymbol.String.Identity))
+			{
+				var stringCopy = codegen.LLVMContext.AppendBasicBlock(function, "mir_defer_copy_string_live");
+				var stringDone = codegen.LLVMContext.AppendBasicBlock(function, "mir_defer_copy_string_done");
+				Builder.BuildCondBr(Builder.BuildLoad2(codegen.Int1Type, state), stringCopy, stringDone);
+				Builder.PositionAtEnd(stringCopy);
+				Builder.BuildStore(Builder.BuildLoad2(Lower(type), source), destination);
+				Builder.BuildBr(stringDone);
+				Builder.PositionAtEnd(stringDone);
+				return;
+			}
+
 			if (ArrayState(type) is { } array)
 			{
 				CopyLiveArray(array, source, destination, state);
@@ -2871,7 +2895,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var value = LLVMValueRef.CreateConstNull(Lower(descriptor.Type));
 			value = Builder.BuildInsertValue(value, LLVMValueRef.CreateConstInt(codegen.Int32Type, descriptor.NameId),
 				(uint)layout.Fields[0].PhysicalIndex, "mir_type_id");
-			return Builder.BuildInsertValue(value, NativeStringLayout.CreateStaticLiteral(codegen, descriptor.Name, "type_name", ref _stringLiteralOrdinal),
+			return Builder.BuildInsertValue(value, NativeStringLayout.CreateStaticLiteral(codegen, descriptor.Name, "mir_type_name", ref _stringLiteralOrdinal),
 				(uint)layout.Fields[1].PhysicalIndex, "mir_type_name_value");
 		}
 

@@ -337,6 +337,12 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				values = values.SetItem(id, FormStructMask(structure, values));
 				break;
 
+			case MirTypeDescriptor descriptor when HasFieldState(descriptor.Type):
+				// Type descriptors form every owned field from static
+				// storage, so the complete field mask starts live.
+				values = values.SetItem(id, Mask.Live);
+				break;
+
 			case MirTaggedValue tagged when IsWholeOwner(tagged.Type):
 				values = values.SetItem(id, Mask.Live with { ActivePayload = PayloadState(tagged.Payload) });
 				break;
@@ -400,6 +406,18 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 					locals = locals.SetItem(root.Local, Mask.Moved);
 					values = values.SetItem(id, Mask.Live with { ActivePayload = mask.ActivePayload });
+					break;
+				}
+
+			case MirStageMove move when Instruction(move.Source) is MirLocalAddress root && HasFieldState(root.Type):
+				{
+					var mask = locals.GetValueOrDefault(root.Local, Mask.Unknown);
+					if (validate && (mask.RootMayBeMoved
+						|| !Enumerable.Range(0, _fieldPlans[root.Type].Length).All(slot => mask.At(slot) == Availability.Live)))
+						return false;
+
+					locals = locals.SetItem(root.Local, Mask.Moved);
+					values = values.SetItem(id, Mask.Live);
 					break;
 				}
 
@@ -760,11 +778,12 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				var targets = instruction switch
 				{
 					MirStore store => state.Origins.PossibleTargets(body, store.Place, exposed),
+					MirOwnedExternalStore externalStore => state.Origins.PossibleTargets(body, externalStore.Place, exposed),
 					MirInstallReplacement install => state.Origins.PossibleTargets(body, install.Destination, exposed),
 					_ => exposed
 				};
 				locals = InvalidateExposed(locals, targets);
-				if (instruction is not (MirStore or MirInstallReplacement))
+				if (instruction is not (MirStore or MirOwnedExternalStore or MirInstallReplacement))
 					origins = origins.InvalidateExposedStorage();
 			}
 		}

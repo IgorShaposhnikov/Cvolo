@@ -505,10 +505,24 @@ internal sealed record MirAllocationSucceeded(HirOrigin Origin, TypeIdentity Typ
 internal sealed record MirAllocationErrorCode(HirOrigin Origin, TypeIdentity Type, MirPlaceId Allocation)
 	: MirValueInstruction(Origin, Type);
 
-internal sealed record MirRead(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place) : MirValueInstruction(Origin, Type);
+internal sealed record MirRead(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place) : MirValueInstruction(Origin, Type)
+{
+	/// <summary>
+	/// Marks a read that exists only to borrow an owned composite value for
+	/// a read-only consumer such as formatting, not to copy its ownership.
+	/// </summary>
+	internal bool BorrowOnly { get; init; }
+}
 internal sealed record MirStorageBegin(HirOrigin Origin, HirLocalId Local) : MirInstruction(Origin);
 internal sealed record MirInitialize(HirOrigin Origin, HirLocalId Local, MirValueId Value) : MirInstruction(Origin);
 internal sealed record MirStore(HirOrigin Origin, MirPlaceId Place, MirValueId Value) : MirInstruction(Origin);
+
+/// <summary>
+/// Transfers an owned value into writable storage reached through a borrowed
+/// reference. The source value is consumed and the external destination becomes
+/// responsible for its eventual cleanup.
+/// </summary>
+internal sealed record MirOwnedExternalStore(HirOrigin Origin, MirPlaceId Place, MirValueId Value) : MirInstruction(Origin);
 
 /// <summary>
 /// Every edge explicitly leaves and enters lexical scopes. Exit order is

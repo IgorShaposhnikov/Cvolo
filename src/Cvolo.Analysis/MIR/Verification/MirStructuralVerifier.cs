@@ -613,6 +613,8 @@ internal static class MirStructuralVerifier
 				return PlaceExists(read.Place, places);
 			case MirStore store:
 				return PlaceExists(store.Place, places) && ValueExists(store.Value, values);
+			case MirOwnedExternalStore externalStore:
+				return PlaceExists(externalStore.Place, places) && ValueExists(externalStore.Value, values);
 			case MirInitialize initialize:
 				return ValueExists(initialize.Value, values);
 			case MirStorageBegin:

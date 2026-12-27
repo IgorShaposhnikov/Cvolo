@@ -1634,13 +1634,19 @@ internal static class MirSemanticVerifier
 						break;
 
 					case MirRead read when Place(read.Place, index) is { } readPlace && readPlace.Type.Equals(read.Type)
-						&& (!IsOwned(read.Type) || read.Type.Equals(TypeSymbol.String.Identity)):
+						&& (!IsOwned(read.Type) || read.Type.Equals(TypeSymbol.String.Identity) || read.BorrowOnly):
 						break;
 
 					case MirStore store when Place(store.Place, index) is { IsWritable: true } target
 						&& Value(store.Value, index) is { } stored && target.Type.Equals(stored.Type)
 						&& (!IsOwned(stored.Type) || IsConstructorTaggedStore(target, stored))
 						&& body.StorageShapes.GetValueOrDefault(stored.Type) is not HirReferenceShape:
+						break;
+
+					case MirOwnedExternalStore externalStore when Place(externalStore.Place, index) is { IsWritable: true } externalTarget
+						&& Value(externalStore.Value, index) is { } externalStored && externalTarget.Type.Equals(externalStored.Type)
+						&& IsOwned(externalStored.Type)
+						&& body.StorageShapes.GetValueOrDefault(externalStored.Type) is not HirReferenceShape:
 						break;
 
 					case MirTypeDescriptor descriptor when !descriptor.Subject.IsDependent && !string.IsNullOrWhiteSpace(descriptor.Name)
@@ -2873,7 +2879,8 @@ internal static class MirSemanticVerifier
 				if (Value(pattern.Subject, use) is not { } subject
 					|| !Equals(MirTypeContracts.PatternOwner(subject.Type, body.StorageShapes), pattern.Owner)
 					|| MirTypeContracts.VariantPayload(pattern.Owner, pattern.VariantOrdinal, body.StorageShapes) is not { } payload
-					|| payload.Equals(TypeSymbol.Void.Identity) || IsOwned(pattern.Type)
+					|| payload.Equals(TypeSymbol.Void.Identity)
+					|| IsOwned(pattern.Type) && !pattern.Type.Equals(TypeSymbol.String.Identity)
 					|| !MirTypeContracts.SupportsValue(pattern.Type, body.StorageShapes)
 					|| flow!.Predecessors(block.Id) is not { Count: 1 } incoming)
 					return false;
@@ -2894,7 +2901,7 @@ internal static class MirSemanticVerifier
 					return false;
 
 				if (subject.Type.Equals(pattern.Owner) || body.StorageShapes.GetValueOrDefault(pattern.Owner) is HirOptionShape { IsNpo: true })
-					return pattern.Type.Equals(payload) && !IsOwned(payload);
+					return pattern.Type.Equals(payload) && (!IsOwned(payload) || payload.Equals(TypeSymbol.String.Identity));
 
 				return body.StorageShapes.GetValueOrDefault(subject.Type) is HirReferenceShape reference
 					&& body.StorageShapes.GetValueOrDefault(pattern.Type) is HirReferenceShape promoted
@@ -3027,7 +3034,7 @@ internal static class MirSemanticVerifier
 
 			bool VerifyFormatPart(HirFormattingPlan plan)
 			{
-				if (IsOwned(plan.Type) && !plan.Type.Equals(TypeSymbol.String.Identity))
+				if (IsOwned(plan.Type) && !plan.Type.Equals(TypeSymbol.String.Identity) && plan is not HirMemberFormatting)
 					return false;
 
 				switch (plan)

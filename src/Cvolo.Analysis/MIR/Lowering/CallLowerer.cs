@@ -82,9 +82,6 @@ internal sealed partial class BodyLowerer
 
 	private void LowerFormatPart(HirOrigin origin, MirFormatSinkId sink, MirValueId value, HirFormattingPlan selection)
 	{
-		if (IsOwned(selection.Type) && !selection.Type.Equals(TypeSymbol.String.Identity))
-			throw new UnsupportedOperation(origin, "Formatting cannot copy owning storage.");
-
 		switch (selection)
 		{
 			case HirOptionFormatting option:

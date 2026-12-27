@@ -24,7 +24,7 @@ internal static class HirDefaultRecipe
 
 		bool Visit(TypeIdentity candidate)
 		{
-			if (ScalarPrimitiveFacts.IsScalar(candidate) || completed.Contains(candidate))
+			if (ScalarPrimitiveFacts.IsScalar(candidate) || candidate.Equals(TypeSymbol.String.Identity) || completed.Contains(candidate))
 				return true;
 
 			if (!active.Add(candidate))
@@ -53,7 +53,7 @@ internal static class HirDefaultRecipe
 
 	internal static bool IsSupported(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
-		if (ScalarPrimitiveFacts.IsScalar(type))
+		if (ScalarPrimitiveFacts.IsScalar(type) || type.Equals(TypeSymbol.String.Identity))
 			return true;
 
 		return shapes.GetValueOrDefault(type) switch
