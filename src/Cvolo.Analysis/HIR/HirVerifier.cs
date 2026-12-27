@@ -1385,6 +1385,14 @@ internal static class HirVerifier
 
 					break;
 
+				case HirStringTryAsCString tryAsCString:
+					if (Operand(tryAsCString.Value) is not { } tryText || !tryText.Type.Equals(TypeSymbol.String.Identity)
+						|| body.StorageShapes.GetValueOrDefault(tryAsCString.Type) is not HirResultShape tryResult
+						|| !tryResult.Ok.Payload.Equals(new RawPointerTypeSymbol(TypeSymbol.NChar).Identity))
+						return false;
+
+					break;
+
 				case HirStringByteView byteView:
 					var expectedElement = byteView.AsNChar ? TypeSymbol.NChar : TypeSymbol.Byte;
 					if (Operand(byteView.Value) is not { } viewedText || !viewedText.Type.Equals(TypeSymbol.String.Identity)
@@ -4074,6 +4082,7 @@ internal static class HirVerifier
 				HirStringClone clone => Visit(clone.Value),
 				HirStringAsCString cString => Visit(cString.Value),
 				HirStringAsUtf8Pointer utf8Pointer => Visit(utf8Pointer.Value),
+				HirStringTryAsCString tryAsCString => Visit(tryAsCString.Value),
 				HirStringByteView byteView => Visit(byteView.Value),
 				HirStringScalarAt scalarAt => Visit(scalarAt.Value) && Visit(scalarAt.Index),
 				HirSliceIndexPlace sliceIndex => Visit(sliceIndex.Slice) && Visit(sliceIndex.Index),

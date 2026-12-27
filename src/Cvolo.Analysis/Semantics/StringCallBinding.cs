@@ -7,14 +7,25 @@ namespace Cvolo.Analysis.Semantics;
 /// </summary>
 internal enum StringCallOperation
 {
-	/// <summary>Creates an independent immutable copy when the source storage is owned.</summary>
+	/// <summary>
+	/// Creates an independent immutable copy when the source storage is owned.
+	/// </summary>
 	Clone,
 
-	/// <summary>Extracts a NUL-terminated native pointer, rejecting interior NUL bytes.</summary>
+	/// <summary>
+	/// Extracts a NUL-terminated native pointer, rejecting interior NUL bytes.
+	/// </summary>
 	AsCString,
 
-	/// <summary>Returns a pointer to the UTF-8 payload without requiring NUL termination.</summary>
-	AsUtf8Pointer
+	/// <summary>
+	/// Returns a pointer to the UTF-8 payload without requiring NUL termination.
+	/// </summary>
+	AsUtf8Pointer,
+
+	/// <summary>
+	/// Attempts NUL-terminated extraction without panicking or allocating; rejects interior NUL.
+	/// </summary>
+	TryAsCString
 }
 
 /// <summary>

@@ -1052,7 +1052,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return false;
 
 		if (_shapes.TryGetValue(type.Identity, out var existing))
-			return existing is HirStructShape { Destructor: null } or HirOptionShape or HirResultShape or HirUnionShape or HirArrayShape or HirEnumShape;
+			return existing is HirStructShape { Destructor: null } or HirOptionShape or HirResultShape or HirUnionShape or HirArrayShape or HirEnumShape or HirRawPointerShape;
 
 		if (type is EnumTypeSymbol)
 			return CaptureEnum(type);
@@ -5140,6 +5140,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				Add(new HirStringAsCString(NextId(), origin, binding.ResultType.Identity, receiver.Id)),
 			Semantics.StringCallOperation.AsUtf8Pointer =>
 				Add(new HirStringAsUtf8Pointer(NextId(), origin, binding.ResultType.Identity, receiver.Id)),
+			Semantics.StringCallOperation.TryAsCString =>
+				Add(new HirStringTryAsCString(NextId(), origin, binding.ResultType.Identity, receiver.Id)),
 			_ => null
 		};
 	}

@@ -13,6 +13,7 @@ public sealed class StringsTests : CompilerTestBase
 	[InlineData("StringConcatDynamic", "hello bob\n")]
 	[InlineData("StringToCharPointerUnsafe", "H\n")]
 	[InlineData("StringBuiltins", "AЯB\n1\n1\n3\n")]
+	[InlineData("StringTryAsCString", "A\n208\n1\n3\n")]
 	[InlineData("StringByteViews", "3\n4\n4\n65\n208\n175\n66\n208\n66\n")]
 	[InlineData("StringCharViews", "3\n3\n65\n1071\n128512\nЯ\n")]
 	public void Strings_CompileAndRun(string caseName, string expected)

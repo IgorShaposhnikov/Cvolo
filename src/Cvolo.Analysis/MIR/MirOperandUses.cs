@@ -24,6 +24,7 @@ internal static class MirOperandUses
 			MirStringClone clone => [clone.Value],
 			MirStringAsCString cString => [cString.Value],
 			MirStringAsUtf8Pointer utf8Pointer => [utf8Pointer.Value],
+			MirStringTryAsCString tryAsCString => [tryAsCString.Value],
 			MirStringByteView byteView => [byteView.Value],
 			MirStringScalarAt scalarAt => [scalarAt.Value, scalarAt.Index],
 			MirRawAddress address => AddressDependencies(body, address.Place),
@@ -134,7 +135,7 @@ internal static class MirOperandUses
 				or MirFloatingConstant or MirBlockParameter or MirCleanupValue or MirEnumConstant or MirEnumUnary
 				or MirEnumBinary or MirEnumTest or MirResultValue or MirResultPayload or MirTypeDescriptor or MirStringConstant
 				or MirStringComparison or MirStringConcatenation or MirStringLength or MirStringClone or MirStringAsCString
-				or MirStringAsUtf8Pointer or MirStringByteView or MirStringScalarAt or MirRawNull or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
+				or MirStringAsUtf8Pointer or MirStringTryAsCString or MirStringByteView or MirStringScalarAt or MirRawNull or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
 				or MirRawUnionValue or MirNativeInvoke or MirBoundMethodDelegate or MirLambda or MirDelegateInvoke
 				or MirIntrinsic or MirFormatPart or MirFormatSink or MirFormatText or MirInlineAsm or MirIntegerConvert
 				or MirFloatingConvert or MirScalarUnary or MirScalarBinary or MirOptionPayload or MirVariantTest

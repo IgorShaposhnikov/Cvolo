@@ -503,6 +503,11 @@ internal static class MirStructuralVerifier
 				return utf8Pointer.Type.Equals(new RawPointerTypeSymbol(TypeSymbol.Byte).Identity)
 					&& ValueExists(utf8Pointer.Value, values)
 					&& ValueType(utf8Pointer.Value, values).Equals(TypeSymbol.String.Identity);
+			case MirStringTryAsCString tryAsCString:
+				return body.StorageShapes.GetValueOrDefault(tryAsCString.Type) is HirResultShape tryResult
+					&& tryResult.Ok.Payload.Equals(new RawPointerTypeSymbol(TypeSymbol.NChar).Identity)
+					&& ValueExists(tryAsCString.Value, values)
+					&& ValueType(tryAsCString.Value, values).Equals(TypeSymbol.String.Identity);
 			case MirStringByteView byteView:
 				var viewElement = byteView.AsNChar ? TypeSymbol.NChar : TypeSymbol.Byte;
 				return byteView.Type.Equals(new SliceTypeSymbol(viewElement).Identity)

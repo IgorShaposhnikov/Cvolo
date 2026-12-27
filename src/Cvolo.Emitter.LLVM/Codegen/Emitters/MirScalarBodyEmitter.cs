@@ -807,6 +807,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirRawUnionValue raw => raw.Type,
 				MirTaggedValue tagged => tagged.Type,
 				MirResultValue result => result.Type,
+				MirStringTryAsCString result => result.Type,
 				MirResultPayload result => ValueType(result.Result),
 				MirOptionPayload option => ValueType(option.Option),
 				MirPatternPayload pattern => ValueType(pattern.Subject),
@@ -2844,6 +2845,52 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			return data;
 		}
 
+		LLVMValueRef EmitStringTryAsCString(MirStringTryAsCString operation)
+		{
+			var i64 = codegen.Int64Type;
+			var data = Value(operation.Value);
+			var byteLength = NativeStringLayout.LoadByteLength(codegen, data, "str_try_cstring_bytes");
+			var resultShape = (HirResultShape)graph.StorageShapes[operation.Type];
+			var errorPayload = LLVMValueRef.CreateConstInt(Lower(resultShape.Err.Payload), 1);
+			var resultSlot = Builder.BuildAlloca(Lower(operation.Type), "str_try_cstring_result_slot");
+			var position = Builder.BuildAlloca(i64, "str_try_cstring_position");
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(i64, 0), position);
+			var loopBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_try_cstring_loop");
+			var bodyBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_try_cstring_body");
+			var advanceBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_try_cstring_advance");
+			var errorBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_try_cstring_error");
+			var okBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_try_cstring_ok");
+			var doneBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_try_cstring_done");
+			Builder.BuildBr(loopBlock);
+
+			Builder.PositionAtEnd(loopBlock);
+			var index = Builder.BuildLoad2(i64, position, "str_try_cstring_index");
+			var inRange = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, byteLength, "str_try_cstring_in_range");
+			Builder.BuildCondBr(inRange, bodyBlock, okBlock);
+
+			Builder.PositionAtEnd(bodyBlock);
+			var value = Builder.BuildLoad2(codegen.Int8Type,
+				Builder.BuildGEP2(codegen.Int8Type, data, new[] { index }, "str_try_cstring_byte_ptr"), "str_try_cstring_byte");
+			var isNul = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, value,
+				LLVMValueRef.CreateConstInt(codegen.Int8Type, 0), "str_try_cstring_is_nul");
+			Builder.BuildCondBr(isNul, errorBlock, advanceBlock);
+
+			Builder.PositionAtEnd(advanceBlock);
+			Builder.BuildStore(Builder.BuildAdd(index, LLVMValueRef.CreateConstInt(i64, 1), "str_try_cstring_next"), position);
+			Builder.BuildBr(loopBlock);
+
+			Builder.PositionAtEnd(errorBlock);
+			Builder.BuildStore(FormTagged(operation.Type, TagConstant(resultShape.Err.Ordinal), errorPayload), resultSlot);
+			Builder.BuildBr(doneBlock);
+
+			Builder.PositionAtEnd(okBlock);
+			Builder.BuildStore(FormTagged(operation.Type, TagConstant(resultShape.Ok.Ordinal), data), resultSlot);
+			Builder.BuildBr(doneBlock);
+
+			Builder.PositionAtEnd(doneBlock);
+			return Builder.BuildLoad2(Lower(operation.Type), resultSlot, "str_try_cstring_result");
+		}
+
 		LLVMValueRef EmitStringByteView(MirStringByteView view)
 		{
 			var data = Value(view.Value);
@@ -3046,6 +3093,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirStringClone clone => EmitStringClone(clone),
 				MirStringAsCString cString => EmitStringAsCString(cString),
 				MirStringAsUtf8Pointer utf8Pointer => Value(utf8Pointer.Value),
+				MirStringTryAsCString tryAsCString => EmitStringTryAsCString(tryAsCString),
 				MirStringByteView byteView => EmitStringByteView(byteView),
 				MirStringScalarAt scalarAt => EmitStringScalarAt(scalarAt),
 				MirConstruct construct => EmitConstruct(construct),

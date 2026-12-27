@@ -1479,6 +1479,17 @@ internal sealed class ExpressionValidator(
 					new RawPointerTypeSymbol(TypeSymbol.Byte));
 				break;
 
+			case "TryAsCString":
+				_validation.RequireUnsafe(context, call, UnsafeUsageKind.StringPointerExtraction,
+					"Fallible native C string extraction requires an unsafe context.", DiagnosticIds.StringPointerExtractionRequiresUnsafe);
+				if (context.ResolveType("Result<nchar*, CStringError>") is not { } resultType)
+				{
+					return false;
+				}
+
+				binding = new Semantics.StringCallBinding(Semantics.StringCallOperation.TryAsCString, resultType);
+				break;
+
 			default:
 				return false;
 		}

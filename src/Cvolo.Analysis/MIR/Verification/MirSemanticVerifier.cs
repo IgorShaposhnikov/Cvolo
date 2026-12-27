@@ -1703,6 +1703,10 @@ internal static class MirSemanticVerifier
 						&& utf8Text.Type.Equals(TypeSymbol.String.Identity):
 						break;
 
+					case MirStringTryAsCString tryAsCString when allowsUnsafe && Value(tryAsCString.Value, index) is { } tryText
+						&& tryText.Type.Equals(TypeSymbol.String.Identity):
+						break;
+
 					case MirStringByteView byteView when Value(byteView.Value, index) is { } viewedText
 						&& viewedText.Type.Equals(TypeSymbol.String.Identity):
 						break;

@@ -478,6 +478,9 @@ internal sealed partial class BodyLowerer
 			case HirStringAsUtf8Pointer utf8Pointer:
 				return _builder.AppendValue(new MirStringAsUtf8Pointer(utf8Pointer.Origin, utf8Pointer.Type, LowerValue(utf8Pointer.Value)));
 
+			case HirStringTryAsCString tryAsCString:
+				return _builder.AppendValue(new MirStringTryAsCString(tryAsCString.Origin, tryAsCString.Type, LowerValue(tryAsCString.Value)));
+
 			case HirStringByteView byteView:
 				return _builder.AppendValue(new MirStringByteView(byteView.Origin, byteView.Type, LowerValue(byteView.Value), byteView.AsNChar));
 

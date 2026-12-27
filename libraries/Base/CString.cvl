@@ -1,0 +1,11 @@
+/// <summary>
+/// Recoverable failures reported by native string pointer extraction.
+/// These values never carry or expose a partial native pointer.
+/// </summary>
+public enum CStringError
+{
+    /// <summary>
+    /// An interior NUL byte prevents lossless C string extraction.
+    /// </summary>
+    InteriorNul = 1
+}
