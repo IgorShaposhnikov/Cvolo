@@ -1,4 +1,4 @@
-namespace BankSystem.Banking;
+﻿namespace BankSystem.Banking;
 
 using BankSystem.Core;
 using BankSystem.IO;

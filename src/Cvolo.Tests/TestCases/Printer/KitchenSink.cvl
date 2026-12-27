@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 
 alias ID = int;
 
@@ -61,7 +61,7 @@ extension Runner : IRunnable {
 
 global var int Calls = 0;
 
-extern void printf(string format, ...);
+extern void printf(nchar* format, ...);
 
 Result<int, ErrorCodes> Divide(int a, int b) {
 	if (b == 0) {
@@ -108,7 +108,7 @@ int main() {
 
 	var Point p = Point(3, 4);
 	total += p.Sum();
-	printf("%d\n", total);
+	printf((nchar*)"%d\n", total);
 
 	var Status s = Status.Inactive;
 	switch (s) {
@@ -144,10 +144,10 @@ int main() {
 	}
 
 	Calls += 1;
-	printf("done %d %d %s\n", x, Calls, nameof(total));
+	printf((nchar*)"done %d %d %s\n", x, Calls, nameof(total));
 
 	var Type tp = typeof(Point);
-	printf("%s\n", tp.name);
+	printf((nchar*)"%s\n", tp.name);
 
 	var Runner rn = Runner { Speed: 5 };
 	int sp = rn.Run();

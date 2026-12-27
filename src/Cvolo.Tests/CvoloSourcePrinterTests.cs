@@ -104,7 +104,7 @@ public sealed class CvoloSourcePrinterTests : CompilerTestBase
 			"extension Runner : IRunnable",
 			"alias ID = int;",
 			"global var int Calls = 0;",
-			"extern void printf(string format, ...);",
+			"extern void printf(nchar* format, ...);",
 			"Result<int, ErrorCodes> Divide",
 			"while (q < 3) {",
 			"for (val int i = 0",

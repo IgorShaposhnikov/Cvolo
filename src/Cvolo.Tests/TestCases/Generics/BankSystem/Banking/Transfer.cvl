@@ -1,4 +1,4 @@
-namespace BankSystem.Banking;
+﻿namespace BankSystem.Banking;
 
 using BankSystem.Core;
 using BankSystem.IO;
@@ -14,8 +14,8 @@ void TransferFunds<T>(
     // Validate currencies match
     if (fromAccount.Currency != toAccount.Currency) {
         PrintError("Currency mismatch!");
-        printf("  From: %s\n", fromAccount.Currency);
-        printf("  To:   %s\n", toAccount.Currency);
+        printf((nchar*)"  From: %s\n", fromAccount.Currency);
+        printf((nchar*)"  To:   %s\n", toAccount.Currency);
         return;
     }
 
@@ -42,7 +42,7 @@ void BulkTransfer<T>(
 ) {
     var i = 0;
     while (i < amounts.Length && i < descriptions.Length) {
-        printf("\nTransfer %d of %d:\n", i + 1, amounts.Length);
+        printf((nchar*)"\nTransfer %d of %d:\n", i + 1, amounts.Length);
         TransferFunds<T>(fromAccount, toAccount, amounts[i], descriptions[i]);
         i = i + 1;
     }
