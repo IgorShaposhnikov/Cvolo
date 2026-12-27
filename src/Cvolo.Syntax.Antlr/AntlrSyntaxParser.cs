@@ -2682,7 +2682,11 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 							{
 								try
 								{
-									sb.Append((char)Convert.ToInt32(inner[start..hexEnd], 16));
+									var scalar = Convert.ToInt32(inner[start..hexEnd], 16);
+									if (scalar <= byte.MaxValue)
+										sb.Append((char)scalar);
+									else
+										sb.Append('?');
 								}
 								catch (OverflowException)
 								{
@@ -2694,6 +2698,27 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 							{
 								sb.Append('\\');
 							}
+							break;
+						}
+					case 'u':
+						{
+							var start = i + 2;
+							if (start < inner.Length && inner[start] == '{')
+							{
+								var digitStart = start + 1;
+								var hexEnd = digitStart;
+								while (hexEnd < inner.Length && Uri.IsHexDigit(inner[hexEnd]))
+									hexEnd++;
+								if (hexEnd > digitStart && hexEnd < inner.Length && inner[hexEnd] == '}'
+									&& TryParseUnicodeScalar(inner[digitStart..hexEnd], out var scalar))
+								{
+									sb.Append(char.ConvertFromUtf32(scalar));
+									i = hexEnd;
+									break;
+								}
+							}
+
+							sb.Append('\\');
 							break;
 						}
 					default: sb.Append('\\'); break;
