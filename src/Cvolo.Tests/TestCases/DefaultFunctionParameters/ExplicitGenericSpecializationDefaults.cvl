@@ -1,9 +1,8 @@
 /// <summary>
-/// Feature: D03 rejects the historical source explicit specialization declaration.
+/// Feature: explicit source generic specialization declarations are rejected.
 /// </summary>
 /// <remarks>
-/// Historical output: 12:15. Approved migration (INC 11.4 §§5, 17, 20.5):
-/// source Read&lt;int&gt; declaration is rejected with CVL4230; the independent
+/// Current output: 12:15. The source Read&lt;int&gt; declaration is rejected with CVL4230; the independent
 /// ordinary/generic default behavior is covered by IndependentGenericOverloadDefaults.
 /// </remarks>
 

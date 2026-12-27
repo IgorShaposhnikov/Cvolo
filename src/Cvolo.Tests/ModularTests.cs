@@ -69,8 +69,8 @@ public sealed class ModularTests : CompilerTestBase
 
 		Assert.Equal(0, runCode);
 
-		// Verifies the double print overload and generic arithmetic (D03 migration).
-		Assert.Contains("Balance: 1500.50", runStdout);
+		// Verifies the double print overload and generic arithmetic.
+		Assert.Contains("Balance: 1500.500000", runStdout);
 
 		// Verifies the int print overload and generic arithmetic.
 		Assert.Contains("Balance: 4850", runStdout);

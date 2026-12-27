@@ -48,7 +48,7 @@ public sealed class MirContractMatrixEvidenceTests
 		new("Operation.CurrentDelegatePrecision", "EffectTrustClosure", "Known non-escaping delegate baseline is preserved", "EffectTrustClosureTests", "KnownNonEscapingDelegateBaselinePreserved", "verified"),
 		new("Operation.BackingAllocatorTextReadiness", "RuntimeRequirement", "Runtime requirement architecture separates panic and allocation", "MirAllocationPanicTextTests", "RuntimeRequirementArchitectureSeparatesPanicAndAllocation", "verified-internal-readiness"),
 		new("Operation.FinalProofVerification", "MirFinalProof", "Facts supplier is required for final proof", "MirFinalProofRevisionTests", "FactsSupplierRequiredForFinalProof", "verified"),
-		new("Final08Gate.ReadinessClosure", "MirContractMatrix", "Gate remains deferred after M6 and requires INC09/10 rerun", "MirContractMatrixEvidenceTests", "FinalInc08GateRemainsDeferredAfterM6", "deferred-readiness")
+		new("ReadinessClosure", "MirContractMatrix", "Gate remains deferred and requires future allocation and text migration rerun", "MirContractMatrixEvidenceTests", "ReadinessGatesRemainDeferredAfterUnifiedPipeline", "deferred-readiness")
 	];
 
 	[Fact]
@@ -105,9 +105,9 @@ public sealed class MirContractMatrixEvidenceTests
 	}
 
 	[Fact]
-	public void FinalInc08GateRemainsDeferredAfterM6()
+	public void ReadinessGatesRemainDeferredAfterUnifiedPipeline()
 	{
-		var row = Assert.Single(Rows, candidate => candidate.Row == "Final08Gate.ReadinessClosure");
+		var row = Assert.Single(Rows, candidate => candidate.Row == "ReadinessClosure");
 		Assert.Equal("deferred-readiness", row.Disposition);
 		Assert.Contains(Rows, candidate => candidate.Row == "FinalLink.ProviderPlan" && candidate.Disposition == "verified-internal-readiness");
 		Assert.Contains(Rows, candidate => candidate.Row == "Text.ScalarPlan.Runtime" && candidate.Disposition == "verified-internal-readiness");

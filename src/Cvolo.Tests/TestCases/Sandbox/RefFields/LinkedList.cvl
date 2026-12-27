@@ -1,7 +1,7 @@
 using System;
 
 /// <summary>
-/// Increment 6: single-linked list built from ref fields inside an unbound scope.
+/// Single-linked list built from ref fields inside an unbound scope.
 /// </summary>
 struct Node {
     refvar Node next;

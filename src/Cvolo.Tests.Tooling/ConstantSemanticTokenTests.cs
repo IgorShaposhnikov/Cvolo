@@ -3,7 +3,7 @@ using Cvolo.Compiler.Tooling;
 namespace Cvolo.Tests.Tooling;
 
 /// <summary>
-/// INC 3.1 CONST: only a compiler-proven compile-time constant — an immutable top-level
+/// Only a compiler-proven compile-time constant — an immutable top-level
 /// <c>global</c> — carries the <see cref="SemanticTokenModifiers.Constant"/> marker, at the
 /// declaration and every usage. Mutable globals, local <c>val</c>s and enum members never do.
 /// </summary>

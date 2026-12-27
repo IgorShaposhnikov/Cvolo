@@ -1,6 +1,5 @@
 /// <summary>
-/// Feature: INC 11.7 section 25.2 supersedes the historical root-wide
-/// rejection of incompatible loans on distinct Copy-element slots.
+/// Feature: distinct Copy-element slots allow independent incompatible loans.
 /// Explicit writable storage and mutable borrow preserve capability checks.
 /// </summary>
 int Main()

@@ -5,7 +5,7 @@ using Cvolo.Tests.Core;
 namespace Cvolo.Tests;
 
 /// <summary>
-/// INC 3.1 G2/R1: parser and lexer diagnostics must land on exact original-source offsets and
+/// Parser and lexer diagnostics must land on exact original-source offsets and
 /// must never be silently clamped or relocated. Impossible non-EOF coordinate mappings are
 /// recorded through <see cref="AntlrSyntaxParser.RejectedImpossibleSpans"/> and omitted from
 /// the outward diagnostic bag.

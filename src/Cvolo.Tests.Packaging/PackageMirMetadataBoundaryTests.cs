@@ -586,7 +586,7 @@ public sealed class PackageMirMetadataBoundaryTests : IDisposable
 	}
 
 	[Fact]
-	public void PackageReadRejectsPreInc11ArtifactRequiresRebuild()
+	public void PackageReadRejectsLegacyApiFormatRequiresRebuild()
 	{
 		RequireClang();
 		var package = PackLibrary("PreCurrentApi", TestCases.ReadText("RuntimeHooks/PublicEcho.cvl"), requireVerified: true);

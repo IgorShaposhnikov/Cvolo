@@ -1,7 +1,7 @@
 using System;
 
 /// <summary>
-/// Increment 6 negative: assigning to a reference field in safe code (outside an unbound
+/// Negative: assigning to a reference field in safe code (outside an unbound
 /// scope) must be rejected (CVL1012).
 /// </summary>
 struct Node {

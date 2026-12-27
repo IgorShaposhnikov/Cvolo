@@ -7,7 +7,7 @@ using Cvolo.Tests.Core;
 namespace Cvolo.Tests;
 
 /// <summary>
-/// Feature: Cross-File Type Declaration Order (INC 0.0.21). Semantic results must not depend on
+/// Feature: Cross-File Type Declaration Order. Semantic results must not depend on
 /// <c>CompilationUnitSyntax</c> enumeration order. Every named type identity (struct, union, enum,
 /// delegate, interface, protocol, generic template, alias) is predeclared across all units before
 /// any field or signature is resolved, and deferred resolution runs under the originating unit's

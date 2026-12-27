@@ -1,26 +1,24 @@
-﻿namespace BankSystem.Banking;
+namespace BankSystem.Banking;
 
+using System;
 using BankSystem.Core;
 using BankSystem.IO;
 
 // ============ TRANSFER OPERATIONS ============
 
-void TransferFunds<T>(
-    refvar Account<T> fromAccount,
-    refvar Account<T> toAccount,
-    T amount,
-    string description
-) {
+void TransferFunds<T>(refvar Account<T> fromAccount, refvar Account<T> toAccount, T amount, string description)
+{
     // Validate currencies match
     if (fromAccount.Currency != toAccount.Currency) {
         PrintError("Currency mismatch!");
-        printf((nchar*)"  From: %s\n", fromAccount.Currency);
-        printf((nchar*)"  To:   %s\n", toAccount.Currency);
+        Console.WriteLine($"  From: {fromAccount.Currency}");
+        Console.WriteLine($"  To:   {toAccount.Currency}");
         return;
     }
 
     // Check sufficient balance in source
-    if (amount > fromAccount.Balance) {
+    if (amount > fromAccount.Balance)
+	{
         PrintError("Insufficient balance in source account!");
         return;
     }
@@ -34,15 +32,12 @@ void TransferFunds<T>(
     PrintSuccess("Transfer completed successfully!");
 }
 
-void BulkTransfer<T>(
-    refvar Account<T> fromAccount,
-    refvar Account<T> toAccount,
-    T[] amounts,
-    string[] descriptions
-) {
+void BulkTransfer<T>(refvar Account<T> fromAccount, refvar Account<T> toAccount, T[] amounts, string[] descriptions)
+{
     var i = 0;
-    while (i < amounts.Length && i < descriptions.Length) {
-        printf((nchar*)"\nTransfer %d of %d:\n", i + 1, amounts.Length);
+    while (i < amounts.Length && i < descriptions.Length)
+	{
+        Console.WriteLine($"\nTransfer {i + 1} of {amounts.Length}:");
         TransferFunds<T>(fromAccount, toAccount, amounts[i], descriptions[i]);
         i = i + 1;
     }

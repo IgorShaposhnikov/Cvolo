@@ -3,7 +3,7 @@ using Cvolo.Compiler.Tooling;
 namespace Cvolo.Tests.Tooling;
 
 /// <summary>
-/// INC 3.1 NAV: navigation resolves by compiler symbol identity, not by spelling. A name that
+/// Navigation resolves by compiler symbol identity, not by spelling. A name that
 /// happens to match a declaration elsewhere (a wrapper function, another file, another namespace)
 /// must not capture a reference that binds to a different symbol, and malformed code in one
 /// declaration must not break navigation for a structurally separate, valid declaration.

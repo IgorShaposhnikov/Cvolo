@@ -3,7 +3,7 @@ using Cvolo.Compiler.Tooling;
 namespace Cvolo.Tests.Tooling;
 
 /// <summary>
-/// INC 3.1 EXT: only a compiler-authored imported extern function — a standalone
+/// Only a compiler-authored imported extern function — a standalone
 /// <c>extern</c> declaration or a member of an importing <c>extern "C"</c>/<c>extern "system"</c>
 /// block with no Cvolo body — carries the <see cref="SemanticTokenModifiers.ExternFunction"/>
 /// marker. Exported <c>expose extern</c> functions, native-ABI Cvolo functions with a body,

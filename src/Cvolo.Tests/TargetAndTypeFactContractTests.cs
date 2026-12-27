@@ -10,7 +10,7 @@ using Cvolo.Core.AST.Expressions;
 namespace Cvolo.Tests;
 
 /// <summary>
-/// INC 11.1 closure checks for target-aware native integer width, status-aware
+/// Closure checks for target-aware native integer width, status-aware
 /// recursive type predicates, and sealed binding target facts.
 /// </summary>
 public sealed class TargetAndTypeFactContractTests

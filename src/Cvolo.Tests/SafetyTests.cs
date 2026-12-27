@@ -17,7 +17,7 @@ public sealed class SafetyTests : CompilerTestBase
 	}
 
 	[Theory]
-	// INC 11.7 §25.2 / D08.D / P04 supersedes root-wide rejection of distinct slots.
+	// Distinct Copy-element slots may be borrowed independently under explicit storage and capability checks.
 	[InlineData("BorrowLockMultiElementFail")]
 	[InlineData("BorrowLockSequential")]
 	[InlineData("BorrowLockStructFieldOK")]

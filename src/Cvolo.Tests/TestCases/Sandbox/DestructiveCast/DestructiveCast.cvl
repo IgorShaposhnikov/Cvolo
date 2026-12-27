@@ -26,7 +26,7 @@ extension Point : IPrintable {
 	}
 
 	void Print() {
-		printf((nchar*)"Point(%d, %d)\n", this.X, this.Y);
+		Console.WriteLine($"Point({this.X}, {this.Y})");
 	}
 
 	void Move(refvar this, int dx, int dy) {
@@ -49,7 +49,7 @@ unbound Node CreateNode(int v) {
 }
 
 void PrintNode(ref Node n) {
-	printf((nchar*)"Node value: %d\n", n.value);
+	Console.WriteLine($"Node value: {n.value}");
 }
 
 unsafe void FreeNode(Node n) {
@@ -63,12 +63,12 @@ int Main() {
 	var Point pt = Point(10, 20);
 	pt.Print();
 	pt.Move(5, -5);
-	printf((nchar*)"After move: ");
+	Console.Write("After move: ");
 	pt.Print();
 
 	var Color c = Color.Green;
 	if (c == Color.Green) {
-		printf((nchar*)"Color is Green\n");
+		Console.WriteLine("Color is Green");
 	}
 
 	var Node node = CreateNode(42);

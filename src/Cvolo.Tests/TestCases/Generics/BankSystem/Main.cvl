@@ -1,5 +1,6 @@
 ﻿namespace BankSystem;
 
+using System;
 using BankSystem.Core;
 using BankSystem.Banking;
 using BankSystem.IO;
@@ -9,7 +10,7 @@ using BankSystem.IO;
 int Main() {
 	SetConsoleOutputCP(65001);
     PrintHeader("Cvolo Bank System v1.0");
-    printf((nchar*)"\n");
+    Console.WriteLine("");
 
     // 1. Create accounts with different types
     var Account<double> savingsAccount = CreateAccount<double>(
@@ -36,7 +37,7 @@ int Main() {
     PrintAccountInfo<int>(ref cryptoAccount);
 
     // 3. Perform transactions
-    printf((nchar*)"--- PROCESSING TRANSACTIONS ---\n");
+    Console.WriteLine("--- PROCESSING TRANSACTIONS ---");
     
     // Deposit to savings
     Deposit<double>(refvar savingsAccount, 500.00, "Salary deposit");
@@ -45,7 +46,7 @@ int Main() {
     Withdraw<double>(refvar savingsAccount, 200.00, "ATM withdrawal");
     
     // Transfer between accounts
-    printf((nchar*)"\n--- TRANSFER FUNDS ---\n");
+    Console.WriteLine("\n--- TRANSFER FUNDS ---");
     TransferFunds<double>(
         refvar savingsAccount,
         refvar checkingAccount,
@@ -54,45 +55,45 @@ int Main() {
     );
     
     // Invalid transaction (insufficient funds)
-    printf((nchar*)"\n--- TESTING ERROR HANDLING ---\n");
+    Console.WriteLine("\n--- TESTING ERROR HANDLING ---");
     Withdraw<double>(refvar checkingAccount, 1000.00, "Attempt to overdraw");
     
     // Cryptocurrency transaction
-    printf((nchar*)"\n--- CRYPTO TRANSACTION ---\n");
+    Console.WriteLine("\n--- CRYPTO TRANSACTION ---");
     Withdraw<int>(refvar cryptoAccount, 250, "BTC purchase");
     Deposit<int>(refvar cryptoAccount, 100, "Mining reward");
 
     // 4. Display updated accounts
-    printf((nchar*)"\n");
+    Console.WriteLine("");
     PrintAccountInfo<double>(ref savingsAccount);
     PrintTransactionHistory<double>(ref savingsAccount);
     
-    printf((nchar*)"\n");
+    Console.WriteLine("");
     PrintAccountInfo<double>(ref checkingAccount);
     PrintTransactionHistory<double>(ref checkingAccount);
     
-    printf((nchar*)"\n");
+    Console.WriteLine("");
     PrintAccountInfo<int>(ref cryptoAccount);
     PrintTransactionHistory<int>(ref cryptoAccount);
 
     // 5. Demonstrate generic function usage
-    printf((nchar*)"\n=== GENERIC FUNCTION DEMO ===\n");
+    Console.WriteLine("\n=== GENERIC FUNCTION DEMO ===");
     var a = 42;
     var b = 84;
-    printf((nchar*)"Before Swap: a=%d, b=%d\n", a, b);
+    Console.WriteLine($"Before Swap: a={a}, b={b}");
     Swap<int>(refvar a, refvar b);
-    printf((nchar*)"After Swap:  a=%d, b=%d\n", a, b);
+    Console.WriteLine($"After Swap:  a={a}, b={b}");
 
     var maxVal = Max<int>(100, 200);
-    printf((nchar*)"Max of 100 and 200: %d\n", maxVal);
+    Console.WriteLine($"Max of 100 and 200: {maxVal}");
     
     var maxDouble = Max<double>(15.5, 10.2);
-    printf((nchar*)"Max of 15.5 and 10.2: ");
+    Console.Write("Max of 15.5 and 10.2: ");
     PrintValue(maxDouble);
-    printf((nchar*)"\n");
+    Console.WriteLine("");
 
     // 6. Demonstrate bulk transfer
-    printf((nchar*)"\n=== BULK TRANSFER DEMO ===\n");
+    Console.WriteLine("\n=== BULK TRANSFER DEMO ===");
     double[3] amounts = { 50.00, 75.00, 100.00 };
     string[3] descriptions = { "Transfer 1", "Transfer 2", "Transfer 3" };
     
@@ -106,18 +107,18 @@ int Main() {
         descriptions
     );
     
-    printf((nchar*)"\nTemporary account balance: ");
+    Console.Write("\nTemporary account balance: ");
     PrintValue(tempAccount.Balance);
-    printf((nchar*)"\n");
+    Console.WriteLine("");
 
     // 7. Demonstrate Pair generic with different types
     var Pair<int, string> userInfo = Pair<int, string> {
         First: 12345,
         Second: "Active User"
     };
-    printf((nchar*)"\nUser ID: %d, Status: %s\n", userInfo.First, userInfo.Second);
+    Console.WriteLine($"\nUser ID: {userInfo.First}, Status: {userInfo.Second}");
 
-    printf((nchar*)"\n");
+    Console.WriteLine("");
     PrintHeader("Bank system execution successful!");
     
     return 0;

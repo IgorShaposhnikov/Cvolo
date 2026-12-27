@@ -19,7 +19,7 @@ namespace Cvolo.Tests.Generics;
 /// The old Assert.Same(templateSymbol, resolved) checks deliberately prevented premature
 /// monomorphization: registering an open runtime type would enqueue synthetic extension bodies
 /// whose type parameters were out of scope when the later validation queue ran.
-/// INC 11.1 v0.4.7 §§2, 8.3 and 16.2 separates a generic definition from every application.
+/// A generic definition is distinct from every application.
 /// The definition plus ordered canonical arguments is now the identity; equality of display names
 /// or fields is insufficient. Author-approved migration replaces the two Assert.Same checks
 /// with distinct-identity, definition/argument and interning checks. The original prohibition on
@@ -107,7 +107,7 @@ public sealed class OpenGenericTypeResolutionTests
 	}
 	/// <summary>
 	/// Before 0.0.21 every open Pair spelling collapsed to the template and even an unused
-	/// parameter could disappear from dependency detection. INC 11.1 requires the full ordered
+	/// parameter could disappear from dependency detection. Identity requires the full ordered
 	/// argument list and its declaring scope to survive without creating runtime instances.
 	/// </summary>
 	[Fact]
@@ -204,7 +204,7 @@ public sealed class OpenGenericTypeResolutionTests
 	/// <summary>
 	/// Before the 0.0.21 architecture migration, generic delegate resolution returned the
 	/// declaration whenever an argument was dependent, losing the applied signature.
-	/// INC 11.1 section 8.3 keeps the defining declaration and ordered arguments in the key.
+	/// The identity keeps the defining declaration and ordered arguments in the key.
 	/// Signature completion remains independent of identity and concrete return eligibility.
 	/// </summary>
 	[Theory]
@@ -253,7 +253,7 @@ public sealed class OpenGenericTypeResolutionTests
 
 	/// <summary>
 	/// Before 0.0.21 an open interface or protocol application resolved to its bare definition.
-	/// INC 11.1 section 8.3 retains argument order and owner identity independently of conformance.
+	/// The identity retains argument order and owner identity independently of conformance.
 	/// Resolving a dependent contract must not publish a concrete conformance or physical layout.
 	/// </summary>
 	[Theory]

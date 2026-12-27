@@ -1,5 +1,6 @@
 ﻿namespace BankSystem.Core;
 
+using System;
 using BankSystem.IO;
 
 // ============ TRANSACTION OPERATIONS ============
@@ -19,11 +20,11 @@ void AddTransaction<T>(
     // Check if sufficient balance for withdrawal
     if (!isDeposit && amount > account.Balance) {
         PrintError("Insufficient balance!");
-        printf((nchar*)"  Balance: ");
+        Console.Write("  Balance: ");
         PrintValue(account.Balance);
-        printf((nchar*)"\n  Requested: ");
+        Console.Write("\n  Requested: ");
         PrintValue(amount);
-        printf((nchar*)"\n");
+        Console.WriteLine("");
         return;
     }
 

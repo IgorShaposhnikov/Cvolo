@@ -3,7 +3,7 @@ using Cvolo.Compiler.Tooling;
 namespace Cvolo.Tests.Tooling;
 
 /// <summary>
-/// Regression fixtures for INC 3.1 G1/R4/R5: a parser fault in one region must not
+/// Regression fixtures for parser error recovery: a parser fault in one region must not
 /// swallow structurally independent faults later on the same physical source line.
 /// The old <c>SyntaxErrorListener</c> suppressed every later diagnostic that shared a
 /// line with an anchored fault; these tests pin the bounded-recovery-region behaviour.

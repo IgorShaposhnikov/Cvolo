@@ -90,7 +90,7 @@ public sealed class MirAuthorityBoundaryTests
 	/// <summary>
 	/// The syntax manifest keeps every syntax kind on the typed MIR lowering
 	/// path while legacy resolved maps remain explicitly gated, rather than
-	/// claiming source-lowering retirement during INC 11.6.
+	/// claiming source-lowering retirement.
 	/// </summary>
 	[Fact]
 	public void HirSyntaxCoverageRetirementMatchesOwnedStage()

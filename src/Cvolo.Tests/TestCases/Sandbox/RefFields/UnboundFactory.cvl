@@ -1,7 +1,7 @@
 using System;
 
 /// <summary>
-/// Increment 6: an unbound factory returning a self-referential struct by value.
+/// An unbound factory returning a self-referential struct by value.
 /// The 'unbound' modifier is required (ref-field mutation of a global) and should NOT
 /// produce the UnboundNoRefParams warning because the function returns a Move type.
 /// </summary>

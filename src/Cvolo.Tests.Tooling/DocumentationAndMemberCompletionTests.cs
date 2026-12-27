@@ -3,7 +3,7 @@ using Cvolo.Compiler.Tooling.Completion;
 
 namespace Cvolo.Tests.Tooling;
 
-public sealed class Inc7DocumentationAndOwnerTests
+public sealed class DocumentationAndMemberCompletionTests
 {
 	private static (string Source, int Position) SplitCursor(string sourceWithMarker)
 	{

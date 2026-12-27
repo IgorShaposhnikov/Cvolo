@@ -1,7 +1,7 @@
 using System;
 
 /// <summary>
-/// Increment 6: binary tree with parent pointers (ref fields).
+/// Binary tree with parent pointers (ref fields).
 /// </summary>
 struct TreeNode {
     refvar TreeNode parent;
