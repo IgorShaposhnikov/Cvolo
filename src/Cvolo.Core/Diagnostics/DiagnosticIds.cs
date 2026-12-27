@@ -592,6 +592,9 @@ public static class DiagnosticIds
 	/// <summary>Casting a `string` to `char*` is only allowed inside unsafe contexts.</summary>
 	public const string StringToCharPointerOutsideUnsafe = "CVL2002";
 
+	/// <summary>Extracting a native pointer from a string requires an unsafe context.</summary>
+	public const string StringPointerExtractionRequiresUnsafe = "CVL2003";
+
 	// ── Inline Assembly (CVL16xx) ──
 
 	/// <summary>`asm` can only be used inside `unsafe` contexts.</summary>

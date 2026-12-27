@@ -1632,7 +1632,8 @@ internal static class MirSemanticVerifier
 						index += 3;
 						break;
 
-					case MirRead read when Place(read.Place, index) is { } readPlace && readPlace.Type.Equals(read.Type) && !IsOwned(read.Type):
+					case MirRead read when Place(read.Place, index) is { } readPlace && readPlace.Type.Equals(read.Type)
+						&& (!IsOwned(read.Type) || read.Type.Equals(TypeSymbol.String.Identity)):
 						break;
 
 					case MirStore store when Place(store.Place, index) is { IsWritable: true } target
@@ -1678,6 +1679,28 @@ internal static class MirSemanticVerifier
 						&& Value(comparison.Left, index) is { } leftText && leftText.Type.Equals(TypeSymbol.String.Identity)
 						&& Value(comparison.Right, index) is { } rightText && rightText.Type.Equals(TypeSymbol.String.Identity)
 						&& Before(comparison.Left, comparison.Right):
+						break;
+
+					case MirStringConcatenation concatenation when Value(concatenation.Left, index) is { } leftText
+						&& leftText.Type.Equals(TypeSymbol.String.Identity)
+						&& Value(concatenation.Right, index) is { } rightText
+						&& rightText.Type.Equals(TypeSymbol.String.Identity):
+						break;
+
+					case MirStringLength length when Value(length.Value, index) is { } lengthText
+						&& lengthText.Type.Equals(TypeSymbol.String.Identity):
+						break;
+
+					case MirStringClone clone when Value(clone.Value, index) is { } clonedText
+						&& clonedText.Type.Equals(TypeSymbol.String.Identity):
+						break;
+
+					case MirStringAsCString cString when allowsUnsafe && Value(cString.Value, index) is { } cStringText
+						&& cStringText.Type.Equals(TypeSymbol.String.Identity):
+						break;
+
+					case MirStringAsUtf8Pointer utf8Pointer when allowsUnsafe && Value(utf8Pointer.Value, index) is { } utf8Text
+						&& utf8Text.Type.Equals(TypeSymbol.String.Identity):
 						break;
 
 					case MirRawNull rawNull when body.StorageShapes.GetValueOrDefault(rawNull.Type) is HirDelegateShape { NativeAbi: not null }

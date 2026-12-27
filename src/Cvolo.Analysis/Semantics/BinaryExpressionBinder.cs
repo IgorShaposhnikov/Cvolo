@@ -54,6 +54,14 @@ internal static class BinaryExpressionBinder
 				TypeSymbol.String, TypeSymbol.String,
 				BuiltinBinaryOperatorKind.ConstantStringConcatenation);
 		}
+		if (binary.Operator == "+" && left.Equals(TypeSymbol.String) && right.Equals(TypeSymbol.String))
+		{
+			return Success(binary, leftType, rightType,
+				Conversion(leftType, left, TypeSymbol.String),
+				Conversion(rightType, right, TypeSymbol.String),
+				TypeSymbol.String, TypeSymbol.String,
+				BuiltinBinaryOperatorKind.StringConcatenation);
+		}
 		if (binary.Operator == "+" && (left.Equals(TypeSymbol.String) || right.Equals(TypeSymbol.String)))
 			return Error(binary, leftType, rightType, BinaryBindingErrorKind.DynamicStringConcatenation);
 

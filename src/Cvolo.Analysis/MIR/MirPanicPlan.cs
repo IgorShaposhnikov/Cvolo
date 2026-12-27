@@ -18,7 +18,8 @@ internal enum MirPanicReasonCode
 	FloatingIntegerRange = 4,
 	UnmatchedEnum = 5,
 	IndexConflict = 6,
-	AllocationFailure = 7
+	AllocationFailure = 7,
+	InteriorNul = 8
 }
 
 /// <summary>
@@ -48,6 +49,7 @@ internal sealed record MirPanicPayload(int Revision, MirPanicReasonCode Reason, 
 			MirPanicReasonCode.UnmatchedEnum => MirTrapKind.UnmatchedEnum,
 			MirPanicReasonCode.IndexConflict => MirTrapKind.IndexConflict,
 			MirPanicReasonCode.AllocationFailure => MirTrapKind.AllocationFailure,
+			MirPanicReasonCode.InteriorNul => MirTrapKind.InteriorNul,
 			_ => (MirTrapKind?)null
 		};
 		if (kind is not { } trapKind)
@@ -68,6 +70,7 @@ internal sealed record MirPanicPayload(int Revision, MirPanicReasonCode Reason, 
 			MirTrapKind.UnmatchedEnum => MirPanicReasonCode.UnmatchedEnum,
 			MirTrapKind.IndexConflict => MirPanicReasonCode.IndexConflict,
 			MirTrapKind.AllocationFailure => MirPanicReasonCode.AllocationFailure,
+			MirTrapKind.InteriorNul => MirPanicReasonCode.InteriorNul,
 			_ => MirPanicReasonCode.None
 		};
 	}
@@ -83,6 +86,7 @@ internal sealed record MirPanicPayload(int Revision, MirPanicReasonCode Reason, 
 			MirTrapKind.UnmatchedEnum => "Enum switch has no matching arm.",
 			MirTrapKind.IndexConflict => "Conflicting indexed borrow.",
 			MirTrapKind.AllocationFailure => "Allocation failed.",
+			MirTrapKind.InteriorNul => "String contains an interior NUL byte.",
 			_ => string.Empty
 		};
 	}

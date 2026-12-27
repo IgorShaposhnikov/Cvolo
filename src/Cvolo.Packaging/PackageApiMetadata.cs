@@ -29,7 +29,7 @@ public sealed class PackageApiMetadata
 	/// The package API revision at the INC 11 compatibility boundary.
 	/// Earlier compiled artifacts must be rebuilt rather than interpreted as current metadata.
 	/// </summary>
-	public const string FormatId = "cvolo.package-api.v9";
+	public const string FormatId = "cvolo.package-api.v10";
 
 	public string Format { get; init; } = FormatId;
 	public IReadOnlyList<PackageApiUnit> Units { get; init; } = [];

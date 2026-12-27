@@ -20,6 +20,10 @@ internal static class MirOperandUses
 			MirResultPayload payload => [payload.Result],
 			MirStringView view => AddressDependencies(body, view.Storage),
 			MirStringComparison comparison => [comparison.Left, comparison.Right],
+			MirStringConcatenation concatenation => [concatenation.Left, concatenation.Right],
+			MirStringClone clone => [clone.Value],
+			MirStringAsCString cString => [cString.Value],
+			MirStringAsUtf8Pointer utf8Pointer => [utf8Pointer.Value],
 			MirRawAddress address => AddressDependencies(body, address.Place),
 			MirRawCast cast => [cast.Operand],
 			MirRawBinary binary => [binary.Left, binary.Right],
@@ -67,6 +71,7 @@ internal static class MirOperandUses
 			MirDiscardOwner discard => [discard.Value],
 			MirSliceView slice => AddressDependencies(body, slice.Array),
 			MirSliceLength length => [length.Slice],
+			MirStringLength length => [length.Value],
 			MirSliceAddress slice => [slice.Slice, slice.Index, slice.Length],
 			MirHeapReserve { Count: { } count } => [count],
 			MirHeapInitializeField field => AddressDependencies(body, field.Allocation).Append(field.Value),
@@ -126,7 +131,8 @@ internal static class MirOperandUses
 			MirDeferRegister or MirFinallyActivate or MirTakeDeferOwner or MirIntegerConstant or MirBooleanConstant
 				or MirFloatingConstant or MirBlockParameter or MirCleanupValue or MirEnumConstant or MirEnumUnary
 				or MirEnumBinary or MirEnumTest or MirResultValue or MirResultPayload or MirTypeDescriptor or MirStringConstant
-				or MirStringComparison or MirRawNull or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
+				or MirStringComparison or MirStringConcatenation or MirStringLength or MirStringClone or MirStringAsCString
+				or MirStringAsUtf8Pointer or MirRawNull or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
 				or MirRawUnionValue or MirNativeInvoke or MirBoundMethodDelegate or MirLambda or MirDelegateInvoke
 				or MirIntrinsic or MirFormatPart or MirFormatSink or MirFormatText or MirInlineAsm or MirIntegerConvert
 				or MirFloatingConvert or MirScalarUnary or MirScalarBinary or MirOptionPayload or MirVariantTest

@@ -4971,6 +4971,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 				return Add(new HirOptionValue(NextId(), Origin(member), target.Identity, none.NoneOrdinal, null));
 
+			case MemberAccessExpressionSyntax member when context.Facts.SliceLengths.TryGetValue(member, out var stringType)
+				&& stringType.Equals(TypeSymbol.String.Identity):
+				if (BindValue(member.Expression) is not { } stringValue || !stringValue.Type.Equals(TypeSymbol.String.Identity))
+					return null;
+
+				return Add(new HirStringLength(NextId(), Origin(member), TypeSymbol.Int.Identity, stringValue.Id));
+
 			case MemberAccessExpressionSyntax member when context.Facts.SliceLengths.TryGetValue(member, out var sliceType):
 				if (member.Expression is MemberAccessExpressionSyntax values && context.Facts.EnumMetadata.TryGetValue(values, out var valuesMetadata)
 					&& valuesMetadata.Member == "Values")
@@ -5062,6 +5069,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case CallExpressionSyntax call when context.Facts.IsLiveQueries.TryGetValue(call, out var query):
 				return BindIsLive(call, query);
 
+			case CallExpressionSyntax call when context.Facts.StringCalls.TryGetValue(call, out var stringCall):
+				return BindStringCall(call, stringCall);
+
 			case CallExpressionSyntax call when context.Facts.Calls.TryGetValue(call, out var synthesized)
 				&& synthesized.Name.StartsWith("$Name$", StringComparison.Ordinal)
 				|| context.Facts.Calls.TryGetValue(call, out synthesized)
@@ -5074,6 +5084,37 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// Binds one compiler-selected string operation against the receiver's local value.
+	/// </summary>
+	private HirValue? BindStringCall(CallExpressionSyntax call, Semantics.StringCallBinding binding)
+	{
+		var separator = call.FunctionName.LastIndexOf('.');
+		if (separator <= 0)
+		{
+			return null;
+		}
+
+		var receiverName = call.FunctionName[..separator];
+		if (FindLocal(receiverName) is not { } local || !local.Type.Equals(TypeSymbol.String.Identity))
+		{
+			return null;
+		}
+
+		var origin = Origin(call);
+		var receiver = Add(new HirLocalReference(NextId(), origin, TypeSymbol.String.Identity, local.Id));
+		return binding.Operation switch
+		{
+			Semantics.StringCallOperation.Clone =>
+				Add(new HirStringClone(NextId(), origin, TypeSymbol.String.Identity, receiver.Id)),
+			Semantics.StringCallOperation.AsCString =>
+				Add(new HirStringAsCString(NextId(), origin, binding.ResultType.Identity, receiver.Id)),
+			Semantics.StringCallOperation.AsUtf8Pointer =>
+				Add(new HirStringAsUtf8Pointer(NextId(), origin, binding.ResultType.Identity, receiver.Id)),
+			_ => null
+		};
 	}
 
 	/// <summary>
@@ -5714,6 +5755,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (selected.BuiltinOperatorKind == BuiltinBinaryOperatorKind.ConstantStringConcatenation)
 			return FoldString(binary) is { } folded ? Add(new HirString(NextId(), Origin(binary), TypeSymbol.String.Identity, folded)) : null;
 
+		if (selected.BuiltinOperatorKind == BuiltinBinaryOperatorKind.StringConcatenation)
+			return BindStringConcatenation(binary, selected);
+
 		if (selected.BuiltinOperatorKind == BuiltinBinaryOperatorKind.StringComparison)
 			return BindStringComparison(binary, selected);
 
@@ -5758,6 +5802,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return left + right;
+	}
+
+	/// <summary>
+	/// Binds both operands of a dynamic string concatenation as borrowed
+	/// strings; the owned result is materialized once by the runtime builder.
+	/// </summary>
+	private HirStringConcatenation? BindStringConcatenation(BinaryExpressionSyntax binary, ResolvedBinaryExpression selected)
+	{
+		if (selected.OperationType != TypeSymbol.String || selected.ResultType != TypeSymbol.String
+			|| selected.LeftConversion is not { } leftConversion || selected.RightConversion is not { } rightConversion
+			|| BindBinaryOperand(binary.Left, leftConversion) is not { } left || !left.Type.Equals(TypeSymbol.String.Identity)
+			|| BindBinaryOperand(binary.Right, rightConversion) is not { } right || !right.Type.Equals(TypeSymbol.String.Identity))
+			return null;
+
+		return Add(new HirStringConcatenation(NextId(), Origin(binary), TypeSymbol.String.Identity, left.Id, right.Id));
 	}
 
 	private HirStringComparison? BindStringComparison(BinaryExpressionSyntax binary, ResolvedBinaryExpression selected)

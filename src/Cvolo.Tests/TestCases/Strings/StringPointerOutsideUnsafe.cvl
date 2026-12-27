@@ -1,0 +1,7 @@
+using System;
+
+int main() {
+    string s = "Hello";
+    nchar* p = s.AsCString();
+    return 0;
+}

@@ -20,6 +20,8 @@ public static class NativeAbiSemanticSafety
 	{
 		switch (type)
 		{
+			case var t when ReferenceEquals(t, TypeSymbol.String):
+				return true;
 			case ArrayTypeSymbol a:
 				return Contains(context, a.ElementType, active);
 			case StructTypeSymbol s:
@@ -64,6 +66,8 @@ public static class NativeAbiSemanticSafety
 	{
 		switch (type)
 		{
+			case var t when ReferenceEquals(t, TypeSymbol.String):
+				return true;
 			case ArrayTypeSymbol a: return ContainsStatic(a.ElementType, active);
 			case StructTypeSymbol s:
 				if (!active.Add(s))

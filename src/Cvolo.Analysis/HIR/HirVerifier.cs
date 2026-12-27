@@ -9,6 +9,7 @@ using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 
@@ -819,6 +820,15 @@ internal static class HirVerifier
 
 					break;
 
+				case HirStringConcatenation concatenation:
+					if (!concatenation.Type.Equals(TypeSymbol.String.Identity)
+						|| Operand(concatenation.Left) is not { } leftConcatenated || !leftConcatenated.Type.Equals(TypeSymbol.String.Identity)
+						|| Operand(concatenation.Right) is not { } rightConcatenated || !rightConcatenated.Type.Equals(TypeSymbol.String.Identity)
+						|| concatenation.Left.Ordinal >= concatenation.Right.Ordinal)
+						return false;
+
+					break;
+
 				case HirStringView stringView:
 					if (!stringView.Type.Equals(TypeSymbol.String.Identity) || Use(stringView.Storage) is not HirPlace stringBacking
 						|| !MatchesStringView(body, stringView, stringBacking.Type) || stringView.Origin != stringBacking.Origin)
@@ -1342,6 +1352,34 @@ internal static class HirVerifier
 				case HirSliceLength length:
 					if (Operand(length.Slice) is not { } lengthSource || body.StorageShapes.GetValueOrDefault(lengthSource.Type) is not HirSliceShape
 						|| !length.Type.Equals(TypeSymbol.Int.Identity))
+						return false;
+
+					break;
+
+				case HirStringLength length:
+					if (Operand(length.Value) is not { } lengthText || !lengthText.Type.Equals(TypeSymbol.String.Identity)
+						|| !length.Type.Equals(TypeSymbol.Int.Identity))
+						return false;
+
+					break;
+
+				case HirStringClone clone:
+					if (Operand(clone.Value) is not { } clonedText || !clonedText.Type.Equals(TypeSymbol.String.Identity)
+						|| !clone.Type.Equals(TypeSymbol.String.Identity))
+						return false;
+
+					break;
+
+				case HirStringAsCString cString:
+					if (Operand(cString.Value) is not { } cStringText || !cStringText.Type.Equals(TypeSymbol.String.Identity)
+						|| !cString.Type.Equals(new RawPointerTypeSymbol(TypeSymbol.NChar).Identity))
+						return false;
+
+					break;
+
+				case HirStringAsUtf8Pointer utf8Pointer:
+					if (Operand(utf8Pointer.Value) is not { } utf8Text || !utf8Text.Type.Equals(TypeSymbol.String.Identity)
+						|| !utf8Pointer.Type.Equals(new RawPointerTypeSymbol(TypeSymbol.Byte).Identity))
 						return false;
 
 					break;
@@ -4014,6 +4052,10 @@ internal static class HirVerifier
 				HirIndexPlace index => Visit(index.Receiver) && Visit(index.Index),
 				HirSliceFromArray view => Visit(view.Array),
 				HirSliceLength length => Visit(length.Slice),
+				HirStringLength length => Visit(length.Value),
+				HirStringClone clone => Visit(clone.Value),
+				HirStringAsCString cString => Visit(cString.Value),
+				HirStringAsUtf8Pointer utf8Pointer => Visit(utf8Pointer.Value),
 				HirSliceIndexPlace sliceIndex => Visit(sliceIndex.Slice) && Visit(sliceIndex.Index),
 				HirRawIndexPlace rawIndex => unsafeDepth > 0 && Visit(rawIndex.Pointer) && Visit(rawIndex.Index),
 				HirRawAddress address => unsafeDepth > 0 && Visit(address.Place),
@@ -4036,6 +4078,7 @@ internal static class HirVerifier
 				HirFloatingConversion conversion => Visit(conversion.Operand),
 				HirBinary binary => Visit(binary.Left) && Visit(binary.Right),
 				HirStringComparison comparison => Visit(comparison.Left) && Visit(comparison.Right),
+				HirStringConcatenation concatenation => Visit(concatenation.Left) && Visit(concatenation.Right),
 				HirStringView view => Visit(view.Storage),
 				HirUserBinary user => Visit(user.Left) && Visit(user.Right),
 				HirUserUnary userUnary => Visit(userUnary.Operand),

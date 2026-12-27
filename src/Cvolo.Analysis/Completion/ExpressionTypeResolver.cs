@@ -70,6 +70,11 @@ internal static class ExpressionTypeResolver
 
 	private static TypeSymbol? ResolveCall(BindingContext context, CallExpressionSyntax call)
 	{
+		if (context.Facts.StringCalls.TryGetValue(call, out var stringCall))
+		{
+			return stringCall.ResultType;
+		}
+
 		if (context.GetHirCall(call)?.Selection is not { } selection || !selection.IsValid())
 		{
 			return null;

@@ -129,6 +129,7 @@ internal static class HirOperationCatalog
 		RegisterValue(builder, typeof(HirString));
 		RegisterValue(builder, typeof(HirTypeDescriptor));
 		RegisterValue(builder, typeof(HirStringComparison));
+		RegisterValue(builder, typeof(HirStringConcatenation));
 		RegisterValue(builder, typeof(HirStringView));
 		RegisterValue(builder, typeof(HirLayoutConstant));
 		RegisterValue(builder, typeof(HirDefault));
@@ -163,6 +164,10 @@ internal static class HirOperationCatalog
 		RegisterValue(builder, typeof(HirLambda));
 		RegisterValue(builder, typeof(HirSliceFromArray));
 		RegisterValue(builder, typeof(HirSliceLength));
+		RegisterValue(builder, typeof(HirStringLength));
+		RegisterValue(builder, typeof(HirStringClone));
+		RegisterValue(builder, typeof(HirStringAsCString));
+		RegisterValue(builder, typeof(HirStringAsUtf8Pointer));
 		RegisterValue(builder, typeof(HirRawAddress));
 		RegisterValue(builder, typeof(HirRawNull));
 		RegisterValue(builder, typeof(HirRawCast));

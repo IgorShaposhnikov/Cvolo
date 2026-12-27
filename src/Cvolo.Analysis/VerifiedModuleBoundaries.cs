@@ -197,10 +197,11 @@ internal sealed class VerifiedModuleBoundaries
 			// result, ignored by the sink), but require the exact fixed
 			// string argument and C variadic ABI. No silent missing sink.
 			var candidates = external.Values.Where(entry => entry.Declaration.EmissionName == "printf").ToArray();
+			var nativeFormatType = new RawPointerTypeSymbol(TypeSymbol.NChar).Identity;
 			if (candidates.Length != 1 || plan.Formatter is null
 				|| candidates[0].Abi.Return.SemanticType.Identity is not { } result
 				|| !result.Equals(TypeSymbol.Void.Identity) && !result.Equals(TypeSymbol.Int.Identity)
-				|| !candidates[0].Abi.Identity.MatchesNativeSourceSignature(result, [TypeSymbol.String.Identity], true))
+				|| !candidates[0].Abi.Identity.MatchesNativeSourceSignature(result, [nativeFormatType], true))
 				throw new InvalidOperationException("Console runtime sink has no exact prepared printf declaration.");
 
 			console = candidates[0];
@@ -333,7 +334,11 @@ internal sealed class VerifiedModuleBoundaries
 		ImmutableDictionary<string, AbiSignaturePlan> reservedRuntime)
 	{
 		var requiresAllocation = plan.Bodies.Any(body => body.Graph.CleanupActions.Any(action => action.IsStacked)
-			|| body.Graph.Blocks.Any(block => block.Instructions.Any(instruction => instruction is MirHeapReserve)));
+			|| body.Graph.Blocks.Any(block => block.Instructions.Any(instruction => instruction is MirHeapReserve or MirStringConcatenation or MirStringClone
+					|| instruction is MirDestroyOld destroy && HasStringRelease(destroy.Operations)
+					|| instruction is MirDiscardOwner discard && HasStringRelease(discard.Operations))
+				|| block.Terminator is MirReturn returned && HasStringRelease(returned.CleanupOperations)
+				|| MirControlFlow.Successors(block.Terminator).Any(edge => HasStringRelease(edge.CleanupOperations))));
 		var requiresCheckedExit = plan.Bodies.Any(body => !IsSdkBody(preparation, body.Graph)
 			&& body.Graph.Blocks.Any(block => RequiresCheckedExit(body.Graph, block)));
 		var runtime = ImmutableDictionary<string, AbiSignaturePlan>.Empty.WithComparers(StringComparer.Ordinal);
@@ -361,6 +366,11 @@ internal sealed class VerifiedModuleBoundaries
 	/// implementation whose checked failure paths remain outside the
 	/// application's hosted runtime demand.
 	/// </summary>
+	private static bool HasStringRelease(ImmutableArray<MirBoundCleanupStep> operations)
+	{
+		return operations.Any(operation => operation.Step.Kind == MirDropStepKind.ReleaseStringPayload);
+	}
+
 	private static bool IsSdkBody(PreparedExecutableCompilation preparation, MirBody graph)
 	{
 		foreach (var root in preparation.Dependencies.Roots)

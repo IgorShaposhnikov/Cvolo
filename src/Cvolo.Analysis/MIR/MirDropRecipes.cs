@@ -19,7 +19,8 @@ internal enum MirDropStepKind
 	Discharge,
 	GuardBacking,
 	ReleaseBacking,
-	DischargeBacking
+	DischargeBacking,
+	ReleaseStringPayload
 }
 
 /// <summary>
@@ -57,7 +58,7 @@ internal static class MirDropRecipes
 
 		void Build(TypeIdentity type, int parent, ImmutableArray<MirDropStep>.Builder steps)
 		{
-			var shape = body.StorageShapes[type];
+			var shape = body.StorageShapes.GetValueOrDefault(type);
 			var guard = Add(shape is HirStructShape { Destructor: not null } ? MirDropStepKind.GuardWholeLive
 				: MirDropStepKind.GuardAvailable, type, parent, steps);
 			Add(MirDropStepKind.BeginDestroy, type, guard, steps);

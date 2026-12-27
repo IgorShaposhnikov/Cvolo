@@ -37,11 +37,12 @@ public static class NativeAbiRepresentability
 				|| ReferenceEquals(t, TypeSymbol.NUInt)
 				|| ReferenceEquals(t, TypeSymbol.Float)
 				|| ReferenceEquals(t, TypeSymbol.Double)
-				|| ReferenceEquals(t, TypeSymbol.Char):
+				|| ReferenceEquals(t, TypeSymbol.Char)
+				|| ReferenceEquals(t, TypeSymbol.NChar):
 				return true;
 
 			case var t when ReferenceEquals(t, TypeSymbol.String):
-				return position == NativeAbiPosition.ImportedExternParameter;
+				return false;
 
 			case RawPointerTypeSymbol:
 				return true;

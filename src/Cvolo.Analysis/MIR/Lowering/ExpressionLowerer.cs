@@ -391,6 +391,9 @@ internal sealed partial class BodyLowerer
 			case HirStringComparison comparison:
 				return _builder.AppendValue(new MirStringComparison(comparison.Origin, comparison.Operator, LowerValue(comparison.Left), LowerValue(comparison.Right)));
 
+			case HirStringConcatenation concatenation:
+				return _builder.AppendValue(new MirStringConcatenation(concatenation.Origin, LowerValue(concatenation.Left), LowerValue(concatenation.Right)));
+
 			case HirRawNull literal:
 				return _builder.AppendValue(new MirRawNull(literal.Origin, literal.Type));
 
@@ -462,6 +465,18 @@ internal sealed partial class BodyLowerer
 
 			case HirSliceLength length:
 				return _builder.AppendValue(new MirSliceLength(length.Origin, LowerValue(length.Slice)));
+
+			case HirStringLength length:
+				return _builder.AppendValue(new MirStringLength(length.Origin, LowerValue(length.Value)));
+
+			case HirStringClone clone:
+				return _builder.AppendValue(new MirStringClone(clone.Origin, LowerValue(clone.Value)));
+
+			case HirStringAsCString cString:
+				return _builder.AppendValue(new MirStringAsCString(cString.Origin, cString.Type, LowerValue(cString.Value)));
+
+			case HirStringAsUtf8Pointer utf8Pointer:
+				return _builder.AppendValue(new MirStringAsUtf8Pointer(utf8Pointer.Origin, utf8Pointer.Type, LowerValue(utf8Pointer.Value)));
 
 			case HirBorrow borrow:
 				{

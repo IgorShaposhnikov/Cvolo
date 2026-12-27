@@ -54,9 +54,11 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 
 	/// <summary>
 	/// Lazily defines the module-level console sink
-	/// <c>void(void* ctx, i8* bytes, i64 len)</c> that forwards its payload
-	/// to <c>printf("%.*s", (int)len, bytes)</c> when printf is declared.
-	/// Base-only and freestanding builds receive a no-op sink.
+	/// <c>void(void* ctx, i8* bytes, i64 len)</c> that writes exactly <c>len</c>
+	/// bytes by calling the C <c>putchar</c> primitive once per byte.
+	/// Unlike a formatted-string write, this preserves embedded NUL bytes and never scans for a
+	/// terminator. Base-only and freestanding builds without console declarations receive a
+	/// no-op sink.
 	/// </summary>
 	private LLVMValueRef GetConsoleSinkFunction()
 	{
@@ -72,13 +74,40 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 		var entry = codegen.LLVMContext.AppendBasicBlock(function, "entry");
 		Builder.PositionAtEnd(entry);
 
-		if (codegen.Globals.TryGetValue("printf", out var printf) && codegen.FunctionTypes.TryGetValue("printf", out var printfType))
+		var hasConsole = codegen.Globals.TryGetValue("printf", out _);
+		if (hasConsole)
 		{
-			var format = Builder.BuildGlobalStringPtr("%.*s", "fmt_sink_fmt");
+			var putCharType = LLVMTypeRef.CreateFunction(Int32Ty, [Int32Ty]);
+			var putChar = codegen.Module.GetNamedFunction("putchar");
+			if (putChar.Handle == IntPtr.Zero)
+				putChar = codegen.Module.AddFunction("putchar", putCharType);
+			codegen.Globals["putchar"] = putChar;
+			codegen.FunctionTypes["putchar"] = putCharType;
+
 			var bytes = function.GetParam(1);
 			var length = function.GetParam(2);
-			var lengthI32 = Builder.BuildTrunc(length, Int32Ty, "fmt_sink_len");
-			Builder.BuildCall2(printfType, printf, [format, lengthI32, bytes]);
+			var loop = codegen.LLVMContext.AppendBasicBlock(function, "fmt_sink_loop");
+			var body = codegen.LLVMContext.AppendBasicBlock(function, "fmt_sink_body");
+			var done = codegen.LLVMContext.AppendBasicBlock(function, "fmt_sink_done");
+			var indexSlot = Builder.BuildAlloca(Int64Ty, "fmt_sink_index");
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(Int64Ty, 0), indexSlot);
+			Builder.BuildBr(loop);
+
+			Builder.PositionAtEnd(loop);
+			var index = Builder.BuildLoad2(Int64Ty, indexSlot, "fmt_sink_index_value");
+			var more = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, length, "fmt_sink_more");
+			Builder.BuildCondBr(more, body, done);
+
+			Builder.PositionAtEnd(body);
+			var elementAddress = Builder.BuildGEP2(Int8Ty, bytes, new LLVMValueRef[] { index }, "fmt_sink_byte_address");
+			var element = Builder.BuildLoad2(Int8Ty, elementAddress, "fmt_sink_byte");
+			var codeUnit = Builder.BuildZExt(element, Int32Ty, "fmt_sink_code_unit");
+			Builder.BuildCall2(putCharType, putChar, [codeUnit]);
+			var next = Builder.BuildAdd(index, LLVMValueRef.CreateConstInt(Int64Ty, 1), "fmt_sink_next");
+			Builder.BuildStore(next, indexSlot);
+			Builder.BuildBr(loop);
+
+			Builder.PositionAtEnd(done);
 		}
 
 		Builder.BuildRetVoid();
@@ -115,13 +144,94 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 
 		if (valueType.Name == "char")
 		{
-			var cell = Builder.BuildAlloca(Int8Ty, "fmt_char");
-			Builder.BuildStore(value, cell);
-			EmitSinkWrite(formatterPtr, cell, OneI64());
+			EmitUnicodeScalar(formatterPtr, value);
 			return;
 		}
 
 		EmitInteger(valueType, formatterPtr, value);
+	}
+
+	/// <summary>
+	/// Encodes a validated Unicode scalar into one to four UTF-8 bytes and writes the exact
+	/// byte length to the formatter sink. NUL is emitted as a real zero byte rather than a
+	/// terminator, so formatted content stays binary-safe.
+	/// </summary>
+	private void EmitUnicodeScalar(LLVMValueRef formatterPtr, LLVMValueRef value)
+	{
+		var bufferType = LLVMTypeRef.CreateArray(Int8Ty, 4);
+		var buffer = Builder.BuildAlloca(bufferType, "fmt_char_buffer");
+		var lengthSlot = Builder.BuildAlloca(Int64Ty, "fmt_char_length");
+		var scalar = value.TypeOf.IntWidth == 32 ? value : Builder.BuildZExt(value, Int32Ty, "fmt_char_scalar");
+		var currentFunction = Builder.InsertBlock.Parent;
+		var asciiBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_char_ascii");
+		var twoCheck = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_char_two_check");
+		var twoBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_char_two");
+		var threeCheck = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_char_three_check");
+		var threeBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_char_three");
+		var fourBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_char_four");
+		var doneBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_char_done");
+
+		var isAscii = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, scalar, LLVMValueRef.CreateConstInt(Int32Ty, 0x80), "fmt_char_is_ascii");
+		Builder.BuildCondBr(isAscii, asciiBlock, twoCheck);
+
+		void StoreByte(int index, LLVMValueRef valueToStore)
+		{
+			var indices = new LLVMValueRef[] { LLVMValueRef.CreateConstInt(Int32Ty, (uint)index) };
+			var slot = Builder.BuildGEP2(Int8Ty, buffer, indices, $"fmt_char_byte_{index}");
+			Builder.BuildStore(Builder.BuildTrunc(valueToStore, Int8Ty, "fmt_char_byte_value"), slot);
+		}
+
+		Builder.PositionAtEnd(asciiBlock);
+		StoreByte(0, scalar);
+		Builder.BuildStore(OneI64(), lengthSlot);
+		Builder.BuildBr(doneBlock);
+
+		Builder.PositionAtEnd(twoCheck);
+		var fitsTwo = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, scalar, LLVMValueRef.CreateConstInt(Int32Ty, 0x800), "fmt_char_fits_two");
+		Builder.BuildCondBr(fitsTwo, twoBlock, threeCheck);
+
+		Builder.PositionAtEnd(twoBlock);
+		var twoFirst = Builder.BuildOr(Builder.BuildLShr(scalar, LLVMValueRef.CreateConstInt(Int32Ty, 6), "fmt_char_two_shift"),
+			LLVMValueRef.CreateConstInt(Int32Ty, 0xC0), "fmt_char_two_lead");
+		StoreByte(0, twoFirst);
+		StoreByte(1, Builder.BuildOr(Builder.BuildAnd(scalar, LLVMValueRef.CreateConstInt(Int32Ty, 0x3F), "fmt_char_two_mask"),
+			LLVMValueRef.CreateConstInt(Int32Ty, 0x80), "fmt_char_two_tail"));
+		Builder.BuildStore(LLVMValueRef.CreateConstInt(Int64Ty, 2), lengthSlot);
+		Builder.BuildBr(doneBlock);
+
+		Builder.PositionAtEnd(threeCheck);
+		var fitsThree = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, scalar, LLVMValueRef.CreateConstInt(Int32Ty, 0x10000), "fmt_char_fits_three");
+		Builder.BuildCondBr(fitsThree, threeBlock, fourBlock);
+
+		Builder.PositionAtEnd(threeBlock);
+		var threeFirst = Builder.BuildOr(Builder.BuildLShr(scalar, LLVMValueRef.CreateConstInt(Int32Ty, 12), "fmt_char_three_shift"),
+			LLVMValueRef.CreateConstInt(Int32Ty, 0xE0), "fmt_char_three_lead");
+		var threeSecond = Builder.BuildOr(Builder.BuildAnd(Builder.BuildLShr(scalar, LLVMValueRef.CreateConstInt(Int32Ty, 6), "fmt_char_three_mid_shift"),
+			LLVMValueRef.CreateConstInt(Int32Ty, 0x3F), "fmt_char_three_mid_mask"), LLVMValueRef.CreateConstInt(Int32Ty, 0x80), "fmt_char_three_mid");
+		StoreByte(0, threeFirst);
+		StoreByte(1, threeSecond);
+		StoreByte(2, Builder.BuildOr(Builder.BuildAnd(scalar, LLVMValueRef.CreateConstInt(Int32Ty, 0x3F), "fmt_char_three_tail_mask"),
+			LLVMValueRef.CreateConstInt(Int32Ty, 0x80), "fmt_char_three_tail"));
+		Builder.BuildStore(LLVMValueRef.CreateConstInt(Int64Ty, 3), lengthSlot);
+		Builder.BuildBr(doneBlock);
+
+		Builder.PositionAtEnd(fourBlock);
+		var fourFirst = Builder.BuildOr(Builder.BuildLShr(scalar, LLVMValueRef.CreateConstInt(Int32Ty, 18), "fmt_char_four_shift"),
+			LLVMValueRef.CreateConstInt(Int32Ty, 0xF0), "fmt_char_four_lead");
+		var fourSecond = Builder.BuildOr(Builder.BuildAnd(Builder.BuildLShr(scalar, LLVMValueRef.CreateConstInt(Int32Ty, 12), "fmt_char_four_second_shift"),
+			LLVMValueRef.CreateConstInt(Int32Ty, 0x3F), "fmt_char_four_second_mask"), LLVMValueRef.CreateConstInt(Int32Ty, 0x80), "fmt_char_four_second");
+		var fourThird = Builder.BuildOr(Builder.BuildAnd(Builder.BuildLShr(scalar, LLVMValueRef.CreateConstInt(Int32Ty, 6), "fmt_char_four_third_shift"),
+			LLVMValueRef.CreateConstInt(Int32Ty, 0x3F), "fmt_char_four_third_mask"), LLVMValueRef.CreateConstInt(Int32Ty, 0x80), "fmt_char_four_third");
+		StoreByte(0, fourFirst);
+		StoreByte(1, fourSecond);
+		StoreByte(2, fourThird);
+		StoreByte(3, Builder.BuildOr(Builder.BuildAnd(scalar, LLVMValueRef.CreateConstInt(Int32Ty, 0x3F), "fmt_char_four_tail_mask"),
+			LLVMValueRef.CreateConstInt(Int32Ty, 0x80), "fmt_char_four_tail"));
+		Builder.BuildStore(LLVMValueRef.CreateConstInt(Int64Ty, 4), lengthSlot);
+		Builder.BuildBr(doneBlock);
+
+		Builder.PositionAtEnd(doneBlock);
+		EmitSinkWrite(formatterPtr, buffer, Builder.BuildLoad2(Int64Ty, lengthSlot, "fmt_char_length_value"));
 	}
 
 	/// <summary>
@@ -319,34 +429,7 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 	/// </summary>
 	internal void EmitStringWrite(LLVMValueRef formatterPtr, LLVMValueRef text)
 	{
-		var positionSlot = Builder.BuildAlloca(I8PtrTy, "fmt_str_pos");
-		var lengthSlot = Builder.BuildAlloca(Int64Ty, "fmt_str_len");
-		Builder.BuildStore(text, positionSlot);
-		Builder.BuildStore(ZeroI64(), lengthSlot);
-
-		var currentFunction = Builder.InsertBlock.Parent;
-		var loopBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_str_loop");
-		var advanceBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_str_advance");
-		var doneBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "fmt_str_done");
-
-		Builder.BuildBr(loopBlock);
-		Builder.PositionAtEnd(loopBlock);
-		var position = Builder.BuildLoad2(I8PtrTy, positionSlot, "fmt_str_pos_val");
-		var character = Builder.BuildLoad2(Int8Ty, position, "fmt_str_ch");
-		var isEnd = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, character, ZeroI8(), "fmt_str_end");
-		Builder.BuildCondBr(isEnd, doneBlock, advanceBlock);
-
-		Builder.PositionAtEnd(advanceBlock);
-		Builder.BuildStore(
-			Builder.BuildAdd(Builder.BuildLoad2(Int64Ty, lengthSlot, "fmt_str_len_val"), OneI64(), "fmt_str_len_next"),
-			lengthSlot);
-		Builder.BuildStore(
-			Builder.BuildGEP2(Int8Ty, position, new LLVMValueRef[] { One32() }, "fmt_str_pos_next"),
-			positionSlot);
-		Builder.BuildBr(loopBlock);
-
-		Builder.PositionAtEnd(doneBlock);
-		var length = Builder.BuildLoad2(Int64Ty, lengthSlot, "fmt_str_len_final");
+		var length = NativeStringLayout.LoadByteLength(codegen, text, "fmt_str_len");
 		EmitSinkWrite(formatterPtr, text, length);
 	}
 
@@ -481,7 +564,7 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 	internal void EmitSinkWrite(LLVMValueRef formatterPtr, string text)
 	{
 		var bytes = Builder.BuildGlobalStringPtr(text, "fmt_lit");
-		EmitSinkWrite(formatterPtr, bytes, LLVMValueRef.CreateConstInt(Int64Ty, (ulong)text.Length));
+		EmitSinkWrite(formatterPtr, bytes, LLVMValueRef.CreateConstInt(Int64Ty, (ulong)System.Text.Encoding.UTF8.GetByteCount(text)));
 	}
 
 	private LLVMValueRef Zero32() => LLVMValueRef.CreateConstInt(Int32Ty, 0);

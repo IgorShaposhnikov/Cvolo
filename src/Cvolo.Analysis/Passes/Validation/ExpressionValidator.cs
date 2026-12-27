@@ -298,6 +298,9 @@ internal sealed class ExpressionValidator(
 				break;
 			case CallExpressionSyntax call:
 				{
+					if (TryBindStringCall(call, scope))
+						return;
+
 					// §7.1 formatter-directed interpolation binds BEFORE ordinary overload resolution.
 					// A formatter.Write with a single interpolated string argument is a sequence of
 					// sink writes, never a materialized string passed to Write(string).
@@ -1411,6 +1414,66 @@ internal sealed class ExpressionValidator(
 
 
 	/// <summary>
+	/// Binds the compiler-owned zero-argument operations on immutable string values.
+	/// Receiver storage is resolved through ordinary lexical lookup; a user extension
+	/// with the same spelling remains available on non-string receivers.
+	/// </summary>
+	private bool TryBindStringCall(CallExpressionSyntax call, SymbolTable scope)
+	{
+		if (call.Arguments.Count != 0 || call.TypeArguments.Count != 0)
+		{
+			return false;
+		}
+
+		var separator = call.FunctionName.LastIndexOf('.');
+		if (separator <= 0)
+		{
+			return false;
+		}
+
+		var receiverName = call.FunctionName[..separator];
+		var memberName = call.FunctionName[(separator + 1)..];
+		if (receiverName.Contains('.'))
+		{
+			return false;
+		}
+
+		if (scope.Lookup(receiverName) is not VariableSymbol receiver || receiver.IsGlobal
+			|| !receiver.Type.Equals(TypeSymbol.String))
+		{
+			return false;
+		}
+
+		Semantics.StringCallBinding binding;
+		switch (memberName)
+		{
+			case "Clone":
+				binding = new Semantics.StringCallBinding(Semantics.StringCallOperation.Clone, TypeSymbol.String);
+				break;
+
+			case "AsCString":
+				_validation.RequireUnsafe(context, call, UnsafeUsageKind.StringPointerExtraction,
+					"Extracting a native C string pointer requires an unsafe context.", DiagnosticIds.StringPointerExtractionRequiresUnsafe);
+				binding = new Semantics.StringCallBinding(Semantics.StringCallOperation.AsCString,
+					new RawPointerTypeSymbol(TypeSymbol.NChar));
+				break;
+
+			case "AsUtf8Pointer":
+				_validation.RequireUnsafe(context, call, UnsafeUsageKind.StringPointerExtraction,
+					"Extracting a native UTF-8 pointer requires an unsafe context.", DiagnosticIds.StringPointerExtractionRequiresUnsafe);
+				binding = new Semantics.StringCallBinding(Semantics.StringCallOperation.AsUtf8Pointer,
+					new RawPointerTypeSymbol(TypeSymbol.Byte));
+				break;
+
+			default:
+				return false;
+		}
+
+		context.FactsWriter.StringCalls[call] = binding;
+		return true;
+	}
+
+	/// <summary>
 	/// §7.1 binding hook: <c>formatter.Write($"...")</c> on a canonical Base <c>Formatter</c> value.
 	/// Runs before ordinary overload resolution so the interpolation is never typed or materialized
 	/// as a string. Returns whether the call was fully handled by the formatter pipeline.
@@ -2204,6 +2267,12 @@ internal sealed class ExpressionValidator(
 
 		if (leftType is SliceTypeSymbol slice && expr.MemberName == "Length")
 			context.FactsWriter.SliceLengths[expr] = slice.Identity;
+
+		if (leftType.Equals(TypeSymbol.String) && expr.MemberName == "Length")
+		{
+			context.FactsWriter.SliceLengths[expr] = TypeSymbol.String.Identity;
+			return TypeSymbol.Int;
+		}
 
 		if (leftType is PointerTypeSymbol pointerType)
 		{
@@ -3605,7 +3674,8 @@ internal sealed class ExpressionValidator(
 			StringLiteralExpressionSyntax => TypeSymbol.String,
 			CharacterLiteralExpressionSyntax => TypeSymbol.Char,
 			SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax => TypeSymbol.NUInt,
-			CallExpressionSyntax call => context.Facts.Calls.TryGetValue(call, out var resolved) ? resolved.ReturnType
+			CallExpressionSyntax call => context.Facts.StringCalls.TryGetValue(call, out var stringCall) ? stringCall.ResultType
+				: context.Facts.Calls.TryGetValue(call, out var resolved) ? resolved.ReturnType
 				: context.Facts.DelegateCalls.TryGetValue(call, out var resolvedDelegate) ? resolvedDelegate.ReturnType
 				: null,
 			LambdaExpressionSyntax lam => context.Facts.Lambdas.TryGetValue(lam, out var lamInfo) ? lamInfo.Delegate : null,

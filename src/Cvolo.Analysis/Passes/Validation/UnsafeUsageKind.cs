@@ -51,4 +51,7 @@ internal enum UnsafeUsageKind
 
 	/// <summary>Casts involving native delegates and raw pointers.</summary>
 	NativeDelegateCast,
+
+	/// <summary>Extracts a native pointer from an immutable string.</summary>
+	StringPointerExtraction,
 }

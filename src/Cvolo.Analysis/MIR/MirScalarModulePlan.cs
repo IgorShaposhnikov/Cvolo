@@ -768,7 +768,8 @@ internal sealed class MirScalarModulePlan
 				or MirLocalAddress or MirGlobalAddress or MirFieldAddress or MirIndexAddress or MirStructValue or MirArrayValue
 				or MirDereferenceAddress or MirQualifyReference or MirRebindReference
 				or MirRawNull or MirRawAddress or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
-				or MirRawUnionAddress or MirRawUnionValue or MirStringConstant or MirStringComparison or MirStringView
+				or MirRawUnionAddress or MirRawUnionValue or MirStringConstant or MirStringComparison or MirStringConcatenation or MirStringView or MirStringLength
+				or MirStringClone or MirStringAsCString or MirStringAsUtf8Pointer
 				or MirTypeDescriptor or MirStringConstant or MirStringComparison or MirStringView
 				or MirConstructionAddress or MirConstruct or MirOptionalInvoke
 				or MirFunctionDelegate or MirBoundMethodDelegate or MirLambda or MirNativeFunctionAddress or MirDelegateInvoke
@@ -796,7 +797,7 @@ internal sealed class MirScalarModulePlan
 				&& assembly.Clobbers.All(InlineAsmValidator.IsValidClobber)
 				&& assembly.Operands.All(operand => ScalarPrimitiveFacts.IsScalar(operand.Type)
 					&& !string.IsNullOrWhiteSpace(operand.Constraint) && InlineAsmValidator.IsValidConstraint(operand.Constraint)),
-			MirRead read => !MirTypeContracts.IsOwned(read.Type, graph.StorageShapes),
+			MirRead read => !MirTypeContracts.IsOwned(read.Type, graph.StorageShapes) || read.Type.Equals(TypeSymbol.String.Identity),
 			MirStore store => SupportsDestination(graph, store.Place) || IsConstructorTaggedStore(graph, store),
 			MirStageMove move => SupportsOwnerPlace(graph, move.Source),
 			MirIsLive => true,
@@ -974,6 +975,9 @@ internal sealed class MirScalarModulePlan
 			|| !graph.DropRecipes.TryGetValue(type, out var recipe)
 			|| recipe.Any(step => step.Kind == MirDropStepKind.RequiresChildAuthority))
 			return false;
+
+		if (type.Equals(TypeSymbol.String.Identity))
+			return true;
 
 		return graph.StorageShapes.GetValueOrDefault(type) switch
 		{
@@ -1158,7 +1162,7 @@ internal sealed class MirScalarModulePlan
 			MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirBoundsBranch or MirArrayIterationBranch
 				or MirSliceBoundsBranch or MirSliceIterationBranch or MirOptionBranch or MirResultBranch
 				or MirEnterCleanup or MirResumeCleanup or MirDeferPending or MirDeferDispatch or MirIndexConflictBranch
-				or MirTrap { Kind: MirTrapKind.UnavailableOwner or MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange or MirTrapKind.Bounds or MirTrapKind.UnmatchedEnum or MirTrapKind.IndexConflict or MirTrapKind.AllocationFailure } => true,
+				or MirTrap { Kind: MirTrapKind.UnavailableOwner or MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange or MirTrapKind.Bounds or MirTrapKind.UnmatchedEnum or MirTrapKind.IndexConflict or MirTrapKind.AllocationFailure or MirTrapKind.InteriorNul } => true,
 			MirLiveBranch live => SupportsOwnerPlace(graph, live.Place),
 			MirSwitch => true,
 			MirReturn returned => SupportsCleanup(graph, returned.CleanupOperations)

@@ -10,7 +10,9 @@ public sealed class StringsTests : CompilerTestBase
 	[InlineData("RawStrings", "C:\\deps\\win\nHe said \"hi\"\nline1\nline2\n")]
 	[InlineData("RawInterpolation", "Value: 42\nHe said \"hi\"!\n")]
 	[InlineData("StringConcatConst", "Hello, world\nHello, World!\n")]
+	[InlineData("StringConcatDynamic", "hello bob\n")]
 	[InlineData("StringToCharPointerUnsafe", "H\n")]
+	[InlineData("StringBuiltins", "AЯB\n1\n1\n3\n")]
 	public void Strings_CompileAndRun(string caseName, string expected)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";
@@ -23,9 +25,9 @@ public sealed class StringsTests : CompilerTestBase
 	}
 
 	[Theory]
-	[InlineData("StringConcatDynamicFail", "CVL2001")]
 	[InlineData("StringToCharPointerFail", "CVL2002")]
 	[InlineData("RawStringUnterminatedFail", "CVL2000")]
+	[InlineData("StringPointerOutsideUnsafe", "CVL2003")]
 	public void Strings_BadInputRejected(string caseName, string expectedId)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";

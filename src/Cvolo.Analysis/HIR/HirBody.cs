@@ -454,7 +454,7 @@ internal sealed record HirBoolean(HirOperationId Id, HirOrigin Origin, TypeIdent
 /// Exact literal payload in the selected binary32 or binary64 representation.
 /// </summary>
 internal sealed record HirFloating(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, ulong Bits) : HirValue(Id, Origin, Type);
-internal sealed record HirCharacter(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, char Value) : HirValue(Id, Origin, Type);
+internal sealed record HirCharacter(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, int Value) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// Static string data from a literal, validated nameof or folded constant
@@ -475,6 +475,40 @@ internal sealed record HirTypeDescriptor(HirOperationId Id, HirOrigin Origin, Ty
 /// </summary>
 internal sealed record HirStringComparison(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	string Operator, HirOperationId Left, HirOperationId Right) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Copies two string operands as UTF-8 into one owned immutable string. Both operands
+/// are evaluated before the builder allocates the concatenated storage.
+/// </summary>
+internal sealed record HirStringConcatenation(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Left, HirOperationId Right) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Reads the cached Unicode scalar count of an immutable UTF-8 string.
+/// The count is authoritative string metadata and never scans the payload.
+/// </summary>
+internal sealed record HirStringLength(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Value) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Creates an independent immutable string copy when the source storage is owned;
+/// static immortal storage may be shared by the result.
+/// </summary>
+internal sealed record HirStringClone(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Value) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Extracts the payload pointer for a native C string. An interior NUL byte causes
+/// a fail-fast panic before any native call observes truncated input.
+/// </summary>
+internal sealed record HirStringAsCString(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Value) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Returns a pointer to the UTF-8 payload without NUL-termination validation.
+/// </summary>
+internal sealed record HirStringAsUtf8Pointer(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Value) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// An argument view of existing character storage. The selected array or

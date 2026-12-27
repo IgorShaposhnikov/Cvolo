@@ -4,6 +4,7 @@ using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Analysis.MIR;
@@ -481,6 +482,26 @@ internal static class MirStructuralVerifier
 				return comparison.Operator is "==" or "!="
 					&& comparison.Left != comparison.Right
 					&& ValueExists(comparison.Left, values) && ValueExists(comparison.Right, values);
+			case MirStringConcatenation concatenation:
+				return ValueExists(concatenation.Left, values) && ValueExists(concatenation.Right, values)
+					&& ValueType(concatenation.Left, values).Equals(TypeSymbol.String.Identity)
+					&& ValueType(concatenation.Right, values).Equals(TypeSymbol.String.Identity);
+			case MirStringLength length:
+				return length.Type.Equals(TypeSymbol.Int.Identity)
+					&& ValueExists(length.Value, values)
+					&& ValueType(length.Value, values).Equals(TypeSymbol.String.Identity);
+			case MirStringClone clone:
+				return clone.Type.Equals(TypeSymbol.String.Identity)
+					&& ValueExists(clone.Value, values)
+					&& ValueType(clone.Value, values).Equals(TypeSymbol.String.Identity);
+			case MirStringAsCString cString:
+				return cString.Type.Equals(new RawPointerTypeSymbol(TypeSymbol.NChar).Identity)
+					&& ValueExists(cString.Value, values)
+					&& ValueType(cString.Value, values).Equals(TypeSymbol.String.Identity);
+			case MirStringAsUtf8Pointer utf8Pointer:
+				return utf8Pointer.Type.Equals(new RawPointerTypeSymbol(TypeSymbol.Byte).Identity)
+					&& ValueExists(utf8Pointer.Value, values)
+					&& ValueType(utf8Pointer.Value, values).Equals(TypeSymbol.String.Identity);
 			case MirIntegerConvert conversion:
 				return conversion.SourceType.Equals(ValueType(conversion.Operand, values))
 					&& ScalarPrimitiveFacts.IsInteger(conversion.SourceType)

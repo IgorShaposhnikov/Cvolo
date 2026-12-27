@@ -1,12 +1,20 @@
 using System;
 
+extern int putchar(int ch);
+
 int main() {
-    // Explicit buffer passing style
-    var char[50] buffer('\0');
-    
-    // Pass by value. Elements are mutated directly via the fat pointer!
+    // Read raw input bytes and echo them until the terminator byte.
+    var byte[50] buffer((byte)0);
+    var int index = 0;
     Console.ReadLine(buffer);
-	Console.WriteLine(buffer);
+
+    unsafe {
+        while (buffer[index] != (byte)0) {
+            putchar(buffer[index]);
+            index = index + 1;
+        }
+        putchar(10);
+    }
 
     return 0;
 }

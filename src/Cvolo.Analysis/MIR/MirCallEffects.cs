@@ -7,6 +7,7 @@ using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
@@ -1048,17 +1049,30 @@ internal sealed class MirCallEffects
 			return false;
 
 		var instructions = invoke.Instructions;
-		if (instructions.Length != 4 || instructions.Any(instruction => instruction is not (MirStringConstant or MirLocalAddress or MirRead or MirNativeInvoke))
+		var expectedFormat = declaration.Name == "WriteLine" ? "%d\n" : "%d";
+		if (instructions.Length is not (4 or 5)
+			|| instructions.Any(instruction => instruction is not (MirStringConstant or MirLocalAddress or MirRead or MirNativeInvoke or MirRawCast))
 			|| instructions.OfType<MirNativeInvoke>().SingleOrDefault() is not { } call
 			|| !call.Selection.Signature.Callable.Equals(context.GetSelectedCallableIdentity(runtime))
 			|| !call.Type.Equals(TypeSymbol.Void.Identity) || !call.Selection.IsVariadic || call.Arguments.Length != 2
-			|| Instruction(graph, call.Arguments[0]) is not MirStringConstant format
-			|| format.Value != (declaration.Name == "WriteLine" ? "%d\n" : "%d")
+			|| !MatchesFormat(graph, call.Arguments[0], expectedFormat)
 			|| Instruction(graph, call.Arguments[1]) is not MirRead read || !read.Type.Equals(TypeSymbol.Int.Identity)
 			|| Instruction(graph, read.Place) is not MirLocalAddress address || address.Local != graph.Locals[0].Id)
 			return false;
 
 		return true;
+
+		static bool MatchesFormat(MirBody graph, MirValueId argument, string expected)
+		{
+			return Instruction(graph, argument) switch
+			{
+				MirStringConstant format => format.Value == expected,
+				MirRawCast { Kind: HirRawCastKind.Reinterpret, SourceType: { Primitive: PrimitiveKind.String } sourceType } cast
+					when cast.Type.Equals(new RawPointerTypeSymbol(TypeSymbol.NChar).Identity)
+						&& Instruction(graph, cast.Operand) is MirStringConstant format => format.Value == expected,
+				_ => false
+			};
+		}
 	}
 
 	/// <summary>

@@ -23,6 +23,7 @@ public enum BuiltinBinaryOperatorKind
 	None,
 	Assignment,
 	ConstantStringConcatenation,
+	StringConcatenation,
 	StringComparison,
 	NativeDelegateEquality,
 	IntegerArithmetic,

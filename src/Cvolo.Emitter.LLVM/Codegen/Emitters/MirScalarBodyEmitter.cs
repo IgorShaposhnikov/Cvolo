@@ -36,6 +36,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 	private LLVMValueRef? _allocatorAdapter;
 	private LLVMValueRef? _deallocatorAdapter;
 	private (LLVMTypeRef Type, LLVMValueRef Func)? _panicEntry;
+	private int _stringLiteralOrdinal;
 
 	/// <summary>
 	/// Declare all verified generated callables before encoding any
@@ -2168,6 +2169,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		/// </summary>
 		void DropOwner(TypeIdentity type, LLVMValueRef address, LLVMValueRef state)
 		{
+			if (type.Equals(TypeSymbol.String.Identity))
+			{
+				GuardOwner(state, () => DropString(address));
+				return;
+			}
+
 			var recipe = graph.DropRecipes[type];
 			if (ArrayState(type) is { } array)
 			{
@@ -2194,8 +2201,44 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		/// active variant or the explicit destructor-child entry. A user
 		/// destructor owns its verified child obligations on normal return.
 		/// </summary>
+		void DropString(LLVMValueRef address)
+		{
+			var text = Builder.BuildLoad2(Lower(TypeSymbol.String.Identity), address, "mir_string_release_value");
+			var isNull = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, text, nullPointer, "mir_string_release_null");
+			var inspectBlock = codegen.LLVMContext.AppendBasicBlock(function, "mir_string_release_inspect");
+			var releaseBlock = codegen.LLVMContext.AppendBasicBlock(function, "mir_string_release_owned");
+			var doneBlock = codegen.LLVMContext.AppendBasicBlock(function, "mir_string_release_done");
+			Builder.BuildCondBr(isNull, doneBlock, inspectBlock);
+
+			Builder.PositionAtEnd(inspectBlock);
+			var flags = NativeStringLayout.LoadFlags(codegen, text, "mir_string_release_flags");
+			var owned = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, flags,
+				LLVMValueRef.CreateConstInt(codegen.Int64Type, 1), "mir_string_release_is_owned");
+			Builder.BuildCondBr(owned, releaseBlock, doneBlock);
+
+			Builder.PositionAtEnd(releaseBlock);
+			var headerSize = (ulong)NativeStringLayout.HeaderSize(codegen);
+			var headerIndex = LLVMValueRef.CreateConstInt(codegen.Int64Type, unchecked((ulong)-(long)headerSize), true);
+			var basePointer = Builder.BuildGEP2(codegen.Int8Type, text, new[] { headerIndex }, "mir_string_release_base");
+			var byteLength = NativeStringLayout.LoadByteLength(codegen, text, "mir_string_release_bytes");
+			var totalBytes = Builder.BuildAdd(byteLength,
+				LLVMValueRef.CreateConstInt(codegen.Int64Type, headerSize + 1), "mir_string_release_total");
+			var adapter = EnsureDeallocatorAdapter();
+			var alignment = LLVMValueRef.CreateConstInt(codegen.Int64Type, (ulong)codegen.NativePointerBytes);
+			Builder.BuildCall2(codegen.FunctionTypes[RuntimeRequirementCollector.DeallocatorAdapterSymbol], adapter,
+				new[] { basePointer, totalBytes, alignment }, "");
+			Builder.BuildBr(doneBlock);
+			Builder.PositionAtEnd(doneBlock);
+		}
+
 		void DropWhole(TypeIdentity type, LLVMValueRef address)
 		{
+			if (type.Equals(TypeSymbol.String.Identity))
+			{
+				DropString(address);
+				return;
+			}
+
 			var recipe = graph.DropRecipes[type];
 			if (ArrayState(type) is { } array)
 			{
@@ -2217,6 +2260,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 					case MirDropStepKind.SelectField:
 						DropWhole(step.Type, FieldPayload(type, address, step.Slot!.Value));
+						break;
+
+					case MirDropStepKind.ReleaseStringPayload:
+						DropString(address);
 						break;
 
 					case MirDropStepKind.SelectActiveVariant:
@@ -2598,6 +2645,205 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				"mir_allocation_error_code");
 		}
 
+		LLVMValueRef EmitStringComparison(MirStringComparison comparison, LLVMValueRef left, LLVMValueRef right)
+		{
+			var negate = comparison.Operator == "!=";
+			if (comparison.Operator is not ("==" or "!="))
+				return Builder.BuildICmp(Comparison(comparison.Operator, false), left, right);
+
+			var leftLength = NativeStringLayout.LoadByteLength(codegen, left, "str_left_len");
+			var rightLength = NativeStringLayout.LoadByteLength(codegen, right, "str_right_len");
+			var result = Builder.BuildAlloca(codegen.Int1Type, "str_equal_result");
+			var currentFunction = Builder.InsertBlock.Parent;
+			var compareBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "str_equal_compare");
+			var mismatchBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "str_equal_mismatch");
+			var completeBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "str_equal_complete");
+			var loopBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "str_equal_loop");
+			var bodyBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "str_equal_body");
+			var advanceBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "str_equal_advance");
+			var doneBlock = codegen.LLVMContext.AppendBasicBlock(currentFunction, "str_equal_done");
+			var sameLength = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, leftLength, rightLength, "str_equal_same_length");
+			Builder.BuildCondBr(sameLength, compareBlock, mismatchBlock);
+
+			Builder.PositionAtEnd(mismatchBlock);
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(codegen.Int1Type, negate ? 1UL : 0UL), result);
+			Builder.BuildBr(doneBlock);
+
+			Builder.PositionAtEnd(compareBlock);
+			var position = Builder.BuildAlloca(codegen.Int64Type, "str_equal_position");
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(codegen.Int64Type, 0), position);
+			Builder.BuildBr(loopBlock);
+
+			Builder.PositionAtEnd(loopBlock);
+			var index = Builder.BuildLoad2(codegen.Int64Type, position, "str_equal_index");
+			var inRange = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, leftLength, "str_equal_in_range");
+			Builder.BuildCondBr(inRange, bodyBlock, completeBlock);
+
+			Builder.PositionAtEnd(bodyBlock);
+			var leftByte = Builder.BuildLoad2(codegen.Int8Type,
+				Builder.BuildGEP2(codegen.Int8Type, left, new[] { index }, "str_left_byte_ptr"), "str_left_byte");
+			var rightByte = Builder.BuildLoad2(codegen.Int8Type,
+				Builder.BuildGEP2(codegen.Int8Type, right, new[] { index }, "str_right_byte_ptr"), "str_right_byte");
+			var equalByte = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, leftByte, rightByte, "str_equal_byte");
+			Builder.BuildCondBr(equalByte, advanceBlock, mismatchBlock);
+
+			Builder.PositionAtEnd(advanceBlock);
+			Builder.BuildStore(Builder.BuildAdd(index, LLVMValueRef.CreateConstInt(codegen.Int64Type, 1), "str_equal_next"), position);
+			Builder.BuildBr(loopBlock);
+
+			Builder.PositionAtEnd(completeBlock);
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(codegen.Int1Type, negate ? 0UL : 1UL), result);
+			Builder.BuildBr(doneBlock);
+
+			Builder.PositionAtEnd(doneBlock);
+			return Builder.BuildLoad2(codegen.Int1Type, result, "str_equal_value");
+		}
+
+		LLVMValueRef EmitStringConcatenation(MirStringConcatenation concatenation)
+		{
+			var i64 = codegen.Int64Type;
+			var left = Value(concatenation.Left);
+			var right = Value(concatenation.Right);
+			var leftBytes = NativeStringLayout.LoadByteLength(codegen, left, "str_concat_left_bytes");
+			var rightBytes = NativeStringLayout.LoadByteLength(codegen, right, "str_concat_right_bytes");
+			var headerSize = (ulong)NativeStringLayout.HeaderSize(codegen);
+			var maxPayload = LLVMValueRef.CreateConstInt(i64, (ulong)int.MaxValue - headerSize - 1);
+			var remaining = Builder.BuildSub(maxPayload, rightBytes, "str_concat_remaining");
+			var tooLarge = Builder.BuildICmp(LLVMIntPredicate.LLVMIntUGT, leftBytes, remaining, "str_concat_too_large");
+			var overflowBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_concat_overflow");
+			var fitsBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_concat_fits");
+			Builder.BuildCondBr(tooLarge, overflowBlock, fitsBlock);
+			Builder.PositionAtEnd(overflowBlock);
+			EmitSharedPanicEntryCall(MirPanicPayload.ForReason(MirPanicReasonCode.AllocationFailure), 0, 0);
+			emitTrap();
+			Builder.PositionAtEnd(fitsBlock);
+
+			var payloadBytes = Builder.BuildAdd(leftBytes, rightBytes, "str_concat_payload_bytes");
+			var totalBytes = Builder.BuildAdd(payloadBytes, LLVMValueRef.CreateConstInt(i64, headerSize + 1), "str_concat_total_bytes");
+			var allocation = EnsureNonNullAllocation(AllocateBacking(totalBytes, "str_concat_allocation"));
+			var data = Builder.BuildGEP2(codegen.Int8Type, allocation,
+				new[] { LLVMValueRef.CreateConstInt(i64, headerSize) }, "str_concat_data");
+
+			void CopyBytes(LLVMValueRef source, LLVMValueRef destination, LLVMValueRef count, string hint)
+			{
+				var indexSlot = Builder.BuildAlloca(i64, hint + "_index_slot");
+				Builder.BuildStore(LLVMValueRef.CreateConstInt(i64, 0), indexSlot);
+				var checkBlock = codegen.LLVMContext.AppendBasicBlock(function, hint + "_check");
+				var bodyBlock = codegen.LLVMContext.AppendBasicBlock(function, hint + "_body");
+				var doneBlock = codegen.LLVMContext.AppendBasicBlock(function, hint + "_done");
+				Builder.BuildBr(checkBlock);
+				Builder.PositionAtEnd(checkBlock);
+				var index = Builder.BuildLoad2(i64, indexSlot, hint + "_index");
+				var more = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, count, hint + "_more");
+				Builder.BuildCondBr(more, bodyBlock, doneBlock);
+				Builder.PositionAtEnd(bodyBlock);
+				var byteValue = Builder.BuildLoad2(codegen.Int8Type,
+					Builder.BuildGEP2(codegen.Int8Type, source, new[] { index }, hint + "_source"), hint + "_byte");
+				Builder.BuildStore(byteValue,
+					Builder.BuildGEP2(codegen.Int8Type, destination, new[] { index }, hint + "_destination"));
+				Builder.BuildStore(Builder.BuildAdd(index, LLVMValueRef.CreateConstInt(i64, 1), hint + "_next"), indexSlot);
+				Builder.BuildBr(checkBlock);
+				Builder.PositionAtEnd(doneBlock);
+			}
+
+			CopyBytes(left, data, leftBytes, "str_concat_left");
+			var rightDestination = Builder.BuildGEP2(codegen.Int8Type, data, new[] { leftBytes }, "str_concat_right_start");
+			CopyBytes(right, rightDestination, rightBytes, "str_concat_right");
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(codegen.Int8Type, 0),
+				Builder.BuildGEP2(codegen.Int8Type, data, new[] { payloadBytes }, "str_concat_nul"));
+			var scalarCount = Builder.BuildAdd(
+				NativeStringLayout.LoadScalarCount(codegen, left, "str_concat_left_scalars"),
+				NativeStringLayout.LoadScalarCount(codegen, right, "str_concat_right_scalars"),
+				"str_concat_scalars");
+			NativeStringLayout.StoreHeader(codegen, data, payloadBytes, scalarCount, 1);
+			return data;
+		}
+
+		LLVMValueRef EmitStringClone(MirStringClone clone)
+		{
+			var i64 = codegen.Int64Type;
+			var source = Value(clone.Value);
+			var resultSlot = Builder.BuildAlloca(Lower(TypeSymbol.String.Identity), "str_clone_result");
+			var flags = NativeStringLayout.LoadFlags(codegen, source, "str_clone_flags");
+			var isStatic = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, flags,
+				LLVMValueRef.CreateConstInt(i64, 0), "str_clone_is_static");
+			var staticBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_clone_static");
+			var ownedBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_clone_owned");
+			var doneBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_clone_done");
+			Builder.BuildCondBr(isStatic, staticBlock, ownedBlock);
+
+			Builder.PositionAtEnd(staticBlock);
+			Builder.BuildStore(source, resultSlot);
+			Builder.BuildBr(doneBlock);
+
+			Builder.PositionAtEnd(ownedBlock);
+			var byteLength = NativeStringLayout.LoadByteLength(codegen, source, "str_clone_bytes");
+			var headerSize = (ulong)NativeStringLayout.HeaderSize(codegen);
+			var totalBytes = Builder.BuildAdd(byteLength, LLVMValueRef.CreateConstInt(i64, headerSize + 1), "str_clone_total");
+			var allocation = EnsureNonNullAllocation(AllocateBacking(totalBytes, "str_clone_allocation"));
+			var data = Builder.BuildGEP2(codegen.Int8Type, allocation,
+				new[] { LLVMValueRef.CreateConstInt(i64, headerSize) }, "str_clone_data");
+			var indexSlot = Builder.BuildAlloca(i64, "str_clone_index_slot");
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(i64, 0), indexSlot);
+			var checkBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_clone_check");
+			var bodyBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_clone_body");
+			var copyDoneBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_clone_copy_done");
+			Builder.BuildBr(checkBlock);
+			Builder.PositionAtEnd(checkBlock);
+			var index = Builder.BuildLoad2(i64, indexSlot, "str_clone_index");
+			var more = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, byteLength, "str_clone_more");
+			Builder.BuildCondBr(more, bodyBlock, copyDoneBlock);
+			Builder.PositionAtEnd(bodyBlock);
+			var sourceByte = Builder.BuildLoad2(codegen.Int8Type,
+				Builder.BuildGEP2(codegen.Int8Type, source, new[] { index }, "str_clone_source"), "str_clone_byte");
+			Builder.BuildStore(sourceByte, Builder.BuildGEP2(codegen.Int8Type, data, new[] { index }, "str_clone_destination"));
+			Builder.BuildStore(Builder.BuildAdd(index, LLVMValueRef.CreateConstInt(i64, 1), "str_clone_next"), indexSlot);
+			Builder.BuildBr(checkBlock);
+			Builder.PositionAtEnd(copyDoneBlock);
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(codegen.Int8Type, 0),
+				Builder.BuildGEP2(codegen.Int8Type, data, new[] { byteLength }, "str_clone_nul"));
+			var scalarCount = NativeStringLayout.LoadScalarCount(codegen, source, "str_clone_scalars");
+			NativeStringLayout.StoreHeader(codegen, data, byteLength, scalarCount, 1);
+			Builder.BuildStore(data, resultSlot);
+			Builder.BuildBr(doneBlock);
+
+			Builder.PositionAtEnd(doneBlock);
+			return Builder.BuildLoad2(Lower(TypeSymbol.String.Identity), resultSlot, "str_clone_value");
+		}
+
+		LLVMValueRef EmitStringAsCString(MirStringAsCString cString)
+		{
+			var i64 = codegen.Int64Type;
+			var data = Value(cString.Value);
+			var byteLength = NativeStringLayout.LoadByteLength(codegen, data, "str_cstring_bytes");
+			var position = Builder.BuildAlloca(i64, "str_cstring_position");
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(i64, 0), position);
+			var loopBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_cstring_loop");
+			var bodyBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_cstring_body");
+			var advanceBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_cstring_advance");
+			var foundBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_cstring_interior_nul");
+			var doneBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_cstring_done");
+			Builder.BuildBr(loopBlock);
+			Builder.PositionAtEnd(loopBlock);
+			var index = Builder.BuildLoad2(i64, position, "str_cstring_index");
+			var inRange = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, byteLength, "str_cstring_in_range");
+			Builder.BuildCondBr(inRange, bodyBlock, doneBlock);
+			Builder.PositionAtEnd(bodyBlock);
+			var value = Builder.BuildLoad2(codegen.Int8Type,
+				Builder.BuildGEP2(codegen.Int8Type, data, new[] { index }, "str_cstring_byte_ptr"), "str_cstring_byte");
+			var isNul = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, value,
+				LLVMValueRef.CreateConstInt(codegen.Int8Type, 0), "str_cstring_is_nul");
+			Builder.BuildCondBr(isNul, foundBlock, advanceBlock);
+			Builder.PositionAtEnd(advanceBlock);
+			Builder.BuildStore(Builder.BuildAdd(index, LLVMValueRef.CreateConstInt(i64, 1), "str_cstring_next"), position);
+			Builder.BuildBr(loopBlock);
+			Builder.PositionAtEnd(foundBlock);
+			EmitSharedPanicEntryCall(MirPanicPayload.ForReason(MirPanicReasonCode.InteriorNul), 0, 0);
+			emitTrap();
+			Builder.PositionAtEnd(doneBlock);
+			return data;
+		}
+
 		LLVMValueRef Value(MirValueId id)
 		{
 			return values[id];
@@ -2610,7 +2856,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirIntegerConstant constant => LLVMValueRef.CreateConstInt(Lower(constant.Type), constant.Value),
 				MirBooleanConstant constant => LLVMValueRef.CreateConstInt(codegen.Int1Type, constant.Value ? 1UL : 0UL),
 				MirFloatingConstant constant => FloatingBits(constant.Type, constant.Bits),
-				MirCharacterConstant constant => LLVMValueRef.CreateConstInt(Lower(constant.Type), constant.Value),
+				MirCharacterConstant constant => LLVMValueRef.CreateConstInt(Lower(constant.Type), unchecked((ulong)constant.Value)),
 				MirDefaultConstant constant => EmitDefault(constant, FormDefault),
 				MirFormDefault formation => FormDefault(formation.Type),
 				MirIsLive query => QueryLive(query),
@@ -2643,12 +2889,20 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirRawCast raw => EmitRawCast(raw),
 				MirRawBinary raw => EmitRawBinary(raw),
 				MirRawUnionValue raw => EmitRawUnion(raw),
-				MirStringConstant literal => Builder.BuildGlobalStringPtr(literal.Value, "mir_string"),
+				MirStringConstant literal => NativeStringLayout.CreateStaticLiteral(codegen, literal.Value, "mir", ref _stringLiteralOrdinal),
 				MirStringView view => EmitStringView(view),
 				MirTypeDescriptor descriptor => EmitTypeDescriptor(descriptor),
 				MirIntrinsic intrinsic => EmitIntrinsic(intrinsic),
 				MirInlineAsm assembly => EmitAssembly(assembly),
-				MirStringComparison comparison => Builder.BuildICmp(Comparison(comparison.Operator, false), Value(comparison.Left), Value(comparison.Right)),
+				MirStringComparison comparison => EmitStringComparison(comparison, Value(comparison.Left), Value(comparison.Right)),
+				MirStringConcatenation concatenation => EmitStringConcatenation(concatenation),
+				MirStringLength length => Builder.BuildTrunc(
+					NativeStringLayout.LoadScalarCount(codegen, Value(length.Value), "mir_string_len"),
+					codegen.Int32Type,
+					"mir_string_scalar_count"),
+				MirStringClone clone => EmitStringClone(clone),
+				MirStringAsCString cString => EmitStringAsCString(cString),
+				MirStringAsUtf8Pointer utf8Pointer => Value(utf8Pointer.Value),
 				MirConstruct construct => EmitConstruct(construct),
 				MirOptionalInvoke optional => EmitOptional(optional),
 				MirNativeInvoke native => EmitNative(native),
@@ -3326,7 +3580,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				return LLVMValueRef.CreateConstReal(type, value);
 
 			case BoundDefaultArgumentKind.String:
-				return Builder.BuildGlobalStringPtr(payload.Value, "mir_default_string");
+				return NativeStringLayout.CreateStaticLiteral(codegen, payload.Value, "default", ref _stringLiteralOrdinal);
 
 			case BoundDefaultArgumentKind.EnumValue:
 				if (payload.EnumBits is not { } enumBits

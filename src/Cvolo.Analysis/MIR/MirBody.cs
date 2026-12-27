@@ -163,6 +163,11 @@ internal sealed record MirTypeDescriptor(HirOrigin Origin, TypeIdentity Type, Ty
 internal sealed record MirStringConstant(HirOrigin Origin, TypeIdentity Type, string Value) : MirValueInstruction(Origin, Type);
 internal sealed record MirStringView(HirOrigin Origin, TypeIdentity Type, MirPlaceId Storage, CallArgumentConversionKind Kind) : MirValueInstruction(Origin, Type);
 internal sealed record MirStringComparison(HirOrigin Origin, string Operator, MirValueId Left, MirValueId Right) : MirValueInstruction(Origin, TypeSymbol.Bool.Identity);
+internal sealed record MirStringConcatenation(HirOrigin Origin, MirValueId Left, MirValueId Right) : MirValueInstruction(Origin, TypeSymbol.String.Identity);
+internal sealed record MirStringLength(HirOrigin Origin, MirValueId Value) : MirValueInstruction(Origin, TypeSymbol.Int.Identity);
+internal sealed record MirStringClone(HirOrigin Origin, MirValueId Value) : MirValueInstruction(Origin, TypeSymbol.String.Identity);
+internal sealed record MirStringAsCString(HirOrigin Origin, TypeIdentity Type, MirValueId Value) : MirValueInstruction(Origin, Type);
+internal sealed record MirStringAsUtf8Pointer(HirOrigin Origin, TypeIdentity Type, MirValueId Value) : MirValueInstruction(Origin, Type);
 
 /// <summary>
 /// Raw operations retain their source operand types and ordering. They do
@@ -254,7 +259,7 @@ internal sealed record MirAsmOperand(string? Name, string Constraint, TypeIdenti
 internal sealed record MirInlineAsm(HirOrigin Origin, TypeIdentity Type, string Template,
 	ImmutableArray<MirAsmOperand> Operands, ImmutableArray<string> Clobbers, AsmOptions Options) : MirValueInstruction(Origin, Type);
 
-internal sealed record MirCharacterConstant(HirOrigin Origin, TypeIdentity Type, char Value) : MirValueInstruction(Origin, Type);
+internal sealed record MirCharacterConstant(HirOrigin Origin, TypeIdentity Type, int Value) : MirValueInstruction(Origin, Type);
 internal sealed record MirDefaultConstant(HirOrigin Origin, TypeIdentity Type, BoundDefaultArgument Value) : MirValueInstruction(Origin, Type);
 
 /// <summary>
@@ -624,7 +629,8 @@ internal enum MirTrapKind
 	FloatingIntegerRange,
 	UnmatchedEnum,
 	IndexConflict,
-	AllocationFailure
+	AllocationFailure,
+	InteriorNul
 }
 
 internal sealed record MirTrap(HirOrigin Origin, MirTrapKind Kind) : MirTerminator(Origin);

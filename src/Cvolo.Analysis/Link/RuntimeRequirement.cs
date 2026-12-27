@@ -511,9 +511,13 @@ internal static class RuntimeRequirementCollector
 
 				foreach (var instruction in block.Instructions)
 				{
-					if (instruction is MirHeapReserve)
+					if (instruction is MirHeapReserve or MirStringConcatenation or MirStringClone)
 					{
 						allocatorBodies.Add(bodyName);
+						panicBodies.Add(bodyName);
+					}
+					if (instruction is MirStringAsCString)
+					{
 						panicBodies.Add(bodyName);
 					}
 					if (instruction is MirDestroyOld destroy && HasRelease(destroy.Operations))
@@ -588,7 +592,7 @@ internal static class RuntimeRequirementCollector
 
 	private static bool HasRelease(ImmutableArray<MirBoundCleanupStep> operations)
 	{
-		return operations.Any(operation => operation.Step.Kind == MirDropStepKind.ReleaseBacking);
+		return operations.Any(operation => operation.Step.Kind is MirDropStepKind.ReleaseBacking or MirDropStepKind.ReleaseStringPayload);
 	}
 }
 
