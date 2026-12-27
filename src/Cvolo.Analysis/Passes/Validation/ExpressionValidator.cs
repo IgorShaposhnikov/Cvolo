@@ -243,6 +243,7 @@ internal sealed class ExpressionValidator(
 				context.FactsWriter.ArrayPlaces.Remove(index);
 				context.FactsWriter.SlicePlaces.Remove(index);
 				context.FactsWriter.RawPointerPlaces.Remove(index);
+				context.FactsWriter.StringCharIndexes.Remove(index);
 				var indexedType = GetType(index.Left, scope);
 				var subscriptType = GetType(index.Index, scope);
 				if (indexedType is ArrayTypeSymbol { Size: > 0 } array && subscriptType == TypeSymbol.Int)
@@ -253,7 +254,20 @@ internal sealed class ExpressionValidator(
 				{
 					if (indexedType is SliceTypeSymbol slice)
 					{
-						context.FactsWriter.SlicePlaces[index] = (slice.Identity, slice.ElementType.Identity, subscriptType.Identity);
+						var isCharsView = index.Left is MemberAccessExpressionSyntax viewMember
+							&& context.Facts.StringViews.TryGetValue(viewMember, out var charView)
+							&& charView.Kind == Semantics.StringViewKind.Chars;
+						if (isCharsView)
+						{
+							if (subscriptType.Equals(TypeSymbol.Int))
+							{
+								context.FactsWriter.StringCharIndexes[index] = TypeSymbol.Int.Identity;
+							}
+						}
+						else
+						{
+							context.FactsWriter.SlicePlaces[index] = (slice.Identity, slice.ElementType.Identity, subscriptType.Identity);
+						}
 					}
 					else if (indexedType is RawPointerTypeSymbol pointer && _validation.UnsafeDepth > 0
 						&& RawPointerPointeeIsIndexable(pointer.ElementType))
@@ -2266,14 +2280,33 @@ internal sealed class ExpressionValidator(
 		if (leftType is null)
 			return null;
 
+		var isCharsLength = expr.MemberName == "Length"
+			&& expr.Expression is MemberAccessExpressionSyntax charsMember
+			&& context.Facts.StringViews.TryGetValue(charsMember, out var charsView)
+			&& charsView.Kind == Semantics.StringViewKind.Chars;
+		if (isCharsLength)
+		{
+			context.FactsWriter.SliceLengths[expr] = TypeSymbol.String.Identity;
+			return TypeSymbol.Int;
+		}
+
 		if (leftType is SliceTypeSymbol slice && expr.MemberName == "Length")
 			context.FactsWriter.SliceLengths[expr] = slice.Identity;
 
-		if (leftType.Equals(TypeSymbol.String) && expr.MemberName is "Bytes" or "NChars")
+		if (leftType.Equals(TypeSymbol.String) && expr.MemberName is "Bytes" or "NChars" or "Chars")
 		{
-			var isNChar = expr.MemberName == "NChars";
-			var element = isNChar ? TypeSymbol.NChar : TypeSymbol.Byte;
-			var kind = isNChar ? Semantics.StringViewKind.NChars : Semantics.StringViewKind.Bytes;
+			var kind = expr.MemberName switch
+			{
+				"NChars" => Semantics.StringViewKind.NChars,
+				"Chars" => Semantics.StringViewKind.Chars,
+				_ => Semantics.StringViewKind.Bytes
+			};
+			var element = kind switch
+			{
+				Semantics.StringViewKind.NChars => TypeSymbol.NChar,
+				Semantics.StringViewKind.Chars => TypeSymbol.Char,
+				_ => TypeSymbol.Byte
+			};
 			var binding = new Semantics.StringViewBinding(kind, context.GetSliceType(element));
 			context.FactsWriter.StringViews[expr] = binding;
 			return binding.ViewType;

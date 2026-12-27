@@ -4971,7 +4971,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 				return Add(new HirOptionValue(NextId(), Origin(member), target.Identity, none.NoneOrdinal, null));
 
-			case MemberAccessExpressionSyntax member when context.Facts.StringViews.TryGetValue(member, out var stringView):
+			case MemberAccessExpressionSyntax member when context.Facts.StringViews.TryGetValue(member, out var stringView)
+				&& stringView.Kind != Semantics.StringViewKind.Chars:
 				if (!CaptureSlice(stringView.ViewType)
 					|| BindValue(member.Expression) is not { } viewedText
 					|| !viewedText.Type.Equals(TypeSymbol.String.Identity))
@@ -4982,10 +4983,27 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case MemberAccessExpressionSyntax member when context.Facts.SliceLengths.TryGetValue(member, out var stringType)
 				&& stringType.Equals(TypeSymbol.String.Identity):
-				if (BindValue(member.Expression) is not { } stringValue || !stringValue.Type.Equals(TypeSymbol.String.Identity))
+				var lengthSource = member.Expression is MemberAccessExpressionSyntax charsAccess
+					&& context.Facts.StringViews.TryGetValue(charsAccess, out var charsView)
+					&& charsView.Kind == Semantics.StringViewKind.Chars
+						? charsAccess.Expression
+						: member.Expression;
+				if (BindValue(lengthSource) is not { } stringValue || !stringValue.Type.Equals(TypeSymbol.String.Identity))
 					return null;
 
 				return Add(new HirStringLength(NextId(), Origin(member), TypeSymbol.Int.Identity, stringValue.Id));
+
+			case IndexExpressionSyntax scalarIndex when context.Facts.StringCharIndexes.TryGetValue(scalarIndex, out var scalarIndexType):
+				if (scalarIndex.Left is not MemberAccessExpressionSyntax charsReceiver
+					|| !context.Facts.StringViews.TryGetValue(charsReceiver, out var scalarView)
+					|| scalarView.Kind != Semantics.StringViewKind.Chars
+					|| BindValue(charsReceiver.Expression) is not { } scalarText
+					|| !scalarText.Type.Equals(TypeSymbol.String.Identity)
+					|| BindValue(scalarIndex.Index) is not { } scalarSubscript
+					|| !scalarSubscript.Type.Equals(scalarIndexType))
+					return null;
+
+				return Add(new HirStringScalarAt(NextId(), Origin(scalarIndex), TypeSymbol.Char.Identity, scalarText.Id, scalarSubscript.Id));
 
 			case MemberAccessExpressionSyntax member when context.Facts.SliceLengths.TryGetValue(member, out var sliceType):
 				if (member.Expression is MemberAccessExpressionSyntax values && context.Facts.EnumMetadata.TryGetValue(values, out var valuesMetadata)

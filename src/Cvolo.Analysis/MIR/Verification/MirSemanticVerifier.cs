@@ -1707,6 +1707,13 @@ internal static class MirSemanticVerifier
 						&& viewedText.Type.Equals(TypeSymbol.String.Identity):
 						break;
 
+					case MirStringScalarAt scalarAt when Value(scalarAt.Value, index) is { } scalarText
+						&& scalarText.Type.Equals(TypeSymbol.String.Identity)
+						&& Value(scalarAt.Index, index) is { } scalarSubscript
+						&& scalarSubscript.Type.Equals(TypeSymbol.Int.Identity)
+						&& Before(scalarAt.Value, scalarAt.Index):
+						break;
+
 					case MirRawNull rawNull when body.StorageShapes.GetValueOrDefault(rawNull.Type) is HirDelegateShape { NativeAbi: not null }
 						|| allowsUnsafe && body.StorageShapes.GetValueOrDefault(rawNull.Type) is HirRawPointerShape:
 						break;

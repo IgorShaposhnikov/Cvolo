@@ -481,6 +481,9 @@ internal sealed partial class BodyLowerer
 			case HirStringByteView byteView:
 				return _builder.AppendValue(new MirStringByteView(byteView.Origin, byteView.Type, LowerValue(byteView.Value), byteView.AsNChar));
 
+			case HirStringScalarAt scalarAt:
+				return _builder.AppendValue(new MirStringScalarAt(scalarAt.Origin, LowerValue(scalarAt.Value), LowerValue(scalarAt.Index)));
+
 			case HirBorrow borrow:
 				{
 					var place = LowerPlace(borrow.Place);

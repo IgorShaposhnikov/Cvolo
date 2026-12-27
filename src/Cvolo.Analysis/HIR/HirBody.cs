@@ -519,6 +519,13 @@ internal sealed record HirStringByteView(HirOperationId Id, HirOrigin Origin, Ty
 	HirOperationId Value, bool AsNChar) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// Decodes the Unicode scalar at an index in the text view's logical sequence.
+/// The operation reads the immutable UTF-8 bytes without materializing a view array.
+/// </summary>
+internal sealed record HirStringScalarAt(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Value, HirOperationId Index) : HirValue(Id, Origin, Type);
+
+/// <summary>
 /// An argument view of existing character storage. The selected array or
 /// slice conversion preserves backing storage without allocating or copying.
 /// Lifetime and valid termination remain downstream obligations.

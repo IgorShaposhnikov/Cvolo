@@ -2854,6 +2854,139 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			return Builder.BuildInsertValue(descriptor, byteLength, 1, "str_view_extent");
 		}
 
+		LLVMValueRef EmitStringScalarAt(MirStringScalarAt scalarAt)
+		{
+			var i8 = codegen.Int8Type;
+			var i32 = codegen.Int32Type;
+			var i64 = codegen.Int64Type;
+			var data = Value(scalarAt.Value);
+			var scalarCount = NativeStringLayout.LoadScalarCount(codegen, data, "str_char_scalar_count");
+			var requestedIndex = Builder.BuildSExt(Value(scalarAt.Index), i64, "str_char_index");
+			var inBounds = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, requestedIndex, scalarCount, "str_char_in_bounds");
+			var boundsBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_char_out_of_bounds");
+			var validBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_char_valid");
+			Builder.BuildCondBr(inBounds, validBlock, boundsBlock);
+			Builder.PositionAtEnd(boundsBlock);
+			EmitSharedPanicEntryCall(MirPanicPayload.ForReason(MirPanicReasonCode.Bounds), 0, 0);
+			emitTrap();
+
+			Builder.PositionAtEnd(validBlock);
+			var positionSlot = Builder.BuildAlloca(i64, "str_char_position_slot");
+			var counterSlot = Builder.BuildAlloca(i64, "str_char_counter_slot");
+			var resultSlot = Builder.BuildAlloca(i32, "str_char_result_slot");
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(i64, 0), positionSlot);
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(i64, 0), counterSlot);
+			var scanBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_char_scan");
+			var incrementBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_char_increment");
+			var decodeBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_char_decode");
+			var decodeTwoCheckBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_char_two_check");
+			var decodeThreeCheckBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_char_three_check");
+			var decodeOneBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_char_decode_one");
+			var decodeTwoBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_char_decode_two");
+			var decodeThreeBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_char_decode_three");
+			var decodeFourBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_char_decode_four");
+			var doneBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_char_done");
+
+			LLVMValueRef ByteAt(LLVMValueRef offset, string hint)
+			{
+				var pointer = Builder.BuildGEP2(i8, data, new[] { offset }, hint + "_ptr");
+				return Builder.BuildZExt(Builder.BuildLoad2(i8, pointer, hint + "_byte"), i32, hint + "_wide");
+			}
+
+			void StoreResult(LLVMValueRef value, string hint)
+			{
+				Builder.BuildStore(value, resultSlot);
+				Builder.BuildBr(doneBlock);
+			}
+
+			Builder.BuildBr(scanBlock);
+			Builder.PositionAtEnd(scanBlock);
+			var counter = Builder.BuildLoad2(i64, counterSlot, "str_char_counter");
+			var reachedIndex = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, counter, requestedIndex, "str_char_reached");
+			Builder.BuildCondBr(reachedIndex, decodeBlock, incrementBlock);
+
+			Builder.PositionAtEnd(incrementBlock);
+			var position = Builder.BuildLoad2(i64, positionSlot, "str_char_position");
+			var leadByte = Builder.BuildLoad2(i8,
+				Builder.BuildGEP2(i8, data, new[] { position }, "str_char_lead_ptr"), "str_char_lead");
+			var isAscii = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, leadByte,
+				LLVMValueRef.CreateConstInt(i8, 0x80), "str_char_is_ascii");
+			var isUnderE0 = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, leadByte,
+				LLVMValueRef.CreateConstInt(i8, 0xE0), "str_char_under_e0");
+			var isUnderF0 = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, leadByte,
+				LLVMValueRef.CreateConstInt(i8, 0xF0), "str_char_under_f0");
+			var lowerWidth = Builder.BuildSelect(isUnderE0,
+				LLVMValueRef.CreateConstInt(i64, 2), LLVMValueRef.CreateConstInt(i64, 3), "str_char_lower_width");
+			var upperWidth = Builder.BuildSelect(isUnderF0, lowerWidth,
+				LLVMValueRef.CreateConstInt(i64, 4), "str_char_upper_width");
+			var width = Builder.BuildSelect(isAscii,
+				LLVMValueRef.CreateConstInt(i64, 1), upperWidth, "str_char_width");
+			Builder.BuildStore(Builder.BuildAdd(position, width, "str_char_next_position"), positionSlot);
+			Builder.BuildStore(Builder.BuildAdd(counter, LLVMValueRef.CreateConstInt(i64, 1), "str_char_next_counter"), counterSlot);
+			Builder.BuildBr(scanBlock);
+
+			Builder.PositionAtEnd(decodeBlock);
+			var decodePosition = Builder.BuildLoad2(i64, positionSlot, "str_char_decode_position");
+			var first = Builder.BuildLoad2(i8,
+				Builder.BuildGEP2(i8, data, new[] { decodePosition }, "str_char_first_ptr"), "str_char_first");
+			var isOneByte = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, first,
+				LLVMValueRef.CreateConstInt(i8, 0x80), "str_char_one_byte");
+			var isTwoBytes = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, first,
+				LLVMValueRef.CreateConstInt(i8, 0xE0), "str_char_two_bytes");
+			var isThreeBytes = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, first,
+				LLVMValueRef.CreateConstInt(i8, 0xF0), "str_char_three_bytes");
+			Builder.BuildCondBr(isOneByte, decodeOneBlock, decodeTwoCheckBlock);
+
+			Builder.PositionAtEnd(decodeTwoCheckBlock);
+			Builder.BuildCondBr(isTwoBytes, decodeTwoBlock, decodeThreeCheckBlock);
+
+			Builder.PositionAtEnd(decodeThreeCheckBlock);
+			Builder.BuildCondBr(isThreeBytes, decodeThreeBlock, decodeFourBlock);
+
+			Builder.PositionAtEnd(decodeOneBlock);
+			StoreResult(Builder.BuildZExt(first, i32, "str_char_scalar_one"), "str_char_one_store");
+
+			Builder.PositionAtEnd(decodeTwoBlock);
+			var firstValue = Builder.BuildZExt(first, i32, "str_char_first_two");
+			var twoLead = Builder.BuildAnd(firstValue, LLVMValueRef.CreateConstInt(i32, 0x1F), "str_char_two_lead");
+			var twoTail = Builder.BuildAnd(ByteAt(Builder.BuildAdd(decodePosition, LLVMValueRef.CreateConstInt(i64, 1), "str_char_two_offset"), "str_char_two_tail_byte"),
+				LLVMValueRef.CreateConstInt(i32, 0x3F), "str_char_two_tail");
+			var twoScalar = Builder.BuildOr(Builder.BuildShl(twoLead, LLVMValueRef.CreateConstInt(i32, 6), "str_char_two_shift"),
+				twoTail, "str_char_scalar_two");
+			StoreResult(twoScalar, "str_char_two_store");
+
+			Builder.PositionAtEnd(decodeThreeBlock);
+			var threeFirstValue = Builder.BuildZExt(first, i32, "str_char_first_three");
+			var threeLead = Builder.BuildAnd(threeFirstValue, LLVMValueRef.CreateConstInt(i32, 0x0F), "str_char_three_lead");
+			var threeTailOne = Builder.BuildAnd(ByteAt(Builder.BuildAdd(decodePosition, LLVMValueRef.CreateConstInt(i64, 1), "str_char_three_offset_one"), "str_char_three_tail_one_byte"),
+				LLVMValueRef.CreateConstInt(i32, 0x3F), "str_char_three_tail_one");
+			var threeTailTwo = Builder.BuildAnd(ByteAt(Builder.BuildAdd(decodePosition, LLVMValueRef.CreateConstInt(i64, 2), "str_char_three_offset_two"), "str_char_three_tail_two_byte"),
+				LLVMValueRef.CreateConstInt(i32, 0x3F), "str_char_three_tail_two");
+			var threeShiftedLead = Builder.BuildShl(threeLead, LLVMValueRef.CreateConstInt(i32, 12), "str_char_three_lead_shift");
+			var threeShiftedTail = Builder.BuildShl(threeTailOne, LLVMValueRef.CreateConstInt(i32, 6), "str_char_three_tail_shift");
+			var threeScalar = Builder.BuildOr(Builder.BuildOr(threeShiftedLead, threeShiftedTail, "str_char_three_upper"), threeTailTwo, "str_char_scalar_three");
+			StoreResult(threeScalar, "str_char_three_store");
+
+			Builder.PositionAtEnd(decodeFourBlock);
+			var fourFirstValue = Builder.BuildZExt(first, i32, "str_char_first_four");
+			var fourLead = Builder.BuildAnd(fourFirstValue, LLVMValueRef.CreateConstInt(i32, 0x07), "str_char_four_lead");
+			var fourTailOne = Builder.BuildAnd(ByteAt(Builder.BuildAdd(decodePosition, LLVMValueRef.CreateConstInt(i64, 1), "str_char_four_offset_one"), "str_char_four_tail_one_byte"),
+				LLVMValueRef.CreateConstInt(i32, 0x3F), "str_char_four_tail_one");
+			var fourTailTwo = Builder.BuildAnd(ByteAt(Builder.BuildAdd(decodePosition, LLVMValueRef.CreateConstInt(i64, 2), "str_char_four_offset_two"), "str_char_four_tail_two_byte"),
+				LLVMValueRef.CreateConstInt(i32, 0x3F), "str_char_four_tail_two");
+			var fourTailThree = Builder.BuildAnd(ByteAt(Builder.BuildAdd(decodePosition, LLVMValueRef.CreateConstInt(i64, 3), "str_char_four_offset_three"), "str_char_four_tail_three_byte"),
+				LLVMValueRef.CreateConstInt(i32, 0x3F), "str_char_four_tail_three");
+			var fourShiftedLead = Builder.BuildShl(fourLead, LLVMValueRef.CreateConstInt(i32, 18), "str_char_four_lead_shift");
+			var fourShiftedOne = Builder.BuildShl(fourTailOne, LLVMValueRef.CreateConstInt(i32, 12), "str_char_four_one_shift");
+			var fourShiftedTwo = Builder.BuildShl(fourTailTwo, LLVMValueRef.CreateConstInt(i32, 6), "str_char_four_two_shift");
+			var fourUpper = Builder.BuildOr(Builder.BuildOr(fourShiftedLead, fourShiftedOne, "str_char_four_first_join"), fourShiftedTwo, "str_char_four_second_join");
+			var fourScalar = Builder.BuildOr(fourUpper, fourTailThree, "str_char_scalar_four");
+			StoreResult(fourScalar, "str_char_four_store");
+
+			Builder.PositionAtEnd(doneBlock);
+			return Builder.BuildLoad2(i32, resultSlot, "str_char_value");
+		}
+
 		LLVMValueRef Value(MirValueId id)
 		{
 			return values[id];
@@ -2914,6 +3047,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirStringAsCString cString => EmitStringAsCString(cString),
 				MirStringAsUtf8Pointer utf8Pointer => Value(utf8Pointer.Value),
 				MirStringByteView byteView => EmitStringByteView(byteView),
+				MirStringScalarAt scalarAt => EmitStringScalarAt(scalarAt),
 				MirConstruct construct => EmitConstruct(construct),
 				MirOptionalInvoke optional => EmitOptional(optional),
 				MirNativeInvoke native => EmitNative(native),

@@ -179,7 +179,7 @@ internal static class ExpressionTypeResolver
 			return nsGlobal;
 
 		if (context.Facts.SliceLengths.TryGetValue(memberAccess, out var sliceLength))
-			return context.ResolveTypeIdentity(sliceLength);
+			return sliceLength.Equals(TypeSymbol.String.Identity) ? TypeSymbol.Int : context.ResolveTypeIdentity(sliceLength);
 
 		if (context.Facts.StringViews.TryGetValue(memberAccess, out var stringView))
 			return stringView.ViewType;

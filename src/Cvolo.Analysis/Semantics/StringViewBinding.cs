@@ -17,7 +17,13 @@ internal enum StringViewKind
 	/// A read-only view of the string's encoded UTF-8 bytes interpreted as
 	/// raw byte characters.
 	/// </summary>
-	NChars
+	NChars,
+
+	/// <summary>
+	/// A decoded read-only view that yields one Unicode scalar character at a
+	/// time without materializing a character array.
+	/// </summary>
+	Chars
 }
 
 /// <summary>

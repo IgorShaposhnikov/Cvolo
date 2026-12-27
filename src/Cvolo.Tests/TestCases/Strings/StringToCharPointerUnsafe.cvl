@@ -3,7 +3,7 @@ using System;
 [UnsafeBody]
 int main() {
     string s = "Hello";
-    char* p = (char*)s;
-    Console.WriteLine(*p);
+    nchar* p = s.AsCString();
+    Console.WriteLine((char)p[0]);
     return 0;
 }

@@ -1393,6 +1393,15 @@ internal static class HirVerifier
 
 					break;
 
+				case HirStringScalarAt scalarAt:
+					if (Operand(scalarAt.Value) is not { } scalarText || !scalarText.Type.Equals(TypeSymbol.String.Identity)
+						|| Operand(scalarAt.Index) is not { } scalarIndex || !scalarIndex.Type.Equals(TypeSymbol.Int.Identity)
+						|| !scalarAt.Type.Equals(TypeSymbol.Char.Identity)
+						|| scalarAt.Value.Ordinal >= scalarAt.Index.Ordinal)
+						return false;
+
+					break;
+
 				case HirSliceIndexPlace sliceIndex:
 					if (Operand(sliceIndex.Slice) is not { } sliceSource || body.StorageShapes.GetValueOrDefault(sliceSource.Type) is not HirSliceShape sliceShape
 						|| !sliceIndex.Type.Equals(sliceShape.Element) || !sliceIndex.IsWritable
@@ -4066,6 +4075,7 @@ internal static class HirVerifier
 				HirStringAsCString cString => Visit(cString.Value),
 				HirStringAsUtf8Pointer utf8Pointer => Visit(utf8Pointer.Value),
 				HirStringByteView byteView => Visit(byteView.Value),
+				HirStringScalarAt scalarAt => Visit(scalarAt.Value) && Visit(scalarAt.Index),
 				HirSliceIndexPlace sliceIndex => Visit(sliceIndex.Slice) && Visit(sliceIndex.Index),
 				HirRawIndexPlace rawIndex => unsafeDepth > 0 && Visit(rawIndex.Pointer) && Visit(rawIndex.Index),
 				HirRawAddress address => unsafeDepth > 0 && Visit(address.Place),

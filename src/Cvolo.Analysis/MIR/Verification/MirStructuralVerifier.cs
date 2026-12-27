@@ -508,6 +508,12 @@ internal static class MirStructuralVerifier
 				return byteView.Type.Equals(new SliceTypeSymbol(viewElement).Identity)
 					&& ValueExists(byteView.Value, values)
 					&& ValueType(byteView.Value, values).Equals(TypeSymbol.String.Identity);
+			case MirStringScalarAt scalarAt:
+				return scalarAt.Type.Equals(TypeSymbol.Char.Identity)
+					&& ValueExists(scalarAt.Value, values)
+					&& ValueType(scalarAt.Value, values).Equals(TypeSymbol.String.Identity)
+					&& ValueExists(scalarAt.Index, values)
+					&& ValueType(scalarAt.Index, values).Equals(TypeSymbol.Int.Identity);
 			case MirIntegerConvert conversion:
 				return conversion.SourceType.Equals(ValueType(conversion.Operand, values))
 					&& ScalarPrimitiveFacts.IsInteger(conversion.SourceType)

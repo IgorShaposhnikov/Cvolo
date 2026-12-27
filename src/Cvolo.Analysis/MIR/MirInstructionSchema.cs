@@ -142,7 +142,7 @@ internal static class MirInstructionSchema
 		Add(builder, MirSchemaFamily.Operation, MirTransferOwner.BodyStrings, [MirOperandClass.Value, MirOperandClass.Place],
 			TypedOperand, StorageEvents, MirTerminationKind.Continues, typeof(MirStringConstant), typeof(MirStringView),
 			typeof(MirStringComparison), typeof(MirStringConcatenation), typeof(MirStringLength), typeof(MirStringClone),
-			typeof(MirStringAsCString), typeof(MirStringAsUtf8Pointer), typeof(MirStringByteView));
+			typeof(MirStringAsCString), typeof(MirStringAsUtf8Pointer), typeof(MirStringByteView), typeof(MirStringScalarAt));
 		Add(builder, MirSchemaFamily.Operation, MirTransferOwner.BodyRawPointers, [MirOperandClass.Value, MirOperandClass.Place],
 			TypedOperand, StorageEvents, MirTerminationKind.Continues, typeof(MirRawAddress), typeof(MirRawCast),
 			typeof(MirRawBinary), typeof(MirRawDereference), typeof(MirRawIndex), typeof(MirRawUnionAddress), typeof(MirRawUnionValue));
