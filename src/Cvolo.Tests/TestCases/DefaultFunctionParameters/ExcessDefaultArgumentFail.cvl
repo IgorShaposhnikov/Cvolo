@@ -1,0 +1,16 @@
+/// <summary>
+/// Feature: A default value does not extend the maximum ordinary arity of a
+/// declaration.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL1078 - the call supplies an argument beyond the full parameter list.
+/// </remarks>
+int Add(int first, int second = 10)
+{
+    return first + second;
+}
+
+int main()
+{
+    return Add(1, 2, 3);
+}

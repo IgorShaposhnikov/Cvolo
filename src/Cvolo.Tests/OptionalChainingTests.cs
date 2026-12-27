@@ -143,4 +143,45 @@ public sealed class OptionalChainingTests : OptionalChainingTestBase
 		Assert.Contains("found 'int'", stderr);
 	}
 
+	/// <summary>
+	/// Default-bearing extension members apply their defaults only on Some,
+	/// preserve lazy side-effectful arguments, evaluate the receiver once,
+	/// and keep void and Option-returning result shapes unchanged.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DefaultMemberChain_AppliesDefaultsOnlyOnSome(string optimization)
+	{
+		var (runCode, stdout) = RunAndCapture("DefaultMemberChain", optimization);
+		Assert.Equal(0, runCode);
+		var lines = SplitLines(stdout);
+		Assert.Equal(new[]
+		{
+			"present-default=6",
+			"absent-default=None",
+			"ARG-EVALUATED",
+			"present-explicit=10",
+			"absent-explicit=None",
+			"RECEIVER-CALLED",
+			"receiver=6",
+			"fire 5 value=1",
+			"maybe=1:-1:-2"
+		}, lines);
+		Assert.Single(lines.Where(line => line == "ARG-EVALUATED"));
+		Assert.Single(lines.Where(line => line == "RECEIVER-CALLED"));
+	}
+
+	/// <summary>
+	/// A missing required argument is rejected during binding even when the
+	/// optional receiver expression is statically known to be None.
+	/// </summary>
+	[Fact]
+	public void DefaultMissingRequiredArgument_IsRejectedAtBinding()
+	{
+		var (exitCode, _, stderr) = RunCompiler($"{Category}/DefaultMissingRequiredArgumentFail");
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains(DiagnosticIds.NoOverloadOfFunctionMatchesArgumentTypes, stderr);
+	}
+
 }

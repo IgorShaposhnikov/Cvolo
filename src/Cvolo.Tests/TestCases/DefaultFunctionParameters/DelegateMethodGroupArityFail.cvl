@@ -1,0 +1,19 @@
+/// <summary>
+/// Feature: Method-group conversion requires an exact full-arity target and
+/// does not synthesize a wrapper that applies declaration defaults.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL1302 - no function group member matches the unary delegate signature.
+/// </remarks>
+int Add(int a, int b = 10)
+{
+    return a + b;
+}
+
+delegate int Unary(int value);
+
+int main()
+{
+    Unary handler = Add;
+    return handler(1);
+}

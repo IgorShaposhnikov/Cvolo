@@ -1,0 +1,84 @@
+/// <summary>
+/// Feature: Generic Result calls insert ordinary defaults into each concrete
+/// specialization while try, catch, and finally use the selected error type.
+/// </summary>
+/// <remarks>
+/// Compiler Target: Generic Result specialization and try-plan binding.
+/// Memory Layout: Scalar integer Result payloads and error enums.
+/// Ownership: Copyable scalars only; no resource payloads.
+/// </remarks>
+using System;
+
+[Error]
+enum GenericFailure : int
+{
+    Failed = 1
+}
+
+[Error]
+enum OtherFailure : int
+{
+    Failed = 2
+}
+
+Result<int, TError> ReadGeneric<TError>(int value, TError error, int mode = 5)
+{
+    if (value < 0)
+    {
+        return Result<int, TError> { Err: error };
+    }
+
+    return Result<int, TError> { Ok: value + mode };
+}
+
+int main()
+{
+    var int result = 0;
+
+    try
+    {
+        var int first = ReadGeneric<GenericFailure>(-1, GenericFailure.Failed);
+        result = first;
+    }
+    catch (GenericFailure error)
+    {
+        result = 10;
+    }
+    finally
+    {
+        Console.WriteLine("GF1");
+    }
+
+    try
+    {
+        var int second = ReadGeneric<OtherFailure>(-1, OtherFailure.Failed);
+        result = second;
+    }
+    catch (OtherFailure error)
+    {
+        result = 20;
+    }
+    finally
+    {
+        Console.WriteLine("GF2");
+    }
+
+    Console.WriteLine(result);
+
+    var int third = 0;
+    try
+    {
+        third = ReadGeneric<GenericFailure>(4, GenericFailure.Failed);
+    }
+    catch (GenericFailure error)
+    {
+        third = -1;
+    }
+    finally
+    {
+        Console.WriteLine("GF3");
+    }
+
+    Console.WriteLine(third);
+    return result == 20 && third == 9 ? 0 : 1;
+}

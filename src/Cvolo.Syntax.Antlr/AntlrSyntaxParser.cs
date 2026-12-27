@@ -1493,6 +1493,11 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 					continue;
 				}
 
+				if (p.expression() is { } defaultValue)
+				{
+					ReportParseError(defaultValue, "Default parameter values are not allowed on this declaration kind.", DiagnosticIds.DefaultParameterNotAllowedInDeclaration);
+				}
+
 				parameters.Add(new ParameterSyntax(SpanOf(p), GetTypeName(p.type()), p.Identifier().GetText()));
 			}
 		}

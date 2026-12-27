@@ -44,6 +44,12 @@ internal static class DefaultArgumentBinder
 
 		var result = ConstantExpressionEvaluator.EvaluateDefaultArgument(expression, targetType, context, cancellation);
 		cancellation.ThrowIfCancellationRequested();
+		if (result is ConstantDependent)
+		{
+			Report(context, span, $"Default value for parameter '{parameter.Name}' requires a concrete generic type.", DiagnosticIds.DefaultParameterRequiresConcreteType);
+			return null;
+		}
+
 		if (BindValue(result, targetType, context, cancellation) is { } bound)
 		{
 			if (parameter.ImportedDefault is { EnumBits: { } expectedBits }
@@ -62,8 +68,98 @@ internal static class DefaultArgumentBinder
 			return null;
 		}
 
+		if (DependsOnGenericParameter(expression, context))
+		{
+			Report(context, span, $"Default value for parameter '{parameter.Name}' depends on a generic parameter and requires a concrete specialization.", DiagnosticIds.DefaultParameterRequiresConcreteType);
+			return null;
+		}
+
 		Report(context, span, $"Default value for parameter '{parameter.Name}' must be a declaration-scope compile-time constant.", DiagnosticIds.DefaultParameterNotCompileTimeConstant);
 		return null;
+	}
+
+	/// <summary>
+	/// Recognizes an otherwise unsupported default expression that embeds a type
+	/// parameter reference instead of the admitted declaration-scope constant form.
+	/// </summary>
+	private static bool DependsOnGenericParameter(ExpressionSyntax expression, BindingContext context)
+	{
+		var names = new HashSet<string>(StringComparer.Ordinal);
+		if (context.ActiveGenericSubstitution is { } substitution)
+		{
+			foreach (var name in substitution.GetLexicalArguments().Keys)
+			{
+				names.Add(name);
+			}
+		}
+
+		foreach (var scope in context.GenericParameterScopes)
+		{
+			foreach (var name in scope.ParameterNames)
+			{
+				names.Add(name);
+			}
+		}
+
+		if (names.Count == 0)
+			return false;
+
+		var pending = new Stack<SyntaxNode>();
+		pending.Push(expression);
+		while (pending.TryPop(out var node))
+		{
+			switch (node)
+			{
+				case DefaultExpressionSyntax defaultExpression when TypeNameMentions(defaultExpression.TypeName, names):
+				case SizeofExpressionSyntax size when TypeNameMentions(size.TypeName, names):
+				case AlignofExpressionSyntax alignment when TypeNameMentions(alignment.TypeName, names):
+				case OffsetofExpressionSyntax offset when TypeNameMentions(offset.TypeName, names):
+				case CallExpressionSyntax call when call.TypeArguments.Any(argument => TypeNameMentions(argument, names)):
+					return true;
+				case UnaryExpressionSyntax unary when TypeNameMentions(unary.Operator, names):
+					return true;
+			}
+
+			foreach (var child in node.GetChildren())
+			{
+				pending.Push(child);
+			}
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Checks type-name tokens without matching a generic parameter name inside a
+	/// longer identifier.
+	/// </summary>
+	private static bool TypeNameMentions(string? typeName, HashSet<string> names)
+	{
+		if (string.IsNullOrEmpty(typeName))
+			return false;
+
+		var start = -1;
+		for (var index = 0; index <= typeName.Length; index++)
+		{
+			var current = index < typeName.Length ? typeName[index] : '\0';
+			var identifier = char.IsLetterOrDigit(current) || current == '_';
+			if (identifier)
+			{
+				if (start < 0)
+					start = index;
+				continue;
+			}
+
+			if (start >= 0)
+			{
+				if (names.Contains(typeName[start..index]))
+					return true;
+
+				start = -1;
+			}
+		}
+
+		return false;
 	}
 
 	public static void ValidateTrailingRun(IReadOnlyList<ParameterSyntax> parameters, BindingContext context)

@@ -1,0 +1,26 @@
+/// <summary>
+/// Feature: Optional chaining binds member arguments unconditionally, so a
+/// missing required argument is rejected even when the receiver is None.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL4084 - no member overload matches the written argument count.
+/// </remarks>
+struct Box
+{
+    int value;
+}
+
+extension Box
+{
+    int Add(ref this, int amount)
+    {
+        return value + amount;
+    }
+}
+
+int main()
+{
+    Box? absent = Option.None;
+    var result = absent?.Add();
+    return 0;
+}

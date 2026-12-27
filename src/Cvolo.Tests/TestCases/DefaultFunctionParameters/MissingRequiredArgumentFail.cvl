@@ -1,0 +1,16 @@
+/// <summary>
+/// Feature: Defaults fill only omitted trailing parameters; a missing required
+/// parameter is still rejected during binding.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL1078 - the call provides no value for the first required parameter.
+/// </remarks>
+int Add(int first, int second = 10)
+{
+    return first + second;
+}
+
+int main()
+{
+    return Add();
+}

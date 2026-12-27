@@ -1,0 +1,16 @@
+/// <summary>
+/// Feature: Interface and protocol contracts do not introduce default parameter
+/// declarations in the reviewed subset.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL4223 - the interface member declares a default parameter.
+/// </remarks>
+interface IValue<T>
+{
+    T Get(int offset = 1);
+}
+
+int main()
+{
+    return 0;
+}

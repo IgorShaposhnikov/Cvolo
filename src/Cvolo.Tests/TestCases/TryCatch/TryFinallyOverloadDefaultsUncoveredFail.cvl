@@ -1,0 +1,49 @@
+/// <summary>
+/// Feature: A try statement must cover the error type of the selected
+/// default-bearing overload rather than any overload with the same name.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL1057 - the omitted call selects the ErrorA overload, but the catch names ErrorB.
+/// </remarks>
+using System;
+
+[Error]
+enum ErrorA : int
+{
+    Failed = 1
+}
+
+[Error]
+enum ErrorB : int
+{
+    Failed = 2
+}
+
+Result<int, ErrorA> Read(int value)
+{
+    return Result<int, ErrorA> { Err: ErrorA.Failed };
+}
+
+Result<int, ErrorB> Read(int value, int mode = 5)
+{
+    return Result<int, ErrorB> { Err: ErrorB.Failed };
+}
+
+int main()
+{
+    try
+    {
+        var int result = Read(1);
+        Console.WriteLine(result);
+    }
+    catch (ErrorB error)
+    {
+        Console.WriteLine("B");
+    }
+    finally
+    {
+        Console.WriteLine("F");
+    }
+
+    return 0;
+}

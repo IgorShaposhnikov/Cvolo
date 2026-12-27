@@ -1,0 +1,26 @@
+/// <summary>
+/// Feature: A default does not waive the mutable receiver requirement of a
+/// refvar-receiver extension method.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL4084 - the immutable val receiver cannot satisfy a refvar this parameter.
+/// </remarks>
+struct Player
+{
+    int Health;
+}
+
+extension Player
+{
+    void Heal(refvar this, int amount = 5)
+    {
+        Health += amount;
+    }
+}
+
+int main()
+{
+    val Player player = Player { Health = 10 };
+    player.Heal();
+    return 0;
+}

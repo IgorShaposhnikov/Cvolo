@@ -1,0 +1,41 @@
+/// <summary>
+/// Feature: Default insertion does not bypass or weaken generic interface
+/// constraints on a concrete owner specialization.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL4105 - the selected owner argument does not satisfy the interface constraint.
+/// </remarks>
+interface IValue<T>
+{
+    T Get();
+}
+
+struct Book
+{
+    int Value;
+}
+
+extension Book : IValue<int>
+{
+    int Get()
+    {
+        return Value;
+    }
+}
+
+struct Other
+{
+    int Value;
+}
+
+T Read<T, B>(IValue<T> book, B evidence, int offset = 10) where B : IValue<T>
+{
+    return book.Get();
+}
+
+int main()
+{
+    var book = Book { Value = 42 };
+    var other = Other { Value = 7 };
+    return Read<int, Other>(book, other);
+}

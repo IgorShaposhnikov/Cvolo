@@ -30,6 +30,9 @@ public enum OptionalChainBindingErrorKind
 
 	/// <summary>The member does not exist on the payload type.</summary>
 	MemberNotFound,
+
+	/// <summary>Multiple equal-ranked overloads apply to the member invocation.</summary>
+	AmbiguousMember,
 }
 
 /// <summary>
@@ -104,6 +107,12 @@ public sealed class ResolvedOptionalChainExpression
 	/// </summary>
 	internal bool HasExactMethodArguments { get; init; }
 
+	/// <summary>
+	/// Canonical omitted defaults for the selected method invocation in declared order.
+	/// Empty when every written argument is present or the member is not a method.
+	/// </summary>
+	internal IReadOnlyList<BoundDefaultArgument> MethodDefaults { get; init; } = [];
+
 	public OptionalChainBindingErrorKind ErrorKind { get; }
 	public bool IsSuccess => ErrorKind == OptionalChainBindingErrorKind.UnresolvedOperand && ResultType is not null;
 
@@ -122,10 +131,12 @@ public sealed class ResolvedOptionalChainExpression
 		TypeSymbol? payloadType,
 		OptionalChainMemberKind memberKind,
 		FunctionSymbol? method,
-		DelegateTypeSymbol? delegateType, bool hasExactMethodArguments = false)
+		DelegateTypeSymbol? delegateType, bool hasExactMethodArguments = false,
+		IReadOnlyList<BoundDefaultArgument>? methodDefaults = null)
 		=> new(syntax, optionType, receiverType, payloadType, TypeSymbol.Void, TypeSymbol.Void, memberKind, method, delegateType, lifts: false, OptionalChainBindingErrorKind.UnresolvedOperand)
 		{
-			HasExactMethodArguments = hasExactMethodArguments
+			HasExactMethodArguments = hasExactMethodArguments,
+			MethodDefaults = methodDefaults ?? []
 		};
 
 	public static ResolvedOptionalChainExpression Success(
@@ -138,11 +149,13 @@ public sealed class ResolvedOptionalChainExpression
 		OptionalChainMemberKind memberKind,
 		FunctionSymbol? method,
 		DelegateTypeSymbol? delegateType,
-		bool lifts, int? fieldOrdinal = null, bool hasExactMethodArguments = false)
+		bool lifts, int? fieldOrdinal = null, bool hasExactMethodArguments = false,
+		IReadOnlyList<BoundDefaultArgument>? methodDefaults = null)
 		=> new(syntax, optionType, receiverType, payloadType, memberType, resultOptionType, memberKind, method, delegateType, lifts, OptionalChainBindingErrorKind.UnresolvedOperand)
 		{
 			FieldOrdinal = fieldOrdinal,
-			HasExactMethodArguments = hasExactMethodArguments
+			HasExactMethodArguments = hasExactMethodArguments,
+			MethodDefaults = methodDefaults ?? []
 		};
 
 	public static ResolvedOptionalChainExpression Error(

@@ -90,4 +90,68 @@ public sealed class TryCatchTests : TryCatchTestBase
 		Assert.NotNull(step.Selection);
 	}
 
+	/// <summary>
+	/// Try, catch, and finally select the default-bearing overload for each call,
+	/// independent of declaration order, and support a sole default-bearing Result overload.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void FinallyOverloadDefaults_UseSelectedErrorTypeAndOrder(string optimization)
+	{
+		const string file = "TryCatch/TryFinallyOverloadDefaults.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("TryFinallyOverloadDefaults", "TryCatch");
+		Assert.Equal(0, runCode);
+		Assert.Equal("A\nF1\nB\nF2\nRA\nF3\nRB\nF4\nOB\nF5", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// A catch clause covering a non-selected overload's error type remains an
+	/// uncovered-error diagnostic for both omitted and explicit call forms.
+	/// </summary>
+	[Theory]
+	[InlineData("TryFinallyOverloadDefaultsUncoveredFail", "ErrorA")]
+	[InlineData("TryFinallyExplicitOverloadUncoveredFail", "ErrorB")]
+	public void FinallyOverloadDefaults_RejectUncoveredSelectedError(string caseName, string errorType)
+	{
+		var file = $"TryCatch/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file);
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains("CVL1057", stderr);
+		Assert.Contains($"Error type `{errorType}`", stderr);
+	}
+
+	/// <summary>
+	/// Generic Result specializations combine ordinary defaults with the concrete
+	/// selected error type across try, catch, and finally control flow.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void FinallyGenericResultDefaults_UseSelectedErrorTypeAndMode(string optimization)
+	{
+		const string file = "TryCatch/TryFinallyGenericResultDefaults.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("TryFinallyGenericResultDefaults", "TryCatch");
+		Assert.Equal(0, runCode);
+		Assert.Equal("GF1\nGF2\n20\nGF3\n9", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// A mismatched catch for a generic Result specialization is rejected against
+	/// the concrete selected error type, not the generic parameter name.
+	/// </summary>
+	[Fact]
+	public void FinallyGenericResultDefaults_RejectUncoveredSelectedError()
+	{
+		const string file = "TryCatch/TryFinallyGenericResultUncoveredFail.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file);
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains("CVL1057", stderr);
+		Assert.Contains("Error type `GenericFailure`", stderr);
+	}
+
 }

@@ -133,6 +133,11 @@ public sealed partial class BindingContext
 	/// ordinary default. The declaration span belongs to the selected
 	/// callable's defining unit, not the caller's lexical position.
 	/// </summary>
+	internal HirDefaultedOrigin CreateDefaultedArgumentOrigin(object target, ParameterSymbol parameter, HirWrittenOrigin callOrigin, int parameterOrdinal)
+	{
+		return HirOrigin.Defaulted(ParameterOrigin(target, parameter, callOrigin), callOrigin, parameterOrdinal);
+	}
+
 	private HirWrittenOrigin ParameterOrigin(object target, ParameterSymbol? parameter, HirWrittenOrigin callOrigin)
 	{
 		if (parameter?.DeclarationSpan is { } span)

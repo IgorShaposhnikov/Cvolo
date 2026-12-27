@@ -3489,24 +3489,27 @@ internal sealed class ExpressionValidator(
 					.Select(candidate => candidate.Function)
 					.ToList();
 
-				var bestMatch = (FunctionSymbol?)null;
-				var bestScore = -1;
-				foreach (var candidate in candidates)
+				// Instance extensions take the payload as an implicit leading `this` argument, so the
+				// written argument types are scored one position later. A chained invocation only
+				// borrows the payload read-only, so candidates needing mutable receiver capability are
+				// inapplicable; the shared selector then contributes default applicability and the
+				// approved fewer-defaults tie-break.
+				var receiverCandidates = candidates
+					.Where(candidate => candidate.Parameters.Count > 0
+						&& candidate.Parameters[0].Type is PointerTypeSymbol { IsMutable: false } receiver
+						&& receiver.ReferencedType.Equals(payloadType))
+					.ToList();
+				FunctionSymbol? bestMatch = null;
+				if (receiverCandidates.Count > 0)
 				{
-					// Instance extensions take the payload as an implicit leading `this` argument, so the
-					// written argument types are scored one position later. Reusing the candidate's own
-					// receiver parameter makes that argument match by symbol identity, which preserves the
-					// `ref`/`refvar` mutability the declaration was registered with.
-					var scoredArgumentTypes = new List<TypeSymbol>(argumentTypes.Count + 1) { candidate.Parameters[0].Type };
-					scoredArgumentTypes.AddRange(argumentTypes);
-
-					var parameterTypes = candidate.Parameters.Select(parameter => parameter.Type).ToList();
-					var score = Overloads.CompareSignature(parameterTypes, scoredArgumentTypes, candidate.IsVariadic);
-					if (score > bestScore)
+					var scoredArgumentTypes = new List<TypeSymbol>(argumentTypes.Count + 1)
 					{
-						bestScore = score;
-						bestMatch = candidate;
-					}
+						receiverCandidates[0].Parameters[0].Type
+					};
+					scoredArgumentTypes.AddRange(argumentTypes);
+					bestMatch = Overloads.SelectBestCandidate(receiverCandidates, scoredArgumentTypes, scoredArgumentTypes.Count, null, out var ambiguous);
+					if (ambiguous)
+						return CacheOptionalChainError(chain, OptionalChainBindingErrorKind.AmbiguousMember, receiverType, payload.Type);
 				}
 
 				if (bestMatch is null)
@@ -3539,16 +3542,31 @@ internal sealed class ExpressionValidator(
 			memberType = fieldType;
 		}
 
-		var exactMethodArguments = allArgumentsTyped
-			&& (method is not null && method.DeclaredParameterStart == 1 && method.Parameters.Count == argumentTypes.Count + 1
-				&& method.Parameters.Skip(1).Select(parameter => parameter.Type).SequenceEqual(argumentTypes)
-				|| delegateType is not null && delegateType.Parameters.Select(parameter => parameter.Type).SequenceEqual(argumentTypes));
+		IReadOnlyList<BoundDefaultArgument> methodDefaults = [];
+		var exactMethodArguments = false;
+		if (allArgumentsTyped && method is not null && method.IsInstanceExtension && method.DeclaredParameterStart == 1)
+		{
+			var declared = method.DeclaredParameters;
+			var writtenCount = argumentTypes.Count;
+			var writtenTypesMatch = writtenCount <= declared.Count
+				&& declared.Take(writtenCount).Select(parameter => parameter.Type).SequenceEqual(argumentTypes);
+			if (writtenTypesMatch && method.IsApplicableWithDeclaredArgumentCount(writtenCount))
+			{
+				methodDefaults = CallDefaultQueries.Get(context.SemanticQueries, method, writtenCount).ToArray();
+				exactMethodArguments = methodDefaults.Count == declared.Count - writtenCount;
+			}
+		}
+		else if (allArgumentsTyped && delegateType is not null)
+		{
+			exactMethodArguments = delegateType.Parameters.Select(parameter => parameter.Type).SequenceEqual(argumentTypes);
+		}
 
 		// A `void` member produces no value at all: no Option<void> is synthesized, so the None
 		// branch is a plain no-op.
 		if (memberType is null || memberType.Equals(TypeSymbol.Void))
 		{
-			var voidResult = ResolvedOptionalChainExpression.Void(chain, optionType, receiverType, payload.Type, memberKind, method, delegateType, exactMethodArguments);
+			var voidResult = ResolvedOptionalChainExpression.Void(chain, optionType, receiverType, payload.Type,
+				memberKind, method, delegateType, exactMethodArguments, methodDefaults);
 			context.FactsWriter.OptionalChains[chain] = voidResult;
 			return voidResult;
 		}
@@ -3569,7 +3587,7 @@ internal sealed class ExpressionValidator(
 			memberKind,
 			method,
 			delegateType,
-			lifts: true, fieldOrdinal: fieldOrdinal, hasExactMethodArguments: exactMethodArguments);
+			lifts: true, fieldOrdinal: fieldOrdinal, hasExactMethodArguments: exactMethodArguments, methodDefaults: methodDefaults);
 		context.FactsWriter.OptionalChains[chain] = resolved;
 		return resolved;
 	}
@@ -3619,6 +3637,14 @@ internal sealed class ExpressionValidator(
 					resolved.Syntax.IsInvocation
 						? DiagnosticIds.NoOverloadOfFunctionMatchesArgumentTypes
 						: DiagnosticIds.OptionalChainPayloadDoesNotContainMember);
+				break;
+
+			case OptionalChainBindingErrorKind.AmbiguousMember:
+				context.Diagnostics.Report(
+					currentFileContext,
+					resolved.Syntax.Span,
+					$"Call to member '{resolved.Syntax.MemberName}' is ambiguous between multiple overloads.",
+					DiagnosticIds.AmbiguousFunctionConversion);
 				break;
 
 			case OptionalChainBindingErrorKind.UnresolvedOperand:

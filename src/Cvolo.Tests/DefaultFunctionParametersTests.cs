@@ -20,6 +20,7 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 	[InlineData("AggregateDefaults", "ctor:10:12\nmode:1:0\nbox:0:7")]
 	[InlineData("GenericAndRanking", "5:omitted\n6:explicit\n7:omitted\nchoose:2")]
 	[InlineData("IndependentGenericOverloadDefaults", "2:5:17:15")]
+	[InlineData("GenericInterfaceDefaults", "17\n111\n8\n10\n2\n4\n9")]
 	public void DeclaredDefaults_AreInsertedAtCallSites_AndPreserveOverloadRanking(string caseName, string expectedOutput)
 	{
 		var fileName = $"DefaultFunctionParameters/{caseName}.cvl";
@@ -48,6 +49,18 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 	[InlineData("RestrictedKindDefaultFail", "CVL4226")]
 	[InlineData("RuntimeExpressionDefaultFail", "CVL4224")]
 	[InlineData("DefaultConstantDivisionByZeroFail", "CVL4224")]
+	[InlineData("MissingRequiredArgumentFail", "CVL1078")]
+	[InlineData("ExcessDefaultArgumentFail", "CVL1078")]
+	[InlineData("DuplicateDefaultSignatureFail", "CVL4045")]
+	[InlineData("UnsupportedDependentGenericDefaultFail", "CVL4228")]
+	[InlineData("InterfaceDefaultParameterFail", "CVL4223")]
+	[InlineData("DelegateDefaultSignatureFail", "CVL4223")]
+	[InlineData("GenericInterfaceDefaultsConstraintFail", "CVL4105")]
+	[InlineData("DelegateMissingArgumentFail", "CVL4040")]
+	[InlineData("DelegateInvokeMissingArgumentFail", "CVL4040")]
+	[InlineData("DelegateOptionalInvokeMissingArgumentFail", "CVL4040")]
+	[InlineData("DelegateMethodGroupArityFail", "CVL1302")]
+	[InlineData("ImmutableReceiverDefaultFail", "CVL4084")]
 	public void InvalidDefaultDeclarations_ProduceStableDiagnostics(string caseName, string diagnosticId)
 	{
 		var fileName = $"DefaultFunctionParameters/{caseName}.cvl";
@@ -373,6 +386,80 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, _) = ExecuteBinary("DelegatingConstructorConversionRankingParity", "DefaultFunctionParameters");
 		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Constructor defaults and mutable receiver extension defaults preserve
+	/// receiver capability and populate the correct fields.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ExtensionReceiverDefaults_PreserveCapabilityAndFieldValues(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/ExtensionReceiverDefaults.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("ExtensionReceiverDefaults", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+		Assert.Equal("105:10:57:10:50:20", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// A trailing scalar default remains part of the full effective argument list
+	/// of a NoAlias unbound call and keeps the explicit unsafe caller contract.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NoAliasFullArityDefaults_PreserveContractAndBehavior(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/NoAliasUnsafeDefaults.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("NoAliasUnsafeDefaults", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+		Assert.Equal("46\n42", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Generic interface dispatch inserts trailing defaults for each concrete owner
+	/// while keeping owner specializations and direct extension calls independent.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GenericInterfaceDefaults_PreserveOwnersAndApplyDefaults(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/GenericInterfaceDefaults.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("GenericInterfaceDefaults", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+		Assert.Equal("17\n111\n8\n10\n2\n4\n9", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Direct delegate calls, Invoke, optional Invoke, and full-arity method groups
+	/// keep the delegate signature while defaults remain declaration-side metadata.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DelegateDefaults_DoNotPropagateThroughDelegateValues(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/DelegateDefaultsInvocation.cvl";
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var conversion = Assert.Single(context.Facts.FunctionConversions.Values.Distinct());
+		Assert.Equal(2, conversion.DeclaredParameters.Count);
+		Assert.NotNull(conversion.DeclaredParameters[1].DefaultArgument);
+
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("DelegateDefaultsInvocation", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+		Assert.Equal("5\n5\n5\n12\nsome=5\nARG-EVALUATED\nside=9", output.Replace("\r\n", "\n").Trim());
 	}
 
 }

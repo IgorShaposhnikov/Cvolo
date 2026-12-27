@@ -623,6 +623,23 @@ internal sealed class GenericFunctionInstantiator(
 		return symbol;
 	}
 
+	/// <summary>
+	/// Counts the leading ordinary parameters that do not have declaration defaults.
+	/// </summary>
+	private static int CountRequiredParameters(IReadOnlyList<ParameterSyntax> parameters)
+	{
+		var required = 0;
+		foreach (var parameter in parameters)
+		{
+			if (parameter.DefaultValue is not null)
+				break;
+
+			required++;
+		}
+
+		return required;
+	}
+
 	// ---------------------------------------------------------------------------
 	// Interface-parameterized (implicit generic) function dispatch.
 	// A function with a nominal-interface-typed parameter is lowered to a template
@@ -655,7 +672,8 @@ internal sealed class GenericFunctionInstantiator(
 		var templateDecl = context.InterfaceFunctionTemplates[templateName];
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 
-		if (argTypes.Count != templateDecl.Parameters.Count)
+		var requiredCount = CountRequiredParameters(templateDecl.Parameters);
+		if (argTypes.Count < requiredCount || argTypes.Count > templateDecl.Parameters.Count)
 		{
 			context.Diagnostics.Report(currentFileContext, call.Span,
 				$"Function '{call.FunctionName}' expects {templateDecl.Parameters.Count} argument(s) but received {argTypes.Count}", DiagnosticIds.FunctionExpectsArgumentSButReceived);
@@ -666,7 +684,7 @@ internal sealed class GenericFunctionInstantiator(
 		// concrete representation; no written annotation spelling is used as a key.
 		var ownerBindings = new List<(TypeIdentity Owner, TypeSymbol Concrete)>();
 		var ownerValues = new Dictionary<TypeIdentity, TypeSymbol>();
-		for (var i = 0; i < templateDecl.Parameters.Count; i++)
+		for (var i = 0; i < argTypes.Count; i++)
 		{
 			var param = templateDecl.Parameters[i];
 
@@ -990,7 +1008,8 @@ internal sealed class GenericFunctionInstantiator(
 		var templateDecl = context.ProtocolFunctionTemplates[templateName];
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 
-		if (argTypes.Count != templateDecl.Parameters.Count)
+		var requiredCount = CountRequiredParameters(templateDecl.Parameters);
+		if (argTypes.Count < requiredCount || argTypes.Count > templateDecl.Parameters.Count)
 		{
 			context.Diagnostics.Report(currentFileContext, call.Span,
 				$"Function '{call.FunctionName}' expects {templateDecl.Parameters.Count} argument(s) but received {argTypes.Count}", DiagnosticIds.FunctionExpectsArgumentSButReceived);
@@ -1005,7 +1024,7 @@ internal sealed class GenericFunctionInstantiator(
 		var ownerValues = new Dictionary<TypeIdentity, TypeSymbol>();
 
 		// Each protocol-typed parameter binds its canonical protocol owner to the selected concrete type.
-		for (var i = 0; i < templateDecl.Parameters.Count; i++)
+		for (var i = 0; i < argTypes.Count; i++)
 		{
 			var param = templateDecl.Parameters[i];
 

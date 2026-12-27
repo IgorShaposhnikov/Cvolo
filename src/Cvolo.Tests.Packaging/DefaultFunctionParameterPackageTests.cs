@@ -213,6 +213,139 @@ int main()
 	}
 
 	/// <summary>
+	/// A prebuilt caller keeps the baked default from its producer archive while a
+	/// caller recompiled against the updated public default obtains the new value;
+	/// explicit full-arity calls remain unchanged across the producer update.
+	/// </summary>
+	[Fact]
+	public void PrebuiltCallerRetainsBakedDefaultWhenProducerUpdatesPublicDefault()
+	{
+		RequireClang();
+
+		var producerDirectory = Path.Combine(_root, "swap-producer");
+		Directory.CreateDirectory(producerDirectory);
+		File.WriteAllText(Path.Combine(producerDirectory, "SwapApi.cvlproj"), """
+<Project Sdk="Cvolo.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>SwapApi</AssemblyName>
+    <PackageId>SwapApi</PackageId>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+</Project>
+""");
+		var producerSourcePath = Path.Combine(producerDirectory, "SwapApi.cvl");
+		File.WriteAllText(producerSourcePath, """
+namespace SwapApi;
+
+public int Add(int first, int second = 10)
+{
+    return first + second;
+}
+""");
+		var signingKey = Path.Combine(_root, "swap.key");
+		File.WriteAllBytes(signingKey, Enumerable.Range(128, 32).Select(value => (byte)value).ToArray());
+		var firstArchive = Path.Combine(_root, "SwapApi.first.cvlib");
+		PackPipeline.Execute(producerDirectory, new PackOptions
+		{
+			OutputPath = firstArchive,
+			SigningKeyPath = signingKey,
+			Targets = [TargetTriple.HostTriple()],
+			StripSource = true
+		});
+		Assert.Equal("10", ReadAddDefault(firstArchive));
+
+		var firstExecutable = CompileConsumerWithDefault("first", firstArchive, expectedDefaultSum: 12);
+		var prebuiltExecutable = Path.Combine(_root, "prebuilt-consumer" + Path.GetExtension(firstExecutable));
+		File.Copy(firstExecutable, prebuiltExecutable, overwrite: true);
+		RunExecutableAndAssertZero(firstExecutable);
+
+		var originalSource = File.ReadAllText(producerSourcePath);
+		var updatedSource = originalSource.Replace("second = 10", "second = 20", StringComparison.Ordinal);
+		Assert.NotEqual(originalSource, updatedSource);
+		File.WriteAllText(producerSourcePath, updatedSource);
+		var secondArchive = Path.Combine(_root, "SwapApi.second.cvlib");
+		PackPipeline.Execute(producerDirectory, new PackOptions
+		{
+			OutputPath = secondArchive,
+			SigningKeyPath = signingKey,
+			Targets = [TargetTriple.HostTriple()],
+			StripSource = true
+		});
+		Assert.Equal("10", ReadAddDefault(firstArchive));
+		Assert.Equal("20", ReadAddDefault(secondArchive));
+
+		var rebuiltExecutable = CompileConsumerWithDefault("second", secondArchive, expectedDefaultSum: 22);
+		RunExecutableAndAssertZero(rebuiltExecutable);
+		RunExecutableAndAssertZero(prebuiltExecutable);
+	}
+
+	private static string ReadAddDefault(string packagePath)
+	{
+		using var archive = CvlArchiveReader.Read(packagePath);
+		var api = PackageApiMetadata.Read(archive);
+		var function = Assert.Single(Assert.Single(api.Units).Functions, candidate => candidate.Name == "Add");
+		var parameter = Assert.Single(function.Parameters, candidate => candidate.Name == "second");
+		Assert.NotNull(parameter.Default);
+		return parameter.Default!.Value;
+	}
+
+	private string CompileConsumerWithDefault(string suffix, string packagePath, int expectedDefaultSum)
+	{
+		var root = Path.Combine(_root, "swap-consumer-" + suffix);
+		Directory.CreateDirectory(root);
+		var cache = new PackageCache(Path.Combine(root, "cache"));
+		new PackageInstaller(cache).InstallFromFile(packagePath);
+		var projectDirectory = Path.Combine(root, "project");
+		Directory.CreateDirectory(projectDirectory);
+		var projectPath = Path.Combine(projectDirectory, "Consumer.cvlproj");
+		File.WriteAllText(projectPath, """
+<Project Sdk="Cvolo.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Consumer</AssemblyName>
+    <PackageId>Consumer</PackageId>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SwapApi" Version="1.0.0" />
+  </ItemGroup>
+</Project>
+""");
+		File.WriteAllText(Path.Combine(projectDirectory, "Main.cvl"), $"using SwapApi;\nint main() {{ return Add(2) == {expectedDefaultSum} && Add(2, 20) == 22 && Add(2, 10) == 12 ? 0 : 1; }}\n");
+		new LockFile
+		{
+			Sources = [],
+			Packages = new Dictionary<string, LockedPackage>(StringComparer.OrdinalIgnoreCase)
+			{
+				["SwapApi"] = new("1.0.0", LocalFeed.ComputeHash(packagePath), new Dictionary<string, string>())
+			}
+		}.Write(Path.Combine(projectDirectory, "cvolo.lock.json"));
+
+		var driverType = typeof(ICompilerDriver).Assembly.GetType("Cvolo.Drivers.CompilerDriver", throwOnError: true)!;
+		var driver = Assert.IsAssignableFrom<ICompilerDriver>(Activator.CreateInstance(driverType, cache));
+		var (exitCode, output) = CompileWithCapturedOutput(driver, projectPath);
+		Assert.True(exitCode == 0, output);
+		var executable = Path.Combine(projectDirectory, "bin", "Debug", OperatingSystem.IsWindows() ? "Consumer.exe" : "Consumer");
+		Assert.True(File.Exists(executable), $"Expected compiler output '{executable}'.");
+		return executable;
+	}
+
+	private static void RunExecutableAndAssertZero(string executable)
+	{
+		using var process = Process.Start(new ProcessStartInfo
+		{
+			FileName = executable,
+			UseShellExecute = false,
+			RedirectStandardOutput = true,
+			RedirectStandardError = true
+		});
+		Assert.NotNull(process);
+		Assert.True(process!.WaitForExit(10_000), $"Compiled app '{executable}' did not exit within 10 seconds.");
+		Assert.Equal(0, process.ExitCode);
+	}
+
+	/// <summary>
 	/// Source declarations, stripped package metadata, and the tooling capture
 	/// consumer agree on canonical floating bits, enum identity/variant bits,
 	/// and private-enum lowering.

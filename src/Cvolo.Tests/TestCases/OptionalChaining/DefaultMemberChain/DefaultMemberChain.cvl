@@ -1,0 +1,125 @@
+/// <summary>
+/// Feature: Optional chaining supplies declaration defaults only on the Some
+/// path while preserving single receiver evaluation, lazy arguments, void
+/// results, and one synthetic Option layer for Option-returning members.
+/// </summary>
+/// <remarks>
+/// Compiler Target: Optional chain binding and scalar MIR emission.
+/// Memory Layout: Scalar payload fields and safe Option descriptors.
+/// Ownership: Read-only receiver borrows and by-value scalar arguments only.
+/// </remarks>
+using System;
+
+struct Box
+{
+    int value;
+}
+
+extension Box
+{
+    int Add(ref this, int amount = 5)
+    {
+        return value + amount;
+    }
+
+    void Fire(ref this, int amount = 5)
+    {
+        Console.WriteLine($"fire {amount} value={value}");
+    }
+
+    Option<int> Maybe(ref this, int flag = 1)
+    {
+        if (flag == 1)
+        {
+            return Option<int> { Some: value };
+        }
+
+        return Option.None;
+    }
+}
+
+int SideEffect()
+{
+    Console.WriteLine("ARG-EVALUATED");
+    return 9;
+}
+
+Box? Produce()
+{
+    Console.WriteLine("RECEIVER-CALLED");
+    Box? box = Box { value: 1 };
+    return box;
+}
+
+int Inner(Option<int> value, int fallback)
+{
+    if (value is Some item)
+    {
+        return item;
+    }
+
+    return fallback;
+}
+
+int Outer(Option<Option<int>> value, int fallback)
+{
+    if (value is Some inner)
+    {
+        return Inner(inner, -1);
+    }
+
+    return fallback;
+}
+
+int main()
+{
+    Box? present = Box { value: 1 };
+    Box? absent = Option.None;
+
+    var presentDefault = present?.Add();
+    if (presentDefault is Some value)
+    {
+        Console.WriteLine($"present-default={value}");
+    }
+
+    var absentDefault = absent?.Add();
+    if (absentDefault is Some value)
+    {
+        Console.WriteLine($"unexpected={value}");
+    }
+    else
+    {
+        Console.WriteLine("absent-default=None");
+    }
+
+    var presentExplicit = present?.Add(SideEffect());
+    if (presentExplicit is Some value)
+    {
+        Console.WriteLine($"present-explicit={value}");
+    }
+
+    var absentExplicit = absent?.Add(SideEffect());
+    if (absentExplicit is Some value)
+    {
+        Console.WriteLine($"unexpected={value}");
+    }
+    else
+    {
+        Console.WriteLine("absent-explicit=None");
+    }
+
+    var produced = Produce()?.Add();
+    if (produced is Some value)
+    {
+        Console.WriteLine($"receiver={value}");
+    }
+
+    present?.Fire();
+    absent?.Fire();
+
+    var someInner = Outer(present?.Maybe(), -2);
+    var explicitNone = Outer(present?.Maybe(0), -2);
+    var absentOuter = Outer(absent?.Maybe(), -2);
+    Console.WriteLine($"maybe={someInner}:{explicitNone}:{absentOuter}");
+    return 0;
+}

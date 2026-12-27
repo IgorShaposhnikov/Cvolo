@@ -627,8 +627,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| target.IsVariadic || target.IsExtern
 			|| target.IsNativeAbi || target.RequiresNoAliasPrecondition || target.SafetyTier != SafetyTier.Safe && !target.IsUnsafeBody
 			|| target.IntrinsicName is not null || !target.ReturnType.Identity.Equals(shape.ReturnType)
-			|| !target.DeclaredParameters.Select(parameter => parameter.Type.Identity).SequenceEqual(shape.Parameters)
-			|| target.DeclaredParameters.Any(parameter => parameter.HasDefault))
+			|| !target.DeclaredParameters.Select(parameter => parameter.Type.Identity).SequenceEqual(shape.Parameters))
 			return null;
 
 		if (target.DeclaredParameterStart == 0)
@@ -671,8 +670,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| target.IntrinsicName is not null || target.SafetyTier != SafetyTier.Safe && !target.IsUnsafeBody
 			|| !CaptureDelegate(type) || _shapes[type.Identity] is not HirDelegateShape { NativeAbi: null } shape
 			|| !target.ReturnType.Identity.Equals(shape.ReturnType)
-			|| !target.DeclaredParameters.Select(parameter => parameter.Type.Identity).SequenceEqual(shape.Parameters)
-			|| target.DeclaredParameters.Any(parameter => parameter.HasDefault))
+			|| !target.DeclaredParameters.Select(parameter => parameter.Type.Identity).SequenceEqual(shape.Parameters))
 			return null;
 
 		return BuildForwardingThunk(expression, type.Identity, target);
@@ -5613,17 +5611,38 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 		else if (selected.MemberKind == OptionalChainMemberKind.Method && selected.HasExactMethodArguments
 			&& selected.Method is { } method && syntax.Arguments is { } written
-			&& method.IsInstanceExtension && method.DeclaredParameterStart == 1 && method.Parameters.Count == written.Count + 1
+			&& method.IsInstanceExtension && method.DeclaredParameterStart == 1
+			&& written.Count + selected.MethodDefaults.Count + 1 == method.Parameters.Count
 			&& !method.IsExtern && !method.IsNativeAbi && !method.IsUnsafeBody && !method.IsVariadic
 			&& !method.RequiresNoAliasPrecondition && method.IntrinsicName is null
 			&& method.Parameters[0].Type is PointerTypeSymbol { IsMutable: false } reference && reference.ReferencedType.Equals(memberOwner))
 		{
-			for (var index = 0; index < written.Count; index++)
+			var callOrigin = WrittenOrigin(syntax.Span);
+			for (var index = 0; index < method.Parameters.Count - 1; index++)
 			{
 				var parameter = method.Parameters[index + 1];
-				if (!CaptureOptionPayload(parameter.Type) || !HirCopyableCallValue.Supports(parameter.Type.Identity, _shapes)
-					|| BindValue(written[index]) is not { } argument || !argument.Type.Equals(parameter.Type.Identity))
+				if (!CaptureOptionPayload(parameter.Type) || !HirCopyableCallValue.Supports(parameter.Type.Identity, _shapes))
 					return null;
+
+				HirValue? argument;
+				if (index < written.Count)
+				{
+					if (BindValue(written[index]) is not { } writtenArgument || !writtenArgument.Type.Equals(parameter.Type.Identity))
+						return null;
+
+					argument = writtenArgument;
+				}
+				else
+				{
+					var omittedIndex = index - written.Count;
+					if (omittedIndex >= selected.MethodDefaults.Count
+						|| selected.MethodDefaults[omittedIndex] != parameter.DefaultArgument
+						|| parameter.DefaultArgument is not { } omitted)
+						return null;
+
+					var origin = context.CreateDefaultedArgumentOrigin(method, parameter, callOrigin, index + 1);
+					argument = Add(new HirDefault(NextId(), origin, parameter.Type.Identity, omitted));
+				}
 
 				arguments.Add(argument.Id);
 			}

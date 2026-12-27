@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: Delegate declarations do not accept default parameter values in the
+/// reviewed subset.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL4223 - the delegate signature declares a default parameter.
+/// </remarks>
+delegate int Handler(int a, int b = 10);
+
+int main()
+{
+    return 0;
+}

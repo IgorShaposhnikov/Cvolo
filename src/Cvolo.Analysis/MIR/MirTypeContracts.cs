@@ -185,7 +185,7 @@ internal static class MirTypeContracts
 	internal static bool MatchesDelegateSignature(HirDelegateShape shape, HirSignature signature)
 	{
 		return shape.ReturnType.Equals(signature.ReturnType) && !signature.Parameters.IsDefault
-			&& signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && parameter.Default is null)
+			&& signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value)
 			&& shape.Parameters.SequenceEqual(signature.Parameters.Select(parameter => parameter.Type));
 	}
 

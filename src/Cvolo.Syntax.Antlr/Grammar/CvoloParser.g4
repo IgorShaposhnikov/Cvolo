@@ -60,7 +60,7 @@ delegateParameterList
 delegateParameter
 	: receiverVarParameter
 	| receiverRefParameter
-	| type Identifier
+	| type Identifier (ASSIGN expression)?
 	;
 
 delegateBlockDeclaration
