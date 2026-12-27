@@ -394,6 +394,9 @@ internal sealed partial class BodyLowerer
 			case HirStringConcatenation concatenation:
 				return _builder.AppendValue(new MirStringConcatenation(concatenation.Origin, LowerValue(concatenation.Left), LowerValue(concatenation.Right)));
 
+			case HirStringInterpolation interpolation:
+				return LowerStringInterpolation(interpolation);
+
 			case HirRawNull literal:
 				return _builder.AppendValue(new MirRawNull(literal.Origin, literal.Type));
 

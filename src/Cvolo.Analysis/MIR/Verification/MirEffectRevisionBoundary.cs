@@ -629,6 +629,17 @@ internal static class MirRetirementLedger
 				"src/Cvolo.Analysis/Formatting/ResolvedFormatterInterpolationOperation.cs",
 				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"
 			],
+			"ResolvedStringInterpolations" =>
+			[
+				"src/Cvolo.Analysis/BindingContext.cs",
+				"src/Cvolo.Analysis/Formatting/FormattingResolver.cs",
+				"src/Cvolo.Analysis/Formatting/ResolvedFormatterInterpolationOperation.cs",
+				"src/Cvolo.Analysis/Passes/Validation/ExpressionValidator.cs",
+				"src/Cvolo.Analysis/Completion/ExpressionTypeResolver.cs",
+				"src/Cvolo.Analysis/HIR/ScalarHirBuilder.cs",
+				"src/Cvolo.Analysis/HIR/HirSyntaxCoverageManifest.cs",
+				"src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs"
+			],
 			"ResolvedFormatterReceivers" =>
 			[
 				"src/Cvolo.Analysis/BindingContext.cs",

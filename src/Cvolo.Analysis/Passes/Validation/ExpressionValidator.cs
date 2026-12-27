@@ -215,6 +215,9 @@ internal sealed class ExpressionValidator(
 				break;
 			case CharacterLiteralExpressionSyntax:
 				break;
+			case InterpolatedStringExpressionSyntax interpolation:
+				CheckStringInterpolation(interpolation, scope);
+				break;
 			case NullLiteralExpressionSyntax:
 				// The null literal is unsafe-only; record it as the canonical unsafe usage so a
 				// [UnsafeBody] whose only operation is `null` is still recognized as effective.
@@ -1503,6 +1506,12 @@ internal sealed class ExpressionValidator(
 	/// Runs before ordinary overload resolution so the interpolation is never typed or materialized
 	/// as a string. Returns whether the call was fully handled by the formatter pipeline.
 	/// </summary>
+	private void CheckStringInterpolation(InterpolatedStringExpressionSyntax interpolation, SymbolTable scope)
+	{
+		if (Formatting.TryBindStringInterpolation(interpolation, scope, out var operation))
+			context.FactsWriter.StringInterpolations[interpolation] = operation;
+	}
+
 	private bool TryBindFormatterInterpolation(CallExpressionSyntax call, SymbolTable scope)
 	{
 		if (call.Arguments.Count != 1)
@@ -3727,6 +3736,8 @@ internal sealed class ExpressionValidator(
 			BooleanLiteralExpressionSyntax => TypeSymbol.Bool,
 			NullLiteralExpressionSyntax => TypeSymbol.Null,
 			StringLiteralExpressionSyntax => TypeSymbol.String,
+			InterpolatedStringExpressionSyntax interpolation => context.Facts.StringInterpolations.ContainsKey(interpolation)
+				? TypeSymbol.String : null,
 			CharacterLiteralExpressionSyntax => TypeSymbol.Char,
 			SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax => TypeSymbol.NUInt,
 			CallExpressionSyntax call => context.Facts.StringCalls.TryGetValue(call, out var stringCall) ? stringCall.ResultType

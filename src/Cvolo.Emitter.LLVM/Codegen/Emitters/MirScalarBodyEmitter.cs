@@ -36,6 +36,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 	private LLVMValueRef? _allocatorAdapter;
 	private LLVMValueRef? _deallocatorAdapter;
 	private (LLVMTypeRef Type, LLVMValueRef Func)? _panicEntry;
+	private LLVMValueRef? _interpolationSink;
+	private LLVMValueRef? _emptyStringLiteral;
 	private int _stringLiteralOrdinal;
 
 	/// <summary>
@@ -73,7 +75,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 		return plan.Bodies.Any(body => body.Graph.Blocks.Any(block =>
 			block.Terminator is MirTrap
-			|| block.Instructions.Any(instruction => instruction is MirHeapReserve)));
+			|| block.Instructions.Any(instruction => instruction is MirHeapReserve or MirFormatStringFinish)));
 	}
 
 	/// <summary>
@@ -571,6 +573,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var locals = new Dictionary<HirLocalId, LLVMValueRef>();
 		var taggedScratch = new Dictionary<TypeIdentity, LLVMValueRef>();
 		var formatSinks = new Dictionary<MirFormatSinkId, LLVMValueRef>();
+		var stringBuilders = new Dictionary<MirFormatSinkId, LLVMValueRef>();
 		var formatValues = new Dictionary<TypeIdentity, LLVMValueRef>();
 		var ownerStates = new Dictionary<HirLocalId, LLVMValueRef>();
 		var placeStates = new Dictionary<MirPlaceId, LLVMValueRef>();
@@ -854,11 +857,28 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						break;
 
 					case MirFormatSink sink:
+						var sinkId = new MirFormatSinkId(block.Id, ordinal);
+						if (sink.Context == FormattingContextKind.StringInterpolation)
+						{
+							var builderType = LlvmContextTypes.Struct(codegen.LLVMContext, [pointer, codegen.Int64Type, codegen.Int64Type], false);
+							var builderSlot = Builder.BuildAlloca(builderType, "string_builder");
+							Builder.BuildStore(LLVMValueRef.CreateConstNull(pointer),
+								Builder.BuildGEP2(builderType, builderSlot, new LLVMValueRef[] { zero }, "string_builder_data"));
+							Builder.BuildStore(LLVMValueRef.CreateConstInt(codegen.Int64Type, 0),
+								Builder.BuildGEP2(builderType, builderSlot, new LLVMValueRef[] { LLVMValueRef.CreateConstInt(codegen.Int32Type, 1) }, "string_builder_length"));
+							Builder.BuildStore(LLVMValueRef.CreateConstInt(codegen.Int64Type, 0),
+								Builder.BuildGEP2(builderType, builderSlot, new LLVMValueRef[] { LLVMValueRef.CreateConstInt(codegen.Int32Type, 2) }, "string_builder_capacity"));
+							var builderSink = EnsureInterpolationSink();
+							stringBuilders.Add(sinkId, builderSlot);
+							formatSinks.Add(sinkId, calls.Formatting.CreateSinkFormatter(builderSlot, builderSink));
+							break;
+						}
+
 						var formatterAddress = sink.Receiver is { } receiverId
 							? graph.StorageShapes[graph.Locals[receiverId.Ordinal].Type] is HirReferenceShape
 								? Builder.BuildLoad2(pointer, locals[receiverId], "mir_formatter_ref") : locals[receiverId]
 							: calls.Formatting.CreateConsoleFormatter();
-						formatSinks.Add(new MirFormatSinkId(block.Id, ordinal), formatterAddress);
+						formatSinks.Add(sinkId, formatterAddress);
 						break;
 
 					case MirFormatText text:
@@ -2527,6 +2547,278 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		}
 
 		/// <summary>
+		/// Emits the module-level growable UTF-8 sink used by value-producing
+		/// string interpolation. The builder context is a three-word record
+		/// containing the current payload pointer, byte length and allocated
+		/// capacity. Growth allocates through the INC 09 allocator adapter,
+		/// copies the existing bytes, releases the old block through the
+		/// matching deallocator and panics on allocation failure.
+		/// </summary>
+		LLVMValueRef EnsureInterpolationSink()
+		{
+			if (_interpolationSink is { } cached)
+				return cached;
+
+			var pointerType = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
+			var i64 = codegen.Int64Type;
+			var i32 = codegen.Int32Type;
+			var builderType = LlvmContextTypes.Struct(codegen.LLVMContext, [pointerType, i64, i64], false);
+			var builderPointerType = LLVMTypeRef.CreatePointer(builderType, 0);
+			var sinkType = LLVMTypeRef.CreateFunction(codegen.VoidType, [pointerType, pointerType, i64], false);
+			var function = codegen.Module.AddFunction("$__cvolo_string_builder_sink", sinkType);
+			codegen.Globals["$__cvolo_string_builder_sink"] = function;
+			codegen.FunctionTypes["$__cvolo_string_builder_sink"] = sinkType;
+
+			var sinkBuilder = LLVMBuilderRef.Create(codegen.LLVMContext);
+			var entry = codegen.LLVMContext.AppendBasicBlock(function, "builder_entry");
+			sinkBuilder.PositionAtEnd(entry);
+			var contextAddress = function.GetParam(0);
+			var incomingBytes = function.GetParam(1);
+			var incomingLength = function.GetParam(2);
+			var context = sinkBuilder.BuildBitCast(contextAddress, builderPointerType, "builder_context");
+			LLVMValueRef FieldPointer(int field, string name)
+			{
+				return sinkBuilder.BuildGEP2(builderType, context,
+					new[] { LLVMValueRef.CreateConstInt(i32, (ulong)field) }, name);
+			}
+
+			var data = sinkBuilder.BuildLoad2(pointerType, FieldPointer(0, "builder_data_address"), "builder_data");
+			var currentLength = sinkBuilder.BuildLoad2(i64, FieldPointer(1, "builder_length_address"), "builder_length");
+			var capacity = sinkBuilder.BuildLoad2(i64, FieldPointer(2, "builder_capacity_address"), "builder_capacity");
+			var maxLength = LLVMValueRef.CreateConstInt(i64, (ulong)int.MaxValue);
+			var incomingTooLarge = sinkBuilder.BuildICmp(LLVMIntPredicate.LLVMIntUGT, incomingLength, maxLength, "builder_incoming_large");
+			var remaining = sinkBuilder.BuildSub(maxLength, incomingLength, "builder_remaining");
+			var lengthOverflow = sinkBuilder.BuildICmp(LLVMIntPredicate.LLVMIntUGT, currentLength, remaining, "builder_length_overflow");
+			var reject = sinkBuilder.BuildOr(incomingTooLarge, lengthOverflow, "builder_reject");
+			var required = sinkBuilder.BuildAdd(currentLength, incomingLength, "builder_required");
+			var panicBlock = codegen.LLVMContext.AppendBasicBlock(function, "builder_panic");
+			var fitsBlock = codegen.LLVMContext.AppendBasicBlock(function, "builder_fits");
+			sinkBuilder.BuildCondBr(reject, panicBlock, fitsBlock);
+
+			void EmitBuilderPanic()
+			{
+				var entryValue = EnsurePanicEntryValue();
+				var usizeType = codegen.LLVMContext.GetIntType((uint)codegen.NativePointerBits);
+				var nullPointer = LLVMValueRef.CreateConstNull(pointerType);
+				var panicArguments = new[]
+				{
+					LLVMValueRef.CreateConstInt(i32, (ulong)(int)MirPanicReasonCode.AllocationFailure),
+					nullPointer,
+					LLVMValueRef.CreateConstInt(usizeType, 0),
+					nullPointer,
+					LLVMValueRef.CreateConstInt(usizeType, 0)
+				};
+				sinkBuilder.BuildCall2(entryValue.Type, entryValue.Func, panicArguments, "");
+				var trapType = LLVMTypeRef.CreateFunction(codegen.VoidType, [], false);
+				var trap = codegen.Module.GetNamedFunction("llvm.trap");
+				if (trap.Handle == IntPtr.Zero)
+					trap = codegen.Module.AddFunction("llvm.trap", trapType);
+				sinkBuilder.BuildCall2(trapType, trap, Array.Empty<LLVMValueRef>(), "");
+				sinkBuilder.BuildUnreachable();
+			}
+
+			sinkBuilder.PositionAtEnd(panicBlock);
+			EmitBuilderPanic();
+			sinkBuilder.PositionAtEnd(fitsBlock);
+			var copyBlock = codegen.LLVMContext.AppendBasicBlock(function, "builder_copy");
+			var growCheck = sinkBuilder.BuildICmp(LLVMIntPredicate.LLVMIntUGT, required, capacity, "builder_needs_growth");
+			var growBlock = codegen.LLVMContext.AppendBasicBlock(function, "builder_grow");
+			sinkBuilder.BuildCondBr(growCheck, growBlock, copyBlock);
+
+			sinkBuilder.PositionAtEnd(growBlock);
+			var doubledCapacity = sinkBuilder.BuildShl(capacity, LLVMValueRef.CreateConstInt(i64, 1), "builder_doubled_capacity");
+			var minimumCapacity = sinkBuilder.BuildSelect(
+				sinkBuilder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, capacity, LLVMValueRef.CreateConstInt(i64, 0), "builder_empty"),
+				LLVMValueRef.CreateConstInt(i64, 64), doubledCapacity, "builder_minimum_capacity");
+			var useMinimum = sinkBuilder.BuildICmp(LLVMIntPredicate.LLVMIntUGT, minimumCapacity, required, "builder_capacity_sufficient");
+			var newCapacity = sinkBuilder.BuildSelect(useMinimum, minimumCapacity, required, "builder_new_capacity");
+			var headerSize = (ulong)NativeStringLayout.HeaderSize(codegen);
+			var totalBytes = sinkBuilder.BuildAdd(newCapacity, LLVMValueRef.CreateConstInt(i64, headerSize + 1), "builder_total_bytes");
+			var allocator = EnsureAllocatorAdapter();
+			var alignment = LLVMValueRef.CreateConstInt(i64, (ulong)codegen.NativePointerBytes);
+			var allocated = sinkBuilder.BuildCall2(codegen.FunctionTypes[RuntimeRequirementCollector.AllocatorAdapterSymbol],
+				allocator, new[] { totalBytes, alignment }, "builder_allocation");
+			var allocationNull = sinkBuilder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, allocated, LLVMValueRef.CreateConstNull(pointerType), "builder_allocation_null");
+			var allocationFailed = codegen.LLVMContext.AppendBasicBlock(function, "builder_allocation_failed");
+			var allocationReady = codegen.LLVMContext.AppendBasicBlock(function, "builder_allocation_ready");
+			sinkBuilder.BuildCondBr(allocationNull, allocationFailed, allocationReady);
+			sinkBuilder.PositionAtEnd(allocationFailed);
+			EmitBuilderPanic();
+			sinkBuilder.PositionAtEnd(allocationReady);
+			var newData = sinkBuilder.BuildGEP2(codegen.Int8Type, allocated,
+				new[] { LLVMValueRef.CreateConstInt(i64, headerSize) }, "builder_new_data");
+
+			void CopyBytes(LLVMValueRef source, LLVMValueRef destination, LLVMValueRef count, string hint)
+			{
+				var indexSlot = sinkBuilder.BuildAlloca(i64, hint + "_index_slot");
+				sinkBuilder.BuildStore(LLVMValueRef.CreateConstInt(i64, 0), indexSlot);
+				var loop = codegen.LLVMContext.AppendBasicBlock(function, hint + "_loop");
+				var body = codegen.LLVMContext.AppendBasicBlock(function, hint + "_body");
+				var done = codegen.LLVMContext.AppendBasicBlock(function, hint + "_done");
+				sinkBuilder.BuildBr(loop);
+				sinkBuilder.PositionAtEnd(loop);
+				var index = sinkBuilder.BuildLoad2(i64, indexSlot, hint + "_index");
+				var more = sinkBuilder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, count, hint + "_more");
+				sinkBuilder.BuildCondBr(more, body, done);
+				sinkBuilder.PositionAtEnd(body);
+				var byteValue = sinkBuilder.BuildLoad2(codegen.Int8Type,
+					sinkBuilder.BuildGEP2(codegen.Int8Type, source, new[] { index }, hint + "_source"), hint + "_byte");
+				sinkBuilder.BuildStore(byteValue,
+					sinkBuilder.BuildGEP2(codegen.Int8Type, destination, new[] { index }, hint + "_destination"));
+				sinkBuilder.BuildStore(sinkBuilder.BuildAdd(index, LLVMValueRef.CreateConstInt(i64, 1), hint + "_next"), indexSlot);
+				sinkBuilder.BuildBr(loop);
+				sinkBuilder.PositionAtEnd(done);
+			}
+
+			CopyBytes(data, newData, currentLength, "builder_growth_copy");
+			var hasOldAllocation = sinkBuilder.BuildICmp(LLVMIntPredicate.LLVMIntNE, capacity,
+				LLVMValueRef.CreateConstInt(i64, 0), "builder_has_old");
+			var releaseBlock = codegen.LLVMContext.AppendBasicBlock(function, "builder_release_old");
+			var installBlock = codegen.LLVMContext.AppendBasicBlock(function, "builder_install_new");
+			sinkBuilder.BuildCondBr(hasOldAllocation, releaseBlock, installBlock);
+			sinkBuilder.PositionAtEnd(releaseBlock);
+			var oldBase = sinkBuilder.BuildGEP2(codegen.Int8Type, data,
+				new[] { sinkBuilder.BuildSub(LLVMValueRef.CreateConstInt(i64, 0), LLVMValueRef.CreateConstInt(i64, headerSize), "builder_header_offset") },
+				"builder_old_base");
+			var oldSize = sinkBuilder.BuildAdd(capacity, LLVMValueRef.CreateConstInt(i64, headerSize + 1), "builder_old_size");
+			var deallocator = EnsureDeallocatorAdapter();
+			sinkBuilder.BuildCall2(codegen.FunctionTypes[RuntimeRequirementCollector.DeallocatorAdapterSymbol], deallocator,
+				new[] { oldBase, oldSize, alignment }, "");
+			sinkBuilder.BuildBr(installBlock);
+			sinkBuilder.PositionAtEnd(installBlock);
+			sinkBuilder.BuildStore(newData, FieldPointer(0, "builder_data_store"));
+			sinkBuilder.BuildStore(newCapacity, FieldPointer(2, "builder_capacity_store"));
+			sinkBuilder.BuildBr(copyBlock);
+
+			sinkBuilder.PositionAtEnd(copyBlock);
+			var copyData = sinkBuilder.BuildLoad2(pointerType, FieldPointer(0, "builder_copy_data_address"), "builder_copy_data");
+			var copyLength = sinkBuilder.BuildLoad2(i64, FieldPointer(1, "builder_copy_length_address"), "builder_copy_length");
+			var destinationStart = sinkBuilder.BuildGEP2(codegen.Int8Type, copyData, new[] { copyLength }, "builder_copy_start");
+			CopyBytes(incomingBytes, destinationStart, incomingLength, "builder_append_copy");
+			sinkBuilder.BuildStore(required, FieldPointer(1, "builder_length_store"));
+			sinkBuilder.BuildRetVoid();
+
+			_interpolationSink = function;
+			return function;
+		}
+
+		/// <summary>
+		/// Publishes the growable builder as an immutable owned string. The
+		/// buffer is shrunk to the exact byte length so later release uses the
+		/// same allocation size the deallocator contract expects. Empty
+		/// interpolation returns the static immortal empty string.
+		/// </summary>
+		LLVMValueRef EmitFormatStringFinish(MirFormatStringFinish finish)
+		{
+			if (!stringBuilders.TryGetValue(finish.Sink, out var builderSlot))
+				throw new InvalidOperationException("String interpolation finish lacks a builder sink.");
+
+			var pointerType = LLVMTypeRef.CreatePointer(codegen.Int8Type, 0);
+			var i64 = codegen.Int64Type;
+			var i32 = codegen.Int32Type;
+			var builderType = LlvmContextTypes.Struct(codegen.LLVMContext, [pointerType, i64, i64], false);
+			LLVMValueRef FieldPointer(int field, string name)
+			{
+				return Builder.BuildGEP2(builderType, builderSlot,
+					new[] { LLVMValueRef.CreateConstInt(i32, (ulong)field) }, name);
+			}
+
+			var data = Builder.BuildLoad2(pointerType, FieldPointer(0, "str_finish_data_address"), "str_finish_data");
+			var length = Builder.BuildLoad2(i64, FieldPointer(1, "str_finish_length_address"), "str_finish_length");
+			var capacity = Builder.BuildLoad2(i64, FieldPointer(2, "str_finish_capacity_address"), "str_finish_capacity");
+			var resultSlot = Builder.BuildAlloca(Lower(TypeSymbol.String.Identity), "str_finish_result");
+			var emptyBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_finish_empty");
+			var nonEmptyBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_finish_non_empty");
+			var doneBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_finish_done");
+			Builder.BuildCondBr(Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, length, LLVMValueRef.CreateConstInt(i64, 0), "str_finish_is_empty"),
+				emptyBlock, nonEmptyBlock);
+
+			Builder.PositionAtEnd(emptyBlock);
+			if (_emptyStringLiteral is null)
+				_emptyStringLiteral = NativeStringLayout.CreateStaticLiteral(codegen, string.Empty, "empty_string", ref _stringLiteralOrdinal);
+			Builder.BuildStore(_emptyStringLiteral.Value, resultSlot);
+			Builder.BuildBr(doneBlock);
+
+			Builder.PositionAtEnd(nonEmptyBlock);
+			var payloadSlot = Builder.BuildAlloca(pointerType, "str_finish_payload");
+			Builder.BuildStore(data, payloadSlot);
+			var needsShrink = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, capacity, length, "str_finish_needs_shrink");
+			var shrinkBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_finish_shrink");
+			var readyBlock = codegen.LLVMContext.AppendBasicBlock(function, "str_finish_ready");
+			Builder.BuildCondBr(needsShrink, shrinkBlock, readyBlock);
+
+			Builder.PositionAtEnd(shrinkBlock);
+			var headerSize = (ulong)NativeStringLayout.HeaderSize(codegen);
+			var totalBytes = Builder.BuildAdd(length, LLVMValueRef.CreateConstInt(i64, headerSize + 1), "str_finish_total");
+			var allocation = EnsureNonNullAllocation(AllocateBacking(totalBytes, "str_finish_shrink_allocation"));
+			var shrunkData = Builder.BuildGEP2(codegen.Int8Type, allocation,
+				new[] { LLVMValueRef.CreateConstInt(i64, headerSize) }, "str_finish_shrunk_data");
+			var shrinkIndexSlot = Builder.BuildAlloca(i64, "str_finish_shrink_index");
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(i64, 0), shrinkIndexSlot);
+			var shrinkLoop = codegen.LLVMContext.AppendBasicBlock(function, "str_finish_shrink_loop");
+			var shrinkBody = codegen.LLVMContext.AppendBasicBlock(function, "str_finish_shrink_body");
+			var shrinkDone = codegen.LLVMContext.AppendBasicBlock(function, "str_finish_shrink_done");
+			Builder.BuildBr(shrinkLoop);
+			Builder.PositionAtEnd(shrinkLoop);
+			var shrinkIndex = Builder.BuildLoad2(i64, shrinkIndexSlot, "str_finish_shrink_index_value");
+			var shrinkMore = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, shrinkIndex, length, "str_finish_shrink_more");
+			Builder.BuildCondBr(shrinkMore, shrinkBody, shrinkDone);
+			Builder.PositionAtEnd(shrinkBody);
+			var shrinkByte = Builder.BuildLoad2(codegen.Int8Type,
+				Builder.BuildGEP2(codegen.Int8Type, data, new[] { shrinkIndex }, "str_finish_shrink_source"), "str_finish_shrink_byte");
+			Builder.BuildStore(shrinkByte,
+				Builder.BuildGEP2(codegen.Int8Type, shrunkData, new[] { shrinkIndex }, "str_finish_shrink_destination"));
+			Builder.BuildStore(Builder.BuildAdd(shrinkIndex, LLVMValueRef.CreateConstInt(i64, 1), "str_finish_shrink_next"), shrinkIndexSlot);
+			Builder.BuildBr(shrinkLoop);
+			Builder.PositionAtEnd(shrinkDone);
+			var oldBase = Builder.BuildGEP2(codegen.Int8Type, data,
+				new[] { Builder.BuildSub(LLVMValueRef.CreateConstInt(i64, 0), LLVMValueRef.CreateConstInt(i64, headerSize), "str_finish_header_offset") },
+				"str_finish_old_base");
+			var oldSize = Builder.BuildAdd(capacity, LLVMValueRef.CreateConstInt(i64, headerSize + 1), "str_finish_old_size");
+			var deallocator = EnsureDeallocatorAdapter();
+			Builder.BuildCall2(codegen.FunctionTypes[RuntimeRequirementCollector.DeallocatorAdapterSymbol], deallocator,
+				new[] { oldBase, oldSize, LLVMValueRef.CreateConstInt(i64, (ulong)codegen.NativePointerBytes) }, "");
+			Builder.BuildStore(shrunkData, payloadSlot);
+			Builder.BuildBr(readyBlock);
+
+			Builder.PositionAtEnd(readyBlock);
+			var payload = Builder.BuildLoad2(pointerType, payloadSlot, "str_finish_payload_value");
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(codegen.Int8Type, 0),
+				Builder.BuildGEP2(codegen.Int8Type, payload, new[] { length }, "str_finish_nul"));
+			var scalarSlot = Builder.BuildAlloca(i64, "str_finish_scalar_count");
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(i64, 0), scalarSlot);
+			var indexSlot = Builder.BuildAlloca(i64, "str_finish_scan_index");
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(i64, 0), indexSlot);
+			var scanLoop = codegen.LLVMContext.AppendBasicBlock(function, "str_finish_scan_loop");
+			var scanBody = codegen.LLVMContext.AppendBasicBlock(function, "str_finish_scan_body");
+			var scanDone = codegen.LLVMContext.AppendBasicBlock(function, "str_finish_scan_done");
+			Builder.BuildBr(scanLoop);
+			Builder.PositionAtEnd(scanLoop);
+			var scanIndex = Builder.BuildLoad2(i64, indexSlot, "str_finish_scan_index_value");
+			var scanMore = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, scanIndex, length, "str_finish_scan_more");
+			Builder.BuildCondBr(scanMore, scanBody, scanDone);
+			Builder.PositionAtEnd(scanBody);
+			var scanByte = Builder.BuildLoad2(codegen.Int8Type,
+				Builder.BuildGEP2(codegen.Int8Type, payload, new[] { scanIndex }, "str_finish_scan_byte_address"), "str_finish_scan_byte");
+			var masked = Builder.BuildAnd(scanByte, LLVMValueRef.CreateConstInt(codegen.Int8Type, 0xC0), "str_finish_scan_masked");
+			var continuation = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, masked,
+				LLVMValueRef.CreateConstInt(codegen.Int8Type, 0x80), "str_finish_scan_continuation");
+			var increment = Builder.BuildSelect(continuation, LLVMValueRef.CreateConstInt(i64, 0),
+				LLVMValueRef.CreateConstInt(i64, 1), "str_finish_scan_increment");
+			Builder.BuildStore(Builder.BuildAdd(Builder.BuildLoad2(i64, scalarSlot, "str_finish_scalar_value"), increment, "str_finish_scalar_next"), scalarSlot);
+			Builder.BuildStore(Builder.BuildAdd(scanIndex, LLVMValueRef.CreateConstInt(i64, 1), "str_finish_scan_next"), indexSlot);
+			Builder.BuildBr(scanLoop);
+			Builder.PositionAtEnd(scanDone);
+			var scalarCount = Builder.BuildLoad2(i64, scalarSlot, "str_finish_scalar_result");
+			NativeStringLayout.StoreHeader(codegen, payload, length, scalarCount, 1);
+			Builder.BuildStore(payload, resultSlot);
+			Builder.BuildBr(doneBlock);
+
+			Builder.PositionAtEnd(doneBlock);
+			return Builder.BuildLoad2(Lower(TypeSymbol.String.Identity), resultSlot, "str_finish_value");
+		}
+
+		/// <summary>
 		/// Formatting leaves already carry their chosen operation. The
 		/// enclosing MIR owns tag branches and exact evaluation order.
 		/// </summary>
@@ -3096,6 +3388,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirStringTryAsCString tryAsCString => EmitStringTryAsCString(tryAsCString),
 				MirStringByteView byteView => EmitStringByteView(byteView),
 				MirStringScalarAt scalarAt => EmitStringScalarAt(scalarAt),
+				MirFormatStringFinish finish => EmitFormatStringFinish(finish),
 				MirConstruct construct => EmitConstruct(construct),
 				MirOptionalInvoke optional => EmitOptional(optional),
 				MirNativeInvoke native => EmitNative(native),

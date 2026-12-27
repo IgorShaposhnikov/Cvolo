@@ -39,6 +39,7 @@ internal sealed class BoundFactStore
 	private readonly BoundFactMap<IndexExpressionSyntax, DynamicOwnershipMove> _dynamicMoves = new();
 	private readonly BoundFactMap<CallExpressionSyntax, Formatting.ResolvedFormattingOperation> _formattingOperations = new();
 	private readonly BoundFactMap<CallExpressionSyntax, Formatting.ResolvedFormatterInterpolationOperation> _formatterInterpolations = new();
+	private readonly BoundFactMap<InterpolatedStringExpressionSyntax, Formatting.ResolvedFormatterInterpolationOperation> _stringInterpolations = new(ReferenceEqualityComparer.Instance);
 	private readonly BoundFactMap<CallExpressionSyntax, VariableSymbol> _formatterReceivers = new(ReferenceEqualityComparer.Instance);
 	private readonly BoundFactMap<BinaryExpressionSyntax, ResolvedBinaryExpression> _binaryExpressions = new();
 	private readonly BoundFactMap<SyntaxNode, BinaryOperandConversion> _valueConversions = new(ReferenceEqualityComparer.Instance);
@@ -101,6 +102,7 @@ internal sealed class BoundFactStore
 	internal IReadOnlyDictionary<IndexExpressionSyntax, DynamicOwnershipMove> DynamicMoves => _dynamicMoves;
 	internal IReadOnlyDictionary<CallExpressionSyntax, Formatting.ResolvedFormattingOperation> FormattingOperations => _formattingOperations;
 	internal IReadOnlyDictionary<CallExpressionSyntax, Formatting.ResolvedFormatterInterpolationOperation> FormatterInterpolations => _formatterInterpolations;
+	internal IReadOnlyDictionary<InterpolatedStringExpressionSyntax, Formatting.ResolvedFormatterInterpolationOperation> StringInterpolations => _stringInterpolations;
 	internal IReadOnlyDictionary<CallExpressionSyntax, VariableSymbol> FormatterReceivers => _formatterReceivers;
 	internal IReadOnlyDictionary<BinaryExpressionSyntax, ResolvedBinaryExpression> BinaryExpressions
 		=> _binaryExpressionsView ??= new SynthesizedBinaryView(_binaryExpressions, _synthesizedBinaries);
@@ -169,6 +171,7 @@ internal sealed class BoundFactStore
 		_dynamicMoves.Freeze();
 		_formattingOperations.Freeze();
 		_formatterInterpolations.Freeze();
+		_stringInterpolations.Freeze();
 		_formatterReceivers.Freeze();
 		_binaryExpressions.Freeze();
 		_valueConversions.Freeze();
@@ -297,6 +300,7 @@ internal sealed class BoundFactStore
 		internal BoundFactMap<IndexExpressionSyntax, DynamicOwnershipMove> DynamicMoves => _store._dynamicMoves;
 		internal BoundFactMap<CallExpressionSyntax, Formatting.ResolvedFormattingOperation> FormattingOperations => _store._formattingOperations;
 		internal BoundFactMap<CallExpressionSyntax, Formatting.ResolvedFormatterInterpolationOperation> FormatterInterpolations => _store._formatterInterpolations;
+		internal BoundFactMap<InterpolatedStringExpressionSyntax, Formatting.ResolvedFormatterInterpolationOperation> StringInterpolations => _store._stringInterpolations;
 		internal BoundFactMap<CallExpressionSyntax, VariableSymbol> FormatterReceivers => _store._formatterReceivers;
 		internal BoundFactMap<BinaryExpressionSyntax, ResolvedBinaryExpression> BinaryExpressions => _store._binaryExpressions;
 		internal BoundFactMap<SyntaxNode, BinaryOperandConversion> ValueConversions => _store._valueConversions;

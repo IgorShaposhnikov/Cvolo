@@ -181,7 +181,7 @@ internal static class MirInstructionSchema
 			TypedOperand, CallEvents, MirTerminationKind.Continues, typeof(MirIntrinsic));
 		Add(builder, MirSchemaFamily.Operation, MirTransferOwner.BodyFormatting, [MirOperandClass.Value, MirOperandClass.PlanRef],
 			TypedOperand, StorageEvents, MirTerminationKind.Continues, typeof(MirFormatSink), typeof(MirFormatText),
-			typeof(MirFormatPart));
+			typeof(MirFormatPart), typeof(MirFormatStringFinish));
 		Add(builder, MirSchemaFamily.Operation, MirTransferOwner.BodyAsm, [MirOperandClass.Value, MirOperandClass.PlanRef],
 			TypedOperand, CallEvents, MirTerminationKind.Continues, typeof(MirInlineAsm));
 

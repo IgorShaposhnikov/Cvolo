@@ -2919,11 +2919,42 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private HirFormatterValue? BindFormatterSegment(ExpressionSyntax expression, ResolvedFormattingOperation operation)
 	{
-		if (CaptureFormatting(operation) is not { } selection || IsOwnedStorage(selection.Type)
-			|| BindValue(expression) is not { } value || !value.Type.Equals(selection.Type))
+		var selection = CaptureFormatting(operation);
+		if (selection is null)
+			return null;
+
+		var borrowedStorage = !IsOwnedStorage(selection.Type) || selection.Type.Equals(TypeSymbol.String.Identity);
+		if (!borrowedStorage || BindValue(expression) is not { } value || !value.Type.Equals(selection.Type))
 			return null;
 
 		return new HirFormatterValue(value.Id, selection);
+	}
+
+	private HirValue? BindStringInterpolation(InterpolatedStringExpressionSyntax interpolation)
+	{
+		if (!context.Facts.StringInterpolations.TryGetValue(interpolation, out var operation))
+			return null;
+
+		var segments = ImmutableArray.CreateBuilder<HirFormatterSegment>();
+		foreach (var segment in operation.Segments)
+		{
+			if (!segment.IsExpression)
+			{
+				if (segment.Expression is not null || segment.Operation is not null)
+					return null;
+
+				segments.Add(new HirFormatterText(segment.Text));
+				continue;
+			}
+
+			if (segment.Expression is not { } expression || segment.Operation is not { } selected
+				|| BindFormatterSegment(expression, selected) is not { } value)
+				return null;
+
+			segments.Add(value);
+		}
+
+		return Add(new HirStringInterpolation(NextId(), Origin(interpolation), TypeSymbol.String.Identity, segments.ToImmutable()));
 	}
 
 	private HirOperationId? BindFormatterValue(CallExpressionSyntax call, ResolvedFormattingOperation operation)
@@ -4948,6 +4979,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case StringLiteralExpressionSyntax literal:
 				return Add(new HirString(NextId(), Origin(literal), TypeSymbol.String.Identity, literal.Value));
+
+			case InterpolatedStringExpressionSyntax interpolation:
+				return BindStringInterpolation(interpolation);
 
 			case NameofExpressionSyntax name when context.Facts.NameofValues.TryGetValue(name, out var foldedName):
 				return Add(new HirString(NextId(), Origin(name), TypeSymbol.String.Identity, foldedName));

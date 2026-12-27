@@ -19,4 +19,8 @@ public enum FormattingContextKind
 	/// The console backend (<c>Console.WriteLine</c>); a newline is appended after the value.
 	/// </summary>
 	ConsoleWriteLine,
+	/// <summary>
+	/// A value-producing string interpolation backed by a growable byte sink.
+	/// </summary>
+	StringInterpolation,
 }

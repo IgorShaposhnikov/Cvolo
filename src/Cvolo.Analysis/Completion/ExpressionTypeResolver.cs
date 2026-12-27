@@ -27,6 +27,7 @@ internal static class ExpressionTypeResolver
 			BooleanLiteralExpressionSyntax => TypeSymbol.Bool,
 			NullLiteralExpressionSyntax => TypeSymbol.Null,
 			StringLiteralExpressionSyntax => TypeSymbol.String,
+			InterpolatedStringExpressionSyntax => TypeSymbol.String,
 			CharacterLiteralExpressionSyntax => TypeSymbol.Char,
 			CallExpressionSyntax call => ResolveCall(context, call),
 			MemberAccessExpressionSyntax memberAccess => ResolveMember(context, visible, memberAccess),

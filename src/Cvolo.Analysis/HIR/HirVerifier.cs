@@ -620,7 +620,7 @@ internal static class HirVerifier
 
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
 				|| value.Type.Equals(body.DestructorOwner)
-				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional or HirCoalesce or HirCatchValue or HirOptionalChain or HirString or HirStringConcatenation or HirStringClone or HirStringView or HirTypeDescriptor)
+				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional or HirCoalesce or HirCatchValue or HirOptionalChain or HirString or HirStringConcatenation or HirStringClone or HirStringView or HirTypeDescriptor or HirStringInterpolation)
 					&& !(value is HirLocalReference borrowedString && borrowedString.Type.Equals(TypeSymbol.String.Identity))
 					&& !(value is HirFormDefault defaultFormation && HirDefaultRecipe.FormsWithoutActiveResources(defaultFormation.Type, body.StorageShapes))
 					&& !(value is HirDefault defaultArgument && IsValidDefault(body, defaultArgument)
@@ -674,7 +674,7 @@ internal static class HirVerifier
 						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore
 						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirCatchDiscard or HirTryStep
 						or HirStringComparison or HirStringConcatenation or HirStringLength or HirStringClone or HirStringAsCString or HirStringAsUtf8Pointer
-						or HirStringTryAsCString or HirStringByteView or HirStringScalarAt or HirConsoleFormat or HirRawCast))
+						or HirStringTryAsCString or HirStringByteView or HirStringScalarAt or HirStringInterpolation or HirConsoleFormat or HirRawCast))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -1410,6 +1410,28 @@ internal static class HirVerifier
 						|| !scalarAt.Type.Equals(TypeSymbol.Char.Identity)
 						|| scalarAt.Value.Ordinal >= scalarAt.Index.Ordinal)
 						return false;
+
+					break;
+
+				case HirStringInterpolation interpolation:
+					if (!interpolation.Type.Equals(TypeSymbol.String.Identity) || interpolation.Segments.IsDefault)
+						return false;
+
+					var previousSegment = -1;
+					foreach (var segment in interpolation.Segments)
+					{
+						if (segment is HirFormatterText { Text: not null })
+							continue;
+
+						if (segment is not HirFormatterValue formattedSegment
+							|| formattedSegment.Value.Ordinal <= previousSegment
+							|| Operand(formattedSegment.Value) is not { } segmentOperand
+							|| !segmentOperand.Type.Equals(formattedSegment.Selection.Type)
+							|| !IsValidFormatting(body, formattedSegment.Selection))
+							return false;
+
+						previousSegment = formattedSegment.Value.Ordinal;
+					}
 
 					break;
 
@@ -4092,6 +4114,8 @@ internal static class HirVerifier
 				HirStringTryAsCString tryAsCString => Visit(tryAsCString.Value),
 				HirStringByteView byteView => Visit(byteView.Value),
 				HirStringScalarAt scalarAt => Visit(scalarAt.Value) && Visit(scalarAt.Index),
+				HirStringInterpolation interpolation => interpolation.Segments.OfType<HirFormatterValue>()
+					.All(segment => Visit(segment.Value)),
 				HirSliceIndexPlace sliceIndex => Visit(sliceIndex.Slice) && Visit(sliceIndex.Index),
 				HirRawIndexPlace rawIndex => unsafeDepth > 0 && Visit(rawIndex.Pointer) && Visit(rawIndex.Index),
 				HirRawAddress address => unsafeDepth > 0 && Visit(address.Place),

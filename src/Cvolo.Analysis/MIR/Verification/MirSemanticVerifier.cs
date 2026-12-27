@@ -1670,6 +1670,10 @@ internal static class MirSemanticVerifier
 						&& formatted.Type.Equals(part.Selection.Type) && VerifyFormatPart(part.Selection):
 						break;
 
+					case MirFormatStringFinish finish when finish.Type.Equals(TypeSymbol.String.Identity)
+						&& Sink(finish.Sink, index) is { Context: FormattingContextKind.StringInterpolation }:
+						break;
+
 					case MirStringConstant literal when literal.Type.Equals(TypeSymbol.String.Identity) && literal.Value is not null:
 						break;
 
@@ -2984,7 +2988,8 @@ internal static class MirSemanticVerifier
 
 			bool VerifyFormatSink(MirFormatSink sink, int use)
 			{
-				if (sink.Context is FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine)
+				if (sink.Context is FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine
+					or FormattingContextKind.StringInterpolation)
 					return sink.Receiver is null;
 
 				return sink.Context == FormattingContextKind.FormatterWrite && sink.Receiver is { } receiver
@@ -3004,7 +3009,7 @@ internal static class MirSemanticVerifier
 
 			bool VerifyFormatPart(HirFormattingPlan plan)
 			{
-				if (IsOwned(plan.Type))
+				if (IsOwned(plan.Type) && !plan.Type.Equals(TypeSymbol.String.Identity))
 					return false;
 
 				switch (plan)

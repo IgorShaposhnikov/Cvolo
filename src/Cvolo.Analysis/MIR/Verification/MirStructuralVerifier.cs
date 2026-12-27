@@ -578,6 +578,13 @@ internal static class MirStructuralVerifier
 				return text.Text is not null && ValidSinkReference(body, flow, block, text.Sink, ordinal, values);
 			case MirFormatSink sink:
 				return ValidateFormatSinkShape(sink);
+			case MirFormatStringFinish finish:
+				return finish.Type.Equals(TypeSymbol.String.Identity)
+					&& ValidSinkReference(body, flow, block, finish.Sink, ordinal, values)
+					&& body.Blocks[finish.Sink.Block.Ordinal].Instructions[finish.Sink.Ordinal] is MirFormatSink
+					{
+						Context: FormattingContextKind.StringInterpolation
+					};
 			case MirHeapReserve { Count: { } count }:
 				return ValueExists(count, values);
 			case MirHeapInitializeElements elements:
@@ -663,7 +670,8 @@ internal static class MirStructuralVerifier
 	{
 		return sink.Context switch
 		{
-			FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine => sink.Receiver is null,
+			FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine
+				or FormattingContextKind.StringInterpolation => sink.Receiver is null,
 			FormattingContextKind.FormatterWrite => sink.Receiver is not null,
 			_ => false
 		};

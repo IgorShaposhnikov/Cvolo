@@ -574,6 +574,7 @@ internal static class HirResolvedMapLedger
 		Entry("ResolvedDynamicMoves", "HirOwnedMove", Gate),
 		Entry("ResolvedFormattingOperations", "HirConsoleFormat and HirFormatterWrite", Gate),
 		Entry("ResolvedFormatterInterpolations", "HirFormatterWrite and HirFormatterValue", Gate),
+		Entry("ResolvedStringInterpolations", "HirStringInterpolation", Gate),
 		Entry("ResolvedFormatterReceivers", "HirFormatterWrite", Gate),
 		Entry("ResolvedBinaryExpressions", "HirBinary and HirUserBinary", Gate),
 		Entry("ResolvedValueConversions", "HirValue conversion operations", Gate),

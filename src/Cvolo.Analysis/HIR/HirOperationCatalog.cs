@@ -171,6 +171,7 @@ internal static class HirOperationCatalog
 		RegisterValue(builder, typeof(HirStringTryAsCString));
 		RegisterValue(builder, typeof(HirStringByteView));
 		RegisterValue(builder, typeof(HirStringScalarAt));
+		RegisterValue(builder, typeof(HirStringInterpolation));
 		RegisterValue(builder, typeof(HirRawAddress));
 		RegisterValue(builder, typeof(HirRawNull));
 		RegisterValue(builder, typeof(HirRawCast));

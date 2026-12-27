@@ -786,11 +786,12 @@ internal sealed class MirScalarModulePlan
 				native.Selection.Signature.Parameters.Select(parameter => parameter.Type), native.Selection.IsVariadic)
 				&& native.VariadicConversions.Length
 					== native.Arguments.Length - native.Selection.Signature.Parameters.Length,
-			MirFormatSink sink => sink.Context is FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine
-				&& sink.Receiver is null
+			MirFormatSink sink => (sink.Context is FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine
+				or FormattingContextKind.StringInterpolation) && sink.Receiver is null
 				|| sink.Context == FormattingContextKind.FormatterWrite && sink.Receiver is not null,
 			MirFormatText text => text.Text is not null,
 			MirFormatPart part => part.Selection is not null,
+			MirFormatStringFinish finish => finish.Type.Equals(TypeSymbol.String.Identity),
 			MirInlineAsm assembly => assembly.Template is not null && !assembly.Operands.IsDefault
 				&& !assembly.Clobbers.IsDefault
 				&& (assembly.Options & ~(AsmOptions.Volatile | AsmOptions.AlignStack | AsmOptions.Intel)) == 0

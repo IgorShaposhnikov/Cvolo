@@ -16,6 +16,7 @@ public sealed class StringsTests : CompilerTestBase
 	[InlineData("StringTryAsCString", "A\n208\n1\n3\n")]
 	[InlineData("StringByteViews", "3\n4\n4\n65\n208\n175\n66\n208\n66\n")]
 	[InlineData("StringCharViews", "3\n3\n65\n1071\n128512\nЯ\n")]
+	[InlineData("StringInterpolationOwned", "Value: Я 42 1 😀\n15\ncall=1\ncall=2\n0\nab-Я\n")]
 	public void Strings_CompileAndRun(string caseName, string expected)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";

@@ -53,6 +53,25 @@ internal sealed class FormattingEmitter(CodegenContext codegen)
 	}
 
 	/// <summary>
+	/// Allocates a formatter bound to a caller-provided context address and
+	/// length-aware sink callback. String interpolation uses this to stream
+	/// canonical formatted bytes into its growable builder without creating a
+	/// hidden intermediate string.
+	/// </summary>
+	internal LLVMValueRef CreateSinkFormatter(LLVMValueRef contextAddress, LLVMValueRef sinkFunction)
+	{
+		var formatterStruct = codegen.Types.Lower(FormatterType);
+		var formatter = Builder.BuildAlloca(formatterStruct, "string_builder_formatter");
+		Builder.BuildStore(
+			Builder.BuildBitCast(contextAddress, I8PtrTy, "string_builder_context"),
+			Builder.BuildGEP2(formatterStruct, formatter, new LLVMValueRef[] { Zero32(), Zero32() }, "fmt_sink_ctx"));
+		Builder.BuildStore(
+			sinkFunction,
+			Builder.BuildGEP2(formatterStruct, formatter, new LLVMValueRef[] { Zero32(), One32() }, "fmt_sink_write"));
+		return formatter;
+	}
+
+	/// <summary>
 	/// Lazily defines the module-level console sink
 	/// <c>void(void* ctx, i8* bytes, i64 len)</c> that writes exactly <c>len</c>
 	/// bytes by calling the C <c>putchar</c> primitive once per byte.

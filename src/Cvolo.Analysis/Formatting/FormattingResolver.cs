@@ -92,6 +92,29 @@ internal sealed class FormattingResolver(
 			return false;
 		}
 
+		if (!BindInterpolationSegments(interpolated, scope, out operation))
+			return false;
+
+		return true;
+	}
+
+	/// <summary>
+	/// Binds each segment of a value-producing interpolated string. Expression
+	/// segments resolve through the canonical formatting pipeline; literal
+	/// segments stay as ordered text chunks. The caller receives the complete
+	/// operation so interpolation can build one immutable UTF-8 result without
+	/// re-running overload or conformance resolution.
+	/// </summary>
+	public bool TryBindStringInterpolation(InterpolatedStringExpressionSyntax interpolated, SymbolTable scope,
+		out ResolvedFormatterInterpolationOperation operation)
+	{
+		return BindInterpolationSegments(interpolated, scope, out operation);
+	}
+
+	private bool BindInterpolationSegments(InterpolatedStringExpressionSyntax interpolated, SymbolTable scope,
+		out ResolvedFormatterInterpolationOperation operation)
+	{
+		operation = null!;
 		var segments = new List<FormatterInterpolationSegment>(interpolated.Segments.Count);
 		foreach (var segment in interpolated.Segments)
 		{

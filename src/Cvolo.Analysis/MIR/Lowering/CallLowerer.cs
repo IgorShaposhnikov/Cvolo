@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.MIR;
 
@@ -50,6 +51,29 @@ internal sealed partial class BodyLowerer
 	}
 
 
+	private MirValueId LowerStringInterpolation(HirStringInterpolation interpolation)
+	{
+		var sink = CreateFormatSink(interpolation.Origin, FormattingContextKind.StringInterpolation, null);
+		foreach (var segment in interpolation.Segments)
+		{
+			switch (segment)
+			{
+				case HirFormatterText text:
+					_builder.Append(new MirFormatText(interpolation.Origin, sink, text.Text));
+					break;
+
+				case HirFormatterValue value:
+					LowerFormatPart(interpolation.Origin, sink, LowerValue(value.Value), value.Selection);
+					break;
+
+				default:
+					throw Unsupported(interpolation);
+			}
+		}
+
+		return _builder.AppendValue(new MirFormatStringFinish(interpolation.Origin, interpolation.Type, sink));
+	}
+
 	private MirFormatSinkId CreateFormatSink(HirOrigin origin, FormattingContextKind context, HirLocalId? receiver)
 	{
 		return _builder.AppendFormatSink(new MirFormatSink(origin, context, receiver));
@@ -58,7 +82,7 @@ internal sealed partial class BodyLowerer
 
 	private void LowerFormatPart(HirOrigin origin, MirFormatSinkId sink, MirValueId value, HirFormattingPlan selection)
 	{
-		if (IsOwned(selection.Type))
+		if (IsOwned(selection.Type) && !selection.Type.Equals(TypeSymbol.String.Identity))
 			throw new UnsupportedOperation(origin, "Formatting cannot copy owning storage.");
 
 		switch (selection)

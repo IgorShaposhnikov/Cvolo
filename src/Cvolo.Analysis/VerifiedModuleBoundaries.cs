@@ -334,7 +334,7 @@ internal sealed class VerifiedModuleBoundaries
 		ImmutableDictionary<string, AbiSignaturePlan> reservedRuntime)
 	{
 		var requiresAllocation = plan.Bodies.Any(body => body.Graph.CleanupActions.Any(action => action.IsStacked)
-			|| body.Graph.Blocks.Any(block => block.Instructions.Any(instruction => instruction is MirHeapReserve or MirStringConcatenation or MirStringClone
+			|| body.Graph.Blocks.Any(block => block.Instructions.Any(instruction => instruction is MirHeapReserve or MirStringConcatenation or MirStringClone or MirFormatStringFinish
 					|| instruction is MirDestroyOld destroy && HasStringRelease(destroy.Operations)
 					|| instruction is MirDiscardOwner discard && HasStringRelease(discard.Operations))
 				|| block.Terminator is MirReturn returned && HasStringRelease(returned.CleanupOperations)

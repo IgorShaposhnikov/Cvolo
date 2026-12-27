@@ -88,7 +88,7 @@ internal static class MirOperandUses
 			MirFinallyActivate or MirTakeDeferOwner or MirIntegerConstant or MirBooleanConstant or MirFloatingConstant
 				or MirBlockParameter or MirCleanupValue or MirEnumConstant or MirResultValue or MirTypeDescriptor
 				or MirStringConstant or MirRawNull or MirFunctionDelegate or MirNativeFunctionAddress or MirFormatSink
-				or MirFormatText or MirCharacterConstant or MirDefaultConstant or MirFormDefault or MirConstructionAddress
+				or MirFormatText or MirFormatStringFinish or MirCharacterConstant or MirDefaultConstant or MirFormDefault or MirConstructionAddress
 				or MirLocalAddress or MirDeferCaptureAddress or MirGlobalAddress or MirTaggedValue or MirHeapReserve
 				or MirStorageBegin => [],
 			_ => throw new InvalidOperationException("Unclassified MIR value uses.")
@@ -137,7 +137,7 @@ internal static class MirOperandUses
 				or MirStringComparison or MirStringConcatenation or MirStringLength or MirStringClone or MirStringAsCString
 				or MirStringAsUtf8Pointer or MirStringTryAsCString or MirStringByteView or MirStringScalarAt or MirRawNull or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
 				or MirRawUnionValue or MirNativeInvoke or MirBoundMethodDelegate or MirLambda or MirDelegateInvoke
-				or MirIntrinsic or MirFormatPart or MirFormatSink or MirFormatText or MirInlineAsm or MirIntegerConvert
+				or MirIntrinsic or MirFormatPart or MirFormatSink or MirFormatText or MirFormatStringFinish or MirInlineAsm or MirIntegerConvert
 				or MirFloatingConvert or MirScalarUnary or MirScalarBinary or MirOptionPayload or MirVariantTest
 				or MirPatternPayload or MirValueField or MirOptionalInvoke or MirInvoke or MirQualifyReference
 				or MirDereferenceAddress or MirStructValue or MirArrayValue or MirTaggedValue or MirDiscardOwner

@@ -253,6 +253,13 @@ internal sealed record MirFormatText(HirOrigin Origin, MirFormatSinkId Sink, str
 /// </summary>
 internal sealed record MirFormatPart(HirOrigin Origin, MirFormatSinkId Sink, MirValueId Value, HirFormattingPlan Selection) : MirInstruction(Origin);
 
+/// <summary>
+/// Publishes the growable interpolation sink as one immutable UTF-8 string.
+/// The sink must dominate this instruction and belong to the interpolation
+/// context; the published value owns its backing storage.
+/// </summary>
+internal sealed record MirFormatStringFinish(HirOrigin Origin, TypeIdentity Type, MirFormatSinkId Sink) : MirValueInstruction(Origin, Type);
+
 internal sealed record MirAsmOperand(string? Name, string Constraint, TypeIdentity Type, MirValueId? Input, HirLocalId? Output);
 
 /// <summary>

@@ -516,6 +516,12 @@ internal static class RuntimeRequirementCollector
 						allocatorBodies.Add(bodyName);
 						panicBodies.Add(bodyName);
 					}
+					if (instruction is MirFormatStringFinish)
+					{
+						allocatorBodies.Add(bodyName);
+						deallocatorBodies.Add(bodyName);
+						panicBodies.Add(bodyName);
+					}
 					if (instruction is MirStringAsCString)
 					{
 						panicBodies.Add(bodyName);

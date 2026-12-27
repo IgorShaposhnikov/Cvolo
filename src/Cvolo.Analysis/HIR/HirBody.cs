@@ -533,6 +533,14 @@ internal sealed record HirStringScalarAt(HirOperationId Id, HirOrigin Origin, Ty
 	HirOperationId Value, HirOperationId Index) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// Evaluates each interpolation segment once in source order and formats the
+/// selected values through the canonical formatter into one immutable UTF-8
+/// string. Expression segments are borrowed until copied into the result.
+/// </summary>
+internal sealed record HirStringInterpolation(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	ImmutableArray<HirFormatterSegment> Segments) : HirValue(Id, Origin, Type);
+
+/// <summary>
 /// An argument view of existing character storage. The selected array or
 /// slice conversion preserves backing storage without allocating or copying.
 /// Lifetime and valid termination remain downstream obligations.
