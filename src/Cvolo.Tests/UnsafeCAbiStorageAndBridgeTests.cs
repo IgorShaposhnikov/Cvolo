@@ -62,7 +62,7 @@ public sealed class UnsafeCAbiStorageAndBridgeTests : CompilerTestBase
 
 	[Theory]
 	[InlineData("UnsafeCAbi/ForeignGlobalRequiresLibraryFail.cvl", "CVLF2001")]
-	[InlineData("UnsafeCAbi/ForeignGlobalUnsafeTypeFail.cvl", "CVLF2004")]
+	[InlineData("UnsafeCAbi/ForeignGlobalUnsafeTypeFail.cvl", "CVLF2053")]
 	[InlineData("UnsafeCAbi/RawUnionUnsafeArrayFieldFail.cvl", "CVLF2040")]
 	public void NativeStorage_InvalidDeclarations_AreRejected(string caseFile, string diagnosticId)
 	{

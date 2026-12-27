@@ -1,14 +1,14 @@
 /// <summary>
 /// Feature: Native variadic calls retain scalar operands and ABI promotions.
 /// </summary>
-extern void printf(string format, ...);
+extern void printf(nchar* format, ...);
 
 void PrintValues()
 {
     unsafe
     {
-        printf("%d %c %d", true, 'A', 7);
-        printf("!");
+        printf((nchar*)"%d %c %d", true, 'A', 7);
+        printf((nchar*)"!");
     }
 }
 

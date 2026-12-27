@@ -913,12 +913,14 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 	}
 
 	[Fact]
-	public void CharSignednessIsNotInferredFromHost()
+	public void NCharSignednessIsNotInferredFromHost()
 	{
 		var host = CompilationTargetProfile.ResolveHost();
 		Assert.Equal(TargetCharSignedness.Unspecified, host.PlainCharSignedness);
 		Assert.True(host.TryGetPrimitiveFacts(TypeSymbol.Char, out var hostChar));
-		Assert.Null(hostChar.IsSigned);
+		Assert.False(hostChar.IsSigned);
+		Assert.True(host.TryGetPrimitiveFacts(TypeSymbol.NChar, out var hostNChar));
+		Assert.Null(hostNChar.IsSigned);
 		Assert.True(RuntimeTargetFacts.TryCreate(host, supportsAllocationFreeTrap: true, out var hostFacts));
 		Assert.Equal(TargetCharSignedness.Unspecified, hostFacts.PlainCharSignedness);
 
@@ -926,10 +928,10 @@ public sealed class MirRuntimeRequirementTests : MirScalarEmissionTestBase
 			new TargetAbiMode("signed-char", TargetCharSignedness.Signed));
 		var unsigned = CompilationTargetProfile.Resolve(Target, PointerBytes,
 			new TargetAbiMode("unsigned-char", TargetCharSignedness.Unsigned));
-		Assert.True(signed.TryGetPrimitiveFacts(TypeSymbol.Char, out var signedChar));
-		Assert.True(unsigned.TryGetPrimitiveFacts(TypeSymbol.Char, out var unsignedChar));
-		Assert.True(signedChar.IsSigned);
-		Assert.False(unsignedChar.IsSigned);
+		Assert.True(signed.TryGetPrimitiveFacts(TypeSymbol.NChar, out var signedNChar));
+		Assert.True(unsigned.TryGetPrimitiveFacts(TypeSymbol.NChar, out var unsignedNChar));
+		Assert.True(signedNChar.IsSigned);
+		Assert.False(unsignedNChar.IsSigned);
 	}
 
 	[Fact]
