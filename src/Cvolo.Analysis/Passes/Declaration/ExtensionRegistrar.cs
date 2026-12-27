@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Builtins;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -246,7 +247,9 @@ internal sealed class ExtensionRegistrar(
 				SafetyTier = methodTier,
 				Visibility = memberVisibility,
 				DeclaringUnit = context.CurrentUnit,
-				CallableKind = isAssociated ? CallableKind.Associated : CallableKind.InstanceExtension
+				CallableKind = isAssociated ? CallableKind.Associated : CallableKind.InstanceExtension,
+				IsBuiltin = method.IsBuiltin,
+				BuiltinId = context.BuiltinBindings.TryGetValue(method, out var builtinId) ? builtinId : BuiltinId.Unknown
 			};
 			var methodSuppressedWarnings = new List<string>();
 			_attributes.ApplyFunctionAttributes(

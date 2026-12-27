@@ -137,13 +137,83 @@ internal sealed class BuiltinValidator(BindingContext context)
 	private void ValidateExtension(CompilationUnitSyntax unit, SourceOrigin origin, ExtensionDeclarationSyntax extension, Dictionary<BuiltinId, SyntaxNode> declared)
 	{
 		foreach (var method in extension.Methods)
-			ValidateFunction(unit, origin, method, declared);
+			ValidateExtensionMethod(unit, origin, extension, method, declared);
 
 		foreach (var constructor in extension.Constructors)
 			ValidateConstructor(unit, origin, constructor, declared);
 
 		foreach (var destructor in extension.Destructors)
 			ValidateDestructor(unit, origin, destructor, declared);
+	}
+
+	private void ValidateExtensionMethod(
+		CompilationUnitSyntax unit,
+		SourceOrigin origin,
+		ExtensionDeclarationSyntax extension,
+		FunctionDeclarationSyntax method,
+		Dictionary<BuiltinId, SyntaxNode> declared)
+	{
+		if (!method.IsBuiltin)
+			return;
+
+		var fileContext = context.FileContexts[unit];
+
+		if (origin != SourceOrigin.BaseSdk)
+		{
+			context.Diagnostics.Report(fileContext, method.Span,
+				"'builtin' declarations are restricted to the Base SDK; project, System, and package source cannot declare builtins.",
+				DiagnosticIds.BuiltinOutsideBase);
+			return;
+		}
+
+		if (method.HasBody)
+		{
+			context.Diagnostics.Report(fileContext, method.NameSpan,
+				$"A 'builtin' callable must be declaration-only and cannot declare a body.",
+				DiagnosticIds.BuiltinCallableHasBody);
+		}
+
+		if (method.IsAssociated)
+		{
+			context.Diagnostics.Report(fileContext, method.Span,
+				"A 'builtin' extension method must be an instance method reachable through its receiver.",
+				DiagnosticIds.BuiltinShapeMismatch);
+			return;
+		}
+
+		var signature = new BuiltinExtensionSignature(
+			extension.ExtendedTypeName,
+			method.Name,
+			method.ReturnType,
+			method.Parameters.Select(parameter => parameter.Type).ToArray(),
+			method.GenericParameters.Count);
+		BindExtension(fileContext, signature, method, declared);
+	}
+
+	private void BindExtension(
+		CompilationContext fileContext,
+		BuiltinExtensionSignature signature,
+		FunctionDeclarationSyntax declaration,
+		Dictionary<BuiltinId, SyntaxNode> declared)
+	{
+		if (!BuiltinCatalog.TryGetExtension(signature, out var entry))
+		{
+			context.Diagnostics.Report(fileContext, declaration.Span,
+				$"Unknown builtin extension signature '{signature.DisplayText}'.",
+				DiagnosticIds.UnknownBuiltinDeclaration);
+			return;
+		}
+
+		if (declared.TryGetValue(entry.Id, out _))
+		{
+			context.Diagnostics.Report(fileContext, declaration.Span,
+				$"Builtin extension method '{signature.DisplayText}' is declared more than once in the Base SDK.",
+				DiagnosticIds.DuplicateBuiltinDeclaration);
+			return;
+		}
+
+		declared[entry.Id] = declaration;
+		context.BuiltinBindings[declaration] = entry.Id;
 	}
 
 	private void ValidateFunction(CompilationUnitSyntax unit, SourceOrigin origin, FunctionDeclarationSyntax function, Dictionary<BuiltinId, SyntaxNode> declared)

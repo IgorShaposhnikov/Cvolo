@@ -198,7 +198,7 @@ public sealed partial class BindingContext
 			foreach (var method in extension.Methods)
 			{
 				var symbol = FindDeclaredExtensionSymbol(method);
-				if (symbol is not null)
+				if (symbol is not null && !symbol.IsBuiltin)
 					Add(method, symbol.Name, isExternalDeclaration, forceExternalDefinition, dependencySymbol: symbol);
 			}
 

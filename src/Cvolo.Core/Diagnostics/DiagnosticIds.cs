@@ -686,6 +686,11 @@ public static class DiagnosticIds
 	/// <summary>A compile-time-only builtin field or layout was requested as a runtime object.</summary>
 	public const string CompileTimeBuiltinFieldAccess = "CVL2120";
 
+	/// <summary>
+	/// A bodyless builtin extension method was used as a delegate target or method-group value.
+	/// </summary>
+	public const string BuiltinCallableNotDelegate = "CVL2121";
+
 	/// <summary>A global initializer divides or takes the modulo of an integer constant by zero.</summary>
 	public const string ConstantIntegerDivisionByZero = "CVL2404";
 

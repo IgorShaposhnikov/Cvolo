@@ -14,6 +14,7 @@ public sealed class FormattingContractsTests : CompilerTestBase
 	[InlineData("FormatterOptionResult")]
 	[InlineData("FormatterInterpolation")]
 	[InlineData("FormatterNoPrintf")]
+	[InlineData("FormatterUserWrite")]
 	public void Formatting_Contracts_Case_Compiles(string caseName)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";
@@ -27,6 +28,7 @@ public sealed class FormattingContractsTests : CompilerTestBase
 	[InlineData("FormatterPrecedence", "fmt-widget")]
 	[InlineData("FormatterOptionResult", "Some(42)\nNone\nOk(7)\nErr(boom)")]
 	[InlineData("FormatterInterpolation", "sum=5\npi=3.500000")]
+	[InlineData("FormatterUserWrite", "")]
 	public void Formatting_E2E_Output(string caseName, string expectedStdout)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";
@@ -60,5 +62,17 @@ public sealed class FormattingContractsTests : CompilerTestBase
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains("CVL4193", stderr);
 		Assert.Contains("Type 'Ticket' is not formattable", stderr);
+	}
+
+	[Theory]
+	[InlineData("FormatterBuiltinMethodGroupFail")]
+	[InlineData("FormatterBuiltinFunctionAddressFail")]
+	public void BuiltinExtensionMethod_AsDelegateOrFunctionAddress_ReportsCVL2121(string caseName)
+	{
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, _, stderr) = RunCompiler(fileName);
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains("CVL2121", stderr);
+		Assert.Contains("has no executable body", stderr);
 	}
 }

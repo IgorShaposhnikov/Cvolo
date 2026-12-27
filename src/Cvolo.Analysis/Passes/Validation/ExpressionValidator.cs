@@ -378,14 +378,9 @@ internal sealed class ExpressionValidator(
 					if (argTypes.Any(type => ReferenceEquals(type, OverloadResolver.UnresolvedArgument)))
 						return;
 
-					// Canonical Base Formatter.Write is the sink surface of the formatting pipeline: its
-					// declared overloads are empty stubs whose bodies never execute, so every value call
-					// (primitive, string, IFormattable, IStringable, Option/Result) must bind a canonical
-					// formatting operation BEFORE ordinary overload resolution. Console keeps ordinary
-					// overloads (they are the printf backend) and falls back to the pipeline only when
-					// ordinary resolution finds nothing (§7.2 in the Func-is-null block below).
-					if (TryBindFormatterValueCall(call, scope, argTypes))
-						return;
+					// Canonical Base Formatter.Write participates in ordinary overload resolution so a
+					// user-defined extension overload with the same name can win. Only a selected
+					// signature-keyed builtin catalog entry binds the formatting pipeline below.
 
 					// Synthesized compiler-owned ownership query: it has no user-declared overload.
 					if (TryBindIsLiveQuery(call, scope, argTypes))
@@ -577,6 +572,23 @@ internal sealed class ExpressionValidator(
 					// non-applicable without poisoning a viable competing overload, and it becomes the
 					// primary diagnostic only when nothing else resolves (§11.1).
 					var inferredConstraintFailure = inferredCandidate?.Failure;
+
+					if (func is not null
+						&& Formatting.TryBindFormatterCatalogCall(call, scope, func, argTypes, out var catalogOperation))
+					{
+						if (catalogOperation is not null)
+						{
+							context.FactsWriter.FormattingOperations[call] = catalogOperation;
+
+							// Keep the resolved callable identity visible to editor tooling even though
+							// the body is lowered as a formatting operation instead of a callable body.
+							var catalogDefaults = CallDefaultQueries.Get(context.SemanticQueries, func, call.WrittenArgumentCount);
+							var catalogArguments = catalogDefaults.Select(argument => argument.CreateExpression(call.ArgumentListSpan)).ToArray();
+							context.PublishSelectedCall(call, func, catalogDefaults, catalogArguments, argTypes);
+						}
+
+						return;
+					}
 
 					if (func is null)
 					{
@@ -1520,46 +1532,19 @@ internal sealed class ExpressionValidator(
 		if (call.Arguments[0] is not InterpolatedStringExpressionSyntax)
 			return false;
 
-		if (!Formatting.TryClassifyContext(call, scope, out var kind) || kind != FormattingContextKind.FormatterWrite)
+		if (!Formatting.TryGetFormatterReceiver(call, scope, out var receiver) || receiver is null)
 			return false;
 
-		var interpolated = (InterpolatedStringExpressionSyntax)call.Arguments[0];
+		if (!Formatting.HasCatalogFormatterWriteOverload(receiver, "string"))
+			return false;
+
+		context.FactsWriter.FormatterReceivers[call] = receiver;
 		if (Formatting.TryBindFormatterInterpolation(call, scope, out var operation))
 			context.FactsWriter.FormatterInterpolations[call] = operation;
 
 		// Handled either way: an empty interpolation binds a zero-segment operation, and a failed
 		// expression segment already received the dedicated diagnostic. The call must not fall
 		// through to ordinary Write(string) resolution.
-		return true;
-	}
-
-	/// <summary>
-	/// §7.2 interception for canonical <c>Formatter.Write(value)</c> calls. Runs before ordinary
-	/// overload resolution because the Base stub overloads have empty bodies and must never be
-	/// selected; every value reaches the canonical formatting pipeline. Returns whether the call
-	/// was fully handled (bound, or reported "not formattable"). Console contexts return false so
-	/// ordinary Console overloads keep winning and the fallback below handles the rest.
-	/// </summary>
-	private bool TryBindFormatterValueCall(CallExpressionSyntax call, SymbolTable scope, IReadOnlyList<TypeSymbol> argTypes)
-	{
-		if (call.Arguments.Count != 1 || argTypes.Count == 0)
-			return false;
-
-		if (!Formatting.TryClassifyContext(call, scope, out var kind) || kind != FormattingContextKind.FormatterWrite)
-			return false;
-
-		var argumentType = argTypes[0];
-		if (ReferenceEquals(argumentType, OverloadResolver.DeferredCallableArgument))
-			return false;
-
-		var operation = Formatting.TryBind(argumentType, scope);
-		if (operation is null)
-		{
-			Formatting.ReportTypeIsNotFormattable(call, argumentType, call.ArgumentListSpan);
-			return true;
-		}
-
-		context.FactsWriter.FormattingOperations[call] = operation with { Context = kind };
 		return true;
 	}
 
@@ -3970,6 +3955,12 @@ internal sealed class ExpressionValidator(
 			})
 			.ToList();
 
+		if (matches.Any(f => f.IsBuiltin))
+		{
+			ReportBuiltinMethodGroupAsDelegate(groupRef.Span, groupRef.ToString(), delegateType.Name);
+			return;
+		}
+
 		if (matches.Count == 0)
 		{
 			context.Diagnostics.Report(currentFileContext, groupRef.Span,
@@ -4113,9 +4104,19 @@ internal sealed class ExpressionValidator(
 
 		if (isBoundMethod)
 		{
-			context.Diagnostics.Report(currentFileContext, address.Span,
-				"A bound method cannot be converted to a native function pointer because it requires receiver state.",
-				DiagnosticIds.FunctionAddressNotAddressable);
+			if (candidates.Any(f => f.IsBuiltin))
+			{
+				context.Diagnostics.Report(currentFileContext, address.Span,
+					$"Builtin method '{address.Operand}' has no executable body and cannot be used as a function address for delegate '{delegateType.Name}'.",
+					DiagnosticIds.BuiltinCallableNotDelegate);
+			}
+			else
+			{
+				context.Diagnostics.Report(currentFileContext, address.Span,
+					"A bound method cannot be converted to a native function pointer because it requires receiver state.",
+					DiagnosticIds.FunctionAddressNotAddressable);
+			}
+
 			return;
 		}
 
@@ -4218,6 +4219,13 @@ internal sealed class ExpressionValidator(
 		if (expr is UnaryExpressionSyntax { Operator: "&" } functionAddress
 			&& IsFunctionAddressOperand(functionAddress.Operand, scope))
 		{
+			if (functionAddress.Operand is MemberAccessExpressionSyntax addressMember
+				&& IsBuiltinExtensionMethodGroup(addressMember, scope))
+			{
+				ReportBuiltinMethodGroupAsDelegate(addressMember.Span, addressMember.ToString(), delegateType.Name);
+				return;
+			}
+
 			if (!delegateType.IsNative)
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -4278,6 +4286,12 @@ internal sealed class ExpressionValidator(
 		}
 		else if (expr is MemberAccessExpressionSyntax groupMa && IsMethodGroupReference(groupMa, scope))
 		{
+			if (IsBuiltinExtensionMethodGroup(groupMa, scope))
+			{
+				ReportBuiltinMethodGroupAsDelegate(groupMa.Span, groupMa.ToString(), delegateType.Name);
+				return;
+			}
+
 			if (delegateType.IsNative)
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -4319,6 +4333,26 @@ internal sealed class ExpressionValidator(
 				}
 			}
 		}
+	}
+
+	private bool IsBuiltinExtensionMethodGroup(MemberAccessExpressionSyntax ma, SymbolTable scope)
+	{
+		var receiverType = GetType(ma.Expression, scope);
+		if (receiverType is PointerTypeSymbol pointer)
+			receiverType = pointer.ReferencedType;
+		if (receiverType is null)
+			return false;
+
+		return context.GetExtensionMethodCandidates(receiverType, context.CurrentUnit, ma.MemberName)
+			.Any(candidate => candidate.Function.IsBuiltin);
+	}
+
+	private void ReportBuiltinMethodGroupAsDelegate(TextSpan span, string expression, string delegateName)
+	{
+		var currentFileContext = context.FileContexts[context.CurrentUnit!];
+		context.Diagnostics.Report(currentFileContext, span,
+			$"Builtin method '{expression}' has no executable body and cannot be converted to delegate '{delegateName}'.",
+			DiagnosticIds.BuiltinCallableNotDelegate);
 	}
 
 	/// <summary>True if the member access names a zero-arg-this extension member on the

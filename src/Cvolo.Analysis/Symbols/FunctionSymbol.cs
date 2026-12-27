@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Builtins;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
@@ -50,6 +51,18 @@ public sealed class FunctionSymbol(
 	public IReadOnlyList<ParameterSymbol> Parameters { get; } = parameters;
 	public bool IsExtern { get; } = isExtern;
 	public bool IsVariadic { get; } = isVariadic;
+
+	/// <summary>
+	/// True when this callable was declared with the <c>builtin</c> modifier and has no
+	/// executable body of its own.
+	/// </summary>
+	public bool IsBuiltin { get; set; }
+
+	/// <summary>
+	/// Catalog identity for a builtin callable. Distinct overloads carry distinct ids;
+	/// <see cref="BuiltinId.Unknown"/> means the callable is not cataloged.
+	/// </summary>
+	public BuiltinId BuiltinId { get; set; } = BuiltinId.Unknown;
 
 	/// <summary>
 	/// How this callable is reached. Defaults to <see cref="CallableKind.Free"/>; extension

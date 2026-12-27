@@ -1330,7 +1330,12 @@ public static class CompletionQuery
 	{
 		if (string.IsNullOrWhiteSpace(typeName))
 			return null;
-		return state.Context.ResolveType(state.Context.NormalizeGenericName(typeName));
+
+		var text = typeName.Trim();
+		if (text.StartsWith("refvar ", StringComparison.Ordinal) || text.StartsWith("ref ", StringComparison.Ordinal))
+			return state.Context.ResolveType(text);
+
+		return state.Context.ResolveType(state.Context.NormalizeGenericName(text));
 	}
 
 	/// <summary>

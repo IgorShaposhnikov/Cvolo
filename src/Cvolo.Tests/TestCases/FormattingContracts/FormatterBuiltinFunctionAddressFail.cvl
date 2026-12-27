@@ -1,0 +1,12 @@
+// A bodyless builtin extension method cannot produce a native function address.
+unsafe "C" delegate void NativeWriter(int value);
+
+int main()
+{
+    Formatter f;
+    unsafe
+    {
+        NativeWriter writer = &f.Write;
+    }
+    return 0;
+}

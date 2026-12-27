@@ -12,14 +12,16 @@ public builtin struct Formatter { }
 /// Explicit formatting capability: renders the receiver directly into the supplied Formatter.
 /// Takes precedence over <see cref="IStringable"/> when both are declared.
 /// </summary>
-public interface IFormattable {
+public interface IFormattable
+{
     void Format(refvar Formatter formatter);
 }
 
 /// <summary>
 /// Explicit string conversion capability used when a type has no IFormattable conformance.
 /// </summary>
-public interface IStringable {
+public interface IStringable
+{
     string ToString();
 }
 
@@ -34,80 +36,80 @@ public extension Formatter {
     /// <summary>
     /// Writes the specified string value to the sink without a line terminator.
     /// </summary>
-    public void Write(string value) { }
+    public builtin void Write(string value);
 
     /// <summary>
     /// Writes the specified 32-bit signed integer to the sink without a line terminator.
     /// </summary>
-    public void Write(int value) { }
+    public builtin void Write(int value);
 
     /// <summary>
     /// Writes the specified 32-bit float to the sink without a line terminator.
     /// </summary>
-    public void Write(float value) { }
+    public builtin void Write(float value);
 
     /// <summary>
     /// Writes the specified 64-bit double to the sink without a line terminator.
     /// </summary>
-    public void Write(double value) { }
+    public builtin void Write(double value);
 
     /// <summary>
     /// Writes the specified native signed integer to the sink without a line terminator.
     /// </summary>
-    public void Write(nint value) { }
+    public builtin void Write(nint value);
 
     /// <summary>
     /// Writes the specified native unsigned integer to the sink without a line terminator.
     /// </summary>
-    public void Write(nuint value) { }
+    public builtin void Write(nuint value);
 
     /// <summary>
     /// Writes the specified boolean value (1 for true, 0 for false) to the sink without a line terminator.
     /// </summary>
-    public void Write(bool value) { }
+    public builtin void Write(bool value);
 
     /// <summary>
     /// Writes the specified character to the sink without a line terminator.
     /// </summary>
-    public void Write(char value) { }
+    public builtin void Write(char value);
 
     /// <summary>
     /// Writes the native character's raw byte value as an unsigned decimal integer.
     /// </summary>
-    public void Write(nchar value) { }
+    public builtin void Write(nchar value);
 
     /// <summary>
     /// Writes the specified 8-bit unsigned integer to the sink without a line terminator.
     /// </summary>
-    public void Write(byte value) { }
+    public builtin void Write(byte value);
 
     /// <summary>
     /// Writes the specified 8-bit signed integer to the sink without a line terminator.
     /// </summary>
-    public void Write(sbyte value) { }
+    public builtin void Write(sbyte value);
 
     /// <summary>
     /// Writes the specified 16-bit signed integer to the sink without a line terminator.
     /// </summary>
-    public void Write(short value) { }
+    public builtin void Write(short value);
 
     /// <summary>
     /// Writes the specified 16-bit unsigned integer to the sink without a line terminator.
     /// </summary>
-    public void Write(ushort value) { }
+    public builtin void Write(ushort value);
 
     /// <summary>
     /// Writes the specified 32-bit unsigned integer to the sink without a line terminator.
     /// </summary>
-    public void Write(uint value) { }
+    public builtin void Write(uint value);
 
     /// <summary>
     /// Writes the specified 64-bit signed integer to the sink without a line terminator.
     /// </summary>
-    public void Write(long value) { }
+    public builtin void Write(long value);
 
     /// <summary>
     /// Writes the specified 64-bit unsigned integer to the sink without a line terminator.
     /// </summary>
-    public void Write(ulong value) { }
+    public builtin void Write(ulong value);
 }

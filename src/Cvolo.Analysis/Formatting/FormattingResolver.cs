@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Builtins;
 using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -77,6 +78,131 @@ internal sealed class FormattingResolver(
 	}
 
 	/// <summary>
+	/// Resolves the receiver of a canonical <c>Formatter.Write(...)</c> call without assuming the
+	/// overload comes from the builtin catalog. User-defined extension methods on the same receiver
+	/// and member name still pass through ordinary overload resolution.
+	/// </summary>
+	public bool TryGetFormatterReceiver(CallExpressionSyntax call, SymbolTable scope, out VariableSymbol? receiver)
+	{
+		receiver = null;
+		if (call.Arguments.Count != 1)
+			return false;
+
+		var functionName = call.FunctionName;
+		var lastDot = LastTopLevelDotIndex(functionName);
+		if (lastDot <= 0)
+			return false;
+
+		if (!string.Equals(functionName[(lastDot + 1)..], "Write", StringComparison.Ordinal))
+			return false;
+
+		if (!overloads.TryGetValueReceiver(functionName, scope, out var variable, out var splitMember)
+			|| variable is null
+			|| !string.Equals(splitMember, "Write", StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		var unwrapped = variable.Type is PointerTypeSymbol pointer ? pointer.ReferencedType : variable.Type;
+		if (unwrapped is not StructTypeSymbol { IsCanonicalFormatter: true })
+			return false;
+
+		receiver = variable;
+		return true;
+	}
+
+	/// <summary>
+	/// Returns whether a resolved function symbol carries a signature-keyed builtin extension entry
+	/// for a canonical <c>Formatter.Write</c> overload.
+	/// </summary>
+	public bool IsCatalogFormatterWriteFunction(FunctionSymbol? function, out BuiltinExtensionEntry entry)
+	{
+		entry = null!;
+		if (function is null || !function.IsBuiltin)
+			return false;
+
+		if (!BuiltinCatalog.TryGetExtension(function.BuiltinId, out var catalogEntry))
+			return false;
+
+		var matchesCatalog = catalogEntry.Receiver == "Formatter"
+			&& catalogEntry.Name == "Write"
+			&& catalogEntry.GenericArity == 0;
+		if (!matchesCatalog)
+			return false;
+
+		entry = catalogEntry;
+		return true;
+	}
+
+	/// <summary>
+	/// Checks whether the canonical Formatter receiver exposes the cataloged builtin overload for the
+	/// given source parameter type name.
+	/// </summary>
+	public bool HasCatalogFormatterWriteOverload(VariableSymbol receiver, string parameterTypeName)
+	{
+		var unwrapped = receiver.Type is PointerTypeSymbol pointer ? pointer.ReferencedType : receiver.Type;
+		foreach (var (_, function) in context.GetExtensionMethodCandidates(unwrapped, context.CurrentUnit, "Write"))
+		{
+			if (!IsCatalogFormatterWriteFunction(function, out var entry))
+				continue;
+
+			if (entry.ParameterTypes.Count == 1
+				&& string.Equals(entry.ParameterTypes[0], parameterTypeName, StringComparison.Ordinal))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Binds a formatter value call only when ordinary overload resolution selected a cataloged
+	/// <c>Formatter.Write</c> builtin entry. The selected entry supplies the operation identity; user
+	/// extension overloads with the same name resolve through the ordinary call path instead.
+	/// </summary>
+	public bool TryBindFormatterCatalogCall(
+		CallExpressionSyntax call,
+		SymbolTable scope,
+		FunctionSymbol function,
+		IReadOnlyList<TypeSymbol> argTypes,
+		out ResolvedFormattingOperation? operation)
+	{
+		operation = null;
+		if (!IsCatalogFormatterWriteFunction(function, out var entry))
+			return false;
+
+		if (argTypes.Count != 1)
+			return false;
+
+		var argumentType = argTypes[0];
+		if (ReferenceEquals(argumentType, OverloadResolver.DeferredCallableArgument)
+			|| ReferenceEquals(argumentType, OverloadResolver.UnresolvedArgument))
+		{
+			return false;
+		}
+
+		if (!TryGetFormatterReceiver(call, scope, out var receiver) || receiver is null)
+			return false;
+
+		var bound = TryBind(argumentType, scope);
+		if (bound is null)
+		{
+			ReportTypeIsNotFormattable(call, argumentType, call.ArgumentListSpan);
+			return true;
+		}
+
+		context.FactsWriter.FormatterReceivers[call] = receiver;
+		operation = bound with
+		{
+			Context = FormattingContextKind.FormatterWrite,
+			BuiltinId = entry.Id,
+			BuiltinCallable = function,
+		};
+		return true;
+	}
+
+	/// <summary>
 	/// Binds the §7.1 formatter-interpolation operation for <c>formatter.Write($"...")</c>. Each
 	/// expression segment is validated and bound through the same <see cref="TryBind"/> pipeline used
 	/// for direct formatting; a non-formattable segment is reported with the dedicated diagnostic and
@@ -92,9 +218,16 @@ internal sealed class FormattingResolver(
 			return false;
 		}
 
+		if (!TryGetFormatterReceiver(call, scope, out var receiver) || receiver is null)
+			return false;
+
+		if (!HasCatalogFormatterWriteOverload(receiver, "string"))
+			return false;
+
 		if (!BindInterpolationSegments(interpolated, scope, out operation))
 			return false;
 
+		context.FactsWriter.FormatterReceivers[call] = receiver;
 		return true;
 	}
 

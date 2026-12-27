@@ -87,6 +87,12 @@ internal static class SignatureHelpService
 			return Build(delegateType, selection, call, source, position);
 		}
 
+		if (context.Facts.FormattingOperations.TryGetValue(call, out var formatting)
+			&& formatting.BuiltinCallable is { } builtinCallable)
+		{
+			return Build(builtinCallable, context, null, call, source, position);
+		}
+
 		var recovered = RecoverBySyntax(context, unit, call, source, position);
 
 		// A parser-recovered call node can exist without a bound overload.
@@ -208,14 +214,15 @@ internal static class SignatureHelpService
 		return new SignatureHelpInfo(signatures, resolvedIndex);
 	}
 
-	private static SignatureHelpInfo Build(FunctionSymbol function, BindingContext context, HirCallSelection selection, CallExpressionSyntax call, string source, int position)
+	private static SignatureHelpInfo Build(FunctionSymbol function, BindingContext context, HirCallSelection? selection, CallExpressionSyntax call, string source, int position)
 	{
 		var (group, resolvedIndex) = ResolveOverloadGroup(context, function);
-		var signature = selection.IsValid()
-			&& !selection.IsDelegate
-			&& selection.Signature.Callable.Equals(context.GetSelectedCallableIdentity(function))
-			&& selection.Signature.Parameters.Length == function.TotalDeclaredParameterCount
-			? selection.Signature
+		var signature = selection is { } selected
+			&& selected.IsValid()
+			&& !selected.IsDelegate
+			&& selected.Signature.Callable.Equals(context.GetSelectedCallableIdentity(function))
+			&& selected.Signature.Parameters.Length == function.TotalDeclaredParameterCount
+			? selected.Signature
 			: null;
 		var activeParameterCount = signature?.Parameters.Length ?? function.TotalDeclaredParameterCount;
 		var activeParameter = activeParameterCount == 0

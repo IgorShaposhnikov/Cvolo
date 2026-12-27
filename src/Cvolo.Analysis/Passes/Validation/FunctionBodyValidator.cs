@@ -203,6 +203,9 @@ internal sealed class FunctionBodyValidator(
 	public void ValidateExtensionBody(string extendedTypeName, FunctionDeclarationSyntax method, bool forceMutableThis = false, TypeSymbol? owner = null)
 	{
 		using var bodyReads = context.SemanticQueries.BeginReadCapture();
+		if (method.IsBuiltin)
+			return;
+
 		var extendedType = owner ?? context.FindGeneratedExtensionOwner(method) ?? context.ResolveExtensionBodyOwner(extendedTypeName);
 		if (extendedType != null && extendedType.GetType().Name == "ProtocolTypeSymbol")
 		{

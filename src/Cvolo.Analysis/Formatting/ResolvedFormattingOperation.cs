@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Builtins;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 
@@ -56,4 +57,15 @@ public sealed record ResolvedFormattingOperation
 	/// The call shape that directed this operation (controls emitter receiver construction).
 	/// </summary>
 	public required FormattingContextKind Context { get; init; }
+	/// <summary>
+	/// The catalog identity of the builtin extension declaration selected for the call, when the
+	/// operation was bound through a resolved builtin overload rather than the formatting fallback.
+	/// </summary>
+	public BuiltinId? BuiltinId { get; init; }
+
+	/// <summary>
+	/// The resolved builtin extension callable selected for the call, retained for editor tooling
+	/// such as signature help without requiring an executable body.
+	/// </summary>
+	public FunctionSymbol? BuiltinCallable { get; init; }
 }

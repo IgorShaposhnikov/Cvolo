@@ -1,0 +1,24 @@
+// Verifies a user-defined Formatter.Write overload resolves as an ordinary extension method
+// rather than entering the canonical builtin formatting pipeline.
+struct Ticket
+{
+    int Value;
+}
+
+public extension Formatter
+{
+    public void Write(Ticket value)
+    {
+    }
+}
+
+void WriteThroughFormatter(refvar Formatter formatter, Ticket ticket)
+{
+    formatter.Write(ticket);
+    formatter.Write(42);
+}
+
+int main()
+{
+    return 0;
+}
