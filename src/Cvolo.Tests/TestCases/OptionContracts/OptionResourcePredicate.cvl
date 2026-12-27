@@ -1,0 +1,31 @@
+using System;
+
+struct Resource
+{
+    int Handle;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"DROP {Handle}");
+    }
+}
+
+void Consume(Option<Resource> value)
+{
+    if (ref value is Some resource)
+    {
+        Console.WriteLine($"consumed {resource.Handle}");
+    }
+}
+
+int main()
+{
+    var Option<Resource> value = Option<Resource> { Some: Resource { Handle = 7 } };
+    Console.WriteLine($"q1={value.IsSome()} q2={value.IsSome()}");
+    Consume(value);
+    Console.WriteLine("Done");
+    return 0;
+}

@@ -1,0 +1,15 @@
+int Read(bool present)
+{
+    var Option<int> value;
+    if (present)
+    {
+        value = Option<int>(1);
+    }
+
+    return value.IsSome() ? 1 : 0;
+}
+
+int main()
+{
+    return Read(false);
+}

@@ -856,6 +856,10 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 
 	private State AnalyzeCall(CallExpressionSyntax call, SymbolTable scope, State state)
 	{
+		// A dotted value receiver is an expression read before the call arguments. The syntax stores
+		// the callee path in FunctionName, so inspect its root separately from the argument list.
+		CheckDottedReceiverRead(call, scope, state);
+
 		// A synthetic node not exposed by the syntax traversal still uses the
 		// same flow-plan authority, never an independent classification rule.
 		var plan = _callPlans.TryGetValue(call, out var captured)
@@ -887,6 +891,61 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		// A callee may also mutate any global union storage; locals passed by value cannot be
 		// changed by the call and keep their proven facts.
 		return InvalidateGlobalActiveFacts(state, scope);
+	}
+
+	/// <summary>
+	/// Checks the root of a dotted call receiver for an uninitialized local read. Type-qualified
+	/// and synthetic callee paths have no lexical variable root and are left untouched.
+	/// </summary>
+	private void CheckDottedReceiverRead(CallExpressionSyntax call, SymbolTable scope, State state)
+	{
+		var separator = call.FunctionName.LastIndexOf('.');
+		if (separator <= 0)
+			return;
+
+		var receiver = call.FunctionName[..separator];
+		var rootSeparator = receiver.IndexOf('.');
+		var root = rootSeparator < 0 ? receiver : receiver[..rootSeparator];
+		var symbol = ReadScopeVariable(scope, root, out var facts);
+		if (symbol is null || facts is null || facts.IsInitialized || facts.IsGlobal)
+			return;
+
+		// The canonical Formatter sink writes through the receiver instead of reading its stored
+		// state, so an uninitialized Formatter value remains a valid destination.
+		if (IsFormatterWrite(call, separator, symbol))
+			return;
+
+		// Fixed-size array declarations allocate their storage without an initializer; individual
+		// element availability is tracked separately from the array variable itself.
+		if (symbol.Type is ArrayTypeSymbol)
+			return;
+
+		var path = new MovePath(root);
+		if (IsDefinitelyAssigned(path, symbol.Type, state))
+			return;
+
+		var length = Math.Min(root.Length, call.Span.Length);
+		ReportUninitialized(new TextSpan(call.Span.Start, length), path);
+	}
+
+	/// <summary>
+	/// Returns whether a dotted call is a canonical Formatter.Write or Formatter.WriteLine sink
+	/// operation that writes through an uninitialized Formatter receiver instead of reading it.
+	/// </summary>
+	private bool IsFormatterWrite(CallExpressionSyntax call, int separator, VariableSymbol symbol)
+	{
+		if (symbol.Type is not StructTypeSymbol { IsCanonicalFormatter: true })
+			return false;
+
+		var memberName = call.FunctionName[(separator + 1)..];
+		if (memberName is not ("Write" or "WriteLine"))
+			return false;
+
+		if (context is null)
+			return true;
+
+		return context.Facts.FormattingOperations.ContainsKey(call)
+			|| context.Facts.FormatterInterpolations.ContainsKey(call);
 	}
 
 	private State AnalyzeOptionalChain(OptionalChainExpressionSyntax oc, SymbolTable scope, State state)

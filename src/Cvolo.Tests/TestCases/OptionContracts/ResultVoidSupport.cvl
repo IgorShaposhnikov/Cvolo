@@ -1,0 +1,36 @@
+using System;
+
+[Error]
+struct TestError
+{
+    public int Code;
+}
+
+int main()
+{
+    val ok = Result<void, TestError> { Ok = void };
+    val err = Result<void, TestError> { Err = TestError { Code = 7 } };
+
+    if (!ok.IsOk() || ok.IsErr())
+    {
+        return 1;
+    }
+
+    if (!err.IsErr() || err.IsOk())
+    {
+        return 2;
+    }
+
+    if (!(err is Err errorValue))
+    {
+        return 3;
+    }
+
+    if (errorValue.Code != 7)
+    {
+        return 4;
+    }
+
+    Console.WriteLine($"ok={ok.IsOk()} err={err.IsErr()}");
+    return 0;
+}

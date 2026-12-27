@@ -1,0 +1,30 @@
+using System;
+
+struct Node
+{
+    int Value;
+}
+
+int main()
+{
+    var Node node = Node { Value = 7 };
+    var Option<ref Node> borrowed = Option<ref Node> { Some: ref node };
+    var Option<ref Node> borrowedNone = Option<ref Node> { None: void };
+    var Option<refvar Node> mutable = Option<refvar Node> { Some: refvar node };
+    var Option<refvar Node> mutableNone = Option<refvar Node> { None: void };
+
+    Console.WriteLine($"ref {borrowed.IsSome()} {borrowedNone.IsSome()} mut {mutable.IsSome()} {mutableNone.IsSome()}");
+
+    if (borrowed is Some borrowedPayload)
+    {
+        Console.WriteLine($"b={borrowedPayload.Value}");
+    }
+
+    if (mutable is Some mutablePayload)
+    {
+        mutablePayload.Value = 9;
+    }
+
+    Console.WriteLine($"node={node.Value}");
+    return 0;
+}

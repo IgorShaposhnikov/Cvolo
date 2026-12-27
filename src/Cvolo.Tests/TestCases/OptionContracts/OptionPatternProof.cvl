@@ -1,0 +1,18 @@
+using System;
+
+int Read(Option<int> value)
+{
+    if (value is Some payload)
+    {
+        return payload;
+    }
+
+    return -1;
+}
+
+int main()
+{
+    Console.WriteLine(Read(Option<int>(7)));
+    Console.WriteLine(Read(Option<int> { None: void }));
+    return 0;
+}

@@ -1,0 +1,5 @@
+int main()
+{
+    val value = Result<int, int>(7);
+    return 0;
+}

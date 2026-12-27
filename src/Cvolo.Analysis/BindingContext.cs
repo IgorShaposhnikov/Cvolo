@@ -3677,6 +3677,8 @@ public sealed partial class BindingContext
 					continue;
 
 				var ctorOverloadedName = GetOverloadedMangledName(baseMangledName, ctorParameters.Select(p => p.Type).ToList());
+				var duplicateCtorSignature = OverloadedFunctions.TryGetValue(baseMangledName, out var existingCtorCandidates)
+					&& existingCtorCandidates.Any(candidate => candidate.Name == ctorOverloadedName);
 				var ctorSymbol = new FunctionSymbol(ctorOverloadedName, instantiatedType, ctorParameters)
 				{
 					SafetyTier = SafetyTier.Safe,
@@ -3717,6 +3719,13 @@ public sealed partial class BindingContext
 				}
 
 				registeredCtors.Add(ctorSymbol);
+
+				// Two source constructor overloads can instantiate to the same signature when
+				// generic arguments coincide. Keep the competing symbol in the overload set so
+				// direct constructor calls stay ambiguous, but publish only one generated body
+				// for the shared linkage name.
+				if (duplicateCtorSignature)
+					continue;
 
 				var instBody = CloneBlock(ctorDecl.Body);
 
