@@ -156,6 +156,10 @@ public sealed class PackPipeline
 					RequiresHostedRuntime = compile.RequiresHostedRuntime,
 					RuntimeRequirements = compile.RuntimeRequirements,
 					AbiMode = compile.TargetAbiMode,
+					NCharSignedness = compile.NCharSignedness,
+					CharStorageBytes = compile.CharStorageBytes,
+					NCharStorageBytes = compile.NCharStorageBytes,
+					StringAbi = compile.StringAbi,
 					VerifiedContractRevision = PackageApiTargetLayout.CurrentVerifiedContractRevision,
 					VerifiedEffectRevision = PackageApiTargetLayout.CurrentVerifiedEffectRevision,
 					VerifiedEffectSummaries = compile.VerifiedEffectSummaries!.Select(summary => summary with

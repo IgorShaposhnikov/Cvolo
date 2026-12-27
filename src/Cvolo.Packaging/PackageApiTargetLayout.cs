@@ -144,6 +144,28 @@ public sealed class PackageApiTargetLayout
 	public string AbiMode { get; init; } = Cvolo.Analysis.Layout.TargetAbiMode.StandardName;
 
 	/// <summary>
+	/// Storage size of a Unicode scalar character on this target slice.
+	/// </summary>
+	public int CharStorageBytes { get; init; } = CurrentCharStorageBytes;
+
+	/// <summary>
+	/// Storage size of a raw target character on this target slice.
+	/// </summary>
+	public int NCharStorageBytes { get; init; } = CurrentNCharStorageBytes;
+
+	/// <summary>
+	/// Target plain-character signedness reported for raw character ABI
+	/// conversions. It is persisted rather than inferred from the host.
+	/// </summary>
+	public string NCharSignedness { get; init; } = Cvolo.Analysis.Layout.TargetCharSignedness.Unspecified.ToString();
+
+	/// <summary>
+	/// Identifier of the immutable UTF-8 string representation persisted by
+	/// this target slice. Consumers reject a slice with a different contract.
+	/// </summary>
+	public string StringAbi { get; init; } = CurrentStringAbi;
+
+	/// <summary>
 	/// Explicit publication contract authority. Verified MIR metadata uses
 	/// <see cref="VerifiedPublicationMode"/>; the preliminary source route
 	/// stamps <see cref="LegacyPublicationMode"/> so consumers can distinguish
@@ -211,6 +233,12 @@ public sealed class PackageApiTargetLayout
 	public const int CurrentVerifiedEffectRevision = VerifiedPublicationBoundary.EffectRevision;
 	public const string CurrentSemanticPolicyRevision = "inc11.7.effect-summary.v1";
 	public const string CurrentOwnershipPolicyRevision = "mir.ownership-flow.v1";
+	/// <summary>Current storage size of Unicode scalar <c>char</c> values.</summary>
+	public const int CurrentCharStorageBytes = 4;
+	/// <summary>Current storage size of raw target <c>nchar</c> values.</summary>
+	public const int CurrentNCharStorageBytes = 1;
+	/// <summary>Current persistent UTF-8 string representation contract.</summary>
+	public const string CurrentStringAbi = "utf8-header-nul.v1";
 
 	/// <summary>
 	/// Producer-side plans. Never persisted; the projected DTOs above are.
@@ -229,6 +257,7 @@ public sealed class PackageApiTargetLayout
 			throw Invalid("pointer width is invalid");
 		if (source.LayoutRevision != LayoutCompatibility.CurrentRevision)
 			throw Invalid($"layout revision {source.LayoutRevision?.ToString() ?? "missing"} is not the producer revision");
+		ValidateTargetRepresentation(source);
 
 		// Producer publication is always current verified format. Callers that
 		// assemble durable layout source without optional closure inventory still
@@ -248,6 +277,10 @@ public sealed class PackageApiTargetLayout
 			RequiresHostedRuntime = source.RequiresHostedRuntime ?? false,
 			RuntimeRequirements = source.RuntimeRequirements?.ToArray(),
 			AbiMode = string.IsNullOrWhiteSpace(source.AbiMode) ? Cvolo.Analysis.Layout.TargetAbiMode.StandardName : source.AbiMode,
+			CharStorageBytes = source.CharStorageBytes,
+			NCharStorageBytes = source.NCharStorageBytes,
+			NCharSignedness = source.NCharSignedness,
+			StringAbi = source.StringAbi,
 			PublicationMode = VerifiedPublicationMode,
 			VerifiedContractRevision = source.VerifiedContractRevision ?? CurrentVerifiedContractRevision,
 			VerifiedEffectRevision = source.VerifiedEffectRevision ?? CurrentVerifiedEffectRevision,
@@ -307,12 +340,17 @@ public sealed class PackageApiTargetLayout
 			RequiresHostedRuntime = normalized.RequiresHostedRuntime,
 			RuntimeRequirements = normalized.RuntimeRequirements?.ToArray(),
 			AbiMode = normalized.AbiMode,
+			CharStorageBytes = normalized.CharStorageBytes,
+			NCharStorageBytes = normalized.NCharStorageBytes,
+			NCharSignedness = normalized.NCharSignedness,
+			StringAbi = normalized.StringAbi,
 			PublicationMode = normalized.PublicationMode,
 			VerifiedContractRevision = normalized.VerifiedContractRevision,
 			VerifiedEffectRevision = normalized.VerifiedEffectRevision,
 			VerifiedEffectSummaries = normalized.VerifiedEffectSummaries?.ToArray(),
 			VerifiedTargetDigest = ComputeVerifiedTargetDigest(normalized.Target, normalized.PointerBytes, normalized.LayoutRevision,
-				normalized.AbiRevision, normalized.AbiMode, result, unionResult),
+				normalized.AbiRevision, normalized.AbiMode, normalized.CharStorageBytes, normalized.NCharStorageBytes,
+				normalized.NCharSignedness, normalized.StringAbi, result, unionResult),
 			VerifiedAbiDigest = ComputeVerifiedAbiDigest(normalized.AbiRevision, normalized.AbiContracts),
 			VerifiedEffectDigest = ComputeVerifiedEffectDigest(normalized.VerifiedClosureRevision, normalized.VerifiedContractRevision,
 				normalized.VerifiedEffectRevision, normalized.RequiresHostedRuntime, normalized.VerifiedDependencies,
@@ -523,11 +561,16 @@ public sealed class PackageApiTargetLayout
 			RequiresHostedRuntime = requiresHostedRuntime,
 			RuntimeRequirements = RuntimeRequirements?.ToArray(),
 			AbiMode = AbiMode,
+			CharStorageBytes = CharStorageBytes,
+			NCharStorageBytes = NCharStorageBytes,
+			NCharSignedness = NCharSignedness,
+			StringAbi = StringAbi,
 			PublicationMode = VerifiedPublicationMode,
 			VerifiedContractRevision = contractRevision,
 			VerifiedEffectRevision = effectRevision,
 			VerifiedEffectSummaries = effectSummaries,
-			VerifiedTargetDigest = ComputeVerifiedTargetDigest(Target, PointerBytes, LayoutRevision, AbiRevision, AbiMode, StructLayouts, UnionLayouts),
+			VerifiedTargetDigest = ComputeVerifiedTargetDigest(Target, PointerBytes, LayoutRevision, AbiRevision, AbiMode,
+				CharStorageBytes, NCharStorageBytes, NCharSignedness, StringAbi, StructLayouts, UnionLayouts),
 			VerifiedAbiDigest = ComputeVerifiedAbiDigest(AbiRevision, AbiContracts),
 			VerifiedEffectDigest = VerifiedPublicationBoundary.ComputeEffectContractDigest(
 				closureRevision, contractRevision, effectRevision, requiresHostedRuntime,
@@ -567,6 +610,8 @@ public sealed class PackageApiTargetLayout
 		{
 			throw Invalid("verified target metadata has no target triple or invalid pointer width");
 		}
+
+		ValidateTargetRepresentation(this);
 
 		if (VerifiedClosureRevision != CurrentVerifiedClosureRevision)
 		{
@@ -641,7 +686,8 @@ public sealed class PackageApiTargetLayout
 			throw RevisionMismatch("missing or malformed verified effect contract digest");
 		}
 
-		var expectedTarget = ComputeVerifiedTargetDigest(Target, PointerBytes, LayoutRevision, AbiRevision, AbiMode, StructLayouts, UnionLayouts);
+		var expectedTarget = ComputeVerifiedTargetDigest(Target, PointerBytes, LayoutRevision, AbiRevision, AbiMode,
+			CharStorageBytes, NCharStorageBytes, NCharSignedness, StringAbi, StructLayouts, UnionLayouts);
 		if (!string.Equals(VerifiedTargetDigest, expectedTarget, StringComparison.Ordinal))
 		{
 			throw RevisionMismatch("verified target contract digest does not match the persisted target and layout metadata");
@@ -775,7 +821,8 @@ public sealed class PackageApiTargetLayout
 	/// layout DTOs so stale or substituted metadata cannot match another slice.
 	/// </summary>
 	private static string ComputeVerifiedTargetDigest(string target, int pointerBytes, int? layoutRevision, int? abiRevision,
-		string? abiMode, IReadOnlyList<PackageStructLayout> structLayouts, IReadOnlyList<PackageUnionLayout> unionLayouts)
+		string? abiMode, int charStorageBytes, int ncharStorageBytes, string? ncharSignedness, string? stringAbi,
+		IReadOnlyList<PackageStructLayout> structLayouts, IReadOnlyList<PackageUnionLayout> unionLayouts)
 	{
 		var canonical = JsonSerializer.Serialize(new
 		{
@@ -784,11 +831,30 @@ public sealed class PackageApiTargetLayout
 			AbiMode = string.IsNullOrWhiteSpace(abiMode) ? Cvolo.Analysis.Layout.TargetAbiMode.StandardName : abiMode,
 			LayoutRevision = layoutRevision,
 			AbiRevision = abiRevision,
+			CharStorageBytes = charStorageBytes,
+			NCharStorageBytes = ncharStorageBytes,
+			NCharSignedness = ncharSignedness,
+			StringAbi = stringAbi,
 			StructLayouts = structLayouts.OrderBy(layout => layout.Name, StringComparer.Ordinal).ToArray(),
 			UnionLayouts = unionLayouts.OrderBy(layout => layout.Name, StringComparer.Ordinal).ToArray(),
 		});
 
 		return VerifiedPublicationBoundary.Hash(canonical);
+	}
+
+	/// <summary>
+	/// Validates the persisted target representation contract before layout
+	/// resolution or digest verification trusts its signedness and widths.
+	/// </summary>
+	private static void ValidateTargetRepresentation(PackageApiTargetLayout layout)
+	{
+		if (layout.CharStorageBytes != CurrentCharStorageBytes || layout.NCharStorageBytes != CurrentNCharStorageBytes
+			|| !string.Equals(layout.StringAbi, CurrentStringAbi, StringComparison.Ordinal)
+			|| !Enum.TryParse<Cvolo.Analysis.Layout.TargetCharSignedness>(layout.NCharSignedness, ignoreCase: false, out var signedness)
+			|| !Enum.IsDefined(signedness))
+		{
+			throw Invalid("target character representation or string ABI metadata is missing, stale, or unsupported");
+		}
 	}
 
 	private static string ComputeVerifiedAbiDigest(int? abiRevision, IReadOnlyDictionary<string, string>? abiContracts)

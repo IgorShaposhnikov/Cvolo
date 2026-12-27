@@ -41,7 +41,11 @@ public sealed class PackCompileResult : IDisposable
 		IReadOnlyList<PackageSpecializationEvidence>? specializationEvidence = null,
 		IReadOnlyList<PackageApiTargetLayout.PackageEffectSummaryPublication>? verifiedEffectSummaries = null,
 		IReadOnlyList<PackageRuntimeRequirement>? runtimeRequirements = null,
-		string? targetAbiMode = null)
+		string? targetAbiMode = null,
+		string? ncharSignedness = null,
+		int charStorageBytes = PackageApiTargetLayout.CurrentCharStorageBytes,
+		int ncharStorageBytes = PackageApiTargetLayout.CurrentNCharStorageBytes,
+		string? stringAbi = null)
 	{
 		LlIr = llIr;
 		LlFilePath = llFilePath;
@@ -63,6 +67,12 @@ public sealed class PackCompileResult : IDisposable
 		RuntimeRequirements = runtimeRequirements ?? [];
 		TargetAbiMode = string.IsNullOrWhiteSpace(targetAbiMode)
 			? Cvolo.Analysis.Layout.TargetAbiMode.StandardName : targetAbiMode;
+		NCharSignedness = string.IsNullOrWhiteSpace(ncharSignedness)
+			? TargetCharSignedness.Unspecified.ToString() : ncharSignedness;
+		CharStorageBytes = charStorageBytes;
+		NCharStorageBytes = ncharStorageBytes;
+		StringAbi = string.IsNullOrWhiteSpace(stringAbi)
+			? PackageApiTargetLayout.CurrentStringAbi : stringAbi;
 	}
 
 	/// <summary>The emitted LLVM IR as text.</summary>
@@ -132,6 +142,10 @@ public sealed class PackCompileResult : IDisposable
 	/// </summary>
 	internal IReadOnlyList<PackageRuntimeRequirement> RuntimeRequirements { get; }
 	internal string TargetAbiMode { get; }
+	internal string NCharSignedness { get; }
+	internal int CharStorageBytes { get; }
+	internal int NCharStorageBytes { get; }
+	internal string StringAbi { get; }
 
 	/// <summary>
 	/// Persisted effect summary subject/trust records produced only by the
@@ -582,7 +596,13 @@ internal static class PackCompilation
 			effectSummaries,
 			verifiedModule.RuntimeRequirements.Select(requirement => PackageRuntimeRequirement.FromRequirement(
 				requirement, verifiedModule.Target.Triple, verifiedModule.Target.PointerBytes)).ToArray(),
-			verifiedModule.Target.ToolchainAbiMode);
+			verifiedModule.Target.ToolchainAbiMode,
+			verifiedModule.Target.PlainCharSignedness.ToString(),
+			verifiedModule.Target.TryGetPrimitiveFacts(TypeSymbol.Char, out var charFacts)
+				? charFacts.StorageBytes : PackageApiTargetLayout.CurrentCharStorageBytes,
+			verifiedModule.Target.TryGetPrimitiveFacts(TypeSymbol.NChar, out var ncharFacts)
+				? ncharFacts.StorageBytes : PackageApiTargetLayout.CurrentNCharStorageBytes,
+			PackageApiTargetLayout.CurrentStringAbi);
 	}
 
 	/// <summary>

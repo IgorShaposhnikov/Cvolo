@@ -70,6 +70,39 @@ public sealed class TypeLayoutViewTests
 	}
 
 	[Fact]
+	public void PrimitiveCharacterAndStringLayouts_ShareCompilerTargetFacts()
+	{
+		const string source =
+			"int main()\n" +
+			"{\n" +
+			"    val char scalar = 'Я';\n" +
+			"    val nchar raw = (nchar)65;\n" +
+			"    val string text = \"A\";\n" +
+			"    return 0;\n" +
+			"}\n";
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			var charLayout = x.Snapshot.GetTypeLayoutAtPosition(
+				x.Document.Id, At(source, "val char scalar") + "val char ".Length);
+			var ncharLayout = x.Snapshot.GetTypeLayoutAtPosition(
+				x.Document.Id, At(source, "val nchar raw") + "val nchar ".Length);
+			var stringLayout = x.Snapshot.GetTypeLayoutAtPosition(
+				x.Document.Id, At(source, "val string text") + "val string ".Length);
+
+			Assert.NotNull(charLayout);
+			Assert.Equal(4, charLayout!.Size);
+			Assert.Equal(4, charLayout.Alignment);
+			Assert.NotNull(ncharLayout);
+			Assert.Equal(1, ncharLayout!.Size);
+			Assert.Equal(1, ncharLayout.Alignment);
+			Assert.NotNull(stringLayout);
+			Assert.Equal(IntPtr.Size, stringLayout!.Size);
+			Assert.Equal(IntPtr.Size, stringLayout.Alignment);
+		}
+	}
+
+	[Fact]
 	public void ATypeUse_ResolvesTheNamedType()
 	{
 		var x = Open(("Main.cvl", Source));
