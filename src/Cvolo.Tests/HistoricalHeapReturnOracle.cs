@@ -1,5 +1,7 @@
+using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -8,9 +10,6 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
-
-using Cvolo.Analysis;
-using Cvolo.Analysis.Ownership;
 
 namespace Cvolo.Tests;
 
@@ -324,61 +323,61 @@ internal static class HistoricalHeapReturnOracle
 			switch (node)
 			{
 				case ReturnStatementSyntax { Expression: { } expression } returned:
-				{
-					var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
-					if (expression is TernaryExpressionSyntax { Condition: IdentifierExpressionSyntax test } conditional
-						&& callable.ReturnType is StructTypeSymbol or UnionTypeSymbol
-						&& !OwnershipTypeFacts.NeedsDestruction(callable.ReturnType, context) && parameters.Contains(test.Name))
 					{
-						var otherwise = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
-						if (!Collect(conditional.ThenExpression, callable.ReturnType, selected)
-							|| !Collect(conditional.ElseExpression, callable.ReturnType, otherwise))
+						var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+						if (expression is TernaryExpressionSyntax { Condition: IdentifierExpressionSyntax test } conditional
+							&& callable.ReturnType is StructTypeSymbol or UnionTypeSymbol
+							&& !OwnershipTypeFacts.NeedsDestruction(callable.ReturnType, context) && parameters.Contains(test.Name))
+						{
+							var otherwise = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+							if (!Collect(conditional.ThenExpression, callable.ReturnType, selected)
+								|| !Collect(conditional.ElseExpression, callable.ReturnType, otherwise))
+								return false;
+
+							if (!selected.SetEquals(otherwise))
+								return returns.TryAdd(returned, new HeapReturnSelection(Order(selected), Order(otherwise)));
+						}
+						else if (!Collect(expression, callable.ReturnType, selected))
+						{
 							return false;
+						}
 
-						if (!selected.SetEquals(otherwise))
-							return returns.TryAdd(returned, new HeapReturnSelection(Order(selected), Order(otherwise)));
+						return returns.TryAdd(returned, new HeapReturnSelection(Order(selected)));
 					}
-					else if (!Collect(expression, callable.ReturnType, selected))
-					{
-						return false;
-					}
-
-					return returns.TryAdd(returned, new HeapReturnSelection(Order(selected)));
-				}
 
 				case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax slot } assignment }
 					when rebindable.TryGetValue(slot.Name, out var reference)
 						&& context.Facts.ReferenceRebinds.Contains(assignment):
-				{
-					if (ResolveReference(assignment.Right, reference) is not { } origin)
-						return false;
+					{
+						if (ResolveReference(assignment.Right, reference) is not { } origin)
+							return false;
 
-					aliases[slot.Name] = origin;
-					return true;
-				}
+						aliases[slot.Name] = origin;
+						return true;
+					}
 
 				case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax target } store }
 					when IsDescriptorStore(store, target.Name):
-				{
-					var type = writableDescriptors[target.Name];
-					if (Describe(store.Right, type) is not { } fact)
-						return false;
+					{
+						var type = writableDescriptors[target.Name];
+						if (Describe(store.Right, type) is not { } fact)
+							return false;
 
-					descriptors[target.Name] = (type, fact);
-					return true;
-				}
+						descriptors[target.Name] = (type, fact);
+						return true;
+					}
 
 				case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: MemberAccessExpressionSyntax } projected }
 					when ProjectedStore(projected) is { } destination:
-				{
-					if (!descriptors.TryGetValue(destination.Root, out var previous)
-						|| Describe(projected.Right, destination.Type) is not { } value
-						|| previous.Fact.Replace(destination.Ordinals, 0, value) is not { } updated)
-						return false;
+					{
+						if (!descriptors.TryGetValue(destination.Root, out var previous)
+							|| Describe(projected.Right, destination.Type) is not { } value
+							|| previous.Fact.Replace(destination.Ordinals, 0, value) is not { } updated)
+							return false;
 
-					descriptors[destination.Root] = (previous.Type, updated);
-					return true;
-				}
+						descriptors[destination.Root] = (previous.Type, updated);
+						return true;
+					}
 
 				case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax scalarSlot } scalarStore }
 					when writableScalars.Contains(scalarSlot.Name):
@@ -698,12 +697,12 @@ internal static class HistoricalHeapReturnOracle
 				case IdentifierExpressionSyntax identifier:
 					return scalarLocals.GetValueOrDefault(identifier.Name);
 				case CallExpressionSyntax call when allowCalls:
-				{
-					var returnType = context.GetCallSelection(call)?.Signature.ReturnType;
-					var type = TypeSymbol.Int.Identity.Equals(returnType) ? TypeSymbol.Int
-						: TypeSymbol.Bool.Identity.Equals(returnType) ? TypeSymbol.Bool : null;
-					return type is not null && IsBackingPreservingCall(call, type) ? type : null;
-				}
+					{
+						var returnType = context.GetCallSelection(call)?.Signature.ReturnType;
+						var type = TypeSymbol.Int.Identity.Equals(returnType) ? TypeSymbol.Int
+							: TypeSymbol.Bool.Identity.Equals(returnType) ? TypeSymbol.Bool : null;
+						return type is not null && IsBackingPreservingCall(call, type) ? type : null;
+					}
 				case BinaryExpressionSyntax binary:
 					if (!context.Facts.BinaryExpressions.TryGetValue(binary, out var binding) || !binding.IsSuccess
 						|| binding.IsUserDefined || binding.LeftConversion is not { IsIdentity: true }

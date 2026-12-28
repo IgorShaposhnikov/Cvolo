@@ -796,7 +796,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		foreach (var route in selected.Control.Edges)
 		{
 			if (route.RequiresBlock)
-				edgeEntries.Add((route.Source, route.Edge.Target), codegen.LLVMContext.AppendBasicBlock(function, 
+				edgeEntries.Add((route.Source, route.Edge.Target), codegen.LLVMContext.AppendBasicBlock(function,
 					route.Edge.CleanupOperations.IsEmpty ? "mir_dispatch_edge" : "mir_edge_cleanup"));
 		}
 

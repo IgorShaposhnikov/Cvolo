@@ -1,6 +1,6 @@
 using Cvolo.Analysis.Constants;
-using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Contracts;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.Symbols;

@@ -1,4 +1,3 @@
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis.Symbols.Structs;

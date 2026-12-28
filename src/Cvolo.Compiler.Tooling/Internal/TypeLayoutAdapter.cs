@@ -1,5 +1,3 @@
-using Cvolo.Compiler.Tooling;
-
 using AnalysisLayout = Cvolo.Analysis.Layout;
 
 namespace Cvolo.Compiler.Tooling.Internal;

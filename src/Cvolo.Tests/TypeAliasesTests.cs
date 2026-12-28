@@ -1,5 +1,4 @@
 using Cvolo.Tests.Core;
-using Xunit;
 
 namespace Cvolo.Tests;
 

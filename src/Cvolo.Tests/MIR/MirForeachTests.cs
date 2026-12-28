@@ -1,6 +1,5 @@
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.MIR;

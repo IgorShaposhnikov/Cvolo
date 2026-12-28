@@ -1,5 +1,4 @@
 using Cvolo.Observability;
-using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Tests.Observability;
 

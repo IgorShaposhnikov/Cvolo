@@ -1,8 +1,7 @@
-﻿using System.Text;
+using System.Text;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Link;
 using Cvolo.Analysis.MIR;
-using Cvolo.Drivers;
 using Cvolo.Emitter.LLVM;
 using Cvolo.Packaging;
 

@@ -84,16 +84,16 @@ internal static class SymbolResolver
 		switch (declaration)
 		{
 			case VariableDeclarationSyntax variable:
-			{
-				if (variable.Type is { Length: > 0 } declared && declared != "var")
-					return ResolveDeclaredType(context, declared);
-				if (ExpressionTypeResolver.Resolve(context, visible, variable.Initializer) is { } inferred)
-					return inferred;
-				if (variable.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax
-					&& context.VariableSymbols.TryGetValue(variable, out var owner))
-					return owner.Type;
-				return null;
-			}
+				{
+					if (variable.Type is { Length: > 0 } declared && declared != "var")
+						return ResolveDeclaredType(context, declared);
+					if (ExpressionTypeResolver.Resolve(context, visible, variable.Initializer) is { } inferred)
+						return inferred;
+					if (variable.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax
+						&& context.VariableSymbols.TryGetValue(variable, out var owner))
+						return owner.Type;
+					return null;
+				}
 			case ParameterSyntax parameter:
 				return ResolveDeclaredType(context, parameter.Type);
 			case GlobalVariableDeclarationSyntax global:

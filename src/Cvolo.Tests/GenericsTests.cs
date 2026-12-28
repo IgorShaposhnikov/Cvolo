@@ -1,7 +1,3 @@
-using Cvolo.Analysis.Contracts;
-using Cvolo.Analysis.HIR;
-using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
 using Cvolo.Syntax.Antlr;

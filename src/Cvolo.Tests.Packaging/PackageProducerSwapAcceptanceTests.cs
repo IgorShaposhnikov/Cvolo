@@ -4,7 +4,6 @@ using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
-using Cvolo.Core.Layout;
 using Cvolo.Core.Packages;
 using Cvolo.Drivers;
 using Cvolo.Observability.Abstractions;

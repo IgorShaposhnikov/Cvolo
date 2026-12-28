@@ -1,7 +1,6 @@
 using System.Numerics;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
-using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Tests.Ownership;
 

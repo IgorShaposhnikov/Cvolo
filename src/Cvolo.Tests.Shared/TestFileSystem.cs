@@ -1,5 +1,3 @@
-using System.IO;
-
 namespace Cvolo.Tests.Shared;
 
 /// <summary>

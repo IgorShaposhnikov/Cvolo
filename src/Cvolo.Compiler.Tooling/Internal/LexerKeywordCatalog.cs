@@ -1,8 +1,4 @@
-using System;
-using System.Collections.Generic;
 using System.Collections.Frozen;
-using System.Linq;
-using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Compiler.Tooling.Internal;
 

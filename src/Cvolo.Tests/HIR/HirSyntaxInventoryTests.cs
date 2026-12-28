@@ -3,8 +3,6 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
-using Cvolo.Core.AST.Expressions;
-using Cvolo.Core.AST.Statements;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Tests.Core;
 

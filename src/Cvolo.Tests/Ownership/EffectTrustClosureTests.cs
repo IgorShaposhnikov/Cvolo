@@ -4,7 +4,6 @@ using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
 using Cvolo.Tests.Core;
-using Xunit;
 
 namespace Cvolo.Tests.Ownership;
 

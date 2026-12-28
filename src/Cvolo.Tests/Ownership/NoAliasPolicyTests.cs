@@ -1,12 +1,9 @@
-using Cvolo.Analysis;
 using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
-using Xunit;
 
 namespace Cvolo.Tests.Ownership;
 

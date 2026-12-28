@@ -1140,7 +1140,7 @@ internal sealed partial class BodyLowerer
 	private void LowerCatchDiscard(HirCatchDiscard catcher)
 	{
 		var operand = (HirValue)_source.GetOperation(catcher.Operand);
-		if (_source.StorageShapes.GetValueOrDefault(operand.Type) is not HirResultShape shape 
+		if (_source.StorageShapes.GetValueOrDefault(operand.Type) is not HirResultShape shape
 			|| !MirTypeContracts.SupportsValue(shape.Type, _source.StorageShapes))
 			throw Unsupported(catcher);
 

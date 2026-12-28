@@ -1,7 +1,4 @@
-using System;
-using System.Linq;
 using Cvolo.Compiler.Tooling;
-using Xunit;
 
 namespace Cvolo.Tests.Tooling;
 

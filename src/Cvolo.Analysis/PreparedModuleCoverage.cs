@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;

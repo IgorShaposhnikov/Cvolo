@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Threading;
 using Cvolo.Compiler.Tooling;
 using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Observability;

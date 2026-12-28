@@ -1,7 +1,4 @@
-using Cvolo.Analysis;
-using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.Structs;
 using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;

@@ -22,7 +22,8 @@ public sealed class NativeLibrariesSelectionTests : IDisposable
 		try
 		{
 			Directory.Delete(_tempDir, recursive: true);
-		} catch { }
+		}
+		catch { }
 	}
 
 	private static NativeLibrariesGroup Group(NativeLibraryTarget target, string? arch, string? configuration, params (string For, string Path)[] libraries)

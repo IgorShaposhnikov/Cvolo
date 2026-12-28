@@ -1,6 +1,3 @@
-using System.Text.Json;
-using Cvolo.Observability.Abstractions;
-
 namespace Cvolo.Observability;
 
 /// <summary>

@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Globalization;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Link;

@@ -663,7 +663,7 @@ public sealed class GenericTemplateBindingTests
 			AssertNavigates(x, At("extension Heap") + "extension ".Length, "public struct Heap", x.Fixture.GetPath("libraries/System.Memory/Heap.cvl"));
 			AssertNavigates(x, At("Ptr = allocator.Alloc"), "T* Ptr;", x.Fixture.GetPath("libraries/System.Memory/Heap.cvl"));
 			AssertNavigates(x, At("Heap<T, A>") + "Heap<".Length, "public struct Heap", x.Fixture.GetPath("libraries/System.Memory/Heap.cvl"));
-            AssertNavigates(x, At("A>"), "public struct Heap", x.Fixture.GetPath("libraries/System.Memory/Heap.cvl"));
+			AssertNavigates(x, At("A>"), "public struct Heap", x.Fixture.GetPath("libraries/System.Memory/Heap.cvl"));
 		}
 	}
 

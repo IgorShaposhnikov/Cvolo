@@ -1,10 +1,8 @@
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
-using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Core.Diagnostics;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;

@@ -1,5 +1,4 @@
 using Cvolo.Analysis.Effects;
-using Xunit;
 
 namespace Cvolo.Tests.Ownership;
 

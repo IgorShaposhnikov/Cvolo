@@ -1,6 +1,5 @@
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.MIR;
@@ -140,13 +139,13 @@ public sealed class MirPatternTests : CompilerTestBase
 				break;
 
 			case "wrong-payload":
-			{
-				var target = graph.Blocks[dispatch.Cases[0].Edge.Target.Ordinal];
-				var payload = Assert.Single(target.Instructions.OfType<MirPatternPayload>());
-				target = target with { Instructions = target.Instructions.SetItem(target.Instructions.IndexOf(payload), payload with { VariantOrdinal = dispatch.Cases[1].VariantOrdinal }) };
-				graph = graph with { Blocks = graph.Blocks.SetItem(target.Id.Ordinal, target) };
-				break;
-			}
+				{
+					var target = graph.Blocks[dispatch.Cases[0].Edge.Target.Ordinal];
+					var payload = Assert.Single(target.Instructions.OfType<MirPatternPayload>());
+					target = target with { Instructions = target.Instructions.SetItem(target.Instructions.IndexOf(payload), payload with { VariantOrdinal = dispatch.Cases[1].VariantOrdinal }) };
+					graph = graph with { Blocks = graph.Blocks.SetItem(target.Id.Ordinal, target) };
+					break;
+				}
 
 			case "missing-trap":
 				source = source with { Terminator = dispatch with { TrapUnmatched = false } };

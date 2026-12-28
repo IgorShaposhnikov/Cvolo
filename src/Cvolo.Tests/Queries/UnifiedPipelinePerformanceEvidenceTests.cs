@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Cvolo.Analysis.Queries;
 using Cvolo.Compiler.Tooling;
 using Cvolo.Observability.Abstractions;

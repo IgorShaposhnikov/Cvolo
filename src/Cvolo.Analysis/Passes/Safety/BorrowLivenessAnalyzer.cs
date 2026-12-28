@@ -41,7 +41,7 @@ internal sealed class BorrowLivenessAnalyzer(
 	/// The source-name scanner remains only the compatibility diagnostic adapter
 	/// around this canonical backward domain.
 	/// </summary>
-	internal static BorrowLivenessResult AnalyzeCanonical(BorrowLivenessProgram program, RetentionGraph retention, 
+	internal static BorrowLivenessResult AnalyzeCanonical(BorrowLivenessProgram program, RetentionGraph retention,
 		CancellationToken cancellationToken = default)
 	{
 		return BorrowLiveness.Analyze(program, retention, cancellationToken);

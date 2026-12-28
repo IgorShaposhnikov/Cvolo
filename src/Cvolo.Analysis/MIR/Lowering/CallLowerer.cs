@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols;
-using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.MIR;
 

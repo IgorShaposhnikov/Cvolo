@@ -1,6 +1,5 @@
 using Antlr4.Runtime;
 using Cvolo.Core.AST.Base;
-using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Compiler.Tooling.Internal;
 

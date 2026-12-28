@@ -109,15 +109,15 @@ public sealed class MirResultTests : CompilerTestBase
 				break;
 
 			case "missing-tag-guard":
-			{
-				var condition = new MirValueId(entry.Id, entry.Instructions.Length);
-				entry = entry with
 				{
-					Instructions = entry.Instructions.Add(new MirBooleanConstant(branch.Origin, TypeSymbol.Bool.Identity, true)),
-					Terminator = new MirBranch(branch.Origin, condition, branch.Ok, branch.Err)
-				};
-				break;
-			}
+					var condition = new MirValueId(entry.Id, entry.Instructions.Length);
+					entry = entry with
+					{
+						Instructions = entry.Instructions.Add(new MirBooleanConstant(branch.Origin, TypeSymbol.Bool.Identity, true)),
+						Terminator = new MirBranch(branch.Origin, condition, branch.Ok, branch.Err)
+					};
+					break;
+				}
 
 			case "missing-join-argument":
 				ok = ok with { Terminator = outgoing with { Edge = outgoing.Edge with { Arguments = [] } } };
@@ -132,11 +132,11 @@ public sealed class MirResultTests : CompilerTestBase
 				break;
 
 			case "stale-result-operand":
-			{
-				var stale = new MirValueId(new MirBlockId(new MirGraphRevision(), entry.Id.Ordinal), branch.Result.Ordinal);
-				ok = ok with { Instructions = ok.Instructions.SetItem(ok.Instructions.IndexOf(payload), payload with { Result = stale }) };
-				break;
-			}
+				{
+					var stale = new MirValueId(new MirBlockId(new MirGraphRevision(), entry.Id.Ordinal), branch.Result.Ordinal);
+					ok = ok with { Instructions = ok.Instructions.SetItem(ok.Instructions.IndexOf(payload), payload with { Result = stale }) };
+					break;
+				}
 
 			default:
 				throw new ArgumentOutOfRangeException(nameof(fault));

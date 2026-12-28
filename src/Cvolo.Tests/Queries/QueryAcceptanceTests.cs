@@ -1,6 +1,4 @@
 using Cvolo.Analysis.Queries;
-using Cvolo.Core.Diagnostics;
-using Cvolo.Observability;
 using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Tests.Queries;

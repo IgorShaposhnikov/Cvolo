@@ -1,4 +1,3 @@
-using Cvolo.Analysis;
 using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;

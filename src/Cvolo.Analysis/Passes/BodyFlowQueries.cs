@@ -4,7 +4,6 @@ using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
-using Cvolo.Core.AST.Statements;
 
 namespace Cvolo.Analysis.Passes;
 

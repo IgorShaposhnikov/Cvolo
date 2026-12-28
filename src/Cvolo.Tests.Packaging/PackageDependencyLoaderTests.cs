@@ -5,7 +5,6 @@ using Cvolo.Analysis.Layout;
 using Cvolo.Core.Layout;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
-using Cvolo.Projects;
 using Cvolo.Tests.Shared;
 using NSec.Cryptography;
 

@@ -2,17 +2,17 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
 using Cvolo.Analysis.ABI;
-using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Formatting;
-using Cvolo.Analysis.Passes.Validation;
-using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Analysis.HIR;
 

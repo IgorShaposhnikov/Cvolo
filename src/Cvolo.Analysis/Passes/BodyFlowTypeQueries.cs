@@ -1,7 +1,7 @@
-using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Ownership;
-using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Analysis.Passes;

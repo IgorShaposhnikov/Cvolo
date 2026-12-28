@@ -128,33 +128,33 @@ public sealed class MirCleanupTests : CompilerTestBase
 				break;
 
 			case "stale-route":
-			{
-				var stale = new MirBlockId(new MirGraphRevision(), stagedRoute.Invocation.Ordinal);
-				block = block with { Terminator = resume with { Routes = resume.Routes.SetItem(resume.Routes.IndexOf(stagedRoute), stagedRoute with { Invocation = stale }) } };
-				break;
-			}
+				{
+					var stale = new MirBlockId(new MirGraphRevision(), stagedRoute.Invocation.Ordinal);
+					block = block with { Terminator = resume with { Routes = resume.Routes.SetItem(resume.Routes.IndexOf(stagedRoute), stagedRoute with { Invocation = stale }) } };
+					break;
+				}
 
 			case "wrong-stage-type":
-			{
-				var target = graph.Blocks[stagedRoute.Continuation.Target.Ordinal];
-				var value = Assert.IsType<MirCleanupValue>(target.Instructions[0]);
-				target = target with { Instructions = target.Instructions.SetItem(0, value with { Type = TypeSymbol.Bool.Identity }) };
-				graph = graph with { Blocks = graph.Blocks.SetItem(target.Id.Ordinal, target) };
-				break;
-			}
+				{
+					var target = graph.Blocks[stagedRoute.Continuation.Target.Ordinal];
+					var value = Assert.IsType<MirCleanupValue>(target.Instructions[0]);
+					target = target with { Instructions = target.Instructions.SetItem(0, value with { Type = TypeSymbol.Bool.Identity }) };
+					graph = graph with { Blocks = graph.Blocks.SetItem(target.Id.Ordinal, target) };
+					break;
+				}
 
 			case "missing-registration":
-			{
-				var registration = graph.Blocks.SelectMany(candidate => candidate.Instructions.OfType<MirDeferRegister>()).Single();
-				var registrationBlock = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(registration));
-				registrationBlock = registrationBlock with
 				{
-					Instructions = registrationBlock.Instructions.SetItem(registrationBlock.Instructions.IndexOf(registration),
-						new MirIntegerConstant(registration.Origin, TypeSymbol.Int.Identity, 0))
-				};
-				graph = graph with { Blocks = graph.Blocks.SetItem(registrationBlock.Id.Ordinal, registrationBlock) };
-				break;
-			}
+					var registration = graph.Blocks.SelectMany(candidate => candidate.Instructions.OfType<MirDeferRegister>()).Single();
+					var registrationBlock = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(registration));
+					registrationBlock = registrationBlock with
+					{
+						Instructions = registrationBlock.Instructions.SetItem(registrationBlock.Instructions.IndexOf(registration),
+							new MirIntegerConstant(registration.Origin, TypeSymbol.Int.Identity, 0))
+					};
+					graph = graph with { Blocks = graph.Blocks.SetItem(registrationBlock.Id.Ordinal, registrationBlock) };
+					break;
+				}
 
 			default:
 				throw new ArgumentOutOfRangeException(nameof(fault));

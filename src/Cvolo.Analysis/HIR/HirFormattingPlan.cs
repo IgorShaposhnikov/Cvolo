@@ -1,5 +1,5 @@
-using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Formatting;
+using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.HIR;
 

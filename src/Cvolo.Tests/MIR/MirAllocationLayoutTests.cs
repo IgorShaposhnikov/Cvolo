@@ -1,13 +1,11 @@
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
-using Cvolo.Analysis.Link;
 using Cvolo.Analysis.MIR;
-using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Tests.Core;
-using TestCases = Cvolo.Tests.Shared.TestCases;
 
 namespace Cvolo.Tests.MIR;
 

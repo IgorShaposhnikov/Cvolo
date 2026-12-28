@@ -124,8 +124,11 @@ public sealed class MirConstructionTests : CompilerTestBase
 		var referent = Assert.IsType<MirDereferenceAddress>(Place(graph, store.Place));
 		Assert.IsType<HirStructShape>(graph.StorageShapes[referent.Type]);
 		Assert.True(referent.IsWritable);
-		var invalid = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(rebind),
-			new MirStore(rebind.Origin, rebind.Slot, rebind.Value)) };
+		var invalid = block with
+		{
+			Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(rebind),
+			new MirStore(rebind.Origin, rebind.Slot, rebind.Value))
+		};
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, invalid) }));
 	}
 

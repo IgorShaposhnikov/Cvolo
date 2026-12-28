@@ -2,7 +2,6 @@ using Antlr4.Runtime;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
-using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Compiler.Tooling.Internal;
 
@@ -76,12 +75,12 @@ internal static class FoldingRangeService
 
 			// A switch has no single body block, so the region spans its first case through its last.
 			case SwitchStatementSyntax switchStatement when switchStatement.Cases.Count > 0:
-			{
-				var first = switchStatement.Cases[0].Span;
-				var last = switchStatement.Cases[^1].Span;
-				AddRegion(new TextSpan(first.Start, last.Start + last.Length - first.Start), source, text, ranges, seen);
-				break;
-			}
+				{
+					var first = switchStatement.Cases[0].Span;
+					var last = switchStatement.Cases[^1].Span;
+					AddRegion(new TextSpan(first.Start, last.Start + last.Length - first.Start), source, text, ranges, seen);
+					break;
+				}
 
 			case WhileStatementSyntax whileStatement:
 				AddBracedRegion(whileStatement.Body.Span, source, text, ranges, seen);

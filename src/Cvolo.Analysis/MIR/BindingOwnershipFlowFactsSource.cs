@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using Cvolo.Analysis.HIR;
-using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis.MIR;

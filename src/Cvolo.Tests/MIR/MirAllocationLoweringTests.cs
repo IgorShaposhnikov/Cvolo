@@ -1,10 +1,6 @@
-using System.Collections.Immutable;
-using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Drivers;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.MIR;
@@ -142,8 +138,11 @@ public sealed class MirAllocationLoweringTests : CompilerTestBase
 		var brokenGraph = graph with { Blocks = graph.Blocks.SetItem(allocate.Id.Ordinal, allocate with { Terminator = brokenBranch }) };
 		Assert.False(MirAllocationPlanValidator.IsValid(brokenGraph, plan));
 
-		var unreachable = graph with { Blocks = graph.Blocks.SetItem(allocate.Id.Ordinal,
-			allocate with { Terminator = new MirGoto(branch.Origin, branch.WhenTrue) }) };
+		var unreachable = graph with
+		{
+			Blocks = graph.Blocks.SetItem(allocate.Id.Ordinal,
+			allocate with { Terminator = new MirGoto(branch.Origin, branch.WhenTrue) })
+		};
 		Assert.False(MirAllocationPlanValidator.IsValid(unreachable, plan));
 	}
 

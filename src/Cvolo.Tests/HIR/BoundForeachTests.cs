@@ -1,7 +1,6 @@
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Statements;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.HIR;

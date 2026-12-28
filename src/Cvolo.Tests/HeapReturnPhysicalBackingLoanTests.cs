@@ -1,5 +1,3 @@
-using Cvolo.Tests.Shared;
-
 namespace Cvolo.Tests;
 
 public sealed class HeapReturnPhysicalBackingLoanTests : MemoryTestBase

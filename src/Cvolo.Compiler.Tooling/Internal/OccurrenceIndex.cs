@@ -1,9 +1,6 @@
 using Antlr4.Runtime;
-using Cvolo.Analysis;
-using Cvolo.Analysis.Completion;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
-using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Compiler.Tooling.Internal;
 
@@ -62,13 +59,13 @@ internal sealed class OccurrenceIndex
 		var bySymbol = new Dictionary<SymbolId, List<Occurrence>>();
 		var symbolOfDeclaration = new Dictionary<SyntaxNode, SymbolId>(ReferenceEqualityComparer.Instance);
 		var byDeclaration = new Dictionary<SyntaxNode, List<Occurrence>>(ReferenceEqualityComparer.Instance);
-var seen = new HashSet<(DocumentId DocumentId, int Start, int Length)>();
+		var seen = new HashSet<(DocumentId DocumentId, int Start, int Length)>();
 
-			foreach (var documentId in snapshot.DocumentIds)
-			{
-				var document = snapshot.GetDocument(documentId);
-				var text = document.Text;
-				var source = text.ToString();
+		foreach (var documentId in snapshot.DocumentIds)
+		{
+			var document = snapshot.GetDocument(documentId);
+			var text = document.Text;
+			var source = text.ToString();
 
 			foreach (var token in IdentifierTokens(source))
 			{

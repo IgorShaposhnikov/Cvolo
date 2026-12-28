@@ -438,8 +438,8 @@ public sealed class SemanticTokenTests
 			var all = string.Join(", ", tokens.Select(t => $"{x.Document.Text.GetText(t.Span)}:{t.Kind}"));
 			var size = WithText(x.Document, tokens, "size");
 			var alignment = WithText(x.Document, tokens, "alignment");
-		Assert.True(size.Any(t => t.Kind == ToolingSymbolKind.Parameter), $"size=[{string.Join(",", size.Select(t => t.Kind))}] all=[{all}]");
-		Assert.True(alignment.Any(t => t.Kind == ToolingSymbolKind.Parameter), $"alignment=[{string.Join(",", alignment.Select(t => t.Kind))}] all=[{all}]");
+			Assert.True(size.Any(t => t.Kind == ToolingSymbolKind.Parameter), $"size=[{string.Join(",", size.Select(t => t.Kind))}] all=[{all}]");
+			Assert.True(alignment.Any(t => t.Kind == ToolingSymbolKind.Parameter), $"alignment=[{string.Join(",", alignment.Select(t => t.Kind))}] all=[{all}]");
 		}
 	}
 

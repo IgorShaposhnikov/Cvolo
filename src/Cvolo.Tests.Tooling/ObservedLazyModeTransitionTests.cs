@@ -1,4 +1,3 @@
-using System.Threading;
 using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Observability;
 using Cvolo.Observability.Abstractions;

@@ -1,17 +1,6 @@
-using System.Diagnostics;
-using System.Text.RegularExpressions;
-using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
-using Cvolo.Emitter.LLVM;
-using Cvolo.Emitter.LLVM.Codegen;
-using Cvolo.Emitter.LLVM.Codegen.Emitters;
 using Cvolo.Syntax.Rewriters;
-using Cvolo.Tests.Core;
-using LLVMSharp.Interop;
-using CompilerHarness = Cvolo.Tests.Shared.CompilerHarness;
-using NativeToolchain = Cvolo.Tests.Shared.NativeToolchain;
-using TestCases = Cvolo.Tests.Shared.TestCases;
 
 namespace Cvolo.Tests;
 

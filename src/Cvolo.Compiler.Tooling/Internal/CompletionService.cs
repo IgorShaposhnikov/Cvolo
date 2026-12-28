@@ -1,22 +1,18 @@
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Antlr4.Runtime;
-using Cvolo.Syntax.Antlr;
-using AnalysisKind = Cvolo.Analysis.Completion.CompletionKind;
-using AnalysisContext = Cvolo.Analysis.Completion.CompletionQueryContext;
-
-using Cvolo.Compiler.Tooling.Completion;
 using Cvolo.Analysis;
+using Cvolo.Analysis.Completion;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Compiler.Tooling.Completion;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
-using Cvolo.Core.Diagnostics;
-using Cvolo.Analysis.Completion;
-using Cvolo.Observability;
 using Cvolo.Observability.Abstractions;
+using AnalysisContext = Cvolo.Analysis.Completion.CompletionQueryContext;
+using AnalysisKind = Cvolo.Analysis.Completion.CompletionKind;
 
 namespace Cvolo.Compiler.Tooling.Internal;
 

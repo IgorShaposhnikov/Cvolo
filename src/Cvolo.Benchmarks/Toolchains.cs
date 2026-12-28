@@ -9,67 +9,67 @@ namespace Cvolo.Benchmarks;
 /// </summary>
 internal static class Toolchains
 {
-    private static readonly object Sync = new();
-    private static readonly Dictionary<string, string> Executables = new();
-    private static string? _root;
+	private static readonly object Sync = new();
+	private static readonly Dictionary<string, string> Executables = new();
+	private static string? _root;
 
-    /// <summary>
-    /// The directory that contains the <c>Scenarios</c> folder. BenchmarkDotNet runs
-    /// the benchmarks from a generated temp project, so <c>AppContext.BaseDirectory</c>
-    /// does not point at our output; resolve from the benchmark assembly location
-    /// (which stays in our output folder) instead.
-    /// </summary>
-    public static string Root
-    {
-        get
-        {
-            if (_root is not null)
+	/// <summary>
+	/// The directory that contains the <c>Scenarios</c> folder. BenchmarkDotNet runs
+	/// the benchmarks from a generated temp project, so <c>AppContext.BaseDirectory</c>
+	/// does not point at our output; resolve from the benchmark assembly location
+	/// (which stays in our output folder) instead.
+	/// </summary>
+	public static string Root
+	{
+		get
+		{
+			if (_root is not null)
 				return _root;
 
-            foreach (var start in new[]
-                     {
-                         Path.GetDirectoryName(typeof(BenchmarkSuite).Assembly.Location),
-                         AppContext.BaseDirectory,
-                     })
-            {
-                var dir = new DirectoryInfo(start!);
-                while (dir is not null)
-                {
-                    if (Directory.Exists(Path.Combine(dir.FullName, "Scenarios")))
-                        return _root = dir.FullName;
-                    dir = dir.Parent;
-                }
-            }
+			foreach (var start in new[]
+					 {
+						 Path.GetDirectoryName(typeof(BenchmarkSuite).Assembly.Location),
+						 AppContext.BaseDirectory,
+					 })
+			{
+				var dir = new DirectoryInfo(start!);
+				while (dir is not null)
+				{
+					if (Directory.Exists(Path.Combine(dir.FullName, "Scenarios")))
+						return _root = dir.FullName;
+					dir = dir.Parent;
+				}
+			}
 
-            throw new InvalidOperationException(
-                "Scenarios folder not found next to the benchmark assembly or application base directory.");
-        }
-    }
+			throw new InvalidOperationException(
+				"Scenarios folder not found next to the benchmark assembly or application base directory.");
+		}
+	}
 
-    public static string LocateCvolo()
-    {
-        var env = Environment.GetEnvironmentVariable("CVOLO_EXE");
-        if (!string.IsNullOrEmpty(env) && File.Exists(env))
+	public static string LocateCvolo()
+	{
+		var env = Environment.GetEnvironmentVariable("CVOLO_EXE");
+		if (!string.IsNullOrEmpty(env) && File.Exists(env))
 			return env;
 
-        var dir = new DirectoryInfo(Root);
-        while (dir is not null)
-        {
-            var srcDir = Path.Combine(dir.FullName, "src");
-            if (Directory.Exists(Path.Combine(srcDir, "Cvolo")))
-                foreach (var cfg in new[] { "Debug", "Release" })
-                {
-                    var candidate = Path.Combine(srcDir, "Cvolo", "bin", cfg, "net10.0", "Cvolo.exe");
-                    if (File.Exists(candidate))
+		var dir = new DirectoryInfo(Root);
+		while (dir is not null)
+		{
+			var srcDir = Path.Combine(dir.FullName, "src");
+			if (Directory.Exists(Path.Combine(srcDir, "Cvolo")))
+				foreach (var cfg in new[] { "Debug", "Release" })
+				{
+					var candidate = Path.Combine(srcDir, "Cvolo", "bin", cfg, "net10.0", "Cvolo.exe");
+					if (File.Exists(candidate))
 						return candidate;
-                }
+				}
 
-            dir = dir.Parent;
-        }
+			dir = dir.Parent;
+		}
 
-        throw new InvalidOperationException(
-            "Cvolo.exe not found. Build src/Cvolo.slnx first, or set the CVOLO_EXE environment variable.");
-    }
+		throw new InvalidOperationException(
+			"Cvolo.exe not found. Build src/Cvolo.slnx first, or set the CVOLO_EXE environment variable.");
+	}
 
 	/// <summary>
 	/// Builds (cached) the Cvolo binary for a scenario at an optimization level,
@@ -165,44 +165,44 @@ internal static class Toolchains
 
 	/// <summary>Counts !tbaa occurrences in the -O0 emitted IR for a scenario (cache by name).</summary>
 	public static int CountTbaa(string baseDir, Scenario s)
-    {
-        lock (Sync)
-        {
-            var key = $"tbaa:{s.Name}";
-            if (Executables.TryGetValue(key, out var countStr)) return int.Parse(countStr);
+	{
+		lock (Sync)
+		{
+			var key = $"tbaa:{s.Name}";
+			if (Executables.TryGetValue(key, out var countStr)) return int.Parse(countStr);
 
-            var cwd = ScenarioPaths.Directory(baseDir, s);
-            var psi = Proc(LocateCvolo(), cwd);
-            psi.ArgumentList.Add("build");
-            psi.ArgumentList.Add(ScenarioPaths.Cvl(baseDir, s));
-            psi.ArgumentList.Add("--llvm");
-            psi.ArgumentList.Add("--emit-ir");
-            psi.ArgumentList.Add("-O0");
-            var (code, stdout, err) = Run(psi);
-            if (code != 0)
-                throw new InvalidOperationException($"Cvolo IR emission failed for {s.Name}:\n{err}\n{stdout}");
+			var cwd = ScenarioPaths.Directory(baseDir, s);
+			var psi = Proc(LocateCvolo(), cwd);
+			psi.ArgumentList.Add("build");
+			psi.ArgumentList.Add(ScenarioPaths.Cvl(baseDir, s));
+			psi.ArgumentList.Add("--llvm");
+			psi.ArgumentList.Add("--emit-ir");
+			psi.ArgumentList.Add("-O0");
+			var (code, stdout, err) = Run(psi);
+			if (code != 0)
+				throw new InvalidOperationException($"Cvolo IR emission failed for {s.Name}:\n{err}\n{stdout}");
 
-            var count = Regex.Matches(stdout, "\\!tbaa").Count;
-            Executables[key] = count.ToString();
-            return count;
-        }
-    }
+			var count = Regex.Matches(stdout, "\\!tbaa").Count;
+			Executables[key] = count.ToString();
+			return count;
+		}
+	}
 
-    private static (int Code, string Out, string Err) Run(ProcessStartInfo psi)
-    {
-        using var p = Process.Start(psi)!;
-        var stdout = p.StandardOutput.ReadToEndAsync();
-        var stderr = p.StandardError.ReadToEndAsync();
-        p.WaitForExit();
-        return (p.ExitCode, stdout.Result, stderr.Result);
-    }
+	private static (int Code, string Out, string Err) Run(ProcessStartInfo psi)
+	{
+		using var p = Process.Start(psi)!;
+		var stdout = p.StandardOutput.ReadToEndAsync();
+		var stderr = p.StandardError.ReadToEndAsync();
+		p.WaitForExit();
+		return (p.ExitCode, stdout.Result, stderr.Result);
+	}
 
-    private static ProcessStartInfo Proc(string exe, string workDir) => new()
-    {
-        FileName = exe,
-        WorkingDirectory = workDir,
-        RedirectStandardOutput = true,
-        RedirectStandardError = true,
-        UseShellExecute = false,
-    };
+	private static ProcessStartInfo Proc(string exe, string workDir) => new()
+	{
+		FileName = exe,
+		WorkingDirectory = workDir,
+		RedirectStandardOutput = true,
+		RedirectStandardError = true,
+		UseShellExecute = false,
+	};
 }

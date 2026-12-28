@@ -1,5 +1,4 @@
 using Cvolo.Analysis.Semantics;
-using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 

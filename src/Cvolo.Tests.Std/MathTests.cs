@@ -1,4 +1,3 @@
-using System.IO;
 using Cvolo.Tests.Std.Core;
 
 namespace Cvolo.Tests.Std;

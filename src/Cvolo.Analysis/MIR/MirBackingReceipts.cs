@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.HIR;
 
 namespace Cvolo.Analysis.MIR;

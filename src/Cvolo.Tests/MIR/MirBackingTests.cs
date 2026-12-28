@@ -1,7 +1,5 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
-using Cvolo.Core.AST.Declarations;
-using Cvolo.Core.AST.Statements;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;

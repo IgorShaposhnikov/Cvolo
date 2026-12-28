@@ -1,12 +1,4 @@
 using Cvolo.Analysis.Semantics;
-using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Core.AST;
-using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Expressions;
-using Cvolo.Core.Diagnostics;
-using Cvolo.Syntax.Antlr;
-using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
 

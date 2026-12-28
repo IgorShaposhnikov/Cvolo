@@ -1,27 +1,17 @@
 using System.Collections;
 using System.Collections.Immutable;
-using Cvolo.Analysis.ABI;
-using Cvolo.Analysis.Constants;
-using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.HIR;
-using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Ownership;
-using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Validation;
-using Cvolo.Analysis.Queries;
-using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
-using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
-using Cvolo.Core.AST.Directives;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
-using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis;
 

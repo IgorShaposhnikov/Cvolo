@@ -1,7 +1,5 @@
-using Cvolo.Analysis;
-using Cvolo.Analysis.MIR;
-using Cvolo.Emitter.LLVM.Codegen;
 using System.Reflection;
+using Cvolo.Analysis.MIR;
 
 namespace Cvolo.Tests.Ownership;
 

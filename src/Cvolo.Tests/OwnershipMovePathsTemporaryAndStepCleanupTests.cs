@@ -1,5 +1,3 @@
-using Cvolo.Tests.Core;
-
 namespace Cvolo.Tests;
 
 public sealed class OwnershipMovePathsTemporaryAndStepCleanupTests : OwnershipMovePathsTestBase

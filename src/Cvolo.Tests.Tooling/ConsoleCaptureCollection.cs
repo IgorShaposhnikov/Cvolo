@@ -1,5 +1,3 @@
-using Xunit;
-
 namespace Cvolo.Tests.Tooling;
 
 /// <summary>

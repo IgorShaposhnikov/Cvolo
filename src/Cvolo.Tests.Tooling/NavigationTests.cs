@@ -155,8 +155,8 @@ public sealed class NavigationTests
 	{
 		yield return s;
 		foreach (var c in s.Children)
-		foreach (var n in Flatten(c))
-			yield return n;
+			foreach (var n in Flatten(c))
+				yield return n;
 	}
 
 	[Fact]

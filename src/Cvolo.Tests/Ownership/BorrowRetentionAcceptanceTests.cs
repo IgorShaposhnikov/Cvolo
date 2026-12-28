@@ -1,7 +1,5 @@
-using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Ownership.Liveness;
-using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Tests.Ownership;
 

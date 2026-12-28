@@ -2,7 +2,6 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
-using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -12,9 +11,8 @@ using Cvolo.Emitter.LLVM;
 using Cvolo.Syntax.Antlr;
 using Cvolo.Tests.Core;
 using LLVMSharp.Interop;
-using ReflectionBindingFlags = System.Reflection.BindingFlags;
-
 using BindingFlags = System.Reflection.BindingFlags;
+using ReflectionBindingFlags = System.Reflection.BindingFlags;
 
 namespace Cvolo.Tests.MIR;
 

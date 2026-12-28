@@ -1,5 +1,4 @@
 using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Core.AST.Declarations;

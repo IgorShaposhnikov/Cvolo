@@ -1,9 +1,5 @@
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Core.Diagnostics;
-using Cvolo.Projects;
-using Cvolo.Syntax.Antlr;
-using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
 

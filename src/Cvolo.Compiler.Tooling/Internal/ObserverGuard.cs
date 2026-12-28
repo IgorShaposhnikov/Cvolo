@@ -1,4 +1,3 @@
-using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Compiler.Tooling;

@@ -1,6 +1,5 @@
 using Cvolo.Compiler.Tooling;
 using Cvolo.Compiler.Tooling.Completion;
-using Cvolo.Compiler.Tooling.Internal;
 
 namespace Cvolo.Tests.Tooling;
 
