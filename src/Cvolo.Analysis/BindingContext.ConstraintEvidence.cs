@@ -43,6 +43,7 @@ public sealed partial class BindingContext
 	{
 		var prefix = CreateStableProducerPrefix(implementation.DeclaringUnit, string.Empty);
 		var signature = string.Join(",", implementation.Parameters.Select(parameter => parameter.Type.Name));
+
 		return prefix + ":callable:" + implementation.CallableKind + ":" + implementation.Name
 			+ ":" + implementation.ReturnType.Name + "(" + signature + ")";
 	}
@@ -85,6 +86,7 @@ public sealed partial class BindingContext
 				? "package:" + producer.PackageId + "@" + producer.Version
 				: "namespace:" + (CurrentUnit?.NamespaceDeclaration?.Name ?? string.Empty);
 			var parameters = string.Join(",", protocolMethod.Parameters.Select(parameter => parameter.Type));
+
 			return prefix + ":protocol.member:" + protocolMethod.Name + ":" + protocolMethod.ReturnType + "(" + parameters + ")";
 		}
 
@@ -110,6 +112,9 @@ public sealed partial class BindingContext
 		return identity;
 	}
 
+	/// <summary>
+	/// Pairs a selected interface owner with the extension declaration that supplies its conformance members.
+	/// </summary>
 	private sealed record InterfaceConformanceExtension(
 		TypeIdentity Owner,
 		InterfaceTypeSymbol Interface,
@@ -117,7 +122,9 @@ public sealed partial class BindingContext
 		CompilationUnitSyntax? Unit,
 		GenericSubstitution? Substitution);
 
-	/// <summary>Retains the originating extension block for selected interface evidence.</summary>
+	/// <summary>
+	/// Retains the originating extension block for selected interface evidence.
+	/// </summary>
 	private void RegisterInterfaceConformanceExtension(
 		TypeSymbol owner,
 		InterfaceTypeSymbol iface,
@@ -141,9 +148,7 @@ public sealed partial class BindingContext
 
 		var requirements = BindEffectiveInterfaceMembers(iface, baseType);
 		var matchingRecords = _interfaceConformanceExtensions
-			.Where(record => record.Owner.Equals(baseType.Identity)
-				&& (record.Interface.Identity.Equals(iface.Identity)
-					|| GetInterfaceAncestors(record.Interface).Contains(iface.Identity)))
+			.Where(MatchesSelectedConformance)
 			.ToArray();
 
 		var selected = new List<InterfaceMemberWitness>();
@@ -154,9 +159,11 @@ public sealed partial class BindingContext
 		foreach (var requirement in requirements)
 		{
 			var candidates = new List<(InterfaceConformanceExtension Record, FunctionDeclarationSyntax Method)>();
+
 			foreach (var record in matchingRecords)
 			{
 				var substitution = record.Substitution ?? CreateEmptyGenericSubstitution(record.Extension);
+
 				foreach (var method in record.Extension.Methods)
 				{
 					if (method.IsAssociated || method.GenericParameters.Count != 0)
@@ -164,8 +171,8 @@ public sealed partial class BindingContext
 
 					var provided = BindInterfaceMember(
 						new InterfaceMethodDeclarationSyntax(method.Span, method.ReturnType, method.Name, method.Parameters),
-						record.Unit, substitution);
-
+						record.Unit,
+						substitution);
 					if (!requirement.Matches(provided))
 						continue;
 
@@ -183,49 +190,91 @@ public sealed partial class BindingContext
 				.GroupBy(candidate => GetSelectedInterfaceMethodIdentity(candidate.Method, FindDeclaredExtensionSymbol(candidate.Method), out _))
 				.Select(group => group.First())
 				.ToArray();
-
 			if (distinct.Length == 0)
 				return false;
 
 			if (distinct.Length > 1)
+			{
 				ambiguous = true;
+			}
 
 			var chosen = candidates[0];
 			var symbol = FindCurrentInterfaceImplementationSymbol(chosen.Record, chosen.Method, requirement, baseType)
 				?? FindDeclaredExtensionSymbol(chosen.Method);
 			var implementationIdentity = GetSelectedInterfaceMethodIdentity(chosen.Method, symbol, out var callableIdentity);
-			var memberSignature = requirement.ReturnType!.Name + " " + requirement.Syntax.Name + "(" +
-				string.Join(",", requirement.Parameters.Select(parameter => parameter!.Name)) + ")";
+			var memberSignature = requirement.ReturnType!.Name + " " + requirement.Syntax.Name + "("
+				+ string.Join(",", requirement.Parameters.Select(parameter => parameter!.Name)) + ")";
 			exactSignature += "|" + memberSignature;
 			selected.Add(new InterfaceMemberWitness(requirement.Syntax, chosen.Method, symbol, implementationIdentity, memberSignature, chosen.Record.Unit));
-			var dependencyKey = iface.Name + ":" + requirement.Syntax.Name + ":" +
-				(symbol?.Name ?? chosen.Method.Name) + ":" + ConstraintSignature.Describe(requirement.ReturnType) + "(" +
-				string.Join(",", requirement.Parameters.Select(parameter => parameter is null ? "?" : ConstraintSignature.Describe(parameter))) + ")";
-			dependencies.Add(new ConstraintDependency(ConstraintDependencyKind.SelectedImplementation, dependencyKey, true,
+			var dependencyKey = iface.Name + ":" + requirement.Syntax.Name + ":"
+				+ (symbol?.Name ?? chosen.Method.Name) + ":" + ConstraintSignature.Describe(requirement.ReturnType) + "("
+				+ string.Join(",", requirement.Parameters.Select(parameter => parameter is null ? "?" : ConstraintSignature.Describe(parameter))) + ")";
+			dependencies.Add(new ConstraintDependency(
+				ConstraintDependencyKind.SelectedImplementation,
+				dependencyKey,
+				true,
 				callableIdentity is null ? "declaration" : "symbol"));
 		}
 
 		var environmentKey = matchingRecords.Length > 0 && matchingRecords[0].Unit is { } unit
 			? CreateResolutionEnvironment(unit).Key
 			: CurrentResolution.Key;
-		dependencies.Add(new ConstraintDependency(ConstraintDependencyKind.InterfaceConformance,
-			"conformance.nominal:" + baseType.Name + ":" + exactSignature, true, "published"));
-		dependencies.Add(new ConstraintDependency(ConstraintDependencyKind.ResolutionEnvironment, environmentKey, true,
+		dependencies.Add(new ConstraintDependency(
+			ConstraintDependencyKind.InterfaceConformance,
+			"conformance.nominal:" + baseType.Name + ":" + exactSignature,
+			true,
+			"published"));
+		dependencies.Add(new ConstraintDependency(
+			ConstraintDependencyKind.ResolutionEnvironment,
+			environmentKey,
+			true,
 			"interface.conformance.extension"));
-		evidence = new InterfaceConformanceEvidence(baseType.Identity, iface.Identity, selected.AsReadOnly(), ambiguous,
-			environmentKey, exactSignature, dependencies.AsReadOnly());
+		evidence = new InterfaceConformanceEvidence(
+			baseType.Identity,
+			iface.Identity,
+			selected.AsReadOnly(),
+			ambiguous,
+			environmentKey,
+			exactSignature,
+			dependencies.AsReadOnly());
+
 		return !ambiguous;
+
+		// <summary>
+		// Determines whether an extension record belongs to the selected interface
+		// or one of its ancestors on the concrete base type.
+		// </summary>
+		bool MatchesSelectedConformance(InterfaceConformanceExtension record)
+		{
+			if (!record.Owner.Equals(baseType.Identity))
+			{
+				return false;
+			}
+
+			if (record.Interface.Identity.Equals(iface.Identity))
+			{
+				return true;
+			}
+
+			return GetInterfaceAncestors(record.Interface).Contains(iface.Identity);
+		}
 	}
 
+	/// <summary>
+	/// Returns the selected callable identity for a resolved implementation symbol,
+	/// or the declaration identity when no resolved symbol exists.
+	/// </summary>
 	private TypeIdentity GetSelectedInterfaceMethodIdentity(FunctionDeclarationSyntax declaration, FunctionSymbol? symbol, out TypeIdentity? callableIdentity)
 	{
 		if (symbol is not null)
 		{
 			callableIdentity = GetSelectedCallableIdentity(symbol);
+
 			return callableIdentity;
 		}
 
 		callableIdentity = null;
+
 		return GetSelectedDeclarationIdentity(declaration);
 	}
 
@@ -240,14 +289,52 @@ public sealed partial class BindingContext
 		var candidates = GetExtensionMethodCandidates(baseType, record.Unit, declaration.Name)
 			.Select(entry => entry.Function)
 			.Where(candidate => candidate.Parameters.Count == requirement.Parameters.Count + 1)
-			.Where(candidate => requirement.ReturnType is not null
-				&& candidate.ReturnType.Identity.Equals(requirement.ReturnType.Identity))
-			.Where(candidate => requirement.Parameters.Select((parameter, index) =>
-					parameter is not null && index + 1 < candidate.Parameters.Count
-					&& candidate.Parameters[index + 1].Type.Identity.Equals(parameter.Identity)).All(matches => matches))
+			.Where(candidate => HasMatchingReturnType(candidate, requirement))
+			.Where(candidate => HasMatchingParameterTypes(candidate, requirement))
 			.Distinct()
 			.ToArray();
+
 		return candidates.Length == 1 ? candidates[0] : null;
+
+		// <summary>
+		// Determines whether the candidate return type matches the selected interface requirement.
+		// </summary>
+		static bool HasMatchingReturnType(FunctionSymbol candidate, BoundInterfaceMember requirement)
+		{
+			if (requirement.ReturnType is null)
+			{
+				return false;
+			}
+
+			return candidate.ReturnType.Identity.Equals(requirement.ReturnType.Identity);
+		}
+
+		// <summary>
+		// Determines whether every required interface parameter matches the corresponding extension parameter.
+		// </summary>
+		static bool HasMatchingParameterTypes(FunctionSymbol candidate, BoundInterfaceMember requirement)
+		{
+			for (var index = 0; index < requirement.Parameters.Count; index++)
+			{
+				var parameter = requirement.Parameters[index];
+				if (parameter is null)
+				{
+					return false;
+				}
+
+				if (index + 1 >= candidate.Parameters.Count)
+				{
+					return false;
+				}
+
+				if (!candidate.Parameters[index + 1].Type.Identity.Equals(parameter.Identity))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
 	}
 
 	/// <summary>
@@ -258,6 +345,7 @@ public sealed partial class BindingContext
 	internal ImmutableArray<HirConstraintWitness> CaptureSelectedReceiverEvidence(VariableSymbol receiver, TypeSymbol subject, FunctionSymbol selected)
 	{
 		var result = ImmutableArray.CreateBuilder<HirConstraintWitness>();
+
 		foreach (var proof in receiver.ProtocolProofs)
 		{
 			if (proof.IsAmbiguous || !proof.Subject.Equals(subject.Identity))
@@ -266,6 +354,7 @@ public sealed partial class BindingContext
 			foreach (var witness in proof.Members)
 			{
 				var implementation = witness.Implementation;
+
 				if (witness.Default is { } fallback)
 				{
 					TryGetProtocolDefaultImplementation(subject, fallback, out implementation);
@@ -274,8 +363,11 @@ public sealed partial class BindingContext
 				if (!ReferenceEquals(implementation, selected))
 					continue;
 
-				result.Add(new HirConstraintWitness(proof.Subject, proof.Requirement,
-					GetGenericOwner(witness.Requirement), GetSelectedCallableIdentity(selected),
+				result.Add(new HirConstraintWitness(
+					proof.Subject,
+					proof.Requirement,
+					GetGenericOwner(witness.Requirement),
+					GetSelectedCallableIdentity(selected),
 					witness.Default is { } declaration ? GetGenericOwner(declaration) : null));
 			}
 		}
@@ -292,22 +384,34 @@ public sealed partial class BindingContext
 		_protocolDefaultOrigins.Add(declaration, (owner, unit));
 	}
 
+	/// <summary>
+	/// Returns the recorded lexical origin and owner label of a protocol default declaration.
+	/// </summary>
 	internal (string Owner, CompilationUnitSyntax Unit) GetProtocolDefaultOrigin(FunctionDeclarationSyntax declaration)
 	{
 		return _protocolDefaultOrigins[declaration];
 	}
 
+	/// <summary>
+	/// Looks up an already materialized default implementation for a subject and declaration.
+	/// </summary>
 	internal bool TryGetProtocolDefaultImplementation(TypeSymbol subject, FunctionDeclarationSyntax declaration, out FunctionSymbol? symbol)
 	{
 		return _protocolDefaultImplementations.TryGetValue((subject.Identity, declaration), out symbol);
 	}
 
+	/// <summary>
+	/// Records the symbol materialized for one protocol default implementation.
+	/// </summary>
 	internal void RegisterProtocolDefaultImplementation(TypeSymbol subject, FunctionDeclarationSyntax declaration, FunctionSymbol symbol)
 	{
 		_protocolDefaultImplementations.Add((subject.Identity, declaration), symbol);
 		_materializedProtocolImplementations.Add(symbol);
 	}
 
+	/// <summary>
+	/// Checks whether a protocol default implementation is already in the materialization registry.
+	/// </summary>
 	internal bool IsMaterializedProtocolImplementation(FunctionSymbol symbol)
 	{
 		return _materializedProtocolImplementations.Contains(symbol);
@@ -322,20 +426,51 @@ public sealed partial class BindingContext
 			? proof.RequirementSignature
 			: proof.Requirement.ToDebugString();
 
-		var facts = proof.Members.Select(witness =>
-			new ConstraintProofFact("protocol.member",
-				witness.Requirement.Name + ":" + (witness.Implementation?.Name ?? witness.Default?.Name ?? witness.Requirement.Name),
-				witness.Default is not null ? "selected default" : "selected implementation")).ToArray();
+		var facts = proof.Members
+			.Select(CreateProofFact)
+			.ToArray();
 
-		var dependencies = (proof.Dependencies ?? []).Concat([
-			new ConstraintDependency(ConstraintDependencyKind.PositiveLookup,
-				"protocol.requirement:" + requirementSignature, true, "dispatch"),
-		]).Distinct().ToArray();
+		var dependencies = (proof.Dependencies ?? [])
+			.Concat([
+				new ConstraintDependency(
+					ConstraintDependencyKind.PositiveLookup,
+					"protocol.requirement:" + requirementSignature,
+					true,
+					"dispatch"),
+			])
+			.Distinct()
+			.ToArray();
 
-		return new ConstraintEvidence(proof.Requirement, proof.Subject, requirementSignature, requirementSignature,
-			CurrentResolution.Substitution.Key, proof.EnvironmentKey.Length > 0 ? proof.EnvironmentKey : CurrentResolution.Key,
-			CurrentResolution.Key, "protocol.dispatch", "structural.protocol", facts, dependencies,
-			["identity"], proof, null, []);
+		return new ConstraintEvidence(
+			proof.Requirement,
+			proof.Subject,
+			requirementSignature,
+			requirementSignature,
+			CurrentResolution.Substitution.Key,
+			proof.EnvironmentKey.Length > 0 ? proof.EnvironmentKey : CurrentResolution.Key,
+			CurrentResolution.Key,
+			"protocol.dispatch",
+			"structural.protocol",
+			facts,
+			dependencies,
+			["identity"],
+			proof,
+			null,
+			[]);
+
+		// <summary>
+		// Captures one protocol member witness as a stable proof fact with its selected implementation name.
+		// </summary>
+		static ConstraintProofFact CreateProofFact(ProtocolMemberWitness witness)
+		{
+			var selectedName = witness.Implementation?.Name ?? witness.Default?.Name ?? witness.Requirement.Name;
+			var selection = witness.Default is not null ? "selected default" : "selected implementation";
+
+			return new ConstraintProofFact(
+				"protocol.member",
+				witness.Requirement.Name + ":" + selectedName,
+				selection);
+		}
 	}
 
 	/// <summary>
@@ -349,11 +484,13 @@ public sealed partial class BindingContext
 			return name;
 
 		var text = new StringBuilder();
+
 		foreach (var proof in evidence)
 		{
 			AppendLinkageComponent(text, proof.CanonicalRequirementId);
 			AppendLinkageComponent(text, proof.ExactConstructedSignature);
 			AppendLinkageComponent(text, proof.ProofOrigin);
+
 			if (proof.Protocol is { } protocol)
 			{
 				AppendLinkageComponent(text, protocol.Members.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -367,6 +504,7 @@ public sealed partial class BindingContext
 			if (proof.Interface is { } interfaceProof)
 			{
 				AppendLinkageComponent(text, interfaceProof.Members.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
 				foreach (var member in interfaceProof.Members)
 				{
 					AppendLinkageComponent(text, "interface");
@@ -388,16 +526,33 @@ public sealed partial class BindingContext
 		return name + "$evidence$" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
 	}
 
+	/// <summary>
+	/// Determines whether the evidence proof contains no protocol or interface member witnesses.
+	/// </summary>
 	private static bool IsWitnessFree(ConstraintEvidence proof)
 	{
-		return proof.Protocol is not { Members.Count: > 0 } && proof.Interface is not { Members.Count: > 0 };
+		if (proof.Protocol is { Members.Count: > 0 })
+		{
+			return false;
+		}
+
+		if (proof.Interface is { Members.Count: > 0 })
+		{
+			return false;
+		}
+
+		return true;
 	}
 
+	/// <summary>
+	/// Appends the stable linkage components of one protocol member witness to the evidence text.
+	/// </summary>
 	private void AppendProtocolWitnessLinkage(StringBuilder text, ProtocolMemberWitness witness)
 	{
 		AppendLinkageComponent(text, "requirement");
 		AppendLinkageComponent(text, witness.Requirement.Name);
 		AppendLinkageComponent(text, witness.Requirement.ReturnType);
+
 		foreach (var parameter in witness.Requirement.Parameters)
 		{
 			AppendLinkageComponent(text, parameter.Type);
@@ -410,8 +565,11 @@ public sealed partial class BindingContext
 			AppendLinkageComponent(text, origin.Owner);
 			AppendLinkageComponent(text, fallback.Name);
 			AppendLinkageComponent(text, fallback.ReturnType);
+
 			foreach (var parameter in fallback.Parameters)
+			{
 				AppendLinkageComponent(text, parameter.Type);
+			}
 
 			AppendProducer(text, origin.Unit);
 			AppendStableIdentity(text, GetGenericOwner(fallback));
@@ -422,6 +580,7 @@ public sealed partial class BindingContext
 			AppendLinkageComponent(text, "implementation");
 			AppendLinkageComponent(text, implementation.Name);
 			AppendLinkageComponent(text, implementation.ReturnType.Name);
+
 			foreach (var parameter in implementation.Parameters)
 			{
 				AppendLinkageComponent(text, parameter.Type.Name);
@@ -444,6 +603,9 @@ public sealed partial class BindingContext
 		}
 	}
 
+	/// <summary>
+	/// Appends the package producer components or the namespace spelling for a compilation unit.
+	/// </summary>
 	private void AppendProducer(StringBuilder text, CompilationUnitSyntax? unit)
 	{
 		if (TryGetPackageProducer(unit, out var producer))
@@ -457,6 +619,9 @@ public sealed partial class BindingContext
 		}
 	}
 
+	/// <summary>
+	/// Appends one length-prefixed linkage component so concatenated tokens remain unambiguous.
+	/// </summary>
 	private static void AppendLinkageComponent(StringBuilder text, string value)
 	{
 		text.Append(value.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(':').Append(value);

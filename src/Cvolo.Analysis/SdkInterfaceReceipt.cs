@@ -19,22 +19,62 @@ namespace Cvolo.Analysis;
 /// </summary>
 internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 {
+	/// <summary>
+	/// Captures a callable interface receipt when the signature is a supported
+	/// external SDK declaration with a detached, non-private contract.
+	/// </summary>
 	internal static bool TryCaptureCallable(PreparedExecutableCompilation compilation, PreparedFunctionSignature signature,
 		AbiSignaturePlan abi, bool deferred, out SdkInterfaceReceipt receipt)
 	{
 		receipt = null!;
-		if (signature.IsExternalDeclaration != deferred || !signature.ForceExternalDefinition
-			|| signature.Declaration is not FunctionDeclarationSyntax { HasBody: true, Visibility: not Visibility.Private } declaration
-			|| declaration.IsAssociated || declaration.GenericParameters.Count != 0
-			|| signature.CallableIdentity is null || signature.ExportAlias is not null
-			|| !compilation.TryGetSdkOrigin(signature.Unit, deferred, out var origin)
-			|| !ReferenceEquals(abi.Target, compilation.Target) || abi.Kind != AbiSignatureKind.Internal
-			|| abi.IsVariadic || abi.HasHiddenContext || abi.HasSRet
-			|| !abi.TryGetExternalContract(out var contract))
+
+		if (signature.IsExternalDeclaration != deferred)
+			return false;
+
+		if (!signature.ForceExternalDefinition)
+			return false;
+
+		if (signature.Declaration is not FunctionDeclarationSyntax { HasBody: true, Visibility: not Visibility.Private } declaration)
+		{
+			return false;
+		}
+
+		if (declaration.IsAssociated)
+			return false;
+
+		if (declaration.GenericParameters.Count != 0)
+			return false;
+
+		if (signature.CallableIdentity is null)
+			return false;
+
+		if (signature.ExportAlias is not null)
+			return false;
+
+		if (!compilation.TryGetSdkOrigin(signature.Unit, deferred, out var origin))
+			return false;
+
+		if (!ReferenceEquals(abi.Target, compilation.Target))
+			return false;
+
+		if (abi.Kind != AbiSignatureKind.Internal)
+			return false;
+
+		if (abi.IsVariadic)
+			return false;
+
+		if (abi.HasHiddenContext)
+			return false;
+
+		if (abi.HasSRet)
+			return false;
+
+		if (!abi.TryGetExternalContract(out var contract))
 			return false;
 
 		var shapes = new StringBuilder();
 		var aggregate = false;
+
 		if (!CaptureValue(abi.Return, true))
 			return false;
 
@@ -45,42 +85,93 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 		}
 
 		if (aggregate)
+		{
 			contract = WithAggregateContract("sdk-call-aggregate-v1:", contract, shapes.ToString());
+		}
 
 		receipt = new SdkInterfaceReceipt(KeyFor(origin, "call", signature.EmissionName), contract);
+
 		return true;
 
+		// <summary>
+		// Captures a value plan's detached shape while tracking whether any
+		// non-void, non-scalar aggregate participates in the call contract.
+		// </summary>
 		bool CaptureValue(AbiValuePlan value, bool allowVoid)
 		{
-			if (value.OwnershipState is not null || value.PassingMode != AbiPassingMode.Direct
-				|| !TryCaptureDetachedType(compilation, value.SemanticType, allowVoid, out var shape))
+			if (value.OwnershipState is not null)
+				return false;
+
+			if (value.PassingMode != AbiPassingMode.Direct)
+				return false;
+
+			if (!TryCaptureDetachedType(compilation, value.SemanticType, allowVoid, out var shape))
 				return false;
 
 			aggregate |= !IsDetachedScalar(value.SemanticType) && !value.SemanticType.Identity.Equals(TypeSymbol.Void.Identity);
 			AppendPart(shapes, shape);
+
 			return true;
 		}
 	}
 
+	/// <summary>
+	/// Captures a storage interface receipt for a public external definition or
+	/// imported package global with exact physical layout facts.
+	/// </summary>
 	internal static bool TryCaptureStorage(PreparedExecutableCompilation compilation, PreparedGlobalStorage global,
 		bool deferred, out SdkInterfaceReceipt receipt)
 	{
 		receipt = null!;
-		if (global.DefinesStorage == deferred || global.IsForeign || !global.ExternalLinkage || !global.IsPublic
-			|| global.Storage.IsForeign || !global.Storage.Type.Equals(global.Type.Identity)
-			|| global.IsConstant == global.Storage.IsMutable
-			|| !compilation.TryGetSdkOrigin(global.EmissionUnit, deferred, out var origin)
-			|| !TryCaptureDetachedType(compilation, global.Type, false, out var shape)
-			|| !global.Type.Identity.TryGetExternalKey(out var typeKey)
-			|| !compilation.PhysicalContracts.TryGetStorage(global.Type.Identity, out var physical)
-			|| !ReferenceEquals(physical.Symbol, global.Type) || physical.Layout is not { } layout)
+
+		if (global.DefinesStorage == deferred)
+			return false;
+
+		if (global.IsForeign)
+			return false;
+
+		if (!global.ExternalLinkage)
+			return false;
+
+		if (!global.IsPublic)
+			return false;
+
+		if (global.Storage.IsForeign)
+			return false;
+
+		if (!global.Storage.Type.Equals(global.Type.Identity))
+			return false;
+
+		if (global.IsConstant == global.Storage.IsMutable)
+			return false;
+
+		if (!compilation.TryGetSdkOrigin(global.EmissionUnit, deferred, out var origin))
+			return false;
+
+		if (!TryCaptureDetachedType(compilation, global.Type, false, out var shape))
+			return false;
+
+		if (!global.Type.Identity.TryGetExternalKey(out var typeKey))
+			return false;
+
+		if (!compilation.PhysicalContracts.TryGetStorage(global.Type.Identity, out var physical))
+			return false;
+
+		if (!ReferenceEquals(physical.Symbol, global.Type))
+			return false;
+
+		if (physical.Layout is not { } layout)
 			return false;
 
 		var contract = FormattableString.Invariant($"sdk-storage-v1:{typeKey.Length}:{typeKey}:{layout.Size}:{layout.Alignment}:{(global.Storage.IsMutable ? 1 : 0)}");
+
 		if (!IsDetachedScalar(global.Type))
+		{
 			contract = WithAggregateContract("sdk-storage-aggregate-v1:", contract, shape);
+		}
 
 		receipt = new SdkInterfaceReceipt(KeyFor(origin, "storage", global.NativeName), contract);
+
 		return true;
 	}
 
@@ -94,34 +185,60 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 		var builder = new StringBuilder();
 		var active = new HashSet<TypeIdentity>();
 		contract = string.Empty;
+
 		if (!Visit(type, allowVoid))
 			return false;
 
 		contract = builder.ToString();
+
 		return true;
 
+		// <summary>
+		// Walks a detached type graph, appending its contract parts while rejecting
+		// dependent, cyclic, or physically mismatched layouts.
+		// </summary>
 		bool Visit(TypeSymbol current, bool permitsVoid)
 		{
-			if (current.Identity.IsDependent || !current.Identity.TryGetExternalKey(out var key))
+			if (current.Identity.IsDependent)
+				return false;
+
+			if (!current.Identity.TryGetExternalKey(out var key))
 				return false;
 
 			AppendPart(builder, key);
-			if (IsDetachedScalar(current) || permitsVoid && current.Identity.Equals(TypeSymbol.Void.Identity))
+
+			if (IsDetachedScalar(current))
 				return true;
 
-			if (!active.Add(current.Identity)
-				|| !compilation.PhysicalContracts.TryGetStorage(current.Identity, out var physical)
-				|| !ReferenceEquals(physical.Symbol, current) || physical.Layout is not { } layout)
+			if (permitsVoid && current.Identity.Equals(TypeSymbol.Void.Identity))
+				return true;
+
+			if (!active.Add(current.Identity))
+				return false;
+
+			if (!compilation.PhysicalContracts.TryGetStorage(current.Identity, out var physical))
+				return false;
+
+			if (!ReferenceEquals(physical.Symbol, current))
+				return false;
+
+			if (physical.Layout is not { } layout)
 				return false;
 
 			switch (current)
 			{
 				case StructTypeSymbol { IsLayoutComplete: true, HasDestructor: false, IsCanonicalFormatter: false } structure:
-					if (physical.Structure is not { } plan || plan.Size != layout.Size || plan.Alignment != layout.Alignment
-						|| plan.Fields.Count != structure.StorageFields.Count)
+					if (physical.Structure is not { } plan)
+						return false;
+
+					if (plan.Size != layout.Size || plan.Alignment != layout.Alignment)
+						return false;
+
+					if (plan.Fields.Count != structure.StorageFields.Count)
 						return false;
 
 					AppendPart(builder, plan.Fingerprint);
+
 					foreach (var field in structure.StorageFields)
 					{
 						if (!Visit(field.Type, false))
@@ -131,14 +248,18 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 					break;
 
 				case ArrayTypeSymbol { Size: > 0 } array:
-					AppendPart(builder, FormattableString.Invariant($"array-v1:{array.Size}:{layout.Size}:{layout.Alignment}"));
+					var arrayDescriptor = FormattableString.Invariant($"array-v1:{array.Size}:{layout.Size}:{layout.Alignment}");
+					AppendPart(builder, arrayDescriptor);
+
 					if (!Visit(array.ElementType, false))
 						return false;
 
 					break;
 
 				case EnumTypeSymbol enumeration when ScalarPrimitiveFacts.IsScalar(enumeration.StorageType.Identity):
-					AppendPart(builder, FormattableString.Invariant($"enum-v1:{layout.Size}:{layout.Alignment}:{enumeration.IsFlags}:{enumeration.IsNonExhaustive}:{enumeration.HasExplicitStorageType}:{enumeration.Variants.Count}"));
+					var enumDescriptor = FormattableString.Invariant($"enum-v1:{layout.Size}:{layout.Alignment}:{enumeration.IsFlags}:{enumeration.IsNonExhaustive}:{enumeration.HasExplicitStorageType}:{enumeration.Variants.Count}");
+					AppendPart(builder, enumDescriptor);
+
 					if (!Visit(enumeration.StorageType, false))
 						return false;
 
@@ -155,6 +276,7 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 			}
 
 			active.Remove(current.Identity);
+
 			return true;
 		}
 	}
@@ -165,7 +287,10 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 	/// </summary>
 	private static bool IsDetachedScalar(TypeSymbol type)
 	{
-		return ScalarPrimitiveFacts.IsScalar(type.Identity) || type.Identity.Equals(TypeSymbol.String.Identity);
+		if (ScalarPrimitiveFacts.IsScalar(type.Identity))
+			return true;
+
+		return type.Identity.Equals(TypeSymbol.String.Identity);
 	}
 
 	/// <summary>
@@ -177,14 +302,21 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 		var builder = new StringBuilder(prefix);
 		AppendPart(builder, transport);
 		AppendPart(builder, shape);
+
 		return builder.ToString();
 	}
 
+	/// <summary>
+	/// Appends a length-delimited contract part to the aggregate contract builder.
+	/// </summary>
 	private static void AppendPart(StringBuilder builder, string value)
 	{
 		builder.Append(value.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(value);
 	}
 
+	/// <summary>
+	/// Forms the canonical SDK interface key for one origin, kind, and symbol name.
+	/// </summary>
 	private static string KeyFor(SourceOrigin origin, string kind, string name)
 	{
 		return $"sdk-interface-v1:{origin}:{kind}:{name}";
@@ -199,17 +331,28 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 		if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(contract))
 			return false;
 
-		foreach (var origin in new[] { SourceOrigin.BaseSdk, SourceOrigin.SystemSdk })
+		var origins = new[] { SourceOrigin.BaseSdk, SourceOrigin.SystemSdk };
+
+		foreach (var origin in origins)
 		{
 			var call = KeyFor(origin, "call", "");
 			var storage = KeyFor(origin, "storage", "");
+
 			if (key.StartsWith(call, StringComparison.Ordinal) && key.Length > call.Length)
-				return IsCallableDescriptor(contract.AsSpan())
-					|| IsAggregateDescriptor(contract, "sdk-call-aggregate-v1:", true);
+			{
+				if (IsCallableDescriptor(contract.AsSpan()))
+					return true;
+
+				return IsAggregateDescriptor(contract, "sdk-call-aggregate-v1:", true);
+			}
 
 			if (key.StartsWith(storage, StringComparison.Ordinal) && key.Length > storage.Length)
-				return IsStorageDescriptor(contract.AsSpan())
-					|| IsAggregateDescriptor(contract, "sdk-storage-aggregate-v1:", false);
+			{
+				if (IsStorageDescriptor(contract.AsSpan()))
+					return true;
+
+				return IsAggregateDescriptor(contract, "sdk-storage-aggregate-v1:", false);
+			}
 		}
 
 		return false;
@@ -226,19 +369,40 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 			return false;
 
 		var remaining = contract.AsSpan(prefix.Length);
-		if (!TryReadPart(ref remaining, out var transport)
-			|| !TryReadPart(ref remaining, out var shape) || shape.IsEmpty || !remaining.IsEmpty)
+		if (!TryReadPart(ref remaining, out var transport))
 			return false;
 
-		return callable ? IsCallableDescriptor(transport) : IsStorageDescriptor(transport);
+		if (!TryReadPart(ref remaining, out var shape))
+			return false;
+
+		if (shape.IsEmpty)
+			return false;
+
+		if (!remaining.IsEmpty)
+			return false;
+
+		if (callable)
+			return IsCallableDescriptor(transport);
+
+		return IsStorageDescriptor(transport);
 	}
 
+	/// <summary>
+	/// Checks whether a contract carries the exact current callable ABI signature prefix.
+	/// </summary>
 	private static bool IsCallableDescriptor(ReadOnlySpan<char> contract)
 	{
 		var prefix = FormattableString.Invariant($"abi-signature:{AbiSignaturePlan.ContractRevision}:");
-		return contract.Length > prefix.Length && contract.StartsWith(prefix, StringComparison.Ordinal);
+		if (contract.Length <= prefix.Length)
+			return false;
+
+		return contract.StartsWith(prefix, StringComparison.Ordinal);
 	}
 
+	/// <summary>
+	/// Checks whether a contract carries the exact storage envelope grammar for
+	/// a nominal type key, size, alignment, and mutability flag.
+	/// </summary>
 	private static bool IsStorageDescriptor(ReadOnlySpan<char> contract)
 	{
 		const string Prefix = "sdk-storage-v1:";
@@ -246,35 +410,77 @@ internal sealed record SdkInterfaceReceipt(string Key, string Contract)
 			return false;
 
 		var remaining = contract[Prefix.Length..];
-		if (!TryReadPart(ref remaining, out var key) || !key.StartsWith("type-key-v1:", StringComparison.Ordinal)
-			|| remaining.IsEmpty || remaining[0] != ':')
+		if (!TryReadPart(ref remaining, out var key))
+			return false;
+
+		if (!key.StartsWith("type-key-v1:", StringComparison.Ordinal))
+			return false;
+
+		if (remaining.IsEmpty)
+			return false;
+
+		if (remaining[0] != ':')
 			return false;
 
 		remaining = remaining[1..];
-		return TryReadNumber(ref remaining, out var size) && size >= 0
-			&& TryReadNumber(ref remaining, out var alignment) && alignment > 0
-			&& (remaining.SequenceEqual("0") || remaining.SequenceEqual("1"));
+
+		if (!TryReadNumber(ref remaining, out var size))
+			return false;
+
+		if (size < 0)
+			return false;
+
+		if (!TryReadNumber(ref remaining, out var alignment))
+			return false;
+
+		if (alignment <= 0)
+			return false;
+
+		if (remaining.SequenceEqual("0"))
+			return true;
+
+		return remaining.SequenceEqual("1");
 	}
 
+	/// <summary>
+	/// Reads one length-delimited part from the remaining contract span and advances it.
+	/// </summary>
 	private static bool TryReadPart(ref ReadOnlySpan<char> remaining, out ReadOnlySpan<char> value)
 	{
 		value = default;
-		if (!TryReadNumber(ref remaining, out var length) || length < 0 || length > remaining.Length)
+
+		if (!TryReadNumber(ref remaining, out var length))
+			return false;
+
+		if (length < 0)
+			return false;
+
+		if (length > remaining.Length)
 			return false;
 
 		value = remaining[..(int)length];
 		remaining = remaining[(int)length..];
+
 		return true;
 	}
 
+	/// <summary>
+	/// Reads a decimal number followed by a colon from the remaining contract span.
+	/// </summary>
 	private static bool TryReadNumber(ref ReadOnlySpan<char> remaining, out long value)
 	{
 		value = 0;
 		var separator = remaining.IndexOf(':');
-		if (separator <= 0 || !long.TryParse(remaining[..separator], NumberStyles.None, CultureInfo.InvariantCulture, out value))
+		if (separator <= 0)
 			return false;
 
+		if (!long.TryParse(remaining[..separator], NumberStyles.None, CultureInfo.InvariantCulture, out value))
+		{
+			return false;
+		}
+
 		remaining = remaining[(separator + 1)..];
+
 		return true;
 	}
 }

@@ -33,6 +33,7 @@ public sealed partial class BindingContext
 	{
 		ArgumentNullException.ThrowIfNull(substitution);
 		_activeGenericSubstitutions.Push(substitution);
+
 		return new GenericSubstitutionScope(this);
 	}
 
@@ -44,6 +45,9 @@ public sealed partial class BindingContext
 		private readonly BindingContext _context = context;
 		private bool _disposed;
 
+		/// <summary>
+		/// Restores the previous substitution scope once and ignores repeated disposal.
+		/// </summary>
 		public void Dispose()
 		{
 			if (_disposed)
@@ -70,9 +74,12 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal IDisposable? EnterGeneratedGenericSubstitution(SyntaxNode declaration)
 	{
-		return _generatedGenericSubstitutions.TryGetValue(declaration, out var substitution)
-			? EnterGenericSubstitution(substitution)
-			: null;
+		if (_generatedGenericSubstitutions.TryGetValue(declaration, out var substitution))
+		{
+			return EnterGenericSubstitution(substitution);
+		}
+
+		return null;
 	}
 
 	/// <summary>
@@ -91,12 +98,18 @@ public sealed partial class BindingContext
 	/// </summary>
 	public sealed class GenericSubstitution
 	{
+		/// <summary>
+		/// Captures one declaration's owner identity and ordered lexical parameter names.
+		/// </summary>
 		private sealed record LexicalScope(TypeIdentity Owner, IReadOnlyList<string> ParameterNames);
 
 		private readonly List<LexicalScope> _scopes;
 		private readonly Dictionary<TypeIdentity, TypeSymbol> _arguments;
 		private readonly Dictionary<TypeIdentity, TypeSymbol> _boundTypes;
 
+		/// <summary>
+		/// Creates an empty substitution used as the mutable accumulator when composing scopes.
+		/// </summary>
 		private GenericSubstitution()
 		{
 			_scopes = [];
@@ -104,14 +117,20 @@ public sealed partial class BindingContext
 			_boundTypes = [];
 		}
 
+		/// <summary>
+		/// Creates a substitution binding each declared parameter identity to its concrete argument.
+		/// </summary>
 		internal GenericSubstitution(TypeIdentity owner, IReadOnlyList<string> parameters, IReadOnlyList<TypeSymbol> arguments)
 		{
 			if (parameters.Count != arguments.Count)
+			{
 				throw new ArgumentException("Generic argument count must match the declaration's parameters.", nameof(arguments));
+			}
 
 			_scopes = [new LexicalScope(owner, Array.AsReadOnly(parameters.ToArray()))];
 			_arguments = [];
 			_boundTypes = [];
+
 			for (var ordinal = 0; ordinal < parameters.Count; ordinal++)
 			{
 				var parameter = TypeIdentity.Parameter(owner, ordinal);
@@ -133,6 +152,7 @@ public sealed partial class BindingContext
 			CopyArguments(inner._arguments, result._arguments);
 			CopyBoundTypes(_boundTypes, result._boundTypes);
 			CopyBoundTypes(inner._boundTypes, result._boundTypes);
+
 			return result;
 		}
 
@@ -148,6 +168,7 @@ public sealed partial class BindingContext
 			CopyArguments(_arguments, result._arguments);
 			CopyBoundTypes(_boundTypes, result._boundTypes);
 			result._boundTypes[subject] = replacement;
+
 			return result;
 		}
 
@@ -158,13 +179,16 @@ public sealed partial class BindingContext
 		internal Dictionary<string, TypeSymbol> GetLexicalArguments()
 		{
 			var result = new Dictionary<string, TypeSymbol>(StringComparer.Ordinal);
+
 			foreach (var scope in _scopes)
 			{
 				for (var ordinal = 0; ordinal < scope.ParameterNames.Count; ordinal++)
 				{
 					var parameter = TypeIdentity.Parameter(scope.Owner, ordinal);
 					if (_arguments.TryGetValue(parameter, out var argument))
+					{
 						result[scope.ParameterNames[ordinal]] = argument;
+					}
 				}
 			}
 
@@ -178,6 +202,7 @@ public sealed partial class BindingContext
 		internal Resolution.GenericSubstitutionIdentity GetEnvironmentIdentity()
 		{
 			var labels = new Dictionary<TypeIdentity, string>();
+
 			foreach (var scope in _scopes)
 			{
 				for (var ordinal = 0; ordinal < scope.ParameterNames.Count; ordinal++)
@@ -189,16 +214,38 @@ public sealed partial class BindingContext
 
 			var parameters = _arguments
 				.OrderBy(entry => entry.Key.ToDebugString(), StringComparer.Ordinal)
-				.Select(entry => new Resolution.GenericParameterBinding(
-					entry.Key.ToDebugString(), entry.Value.Identity.ToDebugString(),
-					labels.TryGetValue(entry.Key, out var label) ? label : string.Empty))
+				.Select(CreateParameterBinding)
 				.ToImmutableArray();
 			var boundTypes = _boundTypes
 				.OrderBy(entry => entry.Key.ToDebugString(), StringComparer.Ordinal)
-				.Select(entry => new Resolution.GenericParameterBinding(
-					entry.Key.ToDebugString(), entry.Value.Identity.ToDebugString(), string.Empty))
+				.Select(CreateBoundTypeBinding)
 				.ToImmutableArray();
+
 			return new Resolution.GenericSubstitutionIdentity(parameters, boundTypes);
+
+			// <summary>
+			// Creates a parameter binding with its innermost lexical spelling when recorded.
+			// </summary>
+			Resolution.GenericParameterBinding CreateParameterBinding(KeyValuePair<TypeIdentity, TypeSymbol> entry)
+			{
+				var label = labels.TryGetValue(entry.Key, out var recordedLabel) ? recordedLabel : string.Empty;
+
+				return new Resolution.GenericParameterBinding(
+					entry.Key.ToDebugString(),
+					entry.Value.Identity.ToDebugString(),
+					label);
+			}
+
+			// <summary>
+			// Creates a bound-type binding without a lexical spelling.
+			// </summary>
+			static Resolution.GenericParameterBinding CreateBoundTypeBinding(KeyValuePair<TypeIdentity, TypeSymbol> entry)
+			{
+				return new Resolution.GenericParameterBinding(
+					entry.Key.ToDebugString(),
+					entry.Value.Identity.ToDebugString(),
+					string.Empty);
+			}
 		}
 
 		/// <summary>
@@ -217,6 +264,7 @@ public sealed partial class BindingContext
 		internal string GetParameterIdentityKey()
 		{
 			var builder = new System.Text.StringBuilder();
+
 			foreach (var pair in _arguments.OrderBy(entry => entry.Key.ToDebugString(), StringComparer.Ordinal))
 			{
 				builder.Append(pair.Key.ToDebugString())
@@ -226,6 +274,7 @@ public sealed partial class BindingContext
 			}
 
 			builder.Append('|');
+
 			foreach (var pair in _boundTypes.OrderBy(entry => entry.Key.ToDebugString(), StringComparer.Ordinal))
 			{
 				builder.Append(pair.Key.ToDebugString())
@@ -252,15 +301,18 @@ public sealed partial class BindingContext
 		internal bool TryGetArgument(string name, out TypeSymbol? argument)
 		{
 			argument = null;
+
 			for (var scopeIndex = _scopes.Count - 1; scopeIndex >= 0; scopeIndex--)
 			{
 				var scope = _scopes[scopeIndex];
 				var ordinal = -1;
+
 				for (var index = 0; index < scope.ParameterNames.Count; index++)
 				{
 					if (string.Equals(scope.ParameterNames[index], name, StringComparison.Ordinal))
 					{
 						ordinal = index;
+
 						break;
 					}
 				}
@@ -290,7 +342,9 @@ public sealed partial class BindingContext
 		private static void CopyArguments(Dictionary<TypeIdentity, TypeSymbol> source, Dictionary<TypeIdentity, TypeSymbol> destination)
 		{
 			foreach (var (parameter, argument) in source)
+			{
 				destination[parameter] = argument;
+			}
 		}
 
 		/// <summary>
@@ -299,7 +353,9 @@ public sealed partial class BindingContext
 		private static void CopyBoundTypes(Dictionary<TypeIdentity, TypeSymbol> source, Dictionary<TypeIdentity, TypeSymbol> destination)
 		{
 			foreach (var (subject, replacement) in source)
+			{
 				destination[subject] = replacement;
+			}
 		}
 	}
 
@@ -321,12 +377,16 @@ public sealed partial class BindingContext
 
 		if (type.OpenApplication is { } application)
 		{
-			var arguments = application.Arguments.Select(argument => SubstituteType(argument, substitution)).ToList();
+			var arguments = application.Arguments
+				.Select(argument => SubstituteType(argument, substitution))
+				.ToList();
 			if (arguments.SequenceEqual(application.Arguments))
 				return type;
 
-			if (arguments.Any(argument => argument.Identity.IsDependent || argument.OpenApplication is not null))
+			if (HasUnresolvedOpenArgument(arguments))
+			{
 				return GetOrCreateOpenApplication(application.Definition, arguments);
+			}
 
 			return InstantiateConcreteApplication(application.Definition, arguments);
 		}
@@ -334,24 +394,28 @@ public sealed partial class BindingContext
 		if (type is PointerTypeSymbol reference)
 		{
 			var referent = SubstituteType(reference.ReferencedType, substitution);
+
 			return referent.Equals(reference.ReferencedType) ? type : new PointerTypeSymbol(referent, reference.IsMutable);
 		}
 
 		if (type is RawPointerTypeSymbol pointer)
 		{
 			var element = SubstituteType(pointer.ElementType, substitution);
+
 			return element.Equals(pointer.ElementType) ? type : new RawPointerTypeSymbol(element);
 		}
 
 		if (type is ArrayTypeSymbol array)
 		{
 			var element = SubstituteType(array.ElementType, substitution);
+
 			return element.Equals(array.ElementType) ? type : new ArrayTypeSymbol(element, array.Size);
 		}
 
 		if (type is SliceTypeSymbol slice)
 		{
 			var element = SubstituteType(slice.ElementType, substitution);
+
 			return element.Equals(slice.ElementType) ? type : new SliceTypeSymbol(element);
 		}
 
@@ -365,11 +429,13 @@ public sealed partial class BindingContext
 	private TypeSymbol InstantiateConcreteApplication(TypeSymbol definition, IReadOnlyList<TypeSymbol> arguments)
 	{
 		var typeArguments = arguments.ToList();
+
 		return definition switch
 		{
 			StructTypeSymbol => InstantiateGenericStruct(GenericStructTemplates[definition.Name], definition.Name, typeArguments),
 			UnionTypeSymbol => InstantiateGenericUnion(GenericUnionTemplates[definition.Name], definition.Name, typeArguments),
-			DelegateTypeSymbol => InstantiateGenericDelegate(GenericDelegateTemplates[definition.Name], definition.Name, typeArguments) ?? throw new InvalidOperationException("Dependent delegate substitution has no valid signature."),
+			DelegateTypeSymbol => InstantiateGenericDelegate(GenericDelegateTemplates[definition.Name], definition.Name, typeArguments)
+				?? throw new InvalidOperationException("Dependent delegate substitution has no valid signature."),
 			InterfaceTypeSymbol interfaceType => InstantiateGenericInterface(interfaceType, InterfaceTemplates[interfaceType.Name], typeArguments),
 			ProtocolTypeSymbol => InstantiateGenericProtocol(ProtocolTemplates[definition.Name], definition.Name, typeArguments),
 			_ => throw new InvalidOperationException("A generic definition is required.")
@@ -386,6 +452,9 @@ public sealed partial class BindingContext
 		return new GenericSubstitution(GetGenericOwner(declaration), [], []);
 	}
 
+	/// <summary>
+	/// Creates an anonymous owner-scoped substitution for parameters without a source declaration.
+	/// </summary>
 	internal GenericSubstitution CreateAnonymousGenericSubstitution(IReadOnlyList<string> parameters, IReadOnlyList<TypeSymbol> arguments)
 	{
 		return new GenericSubstitution(_typeUniverse.AllocateDeclaration(), parameters, arguments);
@@ -402,6 +471,7 @@ public sealed partial class BindingContext
 		var arguments = parameters
 			.Select((name, ordinal) => (TypeSymbol)new TypeParameterSymbol(name, TypeIdentity.Parameter(owner, ordinal)))
 			.ToArray();
+
 		return new GenericSubstitution(owner, parameters, arguments);
 	}
 
@@ -410,11 +480,16 @@ public sealed partial class BindingContext
 	/// earlier parameter slots bound to their structured concrete arguments. Dependent
 	/// defaults keep the placeholder identities of later parameters.
 	/// </summary>
-	internal TypeSymbol? ResolveGenericDefaultType(SyntaxNode declaration, IReadOnlyList<string> parameters,
-		IReadOnlyList<TypeSymbol> resolvedPrefix, string defaultTypeName, CompilationUnitSyntax? definingUnit)
+	internal TypeSymbol? ResolveGenericDefaultType(
+		SyntaxNode declaration,
+		IReadOnlyList<string> parameters,
+		IReadOnlyList<TypeSymbol> resolvedPrefix,
+		string defaultTypeName,
+		CompilationUnitSyntax? definingUnit)
 	{
 		var owner = GetGenericOwner(declaration);
 		var arguments = new TypeSymbol[parameters.Count];
+
 		for (var ordinal = 0; ordinal < parameters.Count; ordinal++)
 		{
 			arguments[ordinal] = ordinal < resolvedPrefix.Count
@@ -423,9 +498,13 @@ public sealed partial class BindingContext
 		}
 
 		var substitution = new GenericSubstitution(owner, parameters, arguments);
+
 		return ResolveDeclaredTypeInUnit(defaultTypeName, definingUnit, substitution);
 	}
 
+	/// <summary>
+	/// Resolves an extension body owner by expanding open aggregate parameters through their generic scopes.
+	/// </summary>
 	internal TypeSymbol? ResolveExtensionBodyOwner(string name)
 	{
 		var definition = ResolveType(name);
@@ -441,7 +520,10 @@ public sealed partial class BindingContext
 			if (parameters.Any(parameter => !scope.Contains(parameter)))
 				return definition;
 
-			var arguments = parameters.Select(parameter => (TypeSymbol)new TypeParameterSymbol(parameter, scope.GetParameterIdentity(parameter))).ToList();
+			var arguments = parameters
+				.Select(parameter => (TypeSymbol)new TypeParameterSymbol(parameter, scope.GetParameterIdentity(parameter)))
+				.ToList();
+
 			return GetOrCreateOpenApplication(definition, arguments);
 		}
 
@@ -502,7 +584,15 @@ public sealed partial class BindingContext
 		}
 		else if (definition is DelegateTypeSymbol delegateType)
 		{
-			result = new DelegateTypeSymbol(name, TypeSymbol.Void, [], delegateType.GenericParameters, arguments, delegateType.IsNative, delegateType.CallingConvention, identity)
+			result = new DelegateTypeSymbol(
+				name,
+				TypeSymbol.Void,
+				[],
+				delegateType.GenericParameters,
+				arguments,
+				delegateType.IsNative,
+				delegateType.CallingConvention,
+				identity)
 			{
 				OpenApplication = application,
 				Visibility = delegateType.Visibility,
@@ -512,7 +602,12 @@ public sealed partial class BindingContext
 		}
 		else if (definition is InterfaceTypeSymbol interfaceType)
 		{
-			result = new InterfaceTypeSymbol(name, InterfaceTemplates[definition.Name], arguments, definition.Name, identity)
+			result = new InterfaceTypeSymbol(
+				name,
+				InterfaceTemplates[definition.Name],
+				arguments,
+				definition.Name,
+				identity)
 			{
 				OpenApplication = application,
 				Visibility = interfaceType.Visibility
@@ -520,13 +615,19 @@ public sealed partial class BindingContext
 		}
 		else if (definition is ProtocolTypeSymbol protocol)
 		{
-			result = new ProtocolTypeSymbol(name, [], protocol.GenericParameters, protocol.Constraint, new HashSet<string>(), identity: identity)
+			result = new ProtocolTypeSymbol(
+				name,
+				[],
+				protocol.GenericParameters,
+				protocol.Constraint,
+				new HashSet<string>(),
+				identity: identity)
 			{
 				OpenApplication = application,
 				BoundTypeArguments = Array.AsReadOnly(arguments.ToArray()),
 				Visibility = protocol.Visibility,
 				ProjectOpenMembers = () => protocol.Members,
-				ProjectOpenCanonicalMembers = () => GetEffectiveProtocolShape(protocol.Name, arguments.Select(argument => argument.Name).ToList(), ProtocolTemplates[protocol.Name]).CanonicalMembers
+				ProjectOpenCanonicalMembers = () => ProjectCanonicalMembers(protocol)
 			};
 		}
 		else
@@ -535,9 +636,28 @@ public sealed partial class BindingContext
 		}
 
 		_constructedTypes.Add(identity, result);
+
 		return result;
+
+		// <summary>
+		// Projects canonical members for an open protocol application from its bound argument names.
+		// </summary>
+		IReadOnlySet<string> ProjectCanonicalMembers(ProtocolTypeSymbol protocol)
+		{
+			var argumentNames = arguments
+				.Select(argument => argument.Name)
+				.ToList();
+
+			return GetEffectiveProtocolShape(
+				protocol.Name,
+				argumentNames,
+				ProtocolTemplates[protocol.Name]).CanonicalMembers;
+		}
 	}
 
+	/// <summary>
+	/// Returns the declared generic parameter names for a supported aggregate definition.
+	/// </summary>
 	private IReadOnlyList<string> GetAggregateParameters(TypeSymbol definition)
 	{
 		return definition switch
@@ -566,6 +686,7 @@ public sealed partial class BindingContext
 
 		var owner = GetGenericOwner(declaration);
 		var result = new Dictionary<TypeIdentity, TypeSymbol>();
+
 		for (var index = 0; index < application.Arguments.Count; index++)
 		{
 			result.Add(TypeIdentity.Parameter(owner, index), application.Arguments[index]);
@@ -580,6 +701,7 @@ public sealed partial class BindingContext
 	private List<StructFieldSymbol> ProjectStructFields(StructTypeSymbol definition, IReadOnlyDictionary<TypeIdentity, TypeSymbol> substitutions)
 	{
 		var result = new List<StructFieldSymbol>(definition.Fields.Count);
+
 		foreach (var field in definition.Fields)
 		{
 			result.Add(new StructFieldSymbol(field.Name, SubstituteOpenType(field.Type, substitutions))
@@ -593,9 +715,13 @@ public sealed partial class BindingContext
 		return result;
 	}
 
+	/// <summary>
+	/// Projects union field facts while keeping the original declaration and layout untouched.
+	/// </summary>
 	private IReadOnlyList<UnionFieldSymbol> ProjectUnionFields(UnionTypeSymbol definition, IReadOnlyDictionary<TypeIdentity, TypeSymbol> substitutions)
 	{
 		var result = new List<UnionFieldSymbol>(definition.Fields.Count);
+
 		foreach (var field in definition.Fields)
 		{
 			result.Add(new UnionFieldSymbol(field.Name, SubstituteOpenType(field.Type, substitutions), field.IsVoidVariant)
@@ -614,6 +740,7 @@ public sealed partial class BindingContext
 	private IReadOnlyList<Symbols.ParameterSymbol> ProjectDelegateParameters(DelegateTypeSymbol definition, IReadOnlyDictionary<TypeIdentity, TypeSymbol> substitutions)
 	{
 		var result = new List<Symbols.ParameterSymbol>(definition.Parameters.Count);
+
 		foreach (var parameter in definition.Parameters)
 		{
 			result.Add(new Symbols.ParameterSymbol(parameter.Name, SubstituteOpenType(parameter.Type, substitutions), parameter.DefaultArgument)
@@ -637,24 +764,20 @@ public sealed partial class BindingContext
 
 		if (type.OpenApplication is { } application)
 		{
-			var arguments = application.Arguments.Select(argument => SubstituteOpenType(argument, substitutions)).ToList();
+			var arguments = application.Arguments
+				.Select(argument => SubstituteOpenType(argument, substitutions))
+				.ToList();
 			if (arguments.SequenceEqual(application.Arguments))
 				return type;
 
-			if (arguments.Any(argument => argument.Identity.IsDependent || argument.OpenApplication is not null))
+			if (HasUnresolvedOpenArgument(arguments))
+			{
 				return GetOrCreateOpenApplication(application.Definition, arguments);
+			}
 
 			// The nested application has become fully concrete. Use the existing concrete
 			// instantiation path, rather than publishing a second descriptor for its key.
-			return application.Definition switch
-			{
-				StructTypeSymbol => InstantiateGenericStruct(GenericStructTemplates[application.Definition.Name], application.Definition.Name, arguments),
-				UnionTypeSymbol => InstantiateGenericUnion(GenericUnionTemplates[application.Definition.Name], application.Definition.Name, arguments),
-				DelegateTypeSymbol => InstantiateGenericDelegate(GenericDelegateTemplates[application.Definition.Name], application.Definition.Name, arguments) ?? throw new InvalidOperationException("Dependent delegate substitution has no valid signature."),
-				InterfaceTypeSymbol interfaceType => InstantiateGenericInterface(interfaceType, InterfaceTemplates[interfaceType.Name], arguments),
-				ProtocolTypeSymbol => InstantiateGenericProtocol(ProtocolTemplates[application.Definition.Name], application.Definition.Name, arguments),
-				_ => throw new InvalidOperationException("A generic definition is required.")
-			};
+			return InstantiateConcreteApplication(application.Definition, arguments);
 		}
 
 		return type switch
@@ -665,5 +788,26 @@ public sealed partial class BindingContext
 			SliceTypeSymbol slice => new SliceTypeSymbol(SubstituteOpenType(slice.ElementType, substitutions)),
 			_ => type
 		};
+	}
+
+	/// <summary>
+	/// Determines whether any substituted type argument still depends on open generic parameters.
+	/// </summary>
+	private static bool HasUnresolvedOpenArgument(IReadOnlyList<TypeSymbol> arguments)
+	{
+		foreach (var argument in arguments)
+		{
+			if (argument.Identity.IsDependent)
+			{
+				return true;
+			}
+
+			if (argument.OpenApplication is not null)
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

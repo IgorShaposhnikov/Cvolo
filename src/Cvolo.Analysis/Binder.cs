@@ -15,6 +15,9 @@ using Cvolo.Syntax;
 
 namespace Cvolo.Analysis;
 
+/// <summary>
+/// Coordinates declaration binding, validation, analysis passes, and emission preparation.
+/// </summary>
 public sealed class Binder
 {
 	private readonly BindingContext _context;
@@ -24,19 +27,37 @@ public sealed class Binder
 	private CompilationUnitSyntax[]? _sourceUnits;
 	private CompilationUnitSyntax[]? _boundUnits;
 
+	/// <summary>
+	/// Creates a standalone binder backed by an isolated compilation input domain.
+	/// </summary>
 	public Binder()
 		: this(CompilationInputDomain.CreateStandaloneSnapshot())
 	{
 	}
 
+	/// <summary>
+	/// Creates a binder over the supplied query snapshot.
+	/// </summary>
 	internal Binder(QuerySnapshot queries)
 	{
 		_context = new BindingContext(queries);
 	}
 
-	public BindingContext Context => _context;
+	/// <summary>
+	/// Gets the binding context shared by the compiler passes.
+	/// </summary>
+	public BindingContext Context
+	{
+		get => _context;
+	}
 
-	public DiagnosticBag Diagnostics => _context.Diagnostics;
+	/// <summary>
+	/// Gets the diagnostic bag owned by the binding context.
+	/// </summary>
+	public DiagnosticBag Diagnostics
+	{
+		get => _context.Diagnostics;
+	}
 
 	/// <summary>
 	/// Runs the current executable prebinding preparation once for all
@@ -49,6 +70,7 @@ public sealed class Binder
 	public List<CompilationUnitSyntax> PrepareExecutableSources(IReadOnlyList<CompilationUnitSyntax> units, ISyntaxParser parser, bool strictOption, ISet<CompilationUnitSyntax>? trackedUnits = null)
 	{
 		_context.EnableBoundTryExecution = true;
+
 		return ExecutableSourceProjection.Prepare(units, parser, strictOption, _context, trackedUnits);
 	}
 
@@ -65,6 +87,7 @@ public sealed class Binder
 		var lowered = ExecutableSourceProjection.Lower(units, _context, trackedUnits);
 		_sourceUnits = units.ToArray();
 		_loweredUnits = lowered.ToArray();
+
 		return lowered;
 	}
 
@@ -77,26 +100,29 @@ public sealed class Binder
 	/// </summary>
 	public PreparedExecutableCompilation PrepareEmission(IReadOnlyList<CompilationUnitSyntax> units, IReadOnlySet<string>? definedGlobalNames = null)
 	{
-		if (!_importsValidated || _context.Diagnostics.HasErrors || _loweredUnits is null || _sourceUnits is null || _boundUnits is null
-			|| !_sourceUnits.SequenceEqual(_boundUnits, ReferenceEqualityComparer.Instance)
-			|| !units.SequenceEqual(_loweredUnits, ReferenceEqualityComparer.Instance)
-			|| units.Any(unit => !_context.FileContexts.ContainsKey(unit)))
+		if (HasInvalidEmissionPreparation(units))
 			throw new InvalidOperationException("Emission requires the successfully bound, lowered units of this compilation.");
 
+		// HasInvalidEmissionPreparation returned false, so the prepared unit arrays are non-null.
+		var sourceUnits = _sourceUnits!;
+		var loweredUnits = _loweredUnits!;
 		var inspection = new PreparedMirInspection(_context);
 		var plans = _context.PrepareVerifiedHeapCleanupPlans(inspection);
+
 		foreach (var declaration in _context.DirectHeapReturnPlans.Keys)
 		{
 			if (!plans.TryGetValue(declaration, out var plan) || plan.PartialTerminalReleases is not null)
 				throw new InvalidOperationException($"Heap return selection for '{declaration.Name}' is missing its verified MIR projection.");
 		}
 
-		var inventory = _context.InspectExecutableBodies(_sourceUnits, _loweredUnits, inspection);
-		var globals = _context.PrepareGlobalStorage(definedGlobalNames, _sourceUnits, _loweredUnits);
+		var inventory = _context.InspectExecutableBodies(sourceUnits, loweredUnits, inspection);
+		var globals = _context.PrepareGlobalStorage(definedGlobalNames, sourceUnits, loweredUnits);
 		var omittedDefinitions = new HashSet<TypeIdentity>();
 		var referencedDefinitions = CollectReferencedDefinitions(inventory);
 		var definitions = _context.PrepareFunctionBodies(units);
-		var functions = definitions.Where(definition => !ShouldOmitDefinition(definition)).ToImmutableArray();
+		var functions = definitions
+			.Where(definition => !ShouldOmitDefinition(definition))
+			.ToImmutableArray();
 		var signatures = _context.PrepareFunctionSignatures(units)
 			.Where(signature => signature.CallableIdentity is null || !omittedDefinitions.Contains(signature.CallableIdentity))
 			.ToImmutableArray();
@@ -104,8 +130,12 @@ public sealed class Binder
 		var dependencies = _context.InspectExecutableDependencies(functions, signatures, inventory, globals, inspection);
 		var coverage = PreparedModuleCoverage.Inspect(dependencies, functions, signatures, inventory, globals, inspection, _context.Target);
 		BodyGraphBoundary.PublishExecutableBodies(_context, inspection, inventory);
+
 		return new PreparedExecutableCompilation(units, _context, plans, inventory, globals, definedGlobalNames, functions, signatures, delegates, dependencies, coverage);
 
+		// <summary>
+		// Decides whether a prepared function body lacks verified executable evidence and can be omitted.
+		// </summary>
 		bool ShouldOmitDefinition(PreparedFunctionBody definition)
 		{
 			if (definition.EmissionName == "main" || definition.CallableIdentity is not { } identity)
@@ -126,8 +156,43 @@ public sealed class Binder
 				return false;
 
 			omittedDefinitions.Add(identity);
+
 			return true;
 		}
+	}
+
+	/// <summary>
+	/// Checks whether emission preparation has the bound, lowered, and registered units
+	/// required to build a prepared executable compilation.
+	/// </summary>
+	private bool HasInvalidEmissionPreparation(IReadOnlyList<CompilationUnitSyntax> units)
+	{
+		if (!_importsValidated)
+		{
+			return true;
+		}
+
+		if (_context.Diagnostics.HasErrors)
+		{
+			return true;
+		}
+
+		if (_loweredUnits is null || _sourceUnits is null || _boundUnits is null)
+		{
+			return true;
+		}
+
+		if (!_sourceUnits.SequenceEqual(_boundUnits, ReferenceEqualityComparer.Instance))
+		{
+			return true;
+		}
+
+		if (!units.SequenceEqual(_loweredUnits, ReferenceEqualityComparer.Instance))
+		{
+			return true;
+		}
+
+		return units.Any(unit => !_context.FileContexts.ContainsKey(unit));
 	}
 
 	/// <summary>
@@ -140,6 +205,7 @@ public sealed class Binder
 	private static HashSet<TypeIdentity> CollectReferencedDefinitions(ImmutableArray<PreparedBodyEntry> inventory)
 	{
 		var referenced = new HashSet<TypeIdentity>();
+
 		foreach (var entry in inventory)
 		{
 			if (entry.Hir is HirConcreteBody concrete)
@@ -201,6 +267,7 @@ public sealed class Binder
 	public void BindAndValidateImports(IReadOnlyList<CompilationUnitSyntax> units, ICompilerObserver? observer = null, string? parentOperationId = null)
 	{
 		_deferBoundaryPublication = true;
+
 		try
 		{
 			Bind(units, observer ?? NoopCompilerObserver.Instance, parentOperationId);
@@ -221,7 +288,9 @@ public sealed class Binder
 	/// must not change compiler semantics).
 	/// </summary>
 	public void Bind(IReadOnlyList<CompilationUnitSyntax> units)
-		=> Bind(units, NoopCompilerObserver.Instance, parentOperationId: null);
+	{
+		Bind(units, NoopCompilerObserver.Instance, parentOperationId: null);
+	}
 
 	/// <summary>
 	/// Binds with observability: one <c>bind.pass</c> span per compiler pass, in pass
@@ -235,10 +304,40 @@ public sealed class Binder
 		_loweredUnits = null;
 		_sourceUnits = null;
 		_boundUnits = null;
+
 		// Seal target and implementation scope before any pass can publish facts.
 		_context.SealDefinitionScope();
 		BodyEnvironmentInputs.Prepare(_context, units);
 
+		// Pass 1: Gather all symbols (Cross-file visibility)
+		RunPass("declaration", () => new DeclarationPass(_context).Process(units));
+
+		// Pass 2: Check types, function bodies, and logic
+		RunPass("validation", RunValidationPass);
+
+		var graphFacts = new BindingOwnershipFlowFactsSource(_context);
+
+		// Pass 3: Check logic flow before safety rules
+		RunPass("flow", () => new FlowAnalysisPass(_context, graphFacts).Process(units));
+
+		// Pass 4: Enforce Memory Safety (Borrow Checker, Moves, Lifetimes)
+		RunPass("safety", () => new SafetyPass(_context, graphFacts).Process(units));
+
+		// Pass 5: Bind flow-sensitive ownership decisions for replacement and partial-move cleanup
+		RunPass("ownership", RunOwnershipPass);
+
+		// Sealing after ownership publishes immutable snapshots consumed by boundary
+		// publication, import validation, lowering, emission and tooling.
+		_context.Facts.Freeze();
+
+		if (!_deferBoundaryPublication)
+		{
+			BodyGraphBoundary.PublishBoundBodies(_context);
+		}
+
+		// <summary>
+		// Runs one named binding pass inside an observer scope and records its terminal outcome.
+		// </summary>
 		void RunPass(string passName, Action run)
 		{
 			using var scope = observer.BeginOperation(new OperationStart
@@ -258,6 +357,7 @@ public sealed class Binder
 			catch (OperationCanceledException)
 			{
 				scope.Complete("cancelled", reason: "client_cancelled");
+
 				throw;
 			}
 			catch (Exception)
@@ -265,34 +365,31 @@ public sealed class Binder
 				// Honest faulted terminal; exception facts are recorded by the adapter's
 				// analysis.faulted event. Never swallow or mask (§12).
 				scope.Complete("faulted", reason: "exception");
+
 				throw;
 			}
 
 			scope.Complete("success");
 		}
 
-		// Pass 1: Gather all symbols (Cross-file visibility)
-		RunPass("declaration", () => new DeclarationPass(_context).Process(units));
-
-		// Pass 2: Check types, function bodies, and logic
-		RunPass("validation", () =>
+		// <summary>
+		// Runs validation, completes destructor child authority, and checks destructor depth when valid.
+		// </summary>
+		void RunValidationPass()
 		{
 			new ValidationPass(_context).Process(units);
 			_context.CompleteDestructorChildAuthority();
+
 			if (!_context.Diagnostics.HasErrors)
+			{
 				new DestructorValidator(_context).ValidateDepth(units, checkedBodies: true);
-		});
+			}
+		}
 
-		var graphFacts = new BindingOwnershipFlowFactsSource(_context);
-
-		// Pass 3: Check logic flow before safety rules
-		RunPass("flow", () => new FlowAnalysisPass(_context, graphFacts).Process(units));
-
-		// Pass 4: Enforce Memory Safety (Borrow Checker, Moves, Lifetimes)
-		RunPass("safety", () => new SafetyPass(_context, graphFacts).Process(units));
-
-		// Pass 5: Bind flow-sensitive ownership decisions for replacement and partial-move cleanup
-		RunPass("ownership", () =>
+		// <summary>
+		// Runs ownership analysis and publishes the ownership-dependent HIR and MIR facts.
+		// </summary>
+		void RunOwnershipPass()
 		{
 			new OwnershipPass(_context, graphFacts).Process(units);
 			_context.PublishOwnedLocalHir();
@@ -302,15 +399,6 @@ public sealed class Binder
 			_context.FinalizeSourceHir(units);
 			_context.FinalizeGeneratedHir();
 			NoAliasAnalyzer.CompleteMir(_context);
-		});
-
-		// Sealing after ownership publishes immutable snapshots consumed by boundary
-		// publication, import validation, lowering, emission and tooling.
-		_context.Facts.Freeze();
-
-		if (!_deferBoundaryPublication)
-		{
-			BodyGraphBoundary.PublishBoundBodies(_context);
 		}
 	}
 }

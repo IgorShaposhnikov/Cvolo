@@ -23,6 +23,10 @@ public sealed partial class BindingContext
 		_declaredConstructorSymbols.Add(declaration, symbol);
 	}
 
+	/// <summary>
+	/// Resolves the constructor symbol registered for the source declaration,
+	/// preferring the generated specialization symbol when one exists.
+	/// </summary>
 	internal FunctionSymbol? FindConstructorSymbol(ConstructorDeclarationSyntax declaration)
 	{
 		return FindGeneratedFunctionSymbol(declaration) ?? _declaredConstructorSymbols.GetValueOrDefault(declaration);
@@ -36,9 +40,15 @@ public sealed partial class BindingContext
 	internal void RecordValidatedConstructor(ConstructorDeclarationSyntax declaration)
 	{
 		if (FindConstructorSymbol(declaration) is { } symbol)
+		{
 			_validatedConstructors[declaration] = symbol;
+		}
 	}
 
+	/// <summary>
+	/// Returns the initializer call bound for a constructor declaration, when
+	/// the declaration delegates to a base or chained constructor.
+	/// </summary>
 	internal CallExpressionSyntax? GetConstructorDelegationCall(ConstructorDeclarationSyntax declaration)
 	{
 		return _constructorDelegationOrigins.GetValueOrDefault(declaration);
@@ -50,14 +60,24 @@ public sealed partial class BindingContext
 	/// </summary>
 	public IReadOnlyDictionary<string, FunctionSymbol> ConstructorDelegationTargets
 	{
-		get
-		{
-			return _constructorDelegationCalls.ToDictionary(pair => pair.Key, pair => Facts.Calls[pair.Value], StringComparer.Ordinal);
-		}
+		get => _constructorDelegationCalls.ToDictionary(
+			pair => pair.Key,
+			pair => Facts.Calls[pair.Value],
+			StringComparer.Ordinal);
 	}
 
-	internal void PublishConstructorDelegation(string callerName, ConstructorDeclarationSyntax constructor, CallExpressionSyntax call, FunctionSymbol target,
-		IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions, IReadOnlyList<TypeSymbol> argumentTypes)
+	/// <summary>
+	/// Selects the constructor delegation call and publishes its call facts,
+	/// binding the call to the exact caller spelling and source declaration.
+	/// </summary>
+	internal void PublishConstructorDelegation(
+		string callerName,
+		ConstructorDeclarationSyntax constructor,
+		CallExpressionSyntax call,
+		FunctionSymbol target,
+		IReadOnlyList<BoundDefaultArgument> defaults,
+		IReadOnlyList<ExpressionSyntax> expressions,
+		IReadOnlyList<TypeSymbol> argumentTypes)
 	{
 		var receiver = new HirReceiverSource(HirReceiverKind.DelegatingDestination, target.ReturnType.Identity, true, null);
 		PublishSelectedCall(call, target, defaults, expressions, argumentTypes, receiver);
@@ -86,6 +106,10 @@ public sealed partial class BindingContext
 		}
 	}
 
+	/// <summary>
+	/// Resolves the effective constructor arguments, preferring the selected
+	/// delegation call over the written constructor parameter expressions.
+	/// </summary>
 	public IReadOnlyList<ExpressionSyntax>? GetEffectiveConstructorArguments(ConstructorDeclarationSyntax constructor)
 	{
 		if (_constructorDelegationOrigins.TryGetValue(constructor, out var call))

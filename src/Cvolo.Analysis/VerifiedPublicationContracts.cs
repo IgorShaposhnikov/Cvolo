@@ -17,16 +17,24 @@ namespace Cvolo.Analysis;
 /// </summary>
 internal static class VerifiedPublicationBoundary
 {
-	/// <summary>Revision of the verified external contract metadata schema.</summary>
+	/// <summary>
+	/// Revision of the verified external contract metadata schema.
+	/// </summary>
 	internal const int ContractRevision = 1;
 
-	/// <summary>Revision of the external effect-closure metadata schema.</summary>
+	/// <summary>
+	/// Revision of the external effect-closure metadata schema.
+	/// </summary>
 	internal const int EffectRevision = 1;
 
-	/// <summary>Marker written by producers whose publication facts come from admitted MIR contracts.</summary>
+	/// <summary>
+	/// Marker written by producers whose publication facts come from admitted MIR contracts.
+	/// </summary>
 	internal const string VerifiedMode = "verified-mir-contract-v1";
 
-	/// <summary>Marker written by the explicitly gated source compilation compatibility route.</summary>
+	/// <summary>
+	/// Marker written by the explicitly gated source compilation compatibility route.
+	/// </summary>
 	internal const string LegacyMode = "legacy-source-contract-v1";
 
 	/// <summary>
@@ -38,6 +46,7 @@ internal static class VerifiedPublicationBoundary
 		var builder = new StringBuilder();
 		AppendField(builder, "contract-revision", ContractRevision.ToString(CultureInfo.InvariantCulture));
 		AppendField(builder, "abi-revision", abiRevision.ToString(CultureInfo.InvariantCulture));
+
 		foreach (var pair in contracts.OrderBy(entry => entry.Key, StringComparer.Ordinal))
 		{
 			AppendField(builder, "key", pair.Key);
@@ -60,6 +69,7 @@ internal static class VerifiedPublicationBoundary
 		AppendField(builder, "contract-revision", contractRevision.ToString(CultureInfo.InvariantCulture));
 		AppendField(builder, "effect-revision", effectRevision.ToString(CultureInfo.InvariantCulture));
 		AppendField(builder, "requires-hosted-runtime", requiresHostedRuntime?.ToString() ?? "<null>");
+
 		if (dependencies is null)
 		{
 			AppendField(builder, "dependencies", "<null>");
@@ -67,6 +77,7 @@ internal static class VerifiedPublicationBoundary
 		else
 		{
 			AppendField(builder, "dependencies", dependencies.Count.ToString(CultureInfo.InvariantCulture));
+
 			foreach (var dependency in dependencies.OrderBy(entry => entry.PackageId, StringComparer.Ordinal))
 			{
 				AppendField(builder, "dependency-package", dependency.PackageId);
@@ -85,6 +96,7 @@ internal static class VerifiedPublicationBoundary
 		else
 		{
 			AppendField(builder, "deferred-sdk-contracts", deferredSdkContracts.Count.ToString(CultureInfo.InvariantCulture));
+
 			foreach (var pair in deferredSdkContracts.OrderBy(entry => entry.Key, StringComparer.Ordinal))
 			{
 				AppendField(builder, "sdk-key", pair.Key);
@@ -99,6 +111,7 @@ internal static class VerifiedPublicationBoundary
 		else
 		{
 			AppendField(builder, "effect-summary-records", effectRecords.Count.ToString(CultureInfo.InvariantCulture));
+
 			foreach (var record in effectRecords)
 			{
 				AppendField(builder, "effect-summary-record", record);
@@ -115,6 +128,7 @@ internal static class VerifiedPublicationBoundary
 	internal static string Hash(string canonicalContent)
 	{
 		var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(canonicalContent));
+
 		return Convert.ToHexStringLower(bytes);
 	}
 
@@ -124,7 +138,10 @@ internal static class VerifiedPublicationBoundary
 	/// </summary>
 	internal static bool IsDigest(string? value)
 	{
-		return value is { Length: 64 } && value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
+		if (value is not { Length: 64 })
+			return false;
+
+		return value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
 	}
 
 	/// <summary>
@@ -133,8 +150,15 @@ internal static class VerifiedPublicationBoundary
 	/// </summary>
 	internal static void AppendField(StringBuilder builder, string name, string value)
 	{
-		builder.Append(name.Length).Append(':').Append(name)
-			.Append('=').Append(value.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(value).Append('\n');
+		builder
+			.Append(name.Length)
+			.Append(':')
+			.Append(name)
+			.Append('=')
+			.Append(value.Length.ToString(CultureInfo.InvariantCulture))
+			.Append(':')
+			.Append(value)
+			.Append('\n');
 	}
 }
 
@@ -149,11 +173,17 @@ internal sealed class VerifiedPublicationContracts(
 	ImmutableDictionary<TypeSymbol, (DefaultabilityState State, string? Reason)> defaultability,
 	ImmutableDictionary<FunctionSymbol, TypeIdentity> identities)
 {
+	/// <summary>
+	/// Looks up the captured ABI signature plan for a declaration.
+	/// </summary>
 	internal bool TryGetAbi(FunctionSymbol declaration, out AbiSignaturePlan abi)
 	{
 		return abis.TryGetValue(declaration, out abi!);
 	}
 
+	/// <summary>
+	/// Looks up the captured callable identity for a declaration.
+	/// </summary>
 	internal bool TryGetIdentity(FunctionSymbol declaration, out TypeIdentity identity)
 	{
 		return identities.TryGetValue(declaration, out identity!);
@@ -166,13 +196,21 @@ internal sealed class VerifiedPublicationContracts(
 	internal bool TryGetDefaultArgument(FunctionSymbol declaration, int index, out BoundDefaultArgument? argument)
 	{
 		argument = null;
-		if (!defaults.TryGetValue(declaration, out var arguments) || index < 0 || index >= arguments.Length)
+		var hasDefaults = defaults.TryGetValue(declaration, out var arguments);
+		if (!hasDefaults)
+			return false;
+
+		if (index < 0 || index >= arguments.Length)
 			return false;
 
 		argument = arguments[index];
+
 		return true;
 	}
 
+	/// <summary>
+	/// Looks up the captured defaultability state and reason for a type.
+	/// </summary>
 	internal bool TryGetDefaultability(TypeSymbol type, out (DefaultabilityState State, string? Reason) fact)
 	{
 		return defaultability.TryGetValue(type, out fact);

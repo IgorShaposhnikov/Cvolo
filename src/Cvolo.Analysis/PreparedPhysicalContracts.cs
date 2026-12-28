@@ -22,6 +22,10 @@ internal sealed class PreparedPhysicalContracts
 	private readonly ILookup<(TypeIdentity Return, AbiSignatureKind Kind), AbiSignaturePlan> _abiPlans;
 	private readonly ImmutableDictionary<TypeSymbol, PreparedPhysicalTypeRevision> _semanticRevisions;
 
+	/// <summary>
+	/// Captures the physical storage, layout and callable transport contracts
+	/// required by the prepared module without admitting final emission.
+	/// </summary>
 	internal PreparedPhysicalContracts(BindingContext context, ImmutableArray<MirBody> graphs, ImmutableArray<PreparedGlobalStorage> globals,
 		IEnumerable<AbiSignaturePlan>? callableAbi = null)
 	{
@@ -32,7 +36,11 @@ internal sealed class PreparedPhysicalContracts
 		Structures = CaptureStructures(context);
 		Unions = CaptureUnions(context);
 		var declarationDemand = new HashSet<TypeIdentity>();
-		foreach (var type in Structures.Cast<TypeSymbol>().Concat(Unions))
+		var declaredTypes = Structures
+			.Cast<TypeSymbol>()
+			.Concat(Unions);
+
+		foreach (var type in declaredTypes)
 		{
 			AddStorageClosure(type, declarationDemand);
 		}
@@ -40,6 +48,7 @@ internal sealed class PreparedPhysicalContracts
 		foreach (var abi in callablePlans)
 		{
 			AddStorageClosure(abi.Return.SemanticType, declarationDemand);
+
 			foreach (var parameter in abi.Parameters)
 			{
 				AddStorageClosure(parameter.SemanticType, declarationDemand);
@@ -48,17 +57,28 @@ internal sealed class PreparedPhysicalContracts
 
 		// Runtime signatures use these canonical storage types even
 		// in modules with no corresponding source-level call.
-		foreach (var type in new[] { TypeSymbol.String, TypeSymbol.Int, TypeSymbol.UInt, TypeSymbol.ULong })
+		var runtimeStorageTypes = new[]
+		{
+			TypeSymbol.String,
+			TypeSymbol.Int,
+			TypeSymbol.UInt,
+			TypeSymbol.ULong
+		};
+
+		foreach (var type in runtimeStorageTypes)
 		{
 			AddStorageClosure(type, declarationDemand);
 		}
 
-		DeclarationStorage = declarationDemand.ToImmutableDictionary(identity => identity,
+		DeclarationStorage = declarationDemand.ToImmutableDictionary(
+			identity => identity,
 			identity => CaptureStorage(context, identity, FindType(types, identity)));
 		var demand = new HashSet<TypeIdentity>();
+
 		foreach (var graph in graphs)
 		{
 			demand.UnionWith(graph.StorageShapes.Keys);
+
 			foreach (var shape in graph.StorageShapes.Values.OfType<HirStructShape>())
 			{
 				demand.UnionWith(shape.Fields.Select(field => field.Type));
@@ -109,24 +129,36 @@ internal sealed class PreparedPhysicalContracts
 			demand.UnionWith(graph.GlobalStorage.Values.Select(global => global.Type));
 			demand.Add(graph.Signature.ReturnType);
 			demand.UnionWith(graph.Signature.Parameters.Select(parameter => parameter.Type));
+
 			foreach (var instruction in graph.Blocks.SelectMany(block => block.Instructions))
 			{
 				if (instruction is MirValueInstruction value)
+				{
 					demand.Add(value.Type);
+				}
 				else if (instruction is MirPlaceInstruction place)
+				{
 					demand.Add(place.Type);
+				}
 			}
 		}
 
-		var native = graphs.SelectMany(CaptureNativeDemand).ToHashSet();
+		var native = graphs
+			.SelectMany(CaptureNativeDemand)
+			.ToHashSet();
+
 		foreach (var identity in native)
 		{
 			demand.UnionWith(identity.EnumerateTypes());
 		}
 
-		if (graphs.Any(graph => graph.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is MirFormatSink)))
+		if (HasFormatSink(graphs))
 		{
-			var formatters = types.SelectMany(group => group).OfType<StructTypeSymbol>().Where(type => type.IsCanonicalFormatter).ToArray();
+			var formatters = types
+				.SelectMany(group => group)
+				.OfType<StructTypeSymbol>()
+				.Where(type => type.IsCanonicalFormatter)
+				.ToArray();
 			if (formatters.Length == 1)
 			{
 				Formatter = formatters[0].Identity;
@@ -143,31 +175,47 @@ internal sealed class PreparedPhysicalContracts
 		// appears in a declaration signature. Close those roots over their
 		// embedded storage too; an opaque pointer does not embed its referent.
 		var storageClosure = new HashSet<TypeIdentity>();
+
 		foreach (var identity in demand)
 		{
 			if (FindType(types, identity) is { } type)
+			{
 				AddStorageClosure(type, storageClosure);
+			}
 		}
 
 		demand.UnionWith(storageClosure);
 		demand.Remove(TypeSymbol.Void.Identity);
-		Storage = demand.ToImmutableDictionary(identity => identity,
+		Storage = demand.ToImmutableDictionary(
+			identity => identity,
 			identity => CaptureStorage(context, identity, FindType(types, identity)));
 		// Layout queries do not include all semantic facts used by transport.
 		// Keep those facts separately, including declaration-only types.
-		var roots = Storage.Values.Concat(DeclarationStorage.Values)
-			.Where(receipt => receipt.Symbol is not null).DistinctBy(receipt => receipt.Identity).ToArray();
+		var roots = Storage.Values
+			.Concat(DeclarationStorage.Values)
+			.Where(receipt => receipt.Symbol is not null)
+			.DistinctBy(receipt => receipt.Identity)
+			.ToArray();
 		_semanticRevisions = CaptureSemanticRevisions(roots.SelectMany(receipt => types[receipt.Identity]));
 		TypeRevisions = roots.ToImmutableDictionary(receipt => receipt.Identity, receipt => _semanticRevisions[receipt.Symbol!]);
 		NativeAbi = native.ToImmutableDictionary(identity => identity, identity => CaptureNativeAbi(context, identity, types));
-		SafeDelegateAbi = graphs.SelectMany(graph => graph.StorageShapes.Values.OfType<HirDelegateShape>())
-			.Where(shape => shape.NativeAbi is null).Select(shape => shape.Type).Distinct()
+		SafeDelegateAbi = graphs
+			.SelectMany(graph => graph.StorageShapes.Values.OfType<HirDelegateShape>())
+			.Where(shape => shape.NativeAbi is null)
+			.Select(shape => shape.Type)
+			.Distinct()
 			.ToImmutableDictionary(identity => identity, identity => CaptureSafeDelegateAbi(context, identity, types));
-		ConstructorAbi = graphs.Where(graph => graph.ConstructorOwner is not null)
-			.ToImmutableDictionary(graph => graph, graph => CaptureBodyAbi(context, graph, types, AbiSignatureKind.Internal),
+		ConstructorAbi = graphs
+			.Where(graph => graph.ConstructorOwner is not null)
+			.ToImmutableDictionary(
+				graph => graph,
+				graph => CaptureBodyAbi(context, graph, types, AbiSignatureKind.Internal),
 				(IEqualityComparer<MirBody>)ReferenceEqualityComparer.Instance);
-		GeneratedAbi = graphs.Where(graph => graph.LambdaOrigin is not null || graph.ForwardingThunk is not null)
-			.ToImmutableDictionary(graph => graph, graph => CaptureThunkAbi(context, graph, types),
+		GeneratedAbi = graphs
+			.Where(graph => graph.LambdaOrigin is not null || graph.ForwardingThunk is not null)
+			.ToImmutableDictionary(
+				graph => graph,
+				graph => CaptureThunkAbi(context, graph, types),
 				(IEqualityComparer<MirBody>)ReferenceEqualityComparer.Instance);
 		_abiPlans = callablePlans
 			.Concat(NativeAbi.Values.OfType<AbiSignaturePlan>())
@@ -186,7 +234,11 @@ internal sealed class PreparedPhysicalContracts
 	/// does not imply emission; demand is selected by module verification.
 	/// </summary>
 	internal ImmutableDictionary<string, AbiSignaturePlan?> ReservedRuntimeAbi { get; }
-	internal bool HasUnavailableRuntimeContracts => ReservedRuntimeAbi.Values.Any(plan => plan is null);
+	internal bool HasUnavailableRuntimeContracts
+	{
+		get => ReservedRuntimeAbi.Values.Any(plan => plan is null);
+	}
+
 	internal ImmutableArray<StructTypeSymbol> Structures { get; }
 	internal ImmutableArray<UnionTypeSymbol> Unions { get; }
 	internal ImmutableDictionary<TypeIdentity, PreparedStorageReceipt> DeclarationStorage { get; }
@@ -201,6 +253,7 @@ internal sealed class PreparedPhysicalContracts
 	{
 		var result = ImmutableDictionary.CreateBuilder<TypeSymbol, PreparedPhysicalTypeRevision>(ReferenceEqualityComparer.Instance);
 		var pending = new Stack<TypeSymbol>(roots);
+
 		while (pending.TryPop(out var type))
 		{
 			if (result.ContainsKey(type))
@@ -208,6 +261,7 @@ internal sealed class PreparedPhysicalContracts
 
 			var revision = PreparedPhysicalTypeRevision.Capture(type);
 			result.Add(type, revision);
+
 			if (type.Identity.IsDependent)
 				continue;
 
@@ -233,7 +287,10 @@ internal sealed class PreparedPhysicalContracts
 	/// Declaration-only aggregates still need concrete transport even
 	/// when no executable graph mentions them.
 	/// </summary>
-	internal bool HasUnavailableDeclarationContracts => DeclarationStorage.Values.Any(IsUnavailableStorage);
+	internal bool HasUnavailableDeclarationContracts
+	{
+		get => DeclarationStorage.Values.Any(IsUnavailableStorage);
+	}
 
 	/// <summary>
 	/// Identifies missing concrete storage and ABI families without
@@ -241,9 +298,14 @@ internal sealed class PreparedPhysicalContracts
 	/// </summary>
 	internal string DescribeUnavailableContracts()
 	{
-		var storage = Storage.Values.Concat(DeclarationStorage.Values).Where(IsUnavailableStorage)
-			.Select(receipt => receipt.Symbol?.Name ?? receipt.Identity.ToString()).Distinct();
-		return $"storage: {string.Join(", ", storage)}; delegate={SafeDelegateAbi.Values.Count(plan => plan is null)}, constructor={ConstructorAbi.Values.Count(plan => plan is null)}, generated={GeneratedAbi.Values.Count(plan => plan is null)}, native={NativeAbi.Values.Count(plan => plan is null)}";
+		var storage = Storage.Values
+			.Concat(DeclarationStorage.Values)
+			.Where(IsUnavailableStorage)
+			.Select(receipt => receipt.Symbol?.Name ?? receipt.Identity.ToString())
+			.Distinct();
+		var description = $"storage: {string.Join(", ", storage)}; delegate={SafeDelegateAbi.Values.Count(plan => plan is null)}, constructor={ConstructorAbi.Values.Count(plan => plan is null)}, generated={GeneratedAbi.Values.Count(plan => plan is null)}, native={NativeAbi.Values.Count(plan => plan is null)}";
+
+		return description;
 	}
 
 	/// <summary>
@@ -252,13 +314,24 @@ internal sealed class PreparedPhysicalContracts
 	/// </summary>
 	private static bool IsUnavailableStorage(PreparedStorageReceipt receipt)
 	{
-		return receipt.Layout is null || receipt.Symbol is StructTypeSymbol && receipt.Structure is null
-			|| receipt.Symbol is UnionTypeSymbol && receipt.Union is null;
+		if (receipt.Layout is null)
+			return true;
+
+		if (receipt.Symbol is StructTypeSymbol && receipt.Structure is null)
+			return true;
+
+		return receipt.Symbol is UnionTypeSymbol && receipt.Union is null;
 	}
 
+	/// <summary>
+	/// Reads the frozen storage receipt from executable or declaration demand.
+	/// </summary>
 	internal bool TryGetStorage(TypeIdentity identity, out PreparedStorageReceipt receipt)
 	{
-		return Storage.TryGetValue(identity, out receipt!) || DeclarationStorage.TryGetValue(identity, out receipt!);
+		if (Storage.TryGetValue(identity, out receipt!))
+			return true;
+
+		return DeclarationStorage.TryGetValue(identity, out receipt!);
 	}
 
 	/// <summary>
@@ -269,11 +342,18 @@ internal sealed class PreparedPhysicalContracts
 	internal bool TryGetLayout(TypeSymbol type, out TypeLayout layout)
 	{
 		layout = default;
-		if (!TryGetStorage(type.Identity, out var receipt)
-			|| !SameStorageType(receipt.Symbol, type) || receipt.Layout is not { } concrete)
+
+		if (!TryGetStorage(type.Identity, out var receipt))
+			return false;
+
+		if (!SameStorageType(receipt.Symbol, type))
+			return false;
+
+		if (receipt.Layout is not { } concrete)
 			return false;
 
 		layout = concrete;
+
 		return true;
 	}
 
@@ -284,11 +364,18 @@ internal sealed class PreparedPhysicalContracts
 	internal bool TryGetStructPlan(StructTypeSymbol type, out StructLayoutPlan plan)
 	{
 		plan = null!;
-		if (!TryGetStorage(type.Identity, out var receipt)
-			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Structure is not { } concrete)
+
+		if (!TryGetStorage(type.Identity, out var receipt))
+			return false;
+
+		if (!ReferenceEquals(receipt.Symbol, type))
+			return false;
+
+		if (receipt.Structure is not { } concrete)
 			return false;
 
 		plan = concrete;
+
 		return true;
 	}
 
@@ -299,11 +386,21 @@ internal sealed class PreparedPhysicalContracts
 	internal bool TryGetStructFields(StructTypeSymbol type, out ImmutableArray<StructFieldSymbol> fields)
 	{
 		fields = default;
-		if (!TryGetStorage(type.Identity, out var receipt) || !ReferenceEquals(receipt.Symbol, type)
-			|| receipt.Structure is null || !TypeRevisions.TryGetValue(type.Identity, out var revision))
+
+		if (!TryGetStorage(type.Identity, out var receipt))
+			return false;
+
+		if (!ReferenceEquals(receipt.Symbol, type))
+			return false;
+
+		if (receipt.Structure is null)
+			return false;
+
+		if (!TypeRevisions.TryGetValue(type.Identity, out var revision))
 			return false;
 
 		fields = revision.StructFields;
+
 		return true;
 	}
 
@@ -314,11 +411,18 @@ internal sealed class PreparedPhysicalContracts
 	internal bool TryGetUnionPlan(UnionTypeSymbol type, out UnionLayoutPlan plan)
 	{
 		plan = null!;
-		if (!TryGetStorage(type.Identity, out var receipt)
-			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Union is not { } concrete)
+
+		if (!TryGetStorage(type.Identity, out var receipt))
+			return false;
+
+		if (!ReferenceEquals(receipt.Symbol, type))
+			return false;
+
+		if (receipt.Union is not { } concrete)
 			return false;
 
 		plan = concrete;
+
 		return true;
 	}
 
@@ -328,9 +432,20 @@ internal sealed class PreparedPhysicalContracts
 	internal bool TryGetUnionVariantOrdinal(UnionTypeSymbol type, string name, out int ordinal)
 	{
 		ordinal = -1;
-		return TryGetStorage(type.Identity, out var receipt) && ReferenceEquals(receipt.Symbol, type)
-			&& receipt.Union is not null && TypeRevisions.TryGetValue(type.Identity, out var revision)
-			&& revision.TryGetUnionVariantOrdinal(name, out ordinal);
+
+		if (!TryGetStorage(type.Identity, out var receipt))
+			return false;
+
+		if (!ReferenceEquals(receipt.Symbol, type))
+			return false;
+
+		if (receipt.Union is null)
+			return false;
+
+		if (!TypeRevisions.TryGetValue(type.Identity, out var revision))
+			return false;
+
+		return revision.TryGetUnionVariantOrdinal(name, out ordinal);
 	}
 
 	/// <summary>
@@ -344,12 +459,25 @@ internal sealed class PreparedPhysicalContracts
 	{
 		plan = null!;
 		var convention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
+
 		foreach (var candidate in _abiPlans[(returnType.Identity, kind)])
 		{
-			if (!candidate.Target.Equals(Target) || !SameStorageType(candidate.Return.SemanticType, returnType)
-				|| !string.Equals(candidate.CallingConvention, convention, StringComparison.Ordinal) || candidate.IsVariadic != isVariadic
-				|| candidate.Parameters.Count != parameters.Count
-				|| candidate.Parameters.Where((parameter, index) => !SameStorageType(parameter.SemanticType, parameters[index])).Any())
+			if (!candidate.Target.Equals(Target))
+				continue;
+
+			if (!SameStorageType(candidate.Return.SemanticType, returnType))
+				continue;
+
+			if (!string.Equals(candidate.CallingConvention, convention, StringComparison.Ordinal))
+				continue;
+
+			if (candidate.IsVariadic != isVariadic)
+				continue;
+
+			if (candidate.Parameters.Count != parameters.Count)
+				continue;
+
+			if (HasParameterMismatch(candidate, parameters))
 				continue;
 
 			if (plan is not null && !plan.IsCompatibleWith(candidate))
@@ -367,7 +495,10 @@ internal sealed class PreparedPhysicalContracts
 	/// </summary>
 	private static void AddStorageClosure(TypeSymbol type, HashSet<TypeIdentity> demand)
 	{
-		if (type.Identity.Equals(TypeSymbol.Void.Identity) || !demand.Add(type.Identity))
+		if (type.Identity.Equals(TypeSymbol.Void.Identity))
+			return;
+
+		if (!demand.Add(type.Identity))
 			return;
 
 		switch (type)
@@ -398,17 +529,97 @@ internal sealed class PreparedPhysicalContracts
 		}
 	}
 
+	/// <summary>
+	/// Selects source-declared struct types that are not compile-time-only
+	/// or generic templates requiring separate physical contracts.
+	/// </summary>
 	private static ImmutableArray<StructTypeSymbol> CaptureStructures(BindingContext context)
 	{
-		return context.StructTypes.Values.Where(type => !context.CompileTimeOnlyBuiltinTypes.Contains(type.Name)
-			&& !context.GenericStructTemplates.ContainsKey(type.Name)).ToImmutableArray();
+		return context.StructTypes.Values
+			.Where(type => IsPreparedStructType(context, type))
+			.ToImmutableArray();
 	}
 
+	/// <summary>
+	/// Checks whether a struct registration participates in prepared layouts.
+	/// </summary>
+	private static bool IsPreparedStructType(BindingContext context, StructTypeSymbol type)
+	{
+		if (context.CompileTimeOnlyBuiltinTypes.Contains(type.Name))
+			return false;
+
+		return !context.GenericStructTemplates.ContainsKey(type.Name);
+	}
+
+	/// <summary>
+	/// Selects source-declared union types that are not compile-time-only
+	/// or generic templates requiring separate physical contracts.
+	/// </summary>
 	private static ImmutableArray<UnionTypeSymbol> CaptureUnions(BindingContext context)
 	{
-		return context.UnionTypes.Values.Where(type => !context.CompileTimeOnlyBuiltinTypes.Contains(type.Name)
-			&& !context.GenericUnionTemplates.ContainsKey(type.Name)).ToImmutableArray();
+		return context.UnionTypes.Values
+			.Where(type => IsPreparedUnionType(context, type))
+			.ToImmutableArray();
 	}
+
+	/// <summary>
+	/// Checks whether a union registration participates in prepared layouts.
+	/// </summary>
+	private static bool IsPreparedUnionType(BindingContext context, UnionTypeSymbol type)
+	{
+		if (context.CompileTimeOnlyBuiltinTypes.Contains(type.Name))
+			return false;
+
+		return !context.GenericUnionTemplates.ContainsKey(type.Name);
+	}
+
+	/// <summary>
+	/// Checks whether any represented graph contains a formatting sink that
+	/// requires a canonical formatter storage contract.
+	/// </summary>
+	private static bool HasFormatSink(ImmutableArray<MirBody> graphs)
+	{
+		foreach (var graph in graphs)
+		{
+			foreach (var block in graph.Blocks)
+			{
+				foreach (var instruction in block.Instructions)
+				{
+					if (instruction is MirFormatSink)
+						return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Checks whether the selected transport parameter types diverge from
+	/// the requested exact semantic parameter list.
+	/// </summary>
+	private static bool HasParameterMismatch(AbiSignaturePlan candidate, IReadOnlyList<TypeSymbol> parameters)
+	{
+		for (var index = 0; index < candidate.Parameters.Count; index++)
+		{
+			if (!SameStorageType(candidate.Parameters[index].SemanticType, parameters[index]))
+				return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Reports whether a fresh plan no longer satisfies the captured plan slot.
+	/// </summary>
+	private static bool HasAbiMismatch(AbiSignaturePlan? expected, AbiSignaturePlan? current)
+	{
+		if (expected is null)
+			return current is not null;
+
+		return current is null || !expected.IsCompatibleWith(current);
+	}
+
 	internal ImmutableDictionary<TypeIdentity, PreparedStorageReceipt> Storage { get; }
 	internal ImmutableDictionary<MirBody, AbiSignaturePlan?> GeneratedAbi { get; }
 	internal ImmutableDictionary<MirBody, AbiSignaturePlan?> ConstructorAbi { get; }
@@ -419,8 +630,25 @@ internal sealed class PreparedPhysicalContracts
 	/// Absence is not concrete layout or ABI evidence. This inventory
 	/// is deliberately separate from structural graph coverage.
 	/// </summary>
-	internal bool HasUnavailableContracts => Storage.Values.Any(IsUnavailableStorage)
-		|| SafeDelegateAbi.Values.Any(plan => plan is null) || ConstructorAbi.Values.Any(plan => plan is null) || GeneratedAbi.Values.Any(plan => plan is null) || NativeAbi.Values.Any(plan => plan is null);
+	internal bool HasUnavailableContracts
+	{
+		get
+		{
+			if (Storage.Values.Any(IsUnavailableStorage))
+				return true;
+
+			if (SafeDelegateAbi.Values.Any(plan => plan is null))
+				return true;
+
+			if (ConstructorAbi.Values.Any(plan => plan is null))
+				return true;
+
+			if (GeneratedAbi.Values.Any(plan => plan is null))
+				return true;
+
+			return NativeAbi.Values.Any(plan => plan is null);
+		}
+	}
 
 	/// <summary>
 	/// Rejects logical type mutations after verification without retaining
@@ -442,12 +670,17 @@ internal sealed class PreparedPhysicalContracts
 	/// </summary>
 	internal bool MatchesCurrent(BindingContext context)
 	{
-		if (!ReferenceEquals(Target, context.Target)
-			|| !Enumerable.SequenceEqual<StructTypeSymbol>(Structures, CaptureStructures(context), ReferenceEqualityComparer.Instance)
-			|| !Enumerable.SequenceEqual<UnionTypeSymbol>(Unions, CaptureUnions(context), ReferenceEqualityComparer.Instance))
+		if (!ReferenceEquals(Target, context.Target))
+			return false;
+
+		if (!Enumerable.SequenceEqual<StructTypeSymbol>(Structures, CaptureStructures(context), ReferenceEqualityComparer.Instance))
+			return false;
+
+		if (!Enumerable.SequenceEqual<UnionTypeSymbol>(Unions, CaptureUnions(context), ReferenceEqualityComparer.Instance))
 			return false;
 
 		var types = context.CapturePreparedPhysicalTypes();
+
 		foreach (var (identity, receipt) in Storage.Concat(DeclarationStorage))
 		{
 			var type = FindType(types, identity);
@@ -462,38 +695,39 @@ internal sealed class PreparedPhysicalContracts
 			return false;
 
 		var runtime = CaptureReservedRuntime(context);
+
 		foreach (var (name, expected) in ReservedRuntimeAbi)
 		{
 			var current = runtime[name];
-			if (expected is null ? current is not null : current is null || !expected.IsCompatibleWith(current))
+			if (HasAbiMismatch(expected, current))
 				return false;
 		}
 
 		foreach (var (graph, expected) in ConstructorAbi)
 		{
 			var current = CaptureBodyAbi(context, graph, types, AbiSignatureKind.Internal);
-			if (expected is null ? current is not null : current is null || !expected.IsCompatibleWith(current))
+			if (HasAbiMismatch(expected, current))
 				return false;
 		}
 
 		foreach (var (graph, expected) in GeneratedAbi)
 		{
 			var current = CaptureThunkAbi(context, graph, types);
-			if (expected is null ? current is not null : current is null || !expected.IsCompatibleWith(current))
+			if (HasAbiMismatch(expected, current))
 				return false;
 		}
 
 		foreach (var (identity, expected) in SafeDelegateAbi)
 		{
 			var current = CaptureSafeDelegateAbi(context, identity, types);
-			if (expected is null ? current is not null : current is null || !expected.IsCompatibleWith(current))
+			if (HasAbiMismatch(expected, current))
 				return false;
 		}
 
 		foreach (var (identity, expected) in NativeAbi)
 		{
 			var current = CaptureNativeAbi(context, identity, types);
-			if (expected is null ? current is not null : current is null || !expected.IsCompatibleWith(current))
+			if (HasAbiMismatch(expected, current))
 				return false;
 		}
 
@@ -509,12 +743,16 @@ internal sealed class PreparedPhysicalContracts
 	private static IEnumerable<AbiSignatureIdentity> CaptureNativeDemand(MirBody graph)
 	{
 		if (graph.NativeExport is { } export)
+		{
 			yield return export.Abi;
+		}
 
 		foreach (var shape in graph.StorageShapes.Values.OfType<HirDelegateShape>())
 		{
 			if (shape.NativeAbi is { } abi)
+			{
 				yield return abi;
+			}
 		}
 
 		foreach (var instruction in graph.Blocks.SelectMany(block => block.Instructions))
@@ -526,9 +764,10 @@ internal sealed class PreparedPhysicalContracts
 				MirDelegateInvoke call => call.NativeAbi,
 				_ => null
 			};
-
 			if (abi is not null)
+			{
 				yield return abi;
+			}
 		}
 	}
 
@@ -546,16 +785,25 @@ internal sealed class PreparedPhysicalContracts
 		Add("puts", TypeSymbol.Int, [TypeSymbol.String]);
 		Add("exit", TypeSymbol.Void, [TypeSymbol.Int]);
 		Add("memset", TypeSymbol.String, [TypeSymbol.String, TypeSymbol.Int, size]);
+
 		return result.ToImmutable();
 
+		// <summary>
+		// Resolves one reserved runtime signature without substituting a conflicting plan.
+		// </summary>
 		void Add(string name, TypeSymbol returnType, TypeSymbol[] parameters)
 		{
 			AbiSignaturePlan? plan = null;
+
 			try
 			{
-				if (context.AbiPlans.TryGetSignature(returnType, parameters, AbiSignatureKind.Native, null, false, out var abi)
-					&& abi.Target.Equals(context.Target))
-					plan = abi;
+				if (context.AbiPlans.TryGetSignature(returnType, parameters, AbiSignatureKind.Native, null, false, out var abi))
+				{
+					if (abi.Target.Equals(context.Target))
+					{
+						plan = abi;
+					}
+				}
 			}
 			catch (LayoutPlanConflictException)
 			{
@@ -577,8 +825,22 @@ internal sealed class PreparedPhysicalContracts
 
 		try
 		{
-			return context.AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(),
-				AbiSignatureKind.SafeDelegateThunk, null, false, out var abi) ? abi : null;
+			var returnType = symbol.ReturnType;
+			var parameterTypes = symbol.Parameters
+				.Select(parameter => parameter.Type)
+				.ToArray();
+			if (context.AbiPlans.TryGetSignature(
+				returnType,
+				parameterTypes,
+				AbiSignatureKind.SafeDelegateThunk,
+				null,
+				false,
+				out var abi))
+			{
+				return abi;
+			}
+
+			return null;
 		}
 		catch (LayoutPlanConflictException)
 		{
@@ -586,6 +848,10 @@ internal sealed class PreparedPhysicalContracts
 		}
 	}
 
+	/// <summary>
+	/// Resolves the frozen native signature identity against the prepared
+	/// semantic type table without coalescing conflicting plans.
+	/// </summary>
 	private static AbiSignaturePlan? CaptureNativeAbi(BindingContext context, AbiSignatureIdentity identity, ILookup<TypeIdentity, TypeSymbol> types)
 	{
 		try
@@ -598,6 +864,9 @@ internal sealed class PreparedPhysicalContracts
 		}
 	}
 
+	/// <summary>
+	/// Selects the single unambiguous semantic symbol for a storage identity.
+	/// </summary>
 	private static TypeSymbol? FindType(ILookup<TypeIdentity, TypeSymbol> types, TypeIdentity identity)
 	{
 		var candidates = types[identity].ToArray();
@@ -605,6 +874,7 @@ internal sealed class PreparedPhysicalContracts
 			return null;
 
 		var selected = candidates[0];
+
 		return candidates.All(candidate => SameStorageType(selected, candidate)) ? selected : null;
 	}
 
@@ -619,9 +889,19 @@ internal sealed class PreparedPhysicalContracts
 		if (ReferenceEquals(first, second))
 			return true;
 
-		if (first is null || second is null || !first.Identity.Equals(second.Identity)
-			|| first.Visibility != second.Visibility || first.IsDeclaredError != second.IsDeclaredError
-			|| first.OpenApplication is not null || second.OpenApplication is not null)
+		if (first is null || second is null)
+			return false;
+
+		if (!first.Identity.Equals(second.Identity))
+			return false;
+
+		if (first.Visibility != second.Visibility)
+			return false;
+
+		if (first.IsDeclaredError != second.IsDeclaredError)
+			return false;
+
+		if (first.OpenApplication is not null || second.OpenApplication is not null)
 			return false;
 
 		return (first, second) switch
@@ -634,12 +914,17 @@ internal sealed class PreparedPhysicalContracts
 		};
 	}
 
+	/// <summary>
+	/// Captures the concrete layout, aggregate plans and layout query key
+	/// for one exact semantic storage identity.
+	/// </summary>
 	private static PreparedStorageReceipt CaptureStorage(BindingContext context, TypeIdentity identity, TypeSymbol? type)
 	{
 		if (type is null)
 			return new PreparedStorageReceipt(identity, null, null, null, null, null);
 
 		var query = context.LayoutService.CaptureStorageQuery(type);
+
 		try
 		{
 			if (!context.LayoutService.TryGetLayout(type, out var layout))
@@ -647,6 +932,7 @@ internal sealed class PreparedPhysicalContracts
 
 			var structure = type is StructTypeSymbol structType ? context.LayoutService.GetStructPlan(structType) : null;
 			var union = type is UnionTypeSymbol unionType ? context.LayoutService.GetUnionPlan(unionType) : null;
+
 			return new PreparedStorageReceipt(identity, type, query, layout, structure, union);
 		}
 		catch (LayoutPlanConflictException)
@@ -679,10 +965,16 @@ internal sealed class PreparedPhysicalContracts
 
 		try
 		{
-			if (!context.AbiPlans.TryGetSignature(result, parameters.OfType<TypeSymbol>().ToArray(),
-				kind, null, false, out var plan)
-				|| !Equals(plan.Return.OwnershipState, graph.Signature.ReturnArrayState)
-				|| plan.Parameters.Where((parameter, index) => !Equals(parameter.OwnershipState, graph.Signature.Parameters[index].ArrayState)).Any())
+			var selectedParameters = parameters
+				.OfType<TypeSymbol>()
+				.ToArray();
+			if (!context.AbiPlans.TryGetSignature(result, selectedParameters, kind, null, false, out var plan))
+				return null;
+
+			if (!Equals(plan.Return.OwnershipState, graph.Signature.ReturnArrayState))
+				return null;
+
+			if (HasOwnershipMismatch(plan, graph))
 				return null;
 
 			return plan;
@@ -691,6 +983,21 @@ internal sealed class PreparedPhysicalContracts
 		{
 			return null;
 		}
+	}
+
+	/// <summary>
+	/// Checks whether any transport parameter still carries a different
+	/// ownership state than the selected MIR signature requests.
+	/// </summary>
+	private static bool HasOwnershipMismatch(AbiSignaturePlan plan, MirBody graph)
+	{
+		for (var index = 0; index < plan.Parameters.Count; index++)
+		{
+			if (!Equals(plan.Parameters[index].OwnershipState, graph.Signature.Parameters[index].ArrayState))
+				return true;
+		}
+
+		return false;
 	}
 }
 
@@ -721,23 +1028,35 @@ public sealed partial class BindingContext
 		// Standalone externs and extension methods are registered in the
 		// candidate tables even when no body or call expression selects them.
 		// Their prepared declaration ABI still demands their exact types.
-		var callableTypes = DeclaredFunctionSymbols.Values.Concat(MonomorphizedFunctions.Values)
+		var callableSymbols = DeclaredFunctionSymbols.Values
+			.Concat(MonomorphizedFunctions.Values)
 			.Concat(OverloadedFunctions.Values.SelectMany(candidates => candidates))
 			.Concat(AssociatedFunctions.Values.SelectMany(candidates => candidates))
-			.Concat(Facts.Calls.Values).Concat(Destructors.Values)
+			.Concat(Facts.Calls.Values)
+			.Concat(Destructors.Values)
 			.Concat(Facts.FunctionConversions.Values)
 			.Concat(Facts.NativeFunctionAddresses.Values.Select(address => address.Function))
-			.Distinct<FunctionSymbol>(ReferenceEqualityComparer.Instance)
-			.SelectMany(symbol => symbol.Parameters.Select(parameter => parameter.Type).Prepend(symbol.ReturnType));
-		var roots = primitives.Concat(StructTypes.Values).Concat(UnionTypes.Values).Concat(EnumTypes.Values)
-			.Concat(DelegateTypes.Values).Concat(_constructedTypes.Values).Concat(_compoundSymbols.Values)
-			.Concat(GlobalVariables.Select(entry => entry.Symbol.Type)).Concat(VariableSymbols.Values.Select(symbol => symbol.Type))
+			.Distinct<FunctionSymbol>(ReferenceEqualityComparer.Instance);
+		var callableTypes = callableSymbols.SelectMany(SelectCallableTypes);
+		var roots = primitives
+			.Concat(StructTypes.Values)
+			.Concat(UnionTypes.Values)
+			.Concat(EnumTypes.Values)
+			.Concat(DelegateTypes.Values)
+			.Concat(_constructedTypes.Values)
+			.Concat(_compoundSymbols.Values)
+			.Concat(GlobalVariables.Select(entry => entry.Symbol.Type))
+			.Concat(VariableSymbols.Values.Select(symbol => symbol.Type))
 			.Concat(callableTypes);
 		var visited = new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance);
 		var pending = new Stack<TypeSymbol>(roots);
+
 		while (pending.TryPop(out var type))
 		{
-			if (!visited.Add(type) || type.Identity.IsDependent)
+			if (!visited.Add(type))
+				continue;
+
+			if (type.Identity.IsDependent)
 				continue;
 
 			foreach (var related in PreparedPhysicalTypeRevision.Capture(type).RelatedTypes)
@@ -747,5 +1066,15 @@ public sealed partial class BindingContext
 		}
 
 		return visited.ToLookup(type => type.Identity);
+
+		// <summary>
+		// Projects the return type followed by the parameter types of one callable.
+		// </summary>
+		IEnumerable<TypeSymbol> SelectCallableTypes(FunctionSymbol symbol)
+		{
+			return symbol.Parameters
+				.Select(parameter => parameter.Type)
+				.Prepend(symbol.ReturnType);
+		}
 	}
 }

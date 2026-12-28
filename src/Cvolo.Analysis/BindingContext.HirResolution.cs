@@ -14,9 +14,11 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal TypeSymbol? ResolveTypeIdentity(TypeIdentity identity)
 	{
-		if (identity.Primitive is var primitive && primitive != PrimitiveKind.None)
+		var primitive = identity.Primitive;
+		if (primitive != PrimitiveKind.None)
 		{
 			var primitiveName = primitive.ToString().ToLowerInvariant();
+
 			return TypeSymbol.FromName(primitiveName);
 		}
 
@@ -31,24 +33,37 @@ public sealed partial class BindingContext
 		}
 
 		var elementIdentity = identity.ElementIdentity;
-		if (identity.ReferenceReferent is { } referentIdentity && ResolveTypeIdentity(referentIdentity) is { } referent)
+
+		if (identity.ReferenceReferent is { } referentIdentity)
 		{
-			return new PointerTypeSymbol(referent, identity.ReferenceIsMutable);
+			if (ResolveTypeIdentity(referentIdentity) is { } referent)
+			{
+				return new PointerTypeSymbol(referent, identity.ReferenceIsMutable);
+			}
 		}
 
-		if (identity.IsRawPointer && elementIdentity is not null && ResolveTypeIdentity(elementIdentity) is { } rawElement)
+		if (identity.IsRawPointer && elementIdentity is not null)
 		{
-			return new RawPointerTypeSymbol(rawElement);
+			if (ResolveTypeIdentity(elementIdentity) is { } rawElement)
+			{
+				return new RawPointerTypeSymbol(rawElement);
+			}
 		}
 
-		if (identity.IsArray && elementIdentity is not null && ResolveTypeIdentity(elementIdentity) is { } arrayElement)
+		if (identity.IsArray && elementIdentity is not null)
 		{
-			return new ArrayTypeSymbol(arrayElement, identity.ArrayExtent);
+			if (ResolveTypeIdentity(elementIdentity) is { } arrayElement)
+			{
+				return new ArrayTypeSymbol(arrayElement, identity.ArrayExtent);
+			}
 		}
 
-		if (identity.IsSlice && elementIdentity is not null && ResolveTypeIdentity(elementIdentity) is { } sliceElement)
+		if (identity.IsSlice && elementIdentity is not null)
 		{
-			return new SliceTypeSymbol(sliceElement);
+			if (ResolveTypeIdentity(elementIdentity) is { } sliceElement)
+			{
+				return new SliceTypeSymbol(sliceElement);
+			}
 		}
 
 		return null;
@@ -71,6 +86,9 @@ public sealed partial class BindingContext
 		return null;
 	}
 
+	/// <summary>
+	/// Searches the declared type tables for a symbol with the exact identity.
+	/// </summary>
 	private TypeSymbol? FindDeclaredType(TypeIdentity identity)
 	{
 		var tables = new IEnumerable<TypeSymbol>[]

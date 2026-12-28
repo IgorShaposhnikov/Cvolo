@@ -32,22 +32,31 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal string? GetBodyGraphFilePath(SyntaxNode declaration)
 	{
-		if (_sourceBodyUnits.TryGetValue(declaration, out var sourceUnit) && FileContexts.TryGetValue(sourceUnit, out var sourceFile))
+		if (_sourceBodyUnits.TryGetValue(declaration, out var sourceUnit))
 		{
-			return sourceFile.FilePath;
+			if (FileContexts.TryGetValue(sourceUnit, out var sourceFile))
+			{
+				return sourceFile.FilePath;
+			}
 		}
 
-		if (FindGeneratedFunctionSymbol(declaration)?.DeclaringUnit is { } generatedUnit && FileContexts.TryGetValue(generatedUnit, out var generatedFile))
+		if (FindGeneratedFunctionSymbol(declaration)?.DeclaringUnit is { } generatedUnit)
 		{
-			return generatedFile.FilePath;
+			if (FileContexts.TryGetValue(generatedUnit, out var generatedFile))
+			{
+				return generatedFile.FilePath;
+			}
 		}
 
 		if (declaration is FunctionDeclarationSyntax function)
 		{
 			var symbol = DeclaredFunctionSymbols.GetValueOrDefault(function) ?? FindDeclaredExtensionSymbol(function);
-			if (symbol?.DeclaringUnit is { } functionUnit && FileContexts.TryGetValue(functionUnit, out var functionFile))
+			if (symbol?.DeclaringUnit is { } functionUnit)
 			{
-				return functionFile.FilePath;
+				if (FileContexts.TryGetValue(functionUnit, out var functionFile))
+				{
+					return functionFile.FilePath;
+				}
 			}
 		}
 
@@ -99,7 +108,12 @@ public sealed partial class BindingContext
 	internal string? GetBodyGraphSpecialization(SyntaxNode declaration)
 	{
 		var symbol = FindGeneratedFunctionSymbol(declaration);
-		return symbol is null ? null : GetMonomorphizationState(symbol).ToString();
+		if (symbol is null)
+		{
+			return null;
+		}
+
+		return GetMonomorphizationState(symbol).ToString();
 	}
 
 	/// <summary>
@@ -122,7 +136,12 @@ public sealed partial class BindingContext
 	internal bool IsBodyGraphExternal(SyntaxNode declaration)
 	{
 		var sourceUnit = GetBodyGraphSourceUnit(declaration);
-		return sourceUnit is not null && ExternalPackageUnits.Contains(sourceUnit);
+		if (sourceUnit is null)
+		{
+			return false;
+		}
+
+		return ExternalPackageUnits.Contains(sourceUnit);
 	}
 
 	/// <summary>
@@ -139,8 +158,10 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal string GetBodyGraphGeneratedSummary()
 	{
-		return string.Join(",", _generatedFunctionSymbols.Values
+		var names = _generatedFunctionSymbols.Values
 			.Select(symbol => symbol.Name)
-			.OrderBy(name => name, StringComparer.Ordinal));
+			.OrderBy(name => name, StringComparer.Ordinal);
+
+		return string.Join(",", names);
 	}
 }

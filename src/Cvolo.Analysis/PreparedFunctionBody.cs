@@ -14,8 +14,17 @@ namespace Cvolo.Analysis;
 /// </summary>
 public sealed class PreparedFunctionBody
 {
-	internal PreparedFunctionBody(SyntaxNode source, FunctionDeclarationSyntax body, string emissionName,
-		CompilationUnitSyntax unit, FunctionSymbol? selectedSymbol, TypeIdentity? callableIdentity)
+	/// <summary>
+	/// Captures one scheduled function body together with its source adapter and
+	/// lexical unit for the transitional source emitter.
+	/// </summary>
+	internal PreparedFunctionBody(
+		SyntaxNode source,
+		FunctionDeclarationSyntax body,
+		string emissionName,
+		CompilationUnitSyntax unit,
+		FunctionSymbol? selectedSymbol,
+		TypeIdentity? callableIdentity)
 	{
 		Source = source;
 		Body = body;
@@ -79,192 +88,274 @@ public sealed partial class BindingContext
 	public ImmutableArray<PreparedFunctionBody> PrepareFunctionBodies(IReadOnlyList<CompilationUnitSyntax> units)
 	{
 		var result = ImmutableArray.CreateBuilder<PreparedFunctionBody>();
+		// Preserve the existing source and specialization definition order.
+		var emittedFunctionNames = new HashSet<string>();
+
+		foreach (var unit in units)
 		{
-			// Preserve the existing source and specialization definition order.
-			var emittedFunctionNames = new HashSet<string>();
+			// Package API units are declarations only. Their implementations live in
+			// Sector 3 bitcode and are linked after this module is emitted.
+			if (ExternalPackageUnits.Contains(unit))
+				continue;
 
-			foreach (var unit in units)
+			using var resolution = EnterResolutionEnvironment(unit);
+			var namespaceName = unit.NamespaceDeclaration?.Name;
+			var members = namespaceName != null ? unit.NamespaceDeclaration!.Members : unit.Members;
+
+			foreach (var member in members)
 			{
-				// Package API units are declarations only. Their implementations live in
-				// Sector 3 bitcode and are linked after this module is emitted.
-				if (ExternalPackageUnits.Contains(unit))
-					continue;
-
-				using var resolution = EnterResolutionEnvironment(unit);
-				var ns = unit.NamespaceDeclaration?.Name;
-
-				var members = ns != null ? unit.NamespaceDeclaration!.Members : unit.Members;
-				foreach (var member in members)
+				if (member is FunctionDeclarationSyntax function)
 				{
-					if (member is FunctionDeclarationSyntax func && func.GenericParameters.Count == 0 && !func.Name.Contains('<'))
-					{
-						// Interface-parameterized functions are implicit templates (no value representation);
-						// their monomorphized instances are emitted separately in Pass E.
-						var ifaceTemplateName = GetMangledName(func.Name, ns);
-						if (InterfaceFunctionTemplates.ContainsKey(ifaceTemplateName))
-							continue;
-
-						// Protocol-parameterized functions are implicit templates too (no value representation);
-						// their monomorphized instances are emitted separately in Pass E.
-						if (ProtocolFunctionTemplates.ContainsKey(ifaceTemplateName))
-							continue;
-
-						// Keep 'main' / 'Main' global and unmangled
-						var mangledName = (func.Name == "main" || func.Name == "Main")
-							? "main"
-							: GetMangledName(func.Name, ns);
-
-						// --- FIX: Generate function bodies using their overloaded mangled names ---
-						var paramTypes = func.Parameters.Select(p => ResolveType(p.Type)!).ToList();
-						var overloadedMangledName = GetOverloadedMangledName(mangledName, paramTypes);
-
-						if (emittedFunctionNames.Add(overloadedMangledName))
-						{
-							Add(func, func, overloadedMangledName, unit);
-						}
-					}
-					else if (member is ExposeExternBlockSyntax exportBlock)
-					{
-						foreach (var exportFunc in exportBlock.Functions)
-						{
-							if (exportFunc.GenericParameters.Count > 0 || exportFunc.Name.Contains('<'))
-								continue;
-
-							var exportIfaceTemplateName = GetMangledName(exportFunc.Name, ns);
-							if (InterfaceFunctionTemplates.ContainsKey(exportIfaceTemplateName)
-								|| ProtocolFunctionTemplates.ContainsKey(exportIfaceTemplateName))
-								continue;
-
-							if (DeclaredFunctionSymbols.TryGetValue(exportFunc, out var symbol)
-								&& symbol.IsExported && emittedFunctionNames.Add(symbol.Name))
-							{
-								Add(exportFunc, exportFunc, symbol.Name, unit);
-							}
-						}
-					}
-					else if (member is ExtensionDeclarationSyntax extDecl)
-					{
-						// Default implementations written on a protocol definition are
-						// never emitted standalone (their receiver is abstract); a
-						// substituted copy is materialized onto each conforming type.
-						if (ResolveType(extDecl.ExtendedTypeName) is ProtocolTypeSymbol)
-							continue;
-
-						// Ordinary method bodies belong to their bound declarations, not every
-						// concrete candidate currently present in the member's overload bucket.
-						foreach (var method in extDecl.Methods)
-						{
-							var symbol = FindDeclaredExtensionSymbol(method);
-							if (symbol is not null && emittedFunctionNames.Add(symbol.Name))
-							{
-								Add(method, method, symbol.Name, unit, symbol);
-							}
-						}
-
-						foreach (var (origin, method) in extDecl.Destructors.Select(static declaration => (Origin: (SyntaxNode)declaration, Body: declaration.ToFunctionDeclaration()))
-							.Concat(extDecl.Operators.Select(static declaration => (Origin: (SyntaxNode)declaration, Body: declaration.ToFunctionDeclaration()))))
-						{
-							// Instance and associated overload sets are disjoint, but they can share a source
-							// name, so the candidate table is chosen by the declared callable form. Consulting
-							// both tables would emit this method's body under a candidate belonging to the
-							// other form (and skip the candidate that actually belongs to this one).
-							var baseMangledName = GetMangledName($"{extDecl.ExtendedTypeName}.{method.Name}", ns);
-							var candidatesByForm = method.IsAssociated
-								? AssociatedFunctions
-								: OverloadedFunctions;
-
-							if (candidatesByForm.TryGetValue(baseMangledName, out var candidates))
-							{
-								foreach (var candidate in candidates)
-								{
-									if (method.IsAssociated != (candidate.CallableKind == CallableKind.Associated))
-										continue;
-
-									if (emittedFunctionNames.Add(candidate.Name))
-									{
-										Add(origin, method, candidate.Name, unit, dependencySymbol: candidate);
-									}
-								}
-							}
-						}
-
-						var ctorBaseMangledName = GetMangledName(extDecl.ExtendedTypeName, ns);
-						if (OverloadedFunctions.TryGetValue(ctorBaseMangledName, out var ctorCandidates))
-						{
-							foreach (var candidate in ctorCandidates)
-							{
-								if (emittedFunctionNames.Add(candidate.Name))
-								{
-									var ctorDecl = FindEmissionConstructor(extDecl.Constructors, candidate);
-									if (ctorDecl is not null)
-										Add(ctorDecl, ctorDecl.ToFunctionDeclaration(), candidate.Name, unit, dependencySymbol: candidate);
-								}
-							}
-						}
-					}
+					AddTopLevelFunction(function, unit, namespaceName);
+				}
+				else if (member is ExposeExternBlockSyntax exportBlock)
+				{
+					AddExposeExternBlock(exportBlock, unit, namespaceName);
+				}
+				else if (member is ExtensionDeclarationSyntax extensionDeclaration)
+				{
+					AddExtensionDeclarations(extensionDeclaration, unit, namespaceName);
 				}
 			}
-
-			var emittedSpecializationSymbols = new HashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance);
-			foreach (var instDecl in MonomorphizedFunctionDecls)
-			{
-				// Pending, Rejected and Invalidated bodies must not be emitted. Explicit
-				// specializations and protocol defaults still use their existing validation path.
-				var symbol = GetGeneratedFunctionSymbol(instDecl);
-				var state = GetMonomorphizationState(symbol);
-				if (state is not (MonomorphizationState.Absent or MonomorphizationState.Ready))
-					continue;
-
-				if (!emittedSpecializationSymbols.Add(symbol))
-					continue;
-
-				var canonicalName = NormalizeGenericName(instDecl.Name);
-				var originalUnit = symbol.DeclaringUnit
-					?? throw new InvalidOperationException($"Specialization '{canonicalName}' has no declaring unit.");
-				if (ExternalPackageUnits.Contains(originalUnit))
-					continue;
-
-				if (emittedFunctionNames.Add(canonicalName))
-				{
-					using var resolution = EnterResolutionEnvironment(originalUnit);
-					Add(instDecl, instDecl, instDecl.Name, originalUnit, symbol);
-				}
-			}
-
-			// Emit monomorphized extension methods and constructors
-			foreach (var decl in MonomorphizedExtensionDecls)
-			{
-				var symbol = GetGeneratedFunctionSymbol(decl);
-				if (GetMonomorphizationState(symbol) != MonomorphizationState.Ready)
-					continue;
-
-				if (!emittedSpecializationSymbols.Add(symbol))
-					continue;
-
-				var emitName = symbol.Name;
-				var originalUnit = symbol.DeclaringUnit ?? SymbolUnits.GetValueOrDefault(emitName)
-					?? throw new InvalidOperationException($"Generated extension '{emitName}' has no declaring unit.");
-				if (ExternalPackageUnits.Contains(originalUnit))
-					continue;
-
-				if (emittedFunctionNames.Add(emitName))
-				{
-					using var resolution = EnterResolutionEnvironment(originalUnit);
-
-					if (decl is FunctionDeclarationSyntax func)
-					{
-						Add(decl, func, emitName, originalUnit, symbol);
-					}
-					else if (decl is ConstructorDeclarationSyntax ctor)
-					{
-						Add(decl, ctor.ToFunctionDeclaration(), emitName, originalUnit, dependencySymbol: symbol);
-					}
-				}
-			}
-			return result.ToImmutable();
 		}
 
-		void Add(SyntaxNode origin, FunctionDeclarationSyntax body, string name, CompilationUnitSyntax unit, FunctionSymbol? symbol = null, FunctionSymbol? dependencySymbol = null)
+		var emittedSpecializationSymbols = new HashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance);
+
+		foreach (var instanceDeclaration in MonomorphizedFunctionDecls)
+		{
+			// Pending, Rejected and Invalidated bodies must not be emitted. Explicit
+			// specializations and protocol defaults still use their existing validation path.
+			var symbol = GetGeneratedFunctionSymbol(instanceDeclaration);
+			var state = GetMonomorphizationState(symbol);
+			if (state is not (MonomorphizationState.Absent or MonomorphizationState.Ready))
+				continue;
+
+			if (!emittedSpecializationSymbols.Add(symbol))
+				continue;
+
+			var canonicalName = NormalizeGenericName(instanceDeclaration.Name);
+			var originalUnit = symbol.DeclaringUnit
+				?? throw new InvalidOperationException($"Specialization '{canonicalName}' has no declaring unit.");
+			if (ExternalPackageUnits.Contains(originalUnit))
+				continue;
+
+			if (emittedFunctionNames.Add(canonicalName))
+			{
+				using var resolution = EnterResolutionEnvironment(originalUnit);
+				AddPreparedBody(instanceDeclaration, instanceDeclaration, instanceDeclaration.Name, originalUnit, symbol);
+			}
+		}
+
+		// Emit monomorphized extension methods and constructors.
+		foreach (var declaration in MonomorphizedExtensionDecls)
+		{
+			var symbol = GetGeneratedFunctionSymbol(declaration);
+			if (GetMonomorphizationState(symbol) != MonomorphizationState.Ready)
+				continue;
+
+			if (!emittedSpecializationSymbols.Add(symbol))
+				continue;
+
+			var emitName = symbol.Name;
+			var originalUnit = symbol.DeclaringUnit ?? SymbolUnits.GetValueOrDefault(emitName)
+				?? throw new InvalidOperationException($"Generated extension '{emitName}' has no declaring unit.");
+			if (ExternalPackageUnits.Contains(originalUnit))
+				continue;
+
+			if (emittedFunctionNames.Add(emitName))
+			{
+				using var resolution = EnterResolutionEnvironment(originalUnit);
+
+				if (declaration is FunctionDeclarationSyntax function)
+				{
+					AddPreparedBody(declaration, function, emitName, originalUnit, symbol);
+				}
+				else if (declaration is ConstructorDeclarationSyntax constructor)
+				{
+					AddPreparedBody(declaration, constructor.ToFunctionDeclaration(), emitName, originalUnit, dependencySymbol: symbol);
+				}
+			}
+		}
+
+		return result.ToImmutable();
+
+		// <summary>
+		// Adds a top-level function after rejecting implicit templates and reserving
+		// its overload-mangled name in the emitted-function set.
+		// </summary>
+		void AddTopLevelFunction(FunctionDeclarationSyntax function, CompilationUnitSyntax unit, string? namespaceName)
+		{
+			if (function.GenericParameters.Count != 0)
+				return;
+
+			if (function.Name.Contains('<'))
+				return;
+
+			// Interface-parameterized functions are implicit templates (no value representation);
+			// their monomorphized instances are emitted separately in Pass E.
+			var interfaceTemplateName = GetMangledName(function.Name, namespaceName);
+			if (InterfaceFunctionTemplates.ContainsKey(interfaceTemplateName))
+				return;
+
+			// Protocol-parameterized functions are implicit templates too (no value representation);
+			// their monomorphized instances are emitted separately in Pass E.
+			if (ProtocolFunctionTemplates.ContainsKey(interfaceTemplateName))
+				return;
+
+			// Keep 'main' / 'Main' global and unmangled.
+			var mangledName = function.Name is "main" or "Main"
+				? "main"
+				: GetMangledName(function.Name, namespaceName);
+
+			// Generate function bodies using their overloaded mangled names.
+			var parameterTypes = function.Parameters
+				.Select(parameter => ResolveType(parameter.Type)!)
+				.ToList();
+			var overloadedMangledName = GetOverloadedMangledName(mangledName, parameterTypes);
+			if (emittedFunctionNames.Add(overloadedMangledName))
+			{
+				AddPreparedBody(function, function, overloadedMangledName, unit);
+			}
+		}
+
+		// <summary>
+		// Adds exported extern block functions that are declared symbols and reserve
+		// their emitted names after template and export checks.
+		// </summary>
+		void AddExposeExternBlock(ExposeExternBlockSyntax exportBlock, CompilationUnitSyntax unit, string? namespaceName)
+		{
+			foreach (var exportFunction in exportBlock.Functions)
+			{
+				if (exportFunction.GenericParameters.Count != 0)
+					continue;
+
+				if (exportFunction.Name.Contains('<'))
+					continue;
+
+				var exportTemplateName = GetMangledName(exportFunction.Name, namespaceName);
+				if (InterfaceFunctionTemplates.ContainsKey(exportTemplateName))
+					continue;
+
+				if (ProtocolFunctionTemplates.ContainsKey(exportTemplateName))
+					continue;
+
+				if (!DeclaredFunctionSymbols.TryGetValue(exportFunction, out var symbol))
+					continue;
+
+				if (!symbol.IsExported)
+					continue;
+
+				if (emittedFunctionNames.Add(symbol.Name))
+				{
+					AddPreparedBody(exportFunction, exportFunction, symbol.Name, unit);
+				}
+			}
+		}
+
+		// <summary>
+		// Adds extension methods, operator and destructor candidates, and
+		// constructors for a non-protocol extension declaration.
+		// </summary>
+		void AddExtensionDeclarations(ExtensionDeclarationSyntax extensionDeclaration, CompilationUnitSyntax unit, string? namespaceName)
+		{
+			// Default implementations written on a protocol definition are never emitted
+			// standalone (their receiver is abstract); a substituted copy is materialized
+			// onto each conforming type.
+			if (ResolveType(extensionDeclaration.ExtendedTypeName) is ProtocolTypeSymbol)
+				return;
+
+			// Ordinary method bodies belong to their bound declarations, not every
+			// concrete candidate currently present in the member's overload bucket.
+			foreach (var method in extensionDeclaration.Methods)
+			{
+				var symbol = FindDeclaredExtensionSymbol(method);
+				if (symbol is null)
+					continue;
+
+				if (!emittedFunctionNames.Add(symbol.Name))
+					continue;
+
+				AddPreparedBody(method, method, symbol.Name, unit, symbol);
+			}
+
+			foreach (var destructor in extensionDeclaration.Destructors)
+			{
+				AddExtensionCallableCandidates(
+					extensionDeclaration,
+					unit,
+					namespaceName,
+					destructor,
+					destructor.ToFunctionDeclaration());
+			}
+
+			foreach (var operation in extensionDeclaration.Operators)
+			{
+				AddExtensionCallableCandidates(
+					extensionDeclaration,
+					unit,
+					namespaceName,
+					operation,
+					operation.ToFunctionDeclaration());
+			}
+
+			var constructorBaseName = GetMangledName(extensionDeclaration.ExtendedTypeName, namespaceName);
+			if (!OverloadedFunctions.TryGetValue(constructorBaseName, out var constructorCandidates))
+				return;
+
+			foreach (var candidate in constructorCandidates)
+			{
+				if (!emittedFunctionNames.Add(candidate.Name))
+					continue;
+
+				var constructorDeclaration = FindEmissionConstructor(extensionDeclaration.Constructors, candidate);
+				if (constructorDeclaration is null)
+					continue;
+
+				AddPreparedBody(
+					constructorDeclaration,
+					constructorDeclaration.ToFunctionDeclaration(),
+					candidate.Name,
+					unit,
+					dependencySymbol: candidate);
+			}
+		}
+
+		// <summary>
+		// Adds overload candidates matching the associated-versus-instance callable
+		// form of an extension destructor or operator declaration.
+		// </summary>
+		void AddExtensionCallableCandidates(ExtensionDeclarationSyntax extensionDeclaration, CompilationUnitSyntax unit, string? namespaceName,
+			SyntaxNode origin, FunctionDeclarationSyntax method)
+		{
+			// Instance and associated overload sets are disjoint, but they can share a source
+			// name, so the candidate table is chosen by the declared callable form. Consulting
+			// both tables would emit this method's body under a candidate belonging to the
+			// other form (and skip the candidate that actually belongs to this one).
+			var baseMangledName = GetMangledName($"{extensionDeclaration.ExtendedTypeName}.{method.Name}", namespaceName);
+			var candidatesByForm = method.IsAssociated
+				? AssociatedFunctions
+				: OverloadedFunctions;
+			if (!candidatesByForm.TryGetValue(baseMangledName, out var candidates))
+				return;
+
+			foreach (var candidate in candidates)
+			{
+				if (method.IsAssociated != (candidate.CallableKind == CallableKind.Associated))
+					continue;
+
+				if (emittedFunctionNames.Add(candidate.Name))
+				{
+					AddPreparedBody(origin, method, candidate.Name, unit, dependencySymbol: candidate);
+				}
+			}
+		}
+
+		// <summary>
+		// Records a prepared body after resolving its source origin, callable
+		// identity, and dependency symbol while preserving name reservation order.
+		// </summary>
+		void AddPreparedBody(SyntaxNode origin, FunctionDeclarationSyntax body, string name, CompilationUnitSyntax unit,
+			FunctionSymbol? symbol = null, FunctionSymbol? dependencySymbol = null)
 		{
 			// Preserve the old name reservation order, including prototypes,
 			// but do not count bodyless declarations as executable demand.
@@ -301,35 +392,41 @@ public sealed partial class BindingContext
 	/// </summary>
 	public ConstructorDeclarationSyntax? FindEmissionConstructor(IReadOnlyList<ConstructorDeclarationSyntax> constructors, FunctionSymbol candidate)
 	{
-		var candidateParameters = candidate.Parameters[0].Type is PointerTypeSymbol
-			? [.. candidate.Parameters.Skip(1).Select(p => p.Type.Name)]
-			: candidate.Parameters.Select(p => p.Type.Name).ToList();
+		var candidateParameterTypeNames = candidate.Parameters[0].Type is PointerTypeSymbol
+			? candidate.Parameters
+				.Skip(1)
+				.Select(parameter => parameter.Type.Name)
+				.ToList()
+			: candidate.Parameters
+				.Select(parameter => parameter.Type.Name)
+				.ToList();
 
 		foreach (var constructor in constructors)
 		{
-			if (constructor.Parameters.Count != candidateParameters.Count)
-			{
-				continue;
-			}
-
-			var matches = true;
-			for (var i = 0; i < candidateParameters.Count; i++)
-			{
-				var resolved = ResolveType(constructor.Parameters[i].Type)?.Name;
-				if ((resolved ?? constructor.Parameters[i].Type) != candidateParameters[i])
-				{
-					matches = false;
-					break;
-				}
-			}
-
-			if (matches)
-			{
+			if (MatchesConstructorSignature(constructor))
 				return constructor;
-			}
 		}
 
 		return null;
-	}
 
+		// <summary>
+		// Checks that a constructor has the same parameter count and resolved
+		// parameter type names as the selected candidate.
+		// </summary>
+		bool MatchesConstructorSignature(ConstructorDeclarationSyntax constructor)
+		{
+			if (constructor.Parameters.Count != candidateParameterTypeNames.Count)
+				return false;
+
+			for (var index = 0; index < candidateParameterTypeNames.Count; index++)
+			{
+				var resolved = ResolveType(constructor.Parameters[index].Type)?.Name;
+				var parameterType = resolved ?? constructor.Parameters[index].Type;
+				if (parameterType != candidateParameterTypeNames[index])
+					return false;
+			}
+
+			return true;
+		}
+	}
 }

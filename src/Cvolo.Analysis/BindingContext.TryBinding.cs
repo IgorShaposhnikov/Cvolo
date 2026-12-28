@@ -25,12 +25,17 @@ public sealed partial class BindingContext
 		if (plan is null)
 		{
 			_boundTryPlans.Remove(statement);
+
 			return;
 		}
 
 		_boundTryPlans[statement] = plan;
 	}
 
+	/// <summary>
+	/// Returns the bound try plan for the exact statement occurrence, when
+	/// publication succeeded.
+	/// </summary>
 	internal HirTryPlan? GetTryPlan(TryStatementSyntax statement)
 	{
 		return _boundTryPlans.GetValueOrDefault(statement);
@@ -42,7 +47,9 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal IReadOnlyList<KeyValuePair<TryStatementSyntax, HirTryPlan>> GetBoundTryPlans()
 	{
-		return _boundTryPlans.OrderBy(pair => pair.Key.Span.Start).ToArray();
+		return _boundTryPlans
+			.OrderBy(pair => pair.Key.Span.Start)
+			.ToArray();
 	}
 
 	/// <summary>
@@ -52,12 +59,17 @@ public sealed partial class BindingContext
 	internal void PublishCatchExpression(SyntaxNode statement, CatchExpressionSyntax catcher, HirCatchExpressionPlan? plan)
 	{
 		_boundCatchExpressions.Remove(catcher);
+
 		if (plan is not null)
 		{
 			_boundCatchExpressions.Add(catcher, plan);
 		}
 	}
 
+	/// <summary>
+	/// Returns the completed catch plan for the exact catcher occurrence, when
+	/// publication succeeded.
+	/// </summary>
 	internal HirCatchExpressionPlan? GetCatchExpressionPlan(CatchExpressionSyntax catcher)
 	{
 		return _boundCatchExpressions.GetValueOrDefault(catcher);

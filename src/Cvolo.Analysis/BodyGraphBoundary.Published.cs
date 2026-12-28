@@ -7,7 +7,7 @@ namespace Cvolo.Analysis;
 
 internal static partial class BodyGraphBoundary
 {
-	private static readonly ConditionalWeakTable<BindingContext, PublishedResults> Published = [];
+	private static readonly ConditionalWeakTable<BindingContext, PublishedResults> _published = [];
 
 	/// <summary>
 	/// Records a fresh complete body result only when its immutable input and
@@ -23,11 +23,9 @@ internal static partial class BodyGraphBoundary
 		BodyGraphResult result)
 	{
 		if (!MatchesPublishedResult(stage, key, input, result))
-		{
 			return;
-		}
 
-		var results = Published.GetValue(context, static _ => new PublishedResults());
+		var results = _published.GetValue(context, static _ => new PublishedResults());
 		results.Values[(stage, key)] = new PublishedEntry(declaration, input, result);
 	}
 
@@ -39,16 +37,20 @@ internal static partial class BodyGraphBoundary
 	/// </summary>
 	internal static bool TryGetPublishedResult(BindingContext context, BodyGraphStage stage, BodyGraphKey key, out BodyGraphResult? result)
 	{
-		if (Published.TryGetValue(context, out var results)
-			&& results.Values.TryGetValue((stage, key), out var entry)
-			&& IsCurrentPublishedEntry(context, stage, key, entry))
-		{
-			result = entry.Result;
-			return true;
-		}
-
 		result = null;
-		return false;
+
+		if (!_published.TryGetValue(context, out var results))
+			return false;
+
+		if (!results.Values.TryGetValue((stage, key), out var entry))
+			return false;
+
+		if (!IsCurrentPublishedEntry(context, stage, key, entry))
+			return false;
+
+		result = entry.Result;
+
+		return true;
 	}
 
 	/// <summary>
@@ -58,43 +60,70 @@ internal static partial class BodyGraphBoundary
 	{
 		var keys = BuildKeys(context);
 		if (keys.TryGetValue(declaration, out var key))
-		{
 			return key;
-		}
 
 		var filePath = context.GetBodyGraphFilePath(declaration) ?? string.Empty;
 		var callableName = context.GetBodyGraphCallableName(declaration);
+
 		return new BodyGraphKey(filePath, callableName, BodyGraphBodyKind.Source, 0);
 	}
 
+	/// <summary>
+	/// Checks whether a published entry still matches the current source, environment,
+	/// and graph revision inputs for its stage.
+	/// </summary>
 	private static bool IsCurrentPublishedEntry(BindingContext context, BodyGraphStage stage, BodyGraphKey key, PublishedEntry entry)
 	{
 		var revisions = BodyEnvironmentInputs.ReadRevisions(context.SemanticQueries);
 		var specialization = context.GetBodyGraphSpecialization(entry.Declaration) ?? string.Empty;
 		var currentInput = CreateInput(context, key, entry.Declaration, stage, revisions, specialization, entry.Input.Selected);
 		if (!Equals(currentInput, entry.Input))
-		{
 			return false;
-		}
 
 		return MatchesPublishedResult(stage, key, currentInput, entry.Result);
 	}
 
+	/// <summary>
+	/// Verifies that a published result belongs to the requested stage key and matches
+	/// the input and graph revision stamps accepted by the producer.
+	/// </summary>
 	private static bool MatchesPublishedResult(BodyGraphStage stage, BodyGraphKey key, BodyGraphInput input, BodyGraphResult result)
 	{
-		return result.Key == key
-			&& result.Stage == stage
-			&& result.Revision.Stage == stage.ToString()
-			&& result.Revision.Body == input.BodyDigest
-			&& result.Revision.Target == input.Target
-			&& result.Revision.Policy == input.Policy
-			&& result.Revision.Package == input.Package
-			&& result.Revision.Abi == input.Abi
-			&& !string.IsNullOrEmpty(result.Revision.Graph);
+		if (result.Key != key)
+			return false;
+
+		if (result.Stage != stage)
+			return false;
+
+		if (result.Revision.Stage != stage.ToString())
+			return false;
+
+		if (result.Revision.Body != input.BodyDigest)
+			return false;
+
+		if (result.Revision.Target != input.Target)
+			return false;
+
+		if (result.Revision.Policy != input.Policy)
+			return false;
+
+		if (result.Revision.Package != input.Package)
+			return false;
+
+		if (result.Revision.Abi != input.Abi)
+			return false;
+
+		return !string.IsNullOrEmpty(result.Revision.Graph);
 	}
 
+	/// <summary>
+	/// Stores one published body result together with its declaration and expected input.
+	/// </summary>
 	private sealed record PublishedEntry(SyntaxNode Declaration, BodyGraphInput Input, BodyGraphResult Result);
 
+	/// <summary>
+	/// Holds published body results indexed by stage and body key for one binding context.
+	/// </summary>
 	private sealed class PublishedResults
 	{
 		internal ConcurrentDictionary<(BodyGraphStage Stage, BodyGraphKey Key), PublishedEntry> Values { get; } = new();

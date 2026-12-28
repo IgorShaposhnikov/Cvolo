@@ -36,6 +36,10 @@ public sealed class PreparedExecutableCompilation
 	private VerifiedModule? _uncheckedVerifiedModule;
 	private VerifiedModule? _checkedVerifiedModule;
 
+	/// <summary>
+	/// Captures the prepared executable demand, physical contracts and
+	/// verification inputs for one bound compilation universe.
+	/// </summary>
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
 		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames, ImmutableArray<PreparedFunctionBody> functions, ImmutableArray<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, PreparedDependencyGraph dependencies, PreparedModuleCoverage coverage)
@@ -55,27 +59,41 @@ public sealed class PreparedExecutableCompilation
 		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
 		_compileTimeOnlyBuiltinTypes = context.CompileTimeOnlyBuiltinTypes.ToImmutableHashSet(StringComparer.Ordinal);
 		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals, _callableRevisions.EnumerateAbiPlans());
-		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
+		_unitContexts = [.. Units.Select(unit => context.FileContexts[unit])];
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
 		// Package preparation has an explicit definition scope. Ordinary
 		// compilation need not demand unrelated type-level certificates.
 		_publicationDefaults = _definedGlobalNames is null
 			? ImmutableDictionary<TypeSymbol, (DefaultabilityState State, string? Reason)>.Empty.WithComparers(ReferenceEqualityComparer.Instance)
-			: PhysicalContracts.Structures.Cast<TypeSymbol>().Concat(PhysicalContracts.Unions)
+			: PhysicalContracts.Structures
+				.Cast<TypeSymbol>()
+				.Concat(PhysicalContracts.Unions)
 				.Distinct<TypeSymbol>(ReferenceEqualityComparer.Instance)
-				.ToImmutableDictionary(type => type, type => CapturePublicationDefault(context, type),
+				.ToImmutableDictionary(
+					type => type,
+					type => CapturePublicationDefault(context, type),
 					(IEqualityComparer<TypeSymbol>)ReferenceEqualityComparer.Instance);
 		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
 		_imports = context.CapturePreparedImports();
 		SourceSnapshot = new PreparedExecutableSourceSnapshot(context, Units, functions, signatures, globals, dependencies);
-		_sourceOrigins = context.FileContexts.Values.Distinct<CompilationContext>(ReferenceEqualityComparer.Instance)
-			.ToImmutableDictionary(file => file, file => file.Origin, (IEqualityComparer<CompilationContext>)ReferenceEqualityComparer.Instance);
-		_sdkContexts = _externalUnits.Where(unit => _definedGlobalNames is not null && context.FileContexts.TryGetValue(unit, out var file)
-			&& file.Origin is (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk) && SourceSnapshot.IsDeferred(unit) && !_imports.HasProducerOwnership(file)
-			&& !_imports.HasProducerOwnership(unit.Context))
-			.ToImmutableDictionary(unit => unit, unit => context.FileContexts[unit], (IEqualityComparer<CompilationUnitSyntax>)ReferenceEqualityComparer.Instance);
+		_sourceOrigins = context.FileContexts.Values
+			.Distinct<CompilationContext>(ReferenceEqualityComparer.Instance)
+			.ToImmutableDictionary(
+				file => file,
+				file => file.Origin,
+				(IEqualityComparer<CompilationContext>)ReferenceEqualityComparer.Instance);
+		_sdkContexts = _externalUnits
+			.Where(unit => IsDeferredSdkContext(context, unit))
+			.ToImmutableDictionary(
+				unit => unit,
+				unit => context.FileContexts[unit],
+				(IEqualityComparer<CompilationUnitSyntax>)ReferenceEqualityComparer.Instance);
 		VerifiedDemand = PreparedEmissionDemand.Capture(this, _sdkContexts.Keys);
-		_generatedDeclarations = context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(context.MonomorphizedExtensionDecls).ToImmutableArray();
+		_generatedDeclarations =
+		[
+			.. context.MonomorphizedFunctionDecls.Cast<SyntaxNode>(),
+			.. context.MonomorphizedExtensionDecls,
+		];
 	}
 
 	/// <summary>
@@ -93,13 +111,19 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public TargetContext Target { get; }
 
+	/// <summary>
+	/// Indicates whether package preparation restricted the executable scope.
+	/// </summary>
 	internal bool HasDefinitionFilter => _definedGlobalNames is not null;
 
 	/// <summary>
 	/// Frozen package definition demand captured with this preparation.
 	/// A null filter remains distinct from an empty definition set.
 	/// </summary>
-	internal ImmutableHashSet<string>? DefinedGlobalNames => _definedGlobalNames;
+	internal ImmutableHashSet<string>? DefinedGlobalNames
+	{
+		get => _definedGlobalNames;
+	}
 
 	/// <summary>
 	/// Strict declaration demand distinguishes unused SDK source declarations
@@ -245,6 +269,9 @@ public sealed class PreparedExecutableCompilation
 		return _publicationDefaults.TryGetValue(type, out fact);
 	}
 
+	/// <summary>
+	/// Reads a captured ordinary parameter default for the exact declaration.
+	/// </summary>
 	internal bool TryGetPublicationDefaultArgument(FunctionSymbol symbol, int index, out BoundDefaultArgument? argument)
 	{
 		return _callableRevisions.TryGetDeclaredDefault(symbol, index, out argument);
@@ -260,9 +287,13 @@ public sealed class PreparedExecutableCompilation
 		return _callableRevisions.CapturePublication(boundaries, Target, _publicationDefaults);
 	}
 
+	/// <summary>
+	/// Evaluates the producer structural defaultability rule for one captured type.
+	/// </summary>
 	private static (DefaultabilityState State, string? Reason) CapturePublicationDefault(BindingContext context, TypeSymbol type)
 	{
 		var plan = context.Defaultability.GetDefaultPlan(type, GeneralFormationContext.Instance, SafetyTier.Safe, isImportedType: null);
+
 		return (plan.State, plan.Reason);
 	}
 
@@ -294,19 +325,40 @@ public sealed class PreparedExecutableCompilation
 	public bool TryGetStaticForwarderAbi(PreparedGlobalStorage global, out AbiSignaturePlan plan)
 	{
 		plan = null!;
-		if (!global.DefinesStorage || !Globals.Any(candidate => ReferenceEquals(candidate, global))
-			|| global.BoundInitializer is not { ForwardingBody: { } source } initializer)
+
+		if (!global.DefinesStorage || !Globals.Any(candidate => ReferenceEquals(candidate, global)))
 			return false;
 
-		var edges = Dependencies.StaticRelocations.Where(edge => edge.Kind == PreparedDependencyKind.StaticForwarder
-			&& ReferenceEquals(edge.StaticInitializer, initializer)).Take(2).ToArray();
-		if (edges.Length != 1 || edges[0].Resolution != PreparedDependencyResolution.LocalMir || edges[0].Body is not { } graph
-			|| !Coverage.Proofs.Any(proof => ReferenceEquals(proof.Graph, graph) && ReferenceEquals(proof.Source, source))
-			|| !PhysicalContracts.GeneratedAbi.TryGetValue(graph, out var selected) || selected is null
-			|| selected.Kind != AbiSignatureKind.SafeDelegateThunk)
+		if (global.BoundInitializer is not { ForwardingBody: { } source } initializer)
+			return false;
+
+		var edges = Dependencies.StaticRelocations
+			.Where(edge => edge.Kind == PreparedDependencyKind.StaticForwarder && ReferenceEquals(edge.StaticInitializer, initializer))
+			.Take(2)
+			.ToArray();
+		if (edges.Length != 1)
+			return false;
+
+		if (edges[0].Resolution != PreparedDependencyResolution.LocalMir)
+			return false;
+
+		if (edges[0].Body is not { } graph)
+			return false;
+
+		if (!Coverage.Proofs.Any(proof => ReferenceEquals(proof.Graph, graph) && ReferenceEquals(proof.Source, source)))
+			return false;
+
+		if (!PhysicalContracts.GeneratedAbi.TryGetValue(graph, out var selected))
+			return false;
+
+		if (selected is null)
+			return false;
+
+		if (selected.Kind != AbiSignatureKind.SafeDelegateThunk)
 			return false;
 
 		plan = selected;
+
 		return true;
 	}
 
@@ -316,9 +368,22 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public void ValidateDefinitionFilter(IReadOnlySet<string>? definedGlobalNames)
 	{
-		if (_definedGlobalNames is null ? definedGlobalNames is not null
-			: definedGlobalNames is null || !_definedGlobalNames.SetEquals(definedGlobalNames))
+		if (!MatchesDefinitionFilter(definedGlobalNames))
 			throw new InvalidOperationException("Prepared global definition demand differs from emission demand.");
+	}
+
+	/// <summary>
+	/// Checks the prepared package definition filter against the requested filter.
+	/// </summary>
+	private bool MatchesDefinitionFilter(IReadOnlySet<string>? definedGlobalNames)
+	{
+		if (_definedGlobalNames is null)
+			return definedGlobalNames is null;
+
+		if (definedGlobalNames is null)
+			return false;
+
+		return _definedGlobalNames.SetEquals(definedGlobalNames);
 	}
 
 	/// <summary>
@@ -340,7 +405,7 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public VerifiedModule GetVerifiedModule(CancellationToken cancellationToken = default)
 	{
-		return GetVerifiedModule(false, cancellationToken);
+		return GetVerifiedModule(checkedFfiBounds: false, cancellationToken: cancellationToken);
 	}
 
 	/// <summary>
@@ -359,11 +424,10 @@ public sealed class PreparedExecutableCompilation
 			cancellationToken.ThrowIfCancellationRequested();
 			var cached = checkedFfiBounds ? _checkedVerifiedModule : _uncheckedVerifiedModule;
 			if (cached is not null)
-			{
 				return cached;
-			}
 
 			var verified = VerifiedModule.Verify(this, checkedFfiBounds, cancellationToken);
+
 			if (checkedFfiBounds)
 			{
 				_checkedVerifiedModule = verified;
@@ -383,21 +447,41 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	internal bool HasExternalUnits => !_externalUnits.IsEmpty;
 
-	internal bool HasUnauthorizedExternalUnits => _externalUnits.Any(unit => !_sdkContexts.ContainsKey(unit) && !_imports.AuthorizesPlainUnit(unit, PhysicalContracts));
+	/// <summary>
+	/// Reports whether an imported unit lacks SDK or package authorization.
+	/// </summary>
+	internal bool HasUnauthorizedExternalUnits
+	{
+		get => _externalUnits.Any(IsUnauthorizedExternalUnit);
+	}
 
+	/// <summary>
+	/// Reads the package authorization for one exact external source unit.
+	/// </summary>
 	internal bool TryGetExternalPackageAuthorization(CompilationUnitSyntax? unit, out PackageArtifactAuthorization authorization)
 	{
 		authorization = null!;
-		return unit is not null && _externalUnits.Contains(unit)
-			&& _imports.TryGetAuthorization(unit, out authorization)
-			&& _imports.AuthorizesPlainUnit(unit, PhysicalContracts);
+
+		if (unit is null)
+			return false;
+
+		if (!_externalUnits.Contains(unit))
+			return false;
+
+		if (!_imports.TryGetAuthorization(unit, out authorization))
+			return false;
+
+		return _imports.AuthorizesPlainUnit(unit, PhysicalContracts);
 	}
 
 	/// <summary>
 	/// A source body excluded before binding cannot be reintroduced as
 	/// a verified local definition by changing only the emission filter.
 	/// </summary>
-	internal bool HasDeferredLocalDefinitions => Functions.Any(function => !SourceSnapshot.HasLocalImplementation(function.Unit));
+	internal bool HasDeferredLocalDefinitions
+	{
+		get => Functions.Any(function => !SourceSnapshot.HasLocalImplementation(function.Unit));
+	}
 
 	/// <summary>
 	/// SDK provenance is distinct from an archive producer. Deferred
@@ -406,22 +490,51 @@ public sealed class PreparedExecutableCompilation
 	internal bool TryGetSdkOrigin(CompilationUnitSyntax? unit, bool deferred, out SourceOrigin origin)
 	{
 		origin = default;
-		if (unit is null || deferred != _sdkContexts.ContainsKey(unit)
-			|| !SourceSnapshot.TryGetFile(unit, out var file)
-			|| !_sourceOrigins.TryGetValue(file, out origin)
-			|| origin is not (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk)
-			|| _imports.HasProducerOwnership(file) || _imports.HasProducerOwnership(unit.Context))
+
+		if (unit is null)
+			return false;
+
+		if (deferred != _sdkContexts.ContainsKey(unit))
+			return false;
+
+		if (!SourceSnapshot.TryGetFile(unit, out var file))
+			return false;
+
+		if (!_sourceOrigins.TryGetValue(file, out origin))
+			return false;
+
+		if (origin is not (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk))
+			return false;
+
+		if (_imports.HasProducerOwnership(file))
+			return false;
+
+		if (_imports.HasProducerOwnership(unit.Context))
 			return false;
 
 		return deferred || SourceSnapshot.HasLocalImplementation(unit);
 	}
 
+	/// <summary>
+	/// Reads the package authorization for one exact imported callable.
+	/// </summary>
 	internal bool TryGetImportedCallableAuthorization(PreparedFunctionSignature signature, AbiSignaturePlan abi, out PackageArtifactAuthorization authorization)
 	{
 		authorization = null!;
-		return signature.IsExternalDeclaration && signature.Unit is { } unit && _externalUnits.Contains(unit)
-			&& signature.Declaration is FunctionDeclarationSyntax declaration
-			&& _imports.TryGetCallableAuthorization(unit, declaration, abi, out authorization);
+
+		if (!signature.IsExternalDeclaration)
+			return false;
+
+		if (signature.Unit is not { } unit)
+			return false;
+
+		if (!_externalUnits.Contains(unit))
+			return false;
+
+		if (signature.Declaration is not FunctionDeclarationSyntax declaration)
+			return false;
+
+		return _imports.TryGetCallableAuthorization(unit, declaration, abi, out authorization);
 	}
 
 	/// <summary>
@@ -451,6 +564,9 @@ public sealed class PreparedExecutableCompilation
 		return _imports.CaptureVerifiedInputs();
 	}
 
+	/// <summary>
+	/// Validates that freestanding package inputs carry complete evidence.
+	/// </summary>
 	internal void ValidateFreestandingPackages()
 	{
 		_imports.ValidateFreestanding();
@@ -474,13 +590,18 @@ public sealed class PreparedExecutableCompilation
 	{
 		RequireCurrent(!Context.Diagnostics.HasErrors && ReferenceEquals(Target, Context.Target), "target or diagnostics");
 		RequireCurrent(Enumerable.SequenceEqual<NativeLibraryInfo>(NativeLibraries, Context.NativeLibraries.Values), "native libraries");
-		RequireCurrent(!Units.Where((unit, index) => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(unit), _unitContexts[index])).Any(), "selected source units");
+		RequireCurrent(MatchesSelectedUnits(), "selected source units");
 		RequireCurrent(_externalUnits.SetEquals(Context.ExternalPackageUnits) && _imports.MatchesCurrent(Context), "import boundaries");
-		RequireCurrent(SourceSnapshot.MatchesCurrent(Context) && !_sourceOrigins.Any(pair => pair.Key.Origin != pair.Value)
-			&& !_sdkContexts.Any(pair => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(pair.Key), pair.Value)), "source registration and definition scope");
-		RequireCurrent(Globals.Length == Context.GlobalVariables.Count
-			&& !Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any(), "global storage");
-		RequireCurrent(Enumerable.SequenceEqual<SyntaxNode>(_generatedDeclarations, Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance), "generated declarations");
+		RequireCurrent(MatchesSourceRegistrationAndScope(Context), "source registration and definition scope");
+		RequireCurrent(MatchesGlobalStorage(Context), "global storage");
+		RequireCurrent(
+			Enumerable.SequenceEqual<SyntaxNode>(
+				_generatedDeclarations,
+				Context.MonomorphizedFunctionDecls
+					.Cast<SyntaxNode>()
+					.Concat(Context.MonomorphizedExtensionDecls),
+				ReferenceEqualityComparer.Instance),
+			"generated declarations");
 		RequireCurrent(!Bodies.Any(body => !body.MatchesCurrentPublication(Context)), "body publications");
 		RequireCurrent(Delegates.MatchesCurrent(Context), "delegate selections");
 		RequireCurrent(_callableRevisions.MatchesCurrent(Context), "callable revisions");
@@ -488,10 +609,101 @@ public sealed class PreparedExecutableCompilation
 		RequireCurrent(_compileTimeOnlyBuiltinTypes.SetEquals(Context.CompileTimeOnlyBuiltinTypes), "compile-time-only builtin policy");
 		RequireCurrent(!_publicationDefaults.Any(pair => pair.Value != CapturePublicationDefault(Context, pair.Key)), "publication defaults");
 
+		// <summary>
+		// Throws when a prepared component no longer matches the current binding context.
+		// </summary>
 		static void RequireCurrent(bool matches, string component)
 		{
 			if (!matches)
-				throw new InvalidOperationException($"Prepared executable compilation no longer matches its binding context ({component}).");
+			{
+				var message = $"Prepared executable compilation no longer matches its binding context ({component}).";
+
+				throw new InvalidOperationException(message);
+			}
 		}
+	}
+
+	/// <summary>
+	/// Checks that selected source units still map to their captured file contexts.
+	/// </summary>
+	private bool MatchesSelectedUnits()
+	{
+		for (var index = 0; index < Units.Length; index++)
+		{
+			var unit = Units[index];
+			if (!ReferenceEquals(Context.FileContexts.GetValueOrDefault(unit), _unitContexts[index]))
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Checks captured source origins and deferred SDK context registrations
+	/// against the current file map without rebuilding the preparation.
+	/// </summary>
+	private bool MatchesSourceRegistrationAndScope(BindingContext context)
+	{
+		if (!SourceSnapshot.MatchesCurrent(context))
+			return false;
+
+		if (_sourceOrigins.Any(pair => pair.Key.Origin != pair.Value))
+			return false;
+
+		return !_sdkContexts.Any(pair => !ReferenceEquals(context.FileContexts.GetValueOrDefault(pair.Key), pair.Value));
+	}
+
+	/// <summary>
+	/// Checks that global storage definitions still match the live declarations.
+	/// </summary>
+	private bool MatchesGlobalStorage(BindingContext context)
+	{
+		if (Globals.Length != context.GlobalVariables.Count)
+			return false;
+
+		for (var index = 0; index < Globals.Length; index++)
+		{
+			var global = Globals[index];
+			var current = context.GlobalVariables[index];
+			if (!global.MatchesCurrent(current.Node, current.Symbol))
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Checks whether an external unit escaped both SDK scope and package authorization.
+	/// </summary>
+	private bool IsUnauthorizedExternalUnit(CompilationUnitSyntax unit)
+	{
+		if (_sdkContexts.ContainsKey(unit))
+			return false;
+
+		return !_imports.AuthorizesPlainUnit(unit, PhysicalContracts);
+	}
+
+	/// <summary>
+	/// Checks whether an external unit belongs to the deferred SDK source scope
+	/// already owned by the package boundary.
+	/// </summary>
+	private bool IsDeferredSdkContext(BindingContext context, CompilationUnitSyntax unit)
+	{
+		if (_definedGlobalNames is null)
+			return false;
+
+		if (!context.FileContexts.TryGetValue(unit, out var file))
+			return false;
+
+		if (file.Origin is not (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk))
+			return false;
+
+		if (!SourceSnapshot.IsDeferred(unit))
+			return false;
+
+		if (_imports.HasProducerOwnership(file))
+			return false;
+
+		return !_imports.HasProducerOwnership(unit.Context);
 	}
 }

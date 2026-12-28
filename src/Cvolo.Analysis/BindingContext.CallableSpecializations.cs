@@ -28,13 +28,24 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal void RecordSpecializationDemand(FunctionSymbol symbol, CallExpressionSyntax? call)
 	{
-		if (call is null || _specializationDemandOrigins.ContainsKey(symbol) || CurrentUnit is not { } unit
-			|| !FileContexts.TryGetValue(unit, out var file))
+		if (call is null)
+			return;
+
+		if (_specializationDemandOrigins.ContainsKey(symbol))
+			return;
+
+		if (CurrentUnit is not { } unit)
+			return;
+
+		if (!FileContexts.TryGetValue(unit, out var file))
 			return;
 
 		_specializationDemandOrigins.Add(symbol, WrittenOrigin(file.FilePath, call.Span));
 	}
 
+	/// <summary>
+	/// Returns the written call origin that first demanded the specialization, when one was recorded.
+	/// </summary>
 	internal HirOrigin? GetSpecializationDemandOrigin(FunctionSymbol symbol)
 	{
 		return _specializationDemandOrigins.GetValueOrDefault(symbol);
@@ -46,7 +57,11 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal Action<FunctionSymbol>? SpecializationBodyValidationObserver { get; set; }
 
+	/// <summary>
+	/// Captures the demand depth and originating root recorded for a deferred body.
+	/// </summary>
 	private sealed record DeferredDemand(int Depth, string? Root);
+
 	/// <summary>
 	/// Records the lexical context of the selected declaration, independently of the shared
 	/// name index which may also contain ordinary overloads.
@@ -64,10 +79,24 @@ public sealed partial class BindingContext
 		return _functionTemplateUnits[declaration];
 	}
 
+	/// <summary>
+	/// Identifies which callable template table participates in name resolution.
+	/// </summary>
 	internal enum CallableTemplateKind
 	{
+		/// <summary>
+		/// Maps to generic free-function templates.
+		/// </summary>
 		Generic,
+
+		/// <summary>
+		/// Maps to interface member templates.
+		/// </summary>
 		Interface,
+
+		/// <summary>
+		/// Maps to protocol member templates.
+		/// </summary>
 		Protocol
 	}
 
@@ -87,33 +116,55 @@ public sealed partial class BindingContext
 		};
 
 		var names = new List<string> { GetMangledName(name, CurrentNamespace) };
+
 		if (CurrentUnit is not null)
 		{
 			foreach (var import in GetActiveUsings(CurrentUnit))
+			{
 				names.Add(GetMangledName(name, import));
+			}
 		}
 
 		names.Add(name);
 		var key = new TemplateLookupKey(kind, new OrderedLookupNames(names.Distinct(StringComparer.Ordinal)), CurrentResolution.Key);
+
 		foreach (var candidate in key.Candidates.Names)
 		{
 			var identity = templates.TryGetValue(candidate, out var declaration) ? GetGenericOwner(declaration) : null;
 			SemanticQueries.SetBindingInput(TemplateBucket(kind, candidate), identity);
+
 			if (identity is not null)
 				break;
 		}
 
-		return SemanticQueries.Get(TemplateLookup, key);
+		return SemanticQueries.Get(_templateLookup, key);
 	}
 
+	/// <summary>
+	/// Identifies a callable template lookup by kind, ordered candidates, and resolution environment.
+	/// </summary>
 	private sealed record TemplateLookupKey(CallableTemplateKind Kind, OrderedLookupNames Candidates, string EnvironmentKey);
 
+	/// <summary>
+	/// Creates the query input that identifies one callable template candidate bucket.
+	/// </summary>
 	private static QueryInput<TypeIdentity?> TemplateBucket(CallableTemplateKind kind, string name)
 	{
 		return new QueryInput<TypeIdentity?>($"lookup.callable.template:{kind}", name);
 	}
 
-	private static readonly QueryDefinition<TemplateLookupKey, string?> TemplateLookup = new("lookup.callable.template", (query, key) =>
+	/// <summary>
+	/// Caches the first bound callable template candidate for a stable lookup key.
+	/// </summary>
+	private static readonly QueryDefinition<TemplateLookupKey, string?> _templateLookup = new(
+		"lookup.callable.template",
+		EvaluateTemplateLookup,
+		revisionIndependent: true);
+
+	/// <summary>
+	/// Returns the first candidate bucket with a recorded binding identity, or null when none exists.
+	/// </summary>
+	private static string? EvaluateTemplateLookup(QueryContext query, TemplateLookupKey key)
 	{
 		foreach (var name in key.Candidates.Names)
 		{
@@ -122,7 +173,7 @@ public sealed partial class BindingContext
 		}
 
 		return null;
-	}, revisionIndependent: true);
+	}
 
 	/// <summary>
 	/// The specialization belongs to the exact defining declaration and ordered semantic
@@ -132,10 +183,12 @@ public sealed partial class BindingContext
 	internal TypeIdentity GetFunctionSpecializationKey(FunctionDeclarationSyntax declaration, IReadOnlyList<TypeSymbol> arguments, IReadOnlyList<ConstraintEvidence>? evidence = null)
 	{
 		var instance = TypeIdentity.Constructed(GetGenericOwner(declaration), arguments);
+
 		if (evidence is null || evidence.Count == 0)
 			return instance;
 
 		var proofs = new List<TypeIdentity>();
+
 		foreach (var proof in evidence)
 		{
 			if (proof.Protocol is { IsAmbiguous: true } || proof.Interface is { IsAmbiguous: true })
@@ -149,9 +202,14 @@ public sealed partial class BindingContext
 			};
 
 			if (proof.Requirement is { } requirement)
+			{
 				tokens.Add(requirement);
+			}
+
 			if (proof.Subject is { } subject)
+			{
 				tokens.Add(subject);
+			}
 
 			if (proof.Protocol is { } protocol)
 			{
@@ -161,8 +219,8 @@ public sealed partial class BindingContext
 						? GetGenericOwner(fallback)
 						: GetSelectedCallableIdentity(witness.Implementation!);
 					tokens.Add(TypeIdentity.WithEvidence(GetGenericOwner(witness.Requirement), [selected]));
-					tokens.Add(GetEvidenceKeyToken("member:" + witness.Requirement.Name + ":" + witness.Requirement.ReturnType + "(" +
-						string.Join(",", witness.Requirement.Parameters.Select(parameter => parameter.Type)) + ")"));
+					tokens.Add(GetEvidenceKeyToken("member:" + witness.Requirement.Name + ":" + witness.Requirement.ReturnType + "("
+						+ string.Join(",", witness.Requirement.Parameters.Select(parameter => parameter.Type)) + ")"));
 				}
 			}
 
@@ -212,6 +270,7 @@ public sealed partial class BindingContext
 			{
 				DiscardFunctionSpecialization(key, name, symbol);
 				symbol = null;
+
 				return false;
 			}
 
@@ -219,24 +278,29 @@ public sealed partial class BindingContext
 			// readiness in the caller's ledger without changing recursion or
 			// promoting the specialization to a completed body.
 			_ = lifecycle;
+
 			return true;
 		}
 
-		if (!MonomorphizedFunctions.TryGetValue(name, out var conflictingSymbol)
-			&& Globals.Lookup(name) is not FunctionSymbol)
+		if (!MonomorphizedFunctions.TryGetValue(name, out var conflictingSymbol))
 		{
-			return false;
+			if (Globals.Lookup(name) is not FunctionSymbol)
+			{
+				return false;
+			}
 		}
 
 		var unit = RequireFunctionTemplateUnit(declaration);
 		var conflict = DescribeProducerConflict(conflictingSymbol?.DeclaringUnit, unit);
 		var message = $"Specialization '{name}' has a conflicting semantic identity; current linkage cannot distinguish the declarations.";
+
 		if (conflict is not null)
 		{
 			message += $" Conflicting declarations originate from {conflict}.";
 		}
 
 		Diagnostics.Report(FileContexts[unit], declaration.NameSpan, message, DiagnosticIds.DuplicateDefinitionOf);
+
 		return true;
 	}
 
@@ -255,11 +319,16 @@ public sealed partial class BindingContext
 		}
 
 		if (MonomorphizedFunctions.TryGetValue(symbol.Name, out var named) && !ReferenceEquals(named, symbol))
+		{
 			throw new InvalidOperationException($"Specialization linkage '{symbol.Name}' is already bound to a different symbol.");
+		}
 
 		_functionSpecializations.Add(key, symbol);
+
 		if (!MonomorphizedFunctions.ContainsKey(symbol.Name))
+		{
 			MonomorphizedFunctions.Add(symbol.Name, symbol);
+		}
 	}
 
 	/// <summary>
@@ -269,10 +338,17 @@ public sealed partial class BindingContext
 	internal void DiscardFunctionSpecialization(TypeIdentity key, string? name, FunctionSymbol symbol)
 	{
 		if (_functionSpecializations.TryGetValue(key, out var keyed) && ReferenceEquals(keyed, symbol))
+		{
 			_functionSpecializations.Remove(key);
+		}
 
-		if (name is not null && MonomorphizedFunctions.TryGetValue(name, out var named) && ReferenceEquals(named, symbol))
-			MonomorphizedFunctions.Remove(name);
+		if (name is not null)
+		{
+			if (MonomorphizedFunctions.TryGetValue(name, out var named) && ReferenceEquals(named, symbol))
+			{
+				MonomorphizedFunctions.Remove(name);
+			}
+		}
 
 		foreach (var (declaration, generated) in _generatedFunctionSymbols.ToArray())
 		{
@@ -280,8 +356,12 @@ public sealed partial class BindingContext
 				continue;
 
 			_generatedFunctionSymbols.Remove(declaration);
+
 			if (declaration is FunctionDeclarationSyntax function)
+			{
 				MonomorphizedFunctionDecls.Remove(function);
+			}
+
 			MonomorphizedExtensionDecls.Remove(declaration);
 		}
 	}
@@ -301,6 +381,7 @@ public sealed partial class BindingContext
 		}
 
 		key = string.Empty;
+
 		return false;
 	}
 
@@ -312,6 +393,7 @@ public sealed partial class BindingContext
 	{
 		var result = new List<(string SymbolKey, string ExternalKey)>();
 		var seen = new HashSet<string>(StringComparer.Ordinal);
+
 		foreach (var (key, symbol) in _functionSpecializations)
 		{
 			if (!key.IsEvidenceKey || !key.TryGetExternalKey(out var external))
@@ -324,13 +406,19 @@ public sealed partial class BindingContext
 			}
 		}
 
-		result.Sort((left, right) =>
-		{
-			var symbolOrder = StringComparer.Ordinal.Compare(left.SymbolKey, right.SymbolKey);
-			return symbolOrder != 0 ? symbolOrder : StringComparer.Ordinal.Compare(left.ExternalKey, right.ExternalKey);
-		});
+		result.Sort(CompareEvidenceKeyEntries);
 
 		return result;
+	}
+
+	/// <summary>
+	/// Orders evidence entries by symbol key and then by external key using ordinal comparison.
+	/// </summary>
+	private static int CompareEvidenceKeyEntries((string SymbolKey, string ExternalKey) left, (string SymbolKey, string ExternalKey) right)
+	{
+		var symbolOrder = StringComparer.Ordinal.Compare(left.SymbolKey, right.SymbolKey);
+
+		return symbolOrder != 0 ? symbolOrder : StringComparer.Ordinal.Compare(left.ExternalKey, right.ExternalKey);
 	}
 
 	/// <summary>
@@ -345,6 +433,7 @@ public sealed partial class BindingContext
 				continue;
 
 			var terms = candidate.GetEvidenceDisplayTerms();
+
 			return terms.Count == 0 ? null : string.Join(", ", terms);
 		}
 
@@ -380,21 +469,54 @@ public sealed partial class BindingContext
 	public void TransferLoweredCallableBinding(FunctionDeclarationSyntax original, FunctionDeclarationSyntax lowered)
 	{
 		if (_declaredExtensionSymbols.TryGetValue(original, out var extension))
+		{
 			_declaredExtensionSymbols.Add(lowered, extension);
+		}
 
 		if (_generatedGenericSubstitutions.TryGetValue(original, out var generatedSubstitution))
+		{
 			_generatedGenericSubstitutions.Add(lowered, generatedSubstitution);
+		}
 
 		if (DirectHeapReturnPlans.TryGetValue(original, out var backings))
+		{
 			DirectHeapReturnPlans.Add(lowered, backings);
+		}
 
 		if (_privateReleaseInputs.TryGetValue(original, out var privateReleases))
+		{
 			_privateReleaseInputs.Add(lowered, privateReleases);
+		}
 
 		var source = _loweredOrdinaryCleanupSources.GetValueOrDefault(original, original);
-		if (_hirPublications.TryGetValue(source, out var publication) && !publication.HeapOwners.IsEmpty
-			&& GetDirectHeapReturnPlan(source) is null && !_privateReleaseInputs.ContainsKey(source))
+		if (RetainsLoweredCleanupSource(source))
+		{
 			_loweredOrdinaryCleanupSources.Add(lowered, source);
+		}
+	}
+
+	/// <summary>
+	/// Determines whether a lowered callable keeps its ordinary cleanup source because the
+	/// original publication owns heap return storage without a direct heap-return plan.
+	/// </summary>
+	private bool RetainsLoweredCleanupSource(FunctionDeclarationSyntax source)
+	{
+		if (!_hirPublications.TryGetValue(source, out var publication))
+		{
+			return false;
+		}
+
+		if (publication.HeapOwners.IsEmpty)
+		{
+			return false;
+		}
+
+		if (GetDirectHeapReturnPlan(source) is not null)
+		{
+			return false;
+		}
+
+		return !_privateReleaseInputs.ContainsKey(source);
 	}
 
 	/// <summary>
@@ -414,8 +536,11 @@ public sealed partial class BindingContext
 		}
 
 		_generatedFunctionSymbols.Add(declaration, symbol);
+
 		if (!MonomorphizedFunctionDecls.Contains(declaration))
+		{
 			MonomorphizedFunctionDecls.Add(declaration);
+		}
 	}
 
 	/// <summary>
@@ -451,8 +576,12 @@ public sealed partial class BindingContext
 		}
 
 		_generatedFunctionSymbols.Add(declaration, symbol);
+
 		if (!MonomorphizedExtensionDecls.Contains(declaration))
+		{
 			MonomorphizedExtensionDecls.Add(declaration);
+		}
+
 		MonomorphizedExtensionNames[declaration] = symbol.Name;
 		MonomorphizedExtensionExtendedTypes[symbol.Name] = ownerType.Name;
 		_generatedExtensionOwners.Add(declaration, ownerType);
@@ -476,7 +605,9 @@ public sealed partial class BindingContext
 	internal bool TryEnterDeferredExtensionBody(SyntaxNode declaration)
 	{
 		if (_genericDemandDepth != 0)
+		{
 			throw new InvalidOperationException("Cannot drain a deferred extension during an active generic demand.");
+		}
 
 		var demand = _deferredExtensionDemands[declaration];
 		_genericDemandDepth = demand.Depth;
@@ -484,9 +615,12 @@ public sealed partial class BindingContext
 		_genericDemandRootRejected = demand.Root is not null && _rejectedGenericDemandRoots.Contains(demand.Root);
 
 		if (TryEnterGenericBodyInstantiation(GetGeneratedFunctionSymbol(declaration).Name, declaration.Span))
+		{
 			return true;
+		}
 
 		ExitDeferredExtensionBody();
+
 		return false;
 	}
 
@@ -517,10 +651,13 @@ public sealed partial class BindingContext
 	{
 		var key = new SpecializationStateKey(_specializationQueryScope, symbol);
 		var input = SpecializationStateInput(key);
-		if (!_monomorphizationStates.ContainsKey(symbol))
-			SemanticQueries.SetBindingInput(input, MonomorphizationState.Absent);
 
-		return SemanticQueries.Get(SpecializationStateQuery, key);
+		if (!_monomorphizationStates.ContainsKey(symbol))
+		{
+			SemanticQueries.SetBindingInput(input, MonomorphizationState.Absent);
+		}
+
+		return SemanticQueries.Get(_specializationStateQuery, key);
 	}
 
 	/// <summary>
@@ -542,23 +679,15 @@ public sealed partial class BindingContext
 	internal void RejectSpecializationsWithFailedDependencies()
 	{
 		var callers = new Dictionary<FunctionSymbol, HashSet<FunctionSymbol>>(ReferenceEqualityComparer.Instance);
+
 		foreach (var (declaration, caller) in _generatedFunctionSymbols)
 		{
 			var nodes = new Stack<SyntaxNode>();
 			nodes.Push(declaration);
+
 			while (nodes.TryPop(out var node))
 			{
-				if (node is CallExpressionSyntax call && Facts.Calls.TryGetValue(call, out var target)
-					&& _monomorphizationStates.ContainsKey(target))
-				{
-					if (!callers.TryGetValue(target, out var dependents))
-					{
-						dependents = new HashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance);
-						callers.Add(target, dependents);
-					}
-
-					dependents.Add(caller);
-				}
+				RecordCallerDependency(node, caller, callers);
 
 				foreach (var child in node.GetChildren())
 				{
@@ -567,9 +696,11 @@ public sealed partial class BindingContext
 			}
 		}
 
-		var failed = new Queue<FunctionSymbol>(_monomorphizationStates
+		var failedSymbols = _monomorphizationStates
 			.Where(entry => MonomorphizationStateProjection.IsFailed(entry.Value))
-			.Select(entry => entry.Key));
+			.Select(entry => entry.Key);
+		var failed = new Queue<FunctionSymbol>(failedSymbols);
+
 		while (failed.TryDequeue(out var target))
 		{
 			if (!callers.TryGetValue(target, out var dependents))
@@ -587,12 +718,56 @@ public sealed partial class BindingContext
 		}
 	}
 
+	/// <summary>
+	/// Records the generated caller as a dependent of the exact call target found on one syntax node.
+	/// </summary>
+	private void RecordCallerDependency(SyntaxNode node, FunctionSymbol caller, Dictionary<FunctionSymbol, HashSet<FunctionSymbol>> callers)
+	{
+		if (node is not CallExpressionSyntax call)
+		{
+			return;
+		}
+
+		if (!Facts.Calls.TryGetValue(call, out var target))
+		{
+			return;
+		}
+
+		if (!_monomorphizationStates.ContainsKey(target))
+		{
+			return;
+		}
+
+		if (!callers.TryGetValue(target, out var dependents))
+		{
+			dependents = new HashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance);
+			callers.Add(target, dependents);
+		}
+
+		dependents.Add(caller);
+	}
+
+	/// <summary>
+	/// Determines whether a lifecycle state still permits failure propagation to dependent callers.
+	/// </summary>
 	private static bool IsDependentCallerState(MonomorphizationState state)
 	{
-		return state is MonomorphizationState.Ready or MonomorphizationState.Verified
-			or MonomorphizationState.BodyBound or MonomorphizationState.Pending
-			or MonomorphizationState.BodyComputing or MonomorphizationState.SignatureReady
-			or MonomorphizationState.SignatureComputing or MonomorphizationState.DefinitionRegistered;
+		if (state is MonomorphizationState.Ready or MonomorphizationState.Verified)
+		{
+			return true;
+		}
+
+		if (state is MonomorphizationState.BodyBound or MonomorphizationState.Pending)
+		{
+			return true;
+		}
+
+		if (state is MonomorphizationState.BodyComputing or MonomorphizationState.SignatureReady)
+		{
+			return true;
+		}
+
+		return state is MonomorphizationState.SignatureComputing or MonomorphizationState.DefinitionRegistered;
 	}
 
 	/// <summary>
@@ -604,7 +779,9 @@ public sealed partial class BindingContext
 		foreach (var (symbol, state) in _monomorphizationStates.ToArray())
 		{
 			if (state == MonomorphizationState.BodyBound)
+			{
 				SetMonomorphizationState(symbol, MonomorphizationState.Verified);
+			}
 		}
 	}
 
@@ -619,22 +796,49 @@ public sealed partial class BindingContext
 		public object Scope { get; } = scope;
 		public FunctionSymbol Symbol { get; } = symbol;
 
+		/// <summary>
+		/// Compares the state key by scoped owner and exact callable identity.
+		/// </summary>
 		public bool Equals(SpecializationStateKey? other)
 		{
-			return other is not null && ReferenceEquals(Scope, other.Scope) && ReferenceEquals(Symbol, other.Symbol);
+			if (other is null)
+			{
+				return false;
+			}
+
+			if (!ReferenceEquals(Scope, other.Scope))
+			{
+				return false;
+			}
+
+			return ReferenceEquals(Symbol, other.Symbol);
 		}
 
+		/// <summary>
+		/// Compares the state key with another object by its typed key representation.
+		/// </summary>
 		public override bool Equals(object? obj)
 		{
-			return obj is SpecializationStateKey other && Equals(other);
+			if (obj is not SpecializationStateKey other)
+			{
+				return false;
+			}
+
+			return Equals(other);
 		}
 
+		/// <summary>
+		/// Combines the owner scope hash with the exact symbol identity hash.
+		/// </summary>
 		public override int GetHashCode()
 		{
 			return HashCode.Combine(Scope, System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Symbol));
 		}
 	}
 
+	/// <summary>
+	/// Creates the query input that identifies the current lifecycle state of one scoped specialization.
+	/// </summary>
 	private static QueryInput<MonomorphizationState> SpecializationStateInput(SpecializationStateKey key)
 	{
 		return new QueryInput<MonomorphizationState>("specialization.state", key);
@@ -645,10 +849,17 @@ public sealed partial class BindingContext
 	/// provisional evidence and never implies a completed body. State publications
 	/// invalidate earlier readers, and the callable identity cannot cross revisions.
 	/// </summary>
-	private static readonly QueryDefinition<SpecializationStateKey, MonomorphizationState> SpecializationStateQuery = new("specialization.state", (query, key) =>
+	private static readonly QueryDefinition<SpecializationStateKey, MonomorphizationState> _specializationStateQuery = new(
+		"specialization.state",
+		EvaluateSpecializationState);
+
+	/// <summary>
+	/// Returns the captured specialization lifecycle state from the query snapshot.
+	/// </summary>
+	private static MonomorphizationState EvaluateSpecializationState(QueryContext query, SpecializationStateKey key)
 	{
 		return query.Read(SpecializationStateInput(key));
-	});
+	}
 
 	/// <summary>
 	/// Read-only diagnostic and compatibility snapshot indexed by existing linkage names.
@@ -662,8 +873,10 @@ public sealed partial class BindingContext
 			return _monomorphizationStates
 				.GroupBy(entry => entry.Key.Name, StringComparer.Ordinal)
 				.Where(group => group.Count() == 1)
-				.ToDictionary(group => group.Key,
-					group => MonomorphizationStateProjection.ToCompatibility(group.Single().Value), StringComparer.Ordinal);
+				.ToDictionary(
+					group => group.Key,
+					group => MonomorphizationStateProjection.ToCompatibility(group.Single().Value),
+					StringComparer.Ordinal);
 		}
 	}
 
@@ -673,6 +886,11 @@ public sealed partial class BindingContext
 	/// </summary>
 	public bool IsMonomorphizationReady(string instName)
 	{
-		return MonomorphizationStates.TryGetValue(instName, out var state) && state == MonomorphizationState.Ready;
+		if (!MonomorphizationStates.TryGetValue(instName, out var state))
+		{
+			return false;
+		}
+
+		return state == MonomorphizationState.Ready;
 	}
 }

@@ -20,9 +20,24 @@ namespace Cvolo.Analysis;
 /// </summary>
 internal enum BodyGraphStage
 {
+	/// <summary>
+	/// The body has been bound into a complete body result.
+	/// </summary>
 	Bind,
+
+	/// <summary>
+	/// The bound body has been lowered into typed MIR.
+	/// </summary>
 	Lower,
+
+	/// <summary>
+	/// The lowered body graph has been analyzed for effects and cleanup.
+	/// </summary>
 	Analyze,
+
+	/// <summary>
+	/// The analyzed body has been verified against accepted module proofs.
+	/// </summary>
 	Verify
 }
 
@@ -31,8 +46,19 @@ internal enum BodyGraphStage
 /// </summary>
 internal enum BodyGraphBodyKind
 {
+	/// <summary>
+	/// The body originates from a source declaration.
+	/// </summary>
 	Source,
+
+	/// <summary>
+	/// The body originates from a compiler-generated declaration.
+	/// </summary>
 	Generated,
+
+	/// <summary>
+	/// The body originates from a nested lambda expression inside another body.
+	/// </summary>
 	Lambda
 }
 
@@ -42,9 +68,24 @@ internal enum BodyGraphBodyKind
 /// </summary>
 internal enum BodyGraphStatus
 {
+	/// <summary>
+	/// The stage result is complete and accepted for publication.
+	/// </summary>
 	Success,
+
+	/// <summary>
+	/// The body has semantic diagnostics that reject it.
+	/// </summary>
 	SemanticError,
+
+	/// <summary>
+	/// The body depends on another body whose result is not yet established.
+	/// </summary>
 	Dependent,
+
+	/// <summary>
+	/// The body or stage lacks authoritative verified evidence.
+	/// </summary>
 	Unsupported
 }
 
@@ -239,6 +280,7 @@ internal static partial class BodyGraphBoundary
 		var snapshot = context.SemanticQueries;
 		var revisions = BodyEnvironmentInputs.ReadRevisions(snapshot);
 		var keys = BuildKeys(context);
+
 		foreach (var pair in OrderKeys(keys))
 		{
 			var declaration = pair.Key;
@@ -249,9 +291,11 @@ internal static partial class BodyGraphBoundary
 			snapshot.SetBindingInput(Input(BodyGraphStage.Bind, key), input);
 
 			var seeds = new List<QueryDependency>();
+
 			if (declaration is FunctionDeclarationSyntax function)
 			{
 				seeds.AddRange(context.GetBodyBindingReads(function));
+
 				if (context.GetBodyFlowAnalysis(function) is { } flow)
 				{
 					seeds.AddRange(flow.Reads);
@@ -316,12 +360,14 @@ internal static partial class BodyGraphBoundary
 		var keys = BuildKeys(context);
 		var entries = MapInventory(context, keys, preparation.Bodies);
 		var proofLookup = new Dictionary<MirBody, PreparedMirProof>(ReferenceEqualityComparer.Instance);
+
 		foreach (var proof in proofs)
 		{
 			proofLookup[proof.Graph] = proof;
 		}
 
 		var verifiedGraphs = new HashSet<MirBody>(ReferenceEqualityComparer.Instance);
+
 		foreach (var body in plan.Bodies)
 		{
 			verifiedGraphs.Add(body.Graph);
@@ -333,6 +379,10 @@ internal static partial class BodyGraphBoundary
 		}
 	}
 
+	/// <summary>
+	/// Publishes one executable stage result for a body key using the supplied
+	/// body inventory, proof lookup, and verified graph set.
+	/// </summary>
 	private static void PublishExecutableStage(
 		BindingContext context,
 		QuerySnapshot snapshot,
@@ -367,26 +417,41 @@ internal static partial class BodyGraphBoundary
 		snapshot.GetPreparedResult(Definition(stage), key, result, ToQueryStatus(result.Status), reads);
 	}
 
+	/// <summary>
+	/// Evaluates the bind-stage complete result for a body key without a parent dependency.
+	/// </summary>
 	private static BodyGraphResult EvaluateBind(QueryContext query, BodyGraphKey key)
 	{
 		return EvaluateStage(query, BodyGraphStage.Bind, key, parent: null);
 	}
 
+	/// <summary>
+	/// Evaluates the lower-stage complete result and requires the bind-stage result.
+	/// </summary>
 	private static BodyGraphResult EvaluateLower(QueryContext query, BodyGraphKey key)
 	{
 		return EvaluateStage(query, BodyGraphStage.Lower, key, Bind);
 	}
 
+	/// <summary>
+	/// Evaluates the analyze-stage complete result and requires the lower-stage result.
+	/// </summary>
 	private static BodyGraphResult EvaluateAnalyze(QueryContext query, BodyGraphKey key)
 	{
 		return EvaluateStage(query, BodyGraphStage.Analyze, key, Lower);
 	}
 
+	/// <summary>
+	/// Evaluates the verify-stage complete result and requires the analyze-stage result.
+	/// </summary>
 	private static BodyGraphResult EvaluateVerify(QueryContext query, BodyGraphKey key)
 	{
 		return EvaluateStage(query, BodyGraphStage.Verify, key, Analyze);
 	}
 
+	/// <summary>
+	/// Evaluates one stage result against its recorded input, revision stamps, and parent stage.
+	/// </summary>
 	private static BodyGraphResult EvaluateStage(
 		QueryContext query,
 		BodyGraphStage stage,
@@ -398,10 +463,12 @@ internal static partial class BodyGraphBoundary
 		if (input is null)
 		{
 			query.SetStatus(QueryResultStatus.Unsupported);
+
 			return CreateUnsupportedResult(stage, key, revisions, "stage-input-absent");
 		}
 
 		BodyGraphResult result;
+
 		try
 		{
 			result = query.ReadPrepared<BodyGraphResult>();
@@ -409,6 +476,7 @@ internal static partial class BodyGraphBoundary
 		catch (PreparedQueryUnavailableException)
 		{
 			query.SetStatus(QueryResultStatus.Unsupported);
+
 			return CreateUnsupportedResult(stage, key, revisions, "prepared-result-unavailable");
 		}
 
@@ -420,12 +488,17 @@ internal static partial class BodyGraphBoundary
 		if (!MatchesStageInput(stage, key, result, input, revisions))
 		{
 			query.SetStatus(QueryResultStatus.Unsupported);
+
 			return CreateUnsupportedResult(stage, key, revisions, "stale-stage-revision");
 		}
 
 		return result;
 	}
 
+	/// <summary>
+	/// Checks that a stage result matches its key, stage, input digests, and current
+	/// environment revisions.
+	/// </summary>
 	private static bool MatchesStageInput(
 		BodyGraphStage stage,
 		BodyGraphKey key,
@@ -433,21 +506,48 @@ internal static partial class BodyGraphBoundary
 		BodyGraphInput input,
 		BodyGraphEnvironmentRevisions revisions)
 	{
-		return result.Key == key
-			&& result.Stage == stage
-			&& result.Revision.Stage == stage.ToString()
-			&& result.Revision.Body == input.BodyDigest
-			&& result.Revision.Target == input.Target
-			&& result.Revision.Policy == input.Policy
-			&& result.Revision.Package == input.Package
-			&& result.Revision.Abi == input.Abi
-			&& input.Target == revisions.Target
-			&& input.Policy == revisions.Policy
-			&& input.Package == revisions.Package
-			&& input.Abi == revisions.Abi
-			&& !string.IsNullOrEmpty(result.Revision.Graph);
+		if (result.Key != key)
+			return false;
+
+		if (result.Stage != stage)
+			return false;
+
+		if (result.Revision.Stage != stage.ToString())
+			return false;
+
+		if (result.Revision.Body != input.BodyDigest)
+			return false;
+
+		if (result.Revision.Target != input.Target)
+			return false;
+
+		if (result.Revision.Policy != input.Policy)
+			return false;
+
+		if (result.Revision.Package != input.Package)
+			return false;
+
+		if (result.Revision.Abi != input.Abi)
+			return false;
+
+		if (input.Target != revisions.Target)
+			return false;
+
+		if (input.Policy != revisions.Policy)
+			return false;
+
+		if (input.Package != revisions.Package)
+			return false;
+
+		if (input.Abi != revisions.Abi)
+			return false;
+
+		return !string.IsNullOrEmpty(result.Revision.Graph);
 	}
 
+	/// <summary>
+	/// Creates the query input describing the recorded input for one body stage.
+	/// </summary>
 	private static QueryInput<BodyGraphInput?> Input(BodyGraphStage stage, BodyGraphKey key)
 	{
 		var name = stage switch
@@ -462,16 +562,19 @@ internal static partial class BodyGraphBoundary
 		return new QueryInput<BodyGraphInput?>(name, key);
 	}
 
+	/// <summary>
+	/// Builds body graph keys for all source, generated, and nested lambda
+	/// declarations in the binding context.
+	/// </summary>
 	internal static Dictionary<SyntaxNode, BodyGraphKey> BuildKeys(BindingContext context)
 	{
 		var map = new Dictionary<SyntaxNode, BodyGraphKey>(ReferenceEqualityComparer.Instance);
+
 		foreach (var pair in context.GetBodyGraphSourceDeclarations())
 		{
 			var declaration = pair.Key;
 			if (map.ContainsKey(declaration))
-			{
 				continue;
-			}
 
 			var key = new BodyGraphKey(
 				context.GetBodyGraphFilePath(declaration) ?? string.Empty,
@@ -486,9 +589,7 @@ internal static partial class BodyGraphBoundary
 		{
 			var declaration = pair.Key;
 			if (map.ContainsKey(declaration))
-			{
 				continue;
-			}
 
 			var key = new BodyGraphKey(
 				context.GetBodyGraphFilePath(declaration) ?? string.Empty,
@@ -502,11 +603,18 @@ internal static partial class BodyGraphBoundary
 		return map;
 	}
 
+	/// <summary>
+	/// Registers nested lambda declarations below a root declaration with stable
+	/// traversal ordinals.
+	/// </summary>
 	private static void RegisterLambdas(SyntaxNode root, Dictionary<SyntaxNode, BodyGraphKey> map, BodyGraphKey rootKey)
 	{
 		var ordinal = 0;
 		Walk(root);
 
+		// <summary>
+		// Recursively records each nested lambda declaration in traversal order.
+		// </summary>
 		void Walk(SyntaxNode node)
 		{
 			foreach (var child in node.GetChildren())
@@ -522,12 +630,17 @@ internal static partial class BodyGraphBoundary
 		}
 	}
 
+	/// <summary>
+	/// Indexes the prepared body inventory by the body graph keys resolved for
+	/// each declaration.
+	/// </summary>
 	private static IReadOnlyDictionary<BodyGraphKey, PreparedBodyEntry> MapInventory(
 		BindingContext context,
 		IReadOnlyDictionary<SyntaxNode, BodyGraphKey> keys,
 		IEnumerable<PreparedBodyEntry> inventory)
 	{
 		var result = new Dictionary<BodyGraphKey, PreparedBodyEntry>();
+
 		foreach (var entry in inventory)
 		{
 			var key = ResolveKey(context, keys, entry.Declaration, entry.Kind);
@@ -537,6 +650,10 @@ internal static partial class BodyGraphBoundary
 		return result;
 	}
 
+	/// <summary>
+	/// Resolves the body graph key for a prepared body declaration, falling back
+	/// to a declaration-derived key when it was not recorded in the map.
+	/// </summary>
 	private static BodyGraphKey ResolveKey(
 		BindingContext context,
 		IReadOnlyDictionary<SyntaxNode, BodyGraphKey> keys,
@@ -544,9 +661,7 @@ internal static partial class BodyGraphBoundary
 		PreparedBodyKind kind)
 	{
 		if (keys.TryGetValue(declaration, out var key))
-		{
 			return key;
-		}
 
 		var bodyKind = kind switch
 		{
@@ -554,6 +669,7 @@ internal static partial class BodyGraphBoundary
 			PreparedBodyKind.Lambda => BodyGraphBodyKind.Lambda,
 			_ => BodyGraphBodyKind.Source
 		};
+
 		return new BodyGraphKey(
 			context.GetBodyGraphFilePath(declaration) ?? string.Empty,
 			context.GetBodyGraphCallableName(declaration),
@@ -561,6 +677,10 @@ internal static partial class BodyGraphBoundary
 			0);
 	}
 
+	/// <summary>
+	/// Orders body graph keys deterministically by path, callable name, kind,
+	/// ordinal, and source position.
+	/// </summary>
 	private static IReadOnlyList<KeyValuePair<SyntaxNode, BodyGraphKey>> OrderKeys(IReadOnlyDictionary<SyntaxNode, BodyGraphKey> keys)
 	{
 		return keys
@@ -572,6 +692,10 @@ internal static partial class BodyGraphBoundary
 			.ToList();
 	}
 
+	/// <summary>
+	/// Creates the immutable input identity for one body stage from its syntax,
+	/// shape, and current environment revisions.
+	/// </summary>
 	private static BodyGraphInput CreateInput(
 		BindingContext context,
 		BodyGraphKey key,
@@ -585,6 +709,7 @@ internal static partial class BodyGraphBoundary
 		var bodyDigest = Hash($"body|{key.FilePath}|{key.CallableName}|{key.Kind}|{key.Ordinal}|{syntaxText}");
 		var shapeDigest = Hash(
 			$"shape|{syntaxText}|{ShapeSummary(context)}|{revisions.Target}|{revisions.Policy}|{revisions.Package}|{revisions.Graph}|{revisions.Effect}|{revisions.Abi}");
+
 		return new BodyGraphInput(
 			stage,
 			key.FilePath,
@@ -603,6 +728,10 @@ internal static partial class BodyGraphBoundary
 			revisions.Abi);
 	}
 
+	/// <summary>
+	/// Builds the complete body graph result, inventory, revision stamps, and reasons
+	/// for one body stage.
+	/// </summary>
 	private static BodyGraphResult BuildResult(
 		BindingContext context,
 		BodyGraphStage stage,
@@ -621,8 +750,8 @@ internal static partial class BodyGraphBoundary
 		var withdrawnTransfer = HasWithdrawnTransfer(context, declaration);
 		var hirResult = entry?.Hir ?? context.GetHirBodyResult(declaration);
 		var mirLowered = entry?.Mir as MirLoweredBody;
-		var mirBody = mirLowered?.Body;
 		PreparedMirProof? proof = null;
+		var mirBody = mirLowered?.Body;
 		if (mirBody is not null)
 		{
 			if (proofLookup is not null)
@@ -656,6 +785,7 @@ internal static partial class BodyGraphBoundary
 			revisions.Policy,
 			revisions.Package);
 		var reasons = BuildReasons(stage, status, hirResult, entry, proof, hasErrors, external);
+
 		return new BodyGraphResult(
 			key,
 			stage,
@@ -666,38 +796,45 @@ internal static partial class BodyGraphBoundary
 			reasons.ToImmutableArray());
 	}
 
+	/// <summary>
+	/// Checks whether a function body requested only binding or flow plan inputs
+	/// without the corresponding completed scalar body input.
+	/// </summary>
 	private static bool HasWithdrawnTransfer(BindingContext context, SyntaxNode declaration)
 	{
 		if (declaration is not FunctionDeclarationSyntax { HasBody: true } function)
-		{
 			return false;
-		}
 
 		var bindingReads = context.GetBodyBindingReads(function);
 		var bindingRequested = bindingReads.Any(read => read.Key is QueryRequest { Name: "body.bind.scalar" });
 		var bindingPlanOnly = bindingReads.Any(read => ScalarBodyBindingQueries.IsPlanInput(read.Key));
 		if (!bindingRequested && bindingPlanOnly)
-		{
 			return true;
-		}
 
 		var flow = context.GetBodyFlowAnalysis(function);
 		if (flow is null)
-		{
 			return false;
-		}
 
 		var flowRequested = flow.Reads.Any(read => read.Key is QueryRequest { Name: "body.flow.complete" });
 		var flowPlanOnly = flow.Reads.Any(read => ClosedBodyFlowQueries.IsPlanInput(read.Key));
-		return !flowRequested && flowPlanOnly;
+
+		if (flowRequested)
+			return false;
+
+		return flowPlanOnly;
 	}
 
+	/// <summary>
+	/// Summarizes struct and union field shapes observed by the binding context.
+	/// </summary>
 	private static string ShapeSummary(BindingContext context)
 	{
 		var builder = new StringBuilder();
+
 		foreach (var pair in context.StructTypes.OrderBy(pair => pair.Key, StringComparer.Ordinal))
 		{
 			builder.Append("struct:").Append(pair.Key).Append('{');
+
 			foreach (var field in pair.Value.Fields)
 			{
 				builder.Append(field.Name).Append(':').Append(field.Type.Name).Append(';');
@@ -709,6 +846,7 @@ internal static partial class BodyGraphBoundary
 		foreach (var pair in context.UnionTypes.OrderBy(pair => pair.Key, StringComparer.Ordinal))
 		{
 			builder.Append("union:").Append(pair.Key).Append('{');
+
 			foreach (var field in pair.Value.Fields)
 			{
 				builder.Append(field.Name).Append(':').Append(field.Type.Name).Append(';');
@@ -720,9 +858,14 @@ internal static partial class BodyGraphBoundary
 		return builder.ToString();
 	}
 
+	/// <summary>
+	/// Computes the deterministic digest of declarations transitively referenced by
+	/// the body and its connected callees.
+	/// </summary>
 	private static string TransitiveEffectDigest(BindingContext context, SyntaxNode declaration, BodyGraphKey key)
 	{
 		var declarations = new Dictionary<string, List<SyntaxNode>>(StringComparer.Ordinal);
+
 		foreach (var pair in context.GetBodyGraphSourceDeclarations())
 		{
 			Register(pair.Key);
@@ -738,8 +881,12 @@ internal static partial class BodyGraphBoundary
 		visited.Add(declaration);
 		Collect(declaration);
 		digests.Sort(StringComparer.Ordinal);
+
 		return Hash(string.Join("|", digests));
 
+		// <summary>
+		// Adds a declaration to the name index used to discover transitive references.
+		// </summary>
 		void Register(SyntaxNode candidate)
 		{
 			var name = SourceName(candidate);
@@ -752,29 +899,29 @@ internal static partial class BodyGraphBoundary
 			list.Add(candidate);
 		}
 
+		// <summary>
+		// Walks declarations referenced by the current body and records each newly
+		// reached declaration digest in discovery order.
+		// </summary>
 		void Collect(SyntaxNode current)
 		{
 			var text = PrintSyntax(current);
 			var ownName = SourceName(current);
 			HashSet<string>? identifiers = null;
+
 			foreach (var pair in declarations)
 			{
 				if (string.Equals(pair.Key, ownName, StringComparison.Ordinal))
-				{
 					continue;
-				}
 
 				if (!ContainsIdentifier(text, pair.Key, ref identifiers))
-				{
 					continue;
-				}
 
 				foreach (var callee in pair.Value)
 				{
-					if (!visited.Add(callee))
-					{
+					var isNewCallee = visited.Add(callee);
+					if (!isNewCallee)
 						continue;
-					}
 
 					digests.Add($"{pair.Key}:{Hash(PrintSyntax(callee))}");
 					Collect(callee);
@@ -783,6 +930,9 @@ internal static partial class BodyGraphBoundary
 		}
 	}
 
+	/// <summary>
+	/// Resolves the source name used to index a declaration for transitive references.
+	/// </summary>
 	private static string SourceName(SyntaxNode declaration)
 	{
 		return declaration is FunctionDeclarationSyntax function
@@ -790,12 +940,19 @@ internal static partial class BodyGraphBoundary
 			: declaration.GetType().Name;
 	}
 
+	/// <summary>
+	/// Summarizes effective call arguments and defaults found while walking a declaration.
+	/// </summary>
 	private static string DefaultMetadataSummary(BindingContext context, SyntaxNode declaration)
 	{
 		var builder = new StringBuilder();
 		Walk(declaration);
+
 		return builder.ToString();
 
+		// <summary>
+		// Appends effective call argument and default fingerprints for each nested call expression.
+		// </summary>
 		void Walk(SyntaxNode node)
 		{
 			foreach (var child in node.GetChildren())
@@ -803,6 +960,7 @@ internal static partial class BodyGraphBoundary
 				if (child is CallExpressionSyntax call)
 				{
 					builder.Append("call:");
+
 					foreach (var argument in context.GetEffectiveCallArguments(call))
 					{
 						builder.Append(PrintSyntax(argument)).Append(',');
@@ -816,29 +974,34 @@ internal static partial class BodyGraphBoundary
 		}
 	}
 
+	/// <summary>
+	/// Checks whether a body text contains a candidate declaration name as a whole
+	/// identifier, caching the token set built for each scanned body.
+	/// </summary>
 	private static bool ContainsIdentifier(string text, string name, ref HashSet<string>? identifiers)
 	{
 		// Identifier names can be answered from one token set built per scanned body,
 		// avoiding a full substring scan for every candidate declaration.
 		var plainIdentifier = name.Length > 0;
+
 		foreach (var value in name)
 		{
 			if (!IsIdentifierChar(value))
 			{
 				plainIdentifier = false;
+
 				break;
 			}
 		}
 
 		if (!plainIdentifier)
-		{
 			return ContainsIdentifier(text, name);
-		}
 
 		if (identifiers is null)
 		{
 			identifiers = new HashSet<string>(StringComparer.Ordinal);
 			var start = -1;
+
 			for (var index = 0; index < text.Length; index++)
 			{
 				if (!IsIdentifierChar(text[index]))
@@ -867,18 +1030,26 @@ internal static partial class BodyGraphBoundary
 		return identifiers.Contains(name);
 	}
 
+	/// <summary>
+	/// Checks whether a body text contains a candidate name bounded by non-identifier
+	/// characters.
+	/// </summary>
 	private static bool ContainsIdentifier(string text, string name)
 	{
 		var index = 0;
-		while ((index = text.IndexOf(name, index, StringComparison.Ordinal)) >= 0)
+
+		while (true)
 		{
+			index = text.IndexOf(name, index, StringComparison.Ordinal);
+
+			if (index < 0)
+				break;
+
 			var before = index == 0 || !IsIdentifierChar(text[index - 1]);
 			var end = index + name.Length;
 			var after = end >= text.Length || !IsIdentifierChar(text[end]);
 			if (before && after)
-			{
 				return true;
-			}
 
 			index = end;
 		}
@@ -886,11 +1057,21 @@ internal static partial class BodyGraphBoundary
 		return false;
 	}
 
+	/// <summary>
+	/// Checks whether a character can participate in an identifier name.
+	/// </summary>
 	private static bool IsIdentifierChar(char value)
 	{
-		return char.IsLetterOrDigit(value) || value == '_';
+		if (char.IsLetterOrDigit(value))
+			return true;
+
+		return value == '_';
 	}
 
+	/// <summary>
+	/// Classifies the publication status for one body stage from binding errors,
+	/// selection, lowered MIR, proof, and verified graph evidence.
+	/// </summary>
 	private static BodyGraphStatus ClassifyStatus(
 		BodyGraphStage stage,
 		BindingContext context,
@@ -904,72 +1085,60 @@ internal static partial class BodyGraphBoundary
 	{
 		var bindStatus = ClassifyBindStatus(hirResult, hasErrors, external);
 		if (stage == BodyGraphStage.Bind)
-		{
 			return bindStatus;
-		}
 
 		if (entry is null)
-		{
 			return bindStatus == BodyGraphStatus.Success ? BodyGraphStatus.Unsupported : bindStatus;
-		}
 
 		if (!entry.Selected)
 		{
 			if (bindStatus == BodyGraphStatus.SemanticError || bindStatus == BodyGraphStatus.Dependent)
-			{
 				return bindStatus;
-			}
 
 			return external ? BodyGraphStatus.Unsupported : BodyGraphStatus.Dependent;
 		}
 
 		if (bindStatus != BodyGraphStatus.Success)
-		{
 			return bindStatus;
-		}
 
 		if (mirLowered is null)
-		{
 			return BodyGraphStatus.Unsupported;
-		}
 
 		var proofValid = proof is not null && proof.MatchesGraph();
 		if (!proofValid)
-		{
 			return BodyGraphStatus.Unsupported;
-		}
 
 		if (stage == BodyGraphStage.Lower)
-		{
 			return BodyGraphStatus.Success;
-		}
 
 		if (stage == BodyGraphStage.Analyze)
 		{
 			var effectsApply = proof!.Effects is null || proof.Effects.AppliesTo(proof.Source);
+
 			return effectsApply ? BodyGraphStatus.Success : BodyGraphStatus.Unsupported;
 		}
 
 		if (stage == BodyGraphStage.Verify)
 		{
 			var verified = verifiedGraphs is not null && verifiedGraphs.Contains(mirLowered.Body);
+
 			return verified ? BodyGraphStatus.Success : BodyGraphStatus.Unsupported;
 		}
 
 		return BodyGraphStatus.Unsupported;
 	}
 
+	/// <summary>
+	/// Classifies the bind-stage status from semantic errors, external body
+	/// markers, and the bound HIR result.
+	/// </summary>
 	private static BodyGraphStatus ClassifyBindStatus(HirBodyResult? hirResult, bool hasErrors, bool external)
 	{
 		if (hasErrors)
-		{
 			return BodyGraphStatus.SemanticError;
-		}
 
 		if (external)
-		{
 			return BodyGraphStatus.Unsupported;
-		}
 
 		return hirResult switch
 		{
@@ -984,22 +1153,23 @@ internal static partial class BodyGraphBoundary
 		};
 	}
 
+	/// <summary>
+	/// Collects and deterministically orders diagnostics inside a declaration's
+	/// source span for one file path.
+	/// </summary>
 	private static List<BodyGraphDiagnostic> CollectDiagnostics(BindingContext context, string filePath, SyntaxNode declaration)
 	{
 		var result = new List<BodyGraphDiagnostic>();
+
 		if (string.IsNullOrEmpty(filePath))
-		{
 			return result;
-		}
 
 		foreach (var diagnostic in context.Diagnostics.Diagnostics)
 		{
 			var sameFile = string.Equals(diagnostic.Context.FilePath, filePath, StringComparison.Ordinal);
 			var withinDeclaration = diagnostic.Span.Start >= declaration.Span.Start && diagnostic.Span.End <= declaration.Span.End;
 			if (!sameFile || !withinDeclaration)
-			{
 				continue;
-			}
 
 			result.Add(new BodyGraphDiagnostic(
 				diagnostic.Context.FilePath,
@@ -1018,6 +1188,10 @@ internal static partial class BodyGraphBoundary
 			.ToList();
 	}
 
+	/// <summary>
+	/// Builds the immutable inventory of syntax, facts, diagnostics, HIR, MIR,
+	/// effects, and proofs observed for one body stage.
+	/// </summary>
 	private static BodyGraphInventory CreateInventory(
 		BindingContext context,
 		BodyGraphKey key,
@@ -1042,10 +1216,10 @@ internal static partial class BodyGraphBoundary
 		var executionSyntaxDigest = Hash($"execution|{revisions.Graph}|{mirDescriptor}");
 		var defaultMetadataDigest = Hash($"defaults|{DefaultMetadataSummary(context, declaration)}");
 		var localDescriptorDigest = DescribeLocals(hirBody);
-		var binaryDescriptorDigest = DescribeOperations(hirBody, "binary", static name => name.Contains("Binary", StringComparison.Ordinal) || name.Contains("Unary", StringComparison.Ordinal));
-		var callDescriptorDigest = DescribeOperations(hirBody, "call", static name => name.Contains("Call", StringComparison.Ordinal) || name.Contains("Invoke", StringComparison.Ordinal));
-		var conversionDescriptorDigest = DescribeOperations(hirBody, "conversion", static name => name.Contains("Convert", StringComparison.Ordinal) || name.Contains("Cast", StringComparison.Ordinal) || name.Contains("Coerce", StringComparison.Ordinal));
-		var contextualDescriptorDigest = DescribeOperations(hirBody, "contextual", static name => name.Contains("Default", StringComparison.Ordinal) || name.Contains("Context", StringComparison.Ordinal) || name.Contains("Lambda", StringComparison.Ordinal));
+		var binaryDescriptorDigest = DescribeOperations(hirBody, "binary", IsBinaryOrUnaryOperationName);
+		var callDescriptorDigest = DescribeOperations(hirBody, "call", IsCallOrInvokeOperationName);
+		var conversionDescriptorDigest = DescribeOperations(hirBody, "conversion", IsConversionOperationName);
+		var contextualDescriptorDigest = DescribeOperations(hirBody, "contextual", IsContextualOperationName);
 		var constructorDescriptorDigest = Hash($"constructors|{syntaxText}|{hirDescriptor}|{mirDescriptor}");
 		var tryDescriptorDigest = Hash($"try|{syntaxText}|{mirDescriptor}");
 		var ownershipDescriptorDigest = Hash($"ownership|{mirDescriptor}");
@@ -1058,8 +1232,9 @@ internal static partial class BodyGraphBoundary
 		var localCount = hirBody?.Locals.Length ?? 0;
 		var operationCount = hirBody?.Operations.Length ?? 0;
 		var constructorCount = declaration is ConstructorDeclarationSyntax ? 1 : 0;
-		var tryCount = CountSyntaxNodes(declaration, static name => name.Contains("Try", StringComparison.Ordinal) || name.Contains("Catch", StringComparison.Ordinal) || name.Contains("Defer", StringComparison.Ordinal));
+		var tryCount = CountSyntaxNodes(declaration, IsTrySyntaxName);
 		var ownershipCount = mirBody is null ? 0 : 1;
+
 		return new BodyGraphInventory(
 			declarationDigest,
 			sourceSyntaxDigest,
@@ -1091,25 +1266,32 @@ internal static partial class BodyGraphBoundary
 			generatedCount);
 	}
 
+	/// <summary>
+	/// Describes the serially fingerprinted local declarations of a HIR body.
+	/// </summary>
 	private static string DescribeLocals(HirBody? body)
 	{
 		if (body is null)
-		{
 			return Hash("locals|none");
-		}
 
 		return Hash("locals|" + Fingerprint(body.Locals));
 	}
 
+	/// <summary>
+	/// Describes operations matching a category predicate, falling back to the full
+	/// body operation list when no operation matches.
+	/// </summary>
 	private static string DescribeOperations(HirBody? body, string label, Func<string, bool> predicate)
 	{
 		if (body is null)
-		{
 			return Hash(label + "|none");
-		}
 
-		var operations = body.Operations.Where(operation => predicate(operation.GetType().Name)).Cast<object>().ToArray();
+		var operations = body.Operations
+			.Where(operation => predicate(operation.GetType().Name))
+			.Cast<object>()
+			.ToArray();
 		var matched = Fingerprint(operations);
+
 		if (operations.Length == 0)
 		{
 			matched = Fingerprint(body.Operations);
@@ -1118,11 +1300,17 @@ internal static partial class BodyGraphBoundary
 		return Hash(label + "|" + matched);
 	}
 
+	/// <summary>
+	/// Counts syntax nodes below a declaration whose runtime type name matches the predicate.
+	/// </summary>
 	private static int CountSyntaxNodes(SyntaxNode declaration, Func<string, bool> predicate)
 	{
 		var count = 0;
 		Walk(declaration);
 
+		// <summary>
+		// Recursively counts matching nodes in the declaration subtree.
+		// </summary>
 		void Walk(SyntaxNode node)
 		{
 			foreach (var child in node.GetChildren())
@@ -1139,6 +1327,74 @@ internal static partial class BodyGraphBoundary
 		return count;
 	}
 
+	/// <summary>
+	/// Checks whether an operation type name represents a binary or unary operation.
+	/// </summary>
+	private static bool IsBinaryOrUnaryOperationName(string name)
+	{
+		if (name.Contains("Binary", StringComparison.Ordinal))
+			return true;
+
+		return name.Contains("Unary", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Checks whether an operation type name represents a call or delegate invocation.
+	/// </summary>
+	private static bool IsCallOrInvokeOperationName(string name)
+	{
+		if (name.Contains("Call", StringComparison.Ordinal))
+			return true;
+
+		return name.Contains("Invoke", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Checks whether an operation type name represents a value conversion.
+	/// </summary>
+	private static bool IsConversionOperationName(string name)
+	{
+		if (name.Contains("Convert", StringComparison.Ordinal))
+			return true;
+
+		if (name.Contains("Cast", StringComparison.Ordinal))
+			return true;
+
+		return name.Contains("Coerce", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Checks whether an operation type name represents a contextual default or lambda operation.
+	/// </summary>
+	private static bool IsContextualOperationName(string name)
+	{
+		if (name.Contains("Default", StringComparison.Ordinal))
+			return true;
+
+		if (name.Contains("Context", StringComparison.Ordinal))
+			return true;
+
+		return name.Contains("Lambda", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Checks whether a syntax type name represents try, catch, or defer syntax.
+	/// </summary>
+	private static bool IsTrySyntaxName(string name)
+	{
+		if (name.Contains("Try", StringComparison.Ordinal))
+			return true;
+
+		if (name.Contains("Catch", StringComparison.Ordinal))
+			return true;
+
+		return name.Contains("Defer", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Builds the ordered explanatory reasons for a complete or non-success body
+	/// stage result.
+	/// </summary>
 	private static List<string> BuildReasons(
 		BodyGraphStage stage,
 		BodyGraphStatus status,
@@ -1149,9 +1405,11 @@ internal static partial class BodyGraphBoundary
 		bool external)
 	{
 		var reasons = new List<string>();
+
 		if (status == BodyGraphStatus.Success)
 		{
 			reasons.Add(stage.ToString().ToLowerInvariant() + "-complete");
+
 			return reasons;
 		}
 
@@ -1206,6 +1464,9 @@ internal static partial class BodyGraphBoundary
 		return reasons;
 	}
 
+	/// <summary>
+	/// Creates a non-success body graph result carrying the supplied unsupported reason.
+	/// </summary>
 	private static BodyGraphResult CreateUnsupportedResult(
 		BodyGraphStage stage,
 		BodyGraphKey key,
@@ -1221,6 +1482,7 @@ internal static partial class BodyGraphBoundary
 			revisions.Target,
 			revisions.Policy,
 			revisions.Package);
+
 		return new BodyGraphResult(
 			key,
 			stage,
@@ -1231,6 +1493,9 @@ internal static partial class BodyGraphBoundary
 			ImmutableArray.Create(reason));
 	}
 
+	/// <summary>
+	/// Maps a body graph status to the prepared query result status.
+	/// </summary>
 	private static QueryResultStatus ToQueryStatus(BodyGraphStatus status)
 	{
 		return status switch
@@ -1242,6 +1507,10 @@ internal static partial class BodyGraphBoundary
 		};
 	}
 
+	/// <summary>
+	/// Composes the query read set for one body stage from environment reads, the
+	/// recorded stage input, and optional body seeds.
+	/// </summary>
 	private static IReadOnlyList<QueryDependency> ComposePreparedReads(
 		QuerySnapshot snapshot,
 		BodyGraphStage stage,
@@ -1249,6 +1518,7 @@ internal static partial class BodyGraphBoundary
 		IEnumerable<QueryDependency>? seeds)
 	{
 		var reads = new Dictionary<object, QueryDependency>();
+
 		foreach (var dependency in BodyEnvironmentInputs.CapturePreparedReads(snapshot))
 		{
 			if (!reads.ContainsKey(dependency.Key))
@@ -1268,16 +1538,12 @@ internal static partial class BodyGraphBoundary
 			foreach (var dependency in seeds)
 			{
 				if (!snapshot.IsCurrentObservation(dependency))
-				{
 					continue;
-				}
 
 				if (reads.TryGetValue(dependency.Key, out var existing))
 				{
 					if (!ReferenceEquals(existing.Stamp, dependency.Stamp))
-					{
 						continue;
-					}
 
 					continue;
 				}
@@ -1289,6 +1555,10 @@ internal static partial class BodyGraphBoundary
 		return reads.Values.ToArray();
 	}
 
+	/// <summary>
+	/// Prints syntax text for a declaration, falling back to its runtime type name
+	/// when source printing fails.
+	/// </summary>
 	private static string PrintSyntax(SyntaxNode declaration)
 	{
 		try
@@ -1301,76 +1571,75 @@ internal static partial class BodyGraphBoundary
 		}
 	}
 
+	/// <summary>
+	/// Computes the content digest for a text input.
+	/// </summary>
 	private static string Hash(string value)
 	{
 		return CompilationInputDomain.ContentDigest(value);
 	}
 
+	/// <summary>
+	/// Serializes an object graph into a deterministic fingerprint while guarding
+	/// against reference cycles.
+	/// </summary>
 	private static string Fingerprint(object? value)
 	{
 		var active = new HashSet<object>(ReferenceEqualityComparer.Instance);
+
 		return Describe(value, 0, active);
 	}
 
+	/// <summary>
+	/// Produces a deterministic textual description of a value graph for fingerprinting.
+	/// </summary>
 	private static string Describe(object? value, int depth, HashSet<object> active)
 	{
 		if (value is null)
-		{
 			return "null";
-		}
 
 		if (value is string text)
-		{
 			return "s:" + text;
-		}
 
 		if (value is Type runtimeType)
-		{
 			return "type:" + runtimeType.FullName;
-		}
 
 		if (value is Enum enumValue)
-		{
 			return enumValue.GetType().Name + "." + enumValue;
-		}
 
-		if (value.GetType().IsPrimitive || value is decimal || value is Guid || value is DateTime || value is DateTimeOffset)
-		{
+		if (value.GetType().IsPrimitive || value is decimal or Guid or DateTime or DateTimeOffset)
 			return Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
-		}
 
 		if (value is SyntaxNode syntax)
-		{
 			return "syntax:" + PrintSyntax(syntax);
-		}
 
 		var valueType = value.GetType();
 		var valueNamespace = valueType.Namespace;
-		var isSymbolReference = value is not Cvolo.Analysis.Symbols.BoundDefaultArgument
-			&& valueNamespace is not null
-			&& valueNamespace.StartsWith("Cvolo.Analysis.Symbols", StringComparison.Ordinal);
+		var isSymbolReference = IsSymbolReference(value, valueNamespace);
 		if (isSymbolReference)
 		{
 			var nameProperty = valueType.GetProperty("Name", BindingFlags.Public | BindingFlags.Instance);
+
 			return "symbol:" + valueType.Name + ":" + (nameProperty?.GetValue(value) as string ?? string.Empty);
 		}
 
 		if (depth > 12)
-		{
 			return "depth:" + valueType.Name;
-		}
 
 		if (value is IEnumerable enumerable)
 		{
 			var track = !valueType.IsValueType;
-			if (track && !active.Add(value))
+			if (track)
 			{
-				return "cycle";
+				var isNewValue = active.Add(value);
+				if (!isNewValue)
+					return "cycle";
 			}
 
 			var builder = new StringBuilder("seq[");
 			var first = true;
-			foreach (var item in enumerable)
+
+			foreach (var elementValue in enumerable)
 			{
 				if (!first)
 				{
@@ -1378,10 +1647,11 @@ internal static partial class BodyGraphBoundary
 				}
 
 				first = false;
-				builder.Append(Describe(item, depth + 1, active));
+				builder.Append(Describe(elementValue, depth + 1, active));
 			}
 
 			builder.Append(']');
+
 			if (track)
 			{
 				active.Remove(value);
@@ -1391,9 +1661,11 @@ internal static partial class BodyGraphBoundary
 		}
 
 		var isReference = !valueType.IsValueType;
-		if (isReference && !active.Add(value))
+		if (isReference)
 		{
-			return "cycle";
+			var isNewValue = active.Add(value);
+			if (!isNewValue)
+				return "cycle";
 		}
 
 		var properties = valueType.GetProperties(BindingFlags.Public | BindingFlags.Instance)
@@ -1406,6 +1678,7 @@ internal static partial class BodyGraphBoundary
 				.ToArray()
 			: [];
 		var builderObject = new StringBuilder(valueType.Name).Append('{');
+
 		foreach (var property in properties)
 		{
 			builderObject.Append(property.Name).Append('=');
@@ -1421,6 +1694,7 @@ internal static partial class BodyGraphBoundary
 		}
 
 		builderObject.Append('}');
+
 		if (isReference)
 		{
 			active.Remove(value);
@@ -1429,6 +1703,24 @@ internal static partial class BodyGraphBoundary
 		return builderObject.ToString();
 	}
 
+	/// <summary>
+	/// Checks whether a value is a symbol reference from the analysis symbol namespace,
+	/// excluding bound default arguments that are fingerprinted structurally.
+	/// </summary>
+	private static bool IsSymbolReference(object value, string? valueNamespace)
+	{
+		if (value is Cvolo.Analysis.Symbols.BoundDefaultArgument)
+			return false;
+
+		if (valueNamespace is null)
+			return false;
+
+		return valueNamespace.StartsWith("Cvolo.Analysis.Symbols", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Appends one described member value, recording the failure marker when reading fails.
+	/// </summary>
 	private static void AppendMember(StringBuilder builder, Func<object?> read, int depth, HashSet<object> active)
 	{
 		try
