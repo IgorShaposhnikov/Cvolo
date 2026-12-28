@@ -4,20 +4,33 @@ namespace Cvolo.Observability;
 
 /// <summary>
 /// Real process clock backed by <see cref="Stopwatch.GetTimestamp"/> for monotonic
-/// measurements and <see cref="DateTime.UtcNow"/> for wall time (§4, §61).
+/// measurements and <see cref="DateTime.UtcNow"/> for wall time.
 /// </summary>
-public sealed class SystemObservabilityClock : IObservabilityClock
+public sealed class SystemObservabilityClock(string? clockId = null) : IObservabilityClock
 {
-	public SystemObservabilityClock(string? clockId = null)
+	/// <summary>
+	/// Stable identifier for this clock domain, generated when no explicit id is supplied.
+	/// </summary>
+	public string ClockId { get; } = clockId ?? $"clock-{Guid.NewGuid():N}";
+	/// <summary>
+	/// Monotonic ticks per second reported by <see cref="Stopwatch.Frequency"/>.
+	/// </summary>
+	public long Frequency
 	{
-		ClockId = clockId ?? $"clock-{Guid.NewGuid():N}";
+		get => Stopwatch.Frequency;
 	}
-
-	public string ClockId { get; }
-
-	public long Frequency => Stopwatch.Frequency;
-
-	public long Timestamp => Stopwatch.GetTimestamp();
-
-	public long UtcNowTicks => DateTime.UtcNow.Ticks;
+	/// <summary>
+	/// Current monotonic timestamp from <see cref="Stopwatch.GetTimestamp"/>.
+	/// </summary>
+	public long Timestamp
+	{
+		get => Stopwatch.GetTimestamp();
+	}
+	/// <summary>
+	/// Current UTC time converted to ticks for readable event timestamps.
+	/// </summary>
+	public long UtcNowTicks
+	{
+		get => DateTime.UtcNow.Ticks;
+	}
 }

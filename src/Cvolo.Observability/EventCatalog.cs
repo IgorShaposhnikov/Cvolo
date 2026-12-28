@@ -3,29 +3,39 @@ using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Observability;
 
-/// <summary>Machine contract for one event code (§57.1): allowed outcomes/reasons and required fields.</summary>
+/// <summary>
+/// Machine contract for one event code: allowed outcomes and reasons alongside
+/// the required fields.
+/// </summary>
 public sealed class EventDefinition
 {
+	/// <summary>
+	/// Exact event code used as the catalog lookup key.
+	/// </summary>
 	public required string EventCode { get; init; }
-
-	/// <summary>Owning component: "tooling", "lsp", "compiler", "cli"…</summary>
+	/// <summary>
+	/// Owning component: "tooling", "lsp", "compiler", "cli"…
+	/// </summary>
 	public string Component { get; init; } = "tooling";
-
-	/// <summary>Allowed outcome values; null = not yet constrained (unknown-outcome checks skipped).</summary>
+	/// <summary>
+	/// Allowed outcome values; null = not yet constrained (unknown-outcome checks skipped).
+	/// </summary>
 	public IReadOnlySet<string>? AllowedOutcomes { get; init; }
-
-	/// <summary>Allowed reason codes; null = not yet constrained.</summary>
+	/// <summary>
+	/// Allowed reason codes; null = not yet constrained.
+	/// </summary>
 	public IReadOnlySet<string>? AllowedReasons { get; init; }
-
-	/// <summary>Fields that must be present for this event code (e.g. "operationId").</summary>
+	/// <summary>
+	/// Fields that must be present for this event code (e.g. "operationId").
+	/// </summary>
 	public IReadOnlyList<string> RequiredFields { get; init; } = [];
 }
 
 /// <summary>
-/// Event catalog (§57.1, OBS-CORE-003): validates event code/outcome/reason against the
-/// registered machine contract. Unknown codes/outcomes/reasons are flagged as such —
-/// never reinterpreted as success/not_found (§57.1). The full generated catalog becomes
-/// the source of truth later; this registry holds the kernel subset of §38.
+/// Event catalog: validates event code, outcome, and reason against the registered
+/// machine contract. Unknown codes, outcomes, and reasons are flagged as such and
+/// never reinterpreted as success or not_found. The full generated catalog becomes
+/// the source of truth later; this registry holds the built-in kernel subset.
 /// </summary>
 public sealed class EventCatalog
 {
@@ -35,42 +45,93 @@ public sealed class EventCatalog
 	private long _unknownReasons;
 	private long _missingFields;
 
+	/// <summary>
+	/// Creates a catalog and registers the supplied definitions in order using ordinal
+	/// event-code lookup; later duplicate codes replace earlier definitions.
+	/// </summary>
 	public EventCatalog(IEnumerable<EventDefinition> definitions)
 	{
 		ArgumentNullException.ThrowIfNull(definitions);
-		_byCode = new Dictionary<string, EventDefinition>(StringComparer.Ordinal);
+		_byCode = [with(StringComparer.Ordinal)];
+
 		foreach (var definition in definitions)
 		{
 			Register(definition);
 		}
 	}
 
-	public IReadOnlyCollection<string> EventCodes => new ReadOnlyCollection<string>([.. _byCode.Keys]);
+	/// <summary>
+	/// Returns a snapshot of registered event codes in current registration order.
+	/// </summary>
+	public IReadOnlyCollection<string> GetEventCodes()
+	{
+		return new ReadOnlyCollection<string>([.. _byCode.Keys]);
+	}
 
-	public long UnknownEvents => Interlocked.Read(ref _unknownEvents);
+	/// <summary>
+	/// Number of events whose code was absent from this catalog.
+	/// </summary>
+	public long UnknownEvents
+	{
+		get => Interlocked.Read(ref _unknownEvents);
+	}
+	/// <summary>
+	/// Number of events whose outcome was absent from the definition's allowed outcomes.
+	/// </summary>
+	public long UnknownOutcomes
+	{
+		get => Interlocked.Read(ref _unknownOutcomes);
+	}
+	/// <summary>
+	/// Number of events whose reason was absent from the definition's allowed reasons.
+	/// </summary>
+	public long UnknownReasons
+	{
+		get => Interlocked.Read(ref _unknownReasons);
+	}
+	/// <summary>
+	/// Number of required event fields reported missing during validation.
+	/// </summary>
+	public long MissingFields
+	{
+		get => Interlocked.Read(ref _missingFields);
+	}
 
-	public long UnknownOutcomes => Interlocked.Read(ref _unknownOutcomes);
-
-	public long UnknownReasons => Interlocked.Read(ref _unknownReasons);
-
-	public long MissingFields => Interlocked.Read(ref _missingFields);
-
+	/// <summary>
+	/// Registers or replaces one event definition by exact code; definition and code
+	/// must be present.
+	/// </summary>
 	public void Register(EventDefinition definition)
 	{
 		ArgumentNullException.ThrowIfNull(definition);
 		ArgumentException.ThrowIfNullOrWhiteSpace(definition.EventCode);
+
 		_byCode[definition.EventCode] = definition;
 	}
 
+	/// <summary>
+	/// Looks up an event definition by exact code and reports whether it is registered.
+	/// </summary>
 	public bool TryGet(string eventCode, out EventDefinition definition)
-		=> _byCode.TryGetValue(eventCode, out definition!);
+	{
+		return _byCode.TryGetValue(eventCode, out definition!);
+	}
 
-	/// <summary>Returns machine violation codes for one event (empty = valid). Does not allocate strings for valid events beyond the list.</summary>
+	/// <summary>
+	/// Returns machine violation codes for one event; an empty list means the event is
+	/// valid against its definition.
+	/// </summary>
+	/// <remarks>
+	/// Valid events allocate no violation strings beyond the returned empty list.
+	/// </remarks>
 	public IReadOnlyList<string> Validate(in CompilerEvent evt)
 	{
 		List<string>? violations = null;
 
-		void Add(string violation) => (violations ??= []).Add(violation);
+		void Add(string violation)
+		{
+			(violations ??= []).Add(violation);
+		}
 
 		if (!_byCode.TryGetValue(evt.Event, out var definition))
 		{
@@ -78,16 +139,12 @@ public sealed class EventCatalog
 		}
 		else
 		{
-			if (definition.AllowedOutcomes is { } outcomes
-				&& evt.Outcome is { } outcome
-				&& !outcomes.Contains(outcome))
+			if (TryGetUnknownOutcome(evt, definition, out var outcome))
 			{
 				Add($"unknown_outcome:{evt.Event}:{outcome}");
 			}
 
-			if (definition.AllowedReasons is { } reasons
-				&& evt.Reason is { } reason
-				&& !reasons.Contains(reason))
+			if (TryGetUnknownReason(evt, definition, out var reason))
 			{
 				Add($"unknown_reason:{evt.Event}:{reason}");
 			}
@@ -105,8 +162,8 @@ public sealed class EventCatalog
 	}
 
 	/// <summary>
-	/// Hot-path validation counters used when the observer has a catalog attached (§33 health
-	/// metrics). Same classification as <see cref="Validate"/> without building a list.
+	/// Hot-path validation counters used when the observer has a catalog attached
+	/// (health metrics). Same classification as <see cref="Validate"/> without building a list.
 	/// </summary>
 	public void CountViolations(in CompilerEvent evt)
 	{
@@ -116,16 +173,12 @@ public sealed class EventCatalog
 			return;
 		}
 
-		if (definition.AllowedOutcomes is { } outcomes
-			&& evt.Outcome is { } outcome
-			&& !outcomes.Contains(outcome))
+		if (TryGetUnknownOutcome(evt, definition, out _))
 		{
 			Interlocked.Increment(ref _unknownOutcomes);
 		}
 
-		if (definition.AllowedReasons is { } reasons
-			&& evt.Reason is { } reason
-			&& !reasons.Contains(reason))
+		if (TryGetUnknownReason(evt, definition, out _))
 		{
 			Interlocked.Increment(ref _unknownReasons);
 		}
@@ -140,25 +193,83 @@ public sealed class EventCatalog
 		}
 	}
 
-	private static bool HasField(in CompilerEvent evt, string field) => field switch
+	/// <summary>
+	/// Checks whether the event carries an outcome outside the definition whitelist
+	/// without allocating; the offending value is returned for violation formatting.
+	/// </summary>
+	private static bool TryGetUnknownOutcome(
+		in CompilerEvent evt,
+		EventDefinition definition,
+		out string? outcome)
 	{
-		"event" => !string.IsNullOrEmpty(evt.Event),
-		"operationId" => evt.OperationId is not null,
-		"parentOperationId" => evt.ParentOperationId is not null,
-		"requestUid" => evt.RequestUid is not null,
-		"analysisId" => evt.AnalysisId is not null,
-		"snapshotId" => evt.SnapshotId is not null,
-		"stage" => evt.Stage is not null,
-		"outcome" => evt.Outcome is not null,
-		"reason" => evt.Reason is not null,
-		"elapsedUs" => evt.ElapsedUs is not null,
-		"documentSessionId" => evt.DocumentSessionId is not null,
-		"documentVersion" => evt.DocumentVersion is not null,
-		"clientActionId" => evt.ClientActionId is not null,
-		"family" or "resultCategory" or "dependencyCount" or "entries" or "retainedBytes" or "count" => HasAttribute(evt, field),
-		_ => true,
-	};
+		outcome = null;
+		if (definition.AllowedOutcomes is not { } outcomes)
+			return false;
 
+		if (evt.Outcome is not { } value)
+			return false;
+
+		if (outcomes.Contains(value))
+			return false;
+
+		outcome = value;
+
+		return true;
+	}
+
+	/// <summary>
+	/// Checks whether the event carries a reason outside the definition whitelist without
+	/// allocating; the offending value is returned for violation formatting.
+	/// </summary>
+	private static bool TryGetUnknownReason(
+		in CompilerEvent evt,
+		EventDefinition definition,
+		out string? reason)
+	{
+		reason = null;
+		if (definition.AllowedReasons is not { } reasons)
+			return false;
+
+		if (evt.Reason is not { } value)
+			return false;
+
+		if (reasons.Contains(value))
+			return false;
+
+		reason = value;
+
+		return true;
+	}
+
+	/// <summary>
+	/// Maps a required-field name to the corresponding event property or attribute check;
+	/// unknown field names are treated as present for forward compatibility.
+	/// </summary>
+	private static bool HasField(in CompilerEvent evt, string field)
+	{
+		return field switch
+		{
+			"event" => !string.IsNullOrEmpty(evt.Event),
+			"operationId" => evt.OperationId is not null,
+			"parentOperationId" => evt.ParentOperationId is not null,
+			"requestUid" => evt.RequestUid is not null,
+			"analysisId" => evt.AnalysisId is not null,
+			"snapshotId" => evt.SnapshotId is not null,
+			"stage" => evt.Stage is not null,
+			"outcome" => evt.Outcome is not null,
+			"reason" => evt.Reason is not null,
+			"elapsedUs" => evt.ElapsedUs is not null,
+			"documentSessionId" => evt.DocumentSessionId is not null,
+			"documentVersion" => evt.DocumentVersion is not null,
+			"clientActionId" => evt.ClientActionId is not null,
+			"family" or "resultCategory" or "dependencyCount" or "entries" or "retainedBytes" or "count" => HasAttribute(evt, field),
+			_ => true,
+		};
+	}
+
+	/// <summary>
+	/// Checks whether an attribute-backed required field is present with a non-null value.
+	/// </summary>
 	private static bool HasAttribute(in CompilerEvent evt, string name)
 	{
 		if (evt.Attributes is not { } attributes)
@@ -174,7 +285,7 @@ public sealed class EventCatalog
 	}
 
 	/// <summary>
-	/// Kernel subset of the canonical §38 dictionary with the outcome/reason sets defined
+	/// Kernel subset of the canonical event dictionary with the outcome/reason sets defined
 	/// so far; extended (and later generated) as instrumentation lands per stage.
 	/// </summary>
 	public static EventCatalog CreateKernelCatalog()

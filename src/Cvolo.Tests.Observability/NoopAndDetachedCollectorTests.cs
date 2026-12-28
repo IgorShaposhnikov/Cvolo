@@ -92,7 +92,7 @@ public class NoopAndDetachedCollectorTests
 		}
 
 		Assert.Equal(64, queue.Count); // still bounded
-		var stats = queue.Statistics;
+		var stats = queue.GetStatistics();
 		Assert.Equal(1000 - 64, stats.DroppedP2);
 		Assert.True(stats.HasLoss); // replay can never claim completeness
 		Assert.NotNull(stats.LossP2);
@@ -103,14 +103,14 @@ public class NoopAndDetachedCollectorTests
 	public void Off_mode_observer_does_not_even_touch_the_queue()
 	{
 		var observer = ObservabilityTestSupport.CreateObserver(ObservabilityMode.Off, out var queue);
-		var before = queue.Statistics;
+		var before = queue.GetStatistics();
 
 		for (var i = 0; i < 100; i++)
 		{
 			observer.Emit(ObservabilityTestSupport.Event("session.started"));
 		}
 
-		var after = queue.Statistics;
+		var after = queue.GetStatistics();
 		Assert.Equal(before.Enqueued, after.Enqueued);
 		Assert.Equal(0, queue.Count);
 	}

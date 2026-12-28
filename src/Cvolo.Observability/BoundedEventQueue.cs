@@ -3,13 +3,45 @@ using Cvolo.Observability.Abstractions;
 namespace Cvolo.Observability;
 
 /// <summary>
-/// Immutable loss record for one priority lane (§14): every dropped event is counted,
-/// with the producer-sequence range of the loss so analyzers can mark a lossRegion
-/// instead of silently losing continuity (§58).
+/// Immutable loss record for one priority lane: every dropped event is counted,
+/// with the producer-sequence range of the loss so analyzers can mark a loss region
+/// instead of silently losing continuity.
 /// </summary>
+/// <param name="DroppedCount">
+/// Number of events dropped from the lane.
+/// </param>
+/// <param name="FirstDroppedSequence">
+/// Producer sequence of the first event dropped from the lane.
+/// </param>
+/// <param name="LastDroppedSequence">
+/// Producer sequence of the most recently dropped event from the lane.
+/// </param>
 public readonly record struct QueueLossRegion(long DroppedCount, long FirstDroppedSequence, long LastDroppedSequence);
 
-/// <summary>Point-in-time queue statistics (§14, §33).</summary>
+/// <summary>
+/// Point-in-time queue statistics.
+/// </summary>
+/// <param name="Enqueued">
+/// Total events accepted into the queue since creation.
+/// </param>
+/// <param name="DroppedP0">
+/// Number of critical-priority events dropped.
+/// </param>
+/// <param name="DroppedP1">
+/// Number of high-priority events dropped.
+/// </param>
+/// <param name="DroppedP2">
+/// Number of verbose-priority events dropped.
+/// </param>
+/// <param name="LossP0">
+/// Loss range for critical-priority drops, when any occurred.
+/// </param>
+/// <param name="LossP1">
+/// Loss range for high-priority drops, when any occurred.
+/// </param>
+/// <param name="LossP2">
+/// Loss range for verbose-priority drops, when any occurred.
+/// </param>
 public sealed record QueueStatistics(
 	long Enqueued,
 	long DroppedP0,
@@ -19,22 +51,26 @@ public sealed record QueueStatistics(
 	QueueLossRegion? LossP1,
 	QueueLossRegion? LossP2)
 {
+	/// <summary>
+	/// Total dropped events across all three priority lanes.
+	/// </summary>
 	public long DroppedTotal => DroppedP0 + DroppedP1 + DroppedP2;
-
-	/// <summary>true when any event was dropped — replay cannot claim completeness (§14, §58).</summary>
+	/// <summary>
+	/// True when any event was dropped — replay cannot claim completeness.
+	/// </summary>
 	public bool HasLoss => DroppedTotal > 0;
 }
 
 /// <summary>
-/// Bounded multi-producer queue with three priority lanes (§14, §25).
+/// Bounded multi-producer queue with three priority lanes.
 /// Producers never block: on overflow, verbose (P2) is dropped first, then P1; P0 is
 /// only displaced by another P0's admission when no P1/P2 remains. Every drop is counted
 /// with its producer-sequence range — never silent. The internal lock is held only for
-/// O(1) queue operations (§59: no serialization, no ToString, no callbacks under lock).
+/// O(1) queue operations with no serialization, ToString, or callbacks under the lock.
 /// </summary>
 public sealed class BoundedEventQueue
 {
-	private readonly object _gate = new();
+	private readonly Lock _gate = new();
 	private Queue<StampedEvent> _p0 = new();
 	private Queue<StampedEvent> _p1 = new();
 	private Queue<StampedEvent> _p2 = new();
@@ -51,14 +87,28 @@ public sealed class BoundedEventQueue
 	private long? _firstDroppedP2;
 	private long _lastDroppedP2;
 
+	/// <summary>
+	/// Creates a bounded queue whose capacity is shared across all three priority lanes.
+	/// </summary>
+	/// <param name="capacity">
+	/// Maximum number of queued events; must be at least one.
+	/// </param>
 	public BoundedEventQueue(int capacity)
 	{
 		ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
 		_capacity = capacity;
 	}
 
-	public int Capacity => _capacity;
-
+	/// <summary>
+	/// Maximum number of queued events shared across all priority lanes.
+	/// </summary>
+	public int Capacity
+	{
+		get => _capacity;
+	}
+	/// <summary>
+	/// Current number of queued events across all three priority lanes.
+	/// </summary>
 	public int Count
 	{
 		get
@@ -72,7 +122,7 @@ public sealed class BoundedEventQueue
 
 	/// <summary>
 	/// Non-blocking accept. Returns false when an event was dropped; drops are always
-	/// counted in <see cref="Statistics"/> with sequence ranges (§14, §58).
+	/// counted in <see cref="GetStatistics"/> with sequence ranges.
 	/// </summary>
 	public bool TryEnqueue(in StampedEvent evt)
 	{
@@ -80,7 +130,7 @@ public sealed class BoundedEventQueue
 		{
 			if (_p0.Count + _p1.Count + _p2.Count >= _capacity)
 			{
-				// Drop verbose first (§25): oldest P2, then oldest P1.
+				// Drop verbose first: oldest P2, then oldest P1.
 				if (_p2.Count > 0)
 				{
 					RecordDrop(_p2.Dequeue());
@@ -92,7 +142,7 @@ public sealed class BoundedEventQueue
 				else
 				{
 					// Everything queued is P0: drop the incoming event (P0 included) —
-					// the queue must stay bounded (§14).
+					// the queue must stay bounded.
 					RecordDrop(evt);
 					return false;
 				}
@@ -110,12 +160,17 @@ public sealed class BoundedEventQueue
 					_p2.Enqueue(evt);
 					break;
 			}
+
 			_enqueued++;
+
 			return true;
 		}
 	}
 
-	/// <summary>Removes up to <paramref name="max"/> events, highest priority first, preserving FIFO within a lane.</summary>
+	/// <summary>
+	/// Removes up to <paramref name="max"/> events, highest priority first, preserving FIFO
+	/// within each lane.
+	/// </summary>
 	public int Drain(int max, List<StampedEvent> into)
 	{
 		ArgumentOutOfRangeException.ThrowIfLessThan(max, 1);
@@ -130,7 +185,10 @@ public sealed class BoundedEventQueue
 		}
 	}
 
-	/// <summary>Empties the queue into <paramref name="into"/> (shutdown flush, §IO-004).</summary>
+	/// <summary>
+	/// Empties the queue into <paramref name="into"/> in priority order for a shutdown
+	/// flush.
+	/// </summary>
 	public int DrainAll(List<StampedEvent> into)
 	{
 		ArgumentNullException.ThrowIfNull(into);
@@ -142,27 +200,53 @@ public sealed class BoundedEventQueue
 		}
 	}
 
-	public QueueStatistics Statistics
+	/// <summary>
+	/// True when at least one event has been dropped from any priority lane without
+	/// allocating a full statistics snapshot.
+	/// </summary>
+	internal bool HasRecordedLoss
 	{
 		get
 		{
 			lock (_gate)
 			{
-				return new QueueStatistics(
-					_enqueued,
-					_droppedP0,
-					_droppedP1,
-					_droppedP2,
-					MakeLoss(_droppedP0, _firstDroppedP0, _lastDroppedP0),
-					MakeLoss(_droppedP1, _firstDroppedP1, _lastDroppedP1),
-					MakeLoss(_droppedP2, _firstDroppedP2, _lastDroppedP2));
+				return _droppedP0 + _droppedP1 + _droppedP2 > 0;
 			}
 		}
 	}
 
-	private static QueueLossRegion? MakeLoss(long count, long? first, long last)
-		=> count > 0 && first is long f ? new QueueLossRegion(count, f, last) : null;
+	/// <summary>
+	/// Creates a consistent snapshot of accepted, dropped, and loss-region counters
+	/// under the queue gate.
+	/// </summary>
+	public QueueStatistics GetStatistics()
+	{
+		lock (_gate)
+		{
+			return new QueueStatistics(
+				_enqueued,
+				_droppedP0,
+				_droppedP1,
+				_droppedP2,
+				MakeLoss(_droppedP0, _firstDroppedP0, _lastDroppedP0),
+				MakeLoss(_droppedP1, _firstDroppedP1, _lastDroppedP1),
+				MakeLoss(_droppedP2, _firstDroppedP2, _lastDroppedP2));
+		}
+	}
 
+	/// <summary>
+	/// Builds a loss-region snapshot for a lane only when at least one drop was recorded;
+	/// untouched lanes report no loss region.
+	/// </summary>
+	private static QueueLossRegion? MakeLoss(long count, long? first, long last)
+	{
+		return count > 0 && first is long f ? new QueueLossRegion(count, f, last) : null;
+	}
+
+	/// <summary>
+	/// Moves up to <paramref name="max"/> events from one priority lane into the target
+	/// list while preserving FIFO order; the caller must hold the queue gate.
+	/// </summary>
 	private static int DrainLane(ref Queue<StampedEvent> lane, int max, List<StampedEvent> into)
 	{
 		var taken = 0;
@@ -171,10 +255,14 @@ public sealed class BoundedEventQueue
 			into.Add(lane.Dequeue());
 			taken++;
 		}
+
 		return taken;
 	}
 
-	/// <summary>Counts one dropped event under its own priority and producer sequence (§14 loss counters).</summary>
+	/// <summary>
+	/// Counts one dropped event under its own priority and records the producer-sequence
+	/// loss range.
+	/// </summary>
 	private void RecordDrop(in StampedEvent dropped)
 	{
 		var sequence = dropped.ProducerSequence;

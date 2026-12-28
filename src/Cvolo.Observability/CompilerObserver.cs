@@ -3,10 +3,10 @@ using Cvolo.Observability.Abstractions;
 namespace Cvolo.Observability;
 
 /// <summary>
-/// Runtime observer (§30): mode-gated, allocation-free when disabled, monotonic stamps,
-/// non-blocking bounded queue, never throws into business logic (§30, §59).
-/// Mode switches take effect for subsequent events without restart (§3, OBS-CORE-008);
-/// events already emitted keep the recordingEpoch in force at emit time (§58).
+/// Runtime observer: mode-gated, allocation-free when disabled, monotonic stamps,
+/// non-blocking bounded queue, never throws into business logic.
+/// Mode switches take effect for subsequent events without restart;
+/// events already emitted keep the recordingEpoch in force at emit time.
 /// </summary>
 public sealed class CompilerObserver : ICompilerObserver
 {
@@ -21,6 +21,25 @@ public sealed class CompilerObserver : ICompilerObserver
 	private long _operationCounter;
 	private long _internalFaults;
 
+	/// <summary>
+	/// Creates an observer from runtime options, generating the identity, clock, sequence
+	/// allocator, and bounded queue when callers do not supply them.
+	/// </summary>
+	/// <param name="options">
+	/// Runtime options that define the emitter identity, initial mode, and queue capacity.
+	/// </param>
+	/// <param name="identity">
+	/// Optional shared identity; when absent, one is created from <paramref name="options"/>.
+	/// </param>
+	/// <param name="clock">
+	/// Optional monotonic/wall clock; when absent, a system clock is created.
+	/// </param>
+	/// <param name="queue">
+	/// Optional shared queue; when absent, a bounded queue is created from the options.
+	/// </param>
+	/// <param name="catalog">
+	/// Optional event catalog used for validation counters.
+	/// </param>
 	public CompilerObserver(
 		ObservabilityOptions options,
 		ObservabilityIdentity? identity = null,
@@ -41,43 +60,71 @@ public sealed class CompilerObserver : ICompilerObserver
 		_maxDetail = ObservabilityOptions.MaxDetailFor(options.Mode);
 	}
 
-	public ObservabilityIdentity Identity => _identity;
-
-	/// <summary>Attached catalog, when validation counters are enabled (§33 health metrics).</summary>
-	public EventCatalog? Catalog => _catalog;
-
-	public ObservabilityMode Mode => _mode;
-
-	public BoundedEventQueue Queue => _queue;
-
-	/// <summary>Observer self-faults (sink errors swallowed per §30); exposed as health metric (§33).</summary>
-	public long InternalFaults => Interlocked.Read(ref _internalFaults);
-
-	public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
+	/// <summary>
+	/// Identity and lifecycle ids written into every emitted event.
+	/// </summary>
+	public ObservabilityIdentity Identity
 	{
-		// Cheap gate: no allocation, no formatting (§30).
-		return _mode != ObservabilityMode.Off && detail <= _maxDetail;
+		get => _identity;
+	}
+	/// <summary>
+	/// Attached catalog, when validation counters are enabled (health metrics).
+	/// </summary>
+	public EventCatalog? Catalog
+	{
+		get => _catalog;
+	}
+	/// <summary>
+	/// Current recording mode; mode switches affect subsequent emissions.
+	/// </summary>
+	public ObservabilityMode Mode
+	{
+		get => _mode;
+	}
+	/// <summary>
+	/// Bounded queue shared by the observer, writer, and diagnostics.
+	/// </summary>
+	public BoundedEventQueue Queue
+	{
+		get => _queue;
+	}
+	/// <summary>
+	/// Observer self-faults swallowed during emission, exposed as a health metric.
+	/// </summary>
+	public long InternalFaults
+	{
+		get => Interlocked.Read(ref _internalFaults);
 	}
 
 	/// <summary>
-	/// Switches recording mode at runtime and bumps the recording epoch (§3, §57.2).
+	/// Checks the cheap mode and detail gate without allocating or formatting.
+	/// </summary>
+	public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
+	{
+		// Cheap gate: no allocation, no formatting.
+		if (_mode == ObservabilityMode.Off)
+			return false;
+
+		return detail <= _maxDetail;
+	}
+
+	/// <summary>
+	/// Switches recording mode at runtime and bumps the recording epoch.
 	/// Emits <c>recording.mode_changed</c> (P0) so the transition itself is traceable;
-	/// the writer turns an epoch change into <c>recording.cutoff</c> (§58).
+	/// the writer turns an epoch change into <c>recording.cutoff</c>.
 	/// </summary>
 	public void SetMode(ObservabilityMode mode)
 	{
 		var previous = _mode;
 		if (previous == mode)
-		{
 			return;
-		}
 
 		var previousEpoch = _identity.TransitionRecordingEpoch(_identity.RecordingEpoch + 1);
 		_maxDetail = ObservabilityOptions.MaxDetailFor(mode);
 		_mode = mode;
 
 		// The transition itself is always recorded when coming from or going to an
-		// enabled mode — including into Off, so an active recording ends traceably (§3, §58).
+		// enabled mode — including into Off, so an active recording ends traceably.
 		EmitLifecycle(new CompilerEvent
 		{
 			Event = "recording.mode_changed",
@@ -95,12 +142,14 @@ public sealed class CompilerObserver : ICompilerObserver
 		});
 	}
 
+	/// <summary>
+	/// Creates a tracked operation scope and emits its started event when the mode/detail
+	/// gate is open; failures fall back to the noop scope without escaping.
+	/// </summary>
 	public IOperationScope BeginOperation(in OperationStart start)
 	{
 		if (!IsEnabled(start.Kind, start.Detail))
-		{
 			return NoopOperationScope.Instance;
-		}
 
 		try
 		{
@@ -124,71 +173,78 @@ public sealed class CompilerObserver : ICompilerObserver
 				DocumentVersion = start.DocumentVersion,
 				Attributes = start.Attributes,
 			};
+
 			Emit(started);
+
 			return scope;
 		}
 		catch (Exception)
 		{
-			// Instrumentation must never break business logic (§30).
+			// Instrumentation must never break business logic.
 			Interlocked.Increment(ref _internalFaults);
 			return NoopOperationScope.Instance;
 		}
 	}
 
+	/// <summary>
+	/// Counts catalog violations, privacy-projects, stamps, and enqueues one mode-gated
+	/// event; sink failures are swallowed and counted instead of escaping.
+	/// </summary>
 	public void Emit(in CompilerEvent value)
 	{
 		if (!IsEnabled(value.Kind, value.Detail))
-		{
 			return;
-		}
 
 		try
 		{
-			if (_catalog is not null)
-			{
-				_catalog.CountViolations(value);
-			}
+			_catalog?.CountViolations(value);
 
 			// Strip sensitive metadata *before* the bounded collector sees it.
 			// This is a bounded projection of already-materialized attributes;
 			// Off mode returns above without inspecting the payload.
-			var projected = EventPrivacyFilter.Project(value);
-
-			// §59: monotonic stamp + non-blocking enqueue, no disk I/O.
-			var stamped = new StampedEvent(
-				projected,
-				_sequences.Next(),
-				timestampUtcTicks: _clock.UtcNowTicks,
-				monotonicTicks: _clock.Timestamp,
-				recordingEpoch: _identity.RecordingEpoch);
-			_queue.TryEnqueue(stamped);
+			// Monotonic stamp + non-blocking enqueue, no disk I/O.
+			_queue.TryEnqueue(StampEvent(value));
 		}
 		catch (Exception)
 		{
-			// Sink failures are recorded best-effort and never rethrown (§30, §12).
+			// Sink failures are recorded best-effort and never rethrown.
 			Interlocked.Increment(ref _internalFaults);
 		}
 	}
 
-	internal long ElapsedUs(long startTimestamp) => TicksToUs(_clock.Timestamp - startTimestamp, _clock.Frequency);
+	/// <summary>
+	/// Measures monotonic elapsed microseconds since a prior timestamp on the observer's
+	/// clock frequency.
+	/// </summary>
+	internal long ElapsedUs(long startTimestamp)
+	{
+		return TicksToUs(_clock.Timestamp - startTimestamp, _clock.Frequency);
+	}
 
-	internal long ClockTimestamp() => _clock.Timestamp;
+	/// <summary>
+	/// Returns the observer clock's current monotonic timestamp for scope start capture.
+	/// </summary>
+	internal long ClockTimestamp()
+	{
+		return _clock.Timestamp;
+	}
 
-	/// <summary>Span terminals bypass the mode gate: a scope opened while enabled must close honestly (§30).</summary>
-	internal void EmitTerminal(string eventName, in CompilerEvent terminal) => EmitLifecycle(terminal);
+	/// <summary>
+	/// Span terminals bypass the mode gate: a scope opened while enabled must close honestly.
+	/// </summary>
+	internal void EmitTerminal(string eventName, in CompilerEvent terminal)
+	{
+		EmitLifecycle(terminal);
+	}
 
-	/// <summary>Lifecycle emit: bypasses the mode gate (so transitions are never lost) but keeps queue/health semantics.</summary>
+	/// <summary>
+	/// Lifecycle emit: bypasses the mode gate (so transitions are never lost) but keeps queue/health semantics.
+	/// </summary>
 	public void EmitLifecycle(in CompilerEvent value)
 	{
 		try
 		{
-			var stamped = new StampedEvent(
-				EventPrivacyFilter.Project(value),
-				_sequences.Next(),
-				timestampUtcTicks: _clock.UtcNowTicks,
-				monotonicTicks: _clock.Timestamp,
-				recordingEpoch: _identity.RecordingEpoch);
-			_queue.TryEnqueue(stamped);
+			_queue.TryEnqueue(StampEvent(value));
 		}
 		catch (Exception)
 		{
@@ -196,8 +252,41 @@ public sealed class CompilerObserver : ICompilerObserver
 		}
 	}
 
-	/// <summary>Converts monotonic ticks to microseconds on the given clock frequency (§4: never via UTC).</summary>
-	public static long TicksToUs(long ticks, long frequency) => frequency <= 0 ? 0 : checked(ticks * 1_000_000L / frequency);
+	/// <summary>
+	/// Projects sensitive fields and stamps sequence, clock, and recording epoch in the
+	/// same order for both normal and lifecycle emission paths.
+	/// </summary>
+	/// <remarks>
+	/// Projection precedes stamping so the stored event and its sequence/timestamps are
+	/// accepted atomically as one immutable snapshot.
+	/// </remarks>
+	private StampedEvent StampEvent(in CompilerEvent value)
+	{
+		var projected = EventPrivacyFilter.Project(value);
 
-	private string NextOperationId() => $"op-{Interlocked.Increment(ref _operationCounter)}";
+		return new StampedEvent(
+			projected,
+			_sequences.Next(),
+			timestampUtcTicks: _clock.UtcNowTicks,
+			monotonicTicks: _clock.Timestamp,
+			recordingEpoch: _identity.RecordingEpoch
+		);
+	}
+
+	/// <summary>
+	/// Converts monotonic ticks to microseconds on the given clock frequency (never via
+	/// UTC).
+	/// </summary>
+	public static long TicksToUs(long ticks, long frequency)
+	{
+		return frequency <= 0 ? 0 : checked(ticks * 1_000_000L / frequency);
+	}
+
+	/// <summary>
+	/// Allocates the next process-local operation identifier from an atomic counter.
+	/// </summary>
+	private string NextOperationId()
+	{
+		return $"op-{Interlocked.Increment(ref _operationCounter)}";
+	}
 }

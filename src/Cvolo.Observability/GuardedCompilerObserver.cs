@@ -3,7 +3,7 @@ using Cvolo.Observability.Abstractions;
 namespace Cvolo.Observability;
 
 /// <summary>
-/// Shield around any observer implementation (§30, OBS-IO-013): no exception escapes into
+/// Shield around any observer implementation: no exception escapes into
 /// business logic — including while a compiler lock is held — and no lock order can be
 /// affected because the wrapper itself takes no locks.
 /// </summary>
@@ -12,15 +12,27 @@ public sealed class GuardedCompilerObserver : ICompilerObserver
 	private readonly ICompilerObserver _inner;
 	private long _faults;
 
+	/// <summary>
+	/// Wraps an inner observer so every call is shielded from escaping exceptions.
+	/// </summary>
 	public GuardedCompilerObserver(ICompilerObserver inner)
 	{
 		ArgumentNullException.ThrowIfNull(inner);
 		_inner = inner;
 	}
 
-	/// <summary>Number of swallowed observer faults (health metric, §33).</summary>
-	public long Faults => System.Threading.Interlocked.Read(ref _faults);
+	/// <summary>
+	/// Number of swallowed observer faults exposed as a health metric.
+	/// </summary>
+	public long Faults
+	{
+		get => Interlocked.Read(ref _faults);
+	}
 
+	/// <summary>
+	/// Forwards the mode/detail gate to the inner observer and returns false while
+	/// counting the fault if the inner call throws.
+	/// </summary>
 	public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
 	{
 		try
@@ -29,11 +41,15 @@ public sealed class GuardedCompilerObserver : ICompilerObserver
 		}
 		catch (Exception)
 		{
-			System.Threading.Interlocked.Increment(ref _faults);
+			Interlocked.Increment(ref _faults);
 			return false;
 		}
 	}
 
+	/// <summary>
+	/// Forwards operation creation and falls back to the noop scope while counting the
+	/// fault if the inner observer throws.
+	/// </summary>
 	public IOperationScope BeginOperation(in OperationStart start)
 	{
 		try
@@ -42,11 +58,14 @@ public sealed class GuardedCompilerObserver : ICompilerObserver
 		}
 		catch (Exception)
 		{
-			System.Threading.Interlocked.Increment(ref _faults);
+			Interlocked.Increment(ref _faults);
 			return NoopOperationScope.Instance;
 		}
 	}
 
+	/// <summary>
+	/// Forwards one event to the inner observer and swallows and counts any exception.
+	/// </summary>
 	public void Emit(in CompilerEvent value)
 	{
 		try
@@ -55,10 +74,14 @@ public sealed class GuardedCompilerObserver : ICompilerObserver
 		}
 		catch (Exception)
 		{
-			System.Threading.Interlocked.Increment(ref _faults);
+			Interlocked.Increment(ref _faults);
 		}
 	}
 
+	/// <summary>
+	/// Forwards one lifecycle event to the inner observer under the same exception shield
+	/// and fault accounting as normal emission.
+	/// </summary>
 	public void EmitLifecycle(in CompilerEvent value)
 	{
 		try
@@ -67,7 +90,7 @@ public sealed class GuardedCompilerObserver : ICompilerObserver
 		}
 		catch (Exception)
 		{
-			System.Threading.Interlocked.Increment(ref _faults);
+			Interlocked.Increment(ref _faults);
 		}
 	}
 }

@@ -3,27 +3,29 @@ using Cvolo.Observability.Abstractions;
 namespace Cvolo.Observability;
 
 /// <summary>
-/// Immutable accepted event: payload plus emit-time stamps (§58 producerSequence,
+/// Immutable accepted event: payload plus emit-time stamps (producerSequence,
 /// timestamps from the emitter's own clock domain, recording epoch in force at emit).
 /// </summary>
-public readonly struct StampedEvent
+public readonly struct StampedEvent(in CompilerEvent evt, long producerSequence, long timestampUtcTicks, long monotonicTicks, long recordingEpoch)
 {
-	public StampedEvent(in CompilerEvent evt, long producerSequence, long timestampUtcTicks, long monotonicTicks, long recordingEpoch)
-	{
-		Event = evt;
-		ProducerSequence = producerSequence;
-		TimestampUtcTicks = timestampUtcTicks;
-		MonotonicTicks = monotonicTicks;
-		RecordingEpoch = recordingEpoch;
-	}
-
-	public CompilerEvent Event { get; }
-
-	public long ProducerSequence { get; }
-
-	public long TimestampUtcTicks { get; }
-
-	public long MonotonicTicks { get; }
-
-	public long RecordingEpoch { get; }
+	/// <summary>
+	/// Original compiler event payload accepted into the queue.
+	/// </summary>
+	public CompilerEvent Event { get; } = evt;
+	/// <summary>
+	/// Producer-local sequence assigned when the event was accepted.
+	/// </summary>
+	public long ProducerSequence { get; } = producerSequence;
+	/// <summary>
+	/// Wall-clock UTC timestamp in ticks captured at acceptance.
+	/// </summary>
+	public long TimestampUtcTicks { get; } = timestampUtcTicks;
+	/// <summary>
+	/// Monotonic clock ticks captured at acceptance.
+	/// </summary>
+	public long MonotonicTicks { get; } = monotonicTicks;
+	/// <summary>
+	/// Recording epoch in force when the event was accepted.
+	/// </summary>
+	public long RecordingEpoch { get; } = recordingEpoch;
 }

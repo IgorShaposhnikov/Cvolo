@@ -44,7 +44,7 @@ public class QueueAndWriterTests
 			writer.Flush();
 			written = threads * perThread;
 
-			Assert.False(queue.Statistics.HasLoss);
+			Assert.False(queue.GetStatistics().HasLoss);
 			Assert.False(writer.IsDegraded);
 			Assert.False(writer.ReplayIncomplete);
 			Assert.Equal(written, writer.WrittenLines);
@@ -78,7 +78,7 @@ public class QueueAndWriterTests
 		// Overflow with P0: oldest P1 evicted (P0 protected).
 		Assert.True(queue.TryEnqueue(P(EventPriority.P0, 6)));
 
-		var stats = queue.Statistics;
+		var stats = queue.GetStatistics();
 		Assert.Equal(2, stats.DroppedTotal);
 		Assert.Equal(1, stats.DroppedP2);
 		Assert.Equal(1, stats.DroppedP1);
@@ -106,7 +106,7 @@ public class QueueAndWriterTests
 		Assert.True(queue.TryEnqueue(P(EventPriority.P0, 2)));
 		Assert.False(queue.TryEnqueue(P(EventPriority.P0, 3))); // no victim left: dropped, counted
 
-		var stats = queue.Statistics;
+		var stats = queue.GetStatistics();
 		Assert.Equal(1, stats.DroppedP0);
 		Assert.Equal(1, stats.LossP0!.Value.DroppedCount);
 		Assert.Equal(2, queue.Count);

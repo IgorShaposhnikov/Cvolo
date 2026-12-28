@@ -1,22 +1,27 @@
 namespace Cvolo.Observability;
 
 /// <summary>
-/// Atomic per-emitter producer sequence (§58): assigned at event acceptance, before any
+/// Atomic per-emitter producer sequence: assigned at event acceptance, before any
 /// queueing. File order may differ from producer order across emitters; readers sort
 /// per emitter instead of assuming global ordering.
 /// </summary>
-public sealed class SequenceAllocator
+public sealed class SequenceAllocator(long firstSequence = 1)
 {
-	private long _current;
+	private long _current = firstSequence - 1;
 
-	public SequenceAllocator(long firstSequence = 1)
+	/// <summary>
+	/// Returns the next strictly increasing sequence number (starts at <paramref name="firstSequence"/>).
+	/// </summary>
+	public long Next()
 	{
-		_current = firstSequence - 1;
+		return Interlocked.Increment(ref _current);
 	}
 
-	/// <summary>Returns the next strictly increasing sequence number (starts at <paramref name="firstSequence"/>).</summary>
-	public long Next() => Interlocked.Increment(ref _current);
-
-	/// <summary>Highest sequence handed out so far (0 when none).</summary>
-	public long Current => Interlocked.Read(ref _current);
+	/// <summary>
+	/// Highest sequence handed out so far (0 when none).
+	/// </summary>
+	public long Current
+	{
+		get => Interlocked.Read(ref _current);
+	}
 }

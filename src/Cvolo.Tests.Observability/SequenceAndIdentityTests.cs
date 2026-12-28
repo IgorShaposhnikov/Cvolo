@@ -60,7 +60,7 @@ public class SequenceAndIdentityTests
 			Assert.Equal(i + 1, sequences[i]); // atomic, starting at 1, no gaps (§58)
 		}
 
-		Assert.False(queue.Statistics.HasLoss);
+		Assert.False(queue.GetStatistics().HasLoss);
 	}
 
 	[Fact]

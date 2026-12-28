@@ -3,7 +3,7 @@ using Cvolo.Observability.Abstractions;
 namespace Cvolo.Observability;
 
 /// <summary>
-/// Defense in depth for the metadata-only recording modes (§60). Sanitization
+/// Defense in depth for the metadata-only recording modes. Sanitization
 /// precedes queue insertion, so neither an in-memory collector nor the JSONL
 /// writer can recover the omitted payload from a StampedEvent.
 ///
@@ -42,8 +42,9 @@ internal static class EventPrivacyFilter
 		}
 
 		if (omitted > 0)
-			sanitized.Add(new("redaction.omittedAttributeCount", omitted.ToString(
-				System.Globalization.CultureInfo.InvariantCulture)));
+		{
+			sanitized.Add(new("redaction.omittedAttributeCount", omitted.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+		}
 
 		return value with
 		{
@@ -53,25 +54,35 @@ internal static class EventPrivacyFilter
 		};
 	}
 
+	/// <summary>
+	/// Keeps only bounded machine reason codes, replacing paths, credentials, and
+	/// free-form text with the redaction sentinel.
+	/// </summary>
 	private static string? SafeMachineReason(string? reason)
 	{
 		if (reason is null)
 			return null;
-		if (reason.Length is < 1 or > 96 || IsSensitiveValue(reason))
+
+		if (reason.Length is < 1 or > 96)
+			return "redacted_evidence";
+
+		if (IsSensitiveValue(reason))
 			return "redacted_evidence";
 
 		// Machine reason codes are not free-form exception messages.
-		foreach (char ch in reason)
+		foreach (var ch in reason)
 		{
-			if (!((ch >= 'a' && ch <= 'z')
-				|| (ch >= 'A' && ch <= 'Z')
-				|| (ch >= '0' && ch <= '9')
-				|| ch is '.' or '_' or '-' or ':'))
+			if (!IsAllowedMachineTokenCharacter(ch))
 				return "redacted_evidence";
 		}
+
 		return reason;
 	}
 
+	/// <summary>
+	/// Preserves numeric and safe string JSON-RPC ids while redacting unsafe string ids;
+	/// numeric ids never enter the text-character policy.
+	/// </summary>
 	private static RpcRequestId? SafeRpcId(RpcRequestId? rpcRequestId)
 	{
 		if (rpcRequestId is not { IsNumber: false } textId)
@@ -80,18 +91,19 @@ internal static class EventPrivacyFilter
 		// JSON-RPC allows arbitrary string request IDs. The generated
 		// RequestUid remains the correlation identity even if the client's
 		// original protocol ID has to be redacted.
-		string raw = textId.Value;
-		if (raw.Length is < 1 or > 96 || IsSensitiveValue(raw))
+		var raw = textId.Value;
+		if (raw.Length is < 1 or > 96)
 			return RpcRequestId.Text("[redacted]");
 
-		foreach (char ch in raw)
+		if (IsSensitiveValue(raw))
+			return RpcRequestId.Text("[redacted]");
+
+		foreach (var ch in raw)
 		{
-			if (!((ch >= 'a' && ch <= 'z')
-				|| (ch >= 'A' && ch <= 'Z')
-				|| (ch >= '0' && ch <= '9')
-				|| ch is '.' or '_' or '-' or ':'))
+			if (!IsAllowedMachineTokenCharacter(ch))
 				return RpcRequestId.Text("[redacted]");
 		}
+
 		return rpcRequestId;
 	}
 
@@ -99,8 +111,8 @@ internal static class EventPrivacyFilter
 	// independently examined by IsSensitiveValue. Machine-coded fields like
 	// queryContext and tokenCount must remain observable.
 	private static readonly HashSet<string> SensitiveAttributeNames =
-		new(StringComparer.OrdinalIgnoreCase)
-		{
+		[
+			with(StringComparer.OrdinalIgnoreCase),
 			"source", "sourceText", "sourceCode", "rawSource", "rawText",
 			"text", "content", "documentText", "documentContent",
 			"fileContent", "symbolName", "symbolDisplayName", "displayName",
@@ -111,7 +123,7 @@ internal static class EventPrivacyFilter
 			"token", "accessToken", "refreshToken", "authToken",
 			"authorization", "cookie", "apiKey", "commandLine",
 			"environment", "environmentVariables",
-		};
+		];
 
 	private static readonly string[] SensitiveAttributeSuffixes =
 	[
@@ -125,6 +137,31 @@ internal static class EventPrivacyFilter
 		".apiKey", ".commandLine", ".environment",
 	];
 
+	// Ordered security policy data: markers and prefixes are checked without allocation.
+	private static readonly string[] SensitiveValueMarkers =
+	[
+		"file://",
+		"Bearer ",
+		"-----BEGIN ",
+		"ghp_",
+		"github_pat_",
+		"sk-",
+	];
+
+	private static readonly string[] AbsolutePathPrefixes =
+	[
+		"/home/",
+		"/Users/",
+		"/tmp/",
+		"/root/",
+		"/workspace/",
+		"/mnt/",
+	];
+
+	/// <summary>
+	/// Classifies attribute keys by identifier shape, exact denylist, and dotted suffix
+	/// rules so arbitrary data-bearing names cannot enter the trace.
+	/// </summary>
 	private static bool IsSensitiveKey(string? key)
 	{
 		if (string.IsNullOrEmpty(key) || key.Length > MaxKeyLength)
@@ -133,8 +170,7 @@ internal static class EventPrivacyFilter
 		// Key names are protocol identifiers, never arbitrary user text.
 		foreach (var ch in key)
 		{
-			if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
-				|| (ch >= '0' && ch <= '9') || ch is '.' or '_' or '-'))
+			if (!IsAllowedKeyCharacter(ch))
 				return true;
 		}
 
@@ -148,7 +184,7 @@ internal static class EventPrivacyFilter
 		// Nested providers may prefix private fields (e.g. inner.exception.message
 		// or transport.rawSource). Only segment boundaries may match, never
 		// a fragment inside a machine counter name.
-		foreach (string suffix in SensitiveAttributeSuffixes)
+		foreach (var suffix in SensitiveAttributeSuffixes)
 		{
 			if (key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
 				return true;
@@ -157,39 +193,125 @@ internal static class EventPrivacyFilter
 		return false;
 	}
 
+	/// <summary>
+	/// Detects sensitive value shapes and rejects values that exceed the bounded metadata
+	/// limit; decomposition keeps marker, absolute-path, and drive-path policies separate.
+	/// </summary>
 	private static bool IsSensitiveValue(string? value)
 	{
 		if (value is null || value.Length > MaxValueLength)
 			return true;
 
-		if (Contains(value, "file://") || Contains(value, "Bearer ")
-			|| Contains(value, "-----BEGIN ") || Contains(value, "ghp_")
-			|| Contains(value, "github_pat_")
-			|| Contains(value, "sk-"))
+		if (ContainsSensitiveMarker(value))
 			return true;
 
 		// Common absolute filesystem paths. Do not suppress legitimate LSP
 		// machine methods such as "textDocument/definition".
-		if (value.StartsWith("/home/", StringComparison.Ordinal)
-			|| value.StartsWith("/Users/", StringComparison.Ordinal)
-			|| value.StartsWith("/tmp/", StringComparison.Ordinal)
-			|| value.StartsWith("/root/", StringComparison.Ordinal)
-			|| value.StartsWith("/workspace/", StringComparison.Ordinal)
-			|| value.StartsWith("/mnt/", StringComparison.Ordinal))
+		if (StartsWithAbsolutePathPrefix(value))
 			return true;
 
-		for (int i = 0; i + 2 < value.Length; i++)
+		return ContainsWindowsDrivePath(value);
+	}
+
+	/// <summary>
+	/// Tests a value against the ordered sensitive-marker policy list without allocating.
+	/// </summary>
+	private static bool ContainsSensitiveMarker(string value)
+	{
+		foreach (var marker in SensitiveValueMarkers)
 		{
-			if (((value[i] >= 'a' && value[i] <= 'z')
-					|| (value[i] >= 'A' && value[i] <= 'Z'))
-				&& value[i + 1] == ':'
-				&& value[i + 2] is '\\' or '/')
+			if (Contains(value, marker))
 				return true;
 		}
 
 		return false;
 	}
 
+	/// <summary>
+	/// Checks whether a value begins with a known absolute filesystem root while leaving
+	/// LSP machine methods such as textDocument/definition observable.
+	/// </summary>
+	private static bool StartsWithAbsolutePathPrefix(string value)
+	{
+		foreach (var prefix in AbsolutePathPrefixes)
+		{
+			if (value.StartsWith(prefix, StringComparison.Ordinal))
+				return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Scans a value for a drive-qualified path prefix such as C:\ or D:/.
+	/// </summary>
+	private static bool ContainsWindowsDrivePath(string value)
+	{
+		for (var i = 0; i + 2 < value.Length; i++)
+		{
+			if (HasWindowsDrivePrefixAt(value, i))
+				return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Checks whether an ASCII letter, colon, and slash form a drive path at the given
+	/// index without reading past the validated window.
+	/// </summary>
+	private static bool HasWindowsDrivePrefixAt(string value, int index)
+	{
+		if (!IsAsciiLetter(value[index]))
+			return false;
+
+		if (value[index + 1] != ':')
+			return false;
+
+		return value[index + 2] is '\\' or '/';
+	}
+
+	/// <summary>
+	/// Defines the bounded identifier character set permitted in machine reason codes
+	/// and string RPC request ids.
+	/// </summary>
+	private static bool IsAllowedMachineTokenCharacter(char ch)
+	{
+		return IsAsciiLetterOrDigit(ch) || ch is '.' or '_' or '-' or ':';
+	}
+
+	/// <summary>
+	/// Defines the stricter identifier character set permitted in attribute keys, where
+	/// colons are excluded.
+	/// </summary>
+	private static bool IsAllowedKeyCharacter(char ch)
+	{
+		return IsAsciiLetterOrDigit(ch) || ch is '.' or '_' or '-';
+	}
+
+	/// <summary>
+	/// Checks whether a character is an ASCII letter or decimal digit for machine-token
+	/// validation.
+	/// </summary>
+	private static bool IsAsciiLetterOrDigit(char ch)
+	{
+		return IsAsciiLetter(ch) || ch is >= '0' and <= '9';
+	}
+
+	/// <summary>
+	/// Checks whether a character is one of the ASCII letters a-z or A-Z.
+	/// </summary>
+	private static bool IsAsciiLetter(char ch)
+	{
+		return ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z';
+	}
+
+	/// <summary>
+	/// Performs case-insensitive ordinal substring matching for the value-sensitivity
+	/// policy.
+	/// </summary>
 	private static bool Contains(string text, string needle)
-		=> text.Contains(needle, StringComparison.OrdinalIgnoreCase);
+	{
+		return text.Contains(needle, StringComparison.OrdinalIgnoreCase);
+	}
 }
