@@ -30,9 +30,15 @@ public sealed record StaticIntegerInitializer(ulong Bits);
 /// </summary>
 public sealed record StaticFloatingInitializer(ulong Bits, bool IsSingle)
 {
-	public double Value => IsSingle
-		? BitConverter.Int32BitsToSingle(unchecked((int)Bits))
-		: BitConverter.Int64BitsToDouble(unchecked((long)Bits));
+	/// <summary>
+	/// Decodes the exact IEEE bits at the destination precision.
+	/// </summary>
+	public double Value
+	{
+		get => IsSingle
+			? BitConverter.Int32BitsToSingle(unchecked((int)Bits))
+			: BitConverter.Int64BitsToDouble(unchecked((long)Bits));
+	}
 }
 
 /// <summary>

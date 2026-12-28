@@ -10,6 +10,10 @@ namespace Cvolo.Analysis.Contracts;
 /// Materializes the exact inherited implementation selected by structural conformance.
 /// A generated method is not an independent competing protocol witness.
 /// </summary>
+/// <param name="context">
+/// Binding state that owns protocol defaults, generated extensions, and resolution
+/// environments.
+/// </param>
 internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 {
 	/// <summary>
@@ -31,30 +35,41 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 
 		var origin = context.GetProtocolDefaultOrigin(declaration);
 		using var resolution = context.EnterResolutionEnvironment(origin.Unit);
+
 		return MaterializeDefault(baseType, declaration, origin.Owner);
 	}
 
+	/// <summary>
+	/// Materializes the inherited default implementation for the concrete receiver.
+	/// Consumes the exact signature selected during conformance; only the implicit receiver
+	/// changes, while the declaration's explicit parameters are not re-resolved.
+	/// </summary>
 	private FunctionSymbol? MaterializeDefault(TypeSymbol baseType, FunctionDeclarationSyntax declaration, string owner)
 	{
-		// Consume the exact signature selected during conformance. Only the implicit
-		// receiver changes; the declaration's explicit parameters are not re-resolved.
 		var original = context.FindDeclaredExtensionSymbol(declaration);
 		if (original is null || original.Parameters.Count != declaration.Parameters.Count + 1)
 			return null;
 
 		var baseMangledName = $"{baseType.Name}.{declaration.Name}";
-		var parameters = new List<ParameterSymbol> { new("this", new PointerTypeSymbol(baseType, isMutable: false)) };
+		var parameters = new List<ParameterSymbol>
+		{
+			new("this", new PointerTypeSymbol(baseType, isMutable: false)),
+		};
+
 		foreach (var parameter in original.Parameters.Skip(1))
 		{
 			parameters.Add(new ParameterSymbol(parameter.Name, parameter.Type));
 		}
 
 		var returnType = original.ReturnType;
-
-		var overloadedName = context.GetOverloadedMangledName(baseMangledName, parameters.Select(parameter => parameter.Type).ToList());
+		var parameterTypes = parameters
+			.Select(parameter => parameter.Type)
+			.ToList();
+		var overloadedName = context.GetOverloadedMangledName(baseMangledName, parameterTypes);
 		// Preserve the protocol owner in the linkage. Different contracts can provide
 		// the same member signature without having the same implementation.
 		overloadedName += "$default$" + owner;
+
 		if (context.Globals.Lookup(overloadedName) is not null)
 			return null;
 
@@ -62,7 +77,7 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 		{
 			Visibility = declaration.Visibility,
 			DeclaringUnit = context.CurrentUnit,
-			CallableKind = CallableKind.InstanceExtension
+			CallableKind = CallableKind.InstanceExtension,
 		};
 		context.Globals.Declare(symbol);
 
@@ -74,6 +89,7 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 
 		candidates.Add(symbol);
 		context.SymbolUnits[overloadedName] = context.CurrentUnit!;
+
 		var generated = new FunctionDeclarationSyntax(
 			declaration.Span,
 			declaration.ReturnType,
@@ -84,9 +100,11 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 			declaration.Attributes,
 			declaration.Modifier,
 			visibility: declaration.Visibility);
+
 		context.RegisterGeneratedExtension(generated, symbol, baseType);
 		context.SetMonomorphizationState(symbol, MonomorphizationState.Pending);
 		context.RegisterProtocolDefaultImplementation(baseType, declaration, symbol);
+
 		return symbol;
 	}
 }

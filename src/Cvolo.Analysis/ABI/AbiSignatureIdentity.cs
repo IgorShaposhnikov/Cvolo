@@ -20,7 +20,18 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 	private readonly OwnershipArrayStatePlan?[] _parameterStates;
 	private readonly int _hashCode;
 
-	internal AbiSignatureIdentity(TargetContext target, AbiSignatureKind kind, string? callingConvention, bool isVariadic, TypeIdentity returnType, IEnumerable<TypeIdentity> parameters, OwnershipArrayStatePlan? returnState, IEnumerable<OwnershipArrayStatePlan?> parameterStates)
+	/// <summary>
+	/// Creates a frozen identity for one concrete transport and its ownership states.
+	/// </summary>
+	internal AbiSignatureIdentity(
+		TargetContext target,
+		AbiSignatureKind kind,
+		string? callingConvention,
+		bool isVariadic,
+		TypeIdentity returnType,
+		IEnumerable<TypeIdentity> parameters,
+		OwnershipArrayStatePlan? returnState,
+		IEnumerable<OwnershipArrayStatePlan?> parameterStates)
 	{
 		_target = target;
 		_kind = kind;
@@ -38,11 +49,14 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 		hash.Add(_isVariadic);
 		hash.Add(_returnType);
 		hash.Add(_returnState);
+
 		foreach (var state in _parameterStates)
 		{
 			hash.Add(state);
 		}
+
 		hash.Add(AbiSignaturePlan.ContractRevision);
+
 		foreach (var parameter in _parameters)
 		{
 			hash.Add(parameter);
@@ -57,8 +71,19 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 	/// </summary>
 	internal bool MatchesNativeSourceSignature(TypeIdentity returnType, IEnumerable<TypeIdentity> parameters, bool isVariadic = false)
 	{
-		return _kind == AbiSignatureKind.Native && _callingConvention == "C" && _isVariadic == isVariadic
-			&& _returnType.Equals(returnType) && _parameters.SequenceEqual(parameters);
+		if (_kind != AbiSignatureKind.Native)
+			return false;
+
+		if (_callingConvention != "C")
+			return false;
+
+		if (_isVariadic != isVariadic)
+			return false;
+
+		if (!_returnType.Equals(returnType))
+			return false;
+
+		return _parameters.SequenceEqual(parameters);
 	}
 
 	/// <summary>
@@ -68,6 +93,7 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 	internal IEnumerable<TypeIdentity> EnumerateTypes()
 	{
 		yield return _returnType;
+
 		foreach (var parameter in _parameters)
 		{
 			yield return parameter;
@@ -81,40 +107,89 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 	/// </summary>
 	internal AbiSignaturePlan? ResolvePreparedPlan(AbiPlanService service, Func<TypeIdentity, TypeSymbol?> findType)
 	{
-		var result = findType(_returnType);
-		var parameters = _parameters.Select(findType).ToArray();
-		if (result is null || !result.Identity.Equals(_returnType)
-			|| parameters.Where((parameter, index) => parameter is null || !parameter.Identity.Equals(_parameters[index])).Any())
+		var returnType = findType(_returnType);
+		var parameters = _parameters
+			.Select(findType)
+			.ToArray();
+
+		if (returnType is null || !returnType.Identity.Equals(_returnType))
 			return null;
 
-		if (!service.TryGetSignature(result, parameters.OfType<TypeSymbol>().ToArray(), _kind, _callingConvention, _isVariadic, out var plan)
-			|| !Equals(plan.Identity))
+		var resolvedParameters = new TypeSymbol[parameters.Length];
+
+		for (var parameterIndex = 0; parameterIndex < parameters.Length; parameterIndex++)
+		{
+			var parameter = parameters[parameterIndex];
+
+			if (parameter is null || !parameter.Identity.Equals(_parameters[parameterIndex]))
+				return null;
+
+			resolvedParameters[parameterIndex] = parameter;
+		}
+
+		if (!service.TryGetSignature(
+			returnType,
+			resolvedParameters,
+			_kind,
+			_callingConvention,
+			_isVariadic,
+			out var plan))
+		{
+			return null;
+		}
+
+		if (!Equals(plan.Identity))
 			return null;
 
 		return plan;
 	}
 
+	/// <summary>
+	/// Compares two frozen identities for structural equality.
+	/// </summary>
 	public bool Equals(AbiSignatureIdentity? other)
 	{
 		if (ReferenceEquals(this, other))
 			return true;
 
-		return other is not null
-			&& _target.Equals(other._target)
-			&& _kind == other._kind
-			&& string.Equals(_callingConvention, other._callingConvention, StringComparison.Ordinal)
-			&& _isVariadic == other._isVariadic
-			&& _returnType.Equals(other._returnType)
-			&& _parameters.SequenceEqual(other._parameters)
-			&& Equals(_returnState, other._returnState)
-			&& _parameterStates.SequenceEqual(other._parameterStates);
+		if (other is null)
+			return false;
+
+		if (!_target.Equals(other._target))
+			return false;
+
+		if (_kind != other._kind)
+			return false;
+
+		if (!string.Equals(_callingConvention, other._callingConvention, StringComparison.Ordinal))
+			return false;
+
+		if (_isVariadic != other._isVariadic)
+			return false;
+
+		if (!_returnType.Equals(other._returnType))
+			return false;
+
+		if (!_parameters.SequenceEqual(other._parameters))
+			return false;
+
+		if (!Equals(_returnState, other._returnState))
+			return false;
+
+		return _parameterStates.SequenceEqual(other._parameterStates);
 	}
 
+	/// <summary>
+	/// Compares this identity with another object by type and value.
+	/// </summary>
 	public override bool Equals(object? obj)
 	{
 		return Equals(obj as AbiSignatureIdentity);
 	}
 
+	/// <summary>
+	/// Returns the cached snapshot-local identity hash.
+	/// </summary>
 	public override int GetHashCode()
 	{
 		return _hashCode;

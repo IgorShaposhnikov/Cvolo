@@ -8,8 +8,19 @@ namespace Cvolo.Analysis.ABI;
 /// </summary>
 public enum AbiSignatureKind
 {
+	/// <summary>
+	/// Internal callable transport without a native boundary contract.
+	/// </summary>
 	Internal,
+
+	/// <summary>
+	/// Native C boundary transport with target-specific ABI rules.
+	/// </summary>
 	Native,
+
+	/// <summary>
+	/// Managed safe delegate thunk transport with hidden context.
+	/// </summary>
 	SafeDelegateThunk
 }
 
@@ -30,7 +41,16 @@ public enum AbiSignatureKind
 /// </remarks>
 public sealed class AbiSignaturePlan
 {
-	internal AbiSignaturePlan(TargetContext target, AbiSignatureKind kind, string? callingConvention, bool isVariadic, AbiValuePlan returnPlan, IReadOnlyList<AbiValuePlan> parameters)
+	/// <summary>
+	/// Creates a physical signature plan and derives its identity and backend attributes.
+	/// </summary>
+	internal AbiSignaturePlan(
+		TargetContext target,
+		AbiSignatureKind kind,
+		string? callingConvention,
+		bool isVariadic,
+		AbiValuePlan returnPlan,
+		IReadOnlyList<AbiValuePlan> parameters)
 	{
 		Target = target;
 		Kind = kind;
@@ -38,39 +58,21 @@ public sealed class AbiSignaturePlan
 		IsVariadic = isVariadic;
 		Return = returnPlan;
 		Parameters = Array.AsReadOnly(parameters.ToArray());
-		Identity = new AbiSignatureIdentity(target, kind, callingConvention, isVariadic, returnPlan.SemanticType.Identity, Parameters.Select(parameter => parameter.SemanticType.Identity),
-			returnPlan.OwnershipState, Parameters.Select(parameter => parameter.OwnershipState));
-
-		var attributes = new List<AbiAttributePlan>();
-		if (HasSRet)
-		{
-			attributes.Add(new AbiAttributePlan(1, AbiAttributeKind.StructureReturn, Return.SemanticType));
-		}
-
-		var boolZeroExtension = Kind == AbiSignatureKind.Native && NativeBoolAbiPolicy.UsesZeroExtension(Target.Triple);
-		if (boolZeroExtension && Return.SemanticType.Equals(TypeSymbol.Bool))
-		{
-			attributes.Add(new AbiAttributePlan(0, AbiAttributeKind.ZeroExtend));
-		}
-
-		for (var i = 0; i < Parameters.Count; i++)
-		{
-			var parameter = Parameters[i];
-			var index = GetParameterAttributeIndex(i);
-			if (UsesSysVByVal && parameter.PassingMode == AbiPassingMode.IndirectAggregate)
-			{
-				attributes.Add(new AbiAttributePlan(index, AbiAttributeKind.ByValue, parameter.SemanticType));
-			}
-
-			if (boolZeroExtension && parameter.SemanticType.Equals(TypeSymbol.Bool))
-			{
-				attributes.Add(new AbiAttributePlan(index, AbiAttributeKind.ZeroExtend));
-			}
-		}
-
-		Attributes = Array.AsReadOnly(attributes.ToArray());
+		Identity = new AbiSignatureIdentity(
+			target,
+			kind,
+			callingConvention,
+			isVariadic,
+			returnPlan.SemanticType.Identity,
+			Parameters.Select(parameter => parameter.SemanticType.Identity),
+			returnPlan.OwnershipState,
+			Parameters.Select(parameter => parameter.OwnershipState));
+		Attributes = BuildAttributes();
 	}
 
+	/// <summary>
+	/// Revision of the durable external contract encoding.
+	/// </summary>
 	public const int ContractRevision = 3;
 
 	/// <summary>
@@ -82,8 +84,14 @@ public sealed class AbiSignaturePlan
 		return AbiExternalContract.TryEncode(this, out contract);
 	}
 
+	/// <summary>
+	/// Snapshot-local identity of this concrete transport.
+	/// </summary>
 	public AbiSignatureIdentity Identity { get; }
 
+	/// <summary>
+	/// Immutable target layout profile used for this transport.
+	/// </summary>
 	public TargetContext Target { get; }
 
 	/// <summary>
@@ -92,16 +100,46 @@ public sealed class AbiSignaturePlan
 	/// </summary>
 	public bool IsCompatibleWith(AbiSignaturePlan other)
 	{
-		return Identity.Equals(other.Identity)
-			&& Return.Equals(other.Return)
-			&& Parameters.SequenceEqual(other.Parameters)
-			&& Attributes.SequenceEqual(other.Attributes);
+		if (!Identity.Equals(other.Identity))
+			return false;
+
+		if (!Return.Equals(other.Return))
+			return false;
+
+		if (!Parameters.SequenceEqual(other.Parameters))
+			return false;
+
+		return Attributes.SequenceEqual(other.Attributes);
 	}
+
+	/// <summary>
+	/// Kind of callable boundary represented by this signature.
+	/// </summary>
 	public AbiSignatureKind Kind { get; }
+
+	/// <summary>
+	/// Calling convention selected for the boundary, or null when unspecified.
+	/// </summary>
 	public string? CallingConvention { get; }
+
+	/// <summary>
+	/// Whether the signature accepts additional variadic arguments.
+	/// </summary>
 	public bool IsVariadic { get; }
+
+	/// <summary>
+	/// Physical transport plan for the result value.
+	/// </summary>
 	public AbiValuePlan Return { get; }
+
+	/// <summary>
+	/// Physical transport plans for the fixed logical parameters.
+	/// </summary>
 	public IReadOnlyList<AbiValuePlan> Parameters { get; }
+
+	/// <summary>
+	/// Backend attributes in their final physical positions.
+	/// </summary>
 	public IReadOnlyList<AbiAttributePlan> Attributes { get; }
 
 	/// <summary>
@@ -115,13 +153,62 @@ public sealed class AbiSignaturePlan
 	/// </summary>
 	public int GetParameterAttributeIndex(int logicalIndex)
 	{
-		if (logicalIndex < 0 || logicalIndex >= Parameters.Count)
-			throw new ArgumentOutOfRangeException(nameof(logicalIndex));
+		ArgumentOutOfRangeException.ThrowIfNegative(logicalIndex);
+		ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(logicalIndex, Parameters.Count);
 
 		return logicalIndex + 1 + (HasSRet ? 1 : 0) + (HasHiddenContext ? 1 : 0);
 	}
 
+	/// <summary>
+	/// Whether the result uses hidden caller-allocated return storage.
+	/// </summary>
 	public bool HasSRet => Return.PassingMode == AbiPassingMode.IndirectAggregate;
+
+	/// <summary>
+	/// Whether a safe delegate thunk receives hidden context.
+	/// </summary>
 	public bool HasHiddenContext => Kind == AbiSignatureKind.SafeDelegateThunk;
+
+	/// <summary>
+	/// Whether SysV x64 by-value aggregate attributes apply.
+	/// </summary>
 	public bool UsesSysVByVal => Kind == AbiSignatureKind.Native && Target.NativeAggregateFamily == NativeAggregateAbiFamily.SysVX64;
+
+	/// <summary>
+	/// Builds backend attributes from the finalized physical positions and target policy.
+	/// </summary>
+	private IReadOnlyList<AbiAttributePlan> BuildAttributes()
+	{
+		var attributes = new List<AbiAttributePlan>();
+
+		if (HasSRet)
+		{
+			attributes.Add(new AbiAttributePlan(1, AbiAttributeKind.StructureReturn, Return.SemanticType));
+		}
+
+		var boolZeroExtension = Kind == AbiSignatureKind.Native && NativeBoolAbiPolicy.UsesZeroExtension(Target.Triple);
+
+		if (boolZeroExtension && Return.SemanticType.Equals(TypeSymbol.Bool))
+		{
+			attributes.Add(new AbiAttributePlan(0, AbiAttributeKind.ZeroExtend));
+		}
+
+		for (var parameterIndex = 0; parameterIndex < Parameters.Count; parameterIndex++)
+		{
+			var parameter = Parameters[parameterIndex];
+			var index = GetParameterAttributeIndex(parameterIndex);
+
+			if (UsesSysVByVal && parameter.PassingMode == AbiPassingMode.IndirectAggregate)
+			{
+				attributes.Add(new AbiAttributePlan(index, AbiAttributeKind.ByValue, parameter.SemanticType));
+			}
+
+			if (boolZeroExtension && parameter.SemanticType.Equals(TypeSymbol.Bool))
+			{
+				attributes.Add(new AbiAttributePlan(index, AbiAttributeKind.ZeroExtend));
+			}
+		}
+
+		return Array.AsReadOnly(attributes.ToArray());
+	}
 }

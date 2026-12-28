@@ -12,18 +12,37 @@ namespace Cvolo.Analysis.Constants;
 /// </summary>
 internal enum ConstantUnaryOperationKind
 {
+	/// <summary>
+	/// Preserves the scalar value without changing its value.
+	/// </summary>
 	Identity,
+	/// <summary>
+	/// Negates a numeric operand in its selected result type.
+	/// </summary>
 	Negate,
+	/// <summary>
+	/// Applies bitwise complement to an integer operand.
+	/// </summary>
 	Complement,
+	/// <summary>
+	/// Converts a numeric operand to the selected integer result type.
+	/// </summary>
 	ConvertInteger,
-	ConvertFloating
+	/// <summary>
+	/// Converts a numeric operand to the selected floating result type.
+	/// </summary>
+	ConvertFloating,
 }
 
 /// <summary>
 /// A selected scalar operation with source and result types. Checked extent
 /// arithmetic retains its separate mathematical domain.
 /// </summary>
-internal readonly record struct BoundConstantUnaryOperation(ConstantUnaryOperationKind Kind, TypeSymbol OperandType, TypeSymbol ResultType, bool CheckedExtent = false);
+internal readonly record struct BoundConstantUnaryOperation(
+	ConstantUnaryOperationKind Kind,
+	TypeSymbol OperandType,
+	TypeSymbol ResultType,
+	bool CheckedExtent = false);
 
 /// <summary>
 /// Executes selected primitive operations over typed values and target facts.
@@ -36,13 +55,16 @@ internal static class ConstantOperationEvaluator
 	/// Applies a selected unary operation without resolving its cast spelling
 	/// or consulting the declaration environment again.
 	/// </summary>
-	internal static ConstantResult EvaluateUnary(BoundConstantUnaryOperation operation, ConstantResult operand, TargetContext? target)
+	internal static ConstantResult EvaluateUnary(
+		BoundConstantUnaryOperation operation,
+		ConstantResult operand,
+		TargetContext? target)
 	{
 		var sourceType = operand switch
 		{
 			IntegerConstant integer => integer.Type,
 			FloatingConstant floating => floating.Type,
-			_ => null
+			_ => null,
 		};
 
 		if (sourceType is null || !sourceType.Equals(operation.OperandType))
@@ -60,24 +82,26 @@ internal static class ConstantOperationEvaluator
 		if (operation.Kind == ConstantUnaryOperationKind.ConvertFloating)
 			return ConvertToFloating(operand, operation.ResultType);
 
-		if (operand is FloatingConstant number)
+		if (operand is FloatingConstant floatingOperand)
 		{
 			return operation.Kind switch
 			{
-				ConstantUnaryOperationKind.Identity => number,
-				ConstantUnaryOperationKind.Negate => FloatingConstant.FromDouble(-number.Value, operation.ResultType),
-				_ => new ConstantUnsupported("Selected unary operation does not consume floating operands.")
+				ConstantUnaryOperationKind.Identity => floatingOperand,
+				ConstantUnaryOperationKind.Negate => FloatingConstant.FromDouble(
+					-floatingOperand.Value,
+					operation.ResultType),
+				_ => new ConstantUnsupported("Selected unary operation does not consume floating operands."),
 			};
 		}
 
-		if (operand is IntegerConstant value)
+		if (operand is IntegerConstant integerOperand)
 		{
 			var result = operation.Kind switch
 			{
-				ConstantUnaryOperationKind.Identity => value.Value,
-				ConstantUnaryOperationKind.Negate => -value.Value,
-				ConstantUnaryOperationKind.Complement => ~value.Value,
-				_ => throw new InvalidOperationException("Expected a selected integer unary operation.")
+				ConstantUnaryOperationKind.Identity => integerOperand.Value,
+				ConstantUnaryOperationKind.Negate => -integerOperand.Value,
+				ConstantUnaryOperationKind.Complement => ~integerOperand.Value,
+				_ => throw new InvalidOperationException("Expected a selected integer unary operation."),
 			};
 
 			if (operation.CheckedExtent)
@@ -94,37 +118,69 @@ internal static class ConstantOperationEvaluator
 	/// The caller owns static admissibility and publication; arithmetic cannot
 	/// re-enter the operator binder or resolve a source name.
 	/// </summary>
-	internal static ConstantResult EvaluateBinary(ResolvedBinaryExpression binding, ConstantResult left, ConstantResult right, TargetContext? target)
+	internal static ConstantResult EvaluateBinary(
+		ResolvedBinaryExpression binding,
+		ConstantResult left,
+		ConstantResult right,
+		TargetContext? target)
 	{
 		if (binding is not { IsSuccess: true, IsUserDefined: false, OperationType: { } type })
 			return new ConstantUnsupported("No admitted builtin numeric operation was selected.");
 
-		if (binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.BooleanComparison
-			&& left is BooleanConstant leftBoolean && right is BooleanConstant rightBoolean)
+		if (binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.BooleanComparison)
 		{
-			return new BooleanConstant(binding.Operator == "==" ? leftBoolean.Value == rightBoolean.Value : leftBoolean.Value != rightBoolean.Value);
+			if (left is BooleanConstant leftBoolean && right is BooleanConstant rightBoolean)
+			{
+				var comparisonResult = binding.Operator == "=="
+					? leftBoolean.Value == rightBoolean.Value
+					: leftBoolean.Value != rightBoolean.Value;
+
+				return new BooleanConstant(comparisonResult);
+			}
 		}
 
 		if (left is BooleanConstant || right is BooleanConstant)
 			return new ConstantUnsupported("Selected operation does not consume boolean operands.");
 
-		if (left is not (IntegerConstant or FloatingConstant) || right is not (IntegerConstant or FloatingConstant))
+		if (!IsNumericConstant(left) || !IsNumericConstant(right))
 			return new ConstantUnsupported("Selected operation cannot consume these scalar operands.");
 
 		if (binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.FloatingComparison)
-			return FloatingConstant.EvaluateComparison(binding, ConvertToFloating(left, type), ConvertToFloating(right, type));
-
-		if (binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.IntegerComparison
-			&& left is IntegerConstant comparisonLeft && right is IntegerConstant comparisonRight)
 		{
-			return IntegerConstantOperations.EvaluateComparison(binding, comparisonLeft.Value, comparisonRight.Value, target);
+			return FloatingConstant.EvaluateComparison(
+				binding,
+				ConvertToFloating(left, type),
+				ConvertToFloating(right, type));
+		}
+
+		if (binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.IntegerComparison)
+		{
+			if (left is IntegerConstant comparisonLeft && right is IntegerConstant comparisonRight)
+			{
+				return IntegerConstantOperations.EvaluateComparison(
+					binding,
+					comparisonLeft.Value,
+					comparisonRight.Value,
+					target);
+			}
 		}
 
 		if (binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.FloatingArithmetic)
-			return FloatingConstant.EvaluateArithmetic(binding, ConvertToFloating(left, type), ConvertToFloating(right, type));
+		{
+			return FloatingConstant.EvaluateArithmetic(
+				binding,
+				ConvertToFloating(left, type),
+				ConvertToFloating(right, type));
+		}
 
 		if (left is IntegerConstant integerLeft && right is IntegerConstant integerRight)
-			return IntegerConstantOperations.EvaluateArithmetic(binding, integerLeft.Value, integerRight.Value, target);
+		{
+			return IntegerConstantOperations.EvaluateArithmetic(
+				binding,
+				integerLeft.Value,
+				integerRight.Value,
+				target);
+		}
 
 		return new ConstantUnsupported("Selected operation cannot consume these scalar operands.");
 	}
@@ -133,26 +189,45 @@ internal static class ConstantOperationEvaluator
 	/// Forms a normalized integer at its selected width. A missing native
 	/// target is dependent rather than a fabricated host-sized value.
 	/// </summary>
-	internal static ConstantResult FormInteger(BigInteger value, TypeSymbol type, TargetContext? target)
+	internal static ConstantResult FormInteger(
+		BigInteger integerValue,
+		TypeSymbol type,
+		TargetContext? target)
 	{
 		var width = IntegerConstantOperations.GetWidth(type, target);
 		if (width == 0)
 			return new ConstantDependent("Integer constant requires the target width.", type.Identity);
 
-		return new IntegerConstant(type, IntegerConstantOperations.Normalize(value, width, TypeSymbol.IsSignedIntegerType(type)), width);
+		return new IntegerConstant(
+			type,
+			IntegerConstantOperations.Normalize(
+				integerValue,
+				width,
+				TypeSymbol.IsSignedIntegerType(type)),
+			width
+		);
+	}
+
+	/// <summary>
+	/// Reports whether a constant result carries an integer or floating scalar
+	/// payload that can participate in numeric evaluation.
+	/// </summary>
+	private static bool IsNumericConstant(ConstantResult result)
+	{
+		return result is IntegerConstant or FloatingConstant;
 	}
 
 	/// <summary>
 	/// Applies the selected floating conversion without intermediate rounding.
 	/// </summary>
-	private static FloatingConstant ConvertToFloating(ConstantResult result, TypeSymbol target)
+	private static FloatingConstant ConvertToFloating(ConstantResult operand, TypeSymbol target)
 	{
-		return result switch
+		return operand switch
 		{
 			IntegerConstant integer => FloatingConstant.FromInteger(integer.Value, target),
 			FloatingConstant floating => FloatingConstant.FromDouble(floating.Value, target),
 			BooleanConstant or CharacterConstant or StringConstant or EnumConstant or ConstantDependent or ConstantNotConstant or ConstantInvalid or ConstantUnsupported or ConstantResourceLimit or null
-				=> throw new InvalidOperationException("Expected a concrete numeric constant.")
+				=> throw new InvalidOperationException("Expected a concrete numeric constant."),
 		};
 	}
 
@@ -160,21 +235,32 @@ internal static class ConstantOperationEvaluator
 	/// Truncates a finite floating value toward zero and checks the exact integer
 	/// range, including the target width of native integers. No host saturation.
 	/// </summary>
-	private static ConstantResult ConvertFloatingToInteger(FloatingConstant source, TypeSymbol target, TargetContext? targetContext)
+	private static ConstantResult ConvertFloatingToInteger(
+		FloatingConstant floating,
+		TypeSymbol target,
+		TargetContext? targetContext)
 	{
 		var width = IntegerConstantOperations.GetWidth(target, targetContext);
 		if (width == 0)
 			return new ConstantDependent("Integer conversion requires the target width.", target.Identity);
 
-		if (!double.IsFinite(source.Value))
-			return new ConstantInvalid("A non-finite floating value cannot convert to an integer.", DiagnosticIds.FloatingToIntegerConstantOutOfRange);
+		if (!double.IsFinite(floating.Value))
+		{
+			return new ConstantInvalid(
+				"A non-finite floating value cannot convert to an integer.",
+				DiagnosticIds.FloatingToIntegerConstantOutOfRange);
+		}
 
-		var integer = new BigInteger(source.Value);
+		var integer = new BigInteger(floating.Value);
 		var signed = TypeSymbol.IsSignedIntegerType(target);
 		var magnitude = BigInteger.One << (signed ? width - 1 : width);
 		var minimum = signed ? -magnitude : BigInteger.Zero;
 		if (integer < minimum || integer >= magnitude)
-			return new ConstantInvalid("Truncated floating value is outside the destination integer range.", DiagnosticIds.FloatingToIntegerConstantOutOfRange);
+		{
+			return new ConstantInvalid(
+				"Truncated floating value is outside the destination integer range.",
+				DiagnosticIds.FloatingToIntegerConstantOutOfRange);
+		}
 
 		return new IntegerConstant(target, integer, width);
 	}

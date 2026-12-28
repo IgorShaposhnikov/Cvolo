@@ -4,13 +4,28 @@ using Cvolo.Analysis.Symbols.Base;
 namespace Cvolo.Analysis.ABI;
 
 /// <summary>
-/// Physical transport selected for a logical argument or result.
+/// Scalar promotion applied to a logical argument or result at a native boundary.
 /// </summary>
 public enum AbiScalarConversion
 {
+	/// <summary>
+	/// Keeps the scalar in its original representation.
+	/// </summary>
 	None,
+
+	/// <summary>
+	/// Promotes a smaller unsigned scalar to a zero-extended 32-bit integer.
+	/// </summary>
 	ZeroExtendToInt32,
+
+	/// <summary>
+	/// Promotes a signed subword scalar to a sign-extended 32-bit integer.
+	/// </summary>
 	SignExtendToInt32,
+
+	/// <summary>
+	/// Promotes a single-precision float to a double in a variadic argument.
+	/// </summary>
 	FloatToDouble
 }
 
@@ -19,8 +34,19 @@ public enum AbiScalarConversion
 /// </summary>
 public enum AbiPassingMode
 {
+	/// <summary>
+	/// Passes a scalar directly in a register or stack slot.
+	/// </summary>
 	Direct,
+
+	/// <summary>
+	/// Passes aggregate bytes in a widened integer register.
+	/// </summary>
 	IntegerAggregate,
+
+	/// <summary>
+	/// Passes a pointer to aggregate storage owned by the caller.
+	/// </summary>
 	IndirectAggregate
 }
 
@@ -41,6 +67,21 @@ public enum AbiPassingMode
 /// <see cref="AbiSignaturePlan.Attributes"/>, and <see cref="OwnershipState"/> is the
 /// explicit runtime-transport seam.
 /// </remarks>
+/// <param name="SemanticType">
+/// Managed semantic type transported at this slot.
+/// </param>
+/// <param name="PassingMode">
+/// Physical piece shape selected for the value.
+/// </param>
+/// <param name="IntegerBits">
+/// Integer coercion width in bits for aggregate transport; zero for direct scalar transport.
+/// </param>
+/// <param name="ObjectSize">
+/// Physical object size in bytes.
+/// </param>
+/// <param name="RequiredAlignment">
+/// Required storage alignment in bytes, or zero for a void result.
+/// </param>
 public sealed record AbiValuePlan(TypeSymbol SemanticType, AbiPassingMode PassingMode, int IntegerBits, int ObjectSize, int RequiredAlignment)
 {
 	/// <summary>
@@ -58,7 +99,11 @@ public sealed record AbiValuePlan(TypeSymbol SemanticType, AbiPassingMode Passin
 	/// <summary>
 	/// The canonical native boolean value uses one bit, independently of object storage.
 	/// </summary>
-	public bool IsBooleanValue => PassingMode == AbiPassingMode.Direct && SemanticType.Identity.Equals(TypeSymbol.Bool.Identity);
+	public bool IsBooleanValue
+	{
+		get => PassingMode == AbiPassingMode.Direct
+			&& SemanticType.Identity.Equals(TypeSymbol.Bool.Identity);
+	}
 
 	/// <summary>
 	/// A widened integer register carries the object bytes in its low bits.

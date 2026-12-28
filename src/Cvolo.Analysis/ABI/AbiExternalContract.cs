@@ -9,9 +9,24 @@ namespace Cvolo.Analysis.ABI;
 /// </summary>
 internal static class AbiExternalContract
 {
+	/// <summary>
+	/// Encodes a deterministic external contract descriptor for a supported
+	/// concrete signature.
+	/// </summary>
+	/// <param name="plan">
+	/// Signature plan whose target profile, value transports, and attributes form the descriptor.
+	/// </param>
+	/// <param name="contract">
+	/// Encoded descriptor when the method returns <see langword="true"/>; otherwise an empty string.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when every type has a durable external key and the target is explicit;
+	/// otherwise <see langword="false"/>.
+	/// </returns>
 	public static bool TryEncode(AbiSignaturePlan plan, out string contract)
 	{
 		contract = string.Empty;
+
 		if (plan.Target.Triple == "host" || !plan.Target.IsLayoutSupported)
 			return false;
 
@@ -24,11 +39,15 @@ internal static class AbiExternalContract
 		AppendNumber(builder, (int)plan.Target.PlainCharSignedness);
 		AppendNumber(builder, plan.Target.ExtendsSubWordIntegerArguments ? 1 : 0);
 		AppendNumber(builder, plan.Target.BooleanArgumentsZeroExtended ? 1 : 0);
-		foreach (var bits in new[] { 8, 16, 32, 64 })
+
+		var scalarBitWidths = new[] { 8, 16, 32, 64 };
+
+		foreach (var bits in scalarBitWidths)
 		{
 			AppendNumber(builder, plan.Target.ScalarAlignment('i', bits));
 			AppendNumber(builder, plan.Target.ScalarAlignment('f', bits));
 		}
+
 		AppendNumber(builder, plan.Target.PointerBytes);
 		AppendNumber(builder, (int)plan.Target.NativeAggregateFamily);
 		AppendNumber(builder, (int)plan.Kind);
@@ -41,6 +60,7 @@ internal static class AbiExternalContract
 			return false;
 
 		AppendNumber(builder, plan.Parameters.Count);
+
 		foreach (var parameter in plan.Parameters)
 		{
 			if (!AppendValue(builder, parameter))
@@ -48,58 +68,82 @@ internal static class AbiExternalContract
 		}
 
 		AppendNumber(builder, plan.Attributes.Count);
+
 		foreach (var attribute in plan.Attributes)
 		{
-			AppendNumber(builder, attribute.Index);
-			AppendNumber(builder, (int)attribute.Kind);
-			if (attribute.StorageType is null)
-			{
-				AppendString(builder, string.Empty);
-			}
-			else
-			{
-				if (!attribute.StorageType.Identity.TryGetExternalKey(out var key))
-					return false;
-
-				AppendString(builder, key);
-			}
+			if (!TryAppendAttribute(builder, attribute))
+				return false;
 		}
 
 		contract = builder.ToString();
+
 		return true;
 	}
 
-	private static bool AppendValue(StringBuilder builder, AbiValuePlan value)
+	/// <summary>
+	/// Appends one attribute entry and rejects storage types without an external key.
+	/// </summary>
+	private static bool TryAppendAttribute(StringBuilder builder, AbiAttributePlan attribute)
 	{
-		if (!value.SemanticType.Identity.TryGetExternalKey(out var key))
-			return false;
+		AppendNumber(builder, attribute.Index);
+		AppendNumber(builder, (int)attribute.Kind);
 
-		AppendString(builder, key);
-		AppendNumber(builder, (int)value.PassingMode);
-		AppendNumber(builder, value.IntegerBits);
-		AppendNumber(builder, value.ObjectSize);
-		AppendNumber(builder, value.RequiredAlignment);
-		if (value.OwnershipState is { } state)
+		if (attribute.StorageType is null)
 		{
-			if (!state.Element.TryGetExternalKey(out var elementKey))
-				return false;
+			AppendString(builder, string.Empty);
 
-			AppendString(builder, "ownership-array-v1");
-			AppendString(builder, elementKey);
-			AppendNumber(builder, state.Extent);
+			return true;
 		}
 
+		if (!attribute.StorageType.Identity.TryGetExternalKey(out var storageKey))
+			return false;
+
+		AppendString(builder, storageKey);
+
 		return true;
 	}
 
-	private static void AppendNumber(StringBuilder builder, int value)
+	/// <summary>
+	/// Appends one value transport entry, including its optional ownership array contract.
+	/// </summary>
+	private static bool AppendValue(StringBuilder builder, AbiValuePlan valuePlan)
 	{
-		builder.Append(value.ToString(CultureInfo.InvariantCulture)).Append(':');
+		if (!valuePlan.SemanticType.Identity.TryGetExternalKey(out var semanticKey))
+			return false;
+
+		AppendString(builder, semanticKey);
+		AppendNumber(builder, (int)valuePlan.PassingMode);
+		AppendNumber(builder, valuePlan.IntegerBits);
+		AppendNumber(builder, valuePlan.ObjectSize);
+		AppendNumber(builder, valuePlan.RequiredAlignment);
+
+		if (valuePlan.OwnershipState is not { } state)
+			return true;
+
+		if (!state.Element.TryGetExternalKey(out var elementKey))
+			return false;
+
+		AppendString(builder, "ownership-array-v1");
+		AppendString(builder, elementKey);
+		AppendNumber(builder, state.Extent);
+
+		return true;
 	}
 
-	private static void AppendString(StringBuilder builder, string value)
+	/// <summary>
+	/// Appends an invariant decimal number followed by its field delimiter.
+	/// </summary>
+	private static void AppendNumber(StringBuilder builder, int number)
 	{
-		AppendNumber(builder, value.Length);
-		builder.Append(value);
+		builder.Append(number.ToString(CultureInfo.InvariantCulture)).Append(':');
+	}
+
+	/// <summary>
+	/// Appends a length-prefixed string so the encoding remains self-delimiting.
+	/// </summary>
+	private static void AppendString(StringBuilder builder, string text)
+	{
+		AppendNumber(builder, text.Length);
+		builder.Append(text);
 	}
 }

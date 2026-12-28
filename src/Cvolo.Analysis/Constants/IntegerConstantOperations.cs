@@ -16,18 +16,21 @@ internal static class IntegerConstantOperations
 	/// <summary>
 	/// Converts a mathematical integer to the selected width and interpretation.
 	/// </summary>
-	internal static BigInteger Normalize(BigInteger value, int width, bool signed)
+	internal static BigInteger Normalize(BigInteger integerValue, int width, bool signed)
 	{
-		if (width <= 0)
-			throw new ArgumentOutOfRangeException(nameof(width));
+		ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
 
 		var modulus = BigInteger.One << width;
-		var bits = value % modulus;
+		var bits = integerValue % modulus;
 		if (bits.Sign < 0)
+		{
 			bits += modulus;
+		}
 
 		if (signed && bits >= (BigInteger.One << (width - 1)))
+		{
 			bits -= modulus;
+		}
 
 		return bits;
 	}
@@ -36,7 +39,7 @@ internal static class IntegerConstantOperations
 	/// Checks a declaration-domain integer before forming its storage bits.
 	/// Unlike ordinary arithmetic, enum discriminants cannot wrap into range.
 	/// </summary>
-	internal static ConstantResult FormEnumInteger(BigInteger value, TypeSymbol storage)
+	internal static ConstantResult FormEnumInteger(BigInteger integerValue, TypeSymbol storage)
 	{
 		var width = GetWidth(storage, null);
 		if (width == 0)
@@ -48,10 +51,14 @@ internal static class IntegerConstantOperations
 
 		var signed = TypeSymbol.IsSignedIntegerType(storage);
 		var limit = BigInteger.One << (signed ? width - 1 : width);
-		if (value < (signed ? -limit : BigInteger.Zero) || value >= limit)
-			return new ConstantInvalid($"Enum value '{value}' is outside the range of '{storage.Name}'.", DiagnosticIds.VariantInEnumMustBeAssignedACompileTimeConstantIntegerValue);
+		if (integerValue < (signed ? -limit : BigInteger.Zero) || integerValue >= limit)
+		{
+			return new ConstantInvalid(
+				$"Enum value '{integerValue}' is outside the range of '{storage.Name}'.",
+				DiagnosticIds.VariantInEnumMustBeAssignedACompileTimeConstantIntegerValue);
+		}
 
-		return new IntegerConstant(storage, value, width);
+		return new IntegerConstant(storage, integerValue, width);
 	}
 
 	/// <summary>
@@ -83,14 +90,19 @@ internal static class IntegerConstantOperations
 
 			var signed = binding.IntegerEdgeCheckSignedMinMinusOne;
 			var divisor = Normalize(operand, width, signed);
-			BigInteger? dividend = left is { } value ? Normalize(value, width, signed) : null;
+			BigInteger? dividend = left is { } dividendValue ? Normalize(dividendValue, width, signed) : null;
+
 			return ClassifyDivision(dividend, divisor, signed, width);
 		}
-		else if (binding.IntegerEdgeCheckShiftCountDomain && binding.LeftConversion is { } conversion)
+
+		if (binding.IntegerEdgeCheckShiftCountDomain && binding.LeftConversion is { } conversion)
 		{
 			var width = GetWidth(conversion.ValueType, target);
-			if (width != 0 && (operand.Sign < 0 || operand >= width))
-				return IntegerEdgeConstantFailure.InvalidShiftCount;
+			if (width != 0)
+			{
+				if (operand.Sign < 0 || operand >= width)
+					return IntegerEdgeConstantFailure.InvalidShiftCount;
+			}
 		}
 
 		return IntegerEdgeConstantFailure.None;
@@ -103,22 +115,19 @@ internal static class IntegerConstantOperations
 	/// </summary>
 	internal static ConstantResult EvaluateArithmetic(ResolvedBinaryExpression binding, BigInteger left, BigInteger right, TargetContext? target)
 	{
-		if (!binding.IsSuccess || binding.IsUserDefined
-			|| binding.BuiltinOperatorKind is not (BuiltinBinaryOperatorKind.IntegerArithmetic or BuiltinBinaryOperatorKind.IntegerBitwise
-				or BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical)
-			|| binding.OperationType is not { } type || !TypeSymbol.IsIntegerType(type))
-		{
+		if (GetSelectedArithmeticType(binding) is not { } type)
 			return new ConstantUnsupported("Operation is not selected builtin integer arithmetic.");
-		}
 
 		var width = GetWidth(type, target);
 		if (width == 0)
 			return new ConstantDependent("Integer operation requires the target width.", type.Identity);
 
-		if (binding.IntegerEdgeCheckShiftCountDomain && binding.LeftConversion is { } conversion
-			&& GetWidth(conversion.ValueType, target) == 0)
+		if (binding.IntegerEdgeCheckShiftCountDomain && binding.LeftConversion is { } conversion)
 		{
-			return new ConstantDependent("Shift requires the target width.", conversion.ValueType.Identity);
+			if (GetWidth(conversion.ValueType, target) == 0)
+			{
+				return new ConstantDependent("Shift requires the target width.", conversion.ValueType.Identity);
+			}
 		}
 
 		var failure = ClassifyEdge(binding, left, right, target);
@@ -138,29 +147,44 @@ internal static class IntegerConstantOperations
 			case "/":
 			case "%":
 				result = EvaluateMathematicalArithmetic(binding.Operator, left, right);
+
 				break;
+
 			case "&":
 				result = left & right;
+
 				break;
+
 			case "|":
 				result = left | right;
+
 				break;
+
 			case "^":
 				result = left ^ right;
+
 				break;
+
 			case "<<":
 				result = left << (int)right;
+
 				break;
+
 			case ">>":
 			case ">>>":
-				var arithmetic = binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.ShiftRightArithmetic;
-				result = Normalize(left, width, arithmetic) >> (int)right;
+				var useArithmeticShift = binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.ShiftRightArithmetic;
+				result = Normalize(left, width, useArithmeticShift) >> (int)right;
+
 				break;
+
 			default:
 				return new ConstantUnsupported("Integer operator is not supported.");
 		}
 
-		return new IntegerConstant(type, Normalize(result, width, TypeSymbol.IsSignedIntegerType(type)), width);
+		return new IntegerConstant(
+			type,
+			Normalize(result, width, TypeSymbol.IsSignedIntegerType(type)),
+			width);
 	}
 
 	/// <summary>
@@ -170,11 +194,8 @@ internal static class IntegerConstantOperations
 	/// </summary>
 	internal static ConstantResult EvaluateComparison(ResolvedBinaryExpression binding, BigInteger left, BigInteger right, TargetContext? target)
 	{
-		if (!binding.IsSuccess || binding.IsUserDefined || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.IntegerComparison
-			|| binding.OperationType is not { } type || !TypeSymbol.IsIntegerType(type))
-		{
+		if (GetSelectedComparisonType(binding) is not { } type)
 			return new ConstantUnsupported("Operation is not a selected integer comparison.");
-		}
 
 		var width = GetWidth(type, target);
 		if (width == 0)
@@ -182,6 +203,7 @@ internal static class IntegerConstantOperations
 
 		var signed = !binding.IsUnsignedIntegerComparison;
 		var comparison = Normalize(left, width, signed).CompareTo(Normalize(right, width, signed));
+
 		return new BooleanConstant(binding.Operator switch
 		{
 			"==" => comparison == 0,
@@ -190,7 +212,7 @@ internal static class IntegerConstantOperations
 			"<=" => comparison <= 0,
 			">" => comparison > 0,
 			">=" => comparison >= 0,
-			_ => throw new InvalidOperationException("Unsupported integer comparison.")
+			_ => throw new InvalidOperationException("Unsupported integer comparison."),
 		});
 	}
 
@@ -217,12 +239,61 @@ internal static class IntegerConstantOperations
 	/// <summary>
 	/// Reject overflow rather than truncate an extent intermediate.
 	/// </summary>
-	internal static ConstantResult FormExtent(BigInteger value)
+	internal static ConstantResult FormExtent(BigInteger integerValue)
 	{
-		if (value < long.MinValue || value > long.MaxValue)
+		if (integerValue < long.MinValue || integerValue > long.MaxValue)
 			return new ConstantInvalid("Checked extent arithmetic overflow.");
 
-		return new IntegerConstant(TypeSymbol.Long, value, 64);
+		return new IntegerConstant(TypeSymbol.Long, integerValue, 64);
+	}
+
+	/// <summary>
+	/// Returns the selected integer result type when the descriptor names an
+	/// admitted builtin integer arithmetic, bitwise or shift operation.
+	/// </summary>
+	private static TypeSymbol? GetSelectedArithmeticType(ResolvedBinaryExpression binding)
+	{
+		if (!binding.IsSuccess || binding.IsUserDefined)
+			return null;
+
+		if (binding.BuiltinOperatorKind is not (
+			BuiltinBinaryOperatorKind.IntegerArithmetic
+			or BuiltinBinaryOperatorKind.IntegerBitwise
+			or BuiltinBinaryOperatorKind.ShiftLeft
+			or BuiltinBinaryOperatorKind.ShiftRightArithmetic
+			or BuiltinBinaryOperatorKind.ShiftRightLogical))
+		{
+			return null;
+		}
+
+		if (binding.OperationType is not { } type)
+			return null;
+
+		if (!TypeSymbol.IsIntegerType(type))
+			return null;
+
+		return type;
+	}
+
+	/// <summary>
+	/// Returns the selected integer result type when the descriptor names an
+	/// admitted builtin integer comparison.
+	/// </summary>
+	private static TypeSymbol? GetSelectedComparisonType(ResolvedBinaryExpression binding)
+	{
+		if (!binding.IsSuccess || binding.IsUserDefined)
+			return null;
+
+		if (binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.IntegerComparison)
+			return null;
+
+		if (binding.OperationType is not { } type)
+			return null;
+
+		if (!TypeSymbol.IsIntegerType(type))
+			return null;
+
+		return type;
 	}
 
 	/// <summary>
@@ -232,10 +303,13 @@ internal static class IntegerConstantOperations
 	{
 		return failure switch
 		{
-			IntegerEdgeConstantFailure.DivisionByZero => new("Integer division or remainder by zero.", DiagnosticIds.DivisionByZeroConstant),
-			IntegerEdgeConstantFailure.SignedMinDivMinusOne => new("Signed minimum divided by minus one.", DiagnosticIds.SignedMinDivisionOverflow),
-			IntegerEdgeConstantFailure.InvalidShiftCount => new("Integer shift count is outside its domain.", DiagnosticIds.InvalidShiftCountConstant),
-			_ => throw new InvalidOperationException("Expected an invalid integer edge.")
+			IntegerEdgeConstantFailure.DivisionByZero =>
+				new("Integer division or remainder by zero.", DiagnosticIds.DivisionByZeroConstant),
+			IntegerEdgeConstantFailure.SignedMinDivMinusOne =>
+				new("Signed minimum divided by minus one.", DiagnosticIds.SignedMinDivisionOverflow),
+			IntegerEdgeConstantFailure.InvalidShiftCount =>
+				new("Integer shift count is outside its domain.", DiagnosticIds.InvalidShiftCountConstant),
+			_ => throw new InvalidOperationException("Expected an invalid integer edge."),
 		};
 	}
 
@@ -248,8 +322,11 @@ internal static class IntegerConstantOperations
 		if (right.IsZero)
 			return IntegerEdgeConstantFailure.DivisionByZero;
 
-		if (signed && right == -1 && left is { } dividend && dividend == -(BigInteger.One << (width - 1)))
-			return IntegerEdgeConstantFailure.SignedMinDivMinusOne;
+		if (signed && right == -1)
+		{
+			if (left is { } dividend && dividend == -(BigInteger.One << (width - 1)))
+				return IntegerEdgeConstantFailure.SignedMinDivMinusOne;
+		}
 
 		return IntegerEdgeConstantFailure.None;
 	}
@@ -267,8 +344,7 @@ internal static class IntegerConstantOperations
 			"*" => left * right,
 			"/" => left / right,
 			"%" => left % right,
-			_ => throw new InvalidOperationException("Unsupported integer arithmetic operation.")
+			_ => throw new InvalidOperationException("Unsupported integer arithmetic operation."),
 		};
 	}
-
 }

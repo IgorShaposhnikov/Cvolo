@@ -18,28 +18,59 @@ public static class NativeBoolAbiPolicy
 	public static bool UsesZeroExtension(string? triple)
 	{
 		if (string.IsNullOrWhiteSpace(triple))
-		{
 			return false;
-		}
 
-		var t = triple.ToLowerInvariant();
-		var supportedOs = t.Contains("windows", StringComparison.Ordinal)
-			|| t.Contains("linux", StringComparison.Ordinal)
-			|| t.Contains("darwin", StringComparison.Ordinal)
-			|| t.Contains("apple", StringComparison.Ordinal)
-			|| t.Contains("macos", StringComparison.Ordinal);
+		var normalizedTriple = triple.ToLowerInvariant();
 
-		if (!supportedOs)
-		{
+		if (!HasSupportedOperatingSystem(normalizedTriple))
 			return false;
-		}
 
-		return t.Contains("x86_64", StringComparison.Ordinal)
-			|| t.Contains("amd64", StringComparison.Ordinal)
-			|| t.Contains("i686", StringComparison.Ordinal)
-			|| t.Contains("i386", StringComparison.Ordinal)
-			|| t.StartsWith("x86-", StringComparison.Ordinal)
-			|| t.Contains("aarch64", StringComparison.Ordinal)
-			|| t.Contains("arm64", StringComparison.Ordinal);
+		return HasSupportedArchitecture(normalizedTriple);
+	}
+
+	/// <summary>
+	/// Recognizes the operating system families whose scalar boolean rule is verified.
+	/// </summary>
+	private static bool HasSupportedOperatingSystem(string normalizedTriple)
+	{
+		if (normalizedTriple.Contains("windows", StringComparison.Ordinal))
+			return true;
+
+		if (normalizedTriple.Contains("linux", StringComparison.Ordinal))
+			return true;
+
+		if (normalizedTriple.Contains("darwin", StringComparison.Ordinal))
+			return true;
+
+		if (normalizedTriple.Contains("apple", StringComparison.Ordinal))
+			return true;
+
+		return normalizedTriple.Contains("macos", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Recognizes the processor architectures covered by the verified target families.
+	/// </summary>
+	private static bool HasSupportedArchitecture(string normalizedTriple)
+	{
+		if (normalizedTriple.Contains("x86_64", StringComparison.Ordinal))
+			return true;
+
+		if (normalizedTriple.Contains("amd64", StringComparison.Ordinal))
+			return true;
+
+		if (normalizedTriple.Contains("i686", StringComparison.Ordinal))
+			return true;
+
+		if (normalizedTriple.Contains("i386", StringComparison.Ordinal))
+			return true;
+
+		if (normalizedTriple.StartsWith("x86-", StringComparison.Ordinal))
+			return true;
+
+		if (normalizedTriple.Contains("aarch64", StringComparison.Ordinal))
+			return true;
+
+		return normalizedTriple.Contains("arm64", StringComparison.Ordinal);
 	}
 }

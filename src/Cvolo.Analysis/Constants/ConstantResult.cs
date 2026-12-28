@@ -9,7 +9,13 @@ namespace Cvolo.Analysis.Constants;
 /// </summary>
 internal readonly record struct IntegerConstant(TypeSymbol Type, BigInteger Value, int Width)
 {
-	internal BigInteger Bits => IntegerConstantOperations.Normalize(Value, Width, false);
+	/// <summary>
+	/// The normalized two's-complement bit pattern truncated to the target width.
+	/// </summary>
+	internal BigInteger Bits
+	{
+		get => IntegerConstantOperations.Normalize(Value, Width, false);
+	}
 }
 
 /// <summary>
@@ -22,7 +28,18 @@ internal readonly record struct IntegerConstant(TypeSymbol Type, BigInteger Valu
 /// a general compile-time heap or a second storage representation.
 /// Cancellation remains an exception outside this semantic result.
 /// </summary>
-internal union ConstantResult(IntegerConstant, FloatingConstant, BooleanConstant, CharacterConstant, StringConstant, EnumConstant, ConstantDependent, ConstantNotConstant, ConstantInvalid, ConstantUnsupported, ConstantResourceLimit);
+internal union ConstantResult(
+	IntegerConstant,
+	FloatingConstant,
+	BooleanConstant,
+	CharacterConstant,
+	StringConstant,
+	EnumConstant,
+	ConstantDependent,
+	ConstantNotConstant,
+	ConstantInvalid,
+	ConstantUnsupported,
+	ConstantResourceLimit);
 
 /// <summary>
 /// A concrete boolean value, including the result of a selected comparison.

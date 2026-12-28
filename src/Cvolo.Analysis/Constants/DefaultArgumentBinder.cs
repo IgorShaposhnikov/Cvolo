@@ -20,22 +20,41 @@ namespace Cvolo.Analysis.Constants;
 /// </summary>
 internal static class DefaultArgumentBinder
 {
+	/// <summary>
+	/// Binds a parameter's declared default in its declaration scope to a canonical
+	/// typed value and reports any invalid or unsupported default on the active unit.
+	/// </summary>
+	/// <returns>
+	/// The canonical bound default, or <see langword="null"/> when the parameter has
+	/// no default or the declared default cannot be used.
+	/// </returns>
 	public static BoundDefaultArgument? Bind(ParameterSyntax parameter, TypeSymbol targetType, BindingContext context, CancellationToken cancellation = default)
 	{
 		cancellation.ThrowIfCancellationRequested();
+
 		if (parameter.DefaultValue is not { } expression)
 			return null;
 
 		var span = expression.Span;
 		if (IsRestrictedParameter(parameter.Type, targetType, context))
 		{
-			Report(context, span, $"Parameter '{parameter.Name}' has a restricted kind and cannot declare a default value.", DiagnosticIds.DefaultParameterKindNotSupported);
+			Report(
+				context,
+				span,
+				$"Parameter '{parameter.Name}' has a restricted kind and cannot declare a default value.",
+				DiagnosticIds.DefaultParameterKindNotSupported);
+
 			return null;
 		}
 
 		if (parameter.ImportedDefault is { } imported && !ValidateImportedDefault(imported, targetType, context, cancellation))
 		{
-			Report(context, span, $"Imported default for parameter '{parameter.Name}' does not match its declared type or target range.", DiagnosticIds.DefaultParameterConversionInvalid);
+			Report(
+				context,
+				span,
+				$"Imported default for parameter '{parameter.Name}' does not match its declared type or target range.",
+				DiagnosticIds.DefaultParameterConversionInvalid);
+
 			return null;
 		}
 
@@ -44,19 +63,32 @@ internal static class DefaultArgumentBinder
 
 		var result = ConstantExpressionEvaluator.EvaluateDefaultArgument(expression, targetType, context, cancellation);
 		cancellation.ThrowIfCancellationRequested();
+
 		if (result is ConstantDependent)
 		{
-			Report(context, span, $"Default value for parameter '{parameter.Name}' requires a concrete generic type.", DiagnosticIds.DefaultParameterRequiresConcreteType);
+			Report(
+				context,
+				span,
+				$"Default value for parameter '{parameter.Name}' requires a concrete generic type.",
+				DiagnosticIds.DefaultParameterRequiresConcreteType);
+
 			return null;
 		}
 
 		if (BindValue(result, targetType, context, cancellation) is { } bound)
 		{
-			if (parameter.ImportedDefault is { EnumBits: { } expectedBits }
-				&& !string.Equals(bound.EnumBits, expectedBits, StringComparison.OrdinalIgnoreCase))
+			if (parameter.ImportedDefault is { EnumBits: { } expectedBits })
 			{
-				Report(context, span, $"Imported enum default for parameter '{parameter.Name}' has a stale variant value.", DiagnosticIds.DefaultParameterConversionInvalid);
-				return null;
+				if (!string.Equals(bound.EnumBits, expectedBits, StringComparison.OrdinalIgnoreCase))
+				{
+					Report(
+						context,
+						span,
+						$"Imported enum default for parameter '{parameter.Name}' has a stale variant value.",
+						DiagnosticIds.DefaultParameterConversionInvalid);
+
+					return null;
+				}
 			}
 
 			return bound;
@@ -64,17 +96,32 @@ internal static class DefaultArgumentBinder
 
 		if (targetType is EnumTypeSymbol)
 		{
-			Report(context, span, $"Default value for enum parameter '{parameter.Name}' must be a valid enum constant.", DiagnosticIds.DefaultParameterConversionInvalid);
+			Report(
+				context,
+				span,
+				$"Default value for enum parameter '{parameter.Name}' must be a valid enum constant.",
+				DiagnosticIds.DefaultParameterConversionInvalid);
+
 			return null;
 		}
 
 		if (DependsOnGenericParameter(expression, context))
 		{
-			Report(context, span, $"Default value for parameter '{parameter.Name}' depends on a generic parameter and requires a concrete specialization.", DiagnosticIds.DefaultParameterRequiresConcreteType);
+			Report(
+				context,
+				span,
+				$"Default value for parameter '{parameter.Name}' depends on a generic parameter and requires a concrete specialization.",
+				DiagnosticIds.DefaultParameterRequiresConcreteType);
+
 			return null;
 		}
 
-		Report(context, span, $"Default value for parameter '{parameter.Name}' must be a declaration-scope compile-time constant.", DiagnosticIds.DefaultParameterNotCompileTimeConstant);
+		Report(
+			context,
+			span,
+			$"Default value for parameter '{parameter.Name}' must be a declaration-scope compile-time constant.",
+			DiagnosticIds.DefaultParameterNotCompileTimeConstant);
+
 		return null;
 	}
 
@@ -85,9 +132,11 @@ internal static class DefaultArgumentBinder
 	private static bool DependsOnGenericParameter(ExpressionSyntax expression, BindingContext context)
 	{
 		var names = new HashSet<string>(StringComparer.Ordinal);
+
 		if (context.ActiveGenericSubstitution is { } substitution)
 		{
-			foreach (var name in substitution.GetLexicalArguments().Keys)
+			var lexicalArguments = substitution.GetLexicalArguments();
+			foreach (var name in lexicalArguments.Keys)
 			{
 				names.Add(name);
 			}
@@ -106,6 +155,7 @@ internal static class DefaultArgumentBinder
 
 		var pending = new Stack<SyntaxNode>();
 		pending.Push(expression);
+
 		while (pending.TryPop(out var node))
 		{
 			switch (node)
@@ -120,7 +170,8 @@ internal static class DefaultArgumentBinder
 					return true;
 			}
 
-			foreach (var child in node.GetChildren())
+			var children = node.GetChildren();
+			foreach (var child in children)
 			{
 				pending.Push(child);
 			}
@@ -139,6 +190,7 @@ internal static class DefaultArgumentBinder
 			return false;
 
 		var start = -1;
+
 		for (var index = 0; index <= typeName.Length; index++)
 		{
 			var current = index < typeName.Length ? typeName[index] : '\0';
@@ -146,7 +198,10 @@ internal static class DefaultArgumentBinder
 			if (identifier)
 			{
 				if (start < 0)
+				{
 					start = index;
+				}
+
 				continue;
 			}
 
@@ -162,16 +217,26 @@ internal static class DefaultArgumentBinder
 		return false;
 	}
 
+	/// <summary>
+	/// Validates that default-bearing parameters form a trailing run in declaration order.
+	/// </summary>
+	/// <param name="parameters">Parameters in declaration order.</param>
+	/// <param name="context">Binding context used to report diagnostics for the current unit.</param>
 	public static void ValidateTrailingRun(IReadOnlyList<ParameterSyntax> parameters, BindingContext context)
 	{
 		var seenDefault = false;
+
 		foreach (var parameter in parameters)
 		{
 			if (parameter.DefaultValue is null)
 			{
 				if (seenDefault)
 				{
-					Report(context, parameter.Span, $"Parameter '{parameter.Name}' follows a default-bearing parameter; defaults must form a trailing run.", DiagnosticIds.DefaultParametersMustBeTrailing);
+					Report(
+						context,
+						parameter.Span,
+						$"Parameter '{parameter.Name}' follows a default-bearing parameter; defaults must form a trailing run.",
+						DiagnosticIds.DefaultParametersMustBeTrailing);
 				}
 
 				continue;
@@ -189,14 +254,21 @@ internal static class DefaultArgumentBinder
 	private static bool ValidateImportedDefault(ImportedDefaultContract imported, TypeSymbol target, BindingContext context, CancellationToken cancellation)
 	{
 		cancellation.ThrowIfCancellationRequested();
+
 		var producerType = TypeSymbol.FromName(imported.TypeName) ?? context.ResolveType(imported.TypeName);
 		if (producerType is null || !producerType.Equals(target))
 			return false;
 
-		if (imported.EnumIdentity is { } expectedIdentity
-			&& (target is not EnumTypeSymbol || !target.Identity.TryGetExternalKey(out var actualIdentity) || actualIdentity != expectedIdentity))
+		if (imported.EnumIdentity is { } expectedIdentity)
 		{
-			return false;
+			if (target is not EnumTypeSymbol)
+				return false;
+
+			if (!target.Identity.TryGetExternalKey(out var actualIdentity))
+				return false;
+
+			if (actualIdentity != expectedIdentity)
+				return false;
 		}
 
 		if (imported.NativeIntegerValue is not { } text)
@@ -205,22 +277,36 @@ internal static class DefaultArgumentBinder
 		if (!target.Equals(TypeSymbol.NInt) && !target.Equals(TypeSymbol.NUInt))
 			return false;
 
-		if (!BigInteger.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value))
+		if (!BigInteger.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integerValue))
 			return false;
 
 		var width = context.Target.GetIntegerBitWidth(target);
-		return IntegerConstantOperations.Normalize(value, width, TypeSymbol.IsSignedIntegerType(target)) == value;
+
+		return IntegerConstantOperations.Normalize(integerValue, width, TypeSymbol.IsSignedIntegerType(target)) == integerValue;
 	}
 
+	/// <summary>
+	/// Reports whether a parameter kind cannot carry a default value, including
+	/// reference-style parameters, pointers, and resource-move values.
+	/// </summary>
 	private static bool IsRestrictedParameter(string spelledType, TypeSymbol targetType, BindingContext context)
 	{
-		if (spelledType.StartsWith("ref ", StringComparison.Ordinal) || spelledType.StartsWith("refvar ", StringComparison.Ordinal))
+		if (spelledType.StartsWith("ref ", StringComparison.Ordinal))
 			return true;
+
+		if (spelledType.StartsWith("refvar ", StringComparison.Ordinal))
+			return true;
+
 		if (targetType is PointerTypeSymbol or RawPointerTypeSymbol)
 			return true;
+
 		return new ClassificationAnalyzer(context).Classify(targetType) == CopyKind.ResourceMove;
 	}
 
+	/// <summary>
+	/// Binds an explicit <c>default</c> expression after verifying its written type
+	/// and destination defaultability.
+	/// </summary>
 	private static BoundDefaultArgument? BindDefaultExpression(
 		DefaultExpressionSyntax expression,
 		TypeSymbol targetType,
@@ -229,12 +315,18 @@ internal static class DefaultArgumentBinder
 		CancellationToken cancellation)
 	{
 		cancellation.ThrowIfCancellationRequested();
+
 		if (expression.TypeName is { } writtenType)
 		{
 			var resolved = context.ResolveType(writtenType);
 			if (resolved is null || !resolved.Equals(targetType))
 			{
-				Report(context, expression.Span, $"Default expression for parameter '{parameterName}' must have the declared type '{targetType.Name}'.", DiagnosticIds.DefaultParameterConversionInvalid);
+				Report(
+					context,
+					expression.Span,
+					$"Default expression for parameter '{parameterName}' must have the declared type '{targetType.Name}'.",
+					DiagnosticIds.DefaultParameterConversionInvalid);
+
 				return null;
 			}
 		}
@@ -244,15 +336,23 @@ internal static class DefaultArgumentBinder
 			GeneralFormationContext.Instance,
 			SafetyTier.Safe,
 			isImportedType: null,
-			type => new ClassificationAnalyzer(context).Classify(type));
+			candidate => new ClassificationAnalyzer(context).Classify(candidate));
+
 		cancellation.ThrowIfCancellationRequested();
+
 		if (!plan.IsEligible)
 		{
-			Report(context, expression.Span, $"Type '{targetType.Name}' has no legal default value for parameter '{parameterName}'.", DiagnosticIds.DefaultParameterConversionInvalid);
+			Report(
+				context,
+				expression.Span,
+				$"Type '{targetType.Name}' has no legal default value for parameter '{parameterName}'.",
+				DiagnosticIds.DefaultParameterConversionInvalid);
+
 			return null;
 		}
 
 		var display = expression.TypeName is null ? "default" : targetType.Name;
+
 		return new BoundDefaultArgument(BoundDefaultArgumentKind.DefaultValue, targetType.Name, display);
 	}
 
@@ -263,6 +363,7 @@ internal static class DefaultArgumentBinder
 	private static BoundDefaultArgument? BindValue(ConstantResult result, TypeSymbol target, BindingContext context, CancellationToken cancellation)
 	{
 		cancellation.ThrowIfCancellationRequested();
+
 		switch (result)
 		{
 			case EnumConstant variant when target.Identity.Equals(variant.Type):
@@ -270,17 +371,25 @@ internal static class DefaultArgumentBinder
 				// stable source token is not comparable with the import-time package key.
 				var enumIdentity = variant.Type.DeclarationKey is not null
 					&& variant.Type.TryGetExternalKey(out var identity) ? identity : null;
-				return new BoundDefaultArgument(BoundDefaultArgumentKind.EnumValue, variant.TypeName, variant.Variant, variant.TypeName)
+
+				return new BoundDefaultArgument(
+					BoundDefaultArgumentKind.EnumValue,
+					variant.TypeName,
+					variant.Variant,
+					variant.TypeName)
 				{
 					EnumIdentity = enumIdentity,
-					EnumBits = unchecked((ulong)variant.Value).ToString("X16", CultureInfo.InvariantCulture)
+					EnumBits = unchecked((ulong)variant.Value).ToString("X16", CultureInfo.InvariantCulture),
 				};
 
 			case BooleanConstant boolean when target.Equals(TypeSymbol.Bool):
 				return new BoundDefaultArgument(BoundDefaultArgumentKind.Boolean, target.Name, boolean.Value ? "true" : "false");
 
 			case CharacterConstant character when target.Equals(TypeSymbol.Char):
-				return new BoundDefaultArgument(BoundDefaultArgumentKind.Character, target.Name, character.Value.ToString(CultureInfo.InvariantCulture));
+				return new BoundDefaultArgument(
+					BoundDefaultArgumentKind.Character,
+					target.Name,
+					character.Value.ToString(CultureInfo.InvariantCulture));
 
 			case StringConstant text when target.Equals(TypeSymbol.String):
 				return new BoundDefaultArgument(BoundDefaultArgumentKind.String, target.Name, text.Value);
@@ -290,21 +399,29 @@ internal static class DefaultArgumentBinder
 				return BindFloating(FloatingConstant.FromDouble(floating.Value, target));
 
 			case IntegerConstant integer when TypeSymbol.IsFloatingPointType(target):
-				if (integer.Type.Equals(TypeSymbol.NInt) || integer.Type.Equals(TypeSymbol.NUInt)
-					|| !NumericConversionSemantics.IsExactlyRepresentable(integer.Value, target))
-				{
+				if (integer.Type.Equals(TypeSymbol.NInt) || integer.Type.Equals(TypeSymbol.NUInt))
 					return null;
-				}
+
+				if (!NumericConversionSemantics.IsExactlyRepresentable(integer.Value, target))
+					return null;
 
 				return BindFloating(FloatingConstant.FromInteger(integer.Value, target));
 
-			case CharacterConstant character when target.Equals(TypeSymbol.NChar) && character.Value is >= 0 and <= 255:
-				return new BoundDefaultArgument(BoundDefaultArgumentKind.Integer, target.Name, character.Value.ToString(CultureInfo.InvariantCulture));
+			case CharacterConstant character when target.Equals(TypeSymbol.NChar)
+				&& character.Value is >= 0 and <= 255:
+				return new BoundDefaultArgument(
+					BoundDefaultArgumentKind.Integer,
+					target.Name,
+					character.Value.ToString(CultureInfo.InvariantCulture));
 
 			case IntegerConstant integer when TypeSymbol.IsArithmeticIntegerType(target)
 				&& NumericConversionSemantics.IsImplicitConversionAllowed(target, integer.Type):
-				var value = ConstantExpressionEvaluator.Normalize(integer.Value, target, context);
-				return new BoundDefaultArgument(BoundDefaultArgumentKind.Integer, target.Name, value.ToString(CultureInfo.InvariantCulture));
+				var normalizedValue = ConstantExpressionEvaluator.Normalize(integer.Value, target, context);
+
+				return new BoundDefaultArgument(
+					BoundDefaultArgumentKind.Integer,
+					target.Name,
+					normalizedValue.ToString(CultureInfo.InvariantCulture));
 
 			default:
 				return null;
@@ -318,15 +435,25 @@ internal static class DefaultArgumentBinder
 	private static BoundDefaultArgument BindFloating(FloatingConstant floating)
 	{
 		var format = floating.Type.Equals(TypeSymbol.Float) ? "X8" : "X16";
-		return new BoundDefaultArgument(BoundDefaultArgumentKind.Floating, floating.Type.Name, floating.Value.ToString("R", CultureInfo.InvariantCulture))
+
+		return new BoundDefaultArgument(
+			BoundDefaultArgumentKind.Floating,
+			floating.Type.Name,
+			floating.Value.ToString("R", CultureInfo.InvariantCulture))
 		{
-			FloatingBits = floating.Bits.ToString(format, CultureInfo.InvariantCulture)
+			FloatingBits = floating.Bits.ToString(format, CultureInfo.InvariantCulture),
 		};
 	}
 
-	private static void Report(BindingContext context, TextSpan span, string message, string id)
+	/// <summary>
+	/// Reports a default-argument diagnostic on the active compilation unit when one
+	/// is available.
+	/// </summary>
+	private static void Report(BindingContext context, TextSpan span, string message, string diagnosticId)
 	{
 		if (context.CurrentUnit is not null)
-			context.Diagnostics.Report(context.CurrentUnit.Context, span, message, id);
+		{
+			context.Diagnostics.Report(context.CurrentUnit.Context, span, message, diagnosticId);
+		}
 	}
 }

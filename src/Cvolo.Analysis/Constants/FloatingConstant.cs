@@ -10,21 +10,47 @@ namespace Cvolo.Analysis.Constants;
 /// </summary>
 internal readonly struct FloatingConstant
 {
+	/// <summary>
+	/// Stores exact IEEE bits together with their selected floating semantic type.
+	/// </summary>
 	private FloatingConstant(TypeSymbol type, ulong bits)
 	{
 		Type = type;
 		Bits = bits;
 	}
 
+	/// <summary>
+	/// The selected floating semantic type that defines the bit width.
+	/// </summary>
 	internal TypeSymbol Type { get; }
+
+	/// <summary>
+	/// The exact IEEE bit pattern for <see cref="Type"/>.
+	/// </summary>
 	internal ulong Bits { get; }
-	internal double Value => Type.Equals(TypeSymbol.Float)
-		? BitConverter.Int32BitsToSingle(unchecked((int)Bits))
-		: BitConverter.Int64BitsToDouble(unchecked((long)Bits));
+
+	/// <summary>
+	/// Decodes the exact bits as the widest IEEE value of the selected type.
+	/// </summary>
+	internal double Value
+	{
+		get => Type.Equals(TypeSymbol.Float)
+			? BitConverter.Int32BitsToSingle(unchecked((int)Bits))
+			: BitConverter.Int64BitsToDouble(unchecked((long)Bits));
+	}
 
 	/// <summary>
 	/// Forms a floating constant at the specified precision, including signed zero.
 	/// </summary>
+	/// <param name="value">
+	/// The mathematical value to round to the requested destination precision.
+	/// </param>
+	/// <param name="type">
+	/// The destination floating type, which must be <c>float</c> or <c>double</c>.
+	/// </param>
+	/// <returns>
+	/// A constant containing the exact IEEE bits of the rounded value.
+	/// </returns>
 	internal static FloatingConstant FromDouble(double value, TypeSymbol type)
 	{
 		if (type.Equals(TypeSymbol.Float))
@@ -36,6 +62,12 @@ internal readonly struct FloatingConstant
 		return new FloatingConstant(type, unchecked((ulong)BitConverter.DoubleToInt64Bits(value)));
 	}
 
+	/// <summary>
+	/// Rounds a single-precision value into its exact IEEE storage bits.
+	/// </summary>
+	/// <returns>
+	/// A constant whose selected type is <c>float</c>.
+	/// </returns>
 	private static FloatingConstant FromSingle(float value)
 	{
 		return new FloatingConstant(TypeSymbol.Float, unchecked((uint)BitConverter.SingleToInt32Bits(value)));
@@ -45,15 +77,26 @@ internal readonly struct FloatingConstant
 	/// Converts a normalized Cvolo integer directly to its destination format.
 	/// Integer-to-binary32 must not round through an intermediate binary64.
 	/// </summary>
+	/// <param name="value">
+	/// The normalized integer magnitude or signed value to convert directly.
+	/// </param>
+	/// <param name="type">
+	/// The destination floating type that determines the rounding precision.
+	/// </param>
+	/// <returns>
+	/// A constant containing the exact IEEE bits at the destination precision.
+	/// </returns>
 	internal static FloatingConstant FromInteger(BigInteger value, TypeSymbol type)
 	{
 		if (value.Sign < 0)
 		{
 			var signed = (long)value;
+
 			return type.Equals(TypeSymbol.Float) ? FromSingle((float)signed) : FromDouble(signed, type);
 		}
 
 		var unsigned = (ulong)value;
+
 		return type.Equals(TypeSymbol.Float) ? FromSingle((float)unsigned) : FromDouble(unsigned, type);
 	}
 
@@ -63,42 +106,47 @@ internal readonly struct FloatingConstant
 	/// </summary>
 	internal static FloatingConstant EvaluateArithmetic(ResolvedBinaryExpression binding, FloatingConstant left, FloatingConstant right)
 	{
-		if (!binding.IsSuccess || binding.IsUserDefined || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.FloatingArithmetic
-			|| binding.OperationType is not { } type || !left.Type.Equals(type) || !right.Type.Equals(type))
+		var operationType = GetSelectedOperationType(
+			binding,
+			BuiltinBinaryOperatorKind.FloatingArithmetic,
+			left,
+			right);
+
+		if (operationType is null)
 		{
 			throw new InvalidOperationException("Floating arithmetic requires the selected operation and converted operands.");
 		}
 
-		if (type.Equals(TypeSymbol.Float))
+		if (operationType.Equals(TypeSymbol.Float))
 		{
-			var l = (float)left.Value;
-			var r = (float)right.Value;
+			var leftValue = (float)left.Value;
+			var rightValue = (float)right.Value;
 			var result = binding.Operator switch
 			{
-				"+" => l + r,
-				"-" => l - r,
-				"*" => l * r,
-				"/" => l / r,
-				"%" => l % r,
+				"+" => leftValue + rightValue,
+				"-" => leftValue - rightValue,
+				"*" => leftValue * rightValue,
+				"/" => leftValue / rightValue,
+				"%" => leftValue % rightValue,
 				_ => throw new InvalidOperationException("Unsupported floating operation.")
 			};
 
 			return FromSingle(result);
 		}
 
-		var doubleLeft = left.Value;
-		var doubleRight = right.Value;
+		var leftDouble = left.Value;
+		var rightDouble = right.Value;
 		var doubleResult = binding.Operator switch
 		{
-			"+" => doubleLeft + doubleRight,
-			"-" => doubleLeft - doubleRight,
-			"*" => doubleLeft * doubleRight,
-			"/" => doubleLeft / doubleRight,
-			"%" => doubleLeft % doubleRight,
+			"+" => leftDouble + rightDouble,
+			"-" => leftDouble - rightDouble,
+			"*" => leftDouble * rightDouble,
+			"/" => leftDouble / rightDouble,
+			"%" => leftDouble % rightDouble,
 			_ => throw new InvalidOperationException("Unsupported floating operation.")
 		};
 
-		return FromDouble(doubleResult, type);
+		return FromDouble(doubleResult, operationType);
 	}
 
 	/// <summary>
@@ -107,27 +155,70 @@ internal readonly struct FloatingConstant
 	/// </summary>
 	internal static BooleanConstant EvaluateComparison(ResolvedBinaryExpression binding, FloatingConstant left, FloatingConstant right)
 	{
-		if (!binding.IsSuccess || binding.IsUserDefined || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.FloatingComparison
-			|| binding.OperationType is not { } type || !left.Type.Equals(type) || !right.Type.Equals(type))
+		var operationType = GetSelectedOperationType(
+			binding,
+			BuiltinBinaryOperatorKind.FloatingComparison,
+			left,
+			right);
+
+		if (operationType is null)
 		{
-			throw new InvalidOperationException("Floating comparison requires the selected operation and converted operands.");
+			throw new InvalidOperationException(
+				"Floating comparison requires the selected operation and converted operands.");
 		}
 
-		var l = left.Value;
-		var r = right.Value;
-		if (double.IsNaN(l) || double.IsNaN(r))
+		var leftValue = left.Value;
+		var rightValue = right.Value;
+		if (double.IsNaN(leftValue) || double.IsNaN(rightValue))
 			return new BooleanConstant(false);
 
 		return new BooleanConstant(binding.Operator switch
 		{
-			"==" => l == r,
-			"!=" => l != r,
-			"<" => l < r,
-			"<=" => l <= r,
-			">" => l > r,
-			">=" => l >= r,
+			"==" => leftValue == rightValue,
+			"!=" => leftValue != rightValue,
+			"<" => leftValue < rightValue,
+			"<=" => leftValue <= rightValue,
+			">" => leftValue > rightValue,
+			">=" => leftValue >= rightValue,
 			_ => throw new InvalidOperationException("Unsupported floating comparison.")
 		});
 	}
 
+	/// <summary>
+	/// Validates that a binding is a successful selected floating operation over
+	/// operands already converted to its operation type.
+	/// </summary>
+	/// <param name="operatorKind">
+	/// The primitive floating operator family expected for the operation.
+	/// </param>
+	/// <returns>
+	/// The selected operation type shared by the binding and both operands, or
+	/// <see langword="null"/> when the binding does not match the expected shape.
+	/// </returns>
+	private static TypeSymbol? GetSelectedOperationType(
+		ResolvedBinaryExpression binding,
+		BuiltinBinaryOperatorKind operatorKind,
+		FloatingConstant left,
+		FloatingConstant right)
+	{
+		if (!binding.IsSuccess)
+			return null;
+
+		if (binding.IsUserDefined)
+			return null;
+
+		if (binding.BuiltinOperatorKind != operatorKind)
+			return null;
+
+		if (binding.OperationType is not { } operationType)
+			return null;
+
+		if (!left.Type.Equals(operationType))
+			return null;
+
+		if (!right.Type.Equals(operationType))
+			return null;
+
+		return operationType;
+	}
 }

@@ -21,9 +21,18 @@ namespace Cvolo.Analysis.Constants;
 /// </summary>
 internal sealed class StaticInitializerPlanner(BindingContext context, CancellationToken cancellation = default)
 {
+	/// <summary>
+	/// Builds the static storage recipe for a global initializer, covering implicit
+	/// defaults, explicit defaults, null, aggregate initializers, and scalar values.
+	/// </summary>
+	/// <returns>
+	/// The storage recipe, or <see langword="null"/> after reporting an unsupported or
+	/// invalid initializer.
+	/// </returns>
 	internal StaticInitializerPlan? Build(TypeSymbol target, ExpressionSyntax? expression)
 	{
 		cancellation.ThrowIfCancellationRequested();
+
 		if (expression is null)
 			return BuildImplicitStorageDefault(target, default);
 
@@ -38,11 +47,19 @@ internal sealed class StaticInitializerPlanner(BindingContext context, Cancellat
 
 		if (target.Equals(TypeSymbol.String))
 		{
-			Report(expression.Span, "String global storage requires runtime slice formation and is not a static scalar recipe.", DiagnosticIds.GlobalInitializerNotConstant);
+			var message = "String global storage requires runtime slice formation and is not a static scalar recipe.";
+			Report(expression.Span, message, DiagnosticIds.GlobalInitializerNotConstant);
+
 			return null;
 		}
 
-		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, cancellation, requirePublishedBinaryBindings: true);
+		var result = ConstantExpressionEvaluator.Evaluate(
+			expression,
+			context,
+			IntegerConstantPolicy.GlobalInitializer,
+			cancellation,
+			requirePublishedBinaryBindings: true);
+
 		return BuildScalar(target, result, expression.Span);
 	}
 
@@ -51,7 +68,10 @@ internal sealed class StaticInitializerPlanner(BindingContext context, Cancellat
 	/// supported scalar category has an explicit destination policy; unsupported
 	/// or mismatched categories produce a diagnostic instead of a zero fallback.
 	/// </summary>
-	private StaticInitializerPlan? BuildScalar(TypeSymbol target, ConstantResult result, TextSpan span)
+	private StaticInitializerPlan? BuildScalar(
+		TypeSymbol target,
+		ConstantResult result,
+		TextSpan span)
 	{
 		if (target.Equals(TypeSymbol.Bool))
 		{
@@ -120,28 +140,47 @@ internal sealed class StaticInitializerPlanner(BindingContext context, Cancellat
 		return BuildDefaultRecipe(type);
 	}
 
-	private bool ValidateExplicitDefault(TypeSymbol type, TextSpan span, IFormationContext formation)
+	/// <summary>
+	/// Validates explicit default formation through imported certificates and the
+	/// authoritative defaultability plan.
+	/// </summary>
+	private bool ValidateExplicitDefault(
+		TypeSymbol type,
+		TextSpan span,
+		IFormationContext formation)
 	{
-		if (ImportedDefaultCertificateResolver.TryResolve(context, type, out var eligible, out var certificateReason, out var fingerprintMatches))
+		if (ImportedDefaultCertificateResolver.TryResolve(
+			context,
+			type,
+			out var eligible,
+			out var certificateReason,
+			out var fingerprintMatches))
 		{
 			if (!fingerprintMatches)
 			{
-				Report(span,
+				Report(
+					span,
 					$"Type '{type.Name}' has no verified defaultability proof for this build; the producer certificate does not match the imported type layout.",
 					DiagnosticIds.ImportedDefaultProofUnavailable);
+
 				return false;
 			}
 
 			if (!eligible)
 			{
-				Report(span,
+				Report(
+					span,
 					$"Type '{type.Name}' cannot be default-initialized: {certificateReason ?? "the producing package marked it ineligible"}",
 					DiagnosticIds.DefaultNotAllowedForType);
+
 				return false;
 			}
 
 			var localRoot = type;
-			var certifiedPlan = context.Defaultability.GetDefaultPlan(type, formation, SafetyTier.Safe,
+			var certifiedPlan = context.Defaultability.GetDefaultPlan(
+				type,
+				formation,
+				SafetyTier.Safe,
 				candidate => !ReferenceEquals(candidate, localRoot) && ImportedDefaultCertificateResolver.IsImported(context, candidate));
 			if (certifiedPlan.IsEligible)
 				return true;
@@ -149,19 +188,33 @@ internal sealed class StaticInitializerPlanner(BindingContext context, Cancellat
 			return ReportDefaultFailure(type, certifiedPlan, span);
 		}
 
-		var plan = context.Defaultability.GetDefaultPlan(type, formation, SafetyTier.Safe,
+		var plan = context.Defaultability.GetDefaultPlan(
+			type,
+			formation,
+			SafetyTier.Safe,
 			candidate => ImportedDefaultCertificateResolver.IsImported(context, candidate));
+
 		return plan.IsEligible || ReportDefaultFailure(type, plan, span);
 	}
 
+	/// <summary>
+	/// Reports a failed defaultability plan and selects the diagnostic for unavailable
+	/// proof, raw-pointer storage, or disallowed default initialization.
+	/// </summary>
 	private bool ReportDefaultFailure(TypeSymbol type, DefaultPlan plan, TextSpan span)
 	{
-		var diagnosticId = plan.State == DefaultabilityState.Unverified
-			? DiagnosticIds.ImportedDefaultProofUnavailable
-			: type is RawPointerTypeSymbol
-				? DiagnosticIds.RawPointerDefaultRequiresUnsafeOrEmbedded
-				: DiagnosticIds.DefaultNotAllowedForType;
+		var diagnosticId = DiagnosticIds.DefaultNotAllowedForType;
+		if (plan.State == DefaultabilityState.Unverified)
+		{
+			diagnosticId = DiagnosticIds.ImportedDefaultProofUnavailable;
+		}
+		else if (type is RawPointerTypeSymbol)
+		{
+			diagnosticId = DiagnosticIds.RawPointerDefaultRequiresUnsafeOrEmbedded;
+		}
+
 		Report(span, $"Type '{type.Name}' cannot be default-initialized: {plan.Reason}", diagnosticId);
+
 		return false;
 	}
 
@@ -173,18 +226,30 @@ internal sealed class StaticInitializerPlanner(BindingContext context, Cancellat
 	{
 		if (context.Defaultability.GetImplicitGlobalStorageFailure(type) is { } reason)
 		{
-			Report(span, $"Type '{type.Name}' cannot be implicitly initialized in global storage: {reason}", DiagnosticIds.DefaultNotAllowedForType);
+			Report(
+				span,
+				$"Type '{type.Name}' cannot be implicitly initialized in global storage: {reason}",
+				DiagnosticIds.DefaultNotAllowedForType);
+
 			return null;
 		}
 
 		return BuildDefaultRecipe(type);
 	}
 
+	/// <summary>
+	/// Builds null storage for valid null-initializable destinations while rejecting
+	/// active non-native delegate storage.
+	/// </summary>
 	private StaticInitializerPlan? BuildNullStorage(TypeSymbol target, TextSpan span)
 	{
 		if (target is DelegateTypeSymbol { IsNative: false })
 		{
-			Report(span, "Cannot initialize delegate storage with 'null'; delegates are non-null values.", DiagnosticIds.NullLiteralForDelegate);
+			Report(
+				span,
+				"Cannot initialize delegate storage with 'null'; delegates are non-null values.",
+				DiagnosticIds.NullLiteralForDelegate);
+
 			return null;
 		}
 
@@ -208,7 +273,10 @@ internal sealed class StaticInitializerPlanner(BindingContext context, Cancellat
 		}
 		else if (type is StructTypeSymbol structure)
 		{
-			var fields = structure.StorageFields.ToImmutableDictionary(field => field.Name, field => BuildDefaultRecipe(field.Type), StringComparer.Ordinal);
+			var fields = structure.StorageFields.ToImmutableDictionary(
+				field => field.Name,
+				field => BuildDefaultRecipe(field.Type),
+				StringComparer.Ordinal);
 			if (fields.Values.Any(field => field is not StaticZeroInitializer))
 				return new StaticAggregateInitializer(structure.Identity, fields);
 		}
@@ -222,27 +290,39 @@ internal sealed class StaticInitializerPlanner(BindingContext context, Cancellat
 	/// storage, and explicit field defaults use embedded defaultability. No
 	/// single field lookup can silently drop an initializer or invent a zero.
 	/// </summary>
-	private StaticInitializerPlan? BuildAggregate(StructTypeSymbol structure, StructInitializationExpressionSyntax initializer)
+	private StaticInitializerPlan? BuildAggregate(
+		StructTypeSymbol structure,
+		StructInitializationExpressionSyntax initializer)
 	{
 		cancellation.ThrowIfCancellationRequested();
+
 		var storageFields = structure.StorageFields.ToArray();
 		var members = new Dictionary<string, ExpressionSyntax>(StringComparer.Ordinal);
 		var seen = new HashSet<string>(StringComparer.Ordinal);
 		var rejected = false;
+
 		foreach (var member in initializer.Initializers)
 		{
 			var memberSpan = member.Expression.Span;
 			if (!seen.Add(member.MemberName))
 			{
-				Report(memberSpan, $"Duplicate initializer for field '{member.MemberName}'", DiagnosticIds.DuplicateInitializerForField);
+				Report(
+					memberSpan,
+					$"Duplicate initializer for field '{member.MemberName}'",
+					DiagnosticIds.DuplicateInitializerForField);
 				rejected = true;
+
 				continue;
 			}
 
 			if (!storageFields.Any(field => field.Name == member.MemberName))
 			{
-				Report(memberSpan, $"Struct '{structure.Name}' does not contain field '{member.MemberName}'", DiagnosticIds.StructDoesNotContainField);
+				Report(
+					memberSpan,
+					$"Struct '{structure.Name}' does not contain field '{member.MemberName}'",
+					DiagnosticIds.StructDoesNotContainField);
 				rejected = true;
+
 				continue;
 			}
 
@@ -253,6 +333,7 @@ internal sealed class StaticInitializerPlanner(BindingContext context, Cancellat
 			return null;
 
 		var fields = ImmutableDictionary.CreateBuilder<string, StaticInitializerPlan>(StringComparer.Ordinal);
+
 		foreach (var field in storageFields)
 		{
 			StaticInitializerPlan? fieldPlan;
@@ -290,18 +371,36 @@ internal sealed class StaticInitializerPlanner(BindingContext context, Cancellat
 		return new StaticInitializerPlan(new StaticAggregateInitializer(structure.Identity, fields.ToImmutable()));
 	}
 
+	/// <summary>
+	/// Evaluates and converts a nested field value after verifying that string
+	/// storage is not requested for a static scalar recipe.
+	/// </summary>
 	private StaticInitializerPlan? BuildNestedValue(TypeSymbol target, ExpressionSyntax expression)
 	{
 		if (target.Equals(TypeSymbol.String))
 		{
-			Report(expression.Span, "String global storage requires runtime slice formation and is not a static scalar recipe.", DiagnosticIds.GlobalInitializerNotConstant);
+			Report(
+				expression.Span,
+				"String global storage requires runtime slice formation and is not a static scalar recipe.",
+				DiagnosticIds.GlobalInitializerNotConstant);
+
 			return null;
 		}
 
-		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, cancellation, requirePublishedBinaryBindings: true);
+		var result = ConstantExpressionEvaluator.Evaluate(
+			expression,
+			context,
+			IntegerConstantPolicy.GlobalInitializer,
+			cancellation,
+			requirePublishedBinaryBindings: true);
+
 		return BuildScalar(target, result, expression.Span);
 	}
 
+	/// <summary>
+	/// Reports why a constant result cannot form the requested destination scalar and
+	/// preserves an explicit diagnostic identifier when the evaluator supplied one.
+	/// </summary>
 	private StaticInitializerPlan? ReportScalarFailure(ConstantResult result, TextSpan span)
 	{
 		var reason = result switch
@@ -311,25 +410,37 @@ internal sealed class StaticInitializerPlanner(BindingContext context, Cancellat
 			ConstantDependent dependent => dependent.Obligation,
 			ConstantNotConstant notConstant => notConstant.Reason,
 			ConstantUnsupported unsupported => unsupported.Reason,
-			IntegerConstant or FloatingConstant or BooleanConstant or CharacterConstant or StringConstant or EnumConstant or null => "The selected value cannot form the destination storage."
+			IntegerConstant or FloatingConstant or BooleanConstant or CharacterConstant or StringConstant or EnumConstant or null => "The selected value cannot form the destination storage.",
 		};
 		var diagnosticId = result is ConstantInvalid { DiagnosticId: not null } diagnostic
 			? diagnostic.DiagnosticId!
 			: DiagnosticIds.GlobalInitializerNotConstant;
+
 		Report(span, reason, diagnosticId);
+
 		return null;
 	}
 
+	/// <summary>
+	/// Reports a planner diagnostic on the active compilation-unit context, falling back
+	/// to the first available file context when the current unit is unavailable.
+	/// </summary>
 	private void Report(TextSpan span, string message, string diagnosticId)
 	{
 		CompilationContext? fileContext = null;
 		if (context.CurrentUnit is { } unit && context.FileContexts.TryGetValue(unit, out var current))
+		{
 			fileContext = current;
+		}
 		else
+		{
 			fileContext = context.FileContexts.Values.FirstOrDefault();
+		}
 
 		if (fileContext is not null)
+		{
 			context.Diagnostics.Report(fileContext, span, message, diagnosticId);
+		}
 	}
 
 	/// <summary>
@@ -339,14 +450,15 @@ internal sealed class StaticInitializerPlanner(BindingContext context, Cancellat
 	{
 		var width = context.Target.GetIntegerBitWidth(target);
 		var bits = IntegerConstantOperations.Normalize(value, width, false);
+
 		return new StaticIntegerInitializer((ulong)bits);
 	}
 
 	/// <summary>
 	/// Preserves the exact selected destination floating representation.
 	/// </summary>
-	private static StaticInitializerPlan BuildFloating(FloatingConstant value)
+	private static StaticInitializerPlan BuildFloating(FloatingConstant floatingValue)
 	{
-		return new StaticFloatingInitializer(value.Bits, value.Type.Equals(TypeSymbol.Float));
+		return new StaticFloatingInitializer(floatingValue.Bits, floatingValue.Type.Equals(TypeSymbol.Float));
 	}
 }

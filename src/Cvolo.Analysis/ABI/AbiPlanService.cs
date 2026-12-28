@@ -13,44 +13,83 @@ namespace Cvolo.Analysis.ABI;
 /// Composes concrete signature transport from the existing managed aggregate
 /// classifier. No LLVM types or host-dependent layout decisions enter this service.
 /// </summary>
+/// <param name="layout">
+/// Layout service providing the target profile and storage queries.
+/// </param>
+/// <param name="needsDestruction">
+/// Optional predicate identifying elements with destruction obligations.
+/// </param>
 public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bool>? needsDestruction = null)
 {
 	/// <summary>
 	/// Produces a signature only when every required native aggregate position is
 	/// supported. The caller must resolve the callable and its substitution first.
 	/// </summary>
-	public bool TryGetSignature(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind, string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
+	public bool TryGetSignature(
+		TypeSymbol returnType,
+		IReadOnlyList<TypeSymbol> parameters,
+		AbiSignatureKind kind,
+		string? callingConvention,
+		bool isVariadic,
+		out AbiSignaturePlan plan)
 	{
 		plan = null!;
-		if (!layout.Target.IsLayoutSupported
-			|| kind == AbiSignatureKind.SafeDelegateThunk && (GetOwnershipArrayState(returnType) is not null
-				|| parameters.Any(parameter => GetOwnershipArrayState(parameter) is not null)))
+
+		if (!layout.Target.IsLayoutSupported)
 			return false;
 
-		var resultKey = CaptureValue(returnType, kind, true);
-		if (resultKey is null)
+		if (kind == AbiSignatureKind.SafeDelegateThunk && HasOwnershipArrayState(returnType, parameters))
 			return false;
 
-		var keys = new List<ValueKey>(parameters.Count);
+		var returnKey = CaptureValue(returnType, kind, isReturn: true);
+		if (returnKey is null)
+			return false;
+
+		var parameterKeys = new List<ValueKey>(parameters.Count);
 		foreach (var parameter in parameters)
 		{
-			var key = CaptureValue(parameter, kind, false);
-			if (key is null)
+			var parameterKey = CaptureValue(parameter, kind, isReturn: false);
+
+			if (parameterKey is null)
 				return false;
 
-			keys.Add(key);
+			parameterKeys.Add(parameterKey);
 		}
 
-		var convention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
-		var signature = new SignatureKey(layout.Target.Triple, layout.PointerBytes, kind, convention, isVariadic, resultKey, new ParameterKeys(keys));
-		var transport = layout.SemanticQueries.Get(SignatureTransport, signature);
-		if (transport is null)
+		var effectiveConvention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
+		var signatureKey = new SignatureKey(
+			layout.Target.Triple,
+			layout.PointerBytes,
+			kind,
+			effectiveConvention,
+			isVariadic,
+			returnKey,
+			new ParameterKeys(parameterKeys));
+		var signatureFacts = layout.SemanticQueries.Get(SignatureTransport, signatureKey);
+
+		if (signatureFacts is null)
 			return false;
 
 		// Reattach semantic identity in the current universe. Only the physical
 		// transport is reusable, never a prior AbiSignaturePlan or TypeSymbol.
-		var values = parameters.Select((parameter, index) => AttachState(transport.Parameters[index].Attach(parameter), kind)).ToArray();
-		plan = new AbiSignaturePlan(layout.Target, kind, convention, isVariadic, AttachState(transport.Return.Attach(returnType), kind), values);
+		var parameterPlans = new AbiValuePlan[parameters.Count];
+
+		for (var parameterIndex = 0; parameterIndex < parameters.Count; parameterIndex++)
+		{
+			parameterPlans[parameterIndex] = AttachState(
+				signatureFacts.Parameters[parameterIndex].Attach(parameters[parameterIndex]),
+				kind);
+		}
+
+		var returnPlan = AttachState(signatureFacts.Return.Attach(returnType), kind);
+		plan = new AbiSignaturePlan(
+			layout.Target,
+			kind,
+			effectiveConvention,
+			isVariadic,
+			returnPlan,
+			parameterPlans);
+
 		return true;
 	}
 
@@ -61,8 +100,20 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 	public bool MatchesNativeCallable(AbiSignaturePlan declaration, FunctionSymbol callable)
 	{
 		var convention = callable.CallingConvention ?? "C";
-		if (!TryGetSignature(callable.ReturnType, callable.Parameters.Select(parameter => parameter.Type).ToArray(), AbiSignatureKind.Native, convention, callable.IsVariadic, out var expected))
+		var parameterTypes = callable.Parameters
+			.Select(parameter => parameter.Type)
+			.ToArray();
+
+		if (!TryGetSignature(
+			callable.ReturnType,
+			parameterTypes,
+			AbiSignatureKind.Native,
+			convention,
+			callable.IsVariadic,
+			out var expected))
+		{
 			return false;
+		}
 
 		return declaration.IsCompatibleWith(expected);
 	}
@@ -75,30 +126,26 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 	/// </summary>
 	public bool MatchesRuntimeAllocationCall(AbiSignaturePlan declaration, FunctionSymbol callable)
 	{
-		if (!callable.IsExtern || callable.IsVariadic || callable.Parameters.Count != 1 || (callable.CallingConvention ?? "C") != "C")
+		if (!callable.IsExtern)
 			return false;
 
-		var parameter = callable.Parameters[0].Type;
-		switch (callable.Name)
+		if (callable.IsVariadic)
+			return false;
+
+		if (callable.Parameters.Count != 1)
+			return false;
+
+		if ((callable.CallingConvention ?? "C") != "C")
+			return false;
+
+		var parameterType = callable.Parameters[0].Type;
+
+		return callable.Name switch
 		{
-			case "malloc":
-				if (callable.ReturnType is not RawPointerTypeSymbol result || !result.ElementType.Equals(TypeSymbol.Void))
-					return false;
-
-				if (!parameter.Equals(TypeSymbol.Int) && !parameter.Equals(TypeSymbol.ULong))
-					return false;
-
-				return TryGetSignature(TypeSymbol.String, [TypeSymbol.ULong], AbiSignatureKind.Native, "C", false, out var allocation)
-					&& declaration.IsCompatibleWith(allocation);
-			case "free":
-				if (!callable.ReturnType.Equals(TypeSymbol.Void) || parameter is not RawPointerTypeSymbol pointer || !pointer.ElementType.Equals(TypeSymbol.Void))
-					return false;
-
-				return TryGetSignature(TypeSymbol.Void, [TypeSymbol.String], AbiSignatureKind.Native, "C", false, out var release)
-					&& declaration.IsCompatibleWith(release);
-			default:
-				return false;
-		}
+			"malloc" => MatchesRuntimeMallocCall(declaration, callable.ReturnType, parameterType),
+			"free" => MatchesRuntimeFreeCall(declaration, callable.ReturnType, parameterType),
+			_ => false,
+		};
 	}
 
 	/// <summary>
@@ -110,8 +157,10 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 		if (callable.IsVariadic)
 			return false;
 
-		if (!TryGetSignature(returnType, parameters, AbiSignatureKind.Native, convention, false, out var expected))
+		if (!TryGetSignature(returnType, parameters, AbiSignatureKind.Native, convention, isVariadic: false, out var expected))
+		{
 			return false;
+		}
 
 		return MatchesNativeCallable(expected, callable);
 	}
@@ -126,21 +175,25 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 		if (signature is not null && signature.Parameters.Count != callable.Parameters.Count)
 			throw new InvalidOperationException("Alias evidence does not match the callable signature.");
 
-		var result = new List<AbiNoAliasPlan>();
-		for (var i = 0; i < callable.Parameters.Count; i++)
+		var plans = new List<AbiNoAliasPlan>();
+
+		for (var parameterIndex = 0; parameterIndex < callable.Parameters.Count; parameterIndex++)
 		{
-			var evidence = callable.GetNoAliasEvidence(callable.Parameters[i]);
+			var evidence = callable.GetNoAliasEvidence(callable.Parameters[parameterIndex]);
+
 			if (!isDefinition)
+			{
 				evidence &= NoAliasEvidence.ExplicitAssertion;
+			}
 
 			if (evidence == NoAliasEvidence.None)
 				continue;
 
-			var index = signature?.GetParameterAttributeIndex(i) ?? i + 1;
-			result.Add(new AbiNoAliasPlan(index, evidence));
+			var index = signature?.GetParameterAttributeIndex(parameterIndex) ?? parameterIndex + 1;
+			plans.Add(new AbiNoAliasPlan(index, evidence));
 		}
 
-		return Array.AsReadOnly(result.ToArray());
+		return Array.AsReadOnly(plans.ToArray());
 	}
 
 	/// <summary>
@@ -157,8 +210,7 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 	/// </summary>
 	internal static AbiScalarConversion GetVariadicScalarConversion(TypeIdentity type)
 	{
-		if (type.Equals(TypeSymbol.Bool.Identity) || type.Equals(TypeSymbol.Char.Identity)
-			|| type.Equals(TypeSymbol.Byte.Identity) || type.Equals(TypeSymbol.UShort.Identity))
+		if (IsZeroExtendedVariadicType(type))
 			return AbiScalarConversion.ZeroExtendToInt32;
 
 		if (type.Equals(TypeSymbol.SByte.Identity) || type.Equals(TypeSymbol.Short.Identity))
@@ -176,18 +228,20 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 	public bool TryGetValue(TypeSymbol type, AbiSignatureKind kind, bool isReturn, out AbiValuePlan plan)
 	{
 		plan = null!;
-		var key = CaptureValue(type, kind, isReturn);
-		if (key is null)
+
+		var valueKey = CaptureValue(type, kind, isReturn: isReturn);
+		if (valueKey is null)
 			return false;
 
-		var value = layout.SemanticQueries.Get(ValueTransport, key);
-		if (value is not { } facts)
+		var transportFacts = layout.SemanticQueries.Get(ValueTransport, valueKey);
+		if (transportFacts is not { } facts)
 			return false;
 
 		if (kind == AbiSignatureKind.SafeDelegateThunk && GetOwnershipArrayState(type) is not null)
 			return false;
 
 		plan = AttachState(facts.Attach(type), kind);
+
 		return true;
 	}
 
@@ -197,22 +251,106 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 	/// </summary>
 	public OwnershipArrayStatePlan? GetOwnershipArrayState(TypeSymbol type)
 	{
-		return type is ArrayTypeSymbol { Size: > 0 } array
-			&& !array.Identity.IsDependent && !array.ElementType.Identity.IsDependent
-			&& array.OpenApplication is null && array.ElementType.OpenApplication is null
-			&& needsDestruction?.Invoke(array.ElementType) == true
-			? new OwnershipArrayStatePlan(array.Identity, array.ElementType.Identity, array.Size) : null;
+		if (type is not ArrayTypeSymbol { Size: > 0 } array)
+			return null;
+
+		if (array.Identity.IsDependent || array.ElementType.Identity.IsDependent)
+			return null;
+
+		if (array.OpenApplication is not null || array.ElementType.OpenApplication is not null)
+			return null;
+
+		if (needsDestruction?.Invoke(array.ElementType) != true)
+			return null;
+
+		return new OwnershipArrayStatePlan(array.Identity, array.ElementType.Identity, array.Size);
 	}
 
-	private AbiValuePlan AttachState(AbiValuePlan plan, AbiSignatureKind kind)
+	/// <summary>
+	/// Validates the legacy malloc declaration against the runtime allocation signature.
+	/// </summary>
+	private bool MatchesRuntimeMallocCall(AbiSignaturePlan declaration, TypeSymbol returnType, TypeSymbol parameterType)
 	{
-		return kind == AbiSignatureKind.Internal
-			? plan with { OwnershipState = GetOwnershipArrayState(plan.SemanticType) } : plan;
+		if (returnType is not RawPointerTypeSymbol returnPointer)
+			return false;
+
+		if (!returnPointer.ElementType.Equals(TypeSymbol.Void))
+			return false;
+
+		if (!parameterType.Equals(TypeSymbol.Int) && !parameterType.Equals(TypeSymbol.ULong))
+			return false;
+
+		if (!TryGetSignature(TypeSymbol.String, [TypeSymbol.ULong], AbiSignatureKind.Native, "C", isVariadic: false, out var allocationPlan))
+		{
+			return false;
+		}
+
+		return declaration.IsCompatibleWith(allocationPlan);
 	}
 
+	/// <summary>
+	/// Validates the legacy free declaration against the runtime release signature.
+	/// </summary>
+	private bool MatchesRuntimeFreeCall(AbiSignaturePlan declaration, TypeSymbol returnType, TypeSymbol parameterType)
+	{
+		if (!returnType.Equals(TypeSymbol.Void))
+			return false;
+
+		if (parameterType is not RawPointerTypeSymbol pointer)
+			return false;
+
+		if (!pointer.ElementType.Equals(TypeSymbol.Void))
+			return false;
+
+		if (!TryGetSignature(TypeSymbol.Void, [TypeSymbol.String], AbiSignatureKind.Native, "C", isVariadic: false, out var releasePlan))
+		{
+			return false;
+		}
+
+		return declaration.IsCompatibleWith(releasePlan);
+	}
+
+	/// <summary>
+	/// Reports whether the return or any parameter carries an owning fixed-array
+	/// state that safe delegate thunks cannot transport.
+	/// </summary>
+	private bool HasOwnershipArrayState(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters)
+	{
+		if (GetOwnershipArrayState(returnType) is not null)
+			return true;
+
+		foreach (var parameter in parameters)
+		{
+			if (GetOwnershipArrayState(parameter) is not null)
+				return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Attaches internal ownership state only to plans crossing an internal boundary.
+	/// </summary>
+	private AbiValuePlan AttachState(AbiValuePlan valuePlan, AbiSignatureKind kind)
+	{
+		if (kind != AbiSignatureKind.Internal)
+			return valuePlan;
+
+		return valuePlan with { OwnershipState = GetOwnershipArrayState(valuePlan.SemanticType) };
+	}
+
+	/// <summary>
+	/// Captures the layout-independent physical facts needed to build a value plan.
+	/// </summary>
 	private ValueKey? CaptureValue(TypeSymbol type, AbiSignatureKind kind, bool isReturn)
 	{
-		if (type.Identity.IsDependent || type.OpenApplication is not null || type.Equals(TypeSymbol.Null))
+		if (type.Identity.IsDependent)
+			return null;
+
+		if (type.OpenApplication is not null)
+			return null;
+
+		if (type.Equals(TypeSymbol.Null))
 			return null;
 
 		if (type.Equals(TypeSymbol.Void))
@@ -224,64 +362,128 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 		if (kind != AbiSignatureKind.Native || !NativeAbiAggregateClassification.RequiresTargetClassification(type))
 			return new ValueKey(layout.CaptureStorageQuery(type), null);
 
-		var native = NativeAbiAggregateClassification.CaptureTransport(type, layout, layout.Target.SupportsNativeAggregateAbi, isReturn);
-		return native is null ? null : new ValueKey(null, native);
+		var nativeTransport = NativeAbiAggregateClassification.CaptureTransport(
+			type,
+			layout,
+			layout.Target.SupportsNativeAggregateAbi,
+			isReturn
+		);
+
+		if (nativeTransport is null)
+			return null;
+
+		return new ValueKey(null, nativeTransport);
 	}
 
+	/// <summary>
+	/// Reports whether C default variadic promotion zero-extends this scalar type.
+	/// </summary>
+	private static bool IsZeroExtendedVariadicType(TypeIdentity type)
+	{
+		if (type.Equals(TypeSymbol.Bool.Identity))
+			return true;
+
+		if (type.Equals(TypeSymbol.Char.Identity))
+			return true;
+
+		if (type.Equals(TypeSymbol.Byte.Identity))
+			return true;
+
+		return type.Equals(TypeSymbol.UShort.Identity);
+	}
+
+	// Query key for direct storage or native aggregate transport facts.
 	private sealed record ValueKey(TypeLayoutService.StorageQueryKey? Direct, NativeAbiAggregateClassification.NativeTransportKey? Native);
 
+	// Cached physical width facts used to materialize a value plan.
 	private readonly record struct ValueFacts(AbiPassingMode Mode, int IntegerBits, int Size, int Alignment)
 	{
+		/// <summary>
+		/// Materializes the cached transport facts for the current semantic type.
+		/// </summary>
 		public AbiValuePlan Attach(TypeSymbol type)
 		{
 			return new AbiValuePlan(type, Mode, IntegerBits, Size, Alignment);
 		}
 	}
 
+	// Caches physical transport facts for a captured value query key.
 	private static readonly QueryDefinition<ValueKey, ValueFacts?> ValueTransport = new("abi.value", EvaluateValue, revisionIndependent: true);
 
-	private static ValueFacts? EvaluateValue(QueryContext query, ValueKey key)
+	/// <summary>
+	/// Resolves native aggregate or direct storage transport for a captured value key.
+	/// </summary>
+	private static ValueFacts? EvaluateValue(QueryContext query, ValueKey valueKey)
 	{
-		if (key.Native is { } native)
+		if (valueKey.Native is { } nativeKey)
 		{
-			var aggregate = query.Require(NativeAbiAggregateClassification.NativeTransport, native);
-			if (aggregate is not { } facts)
+			var aggregate = query.Require(NativeAbiAggregateClassification.NativeTransport, nativeKey);
+
+			if (aggregate is not { } aggregateFacts)
 				return null;
 
-			var mode = facts.Kind == NativeAggregatePassKind.DirectInteger ? AbiPassingMode.IntegerAggregate : AbiPassingMode.IndirectAggregate;
-			return new ValueFacts(mode, facts.IntegerBits, facts.Size, facts.Alignment);
+			var passingMode = aggregateFacts.Kind == NativeAggregatePassKind.DirectInteger
+				? AbiPassingMode.IntegerAggregate
+				: AbiPassingMode.IndirectAggregate;
+
+			return new ValueFacts(passingMode, aggregateFacts.IntegerBits, aggregateFacts.Size, aggregateFacts.Alignment);
 		}
 
-		if (key.Direct is not { } direct)
+		if (valueKey.Direct is not { } directKey)
 			return new ValueFacts(AbiPassingMode.Direct, 0, 0, 0);
 
-		var storage = query.Require(DirectTransport, direct);
-		return storage is { } value ? new ValueFacts(AbiPassingMode.Direct, 0, value.Size, value.Alignment) : null;
+		var directStorage = query.Require(DirectTransport, directKey);
+		if (directStorage is not { } directFacts)
+			return null;
+
+		return new ValueFacts(AbiPassingMode.Direct, 0, directFacts.Size, directFacts.Alignment);
 	}
 
+	// Query key for one complete captured physical signature.
 	private sealed record SignatureKey(string TargetTriple, int PointerBytes, AbiSignatureKind Kind, string? Convention, bool IsVariadic, ValueKey Return, ParameterKeys Parameters);
 
+	// Cached physical facts for the return and ordered parameter transports.
 	private sealed record SignatureFacts(ValueFacts Return, IReadOnlyList<ValueFacts> Parameters);
 
-	private sealed class ParameterKeys(IEnumerable<ValueKey> keys) : IEquatable<ParameterKeys>
+	// Value equality wrapper for the ordered captured parameter keys.
+	private sealed class ParameterKeys(IEnumerable<ValueKey> parameterKeys) : IEquatable<ParameterKeys>
 	{
-		public IReadOnlyList<ValueKey> Items { get; } = Array.AsReadOnly(keys.ToArray());
+		// Ordered parameter keys used by signature equality and hashing.
+		public IReadOnlyList<ValueKey> Keys { get; } = Array.AsReadOnly(parameterKeys.ToArray());
 
+		/// <summary>
+		/// Compares the ordered parameter keys for value equality.
+		/// </summary>
 		public bool Equals(ParameterKeys? other)
 		{
-			return other is not null && Items.SequenceEqual(other.Items);
+			if (other is null)
+				return false;
+
+			return Keys.SequenceEqual(other.Keys);
 		}
 
+		/// <summary>
+		/// Compares this key with another object by type and parameter values.
+		/// </summary>
 		public override bool Equals(object? obj)
 		{
-			return obj is ParameterKeys other && Equals(other);
+			if (obj is not ParameterKeys other)
+				return false;
+
+			return Equals(other);
 		}
 
+		/// <summary>
+		/// Computes a combined hash code in parameter order.
+		/// </summary>
 		public override int GetHashCode()
 		{
 			var hash = new HashCode();
-			foreach (var key in Items)
-				hash.Add(key);
+
+			foreach (var parameterKey in Keys)
+			{
+				hash.Add(parameterKey);
+			}
 
 			return hash.ToHashCode();
 		}
@@ -291,37 +493,59 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 	/// Composes the full ordered physical signature through the value and storage
 	/// queries. Unsupported positions reject the complete signature, not a partial plan.
 	/// </summary>
-	private static readonly QueryDefinition<SignatureKey, SignatureFacts?> SignatureTransport = new("abi.signature", (query, key) =>
+	private static readonly QueryDefinition<SignatureKey, SignatureFacts?> SignatureTransport =
+		new("abi.signature", EvaluateSignature, revisionIndependent: true);
+
+	/// <summary>
+	/// Evaluates every return and parameter value transport in logical order.
+	/// </summary>
+	private static SignatureFacts? EvaluateSignature(QueryContext query, SignatureKey signatureKey)
 	{
-		var result = query.Require(ValueTransport, key.Return);
-		if (result is not { } returnFacts)
+		var returnValueFacts = query.Require(ValueTransport, signatureKey.Return);
+
+		if (returnValueFacts is not { } returnFacts)
 			return null;
 
-		var parameters = new List<ValueFacts>();
-		foreach (var parameter in key.Parameters.Items)
+		var parameterFacts = new List<ValueFacts>();
+
+		foreach (var parameterKey in signatureKey.Parameters.Keys)
 		{
-			var value = query.Require(ValueTransport, parameter);
-			if (value is not { } facts)
+			var parameterValueFacts = query.Require(ValueTransport, parameterKey);
+
+			if (parameterValueFacts is not { } parameterTransportFacts)
 				return null;
 
-			parameters.Add(facts);
+			parameterFacts.Add(parameterTransportFacts);
 		}
 
-		return new SignatureFacts(returnFacts, parameters.AsReadOnly());
-	}, revisionIndependent: true);
+		return new SignatureFacts(returnFacts, parameterFacts.AsReadOnly());
+	}
 
+	// Cached byte size and alignment for direct storage transport.
 	private readonly record struct DirectTransportFacts(int Size, int Alignment);
 
 	/// <summary>
 	/// Direct transport uses the same concrete storage dependency as layout constants.
 	/// Semantic type identity is attached by the caller in the current universe.
 	/// </summary>
-	private static readonly QueryDefinition<TypeLayoutService.StorageQueryKey, DirectTransportFacts?> DirectTransport = new("abi.direct.storage", (query, key) =>
+	private static readonly QueryDefinition<TypeLayoutService.StorageQueryKey, DirectTransportFacts?> DirectTransport = new(
+		"abi.direct.storage",
+		EvaluateDirectTransport,
+		revisionIndependent: true);
+
+	/// <summary>
+	/// Resolves concrete storage bounds and rejects values outside the int range.
+	/// </summary>
+	private static DirectTransportFacts? EvaluateDirectTransport(QueryContext query, TypeLayoutService.StorageQueryKey storageKey)
 	{
-		var storage = query.Require(TypeLayoutService.ConcreteStorage, key);
-		if (storage is not { } physical || physical.Size > int.MaxValue || physical.Alignment > int.MaxValue)
+		var concreteStorage = query.Require(TypeLayoutService.ConcreteStorage, storageKey);
+
+		if (concreteStorage is not { } physical)
+			return null;
+
+		if (physical.Size > int.MaxValue || physical.Alignment > int.MaxValue)
 			return null;
 
 		return new DirectTransportFacts((int)physical.Size, (int)physical.Alignment);
-	}, revisionIndependent: true);
+	}
 }
