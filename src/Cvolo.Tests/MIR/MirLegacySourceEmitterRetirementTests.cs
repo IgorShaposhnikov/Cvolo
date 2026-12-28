@@ -50,8 +50,6 @@ public sealed class MirLegacySourceEmitterRetirementTests
 		Assert.Null(typeof(BindingContext).GetProperty("LegacySourceResolutionEnabled", AllInstance | AllStatic));
 		Assert.Empty(typeof(BindingContext).GetFields(AllInstance | AllStatic).Where(field =>
 			field.Name.Contains("legacySourceResolution", StringComparison.OrdinalIgnoreCase)));
-		Assert.True(MirRetirementLedger.IsRetired("RequireLegacySourceResolution"));
-		Assert.True(MirRetirementLedger.IsRetired("MirLegacyInferenceOptIn"));
 	}
 
 	/// <summary>
@@ -69,14 +67,8 @@ public sealed class MirLegacySourceEmitterRetirementTests
 		var forbidden = new Regex(
 			@"\b(?:MirLegacyInferenceOptIn|InferBackingTransfers|InferPrivateBackingReleases|RequireLegacySourceResolution|DisableLegacySourceResolution|EnableLegacySourceResolution|LegacySourceResolutionEnabled)\b",
 			RegexOptions.CultureInvariant);
-		var ledger = Path.Combine(root, "src", "Cvolo.Analysis", "MIR", "Verification", "MirEffectRevisionBoundary.cs");
 		foreach (var file in EnumerateProductionSources(root))
 		{
-			if (string.Equals(Path.GetFullPath(file), Path.GetFullPath(ledger), StringComparison.OrdinalIgnoreCase))
-			{
-				continue;
-			}
-
 			var match = forbidden.Match(File.ReadAllText(file));
 			Assert.False(match.Success, $"Legacy inference/source-resolution symbol '{match.Value}' remains in {Path.GetRelativePath(root, file)}.");
 		}
@@ -95,11 +87,6 @@ public sealed class MirLegacySourceEmitterRetirementTests
 			RegexOptions.CultureInvariant);
 		foreach (var file in EnumerateProductionSources(root))
 		{
-			if (Path.GetFileName(file).Equals("MirEffectRevisionBoundary.cs", StringComparison.OrdinalIgnoreCase))
-			{
-				continue;
-			}
-
 			var match = legacyCall.Match(File.ReadAllText(file));
 			Assert.False(match.Success, $"Legacy inference call remains in {Path.GetRelativePath(root, file)}.");
 		}

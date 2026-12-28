@@ -177,9 +177,9 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 	public void RetiredOwnershipAuthorityIsNotFallback()
 	{
 		Assert.True(MirRetirementLedger.IsComplete());
-		Assert.True(MirRetirementLedger.RetiredAuthoritiesAwaitCutover());
-		Assert.True(MirRetirementLedger.IsRetired("InferBackingTransfers"));
-		Assert.True(MirRetirementLedger.IsRetired("InferPrivateBackingReleases"));
+		Assert.True(MirRetirementLedger.DeferredAuthoritiesAwaitCutover());
+		Assert.Null(typeof(MirLowerer).GetMethod("InferBackingTransfers", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic | ReflectionBindingFlags.Static));
+		Assert.Null(typeof(MirLowerer).GetMethod("InferPrivateBackingReleases", ReflectionBindingFlags.Instance | ReflectionBindingFlags.Public | ReflectionBindingFlags.NonPublic | ReflectionBindingFlags.Static));
 		using var generator = new CodeGenerator("retirement-no-ownership-fallback", new TargetLayout());
 		var (context, executable, file) = Prepare("int Compute(int value) { return value + 1; }\nint main() { return Compute(1); }\n", generator);
 		AssertFrozenFactsWithoutResolvedMaps(context);
@@ -227,31 +227,12 @@ public sealed class MirRetirementBoundaryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// The emitter-scoped escape and heap-owner cleanup helpers remain tracked
-	/// as temporary retirement adapters, and renamed identifiers in the same
-	/// semantic family cannot bypass the retirement inventory.
+	/// Emitter-scoped escape and heap-owner cleanup helpers remain absent, and
+	/// renamed identifiers in the same semantic family cannot enter the emitter.
 	/// </summary>
 	[Fact]
 	public void EscapingEmitterHelpersCannotEvadeRetirementByRenaming()
 	{
-		Assert.True(MirRetirementLedger.IsComplete());
-		var ledgerSymbols = MirRetirementLedger.Entries
-			.SelectMany(entry => entry.RelatedSymbols)
-			.ToHashSet(StringComparer.Ordinal);
-		foreach (var required in new[]
-		{
-			"FindEscapingReturnOwners",
-			"EscapingReturnOwners",
-			"EscapingHeapOwners",
-			"CarriesHeapReference"
-		})
-		{
-			var entry = Assert.Single(MirRetirementLedger.Entries, row => row.Helper == required);
-			Assert.Equal(MirRetirementDisposition.Retired, entry.Disposition);
-			Assert.Equal(MirRetirementMilestone.LegacySourceRetirement, entry.Milestone);
-			Assert.True(entry.ReplacementRequired);
-		}
-
 		var root = FindRepositoryRoot();
 		var emitterRoot = Path.Combine(root, "src", "Cvolo.Emitter.LLVM");
 		var pattern = new Regex(

@@ -160,7 +160,7 @@ public sealed class MirScopeBoundaryTests
 		Assert.False(OwnershipPolicyTable.IsPermitted(OwnershipOperationFamily.SharedBorrow));
 		Assert.False(EffectPolicyTable.IsPermitted(EffectOperationFamily.SharedBorrowEffect));
 		Assert.True(MirRetirementLedger.IsComplete());
-		Assert.True(MirRetirementLedger.RetiredAuthoritiesAwaitCutover());
+		Assert.True(MirRetirementLedger.DeferredAuthoritiesAwaitCutover());
 		Assert.All(MirRetirementLedger.Entries, entry =>
 		{
 			Assert.False(string.IsNullOrWhiteSpace(entry.Helper));

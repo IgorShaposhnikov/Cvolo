@@ -60,43 +60,19 @@ public sealed class MirSemanticBoundaryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Retired provisional helpers remain recorded as retired compatibility
-	/// entries rather than retained alternate authorities.
+	/// Engine mechanisms such as drop recipes and scalar body emission remain
+	/// recorded as retained mechanisms rather than retired compatibility entries.
 	/// </summary>
 	[Fact]
 	public void RetiredHelperIsNotAlternateAuthority()
 	{
 		Assert.True(MirRetirementLedger.IsComplete());
-		Assert.True(MirRetirementLedger.IsRetired("InferBackingTransfers"));
-		Assert.True(MirRetirementLedger.IsRetired("InferPrivateBackingReleases"));
 		Assert.False(MirRetirementLedger.IsRetired("MirDropRecipes"));
 		Assert.False(MirRetirementLedger.IsRetired("MirScalarBodyEmitter"));
+		Assert.Contains(MirRetirementLedger.Entries, entry => entry.Helper == "MirDropRecipes"
+			&& entry.Disposition == MirRetirementDisposition.RetainedMechanism);
 		Assert.Contains(MirRetirementLedger.Entries, entry => entry.Helper == "MirScalarBodyEmitter"
 			&& entry.Disposition == MirRetirementDisposition.RetainedMechanism);
-	}
-
-	/// <summary>
-	/// Retired emitter escape-closure helpers remain recorded as retired
-	/// compatibility entries rather than retained alternate authorities.
-	/// </summary>
-	[Fact]
-	public void EscapingHelpersAreTemporaryAdaptersNotAlternateAuthority()
-	{
-		Assert.True(MirRetirementLedger.IsComplete());
-		foreach (var helper in new[]
-		{
-			"FindEscapingReturnOwners",
-			"EscapingReturnOwners",
-			"EscapingHeapOwners",
-			"CarriesHeapReference"
-		})
-		{
-			Assert.True(MirRetirementLedger.IsRetired(helper));
-			var row = Assert.Single(MirRetirementLedger.Entries, entry => entry.Helper == helper);
-			Assert.Equal(MirRetirementDisposition.Retired, row.Disposition);
-			Assert.Equal(MirRetirementMilestone.LegacySourceRetirement, row.Milestone);
-			Assert.True(row.ReplacementRequired);
-		}
 	}
 
 	/// <summary>

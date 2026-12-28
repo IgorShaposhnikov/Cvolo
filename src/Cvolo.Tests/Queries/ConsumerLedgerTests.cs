@@ -1,5 +1,5 @@
 using System.Text.RegularExpressions;
-using Cvolo.Analysis.MIR;
+using Cvolo.Tests.MIR;
 
 namespace Cvolo.Tests.Queries;
 
@@ -103,8 +103,7 @@ public sealed partial class ConsumerLedgerTests
 			"PackageTemplateSource",
 			"PackCompilation.LegacyMetadataPublication",
 			"ToolingInspectionConsumers",
-			"SourceSyntaxRewriters",
-			"ResolvedStructTypeName"
+			"SourceSyntaxRewriters"
 		};
 		Assert.True(MirRetirementLedger.IsComplete());
 		foreach (var helper in required)
@@ -122,9 +121,6 @@ public sealed partial class ConsumerLedgerTests
 		Assert.Contains("GetEffectiveConstructorArguments", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
 		Assert.DoesNotContain("MirLegacyInferenceOptIn", Read(sourceRoot, "Cvolo.Analysis/BindingContext.BodyAnalysis.cs"));
 		Assert.DoesNotContain("RequireLegacySourceResolution", Read(sourceRoot, "Cvolo.Analysis/BindingContext.cs"));
-		Assert.True(MirRetirementLedger.IsRetired("MirLegacyInferenceOptIn"));
-		Assert.True(MirRetirementLedger.IsRetired("RequireLegacySourceResolution"));
-		Assert.True(MirRetirementLedger.IsRetired("LegacySourceAstEmission"));
 		Assert.Contains("CompilationSession.Create", Read(sourceRoot, "Cvolo/Drivers/CompilerDriver.cs"));
 		Assert.Contains("CompilationSession.Create", Read(sourceRoot, "Cvolo.Packaging/PackCompilation.cs"));
 		Assert.Contains("CompilationService.FromQuerySnapshot", Read(sourceRoot, "Cvolo.Compiler.Tooling/Internal/BinderAdapter.cs"));

@@ -1,16 +1,13 @@
-using System.Reflection;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis;
-using Cvolo.Analysis.HIR;
-using Cvolo.Analysis.MIR;
 
 namespace Cvolo.Tests.MIR;
 
 /// <summary>
-/// Verifies the complete retirement inventory: every retired or temporary
-/// authority names a cutover row with live production consumers, every
-/// resolved semantic map has an explicit disposition, temporary adapters name
-/// a retirement milestone, and pure syntax navigation stays non-competing.
+/// Verifies the test-support compatibility inventory: every deferred authority
+/// names a cutover row with live production consumers, temporary adapters name
+/// a retirement milestone, pure syntax navigation stays non-competing, and the
+/// retirement ledger types remain out of the production assembly.
 /// </summary>
 public sealed class MirPipelineRetirementTests
 {
@@ -19,10 +16,10 @@ public sealed class MirPipelineRetirementTests
 		RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
 	[Fact]
-	public void EveryRetiredAuthorityHasCutoverRow()
+	public void EveryDeferredAuthorityHasCutoverRow()
 	{
 		Assert.True(MirRetirementLedger.IsComplete());
-		Assert.True(MirRetirementLedger.RetiredAuthoritiesAwaitCutover());
+		Assert.True(MirRetirementLedger.DeferredAuthoritiesAwaitCutover());
 		var rowsAwaitingRetirement = MirRetirementLedger.Entries
 			.Where(entry => RequiresDeferredCutover(entry.Disposition))
 			.ToArray();
@@ -92,35 +89,21 @@ public sealed class MirPipelineRetirementTests
 	}
 
 	[Fact]
-	public void EveryResolvedMapHasExplicitDisposition()
+	public void RetirementLedgerTypesAreAbsentFromProduction()
 	{
-		var ledgerNames = MirRetirementLedger.Entries
-			.Select(entry => entry.Helper)
-			.ToHashSet(StringComparer.Ordinal);
-		var manifestNames = HirResolvedMapLedger.Entries
-			.Select(entry => entry.Name)
-			.ToArray();
-		Assert.NotEmpty(manifestNames);
-		Assert.All(manifestNames, name =>
+		var production = typeof(BindingContext).Assembly;
+		foreach (var typeName in new[]
 		{
-			Assert.True(ledgerNames.Contains(name), $"Resolved map has no explicit ledger row: {name}");
-			var row = MirRetirementLedger.Entries.Single(entry => entry.Helper == name);
-			Assert.NotEqual(MirRetirementDisposition.RetainedNonCompeting, row.Disposition);
-			Assert.True(RequiresDeferredCutover(row.Disposition), name);
-		});
-
-		const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
-		var reflectedNames = typeof(BindingContext).GetProperties(flags)
-			.Where(property => property.Name.StartsWith("Resolved", StringComparison.Ordinal)
-				&& property.GetIndexParameters().Length == 0)
-			.Select(property => property.Name)
-			.Concat(typeof(BindingContext).GetFields(flags)
-				.Where(field => field.Name.StartsWith("Resolved", StringComparison.Ordinal))
-				.Select(field => field.Name))
-			.Distinct(StringComparer.Ordinal)
-			.ToArray();
-		Assert.All(reflectedNames, name =>
-			Assert.True(ledgerNames.Contains(name), $"BindingContext resolved map has no explicit ledger row: {name}"));
+			"Cvolo.Analysis.MIR.MirRetirementLedger",
+			"Cvolo.Analysis.MIR.MirRetirementLedgerEntry",
+			"Cvolo.Analysis.MIR.MirRetirementDisposition",
+			"Cvolo.Analysis.MIR.MirRetirementGate",
+			"Cvolo.Analysis.MIR.MirRetirementCutoverOwner",
+			"Cvolo.Analysis.MIR.MirRetirementMilestone"
+		})
+		{
+			Assert.Null(production.GetType(typeName));
+		}
 	}
 
 	[Fact]
@@ -139,22 +122,6 @@ public sealed class MirPipelineRetirementTests
 			Assert.False(string.IsNullOrWhiteSpace(entry.RemainingCallSites), entry.Helper);
 			Assert.False(string.IsNullOrWhiteSpace(entry.VerificationBoundary), entry.Helper);
 			Assert.False(string.IsNullOrWhiteSpace(entry.TestsAndResults), entry.Helper);
-		});
-
-		var requiredEscapingHelpers = new[]
-		{
-			"FindEscapingReturnOwners",
-			"EscapingReturnOwners",
-			"EscapingHeapOwners",
-			"CarriesHeapReference"
-		};
-		Assert.All(requiredEscapingHelpers, helper =>
-		{
-			var row = Assert.Single(MirRetirementLedger.Entries, entry => entry.Helper == helper);
-			Assert.Equal(MirRetirementDisposition.Retired, row.Disposition);
-			Assert.Equal(MirRetirementMilestone.LegacySourceRetirement, row.Milestone);
-			Assert.True(row.ReplacementRequired);
-			Assert.NotEmpty(row.Consumers);
 		});
 	}
 
@@ -183,13 +150,10 @@ public sealed class MirPipelineRetirementTests
 	}
 
 	[Fact]
-	public void EscapingEmitterIdentifiersAreInventoried()
+	public void EscapingEmitterIdentifiersAreAbsent()
 	{
 		var root = FindRepositoryRoot();
 		var emitterRoot = Path.Combine(root, "src", "Cvolo.Emitter.LLVM");
-		var ledgerSymbols = MirRetirementLedger.Entries
-			.SelectMany(entry => entry.RelatedSymbols)
-			.ToHashSet(StringComparer.Ordinal);
 		var found = new HashSet<string>(StringComparer.Ordinal);
 		foreach (var file in Directory.EnumerateFiles(emitterRoot, "*.cs", SearchOption.AllDirectories))
 		{
@@ -206,16 +170,7 @@ public sealed class MirPipelineRetirementTests
 			}
 		}
 
-		Assert.All(found, identifier =>
-			Assert.True(ledgerSymbols.Contains(identifier),
-				$"Emitter escape/cleanup helper identifier is absent from the retirement ledger: {identifier}"));
 		Assert.Empty(found);
-		Assert.All(new[] { "FindEscapingReturnOwners", "EscapingHeapOwners", "CarriesHeapReference" }, helper =>
-		{
-			var row = Assert.Single(MirRetirementLedger.Entries, entry => entry.Helper == helper);
-			Assert.Equal(MirRetirementDisposition.Retired, row.Disposition);
-			Assert.Contains(helper, ledgerSymbols, StringComparer.Ordinal);
-		});
 	}
 
 	private static bool RequiresDeferredCutover(MirRetirementDisposition disposition)

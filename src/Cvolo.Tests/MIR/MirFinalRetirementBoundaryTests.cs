@@ -107,20 +107,14 @@ public sealed class MirFinalRetirementBoundaryTests
 			RegexOptions.CultureInvariant);
 		foreach (var file in ProductionSources())
 		{
-			if (Path.GetFileName(file).Equals("MirEffectRevisionBoundary.cs", StringComparison.OrdinalIgnoreCase))
-			{
-				continue;
-			}
-
 			var match = pattern.Match(File.ReadAllText(file));
 			Assert.False(match.Success, $"Legacy production symbol '{match.Value}' remains in {file}.");
 		}
 	}
 
 	/// <summary>
-	/// Every resolved map name is explicitly ledgered and no mutable
-	/// BindingContext resolved map or emitter/tooling/package semantic consumer
-	/// remains in production.
+	/// No mutable BindingContext resolved map or emitter semantic consumer of
+	/// the retired resolved maps remains in production.
 	/// </summary>
 	[Fact]
 	public void EveryResolvedMapHasNoSemanticConsumer()
@@ -131,11 +125,6 @@ public sealed class MirFinalRetirementBoundaryTests
 			.Distinct(StringComparer.Ordinal)
 			.ToArray();
 		Assert.NotEmpty(names);
-		var ledger = ReadText("src/Cvolo.Analysis/MIR/Verification/MirEffectRevisionBoundary.cs");
-		foreach (var name in names)
-		{
-			Assert.Contains(name, ledger, StringComparison.Ordinal);
-		}
 
 		var members = typeof(BindingContext)
 			.GetMembers(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
@@ -296,7 +285,7 @@ public sealed class MirFinalRetirementBoundaryTests
 	/// <summary>
 	/// The final call-site search after deletion finds no legacy emitter,
 	/// resolution opt-in, inference adapter or escaping ownership helper in
-	/// production sources outside the retirement ledger.
+	/// production sources outside the HIR resolved-map manifest.
 	/// </summary>
 	[Fact]
 	public void LegacyCallSiteSearchAfterDeletionIsEmpty()
@@ -306,9 +295,7 @@ public sealed class MirFinalRetirementBoundaryTests
 			RegexOptions.CultureInvariant);
 		foreach (var file in ProductionSources())
 		{
-			var fileName = Path.GetFileName(file);
-			if (fileName.Equals("MirEffectRevisionBoundary.cs", StringComparison.OrdinalIgnoreCase)
-				|| fileName.Equals("HirSyntaxCoverageManifest.cs", StringComparison.OrdinalIgnoreCase))
+			if (Path.GetFileName(file).Equals("HirSyntaxCoverageManifest.cs", StringComparison.OrdinalIgnoreCase))
 			{
 				continue;
 			}

@@ -127,7 +127,7 @@ public sealed class MirAcceptanceClosureGuardTests
 	public void RetirementLedgerRowsAreCompleteAndCutoverOwned()
 	{
 		Assert.True(MirRetirementLedger.IsComplete());
-		Assert.True(MirRetirementLedger.RetiredAuthoritiesAwaitCutover());
+		Assert.True(MirRetirementLedger.DeferredAuthoritiesAwaitCutover());
 		Assert.NotEmpty(MirRetirementLedger.Entries);
 		Assert.All(MirRetirementLedger.Entries, entry =>
 		{
@@ -182,10 +182,7 @@ public sealed class MirAcceptanceClosureGuardTests
 		}
 
 		var mirRoot = Path.Combine(root, "src", "Cvolo.Analysis", "MIR");
-		var ledger = Path.Combine(mirRoot, "Verification", "MirEffectRevisionBoundary.cs");
-		var mirFiles = Directory.EnumerateFiles(mirRoot, "*.cs", SearchOption.AllDirectories)
-			.Where(file => !string.Equals(file, ledger, StringComparison.OrdinalIgnoreCase))
-			.ToArray();
+		var mirFiles = Directory.EnumerateFiles(mirRoot, "*.cs", SearchOption.AllDirectories).ToArray();
 		Assert.NotEmpty(mirFiles);
 		foreach (var file in mirFiles)
 		{

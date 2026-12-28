@@ -2,7 +2,6 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
-using Cvolo.Analysis.MIR;
 
 namespace Cvolo.Tests.HIR;
 
@@ -163,9 +162,6 @@ public sealed class HirConsumerBoundaryTests
 			.Concat(typeof(BindingContext).GetFields(flags)
 				.Where(field => field.Name.StartsWith("Resolved", StringComparison.Ordinal))
 				.Select(field => field.Name))
-			.ToHashSet(StringComparer.Ordinal);
-		var ledgerNames = MirRetirementLedger.Entries
-			.Select(entry => entry.Helper)
 			.ToHashSet(StringComparer.Ordinal);
 		var manifestNames = HirResolvedMapLedger.Entries
 			.Select(entry => entry.Name)
