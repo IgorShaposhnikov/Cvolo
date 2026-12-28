@@ -75,30 +75,22 @@ internal sealed class GenericSyntaxCloner : AstRewriterBase
 				return new HeapArrayAllocationExpressionSyntax(heapArray.Span, heapArray.ElementTypeName, RewriteExpression(heapArray.CountExpression));
 
 			case ParenthesizedStructInitializerExpressionSyntax contextual:
-				return new ParenthesizedStructInitializerExpressionSyntax(contextual.Span,
-					contextual.Initializers.Select(member => new MemberInitializerSyntax(member.Span, member.MemberName, RewriteExpression(member.Expression))).ToList());
+				return CloneParenthesizedStructInitializer(contextual);
 
 			case VariableDeclarationSyntax variable:
-				return new VariableDeclarationSyntax(variable.Span, variable.IsMutable, variable.Type, variable.Name,
-					variable.Initializer is null ? null : RewriteExpression(variable.Initializer), variable.IsExplicitVal)
-				{
-					IsBareTyped = variable.IsBareTyped
-				};
+				return CloneVariableDeclaration(variable);
 
 			case ForEachStatementSyntax loop:
-				return new ForEachStatementSyntax(loop.Span, loop.BindingKind, loop.ExplicitItemType,
-					loop.ItemName, RewriteExpression(loop.Collection), RewriteBlock(loop.Body), loop.Label);
+				return CloneForEachStatement(loop);
 
 			case UnaryExpressionSyntax unary:
 				return new UnaryExpressionSyntax(unary.Span, unary.Operator, RewriteExpression(unary.Operand));
 
 			case CallExpressionSyntax call:
-				return new CallExpressionSyntax(call.Span, call.FunctionName, call.TypeArguments.ToList(),
-					call.Arguments.Select(RewriteExpression).ToList(), call.ArgumentListSpan, call.WrittenArgumentCount);
+				return CloneCallExpression(call);
 
 			case StructInitializationExpressionSyntax initialization:
-				return new StructInitializationExpressionSyntax(initialization.Span, initialization.StructTypeName,
-					initialization.Initializers.Select(member => new MemberInitializerSyntax(member.Span, member.MemberName, RewriteExpression(member.Expression))).ToList());
+				return CloneStructInitialization(initialization);
 
 			case MemberAccessExpressionSyntax member:
 				return new MemberAccessExpressionSyntax(member.Span, RewriteExpression(member.Expression), member.MemberName);
@@ -113,7 +105,7 @@ internal sealed class GenericSyntaxCloner : AstRewriterBase
 				return new HeapAllocationExpressionSyntax(allocation.Span, RewriteExpression(allocation.Expression));
 
 			case ArrayInitializationExpressionSyntax array:
-				return new ArrayInitializationExpressionSyntax(array.Span, array.Elements.Select(RewriteExpression).ToList());
+				return CloneArrayInitialization(array);
 
 			case DefaultExpressionSyntax value:
 				return new DefaultExpressionSyntax(value.Span, value.TypeName);
@@ -128,14 +120,153 @@ internal sealed class GenericSyntaxCloner : AstRewriterBase
 				return new OffsetofExpressionSyntax(offset.Span, offset.TypeName, offset.Members);
 
 			case LambdaExpressionSyntax lambda:
-				var parameters = lambda.Parameters.Select(parameter => new LambdaParameterSyntax(parameter.Span, parameter.Name,
-					parameter.ExplicitType)).ToList();
-				return new LambdaExpressionSyntax(lambda.Span, lambda.CaptureMode, parameters, lambda.BodyKind,
-					lambda.ExpressionBody is null ? null : RewriteExpression(lambda.ExpressionBody),
-					lambda.BlockBody is null ? null : RewriteBlock(lambda.BlockBody));
+				return CloneLambdaExpression(lambda);
 
 			default:
 				return base.Rewrite(node);
 		}
+	}
+
+	/// <summary>
+	/// Clones a parenthesized struct initializer and each of its member expressions.
+	/// </summary>
+	/// <param name="contextual">
+	/// The initializer syntax to clone.
+	/// </param>
+	/// <returns>
+	/// A fresh initializer syntax node.
+	/// </returns>
+	private ParenthesizedStructInitializerExpressionSyntax CloneParenthesizedStructInitializer(ParenthesizedStructInitializerExpressionSyntax contextual)
+	{
+		return new ParenthesizedStructInitializerExpressionSyntax(
+			contextual.Span,
+			contextual.Initializers
+				.Select(member => new MemberInitializerSyntax(member.Span, member.MemberName, RewriteExpression(member.Expression)))
+				.ToList());
+	}
+
+	/// <summary>
+	/// Clones a variable declaration while preserving its written type and initializer.
+	/// </summary>
+	/// <param name="variable">
+	/// The variable declaration syntax to clone.
+	/// </param>
+	/// <returns>
+	/// A fresh variable declaration syntax node.
+	/// </returns>
+	private VariableDeclarationSyntax CloneVariableDeclaration(VariableDeclarationSyntax variable)
+	{
+		return new VariableDeclarationSyntax(
+			variable.Span,
+			variable.IsMutable,
+			variable.Type,
+			variable.Name,
+			variable.Initializer is null ? null : RewriteExpression(variable.Initializer),
+			variable.IsExplicitVal)
+		{
+			IsBareTyped = variable.IsBareTyped
+		};
+	}
+
+	/// <summary>
+	/// Clones a foreach statement and its collection expression and body.
+	/// </summary>
+	/// <param name="loop">
+	/// The foreach statement syntax to clone.
+	/// </param>
+	/// <returns>
+	/// A fresh foreach statement syntax node.
+	/// </returns>
+	private ForEachStatementSyntax CloneForEachStatement(ForEachStatementSyntax loop)
+	{
+		return new ForEachStatementSyntax(
+			loop.Span,
+			loop.BindingKind,
+			loop.ExplicitItemType,
+			loop.ItemName,
+			RewriteExpression(loop.Collection),
+			RewriteBlock(loop.Body),
+			loop.Label);
+	}
+
+	/// <summary>
+	/// Clones a call expression and every argument expression.
+	/// </summary>
+	/// <param name="call">
+	/// The call expression syntax to clone.
+	/// </param>
+	/// <returns>
+	/// A fresh call expression syntax node.
+	/// </returns>
+	private CallExpressionSyntax CloneCallExpression(CallExpressionSyntax call)
+	{
+		return new CallExpressionSyntax(
+			call.Span,
+			call.FunctionName,
+			call.TypeArguments.ToList(),
+			call.Arguments
+				.Select(RewriteExpression)
+				.ToList(),
+			call.ArgumentListSpan,
+			call.WrittenArgumentCount);
+	}
+
+	/// <summary>
+	/// Clones a struct initialization expression and each of its member initializers.
+	/// </summary>
+	/// <param name="initialization">
+	/// The struct initialization syntax to clone.
+	/// </param>
+	/// <returns>
+	/// A fresh struct initialization syntax node.
+	/// </returns>
+	private StructInitializationExpressionSyntax CloneStructInitialization(StructInitializationExpressionSyntax initialization)
+	{
+		return new StructInitializationExpressionSyntax(
+			initialization.Span,
+			initialization.StructTypeName,
+			initialization.Initializers
+				.Select(member => new MemberInitializerSyntax(member.Span, member.MemberName, RewriteExpression(member.Expression)))
+				.ToList());
+	}
+
+	/// <summary>
+	/// Clones an array initialization expression and every element expression.
+	/// </summary>
+	/// <param name="array">
+	/// The array initialization syntax to clone.
+	/// </param>
+	/// <returns>
+	/// A fresh array initialization syntax node.
+	/// </returns>
+	private ArrayInitializationExpressionSyntax CloneArrayInitialization(ArrayInitializationExpressionSyntax array)
+	{
+		return new ArrayInitializationExpressionSyntax(
+			array.Span,
+			array.Elements
+				.Select(RewriteExpression)
+				.ToList());
+	}
+
+	/// <summary>
+	/// Clones a lambda expression and its parameter, expression, and block bodies.
+	/// </summary>
+	/// <param name="lambda">
+	/// The lambda expression syntax to clone.
+	/// </param>
+	/// <returns>
+	/// A fresh lambda expression syntax node.
+	/// </returns>
+	private LambdaExpressionSyntax CloneLambdaExpression(LambdaExpressionSyntax lambda)
+	{
+		return new LambdaExpressionSyntax(
+			lambda.Span,
+			lambda.CaptureMode,
+			lambda.Parameters
+				.Select(parameter => new LambdaParameterSyntax(parameter.Span, parameter.Name, parameter.ExplicitType))
+				.ToList(),
+			lambda.BodyKind,
+			lambda.ExpressionBody is null ? null : RewriteExpression(lambda.ExpressionBody),
+			lambda.BlockBody is null ? null : RewriteBlock(lambda.BlockBody));
 	}
 }

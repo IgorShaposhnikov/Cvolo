@@ -40,21 +40,49 @@ internal sealed record MirProof(
 		ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions,
 		IMirOwnershipEffectFactsSupplier? supplier)
 	{
-		if (body.GraphState != MirGraphState.Verified || body.BodyInstanceId is null
-			|| body.NativeIntegerBits != target.PointerBytes * 8 || body.CleanupReceipt is null
-			|| !MirStructuralVerifier.IsStructurallyValid(body)
-			|| !MirSemanticVerifier.IsValid(body, effects)
-			|| !new MirCleanupElaboration(body, effects).IsValid()
-			|| !MirBackingReceipts.Matches(body, dispositions)
-			|| !MirEffectRevisionBoundary.TrySupplyReceipt(supplier, body, effects, target, out var effectRevision)
-			|| effectRevision.FinalFacts is not { } closure || !closure.MatchesRevision(body, target)
-			|| closure.AllocationBinding is not { } allocationBinding || !allocationBinding.Matches(body, target))
-		{
+		if (body.GraphState != MirGraphState.Verified)
 			return null;
-		}
+
+		if (body.BodyInstanceId is null)
+			return null;
+
+		if (body.NativeIntegerBits != target.PointerBytes * 8)
+			return null;
+
+		if (body.CleanupReceipt is null)
+			return null;
+
+		if (!MirStructuralVerifier.IsStructurallyValid(body))
+			return null;
+
+		if (!MirSemanticVerifier.IsValid(body, effects))
+			return null;
+
+		var cleanupElaboration = new MirCleanupElaboration(body, effects);
+		if (!cleanupElaboration.IsValid())
+			return null;
+
+		if (!MirBackingReceipts.Matches(body, dispositions))
+			return null;
+
+		if (!MirEffectRevisionBoundary.TrySupplyReceipt(supplier, body, effects, target, out var effectRevision))
+			return null;
+
+		if (effectRevision.FinalFacts is not { } closure)
+			return null;
+
+		if (!closure.MatchesRevision(body, target))
+			return null;
+
+		if (closure.AllocationBinding is not { } allocationBinding)
+			return null;
+
+		if (!allocationBinding.Matches(body, target))
+			return null;
 
 		var receipt = new MirVerificationReceipt(body.BodyInstanceId, body.Revision, body.GraphState,
 			body.NativeIntegerBits, Structural: true, Semantic: true, CleanupElaborated: true, body.CleanupReceipt);
+
 		return new MirProof(target, receipt, dispositions, effects, effectRevision);
 	}
 
@@ -64,33 +92,80 @@ internal sealed record MirProof(
 	/// </summary>
 	internal bool MatchesGraph(MirBody graph, TargetContext target, MirCallEffects? effects)
 	{
-		if (!ReferenceEquals(Target, target) || !ReferenceEquals(Effects, effects)
-			|| graph.BodyInstanceId is not { } instance
-			|| !Equals(instance, Receipt.BodyInstance)
-			|| !ReferenceEquals(instance.Revision, graph.Revision)
-			|| !ReferenceEquals(Receipt.Revision, graph.Revision)
-			|| graph.GraphState != MirGraphState.Verified || graph.GraphState != Receipt.State
-			|| graph.NativeIntegerBits != Receipt.NativeIntegerBits
-			|| graph.NativeIntegerBits != target.PointerBytes * 8
-			|| !Receipt.Structural || !Receipt.Semantic || !Receipt.CleanupElaborated)
-		{
+		if (!ReferenceEquals(Target, target))
 			return false;
-		}
 
-		if (graph.CleanupReceipt is not { } cleanup
-			|| !ReferenceEquals(cleanup, Receipt.CleanupReceipt)
-			|| !ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision)
-			|| !Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId)
-			|| !EffectRevision.Matches(graph)
-			|| EffectRevision.FinalFacts is not { } closure || !closure.MatchesRevision(graph, target)
-			|| closure.AllocationBinding is not { } allocationBinding || !allocationBinding.Matches(graph, target)
-			|| MirFinalFactProducer.Capture(graph, target, Effects) is not { } fresh || !fresh.Equals(closure)
-			|| !ReferenceEquals(EffectRevision.CleanupReceipt, Receipt.CleanupReceipt)
-			|| !ReferenceEquals(EffectRevision.Revision, graph.Revision)
-			|| !MirEffectRevisionBoundary.MatchesCleanupContract(graph, effects, EffectRevision))
-		{
+		if (!ReferenceEquals(Effects, effects))
 			return false;
-		}
+
+		if (graph.BodyInstanceId is not { } instance)
+			return false;
+
+		if (!Equals(instance, Receipt.BodyInstance))
+			return false;
+
+		if (!ReferenceEquals(instance.Revision, graph.Revision))
+			return false;
+
+		if (!ReferenceEquals(Receipt.Revision, graph.Revision))
+			return false;
+
+		if (graph.GraphState != MirGraphState.Verified)
+			return false;
+
+		if (graph.GraphState != Receipt.State)
+			return false;
+
+		if (graph.NativeIntegerBits != Receipt.NativeIntegerBits)
+			return false;
+
+		if (graph.NativeIntegerBits != target.PointerBytes * 8)
+			return false;
+
+		if (!Receipt.Structural || !Receipt.Semantic || !Receipt.CleanupElaborated)
+			return false;
+
+		if (graph.CleanupReceipt is not { } cleanup)
+			return false;
+
+		if (!ReferenceEquals(cleanup, Receipt.CleanupReceipt))
+			return false;
+
+		if (!ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision))
+			return false;
+
+		if (!Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId))
+			return false;
+
+		if (!EffectRevision.Matches(graph))
+			return false;
+
+		if (EffectRevision.FinalFacts is not { } closure)
+			return false;
+
+		if (!closure.MatchesRevision(graph, target))
+			return false;
+
+		if (closure.AllocationBinding is not { } allocationBinding)
+			return false;
+
+		if (!allocationBinding.Matches(graph, target))
+			return false;
+
+		if (MirFinalFactProducer.Capture(graph, target, Effects) is not { } fresh)
+			return false;
+
+		if (!fresh.Equals(closure))
+			return false;
+
+		if (!ReferenceEquals(EffectRevision.CleanupReceipt, Receipt.CleanupReceipt))
+			return false;
+
+		if (!ReferenceEquals(EffectRevision.Revision, graph.Revision))
+			return false;
+
+		if (!MirEffectRevisionBoundary.MatchesCleanupContract(graph, effects, EffectRevision))
+			return false;
 
 		return MirBackingReceipts.Matches(graph, Dispositions);
 	}

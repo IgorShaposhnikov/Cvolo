@@ -27,6 +27,9 @@ namespace Cvolo.Analysis.Semantics;
 /// </remarks>
 internal static class CoalesceExpressionBinder
 {
+	/// <summary>
+	/// Binds a fallback expression from its resolved operand types and optional surrounding target type.
+	/// </summary>
 	internal static ResolvedCoalesceExpression Bind(
 		CoalesceExpressionSyntax syntax,
 		TypeSymbol? leftType,
@@ -36,10 +39,14 @@ internal static class CoalesceExpressionBinder
 		// The left operand is only inspectable once its own type is known. A left that is known and
 		// not an Option is a hard error regardless of the right operand.
 		if (leftType is null || rightType is null)
+		{
 			return Error(syntax, leftType, rightType, CoalesceBindingErrorKind.UnresolvedOperand);
+		}
 
-		if (leftType is not UnionTypeSymbol { IsOption: true } optionType || optionType.PayloadVariant is not { } payload)
+		if (leftType is not UnionTypeSymbol { IsOption: true, PayloadVariant: { } payload } optionType)
+		{
 			return Error(syntax, leftType, rightType, CoalesceBindingErrorKind.LeftOperandNotOption);
+		}
 
 		var payloadType = payload.Type;
 
@@ -48,9 +55,7 @@ internal static class CoalesceExpressionBinder
 		// `Some`, so the result is `Option<int>` rather than the extracted `int` the target could
 		// not accept. This never rescues an unusable left operand — that is checked above — so the
 		// operator remains left-driven.
-		var preservesTargetOption = resultTarget is UnionTypeSymbol { IsOption: true } targetOption
-			&& targetOption.PayloadVariant is { } targetPayload
-			&& TypesMatch(targetPayload.Type, payloadType);
+		var preservesTargetOption = PreservesTargetOption(resultTarget, payloadType);
 
 		// `T` is tried first, then `Option<T>`. Trying the bare payload first is what makes
 		// `someOption ?? 0` extract the payload while `someOption ?? noneOption` preserves the layer.
@@ -69,9 +74,7 @@ internal static class CoalesceExpressionBinder
 				preservesTargetOption ? resultTarget! : payloadType);
 		}
 
-		if (rightType is UnionTypeSymbol { IsOption: true } rightOption
-			&& rightOption.PayloadVariant is { } rightPayload
-			&& TypesMatch(rightPayload.Type, payloadType))
+		if (IsCompatibleOptionalRight(rightType, payloadType))
 		{
 			return Success(
 				syntax,
@@ -86,8 +89,49 @@ internal static class CoalesceExpressionBinder
 
 		// The payload type is retained even on failure so the diagnostic can name what the right
 		// operand was expected to produce.
-		return Error(syntax, leftType, rightType, CoalesceBindingErrorKind.RightOperandNotCompatible,
-			optionType, payloadType);
+		return Error(
+			syntax,
+			leftType,
+			rightType,
+			CoalesceBindingErrorKind.RightOperandNotCompatible,
+			optionType,
+			payloadType);
+	}
+
+	/// <summary>
+	/// Determines whether the surrounding target is an Option that preserves the left payload type.
+	/// </summary>
+	private static bool PreservesTargetOption(TypeSymbol? resultTarget, TypeSymbol payloadType)
+	{
+		if (resultTarget is not UnionTypeSymbol { IsOption: true } targetOption)
+		{
+			return false;
+		}
+
+		if (targetOption.PayloadVariant is not { } targetPayload)
+		{
+			return false;
+		}
+
+		return TypesMatch(targetPayload.Type, payloadType);
+	}
+
+	/// <summary>
+	/// Checks whether the right operand is an Option carrying the same payload type as the left Option.
+	/// </summary>
+	private static bool IsCompatibleOptionalRight(TypeSymbol rightType, TypeSymbol payloadType)
+	{
+		if (rightType is not UnionTypeSymbol { IsOption: true } rightOption)
+		{
+			return false;
+		}
+
+		if (rightOption.PayloadVariant is not { } rightPayload)
+		{
+			return false;
+		}
+
+		return TypesMatch(rightPayload.Type, payloadType);
 	}
 
 	/// <summary>
@@ -96,9 +140,14 @@ internal static class CoalesceExpressionBinder
 	/// <c>Option&lt;int&gt;</c> name the same instantiation, while <c>Option&lt;int&gt;</c> and
 	/// <c>Option&lt;long&gt;</c> do not, even though the two unions are the same generic declaration.
 	/// </summary>
-	private static bool TypesMatch(TypeSymbol candidate, TypeSymbol payloadType) =>
-		candidate.Equals(payloadType);
+	private static bool TypesMatch(TypeSymbol candidate, TypeSymbol payloadType)
+	{
+		return candidate.Equals(payloadType);
+	}
 
+	/// <summary>
+	/// Creates a successful fallback descriptor from the selected result mode and conversion.
+	/// </summary>
 	private static ResolvedCoalesceExpression Success(
 		CoalesceExpressionSyntax syntax,
 		UnionTypeSymbol optionType,
@@ -107,15 +156,40 @@ internal static class CoalesceExpressionBinder
 		TypeSymbol payloadType,
 		CoalesceResultMode mode,
 		CoalesceRightConversion rightConversion,
-		TypeSymbol resultType) =>
-		new(syntax, optionType, leftType, rightType, payloadType, mode, rightConversion, resultType, null);
+		TypeSymbol resultType)
+	{
+		return new ResolvedCoalesceExpression(
+			syntax,
+			optionType,
+			leftType,
+			rightType,
+			payloadType,
+			mode,
+			rightConversion,
+			resultType,
+			null);
+	}
 
+	/// <summary>
+	/// Creates an error fallback descriptor for the failed binding.
+	/// </summary>
 	private static ResolvedCoalesceExpression Error(
 		CoalesceExpressionSyntax syntax,
 		TypeSymbol? leftType,
 		TypeSymbol? rightType,
 		CoalesceBindingErrorKind errorKind,
 		UnionTypeSymbol? optionType = null,
-		TypeSymbol? payloadType = null) =>
-		new(syntax, optionType, leftType, rightType, payloadType, null, null, null, errorKind);
+		TypeSymbol? payloadType = null)
+	{
+		return new ResolvedCoalesceExpression(
+			syntax,
+			optionType,
+			leftType,
+			rightType,
+			payloadType,
+			null,
+			null,
+			null,
+			errorKind);
+	}
 }

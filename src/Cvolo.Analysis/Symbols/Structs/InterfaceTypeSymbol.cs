@@ -21,7 +21,9 @@ public sealed class InterfaceTypeSymbol(
 	IReadOnlyList<TypeSymbol>? typeArguments = null,
 	string? templateName = null, TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
-	/// <summary>The open declaration this symbol specializes; null for a synthesized marker.</summary>
+	/// <summary>
+	/// The open declaration this symbol specializes; null for a synthesized marker.
+	/// </summary>
 	public InterfaceDeclarationSyntax? Declaration { get; } = declaration;
 
 	/// <summary>
@@ -29,9 +31,25 @@ public sealed class InterfaceTypeSymbol(
 	/// </summary>
 	public IReadOnlyList<TypeSymbol> TypeArguments { get; } = Array.AsReadOnly(typeArguments?.ToArray() ?? []);
 
-	/// <summary>Name of the open declaration, used to find its template and base edges.</summary>
+	/// <summary>
+	/// Name of the open declaration, used to find its template and base edges.
+	/// </summary>
 	public string TemplateName { get; } = templateName ?? name;
 
-	/// <summary>Whether all declared parameters are bound, including a non-generic interface.</summary>
-	public bool IsClosed => OpenApplication is null && Declaration is not null && Declaration.GenericParameters.Count == TypeArguments.Count;
+	/// <summary>
+	/// Whether all declared parameters are bound, including a non-generic interface.
+	/// </summary>
+	public bool IsClosed
+	{
+		get
+		{
+			if (OpenApplication is not null)
+				return false;
+
+			if (Declaration is null)
+				return false;
+
+			return Declaration.GenericParameters.Count == TypeArguments.Count;
+		}
+	}
 }

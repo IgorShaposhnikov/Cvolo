@@ -20,6 +20,10 @@ namespace Cvolo.Analysis.Semantics;
 /// </summary>
 internal static class SymbolResolver
 {
+	/// <summary>
+	/// Resolves the semantic symbol at a source position and optionally enriches it with
+	/// documentation and the compiler-resolved declaration type.
+	/// </summary>
 	internal static ResolvedSymbol? Resolve(
 		BindingContext context,
 		CompilationUnitSyntax unit,
@@ -35,38 +39,61 @@ internal static class SymbolResolver
 			return null;
 
 		ResolvedSymbol? result;
+
 		if (FindAttributeAt(unit, position) is { } attribute)
+		{
 			result = ResolveAttribute(context, index, source, attribute, position);
+		}
 		else if (node is MemberAccessExpressionSyntax memberAccess && position >= memberAccess.Expression.Span.End)
+		{
 			result = ResolveMember(context, unit, visible, index, source, memberAccess);
+		}
 		else if (node is CallExpressionSyntax call && IsOnCallTarget(source, call, position))
+		{
 			result = ResolveCallee(context, unit, visible, index, source, call, position)
 				?? ResolveCall(context, index, source, call)
 				?? ResolveCalleeAsValue(context, visible, index, source, call);
+		}
 		else if (node is IdentifierExpressionSyntax identifier)
+		{
 			result = ResolveIdentifier(context, visible, index, source, identifier)
 				?? ResolveImplicitExtensionField(context, unit, index, identifier)
 				?? ResolveNamespaceAliasUse(context, unit, identifier);
+		}
 		else if (node is StructInitializationExpressionSyntax structInitialization)
+		{
 			result = ResolveTypeReference(context, index, source, structInitialization.Span, structInitialization.StructTypeName, position);
+		}
 		else if (node is SizeofExpressionSyntax sizeofExpression)
+		{
 			result = ResolveTypeReference(context, index, source, sizeofExpression.Span, sizeofExpression.TypeName, position);
+		}
 		else if (node is AlignofExpressionSyntax alignofExpression)
+		{
 			result = ResolveTypeReference(context, index, source, alignofExpression.Span, alignofExpression.TypeName, position);
+		}
 		else if (node is OffsetofExpressionSyntax offsetofExpression)
+		{
 			result = ResolveOffsetof(context, index, source, offsetofExpression, position);
+		}
 		else
+		{
 			result = ResolveDeclarationName(context, unit, index, source, node, position, visible);
+		}
 
-		return result is null
-			? null
-			: includeDocumentationAndType
-				? result with
-				{
-					Documentation = ExtractDocumentation(DeclaringSource(context, result.Declaration, source), result.Declaration.Span.Start),
-					ResolvedType = TypeOf(context, visible, result.Declaration),
-				}
-				: result;
+		if (result is null)
+			return null;
+
+		if (!includeDocumentationAndType)
+			return result;
+
+		return result with
+		{
+			Documentation = ExtractDocumentation(
+				DeclaringSource(context, result.Declaration, source),
+				result.Declaration.Span.Start),
+			ResolvedType = TypeOf(context, visible, result.Declaration)
+		};
 	}
 
 	/// <summary>
@@ -84,27 +111,52 @@ internal static class SymbolResolver
 		switch (declaration)
 		{
 			case VariableDeclarationSyntax variable:
-				{
-					if (variable.Type is { Length: > 0 } declared && declared != "var")
-						return ResolveDeclaredType(context, declared);
-					if (ExpressionTypeResolver.Resolve(context, visible, variable.Initializer) is { } inferred)
-						return inferred;
-					if (variable.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax
-						&& context.VariableSymbols.TryGetValue(variable, out var owner))
-						return owner.Type;
-					return null;
-				}
+				return ResolveVariableType(context, visible, variable);
+
 			case ParameterSyntax parameter:
 				return ResolveDeclaredType(context, parameter.Type);
+
 			case GlobalVariableDeclarationSyntax global:
 				return ResolveDeclaredType(context, global.Type);
+
 			case StructFieldSyntax field:
 				return ResolveDeclaredType(context, field.Type);
+
 			case UnionFieldSyntax unionField:
 				return ResolveDeclaredType(context, unionField.Type);
+
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// Resolves the type of a local variable from its written type, initializer inference, or heap owner.
+	/// </summary>
+	private static TypeSymbol? ResolveVariableType(
+		BindingContext context,
+		Dictionary<string, ScopedVariable> visible,
+		VariableDeclarationSyntax variable)
+	{
+		if (variable.Type is { Length: > 0 } declared && declared != "var")
+		{
+			return ResolveDeclaredType(context, declared);
+		}
+
+		if (ExpressionTypeResolver.Resolve(context, visible, variable.Initializer) is { } inferred)
+		{
+			return inferred;
+		}
+
+		if (variable.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax)
+		{
+			if (context.VariableSymbols.TryGetValue(variable, out var owner))
+			{
+				return owner.Type;
+			}
+		}
+
+		return null;
 	}
 
 	/// <summary>
@@ -119,7 +171,9 @@ internal static class SymbolResolver
 
 		var text = typeText.Trim();
 		if (text.StartsWith("refvar ", StringComparison.Ordinal) || text.StartsWith("ref ", StringComparison.Ordinal))
+		{
 			return context.ResolveType(text);
+		}
 
 		return context.ResolveType(context.NormalizeGenericName(text));
 	}
@@ -140,6 +194,9 @@ internal static class SymbolResolver
 		return fallback;
 	}
 
+	/// <summary>
+	/// Checks whether the syntax tree rooted at <paramref name="root"/> contains the target node by reference.
+	/// </summary>
 	private static bool ContainsNode(SyntaxNode root, SyntaxNode target)
 	{
 		if (ReferenceEquals(root, target))
@@ -163,8 +220,11 @@ internal static class SymbolResolver
 		if (declarationStart <= 0 || declarationStart > source.Length)
 			return null;
 
-		var lines = source[..declarationStart].Replace("\r\n", "\n").Split('\n');
+		var lines = source[..declarationStart]
+			.Replace("\r\n", "\n")
+			.Split('\n');
 		var collected = new List<string>();
+
 		for (var i = lines.Length - 2; i >= 0; i--)
 		{
 			var line = lines[i].Trim();
@@ -180,27 +240,48 @@ internal static class SymbolResolver
 		}
 
 		while (collected.Count > 0 && collected[0].Length == 0)
+		{
 			collected.RemoveAt(0);
-		while (collected.Count > 0 && collected[^1].Length == 0)
-			collected.RemoveAt(collected.Count - 1);
+		}
 
-		return collected.Count == 0 ? null : string.Join('\n', collected);
+		while (collected.Count > 0 && collected[^1].Length == 0)
+		{
+			collected.RemoveAt(collected.Count - 1);
+		}
+
+		if (collected.Count == 0)
+		{
+			return null;
+		}
+
+		return string.Join('\n', collected);
 	}
 
+	/// <summary>
+	/// Produces the display text for a declaration, falling back to the supplied text.
+	/// </summary>
 	internal static string Describe(SyntaxNode declaration, string fallback)
-		=> Display(declaration, fallback);
+	{
+		return Display(declaration, fallback);
+	}
 
+	/// <summary>
+	/// Finds the deepest syntax node whose span strictly contains the source position.
+	/// </summary>
 	private static SyntaxNode? NodeAt(CompilationUnitSyntax unit, int position)
 	{
 		SyntaxNode? current = unit;
+
 		while (current is not null)
 		{
 			SyntaxNode? next = null;
+
 			foreach (var child in current.GetChildren())
 			{
 				if (StrictContains(child.Span, position))
 				{
 					next = child;
+
 					break;
 				}
 			}
@@ -214,6 +295,9 @@ internal static class SymbolResolver
 		return null;
 	}
 
+	/// <summary>
+	/// Resolves an identifier through the visible value scope, global lookup, type lookup, or named type resolution.
+	/// </summary>
 	private static ResolvedSymbol? ResolveIdentifier(
 		BindingContext context,
 		Dictionary<string, ScopedVariable> visible,
@@ -227,10 +311,19 @@ internal static class SymbolResolver
 			// member completion can infer their receiver type. They are still fields, not
 			// locals, so leave them to the dedicated extension-field resolver below.
 			if (scoped.Declaration is ExtensionDeclarationSyntax && identifier.Name != "this")
+			{
 				return null;
+			}
 
 			var kind = scoped.Origin == OriginKind.Parameter ? ResolvedSymbolKind.Parameter : ResolvedSymbolKind.Local;
-			return new ResolvedSymbol(kind, identifier.Name, null, identifier.Span, scoped.Declaration, DisplayScoped(scoped.Type, scoped.Declaration, identifier.Name));
+
+			return new ResolvedSymbol(
+				kind,
+				identifier.Name,
+				null,
+				identifier.Span,
+				scoped.Declaration,
+				DisplayScoped(scoped.Type, scoped.Declaration, identifier.Name));
 		}
 
 		var global = context.ResolveGlobalReference(identifier.Name, out _);
@@ -238,21 +331,48 @@ internal static class SymbolResolver
 		{
 			var declaration = FindGlobalDeclaration(context, global);
 			if (declaration is not null)
-				return new ResolvedSymbol(ResolvedSymbolKind.Global, identifier.Name, null, identifier.Span, declaration, Display(declaration, global.Type.Name));
+			{
+				return new ResolvedSymbol(
+					ResolvedSymbolKind.Global,
+					identifier.Name,
+					null,
+					identifier.Span,
+					declaration,
+					Display(declaration, global.Type.Name));
+			}
 		}
 
 		// A bare name is looked up through the compiler's own lookup path (current namespace, then
 		// active usings, then the unqualified name), so a type declared in the global namespace
 		// resolves from inside a namespace that does not import it.
-		if (context.TryResolveTypeByLookupName(context.NormalizeGenericName(identifier.Name), null, out var lookedUp)
-			&& index.FindType(lookedUp.Name) is { } lookedUpDeclaration)
+		if (context.TryResolveTypeByLookupName(
+			context.NormalizeGenericName(identifier.Name),
+			null,
+			out var lookedUp))
 		{
-			return new ResolvedSymbol(KindOf(lookedUp), identifier.Name, null, identifier.Span, lookedUpDeclaration, Display(lookedUpDeclaration, lookedUp.Name));
+			if (index.FindType(lookedUp.Name) is { } lookedUpDeclaration)
+			{
+				return new ResolvedSymbol(
+					KindOf(lookedUp),
+					identifier.Name,
+					null,
+					identifier.Span,
+					lookedUpDeclaration,
+					Display(lookedUpDeclaration, lookedUp.Name));
+			}
 		}
 
 		var type = context.ResolveType(context.NormalizeGenericName(identifier.Name));
 		if (type is not null && index.FindType(type.Name) is { } typeDeclaration)
-			return new ResolvedSymbol(KindOf(type), identifier.Name, null, identifier.Span, typeDeclaration, Display(typeDeclaration, type.Name));
+		{
+			return new ResolvedSymbol(
+				KindOf(type),
+				identifier.Name,
+				null,
+				identifier.Span,
+				typeDeclaration,
+				Display(typeDeclaration, type.Name));
+		}
 
 		return null;
 	}
@@ -272,25 +392,44 @@ internal static class SymbolResolver
 		foreach (var member in Members(unit))
 		{
 			if (member is not ExtensionDeclarationSyntax extension || !EnclosesExtensionMember(extension, identifier.Span.Start))
+			{
 				continue;
+			}
 
 			var type = context.ResolveType(context.NormalizeGenericName(extension.ExtendedTypeName));
 			if (type is null || index.FindType(type.Name) is not { } typeDeclaration)
+			{
 				return null;
+			}
 
 			return typeDeclaration switch
 			{
-				StructDeclarationSyntax structDeclaration when structDeclaration.Fields.FirstOrDefault(f => f.Name == identifier.Name) is { } structField
-					=> new ResolvedSymbol(ResolvedSymbolKind.Field, identifier.Name, Leaf(type.Name), identifier.Span, structField, $"{structField.Type} {structField.Name}"),
-				UnionDeclarationSyntax unionDeclaration when unionDeclaration.Fields.FirstOrDefault(f => f.Name == identifier.Name) is { } unionField
-					=> new ResolvedSymbol(ResolvedSymbolKind.Field, identifier.Name, Leaf(type.Name), identifier.Span, unionField, $"{unionField.Type} {unionField.Name}"),
-				_ => null,
+				StructDeclarationSyntax structDeclaration when structDeclaration.Fields.FirstOrDefault(field => field.Name == identifier.Name) is { } structField
+					=> new ResolvedSymbol(
+						ResolvedSymbolKind.Field,
+						identifier.Name,
+						Leaf(type.Name),
+						identifier.Span,
+						structField,
+						$"{structField.Type} {structField.Name}"),
+				UnionDeclarationSyntax unionDeclaration when unionDeclaration.Fields.FirstOrDefault(field => field.Name == identifier.Name) is { } unionField
+					=> new ResolvedSymbol(
+						ResolvedSymbolKind.Field,
+						identifier.Name,
+						Leaf(type.Name),
+						identifier.Span,
+						unionField,
+						$"{unionField.Type} {unionField.Name}"),
+				_ => null
 			};
 		}
 
 		return null;
 	}
 
+	/// <summary>
+	/// Checks whether the position lies inside one of the extension's method, constructor, or destructor bodies.
+	/// </summary>
 	private static bool EnclosesExtensionMember(ExtensionDeclarationSyntax extension, int position)
 	{
 		foreach (var method in extension.Methods)
@@ -340,20 +479,26 @@ internal static class SymbolResolver
 		return null;
 	}
 
-	private static IReadOnlyList<AttributeSyntax> AttributesOf(SyntaxNode node) => node switch
+	/// <summary>
+	/// Returns the attribute list declared by the node, or an empty list for nodes without attributes.
+	/// </summary>
+	private static IReadOnlyList<AttributeSyntax> AttributesOf(SyntaxNode node)
 	{
-		FunctionDeclarationSyntax function => function.Attributes,
-		ConstructorDeclarationSyntax constructor => constructor.Attributes,
-		DestructorDeclarationSyntax destructor => destructor.Attributes,
-		StructDeclarationSyntax structDeclaration => structDeclaration.Attributes,
-		UnionDeclarationSyntax unionDeclaration => unionDeclaration.Attributes,
-		EnumDeclarationSyntax enumDeclaration => enumDeclaration.Attributes,
-		InterfaceDeclarationSyntax interfaceDeclaration => interfaceDeclaration.Attributes,
-		ProtocolDeclarationSyntax protocolDeclaration => protocolDeclaration.Attributes,
-		TypeAliasDeclarationSyntax typeAlias => typeAlias.Attributes,
-		ParameterSyntax parameter => parameter.Attributes,
-		_ => [],
-	};
+		return node switch
+		{
+			FunctionDeclarationSyntax function => function.Attributes,
+			ConstructorDeclarationSyntax constructor => constructor.Attributes,
+			DestructorDeclarationSyntax destructor => destructor.Attributes,
+			StructDeclarationSyntax structDeclaration => structDeclaration.Attributes,
+			UnionDeclarationSyntax unionDeclaration => unionDeclaration.Attributes,
+			EnumDeclarationSyntax enumDeclaration => enumDeclaration.Attributes,
+			InterfaceDeclarationSyntax interfaceDeclaration => interfaceDeclaration.Attributes,
+			ProtocolDeclarationSyntax protocolDeclaration => protocolDeclaration.Attributes,
+			TypeAliasDeclarationSyntax typeAlias => typeAlias.Attributes,
+			ParameterSyntax parameter => parameter.Attributes,
+			_ => []
+		};
+	}
 
 	/// <summary>
 	/// Resolves an attribute name to the marker type it denotes. Cvolo normalizes an optional
@@ -364,7 +509,9 @@ internal static class SymbolResolver
 	{
 		var span = NameSpan(source, attribute.Span, attribute.Name, fromEnd: false);
 		if (position < span.Start || position > span.End)
+		{
 			return null;
+		}
 
 		var name = attribute.Name;
 		var leaf = Leaf(name);
@@ -376,27 +523,49 @@ internal static class SymbolResolver
 		{
 			var type = context.ResolveType(context.NormalizeGenericName(candidate));
 			if (type is not null && index.FindType(type.Name) is { } declaration)
-				return new ResolvedSymbol(KindOf(type), leaf, null, span, declaration, Display(declaration, type.Name));
+			{
+				return new ResolvedSymbol(
+					KindOf(type),
+					leaf,
+					null,
+					span,
+					declaration,
+					Display(declaration, type.Name));
+			}
 
 			// Attributes are compiler-global: fall back to any namespace when no active using
 			// imports the marker type's namespace.
 			if (index.FindTypeByLeafName(Leaf(candidate)) is { } fallback)
-				return new ResolvedSymbol(KindOfDeclaration(fallback), leaf, null, span, fallback, Display(fallback, Leaf(candidate)));
+			{
+				return new ResolvedSymbol(
+					KindOfDeclaration(fallback),
+					leaf,
+					null,
+					span,
+					fallback,
+					Display(fallback, Leaf(candidate)));
+			}
 		}
 
 		return null;
 	}
 
-	private static ResolvedSymbolKind KindOfDeclaration(SyntaxNode node) => node switch
+	/// <summary>
+	/// Maps a declaration node to the matching resolved type symbol kind.
+	/// </summary>
+	private static ResolvedSymbolKind KindOfDeclaration(SyntaxNode node)
 	{
-		StructDeclarationSyntax => ResolvedSymbolKind.Struct,
-		UnionDeclarationSyntax => ResolvedSymbolKind.Union,
-		EnumDeclarationSyntax => ResolvedSymbolKind.Enum,
-		InterfaceDeclarationSyntax => ResolvedSymbolKind.Interface,
-		ProtocolDeclarationSyntax => ResolvedSymbolKind.Protocol,
-		TypeAliasDeclarationSyntax => ResolvedSymbolKind.TypeAlias,
-		_ => ResolvedSymbolKind.OtherType,
-	};
+		return node switch
+		{
+			StructDeclarationSyntax => ResolvedSymbolKind.Struct,
+			UnionDeclarationSyntax => ResolvedSymbolKind.Union,
+			EnumDeclarationSyntax => ResolvedSymbolKind.Enum,
+			InterfaceDeclarationSyntax => ResolvedSymbolKind.Interface,
+			ProtocolDeclarationSyntax => ResolvedSymbolKind.Protocol,
+			TypeAliasDeclarationSyntax => ResolvedSymbolKind.TypeAlias,
+			_ => ResolvedSymbolKind.OtherType
+		};
+	}
 
 	/// <summary>
 	/// Resolves the position inside a dotted call's callee. A call keeps only its callee as a
@@ -428,11 +597,31 @@ internal static class SymbolResolver
 		var memberSpan = new TextSpan(calleeStart + receiverName.Length + 1, memberName.Length);
 
 		if (position >= receiverSpan.Start && position <= receiverSpan.End)
-			return ResolveCalleeReceiver(context, unit, visible, index, source, receiverName, receiverSpan);
+		{
+			return ResolveCalleeReceiver(
+				context,
+				unit,
+				visible,
+				index,
+				source,
+				receiverName,
+				receiverSpan);
+		}
 
-		return position >= memberSpan.Start && position <= memberSpan.End
-			? ResolveCalleeMember(context, unit, visible, index, source, receiverName, memberName, memberSpan)
-			: null;
+		if (position < memberSpan.Start || position > memberSpan.End)
+		{
+			return null;
+		}
+
+		return ResolveCalleeMember(
+			context,
+			unit,
+			visible,
+			index,
+			source,
+			receiverName,
+			memberName,
+			memberSpan);
 	}
 
 	/// <summary>
@@ -456,11 +645,21 @@ internal static class SymbolResolver
 		if (context.TryResolveTypeByLookupName(context.NormalizeGenericName(receiverName), unit, out var ownerType))
 		{
 			if (ResolveAssociatedTemplate(context, unit, ownerType, memberName) is { } template)
+			{
 				return template with { SubjectSpan = subject };
+			}
 
-			return ownerType is EnumTypeSymbol enumType && enumType.FindVariant(memberName) is not null
-				? ResolveEnumVariant(index, enumType, memberName, subject)
-				: null;
+			if (ownerType is not EnumTypeSymbol enumType)
+			{
+				return null;
+			}
+
+			if (enumType.FindVariant(memberName) is null)
+			{
+				return null;
+			}
+
+			return ResolveEnumVariant(index, enumType, memberName, subject);
 		}
 
 		// A receiver that names a namespace or a namespace alias and selects a global variable,
@@ -469,18 +668,41 @@ internal static class SymbolResolver
 		// cannot reach it; ResolveQualifiedGlobal expands a bare alias through the same machinery the
 		// member-access path uses. Navigation must land on the global declaration, never on a
 		// same-named wrapper function or the delegate type itself.
-		if (context.ResolveQualifiedGlobal(receiverName, memberName) is { } qualifiedGlobal
-			&& FindGlobalDeclaration(context, qualifiedGlobal) is { } globalDeclaration)
+		if (context.ResolveQualifiedGlobal(receiverName, memberName) is { } qualifiedGlobal)
 		{
-			return new ResolvedSymbol(ResolvedSymbolKind.Global, memberName, null, subject, globalDeclaration, Display(globalDeclaration, qualifiedGlobal.Type.Name));
+			if (FindGlobalDeclaration(context, qualifiedGlobal) is { } globalDeclaration)
+			{
+				return new ResolvedSymbol(
+					ResolvedSymbolKind.Global,
+					memberName,
+					null,
+					subject,
+					globalDeclaration,
+					Display(globalDeclaration, qualifiedGlobal.Type.Name));
+			}
 		}
 
 		// A receiver that is a value typed by one of the enclosing template's own type parameters is
 		// typed only by the bound that parameter declares. Resolving through that bound is what makes
 		// `allocator.Alloc` reachable while `A` is still an uninstantiated parameter.
-		return visible.TryGetValue(receiverName, out var scoped) && scoped.Type is TypeParameterSymbol typeParameter
-			? ResolveConstrainedMember(context, unit, index, source, typeParameter.Name, memberName, subject)
-			: null;
+		if (!visible.TryGetValue(receiverName, out var scoped))
+		{
+			return null;
+		}
+
+		if (scoped.Type is not TypeParameterSymbol typeParameter)
+		{
+			return null;
+		}
+
+		return ResolveConstrainedMember(
+			context,
+			unit,
+			index,
+			source,
+			typeParameter.Name,
+			memberName,
+			subject);
 	}
 
 	/// <summary>
@@ -499,8 +721,12 @@ internal static class SymbolResolver
 	{
 		foreach (var member in Members(unit))
 		{
-			if (member is not StructDeclarationSyntax { GenericParameterConstraints: { } constraints } owner
-				|| !constraints.TryGetValue(typeParameterName, out var bounds))
+			if (member is not StructDeclarationSyntax { GenericParameterConstraints: { } constraints })
+			{
+				continue;
+			}
+
+			if (!constraints.TryGetValue(typeParameterName, out var bounds))
 			{
 				continue;
 			}
@@ -508,30 +734,83 @@ internal static class SymbolResolver
 			foreach (var bound in bounds)
 			{
 				if (!context.TryResolveTypeByLookupName(context.NormalizeGenericName(bound), unit, out var boundType))
-					continue;
-
-				if (boundType is ProtocolTypeSymbol protocol
-					&& protocol.Members.FirstOrDefault(m => m.Name == memberName) is { } protocolMember)
 				{
-					return new ResolvedSymbol(ResolvedSymbolKind.Method, memberName, Leaf(boundType.Name), subject, protocolMember, $"{protocolMember.ReturnType} {protocolMember.Name}({ParameterList(protocolMember.Parameters)})");
+					continue;
+				}
+
+				if (boundType is ProtocolTypeSymbol protocol)
+				{
+					if (protocol.Members.FirstOrDefault(candidateMember => candidateMember.Name == memberName) is { } protocolMember)
+					{
+						return new ResolvedSymbol(
+							ResolvedSymbolKind.Method,
+							memberName,
+							Leaf(boundType.Name),
+							subject,
+							protocolMember,
+							$"{protocolMember.ReturnType} {protocolMember.Name}({ParameterList(protocolMember.Parameters)})");
+					}
 				}
 
 				if (boundType is not StructTypeSymbol structType)
-					continue;
-
-				if (structType.FindField(memberName) is not null
-					&& index.FindType(structType.Name) is StructDeclarationSyntax fieldOwner
-					&& fieldOwner.Fields.FirstOrDefault(f => f.Name == memberName) is { } field)
 				{
-					return new ResolvedSymbol(ResolvedSymbolKind.Field, memberName, Leaf(structType.Name), subject, field, $"{field.Type} {field.Name}");
+					continue;
+				}
+
+				if (structType.FindField(memberName) is not null)
+				{
+					if (FindStructFieldDeclaration(index, structType, memberName) is { } field)
+					{
+						return new ResolvedSymbol(
+							ResolvedSymbolKind.Field,
+							memberName,
+							Leaf(structType.Name),
+							subject,
+							field,
+							$"{field.Type} {field.Name}");
+					}
 				}
 
 				if (ResolveAssociatedTemplate(context, unit, structType, memberName) is { } associated)
+				{
 					return associated with { SubjectSpan = subject };
+				}
 			}
 		}
 
 		return null;
+	}
+
+	/// <summary>
+	/// Finds the field declaration for a struct member in the owning struct declaration.
+	/// </summary>
+	private static StructFieldSyntax? FindStructFieldDeclaration(
+		DeclarationIndex index,
+		StructTypeSymbol structType,
+		string memberName)
+	{
+		if (index.FindType(structType.Name) is not StructDeclarationSyntax structDeclaration)
+		{
+			return null;
+		}
+
+		return structDeclaration.Fields.FirstOrDefault(field => field.Name == memberName);
+	}
+
+	/// <summary>
+	/// Finds the field declaration for a union member in the owning union declaration.
+	/// </summary>
+	private static UnionFieldSyntax? FindUnionFieldDeclaration(
+		DeclarationIndex index,
+		UnionTypeSymbol unionType,
+		string memberName)
+	{
+		if (index.FindType(unionType.Name) is not UnionDeclarationSyntax unionDeclaration)
+		{
+			return null;
+		}
+
+		return unionDeclaration.Fields.FirstOrDefault(field => field.Name == memberName);
 	}
 
 	/// <summary>
@@ -547,21 +826,40 @@ internal static class SymbolResolver
 		string receiverName,
 		TextSpan subject)
 	{
-		if (context.TryResolveTypeByLookupName(context.NormalizeGenericName(receiverName), unit, out var receiverType)
-			&& index.FindType(receiverType.Name) is { } receiverDeclaration)
+		if (context.TryResolveTypeByLookupName(
+			context.NormalizeGenericName(receiverName),
+			unit,
+			out var receiverType))
 		{
-			return new ResolvedSymbol(KindOf(receiverType), Leaf(receiverName), null, subject, receiverDeclaration, Display(receiverDeclaration, receiverType.Name));
+			if (index.FindType(receiverType.Name) is { } receiverDeclaration)
+			{
+				return new ResolvedSymbol(
+					KindOf(receiverType),
+					Leaf(receiverName),
+					null,
+					subject,
+					receiverDeclaration,
+					Display(receiverDeclaration, receiverType.Name));
+			}
 		}
 
-		return visible.TryGetValue(receiverName, out var scoped) && scoped.Declaration is not null
-			? new ResolvedSymbol(
-				scoped.Origin == OriginKind.Parameter ? ResolvedSymbolKind.Parameter : ResolvedSymbolKind.Local,
-				receiverName,
-				null,
-				subject,
-				scoped.Declaration,
-				DisplayScoped(scoped.Type, scoped.Declaration, receiverName))
-			: null;
+		if (!visible.TryGetValue(receiverName, out var scoped))
+		{
+			return null;
+		}
+
+		if (scoped.Declaration is null)
+		{
+			return null;
+		}
+
+		return new ResolvedSymbol(
+			scoped.Origin == OriginKind.Parameter ? ResolvedSymbolKind.Parameter : ResolvedSymbolKind.Local,
+			receiverName,
+			null,
+			subject,
+			scoped.Declaration,
+			DisplayScoped(scoped.Type, scoped.Declaration, receiverName));
 	}
 
 	/// <summary>
@@ -591,27 +889,41 @@ internal static class SymbolResolver
 		return index.FindFunction(function.Name);
 	}
 
+	/// <summary>
+	/// Resolves a bound call to its callee declaration and symbol kind.
+	/// </summary>
 	private static ResolvedSymbol? ResolveCall(BindingContext context, DeclarationIndex index, string source, CallExpressionSyntax call)
 	{
 		if (!context.Facts.Calls.TryGetValue(call, out var function))
+		{
 			return null;
+		}
 
 		var declaration = FindCallableDeclaration(context, index, function);
 		if (declaration is null)
+		{
 			return null;
+		}
 
 		var name = Leaf(call.FunctionName);
 		var subject = NameSpan(source, call.Span, name, fromEnd: false);
 		// Only receiver-backed callables are instance methods; an associated function is called
 		// through its type and must not be reported as an extension method of that type.
-		var isExtension = function.IsInstanceExtension
-			|| (function.CallableKind == CallableKind.Free && function.Parameters.Count > 0 && function.Parameters[0].Name == "this");
+		var isExtension = IsExtensionCallable(function);
 
 		if (declaration is ConstructorDeclarationSyntax constructor)
 		{
 			var structDeclaration = index.FindTypeByLeafName(Leaf(constructor.StructName));
 			if (structDeclaration is not null)
-				return new ResolvedSymbol(ResolvedSymbolKind.Struct, name, null, subject, structDeclaration, Display(structDeclaration, constructor.StructName));
+			{
+				return new ResolvedSymbol(
+					ResolvedSymbolKind.Struct,
+					name,
+					null,
+					subject,
+					structDeclaration,
+					Display(structDeclaration, constructor.StructName));
+			}
 		}
 
 		var kind = declaration switch
@@ -619,10 +931,39 @@ internal static class SymbolResolver
 			DestructorDeclarationSyntax => ResolvedSymbolKind.Destructor,
 			_ when function.CallableKind == CallableKind.Associated => ResolvedSymbolKind.AssociatedFunction,
 			_ when isExtension => ResolvedSymbolKind.ExtensionMethod,
-			_ => ResolvedSymbolKind.Function,
+			_ => ResolvedSymbolKind.Function
 		};
 
-		return new ResolvedSymbol(kind, name, null, subject, declaration, Display(declaration, function.ReturnType.Name));
+		return new ResolvedSymbol(
+			kind,
+			name,
+			null,
+			subject,
+			declaration,
+			Display(declaration, function.ReturnType.Name));
+	}
+
+	/// <summary>
+	/// Checks whether the function is an extension member, either instance-backed or free with a receiver parameter.
+	/// </summary>
+	private static bool IsExtensionCallable(FunctionSymbol function)
+	{
+		if (function.IsInstanceExtension)
+		{
+			return true;
+		}
+
+		if (function.CallableKind != CallableKind.Free)
+		{
+			return false;
+		}
+
+		if (function.Parameters.Count == 0)
+		{
+			return false;
+		}
+
+		return function.Parameters[0].Name == "this";
 	}
 
 	/// <summary>
@@ -641,9 +982,17 @@ internal static class SymbolResolver
 		var name = Leaf(call.FunctionName);
 		var subject = NameSpan(source, call.Span, name, fromEnd: false);
 
-		return ResolveIdentifier(context, visible, index, source, new IdentifierExpressionSyntax(subject, name));
+		return ResolveIdentifier(
+			context,
+			visible,
+			index,
+			source,
+			new IdentifierExpressionSyntax(subject, name));
 	}
 
+	/// <summary>
+	/// Resolves a member access on a namespace path, type name, or typed receiver expression.
+	/// </summary>
 	private static ResolvedSymbol? ResolveMember(
 		BindingContext context,
 		CompilationUnitSyntax unit,
@@ -658,11 +1007,13 @@ internal static class SymbolResolver
 		var dotted = ExpressionTypeResolver.GetDottedName(memberAccess.Expression);
 		if (dotted is not null)
 		{
-			if (context.ResolveType(context.NormalizeGenericName(dotted)) is EnumTypeSymbol dottedEnum &&
-				dottedEnum.FindVariant(memberName) is not null)
+			var dottedEnum = context.ResolveType(context.NormalizeGenericName(dotted)) as EnumTypeSymbol;
+			if (dottedEnum is not null && dottedEnum.FindVariant(memberName) is not null)
 			{
 				if (ResolveEnumVariant(index, dottedEnum, memberName, subject) is { } dottedVariant)
+				{
 					return dottedVariant;
+				}
 			}
 
 			// The receiver may be a single namespace segment — a bare namespace or a bare
@@ -676,7 +1027,15 @@ internal static class SymbolResolver
 			{
 				var declaration = FindGlobalDeclaration(context, qualifiedGlobal);
 				if (declaration is not null)
-					return new ResolvedSymbol(ResolvedSymbolKind.Global, memberName, null, subject, declaration, Display(declaration, qualifiedGlobal.Type.Name));
+				{
+					return new ResolvedSymbol(
+						ResolvedSymbolKind.Global,
+						memberName,
+						null,
+						subject,
+						declaration,
+						Display(declaration, qualifiedGlobal.Type.Name));
+				}
 			}
 
 			// A free function reached through a namespace path or a namespace alias, such as
@@ -685,10 +1044,9 @@ internal static class SymbolResolver
 			// cannot resolve it; the compiler registers the callable in OverloadedFunctions
 			// under the alias-expanded mangled name.
 			var canonicalMemberName = context.ExpandNamespaceAlias(unit, $"{namespacePath}.{memberName}");
-			if (context.OverloadedFunctions.TryGetValue(canonicalMemberName, out var qualifiedOverloads) && qualifiedOverloads.Count > 0
-				&& index.FindFunction(qualifiedOverloads[0].Name) is { } qualifiedFunction)
+			if (ResolveNamespaceQualifiedFunction(context, index, canonicalMemberName, memberName, subject) is { } qualifiedFunctionSymbol)
 			{
-				return new ResolvedSymbol(ResolvedSymbolKind.Function, memberName, null, subject, qualifiedFunction, Display(qualifiedFunction, qualifiedOverloads[0].ReturnType.Name));
+				return qualifiedFunctionSymbol;
 			}
 
 			// A receiver written as a type name selects that type's callables. A member that
@@ -696,16 +1054,20 @@ internal static class SymbolResolver
 			// entering the associated overload table, so the template table is consulted as well.
 			// Without this, `Layout.FromType<T>()` — a callable the reader wrote and can complete —
 			// resolves to nothing at all.
-			if (context.TryResolveTypeByLookupName(dotted, null, out var ownerType)
-				&& ResolveAssociatedTemplate(context, unit, ownerType, memberName) is { } template)
+			if (context.TryResolveTypeByLookupName(dotted, null, out var ownerType))
 			{
-				return template with { SubjectSpan = subject };
+				if (ResolveAssociatedTemplate(context, unit, ownerType, memberName) is { } template)
+				{
+					return template with { SubjectSpan = subject };
+				}
 			}
 		}
 
 		var receiverType = ExpressionTypeResolver.Resolve(context, visible, memberAccess.Expression);
 		if (receiverType is PointerTypeSymbol pointer)
+		{
 			receiverType = pointer.ReferencedType;
+		}
 
 		switch (receiverType)
 		{
@@ -713,19 +1075,94 @@ internal static class SymbolResolver
 				return ResolveEnumVariant(index, enumType, memberName, subject);
 
 			case StructTypeSymbol structType when structType.FindField(memberName) is not null:
-				if (index.FindType(structType.Name) is StructDeclarationSyntax structDeclaration &&
-					structDeclaration.Fields.FirstOrDefault(f => f.Name == memberName) is { } field)
-					return new ResolvedSymbol(ResolvedSymbolKind.Field, memberName, Leaf(structType.Name), subject, field, $"{field.Type} {field.Name}");
-				break;
+				return ResolveStructMember(index, structType, memberName, subject);
 
 			case UnionTypeSymbol unionType when unionType.FindField(memberName) is not null:
-				if (index.FindType(unionType.Name) is UnionDeclarationSyntax unionDeclaration &&
-					unionDeclaration.Fields.FirstOrDefault(f => f.Name == memberName) is { } unionField)
-					return new ResolvedSymbol(ResolvedSymbolKind.Field, memberName, Leaf(unionType.Name), subject, unionField, $"{unionField.Type} {unionField.Name}");
-				break;
+				return ResolveUnionMember(index, unionType, memberName, subject);
 		}
 
 		return null;
+	}
+
+	/// <summary>
+	/// Resolves a free function reached through a namespace path or namespace alias.
+	/// </summary>
+	private static ResolvedSymbol? ResolveNamespaceQualifiedFunction(
+		BindingContext context,
+		DeclarationIndex index,
+		string canonicalMemberName,
+		string memberName,
+		TextSpan subject)
+	{
+		if (!context.OverloadedFunctions.TryGetValue(canonicalMemberName, out var qualifiedOverloads))
+		{
+			return null;
+		}
+
+		if (qualifiedOverloads.Count == 0)
+		{
+			return null;
+		}
+
+		var overload = qualifiedOverloads[0];
+		if (index.FindFunction(overload.Name) is not { } qualifiedFunction)
+		{
+			return null;
+		}
+
+		return new ResolvedSymbol(
+			ResolvedSymbolKind.Function,
+			memberName,
+			null,
+			subject,
+			qualifiedFunction,
+			Display(qualifiedFunction, overload.ReturnType.Name));
+	}
+
+	/// <summary>
+	/// Resolves a field declaration on a struct receiver type.
+	/// </summary>
+	private static ResolvedSymbol? ResolveStructMember(
+		DeclarationIndex index,
+		StructTypeSymbol structType,
+		string memberName,
+		TextSpan subject)
+	{
+		if (FindStructFieldDeclaration(index, structType, memberName) is not { } field)
+		{
+			return null;
+		}
+
+		return new ResolvedSymbol(
+			ResolvedSymbolKind.Field,
+			memberName,
+			Leaf(structType.Name),
+			subject,
+			field,
+			$"{field.Type} {field.Name}");
+	}
+
+	/// <summary>
+	/// Resolves a field declaration on a union receiver type.
+	/// </summary>
+	private static ResolvedSymbol? ResolveUnionMember(
+		DeclarationIndex index,
+		UnionTypeSymbol unionType,
+		string memberName,
+		TextSpan subject)
+	{
+		if (FindUnionFieldDeclaration(index, unionType, memberName) is not { } unionField)
+		{
+			return null;
+		}
+
+		return new ResolvedSymbol(
+			ResolvedSymbolKind.Field,
+			memberName,
+			Leaf(unionType.Name),
+			subject,
+			unionField,
+			$"{unionField.Type} {unionField.Name}");
 	}
 
 	/// <summary>
@@ -740,10 +1177,13 @@ internal static class SymbolResolver
 		string memberName)
 	{
 		using var resolution = context.EnterResolutionEnvironment(unit);
+
 		foreach (var template in context.GetGenericExtensionMethodTemplates(ownerType, unit, memberName))
 		{
 			if (!template.Method.IsAssociated)
+			{
 				continue;
+			}
 
 			return new ResolvedSymbol(
 				ResolvedSymbolKind.AssociatedFunction,
@@ -757,6 +1197,35 @@ internal static class SymbolResolver
 		return null;
 	}
 
+	/// <summary>
+	/// Checks whether the position lies within the type name of an offsetof expression.
+	/// </summary>
+	private static bool IsPositionOnOffsetofTypeName(
+		string source,
+		OffsetofExpressionSyntax offsetofExpression,
+		int position)
+	{
+		var typeNameStart = source.IndexOf(
+			offsetofExpression.TypeName,
+			offsetofExpression.Span.Start,
+			offsetofExpression.Span.Length,
+			StringComparison.Ordinal);
+		if (typeNameStart < 0)
+		{
+			return false;
+		}
+
+		if (position < typeNameStart)
+		{
+			return false;
+		}
+
+		return position < typeNameStart + offsetofExpression.TypeName.Length;
+	}
+
+	/// <summary>
+	/// Resolves a member reference inside an offsetof expression from its type name and member path.
+	/// </summary>
 	private static ResolvedSymbol? ResolveOffsetof(
 		BindingContext context,
 		DeclarationIndex index,
@@ -764,15 +1233,22 @@ internal static class SymbolResolver
 		OffsetofExpressionSyntax offsetofExpression,
 		int position)
 	{
-		var typeNameStart = source.IndexOf(offsetofExpression.TypeName, offsetofExpression.Span.Start, offsetofExpression.Span.Length, StringComparison.Ordinal);
-		if (typeNameStart >= 0 && position >= typeNameStart && position < typeNameStart + offsetofExpression.TypeName.Length)
+		if (IsPositionOnOffsetofTypeName(source, offsetofExpression, position))
 		{
-			return ResolveTypeReference(context, index, source, offsetofExpression.Span, offsetofExpression.TypeName, position);
+			return ResolveTypeReference(
+				context,
+				index,
+				source,
+				offsetofExpression.Span,
+				offsetofExpression.TypeName,
+				position);
 		}
 
 		var type = context.ResolveType(context.NormalizeGenericName(offsetofExpression.TypeName));
 		if (type is null)
+		{
 			return null;
+		}
 
 		foreach (var member in offsetofExpression.Members)
 		{
@@ -781,30 +1257,46 @@ internal static class SymbolResolver
 			switch (type)
 			{
 				case StructTypeSymbol structType when structType.FindField(member.Name) is { } structField:
-					if (index.FindType(structType.Name) is StructDeclarationSyntax structDeclaration &&
-						structDeclaration.Fields.FirstOrDefault(f => f.Name == member.Name) is { } structFieldSyntax)
+					if (FindStructFieldDeclaration(index, structType, member.Name) is not { } structFieldSyntax)
 					{
-						if (position >= subject.Start && position < subject.End)
-							return new ResolvedSymbol(ResolvedSymbolKind.Field, member.Name, Leaf(structType.Name), subject, structFieldSyntax, $"{structFieldSyntax.Type} {structFieldSyntax.Name}");
-
-						type = structField.Type;
-						break;
+						return null;
 					}
 
-					return null;
+					if (position >= subject.Start && position < subject.End)
+					{
+						return new ResolvedSymbol(
+							ResolvedSymbolKind.Field,
+							member.Name,
+							Leaf(structType.Name),
+							subject,
+							structFieldSyntax,
+							$"{structFieldSyntax.Type} {structFieldSyntax.Name}");
+					}
+
+					type = structField.Type;
+
+					break;
 
 				case UnionTypeSymbol unionType when unionType.FindField(member.Name) is { } unionField:
-					if (index.FindType(unionType.Name) is UnionDeclarationSyntax unionDeclaration &&
-						unionDeclaration.Fields.FirstOrDefault(f => f.Name == member.Name) is { } unionFieldSyntax)
+					if (FindUnionFieldDeclaration(index, unionType, member.Name) is not { } unionFieldSyntax)
 					{
-						if (position >= subject.Start && position < subject.End)
-							return new ResolvedSymbol(ResolvedSymbolKind.Field, member.Name, Leaf(unionType.Name), subject, unionFieldSyntax, $"{unionFieldSyntax.Type} {unionFieldSyntax.Name}");
-
-						type = unionField.Type;
-						break;
+						return null;
 					}
 
-					return null;
+					if (position >= subject.Start && position < subject.End)
+					{
+						return new ResolvedSymbol(
+							ResolvedSymbolKind.Field,
+							member.Name,
+							Leaf(unionType.Name),
+							subject,
+							unionFieldSyntax,
+							$"{unionFieldSyntax.Type} {unionFieldSyntax.Name}");
+					}
+
+					type = unionField.Type;
+
+					break;
 
 				default:
 					return null;
@@ -814,16 +1306,45 @@ internal static class SymbolResolver
 		return null;
 	}
 
-	private static ResolvedSymbol? ResolveEnumVariant(DeclarationIndex index, EnumTypeSymbol enumType, string memberName, TextSpan subject)
+	/// <summary>
+	/// Resolves an enum variant declaration on the enum type.
+	/// </summary>
+	private static ResolvedSymbol? ResolveEnumVariant(
+		DeclarationIndex index,
+		EnumTypeSymbol enumType,
+		string memberName,
+		TextSpan subject)
 	{
-		if (index.FindType(enumType.Name) is EnumDeclarationSyntax enumDeclaration &&
-			enumDeclaration.Variants.FirstOrDefault(v => v.Name == memberName) is { } variant)
-			return new ResolvedSymbol(ResolvedSymbolKind.EnumMember, memberName, Leaf(enumType.Name), subject, variant, variant.Name);
+		if (index.FindType(enumType.Name) is not EnumDeclarationSyntax enumDeclaration)
+		{
+			return null;
+		}
 
-		return null;
+		if (enumDeclaration.Variants.FirstOrDefault(variant => variant.Name == memberName) is not { } variant)
+		{
+			return null;
+		}
+
+		return new ResolvedSymbol(
+			ResolvedSymbolKind.EnumMember,
+			memberName,
+			Leaf(enumType.Name),
+			subject,
+			variant,
+			variant.Name);
 	}
 
-	private static ResolvedSymbol? ResolveDeclarationName(BindingContext context, CompilationUnitSyntax unit, DeclarationIndex index, string source, SyntaxNode node, int position, Dictionary<string, ScopedVariable> visible)
+	/// <summary>
+	/// Resolves a symbol when the source position lies on the name or type reference of a declaration.
+	/// </summary>
+	private static ResolvedSymbol? ResolveDeclarationName(
+		BindingContext context,
+		CompilationUnitSyntax unit,
+		DeclarationIndex index,
+		string source,
+		SyntaxNode node,
+		int position,
+		Dictionary<string, ScopedVariable> visible)
 	{
 		switch (node)
 		{
@@ -831,80 +1352,111 @@ internal static class SymbolResolver
 				return ResolveGenericDeclaration(context, index, source, function, function.Span, function.GenericParameters, null, null, position)
 					?? ResolveTypeReference(context, index, source, function.ReturnTypeSpan, function.ReturnType, position)
 					?? OnName(function.NameSpan, function.Name, position, DeclarationKind(unit, function), function, Display(function, function.ReturnType));
+
 			case ConstructorDeclarationSyntax constructor:
 				return OnName(constructor.NameSpan, constructor.StructName, position, ResolvedSymbolKind.Constructor, constructor, Display(constructor, constructor.StructName), constructor.StructName);
+
 			// An operator's name is its punctuation token, so the hover subject is the operator span
 			// itself and the presentation is the `operator +(...)` form rather than an identifier.
 			case OperatorDeclarationSyntax op:
 				return ResolveTypeReference(context, index, source, op.ReturnTypeSpan, op.ReturnType, position)
 					?? OnName(op.OperatorSpan, op.DisplayName, position, ResolvedSymbolKind.Operator, op, Display(op, op.ReturnType));
+
 			case DestructorDeclarationSyntax destructor:
 				return OnName(NameSpan(source, destructor.Span, destructor.StructName, fromEnd: false), destructor.StructName, position, ResolvedSymbolKind.Destructor, destructor, Display(destructor, destructor.StructName), destructor.StructName);
+
 			// Imported extern functions: the standalone `extern` declaration and a member of an
 			// importing `extern "C"`/`extern "system"` block. Resolving the declaration name keeps
 			// the symbol identity (and the import direction) available to navigation and tokens.
 			case ExternDeclarationSyntax externDeclaration:
 				return OnName(NameSpan(source, externDeclaration.Span, externDeclaration.Name, fromEnd: false), externDeclaration.Name, position, ResolvedSymbolKind.Function, externDeclaration, Display(externDeclaration, externDeclaration.ReturnType));
+
 			case ExternBlockFunctionSyntax externFunction:
 				return OnName(NameSpan(source, externFunction.Span, externFunction.Name, fromEnd: false), externFunction.Name, position, ResolvedSymbolKind.Function, externFunction, Display(externFunction, externFunction.ReturnType));
+
 			case ExtensionDeclarationSyntax extension:
 				return ResolveConformance(context, index, source, extension, position)
 					?? ResolveGenericDeclaration(context, index, source, extension, extension.Span, extension.GenericParameters, null, extension.GenericParameterDefaults, position)
 					?? ResolveTypeReference(context, index, source, extension.NameSpan, extension.ExtendedTypeName, position)
 					?? OnName(NameSpan(source, extension.Span, Leaf(extension.ExtendedTypeName), fromEnd: false), Leaf(extension.ExtendedTypeName), position, ResolvedSymbolKind.ExtensionMethod, extension, Display(extension, extension.ExtendedTypeName));
+
 			case StructDeclarationSyntax structDeclaration:
 				return ResolveGenericDeclaration(context, index, source, structDeclaration, structDeclaration.Span, structDeclaration.GenericParameters, structDeclaration.GenericParameterConstraints, structDeclaration.GenericParameterDefaults, position)
 					?? OnName(NameSpan(source, structDeclaration.Span, structDeclaration.Name, fromEnd: false), structDeclaration.Name, position, ResolvedSymbolKind.Struct, structDeclaration, Display(structDeclaration, structDeclaration.Name));
+
 			case UnionDeclarationSyntax unionDeclaration:
 				return ResolveGenericDeclaration(context, index, source, unionDeclaration, unionDeclaration.Span, unionDeclaration.GenericParameters, null, unionDeclaration.GenericParameterDefaults, position)
 					?? OnName(NameSpan(source, unionDeclaration.Span, unionDeclaration.Name, fromEnd: false), unionDeclaration.Name, position, ResolvedSymbolKind.Union, unionDeclaration, Display(unionDeclaration, unionDeclaration.Name));
+
 			case EnumDeclarationSyntax enumDeclaration:
 				return OnName(NameSpan(source, enumDeclaration.Span, enumDeclaration.Name, fromEnd: false), enumDeclaration.Name, position, ResolvedSymbolKind.Enum, enumDeclaration, Display(enumDeclaration, enumDeclaration.Name));
+
 			case InterfaceDeclarationSyntax interfaceDeclaration:
 				return ResolveGenericDeclaration(context, index, source, interfaceDeclaration, interfaceDeclaration.Span, interfaceDeclaration.GenericParameters, null, null, position)
 					?? OnName(NameSpan(source, interfaceDeclaration.Span, interfaceDeclaration.Name, fromEnd: false), interfaceDeclaration.Name, position, ResolvedSymbolKind.Interface, interfaceDeclaration, Display(interfaceDeclaration, interfaceDeclaration.Name));
+
 			case InterfaceMethodDeclarationSyntax interfaceMember:
 				return ResolveTypeReference(context, index, source, interfaceMember.Span, interfaceMember.ReturnType, position)
 					?? OnName(NameSpan(source, interfaceMember.Span, interfaceMember.Name, fromEnd: false), interfaceMember.Name, position, ResolvedSymbolKind.Method, interfaceMember, $"{interfaceMember.ReturnType} {interfaceMember.Name}({ParameterList(interfaceMember.Parameters)})");
+
 			case ProtocolDeclarationSyntax protocolDeclaration:
 				return ResolveGenericDeclaration(context, index, source, protocolDeclaration, protocolDeclaration.Span, protocolDeclaration.GenericParameters, null, null, position)
 					?? OnName(NameSpan(source, protocolDeclaration.Span, protocolDeclaration.Name, fromEnd: false), protocolDeclaration.Name, position, ResolvedSymbolKind.Protocol, protocolDeclaration, Display(protocolDeclaration, protocolDeclaration.Name));
+
 			case DelegateDeclarationSyntax delegateDeclaration:
 				return ResolveGenericDeclaration(context, index, source, delegateDeclaration, delegateDeclaration.Span, delegateDeclaration.GenericParameters, null, null, position)
 					?? ResolveTypeReference(context, index, source, delegateDeclaration.ReturnTypeSpan, delegateDeclaration.ReturnType, position)
 					?? OnName(NameSpan(source, delegateDeclaration.Span, delegateDeclaration.Name, fromEnd: false), delegateDeclaration.Name, position, ResolvedSymbolKind.Delegate, delegateDeclaration, Display(delegateDeclaration, delegateDeclaration.Name));
+
 			case ProtocolMethodDeclarationSyntax protocolMember:
 				return ResolveTypeReference(context, index, source, protocolMember.Span, protocolMember.ReturnType, position)
 					?? OnName(NameSpan(source, protocolMember.Span, protocolMember.Name, fromEnd: false), protocolMember.Name, position, ResolvedSymbolKind.Method, protocolMember, $"{protocolMember.ReturnType} {protocolMember.Name}({ParameterList(protocolMember.Parameters)})");
+
 			case TypeAliasDeclarationSyntax typeAlias:
 				return OnName(NameSpan(source, typeAlias.Span, typeAlias.Name, fromEnd: false), typeAlias.Name, position, ResolvedSymbolKind.TypeAlias, typeAlias, Display(typeAlias, typeAlias.Name));
+
 			case UsingDirectiveSyntax usingDirective when usingDirective.IsAlias:
 				return ResolveNamespaceAliasDirective(source, usingDirective, position);
+
 			case GlobalVariableDeclarationSyntax global:
 				return ResolveTypeReference(context, index, source, global.Span, global.Type, position)
 					?? OnName(NameSpan(source, global.Span, global.Name, fromEnd: false), global.Name, position, ResolvedSymbolKind.Global, global, Display(global, global.Name));
+
 			case VariableDeclarationSyntax variable:
 				return ResolveTypeReference(context, index, source, variable.Span, variable.Type, position)
 					?? OnName(NameSpan(source, variable.Span, variable.Name, fromEnd: false), variable.Name, position, ResolvedSymbolKind.Local, variable, DisplayLocal(context, visible, variable));
+
 			case ParameterSyntax parameter:
 				return ResolveTypeReference(context, index, source, parameter.Span, parameter.Type, position)
 					?? OnName(NameSpan(source, parameter.Span, parameter.Name, fromEnd: false), parameter.Name, position, ResolvedSymbolKind.Parameter, parameter, Display(parameter, parameter.Name));
+
 			case StructFieldSyntax structField:
 				return ResolveTypeReference(context, index, source, structField.Span, structField.Type, position)
 					?? ResolveDeclaredTypeParameter(context, unit, source, structField.Span, structField.Type, position)
 					?? OnName(NameSpan(source, structField.Span, structField.Name, fromEnd: false), structField.Name, position, ResolvedSymbolKind.Field, structField, Display(structField, structField.Name));
+
 			case UnionFieldSyntax unionField:
 				return ResolveTypeReference(context, index, source, unionField.Span, unionField.Type, position)
 					?? ResolveDeclaredTypeParameter(context, unit, source, unionField.Span, unionField.Type, position)
 					?? OnName(NameSpan(source, unionField.Span, unionField.Name, fromEnd: false), unionField.Name, position, ResolvedSymbolKind.Field, unionField, Display(unionField, unionField.Name));
+
 			case EnumVariantDeclarationSyntax enumVariant:
 				return OnName(NameSpan(source, enumVariant.Span, enumVariant.Name, fromEnd: false), enumVariant.Name, position, ResolvedSymbolKind.EnumMember, enumVariant, Display(enumVariant, enumVariant.Name));
+
 			default:
 				return null;
 		}
 	}
 
-	private static ResolvedSymbol? ResolveConformance(BindingContext context, DeclarationIndex index, string source, ExtensionDeclarationSyntax extension, int position)
+	/// <summary>
+	/// Resolves the extended type name of an extension's conformance clause.
+	/// </summary>
+	private static ResolvedSymbol? ResolveConformance(
+		BindingContext context,
+		DeclarationIndex index,
+		string source,
+		ExtensionDeclarationSyntax extension,
+		int position)
 	{
 		if (extension.ConformsTo is null)
 			return null;
@@ -919,12 +1471,29 @@ internal static class SymbolResolver
 
 		var type = context.ResolveType(context.NormalizeGenericName(extension.ConformsTo));
 		if (type is null || index.FindType(type.Name) is not { } declaration)
+		{
 			return null;
+		}
 
-		return new ResolvedSymbol(KindOf(type), leaf, null, span, declaration, Display(declaration, type.Name));
+		return new ResolvedSymbol(
+			KindOf(type),
+			leaf,
+			null,
+			span,
+			declaration,
+			Display(declaration, type.Name));
 	}
 
-	private static ResolvedSymbol? ResolveTypeReference(BindingContext context, DeclarationIndex index, string source, TextSpan range, string? typeName, int position)
+	/// <summary>
+	/// Resolves a written type reference by trying direct type resolution first and the active using lookup second.
+	/// </summary>
+	private static ResolvedSymbol? ResolveTypeReference(
+		BindingContext context,
+		DeclarationIndex index,
+		string source,
+		TextSpan range,
+		string? typeName,
+		int position)
 	{
 		if (string.IsNullOrWhiteSpace(typeName))
 			return null;
@@ -946,19 +1515,39 @@ internal static class SymbolResolver
 		{
 			var writtenName = typeName.Trim();
 			if (writtenName.StartsWith("refvar ", StringComparison.Ordinal))
+			{
 				writtenName = writtenName[7..];
+			}
 			else if (writtenName.StartsWith("ref ", StringComparison.Ordinal))
+			{
 				writtenName = writtenName[4..];
+			}
 
-			if (!context.TryResolveTypeByLookupName(context.NormalizeGenericName(writtenName), context.CurrentUnit, out var importedType)
-				|| index.FindType(importedType.Name) is not { } importedDeclaration)
+			if (!context.TryResolveTypeByLookupName(
+				context.NormalizeGenericName(writtenName),
+				context.CurrentUnit,
+				out var importedType))
+			{
 				return null;
+			}
+
+			if (index.FindType(importedType.Name) is not { } importedDeclaration)
+			{
+				return null;
+			}
 
 			type = importedType;
 			declaration = importedDeclaration;
 		}
 
-		return new ResolvedSymbol(KindOf(type!), leaf, null, span, declaration, Display(declaration, type!.Name));
+		// Invariant: declaration is non-null only when type was resolved.
+		return new ResolvedSymbol(
+			KindOf(type!),
+			leaf,
+			null,
+			span,
+			declaration,
+			Display(declaration, type!.Name));
 	}
 
 	/// <summary>
@@ -985,19 +1574,33 @@ internal static class SymbolResolver
 		foreach (var declaration in Members(unit))
 		{
 			if (StrictContains(declaration.Span, declaredSpan.Start) && DeclaresTypeParameter(declaration, leaf))
-				return new ResolvedSymbol(ResolvedSymbolKind.TypeParameter, leaf, null, span, declaration, leaf);
+			{
+				return new ResolvedSymbol(
+					ResolvedSymbolKind.TypeParameter,
+					leaf,
+					null,
+					span,
+					declaration,
+					leaf);
+			}
 		}
 
 		return null;
 	}
 
-	private static bool DeclaresTypeParameter(SyntaxNode declaration, string name) => declaration switch
+	/// <summary>
+	/// Checks whether the declaration declares a generic type parameter with the given name.
+	/// </summary>
+	private static bool DeclaresTypeParameter(SyntaxNode declaration, string name)
 	{
-		StructDeclarationSyntax structDeclaration => structDeclaration.GenericParameters.Contains(name),
-		UnionDeclarationSyntax unionDeclaration => unionDeclaration.GenericParameters.Contains(name),
-		ExtensionDeclarationSyntax extension => extension.GenericParameters.Contains(name),
-		_ => false,
-	};
+		return declaration switch
+		{
+			StructDeclarationSyntax structDeclaration => structDeclaration.GenericParameters.Contains(name),
+			UnionDeclarationSyntax unionDeclaration => unionDeclaration.GenericParameters.Contains(name),
+			ExtensionDeclarationSyntax extension => extension.GenericParameters.Contains(name),
+			_ => false
+		};
+	}
 
 	/// <summary>
 	/// Resolves a type parameter written in a generic declaration's parameter list, and any bound or
@@ -1017,31 +1620,24 @@ internal static class SymbolResolver
 		IReadOnlyDictionary<string, string>? genericParameterDefaults,
 		int position)
 	{
-		if (genericParameters.Count > 0)
+		if (ResolveGenericParameterSymbol(
+			source,
+			declaration,
+			declarationSpan,
+			genericParameters,
+			position) is { } parameterSymbol)
 		{
-			var open = source.IndexOf('<', Math.Clamp(declarationSpan.Start, 0, source.Length));
-			if (open >= 0 && open < declarationSpan.End)
-			{
-				var close = MatchingAngle(source, open, declarationSpan.End);
-				if (close > open)
-				{
-					var parameterList = new TextSpan(open, close - open);
-					foreach (var parameter in genericParameters)
-					{
-						var span = NameSpan(source, parameterList, parameter, fromEnd: true);
-						if (position >= span.Start && position <= span.End)
-							return new ResolvedSymbol(ResolvedSymbolKind.TypeParameter, parameter, null, span, declaration, parameter);
-					}
-				}
-			}
+			return parameterSymbol;
 		}
 
 		if (genericParameterConstraints is not null)
 		{
-			foreach (var bound in genericParameterConstraints.Values.SelectMany(names => names))
+			foreach (var bound in genericParameterConstraints.Values.SelectMany(bounds => bounds))
 			{
 				if (ResolveTypeReference(context, index, source, declarationSpan, bound, position) is { } boundSymbol)
+				{
 					return boundSymbol;
+				}
 			}
 		}
 
@@ -1050,7 +1646,56 @@ internal static class SymbolResolver
 			foreach (var fallback in genericParameterDefaults.Values)
 			{
 				if (ResolveTypeReference(context, index, source, declarationSpan, fallback, position) is { } defaultSymbol)
+				{
 					return defaultSymbol;
+				}
+			}
+		}
+
+		return null;
+	}
+
+	/// <summary>
+	/// Resolves a type parameter occurrence inside the declaration's own angle-bracket parameter list.
+	/// </summary>
+	private static ResolvedSymbol? ResolveGenericParameterSymbol(
+		string source,
+		SyntaxNode declaration,
+		TextSpan declarationSpan,
+		IReadOnlyList<string> genericParameters,
+		int position)
+	{
+		if (genericParameters.Count == 0)
+		{
+			return null;
+		}
+
+		var open = source.IndexOf('<', Math.Clamp(declarationSpan.Start, 0, source.Length));
+		if (open < 0 || open >= declarationSpan.End)
+		{
+			return null;
+		}
+
+		var close = MatchingAngle(source, open, declarationSpan.End);
+		if (close <= open)
+		{
+			return null;
+		}
+
+		var parameterList = new TextSpan(open, close - open);
+
+		foreach (var parameter in genericParameters)
+		{
+			var span = NameSpan(source, parameterList, parameter, fromEnd: true);
+			if (position >= span.Start && position <= span.End)
+			{
+				return new ResolvedSymbol(
+					ResolvedSymbolKind.TypeParameter,
+					parameter,
+					null,
+					span,
+					declaration,
+					parameter);
 			}
 		}
 
@@ -1065,15 +1710,21 @@ internal static class SymbolResolver
 	private static int MatchingAngle(string source, int open, int limit)
 	{
 		var depth = 0;
+
 		for (var index = open; index < Math.Min(limit, source.Length); index++)
 		{
 			if (source[index] == '<')
 			{
 				depth++;
 			}
-			else if (source[index] == '>' && --depth == 0)
+			else if (source[index] == '>')
 			{
-				return index;
+				depth--;
+
+				if (depth == 0)
+				{
+					return index;
+				}
 			}
 		}
 
@@ -1090,39 +1741,71 @@ internal static class SymbolResolver
 		foreach (var member in Members(unit))
 		{
 			if (member is not ExtensionDeclarationSyntax extension || !extension.Methods.Contains(function))
+			{
 				continue;
+			}
 
-			return function.IsAssociated
-				? ResolvedSymbolKind.AssociatedFunction
-				: ResolvedSymbolKind.ExtensionMethod;
+			if (function.IsAssociated)
+			{
+				return ResolvedSymbolKind.AssociatedFunction;
+			}
+
+			return ResolvedSymbolKind.ExtensionMethod;
 		}
 
 		return ResolvedSymbolKind.Function;
 	}
 
+	/// <summary>
+	/// Enumerates the top-level members of the compilation unit's namespace when present, otherwise the unit itself.
+	/// </summary>
 	private static IEnumerable<SyntaxNode> Members(CompilationUnitSyntax unit)
-		=> unit.NamespaceDeclaration is { } ns ? ns.Members : unit.Members;
+	{
+		return unit.NamespaceDeclaration is { } ns ? ns.Members : unit.Members;
+	}
 
+	/// <summary>
+	/// Extracts the unqualified leaf type name after removing ref modifiers, generic arguments, and namespace segments.
+	/// </summary>
 	private static string LeafType(string typeName)
 	{
 		var text = typeName.Trim();
 		if (text.StartsWith("refvar ", StringComparison.Ordinal))
+		{
 			text = text[7..];
+		}
 		else if (text.StartsWith("ref ", StringComparison.Ordinal))
+		{
 			text = text[4..];
+		}
 
 		var generic = text.IndexOf('<');
 		if (generic >= 0)
+		{
 			text = text[..generic];
+		}
 
 		var dot = text.LastIndexOf('.');
+
 		return dot >= 0 ? text[(dot + 1)..] : text;
 	}
 
-	private static ResolvedSymbol? OnName(TextSpan span, string name, int position, ResolvedSymbolKind kind, SyntaxNode declaration, string display, string? owner = null)
+	/// <summary>
+	/// Creates a resolved symbol when the position lies within the declaration's name span.
+	/// </summary>
+	private static ResolvedSymbol? OnName(
+		TextSpan span,
+		string name,
+		int position,
+		ResolvedSymbolKind kind,
+		SyntaxNode declaration,
+		string display,
+		string? owner = null)
 	{
 		if (position < span.Start || position > span.End)
+		{
 			return null;
+		}
 
 		return new ResolvedSymbol(kind, name, owner, span, declaration, display);
 	}
@@ -1135,7 +1818,9 @@ internal static class SymbolResolver
 	private static ResolvedSymbol? ResolveNamespaceAliasDirective(string source, UsingDirectiveSyntax directive, int position)
 	{
 		if (directive.AliasSpan is not { } aliasSpan || position < aliasSpan.Start || position > aliasSpan.End)
+		{
 			return null;
+		}
 
 		return DescribeNamespaceAlias(directive);
 	}
@@ -1146,15 +1831,22 @@ internal static class SymbolResolver
 	/// </summary>
 	private static ResolvedSymbol? ResolveNamespaceAliasUse(BindingContext context, CompilationUnitSyntax unit, IdentifierExpressionSyntax identifier)
 	{
-		return context.GetNamespaceAliases(unit).TryGetValue(identifier.Name, out var directive)
-			? DescribeNamespaceAlias(directive)
-			: null;
+		if (!context.GetNamespaceAliases(unit).TryGetValue(identifier.Name, out var directive))
+		{
+			return null;
+		}
+
+		return DescribeNamespaceAlias(directive);
 	}
 
+	/// <summary>
+	/// Describes the namespace alias binding declared by a using directive.
+	/// </summary>
 	private static ResolvedSymbol DescribeNamespaceAlias(UsingDirectiveSyntax directive)
 	{
 		var alias = directive.AliasName ?? directive.NamespaceName;
 		var span = directive.AliasSpan ?? directive.Span;
+
 		return new ResolvedSymbol(
 			ResolvedSymbolKind.NamespaceAlias,
 			alias,
@@ -1164,9 +1856,13 @@ internal static class SymbolResolver
 			$"namespace alias {alias} = {directive.NamespaceName}");
 	}
 
+	/// <summary>
+	/// Checks whether the position lies on the name part of a call expression.
+	/// </summary>
 	private static bool IsOnCallName(string source, CallExpressionSyntax call, int position)
 	{
 		var span = NameSpan(source, call.Span, Leaf(call.FunctionName), fromEnd: false);
+
 		return position >= span.Start && position <= span.End;
 	}
 
@@ -1186,9 +1882,13 @@ internal static class SymbolResolver
 
 		var receiverName = call.FunctionName[..separator];
 		var start = FindName(source, call.Span.Start, call.Span.End, receiverName, fromEnd: false);
+
 		return start >= 0 && position >= start && position <= start + receiverName.Length;
 	}
 
+	/// <summary>
+	/// Finds the global variable declaration that owns the given variable symbol.
+	/// </summary>
 	private static GlobalVariableDeclarationSyntax? FindGlobalDeclaration(BindingContext context, VariableSymbol symbol)
 	{
 		foreach (var (node, candidate) in context.GlobalVariables)
@@ -1200,43 +1900,55 @@ internal static class SymbolResolver
 		return null;
 	}
 
-	private static ResolvedSymbolKind KindOf(TypeSymbol type) => type switch
+	/// <summary>
+	/// Maps a resolved type symbol to the matching resolved symbol kind.
+	/// </summary>
+	private static ResolvedSymbolKind KindOf(TypeSymbol type)
 	{
-		EnumTypeSymbol => ResolvedSymbolKind.Enum,
-		StructTypeSymbol => ResolvedSymbolKind.Struct,
-		UnionTypeSymbol => ResolvedSymbolKind.Union,
-		InterfaceTypeSymbol => ResolvedSymbolKind.Interface,
-		ProtocolTypeSymbol => ResolvedSymbolKind.Protocol,
-		DelegateTypeSymbol => ResolvedSymbolKind.Delegate,
-		_ => ResolvedSymbolKind.OtherType,
-	};
+		return type switch
+		{
+			EnumTypeSymbol => ResolvedSymbolKind.Enum,
+			StructTypeSymbol => ResolvedSymbolKind.Struct,
+			UnionTypeSymbol => ResolvedSymbolKind.Union,
+			InterfaceTypeSymbol => ResolvedSymbolKind.Interface,
+			ProtocolTypeSymbol => ResolvedSymbolKind.Protocol,
+			DelegateTypeSymbol => ResolvedSymbolKind.Delegate,
+			_ => ResolvedSymbolKind.OtherType
+		};
+	}
 
-	private static string Display(SyntaxNode node, string fallback) => node switch
+	/// <summary>
+	/// Builds the display text for a declaration or falls back to the supplied text.
+	/// </summary>
+	private static string Display(SyntaxNode node, string fallback)
 	{
-		VariableDeclarationSyntax variable => $"{variable.Type ?? "var"} {variable.Name}",
-		ParameterSyntax parameter => ParameterDisplay(parameter),
-		GlobalVariableDeclarationSyntax global => global.IsForeign
-			? $"extern \"{global.CallingConvention ?? "C"}\" global {(global.IsMutable ? "var " : string.Empty)}{global.Type} {global.Name}"
-			: $"{global.Type} {global.Name}",
-		FunctionDeclarationSyntax function => $"{function.ReturnType} {function.Name}{Generic(function.GenericParameters)}({ParameterList(function.Parameters)})",
-		ExternDeclarationSyntax externFunction => $"{externFunction.ReturnType} {externFunction.Name}({ExternParameterList(externFunction.Parameters, externFunction.IsVariadic)})",
-		ExternBlockFunctionSyntax externBlockFunction => $"{externBlockFunction.ReturnType} {externBlockFunction.Name}({ExternParameterList(externBlockFunction.Parameters, externBlockFunction.IsVariadic)})",
-		OperatorDeclarationSyntax op => $"{op.ReturnType} operator {op.Operator}({ParameterList(op.Parameters)})",
-		ConstructorDeclarationSyntax constructor => $"{constructor.StructName}({ParameterList(constructor.Parameters)})",
-		DestructorDeclarationSyntax destructor => $"~{destructor.StructName}()",
-		StructFieldSyntax structField => $"{structField.Type} {structField.Name}",
-		UnionFieldSyntax unionField => $"{unionField.Type} {unionField.Name}",
-		EnumVariantDeclarationSyntax enumVariant => enumVariant.Name,
-		StructDeclarationSyntax structDeclaration => $"struct {structDeclaration.Name}{Generic(structDeclaration.GenericParameters)}",
-		UnionDeclarationSyntax unionDeclaration => $"{(unionDeclaration.IsUnsafe ? "unsafe " : string.Empty)}union {unionDeclaration.Name}{Generic(unionDeclaration.GenericParameters)}",
-		EnumDeclarationSyntax enumDeclaration => $"enum {enumDeclaration.Name}",
-		InterfaceDeclarationSyntax interfaceDeclaration => $"interface {interfaceDeclaration.Name}{Generic(interfaceDeclaration.GenericParameters)}",
-		ProtocolDeclarationSyntax protocolDeclaration => $"protocol {protocolDeclaration.Name}{Generic(protocolDeclaration.GenericParameters)}",
-		TypeAliasDeclarationSyntax typeAlias => $"alias {typeAlias.Name}{Generic(typeAlias.GenericParameters)} = {typeAlias.Type}",
-		ExtensionDeclarationSyntax extension => $"extension {extension.ExtendedTypeName}",
-		DelegateDeclarationSyntax delegateDeclaration => $"{(delegateDeclaration.IsNative ? $"unsafe \"{delegateDeclaration.CallingConvention ?? "C"}\" " : string.Empty)}delegate {delegateDeclaration.ReturnType} {delegateDeclaration.Name}{Generic(delegateDeclaration.GenericParameters)}({ParameterList(delegateDeclaration.Parameters)})",
-		_ => fallback,
-	};
+		return node switch
+		{
+			VariableDeclarationSyntax variable => $"{variable.Type ?? "var"} {variable.Name}",
+			ParameterSyntax parameter => ParameterDisplay(parameter),
+			GlobalVariableDeclarationSyntax global => global.IsForeign
+				? $"extern \"{global.CallingConvention ?? "C"}\" global {(global.IsMutable ? "var " : string.Empty)}{global.Type} {global.Name}"
+				: $"{global.Type} {global.Name}",
+			FunctionDeclarationSyntax function => $"{function.ReturnType} {function.Name}{Generic(function.GenericParameters)}({ParameterList(function.Parameters)})",
+			ExternDeclarationSyntax externFunction => $"{externFunction.ReturnType} {externFunction.Name}({ExternParameterList(externFunction.Parameters, externFunction.IsVariadic)})",
+			ExternBlockFunctionSyntax externBlockFunction => $"{externBlockFunction.ReturnType} {externBlockFunction.Name}({ExternParameterList(externBlockFunction.Parameters, externBlockFunction.IsVariadic)})",
+			OperatorDeclarationSyntax op => $"{op.ReturnType} operator {op.Operator}({ParameterList(op.Parameters)})",
+			ConstructorDeclarationSyntax constructor => $"{constructor.StructName}({ParameterList(constructor.Parameters)})",
+			DestructorDeclarationSyntax destructor => $"~{destructor.StructName}()",
+			StructFieldSyntax structField => $"{structField.Type} {structField.Name}",
+			UnionFieldSyntax unionField => $"{unionField.Type} {unionField.Name}",
+			EnumVariantDeclarationSyntax enumVariant => enumVariant.Name,
+			StructDeclarationSyntax structDeclaration => $"struct {structDeclaration.Name}{Generic(structDeclaration.GenericParameters)}",
+			UnionDeclarationSyntax unionDeclaration => $"{(unionDeclaration.IsUnsafe ? "unsafe " : string.Empty)}union {unionDeclaration.Name}{Generic(unionDeclaration.GenericParameters)}",
+			EnumDeclarationSyntax enumDeclaration => $"enum {enumDeclaration.Name}",
+			InterfaceDeclarationSyntax interfaceDeclaration => $"interface {interfaceDeclaration.Name}{Generic(interfaceDeclaration.GenericParameters)}",
+			ProtocolDeclarationSyntax protocolDeclaration => $"protocol {protocolDeclaration.Name}{Generic(protocolDeclaration.GenericParameters)}",
+			TypeAliasDeclarationSyntax typeAlias => $"alias {typeAlias.Name}{Generic(typeAlias.GenericParameters)} = {typeAlias.Type}",
+			ExtensionDeclarationSyntax extension => $"extension {extension.ExtendedTypeName}",
+			DelegateDeclarationSyntax delegateDeclaration => $"{(delegateDeclaration.IsNative ? $"unsafe \"{delegateDeclaration.CallingConvention ?? "C"}\" " : string.Empty)}delegate {delegateDeclaration.ReturnType} {delegateDeclaration.Name}{Generic(delegateDeclaration.GenericParameters)}({ParameterList(delegateDeclaration.Parameters)})",
+			_ => fallback
+		};
+	}
 
 	/// <summary>
 	/// Display text for a local declaration. A <c>var</c> declaration is shown with the type the
@@ -1244,10 +1956,18 @@ internal static class SymbolResolver
 	/// than echoing the <c>var</c> spelling, so hover and tokens never present a placeholder as the
 	/// value's type.
 	/// </summary>
-	private static string DisplayLocal(BindingContext context, Dictionary<string, ScopedVariable> visible, VariableDeclarationSyntax variable)
-		=> variable.Type is { Length: > 0 } declared && declared != "var"
-			? $"{declared} {variable.Name}"
-			: $"{TypeOf(context, visible, variable)?.Name ?? "var"} {variable.Name}";
+	private static string DisplayLocal(
+		BindingContext context,
+		Dictionary<string, ScopedVariable> visible,
+		VariableDeclarationSyntax variable)
+	{
+		if (variable.Type is { Length: > 0 } declared && declared != "var")
+		{
+			return $"{declared} {variable.Name}";
+		}
+
+		return $"{TypeOf(context, visible, variable)?.Name ?? "var"} {variable.Name}";
+	}
 
 	/// <summary>
 	/// Display text for a scoped value (local or parameter) resolved through the visible value
@@ -1255,36 +1975,91 @@ internal static class SymbolResolver
 	/// type otherwise; falls back to <see cref="Display"/> for declarations that are not values.
 	/// </summary>
 	private static string DisplayScoped(TypeSymbol? resolvedType, SyntaxNode declaration, string fallback)
-		=> declaration is VariableDeclarationSyntax variable && (variable.Type is not { Length: > 0 } declared || declared == "var")
-			? $"{resolvedType?.Name ?? "var"} {variable.Name}"
-			: Display(declaration, resolvedType?.Name ?? fallback);
+	{
+		if (declaration is VariableDeclarationSyntax variable)
+		{
+			if (variable.Type is not { Length: > 0 } || variable.Type == "var")
+			{
+				return $"{resolvedType?.Name ?? "var"} {variable.Name}";
+			}
+		}
 
+		return Display(declaration, resolvedType?.Name ?? fallback);
+	}
+
+	/// <summary>
+	/// Formats a parameter list separated by commas.
+	/// </summary>
 	private static string ParameterList(IReadOnlyList<ParameterSyntax> parameters)
-		=> string.Join(", ", parameters.Select(ParameterDisplay));
+	{
+		return string.Join(", ", parameters.Select(ParameterDisplay));
+	}
 
+	/// <summary>
+	/// Formats one parameter declaration including its default value when present.
+	/// </summary>
 	private static string ParameterDisplay(ParameterSyntax parameter)
-		=> parameter.DefaultValue is { } defaultValue
-			? $"{parameter.Type} {parameter.Name} = {CvoloSourcePrinter.Print(defaultValue)}"
-			: $"{parameter.Type} {parameter.Name}";
+	{
+		if (parameter.DefaultValue is { } defaultValue)
+		{
+			return $"{parameter.Type} {parameter.Name} = {CvoloSourcePrinter.Print(defaultValue)}";
+		}
 
+		return $"{parameter.Type} {parameter.Name}";
+	}
+
+	/// <summary>
+	/// Formats a comma-separated extern parameter list and appends an ellipsis for variadic functions.
+	/// </summary>
 	private static string ExternParameterList(IReadOnlyList<ParameterSyntax> parameters, bool variadic)
 	{
 		var fixedParameters = ParameterList(parameters);
-		return variadic ? (fixedParameters.Length == 0 ? "..." : fixedParameters + ", ...") : fixedParameters;
+
+		if (!variadic)
+		{
+			return fixedParameters;
+		}
+
+		if (fixedParameters.Length == 0)
+		{
+			return "...";
+		}
+
+		return fixedParameters + ", ...";
 	}
 
+	/// <summary>
+	/// Formats a generic parameter list, or an empty string when there are no parameters.
+	/// </summary>
 	private static string Generic(IReadOnlyList<string> parameters)
-		=> parameters.Count == 0 ? "" : $"<{string.Join(", ", parameters)}>";
+	{
+		if (parameters.Count == 0)
+		{
+			return string.Empty;
+		}
 
+		return $"<{string.Join(", ", parameters)}>";
+	}
+
+	/// <summary>
+	/// Locates the span of a name inside the range, falling back to the range start with a bounded length.
+	/// </summary>
 	private static TextSpan NameSpan(string source, TextSpan range, string name, bool fromEnd)
 	{
 		var start = Math.Clamp(range.Start, 0, source.Length);
 		var end = Math.Clamp(range.End, start, source.Length);
 		if (end <= start || name.Length == 0)
+		{
 			return new TextSpan(start, 0);
+		}
 
 		var index = FindName(source, start, end, name, fromEnd);
-		return index < 0 ? new TextSpan(start, Math.Min(name.Length, end - start)) : new TextSpan(index, name.Length);
+		if (index < 0)
+		{
+			return new TextSpan(start, Math.Min(name.Length, end - start));
+		}
+
+		return new TextSpan(index, name.Length);
 	}
 
 	/// <summary>
@@ -1298,6 +2073,7 @@ internal static class SymbolResolver
 		var index = fromEnd
 			? (limit > 0 ? source.LastIndexOf(name, limit - 1, StringComparison.Ordinal) : -1)
 			: source.IndexOf(name, start, StringComparison.Ordinal);
+
 		while (index >= start && index + name.Length <= limit)
 		{
 			var before = index > 0 ? source[index - 1] : ' ';
@@ -1313,15 +2089,37 @@ internal static class SymbolResolver
 		return -1;
 	}
 
-	private static bool IsWordChar(char value) => char.IsLetterOrDigit(value) || value == '_';
+	/// <summary>
+	/// Checks whether the character can be part of an identifier word.
+	/// </summary>
+	private static bool IsWordChar(char character)
+	{
+		return char.IsLetterOrDigit(character) || character == '_';
+	}
 
+	/// <summary>
+	/// Returns the unqualified leaf identifier after the final dot, or the original name when unqualified.
+	/// </summary>
 	private static string Leaf(string name)
 	{
 		var dot = name.LastIndexOf('.');
+
 		return dot < 0 ? name : name[(dot + 1)..];
 	}
 
-	private static bool Contains(TextSpan span, int position) => span.Start <= position && position <= span.End;
+	/// <summary>
+	/// Checks whether the position lies within the inclusive span bounds.
+	/// </summary>
+	private static bool Contains(TextSpan span, int position)
+	{
+		return span.Start <= position && position <= span.End;
+	}
 
-	private static bool StrictContains(TextSpan span, int position) => span.Start <= position && position < span.End;
+	/// <summary>
+	/// Checks whether the position lies within the span, excluding its end offset.
+	/// </summary>
+	private static bool StrictContains(TextSpan span, int position)
+	{
+		return span.Start <= position && position < span.End;
+	}
 }

@@ -19,19 +19,26 @@ namespace Cvolo.Analysis.HIR;
 /// </summary>
 internal static class HirDump
 {
+	/// <summary>
+	/// Writes a deterministic developer dump for a published body result.
+	/// </summary>
 	internal static string Write(HirBodyResult? result, InspectionDumpIdentity? identity = null)
 	{
 		var builder = new StringBuilder();
+
 		switch (result)
 		{
 			case HirConcreteBody concrete:
 				WriteBody(builder, concrete.Body, identity);
+
 				break;
+
 			case HirUnavailableBody unavailable:
 				builder.Append("HIR unavailable kind=").Append(unavailable.Kind)
 					.Append(" status=recovery concrete=false verified=false")
 					.Append(" origin=").Append(FormatOrigin(unavailable.Origin)).AppendLine();
 				identity?.Write(builder);
+
 				foreach (var diagnostic in unavailable.Diagnostics)
 				{
 					builder.Append("  diagnostic ").Append(diagnostic.Id).Append(' ')
@@ -40,15 +47,20 @@ internal static class HirDump
 				}
 
 				break;
+
 			default:
 				builder.Append("HIR missing status=unavailable concrete=false verified=false").AppendLine();
 				identity?.Write(builder);
+
 				break;
 		}
 
 		return builder.ToString();
 	}
 
+	/// <summary>
+	/// Writes the complete header, collections, and operations of a concrete body.
+	/// </summary>
 	private static void WriteBody(StringBuilder builder, HirBody body, InspectionDumpIdentity? identity)
 	{
 		builder.Append("HIR body ").Append(JsonSerializer.Serialize(body.Signature.DisplayName))
@@ -75,6 +87,7 @@ internal static class HirDump
 		WriteLabeled(builder, "  specialization", body.Specialization);
 
 		builder.Append("  locals [").Append(body.Locals.Length).AppendLine("]");
+
 		for (var index = 0; index < body.Locals.Length; index++)
 		{
 			builder.Append("    ");
@@ -83,6 +96,7 @@ internal static class HirDump
 		}
 
 		builder.Append("  storage-shapes [").Append(body.StorageShapes.Count).AppendLine("]");
+
 		foreach (var pair in body.StorageShapes.OrderBy(pair => pair.Key.ToDebugString(), StringComparer.Ordinal))
 		{
 			builder.Append("    ").Append(pair.Key.ToDebugString()).Append(" = ");
@@ -91,6 +105,7 @@ internal static class HirDump
 		}
 
 		builder.Append("  globals [").Append(body.GlobalStorage.Count).AppendLine("]");
+
 		foreach (var pair in body.GlobalStorage.OrderBy(pair => pair.Key.ToDebugString(), StringComparer.Ordinal))
 		{
 			builder.Append("    ").Append(pair.Key.ToDebugString()).Append(" = ");
@@ -104,6 +119,7 @@ internal static class HirDump
 		WriteLabeled(builder, "  generated-body-requests", body.GeneratedBodyRequests);
 		WriteLabeled(builder, "  diagnostic-references", body.DiagnosticReferences);
 		builder.Append("  operations [").Append(body.Operations.Length).AppendLine("]");
+
 		for (var index = 0; index < body.Operations.Length; index++)
 		{
 			builder.Append("    ");
@@ -112,6 +128,9 @@ internal static class HirDump
 		}
 	}
 
+	/// <summary>
+	/// Writes one named value when the value is present.
+	/// </summary>
 	private static void WriteLabeled(StringBuilder builder, string label, object? value)
 	{
 		if (value is null)
@@ -122,98 +141,155 @@ internal static class HirDump
 		builder.AppendLine();
 	}
 
+	/// <summary>
+	/// Writes a reflection-independent representation of one inspection value,
+	/// guarding recursive object graphs with the active reference set.
+	/// </summary>
 	private static void WriteValue(StringBuilder builder, object? value, HashSet<object> active)
 	{
 		switch (value)
 		{
 			case null:
 				builder.Append("null");
+
 				return;
+
 			case TypeIdentity identity:
 				builder.Append(identity.ToDebugString());
+
 				return;
+
 			case HirOrigin origin:
 				builder.Append(FormatOrigin(origin));
+
 				return;
+
 			case HirBodyRevision:
 				builder.Append("rev");
+
 				return;
+
 			case HirOperationId operationId:
 				builder.Append('#').Append(operationId.Ordinal);
+
 				return;
+
 			case HirLocalId localId:
 				builder.Append('L').Append(localId.Ordinal);
+
 				return;
+
 			case HirBodyInstanceId instanceId:
 				builder.Append("body#").Append(instanceId.Ordinal);
+
 				return;
+
 			case HirEnvironmentId environmentId:
 				builder.Append("environment(").Append(environmentId.ResolutionKey).Append('|')
 					.Append(environmentId.SubstitutionKey).Append(')');
+
 				return;
+
 			case HirDeclarationEnvironment environment:
 				builder.Append("declaration-environment(").Append(JsonSerializer.Serialize(environment.FilePath)).Append(',')
 					.Append(JsonSerializer.Serialize(environment.Namespace)).Append(',')
 					.Append(environment.Substitution.Key).Append(')');
+
 				return;
+
 			case GenericSubstitutionIdentity substitution:
 				builder.Append("substitution(").Append(substitution.Key).Append(')');
+
 				return;
+
 			case HirScopeId scopeId:
 				builder.Append('S').Append(scopeId.Ordinal);
+
 				return;
+
 			case HirSourceOriginId sourceOriginId:
 				builder.Append('O').Append(sourceOriginId.Ordinal);
+
 				return;
+
 			case HirRegionId regionId:
 				builder.Append('R').Append(regionId.Ordinal);
+
 				return;
+
 			case TextSpan span:
 				builder.Append(span.Start).Append('+').Append(span.Length);
+
 				return;
+
 			case string text:
 				builder.Append(JsonSerializer.Serialize(text));
+
 				return;
+
 			case char character:
 				builder.Append(JsonSerializer.Serialize(character.ToString()));
+
 				return;
+
 			case bool boolean:
 				builder.Append(boolean ? "true" : "false");
+
 				return;
+
 			case Enum enumeration:
 				builder.Append(enumeration.GetType().Name).Append('.').Append(enumeration);
+
 				return;
+
 			case IFormattable formattable when value.GetType().IsPrimitive || value is decimal:
 				builder.Append(formattable.ToString(null, CultureInfo.InvariantCulture));
+
 				return;
+
 			case ITuple tuple:
 				builder.Append('(');
+
 				for (var index = 0; index < tuple.Length; index++)
 				{
-					if (index != 0) builder.Append(',');
+					if (index != 0)
+					{
+						builder.Append(',');
+					}
+
 					WriteValue(builder, tuple[index], active);
 				}
 
 				builder.Append(')');
+
 				return;
+
 			case IEnumerable sequence:
 				builder.Append('[');
 				var first = true;
-				foreach (var item in sequence)
+
+				foreach (var element in sequence)
 				{
-					if (!first) builder.Append(',');
+					if (!first)
+					{
+						builder.Append(',');
+					}
+
 					first = false;
-					WriteValue(builder, item, active);
+					WriteValue(builder, element, active);
 				}
 
 				builder.Append(']');
+
 				return;
 		}
 
 		var type = value.GetType();
-		if (!active.Add(value))
+		var added = active.Add(value);
+		if (!added)
 		{
 			builder.Append("<cycle>");
+
 			return;
 		}
 
@@ -221,12 +297,17 @@ internal static class HirDump
 		{
 			builder.Append(type.Name).Append('{');
 			var properties = type.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-				.Where(property => property.GetIndexParameters().Length == 0 && property.Name != "EqualityContract"
-					&& property.GetMethod is not null)
-				.OrderBy(property => property.Name, StringComparer.Ordinal).ToArray();
+				.Where(IsInspectableProperty)
+				.OrderBy(property => property.Name, StringComparer.Ordinal)
+				.ToArray();
+
 			for (var index = 0; index < properties.Length; index++)
 			{
-				if (index != 0) builder.Append(';');
+				if (index != 0)
+				{
+					builder.Append(';');
+				}
+
 				builder.Append(properties[index].Name).Append('=');
 				WriteValue(builder, properties[index].GetValue(value), active);
 			}
@@ -239,37 +320,69 @@ internal static class HirDump
 		}
 	}
 
+	/// <summary>
+	/// Checks whether a reflected property can be included in a structural dump.
+	/// </summary>
+	private static bool IsInspectableProperty(PropertyInfo property)
+	{
+		if (property.GetIndexParameters().Length != 0)
+		{
+			return false;
+		}
+
+		if (property.Name == "EqualityContract")
+		{
+			return false;
+		}
+
+		return property.GetMethod is not null;
+	}
+
+	/// <summary>
+	/// Formats an origin chain while guarding recursive chains with a fresh active set.
+	/// </summary>
 	private static string FormatOrigin(HirOrigin origin)
 	{
 		return FormatOrigin(origin, new HashSet<HirOrigin>(ReferenceEqualityComparer.Instance));
 	}
 
+	/// <summary>
+	/// Formats one origin chain node and its trigger or related origins.
+	/// </summary>
 	private static string FormatOrigin(HirOrigin origin, HashSet<HirOrigin> active)
 	{
-		if (!active.Add(origin))
+		var added = active.Add(origin);
+		if (!added)
+		{
 			return "<cycle>";
+		}
 
 		try
 		{
 			var span = origin.Span;
 			var prefix = $"origin({JsonSerializer.Serialize(origin.FilePath)}:{span.Start}+{span.Length}";
+
 			switch (origin)
 			{
 				case HirWrittenOrigin:
 					return prefix + ")";
+
 				case HirGeneratedOrigin generated:
 					return prefix + $",generated={generated.Purpose}/{generated.Role},trigger={FormatOrigin(generated.TriggerOrigin, active)})";
+
 				case HirInstantiatedOrigin instantiated:
 					return prefix
 						+ $",instantiated={JsonSerializer.Serialize(instantiated.InstanceKey.ToDebugString())}"
 						+ $",definition={FormatOrigin(instantiated.Definition, active)}"
 						+ (instantiated.DemandOrigin is { } demand ? $",demand={FormatOrigin(demand, active)}" : string.Empty)
 						+ ")";
+
 				case HirDefaultedOrigin defaulted:
 					return prefix
 						+ $",default={defaulted.ParameterOrdinal}"
 						+ $",parameter={FormatOrigin(defaulted.ParameterOrigin, active)}"
 						+ $",call={FormatOrigin(defaulted.CallOrigin, active)})";
+
 				default:
 					return prefix + ")";
 			}

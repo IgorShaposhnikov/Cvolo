@@ -35,11 +35,20 @@ public sealed partial class CompilationSession
 		Func<QueryInputs, QueryInputs?, QueryInputs> attachInputs)
 	{
 		ArgumentNullException.ThrowIfNull(attachInputs);
-		return CompilationInputDomain.Capture(target, sources, packages, policy, previous,
-			(captured, prior) => attachInputs(captured, prior));
+
+		return CompilationInputDomain.Capture(
+			target,
+			sources,
+			packages,
+			policy,
+			previous,
+			attachInputs);
 	}
 }
 
+/// <summary>
+/// Workspace package registration extensions for the shared compilation service.
+/// </summary>
 public sealed partial class CompilationService
 {
 	/// <summary>
@@ -51,32 +60,44 @@ public sealed partial class CompilationService
 		ICollection<CompilationUnitSyntax>? boundUnits = null, IEnumerable<string>? baseSourcePaths = null)
 	{
 		ArgumentNullException.ThrowIfNull(packages);
+
 		var context = Context;
+
 		foreach (var package in packages)
 		{
 			boundUnits?.Add(package.Unit);
 			context.FileContexts[package.Unit] = package.Unit.Context;
+
 			if (package.IsApi)
 			{
 				context.ExternalPackageUnits.Add(package.Unit);
+
 				if (package.DefaultabilityCertificates is { Count: > 0 } certificates)
 				{
 					foreach (var (typeName, certificate) in certificates)
+					{
 						context.ImportedDefaultCertificates[typeName] = certificate;
+					}
 				}
 
 				if (package.StructLayouts is { Count: > 0 } layouts)
 				{
 					var key = PackageKey(package);
+
 					foreach (var (_, plan) in layouts)
+					{
 						context.LayoutService.RegisterImportedPlan(plan, key);
+					}
 				}
 
 				if (package.UnionLayouts is { Count: > 0 } unions)
 				{
 					var key = PackageKey(package);
+
 					foreach (var (_, plan) in unions)
+					{
 						context.LayoutService.RegisterImportedUnionPlan(plan, key);
+					}
 				}
 			}
 			else
@@ -84,29 +105,81 @@ public sealed partial class CompilationService
 				context.PackageTemplateUnits.Add(package.Unit);
 			}
 
-			if (package.PackageId is { } packageId && package.Unit.Context is { } packageContext)
+			if (package.PackageId is not { } packageId)
 			{
-				var version = package.PackageVersion
-					?? throw new InvalidOperationException("Resolved package version is missing.");
-				var requiresProducerLayout = package.IsApi
-					&& (package.StructLayouts is { Count: > 0 } || package.UnionLayouts is { Count: > 0 });
-				context.RegisterPackageUnit(packageContext, packageId, version, package.ArtifactFingerprint,
-					requiresProducerLayout: requiresProducerLayout);
-				if (package.AbiContracts is not null)
-					context.RegisterImportedAbiContracts(packageContext, package.AbiContracts);
+				continue;
+			}
+
+			if (package.Unit.Context is not { } packageContext)
+			{
+				continue;
+			}
+
+			var version = package.PackageVersion
+				?? throw new InvalidOperationException("Resolved package version is missing.");
+			var requiresProducerLayout = RequiresProducerLayout(package);
+
+			context.RegisterPackageUnit(
+				packageContext,
+				packageId,
+				version,
+				package.ArtifactFingerprint,
+				requiresProducerLayout: requiresProducerLayout);
+
+			if (package.AbiContracts is not null)
+			{
+				context.RegisterImportedAbiContracts(packageContext, package.AbiContracts);
 			}
 		}
 
 		if (baseSourcePaths is not null)
+		{
 			context.BaseSourcePaths.UnionWith(baseSourcePaths.Select(Path.GetFullPath));
+		}
 	}
 
+	/// <summary>
+	/// Checks whether an API package carries struct or union layout facts that require
+	/// registering a producer layout alongside the package module.
+	/// </summary>
+	/// <param name="package">
+	/// The package input inspected for API layout obligations.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when an API package has struct or union layouts;
+	/// otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool RequiresProducerLayout(WorkspacePackageBindingInput package)
+	{
+		if (!package.IsApi)
+		{
+			return false;
+		}
+
+		if (package.StructLayouts is { Count: > 0 })
+		{
+			return true;
+		}
+
+		return package.UnionLayouts is { Count: > 0 };
+	}
+
+	/// <summary>
+	/// Resolves the package module key from the required package identity facts.
+	/// </summary>
+	/// <param name="package">
+	/// The package input whose identity is converted into a module key.
+	/// </param>
+	/// <returns>
+	/// The package module key combining the resolved package ID and version.
+	/// </returns>
 	private static PackageModuleKey PackageKey(WorkspacePackageBindingInput package)
 	{
 		var packageId = package.PackageId
 			?? throw new InvalidOperationException("Resolved package ID is missing.");
 		var version = package.PackageVersion
 			?? throw new InvalidOperationException("Resolved package version is missing.");
+
 		return new PackageModuleKey(packageId, version);
 	}
 }

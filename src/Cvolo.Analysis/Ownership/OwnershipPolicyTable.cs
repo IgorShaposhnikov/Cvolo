@@ -10,9 +10,24 @@ namespace Cvolo.Analysis.Ownership;
 /// </summary>
 internal enum OwnershipPolicyGate
 {
+	/// <summary>
+	/// Gate for ownership transfer and destruction permissions.
+	/// </summary>
 	Ownership,
+
+	/// <summary>
+	/// Gate for flow-sensitive move and replacement ordering permissions.
+	/// </summary>
 	Flow,
+
+	/// <summary>
+	/// Gate for read and write borrow discipline permissions.
+	/// </summary>
 	Copy,
+
+	/// <summary>
+	/// Separate gate for shared borrowing that remains disabled until admitted.
+	/// </summary>
 	Shared
 }
 
@@ -21,20 +36,79 @@ internal enum OwnershipPolicyGate
 /// </summary>
 internal enum OwnershipOperationFamily
 {
+	/// <summary>
+	/// No ownership operation family; used as the absent policy value.
+	/// </summary>
 	None = 0,
+
+	/// <summary>
+	/// Ordinary place formation over existing local or field storage.
+	/// </summary>
 	PlaceStorage,
+
+	/// <summary>
+	/// Field projection from an aggregate receiver place.
+	/// </summary>
 	PlaceFieldProjection,
+
+	/// <summary>
+	/// Dynamic or fixed index projection into an array or indexed owner.
+	/// </summary>
 	PlaceIndexProjection,
+
+	/// <summary>
+	/// Reservation and acquisition of a heap backing owner.
+	/// </summary>
 	HeapOwnerAcquisition,
+
+	/// <summary>
+	/// Staging a whole live owner for a move.
+	/// </summary>
 	OwnerStageMove,
+
+	/// <summary>
+	/// Replacing a destination owner through ordered destroy and install phases.
+	/// </summary>
 	OwnerReplacement,
+
+	/// <summary>
+	/// Destroying or releasing an owner and its backing storage.
+	/// </summary>
 	OwnerDestruction,
+
+	/// <summary>
+	/// Transferring a returned owner through the callable return edge.
+	/// </summary>
 	OwnerReturnTransfer,
+
+	/// <summary>
+	/// Transferring an owner to a resolved callee.
+	/// </summary>
 	OwnerCallTransfer,
+
+	/// <summary>
+	/// Deferring owner cleanup until lexical scope exit.
+	/// </summary>
 	OwnerDeferredCleanup,
+
+	/// <summary>
+	/// Joining conditional owner alternatives with a guarded exit cleanup program.
+	/// </summary>
 	ConditionalOwnerJoin,
+
+	/// <summary>
+	/// Reading through a borrowed place without transferring ownership.
+	/// </summary>
 	BorrowRead,
+
+	/// <summary>
+	/// Writing through a mutable borrowed place without transferring ownership.
+	/// </summary>
 	BorrowWrite,
+
+	/// <summary>
+	/// Shared borrowing operations that remain separately gated and disabled.
+	/// </summary>
 	SharedBorrow
 }
 
@@ -44,8 +118,19 @@ internal enum OwnershipOperationFamily
 /// </summary>
 internal enum OwnershipPermissionStatus
 {
+	/// <summary>
+	/// The row authorizes the operation when its active flag is set.
+	/// </summary>
 	Approved,
+
+	/// <summary>
+	/// The operation is intentionally disabled under the current policy.
+	/// </summary>
 	Disabled,
+
+	/// <summary>
+	/// The operation is explicitly blocked as disallowed.
+	/// </summary>
 	Blocked
 }
 
@@ -55,13 +140,44 @@ internal enum OwnershipPermissionStatus
 /// </summary>
 internal enum OwnershipNormativeBasis
 {
+	/// <summary>
+	/// No normative basis; used as the absent policy value.
+	/// </summary>
 	None = 0,
+
+	/// <summary>
+	/// Rule derived from stable place identity and storage contracts.
+	/// </summary>
 	PlaceIdentity,
+
+	/// <summary>
+	/// Rule derived from projection and writable place contracts.
+	/// </summary>
 	PlaceContract,
+
+	/// <summary>
+	/// Rule derived from ownership state transition ordering.
+	/// </summary>
 	OwnershipTransition,
+
+	/// <summary>
+	/// Rule derived from runtime indexed owner eligibility and liveness.
+	/// </summary>
 	DynamicIndexedOwner,
+
+	/// <summary>
+	/// Rule derived from cleanup projection and discharge order.
+	/// </summary>
 	CleanupProjection,
+
+	/// <summary>
+	/// Rule derived from borrow read and write copy discipline.
+	/// </summary>
 	CopyDiscipline,
+
+	/// <summary>
+	/// Rule derived from the separate shared borrowing policy seam.
+	/// </summary>
 	SharedPolicy
 }
 
@@ -80,21 +196,53 @@ internal sealed record OwnershipPolicyRow(
 	string Diagnostic,
 	bool Active)
 {
-	internal bool IsApproved => Active && Status == OwnershipPermissionStatus.Approved;
+	/// <summary>
+	/// Indicates whether the row is active and approved to permit its operation.
+	/// </summary>
+	internal bool IsApproved
+	{
+		get => Active && Status == OwnershipPermissionStatus.Approved;
+	}
 
+	/// <summary>
+	/// Checks that every field of the row carries a valid closed policy value and evidence string.
+	/// </summary>
 	internal bool IsClosed()
 	{
-		return Operation != OwnershipOperationFamily.None
-			&& Enum.IsDefined(Operation)
-			&& Enum.IsDefined(Gate)
-			&& Enum.IsDefined(Status)
-			&& Basis != OwnershipNormativeBasis.None
-			&& Enum.IsDefined(Basis)
-			&& !string.IsNullOrWhiteSpace(NormativeReference)
-			&& !string.IsNullOrWhiteSpace(Precondition)
-			&& !string.IsNullOrWhiteSpace(Transition)
-			&& !string.IsNullOrWhiteSpace(Diagnostic)
-			&& (Status != OwnershipPermissionStatus.Approved || Active);
+		if (Operation == OwnershipOperationFamily.None)
+			return false;
+
+		if (!Enum.IsDefined(Operation))
+			return false;
+
+		if (!Enum.IsDefined(Gate))
+			return false;
+
+		if (!Enum.IsDefined(Status))
+			return false;
+
+		if (Basis == OwnershipNormativeBasis.None)
+			return false;
+
+		if (!Enum.IsDefined(Basis))
+			return false;
+
+		if (string.IsNullOrWhiteSpace(NormativeReference))
+			return false;
+
+		if (string.IsNullOrWhiteSpace(Precondition))
+			return false;
+
+		if (string.IsNullOrWhiteSpace(Transition))
+			return false;
+
+		if (string.IsNullOrWhiteSpace(Diagnostic))
+			return false;
+
+		if (Status == OwnershipPermissionStatus.Approved && !Active)
+			return false;
+
+		return true;
 	}
 }
 
@@ -105,20 +253,39 @@ internal sealed record OwnershipPolicyRow(
 /// </summary>
 internal static class OwnershipPolicyTable
 {
-	private static readonly ImmutableArray<OwnershipPolicyRow> PolicyRows = Build();
-	private static readonly ImmutableDictionary<OwnershipOperationFamily, OwnershipPolicyRow> ByOperation =
-		PolicyRows.ToImmutableDictionary(row => row.Operation);
+	/// <summary>
+	/// Immutable rows that define the closed ownership policy.
+	/// </summary>
+	private static readonly ImmutableArray<OwnershipPolicyRow> _policyRows = Build();
 
-	internal static ImmutableArray<OwnershipPolicyRow> Rows => PolicyRows;
+	/// <summary>
+	/// Policy rows indexed by their ownership operation family.
+	/// </summary>
+	private static readonly ImmutableDictionary<OwnershipOperationFamily, OwnershipPolicyRow> _byOperation =
+		_policyRows.ToImmutableDictionary(row => row.Operation);
 
-	internal static bool TryGet(OwnershipOperationFamily operation, out OwnershipPolicyRow row)
+	/// <summary>
+	/// All closed policy rows in their declared order.
+	/// </summary>
+	internal static ImmutableArray<OwnershipPolicyRow> Rows
 	{
-		return ByOperation.TryGetValue(operation, out row!);
+		get => _policyRows;
 	}
 
+	/// <summary>
+	/// Looks up the policy row for an ownership operation family.
+	/// </summary>
+	internal static bool TryGet(OwnershipOperationFamily operation, out OwnershipPolicyRow row)
+	{
+		return _byOperation.TryGetValue(operation, out row!);
+	}
+
+	/// <summary>
+	/// Checks whether an operation family has an active approved policy row.
+	/// </summary>
 	internal static bool IsPermitted(OwnershipOperationFamily operation)
 	{
-		if (!Enum.IsDefined(operation) || !ByOperation.TryGetValue(operation, out var row))
+		if (!Enum.IsDefined(operation) || !_byOperation.TryGetValue(operation, out var row))
 		{
 			return false;
 		}
@@ -126,6 +293,9 @@ internal static class OwnershipPolicyTable
 		return row.IsApproved;
 	}
 
+	/// <summary>
+	/// Classifies an instruction into its closed ownership operation family.
+	/// </summary>
 	internal static OwnershipOperationFamily Classify(MirInstruction instruction)
 	{
 		return instruction switch
@@ -141,6 +311,9 @@ internal static class OwnershipPolicyTable
 		};
 	}
 
+	/// <summary>
+	/// Classifies a terminator into its closed ownership operation family.
+	/// </summary>
 	internal static OwnershipOperationFamily Classify(MirTerminator terminator)
 	{
 		return terminator switch
@@ -150,27 +323,68 @@ internal static class OwnershipPolicyTable
 		};
 	}
 
+	/// <summary>
+	/// Verifies that every operation family has exactly one closed row and that shared borrowing remains disabled.
+	/// </summary>
 	internal static bool IsClosed()
 	{
-		if (PolicyRows.IsDefaultOrEmpty || PolicyRows.Length != Enum.GetValues<OwnershipOperationFamily>().Length - 1)
+		if (_policyRows.IsDefaultOrEmpty || _policyRows.Length != Enum.GetValues<OwnershipOperationFamily>().Length - 1)
 		{
 			return false;
 		}
 
-		foreach (var operation in Enum.GetValues<OwnershipOperationFamily>().Where(value => value != OwnershipOperationFamily.None))
+		foreach (var operation in Enum.GetValues<OwnershipOperationFamily>())
 		{
-			if (!ByOperation.TryGetValue(operation, out var row) || row.Operation != operation || !row.IsClosed())
+			if (operation == OwnershipOperationFamily.None)
+			{
+				continue;
+			}
+
+			if (!_byOperation.TryGetValue(operation, out var row))
+			{
+				return false;
+			}
+
+			if (row.Operation != operation)
+			{
+				return false;
+			}
+
+			if (!row.IsClosed())
 			{
 				return false;
 			}
 		}
 
-		return Rows.All(row => row.Operation != OwnershipOperationFamily.SharedBorrow
-			|| row.Gate == OwnershipPolicyGate.Shared
-			&& !row.IsApproved
-			&& row.Status == OwnershipPermissionStatus.Disabled);
+		return _policyRows.All(IsRetainedSharedBorrowRow);
 	}
 
+	/// <summary>
+	/// Checks that a shared-borrow row stays disabled behind its separate gate while all other rows pass.
+	/// </summary>
+	private static bool IsRetainedSharedBorrowRow(OwnershipPolicyRow row)
+	{
+		if (row.Operation != OwnershipOperationFamily.SharedBorrow)
+		{
+			return true;
+		}
+
+		if (row.Gate != OwnershipPolicyGate.Shared)
+		{
+			return false;
+		}
+
+		if (row.IsApproved)
+		{
+			return false;
+		}
+
+		return row.Status == OwnershipPermissionStatus.Disabled;
+	}
+
+	/// <summary>
+	/// Builds the normative policy table whose rows define every ownership operation family.
+	/// </summary>
 	private static ImmutableArray<OwnershipPolicyRow> Build()
 	{
 		return
@@ -248,6 +462,9 @@ internal static class OwnershipPolicyTable
 		];
 	}
 
+	/// <summary>
+	/// Creates a policy row whose status is approved when active and disabled otherwise.
+	/// </summary>
 	private static OwnershipPolicyRow Row(
 		OwnershipOperationFamily operation,
 		OwnershipPolicyGate gate,
@@ -259,6 +476,7 @@ internal static class OwnershipPolicyTable
 		bool active = true)
 	{
 		var status = active ? OwnershipPermissionStatus.Approved : OwnershipPermissionStatus.Disabled;
+
 		return new OwnershipPolicyRow(operation, gate, status,
 			basis, normativeReference, precondition, transition, diagnostic, active);
 	}

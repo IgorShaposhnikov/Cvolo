@@ -8,10 +8,14 @@ namespace Cvolo.Analysis.Ownership;
 /// </summary>
 public enum ProjectionStepKind
 {
-	/// <summary>A named struct/union field projection.</summary>
+	/// <summary>
+	/// A named struct/union field projection.
+	/// </summary>
 	Field,
 
-	/// <summary>A statically-identifiable fixed element index projection.</summary>
+	/// <summary>
+	/// A statically-identifiable fixed element index projection.
+	/// </summary>
 	FixedIndex
 }
 
@@ -23,11 +27,29 @@ public enum ProjectionStepKind
 /// </summary>
 public readonly record struct ProjectionStep(ProjectionStepKind Kind, string? Name, int Index)
 {
-	public static ProjectionStep Field(string name) => new(ProjectionStepKind.Field, name, -1);
+	/// <summary>
+	/// Creates a named field projection step.
+	/// </summary>
+	public static ProjectionStep Field(string name)
+	{
+		return new ProjectionStep(ProjectionStepKind.Field, name, -1);
+	}
 
-	public static ProjectionStep FixedIndex(int index) => new(ProjectionStepKind.FixedIndex, null, index);
+	/// <summary>
+	/// Creates a fixed-index projection step.
+	/// </summary>
+	public static ProjectionStep FixedIndex(int index)
+	{
+		return new ProjectionStep(ProjectionStepKind.FixedIndex, null, index);
+	}
 
-	public override string ToString() => Kind == ProjectionStepKind.Field ? $".{Name}" : $"[{Index}]";
+	/// <summary>
+	/// Formats the step as a dotted field name or a bracketed constant index.
+	/// </summary>
+	public override string ToString()
+	{
+		return Kind == ProjectionStepKind.Field ? $".{Name}" : $"[{Index}]";
+	}
 }
 
 /// <summary>
@@ -36,19 +58,29 @@ public readonly record struct ProjectionStep(ProjectionStepKind Kind, string? Na
 /// </summary>
 public enum MovePathRelation
 {
-	/// <summary>No relationship was computed (e.g. one side is untracked).</summary>
+	/// <summary>
+	/// No relationship was computed, for example when one side is untracked.
+	/// </summary>
 	None,
 
-	/// <summary>Both paths designate exactly the same owned storage.</summary>
+	/// <summary>
+	/// Both paths designate exactly the same owned storage.
+	/// </summary>
 	Identical,
 
-	/// <summary>Both paths are provably distinct storage locations.</summary>
+	/// <summary>
+	/// Both paths are provably distinct storage locations.
+	/// </summary>
 	Disjoint,
 
-	/// <summary>One path is a strict ancestor or descendant of the other.</summary>
+	/// <summary>
+	/// One path is a strict ancestor or descendant of the other.
+	/// </summary>
 	AncestorDescendantOverlap,
 
-	/// <summary>Aliasing cannot be excluded by the available static information.</summary>
+	/// <summary>
+	/// Aliasing cannot be excluded by the available static information.
+	/// </summary>
 	UnknownAliasOverlap
 }
 
@@ -61,8 +93,14 @@ public enum MovePathRelation
 /// </summary>
 public sealed class MovePath : IEquatable<MovePath>
 {
+	/// <summary>
+	/// Projection steps applied in order from the root to the owned location.
+	/// </summary>
 	private readonly ProjectionStep[] _steps;
 
+	/// <summary>
+	/// Creates a move path from a root name and its ordered projection steps.
+	/// </summary>
 	public MovePath(string root, ProjectionStep[] steps)
 	{
 		Root = root;
@@ -70,11 +108,17 @@ public sealed class MovePath : IEquatable<MovePath>
 		Canonical = BuildCompatibilityPlace(root, steps);
 	}
 
+	/// <summary>
+	/// Creates a move path that designates the root storage itself.
+	/// </summary>
 	public MovePath(string root)
 		: this(root, [])
 	{
 	}
 
+	/// <summary>
+	/// Creates a move path with an already canonical place identity.
+	/// </summary>
 	private MovePath(string root, ProjectionStep[] steps, PlaceKey canonical)
 	{
 		Root = root;
@@ -82,14 +126,30 @@ public sealed class MovePath : IEquatable<MovePath>
 		Canonical = canonical;
 	}
 
-	/// <summary>The root variable or receiver name this path starts from.</summary>
+	/// <summary>
+	/// The root variable or receiver name this path starts from.
+	/// </summary>
 	public string Root { get; }
 
-	/// <summary>The ordered projections from <see cref="Root"/> to the owned location.</summary>
-	public IReadOnlyList<ProjectionStep> Steps => _steps;
+	/// <summary>
+	/// The ordered projections from <see cref="Root"/> to the owned location.
+	/// </summary>
+	public IReadOnlyList<ProjectionStep> Steps
+	{
+		get => _steps;
+	}
 
-	public int Depth => _steps.Length;
+	/// <summary>
+	/// The number of projection steps between the root and the owned location.
+	/// </summary>
+	public int Depth
+	{
+		get => _steps.Length;
+	}
 
+	/// <summary>
+	/// The canonical place identity derived from the root and projection steps.
+	/// </summary>
 	internal PlaceKey Canonical { get; }
 
 	/// <summary>
@@ -101,6 +161,7 @@ public sealed class MovePath : IEquatable<MovePath>
 	{
 		var root = diagnosticRoot ?? FormattableString.Invariant($"{place.Root.Kind}#{place.StorageId.Ordinal}");
 		var steps = new List<ProjectionStep>();
+
 		foreach (var projection in place.Projections)
 		{
 			switch (projection.Kind)
@@ -118,16 +179,21 @@ public sealed class MovePath : IEquatable<MovePath>
 		return new MovePath(root, steps.ToArray(), place);
 	}
 
-	/// <summary>Returns a new path extended by one projection step.</summary>
+	/// <summary>
+	/// Returns a new path extended by one projection step.
+	/// </summary>
 	public MovePath Append(ProjectionStep step)
 	{
 		var next = new ProjectionStep[_steps.Length + 1];
 		Array.Copy(_steps, next, _steps.Length);
 		next[^1] = step;
+
 		return new MovePath(Root, next);
 	}
 
-	/// <summary>True when this path is equal to or a strict prefix of <paramref name="other"/>.</summary>
+	/// <summary>
+	/// Returns <see langword="true"/> when this path is equal to or a strict prefix of <paramref name="other"/>.
+	/// </summary>
 	public bool IsPrefixOf(MovePath other)
 	{
 		if (other is null)
@@ -136,31 +202,56 @@ public sealed class MovePath : IEquatable<MovePath>
 		return Canonical.Equals(other.Canonical) || OverlapAnalysis.Contains(Canonical, other.Canonical);
 	}
 
-	/// <summary>True when this path is a strict prefix of <paramref name="other"/>.</summary>
-	public bool IsStrictAncestorOf(MovePath other) => Depth < other.Depth && IsPrefixOf(other);
+	/// <summary>
+	/// Returns <see langword="true"/> when this path is a strict prefix of <paramref name="other"/>.
+	/// </summary>
+	public bool IsStrictAncestorOf(MovePath other)
+	{
+		return Depth < other.Depth && IsPrefixOf(other);
+	}
 
+	/// <summary>
+	/// Checks whether this path designates the same canonical owned storage as another path.
+	/// </summary>
 	public bool Equals(MovePath? other)
 	{
 		if (other is null)
 			return false;
+
 		if (ReferenceEquals(this, other))
 			return true;
 
 		return Canonical.Equals(other.Canonical);
 	}
 
-	public override bool Equals(object? obj) => obj is MovePath path && Equals(path);
+	/// <summary>
+	/// Checks whether an object is a move path with the same canonical owned storage.
+	/// </summary>
+	public override bool Equals(object? obj)
+	{
+		return obj is MovePath path && Equals(path);
+	}
 
+	/// <summary>
+	/// Returns the hash code of the canonical place identity.
+	/// </summary>
 	public override int GetHashCode()
 	{
 		return Canonical.GetHashCode();
 	}
 
+	/// <summary>
+	/// Formats the root name followed by each projection step.
+	/// </summary>
 	public override string ToString()
 	{
 		var builder = new System.Text.StringBuilder(Root);
+
 		foreach (var step in _steps)
+		{
 			builder.Append(step.ToString());
+		}
+
 		return builder.ToString();
 	}
 
@@ -175,10 +266,12 @@ public sealed class MovePath : IEquatable<MovePath>
 			return Root;
 
 		var builder = new System.Text.StringBuilder(Root);
+
 		foreach (var step in _steps)
 		{
 			if (step.Kind != ProjectionStepKind.Field)
 				return null;
+
 			builder.Append('.').Append(step.Name);
 		}
 
@@ -206,9 +299,13 @@ public sealed class MovePath : IEquatable<MovePath>
 		return MovePathRelation.UnknownAliasOverlap;
 	}
 
+	/// <summary>
+	/// Builds the compatibility canonical place for legacy field-name and index steps.
+	/// </summary>
 	private static PlaceKey BuildCompatibilityPlace(string root, ProjectionStep[] steps)
 	{
 		var key = PlaceKey.LegacyCompatibility(root, TypeSymbol.Int.Identity);
+
 		foreach (var step in steps)
 		{
 			key = step.Kind == ProjectionStepKind.Field
@@ -231,6 +328,7 @@ public sealed class MovePath : IEquatable<MovePath>
 		unchecked
 		{
 			uint hash = 2166136261;
+
 			foreach (var character in name)
 			{
 				hash ^= character;

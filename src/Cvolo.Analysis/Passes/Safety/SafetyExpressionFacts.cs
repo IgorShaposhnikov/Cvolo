@@ -16,15 +16,18 @@ internal sealed class SafetyExpressionFacts(BindingContext context)
 	/// Resolves the expression forms recognized by safety analysis while preserving the pass's
 	/// intentionally partial type-resolution behavior.
 	/// </summary>
-	public TypeSymbol? ResolveExpressionType(ExpressionSyntax expr, SymbolTable scope)
+	public TypeSymbol? ResolveExpressionType(ExpressionSyntax expression, SymbolTable scope)
 	{
-		return expr switch
+		return expression switch
 		{
-			IdentifierExpressionSyntax id => scope.Lookup(id.Name) is VariableSymbol v ? v.Type : null,
-			CallExpressionSyntax call => context.Facts.Calls.TryGetValue(call, out var func) ? func.ReturnType : null,
-			StructInitializationExpressionSyntax init => context.ResolveType(init.StructTypeName),
-			BorrowExpressionSyntax borrow => new PointerTypeSymbol(ResolveExpressionType(borrow.Expression, scope) ?? TypeSymbol.Int, borrow.IsMutable),
-
+			IdentifierExpressionSyntax identifier =>
+				scope.Lookup(identifier.Name) is VariableSymbol variable ? variable.Type : null,
+			CallExpressionSyntax callExpression =>
+				context.Facts.Calls.TryGetValue(callExpression, out var callee) ? callee.ReturnType : null,
+			StructInitializationExpressionSyntax structInitialization => context.ResolveType(structInitialization.StructTypeName),
+			BorrowExpressionSyntax borrowExpression => new PointerTypeSymbol(
+				ResolveExpressionType(borrowExpression.Expression, scope) ?? TypeSymbol.Int,
+				borrowExpression.IsMutable),
 			_ => null
 		};
 	}
@@ -32,12 +35,20 @@ internal sealed class SafetyExpressionFacts(BindingContext context)
 	/// <summary>
 	/// Peels supported projections and borrows to recover the root identifier used by safety-state tracking.
 	/// </summary>
-	public string? GetBaseIdentifierName(ExpressionSyntax expr)
+	public string? GetBaseIdentifierName(ExpressionSyntax expression)
 	{
-		if (expr is IdentifierExpressionSyntax id) return id.Name;
-		if (expr is MemberAccessExpressionSyntax m) return GetBaseIdentifierName(m.Expression);
-		if (expr is IndexExpressionSyntax idx) return GetBaseIdentifierName(idx.Left);
-		if (expr is BorrowExpressionSyntax b) return GetBaseIdentifierName(b.Expression);
+		if (expression is IdentifierExpressionSyntax identifier)
+			return identifier.Name;
+
+		if (expression is MemberAccessExpressionSyntax memberAccess)
+			return GetBaseIdentifierName(memberAccess.Expression);
+
+		if (expression is IndexExpressionSyntax indexExpression)
+			return GetBaseIdentifierName(indexExpression.Left);
+
+		if (expression is BorrowExpressionSyntax borrowExpression)
+			return GetBaseIdentifierName(borrowExpression.Expression);
+
 		return null;
 	}
 }

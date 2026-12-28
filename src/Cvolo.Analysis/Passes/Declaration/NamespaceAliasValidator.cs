@@ -53,22 +53,27 @@ internal sealed class NamespaceAliasValidator(BindingContext context)
 				if (IsKnownNamespace(directive.NamespaceName))
 					continue;
 
+				var message = $"namespace alias target '{directive.NamespaceName}' does not exist";
 				context.Diagnostics.Report(
 					fileContext,
 					directive.Span,
-					$"namespace alias target '{directive.NamespaceName}' does not exist",
+					message,
 					DiagnosticIds.NamespaceAliasTargetDoesNotExist);
 			}
 		}
 	}
 
-	/// <summary>Yields the unit's alias directives in declaration order, file scope before namespace scope.</summary>
+	/// <summary>
+	/// Yields the unit's alias directives in declaration order, file scope before namespace scope.
+	/// </summary>
 	private static IEnumerable<UsingDirectiveSyntax> EnumerateAliases(CompilationUnitSyntax unit)
 	{
 		foreach (var directive in unit.Usings)
 		{
 			if (directive.IsAlias)
+			{
 				yield return directive;
+			}
 		}
 
 		if (unit.NamespaceDeclaration is null)
@@ -77,7 +82,9 @@ internal sealed class NamespaceAliasValidator(BindingContext context)
 		foreach (var directive in unit.NamespaceDeclaration.Usings)
 		{
 			if (directive.IsAlias)
+			{
 				yield return directive;
+			}
 		}
 	}
 
@@ -91,7 +98,6 @@ internal sealed class NamespaceAliasValidator(BindingContext context)
 
 		var unit = context.CurrentUnit!;
 		var key = unit.Context;
-
 		if (!context.NamespaceAliases.TryGetValue(key, out var aliases))
 		{
 			aliases = new Dictionary<string, UsingDirectiveSyntax>(StringComparer.Ordinal);
@@ -108,27 +114,30 @@ internal sealed class NamespaceAliasValidator(BindingContext context)
 			// Aliases are local conveniences, never namespace re-export edges.
 			if (directive.IsExposed)
 			{
+				var message = $"'expose using' cannot declare the namespace alias '{alias}'. Aliases are local and are not re-exported.";
 				context.Diagnostics.Report(
 					fileContext,
 					directive.Span,
-					$"'expose using' cannot declare the namespace alias '{alias}'. Aliases are local and are not re-exported.",
+					message,
 					DiagnosticIds.ExposeUsingCannotDeclareNamespaceAlias);
+
 				continue;
 			}
 
 			if (!aliases.TryAdd(alias, directive))
 			{
+				var message = $"Duplicate namespace alias '{alias}' in the same scope.";
 				context.Diagnostics.Report(
 					fileContext,
 					directive.AliasSpan ?? directive.Span,
-					$"Duplicate namespace alias '{alias}' in the same scope.",
+					message,
 					DiagnosticIds.DuplicateNamespaceAlias);
 			}
 		}
 	}
 
 	/// <summary>
-	/// Whether a name is a namespace of this compilation, either declared outright or implied by any
+	/// Returns whether a name is a namespace of this compilation, either declared outright or implied by any
 	/// registered symbol living beneath it.
 	/// </summary>
 	private bool IsKnownNamespace(string candidate)
@@ -140,17 +149,47 @@ internal sealed class NamespaceAliasValidator(BindingContext context)
 			return true;
 
 		var prefix = candidate + ".";
+
 		return HasSymbolUnder(prefix);
 	}
 
-	private bool HasSymbolUnder(string prefix) =>
-		context.StructTypes.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
-		|| context.UnionTypes.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
-		|| context.EnumTypes.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
-		|| context.InterfaceTypes.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
-		|| context.ProtocolTypes.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
-		|| context.DelegateTypes.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
-		|| context.OverloadedFunctions.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
-		|| context.AssociatedFunctions.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
-		|| context.GlobalsByQualifiedName.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal));
+	/// <summary>
+	/// Reports whether any registered symbol lives beneath the given namespace prefix.
+	/// </summary>
+	private bool HasSymbolUnder(string prefix)
+	{
+		// <summary>
+		// Reports whether any symbol key in the dictionary starts with the namespace prefix.
+		// </summary>
+		bool HasKeyUnder(IEnumerable<string> names)
+		{
+			return names.Any(name => name.StartsWith(prefix, StringComparison.Ordinal));
+		}
+
+		if (HasKeyUnder(context.StructTypes.Keys))
+			return true;
+
+		if (HasKeyUnder(context.UnionTypes.Keys))
+			return true;
+
+		if (HasKeyUnder(context.EnumTypes.Keys))
+			return true;
+
+		if (HasKeyUnder(context.InterfaceTypes.Keys))
+			return true;
+
+		if (HasKeyUnder(context.ProtocolTypes.Keys))
+			return true;
+
+		if (HasKeyUnder(context.DelegateTypes.Keys))
+			return true;
+
+		if (HasKeyUnder(context.OverloadedFunctions.Keys))
+			return true;
+
+		if (HasKeyUnder(context.AssociatedFunctions.Keys))
+			return true;
+
+		return HasKeyUnder(context.GlobalsByQualifiedName.Keys);
+	}
 }

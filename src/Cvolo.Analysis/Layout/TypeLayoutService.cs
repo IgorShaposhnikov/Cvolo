@@ -31,11 +31,34 @@ public readonly record struct TypeLayout(long Size, long Alignment, long? StoreS
 /// </summary>
 public enum AllocationLayoutStatus
 {
+	/// <summary>
+	/// The element layout and count produced a representable allocation layout.
+	/// </summary>
 	Valid,
+
+	/// <summary>
+	/// The requested element count is negative.
+	/// </summary>
 	NegativeCount,
+
+	/// <summary>
+	/// The requested element count exceeds the supported count range.
+	/// </summary>
 	CountOutOfRange,
+
+	/// <summary>
+	/// The element layout is unavailable or its stride cannot be used for allocation.
+	/// </summary>
 	UnavailableLayout,
+
+	/// <summary>
+	/// The element layout has an invalid size or alignment for allocation computation.
+	/// </summary>
 	InvalidAlignment,
+
+	/// <summary>
+	/// The computed byte length exceeds the checked arithmetic or target width ceiling.
+	/// </summary>
 	Overflow
 }
 
@@ -60,9 +83,24 @@ public readonly record struct AllocationLayoutFacts(
 /// </summary>
 public enum TypeLayoutStatus
 {
+	/// <summary>
+	/// A concrete layout is available for the current target.
+	/// </summary>
 	Concrete,
+
+	/// <summary>
+	/// The type depends on substitution before its physical layout can be resolved.
+	/// </summary>
 	Dependent,
+
+	/// <summary>
+	/// The type is invalid or otherwise cannot supply concrete storage.
+	/// </summary>
 	Invalid,
+
+	/// <summary>
+	/// The selected target has no verified physical representation.
+	/// </summary>
 	Unsupported
 }
 
@@ -72,17 +110,25 @@ public enum TypeLayoutStatus
 /// </summary>
 public readonly record struct TypeLayoutResult(TypeLayoutStatus Status, TypeLayout? Layout);
 
-/// <summary>Where a padding region sits inside a laid-out aggregate.</summary>
+/// <summary>
+/// Where a padding region sits inside a laid-out aggregate.
+/// </summary>
 public enum TypeLayoutPaddingKind
 {
-	/// <summary>Alignment padding introduced before a stored member.</summary>
+	/// <summary>
+	/// Alignment padding introduced before a stored member.
+	/// </summary>
 	Internal,
 
-	/// <summary>Padding after the last stored member, up to the aggregate's rounded-up size.</summary>
+	/// <summary>
+	/// Padding after the last stored member, up to the aggregate's rounded-up size.
+	/// </summary>
 	Tail,
 }
 
-/// <summary>One stored member of a laid-out aggregate.</summary>
+/// <summary>
+/// One stored member of a laid-out aggregate.
+/// </summary>
 public readonly record struct TypeLayoutMemberInfo(
 	string Name,
 	string TypeDisplay,
@@ -90,7 +136,9 @@ public readonly record struct TypeLayoutMemberInfo(
 	long Size,
 	long Alignment);
 
-/// <summary>One contiguous run of padding inside a laid-out aggregate.</summary>
+/// <summary>
+/// One contiguous run of padding inside a laid-out aggregate.
+/// </summary>
 public readonly record struct TypeLayoutPaddingInfo(long Offset, long Size, TypeLayoutPaddingKind Kind);
 
 /// <summary>
@@ -131,24 +179,52 @@ public sealed class TypeLayoutService
 	{
 	}
 
+	/// <summary>
+	/// Creates a service bound to the resolved target snapshot and its query snapshot.
+	/// </summary>
 	public TypeLayoutService(TargetContext target)
 		: this(target, CompilationInputDomain.CreateTargetSnapshot(target))
 	{
 	}
 
+	/// <summary>
+	/// Creates a service over an explicit target and query snapshot, keeping layout reads
+	/// on the supplied snapshot rather than reaching for ambient compilation state.
+	/// </summary>
 	internal TypeLayoutService(TargetContext target, QuerySnapshot queries)
 	{
 		Target = target;
 		_queries = queries;
 	}
 
+	/// <summary>
+	/// The target context whose layout rules, ABI facts, and pointer width this service uses.
+	/// </summary>
 	public TargetContext Target { get; }
-	private int PointerSize => Target.PointerBytes;
-	private int PointerAlignment => Target.PointerAlignment;
+
+	private int PointerSize
+	{
+		get => Target.PointerBytes;
+	}
+
+	private int PointerAlignment
+	{
+		get => Target.PointerAlignment;
+	}
+
+	/// <summary>
+	/// Producer-authored struct plans registered for imported package types or standalone fixtures.
+	/// </summary>
 	private readonly Dictionary<(PackageDeclarationKey? Declaration, string? LocalName), StructLayoutPlan> _importedPlans = [];
+
+	/// <summary>
+	/// Producer-authored union plans registered for imported package types or standalone fixtures.
+	/// </summary>
 	private readonly Dictionary<(PackageDeclarationKey? Declaration, string? LocalName), UnionLayoutPlan> _importedUnionPlans = [];
+
 	private readonly QuerySnapshot _queries;
-	private static readonly QueryDefinition<LayoutShape, Node> PhysicalLayout = new("layout", EvaluateLayout, revisionIndependent: true);
+
+	private static readonly QueryDefinition<LayoutShape, Node> _physicalLayout = new("layout", EvaluateLayout, revisionIndependent: true);
 
 	/// <summary>
 	/// Captures the physical dependency of a copyable aggregate without computing its layout.
@@ -158,7 +234,11 @@ public sealed class TypeLayoutService
 	{
 		try
 		{
-			return new StorageQueryKey(Target.IsLayoutSupported ? CaptureShape(type, new HashSet<TypeSymbol>()) : new UnknownShape(), PointerSize);
+			var shape = Target.IsLayoutSupported
+				? CaptureShape(type, new HashSet<TypeSymbol>())
+				: new UnknownShape();
+
+			return new StorageQueryKey(shape, PointerSize);
 		}
 		catch (OverflowException)
 		{
@@ -166,16 +246,30 @@ public sealed class TypeLayoutService
 		}
 	}
 
-	internal static readonly QueryDefinition<StorageQueryKey, TypeLayout?> ConcreteStorage = new("layout.concrete", EvaluateConcreteStorage, revisionIndependent: true);
+	/// <summary>
+	/// Shared query definition that resolves a concrete allocation layout from captured storage facts.
+	/// </summary>
+	internal static readonly QueryDefinition<StorageQueryKey, TypeLayout?> ConcreteStorage =
+		new("layout.concrete", EvaluateConcreteStorage, revisionIndependent: true);
 
+	/// <summary>
+	/// The query key pairing captured storage shape facts with the target pointer width.
+	/// </summary>
 	internal sealed record StorageQueryKey(LayoutShape Shape, int PointerBytes);
 
+	/// <summary>
+	/// Evaluates the concrete layout from a captured storage shape while rejecting unknown,
+	/// negative, misaligned, or target-overflowing facts.
+	/// </summary>
 	private static TypeLayout? EvaluateConcreteStorage(QueryContext context, StorageQueryKey key)
 	{
 		try
 		{
-			var node = context.Require(PhysicalLayout, key.Shape);
-			if (node.IsUnknown || node.Size < 0 || node.Alignment <= 0 || (key.PointerBytes == 4 && node.Size > uint.MaxValue))
+			var node = context.Require(_physicalLayout, key.Shape);
+			if (node.IsUnknown || node.Size < 0 || node.Alignment <= 0)
+				return null;
+
+			if (key.PointerBytes == 4 && node.Size > uint.MaxValue)
 				return null;
 
 			return new TypeLayout(node.Size, node.Alignment);
@@ -186,9 +280,21 @@ public sealed class TypeLayoutService
 		}
 	}
 
+	/// <summary>
+	/// The query snapshot used for layout queries, exposed for snapshot reuse and inspection.
+	/// </summary>
+	internal QuerySnapshot SemanticQueries
+	{
+		get => _queries;
+	}
 
-	internal QuerySnapshot SemanticQueries => _queries;
-	internal QueryStatistics QueryStatistics => _queries.Statistics;
+	/// <summary>
+	/// Statistics of the query snapshot backing this service.
+	/// </summary>
+	internal QueryStatistics QueryStatistics
+	{
+		get => _queries.Statistics;
+	}
 
 	/// <summary>
 	/// Returns the direct dependencies of the current physical shape, without demanding
@@ -196,7 +302,7 @@ public sealed class TypeLayoutService
 	/// </summary>
 	internal IReadOnlyList<QueryDependency> InspectLayoutDependencies(TypeSymbol type)
 	{
-		return _queries.InspectDependencies(PhysicalLayout, CaptureShape(type, new HashSet<TypeSymbol>()));
+		return _queries.InspectDependencies(_physicalLayout, CaptureShape(type, new HashSet<TypeSymbol>()));
 	}
 
 	/// <summary>
@@ -204,12 +310,18 @@ public sealed class TypeLayoutService
 	/// carry it so a consumer can tell which target a number belongs to; a target change replaces
 	/// the service and therefore invalidates every prior result.
 	/// </summary>
-	public string TargetDisplay => Target.Triple;
+	public string TargetDisplay
+	{
+		get => Target.Triple;
+	}
 
 	/// <summary>
 	/// Width of the native word for this immutable layout service instance.
 	/// </summary>
-	public int PointerBytes => PointerSize;
+	public int PointerBytes
+	{
+		get => PointerSize;
+	}
 
 	/// <summary>
 	/// Registers a producer-authored plan for a type imported from a precompiled package. The
@@ -221,11 +333,13 @@ public sealed class TypeLayoutService
 		ArgumentNullException.ThrowIfNull(plan);
 		plan.ValidateSelf();
 
-		if (!Target.IsLayoutSupported || !string.Equals(plan.TargetDisplay, TargetDisplay, StringComparison.Ordinal) || plan.PointerBytes != PointerSize)
+		if (!IsCompatibleTarget(plan.TargetDisplay, plan.PointerBytes))
 		{
+			var message = $"plan targets '{plan.TargetDisplay}' with {plan.PointerBytes}-byte pointers; this compilation targets '{TargetDisplay}' with {PointerSize}-byte pointers";
+
 			throw new LayoutPlanConflictException(
 				plan.TypeName,
-				$"plan targets '{plan.TargetDisplay}' with {plan.PointerBytes}-byte pointers; this compilation targets '{TargetDisplay}' with {PointerSize}-byte pointers",
+				message,
 				newFingerprint: plan.Fingerprint);
 		}
 
@@ -247,47 +361,115 @@ public sealed class TypeLayoutService
 		_importedPlans.Add(key, plan);
 	}
 
+	/// <summary>
+	/// Registers a producer-authored union plan for an imported precompiled type after
+	/// verifying its persisted identity and target agreement.
+	/// </summary>
 	public void RegisterImportedUnionPlan(UnionLayoutPlan plan, PackageModuleKey? module = null)
 	{
 		ArgumentNullException.ThrowIfNull(plan);
 		plan.ValidateSelf();
-		if (!Target.IsLayoutSupported || !string.Equals(plan.Target.Triple, TargetDisplay, StringComparison.Ordinal) || plan.Target.PointerBytes != PointerSize)
+
+		if (!IsCompatibleTarget(plan.Target.Triple, plan.Target.PointerBytes))
 		{
-			throw new LayoutPlanConflictException(plan.ImportedName ?? "union", $"union plan targets '{plan.Target.Triple}' with {plan.Target.PointerBytes}-byte pointers; this compilation targets '{TargetDisplay}' with {PointerSize}-byte pointers", newFingerprint: plan.Fingerprint);
+			var message = $"union plan targets '{plan.Target.Triple}' with {plan.Target.PointerBytes}-byte pointers; this compilation targets '{TargetDisplay}' with {PointerSize}-byte pointers";
+
+			throw new LayoutPlanConflictException(plan.ImportedName ?? "union", message, newFingerprint: plan.Fingerprint);
 		}
 
-		var name = string.IsNullOrWhiteSpace(plan.ImportedName) ? throw new InvalidOperationException("Imported union plan has no persisted type name.") : plan.ImportedName;
+		var name = plan.ImportedName;
+		if (string.IsNullOrWhiteSpace(name))
+			throw new InvalidOperationException("Imported union plan has no persisted type name.");
 
 		var key = ImportedUnionPlanKey(module, name);
 		if (_importedUnionPlans.TryGetValue(key, out var existing))
 		{
-			if (!string.Equals(existing.CanonicalIdentity, plan.CanonicalIdentity, StringComparison.Ordinal) || !string.Equals(existing.Fingerprint, plan.Fingerprint, StringComparison.Ordinal))
-				throw new LayoutPlanConflictException(name, "two different producer union layouts were registered for the same type", existing.Fingerprint, plan.Fingerprint);
+			if (!SameUnionPlan(existing, plan))
+			{
+				throw new LayoutPlanConflictException(
+					name,
+					"two different producer union layouts were registered for the same type",
+					existing.Fingerprint,
+					plan.Fingerprint);
+			}
+
 			return;
 		}
 
 		_importedUnionPlans.Add(key, plan);
 	}
 
+	/// <summary>
+	/// Builds the registration key for a union plan, scoping it to the package module when present.
+	/// </summary>
 	private static (PackageDeclarationKey? Declaration, string? LocalName) ImportedUnionPlanKey(PackageModuleKey? module, string name)
 	{
 		if (module is null)
 			return (null, name);
+
 		return (new PackageDeclarationKey(module, NominalDeclarationKind.Union, name), null);
 	}
 
+	/// <summary>
+	/// Checks that this service's target supports layout and matches the supplied target
+	/// display and pointer width before an imported plan is accepted.
+	/// </summary>
+	private bool IsCompatibleTarget(string targetDisplay, int pointerBytes)
+	{
+		if (!Target.IsLayoutSupported)
+			return false;
+
+		if (!string.Equals(targetDisplay, TargetDisplay, StringComparison.Ordinal))
+			return false;
+
+		return pointerBytes == PointerSize;
+	}
+
+	/// <summary>
+	/// Checks that two imported producer struct plans describe the same canonical layout
+	/// facts before an existing registration is reused.
+	/// </summary>
 	private static bool SamePlan(StructLayoutPlan left, StructLayoutPlan right)
 	{
-		return string.Equals(left.CanonicalIdentity, right.CanonicalIdentity, StringComparison.Ordinal)
-			&& string.Equals(left.Fingerprint, right.Fingerprint, StringComparison.Ordinal)
-			&& left.TargetDisplay == right.TargetDisplay
-			&& left.PointerBytes == right.PointerBytes
-			&& left.Policy == right.Policy
-			&& left.Size == right.Size
-			&& left.Alignment == right.Alignment
-			&& left.PayloadSize == right.PayloadSize
-			&& left.Fields.SequenceEqual(right.Fields)
-			&& left.Padding.SequenceEqual(right.Padding);
+		if (!string.Equals(left.CanonicalIdentity, right.CanonicalIdentity, StringComparison.Ordinal))
+			return false;
+
+		if (!string.Equals(left.Fingerprint, right.Fingerprint, StringComparison.Ordinal))
+			return false;
+
+		if (left.TargetDisplay != right.TargetDisplay)
+			return false;
+
+		if (left.PointerBytes != right.PointerBytes)
+			return false;
+
+		if (left.Policy != right.Policy)
+			return false;
+
+		if (left.Size != right.Size)
+			return false;
+
+		if (left.Alignment != right.Alignment)
+			return false;
+
+		if (left.PayloadSize != right.PayloadSize)
+			return false;
+
+		if (!left.Fields.SequenceEqual(right.Fields))
+			return false;
+
+		return left.Padding.SequenceEqual(right.Padding);
+	}
+
+	/// <summary>
+	/// Checks that a repeated union registration carries the same canonical identity and fingerprint.
+	/// </summary>
+	private static bool SameUnionPlan(UnionLayoutPlan left, UnionLayoutPlan right)
+	{
+		if (!string.Equals(left.CanonicalIdentity, right.CanonicalIdentity, StringComparison.Ordinal))
+			return false;
+
+		return string.Equals(left.Fingerprint, right.Fingerprint, StringComparison.Ordinal);
 	}
 
 	/// <summary>
@@ -313,7 +495,9 @@ public sealed class TypeLayoutService
 		return System.Text.Json.JsonSerializer.Serialize(CaptureImportedPlanFacts());
 	}
 
-	/// <summary>Captures one full serialized producer-plan fact per registered layout entry.</summary>
+	/// <summary>
+	/// Captures one full serialized producer-plan fact per registered layout entry.
+	/// </summary>
 	internal ImmutableArray<string> CaptureImportedPlanFacts()
 	{
 		return _importedPlans
@@ -325,6 +509,9 @@ public sealed class TypeLayoutService
 			.ToImmutableArray();
 	}
 
+	/// <summary>
+	/// Looks up an unscoped imported struct plan by its source-visible type name.
+	/// </summary>
 	public bool TryGetImportedPlan(string typeName, out StructLayoutPlan plan)
 	{
 		return _importedPlans.TryGetValue(ImportedPlanKey(null, typeName), out plan!);
@@ -339,6 +526,7 @@ public sealed class TypeLayoutService
 		var key = type.Identity.DeclarationKey is { } declaration
 			? (declaration, (string?)null)
 			: ImportedPlanKey(null, type.Name);
+
 		return _importedPlans.ContainsKey(key);
 	}
 
@@ -352,34 +540,35 @@ public sealed class TypeLayoutService
 			throw new InvalidOperationException($"No concrete struct plan is available for '{type.Name}'.");
 
 		var node = Compute(type);
-		if (node.IsUnknown || !IsRepresentable(node.Size, node.Alignment) || node.StructPlan is not { } plan)
-		{
+		if (node.IsUnknown || !IsRepresentable(node.Size, node.Alignment))
 			throw new InvalidOperationException($"No concrete struct plan is available for '{type.Name}'.");
-		}
+
+		if (node.StructPlan is not { } plan)
+			throw new InvalidOperationException($"No concrete struct plan is available for '{type.Name}'.");
 
 		return plan;
 	}
 
 	/// <summary>
-	/// Evaluates a complete struct plan from immutable storage facts. Only the layout query
-	/// owns computed plans; there is no separate generation-based cache.
+	/// Evaluates a complete struct plan from immutable storage facts, validating imported
+	/// producer plans and optimizing only when the sorted order strictly reduces object size.
 	/// </summary>
 	private static Node EvaluateStruct(QueryContext context, StructShape shape)
 	{
 		if (shape.Imported is null && shape.RequiresProducerLayout && shape.IsComplete)
-		{
 			throw new LayoutPlanConflictException(shape.Name, "the verified producer layout is missing; rebuild the package");
-		}
 
 		var ordered = new List<(LayoutField Field, Node Layout)>(shape.Fields.Count);
+
 		foreach (var field in shape.Fields.Items)
 		{
-			ordered.Add((field, context.Require(PhysicalLayout, field.Shape)));
+			ordered.Add((field, context.Require(_physicalLayout, field.Shape)));
 		}
 
 		if (shape.Imported is { } imported)
 		{
 			RequireImportedPlanMatches(imported, shape, ordered);
+
 			return shape.IsComplete ? StructNode(imported) : Node.Unknown();
 		}
 
@@ -405,13 +594,23 @@ public sealed class TypeLayoutService
 		return StructNode(plan);
 	}
 
+	/// <summary>
+	/// Converts an authoritative struct plan into the internal layout node consumed by size,
+	/// member, and padding queries.
+	/// </summary>
 	private static Node StructNode(StructLayoutPlan plan)
 	{
 		var members = plan.PhysicalFields
 			.Select(field => new TypeLayoutMemberInfo(field.Name, field.TypeDisplay, field.Offset, field.Size, field.Alignment))
 			.ToArray();
 
-		return new Node(plan.Size, plan.Alignment, plan.PayloadSize, Array.AsReadOnly(members), plan.Padding, StructPlan: plan);
+		return new Node(
+			plan.Size,
+			plan.Alignment,
+			plan.PayloadSize,
+			Array.AsReadOnly(members),
+			plan.Padding,
+			StructPlan: plan);
 	}
 
 	/// <summary>
@@ -420,7 +619,7 @@ public sealed class TypeLayoutService
 	/// </summary>
 	private static void RequireImportedPlanMatches(StructLayoutPlan plan, StructShape shape, IReadOnlyList<(LayoutField Field, Node Layout)> ordered)
 	{
-		if (plan.TargetDisplay == shape.TargetDisplay && plan.PointerBytes == shape.PointerBytes && ImportedPlanMatches(plan, shape, ordered))
+		if (ImportedPlanMatches(plan, shape, ordered))
 			return;
 
 		throw new LayoutPlanConflictException(
@@ -430,9 +629,22 @@ public sealed class TypeLayoutService
 			plan.Fingerprint);
 	}
 
+	/// <summary>
+	/// Checks that an imported producer plan covers the same target, field identities, physical
+	/// indices, optional canonical keys, and computed byte facts as the captured struct shape.
+	/// </summary>
 	private static bool ImportedPlanMatches(StructLayoutPlan plan, StructShape shape, IReadOnlyList<(LayoutField Field, Node Layout)> ordered)
 	{
-		if (!string.Equals(plan.TypeName, shape.Name, StringComparison.Ordinal) || !Enum.IsDefined(plan.Policy))
+		if (!string.Equals(plan.TargetDisplay, shape.TargetDisplay, StringComparison.Ordinal))
+			return false;
+
+		if (plan.PointerBytes != shape.PointerBytes)
+			return false;
+
+		if (!string.Equals(plan.TypeName, shape.Name, StringComparison.Ordinal))
+			return false;
+
+		if (!Enum.IsDefined(plan.Policy))
 			return false;
 
 		if (shape.Sequential && plan.Policy != StructLayoutPolicy.Sequential)
@@ -443,30 +655,56 @@ public sealed class TypeLayoutService
 
 		var declarationIndices = new HashSet<int>();
 		var physicalIndices = new HashSet<int>();
+
 		foreach (var field in plan.Fields)
 		{
-			if (field.DeclarationIndex < 0 || field.DeclarationIndex >= ordered.Count || !declarationIndices.Add(field.DeclarationIndex))
+			if (field.DeclarationIndex < 0 || field.DeclarationIndex >= ordered.Count)
 				return false;
 
-			if (field.PhysicalIndex < 0 || field.PhysicalIndex >= ordered.Count || !physicalIndices.Add(field.PhysicalIndex))
+			if (!declarationIndices.Add(field.DeclarationIndex))
+				return false;
+
+			if (field.PhysicalIndex < 0 || field.PhysicalIndex >= ordered.Count)
+				return false;
+
+			if (!physicalIndices.Add(field.PhysicalIndex))
 				return false;
 
 			var (source, layout) = ordered[field.DeclarationIndex];
-			if (!string.Equals(field.Name, source.Name, StringComparison.Ordinal) || !string.Equals(field.TypeDisplay, source.TypeDisplay, StringComparison.Ordinal))
+			if (!string.Equals(field.Name, source.Name, StringComparison.Ordinal))
 				return false;
 
-			if (field.CanonicalTypeKey is { } canonicalKey && !string.Equals(canonicalKey, source.CanonicalTypeKey, StringComparison.Ordinal))
-			{
+			if (!string.Equals(field.TypeDisplay, source.TypeDisplay, StringComparison.Ordinal))
 				return false;
-			}
+
+			if (HasMismatchedCanonicalKey(field, source))
+				return false;
 
 			if (layout.IsUnknown || field.Size != layout.Size || field.Alignment != layout.Alignment)
 				return false;
 		}
 
-		return declarationIndices.Count == ordered.Count && physicalIndices.Count == ordered.Count;
+		if (declarationIndices.Count != ordered.Count)
+			return false;
+
+		return physicalIndices.Count == ordered.Count;
 	}
 
+	/// <summary>
+	/// Checks whether an imported field carries an explicit canonical type key that disagrees
+	/// with the current declaration's key; absent keys remain display-validated only.
+	/// </summary>
+	private static bool HasMismatchedCanonicalKey(StructLayoutField field, LayoutField source)
+	{
+		if (field.CanonicalTypeKey is not { } canonicalKey)
+			return false;
+
+		return !string.Equals(canonicalKey, source.CanonicalTypeKey, StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Intermediate draft of a computed struct layout before it is frozen into a persisted plan.
+	/// </summary>
 	private sealed record PlanDraft(
 		IReadOnlyList<StructLayoutField> Fields,
 		long Size,
@@ -474,12 +712,28 @@ public sealed class TypeLayoutService
 		long PayloadSize,
 		IReadOnlyList<TypeLayoutPaddingInfo> Padding)
 	{
+		/// <summary>
+		/// Creates the immutable persisted struct plan for the selected layout policy.
+		/// </summary>
 		public StructLayoutPlan Materialize(StructShape shape, StructLayoutPolicy policy)
 		{
-			return new StructLayoutPlan(shape.Name, shape.TargetDisplay, shape.PointerBytes, policy, Fields, Size, Alignment, PayloadSize, Padding);
+			return new StructLayoutPlan(
+				shape.Name,
+				shape.TargetDisplay,
+				shape.PointerBytes,
+				policy,
+				Fields,
+				Size,
+				Alignment,
+				PayloadSize,
+				Padding);
 		}
 	}
 
+	/// <summary>
+	/// Lays out fields in the supplied order, accumulating alignment padding, tail padding,
+	/// and the checked payload extent before the draft is frozen into a plan.
+	/// </summary>
 	private static PlanDraft BuildDraft(IReadOnlyList<(LayoutField Field, Node Layout)> ordered)
 	{
 		long offset = 0;
@@ -492,13 +746,20 @@ public sealed class TypeLayoutService
 		{
 			var (field, layout) = ordered[physical];
 			var aligned = AlignUp(offset, layout.Alignment);
-
 			if (aligned > offset)
 			{
 				padding.Add(new TypeLayoutPaddingInfo(offset, aligned - offset, TypeLayoutPaddingKind.Internal));
 			}
 
-			fields.Add(new StructLayoutField(field.Name, field.TypeDisplay, field.DeclarationIndex, physical, aligned, layout.Size, layout.Alignment, field.CanonicalTypeKey));
+			fields.Add(new StructLayoutField(
+				field.Name,
+				field.TypeDisplay,
+				field.DeclarationIndex,
+				physical,
+				aligned,
+				layout.Size,
+				layout.Alignment,
+				field.CanonicalTypeKey));
 			offset = checked(aligned + layout.Size);
 			payload = checked(payload + layout.Size);
 			alignment = Math.Max(alignment, layout.Alignment);
@@ -519,37 +780,59 @@ public sealed class TypeLayoutService
 	/// </summary>
 	public UnionLayoutPlan GetUnionPlan(UnionTypeSymbol type)
 	{
-		if (!TryComputeConcreteNode(type, out var node) || node.UnionFacts is not { } facts)
-		{
+		if (!TryComputeConcreteNode(type, out var node))
 			throw new InvalidOperationException($"No concrete union plan is available for '{type.Name}'.");
-		}
+
+		if (node.UnionFacts is not { } facts)
+			throw new InvalidOperationException($"No concrete union plan is available for '{type.Name}'.");
 
 		var carrier = facts.AlignmentCarrierIndex is { } index ? type.Fields[index].Type : null;
 		var unionKey = type.Identity.DeclarationKey is { } declaration
 			? (declaration, (string?)null)
 			: ImportedUnionPlanKey(null, type.Name);
-
 		if (_importedUnionPlans.TryGetValue(unionKey, out var importedPlan))
-		{
 			return importedPlan with { Target = Target, AlignmentCarrier = carrier };
-		}
 
-		var planFields = type.Fields.Select((field, fieldIndex) => (field, fieldIndex))
+		var planFields = type.Fields
+			.Select((field, fieldIndex) => (field, fieldIndex))
 			.Where(entry => !entry.field.IsVoidVariant)
-			.Select(entry =>
-			{
-				var layout = GetLayout(entry.field.Type);
-				return new UnionLayoutField(entry.field.Name, entry.field.Type.Name, entry.fieldIndex, layout.Size, layout.Alignment, CanonicalFieldTypeKey(entry.field.Type));
-			})
+			.Select(entry => CreateUnionLayoutField(entry.field, entry.fieldIndex))
 			.ToArray();
 
-		return new UnionLayoutPlan(Target, facts.Representation, node.Size, node.Alignment, facts.PayloadExtent, facts.TagOffset, carrier)
+		return new UnionLayoutPlan(
+			Target,
+			facts.Representation,
+			node.Size,
+			node.Alignment,
+			facts.PayloadExtent,
+			facts.TagOffset,
+			carrier)
 		{
 			AlignmentCarrierIndex = facts.AlignmentCarrierIndex,
 			Fields = planFields
 		};
 	}
 
+	/// <summary>
+	/// Projects one non-void union variant into its persisted layout facts while preserving
+	/// the variant's original source declaration index.
+	/// </summary>
+	private UnionLayoutField CreateUnionLayoutField(UnionFieldSymbol field, int fieldIndex)
+	{
+		var layout = GetLayout(field.Type);
+
+		return new UnionLayoutField(
+			field.Name,
+			field.Type.Name,
+			fieldIndex,
+			layout.Size,
+			layout.Alignment,
+			CanonicalFieldTypeKey(field.Type));
+	}
+
+	/// <summary>
+	/// Resolves the concrete layout of a type, throwing when no verified representation exists.
+	/// </summary>
 	public TypeLayout GetLayout(TypeSymbol type)
 	{
 		if (!TryGetLayout(type, out var layout))
@@ -567,6 +850,7 @@ public sealed class TypeLayoutService
 	{
 		var result = QueryLayout(type);
 		layout = result.Layout.GetValueOrDefault();
+
 		return result.Status == TypeLayoutStatus.Concrete;
 	}
 
@@ -576,13 +860,17 @@ public sealed class TypeLayoutService
 	/// unrepresentable counts, invalid alignments and overflows are rejected
 	/// before any provider call or emission.
 	/// </summary>
-	public bool TryComputeAllocationLayout(TypeSymbol elementType, long count,
-		out AllocationLayoutFacts facts, out AllocationLayoutStatus status)
+	public bool TryComputeAllocationLayout(
+		TypeSymbol elementType,
+		long count,
+		out AllocationLayoutFacts facts,
+		out AllocationLayoutStatus status)
 	{
 		if (!TryGetLayout(elementType, out var layout))
 		{
 			facts = default;
 			status = AllocationLayoutStatus.UnavailableLayout;
+
 			return false;
 		}
 
@@ -593,26 +881,39 @@ public sealed class TypeLayoutService
 	/// Computes allocation facts from an already resolved shared element layout
 	/// while keeping the target pointer width as the byte-length ceiling.
 	/// </summary>
-	public bool TryComputeAllocationLayout(TypeLayout elementLayout, long count,
-		out AllocationLayoutFacts facts, out AllocationLayoutStatus status)
+	public bool TryComputeAllocationLayout(
+		TypeLayout elementLayout,
+		long count,
+		out AllocationLayoutFacts facts,
+		out AllocationLayoutStatus status)
 	{
 		facts = default;
+
 		if (count < 0)
 		{
 			status = AllocationLayoutStatus.NegativeCount;
+
 			return false;
 		}
 
 		if (count > int.MaxValue)
 		{
 			status = AllocationLayoutStatus.CountOutOfRange;
+
 			return false;
 		}
 
-		if (elementLayout.Size < 0 || elementLayout.Alignment <= 0
-			|| !IsPowerOfTwo(elementLayout.Alignment) || elementLayout.Alignment > MaxSupportedAlignment)
+		if (elementLayout.Size < 0 || elementLayout.Alignment <= 0)
 		{
 			status = AllocationLayoutStatus.InvalidAlignment;
+
+			return false;
+		}
+
+		if (!IsPowerOfTwo(elementLayout.Alignment) || elementLayout.Alignment > MaxSupportedAlignment)
+		{
+			status = AllocationLayoutStatus.InvalidAlignment;
+
 			return false;
 		}
 
@@ -620,17 +921,19 @@ public sealed class TypeLayoutService
 		if (stride < elementLayout.Size || stride < 0)
 		{
 			status = AllocationLayoutStatus.UnavailableLayout;
+
 			return false;
 		}
 
-		if (elementLayout.Size == 0 && stride != 0
-			|| elementLayout.Size > 0 && (stride == 0 || stride % elementLayout.Alignment != 0))
+		if (IsInvalidStride(elementLayout, stride))
 		{
 			status = AllocationLayoutStatus.UnavailableLayout;
+
 			return false;
 		}
 
 		long byteLength;
+
 		try
 		{
 			byteLength = checked(stride * count);
@@ -638,6 +941,7 @@ public sealed class TypeLayoutService
 		catch (OverflowException)
 		{
 			status = AllocationLayoutStatus.Overflow;
+
 			return false;
 		}
 
@@ -645,13 +949,37 @@ public sealed class TypeLayoutService
 		if (byteLength < 0 || byteLength > maxTargetSize)
 		{
 			status = AllocationLayoutStatus.Overflow;
+
 			return false;
 		}
 
-		facts = new AllocationLayoutFacts(elementLayout.Size, elementLayout.LLVMStoreSize, stride,
-			elementLayout.Alignment, count, byteLength, byteLength == 0);
+		facts = new AllocationLayoutFacts(
+			elementLayout.Size,
+			elementLayout.LLVMStoreSize,
+			stride,
+			elementLayout.Alignment,
+			count,
+			byteLength,
+			byteLength == 0);
 		status = AllocationLayoutStatus.Valid;
+
 		return true;
+	}
+
+	/// <summary>
+	/// Checks whether the allocation stride is inconsistent with the element size:
+	/// a zero-sized element requires zero stride, while a non-zero element requires
+	/// a non-zero stride aligned to the element alignment.
+	/// </summary>
+	private static bool IsInvalidStride(TypeLayout elementLayout, long stride)
+	{
+		if (elementLayout.Size == 0)
+			return stride != 0;
+
+		if (stride == 0)
+			return true;
+
+		return stride % elementLayout.Alignment != 0;
 	}
 
 	/// <summary>
@@ -661,14 +989,26 @@ public sealed class TypeLayoutService
 	/// </summary>
 	public bool ImpliesDisjointAddresses(TypeSymbol type)
 	{
-		return TryGetLayout(type, out var layout) && layout.Size > 0 && layout.Alignment > 0;
+		if (!TryGetLayout(type, out var layout))
+			return false;
+
+		if (layout.Size <= 0)
+			return false;
+
+		return layout.Alignment > 0;
 	}
 
 	private const long MaxSupportedAlignment = 1L << 28;
 
+	/// <summary>
+	/// Checks whether a positive alignment value is an exact power of two.
+	/// </summary>
 	private static bool IsPowerOfTwo(long value)
 	{
-		return value > 0 && (value & (value - 1)) == 0;
+		if (value <= 0)
+			return false;
+
+		return (value & (value - 1)) == 0;
 	}
 
 	/// <summary>
@@ -696,6 +1036,7 @@ public sealed class TypeLayoutService
 	private bool TryComputeConcreteNode(TypeSymbol type, out Node node)
 	{
 		node = default;
+
 		if (!Target.IsLayoutSupported)
 			return false;
 
@@ -706,6 +1047,7 @@ public sealed class TypeLayoutService
 				return false;
 
 			node = computed;
+
 			return true;
 		}
 		catch (OverflowException)
@@ -714,9 +1056,21 @@ public sealed class TypeLayoutService
 		}
 	}
 
+	/// <summary>
+	/// Checks whether a size and alignment pair fits the current target pointer width.
+	/// </summary>
 	private bool IsRepresentable(long size, long alignment)
 	{
-		return size >= 0 && alignment > 0 && (PointerSize != 4 || size <= uint.MaxValue);
+		if (size < 0)
+			return false;
+
+		if (alignment <= 0)
+			return false;
+
+		if (PointerSize != 4)
+			return true;
+
+		return size <= uint.MaxValue;
 	}
 
 	/// <summary>
@@ -740,6 +1094,7 @@ public sealed class TypeLayoutService
 	public bool TryInspect(TypeSymbol type, out TypeLayoutInspection inspection)
 	{
 		inspection = null!;
+
 		if (!TryComputeConcreteNode(type, out var node))
 			return false;
 
@@ -750,11 +1105,14 @@ public sealed class TypeLayoutService
 		// An array has no stored members of its own, so its element facts are reported separately:
 		// the editor's detailed view shows element size/alignment next to the stride and the count
 		// instead of pretending the first element is a member at offset zero.
-		if (type is ArrayTypeSymbol array && array.Size > 0 && node.ElementLayout is { } element)
+		if (type is ArrayTypeSymbol { Size: > 0 })
 		{
-			stride = element.AuthoritativeAllocationStride;
-			elementSize = element.Size;
-			elementAlignment = element.Alignment;
+			if (node.ElementLayout is { } element)
+			{
+				stride = element.AuthoritativeAllocationStride;
+				elementSize = element.Size;
+				elementAlignment = element.Alignment;
+			}
 		}
 
 		inspection = new TypeLayoutInspection(
@@ -770,6 +1128,7 @@ public sealed class TypeLayoutService
 			elementAlignment,
 			node.Members,
 			node.Padding);
+
 		return true;
 	}
 
@@ -789,6 +1148,7 @@ public sealed class TypeLayoutService
 	internal long? TryGetFieldOffset(TypeSymbol aggregate, IReadOnlyList<string> memberPath, CancellationToken cancellation)
 	{
 		cancellation.ThrowIfCancellationRequested();
+
 		if (memberPath.Count == 0)
 			return null;
 
@@ -800,17 +1160,21 @@ public sealed class TypeLayoutService
 		foreach (var member in memberPath)
 		{
 			cancellation.ThrowIfCancellationRequested();
+
 			switch (current)
 			{
 				case StructTypeSymbol structure when structure.FindField(member) is { } field:
 					steps.Add(new OffsetStep(CaptureStorageQuery(structure).Shape, member));
 					current = field.Type;
+
 					break;
 				case UnionTypeSymbol { IsUnsafe: true } union when union.FindField(member) is { } field:
 					current = field.Type;
+
 					break;
 				default:
 					valid = false;
+
 					break;
 			}
 
@@ -818,37 +1182,70 @@ public sealed class TypeLayoutService
 				break;
 		}
 
-		return _queries.Get(FieldOffset, new OffsetKey(root, new OffsetPath(steps), valid), cancellation);
+		return _queries.Get(_fieldOffset, new OffsetKey(root, new OffsetPath(steps), valid), cancellation);
 	}
 
+	/// <summary>
+	/// One named path step pairing a captured storage shape with the member selected from it.
+	/// </summary>
 	private readonly record struct OffsetStep(LayoutShape Shape, string Member);
 
+	/// <summary>
+	/// Value-comparable ordered list of member offset steps used as an offset query key.
+	/// </summary>
 	private sealed class OffsetPath(IEnumerable<OffsetStep> steps) : IEquatable<OffsetPath>
 	{
 		private readonly OffsetStep[] _steps = steps.ToArray();
 
-		public IEnumerable<OffsetStep> Steps => _steps;
+		/// <summary>
+		/// The ordered steps whose offsets are accumulated for the field-offset query.
+		/// </summary>
+		public IEnumerable<OffsetStep> Steps
+		{
+			get => _steps;
+		}
 
+		/// <summary>
+		/// Compares step paths by ordered structural equality rather than array identity.
+		/// </summary>
 		public bool Equals(OffsetPath? other)
 		{
-			return other is not null && _steps.SequenceEqual(other._steps);
+			if (other is null)
+				return false;
+
+			return _steps.SequenceEqual(other._steps);
 		}
 
+		/// <summary>
+		/// Compares this path with another object through the path equality contract.
+		/// </summary>
 		public override bool Equals(object? obj)
 		{
-			return obj is OffsetPath other && Equals(other);
+			if (obj is not OffsetPath other)
+				return false;
+
+			return Equals(other);
 		}
 
+		/// <summary>
+		/// Produces a hash code consistent with ordered step sequence equality.
+		/// </summary>
 		public override int GetHashCode()
 		{
 			var hash = new HashCode();
+
 			foreach (var step in _steps)
+			{
 				hash.Add(step);
+			}
 
 			return hash.ToHashCode();
 		}
 	}
 
+	/// <summary>
+	/// Key pairing a root storage query with a captured member path and validation verdict.
+	/// </summary>
 	private sealed record OffsetKey(StorageQueryKey Root, OffsetPath Path, bool Valid);
 
 	/// <summary>
@@ -856,16 +1253,30 @@ public sealed class TypeLayoutService
 	/// The source-visible path is captured before evaluation; synthetic storage fields
 	/// are not exposed and raw union projections contribute no additional offset.
 	/// </summary>
-	private static readonly QueryDefinition<OffsetKey, long?> FieldOffset = new("layout.offset", (query, key) =>
+	private static readonly QueryDefinition<OffsetKey, long?> _fieldOffset =
+		new("layout.offset", EvaluateFieldOffset, revisionIndependent: true);
+
+	/// <summary>
+	/// Evaluates a captured field path against the physical plans, stopping at the first
+	/// invalid member or overflowing offset so unavailable layouts never publish an offset.
+	/// </summary>
+	private static long? EvaluateFieldOffset(QueryContext context, OffsetKey key)
 	{
-		if (query.Require(ConcreteStorage, key.Root) is null || !key.Valid)
+		if (context.Require(ConcreteStorage, key.Root) is null)
+			return null;
+
+		if (!key.Valid)
 			return null;
 
 		long offset = 0;
+
 		foreach (var step in key.Path.Steps)
 		{
-			var layout = query.Require(PhysicalLayout, step.Shape);
-			if (layout.StructPlan is not { } plan || !plan.TryGetField(step.Member, out var field))
+			var layout = context.Require(_physicalLayout, step.Shape);
+			if (layout.StructPlan is not { } plan)
+				return null;
+
+			if (!plan.TryGetField(step.Member, out var field))
 				return null;
 
 			if (field.Offset < 0 || offset > long.MaxValue - field.Offset)
@@ -875,7 +1286,7 @@ public sealed class TypeLayoutService
 		}
 
 		return offset;
-	}, revisionIndependent: true);
+	}
 
 	/// <summary>
 	/// Captures a value-only description at the mutable binding boundary. Inline recursion
@@ -884,12 +1295,18 @@ public sealed class TypeLayoutService
 	/// </summary>
 	private LayoutShape CaptureShape(TypeSymbol type, HashSet<TypeSymbol> active)
 	{
-		if (type is null || type.OpenApplication is not null || !active.Add(type))
+		if (type is null)
+			return new UnknownShape();
+
+		if (type.OpenApplication is not null)
+			return new UnknownShape();
+
+		if (!active.Add(type))
 			return new UnknownShape();
 
 		try
 		{
-			if (type.Equals(TypeSymbol.String) || type is PointerTypeSymbol or RawPointerTypeSymbol)
+			if (IsPointerLike(type))
 				return new OpaqueShape(AlignUp(PointerSize, PointerAlignment), PointerAlignment);
 
 			if (type is SliceTypeSymbol)
@@ -898,12 +1315,14 @@ public sealed class TypeLayoutService
 				var alignment = Math.Max(PointerAlignment, length.Alignment);
 				var pointerStride = AlignUp(PointerSize, PointerAlignment);
 				var offset = AlignUp(pointerStride, length.Alignment);
+
 				return new OpaqueShape(AlignUp(checked(offset + length.Size), alignment), alignment);
 			}
 
 			if (type is DelegateTypeSymbol delegateType)
 			{
 				var words = delegateType.IsNative ? 1 : DelegateTypeSymbol.SafeDelegateWordCount;
+
 				return new OpaqueShape(checked(words * AlignUp(PointerSize, PointerAlignment)), PointerAlignment);
 			}
 
@@ -911,7 +1330,12 @@ public sealed class TypeLayoutService
 				return new EnumShape(CaptureShape(enumType.StorageType, active));
 
 			if (type is ArrayTypeSymbol array)
-				return array.Size < 0 ? new UnknownShape() : new ArrayShape(array.Size, CaptureShape(array.ElementType, active));
+			{
+				if (array.Size < 0)
+					return new UnknownShape();
+
+				return new ArrayShape(array.Size, CaptureShape(array.ElementType, active));
+			}
 
 			if (type is StructTypeSymbol structType)
 			{
@@ -921,11 +1345,18 @@ public sealed class TypeLayoutService
 				_importedPlans.TryGetValue(key, out var imported);
 
 				var fields = structType.StorageFields.Select((field, index) =>
-					new LayoutField(field.Name, field.Type.Name, index, CanonicalFieldTypeKey(field.Type), CaptureShape(field.Type, active)));
+					CaptureLayoutField(field.Name, field.Type, index, active));
 
-				return new StructShape(structType.Name, TargetDisplay, PointerSize, structType.IsLayoutComplete,
-					structType.IsSequentialLayout, structType.RequiresProducerLayout,
-					structType.Identity.DeclarationKey, imported, new LayoutFields(fields));
+				return new StructShape(
+					structType.Name,
+					TargetDisplay,
+					PointerSize,
+					structType.IsLayoutComplete,
+					structType.IsSequentialLayout,
+					structType.RequiresProducerLayout,
+					structType.Identity.DeclarationKey,
+					imported,
+					new LayoutFields(fields));
 			}
 
 			if (type is UnionTypeSymbol union)
@@ -941,9 +1372,14 @@ public sealed class TypeLayoutService
 				if (union.IsNpoEligible)
 					return new NpoShape(AlignUp(PointerSize, PointerAlignment), PointerAlignment, importedUnion);
 
-				var fields = union.Fields.Select((field, index) => (field, index))
+				var fields = union.Fields
+					.Select((field, index) => (field, index))
 					.Where(entry => !entry.field.IsVoidVariant)
-					.Select(entry => new LayoutField(entry.field.Name, entry.field.Type.Name, entry.index, CanonicalFieldTypeKey(entry.field.Type), CaptureShape(entry.field.Type, active)));
+					.Select(entry => CaptureLayoutField(
+						entry.field.Name,
+						entry.field.Type,
+						entry.index,
+						active));
 
 				return new UnionShape(union.IsUnsafe, new LayoutFields(fields), importedUnion);
 			}
@@ -969,7 +1405,7 @@ public sealed class TypeLayoutService
 			if (type.Equals(TypeSymbol.Char))
 				return ScalarShape('i', 32);
 
-			if (type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Byte) || type.Equals(TypeSymbol.Bool) || type.Equals(TypeSymbol.NChar))
+			if (IsByteSizedScalar(type))
 				return new OpaqueShape(1, 1);
 
 			return new UnknownShape();
@@ -980,9 +1416,52 @@ public sealed class TypeLayoutService
 		}
 	}
 
+	/// <summary>
+	/// Captures one field's layout shape under the supplied recursion guard while preserving
+	/// its source declaration index and canonical key.
+	/// </summary>
+	private LayoutField CaptureLayoutField(string name, TypeSymbol type, int index, HashSet<TypeSymbol> active)
+	{
+		return new LayoutField(
+			name,
+			type.Name,
+			index,
+			CanonicalFieldTypeKey(type),
+			CaptureShape(type, active));
+	}
+
+	/// <summary>
+	/// Checks whether the type is a string or raw/managed pointer carried as one opaque address.
+	/// </summary>
+	private static bool IsPointerLike(TypeSymbol type)
+	{
+		if (type is RawPointerTypeSymbol or PointerTypeSymbol)
+			return true;
+
+		return type.Equals(TypeSymbol.String);
+	}
+
+	/// <summary>
+	/// Checks whether the type is a one-byte scalar primitive that has no internal layout structure.
+	/// </summary>
+	private static bool IsByteSizedScalar(TypeSymbol type)
+	{
+		if (type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Byte))
+			return true;
+
+		if (type.Equals(TypeSymbol.Bool))
+			return true;
+
+		return type.Equals(TypeSymbol.NChar);
+	}
+
+	/// <summary>
+	/// Builds the opaque physical shape of one scalar storage category using this target's alignment.
+	/// </summary>
 	private OpaqueShape ScalarShape(char kind, int bits)
 	{
 		var alignment = Target.ScalarAlignment(kind, bits);
+
 		return new OpaqueShape(AlignUp(bits / 8, alignment), alignment);
 	}
 
@@ -1003,10 +1482,14 @@ public sealed class TypeLayoutService
 		return null;
 	}
 
+	/// <summary>
+	/// Captures the value-only storage shape of the type and evaluates its physical layout query.
+	/// </summary>
 	private Node Compute(TypeSymbol type)
 	{
 		var shape = CaptureShape(type, new HashSet<TypeSymbol>());
-		return _queries.Get(PhysicalLayout, shape);
+
+		return _queries.Get(_physicalLayout, shape);
 	}
 
 	/// <summary>
@@ -1027,21 +1510,29 @@ public sealed class TypeLayoutService
 
 					return Node.Opaque(importedNpo.Size, importedNpo.Alignment) with
 					{
-						UnionFacts = new UnionLayoutFacts(importedNpo.Representation, importedNpo.PayloadExtent, importedNpo.TagOffset, importedNpo.AlignmentCarrierIndex)
+						UnionFacts = new UnionLayoutFacts(
+							importedNpo.Representation,
+							importedNpo.PayloadExtent,
+							importedNpo.TagOffset,
+							importedNpo.AlignmentCarrierIndex)
 					};
 				}
+
 				return Node.Opaque(npo.Size, npo.Alignment) with
 				{
 					UnionFacts = new UnionLayoutFacts(UnionRepresentation.NullPointer, npo.Size, null, null)
 				};
 			case EnumShape enumeration:
 				{
-					var storage = context.Require(PhysicalLayout, enumeration.Storage);
-					return storage.IsUnknown ? Node.Unknown() : Node.Opaque(storage.Size, storage.Alignment);
+					var storage = context.Require(_physicalLayout, enumeration.Storage);
+					if (storage.IsUnknown)
+						return Node.Unknown();
+
+					return Node.Opaque(storage.Size, storage.Alignment);
 				}
 			case ArrayShape array:
 				{
-					var element = context.Require(PhysicalLayout, array.Element);
+					var element = context.Require(_physicalLayout, array.Element);
 					if (element.IsUnknown)
 						return Node.Unknown();
 
@@ -1059,61 +1550,125 @@ public sealed class TypeLayoutService
 		}
 	}
 
+	/// <summary>
+	/// Evaluates a union node from either a verified imported plan or synthetic field shapes.
+	/// Imported plans are authoritative only when they match the captured declaration shape.
+	/// </summary>
 	private static Node EvaluateUnion(QueryContext context, UnionShape shape)
 	{
 		if (shape.Imported is { } imported)
+			return EvaluateImportedUnion(shape, imported);
+
+		return EvaluateSyntheticUnion(context, shape);
+	}
+
+	/// <summary>
+	/// Reconstructs a union node from an imported plan after verifying that its representation,
+	/// variants, and field identity facts match the captured declaration.
+	/// </summary>
+	private static Node EvaluateImportedUnion(UnionShape shape, UnionLayoutPlan imported)
+	{
+		var expected = shape.Fields.Items.ToArray();
+		var expectedRepresentation = shape.IsUnsafe ? UnionRepresentation.Raw : UnionRepresentation.Tagged;
+		if (imported.Representation != expectedRepresentation)
+			return Node.Unknown();
+
+		if (imported.Fields is null)
+			return Node.Unknown();
+
+		if (imported.Fields.Count != expected.Length)
+			return Node.Unknown();
+
+		var importedMembers = new List<TypeLayoutMemberInfo>(expected.Length + 1);
+
+		for (var index = 0; index < expected.Length; index++)
 		{
-			var expected = shape.Fields.Items.ToArray();
-			if (imported.Representation != (shape.IsUnsafe ? UnionRepresentation.Raw : UnionRepresentation.Tagged)
-				|| imported.Fields is null || imported.Fields.Count != expected.Length)
+			var field = imported.Fields[index];
+			if (!HasMatchingFieldIdentity(field, expected[index]))
 				return Node.Unknown();
 
-			var importedMembers = new List<TypeLayoutMemberInfo>(expected.Length + 1);
-			for (var index = 0; index < expected.Length; index++)
-			{
-				var field = imported.Fields[index];
-				if (field.Name != expected[index].Name || field.TypeDisplay != expected[index].TypeDisplay || field.DeclarationIndex != expected[index].DeclarationIndex)
-				{
-					return Node.Unknown();
-				}
+			if (!HasMatchingCanonicalKey(field.CanonicalTypeKey, expected[index].CanonicalTypeKey))
+				return Node.Unknown();
 
-				if (field.CanonicalTypeKey is { } canonicalKey
-					&& !string.Equals(canonicalKey, expected[index].CanonicalTypeKey, StringComparison.Ordinal))
-				{
-					return Node.Unknown();
-				}
-
-				importedMembers.Add(new TypeLayoutMemberInfo(field.Name, field.TypeDisplay, 0, field.Size, field.Alignment));
-			}
-
-			var importedPayloadSize = imported.Representation == UnionRepresentation.Tagged ? checked(imported.PayloadExtent + 1) : imported.PayloadExtent;
-			var importedPadding = new List<TypeLayoutPaddingInfo>();
-
-			if (imported.Size > importedPayloadSize)
-			{
-				importedPadding.Add(new TypeLayoutPaddingInfo(importedPayloadSize, imported.Size - importedPayloadSize, TypeLayoutPaddingKind.Tail));
-			}
-
-			if (imported.Representation == UnionRepresentation.Tagged)
-			{
-				importedMembers.Insert(0, new TypeLayoutMemberInfo("tag", "byte", imported.PayloadExtent, 1, 1));
-			}
-
-			var importedFacts = new UnionLayoutFacts(imported.Representation, imported.PayloadExtent, imported.TagOffset, imported.AlignmentCarrierIndex);
-			return new Node(imported.Size, imported.Alignment, importedPayloadSize, importedMembers.AsReadOnly(), importedPadding.AsReadOnly(), UnionFacts: importedFacts);
+			importedMembers.Add(new TypeLayoutMemberInfo(field.Name, field.TypeDisplay, 0, field.Size, field.Alignment));
 		}
 
+		var isTagged = imported.Representation == UnionRepresentation.Tagged;
+		var importedPayloadSize = isTagged
+			? checked(imported.PayloadExtent + 1)
+			: imported.PayloadExtent;
+		var importedPadding = new List<TypeLayoutPaddingInfo>();
+
+		if (imported.Size > importedPayloadSize)
+		{
+			importedPadding.Add(new TypeLayoutPaddingInfo(importedPayloadSize, imported.Size - importedPayloadSize, TypeLayoutPaddingKind.Tail));
+		}
+
+		if (isTagged)
+		{
+			importedMembers.Insert(0, new TypeLayoutMemberInfo("tag", "byte", imported.PayloadExtent, 1, 1));
+		}
+
+		var importedFacts = new UnionLayoutFacts(
+			imported.Representation,
+			imported.PayloadExtent,
+			imported.TagOffset,
+			imported.AlignmentCarrierIndex);
+
+		return new Node(
+			imported.Size,
+			imported.Alignment,
+			importedPayloadSize,
+			importedMembers.AsReadOnly(),
+			importedPadding.AsReadOnly(),
+			UnionFacts: importedFacts);
+	}
+
+	/// <summary>
+	/// Checks whether an imported union field keeps the name, display type, and declaration
+	/// index of the corresponding captured variant.
+	/// </summary>
+	private static bool HasMatchingFieldIdentity(UnionLayoutField field, LayoutField expected)
+	{
+		if (field.Name != expected.Name)
+			return false;
+
+		if (field.TypeDisplay != expected.TypeDisplay)
+			return false;
+
+		return field.DeclarationIndex == expected.DeclarationIndex;
+	}
+
+	/// <summary>
+	/// Checks whether an imported canonical type key, when present, equals the captured declaration key.
+	/// </summary>
+	private static bool HasMatchingCanonicalKey(string? actualKey, string? expectedKey)
+	{
+		if (actualKey is null)
+			return true;
+
+		return string.Equals(actualKey, expectedKey, StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Computes a union node from captured field shapes, including the payload padding,
+	/// optional tag member, and alignment carrier index selected during layout.
+	/// </summary>
+	private static Node EvaluateSyntheticUnion(QueryContext context, UnionShape shape)
+	{
 		long maxSize = 0;
 		long maxAlignment = 1;
 		int? alignmentCarrier = null;
 		var isUnknown = false;
 		var members = new List<TypeLayoutMemberInfo>();
+
 		foreach (var field in shape.Fields.Items)
 		{
-			var layout = context.Require(PhysicalLayout, field.Shape);
+			var layout = context.Require(_physicalLayout, field.Shape);
 			isUnknown |= layout.IsUnknown;
 			members.Add(new TypeLayoutMemberInfo(field.Name, field.TypeDisplay, 0, layout.Size, layout.Alignment));
 			maxSize = Math.Max(maxSize, layout.Size);
+
 			if (layout.Alignment > maxAlignment)
 			{
 				maxAlignment = layout.Alignment;
@@ -1125,6 +1680,7 @@ public sealed class TypeLayoutService
 			return Node.Unknown();
 
 		var padding = new List<TypeLayoutPaddingInfo>();
+
 		if (shape.IsUnsafe)
 		{
 			var size = AlignUp(maxSize, maxAlignment);
@@ -1134,7 +1690,14 @@ public sealed class TypeLayoutService
 			}
 
 			var facts = new UnionLayoutFacts(UnionRepresentation.Raw, maxSize, null, alignmentCarrier);
-			return new Node(size, maxAlignment, maxSize, members.AsReadOnly(), padding.AsReadOnly(), UnionFacts: facts);
+
+			return new Node(
+				size,
+				maxAlignment,
+				maxSize,
+				members.AsReadOnly(),
+				padding.AsReadOnly(),
+				UnionFacts: facts);
 		}
 
 		// The discriminator immediately follows the largest payload, then the entire object
@@ -1149,7 +1712,14 @@ public sealed class TypeLayoutService
 
 		members.Insert(0, new TypeLayoutMemberInfo("tag", "byte", tagOffset, 1, 1));
 		var taggedFacts = new UnionLayoutFacts(UnionRepresentation.Tagged, maxSize, tagOffset, alignmentCarrier);
-		return new Node(objectSize, maxAlignment, payload, members.AsReadOnly(), padding.AsReadOnly(), UnionFacts: taggedFacts);
+
+		return new Node(
+			objectSize,
+			maxAlignment,
+			payload,
+			members.AsReadOnly(),
+			padding.AsReadOnly(),
+			UnionFacts: taggedFacts);
 	}
 
 	/// <summary>
@@ -1158,14 +1728,55 @@ public sealed class TypeLayoutService
 	/// retained separately, so independent producers are never substituted for one another.
 	/// </summary>
 	internal abstract record LayoutShape;
+
+	/// <summary>
+	/// Placeholder shape for a type whose storage cannot be captured.
+	/// </summary>
 	private sealed record UnknownShape : LayoutShape;
+
+	/// <summary>
+	/// Opaque payload shape carrying explicit byte size and alignment.
+	/// </summary>
 	private sealed record OpaqueShape(long Size, long Alignment) : LayoutShape;
+
+	/// <summary>
+	/// Captured null-pointer-optimized union shape with optional imported plan facts.
+	/// </summary>
 	private sealed record NpoShape(long Size, long Alignment, UnionLayoutPlan? Imported = null) : LayoutShape;
+
+	/// <summary>
+	/// Captured enum shape whose storage width follows its underlying storage type.
+	/// </summary>
 	private sealed record EnumShape(LayoutShape Storage) : LayoutShape;
+
+	/// <summary>
+	/// Captured fixed-size array shape pairing its element count with its element shape.
+	/// </summary>
 	private sealed record ArrayShape(int Count, LayoutShape Element) : LayoutShape;
-	private sealed record StructShape(string Name, string TargetDisplay, int PointerBytes, bool IsComplete,
-		bool Sequential, bool RequiresProducerLayout, PackageDeclarationKey? Producer, StructLayoutPlan? Imported, LayoutFields Fields) : LayoutShape;
+
+	/// <summary>
+	/// Captured struct shape carrying declaration completeness, layout policy, imported plan,
+	/// and ordered field shapes for evaluation.
+	/// </summary>
+	private sealed record StructShape(
+		string Name,
+		string TargetDisplay,
+		int PointerBytes,
+		bool IsComplete,
+		bool Sequential,
+		bool RequiresProducerLayout,
+		PackageDeclarationKey? Producer,
+		StructLayoutPlan? Imported,
+		LayoutFields Fields) : LayoutShape;
+
+	/// <summary>
+	/// Captured union shape carrying safety mode, ordered field shapes, and an optional imported plan.
+	/// </summary>
 	private sealed record UnionShape(bool IsUnsafe, LayoutFields Fields, UnionLayoutPlan? Imported = null) : LayoutShape;
+
+	/// <summary>
+	/// One captured source field shape with its semantic canonical key and physical shape.
+	/// </summary>
 	private readonly record struct LayoutField(string Name, string TypeDisplay, int DeclarationIndex, string? CanonicalTypeKey, LayoutShape Shape);
 
 	/// <summary>
@@ -1177,10 +1788,14 @@ public sealed class TypeLayoutService
 		private readonly LayoutField[] _items;
 		private readonly int _hashCode;
 
+		/// <summary>
+		/// Materializes the field sequence and precomputes its structural hash for repeated equality checks.
+		/// </summary>
 		public LayoutFields(IEnumerable<LayoutField> fields)
 		{
 			_items = fields.ToArray();
 			var hash = new HashCode();
+
 			foreach (var field in _items)
 			{
 				hash.Add(field);
@@ -1189,19 +1804,53 @@ public sealed class TypeLayoutService
 			_hashCode = hash.ToHashCode();
 		}
 
-		public int Count => _items.Length;
-		public IEnumerable<LayoutField> Items => _items;
+		/// <summary>
+		/// The number of ordered field shapes in this captured field list.
+		/// </summary>
+		public int Count
+		{
+			get => _items.Length;
+		}
 
+		/// <summary>
+		/// The ordered field shapes represented by this list.
+		/// </summary>
+		public IEnumerable<LayoutField> Items
+		{
+			get => _items;
+		}
+
+		/// <summary>
+		/// Compares two field lists by cached hash and ordered structural equality.
+		/// </summary>
 		public bool Equals(LayoutFields? other)
 		{
-			return ReferenceEquals(this, other) || (other is not null && _hashCode == other._hashCode && _items.SequenceEqual(other._items));
+			if (ReferenceEquals(this, other))
+				return true;
+
+			if (other is null)
+				return false;
+
+			if (_hashCode != other._hashCode)
+				return false;
+
+			return _items.SequenceEqual(other._items);
 		}
 
+		/// <summary>
+		/// Compares this field list with another object through the structural equality contract.
+		/// </summary>
 		public override bool Equals(object? obj)
 		{
-			return obj is LayoutFields other && Equals(other);
+			if (obj is not LayoutFields other)
+				return false;
+
+			return Equals(other);
 		}
 
+		/// <summary>
+		/// Returns the precomputed structural hash for the ordered field list.
+		/// </summary>
 		public override int GetHashCode()
 		{
 			return _hashCode;
@@ -1214,10 +1863,14 @@ public sealed class TypeLayoutService
 	/// </summary>
 	private sealed record UnionLayoutFacts(UnionRepresentation Representation, long PayloadExtent, long? TagOffset, int? AlignmentCarrierIndex);
 
+	/// <summary>
+	/// Rounds a byte value up to the next multiple of a positive alignment without overflowing.
+	/// </summary>
 	private static long AlignUp(long value, long alignment)
 	{
 		var divisor = Math.Max(1, alignment);
 		var remainder = value % divisor;
+
 		return remainder == 0 ? value : checked(value + (divisor - remainder));
 	}
 
@@ -1238,22 +1891,25 @@ public sealed class TypeLayoutService
 		UnionLayoutFacts? UnionFacts = null,
 		TypeLayout? ElementLayout = null)
 	{
-		private static readonly IReadOnlyList<TypeLayoutMemberInfo> NoMembers = [];
-		private static readonly IReadOnlyList<TypeLayoutPaddingInfo> NoPadding = [];
+		private static readonly IReadOnlyList<TypeLayoutMemberInfo> _noMembers = [];
+		private static readonly IReadOnlyList<TypeLayoutPaddingInfo> _noPadding = [];
 
 		/// <summary>
 		/// A type whose bytes are not decomposed into source-visible members: a primitive, a
 		/// pointer, a slice, a delegate, an unresolved template or a null type. All of its bytes
 		/// count as payload because there is no member boundary that introduces padding.
 		/// </summary>
-		public static Node Opaque(long size, long alignment) => new(size, alignment, size, NoMembers, NoPadding);
+		public static Node Opaque(long size, long alignment)
+		{
+			return new Node(size, alignment, size, _noMembers, _noPadding);
+		}
 
 		/// <summary>
 		/// An unavailable shape has no concrete plan and cannot escape as successful storage.
 		/// </summary>
 		public static Node Unknown()
 		{
-			return new Node(0, 1, 0, NoMembers, NoPadding, true);
+			return new Node(0, 1, 0, _noMembers, _noPadding, true);
 		}
 	}
 }

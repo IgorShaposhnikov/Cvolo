@@ -10,48 +10,78 @@ namespace Cvolo.Analysis.Passes.Validation;
 /// </remarks>
 internal enum UnsafeUsageKind
 {
-	/// <summary>Heap/GC allocation (scalar or array) that is only valid in unsafe code.</summary>
+	/// <summary>
+	/// Heap/GC allocation (scalar or array) that is only valid in unsafe code.
+	/// </summary>
 	HeapAllocation,
 
-	/// <summary>Raw pointer dereference (<c>*ptr</c>).</summary>
+	/// <summary>
+	/// Raw pointer dereference (<c>*ptr</c>).
+	/// </summary>
 	PointerDereference,
 
-	/// <summary>Address-of a raw memory location (<c>&amp;expr</c>).</summary>
+	/// <summary>
+	/// Address-of a raw memory location (<c>&amp;expr</c>).
+	/// </summary>
 	AddressOf,
 
-	/// <summary>Cast to or between raw pointer types.</summary>
+	/// <summary>
+	/// Cast to or between raw pointer types.
+	/// </summary>
 	RawPointerCast,
 
-	/// <summary>The <c>null</c> literal, which is unsafe-only.</summary>
+	/// <summary>
+	/// The <c>null</c> literal, which is unsafe-only.
+	/// </summary>
 	NullUnsafeLiteral,
 
-	/// <summary>Inline assembly.</summary>
+	/// <summary>
+	/// Inline assembly.
+	/// </summary>
 	InlineAsm,
 
-	/// <summary>Invocation of a native delegate value.</summary>
+	/// <summary>
+	/// Invocation of a native delegate value.
+	/// </summary>
 	NativeDelegateInvocation,
 
-	/// <summary>Call to a native-ABI function.</summary>
+	/// <summary>
+	/// Call to a native-ABI function.
+	/// </summary>
 	NativeAbiCall,
 
-	/// <summary>Call to a raw <c>unsafe fn</c> that is not an encapsulated <c>[UnsafeBody]</c>.</summary>
+	/// <summary>
+	/// Call to a raw <c>unsafe fn</c> that is not an encapsulated <c>[UnsafeBody]</c>.
+	/// </summary>
 	RawUnsafeCall,
 
-	/// <summary>Invocation requiring the explicit LLVM noalias pointer precondition.</summary>
+	/// <summary>
+	/// Invocation requiring the explicit LLVM noalias pointer precondition.
+	/// </summary>
 	NoAliasContractCall,
 
-	/// <summary>Indexing through a raw pointer.</summary>
+	/// <summary>
+	/// Indexing through a raw pointer.
+	/// </summary>
 	RawPointerIndex,
 
-	/// <summary>Access to a field of a raw unsafe union.</summary>
+	/// <summary>
+	/// Access to a field of a raw unsafe union.
+	/// </summary>
 	UnsafeUnionAccess,
 
-	/// <summary>Taking the address of a native function (<c>&amp;Function</c>).</summary>
+	/// <summary>
+	/// Taking the address of a native function (<c>&amp;Function</c>).
+	/// </summary>
 	NativeFunctionAddress,
 
-	/// <summary>Casts involving native delegates and raw pointers.</summary>
+	/// <summary>
+	/// Casts involving native delegates and raw pointers.
+	/// </summary>
 	NativeDelegateCast,
 
-	/// <summary>Extracts a native pointer from an immutable string.</summary>
+	/// <summary>
+	/// Extracts a native pointer from an immutable string.
+	/// </summary>
 	StringPointerExtraction,
 }

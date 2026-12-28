@@ -8,6 +8,10 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal static class MirOperandUses
 {
+	/// <summary>
+	/// Enumerates the evaluated value operands consumed by one MIR
+	/// instruction, expanding address dependencies where required.
+	/// </summary>
 	internal static IEnumerable<MirValueId> Values(MirBody body, MirInstruction instruction)
 	{
 		return instruction switch
@@ -43,7 +47,9 @@ internal static class MirOperandUses
 			MirDelegateInvoke invoke => invoke.Arguments.Prepend(invoke.Callable),
 			MirIntrinsic intrinsic => intrinsic.Arguments,
 			MirFormatPart part => [part.Value],
-			MirInlineAsm assembly => assembly.Operands.Where(operand => operand.Input.HasValue).Select(operand => operand.Input!.Value),
+			MirInlineAsm assembly => assembly.Operands
+				.Where(operand => operand.Input.HasValue)
+				.Select(operand => operand.Input!.Value),
 			MirIntegerConvert convert => [convert.Operand],
 			MirFloatingConvert convert => [convert.Operand],
 			MirScalarUnary unary => [unary.Operand],
@@ -208,6 +214,7 @@ internal static class MirOperandUses
 	private static IEnumerable<MirValueId> AddressDependencies(MirBody body, MirPlaceId place)
 	{
 		var instruction = body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal];
+
 		return instruction switch
 		{
 			MirDereferenceAddress dereference => [dereference.Reference],
@@ -254,5 +261,4 @@ internal static class MirOperandUses
 			_ => []
 		};
 	}
-
 }

@@ -24,15 +24,19 @@ internal sealed class SafeDelegateAnalyzer(
 		getBaseIdentifierName);
 	private readonly SafeDelegateEscapeValidator _escapes = new(context, getBaseIdentifierName);
 
-	/// <summary>Clears per-function delegate and lambda-capture state.</summary>
-	public void Reset(FunctionDeclarationSyntax func)
+	/// <summary>
+	/// Clears per-function delegate and lambda-capture state.
+	/// </summary>
+	public void Reset(FunctionDeclarationSyntax function)
 	{
 		_provenance.Reset();
 		_escapes.Reset();
-		lambdaCaptures.Reset(func);
+		lambdaCaptures.Reset(function);
 	}
 
-	/// <summary>Registers a safe-delegate parameter as non-escaping for the current function.</summary>
+	/// <summary>
+	/// Registers a safe-delegate parameter as non-escaping for the current function.
+	/// </summary>
 	public void TrackParameter(string name, TypeSymbol type)
 	{
 		_escapes.TrackParameter(name, type);
@@ -47,13 +51,17 @@ internal sealed class SafeDelegateAnalyzer(
 		_provenance.TrackDeclaration(declaration, symbol, scope);
 	}
 
-	/// <summary>Applies safe-delegate escape rules to a value returned from the current function.</summary>
+	/// <summary>
+	/// Applies safe-delegate escape rules to a value returned from the current function.
+	/// </summary>
 	public void ValidateReturn(ExpressionSyntax expression, SymbolTable scope)
 	{
 		_escapes.ValidateReturn(expression, scope, _provenance);
 	}
 
-	/// <summary>Delegates lambda capture-policy and body validation to the dedicated capture analyzer.</summary>
+	/// <summary>
+	/// Delegates lambda capture-policy and body validation to the dedicated capture analyzer.
+	/// </summary>
 	public void ValidateLambda(LambdaExpressionSyntax lambda, SymbolTable scope)
 	{
 		lambdaCaptures.ValidateLambda(lambda, scope);
@@ -70,7 +78,7 @@ internal sealed class SafeDelegateAnalyzer(
 
 		lambdaCaptures.ValidateCapturedAssignment(assignment);
 
-		// §13.3 store to longer-lived storage: a capturing/ref lambda or a bound method
+		// §13.3 Store to longer-lived storage: a capturing/ref lambda or a bound method
 		// may not be stored into long-lived (global or parameter-origin) storage.
 		_escapes.ValidateStore(assignment, scope, _provenance);
 

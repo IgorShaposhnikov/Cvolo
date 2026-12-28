@@ -14,18 +14,69 @@ namespace Cvolo.Analysis;
 /// </summary>
 public enum MonomorphizationState
 {
+	/// <summary>
+	/// No specialization entry exists for the requested callable.
+	/// </summary>
 	Absent = 0,
+
+	/// <summary>
+	/// Compatibility projection for a specialization whose body is still in progress.
+	/// </summary>
 	Pending = 1,
+
+	/// <summary>
+	/// Compatibility projection for a specialization whose body is published.
+	/// </summary>
 	Ready = 2,
+
+	/// <summary>
+	/// Compatibility projection for a specialization that was rejected.
+	/// </summary>
 	Rejected = 3,
+
+	/// <summary>
+	/// Compatibility projection for a specialization that was invalidated by cancellation.
+	/// </summary>
 	Invalidated = 4,
+
+	/// <summary>
+	/// The canonical instance identity is registered before signature work begins.
+	/// </summary>
 	DefinitionRegistered = 5,
+
+	/// <summary>
+	/// The monomorphized signature is currently being computed.
+	/// </summary>
 	SignatureComputing = 6,
+
+	/// <summary>
+	/// The monomorphized signature is published before any body facts are claimed.
+	/// </summary>
 	SignatureReady = 7,
+
+	/// <summary>
+	/// The substituted body is currently being validated.
+	/// </summary>
 	BodyComputing = 8,
+
+	/// <summary>
+	/// The body is bound and awaits dependency-closure verification.
+	/// </summary>
 	BodyBound = 9,
+
+	/// <summary>
+	/// The body passed verification and may be emitted.
+	/// </summary>
 	Verified = 10,
+
+	/// <summary>
+	/// The specialization failed and remains retained as a rejected entry.
+	/// </summary>
 	Failed = 11,
+
+	/// <summary>
+	/// The specialization was interrupted by cancellation and may be retried.
+	/// </summary>
 	Cancelled = 12,
 }
 

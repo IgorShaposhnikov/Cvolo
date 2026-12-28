@@ -16,27 +16,37 @@ internal sealed class StructReturnLifetimeValidator(
 	private readonly Func<string, SymbolTable, bool> _isDanglingTarget = isDanglingTarget;
 
 	/// <summary>
-	/// Verify that a struct being returned by value doesn't have ref fields pointing to local-origin variables (§3C).
-	/// Uses cycle detection to handle self-referential structs.
+	/// Verifies that a struct being returned by value does not have reference fields pointing
+	/// to local-origin variables (§3C). Uses cycle detection to handle self-referential structs.
 	/// </summary>
-	public void VerifyStructByValueReturn(StructTypeSymbol structType, string varName, TextSpan span, SymbolTable scope)
+	public void VerifyStructByValueReturn(StructTypeSymbol structType, string variableName, TextSpan span, SymbolTable scope)
 	{
-		VerifyStructByValueReturnCore(structType, varName, span, [], scope);
+		VerifyStructByValueReturnCore(structType, variableName, span, [], scope);
 	}
 
 	/// <summary>
 	/// Recursively checks reference-bearing fields of a returned struct while cutting type cycles.
 	/// </summary>
-	private void VerifyStructByValueReturnCore(StructTypeSymbol structType, string varName, TextSpan span, HashSet<string> visited, SymbolTable scope)
+	private void VerifyStructByValueReturnCore(
+		StructTypeSymbol structType,
+		string variableName,
+		TextSpan span,
+		HashSet<string> visited,
+		SymbolTable scope)
 	{
+		// Stop recursion when this struct type was already visited, cutting reference cycles.
 		if (!visited.Add(structType.Name))
-			return; // cycle-cut: already visited this type, stop recursion
+			return;
 
+		// <summary>
+		// Finds the first tracked reference target of the returned variable that dangles.
+		// </summary>
 		string? FindDanglingTarget()
 		{
-			return _structRefTargets.TryGetValue(varName, out var targets)
-				? targets.FirstOrDefault(t => _isDanglingTarget(t, scope))
-				: null;
+			if (!_structRefTargets.TryGetValue(variableName, out var targets))
+				return null;
+
+			return targets.FirstOrDefault(target => _isDanglingTarget(target, scope));
 		}
 
 		foreach (var field in structType.Fields)
@@ -44,14 +54,20 @@ internal sealed class StructReturnLifetimeValidator(
 			if (field.IsCycleCut)
 				continue;
 
-			var danglingTarget = AggregateReturnLifetimeValidator.TypeTransitivelyHasRefs(field.Type)
-				? FindDanglingTarget()
-				: null;
+			string? danglingTarget = null;
+
+			if (AggregateReturnLifetimeValidator.TypeTransitivelyHasRefs(field.Type))
+			{
+				danglingTarget = FindDanglingTarget();
+			}
 
 			if (danglingTarget is not null)
 			{
-				context.Diagnostics.Report(context.CurrentUnit!.Context, span,
-					$"Cannot return '{varName}' by value: reference field '{field.Name}' targets local variable '{danglingTarget}' (dangling reference)",
+				var message = $"Cannot return '{variableName}' by value: reference field '{field.Name}' targets local variable '{danglingTarget}' (dangling reference)";
+				context.Diagnostics.Report(
+					context.CurrentUnit!.Context,
+					span,
+					message,
 					DiagnosticIds.CannotReturnByValueReferenceFieldTargetsLocalVariableDanglin);
 
 				return;
@@ -59,19 +75,19 @@ internal sealed class StructReturnLifetimeValidator(
 
 			if (field.Type is PointerTypeSymbol { ReferencedType: StructTypeSymbol innerStruct })
 			{
-				VerifyStructByValueReturnCore(innerStruct, varName, span, visited, scope);
+				VerifyStructByValueReturnCore(innerStruct, variableName, span, visited, scope);
 			}
 			else if (field.Type is StructTypeSymbol nestedStruct)
 			{
-				VerifyStructByValueReturnCore(nestedStruct, varName, span, visited, scope);
+				VerifyStructByValueReturnCore(nestedStruct, variableName, span, visited, scope);
 			}
 			else if (field.Type is UnionTypeSymbol union)
 			{
 				foreach (var variant in union.Fields)
 				{
-					if (!variant.IsVoidVariant && variant.Type is StructTypeSymbol variantStruct)
+					if (variant is { IsVoidVariant: false, Type: StructTypeSymbol variantStruct })
 					{
-						VerifyStructByValueReturnCore(variantStruct, varName, span, visited, scope);
+						VerifyStructByValueReturnCore(variantStruct, variableName, span, visited, scope);
 					}
 				}
 			}

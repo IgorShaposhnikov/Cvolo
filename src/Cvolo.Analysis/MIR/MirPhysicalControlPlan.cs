@@ -10,19 +10,38 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal enum MirPhysicalDiscriminatorKind
 {
+	/// <summary>
+	/// Discriminates an enum value by its underlying integral bits.
+	/// </summary>
 	Enum,
+
+	/// <summary>
+	/// Discriminates a tagged value by its variant ordinal.
+	/// </summary>
 	Tagged,
+
+	/// <summary>
+	/// Discriminates a nullable reference option by its payload presence.
+	/// </summary>
 	NullableReference
 }
 
 /// <summary>
-/// Retain the original edge object, including arguments and cleanup.
+/// Retains the original edge object, including arguments and cleanup.
 /// Constant bits belong to the already selected logical variant ordinal.
 /// </summary>
 internal sealed record MirPhysicalSwitchArm(MirSwitchCase Case, ulong Bits);
 
+/// <summary>
+/// Physical discriminator capture for one verified MIR switch and its
+/// resolved arms.
+/// </summary>
 internal sealed class MirPhysicalSwitch
 {
+	/// <summary>
+	/// Stores the captured switch representation and decides whether duplicate
+	/// enum bits require ordered comparisons.
+	/// </summary>
 	private MirPhysicalSwitch(MirSwitch source, MirPhysicalDiscriminatorKind kind, bool borrowed,
 		ImmutableArray<MirPhysicalSwitchArm> arms)
 	{
@@ -30,8 +49,7 @@ internal sealed class MirPhysicalSwitch
 		Kind = kind;
 		Borrowed = borrowed;
 		Arms = arms;
-		RequiresOrderedComparison = kind == MirPhysicalDiscriminatorKind.Enum
-			&& arms.Select(arm => arm.Bits).Distinct().Count() != arms.Length;
+		RequiresOrderedComparison = NeedsOrderedComparison(kind, arms);
 	}
 
 	internal MirSwitch Source { get; }
@@ -46,20 +64,46 @@ internal sealed class MirPhysicalSwitch
 	internal bool RequiresOrderedComparison { get; }
 
 	/// <summary>
-	/// Select only physical representations implemented by the consumer.
+	/// Selects only physical representations implemented by the consumer.
 	/// Structural verification remains responsible for the selected subject,
 	/// scope, payload promotion, exhaustiveness and cleanup proof.
 	/// </summary>
 	internal static bool TryCapture(MirBody graph, MirSwitch source, out MirPhysicalSwitch result)
 	{
 		result = null!;
-		if (source.Subject.Block.Ordinal < 0 || source.Subject.Block.Ordinal >= graph.Blocks.Length
-			|| source.Subject.Ordinal < 0 || source.Subject.Ordinal >= graph.Blocks[source.Subject.Block.Ordinal].Instructions.Length
-			|| graph.Blocks[source.Subject.Block.Ordinal].Instructions[source.Subject.Ordinal] is not MirValueInstruction subject
-			|| !Equals(MirTypeContracts.PatternOwner(subject.Type, graph.StorageShapes), source.Owner)
-			|| source.Cases.IsDefault
-			|| source.Cases.Select(arm => arm.VariantOrdinal).Distinct().Count() != source.Cases.Length
-			|| source.Cases.Select(arm => arm.Edge.Target).Append(source.Otherwise.Target).Distinct().Count() != source.Cases.Length + 1)
+
+		if (source.Subject.Block.Ordinal < 0 || source.Subject.Block.Ordinal >= graph.Blocks.Length)
+			return false;
+
+		if (source.Subject.Ordinal < 0)
+			return false;
+
+		var subjectBlock = graph.Blocks[source.Subject.Block.Ordinal];
+		if (source.Subject.Ordinal >= subjectBlock.Instructions.Length)
+			return false;
+
+		if (subjectBlock.Instructions[source.Subject.Ordinal] is not MirValueInstruction subject)
+			return false;
+
+		if (!Equals(MirTypeContracts.PatternOwner(subject.Type, graph.StorageShapes), source.Owner))
+			return false;
+
+		if (source.Cases.IsDefault)
+			return false;
+
+		var variantOrdinalCount = source.Cases
+			.Select(arm => arm.VariantOrdinal)
+			.Distinct()
+			.Count();
+		if (variantOrdinalCount != source.Cases.Length)
+			return false;
+
+		var targetCount = source.Cases
+			.Select(arm => arm.Edge.Target)
+			.Append(source.Otherwise.Target)
+			.Distinct()
+			.Count();
+		if (targetCount != source.Cases.Length + 1)
 			return false;
 
 		var shape = graph.StorageShapes.GetValueOrDefault(source.Owner);
@@ -73,10 +117,12 @@ internal sealed class MirPhysicalSwitch
 		if (kind is null)
 			return false;
 
-		var arms = ImmutableArray.CreateBuilder<MirPhysicalSwitchArm>(source.Cases.Length);
+		var armsBuilder = ImmutableArray.CreateBuilder<MirPhysicalSwitchArm>(source.Cases.Length);
+
 		foreach (var arm in source.Cases)
 		{
 			ulong bits;
+
 			if (shape is HirEnumShape enumeration)
 			{
 				if (arm.VariantOrdinal < 0 || arm.VariantOrdinal >= enumeration.Values.Length)
@@ -86,18 +132,43 @@ internal sealed class MirPhysicalSwitch
 			}
 			else
 			{
-				if (arm.VariantOrdinal is < 0 or > byte.MaxValue
-					|| MirTypeContracts.VariantPayload(source.Owner, arm.VariantOrdinal, graph.StorageShapes) is null)
+				if (arm.VariantOrdinal is < 0 or > byte.MaxValue)
+					return false;
+
+				if (MirTypeContracts.VariantPayload(source.Owner, arm.VariantOrdinal, graph.StorageShapes) is null)
 					return false;
 
 				bits = (ulong)arm.VariantOrdinal;
 			}
 
-			arms.Add(new MirPhysicalSwitchArm(arm, bits));
+			armsBuilder.Add(new MirPhysicalSwitchArm(arm, bits));
 		}
 
-		result = new MirPhysicalSwitch(source, kind.Value, !subject.Type.Equals(source.Owner), arms.ToImmutable());
+		result = new MirPhysicalSwitch(
+			source,
+			kind.Value,
+			!subject.Type.Equals(source.Owner),
+			armsBuilder.ToImmutable());
+
 		return true;
+	}
+
+	/// <summary>
+	/// Chooses whether duplicate enum bit values require ordered comparisons
+	/// instead of a physical switch table.
+	/// </summary>
+	private static bool NeedsOrderedComparison(MirPhysicalDiscriminatorKind kind,
+		ImmutableArray<MirPhysicalSwitchArm> arms)
+	{
+		if (kind != MirPhysicalDiscriminatorKind.Enum)
+			return false;
+
+		var distinctBitCount = arms
+			.Select(arm => arm.Bits)
+			.Distinct()
+			.Count();
+
+		return distinctBitCount != arms.Length;
 	}
 }
 
@@ -115,6 +186,10 @@ internal sealed record MirPhysicalEdge(MirBlockId Source, MirEdge Edge, bool Req
 /// </summary>
 internal sealed class MirPhysicalControlPlan
 {
+	/// <summary>
+	/// Stores the admitted graph, its captured switches, and its physical edge
+	/// inventory.
+	/// </summary>
 	private MirPhysicalControlPlan(MirBody graph, ImmutableDictionary<MirSwitch, MirPhysicalSwitch> switches,
 		ImmutableArray<MirPhysicalEdge> edges)
 	{
@@ -127,13 +202,19 @@ internal sealed class MirPhysicalControlPlan
 	internal ImmutableDictionary<MirSwitch, MirPhysicalSwitch> Switches { get; }
 	internal ImmutableArray<MirPhysicalEdge> Edges { get; }
 
+	/// <summary>
+	/// Captures the physical switch discriminators and edge placements for one
+	/// admitted graph, rejecting incomplete switch or edge contracts.
+	/// </summary>
 	internal static MirPhysicalControlPlan Capture(MirBody graph)
 	{
 		var switches = ImmutableDictionary.CreateBuilder<MirSwitch, MirPhysicalSwitch>(ReferenceEqualityComparer.Instance);
 		var edges = ImmutableArray.CreateBuilder<MirPhysicalEdge>();
+
 		foreach (var block in graph.Blocks)
 		{
 			var ordered = false;
+
 			if (block.Terminator is MirSwitch dispatch)
 			{
 				if (!MirPhysicalSwitch.TryCapture(graph, dispatch, out var selected))
@@ -144,9 +225,11 @@ internal sealed class MirPhysicalControlPlan
 			}
 
 			var targets = new HashSet<MirBlockId>();
+
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
 			{
-				if (!targets.Add(edge.Target))
+				var isUniqueTarget = targets.Add(edge.Target);
+				if (!isUniqueTarget)
 					throw new InvalidOperationException("Physical edge identity requires a unique target within each source block.");
 
 				edges.Add(new MirPhysicalEdge(block.Id, edge, ordered || !edge.CleanupOperations.IsEmpty));
@@ -157,7 +240,7 @@ internal sealed class MirPhysicalControlPlan
 	}
 
 	/// <summary>
-	/// Validate exact graph, switch and edge identities without creating
+	/// Validates exact graph, switch and edge identities without creating
 	/// replacement control flow or recomputing semantic selection.
 	/// </summary>
 	internal bool MatchesGraph(MirBody graph)
@@ -167,9 +250,11 @@ internal sealed class MirPhysicalControlPlan
 
 		var edgeIndex = 0;
 		var switchCount = 0;
+
 		foreach (var block in graph.Blocks)
 		{
 			var ordered = false;
+
 			if (block.Terminator is MirSwitch dispatch)
 			{
 				if (!Switches.TryGetValue(dispatch, out var selected) || !ReferenceEquals(selected.Source, dispatch))
@@ -185,8 +270,13 @@ internal sealed class MirPhysicalControlPlan
 					return false;
 
 				var actual = Edges[edgeIndex++];
-				if (actual.Source != block.Id || !ReferenceEquals(actual.Edge, edge)
-					|| actual.RequiresBlock != (ordered || !edge.CleanupOperations.IsEmpty))
+				if (actual.Source != block.Id)
+					return false;
+
+				if (!ReferenceEquals(actual.Edge, edge))
+					return false;
+
+				if (actual.RequiresBlock != (ordered || !edge.CleanupOperations.IsEmpty))
 					return false;
 			}
 		}

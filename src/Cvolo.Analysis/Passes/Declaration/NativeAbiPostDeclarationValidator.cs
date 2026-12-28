@@ -5,62 +5,103 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Passes.Declaration;
 
+/// <summary>
+/// Validates post-declaration native ABI safety constraints for unions, delegates, functions, and globals.
+/// </summary>
 internal sealed class NativeAbiPostDeclarationValidator(BindingContext context)
 {
+	/// <summary>
+	/// Reports resource-bearing types used by raw unsafe unions, native delegates, native ABI functions, and foreign globals.
+	/// </summary>
 	public void Validate()
 	{
-		foreach (var u in context.UnionTypes.Values.Where(static u => u.IsUnsafe))
+		foreach (var unionType in context.UnionTypes.Values.Where(static unionType => unionType.IsUnsafe))
 		{
-			if (NativeAbiSemanticSafety.ContainsResourceBearingValue(context, u))
+			if (NativeAbiSemanticSafety.ContainsResourceBearingValue(context, unionType))
 			{
-				Report(u, $"Raw unsafe union '{u.Name}' contains a resource-bearing value.", DiagnosticIds.UnsafeUnionFieldNotAbiSafe);
+				var message = $"Raw unsafe union '{unionType.Name}' contains a resource-bearing value.";
+				Report(unionType, message, DiagnosticIds.UnsafeUnionFieldNotAbiSafe);
 			}
 		}
 
-		foreach (var d in context.DelegateTypes.Values.Where(static d => d.IsNative))
+		foreach (var delegateType in context.DelegateTypes.Values.Where(static delegateType => delegateType.IsNative))
 		{
-			if (Contains(d.ReturnType, d.Parameters))
+			if (Contains(delegateType.ReturnType, delegateType.Parameters))
 			{
-				Report(d, $"Native delegate '{d.Name}' contains a resource-bearing type.", DiagnosticIds.NativeAbiResourceBearing);
+				var message = $"Native delegate '{delegateType.Name}' contains a resource-bearing type.";
+				Report(delegateType, message, DiagnosticIds.NativeAbiResourceBearing);
 			}
 		}
 
-		foreach (var f in context.OverloadedFunctions.Values.SelectMany(static x => x).Where(static f => f.IsExtern || f.IsNativeAbi || f.IsExported))
+		var nativeFunctions = context.OverloadedFunctions.Values
+			.SelectMany(static functions => functions)
+			.Where(static function => function.IsExtern || function.IsNativeAbi || function.IsExported);
+
+		foreach (var function in nativeFunctions)
 		{
-			if (Contains(f.ReturnType, f.Parameters))
+			if (Contains(function.ReturnType, function.Parameters))
 			{
-				Report(f, $"Native ABI function '{f.Name}' contains a resource-bearing type.", DiagnosticIds.NativeAbiResourceBearing);
+				var message = $"Native ABI function '{function.Name}' contains a resource-bearing type.";
+				Report(function, message, DiagnosticIds.NativeAbiResourceBearing);
 			}
 		}
 
-		foreach (var (_, g) in context.GlobalVariables)
+		foreach (var (_, globalVariable) in context.GlobalVariables)
 		{
-			if (g.IsForeign && NativeAbiSemanticSafety.ContainsResourceBearingValue(context, g.Type))
-			{
-				Report(g, $"Foreign global '{g.Name}' uses a resource-bearing type.", DiagnosticIds.NativeAbiResourceBearing);
-			}
+			if (!globalVariable.IsForeign)
+				continue;
+
+			if (!NativeAbiSemanticSafety.ContainsResourceBearingValue(context, globalVariable.Type))
+				continue;
+
+			var message = $"Foreign global '{globalVariable.Name}' uses a resource-bearing type.";
+			Report(globalVariable, message, DiagnosticIds.NativeAbiResourceBearing);
 		}
 	}
 
-	private bool Contains(TypeSymbol ret, IReadOnlyList<ParameterSymbol> ps)
+	/// <summary>
+	/// Checks whether the return type or any parameter carries a resource-bearing value.
+	/// </summary>
+	private bool Contains(TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters)
 	{
-		return NativeAbiSemanticSafety.ContainsResourceBearingValue(context, ret) || ps.Any(p => NativeAbiSemanticSafety.ContainsResourceBearingValue(context, p.Type));
+		if (NativeAbiSemanticSafety.ContainsResourceBearingValue(context, returnType))
+			return true;
+
+		return parameters.Any(parameter =>
+			NativeAbiSemanticSafety.ContainsResourceBearingValue(context, parameter.Type));
 	}
 
+	/// <summary>
+	/// Reports a diagnostic against the unit that declared the named type.
+	/// </summary>
 	private void Report(TypeSymbol type, string message, string id)
 	{
-		if (context.SymbolUnits.TryGetValue(type.Name, out var unit) && context.FileContexts.TryGetValue(unit, out var fileContext))
-		{
-			context.Diagnostics.Report(fileContext, unit.Span, message, id);
-		}
+		if (!context.SymbolUnits.TryGetValue(type.Name, out var unit))
+			return;
+
+		if (!context.FileContexts.TryGetValue(unit, out var fileContext))
+			return;
+
+		context.Diagnostics.Report(fileContext, unit.Span, message, id);
 	}
 
+	/// <summary>
+	/// Reports a diagnostic against the unit that declared the symbol, falling back to name lookup when no unit was recorded.
+	/// </summary>
 	private void Report(Symbol symbol, string message, string id)
 	{
 		var unit = symbol.DeclaringUnit;
 		if (unit is null)
+		{
 			context.SymbolUnits.TryGetValue(symbol.Name, out unit);
-		if (unit is not null && context.FileContexts.TryGetValue(unit, out var fileContext))
-			context.Diagnostics.Report(fileContext, unit.Span, message, id);
+		}
+
+		if (unit is null)
+			return;
+
+		if (!context.FileContexts.TryGetValue(unit, out var fileContext))
+			return;
+
+		context.Diagnostics.Report(fileContext, unit.Span, message, id);
 	}
 }

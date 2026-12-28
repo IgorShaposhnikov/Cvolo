@@ -54,7 +54,10 @@ internal sealed class AttributeValidator(BindingContext context)
 	/// <summary>
 	/// Returns the canonical compiler-recognized attribute names in declaration order.
 	/// </summary>
-	public static IReadOnlyCollection<string> IntrinsicAttributeNames => IntrinsicAttributes.Keys;
+	public static IReadOnlyCollection<string> IntrinsicAttributeNames
+	{
+		get => IntrinsicAttributes.Keys;
+	}
 
 	/// <summary>
 	/// Normalizes a possibly qualified attribute name and removes the optional <c>Attribute</c>
@@ -62,11 +65,21 @@ internal sealed class AttributeValidator(BindingContext context)
 	/// </summary>
 	public string? NormalizeName(string attributeName)
 	{
-		var simple = attributeName.Contains('.') ? attributeName[(attributeName.LastIndexOf('.') + 1)..] : attributeName;
-		if (simple.EndsWith("Attribute", StringComparison.Ordinal))
-			simple = simple[..^"Attribute".Length];
+		var simple = attributeName;
+		if (simple.Contains('.'))
+		{
+			simple = simple[(simple.LastIndexOf('.') + 1)..];
+		}
 
-		return IntrinsicAttributes.ContainsKey(simple) ? simple : null;
+		if (simple.EndsWith("Attribute", StringComparison.Ordinal))
+		{
+			simple = simple[..^"Attribute".Length];
+		}
+
+		if (IntrinsicAttributes.ContainsKey(simple))
+			return simple;
+
+		return null;
 	}
 
 	/// <summary>
@@ -82,57 +95,72 @@ internal sealed class AttributeValidator(BindingContext context)
 		var applied = new List<string>();
 		var seen = new HashSet<string>();
 		var unknownAttributes = new List<AttributeSyntax>();
-		foreach (var attr in attributes)
+
+		foreach (var attribute in attributes)
 		{
-			var key = NormalizeName(attr.Name);
+			var key = NormalizeName(attribute.Name);
 			if (key is null)
 			{
 				// Preserve the hybrid stance: unknown attributes are erased at codegen but warned
 				// after the full list is scanned so SuppressWarning works regardless of order.
-				unknownAttributes.Add(attr);
+				unknownAttributes.Add(attribute);
+
 				continue;
 			}
 
 			if (key == "LibraryImport")
 			{
-				ReportDiagnostic(attr, "Attribute '[LibraryImport]' can only be applied to an extern block.", DiagnosticIds.LibraryImportOnNonBlock);
+				var message = "Attribute '[LibraryImport]' can only be applied to an extern block.";
+				ReportDiagnostic(attribute, message, DiagnosticIds.LibraryImportOnNonBlock);
+
 				continue;
 			}
 
 			if (key == "ImportName")
 			{
-				ReportDiagnostic(attr, "Attribute '[ImportName]' can only be applied to a function declaration inside an extern block.", DiagnosticIds.ImportNameOutsideBlock);
+				var message = "Attribute '[ImportName]' can only be applied to a function declaration inside an extern block.";
+				ReportDiagnostic(attribute, message, DiagnosticIds.ImportNameOutsideBlock);
+
 				continue;
 			}
 
 			if (key == "ExposeName")
 			{
-				ReportDiagnostic(attr, "[ExposeName] can only be applied to functions marked for binary export via the `expose` modifier.", DiagnosticIds.ExposeNameOutsideExport);
+				var message = "[ExposeName] can only be applied to functions marked for binary export via the `expose` modifier.";
+				ReportDiagnostic(attribute, message, DiagnosticIds.ExposeNameOutsideExport);
+
 				continue;
 			}
 
 			if (!seen.Add(key))
 			{
-				ReportDiagnostic(attr, $"Duplicate attribute '[{key}]'.", DiagnosticIds.DuplicateAttribute);
+				var message = $"Duplicate attribute '[{key}]'.";
+				ReportDiagnostic(attribute, message, DiagnosticIds.DuplicateAttribute);
+
 				continue;
 			}
 
 			var (targets, contexts) = IntrinsicAttributes[key];
 			if (!targets.Contains(syntacticTarget))
 			{
-				ReportDiagnostic(attr, $"Attribute '[{key}]' cannot be applied to {syntacticTarget.ToLowerInvariant()} declarations.", DiagnosticIds.AttributeCannotBeAppliedToDeclarations);
+				var message = $"Attribute '[{key}]' cannot be applied to {syntacticTarget.ToLowerInvariant()} declarations.";
+				ReportDiagnostic(attribute, message, DiagnosticIds.AttributeCannotBeAppliedToDeclarations);
+
 				continue;
 			}
 
 			if (!contexts.Contains(safetyTier))
 			{
-				ReportDiagnostic(attr, $"Attribute '[{key}]' cannot be applied in {safetyTier} context.", DiagnosticIds.AttributeCannotBeAppliedInContext);
+				var message = $"Attribute '[{key}]' cannot be applied in {safetyTier} context.";
+				ReportDiagnostic(attribute, message, DiagnosticIds.AttributeCannotBeAppliedInContext);
+
 				continue;
 			}
 
 			if (key == "SuppressWarning")
 			{
-				ApplySuppressWarning(attr, suppressedWarnings);
+				ApplySuppressWarning(attribute, suppressedWarnings);
+
 				continue;
 			}
 
@@ -144,7 +172,8 @@ internal sealed class AttributeValidator(BindingContext context)
 			if (suppressedWarnings?.Contains(DiagnosticIds.UnknownAttribute) == true)
 				continue;
 
-			ReportWarning(unknown, $"Unknown attribute '{unknown.Name}'; it will be ignored.", DiagnosticIds.UnknownAttribute);
+			var message = $"Unknown attribute '{unknown.Name}'; it will be ignored.";
+			ReportWarning(unknown, message, DiagnosticIds.UnknownAttribute);
 		}
 
 		return applied;
@@ -156,14 +185,16 @@ internal sealed class AttributeValidator(BindingContext context)
 	/// </summary>
 	public void VerifyNoSequentialLayout(IReadOnlyList<AttributeSyntax> attributes, string declarationKind)
 	{
-		foreach (var attr in attributes)
+		foreach (var attribute in attributes)
 		{
-			if (NormalizeName(attr.Name) == "SequentialLayout")
-			{
-				ReportDiagnostic(attr,
-					$"Attribute '[SequentialLayout]' cannot be applied to {declarationKind.ToLowerInvariant()} declarations.",
-					DiagnosticIds.AttributeCannotBeAppliedToDeclarations);
-			}
+			if (NormalizeName(attribute.Name) != "SequentialLayout")
+				continue;
+
+			var message = $"Attribute '[SequentialLayout]' cannot be applied to {declarationKind.ToLowerInvariant()} declarations.";
+			ReportDiagnostic(
+				attribute,
+				message,
+				DiagnosticIds.AttributeCannotBeAppliedToDeclarations);
 		}
 	}
 
@@ -178,41 +209,45 @@ internal sealed class AttributeValidator(BindingContext context)
 		IReadOnlyList<AttributeSyntax>? attributes = null)
 	{
 		if (appliedKeys.Contains("UnsafeBody"))
+		{
 			symbol.IsUnsafeBody = true;
+		}
 
 		if (appliedKeys.Contains("NoAlias"))
-			symbol.IsNoAlias = true;
-
-		if (appliedKeys.Contains("MustUse") && attributes != null)
 		{
-			var (isMustUse, mustUseMsg) = ExtractMustUse(attributes);
+			symbol.IsNoAlias = true;
+		}
+
+		if (appliedKeys.Contains("MustUse") && attributes is not null)
+		{
+			var (isMustUse, mustUseMessage) = ExtractMustUse(attributes);
 			symbol.IsMustUse = isMustUse;
-			symbol.MustUseMessage = mustUseMsg;
+			symbol.MustUseMessage = mustUseMessage;
 		}
 
 		if (appliedKeys.Contains("Intrinsic") && attributes is not null)
 		{
-			var intrinsicAttr = attributes.FirstOrDefault(a => a.Name is "Intrinsic" or "System.Intrinsic" or "IntrinsicAttribute");
-			if (intrinsicAttr?.Arguments.Count > 0 && intrinsicAttr.Arguments[0] is StringLiteralExpressionSyntax str)
-				symbol.IntrinsicName = str.Value;
+			var intrinsicAttribute = attributes.FirstOrDefault(attribute =>
+				attribute.Name is "Intrinsic" or "System.Intrinsic" or "IntrinsicAttribute");
+			if (intrinsicAttribute is not null && intrinsicAttribute.Arguments.Count > 0)
+			{
+				if (intrinsicAttribute.Arguments[0] is StringLiteralExpressionSyntax intrinsicLiteral)
+				{
+					symbol.IntrinsicName = intrinsicLiteral.Value;
+				}
+			}
 		}
 
 		var inline = appliedKeys.Contains("Inline");
 		var neverInline = appliedKeys.Contains("NeverInline");
 		if (inline && neverInline)
 		{
-			var conflicting = attributes?.FirstOrDefault(a =>
-			{
-				var normalized = NormalizeName(a.Name);
-				return normalized is "Inline" or "NeverInline";
-			});
-
+			var conflicting = attributes?.FirstOrDefault(IsInlineAttribute);
 			if (conflicting is not null)
 			{
-				ReportDiagnostic(
-					conflicting,
-					$"Attribute '[{NormalizeName(conflicting.Name)}]' cannot be combined with the other inlining attribute on the same declaration.",
-					DiagnosticIds.ConflictingInlineAttributes);
+				var attributeName = NormalizeName(conflicting.Name);
+				var message = $"Attribute '[{attributeName}]' cannot be combined with the other inlining attribute on the same declaration.";
+				ReportDiagnostic(conflicting, message, DiagnosticIds.ConflictingInlineAttributes);
 			}
 		}
 
@@ -233,6 +268,16 @@ internal sealed class AttributeValidator(BindingContext context)
 	}
 
 	/// <summary>
+	/// Returns whether the attribute is one of the two inlining attributes whose combination is conflicting.
+	/// </summary>
+	private bool IsInlineAttribute(AttributeSyntax attribute)
+	{
+		var normalized = NormalizeName(attribute.Name);
+
+		return normalized is "Inline" or "NeverInline";
+	}
+
+	/// <summary>
 	/// Reports the existing advisory warning when an inline-marked function directly references
 	/// itself and the warning is not suppressed.
 	/// </summary>
@@ -241,18 +286,20 @@ internal sealed class AttributeValidator(BindingContext context)
 		FunctionSymbol symbol,
 		IReadOnlyCollection<string> suppressedWarnings)
 	{
-		if (!symbol.IsInline
-			|| !function.HasBody
-			|| suppressedWarnings.Contains(DiagnosticIds.InlineOnRecursiveFunction)
-			|| !BodyReferencesFunction(function.Body!, function.Name))
-		{
+		if (!symbol.IsInline)
 			return;
-		}
 
-		ReportWarning(
-			function,
-			$"Function '{function.Name}' is recursive; LLVM may ignore the '[Inline]' hint.",
-			DiagnosticIds.InlineOnRecursiveFunction);
+		if (!function.HasBody)
+			return;
+
+		if (suppressedWarnings.Contains(DiagnosticIds.InlineOnRecursiveFunction))
+			return;
+
+		if (!BodyReferencesFunction(function.Body!, function.Name))
+			return;
+
+		var message = $"Function '{function.Name}' is recursive; LLVM may ignore the '[Inline]' hint.";
+		ReportWarning(function, message, DiagnosticIds.InlineOnRecursiveFunction);
 	}
 
 	/// <summary>
@@ -263,7 +310,12 @@ internal sealed class AttributeValidator(BindingContext context)
 		if (attr.Arguments.Count == 1 && attr.Arguments[0] is StringLiteralExpressionSyntax literal)
 			return literal.Value;
 
-		ReportDiagnostic(attr, "Attribute '[ExposeName]' requires exactly one string literal argument naming the exported symbol.", DiagnosticIds.AttributeExposeNameRequiresExactlyOneStringLiteralArgumentNa);
+		var message = "Attribute '[ExposeName]' requires exactly one string literal argument naming the exported symbol.";
+		ReportDiagnostic(
+			attr,
+			message,
+			DiagnosticIds.AttributeExposeNameRequiresExactlyOneStringLiteralArgumentNa);
+
 		return null;
 	}
 
@@ -280,39 +332,57 @@ internal sealed class AttributeValidator(BindingContext context)
 	{
 		for (var i = 0; i < attr.Arguments.Count; i++)
 		{
-			var argName = attr.ArgumentNames.Count > i ? attr.ArgumentNames[i] : null;
-			var expr = attr.Arguments[i];
-			if (expr is not StringLiteralExpressionSyntax lit)
+			var argumentName = attr.ArgumentNames.Count > i ? attr.ArgumentNames[i] : null;
+			var argumentExpression = attr.Arguments[i];
+			if (argumentExpression is not StringLiteralExpressionSyntax literal)
 			{
-				ReportDiagnostic(attr, "Attribute '[LibraryImport]' arguments must be string literals (the library name, then optional 'win'/'linux'/'mac' native paths).", DiagnosticIds.AttributeLibraryImportArgumentsMustBeStringLiteralsTheLibrar);
+				var message = "Attribute '[LibraryImport]' arguments must be string literals (the library name, then optional 'win'/'linux'/'mac' native paths).";
+				ReportDiagnostic(
+					attr,
+					message,
+					DiagnosticIds.AttributeLibraryImportArgumentsMustBeStringLiteralsTheLibrar);
+
 				continue;
 			}
 
-			if (argName is null)
+			if (argumentName is null)
 			{
 				if (libraryName is not null)
 				{
-					ReportDiagnostic(attr, "Attribute '[LibraryImport]' accepts at most one positional argument: the library name.", DiagnosticIds.AttributeLibraryImportAcceptsAtMostOnePositionalArgumentTheL);
+					var message = "Attribute '[LibraryImport]' accepts at most one positional argument: the library name.";
+					ReportDiagnostic(
+						attr,
+						message,
+						DiagnosticIds.AttributeLibraryImportAcceptsAtMostOnePositionalArgumentTheL);
+
 					continue;
 				}
 
-				libraryName = lit.Value;
+				libraryName = literal.Value;
 			}
 			else
 			{
-				switch (argName)
+				switch (argumentName)
 				{
 					case "win":
-						winPath = lit.Value;
+						winPath = literal.Value;
+
 						break;
+
 					case "linux":
-						linuxPath = lit.Value;
+						linuxPath = literal.Value;
+
 						break;
+
 					case "mac":
-						macPath = lit.Value;
+						macPath = literal.Value;
+
 						break;
+
 					default:
-						ReportDiagnostic(attr, $"Unknown [LibraryImport] named argument '{argName}'. Supported names are 'win', 'linux' and 'mac'.", DiagnosticIds.UnknownLibraryImportNamedArgumentSupportedNamesAreWinLinuxAn);
+						var message = $"Unknown [LibraryImport] named argument '{argumentName}'. Supported names are 'win', 'linux' and 'mac'.";
+						ReportDiagnostic(attr, message, DiagnosticIds.UnknownLibraryImportNamedArgumentSupportedNamesAreWinLinuxAn);
+
 						break;
 				}
 			}
@@ -328,7 +398,12 @@ internal sealed class AttributeValidator(BindingContext context)
 	{
 		if (attr.Arguments.Count != 1 || attr.Arguments[0] is not StringLiteralExpressionSyntax literal)
 		{
-			ReportDiagnostic(attr, "Attribute '[ImportName]' requires exactly one string literal argument naming the native symbol.", DiagnosticIds.AttributeImportNameRequiresExactlyOneStringLiteralArgumentNa);
+			var message = "Attribute '[ImportName]' requires exactly one string literal argument naming the native symbol.";
+			ReportDiagnostic(
+				attr,
+				message,
+				DiagnosticIds.AttributeImportNameRequiresExactlyOneStringLiteralArgumentNa);
+
 			return null;
 		}
 
@@ -341,17 +416,20 @@ internal sealed class AttributeValidator(BindingContext context)
 	/// </summary>
 	public (bool IsMustUse, string? Message) ExtractMustUse(IReadOnlyList<AttributeSyntax> attributes)
 	{
-		foreach (var attr in attributes)
+		foreach (var attribute in attributes)
 		{
-			if (NormalizeName(attr.Name) != "MustUse")
+			if (NormalizeName(attribute.Name) != "MustUse")
 				continue;
 
-			if (attr.Arguments.Count == 0)
+			if (attribute.Arguments.Count == 0)
 				return (true, null);
-			if (attr.Arguments.Count == 1 && attr.Arguments[0] is StringLiteralExpressionSyntax strLit)
-				return (true, strLit.Value);
 
-			ReportDiagnostic(attr, "Attribute '[MustUse]' expects at most one string literal argument.", DiagnosticIds.AttributeMustUseExpectsAtMostOneStringLiteralArgument);
+			if (attribute.Arguments.Count == 1 && attribute.Arguments[0] is StringLiteralExpressionSyntax stringLiteral)
+				return (true, stringLiteral.Value);
+
+			var message = "Attribute '[MustUse]' expects at most one string literal argument.";
+			ReportDiagnostic(attribute, message, DiagnosticIds.AttributeMustUseExpectsAtMostOneStringLiteralArgument);
+
 			return (true, null);
 		}
 
@@ -361,11 +439,16 @@ internal sealed class AttributeValidator(BindingContext context)
 	/// <summary>
 	/// Validates one <c>[SuppressWarning]</c> payload and records the warning id when recognized.
 	/// </summary>
-	private void ApplySuppressWarning(AttributeSyntax attr, List<string>? suppressedWarnings)
+	private void ApplySuppressWarning(AttributeSyntax attribute, List<string>? suppressedWarnings)
 	{
-		if (attr.Arguments.Count != 1 || attr.Arguments[0] is not StringLiteralExpressionSyntax literal)
+		if (attribute.Arguments.Count != 1 || attribute.Arguments[0] is not StringLiteralExpressionSyntax literal)
 		{
-			ReportDiagnostic(attr, "Attribute '[SuppressWarning]' requires exactly one string literal argument.", DiagnosticIds.AttributeSuppressWarningRequiresExactlyOneStringLiteralArgum);
+			var message = "Attribute '[SuppressWarning]' requires exactly one string literal argument.";
+			ReportDiagnostic(
+				attribute,
+				message,
+				DiagnosticIds.AttributeSuppressWarningRequiresExactlyOneStringLiteralArgum);
+
 			return;
 		}
 
@@ -375,7 +458,9 @@ internal sealed class AttributeValidator(BindingContext context)
 			// The warning id argument is invalid, not the attribute syntax itself.
 			// Highlight the literal (including its quotes), preserving full-attribute
 			// spans for placement and target errors elsewhere in this validator.
-			ReportDiagnostic(literal, $"Unknown warning id '{warningId}'.", DiagnosticIds.UnknownWarningId);
+			var message = $"Unknown warning id '{warningId}'.";
+			ReportDiagnostic(literal, message, DiagnosticIds.UnknownWarningId);
+
 			return;
 		}
 

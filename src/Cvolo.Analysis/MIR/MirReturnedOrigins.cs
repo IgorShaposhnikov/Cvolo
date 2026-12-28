@@ -12,20 +12,33 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal static class MirReturnedOrigins
 {
+	/// <summary>
+	/// Derives the parameter-relative return origin summary for the exact
+	/// local MIR body when every reachable operation is admitted.
+	/// </summary>
 	internal static MirOriginFact? Analyze(MirBody body, Func<MirInvoke, bool> isReadOnlyCall,
 		Func<MirBody, MirInvoke, MirReferenceOrigins, MirOriginFact?> returnAtCall)
 	{
 		if (!SupportsBody(body, isReadOnlyCall) || MirControlFlow.Create(body) is not { } flow)
 			return null;
 
-		var parameters = body.Locals.Where(local => local.IsParameter
-			&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape).Select(local => local.Id).ToImmutableHashSet();
+		var parameters = body.Locals
+			.Where(IsReferenceParameter)
+			.Select(local => local.Id)
+			.ToImmutableHashSet();
+		var parameterOrigins = parameters
+			.ToImmutableDictionary(
+				parameter => parameter,
+				parameter => new MirOriginFact(ImmutableHashSet.Create(parameter)));
 		var entry = MirReferenceOrigins.Empty with
 		{
-			Locals = parameters.ToImmutableDictionary(parameter => parameter, parameter => new MirOriginFact(ImmutableHashSet.Create(parameter)))
+			Locals = parameterOrigins
 		};
-		var declarations = body.Blocks.SelectMany(block => block.Instructions.OfType<MirStorageBegin>()
-			.Select(begin => (block.Scope, begin.Local))).ToLookup(item => item.Scope, item => item.Local);
+		var declarations = body.Blocks
+			.SelectMany(block => block.Instructions
+				.OfType<MirStorageBegin>()
+				.Select(begin => (block.Scope, begin.Local)))
+			.ToLookup(declaration => declaration.Scope, declaration => declaration.Local);
 		var incoming = new Dictionary<MirBlockId, MirReferenceOrigins> { [body.Entry] = entry };
 		var returned = new Dictionary<MirBlockId, MirOriginFact>();
 		var pending = new Queue<MirBlockId>();
@@ -40,6 +53,7 @@ internal static class MirReturnedOrigins
 			queued.Remove(id);
 			var block = body.Blocks[id.Ordinal];
 			var state = incoming[id];
+
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
@@ -50,6 +64,7 @@ internal static class MirReturnedOrigins
 			if (block.Terminator is MirReturn { Value: { } value })
 			{
 				returned[id] = state.Values.GetValueOrDefault(value, MirOriginFact.Unknown);
+
 				continue;
 			}
 
@@ -58,22 +73,31 @@ internal static class MirReturnedOrigins
 				if (!flow.IsReachable(edge.Target))
 					continue;
 
-				var ended = edge.ExitedScopes.SelectMany(scope => declarations[scope]).ToImmutableHashSet();
+				var ended = edge.ExitedScopes
+					.SelectMany(scope => declarations[scope])
+					.ToImmutableHashSet();
 				var next = state.Follow(edge, ended, ended);
+
 				if (incoming.TryGetValue(edge.Target, out var previous))
 				{
 					next = previous.Join(next);
+
 					if (previous.Equivalent(next))
 						continue;
 				}
 
 				incoming[edge.Target] = next;
-				if (queued.Add(edge.Target))
+
+				var isNewlyQueued = queued.Add(edge.Target);
+				if (isNewlyQueued)
+				{
 					pending.Enqueue(edge.Target);
+				}
 			}
 		}
 
 		MirOriginFact? summary = null;
+
 		foreach (var fact in returned.Values)
 		{
 			// Unknown result regions and local storage dependencies cannot
@@ -85,25 +109,45 @@ internal static class MirReturnedOrigins
 		}
 
 		return summary;
+
+		// <summary>
+		// Reports whether a local is a by-reference parameter tracked by the
+		// parameter-relative summary.
+		// </summary>
+		bool IsReferenceParameter(HirLocal local)
+		{
+			if (!local.IsParameter)
+				return false;
+
+			return body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape;
+		}
 	}
 
 	/// <summary>
-	/// Substitute the source parameter numbering, including a synthetic
+	/// Substitutes the source parameter numbering, including a synthetic
 	/// receiver slot where applicable. A receiver address is not the
 	/// contents of a reference-bearing receiver field.
 	/// </summary>
 	internal static MirOriginFact Instantiate(MirBody caller, MirInvoke call, MirReferenceOrigins origins, MirOriginFact summary)
 	{
-		return summary.SubstituteParameters(parameter =>
+		return summary.SubstituteParameters(ResolveParameterOrigin);
+
+		// <summary>
+		// Maps one formal source parameter ordinal onto the caller origin,
+		// using receiver parameter slots before ordinary call arguments.
+		// </summary>
+		MirOriginFact ResolveParameterOrigin(HirLocalId parameter)
 		{
 			var receiverCount = call.Selection.ReceiverParameterCount;
 			if (parameter.Ordinal < receiverCount)
 				return call.Receiver is { } receiver ? origins.AddressOrigin(caller, receiver) : MirOriginFact.Unknown;
 
 			var index = parameter.Ordinal - receiverCount;
-			return index >= 0 && index < call.Arguments.Length
-				? origins.Values.GetValueOrDefault(call.Arguments[index], MirOriginFact.Unknown) : MirOriginFact.Unknown;
-		});
+			if (index < 0 || index >= call.Arguments.Length)
+				return MirOriginFact.Unknown;
+
+			return origins.Values.GetValueOrDefault(call.Arguments[index], MirOriginFact.Unknown);
+		}
 	}
 
 	/// <summary>
@@ -115,28 +159,55 @@ internal static class MirReturnedOrigins
 	/// </summary>
 	private static bool SupportsBody(MirBody body, Func<MirInvoke, bool> isReadOnlyCall)
 	{
-		if (body.AllowsUnsafe || body.NativeExport is not null || body.ConstructorOwner is not null
-			|| body.DestructorOwner is not null || body.LambdaOrigin is not null || body.ForwardingThunk is not null
-			|| !body.CaptureSlots.IsEmpty || !body.CleanupActions.IsEmpty
-			|| body.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
-			|| body.ExitCleanup.Values.Any(owners => !owners.IsEmpty)
-			|| body.Locals.Any(local => local.IsHeapAllocated || MirTypeContracts.IsOwned(local.Type, body.StorageShapes))
-			|| MirTypeContracts.IsOwned(body.Signature.ReturnType, body.StorageShapes)
-			|| !MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType)
-			|| body.Signature.Parameters.Any(parameter => parameter.PassingMode switch
-			{
-				HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference =>
-					body.StorageShapes.GetValueOrDefault(parameter.Type) is not HirReferenceShape,
-				HirPassingMode.Value => !HirCopyableCallValue.SupportsDetachedStorage(parameter.Type, body.StorageShapes),
-				_ => true
-			}))
+		if (body.AllowsUnsafe)
+			return false;
+
+		if (body.NativeExport is not null)
+			return false;
+
+		if (body.ConstructorOwner is not null)
+			return false;
+
+		if (body.DestructorOwner is not null)
+			return false;
+
+		if (body.LambdaOrigin is not null)
+			return false;
+
+		if (body.ForwardingThunk is not null)
+			return false;
+
+		if (!body.CaptureSlots.IsEmpty)
+			return false;
+
+		if (!body.CleanupActions.IsEmpty)
+			return false;
+
+		if (body.Scopes.Any(IsUnsupportedScope))
+			return false;
+
+		if (body.ExitCleanup.Values.Any(owners => !owners.IsEmpty))
+			return false;
+
+		if (body.Locals.Any(IsUnsupportedLocal))
+			return false;
+
+		if (MirTypeContracts.IsOwned(body.Signature.ReturnType, body.StorageShapes))
+			return false;
+
+		if (!MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType))
+			return false;
+
+		if (body.Signature.Parameters.Any(IsUnsupportedParameter))
 			return false;
 
 		foreach (var block in body.Blocks)
 		{
 			if (block.Terminator is not (MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch
 				or MirBoundsBranch or MirOptionBranch or MirResultBranch or MirSwitch or MirReturn or MirTrap))
+			{
 				return false;
+			}
 
 			foreach (var instruction in block.Instructions)
 			{
@@ -147,11 +218,58 @@ internal static class MirReturnedOrigins
 
 		return true;
 
-		bool IsPrivate(MirPlaceId place)
+		// <summary>
+		// Reports whether a scope is unsafe or owns cleanup obligations.
+		// </summary>
+		bool IsUnsupportedScope(MirScope scope)
 		{
-			return MirDirectPlace.Resolve(body, place) is { } direct && !body.Locals[direct.Local.Ordinal].IsParameter;
+			if (scope.IsUnsafe)
+				return true;
+
+			return !scope.OwnedCleanup.IsEmpty;
 		}
 
+		// <summary>
+		// Reports whether a local is heap allocated or owns a stored value.
+		// </summary>
+		bool IsUnsupportedLocal(HirLocal local)
+		{
+			if (local.IsHeapAllocated)
+				return true;
+
+			return MirTypeContracts.IsOwned(local.Type, body.StorageShapes);
+		}
+
+		// <summary>
+		// Reports whether a parameter passing mode falls outside the supported
+		// reference and detached value cases.
+		// </summary>
+		bool IsUnsupportedParameter(HirParameter parameter)
+		{
+			return parameter.PassingMode switch
+			{
+				HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference =>
+					body.StorageShapes.GetValueOrDefault(parameter.Type) is not HirReferenceShape,
+				HirPassingMode.Value => !HirCopyableCallValue.SupportsDetachedStorage(parameter.Type, body.StorageShapes),
+				_ => true
+			};
+		}
+
+		// <summary>
+		// Reports whether a place resolves to a local that is not a parameter.
+		// </summary>
+		bool IsPrivate(MirPlaceId place)
+		{
+			if (MirDirectPlace.Resolve(body, place) is not { } direct)
+				return false;
+
+			return !body.Locals[direct.Local.Ordinal].IsParameter;
+		}
+
+		// <summary>
+		// Reports whether one instruction preserves reference origins without
+		// exposing or mutating caller descriptors.
+		// </summary>
 		bool SupportsInstruction(MirInstruction instruction)
 		{
 			return instruction switch

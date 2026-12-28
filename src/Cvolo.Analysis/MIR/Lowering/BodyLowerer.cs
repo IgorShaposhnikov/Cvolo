@@ -11,6 +11,9 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal sealed partial class BodyLowerer
 {
+	/// <summary>
+	/// Signals that the selected HIR body uses an operation outside the supported lowering slice.
+	/// </summary>
 	private sealed class UnsupportedOperation(HirOrigin origin, string reason) : Exception(reason)
 	{
 		internal HirOrigin Origin { get; } = origin;
@@ -29,6 +32,9 @@ internal sealed partial class BodyLowerer
 	private readonly Dictionary<HirRegionId, List<(HirDefer Defer, bool Variable)>> _dynamicDefers = [];
 	private readonly Dictionary<HirOperationId, CleanupAction> _dynamicActions = [];
 
+	/// <summary>
+	/// Tracks one cleanup action graph, invocation routes and pending resume state for a lexical scope.
+	/// </summary>
 	private sealed class CleanupAction(HirRegion region, HirRegionId owner, MirCleanupAction plan)
 	{
 		internal HirRegion Region { get; } = region;
@@ -39,6 +45,9 @@ internal sealed partial class BodyLowerer
 		internal MirBlockId? Resume { get; set; }
 	}
 
+	/// <summary>
+	/// Groups the cleanup actions owned by one active lexical exit frame.
+	/// </summary>
 	private sealed class ExitFrame(HirRegionId scope)
 	{
 		internal HirRegionId Scope { get; } = scope;
@@ -59,16 +68,25 @@ internal sealed partial class BodyLowerer
 		internal MirBlockId? Continue { get; set; }
 	}
 
+	/// <summary>
+	/// Maps each checked error payload type in a try body to its dispatch block.
+	/// </summary>
 	private sealed record TryFrame(IReadOnlyDictionary<TypeIdentity, MirBlockId> Dispatch);
 
+	/// <summary>
+	/// Creates a lowering session, selects supported defer registrations and computes per-owner action counts.
+	/// </summary>
 	private BodyLowerer(HirBody source, Func<HirBody, MirLoweringResult>? lowerGenerated = null)
 	{
 		_source = source;
 		_lowerGenerated = lowerGenerated;
 		_builder = new MirBuilder(source);
 		SelectDynamicDefers(source.Root, []);
-		var actionCounts = source.Operations.OfType<HirDefer>().GroupBy(action => action.Scope)
+		var actionCounts = source.Operations
+			.OfType<HirDefer>()
+			.GroupBy(action => action.Scope)
 			.ToDictionary(group => group.Key, group => group.Count());
+
 		foreach (var (owner, candidates) in _dynamicDefers.ToArray())
 		{
 			// All registrations of an owner must share the same ordered
@@ -93,41 +111,72 @@ internal sealed partial class BodyLowerer
 		IMirOwnershipEffectFactsSupplier? effectFactsSupplier = null, bool allowPrivateRelease = false)
 	{
 		if (input is HirUnavailableBody unavailable)
-			return new MirUnavailableBody(MirUnavailableKind.UnavailableHir, unavailable.Origin, unavailable.Kind.ToString(), unavailable);
+		{
+			return new MirUnavailableBody(
+				MirUnavailableKind.UnavailableHir,
+				unavailable.Origin,
+				unavailable.Kind.ToString(),
+				unavailable);
+		}
 
 		if (input is not HirConcreteBody concrete)
 			throw new ArgumentException("Unknown HIR result.", nameof(input));
 
 		var body = concrete.Body;
 		if (effects is not null && !effects.AppliesTo(body))
-			effects = null;
-
-		if (!HirVerifier.TryValidate(body, inferBackingTransfers: false, out var failure)
-			&& !HirVerifier.TryValidate(body, inferBackingTransfers: true, out failure))
 		{
-			return new MirUnavailableBody(MirUnavailableKind.InvalidHir, body.Root.Origin, failure?.ToString() ?? "Invalid concrete HIR.");
+			effects = null;
 		}
 
-		if (!MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes)
-			|| body.Locals.Any(local => !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes)))
+		if (!HirVerifier.TryValidate(body, inferBackingTransfers: false, out var failure))
 		{
-			return new MirUnavailableBody(MirUnavailableKind.UnsupportedOperation, body.Root.Origin, "Unsupported storage or callable contract.");
+			if (!HirVerifier.TryValidate(body, inferBackingTransfers: true, out failure))
+			{
+				return new MirUnavailableBody(
+					MirUnavailableKind.InvalidHir,
+					body.Root.Origin,
+					failure?.ToString() ?? "Invalid concrete HIR.");
+			}
+		}
+
+		if (HasUnsupportedTypeContract(body))
+		{
+			return new MirUnavailableBody(
+				MirUnavailableKind.UnsupportedOperation,
+				body.Root.Origin,
+				"Unsupported storage or callable contract.");
 		}
 
 		try
 		{
+			var planFailurePrefix = "Elaborated graph failed ownership obligation planning: ";
+			var loweringFailureMessage = "Lowered graph failed structural verification.";
+			var elaborationFailureMessage = "Elaborated graph failed structural verification.";
 			var graph = new BodyLowerer(body, lowerGenerated).Build();
 			if (!MirSemanticVerifier.TryVerifySymbolic(graph, out var exitCleanup, effects: effects))
 			{
 				var privateDispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
-				var privateGraph = graph with { PrivateBackingRelease = true };
 				var privateCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
-				if (!allowPrivateRelease || effects is null
-					|| !MirSemanticVerifier.TryVerifyPrivateBackingReleases(privateGraph, effects, out privateCleanup, privateDispositions)
-					|| !MirBackingReceipts.MatchesPrivate(privateGraph, privateCleanup, privateDispositions)
-					|| !privateDispositions.Values.Any(owners => !owners.IsEmpty))
+				var privateGraph = graph with { PrivateBackingRelease = true };
+
+				if (!allowPrivateRelease || effects is null)
 				{
-					return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Lowered graph failed structural verification.");
+					return CreateInvalidGraphFailure(body.Root.Origin, loweringFailureMessage);
+				}
+
+				if (!MirSemanticVerifier.TryVerifyPrivateBackingReleases(privateGraph, effects, out privateCleanup, privateDispositions))
+				{
+					return CreateInvalidGraphFailure(body.Root.Origin, loweringFailureMessage);
+				}
+
+				if (!MirBackingReceipts.MatchesPrivate(privateGraph, privateCleanup, privateDispositions))
+				{
+					return CreateInvalidGraphFailure(body.Root.Origin, loweringFailureMessage);
+				}
+
+				if (!privateDispositions.Values.Any(owners => !owners.IsEmpty))
+				{
+					return CreateInvalidGraphFailure(body.Root.Origin, loweringFailureMessage);
 				}
 
 				graph = privateGraph with
@@ -141,7 +190,7 @@ internal sealed partial class BodyLowerer
 				var privateChecked = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
 				if (!MirSemanticVerifier.IsValid(graph, effects, privateChecked))
 				{
-					return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Elaborated graph failed structural verification.");
+					return CreateInvalidGraphFailure(body.Root.Origin, elaborationFailureMessage);
 				}
 
 				if (backingDispositions is not null)
@@ -152,42 +201,88 @@ internal sealed partial class BodyLowerer
 					}
 				}
 
-				return Finish(graph, effects, effectFactsSupplier, body, "Elaborated graph failed ownership obligation planning: ");
+				return Finish(graph, effects, effectFactsSupplier, body, planFailurePrefix);
 			}
 
-			graph = graph with { ExitCleanup = exitCleanup, DropRecipes = MirDropRecipes.Create(graph, effects), GraphState = MirGraphState.StructurallyValid };
+			graph = graph with
+			{
+				ExitCleanup = exitCleanup,
+				DropRecipes = MirDropRecipes.Create(graph, effects),
+				GraphState = MirGraphState.StructurallyValid
+			};
 			graph = new MirCleanupElaboration(graph, effects).Elaborate();
 			graph = graph with { GraphState = MirGraphState.Verified };
 
 			if (!MirSemanticVerifier.IsValid(graph, effects, backingDispositions))
-				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Elaborated graph failed structural verification.");
+			{
+				return CreateInvalidGraphFailure(body.Root.Origin, elaborationFailureMessage);
+			}
 
-			return Finish(graph, effects, effectFactsSupplier, body, "Elaborated graph failed ownership obligation planning: ");
+			return Finish(graph, effects, effectFactsSupplier, body, planFailurePrefix);
 		}
 		catch (UnsupportedOperation error)
 		{
-			return new MirUnavailableBody(MirUnavailableKind.UnsupportedOperation, error.Origin, error.Message);
+			return new MirUnavailableBody(
+				MirUnavailableKind.UnsupportedOperation,
+				error.Origin,
+				error.Message);
 		}
 
+		// <summary>
+		// Plans cleanup facts and verifies the final effect revision receipt before publishing a lowered body.
+		// </summary>
 		MirLoweringResult Finish(MirBody graph, MirCallEffects? effects, IMirOwnershipEffectFactsSupplier? supplier,
 			HirBody body, string planFailurePrefix)
 		{
 			graph = graph with { CleanupFacts = MirCleanupPlanner.Build(graph, effects: effects) };
+
 			if (!MirCleanupPlanner.Validate(graph, graph.CleanupFacts, out var cleanupFailure))
 			{
-				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin,
+				return new MirUnavailableBody(
+					MirUnavailableKind.InvalidGraph,
+					body.Root.Origin,
 					planFailurePrefix + cleanupFailure);
 			}
 
-			if (supplier is not null
-				&& !MirEffectRevisionBoundary.TrySupplyReceipt(supplier, graph, effects, out _))
+			if (supplier is not null)
 			{
-				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin,
-					"Final ownership and effect revision receipt was rejected.");
+				if (!MirEffectRevisionBoundary.TrySupplyReceipt(supplier, graph, effects, out _))
+				{
+					var receiptFailureMessage = "Final ownership and effect revision receipt was rejected.";
+
+					return new MirUnavailableBody(
+						MirUnavailableKind.InvalidGraph,
+						body.Root.Origin,
+						receiptFailureMessage);
+				}
 			}
 
 			return new MirLoweredBody(graph);
 		}
+	}
+
+	/// <summary>
+	/// Checks whether the body signature or any local type exceeds the supported MIR value contracts.
+	/// </summary>
+	private static bool HasUnsupportedTypeContract(HirBody body)
+	{
+		if (!MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes))
+			return true;
+
+		if (body.Locals.Any(local => !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes)))
+		{
+			return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Creates a structural verification failure result bound to the current body origin.
+	/// </summary>
+	private static MirUnavailableBody CreateInvalidGraphFailure(HirOrigin origin, string failureReason)
+	{
+		return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, origin, failureReason);
 	}
 
 	/// <summary>
@@ -198,15 +293,9 @@ internal sealed partial class BodyLowerer
 	internal static (HirBody Source, MirBody Graph)? InferVerifiedBackingTransfers(HirBody source, out string? failure, MirCallEffects? effects = null)
 	{
 		failure = null;
-		if (source.AllowsUnsafe || source.ConstructorOwner is not null || source.DestructorOwner is not null || source.NativeExport is not null
-			|| !source.Locals.Any(local => local.IsHeapAllocated)
-			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
-			|| !SupportsBackingInferenceCleanup(source)
-			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
-		{
-			failure = "Provisional HIR failed the backing inference contract.";
-			return null;
-		}
+
+		if (HasInvalidBackingInferenceSource(source))
+			return Reject("Provisional HIR failed the backing inference contract.", out failure);
 
 		try
 		{
@@ -215,48 +304,109 @@ internal sealed partial class BodyLowerer
 			var callerEffects = effects?.ForBackingInferenceCaller(source);
 			if (!MirSemanticVerifier.TryVerifySymbolic(graph, out _, effects: callerEffects, inferredTransfers: selected))
 			{
-				failure = "Provisional MIR failed symbolic backing verification.";
-				return null;
+				return Reject("Provisional MIR failed symbolic backing verification.", out failure);
 			}
 
 			var returns = new Dictionary<HirOperationId, ImmutableArray<HirLocalId>>();
+
 			foreach (var block in graph.Blocks.Where(block => block.Terminator is MirReturn))
 			{
 				var returned = (MirReturn)block.Terminator;
-				if (returned.SourceReturn is not { } site || !selected.TryGetValue(block.Id, out var reservations)
-					|| !returns.TryAdd(site, reservations.Select(reservation =>
-						((MirHeapReserve)graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local).ToImmutableArray()))
+				if (returned.SourceReturn is not { } site)
 				{
-					failure = "An inferred terminal backing set has no unique source return.";
-					return null;
+					return Reject("An inferred terminal backing set has no unique source return.", out failure);
+				}
+
+				if (!selected.TryGetValue(block.Id, out var reservations))
+				{
+					return Reject("An inferred terminal backing set has no unique source return.", out failure);
+				}
+
+				var backingLocals = reservations
+					.Select(reservation => ((MirHeapReserve)graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local)
+					.ToImmutableArray();
+				var wasAdded = returns.TryAdd(site, backingLocals);
+				if (!wasAdded)
+				{
+					return Reject("An inferred terminal backing set has no unique source return.", out failure);
 				}
 			}
 
-			var sourceReturns = source.Operations.OfType<HirReturn>().ToArray();
+			var sourceReturns = source.Operations
+				.OfType<HirReturn>()
+				.ToArray();
 			if (returns.Count != sourceReturns.Length || sourceReturns.Any(returned => !returns.ContainsKey(returned.Id)))
 			{
-				failure = "Not every source return has a verified terminal backing set.";
-				return null;
+				return Reject("Not every source return has a verified terminal backing set.", out failure);
 			}
 
+			var checkedOperations = source.Operations
+				.Select(operation => operation is HirReturn returned
+					? returned with { TransferredBackings = returns[returned.Id] }
+					: operation);
 			var checkedSource = source with
 			{
-				Operations = [.. source.Operations.Select(operation => operation is HirReturn returned
-					? returned with { TransferredBackings = returns[returned.Id] } : operation)]
+				Operations = [.. checkedOperations]
 			};
 			var checkedEffects = effects?.ForBackingInferenceCaller(checkedSource);
-			var result = Lower(new HirConcreteBody(checkedSource), checkedEffects);
-			if (result is MirLoweredBody lowered)
+			var loweringResult = Lower(new HirConcreteBody(checkedSource), checkedEffects);
+			if (loweringResult is MirLoweredBody lowered)
 				return (checkedSource, lowered.Body);
 
-			failure = result is MirUnavailableBody unavailable ? unavailable.Reason : "Strict backing lowering failed.";
+			failure = loweringResult is MirUnavailableBody unavailable
+				? unavailable.Reason
+				: "Strict backing lowering failed.";
+
 			return null;
 		}
 		catch (UnsupportedOperation error)
 		{
 			failure = error.Message;
+
 			return null;
 		}
+
+		// <summary>
+		// Records the backing inference failure message and returns no verified result.
+		// </summary>
+		(HirBody Source, MirBody Graph)? Reject(string message, out string? rejectedFailure)
+		{
+			rejectedFailure = message;
+
+			return null;
+		}
+	}
+
+	/// <summary>
+	/// Checks whether the source body falls outside the conservative backing-transfer inference contract.
+	/// </summary>
+	private static bool HasInvalidBackingInferenceSource(HirBody source)
+	{
+		if (source.AllowsUnsafe)
+			return true;
+
+		if (source.ConstructorOwner is not null)
+			return true;
+
+		if (source.DestructorOwner is not null)
+			return true;
+
+		if (source.NativeExport is not null)
+			return true;
+
+		if (!source.Locals.Any(local => local.IsHeapAllocated))
+			return true;
+
+		if (!HirVerifier.IsValid(source, inferBackingTransfers: true))
+			return true;
+
+		if (!SupportsBackingInferenceCleanup(source))
+			return true;
+
+		if (!HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
+			return true;
+
+		return false;
 	}
 
 	/// <summary>
@@ -270,23 +420,18 @@ internal sealed partial class BodyLowerer
 	{
 		dispositions = ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>.Empty;
 		failure = null;
+
 		if (effects is null)
-		{
-			failure = "Private backing inference requires call-effect evidence.";
-			return null;
-		}
+			return Reject("Private backing inference requires call-effect evidence.", out failure);
 
 		if (!HirVerifier.IsValid(source, inferBackingTransfers: true))
-		{
-			failure = "Provisional HIR failed private backing structural verification.";
-			return null;
-		}
+			return Reject("Provisional HIR failed private backing structural verification.", out failure);
 
-		if (!SupportsBackingInferenceCleanup(source) || !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
-		{
-			failure = "Provisional HIR is outside the private backing cleanup or return storage contract.";
-			return null;
-		}
+		if (!SupportsBackingInferenceCleanup(source))
+			return Reject("Provisional HIR is outside the private backing cleanup or return storage contract.", out failure);
+
+		if (!HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
+			return Reject("Provisional HIR is outside the private backing cleanup or return storage contract.", out failure);
 
 		try
 		{
@@ -294,28 +439,39 @@ internal sealed partial class BodyLowerer
 			var checkedDispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
 			if (!MirSemanticVerifier.TryVerifyPrivateBackingReleases(graph, effects.ForBackingInferenceCaller(source), out var releases, checkedDispositions))
 			{
-				failure = "Provisional MIR failed independent private backing verification.";
-				return null;
+				return Reject("Provisional MIR failed independent private backing verification.", out failure);
 			}
 
 			if (!MirBackingReceipts.MatchesPrivate(graph, releases, checkedDispositions))
 			{
-				failure = "Private backing receipts do not match the checked exit program.";
-				return null;
+				return Reject("Private backing receipts do not match the checked exit program.", out failure);
 			}
 
 			if (!checkedDispositions.Values.Any(owners => !owners.IsEmpty))
 			{
-				failure = "Verified private backing graph has no active exiting backing.";
-				return null;
+				return Reject("Verified private backing graph has no active exiting backing.", out failure);
 			}
 
 			dispositions = checkedDispositions.ToImmutableDictionary();
+
 			return (graph, releases);
 		}
 		catch (UnsupportedOperation exception)
 		{
 			failure = exception.Message;
+
+			return null;
+		}
+
+		// <summary>
+		// Records the private backing inference failure message and returns no verified result.
+		// </summary>
+		(MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? Reject(
+			string message,
+			out string? rejectedFailure)
+		{
+			rejectedFailure = message;
+
 			return null;
 		}
 	}
@@ -327,15 +483,66 @@ internal sealed partial class BodyLowerer
 	/// </summary>
 	private static bool SupportsBackingInferenceCleanup(HirBody source)
 	{
-		return !source.Operations.Any(operation => operation is HirForeach { RequiresIteratorCleanup: true } loop
-			&& (loop.Iterator is not { } iterator
-				|| source.StorageShapes.GetValueOrDefault(source.Locals[iterator.Ordinal].Type) is not HirStructShape { Destructor: not null } shape
-				|| !shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
-			|| operation is HirDefer defer && defer.Captures.Any(capture =>
-				!ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type)
-				&& (source.Locals[capture.Ordinal].IsHeapAllocated
-					|| !defer.OwnerCaptures.Any(transfer => transfer.Source == capture)
-					|| !HirDeferOwnerCapture.SupportsTransport(source.Locals[capture.Ordinal].Type, source.StorageShapes))));
+		foreach (var operation in source.Operations)
+		{
+			if (HasUnsupportedCleanupShape(source, operation))
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Checks whether one operation carries an iterator or defer capture shape outside backing inference cleanup.
+	/// </summary>
+	private static bool HasUnsupportedCleanupShape(HirBody source, HirOperation operation)
+	{
+		if (operation is HirForeach { RequiresIteratorCleanup: true } loop)
+		{
+			if (HasUnsupportedIteratorShape(source, loop))
+				return true;
+		}
+
+		if (operation is HirDefer defer)
+		{
+			return defer.Captures.Any(capture => IsUnsupportedDeferCapture(source, defer, capture));
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Checks whether an iterator cleanup requires a missing or non-scalar-field struct destructor shape.
+	/// </summary>
+	private static bool HasUnsupportedIteratorShape(HirBody source, HirForeach loop)
+	{
+		if (loop.Iterator is not { } iterator)
+			return true;
+
+		if (source.StorageShapes.GetValueOrDefault(source.Locals[iterator.Ordinal].Type) is not HirStructShape { Destructor: not null } shape)
+		{
+			return true;
+		}
+
+		return !shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+	}
+
+	/// <summary>
+	/// Checks whether one deferred capture requires cleanup transport outside the scalar-or-owner contract.
+	/// </summary>
+	private static bool IsUnsupportedDeferCapture(HirBody source, HirDefer defer, HirLocalId capture)
+	{
+		var local = source.Locals[capture.Ordinal];
+		if (ScalarPrimitiveFacts.IsScalar(local.Type))
+			return false;
+
+		if (local.IsHeapAllocated)
+			return true;
+
+		if (!defer.OwnerCaptures.Any(transfer => transfer.Source == capture))
+			return true;
+
+		return !HirDeferOwnerCapture.SupportsTransport(local.Type, source.StorageShapes);
 	}
 
 	/// <summary>
@@ -346,12 +553,12 @@ internal sealed partial class BodyLowerer
 	private void SelectDynamicDefers(HirRegion region, List<(HirRegionId Scope, bool Variable)> ancestors, bool variable = false)
 	{
 		ancestors.Add((region.Id, variable));
+
 		foreach (var id in region.Statements)
 		{
 			switch (_source.GetOperation(id))
 			{
-				case HirDefer defer when defer.Captures.All(capture => ScalarPrimitiveFacts.IsScalar(_source.Locals[capture.Ordinal].Type)
-					|| defer.OwnerCaptures.Any(transfer => transfer.Source == capture)):
+				case HirDefer defer when SupportsDynamicDefer(_source, defer):
 					var owner = ancestors.FindIndex(frame => frame.Scope == defer.Scope);
 					if (owner >= 0)
 					{
@@ -361,16 +568,19 @@ internal sealed partial class BodyLowerer
 							_dynamicDefers.Add(defer.Scope, candidates);
 						}
 
-						candidates.Add((defer, ancestors.Skip(owner + 1).Any(frame => frame.Variable) || defer.Scope != region.Id && !defer.Captures.IsEmpty));
+						candidates.Add((defer, RequiresVariableDefer(ancestors, owner, defer, region)));
 					}
+
 					break;
 
 				case HirBlock block:
 					SelectDynamicDefers(block.Body, ancestors);
+
 					break;
 
 				case HirIf branch:
 					SelectDynamicDefers(branch.Then, ancestors, true);
+
 					if (branch.Else is { } alternative)
 					{
 						SelectDynamicDefers(alternative, ancestors, true);
@@ -380,14 +590,17 @@ internal sealed partial class BodyLowerer
 
 				case HirWhile loop:
 					SelectDynamicDefers(loop.Body, ancestors, true);
+
 					break;
 
 				case HirFor loop:
 					SelectDynamicDefers(loop.Body, ancestors, true);
+
 					break;
 
 				case HirForeach loop:
 					SelectDynamicDefers(loop.Body, ancestors, true);
+
 					break;
 
 				case HirSwitch dispatch:
@@ -400,10 +613,12 @@ internal sealed partial class BodyLowerer
 
 				case HirCatchDiscard catcher:
 					SelectDynamicDefers(catcher.Handler, ancestors, true);
+
 					break;
 
 				case HirTry attempt:
 					SelectDynamicDefers(attempt.Body, ancestors, true);
+
 					foreach (var handler in attempt.Catches)
 					{
 						SelectDynamicDefers(handler.Body, ancestors, true);
@@ -416,6 +631,44 @@ internal sealed partial class BodyLowerer
 		ancestors.RemoveAt(ancestors.Count - 1);
 	}
 
+	/// <summary>
+	/// Checks whether every deferred capture is scalar or has an owner-capture transfer for its source.
+	/// </summary>
+	private static bool SupportsDynamicDefer(HirBody source, HirDefer defer)
+	{
+		foreach (var capture in defer.Captures)
+		{
+			if (ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type))
+				continue;
+
+			if (!defer.OwnerCaptures.Any(transfer => transfer.Source == capture))
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Checks whether a defer site needs ordered stack activation because of variable or cross-scope captures.
+	/// </summary>
+	private static bool RequiresVariableDefer(List<(HirRegionId Scope, bool Variable)> ancestors, int ownerIndex,
+		HirDefer defer, HirRegion region)
+	{
+		var hasVariableAncestor = ancestors
+			.Skip(ownerIndex + 1)
+			.Any(frame => frame.Variable);
+		if (hasVariableAncestor)
+			return true;
+
+		if (defer.Scope == region.Id)
+			return false;
+
+		return !defer.Captures.IsEmpty;
+	}
+
+	/// <summary>
+	/// Lowers the root region, seals the graph and records allocation and reachable trap panic plans.
+	/// </summary>
 	private MirBody Build()
 	{
 		_builder.BeginBody();
@@ -433,17 +686,25 @@ internal sealed partial class BodyLowerer
 		}
 
 		var graph = _builder.SealGraph(entry);
-		var withAllocations = _allocationPlans.Count == 0 ? graph : graph with { AllocationPlans = [.. _allocationPlans] };
+		var withAllocations = _allocationPlans.Count == 0
+			? graph
+			: graph with { AllocationPlans = [.. _allocationPlans] };
 		var panicPlans = new List<MirPanicPlan>();
 		var flow = MirControlFlow.Create(withAllocations);
+
 		foreach (var block in withAllocations.Blocks)
 		{
-			if (block.Terminator is not MirTrap trap || flow is not null && !flow.IsReachable(block.Id))
+			if (block.Terminator is not MirTrap trap)
+				continue;
+
+			if (flow is not null && !flow.IsReachable(block.Id))
 				continue;
 
 			panicPlans.Add(MirPanicPlan.ForTrap(trap, block.Id));
 		}
 
-		return panicPlans.Count == 0 ? withAllocations : withAllocations with { PanicPlans = [.. panicPlans] };
+		return panicPlans.Count == 0
+			? withAllocations
+			: withAllocations with { PanicPlans = [.. panicPlans] };
 	}
 }

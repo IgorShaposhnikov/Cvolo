@@ -27,11 +27,13 @@ internal static class ExecutableSourceProjection
 	{
 		var diagnostics = context.Diagnostics;
 		var prepared = new List<CompilationUnitSyntax>(units.Count);
+
 		foreach (var unit in units)
 		{
 			if (context.ExternalPackageUnits.Contains(unit))
 			{
 				prepared.Add(unit);
+
 				continue;
 			}
 
@@ -41,19 +43,28 @@ internal static class ExecutableSourceProjection
 			}
 
 			var rewritten = (CompilationUnitSyntax)new InterpolatedStringSyntaxNormalizer(parser).Rewrite(unit);
+
 			if (context.FileContexts.TryGetValue(unit, out file))
 			{
 				context.FileContexts[rewritten] = file;
+
 				if (!ReferenceEquals(rewritten, unit))
+				{
 					context.FileContexts.Remove(unit);
+				}
 			}
 
-			if (trackedUnits?.Remove(unit) == true)
+			if (trackedUnits is not null)
 			{
-				trackedUnits.Add(rewritten);
+				var isTrackedUnitRemoved = trackedUnits.Remove(unit);
+				if (isTrackedUnitRemoved)
+				{
+					trackedUnits.Add(rewritten);
+				}
 			}
 
-			if (context.PackageTemplateUnits.Remove(unit))
+			var isPackageTemplateUnitRemoved = context.PackageTemplateUnits.Remove(unit);
+			if (isPackageTemplateUnitRemoved)
 			{
 				context.PackageTemplateUnits.Add(rewritten);
 			}
@@ -80,13 +91,19 @@ internal static class ExecutableSourceProjection
 	/// <summary>
 	/// Validates source finally blocks without rewriting or resolving any
 	/// callable. Control-flow and nested-defer restrictions are pure syntax
-	/// checks performed before binding.</summary>
-	private static void ValidateFinallyBodies(CompilationUnitSyntax unit, CompilationContext file, DiagnosticBag diagnostics)
+	/// checks performed before binding.
+	/// </summary>
+	private static void ValidateFinallyBodies(
+		CompilationUnitSyntax unit,
+		CompilationContext file,
+		DiagnosticBag diagnostics)
 	{
 		var pending = new Stack<SyntaxNode>();
 		pending.Push(unit);
-		while (pending.TryPop(out var node))
+
+		while (pending.Count > 0)
 		{
+			var node = pending.Pop();
 			if (node is TryStatementSyntax { FinallyBody: { } finallyBody })
 			{
 				FinallyBodyValidator.Validate(finallyBody, diagnostics, file);

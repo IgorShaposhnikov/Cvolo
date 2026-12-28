@@ -52,45 +52,55 @@ internal sealed class InlineAsmValidator(
 	{
 		context.FactsWriter.InlineAsm.Remove(asm);
 		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
-		validation.RequireUnsafe(context, asm, UnsafeUsageKind.InlineAsm,
-			"`asm` can only be used inside `unsafe` contexts.", DiagnosticIds.AsmOutsideUnsafeContext);
+		var unsafeMessage = "`asm` can only be used inside `unsafe` contexts.";
+		validation.RequireUnsafe(
+			context,
+			asm,
+			UnsafeUsageKind.InlineAsm,
+			unsafeMessage,
+			DiagnosticIds.AsmOutsideUnsafeContext);
 
-		var outputs = asm.Operands.Where(o => o.IsOutput).ToList();
+		var outputs = asm.Operands
+			.Where(operand => operand.IsOutput)
+			.ToList();
 		if (asm.ResultType is not null && outputs.Count != 1)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, asm.Span,
-				"`asm` with result type requires exactly one output operand.", DiagnosticIds.AsmResultRequiresOneOutput);
+			var message = "`asm` with result type requires exactly one output operand.";
+			context.Diagnostics.Report(currentFileContext, asm.Span, message, DiagnosticIds.AsmResultRequiresOneOutput);
 		}
 
 		var operandTypes = ImmutableArray.CreateBuilder<TypeSymbol>();
+
 		foreach (var operand in asm.Operands)
 		{
 			validateExpression(operand.Expression, scope);
 			var operandType = getExpressionType(operand.Expression, scope);
 			if (operandType is not null)
+			{
 				operandTypes.Add(operandType);
+			}
 
 			if (operand.IsOutput && !IsAssignableLValue(operand.Expression, scope))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, operand.Span,
-					"Output operand must be an l-value (assignable).", DiagnosticIds.AsmOutputNotLValue);
+				var message = "Output operand must be an l-value (assignable).";
+				context.Diagnostics.Report(currentFileContext, operand.Span, message, DiagnosticIds.AsmOutputNotLValue);
 			}
 
 			if (!IsValidConstraint(operand.Constraint))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, operand.Span,
-					$"Invalid constraint `{operand.Constraint}`.", DiagnosticIds.InvalidAsmConstraint);
+				var message = $"Invalid constraint `{operand.Constraint}`.";
+				context.Diagnostics.Report(currentFileContext, operand.Span, message, DiagnosticIds.InvalidAsmConstraint);
 			}
 			else if (TryGetFixedRegister(operand.Constraint) is not null)
 			{
 				if (operandType is not null && !IsAsmRegistrable(operandType))
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, operand.Span,
-						$"Type mismatch for operand `{operand.Name ?? operand.Constraint}`.", DiagnosticIds.AsmOperandTypeMismatch);
+					var message = $"Type mismatch for operand `{operand.Name ?? operand.Constraint}`.";
+					context.Diagnostics.Report(currentFileContext, operand.Span, message, DiagnosticIds.AsmOperandTypeMismatch);
 				}
 			}
 		}
@@ -100,14 +110,21 @@ internal sealed class InlineAsmValidator(
 			if (!IsValidClobber(clobber))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, asm.Span,
-					$"Invalid clobber register `{clobber}`.", DiagnosticIds.InvalidAsmClobber);
+				var message = $"Invalid clobber register `{clobber}`.";
+				context.Diagnostics.Report(currentFileContext, asm.Span, message, DiagnosticIds.InvalidAsmClobber);
 			}
 		}
 
-		if (context.Diagnostics.Diagnostics.Count == diagnosticCount && operandTypes.Count == asm.Operands.Count
-			&& GetResultType(asm, scope) is { } result)
-			context.FactsWriter.InlineAsm[asm] = (result, operandTypes.ToImmutable());
+		if (context.Diagnostics.Diagnostics.Count != diagnosticCount)
+			return;
+
+		if (operandTypes.Count != asm.Operands.Count)
+			return;
+
+		if (GetResultType(asm, scope) is not { } result)
+			return;
+
+		context.FactsWriter.InlineAsm[asm] = (result, operandTypes.ToImmutable());
 	}
 
 	/// <summary>
@@ -126,8 +143,11 @@ internal sealed class InlineAsmValidator(
 		if (asm.ResultType is not null)
 			return context.ResolveType(asm.ResultType);
 
-		var output = asm.Operands.FirstOrDefault(o => o.IsOutput);
-		return output is not null ? getExpressionType(output.Expression, scope) : TypeSymbol.Void;
+		var output = asm.Operands.FirstOrDefault(operand => operand.IsOutput);
+		if (output is null)
+			return TypeSymbol.Void;
+
+		return getExpressionType(output.Expression, scope);
 	}
 
 	/// <summary>
@@ -137,12 +157,22 @@ internal sealed class InlineAsmValidator(
 	{
 		return expression switch
 		{
-			IdentifierExpressionSyntax id => scope.Lookup(id.Name) is VariableSymbol
-				|| context.ResolveGlobalReference(id.Name, out _) is not null,
+			IdentifierExpressionSyntax identifier => IsAssignableIdentifier(identifier, scope),
 			MemberAccessExpressionSyntax or IndexExpressionSyntax => true,
 			UnaryExpressionSyntax { Operator: "*" } => true,
-			_ => false,
+			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Returns whether an identifier names local variable storage or a resolvable global reference.
+	/// </summary>
+	private bool IsAssignableIdentifier(IdentifierExpressionSyntax identifier, SymbolTable scope)
+	{
+		if (scope.Lookup(identifier.Name) is VariableSymbol)
+			return true;
+
+		return context.ResolveGlobalReference(identifier.Name, out _) is not null;
 	}
 
 	/// <summary>
@@ -150,10 +180,22 @@ internal sealed class InlineAsmValidator(
 	/// </summary>
 	private static bool IsAsmRegistrable(TypeSymbol type)
 	{
-		return type is RawPointerTypeSymbol or SliceTypeSymbol
-			|| TypeSymbol.IsNumericIntegerType(type)
-			|| TypeSymbol.IsFloatingPointType(type)
-			|| type.Equals(TypeSymbol.Bool) || type.Equals(TypeSymbol.Char) || type.Equals(TypeSymbol.NChar);
+		if (type is RawPointerTypeSymbol or SliceTypeSymbol)
+			return true;
+
+		if (TypeSymbol.IsNumericIntegerType(type))
+			return true;
+
+		if (TypeSymbol.IsFloatingPointType(type))
+			return true;
+
+		if (type.Equals(TypeSymbol.Bool))
+			return true;
+
+		if (type.Equals(TypeSymbol.Char))
+			return true;
+
+		return type.Equals(TypeSymbol.NChar);
 	}
 
 	/// <summary>
@@ -166,9 +208,14 @@ internal sealed class InlineAsmValidator(
 
 		var body = constraint.TrimStart('=', '+', '&', '%');
 		if (body.StartsWith('{'))
-			return body.EndsWith('}') && body.Length > 2 && ValidClobberRegisters.Contains(body[1..^1]);
+		{
+			if (!body.EndsWith('}') || body.Length <= 2)
+				return false;
 
-		return body.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is ',' or '.' or '!');
+			return ValidClobberRegisters.Contains(body[1..^1]);
+		}
+
+		return body.All(character => char.IsAsciiLetterOrDigit(character) || character is ',' or '.' or '!');
 	}
 
 	/// <summary>

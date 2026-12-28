@@ -29,30 +29,36 @@ internal sealed class AggregateReturnLifetimeValidator(
 		return type switch
 		{
 			PointerTypeSymbol => true,
-			StructTypeSymbol st => st.Fields.Any(f => TypeTransitivelyHasRefs(f.Type)),
-			UnionTypeSymbol ut => ut.Fields.Any(f => !f.IsVoidVariant && TypeTransitivelyHasRefs(f.Type)),
-			ArrayTypeSymbol arr => TypeTransitivelyHasRefs(arr.ElementType),
-			SliceTypeSymbol sl => TypeTransitivelyHasRefs(sl.ElementType),
+			StructTypeSymbol structType => structType.Fields.Any(field => TypeTransitivelyHasRefs(field.Type)),
+			UnionTypeSymbol unionType => unionType.Fields.Any(field =>
+				!field.IsVoidVariant && TypeTransitivelyHasRefs(field.Type)),
+			ArrayTypeSymbol arrayType => TypeTransitivelyHasRefs(arrayType.ElementType),
+			SliceTypeSymbol sliceType => TypeTransitivelyHasRefs(sliceType.ElementType),
 			_ => false
 		};
 	}
 
 	/// <summary>
-	/// Verify a pointer-bearing value returned by value: every reachable reference payload must not
+	/// Verifies a pointer-bearing value returned by value: every reachable reference payload must not
 	/// dangle. Collects the base identifiers of all reference payloads in the expression, then checks
 	/// each one against heap/global/parameter provenance.
 	/// </summary>
-	public void VerifyHeapRelativeReturn(ExpressionSyntax retExpr, TypeSymbol retType, TextSpan span, SymbolTable scope)
+	public void VerifyHeapRelativeReturn(ExpressionSyntax returnExpression, TypeSymbol returnType, TextSpan span, SymbolTable scope)
 	{
 		var targets = new HashSet<string>();
-		CollectPointerPayloadBases(retExpr, retType, scope, targets, []);
+		CollectPointerPayloadBases(returnExpression, returnType, scope, targets, []);
 
 		foreach (var target in targets)
 		{
 			if (_isDanglingTarget(target, scope))
 			{
-				context.Diagnostics.Report(context.CurrentUnit!.Context, span,
-					$"Cannot return value: reference '{target}' targets local variable '{_resolveUltimateTarget(target, scope)}' (dangling reference)", DiagnosticIds.CannotReturnValueReferenceTargetsLocalVariableDanglingRefere);
+				var message = $"Cannot return value: reference '{target}' targets local variable '{_resolveUltimateTarget(target, scope)}' (dangling reference)";
+				context.Diagnostics.Report(
+					context.CurrentUnit!.Context,
+					span,
+					message,
+					DiagnosticIds.CannotReturnValueReferenceTargetsLocalVariableDanglingRefere);
+
 				return;
 			}
 		}
@@ -63,54 +69,82 @@ internal sealed class AggregateReturnLifetimeValidator(
 	/// Shared with struct provenance tracking so a reference nested in a union/Option field is
 	/// visible to both inline-return and variable-return lifetime checks.
 	/// </summary>
-	internal static void CollectReferenceBases(ExpressionSyntax expr, TypeSymbol type,
-		Func<ExpressionSyntax, string?> getBaseIdentifierName, HashSet<string> targets, HashSet<string> visited)
+	internal static void CollectReferenceBases(
+		ExpressionSyntax expression,
+		TypeSymbol type,
+		Func<ExpressionSyntax, string?> getBaseIdentifierName,
+		HashSet<string> targets,
+		HashSet<string> visited)
 	{
 		if (type is PointerTypeSymbol)
 		{
-			var baseId = getBaseIdentifierName(expr);
-			if (baseId != null)
-				targets.Add(baseId);
+			var baseIdentifier = getBaseIdentifierName(expression);
+			if (baseIdentifier is not null)
+			{
+				targets.Add(baseIdentifier);
+			}
+
 			return;
 		}
 
-		if (expr is StructInitializationExpressionSyntax init)
+		if (expression is StructInitializationExpressionSyntax structInitialization)
 		{
-			if (type is StructTypeSymbol st)
+			if (type is StructTypeSymbol structType)
 			{
-				if (!visited.Add("S:" + st.Name))
+				if (!visited.Add("S:" + structType.Name))
 					return;
-				foreach (var memberInit in init.Initializers)
+
+				foreach (var memberInitializer in structInitialization.Initializers)
 				{
-					var field = st.FindField(memberInit.MemberName);
-					if (field == null)
+					var field = structType.FindField(memberInitializer.MemberName);
+					if (field is null)
 						continue;
-					CollectReferenceBases(memberInit.Expression, field.Type, getBaseIdentifierName, targets, visited);
+
+					CollectReferenceBases(
+						memberInitializer.Expression,
+						field.Type,
+						getBaseIdentifierName,
+						targets,
+						visited);
 				}
 			}
-			else if (type is UnionTypeSymbol ut && init.Initializers.Count == 1)
+			else if (type is UnionTypeSymbol unionType && structInitialization.Initializers.Count == 1)
 			{
-				var variant = ut.FindField(init.Initializers[0].MemberName);
-				if (variant == null || variant.IsVoidVariant)
+				var variant = unionType.FindField(structInitialization.Initializers[0].MemberName);
+				if (variant is null || variant.IsVoidVariant)
 					return;
-				CollectReferenceBases(init.Initializers[0].Expression, variant.Type, getBaseIdentifierName, targets, visited);
+
+				CollectReferenceBases(
+					structInitialization.Initializers[0].Expression,
+					variant.Type,
+					getBaseIdentifierName,
+					targets,
+					visited);
 			}
 
 			return;
 		}
 
-		// Non-literal pointer-bearing expression (reference-field member access, graph-handle call, or
-		// a reference/option variable): fall back to the base identifier; chains resolve via reference provenance.
-		var baseId3 = getBaseIdentifierName(expr);
-		if (baseId3 != null)
-			targets.Add(baseId3);
+		// For a non-literal pointer-bearing expression (reference-field member access,
+		// graph-handle call, or a reference/option variable), fall back to the base
+		// identifier; chains resolve through reference provenance.
+		var fallbackBaseIdentifier = getBaseIdentifierName(expression);
+		if (fallbackBaseIdentifier is not null)
+		{
+			targets.Add(fallbackBaseIdentifier);
+		}
 	}
 
 	/// <summary>
-	/// Instance wrapper using this validator's base-identifier resolver.
+	/// Instance wrapper that uses this validator's base-identifier resolver for payload collection.
 	/// </summary>
-	private void CollectPointerPayloadBases(ExpressionSyntax expr, TypeSymbol type, SymbolTable scope, HashSet<string> targets, HashSet<string> visited)
+	private void CollectPointerPayloadBases(
+		ExpressionSyntax expression,
+		TypeSymbol type,
+		SymbolTable scope,
+		HashSet<string> targets,
+		HashSet<string> visited)
 	{
-		CollectReferenceBases(expr, type, _getBaseIdentifierName, targets, visited);
+		CollectReferenceBases(expression, type, _getBaseIdentifierName, targets, visited);
 	}
 }

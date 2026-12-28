@@ -23,6 +23,7 @@ internal sealed class GenericDefaultConstraintValidator(BindingContext context)
 			using var resolution = context.EnterResolutionEnvironment(unit);
 
 			var members = context.CurrentNamespace != null ? unit.NamespaceDeclaration!.Members : unit.Members;
+
 			foreach (var member in members)
 			{
 				IReadOnlyDictionary<string, List<string>> constraints;
@@ -32,34 +33,42 @@ internal sealed class GenericDefaultConstraintValidator(BindingContext context)
 				TextSpan span;
 				switch (member)
 				{
-					case StructDeclarationSyntax structDecl:
-						constraints = structDecl.GenericParameterConstraints;
-						defaults = structDecl.GenericParameterDefaults;
-						genericParameters = structDecl.GenericParameters;
-						declaration = structDecl;
-						span = structDecl.Span;
+					case StructDeclarationSyntax structDeclaration:
+						constraints = structDeclaration.GenericParameterConstraints;
+						defaults = structDeclaration.GenericParameterDefaults;
+						genericParameters = structDeclaration.GenericParameters;
+						declaration = structDeclaration;
+						span = structDeclaration.Span;
+
 						break;
-					case UnionDeclarationSyntax unionDecl:
-						constraints = unionDecl.GenericParameterConstraints;
-						defaults = unionDecl.GenericParameterDefaults;
-						genericParameters = unionDecl.GenericParameters;
-						declaration = unionDecl;
-						span = unionDecl.Span;
+
+					case UnionDeclarationSyntax unionDeclaration:
+						constraints = unionDeclaration.GenericParameterConstraints;
+						defaults = unionDeclaration.GenericParameterDefaults;
+						genericParameters = unionDeclaration.GenericParameters;
+						declaration = unionDeclaration;
+						span = unionDeclaration.Span;
+
 						break;
-					case FunctionDeclarationSyntax functionDecl:
-						constraints = functionDecl.GenericParameterConstraints;
-						defaults = functionDecl.GenericParameterDefaults;
-						genericParameters = functionDecl.GenericParameters;
-						declaration = functionDecl;
-						span = functionDecl.Span;
+
+					case FunctionDeclarationSyntax functionDeclaration:
+						constraints = functionDeclaration.GenericParameterConstraints;
+						defaults = functionDeclaration.GenericParameterDefaults;
+						genericParameters = functionDeclaration.GenericParameters;
+						declaration = functionDeclaration;
+						span = functionDeclaration.Span;
+
 						break;
-					case ExtensionDeclarationSyntax extensionDecl:
-						constraints = extensionDecl.GenericParameterConstraints;
-						defaults = extensionDecl.GenericParameterDefaults;
-						genericParameters = extensionDecl.GenericParameters;
-						declaration = extensionDecl;
-						span = extensionDecl.Span;
+
+					case ExtensionDeclarationSyntax extensionDeclaration:
+						constraints = extensionDeclaration.GenericParameterConstraints;
+						defaults = extensionDeclaration.GenericParameterDefaults;
+						genericParameters = extensionDeclaration.GenericParameters;
+						declaration = extensionDeclaration;
+						span = extensionDeclaration.Span;
+
 						break;
+
 					default:
 						continue;
 				}
@@ -78,14 +87,15 @@ internal sealed class GenericDefaultConstraintValidator(BindingContext context)
 					foreach (var constraintName in contractNames)
 					{
 						var constraintType = context.ResolveType(constraintName, substitution);
-						if (constraintType is null)
-						{
-							context.Diagnostics.Report(
-								currentFileContext,
-								span,
-								$"Unknown contract '{constraintName}' in constraint for parameter '{paramName}'.",
-								DiagnosticIds.UnknownContractInConstraintForParameter);
-						}
+						if (constraintType is not null)
+							continue;
+
+						var message = $"Unknown contract '{constraintName}' in constraint for parameter '{paramName}'.";
+						context.Diagnostics.Report(
+							currentFileContext,
+							span,
+							message,
+							DiagnosticIds.UnknownContractInConstraintForParameter);
 					}
 				}
 
@@ -97,11 +107,9 @@ internal sealed class GenericDefaultConstraintValidator(BindingContext context)
 					var defaultType = context.ResolveType(defaultTypeName, substitution);
 					if (defaultType is null)
 					{
-						context.Diagnostics.Report(
-							currentFileContext,
-							span,
-							$"Unknown type '{defaultTypeName}' in default for generic parameter '{paramName}'.",
-							DiagnosticIds.UnknownType);
+						var message = $"Unknown type '{defaultTypeName}' in default for generic parameter '{paramName}'.";
+						context.Diagnostics.Report(currentFileContext, span, message, DiagnosticIds.UnknownType);
+
 						continue;
 					}
 
@@ -119,10 +127,11 @@ internal sealed class GenericDefaultConstraintValidator(BindingContext context)
 						if (evaluation.Passed || evaluation.UnknownContract)
 							continue;
 
+						var message = $"Default type '{defaultTypeName}' does not satisfy constraint '{constraintName}' of generic parameter '{paramName}'.";
 						context.Diagnostics.Report(
 							currentFileContext,
 							span,
-							$"Default type '{defaultTypeName}' does not satisfy constraint '{constraintName}' of generic parameter '{paramName}'.",
+							message,
 							DiagnosticIds.DefaultTypeConstraintMismatch);
 					}
 				}

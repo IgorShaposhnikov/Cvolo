@@ -4,6 +4,10 @@ using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis.Passes;
 
+/// <summary>
+/// Orders the declaration passes that register aliases, types, contracts,
+/// functions, globals, and extensions before later semantic validation runs.
+/// </summary>
 public sealed class DeclarationPass(BindingContext context)
 {
 	private readonly TypeAliasValidator _aliases = new(context);
@@ -21,16 +25,30 @@ public sealed class DeclarationPass(BindingContext context)
 	private readonly NativeAbiPostDeclarationValidator _nativeAbiPost = new(context);
 	private readonly BuiltinValidator _builtins = new(context);
 	private ExtensionRegistrar? _extensions;
-	private ExtensionRegistrar Extensions => _extensions ??= new(context, _functions, _destructors);
+
+	/// <summary>
+	/// Lazily creates the extension declaration registrar after the first
+	/// extension declaration is encountered.
+	/// </summary>
+	private ExtensionRegistrar Extensions
+	{
+		get => _extensions ??= new(context, _functions, _destructors);
+	}
+
 	/// <summary>
 	/// The compiler's built-in attribute names, without the optional <c>Attribute</c> suffix, in
 	/// declaration order. Tooling surfaces use this forwarding property to preserve the existing
 	/// <see cref="DeclarationPass"/> API while attribute semantics live in <see cref="AttributeValidator"/>.
 	/// </summary>
-	public static IReadOnlyCollection<string> IntrinsicAttributeNames => AttributeValidator.IntrinsicAttributeNames;
+	public static IReadOnlyCollection<string> IntrinsicAttributeNames
+	{
+		get => AttributeValidator.IntrinsicAttributeNames;
+	}
 
-
-
+	/// <summary>
+	/// Executes the ordered declaration passes over every compilation unit,
+	/// preserving namespace context while each declaration is registered.
+	/// </summary>
 	public void Process(IEnumerable<CompilationUnitSyntax> units)
 	{
 		_builtins.Validate(units);
@@ -44,11 +62,14 @@ public sealed class DeclarationPass(BindingContext context)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);
 
-			var aliasMembers = context.CurrentNamespace != null ? unit.NamespaceDeclaration!.Members : unit.Members;
+			var aliasMembers = context.CurrentNamespace is not null ? unit.NamespaceDeclaration!.Members : unit.Members;
+
 			foreach (var member in aliasMembers)
 			{
-				if (member is TypeAliasDeclarationSyntax aliasDecl)
-					_aliases.Declare(aliasDecl);
+				if (member is TypeAliasDeclarationSyntax aliasDeclaration)
+				{
+					_aliases.Declare(aliasDeclaration);
+				}
 			}
 		}
 
@@ -87,26 +108,39 @@ public sealed class DeclarationPass(BindingContext context)
 		// fields flattened at the FRONT of their layout.
 		_embeds.Link(units);
 
-		// Pass 1: Register all Function/Extern signatures across all files
+		// Pass 1: Register all Function/Extern signatures across all files.
 		foreach (var unit in units)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);
 
-			var members = unit.NamespaceDeclaration != null ? unit.NamespaceDeclaration.Members : unit.Members;
+			var members = unit.NamespaceDeclaration is not null ? unit.NamespaceDeclaration.Members : unit.Members;
+
 			foreach (var member in members)
 			{
-				if (member is FunctionDeclarationSyntax func)
-					_functions.DeclareFunction(func);
-				else if (member is ExternDeclarationSyntax ext)
-					_functions.DeclareExternFunction(ext);
-				else if (member is ExternBlockSyntax extBlock)
-					_functions.DeclareExternBlock(extBlock);
+				if (member is FunctionDeclarationSyntax function)
+				{
+					_functions.DeclareFunction(function);
+				}
+				else if (member is ExternDeclarationSyntax externDeclaration)
+				{
+					_functions.DeclareExternFunction(externDeclaration);
+				}
+				else if (member is ExternBlockSyntax externBlock)
+				{
+					_functions.DeclareExternBlock(externBlock);
+				}
 				else if (member is ExposeExternBlockSyntax exportBlock)
+				{
 					_functions.DeclareExposeExternBlock(exportBlock);
-				else if (member is ExtensionDeclarationSyntax extDecl)
-					Extensions.Declare(extDecl);
-				else if (member is GlobalVariableDeclarationSyntax globalDecl)
-					_globals.Declare(globalDecl);
+				}
+				else if (member is ExtensionDeclarationSyntax extensionDeclaration)
+				{
+					Extensions.Declare(extensionDeclaration);
+				}
+				else if (member is GlobalVariableDeclarationSyntax globalDeclaration)
+				{
+					_globals.Declare(globalDeclaration);
+				}
 			}
 		}
 

@@ -18,6 +18,7 @@ public readonly record struct MonomorphizationIdentity(string Definition, string
 	{
 		ArgumentNullException.ThrowIfNull(definition);
 		ArgumentNullException.ThrowIfNull(typeArgumentNames);
+
 		return new MonomorphizationIdentity(definition, string.Join(",", typeArgumentNames));
 	}
 

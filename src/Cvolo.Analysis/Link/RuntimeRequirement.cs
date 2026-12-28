@@ -16,29 +16,82 @@ namespace Cvolo.Analysis.Link;
 /// </summary>
 internal enum RuntimeHookFamily
 {
+	/// <summary>
+	/// The runtime allocation hook family.
+	/// </summary>
 	DefaultAllocator,
+
+	/// <summary>
+	/// The runtime deallocation hook family.
+	/// </summary>
 	DefaultDeallocator,
+
+	/// <summary>
+	/// The panic and trap hook family.
+	/// </summary>
 	PanicHandler
 }
 
+/// <summary>
+/// The kind of final artifact that carries retained runtime requirements.
+/// </summary>
 internal enum RuntimeArtifactKind
 {
+	/// <summary>
+	/// A source module final artifact.
+	/// </summary>
 	Source,
+
+	/// <summary>
+	/// A compiled object artifact.
+	/// </summary>
 	Object,
+
+	/// <summary>
+	/// An LLVM bitcode artifact.
+	/// </summary>
 	Bitcode,
+
+	/// <summary>
+	/// An imported package artifact.
+	/// </summary>
 	Package,
+
+	/// <summary>
+	/// A final executable artifact.
+	/// </summary>
 	Executable
 }
 
+/// <summary>
+/// The runtime environment available to the final artifact.
+/// </summary>
 internal enum RuntimeEnvironmentKind
 {
+	/// <summary>
+	/// The artifact runs with a hosted runtime that provides standard hooks.
+	/// </summary>
 	Hosted,
+
+	/// <summary>
+	/// The artifact runs without a hosted runtime and requires explicit providers.
+	/// </summary>
 	Freestanding
 }
 
+/// <summary>
+/// Whether a runtime family has no provider or an explicit provider.
+/// </summary>
 internal enum RuntimeSelectionKind
 {
+	/// <summary>
+	/// No provider was selected for the runtime family.
+	/// </summary>
 	Absent,
+
+	/// <summary>
+	/// An explicit provider was selected for the runtime family.
+	/// </summary>
 	Explicit
 }
 
@@ -77,27 +130,53 @@ internal sealed record RuntimeProviderDefinition(
 	/// </summary>
 	internal bool IsUsableFor(RuntimeHookFamily family)
 	{
-		var compatiblePanic = family == RuntimeHookFamily.PanicHandler
-			&& ReturnsNormally
-			&& !IsRecursiveProvider
-			&& !HasEscapingProviderState;
-		var verifiedNonReturning = family == RuntimeHookFamily.PanicHandler
-			&& !ReturnsNormally
-			&& VerifiedNonReturning;
-		if (family == RuntimeHookFamily.PanicHandler && !compatiblePanic && !verifiedNonReturning)
+		if (family == RuntimeHookFamily.PanicHandler)
+		{
+			if (ReturnsNormally)
+			{
+				if (IsRecursiveProvider || HasEscapingProviderState)
+					return false;
+			}
+			else if (!VerifiedNonReturning)
+			{
+				return false;
+			}
+		}
+
+		if (!IsResolved)
 			return false;
 
-		return IsResolved
-			&& IsAccessible
-			&& !IsAmbiguous
-			&& !IsDuplicate
-			&& IsConforming
-			&& IsDefaultable
-			&& IsCallable
-			&& HasRequiredSignature
-			&& HasSupportedCallingConvention
-			&& !IsRecursiveProvider
-			&& !HasEscapingProviderState;
+		if (!IsAccessible)
+			return false;
+
+		if (IsAmbiguous)
+			return false;
+
+		if (IsDuplicate)
+			return false;
+
+		if (!IsConforming)
+			return false;
+
+		if (!IsDefaultable)
+			return false;
+
+		if (!IsCallable)
+			return false;
+
+		if (!HasRequiredSignature)
+			return false;
+
+		if (!HasSupportedCallingConvention)
+			return false;
+
+		if (IsRecursiveProvider)
+			return false;
+
+		if (HasEscapingProviderState)
+			return false;
+
+		return true;
 	}
 }
 
@@ -122,13 +201,37 @@ internal sealed record RuntimeProviderReference(
 	RuntimeProviderDefinition? Definition = null,
 	string ToolchainAbiMode = TargetAbiMode.StandardName)
 {
-	internal bool IsClosed => Enum.IsDefined(Family)
-		&& !string.IsNullOrWhiteSpace(ProviderIdentity)
-		&& !string.IsNullOrWhiteSpace(SymbolIdentity)
-		&& !string.IsNullOrWhiteSpace(AbiKey)
-		&& ContractRevision > 0
-		&& !string.IsNullOrWhiteSpace(TargetTriple)
-		&& PointerBytes > 0;
+	/// <summary>
+	/// Checks that every required provider identity and target fact is populated.
+	/// </summary>
+	internal bool IsClosed
+	{
+		get
+		{
+			if (!Enum.IsDefined(Family))
+				return false;
+
+			if (string.IsNullOrWhiteSpace(ProviderIdentity))
+				return false;
+
+			if (string.IsNullOrWhiteSpace(SymbolIdentity))
+				return false;
+
+			if (string.IsNullOrWhiteSpace(AbiKey))
+				return false;
+
+			if (ContractRevision <= 0)
+				return false;
+
+			if (string.IsNullOrWhiteSpace(TargetTriple))
+				return false;
+
+			if (PointerBytes <= 0)
+				return false;
+
+			return true;
+		}
+	}
 }
 
 /// <summary>
@@ -156,14 +259,40 @@ internal sealed record RuntimeRequirement(
 	/// </summary>
 	internal ImmutableArray<string> RequiredTypeIdentities { get; init; } = RuntimeRequirementCollector.RequiredTypeIdentitiesFor(Family);
 
-	internal bool IsClosed => Enum.IsDefined(Family)
-		&& ContractRevision > 0
-		&& !string.IsNullOrWhiteSpace(SignatureAbiKey)
-		&& !string.IsNullOrWhiteSpace(TargetCompatibility)
-		&& !string.IsNullOrWhiteSpace(OriginBodyOrArtifact)
-		&& !string.IsNullOrWhiteSpace(RequiredSymbolIdentity)
-		&& RequiredHookImports is { IsDefault: false, Length: > 0 }
-		&& RequiredTypeIdentities is { IsDefault: false, Length: > 0 };
+	/// <summary>
+	/// Checks that every required demand identity, compatibility value, and canonical hook list is populated.
+	/// </summary>
+	internal bool IsClosed
+	{
+		get
+		{
+			if (!Enum.IsDefined(Family))
+				return false;
+
+			if (ContractRevision <= 0)
+				return false;
+
+			if (string.IsNullOrWhiteSpace(SignatureAbiKey))
+				return false;
+
+			if (string.IsNullOrWhiteSpace(TargetCompatibility))
+				return false;
+
+			if (string.IsNullOrWhiteSpace(OriginBodyOrArtifact))
+				return false;
+
+			if (string.IsNullOrWhiteSpace(RequiredSymbolIdentity))
+				return false;
+
+			if (RequiredHookImports is not { IsDefault: false, Length: > 0 })
+				return false;
+
+			if (RequiredTypeIdentities is not { IsDefault: false, Length: > 0 })
+				return false;
+
+			return true;
+		}
+	}
 }
 
 /// <summary>
@@ -174,9 +303,19 @@ internal sealed record AllocatorSelection(RuntimeSelectionKind Kind, RuntimeProv
 {
 	internal static AllocatorSelection Absent { get; } = new(RuntimeSelectionKind.Absent, null);
 
+	/// <summary>
+	/// Creates an explicit allocator selection for a resolved provider reference.
+	/// </summary>
+	/// <param name="provider">
+	/// The provider reference selected explicitly by the caller.
+	/// </param>
+	/// <returns>
+	/// An explicit allocator selection bound to the provider.
+	/// </returns>
 	internal static AllocatorSelection Explicit(RuntimeProviderReference provider)
 	{
 		ArgumentNullException.ThrowIfNull(provider);
+
 		return new AllocatorSelection(RuntimeSelectionKind.Explicit, provider);
 	}
 }
@@ -188,13 +327,26 @@ internal sealed record PanicSelection(RuntimeSelectionKind Kind, RuntimeProvider
 {
 	internal static PanicSelection Absent { get; } = new(RuntimeSelectionKind.Absent, null);
 
+	/// <summary>
+	/// Creates an explicit panic handler selection for a resolved provider reference.
+	/// </summary>
+	/// <param name="provider">
+	/// The provider reference selected explicitly by the caller.
+	/// </param>
+	/// <returns>
+	/// An explicit panic selection bound to the provider.
+	/// </returns>
 	internal static PanicSelection Explicit(RuntimeProviderReference provider)
 	{
 		ArgumentNullException.ThrowIfNull(provider);
+
 		return new PanicSelection(RuntimeSelectionKind.Explicit, provider);
 	}
 }
 
+/// <summary>
+/// Verified target layout, ABI, and feature facts used by runtime provider validation.
+/// </summary>
 internal sealed record RuntimeTargetFacts(
 	string TargetTriple,
 	int PointerBytes,
@@ -215,38 +367,77 @@ internal sealed record RuntimeTargetFacts(
 {
 	internal int EffectiveNativeIntegerBytes => NativeIntegerBytes > 0 ? NativeIntegerBytes : PointerBytes;
 	internal int EffectiveNativeIntegerBitWidth => EffectiveNativeIntegerBytes * 8;
-	internal int EffectivePointerAlignmentBytes => PointerAlignmentBytes > 0 ? PointerAlignmentBytes : ResolvePointerAlignment();
+
+	internal int EffectivePointerAlignmentBytes
+	{
+		get => PointerAlignmentBytes > 0 ? PointerAlignmentBytes : ResolvePointerAlignment();
+	}
+
 	internal int EffectiveFunctionPointerBytes => FunctionPointerBytes > 0 ? FunctionPointerBytes : PointerBytes;
 	internal int EffectiveFunctionPointerAlignmentBytes => FunctionPointerAlignmentBytes > 0
-		? FunctionPointerAlignmentBytes : EffectivePointerAlignmentBytes;
-	internal TargetEndianness EffectiveEndianness => Endianness != TargetEndianness.Unknown
-		? Endianness : InferEndianness();
-	internal ImmutableArray<string> EffectiveCallingConventions => SupportedCallingConventions is { IsDefault: false } conventions
-		&& conventions.Length > 0 ? conventions : ImmutableArray.Create("C", "system");
+		? FunctionPointerAlignmentBytes
+		: EffectivePointerAlignmentBytes;
+
+	internal TargetEndianness EffectiveEndianness
+	{
+		get => Endianness != TargetEndianness.Unknown ? Endianness : InferEndianness();
+	}
+
+	internal ImmutableArray<string> EffectiveCallingConventions
+	{
+		get
+		{
+			if (SupportedCallingConventions is { IsDefault: false } conventions && conventions.Length > 0)
+			{
+				return conventions;
+			}
+
+			return ImmutableArray.Create("C", "system");
+		}
+	}
+
 	internal string TargetIdentityKey => $"{TargetTriple}/{PointerBytes}/{DataLayout}/{ToolchainAbiMode}/{PlainCharSignedness}/{EffectiveEndianness}";
 
 	internal bool IsClosed
 	{
 		get
 		{
-			if (string.IsNullOrWhiteSpace(TargetTriple) || PointerBytes is not (4 or 8)
-				|| string.IsNullOrWhiteSpace(DataLayout)
-				|| string.IsNullOrWhiteSpace(ToolchainAbiMode))
+			if (string.IsNullOrWhiteSpace(TargetTriple))
+				return false;
+
+			if (PointerBytes is not (4 or 8))
+				return false;
+
+			if (string.IsNullOrWhiteSpace(DataLayout))
+				return false;
+
+			if (string.IsNullOrWhiteSpace(ToolchainAbiMode))
 				return false;
 
 			var target = TargetContext.Create(TargetTriple, PointerBytes, DataLayout);
-			if (!target.IsLayoutSupported || EffectiveEndianness != TargetEndianness.Little)
+			if (!target.IsLayoutSupported)
+				return false;
+
+			if (EffectiveEndianness != TargetEndianness.Little)
 				return false;
 
 			var canonical = CompilationTargetProfile.ResolveDataLayout(TargetTriple, PointerBytes);
 			if (canonical is not null && !string.Equals(canonical, DataLayout, StringComparison.Ordinal))
 				return false;
 
-			return EffectiveNativeIntegerBytes > 0
-				&& IsPowerOfTwo(EffectivePointerAlignmentBytes)
-				&& IsPowerOfTwo(EffectiveFunctionPointerAlignmentBytes)
-				&& EffectiveFunctionPointerBytes > 0
-				&& EffectiveCallingConventions.Contains("C", StringComparer.Ordinal);
+			if (EffectiveNativeIntegerBytes <= 0)
+				return false;
+
+			if (!IsPowerOfTwo(EffectivePointerAlignmentBytes))
+				return false;
+
+			if (!IsPowerOfTwo(EffectiveFunctionPointerAlignmentBytes))
+				return false;
+
+			if (EffectiveFunctionPointerBytes <= 0)
+				return false;
+
+			return EffectiveCallingConventions.Contains("C", StringComparer.Ordinal);
 		}
 	}
 
@@ -259,8 +450,14 @@ internal sealed record RuntimeTargetFacts(
 	{
 		ArgumentNullException.ThrowIfNull(target);
 		facts = default!;
-		if (!target.IsLayoutSupported || target.Endianness != TargetEndianness.Little
-			|| string.IsNullOrWhiteSpace(target.DataLayout))
+
+		if (!target.IsLayoutSupported)
+			return false;
+
+		if (target.Endianness != TargetEndianness.Little)
+			return false;
+
+		if (string.IsNullOrWhiteSpace(target.DataLayout))
 			return false;
 
 		facts = new RuntimeTargetFacts(target.Triple, target.PointerBytes, supportsAllocationFreeTrap,
@@ -270,6 +467,7 @@ internal sealed record RuntimeTargetFacts(
 			target.PlainCharSignedness, target.ToolchainAbiMode,
 			target.ExtendsSubWordIntegerArguments, target.BooleanArgumentsZeroExtended,
 			target.SupportedCallingConventions);
+
 		return facts.IsClosed;
 	}
 
@@ -282,20 +480,36 @@ internal sealed record RuntimeTargetFacts(
 		var abiMode = new TargetAbiMode(ToolchainAbiMode, PlainCharSignedness,
 			ExtendsSubWordIntegerArguments, BooleanArgumentsZeroExtended, EffectiveCallingConventions);
 		var target = TargetContext.Create(TargetTriple, PointerBytes, DataLayout, abiMode: abiMode);
+
 		return target.TryGetPrimitiveFacts(type, out facts);
 	}
 
+	/// <summary>
+	/// Infers the target endianness from the data-layout prefix when no explicit value is recorded.
+	/// </summary>
+	/// <returns>
+	/// The endianness encoded by the data layout, or <see cref="TargetEndianness.Unknown"/> when absent.
+	/// </returns>
 	private TargetEndianness InferEndianness()
 	{
 		if (string.IsNullOrWhiteSpace(DataLayout))
 			return TargetEndianness.Unknown;
+
 		if (DataLayout.StartsWith("E", StringComparison.Ordinal))
 			return TargetEndianness.Big;
+
 		if (DataLayout.StartsWith("e", StringComparison.Ordinal))
 			return TargetEndianness.Little;
+
 		return TargetEndianness.Unknown;
 	}
 
+	/// <summary>
+	/// Resolves the pointer alignment from the data layout, falling back to the pointer width.
+	/// </summary>
+	/// <returns>
+	/// The pointer alignment in bytes.
+	/// </returns>
 	private int ResolvePointerAlignment()
 	{
 		if (!string.IsNullOrWhiteSpace(DataLayout))
@@ -305,15 +519,35 @@ internal sealed record RuntimeTargetFacts(
 				var parts = component.Split(':');
 				if (parts.Length < 3 || parts[0] is not ("p" or "p0"))
 					continue;
-				if (int.TryParse(parts[1], out var bits) && bits == PointerBytes * 8
-					&& int.TryParse(parts[2], out var alignmentBits) && alignmentBits > 0 && alignmentBits % 8 == 0)
-					return alignmentBits / 8;
+
+				if (!int.TryParse(parts[1], out var bits))
+					continue;
+
+				if (bits != PointerBytes * 8)
+					continue;
+
+				if (!int.TryParse(parts[2], out var alignmentBits))
+					continue;
+
+				if (alignmentBits <= 0 || alignmentBits % 8 != 0)
+					continue;
+
+				return alignmentBits / 8;
 			}
 		}
 
 		return PointerBytes;
 	}
 
+	/// <summary>
+	/// Reports whether a positive integer is an exact power of two.
+	/// </summary>
+	/// <param name="value">
+	/// The integer to test.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the value is positive and a power of two; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool IsPowerOfTwo(int value)
 	{
 		return value > 0 && (value & (value - 1)) == 0;
@@ -331,8 +565,28 @@ internal sealed record FinalRuntimeInputs(
 	PanicSelection Panic,
 	RuntimeTargetFacts TargetFacts)
 {
-	internal bool IsClosed => Enum.IsDefined(ArtifactKind) && Enum.IsDefined(Environment)
-		&& Allocator is not null && Panic is not null && TargetFacts is { IsClosed: true };
+	/// <summary>
+	/// Checks that every runtime input record and the nested target facts are complete.
+	/// </summary>
+	internal bool IsClosed
+	{
+		get
+		{
+			if (!Enum.IsDefined(ArtifactKind))
+				return false;
+
+			if (!Enum.IsDefined(Environment))
+				return false;
+
+			if (Allocator is null)
+				return false;
+
+			if (Panic is null)
+				return false;
+
+			return TargetFacts is { IsClosed: true };
+		}
+	}
 
 	/// <summary>
 	/// Exact deterministic revision of the selected runtime artifact,
@@ -340,18 +594,48 @@ internal sealed record FinalRuntimeInputs(
 	/// provider selection or target input changes this revision and
 	/// invalidates dependent adapter receipts.
 	/// </summary>
-	internal string Revision => $"{ArtifactKind}|{Environment}|{Describe(Allocator)}|{Describe(Panic)}|{TargetFacts.TargetIdentityKey}|{TargetFacts.SupportsAllocationFreeTrap}|{TargetFacts.EffectiveNativeIntegerBitWidth}";
+	internal string Revision
+	{
+		get => $"{ArtifactKind}|{Environment}|{Describe(Allocator)}|{Describe(Panic)}|{TargetFacts.TargetIdentityKey}|{TargetFacts.SupportsAllocationFreeTrap}|{TargetFacts.EffectiveNativeIntegerBitWidth}";
+	}
 
+	/// <summary>
+	/// Serializes an allocator selection kind and provider into the revision key.
+	/// </summary>
+	/// <param name="selection">
+	/// The allocator selection to describe.
+	/// </param>
+	/// <returns>
+	/// The textual selection key.
+	/// </returns>
 	private static string Describe(AllocatorSelection selection)
 	{
 		return $"{selection.Kind}:{DescribeProvider(selection.Provider)}";
 	}
 
+	/// <summary>
+	/// Serializes a panic selection kind and provider into the revision key.
+	/// </summary>
+	/// <param name="selection">
+	/// The panic selection to describe.
+	/// </param>
+	/// <returns>
+	/// The textual selection key.
+	/// </returns>
 	private static string Describe(PanicSelection selection)
 	{
 		return $"{selection.Kind}:{DescribeProvider(selection.Provider)}";
 	}
 
+	/// <summary>
+	/// Serializes the resolved provider identity fields into the revision key.
+	/// </summary>
+	/// <param name="provider">
+	/// The selected provider reference, or <see langword="null"/> when absent.
+	/// </param>
+	/// <returns>
+	/// The textual provider key or the absent sentinel.
+	/// </returns>
 	private static string DescribeProvider(RuntimeProviderReference? provider)
 	{
 		if (provider is null)
@@ -361,12 +645,18 @@ internal sealed record FinalRuntimeInputs(
 	}
 }
 
+/// <summary>
+/// A resolved provider bound to one runtime hook family for a final artifact.
+/// </summary>
 internal sealed record RuntimeProviderBinding(
 	RuntimeHookFamily Family,
 	RuntimeProviderReference Provider,
 	bool IsDefault,
 	bool IsTargetTrap);
 
+/// <summary>
+/// Enforcement behavior generated for one runtime provider adapter.
+/// </summary>
 internal sealed record RuntimeAdapterPlan(
 	RuntimeHookFamily Family,
 	string AdapterIdentity,
@@ -399,10 +689,17 @@ internal sealed record RuntimePlanResolution(
 				$"{binding.Family}:{binding.Provider.ProviderIdentity}:{binding.Provider.SymbolIdentity}:{binding.Provider.AbiKey}:{binding.Provider.ContractRevision}:{binding.IsDefault}:{binding.IsTargetTrap}"));
 			var adapters = string.Join(";", Adapters.Select(adapter =>
 				$"{adapter.Family}:{adapter.AdapterIdentity}:{adapter.ProviderIdentity}:{adapter.EnforcesNoNormalSuccessor}:{adapter.EnforcesOrdinaryFailureNoRetry}:{adapter.ForcesFailStopTrap}"));
+
 			return $"{bindings}|{adapters}|{HasHiddenHostedImports}|{HasDeferredFinalLinkDemands}";
 		}
 	}
 
+	/// <summary>
+	/// Throws an invalid-operation exception carrying all recorded resolution errors.
+	/// </summary>
+	/// <exception cref="InvalidOperationException">
+	/// The plan is not valid.
+	/// </exception>
 	internal void RequireValid()
 	{
 		if (!IsValid)
@@ -410,6 +707,9 @@ internal sealed record RuntimePlanResolution(
 	}
 }
 
+/// <summary>
+/// An immutable snapshot of runtime requirements retained by one producer for one target.
+/// </summary>
 internal sealed record RuntimeRequirementSnapshot(
 	string ProducerIdentity,
 	string TargetTriple,
@@ -417,10 +717,28 @@ internal sealed record RuntimeRequirementSnapshot(
 	ImmutableArray<RuntimeRequirement> Requirements,
 	bool HasUnprovableAbsence = false)
 {
-	internal bool IsClosed => !string.IsNullOrWhiteSpace(ProducerIdentity)
-		&& !string.IsNullOrWhiteSpace(TargetTriple) && PointerBytes is 4 or 8
-		&& !Requirements.IsDefault
-		&& Requirements.All(requirement => requirement is { IsClosed: true });
+	/// <summary>
+	/// Checks that the snapshot producer, target facts, and retained requirements are complete.
+	/// </summary>
+	internal bool IsClosed
+	{
+		get
+		{
+			if (string.IsNullOrWhiteSpace(ProducerIdentity))
+				return false;
+
+			if (string.IsNullOrWhiteSpace(TargetTriple))
+				return false;
+
+			if (PointerBytes is not (4 or 8))
+				return false;
+
+			if (Requirements.IsDefault)
+				return false;
+
+			return Requirements.All(requirement => requirement is { IsClosed: true });
+		}
+	}
 }
 
 /// <summary>
@@ -466,24 +784,82 @@ internal static class RuntimeRequirementCollector
 		};
 	}
 
+	/// <summary>
+	/// Collects the runtime hook requirements of a verified module's source artifact.
+	/// </summary>
+	/// <param name="module">
+	/// The verified module whose reachable bodies are inspected.
+	/// </param>
+	/// <returns>
+	/// The retained runtime requirements in canonical family order.
+	/// </returns>
 	internal static ImmutableArray<RuntimeRequirement> Collect(VerifiedModule module)
 	{
 		return Collect(module, RuntimeArtifactKind.Source, out _);
 	}
 
+	/// <summary>
+	/// Collects the runtime hook requirements of a verified module for one artifact kind.
+	/// </summary>
+	/// <param name="module">
+	/// The verified module whose reachable bodies are inspected.
+	/// </param>
+	/// <param name="artifactKind">
+	/// The final artifact kind recorded in the requirement origin.
+	/// </param>
+	/// <returns>
+	/// The retained runtime requirements in canonical family order.
+	/// </returns>
 	internal static ImmutableArray<RuntimeRequirement> Collect(VerifiedModule module, RuntimeArtifactKind artifactKind)
 	{
 		return Collect(module, artifactKind, out _);
 	}
 
+	/// <summary>
+	/// Collects the runtime hook requirements of a verified module and reports unprovable flow evidence.
+	/// </summary>
+	/// <param name="module">
+	/// The verified module whose reachable bodies are inspected.
+	/// </param>
+	/// <param name="artifactKind">
+	/// The final artifact kind recorded in the requirement origin.
+	/// </param>
+	/// <param name="hasUnprovableAbsence">
+	/// Receives whether any body could not prove the absence of runtime hooks.
+	/// </param>
+	/// <returns>
+	/// The retained runtime requirements in canonical family order.
+	/// </returns>
 	internal static ImmutableArray<RuntimeRequirement> Collect(VerifiedModule module, RuntimeArtifactKind artifactKind,
 		out bool hasUnprovableAbsence)
 	{
 		ArgumentNullException.ThrowIfNull(module);
+
 		return CollectBodies(module.Plan.Bodies.Select(body => (body.Name, body.Graph)),
 			module.Target.Triple, module.Target.PointerBytes, artifactKind, out hasUnprovableAbsence);
 	}
 
+	/// <summary>
+	/// Collects runtime hook requirements from an explicit body graph sequence without a module wrapper.
+	/// </summary>
+	/// <param name="bodies">
+	/// The named body graphs to inspect for runtime hook operations.
+	/// </param>
+	/// <param name="targetTriple">
+	/// The target triple recorded in each requirement's target compatibility.
+	/// </param>
+	/// <param name="pointerBytes">
+	/// The target pointer width recorded in each requirement's target compatibility.
+	/// </param>
+	/// <param name="artifactKind">
+	/// The final artifact kind recorded in the requirement origin.
+	/// </param>
+	/// <param name="hasUnprovableAbsence">
+	/// Receives whether any body could not prove the absence of runtime hooks.
+	/// </param>
+	/// <returns>
+	/// The retained runtime requirements in canonical family order.
+	/// </returns>
 	internal static ImmutableArray<RuntimeRequirement> CollectBodies(
 		IEnumerable<(string Name, MirBody Graph)> bodies, string targetTriple, int pointerBytes,
 		RuntimeArtifactKind artifactKind, out bool hasUnprovableAbsence)
@@ -492,6 +868,7 @@ internal static class RuntimeRequirementCollector
 		var deallocatorBodies = new SortedSet<string>(StringComparer.Ordinal);
 		var panicBodies = new SortedSet<string>(StringComparer.Ordinal);
 		hasUnprovableAbsence = false;
+
 		foreach (var (bodyName, graph) in bodies)
 		{
 			var flow = MirControlFlow.Create(graph);
@@ -501,6 +878,7 @@ internal static class RuntimeRequirementCollector
 				allocatorBodies.Add(bodyName);
 				deallocatorBodies.Add(bodyName);
 				panicBodies.Add(bodyName);
+
 				continue;
 			}
 
@@ -516,42 +894,97 @@ internal static class RuntimeRequirementCollector
 						allocatorBodies.Add(bodyName);
 						panicBodies.Add(bodyName);
 					}
+
 					if (instruction is MirFormatStringFinish)
 					{
 						allocatorBodies.Add(bodyName);
 						deallocatorBodies.Add(bodyName);
 						panicBodies.Add(bodyName);
 					}
+
 					if (instruction is MirStringAsCString)
 					{
 						panicBodies.Add(bodyName);
 					}
+
 					if (instruction is MirDestroyOld destroy && HasRelease(destroy.Operations))
+					{
 						deallocatorBodies.Add(bodyName);
+					}
+
 					if (instruction is MirDiscardOwner discard && HasRelease(discard.Operations))
+					{
 						deallocatorBodies.Add(bodyName);
+					}
 				}
 
 				if (block.Terminator is MirTrap)
+				{
 					panicBodies.Add(bodyName);
+				}
+
 				if (block.Terminator is MirReturn ret && HasRelease(ret.CleanupOperations))
+				{
 					deallocatorBodies.Add(bodyName);
+				}
+
 				foreach (var edge in MirControlFlow.Successors(block.Terminator))
 				{
 					if (HasRelease(edge.CleanupOperations))
+					{
 						deallocatorBodies.Add(bodyName);
+					}
 				}
 			}
 		}
 
 		var targetCompatibility = targetTriple + "/" + pointerBytes;
-		return FromSignals(OriginFor(artifactKind, allocatorBodies, targetCompatibility), targetCompatibility,
-			pointerBytes, allocatorBodies.Count > 0, allocatorBodies.Count > 0 && deallocatorBodies.Count > 0,
-			panicBodies.Count > 0, hasUnprovableAbsence,
+
+		return FromSignals(
+			OriginFor(artifactKind, allocatorBodies, targetCompatibility),
+			targetCompatibility,
+			pointerBytes,
+			allocatorBodies.Count > 0,
+			allocatorBodies.Count > 0 && deallocatorBodies.Count > 0,
+			panicBodies.Count > 0,
+			hasUnprovableAbsence,
 			OriginFor(artifactKind, deallocatorBodies, targetCompatibility),
 			OriginFor(artifactKind, panicBodies, targetCompatibility));
 	}
 
+	/// <summary>
+	/// Builds the canonical retained requirements from verified hook presence signals.
+	/// </summary>
+	/// <param name="origin">
+	/// The default origin label used for any requirement without a specialized origin.
+	/// </param>
+	/// <param name="targetCompatibility">
+	/// The target compatibility prefix to normalize with the pointer width.
+	/// </param>
+	/// <param name="pointerBytes">
+	/// The target pointer width in bytes.
+	/// </param>
+	/// <param name="requiresAllocator">
+	/// Whether an allocator requirement must be emitted.
+	/// </param>
+	/// <param name="requiresDeallocator">
+	/// Whether a deallocator requirement must be emitted.
+	/// </param>
+	/// <param name="requiresPanic">
+	/// Whether a panic handler requirement must be emitted.
+	/// </param>
+	/// <param name="unprovableAbsence">
+	/// When <see langword="true"/>, all three hook families are required.
+	/// </param>
+	/// <param name="deallocatorOrigin">
+	/// The specialized deallocator origin, or <see langword="null"/> to reuse the default origin.
+	/// </param>
+	/// <param name="panicOrigin">
+	/// The specialized panic origin, or <see langword="null"/> to reuse the default origin.
+	/// </param>
+	/// <returns>
+	/// The retained runtime requirements in canonical family order.
+	/// </returns>
 	internal static ImmutableArray<RuntimeRequirement> FromSignals(string origin, string targetCompatibility, int pointerBytes,
 		bool requiresAllocator, bool requiresDeallocator, bool requiresPanic, bool unprovableAbsence = false,
 		string? deallocatorOrigin = null, string? panicOrigin = null)
@@ -560,6 +993,7 @@ internal static class RuntimeRequirementCollector
 		var target = targetCompatibility.EndsWith(suffix, StringComparison.Ordinal)
 			? targetCompatibility
 			: targetCompatibility + suffix;
+
 		if (unprovableAbsence)
 		{
 			requiresAllocator = true;
@@ -568,26 +1002,64 @@ internal static class RuntimeRequirementCollector
 		}
 
 		var builder = ImmutableArray.CreateBuilder<RuntimeRequirement>();
+
 		if (requiresAllocator)
+		{
 			builder.Add(new RuntimeRequirement(RuntimeHookFamily.DefaultAllocator, CurrentContractRevision,
 				AllocatorSignature, target, origin, AllocatorAdapterSymbol));
+		}
+
 		if (requiresDeallocator)
+		{
 			builder.Add(new RuntimeRequirement(RuntimeHookFamily.DefaultDeallocator, CurrentContractRevision,
 				DeallocatorSignature, target, deallocatorOrigin ?? origin, DeallocatorAdapterSymbol));
+		}
+
 		if (requiresPanic)
+		{
 			builder.Add(new RuntimeRequirement(RuntimeHookFamily.PanicHandler, CurrentContractRevision,
 				PanicSignature, target, panicOrigin ?? origin, PanicAdapterSymbol));
+		}
+
 		return builder.ToImmutable();
 	}
 
+	/// <summary>
+	/// Collects a module's runtime requirements and wraps them in a producer snapshot.
+	/// </summary>
+	/// <param name="module">
+	/// The verified module whose requirements are retained.
+	/// </param>
+	/// <param name="artifactKind">
+	/// The final artifact kind recorded in the requirement origin.
+	/// </param>
+	/// <returns>
+	/// A closed runtime requirement snapshot for the module target.
+	/// </returns>
 	internal static RuntimeRequirementSnapshot Snapshot(VerifiedModule module, RuntimeArtifactKind artifactKind)
 	{
 		ArgumentNullException.ThrowIfNull(module);
-		var requirements = Collect(module, artifactKind, out var unprovable);
+		var requirements = Collect(module, artifactKind, out var hasUnprovableAbsence);
+
 		return new RuntimeRequirementSnapshot("module:" + module.Target.Triple, module.Target.Triple,
-			module.Target.PointerBytes, requirements, unprovable);
+			module.Target.PointerBytes, requirements, hasUnprovableAbsence);
 	}
 
+	/// <summary>
+	/// Builds the canonical origin label for one artifact kind and body set.
+	/// </summary>
+	/// <param name="artifactKind">
+	/// The final artifact kind recorded in the origin.
+	/// </param>
+	/// <param name="bodies">
+	/// The sorted body names that triggered the requirement.
+	/// </param>
+	/// <param name="targetCompatibility">
+	/// The target compatibility suffix of the origin.
+	/// </param>
+	/// <returns>
+	/// The stable origin label.
+	/// </returns>
 	private static string OriginFor(RuntimeArtifactKind artifactKind, SortedSet<string> bodies, string targetCompatibility)
 	{
 		if (bodies.Count == 0)
@@ -596,6 +1068,15 @@ internal static class RuntimeRequirementCollector
 		return $"{artifactKind}:{string.Join('|', bodies)}:{targetCompatibility}";
 	}
 
+	/// <summary>
+	/// Checks whether a cleanup operation sequence contains a deallocating drop step.
+	/// </summary>
+	/// <param name="operations">
+	/// The cleanup operations to inspect.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when a release step is present; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool HasRelease(ImmutableArray<MirBoundCleanupStep> operations)
 	{
 		return operations.Any(operation => operation.Step.Kind is MirDropStepKind.ReleaseBacking or MirDropStepKind.ReleaseStringPayload);
@@ -608,57 +1089,90 @@ internal static class RuntimeRequirementCollector
 /// </summary>
 internal static class RuntimeProviderResolver
 {
+	/// <summary>
+	/// Resolves an explicit allocator provider name against the linked struct type definitions.
+	/// </summary>
+	/// <param name="context">
+	/// The binding context whose struct types, protocol types, and contract services are consulted.
+	/// </param>
+	/// <param name="requested">
+	/// The provider name written by the caller.
+	/// </param>
+	/// <param name="facts">
+	/// The verified target facts that constrain the resulting provider reference.
+	/// </param>
+	/// <param name="error">
+	/// Receives the validation error when the provider cannot be selected, or <see langword="null"/> when it can.
+	/// </param>
+	/// <returns>
+	/// The explicit provider reference carrying the resolved definition evidence.
+	/// </returns>
 	internal static RuntimeProviderReference ResolveAllocator(BindingContext context, string requested,
 		RuntimeTargetFacts facts, out string? error)
 	{
 		ArgumentNullException.ThrowIfNull(context);
+
 		var targetCompatibility = facts.TargetTriple + "/" + facts.PointerBytes;
 		var matches = new List<StructTypeSymbol>();
+
 		foreach (var (key, type) in context.StructTypes)
 		{
 			var simpleName = type.Name.Contains('.') ? type.Name[(type.Name.LastIndexOf('.') + 1)..] : type.Name;
-			if (string.Equals(key, requested, StringComparison.Ordinal)
-				|| string.Equals(type.Name, requested, StringComparison.Ordinal)
-				|| string.Equals(simpleName, requested, StringComparison.Ordinal))
+			if (MatchesRequestedProviderName(key, type.Name, simpleName, requested))
+			{
 				matches.Add(type);
+			}
 		}
 
 		error = null;
 		var hasDefinition = matches.Count == 1;
-		var isDuplicate = matches.Count > 1 && matches.Select(type => type.Identity).Distinct().Count() > 1;
+		var isDuplicate = HasDuplicateProviderDefinitions(matches);
 		var structType = hasDefinition ? matches[0] : null;
 		var conforming = false;
 		var defaultable = true;
+
 		if (structType is not null)
 		{
-			var allocatorContract = context.ProtocolTypes.Values.FirstOrDefault(protocol =>
-				string.Equals(protocol.Name, "Allocator", StringComparison.Ordinal)
-				|| protocol.Name.EndsWith(".Allocator", StringComparison.Ordinal));
-			conforming = allocatorContract is not null && context.TypeSatisfiesContract(structType, allocatorContract);
+			var allocatorContract = context.ProtocolTypes.Values.FirstOrDefault(IsAllocatorProtocol);
+			if (allocatorContract is not null)
+			{
+				conforming = context.TypeSatisfiesContract(structType, allocatorContract);
+			}
+
 			var defaultPlan = new DefaultabilityAnalyzer().GetDefaultPlan(structType, GeneralFormationContext.Instance, SafetyTier.Safe);
 			defaultable = defaultPlan.IsEligible;
 		}
 
 		if (matches.Count == 0)
+		{
 			error = $"DefaultAllocator provider '{requested}' has no linked type definition.";
+		}
 		else if (matches.Count > 1)
+		{
 			error = $"DefaultAllocator provider '{requested}' is ambiguous or has duplicate definitions.";
-		else if (structType is not null && structType.Visibility is not (Visibility.Public or Visibility.Internal))
+		}
+		else if (!IsAccessibleProvider(structType))
+		{
 			error = $"DefaultAllocator provider '{requested}' is not accessible.";
+		}
 		else if (!conforming)
+		{
 			error = $"DefaultAllocator provider '{requested}' does not conform to the allocator contract.";
+		}
 		else if (!defaultable)
+		{
 			error = $"DefaultAllocator provider '{requested}' is not defaultable.";
+		}
 
 		var definition = new RuntimeProviderDefinition(requested, RuntimeHookFamily.DefaultAllocator,
 			facts.TargetTriple, facts.PointerBytes, RuntimeRequirementCollector.AllocatorSignature,
 			RuntimeRequirementCollector.CurrentContractRevision, targetCompatibility,
-			IsResolved: structType is not null, IsAccessible: structType is null
-				|| structType.Visibility is Visibility.Public or Visibility.Internal,
+			IsResolved: structType is not null, IsAccessible: IsAccessibleProvider(structType),
 			IsAmbiguous: matches.Count > 1, IsDuplicate: isDuplicate, IsConforming: conforming,
 			IsDefaultable: defaultable, IsCallable: true, HasRequiredSignature: conforming,
 			HasSupportedCallingConvention: true, ReturnsNormally: true, VerifiedNonReturning: false,
 			AllocationFree: false, HostedRuntime: false, ToolchainAbiMode: facts.ToolchainAbiMode);
+
 		return new RuntimeProviderReference(RuntimeHookFamily.DefaultAllocator, requested,
 			RuntimeRequirementCollector.AllocatorAdapterSymbol, RuntimeRequirementCollector.AllocatorSignature,
 			RuntimeRequirementCollector.CurrentContractRevision, facts.TargetTriple, facts.PointerBytes,
@@ -666,12 +1180,117 @@ internal static class RuntimeProviderResolver
 			Definition: definition, ToolchainAbiMode: facts.ToolchainAbiMode);
 	}
 
+	/// <summary>
+	/// Checks whether a linked struct type matches the requested provider by key, full name, or simple name.
+	/// </summary>
+	/// <param name="key">
+	/// The registration key of the linked struct type.
+	/// </param>
+	/// <param name="typeName">
+	/// The full name of the linked struct type.
+	/// </param>
+	/// <param name="simpleName">
+	/// The simple name of the linked struct type.
+	/// </param>
+	/// <param name="requested">
+	/// The provider name requested by the caller.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when one of the names matches; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool MatchesRequestedProviderName(string key, string typeName, string simpleName, string requested)
+	{
+		if (string.Equals(key, requested, StringComparison.Ordinal))
+			return true;
+
+		if (string.Equals(typeName, requested, StringComparison.Ordinal))
+			return true;
+
+		return string.Equals(simpleName, requested, StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Checks whether a resolved struct provider is absent or has public/internal accessibility.
+	/// </summary>
+	/// <param name="structType">
+	/// The resolved struct provider, or <see langword="null"/> when no definition was linked.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the provider is accessible or absent; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool IsAccessibleProvider(StructTypeSymbol? structType)
+	{
+		if (structType is null)
+			return true;
+
+		return structType.Visibility is Visibility.Public or Visibility.Internal;
+	}
+
+	/// <summary>
+	/// Checks whether matching provider types resolve to more than one distinct definition identity.
+	/// </summary>
+	/// <param name="matches">
+	/// The linked struct types that matched the requested provider name.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when multiple distinct identities match; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool HasDuplicateProviderDefinitions(IReadOnlyList<StructTypeSymbol> matches)
+	{
+		if (matches.Count <= 1)
+			return false;
+
+		var distinctCount = matches
+			.Select(type => type.Identity)
+			.Distinct()
+			.Count();
+
+		return distinctCount > 1;
+	}
+
+	/// <summary>
+	/// Checks whether a protocol type represents the built-in allocator contract.
+	/// </summary>
+	/// <param name="protocol">
+	/// The protocol type to inspect.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the protocol is the allocator contract; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool IsAllocatorProtocol(ProtocolTypeSymbol protocol)
+	{
+		if (string.Equals(protocol.Name, "Allocator", StringComparison.Ordinal))
+			return true;
+
+		return protocol.Name.EndsWith(".Allocator", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Resolves an explicit panic handler provider name against the linked function definitions.
+	/// </summary>
+	/// <param name="context">
+	/// The binding context whose declared functions, symbol units, and diagnostics are consulted.
+	/// </param>
+	/// <param name="requested">
+	/// The provider name written by the caller.
+	/// </param>
+	/// <param name="facts">
+	/// The verified target facts that constrain the resulting provider reference.
+	/// </param>
+	/// <param name="error">
+	/// Receives the validation error when the provider cannot be selected, or <see langword="null"/> when it can.
+	/// </param>
+	/// <returns>
+	/// The explicit provider reference carrying the resolved definition evidence.
+	/// </returns>
 	internal static RuntimeProviderReference ResolvePanic(BindingContext context, string requested,
 		RuntimeTargetFacts facts, out string? error)
 	{
 		ArgumentNullException.ThrowIfNull(context);
+
 		var targetCompatibility = facts.TargetTriple + "/" + facts.PointerBytes;
 		var matches = new List<(FunctionSymbol Symbol, FunctionDeclarationSyntax Declaration, string QualifiedName)>();
+
 		foreach (var (declaration, symbol) in context.DeclaredFunctionSymbols)
 		{
 			var unit = symbol.DeclaringUnit ?? (context.SymbolUnits.TryGetValue(symbol.Name, out var mapped) ? mapped : null);
@@ -679,9 +1298,11 @@ internal static class RuntimeProviderResolver
 			var qualified = string.IsNullOrWhiteSpace(namespaceName)
 				? declaration.Name
 				: namespaceName + "." + declaration.Name;
-			if (!string.Equals(qualified, requested, StringComparison.Ordinal)
-				&& !string.Equals(declaration.Name, requested, StringComparison.Ordinal))
+			var matchesQualified = string.Equals(qualified, requested, StringComparison.Ordinal);
+			var matchesSimple = string.Equals(declaration.Name, requested, StringComparison.Ordinal);
+			if (!matchesQualified && !matchesSimple)
 				continue;
+
 			matches.Add((symbol, declaration, qualified));
 		}
 
@@ -691,16 +1312,27 @@ internal static class RuntimeProviderResolver
 		var signatureMatches = hasDefinition && HasPanicSignature(function.Symbol);
 		var conventionSupported = !hasDefinition || function.Symbol.CallingConvention is null or "C" or "system";
 		var accessible = !hasDefinition || function.Symbol.Visibility is Visibility.Public or Visibility.Internal;
+
 		if (matches.Count == 0)
+		{
 			error = $"PanicHandler provider '{requested}' has no linked callable definition.";
+		}
 		else if (matches.Count > 1)
+		{
 			error = $"PanicHandler provider '{requested}' is ambiguous or has duplicate definitions.";
+		}
 		else if (!accessible)
+		{
 			error = $"PanicHandler provider '{requested}' is not accessible.";
+		}
 		else if (!signatureMatches)
+		{
 			error = $"PanicHandler provider '{requested}' does not have the required panic hook signature.";
+		}
 		else if (!conventionSupported)
+		{
 			error = $"PanicHandler provider '{requested}' uses an unsupported calling convention.";
+		}
 
 		var returnsNormally = !hasDefinition || function.Symbol.ReturnType.Name != "noreturn";
 		var verifiedNonReturning = hasDefinition && !returnsNormally;
@@ -712,6 +1344,7 @@ internal static class RuntimeProviderResolver
 			HasRequiredSignature: signatureMatches, HasSupportedCallingConvention: conventionSupported,
 			ReturnsNormally: returnsNormally, VerifiedNonReturning: verifiedNonReturning, AllocationFree: true,
 			HostedRuntime: false, ToolchainAbiMode: facts.ToolchainAbiMode);
+
 		return new RuntimeProviderReference(RuntimeHookFamily.PanicHandler, requested,
 			RuntimeRequirementCollector.PanicAdapterSymbol, RuntimeRequirementCollector.PanicSignature,
 			RuntimeRequirementCollector.CurrentContractRevision, facts.TargetTriple, facts.PointerBytes,
@@ -719,6 +1352,15 @@ internal static class RuntimeProviderResolver
 			HostedRuntime: false, Definition: definition, ToolchainAbiMode: facts.ToolchainAbiMode);
 	}
 
+	/// <summary>
+	/// Checks whether a panic handler function has the canonical five-parameter, non-returning signature.
+	/// </summary>
+	/// <param name="symbol">
+	/// The linked function symbol to validate.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the signature matches the panic hook contract; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool HasPanicSignature(FunctionSymbol symbol)
 	{
 		if (symbol.Parameters.Count != 5)
@@ -729,11 +1371,19 @@ internal static class RuntimeProviderResolver
 			return false;
 
 		var parameters = symbol.Parameters;
-		return parameters[0].Type.Name is "int" or "i32"
-			&& parameters[1].Type is RawPointerTypeSymbol or PointerTypeSymbol
-			&& parameters[2].Type.Name is "usize" or "uintptr" or "nuint" or "nint"
-			&& parameters[3].Type is RawPointerTypeSymbol or PointerTypeSymbol
-			&& parameters[4].Type.Name is "usize" or "uintptr" or "nuint" or "nint";
+		if (parameters[0].Type.Name is not ("int" or "i32"))
+			return false;
+
+		if (parameters[1].Type is not (RawPointerTypeSymbol or PointerTypeSymbol))
+			return false;
+
+		if (parameters[2].Type.Name is not ("usize" or "uintptr" or "nuint" or "nint"))
+			return false;
+
+		if (parameters[3].Type is not (RawPointerTypeSymbol or PointerTypeSymbol))
+			return false;
+
+		return parameters[4].Type.Name is "usize" or "uintptr" or "nuint" or "nint";
 	}
 }
 
@@ -754,44 +1404,68 @@ internal static class RuntimePlanResolver
 		FinalRuntimeInputs? inputs)
 	{
 		var errors = new List<string>();
-		var retained = (requirements ?? []).Where(requirement => requirement is not null).ToArray();
+		var retained = (requirements ?? [])
+			.Where(requirement => requirement is not null)
+			.ToArray();
 		ValidateRequirementShapes(retained, errors);
+
 		if (inputs is null || !inputs.IsClosed)
 		{
 			errors.Add("Final runtime inputs are incomplete.");
+
 			return Invalid(errors, retained);
 		}
 
 		ValidateSelection(inputs.Allocator, inputs, errors, "allocator");
 		ValidateSelection(inputs.Panic, inputs, errors, "panic");
 		var valid = errors.Count == 0;
+
 		return new RuntimePlanResolution(valid, errors.ToImmutableArray(), valid ? retained.ToImmutableArray() : [],
 			[], [], false, HasDeferredFinalLinkDemands: retained.Length > 0);
 	}
 
+	/// <summary>
+	/// Resolves retained runtime requirements against final inputs, including implicit provider selection.
+	/// </summary>
+	/// <param name="requirements">
+	/// The retained requirements to validate and bind, or <see langword="null"/> when none are retained.
+	/// </param>
+	/// <param name="inputs">
+	/// The final runtime inputs used for provider selection, or <see langword="null"/> when incomplete.
+	/// </param>
+	/// <returns>
+	/// The complete resolution result with bindings and adapter plans.
+	/// </returns>
 	internal static RuntimePlanResolution Resolve(IEnumerable<RuntimeRequirement>? requirements, FinalRuntimeInputs? inputs)
 	{
 		var errors = new List<string>();
-		var retained = (requirements ?? []).Where(requirement => requirement is not null).ToArray();
+		var retained = (requirements ?? [])
+			.Where(requirement => requirement is not null)
+			.ToArray();
 		ValidateRequirementShapes(retained, errors);
+
 		if (inputs is null || !inputs.IsClosed)
 			return Invalid(errors.Count == 0 ? ["Final runtime inputs are incomplete."] : errors, retained);
 
 		ValidateSelection(inputs.Allocator, inputs, errors, "allocator");
 		ValidateSelection(inputs.Panic, inputs, errors, "panic");
-		var byFamily = retained.Where(requirement => requirement.IsClosed)
+		var byFamily = retained
+			.Where(requirement => requirement.IsClosed)
 			.GroupBy(requirement => requirement.Family)
 			.ToDictionary(group => group.Key, group => group.First());
 		var bindings = ImmutableArray.CreateBuilder<RuntimeProviderBinding>();
 		var adapters = ImmutableArray.CreateBuilder<RuntimeAdapterPlan>();
 		var hiddenHosted = false;
+
 		foreach (var family in byFamily.Keys.OrderBy(value => value))
 		{
 			var requirement = byFamily[family];
 			var binding = ResolveFamily(family, requirement, inputs, errors);
 			if (binding is null)
 				continue;
+
 			bindings.Add(binding);
+
 			if (binding.Provider.HostedRuntime && inputs.Environment == RuntimeEnvironmentKind.Freestanding)
 			{
 				hiddenHosted = true;
@@ -802,50 +1476,187 @@ internal static class RuntimePlanResolver
 		}
 
 		var valid = errors.Count == 0;
+
 		return new RuntimePlanResolution(valid, errors.ToImmutableArray(), valid ? retained.ToImmutableArray() : [],
 			valid ? bindings.ToImmutable() : [], valid ? adapters.ToImmutable() : [], hiddenHosted);
 	}
 
+	/// <summary>
+	/// Validates that retained requirements are closed and that each family uses one canonical contract.
+	/// </summary>
+	/// <param name="retained">
+	/// The retained requirements collected from the caller.
+	/// </param>
+	/// <param name="errors">
+	/// The diagnostic error list receiving shape and contract violations.
+	/// </param>
 	private static void ValidateRequirementShapes(RuntimeRequirement[] retained, List<string> errors)
 	{
 		foreach (var requirement in retained)
 		{
 			if (!requirement.IsClosed)
+			{
 				errors.Add("Runtime requirement is not closed.");
+			}
 		}
 
-		foreach (var group in retained.Where(requirement => requirement.IsClosed).GroupBy(requirement => requirement.Family))
+		var closedGroups = retained
+			.Where(requirement => requirement.IsClosed)
+			.GroupBy(requirement => requirement.Family);
+
+		foreach (var group in closedGroups)
 		{
 			var first = group.First();
-			var canonicalSignature = first.Family switch
+			var canonicalSignature = GetCanonicalSignature(first.Family);
+			var canonicalSymbol = GetCanonicalSymbol(first.Family);
+
+			if (HasConflictingContract(group, first))
 			{
-				RuntimeHookFamily.DefaultAllocator => RuntimeRequirementCollector.AllocatorSignature,
-				RuntimeHookFamily.DefaultDeallocator => RuntimeRequirementCollector.DeallocatorSignature,
-				RuntimeHookFamily.PanicHandler => RuntimeRequirementCollector.PanicSignature,
-				_ => string.Empty
-			};
-			var canonicalSymbol = first.Family switch
-			{
-				RuntimeHookFamily.DefaultAllocator => RuntimeRequirementCollector.AllocatorAdapterSymbol,
-				RuntimeHookFamily.DefaultDeallocator => RuntimeRequirementCollector.DeallocatorAdapterSymbol,
-				RuntimeHookFamily.PanicHandler => RuntimeRequirementCollector.PanicAdapterSymbol,
-				_ => string.Empty
-			};
-			if (group.Any(requirement => requirement.ContractRevision != first.ContractRevision
-				|| !string.Equals(requirement.SignatureAbiKey, first.SignatureAbiKey, StringComparison.Ordinal)
-				|| !string.Equals(requirement.TargetCompatibility, first.TargetCompatibility, StringComparison.Ordinal)))
 				errors.Add($"Runtime family '{first.Family}' has conflicting hook contract requirements.");
+			}
+
 			var canonicalHookImports = RuntimeRequirementCollector.RequiredHookImportsFor(first.Family);
 			var canonicalTypeIdentities = RuntimeRequirementCollector.RequiredTypeIdentitiesFor(first.Family);
-			if (group.Any(requirement => !string.Equals(requirement.SignatureAbiKey, canonicalSignature, StringComparison.Ordinal)
-				|| !string.Equals(requirement.RequiredSymbolIdentity, canonicalSymbol, StringComparison.Ordinal)
-				|| requirement.ContractRevision != RuntimeRequirementCollector.CurrentContractRevision
-				|| !requirement.RequiredHookImports.SequenceEqual(canonicalHookImports, StringComparer.Ordinal)
-				|| !requirement.RequiredTypeIdentities.SequenceEqual(canonicalTypeIdentities, StringComparer.Ordinal)))
+			if (HasNonCanonicalContract(group, canonicalSignature, canonicalSymbol, canonicalHookImports, canonicalTypeIdentities))
+			{
 				errors.Add($"Runtime family '{first.Family}' does not use the canonical ABI or contract revision.");
+			}
 		}
 	}
 
+	/// <summary>
+	/// Returns the canonical ABI signature for one runtime hook family.
+	/// </summary>
+	/// <param name="family">
+	/// The runtime hook family whose signature is requested.
+	/// </param>
+	/// <returns>
+	/// The canonical signature text, or an empty string for an unknown family.
+	/// </returns>
+	private static string GetCanonicalSignature(RuntimeHookFamily family)
+	{
+		return family switch
+		{
+			RuntimeHookFamily.DefaultAllocator => RuntimeRequirementCollector.AllocatorSignature,
+			RuntimeHookFamily.DefaultDeallocator => RuntimeRequirementCollector.DeallocatorSignature,
+			RuntimeHookFamily.PanicHandler => RuntimeRequirementCollector.PanicSignature,
+			_ => string.Empty
+		};
+	}
+
+	/// <summary>
+	/// Returns the canonical adapter symbol for one runtime hook family.
+	/// </summary>
+	/// <param name="family">
+	/// The runtime hook family whose adapter symbol is requested.
+	/// </param>
+	/// <returns>
+	/// The canonical adapter symbol, or an empty string for an unknown family.
+	/// </returns>
+	private static string GetCanonicalSymbol(RuntimeHookFamily family)
+	{
+		return family switch
+		{
+			RuntimeHookFamily.DefaultAllocator => RuntimeRequirementCollector.AllocatorAdapterSymbol,
+			RuntimeHookFamily.DefaultDeallocator => RuntimeRequirementCollector.DeallocatorAdapterSymbol,
+			RuntimeHookFamily.PanicHandler => RuntimeRequirementCollector.PanicAdapterSymbol,
+			_ => string.Empty
+		};
+	}
+
+	/// <summary>
+	/// Checks whether any requirement in a family group disagrees with the first requirement's contract shape.
+	/// </summary>
+	/// <param name="group">
+	/// The requirements belonging to one runtime hook family.
+	/// </param>
+	/// <param name="first">
+	/// The first requirement in the family group used as the comparison baseline.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when a conflicting contract requirement exists; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool HasConflictingContract(IEnumerable<RuntimeRequirement> group, RuntimeRequirement first)
+	{
+		foreach (var requirement in group)
+		{
+			if (requirement.ContractRevision != first.ContractRevision)
+				return true;
+
+			if (!string.Equals(requirement.SignatureAbiKey, first.SignatureAbiKey, StringComparison.Ordinal))
+				return true;
+
+			if (!string.Equals(requirement.TargetCompatibility, first.TargetCompatibility, StringComparison.Ordinal))
+				return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Checks whether any requirement in a family group deviates from the canonical ABI and contract revision.
+	/// </summary>
+	/// <param name="group">
+	/// The requirements belonging to one runtime hook family.
+	/// </param>
+	/// <param name="canonicalSignature">
+	/// The canonical ABI signature for the family.
+	/// </param>
+	/// <param name="canonicalSymbol">
+	/// The canonical adapter symbol for the family.
+	/// </param>
+	/// <param name="canonicalHookImports">
+	/// The canonical hook import list for the family.
+	/// </param>
+	/// <param name="canonicalTypeIdentities">
+	/// The canonical type identity list for the family.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when a requirement deviates from the canonical contract; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool HasNonCanonicalContract(
+		IEnumerable<RuntimeRequirement> group,
+		string canonicalSignature,
+		string canonicalSymbol,
+		ImmutableArray<string> canonicalHookImports,
+		ImmutableArray<string> canonicalTypeIdentities)
+	{
+		foreach (var requirement in group)
+		{
+			if (!string.Equals(requirement.SignatureAbiKey, canonicalSignature, StringComparison.Ordinal))
+				return true;
+
+			if (!string.Equals(requirement.RequiredSymbolIdentity, canonicalSymbol, StringComparison.Ordinal))
+				return true;
+
+			if (requirement.ContractRevision != RuntimeRequirementCollector.CurrentContractRevision)
+				return true;
+
+			if (!requirement.RequiredHookImports.SequenceEqual(canonicalHookImports, StringComparer.Ordinal))
+				return true;
+
+			if (!requirement.RequiredTypeIdentities.SequenceEqual(canonicalTypeIdentities, StringComparer.Ordinal))
+				return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Validates one explicit allocator or panic selection against the final runtime inputs.
+	/// </summary>
+	/// <param name="selection">
+	/// The selection record to validate.
+	/// </param>
+	/// <param name="inputs">
+	/// The final runtime inputs whose target facts constrain the selected provider.
+	/// </param>
+	/// <param name="errors">
+	/// The diagnostic error list receiving validation failures.
+	/// </param>
+	/// <param name="label">
+	/// The family label used in diagnostic messages.
+	/// </param>
 	private static void ValidateSelection(object selection, FinalRuntimeInputs inputs, List<string> errors, string label)
 	{
 		var kind = selection switch
@@ -860,124 +1671,270 @@ internal static class RuntimePlanResolver
 			PanicSelection panic => panic.Provider,
 			_ => null
 		};
+
 		if (kind == RuntimeSelectionKind.Absent)
 		{
 			if (provider is not null)
+			{
 				errors.Add($"Explicit {label} selection is required when a provider is present.");
+			}
+
 			return;
 		}
 
 		if (provider is null)
 		{
 			errors.Add($"Explicit {label} selection has no provider.");
+
 			return;
 		}
 
 		if (!provider.IsClosed)
 		{
 			errors.Add($"Explicit {label} provider is not closed.");
+
 			return;
 		}
 
 		if (!ProviderMatchesFacts(provider, inputs.TargetFacts))
-			errors.Add($"Explicit {label} provider does not match the final target facts or has an invalid contract.");
-		if (label == "allocator" && provider.Family is not (RuntimeHookFamily.DefaultAllocator or RuntimeHookFamily.DefaultDeallocator))
-			errors.Add("Explicit allocator provider has a non-allocator hook family.");
-		if (label == "panic" && provider.Family != RuntimeHookFamily.PanicHandler)
-			errors.Add("Explicit panic provider has a non-panic hook family.");
-		var canonicalAbi = provider.Family switch
 		{
-			RuntimeHookFamily.DefaultAllocator => RuntimeRequirementCollector.AllocatorSignature,
-			RuntimeHookFamily.DefaultDeallocator => RuntimeRequirementCollector.DeallocatorSignature,
-			RuntimeHookFamily.PanicHandler => RuntimeRequirementCollector.PanicSignature,
-			_ => string.Empty
-		};
+			errors.Add($"Explicit {label} provider does not match the final target facts or has an invalid contract.");
+		}
+
+		if (label == "allocator")
+		{
+			if (provider.Family is not (RuntimeHookFamily.DefaultAllocator or RuntimeHookFamily.DefaultDeallocator))
+			{
+				errors.Add("Explicit allocator provider has a non-allocator hook family.");
+			}
+		}
+
+		if (label == "panic")
+		{
+			if (provider.Family != RuntimeHookFamily.PanicHandler)
+			{
+				errors.Add("Explicit panic provider has a non-panic hook family.");
+			}
+		}
+
+		var canonicalAbi = GetCanonicalSignature(provider.Family);
 		if (!string.Equals(provider.AbiKey, canonicalAbi, StringComparison.Ordinal))
+		{
 			errors.Add($"Explicit {label} provider ABI does not match its hook family contract.");
+		}
+
 		ValidateProviderDefinition(provider, inputs.TargetFacts, errors, label);
+
 		if (provider is { Family: RuntimeHookFamily.PanicHandler, ReturnsNormally: false, VerifiedNonReturning: false })
+		{
 			errors.Add("Unchecked panic handler cannot be annotated or treated as non-returning.");
+		}
 	}
 
+	/// <summary>
+	/// Checks whether a provider reference matches the final target facts and has closed metadata.
+	/// </summary>
+	/// <param name="provider">
+	/// The provider reference to compare.
+	/// </param>
+	/// <param name="facts">
+	/// The final target facts that must match.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the provider is closed and targets the same triple and pointer width; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool ProviderMatchesFacts(RuntimeProviderReference provider, RuntimeTargetFacts facts)
 	{
-		return provider.IsClosed
-			&& string.Equals(provider.TargetTriple, facts.TargetTriple, StringComparison.Ordinal)
-			&& provider.PointerBytes == facts.PointerBytes;
+		if (!provider.IsClosed)
+			return false;
+
+		if (!string.Equals(provider.TargetTriple, facts.TargetTriple, StringComparison.Ordinal))
+			return false;
+
+		return provider.PointerBytes == facts.PointerBytes;
 	}
 
+	/// <summary>
+	/// Validates the resolved linked definition evidence attached to an explicit provider reference.
+	/// </summary>
+	/// <param name="provider">
+	/// The explicit provider reference to validate.
+	/// </param>
+	/// <param name="facts">
+	/// The final target facts that constrain the provider definition.
+	/// </param>
+	/// <param name="errors">
+	/// The diagnostic error list receiving validation failures.
+	/// </param>
+	/// <param name="label">
+	/// The family label used in diagnostic messages.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the definition evidence is valid; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool ValidateProviderDefinition(RuntimeProviderReference provider, RuntimeTargetFacts facts,
 		List<string> errors, string label)
 	{
 		if (provider.Definition is not { } definition)
 		{
 			errors.Add($"Explicit {label} provider definition was not resolved against linked definitions.");
+
 			return false;
 		}
 
-		var identityMatches = string.Equals(definition.ProviderIdentity, provider.ProviderIdentity, StringComparison.Ordinal);
-		var targetMatches = string.Equals(definition.TargetTriple, provider.TargetTriple, StringComparison.Ordinal)
-			&& definition.PointerBytes == provider.PointerBytes
-			&& string.Equals(definition.TargetTriple, facts.TargetTriple, StringComparison.Ordinal)
-			&& definition.PointerBytes == facts.PointerBytes
-			&& string.Equals(definition.TargetCompatibility, facts.TargetTriple + "/" + facts.PointerBytes, StringComparison.Ordinal);
-		var contractMatches = string.Equals(definition.AbiKey, provider.AbiKey, StringComparison.Ordinal)
-			&& definition.ContractRevision == provider.ContractRevision
-			&& definition.Family == provider.Family
-			&& string.Equals(definition.ToolchainAbiMode, provider.ToolchainAbiMode, StringComparison.Ordinal)
-			&& string.Equals(provider.ToolchainAbiMode, facts.ToolchainAbiMode, StringComparison.Ordinal);
-		if (!identityMatches || !targetMatches || !contractMatches)
+		if (HasProviderMetadataMismatch(definition, provider, facts))
 		{
 			errors.Add($"Explicit {label} provider metadata disagrees with its resolved linked definition.");
+
 			return false;
 		}
 
 		if (!definition.IsResolved)
 		{
 			errors.Add($"Explicit {label} provider symbol '{provider.ProviderIdentity}' has no linked definition.");
+
 			return false;
 		}
 
 		if (!definition.IsAccessible)
 		{
 			errors.Add($"Explicit {label} provider '{provider.ProviderIdentity}' is not accessible at the final link.");
+
 			return false;
 		}
 
 		if (definition.IsAmbiguous)
 		{
 			errors.Add($"Explicit {label} provider '{provider.ProviderIdentity}' is ambiguous.");
+
 			return false;
 		}
 
 		if (definition.IsDuplicate)
 		{
 			errors.Add($"Explicit {label} provider '{provider.ProviderIdentity}' has duplicate linked definitions.");
+
 			return false;
 		}
 
 		if (definition.IsRecursiveProvider)
 		{
 			errors.Add($"Explicit {label} provider '{provider.ProviderIdentity}' recursively depends on its own runtime family.");
+
 			return false;
 		}
 
-		if (!definition.IsConforming || !definition.IsDefaultable || !definition.IsCallable
-			|| !definition.HasRequiredSignature || !definition.HasSupportedCallingConvention)
+		if (HasInvalidProviderCapability(definition))
 		{
 			errors.Add($"Explicit {label} provider '{provider.ProviderIdentity}' has the wrong symbol kind, signature, calling convention, conformance, or defaultability.");
+
 			return false;
 		}
 
 		if (!definition.IsUsableFor(provider.Family))
 		{
 			errors.Add($"Explicit {label} provider '{provider.ProviderIdentity}' violates the panic failure contract.");
+
 			return false;
 		}
 
 		return true;
 	}
 
+	/// <summary>
+	/// Checks whether a provider definition disagrees with the referencing provider or final target metadata.
+	/// </summary>
+	/// <param name="definition">
+	/// The resolved linked provider definition.
+	/// </param>
+	/// <param name="provider">
+	/// The explicit provider reference that carries the definition.
+	/// </param>
+	/// <param name="facts">
+	/// The final target facts that must match the definition.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when any identity, target, or contract field disagrees; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool HasProviderMetadataMismatch(RuntimeProviderDefinition definition, RuntimeProviderReference provider, RuntimeTargetFacts facts)
+	{
+		if (!string.Equals(definition.ProviderIdentity, provider.ProviderIdentity, StringComparison.Ordinal))
+			return true;
+
+		if (!string.Equals(definition.TargetTriple, provider.TargetTriple, StringComparison.Ordinal))
+			return true;
+
+		if (definition.PointerBytes != provider.PointerBytes)
+			return true;
+
+		if (!string.Equals(definition.TargetTriple, facts.TargetTriple, StringComparison.Ordinal))
+			return true;
+
+		if (definition.PointerBytes != facts.PointerBytes)
+			return true;
+
+		if (!string.Equals(definition.TargetCompatibility, facts.TargetTriple + "/" + facts.PointerBytes, StringComparison.Ordinal))
+			return true;
+
+		if (!string.Equals(definition.AbiKey, provider.AbiKey, StringComparison.Ordinal))
+			return true;
+
+		if (definition.ContractRevision != provider.ContractRevision)
+			return true;
+
+		if (definition.Family != provider.Family)
+			return true;
+
+		if (!string.Equals(definition.ToolchainAbiMode, provider.ToolchainAbiMode, StringComparison.Ordinal))
+			return true;
+
+		return !string.Equals(provider.ToolchainAbiMode, facts.ToolchainAbiMode, StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Checks whether a provider definition lacks a required conformance, defaultability, callability, signature, or convention capability.
+	/// </summary>
+	/// <param name="definition">
+	/// The resolved linked provider definition to inspect.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when any required capability is missing; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool HasInvalidProviderCapability(RuntimeProviderDefinition definition)
+	{
+		if (!definition.IsConforming)
+			return true;
+
+		if (!definition.IsDefaultable)
+			return true;
+
+		if (!definition.IsCallable)
+			return true;
+
+		if (!definition.HasRequiredSignature)
+			return true;
+
+		return !definition.HasSupportedCallingConvention;
+	}
+
+	/// <summary>
+	/// Resolves and validates the provider binding for one retained runtime hook family.
+	/// </summary>
+	/// <param name="family">
+	/// The runtime hook family being resolved.
+	/// </param>
+	/// <param name="requirement">
+	/// The retained requirement that constrains the selected provider.
+	/// </param>
+	/// <param name="inputs">
+	/// The final runtime inputs supplying explicit selections and target facts.
+	/// </param>
+	/// <param name="errors">
+	/// The diagnostic error list receiving resolution failures.
+	/// </param>
+	/// <returns>
+	/// The validated provider binding, or <see langword="null"/> when resolution fails.
+	/// </returns>
 	private static RuntimeProviderBinding? ResolveFamily(RuntimeHookFamily family, RuntimeRequirement requirement,
 		FinalRuntimeInputs inputs, List<string> errors)
 	{
@@ -988,8 +1945,11 @@ internal static class RuntimePlanResolver
 			{
 				if (!ValidateExplicitProvider(explicitProvider, requirement, inputs, errors, "panic"))
 					return null;
+
 				if (inputs.Environment == RuntimeEnvironmentKind.Freestanding && !explicitProvider.AllocationFree)
+				{
 					errors.Add("Freestanding panic handler must be allocation-free.");
+				}
 
 				return new RuntimeProviderBinding(family, explicitProvider, false, false);
 			}
@@ -1000,6 +1960,7 @@ internal static class RuntimePlanResolver
 					requirement.RequiredSymbolIdentity, requirement.SignatureAbiKey, requirement.ContractRevision,
 					inputs.TargetFacts.TargetTriple, inputs.TargetFacts.PointerBytes, ReturnsNormally: false,
 					VerifiedNonReturning: true, AllocationFree: false, HostedRuntime: true);
+
 				return new RuntimeProviderBinding(family, standard, true, false);
 			}
 
@@ -1009,22 +1970,24 @@ internal static class RuntimePlanResolver
 					"cvolo_trap", requirement.SignatureAbiKey, requirement.ContractRevision,
 					inputs.TargetFacts.TargetTriple, inputs.TargetFacts.PointerBytes, ReturnsNormally: false,
 					VerifiedNonReturning: true, AllocationFree: true, HostedRuntime: false);
+
 				return new RuntimeProviderBinding(family, trap, false, true);
 			}
 
 			errors.Add("Freestanding panic requirement has no supported allocation-free target trap and no approved explicit handler.");
+
 			return null;
 		}
 
 		var allocatorSelection = inputs.Allocator;
 		if (allocatorSelection.Kind == RuntimeSelectionKind.Explicit && allocatorSelection.Provider is { } allocatorProvider)
 		{
-			if (family == RuntimeHookFamily.DefaultDeallocator
-				&& allocatorProvider.Family == RuntimeHookFamily.DefaultAllocator)
+			if (UsesAllocatorAsDeallocator(family, allocatorProvider))
 			{
 				if (allocatorProvider.Definition is not { } allocatorDefinition)
 				{
 					errors.Add("Explicit allocator provider definition was not resolved against linked definitions.");
+
 					return null;
 				}
 
@@ -1044,12 +2007,14 @@ internal static class RuntimePlanResolver
 
 			if (!ValidateExplicitProvider(allocatorProvider, requirement, inputs, errors, "allocator"))
 				return null;
+
 			return new RuntimeProviderBinding(family, allocatorProvider, false, false);
 		}
 
 		if (inputs.Environment == RuntimeEnvironmentKind.Freestanding)
 		{
 			errors.Add($"Freestanding path requires a retained default provider for '{family}'.");
+
 			return null;
 		}
 
@@ -1058,9 +2023,51 @@ internal static class RuntimePlanResolver
 			requirement.SignatureAbiKey, requirement.ContractRevision, inputs.TargetFacts.TargetTriple,
 			inputs.TargetFacts.PointerBytes, ReturnsNormally: true, VerifiedNonReturning: false,
 			AllocationFree: false, HostedRuntime: true);
+
 		return new RuntimeProviderBinding(family, standardProvider, true, false);
 	}
 
+	/// <summary>
+	/// Checks whether a deallocator family reuses an explicit allocator provider as its deallocator binding.
+	/// </summary>
+	/// <param name="family">
+	/// The family currently being resolved.
+	/// </param>
+	/// <param name="provider">
+	/// The explicit allocator provider selected by the final inputs.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the deallocator family reuses an allocator provider; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool UsesAllocatorAsDeallocator(RuntimeHookFamily family, RuntimeProviderReference provider)
+	{
+		if (family != RuntimeHookFamily.DefaultDeallocator)
+			return false;
+
+		return provider.Family == RuntimeHookFamily.DefaultAllocator;
+	}
+
+	/// <summary>
+	/// Validates an explicit provider against one retained requirement and the final target facts.
+	/// </summary>
+	/// <param name="provider">
+	/// The explicit provider reference to validate.
+	/// </param>
+	/// <param name="requirement">
+	/// The retained requirement that the provider must satisfy.
+	/// </param>
+	/// <param name="inputs">
+	/// The final runtime inputs whose target facts constrain the provider.
+	/// </param>
+	/// <param name="errors">
+	/// The diagnostic error list receiving validation failures.
+	/// </param>
+	/// <param name="label">
+	/// The family label used in diagnostic messages.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the provider satisfies the requirement; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool ValidateExplicitProvider(RuntimeProviderReference provider, RuntimeRequirement requirement,
 		FinalRuntimeInputs inputs, List<string> errors, string label)
 	{
@@ -1068,6 +2075,7 @@ internal static class RuntimePlanResolver
 		if (!ProviderMatchesFacts(provider, facts))
 		{
 			errors.Add($"Explicit {label} provider does not match the final target facts.");
+
 			return false;
 		}
 
@@ -1077,13 +2085,14 @@ internal static class RuntimePlanResolver
 		if (provider.Family != requirement.Family)
 		{
 			errors.Add($"Explicit {label} provider family '{provider.Family}' differs from required '{requirement.Family}'.");
+
 			return false;
 		}
 
-		if (provider.ContractRevision != requirement.ContractRevision
-			|| !string.Equals(provider.AbiKey, requirement.SignatureAbiKey, StringComparison.Ordinal))
+		if (HasMismatchedContract(provider, requirement))
 		{
 			errors.Add($"Explicit {label} provider ABI or contract revision differs from the retained requirement.");
+
 			return false;
 		}
 
@@ -1091,30 +2100,128 @@ internal static class RuntimePlanResolver
 		if (!string.Equals(requirement.TargetCompatibility, targetCompatibility, StringComparison.Ordinal))
 		{
 			errors.Add($"Retained {label} requirement targets a different profile.");
+
 			return false;
 		}
 
-		if (requirement.Family == RuntimeHookFamily.PanicHandler
-			&& !provider.ReturnsNormally && !provider.VerifiedNonReturning)
+		if (IsUncheckedPanicHandler(requirement, provider))
 		{
 			errors.Add("Unchecked panic handler cannot be annotated or treated as non-returning.");
+
 			return false;
 		}
 
 		return true;
 	}
 
+	/// <summary>
+	/// Checks whether an explicit provider's contract revision or ABI key differs from its retained requirement.
+	/// </summary>
+	/// <param name="provider">
+	/// The explicit provider reference to compare.
+	/// </param>
+	/// <param name="requirement">
+	/// The retained requirement that provides the expected contract.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the contract revision or ABI key differs; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool HasMismatchedContract(RuntimeProviderReference provider, RuntimeRequirement requirement)
+	{
+		if (provider.ContractRevision != requirement.ContractRevision)
+			return true;
+
+		return !string.Equals(provider.AbiKey, requirement.SignatureAbiKey, StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Checks whether a panic requirement is paired with a handler whose return behavior is unverified.
+	/// </summary>
+	/// <param name="requirement">
+	/// The retained requirement being validated.
+	/// </param>
+	/// <param name="provider">
+	/// The explicit provider selected for the requirement.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when a panic handler is neither returning nor verified non-returning; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool IsUncheckedPanicHandler(RuntimeRequirement requirement, RuntimeProviderReference provider)
+	{
+		if (requirement.Family != RuntimeHookFamily.PanicHandler)
+			return false;
+
+		if (provider.ReturnsNormally)
+			return false;
+
+		return !provider.VerifiedNonReturning;
+	}
+
+	/// <summary>
+	/// Builds the adapter enforcement plan for one resolved provider binding.
+	/// </summary>
+	/// <param name="binding">
+	/// The resolved provider binding.
+	/// </param>
+	/// <param name="panic">
+	/// Whether the binding belongs to the panic handler family.
+	/// </param>
+	/// <returns>
+	/// The generated adapter plan.
+	/// </returns>
 	private static RuntimeAdapterPlan BuildAdapter(RuntimeProviderBinding binding, bool panic)
 	{
 		var family = binding.Family;
 		var adapterIdentity = $"adapter:{family}:{binding.Provider.ProviderIdentity}";
 		var panicAdapter = panic && !binding.Provider.HostedRuntime;
-		return new RuntimeAdapterPlan(family, adapterIdentity, binding.Provider.ProviderIdentity,
-			EnforcesNoNormalSuccessor: panic && (binding.Provider.ReturnsNormally || panicAdapter),
-			EnforcesOrdinaryFailureNoRetry: !panic && !binding.IsDefault,
-			ForcesFailStopTrap: panic && binding.Provider.ReturnsNormally);
+		var enforcesNoNormalSuccessor = EnforcesNoNormalSuccessor(panic, binding.Provider, panicAdapter);
+		var enforcesOrdinaryFailureNoRetry = !panic && !binding.IsDefault;
+		var forcesFailStopTrap = panic && binding.Provider.ReturnsNormally;
+
+		return new RuntimeAdapterPlan(
+			family,
+			adapterIdentity,
+			binding.Provider.ProviderIdentity,
+			EnforcesNoNormalSuccessor: enforcesNoNormalSuccessor,
+			EnforcesOrdinaryFailureNoRetry: enforcesOrdinaryFailureNoRetry,
+			ForcesFailStopTrap: forcesFailStopTrap);
 	}
 
+	/// <summary>
+	/// Checks whether an adapter must enforce that a panic provider has no normal successor.
+	/// </summary>
+	/// <param name="panic">
+	/// Whether the adapter belongs to the panic handler family.
+	/// </param>
+	/// <param name="provider">
+	/// The selected panic provider reference.
+	/// </param>
+	/// <param name="panicAdapter">
+	/// Whether the provider is a non-hosted panic adapter.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the adapter must reject a normal successor; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool EnforcesNoNormalSuccessor(bool panic, RuntimeProviderReference provider, bool panicAdapter)
+	{
+		if (!panic)
+			return false;
+
+		return provider.ReturnsNormally || panicAdapter;
+	}
+
+	/// <summary>
+	/// Creates an invalid resolution result carrying the collected errors.
+	/// </summary>
+	/// <param name="errors">
+	/// The validation errors to expose in the result.
+	/// </param>
+	/// <param name="retained">
+	/// The retained requirements collected for the invalid resolution.
+	/// </param>
+	/// <returns>
+	/// An invalid resolution result with no bindings or adapters.
+	/// </returns>
 	private static RuntimePlanResolution Invalid(IEnumerable<string> errors, IEnumerable<RuntimeRequirement> retained)
 	{
 		return new RuntimePlanResolution(false, errors.ToImmutableArray(), [], [], [], false);

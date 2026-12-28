@@ -21,6 +21,9 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal static class MirDump
 {
+	private const string UnknownUnavailableMessage = "MIR unavailable kind=Unknown status=unavailable concrete=false verified=false origin=\"Unrecognized lowering result.\"";
+	private const string InvalidGraphUnavailableMessage = "MIR unavailable kind=InvalidGraph status=unavailable concrete=false verified=false reason=\"Graph has no sealed verified ownership and effect facts.\"";
+
 	/// <summary>
 	/// Retained immutable evidence for one exact verified MIR graph. Graph,
 	/// cleanup, ownership and effect revisions are derived only from this
@@ -30,6 +33,10 @@ internal static class MirDump
 		string CleanupRevision, string OwnershipRevision, string EffectRevision, string BodyContent, string CleanupContent,
 		string OwnershipPolicy, string[] Outcomes);
 
+	/// <summary>
+	/// Writes the deterministic inspection dump for a lowering result,
+	/// preserving explicit unavailable metadata instead of inventing a graph.
+	/// </summary>
 	internal static string Write(MirLoweringResult result, SourceOrigin? sourceOrigin = null, string? filePath = null, TextSpan? declarationSpan = null,
 		MirCallEffects? effects = null, InspectionDumpIdentity? identity = null)
 	{
@@ -37,16 +44,20 @@ internal static class MirDump
 		{
 			MirLoweredBody lowered => Write(lowered.Body, sourceOrigin, filePath, declarationSpan, effects, identity),
 			MirUnavailableBody unavailable => WriteUnavailable(unavailable, sourceOrigin, filePath, declarationSpan, identity),
-			_ => "MIR unavailable kind=Unknown status=unavailable concrete=false verified=false origin=\"Unrecognized lowering result.\"" + Environment.NewLine
+			_ => UnknownUnavailableMessage + Environment.NewLine
 		};
 	}
 
+	/// <summary>
+	/// Writes the deterministic inspection dump for one verified body whose
+	/// sealed graph evidence can be captured exactly.
+	/// </summary>
 	internal static string Write(MirBody body, SourceOrigin? sourceOrigin = null, string? filePath = null, TextSpan? declarationSpan = null,
 		MirCallEffects? effects = null, InspectionDumpIdentity? identity = null)
 	{
 		if (TryCaptureEvidence(body, effects) is not { } evidence)
 		{
-			return "MIR unavailable kind=InvalidGraph status=unavailable concrete=false verified=false reason=\"Graph has no sealed verified ownership and effect facts.\"" + Environment.NewLine;
+			return InvalidGraphUnavailableMessage + Environment.NewLine;
 		}
 
 		var builder = new StringBuilder();
@@ -71,6 +82,7 @@ internal static class MirDump
 		builder.Append(evidence.BodyContent);
 		builder.Append(evidence.CleanupContent);
 		builder.Append("  outcomes [").Append(evidence.Outcomes.Length).AppendLine("]");
+
 		foreach (var outcome in evidence.Outcomes)
 		{
 			builder.Append("    ").Append(outcome).AppendLine();
@@ -79,16 +91,68 @@ internal static class MirDump
 		return builder.ToString();
 	}
 
+	/// <summary>
+	/// Captures immutable dump evidence only when the body graph, cleanup
+	/// receipt and ownership facts all agree on one verified revision.
+	/// </summary>
 	internal static MirDumpEvidence? TryCaptureEvidence(MirBody body, MirCallEffects? effects)
 	{
-		if (body.BodyInstanceId is not { } instance || instance.Revision != body.Revision
-			|| body.EnvironmentId is not { } environment || body.GraphState != MirGraphState.Verified
-			|| body.CleanupReceipt is not { } cleanup || !ReferenceEquals(cleanup.ElaboratedRevision, body.Revision)
-			|| !Equals(cleanup.ElaboratedInstance, body.BodyInstanceId)
-			|| body.CleanupFacts is not { } cleanupFacts || !cleanupFacts.Matches(body)
-			|| !MirCleanupPlanner.Validate(body, cleanupFacts, out _)
-			|| MirOwnershipFlowFacts.Capture(body, effects) is not { } flow
-			|| !flow.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision))
+		if (body.BodyInstanceId is not { } instance)
+		{
+			return null;
+		}
+
+		if (instance.Revision != body.Revision)
+		{
+			return null;
+		}
+
+		if (body.EnvironmentId is not { } environment)
+		{
+			return null;
+		}
+
+		if (body.GraphState != MirGraphState.Verified)
+		{
+			return null;
+		}
+
+		if (body.CleanupReceipt is not { } cleanup)
+		{
+			return null;
+		}
+
+		if (!ReferenceEquals(cleanup.ElaboratedRevision, body.Revision))
+		{
+			return null;
+		}
+
+		if (!Equals(cleanup.ElaboratedInstance, body.BodyInstanceId))
+		{
+			return null;
+		}
+
+		if (body.CleanupFacts is not { } cleanupFacts)
+		{
+			return null;
+		}
+
+		if (!cleanupFacts.Matches(body))
+		{
+			return null;
+		}
+
+		if (!MirCleanupPlanner.Validate(body, cleanupFacts, out _))
+		{
+			return null;
+		}
+
+		if (MirOwnershipFlowFacts.Capture(body, effects) is not { } flow)
+		{
+			return null;
+		}
+
+		if (!flow.Matches(body, MirOwnershipFlowFacts.SemanticPolicyRevision))
 		{
 			return null;
 		}
@@ -109,6 +173,7 @@ internal static class MirDump
 			cleanupRevision + "|" + MirFinalFactProducer.FinalPolicyRevision + "|"
 			+ EffectTrustEvidence.CurrentSchemaRevision.ToString(CultureInfo.InvariantCulture) + "|"
 			+ string.Join(",", outcomes));
+
 		return new MirDumpEvidence(instance, environment, graphRevision, cleanupRevision, ownershipRevision,
 			effectRevision, bodyText.ToString(), cleanupText.ToString(), flow.PolicyRevision, outcomes);
 	}
@@ -123,6 +188,7 @@ internal static class MirDump
 		ArgumentNullException.ThrowIfNull(body);
 		var text = new StringBuilder();
 		WriteBodyContent(text, body);
+
 		return VerifiedPublicationBoundary.Hash(text.ToString());
 	}
 
@@ -133,6 +199,7 @@ internal static class MirDump
 	private static void WriteBodyContent(StringBuilder builder, MirBody body)
 	{
 		builder.Append("  locals [").Append(body.Locals.Length).AppendLine("]");
+
 		foreach (var local in body.Locals)
 		{
 			builder.Append("    ");
@@ -141,6 +208,7 @@ internal static class MirDump
 		}
 
 		builder.Append("  scopes [").Append(body.Scopes.Length).AppendLine("]");
+
 		foreach (var scope in body.Scopes.OrderBy(scope => scope.Id.Ordinal))
 		{
 			builder.Append("    ");
@@ -149,6 +217,7 @@ internal static class MirDump
 		}
 
 		builder.Append("  storage-shapes [").Append(body.StorageShapes.Count).AppendLine("]");
+
 		foreach (var pair in body.StorageShapes.OrderBy(pair => pair.Key.ToDebugString(), StringComparer.Ordinal))
 		{
 			builder.Append("    ").Append(pair.Key.ToDebugString()).Append(" = ");
@@ -157,10 +226,12 @@ internal static class MirDump
 		}
 
 		builder.Append("  blocks [").Append(body.Blocks.Length).AppendLine("]");
+
 		foreach (var block in body.Blocks.OrderBy(block => block.Id.Ordinal))
 		{
 			builder.Append("    block B").Append(block.Id.Ordinal).Append(" scope=R").Append(block.Scope.Ordinal).AppendLine();
 			builder.Append("      instructions [").Append(block.Instructions.Length).AppendLine("]");
+
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				builder.Append("        B").Append(block.Id.Ordinal).Append(':').Append(ordinal).Append(' ');
@@ -174,7 +245,10 @@ internal static class MirDump
 		}
 
 		builder.Append("  obligations [").Append(body.CleanupActions.Length).AppendLine("]");
-		foreach (var action in body.CleanupActions.OrderBy(action => action.Scope.Ordinal).ThenBy(action => action.Entry.Ordinal))
+
+		foreach (var action in body.CleanupActions
+			.OrderBy(action => action.Scope.Ordinal)
+			.ThenBy(action => action.Entry.Ordinal))
 		{
 			builder.Append("    ");
 			WriteValue(builder, action, []);
@@ -189,10 +263,16 @@ internal static class MirDump
 	/// </summary>
 	private static void WriteCleanupFacts(StringBuilder builder, MirBody body, MirCleanupFactSnapshot facts)
 	{
-		var owners = facts.Owners.Values.OrderBy(owner => owner.Id.Value, StringComparer.Ordinal).ToArray();
+		var owners = facts.Owners.Values
+			.OrderBy(owner => owner.Id.Value, StringComparer.Ordinal)
+			.ToArray();
 		builder.Append("  obligations [").Append(owners.Length).AppendLine("]");
+
 		foreach (var owner in owners)
 		{
+			var childCoverage = owner.ChildCoverage
+				.OrderBy(child => child.Value, StringComparer.Ordinal)
+				.Select(child => child.Value);
 			builder.Append("    owner=").Append(owner.Id.Value)
 				.Append(" local=").Append(owner.Local is { } local ? $"L{local.Ordinal}" : "none")
 				.Append(" scope=R").Append(owner.Scope.Ordinal)
@@ -203,12 +283,15 @@ internal static class MirDump
 				.Append(" place=").Append(owner.Place is { } place ? $"P(B{place.Block.Ordinal},{place.Ordinal})" : "none")
 				.Append(" reservation=").Append(owner.Reservation is { } reservation ? $"P(B{reservation.Block.Ordinal},{reservation.Ordinal})" : "none")
 				.Append(" children=[")
-				.Append(string.Join(",", owner.ChildCoverage.OrderBy(child => child.Value, StringComparer.Ordinal).Select(child => child.Value)))
+				.Append(string.Join(",", childCoverage))
 				.AppendLine("]");
 		}
 
-		var allocations = facts.Allocations.Values.OrderBy(allocation => allocation.Id.Value, StringComparer.Ordinal).ToArray();
+		var allocations = facts.Allocations.Values
+			.OrderBy(allocation => allocation.Id.Value, StringComparer.Ordinal)
+			.ToArray();
 		builder.Append("  allocations [").Append(allocations.Length).AppendLine("]");
+
 		foreach (var allocation in allocations)
 		{
 			builder.Append("    allocation=").Append(allocation.Id.Value)
@@ -227,6 +310,7 @@ internal static class MirDump
 			.OrderBy(plan => plan.Edge.Source.Ordinal)
 			.ThenBy(plan => plan.Edge.Target?.Ordinal ?? -1)
 			.ToArray();
+
 		foreach (var plan in plans)
 		{
 			builder.Append("    exit(B").Append(plan.Edge.Source.Ordinal).Append("->")
@@ -234,6 +318,7 @@ internal static class MirDump
 				.Append(") continuation=")
 				.Append(plan.Continuation is { } continuation ? $"B{continuation.Ordinal}" : "none")
 				.Append(" actions=[").Append(plan.OrderedActions.Length).AppendLine("]");
+
 			foreach (var action in plan.OrderedActions.OrderBy(action => action.Ordinal))
 			{
 				builder.Append("      ").Append(action.ActionId)
@@ -260,6 +345,7 @@ internal static class MirDump
 		}
 
 		builder.Append("  source-origin=").Append(sourceOrigin.Value);
+
 		if (!string.IsNullOrEmpty(filePath))
 		{
 			builder.Append(" file=").Append(JsonSerializer.Serialize(filePath));
@@ -273,6 +359,10 @@ internal static class MirDump
 		builder.AppendLine();
 	}
 
+	/// <summary>
+	/// Writes explicit unavailable metadata for a lowering result that has
+	/// no exact verified MIR body to render.
+	/// </summary>
 	private static string WriteUnavailable(MirUnavailableBody unavailable, SourceOrigin? sourceOrigin, string? filePath, TextSpan? declarationSpan,
 		InspectionDumpIdentity? identity)
 	{
@@ -286,6 +376,7 @@ internal static class MirDump
 			.Append(" reason=").Append(JsonSerializer.Serialize(unavailable.Reason)).AppendLine();
 		identity?.Write(builder);
 		WriteSourceOrigin(builder, sourceOrigin, filePath, declarationSpan);
+
 		return builder.ToString();
 	}
 
@@ -297,97 +388,155 @@ internal static class MirDump
 	{
 		var builder = new StringBuilder();
 		WriteValue(builder, value, []);
+
 		return builder.ToString();
 	}
 
+	/// <summary>
+	/// Renders one semantic value with deterministic collection ordering,
+	/// symbolic identity formatting and cycle protection.
+	/// </summary>
 	private static void WriteValue(StringBuilder builder, object? value, HashSet<object> active)
 	{
 		switch (value)
 		{
 			case null:
 				builder.Append("null");
+
 				return;
+
 			case TypeIdentity identity:
 				builder.Append(identity.ToDebugString());
+
 				return;
+
 			case HirOrigin origin:
 				builder.Append(FormatOrigin(origin));
+
 				return;
+
 			case MirGraphRevision:
 				builder.Append("revision");
+
 				return;
+
 			case MirBodyInstanceId instance:
 				builder.Append("body#").Append(instance.Source.Ordinal);
+
 				return;
+
 			case MirEnvironmentId environment:
 				builder.Append("environment(").Append(environment.Source.ResolutionKey).Append('|')
 					.Append(environment.Source.SubstitutionKey).Append(')');
+
 				return;
+
 			case MirBlockId block:
 				builder.Append('B').Append(block.Ordinal);
+
 				return;
+
 			case MirValueId valueId:
 				builder.Append("V(B").Append(valueId.Block.Ordinal).Append(',').Append(valueId.Ordinal).Append(')');
+
 				return;
+
 			case MirPlaceId placeId:
 				builder.Append("P(B").Append(placeId.Block.Ordinal).Append(',').Append(placeId.Ordinal).Append(')');
+
 				return;
+
 			case MirFormatSinkId sinkId:
 				builder.Append("S(B").Append(sinkId.Block.Ordinal).Append(',').Append(sinkId.Ordinal).Append(')');
+
 				return;
+
 			case MirEdgeId edgeId:
 				builder.Append("E(B").Append(edgeId.Source.Ordinal).Append(',').Append(edgeId.Ordinal).Append(')');
+
 				return;
+
 			case MirExitSite site:
 				builder.Append("exit(B").Append(site.Source.Ordinal).Append("->")
 					.Append(site.Target is { } target ? $"B{target.Ordinal}" : "end").Append(')');
+
 				return;
+
 			case MirProgramPoint point:
 				builder.Append("point(B").Append(point.Block.Ordinal).Append(',')
 					.Append(point.OperationOrdinal is { } ordinal ? ordinal.ToString(CultureInfo.InvariantCulture) : "edge").Append(')');
+
 				return;
+
 			case HirBodyRevision:
 				builder.Append("rev");
+
 				return;
+
 			case HirOperationId operationId:
 				builder.Append('#').Append(operationId.Ordinal);
+
 				return;
+
 			case HirLocalId localId:
 				builder.Append('L').Append(localId.Ordinal);
+
 				return;
+
 			case HirBodyInstanceId instanceId:
 				builder.Append("body#").Append(instanceId.Ordinal);
+
 				return;
+
 			case HirEnvironmentId environmentId:
 				builder.Append("environment(").Append(environmentId.ResolutionKey).Append('|')
 					.Append(environmentId.SubstitutionKey).Append(')');
+
 				return;
+
 			case HirScopeId scopeId:
 				builder.Append('S').Append(scopeId.Ordinal);
+
 				return;
+
 			case HirRegionId regionId:
 				builder.Append('R').Append(regionId.Ordinal);
+
 				return;
+
 			case TextSpan span:
 				builder.Append(span.Start).Append('+').Append(span.Length);
+
 				return;
+
 			case string text:
 				builder.Append(JsonSerializer.Serialize(text));
+
 				return;
+
 			case char character:
 				builder.Append(JsonSerializer.Serialize(character.ToString()));
+
 				return;
+
 			case bool boolean:
 				builder.Append(boolean ? "true" : "false");
+
 				return;
+
 			case Enum enumeration:
 				builder.Append(enumeration.GetType().Name).Append('.').Append(enumeration);
+
 				return;
+
 			case IFormattable formattable when value.GetType().IsPrimitive || value is decimal:
 				builder.Append(formattable.ToString(null, CultureInfo.InvariantCulture));
+
 				return;
+
 			case ITuple tuple:
 				builder.Append('(');
+
 				for (var index = 0; index < tuple.Length; index++)
 				{
 					if (index != 0)
@@ -399,12 +548,14 @@ internal static class MirDump
 				}
 
 				builder.Append(')');
+
 				return;
 		}
 
 		if (value is IDictionary dictionary)
 		{
 			var entries = new List<(string Key, object? Item)>();
+
 			foreach (DictionaryEntry entry in dictionary)
 			{
 				entries.Add((KeyText(entry.Key), entry.Value));
@@ -412,6 +563,7 @@ internal static class MirDump
 
 			entries.Sort((left, right) => StringComparer.Ordinal.Compare(left.Key, right.Key));
 			builder.Append('{');
+
 			for (var index = 0; index < entries.Count; index++)
 			{
 				if (index != 0)
@@ -424,6 +576,7 @@ internal static class MirDump
 			}
 
 			builder.Append('}');
+
 			return;
 		}
 
@@ -431,6 +584,7 @@ internal static class MirDump
 		{
 			builder.Append('[');
 			var first = true;
+
 			foreach (var item in sequence)
 			{
 				if (!first)
@@ -443,13 +597,16 @@ internal static class MirDump
 			}
 
 			builder.Append(']');
+
 			return;
 		}
 
 		var type = value.GetType();
-		if (!active.Add(value))
+		var addedValue = active.Add(value);
+		if (!addedValue)
 		{
 			builder.Append("<cycle>");
+
 			return;
 		}
 
@@ -457,13 +614,16 @@ internal static class MirDump
 		{
 			builder.Append(type.Name).Append('{');
 			var properties = type.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-				.Where(property => property.GetIndexParameters().Length == 0 && property.Name != "EqualityContract"
-					&& property.GetMethod is not null)
-				.OrderBy(property => property.Name, StringComparer.Ordinal).ToArray();
+				.Where(IsDumpableProperty)
+				.OrderBy(property => property.Name, StringComparer.Ordinal)
+				.ToArray();
+
 			for (var index = 0; index < properties.Length; index++)
 			{
 				if (index != 0)
+				{
 					builder.Append(';');
+				}
 
 				builder.Append(properties[index].Name).Append('=');
 				WriteValue(builder, properties[index].GetValue(value), active);
@@ -477,27 +637,62 @@ internal static class MirDump
 		}
 	}
 
+	/// <summary>
+	/// Selects readable instance properties for reflection-based fallback
+	/// value rendering, excluding indexers and record equality metadata.
+	/// </summary>
+	private static bool IsDumpableProperty(PropertyInfo property)
+	{
+		if (property.GetIndexParameters().Length != 0)
+		{
+			return false;
+		}
+
+		if (property.Name == "EqualityContract")
+		{
+			return false;
+		}
+
+		return property.GetMethod is not null;
+	}
+
+	/// <summary>
+	/// Renders a dictionary key through the canonical value renderer so it
+	/// sorts by the same symbolic text shown in the dump.
+	/// </summary>
 	private static string KeyText(object? key)
 	{
 		var builder = new StringBuilder();
 		WriteValue(builder, key, []);
+
 		return builder.ToString();
 	}
 
+	/// <summary>
+	/// Renders one HIR origin with a fresh cycle-detection set.
+	/// </summary>
 	private static string FormatOrigin(HirOrigin origin)
 	{
 		return FormatOrigin(origin, new HashSet<HirOrigin>(ReferenceEqualityComparer.Instance));
 	}
 
+	/// <summary>
+	/// Renders one HIR origin with deterministic nested origin formatting
+	/// and cycle protection over shared origin identities.
+	/// </summary>
 	private static string FormatOrigin(HirOrigin origin, HashSet<HirOrigin> active)
 	{
-		if (!active.Add(origin))
+		var addedOrigin = active.Add(origin);
+		if (!addedOrigin)
+		{
 			return "<cycle>";
+		}
 
 		try
 		{
 			var span = origin.Span;
 			var prefix = $"origin({JsonSerializer.Serialize(origin.FilePath)}:{span.Start}+{span.Length}";
+
 			return origin switch
 			{
 				HirWrittenOrigin => prefix + ")",

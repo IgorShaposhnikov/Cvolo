@@ -1,3 +1,4 @@
+using System.Globalization;
 using Cvolo.Analysis.Effects;
 using Cvolo.Analysis.HIR;
 using Cvolo.Core.AST.Base;
@@ -18,6 +19,7 @@ internal interface IMirOwnershipEffectFactsSupplier
 	/// Stable identity of the authority that supplied the revision receipt.
 	/// </summary>
 	string Authority { get; }
+
 	/// <summary>
 	/// Attempts to supply an exact ownership/effect receipt for the graph.
 	/// </summary>
@@ -31,6 +33,7 @@ internal interface IMirOwnershipEffectFactsSupplier
 	{
 		_ = target;
 		receipt = default!;
+
 		return false;
 	}
 }
@@ -42,6 +45,10 @@ internal interface IMirOwnershipEffectFactsSupplier
 /// </summary>
 internal sealed class MirEffectFactBinding : IEquatable<MirEffectFactBinding>
 {
+	/// <summary>
+	/// Captures the graph, receipt, policy and dependency identities that together
+	/// define one revision-bound ownership and effect fact record.
+	/// </summary>
 	internal MirEffectFactBinding(MirBodyInstanceId bodyInstance, MirGraphRevision revision,
 		MirCleanupReceipt cleanupReceipt, HirBodyRevision sourceRevision, MirOwnershipFlowFacts ownershipFlowRecord,
 		string policyRevision, string dependencyRevision, string effectSubject, string factDigest)
@@ -67,65 +74,151 @@ internal sealed class MirEffectFactBinding : IEquatable<MirEffectFactBinding>
 	internal string EffectSubject { get; }
 	internal string FactDigest { get; }
 
-	internal static string CurrentPolicyRevision => MirOwnershipFlowFacts.SemanticPolicyRevision;
-
-	internal bool HasEffectEvidence => EffectTrustEvidence.IsDigest(FactDigest);
-
-	public bool Equals(MirEffectFactBinding? other)
+	internal static string CurrentPolicyRevision
 	{
-		return other is not null && Equals(BodyInstance, other.BodyInstance)
-			&& ReferenceEquals(Revision, other.Revision)
-			&& ReferenceEquals(CleanupReceipt, other.CleanupReceipt)
-			&& ReferenceEquals(SourceRevision, other.SourceRevision)
-			&& string.Equals(PolicyRevision, other.PolicyRevision, StringComparison.Ordinal)
-			&& string.Equals(DependencyRevision, other.DependencyRevision, StringComparison.Ordinal)
-			&& string.Equals(EffectSubject, other.EffectSubject, StringComparison.Ordinal)
-			&& string.Equals(FactDigest, other.FactDigest, StringComparison.Ordinal);
+		get => MirOwnershipFlowFacts.SemanticPolicyRevision;
 	}
 
+	internal bool HasEffectEvidence
+	{
+		get => EffectTrustEvidence.IsDigest(FactDigest);
+	}
+
+	/// <summary>
+	/// Compares all captured graph, receipt, policy and digest identities.
+	/// </summary>
+	public bool Equals(MirEffectFactBinding? other)
+	{
+		if (other is null)
+			return false;
+
+		if (!Equals(BodyInstance, other.BodyInstance))
+			return false;
+
+		if (!ReferenceEquals(Revision, other.Revision))
+			return false;
+
+		if (!ReferenceEquals(CleanupReceipt, other.CleanupReceipt))
+			return false;
+
+		if (!ReferenceEquals(SourceRevision, other.SourceRevision))
+			return false;
+
+		if (!string.Equals(PolicyRevision, other.PolicyRevision, StringComparison.Ordinal))
+			return false;
+
+		if (!string.Equals(DependencyRevision, other.DependencyRevision, StringComparison.Ordinal))
+			return false;
+
+		if (!string.Equals(EffectSubject, other.EffectSubject, StringComparison.Ordinal))
+			return false;
+
+		return string.Equals(FactDigest, other.FactDigest, StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Compares this binding with another object when it is also a binding.
+	/// </summary>
 	public override bool Equals(object? obj)
 	{
 		return Equals(obj as MirEffectFactBinding);
 	}
 
+	/// <summary>
+	/// Combines the captured identities into a hash consistent with equality.
+	/// </summary>
 	public override int GetHashCode()
 	{
 		return HashCode.Combine(BodyInstance, Revision, CleanupReceipt, SourceRevision, PolicyRevision, DependencyRevision,
 			EffectSubject, FactDigest);
 	}
 
+	/// <summary>
+	/// Captures the revision-bound fact record when the graph and flow share
+	/// the same instance, revision and elaborated cleanup receipt.
+	/// </summary>
 	internal static MirEffectFactBinding? Capture(MirBody graph, MirCallEffects? effects, MirOwnershipFlowFacts flow)
 	{
-		if (graph.BodyInstanceId is not { } instance || graph.CleanupReceipt is not { } cleanup
-			|| !Equals(flow.Instance, instance) || !ReferenceEquals(flow.Revision, graph.Revision)
-			|| !ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision) || !Equals(cleanup.ElaboratedInstance, instance))
+		if (graph.BodyInstanceId is not { } instance)
 			return null;
 
-		var dependencies = string.Join(";", flow.DependencyVersions.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-			.Select(pair => pair.Key + "=" + pair.Value));
+		if (graph.CleanupReceipt is not { } cleanup)
+			return null;
+
+		if (!Equals(flow.Instance, instance))
+			return null;
+
+		if (!ReferenceEquals(flow.Revision, graph.Revision))
+			return null;
+
+		if (!ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision))
+			return null;
+
+		if (!Equals(cleanup.ElaboratedInstance, instance))
+			return null;
+
+		var orderedDependencies = flow.DependencyVersions
+			.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+			.Select(pair => pair.Key + "=" + pair.Value);
+		var dependencies = string.Join(";", orderedDependencies);
 		var subject = graph.Signature.Callable.ToDebugString();
-		var digest = VerifiedPublicationBoundary.Hash(subject + "|" + graph.Revision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture)
-			+ "|" + instance.ToString() + "|" + CurrentPolicyRevision + "|" + dependencies + "|" + (effects is null ? "no-call-evidence" : "call-evidence"));
+		var revisionIdentity = graph.Revision.Identity.ToString(CultureInfo.InvariantCulture);
+		var callEvidence = effects is null ? "no-call-evidence" : "call-evidence";
+		var digestInput = subject + "|" + revisionIdentity
+			+ "|" + instance.ToString() + "|" + CurrentPolicyRevision + "|" + dependencies + "|" + callEvidence;
+		var digest = VerifiedPublicationBoundary.Hash(digestInput);
+
 		return new MirEffectFactBinding(instance, graph.Revision, cleanup, graph.SourceRevision, flow,
 			CurrentPolicyRevision, dependencies, subject, digest);
 	}
 
+	/// <summary>
+	/// Checks that this fact record still matches the graph revision, receipt,
+	/// policy, subject and dependency versions.
+	/// </summary>
 	internal bool Matches(MirBody graph)
 	{
-		if (graph.BodyInstanceId is not { } instance || graph.CleanupReceipt is not { } cleanup
-			|| !Equals(instance, BodyInstance) || !ReferenceEquals(graph.Revision, Revision)
-			|| !ReferenceEquals(cleanup, CleanupReceipt)
-			|| !ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision)
-			|| !Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId)
-			|| !ReferenceEquals(graph.SourceRevision, SourceRevision)
-			|| !string.Equals(PolicyRevision, CurrentPolicyRevision, StringComparison.Ordinal)
-			|| !string.Equals(EffectSubject, graph.Signature.Callable.ToDebugString(), StringComparison.Ordinal)
-			|| !EffectTrustEvidence.IsDigest(FactDigest)
-			|| !OwnershipFlowRecord.Matches(graph, PolicyRevision))
+		if (graph.BodyInstanceId is not { } instance)
 			return false;
 
-		var dependencies = string.Join(";", OwnershipFlowRecord.DependencyVersions.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-			.Select(pair => pair.Key + "=" + pair.Value));
+		if (graph.CleanupReceipt is not { } cleanup)
+			return false;
+
+		if (!Equals(instance, BodyInstance))
+			return false;
+
+		if (!ReferenceEquals(graph.Revision, Revision))
+			return false;
+
+		if (!ReferenceEquals(cleanup, CleanupReceipt))
+			return false;
+
+		if (!ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision))
+			return false;
+
+		if (!Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId))
+			return false;
+
+		if (!ReferenceEquals(graph.SourceRevision, SourceRevision))
+			return false;
+
+		if (!string.Equals(PolicyRevision, CurrentPolicyRevision, StringComparison.Ordinal))
+			return false;
+
+		if (!string.Equals(EffectSubject, graph.Signature.Callable.ToDebugString(), StringComparison.Ordinal))
+			return false;
+
+		if (!EffectTrustEvidence.IsDigest(FactDigest))
+			return false;
+
+		if (!OwnershipFlowRecord.Matches(graph, PolicyRevision))
+			return false;
+
+		var orderedDependencies = OwnershipFlowRecord.DependencyVersions
+			.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+			.Select(pair => pair.Key + "=" + pair.Value);
+		var dependencies = string.Join(";", orderedDependencies);
+
 		return string.Equals(DependencyRevision, dependencies, StringComparison.Ordinal);
 	}
 }
@@ -148,7 +241,10 @@ internal sealed record MirEffectRevisionReceipt(
 
 	internal bool EffectFacts => Binding is { OwnershipFlowRecord: not null, HasEffectEvidence: true };
 
-	internal bool HasFinalFactClosure => FinalFacts is not null && EffectTrustEvidence.IsDigest(FinalFacts.ClosureDigest);
+	internal bool HasFinalFactClosure
+	{
+		get => FinalFacts is not null && EffectTrustEvidence.IsDigest(FinalFacts.ClosureDigest);
+	}
 
 	/// <summary>
 	/// Compatibility shape for callers that only compare graph/revision
@@ -167,36 +263,101 @@ internal sealed record MirEffectRevisionReceipt(
 	/// </summary>
 	internal bool Matches(MirBody graph)
 	{
-		if (graph.BodyInstanceId is not { } instance || graph.CleanupReceipt is not { } cleanup
-			|| graph.GraphState != MirGraphState.Verified || string.IsNullOrWhiteSpace(Authority)
-			|| !OwnershipFacts || !EffectFacts || SchemaRevision != EffectTrustEvidence.CurrentSchemaRevision
-			|| Binding is null || FinalFacts is not { } closure || graph.CleanupFacts is not { } cleanupFacts)
-		{
+		if (graph.BodyInstanceId is not { } instance)
 			return false;
-		}
+
+		if (graph.CleanupReceipt is not { } cleanup)
+			return false;
+
+		if (graph.GraphState != MirGraphState.Verified)
+			return false;
+
+		if (string.IsNullOrWhiteSpace(Authority))
+			return false;
+
+		if (!OwnershipFacts || !EffectFacts)
+			return false;
+
+		if (SchemaRevision != EffectTrustEvidence.CurrentSchemaRevision)
+			return false;
+
+		if (Binding is null)
+			return false;
+
+		if (FinalFacts is not { } closure)
+			return false;
+
+		if (graph.CleanupFacts is not { } cleanupFacts)
+			return false;
 
 		var closureDigestValid = MirFinalFactClosure.DeterministicDigest(closure) == closure.ClosureDigest;
-		var closureMatches = ReferenceEquals(closure.Revision, graph.Revision) && Equals(closure.Instance, instance)
-			&& string.Equals(closure.PolicyRevision, MirFinalFactProducer.FinalPolicyRevision, StringComparison.Ordinal)
-			&& string.Equals(closure.EffectSubject, graph.Signature.Callable.ToDebugString(), StringComparison.Ordinal)
-			&& closure.PointerBytes * 8 == graph.NativeIntegerBits
-			&& closure.CleanupFacts.Matches(graph)
-			&& ReferenceEquals(closure.CleanupFacts.Revision, graph.Revision)
-			&& Equals(closure.CleanupFacts, cleanupFacts)
-			&& closure.AllocationBinding is { } allocationBinding && allocationBinding.Matches(graph)
-			&& closure.Facts.Length > 0
-			&& closure.Facts.All(fact => fact.IsFor(graph, MirFinalFactProducer.FinalPolicyRevision))
-			&& closure.FeasibleOutcomes.Length > 0
-			&& closure.FeasibleOutcomes.All(IsKnownOutcome)
-			&& closure.ObligationDispositions.Count == cleanupFacts.Owners.Count;
-		return Equals(BodyInstance, instance)
-			&& ReferenceEquals(Revision, graph.Revision)
-			&& ReferenceEquals(CleanupReceipt, cleanup)
-			&& ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision)
-			&& Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId)
-			&& Binding.Matches(graph) && closureDigestValid && closureMatches;
+
+		if (!ReferenceEquals(closure.Revision, graph.Revision))
+			return false;
+
+		if (!Equals(closure.Instance, instance))
+			return false;
+
+		if (!string.Equals(closure.PolicyRevision, MirFinalFactProducer.FinalPolicyRevision, StringComparison.Ordinal))
+			return false;
+
+		if (!string.Equals(closure.EffectSubject, graph.Signature.Callable.ToDebugString(), StringComparison.Ordinal))
+			return false;
+
+		if (closure.PointerBytes * 8 != graph.NativeIntegerBits)
+			return false;
+
+		if (!closure.CleanupFacts.Matches(graph))
+			return false;
+
+		if (!ReferenceEquals(closure.CleanupFacts.Revision, graph.Revision))
+			return false;
+
+		if (!Equals(closure.CleanupFacts, cleanupFacts))
+			return false;
+
+		if (closure.AllocationBinding is not { } allocationBinding)
+			return false;
+
+		if (!allocationBinding.Matches(graph))
+			return false;
+
+		if (closure.Facts.Length == 0)
+			return false;
+
+		if (!closure.Facts.All(fact => fact.IsFor(graph, MirFinalFactProducer.FinalPolicyRevision)))
+			return false;
+
+		if (closure.FeasibleOutcomes.Length == 0)
+			return false;
+
+		if (!closure.FeasibleOutcomes.All(IsKnownOutcome))
+			return false;
+
+		if (closure.ObligationDispositions.Count != cleanupFacts.Owners.Count)
+			return false;
+
+		if (!Equals(BodyInstance, instance))
+			return false;
+
+		if (!ReferenceEquals(Revision, graph.Revision))
+			return false;
+
+		if (!ReferenceEquals(CleanupReceipt, cleanup))
+			return false;
+
+		if (!ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision))
+			return false;
+
+		if (!Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId))
+			return false;
+
+		return Binding.Matches(graph) && closureDigestValid;
 	}
 
+	/// <summary>
+	/// Checks whether a final proof outcome is one of the closed known outcomes.
+	/// </summary>
 	private static bool IsKnownOutcome(string outcome)
 	{
 		return outcome is "NormalReturn" or "ResultVariant" or "ApprovedFailure" or "NonReturn";
@@ -212,52 +373,83 @@ internal sealed class MirLocalOwnershipEffectFactsSupplier : IMirOwnershipEffect
 {
 	internal static MirLocalOwnershipEffectFactsSupplier Instance { get; } = new();
 
+	/// <summary>
+	/// Keeps the supplier as a single explicit instance with no mutable state.
+	/// </summary>
 	private MirLocalOwnershipEffectFactsSupplier()
 	{
 	}
 
 	public string Authority => "local-mir-ownership-effect-analysis";
 
+	/// <summary>
+	/// Supplies a receipt using a synthetic host layout probe sized from the
+	/// graph integer width.
+	/// </summary>
 	public bool TrySupply(MirBody graph, MirCallEffects? effects, out MirEffectRevisionReceipt receipt)
 	{
-		var target = Layout.TargetContext.CreateLayoutProbe("host", Math.Max(1, graph.NativeIntegerBits / 8), null);
+		var pointerBytes = Math.Max(1, graph.NativeIntegerBits / 8);
+		var target = Layout.TargetContext.CreateLayoutProbe("host", pointerBytes, null);
+
 		return TrySupplyCore(graph, effects, target, out receipt);
 	}
 
+	/// <summary>
+	/// Supplies a receipt bound to the exact target layout context.
+	/// </summary>
 	public bool TrySupply(MirBody graph, MirCallEffects? effects, Layout.TargetContext target, out MirEffectRevisionReceipt receipt)
 	{
 		return TrySupplyCore(graph, effects, target, out receipt);
 	}
 
+	/// <summary>
+	/// Validates the graph and cleanup plan, then captures the alignment,
+	/// closure and fact binding needed to issue a target-bound receipt.
+	/// </summary>
 	private bool TrySupplyCore(MirBody graph, MirCallEffects? effects, Layout.TargetContext target,
 		out MirEffectRevisionReceipt receipt)
 	{
 		receipt = default!;
-		if (graph.BodyInstanceId is not { } instance || graph.CleanupReceipt is not { } cleanup
-			|| graph.GraphState != MirGraphState.Verified || graph.CleanupFacts is not { } cleanupFacts
-			|| !MirCleanupPlanner.Validate(graph, cleanupFacts, out _))
-		{
+		if (graph.BodyInstanceId is not { } instance)
 			return false;
-		}
 
-		if (!MirStructuralVerifier.IsStructurallyValid(graph)
-			|| !MirSemanticVerifier.IsValid(graph, effects)
-			|| MirOwnershipFlowFacts.Capture(graph, effects) is not { } flow
-			|| MirFinalFactProducer.Capture(graph, target, effects, flow) is not { } closure
-			|| MirEffectFactBinding.Capture(graph, effects, flow) is not { } binding
-			|| !closure.MatchesRevision(graph, target))
-		{
+		if (graph.CleanupReceipt is not { } cleanup)
 			return false;
-		}
+
+		if (graph.GraphState != MirGraphState.Verified)
+			return false;
+
+		if (graph.CleanupFacts is not { } cleanupFacts)
+			return false;
+
+		if (!MirCleanupPlanner.Validate(graph, cleanupFacts, out _))
+			return false;
+
+		if (!MirStructuralVerifier.IsStructurallyValid(graph))
+			return false;
+
+		if (!MirSemanticVerifier.IsValid(graph, effects))
+			return false;
+
+		if (MirOwnershipFlowFacts.Capture(graph, effects) is not { } flow)
+			return false;
+
+		if (MirFinalFactProducer.Capture(graph, target, effects, flow) is not { } closure)
+			return false;
+
+		if (MirEffectFactBinding.Capture(graph, effects, flow) is not { } binding)
+			return false;
+
+		if (!closure.MatchesRevision(graph, target))
+			return false;
 
 		var candidate = new MirEffectRevisionReceipt(instance, graph.Revision, cleanup, Authority, binding,
 			FinalFacts: closure);
 		if (!MirEffectRevisionBoundary.MatchesCleanupContract(graph, effects, candidate))
-		{
 			return false;
-		}
 
 		receipt = candidate;
+
 		return true;
 	}
 }
@@ -277,16 +469,19 @@ internal static class MirEffectRevisionBoundary
 	{
 		receipt = default!;
 		if (supplier is null)
-		{
 			return false;
-		}
 
-		if (!supplier.TrySupply(graph, effects, out var supplied) || supplied is null || !supplied.Matches(graph))
-		{
+		if (!supplier.TrySupply(graph, effects, out var supplied))
 			return false;
-		}
+
+		if (supplied is null)
+			return false;
+
+		if (!supplied.Matches(graph))
+			return false;
 
 		receipt = supplied;
+
 		return true;
 	}
 
@@ -297,14 +492,32 @@ internal static class MirEffectRevisionBoundary
 		MirCallEffects? effects, Layout.TargetContext target, out MirEffectRevisionReceipt receipt)
 	{
 		receipt = default!;
-		if (supplier is null || !supplier.TrySupply(graph, effects, target, out var supplied)
-			|| supplied is null || !supplied.Matches(graph) || supplied.FinalFacts is not { } closure
-			|| !closure.MatchesRevision(graph, target)
-			|| MirFinalFactProducer.Capture(graph, target, effects) is not { } fresh
-			|| !fresh.Equals(closure))
+		if (supplier is null)
+			return false;
+
+		if (!supplier.TrySupply(graph, effects, target, out var supplied))
+			return false;
+
+		if (supplied is null)
+			return false;
+
+		if (!supplied.Matches(graph))
+			return false;
+
+		if (supplied.FinalFacts is not { } closure)
+			return false;
+
+		if (!closure.MatchesRevision(graph, target))
+			return false;
+
+		if (MirFinalFactProducer.Capture(graph, target, effects) is not { } fresh)
+			return false;
+
+		if (!fresh.Equals(closure))
 			return false;
 
 		receipt = supplied;
+
 		return true;
 	}
 
@@ -315,11 +528,21 @@ internal static class MirEffectRevisionBoundary
 	internal static bool MatchesCleanupContract(MirBody graph, MirCallEffects? effects,
 		MirEffectRevisionReceipt receipt)
 	{
-		return receipt.Matches(graph)
-			&& graph.CleanupFacts is { } cleanupFacts
-			&& MirCleanupPlanner.Validate(graph, cleanupFacts, out _)
-			&& MirDropRecipes.Matches(graph, effects)
-			&& new MirCleanupElaboration(graph, effects).IsValid();
+		if (!receipt.Matches(graph))
+			return false;
+
+		if (graph.CleanupFacts is not { } cleanupFacts)
+			return false;
+
+		if (!MirCleanupPlanner.Validate(graph, cleanupFacts, out _))
+			return false;
+
+		if (!MirDropRecipes.Matches(graph, effects))
+			return false;
+
+		var elaboration = new MirCleanupElaboration(graph, effects);
+
+		return elaboration.IsValid();
 	}
 }
 
@@ -392,6 +615,10 @@ internal static class ExecutableSyntaxProjection
 		return lowered;
 	}
 
+	/// <summary>
+	/// Transfers lowered callable and constructor bindings from the original
+	/// declarations to their rewritten counterparts.
+	/// </summary>
 	private static void TransferCallable(BindingContext context, SyntaxNode before, SyntaxNode after)
 	{
 		if (before.GetType() != after.GetType())
@@ -415,17 +642,25 @@ internal static class ExecutableSyntaxProjection
 		}
 	}
 
+	/// <summary>
+	/// Collects callable and constructor declarations in source order from one
+	/// compilation unit and its namespace declaration.
+	/// </summary>
 	private static List<SyntaxNode> EnumerateCallables(CompilationUnitSyntax unit)
 	{
-		var result = new List<SyntaxNode>();
+		var callables = new List<SyntaxNode>();
 		AddMembers(unit.Members);
-		if (unit.NamespaceDeclaration is { } ns)
+
+		if (unit.NamespaceDeclaration is { } namespaceDeclaration)
 		{
-			AddMembers(ns.Members);
+			AddMembers(namespaceDeclaration.Members);
 		}
 
-		return result;
+		return callables;
 
+		// <summary>
+		// Appends every callable declaration from one member list in source order.
+		// </summary>
 		void AddMembers(IEnumerable<SyntaxNode> members)
 		{
 			foreach (var member in members)
@@ -433,28 +668,32 @@ internal static class ExecutableSyntaxProjection
 				switch (member)
 				{
 					case FunctionDeclarationSyntax function:
-						result.Add(function);
+						callables.Add(function);
 						break;
 					case ConstructorDeclarationSyntax constructor:
-						result.Add(constructor);
+						callables.Add(constructor);
 						break;
 					case DestructorDeclarationSyntax destructor:
-						result.Add(destructor);
+						callables.Add(destructor);
 						break;
 					case OperatorDeclarationSyntax operation:
-						result.Add(operation);
+						callables.Add(operation);
 						break;
 					case ExtensionDeclarationSyntax extension:
-						result.AddRange(extension.Methods);
-						result.AddRange(extension.Constructors);
-						result.AddRange(extension.Destructors);
-						result.AddRange(extension.Operators);
+						callables.AddRange(extension.Methods);
+						callables.AddRange(extension.Constructors);
+						callables.AddRange(extension.Destructors);
+						callables.AddRange(extension.Operators);
 						break;
 				}
 			}
 		}
 	}
 
+	/// <summary>
+	/// Checks whether the syntax subtree contains a source-level defer statement
+	/// that requires lowering.
+	/// </summary>
 	private static bool HasSourceDefer(SyntaxNode node)
 	{
 		if (node is DeferStatementSyntax)

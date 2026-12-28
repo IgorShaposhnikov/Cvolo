@@ -6,10 +6,24 @@ using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Analysis.Passes;
 
+/// <summary>
+/// Classifies values by how their storage is copied or transferred between locations.
+/// </summary>
 public enum CopyKind
 {
+	/// <summary>
+	/// Classifies values copied bitwise without ownership transfer.
+	/// </summary>
 	TrivialCopy,
+
+	/// <summary>
+	/// Classifies copyable aggregates whose physical storage exceeds the small-copy threshold.
+	/// </summary>
 	LargeCopy,
+
+	/// <summary>
+	/// Classifies values transferred as owned resources instead of copied.
+	/// </summary>
 	ResourceMove,
 
 	/// <summary>
@@ -25,10 +39,25 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 {
 	private const int LargeCopyThreshold = 16;
 
+	/// <summary>
+	/// Captures whether a type can be copied, requires a resource move, or has
+	/// insufficient semantic facts.
+	/// </summary>
 	private enum CopyPermission
 	{
+		/// <summary>
+		/// Allows the normal trivial or large copy classification based on layout.
+		/// </summary>
 		Copyable,
+
+		/// <summary>
+		/// Requires ownership transfer because the type manages a resource.
+		/// </summary>
 		ResourceMove,
+
+		/// <summary>
+		/// Indicates that the semantic facts needed for a copy decision are absent.
+		/// </summary>
 		Unavailable
 	}
 
@@ -47,19 +76,25 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 	public CopyKind Classify(TypeSymbol type, out long? physicalSize)
 	{
 		var shape = CapturePermission(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
-		var permission = context.SemanticQueries.Get(CopyQuery, shape);
-		var storage = permission == CopyPermission.Copyable && type is (StructTypeSymbol or UnionTypeSymbol)
+		var permission = context.SemanticQueries.Get(_copyQuery, shape);
+		var storage = permission == CopyPermission.Copyable
+			&& type is (StructTypeSymbol or UnionTypeSymbol)
 			? context.LayoutService.CaptureStorageQuery(type)
 			: null;
 
-		var result = context.SemanticQueries.Get(ClassificationQuery, new ClassificationKey(shape, storage));
-		physicalSize = result.PhysicalSize;
-		return result.Kind;
+		var classification = context.SemanticQueries.Get(
+			_classificationQuery,
+			new ClassificationKey(shape, storage));
+		physicalSize = classification.PhysicalSize;
+
+		return classification.Kind;
 	}
 
-	private static readonly QueryDefinition<ClassificationKey, ClassificationFact> ClassificationQuery = new("copy.classification", EvaluateClassification, revisionIndependent: true);
+	private static readonly QueryDefinition<ClassificationKey, ClassificationFact> _classificationQuery =
+		new("copy.classification", EvaluateClassification, revisionIndependent: true);
 
 	private sealed record ClassificationKey(PermissionShape Permission, TypeLayoutService.StorageQueryKey? Storage);
+
 	private readonly record struct ClassificationFact(CopyKind Kind, long? PhysicalSize);
 
 	/// <summary>
@@ -68,7 +103,7 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 	/// </summary>
 	private static ClassificationFact EvaluateClassification(QueryContext query, ClassificationKey key)
 	{
-		var permission = query.Require(CopyQuery, key.Permission);
+		var permission = query.Require(_copyQuery, key.Permission);
 		if (permission == CopyPermission.ResourceMove)
 			return new ClassificationFact(CopyKind.ResourceMove, null);
 
@@ -83,14 +118,23 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 			return new ClassificationFact(CopyKind.Unavailable, null);
 
 		var size = layout.Value.Size;
+
 		return new ClassificationFact(size <= LargeCopyThreshold ? CopyKind.TrivialCopy : CopyKind.LargeCopy, size);
 	}
 
+	/// <summary>
+	/// Classifies a struct type through the same cached copy-classification query
+	/// used by the general type entry point.
+	/// </summary>
 	public CopyKind ClassifyStruct(StructTypeSymbol structType)
 	{
 		return Classify(structType);
 	}
 
+	/// <summary>
+	/// Classifies a union type through the same cached copy-classification query
+	/// used by the general type entry point.
+	/// </summary>
 	public CopyKind ClassifyUnion(UnionTypeSymbol unionType)
 	{
 		return Classify(unionType);
@@ -101,10 +145,14 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 	/// </summary>
 	public bool IsResourceMove(TypeSymbol type)
 	{
-		return context.SemanticQueries.Get(CopyQuery, CapturePermission(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance))) == CopyPermission.ResourceMove;
+		var shape = CapturePermission(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+		var permission = context.SemanticQueries.Get(_copyQuery, shape);
+
+		return permission == CopyPermission.ResourceMove;
 	}
 
-	private static readonly QueryDefinition<PermissionShape, CopyPermission> CopyQuery = new("copy.permission", EvaluatePermission, revisionIndependent: true);
+	private static readonly QueryDefinition<PermissionShape, CopyPermission> _copyQuery =
+		new("copy.permission", EvaluatePermission, revisionIndependent: true);
 
 	/// <summary>
 	/// Captures ownership facts without reading physical layout. Destructor presence is
@@ -121,7 +169,8 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 		if (type is not (StructTypeSymbol or UnionTypeSymbol))
 			return new LeafPermission(CopyPermission.Copyable);
 
-		if (!active.Add(type))
+		var isNewlyActive = active.Add(type);
+		if (!isNewlyActive)
 			return new LeafPermission(CopyPermission.Unavailable);
 
 		try
@@ -141,7 +190,11 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 			if (!union.IsLayoutComplete)
 				return new LeafPermission(CopyPermission.Unavailable);
 
-			return CaptureFields(union.Fields.Where(field => !field.IsVoidVariant).Select(field => field.Type), active);
+			var fieldTypes = union.Fields
+				.Where(field => !field.IsVoidVariant)
+				.Select(field => field.Type);
+
+			return CaptureFields(fieldTypes, active);
 		}
 		finally
 		{
@@ -149,41 +202,56 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 		}
 	}
 
+	/// <summary>
+	/// Prepends field permissions in reverse order so the resulting chain preserves
+	/// declaration order when evaluated from the outside in.
+	/// </summary>
 	private PermissionShape CaptureFields(IEnumerable<TypeSymbol> fields, HashSet<TypeSymbol> active)
 	{
-		PermissionShape result = new LeafPermission(CopyPermission.Copyable);
+		PermissionShape permission = new LeafPermission(CopyPermission.Copyable);
+
 		foreach (var field in fields.Reverse())
 		{
 			var child = field is PointerTypeSymbol
 				? new LeafPermission(CopyPermission.ResourceMove)
 				: CapturePermission(field, active);
-			result = new FieldPermission(child, result);
+			permission = new FieldPermission(child, permission);
 		}
 
-		return result;
+		return permission;
 	}
 
+	/// <summary>
+	/// Evaluates field permissions from the outside in, keeping the first resource
+	/// move while degrading copyable storage to unavailable when any field is unknown.
+	/// </summary>
 	private static CopyPermission EvaluatePermission(QueryContext query, PermissionShape shape)
 	{
 		var permission = CopyPermission.Copyable;
+
 		while (shape is FieldPermission field)
 		{
-			var child = query.Require(CopyQuery, field.Child);
+			var child = query.Require(_copyQuery, field.Child);
 			if (child == CopyPermission.ResourceMove)
 				return child;
 
 			if (child == CopyPermission.Unavailable)
+			{
 				permission = child;
+			}
 
 			shape = field.Next;
 		}
 
 		var leaf = ((LeafPermission)shape).Value;
+
 		return leaf == CopyPermission.Copyable ? permission : leaf;
 	}
 
 	private abstract record PermissionShape;
+
 	private sealed record LeafPermission(CopyPermission Value) : PermissionShape;
+
 	private sealed record FieldPermission(PermissionShape Child, PermissionShape Next) : PermissionShape;
 
 	/// <summary>
@@ -196,17 +264,34 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 	{
 		return type switch
 		{
-			StructTypeSymbol s => s.Fields.Sum(f => CalculateValuePassingSize(f.Type)),
-			UnionTypeSymbol u => u.IsNpoEligible
-				? 8
-				: 1 + u.Fields.Where(f => !f.IsVoidVariant).Select(f => CalculateValuePassingSize(f.Type)).DefaultIfEmpty(0).Max(),
-			EnumTypeSymbol e => CalculateValuePassingSize(e.StorageType),
-			ArrayTypeSymbol a => CalculateValuePassingSize(a.ElementType) * a.Size,
+			StructTypeSymbol structure => structure.Fields.Sum(field => CalculateValuePassingSize(field.Type)),
+			UnionTypeSymbol union => CalculateUnionValuePassingSize(union),
+			EnumTypeSymbol enumeration => CalculateValuePassingSize(enumeration.StorageType),
+			ArrayTypeSymbol array => CalculateValuePassingSize(array.ElementType) * array.Size,
 			SliceTypeSymbol => 16,
 			PointerTypeSymbol => 8,
-			DelegateTypeSymbol d => d.IsNative ? 8 : DelegateTypeSymbol.SafeDelegateWordCount * 8,
+			DelegateTypeSymbol delegateType => delegateType.IsNative
+				? 8
+				: DelegateTypeSymbol.SafeDelegateWordCount * 8,
 			_ => HistoricalPrimitiveValuePassingSize(type)
 		};
+	}
+
+	/// <summary>
+	/// Computes the historical union value-passing contribution, preferring the
+	/// NPO word count and otherwise the largest non-void payload plus its tag.
+	/// </summary>
+	private int CalculateUnionValuePassingSize(UnionTypeSymbol union)
+	{
+		if (union.IsNpoEligible)
+			return 8;
+
+		var payloadSizes = union.Fields
+			.Where(field => !field.IsVoidVariant)
+			.Select(field => CalculateValuePassingSize(field.Type))
+			.DefaultIfEmpty(0);
+
+		return 1 + payloadSizes.Max();
 	}
 
 	/// <summary>

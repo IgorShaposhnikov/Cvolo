@@ -17,11 +17,13 @@ public enum CallableKind
 	/// A plain function with no receiver (top-level, extern block, expose block, ...).
 	/// </summary>
 	Free,
+
 	/// <summary>
 	/// An extension block member written without a leading dot. Receives a synthetic 'this'
 	/// parameter at index 0 and is called through a value: <c>value.Method()</c>.
 	/// </summary>
 	InstanceExtension,
+
 	/// <summary>
 	/// An extension block member written with a leading dot ('.Method'). Has no receiver at all
 	/// and is called through its owner type: <c>Type.Method()</c>.
@@ -32,14 +34,31 @@ public enum CallableKind
 /// <summary>
 /// Independent sources of a definition-level LLVM noalias attribute.
 /// </summary>
+/// <remarks>
+/// Values combine to record every evidence source that justifies the emitted attribute.
+/// </remarks>
 [Flags]
 public enum NoAliasEvidence
 {
+	/// <summary>
+	/// No noalias evidence was collected for the parameter.
+	/// </summary>
 	None = 0,
+
+	/// <summary>
+	/// An explicit source or intrinsic noalias assertion covers the parameter.
+	/// </summary>
 	ExplicitAssertion = 1,
+
+	/// <summary>
+	/// A local body proof establishes the definition-level noalias contract.
+	/// </summary>
 	ProvenDefinition = 2
 }
 
+/// <summary>
+/// A callable declaration with its resolved signature, receiver kind, and native binding metadata.
+/// </summary>
 public sealed class FunctionSymbol(
 	string name,
 	TypeSymbol returnType,
@@ -47,9 +66,24 @@ public sealed class FunctionSymbol(
 	bool isExtern = false,
 	bool isVariadic = false) : Symbol(name)
 {
+	/// <summary>
+	/// Declared return type of the callable.
+	/// </summary>
 	public TypeSymbol ReturnType { get; } = returnType;
+
+	/// <summary>
+	/// Parameter list including any synthetic receiver parameter.
+	/// </summary>
 	public IReadOnlyList<ParameterSymbol> Parameters { get; } = parameters;
+
+	/// <summary>
+	/// True when the callable is declared without a Cvolo body.
+	/// </summary>
 	public bool IsExtern { get; } = isExtern;
+
+	/// <summary>
+	/// True when the callable accepts a trailing variadic argument list.
+	/// </summary>
 	public bool IsVariadic { get; } = isVariadic;
 
 	/// <summary>
@@ -85,16 +119,35 @@ public sealed class FunctionSymbol(
 	/// Index of the first declared (non-receiver) parameter. Constructors and instance extensions
 	/// carry a synthetic parameter named "this" at index 0.
 	/// </summary>
-	public int DeclaredParameterStart => Parameters.Count > 0 && string.Equals(Parameters[0].Name, "this", StringComparison.Ordinal) ? 1 : 0;
+	public int DeclaredParameterStart
+	{
+		get
+		{
+			if (Parameters.Count == 0)
+				return 0;
 
-	/// <summary>Declared parameters after any synthetic receiver.</summary>
+			return string.Equals(Parameters[0].Name, "this", StringComparison.Ordinal) ? 1 : 0;
+		}
+	}
+
+	/// <summary>
+	/// Declared parameters after any synthetic receiver.
+	/// </summary>
 	public IReadOnlyList<ParameterSymbol> DeclaredParameters
-		=> Parameters.Skip(DeclaredParameterStart).ToArray();
+	{
+		get => Parameters
+			.Skip(DeclaredParameterStart)
+			.ToArray();
+	}
 
-	/// <summary>How many declared ordinary arguments the callable accepts in full.</summary>
+	/// <summary>
+	/// How many declared ordinary arguments the callable accepts in full.
+	/// </summary>
 	public int TotalDeclaredParameterCount => Parameters.Count - DeclaredParameterStart;
 
-	/// <summary>How many declared ordinary arguments must be written explicitly.</summary>
+	/// <summary>
+	/// How many declared ordinary arguments must be written explicitly.
+	/// </summary>
 	public int RequiredParameterCount
 	{
 		get
@@ -104,6 +157,7 @@ public sealed class FunctionSymbol(
 			{
 				if (Parameters[index].HasDefault)
 					break;
+
 				count++;
 			}
 
@@ -111,12 +165,20 @@ public sealed class FunctionSymbol(
 		}
 	}
 
-	/// <summary>True when a call with the given declared argument count can omit trailing defaults.</summary>
+	/// <summary>
+	/// True when a call with the given declared argument count can omit trailing defaults.
+	/// </summary>
 	public bool IsApplicableWithDeclaredArgumentCount(int writtenDeclaredArguments)
-		=> writtenDeclaredArguments >= RequiredParameterCount
-			&& writtenDeclaredArguments <= TotalDeclaredParameterCount;
+	{
+		if (writtenDeclaredArguments < RequiredParameterCount)
+			return false;
 
-	/// <summary>Canonical defaults that must be appended for the given declared argument count.</summary>
+		return writtenDeclaredArguments <= TotalDeclaredParameterCount;
+	}
+
+	/// <summary>
+	/// Canonical defaults that must be appended for the given declared argument count.
+	/// </summary>
 	public IEnumerable<BoundDefaultArgument> OmittedDefaults(int writtenDeclaredArguments)
 	{
 		for (var index = DeclaredParameterStart + writtenDeclaredArguments; index < Parameters.Count; index++)
@@ -124,6 +186,7 @@ public sealed class FunctionSymbol(
 			var defaultArgument = Parameters[index].DefaultArgument;
 			if (defaultArgument is null)
 				yield break;
+
 			yield return defaultArgument;
 		}
 	}
@@ -145,7 +208,10 @@ public sealed class FunctionSymbol(
 	/// </summary>
 	public bool EmitsNoAliasFor(ParameterSymbol parameter)
 	{
-		return (IsNoAlias || parameter.IsNoAlias) && parameter.Type is (PointerTypeSymbol or RawPointerTypeSymbol);
+		if (!IsNoAlias && !parameter.IsNoAlias)
+			return false;
+
+		return parameter.Type is (PointerTypeSymbol or RawPointerTypeSymbol);
 	}
 
 	/// <summary>
@@ -155,6 +221,7 @@ public sealed class FunctionSymbol(
 	public NoAliasEvidence GetNoAliasEvidence(ParameterSymbol parameter)
 	{
 		var evidence = EmitsNoAliasFor(parameter) ? NoAliasEvidence.ExplicitAssertion : NoAliasEvidence.None;
+
 		if (parameter.HasProvenNoAlias)
 		{
 			evidence |= NoAliasEvidence.ProvenDefinition;
@@ -167,7 +234,10 @@ public sealed class FunctionSymbol(
 	/// An explicit noalias pointer promise is an unsafe calling precondition,
 	/// including when the function body is hidden behind [UnsafeBody].
 	/// </summary>
-	public bool RequiresNoAliasPrecondition => Parameters.Any(EmitsNoAliasFor);
+	public bool RequiresNoAliasPrecondition
+	{
+		get => Parameters.Any(EmitsNoAliasFor);
+	}
 
 	/// <summary>
 	/// Target LLVM intrinsic name when decorated with [Intrinsic("llvm.name")].
@@ -183,10 +253,15 @@ public sealed class FunctionSymbol(
 	/// Safety tier: Safe (default), Unbound, or Unsafe. Set from function modifier or [UnsafeBody] attribute.
 	/// </summary>
 	public SafetyTier SafetyTier { get; set; }
+
 	/// <summary>
 	/// Intrinsic [MustUse] marker — callers must not discard the returned value.
 	/// </summary>
 	public bool IsMustUse { get; set; }
+
+	/// <summary>
+	/// Optional diagnostic message shown when a must-use result is discarded.
+	/// </summary>
 	public string? MustUseMessage { get; set; }
 
 	/// <summary>
@@ -214,7 +289,15 @@ public sealed class FunctionSymbol(
 	/// Platform-specific library path overrides from [LibraryImport] on the enclosing extern block.
 	/// </summary>
 	public string? WinPath { get; set; }
+
+	/// <summary>
+	/// Linux library path override from the enclosing extern block.
+	/// </summary>
 	public string? LinuxPath { get; set; }
+
+	/// <summary>
+	/// macOS library path override from the enclosing extern block.
+	/// </summary>
 	public string? MacPath { get; set; }
 
 	/// <summary>
@@ -253,14 +336,23 @@ public sealed class FunctionSymbol(
 /// substitutes concrete type arguments, then a <see cref="FunctionSymbol"/> is registered on the owner's
 /// associated or instance overload table, mirroring how an ordinary generic function is instantiated.
 /// </summary>
-/// <param name="Method">The source declaration, still generic.</param>
-/// <param name="OwnerType">The resolved extended type, used as the receiver type for instance forms.</param>
-/// <param name="BaseMangledName">The <c>Namespace.Type.Member</c> key of the owning overload table.</param>
+/// <param name="Method">
+/// The source declaration, still generic.
+/// </param>
+/// <param name="OwnerType">
+/// The resolved extended type, used as the receiver type for instance forms.
+/// </param>
+/// <param name="BaseMangledName">
+/// The <c>Namespace.Type.Member</c> key of the owning overload table.
+/// </param>
 public sealed record GenericExtensionMethodTemplate(
 	FunctionDeclarationSyntax Method,
 	TypeSymbol OwnerType,
 	string BaseMangledName)
 {
+	/// <summary>
+	/// Source compilation unit that declared the extension method, when available.
+	/// </summary>
 	public CompilationUnitSyntax? DeclaringUnit { get; init; }
 
 	/// <summary>

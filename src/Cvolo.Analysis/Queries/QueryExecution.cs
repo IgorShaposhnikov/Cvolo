@@ -8,14 +8,33 @@ internal sealed class QueryContext(QueryExecution execution, QueryRequest reques
 	private bool _active = true;
 	private readonly List<QueryDiagnostic> _diagnostics = [];
 	internal QueryResultStatus Status { get; private set; } = QueryResultStatus.Success;
-	internal IReadOnlyList<QueryDiagnostic> Diagnostics => _diagnostics;
 
+	internal IReadOnlyList<QueryDiagnostic> Diagnostics
+	{
+		get => _diagnostics;
+	}
+
+	/// <summary>
+	/// Reads a required typed input and records its stamp as an observation for
+	/// the current evaluation.
+	/// </summary>
+	/// <param name="input">
+	/// The typed input key demanded by the query.
+	/// </param>
+	/// <returns>
+	/// The captured value associated with the input key.
+	/// </returns>
 	public T Read<T>(QueryInput<T> input)
 	{
 		CheckCancellation();
+
 		if (!execution.Snapshot.Inputs.TryRead(input, out var entry))
+		{
 			throw new MissingQueryInputException(input.Name);
+		}
+
 		reads[input] = entry.Stamp;
+
 		return (T)entry.Value!;
 	}
 
@@ -26,17 +45,33 @@ internal sealed class QueryContext(QueryExecution execution, QueryRequest reques
 	public bool TryRead<T>(QueryInput<T> input, out T value)
 	{
 		CheckCancellation();
+
 		if (!execution.Snapshot.Inputs.TryRead(input, out var entry))
 		{
 			value = default!;
+
 			return false;
 		}
 
 		reads[input] = entry.Stamp;
 		value = (T)entry.Value!;
+
 		return true;
 	}
 
+	/// <summary>
+	/// Requires a dependency query and returns its value after recording the
+	/// resolved dependency stamp.
+	/// </summary>
+	/// <param name="definition">
+	/// The query family definition to evaluate.
+	/// </param>
+	/// <param name="key">
+	/// The family-specific logical key to resolve.
+	/// </param>
+	/// <returns>
+	/// The resolved value of the dependency result.
+	/// </returns>
 	public TResult Require<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key) where TKey : notnull
 	{
 		return RequireResult(definition, key).Value;
@@ -49,9 +84,11 @@ internal sealed class QueryContext(QueryExecution execution, QueryRequest reques
 	public QueryResult<TResult> RequireResult<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key) where TKey : notnull
 	{
 		CheckCancellation();
+
 		var request = definition.Request(key);
 		var entry = execution.Get(request);
 		reads[request] = entry.Stamp;
+
 		return entry.AsResult<TResult>();
 	}
 
@@ -62,6 +99,7 @@ internal sealed class QueryContext(QueryExecution execution, QueryRequest reques
 	public void Report(QueryDiagnostic diagnostic)
 	{
 		CheckCancellation();
+
 		_diagnostics.Add(diagnostic);
 	}
 
@@ -72,7 +110,9 @@ internal sealed class QueryContext(QueryExecution execution, QueryRequest reques
 	public T ReadPrepared<T>()
 	{
 		CheckCancellation();
+
 		var prepared = execution.ReadPrepared(request);
+
 		foreach (var dependency in prepared.Reads)
 		{
 			CheckCancellation();
@@ -80,34 +120,56 @@ internal sealed class QueryContext(QueryExecution execution, QueryRequest reques
 			// The same logical query may therefore be computed more than once
 			// with different stamps while a builder observes unchanged inputs.
 			// All flattened input observations still require exact agreement.
-			var transientQuery = execution.Snapshot.Mode == QueryCacheMode.Uncached && dependency.Key is QueryRequest;
-			if (!transientQuery && reads.TryGetValue(dependency.Key, out var previous) && !ReferenceEquals(previous, dependency.Stamp))
-				throw new StalePreparedQueryException();
+			var isTransientQuery = execution.Snapshot.Mode == QueryCacheMode.Uncached && dependency.Key is QueryRequest;
+			if (!isTransientQuery)
+			{
+				var hasPrevious = reads.TryGetValue(dependency.Key, out var previous);
+				if (hasPrevious && !ReferenceEquals(previous, dependency.Stamp))
+				{
+					throw new StalePreparedQueryException();
+				}
+			}
 
 			if (!execution.Snapshot.IsCurrentObservation(dependency))
+			{
 				throw new StalePreparedQueryException();
+			}
 
 			reads[dependency.Key] = dependency.Stamp;
 		}
 
 		SetStatus(prepared.Status);
+
 		return (T)prepared.Value!;
 	}
 
+	/// <summary>
+	/// Updates the result availability status after importing a prepared result.
+	/// </summary>
 	public void SetStatus(QueryResultStatus status)
 	{
 		CheckCancellation();
+
 		Status = status;
 	}
 
+	/// <summary>
+	/// Ensures the context is still active and the owning execution has not been
+	/// cancelled before performing query work.
+	/// </summary>
 	public void CheckCancellation()
 	{
 		if (!_active)
+		{
 			throw new InvalidOperationException("The query context has expired.");
+		}
 
 		execution.CheckCancellation();
 	}
 
+	/// <summary>
+	/// Marks the context expired so later operations on it fail explicitly.
+	/// </summary>
 	internal void Close()
 	{
 		_active = false;
@@ -169,14 +231,23 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 
 	internal QuerySnapshot Snapshot { get; } = snapshot;
 
+	/// <summary>
+	/// Returns the prepared builder value only when it belongs to the exact
+	/// requested query.
+	/// </summary>
 	internal PreparedQueryValue ReadPrepared(QueryRequest request)
 	{
 		if (prepared is null || !prepared.Request.Equals(request))
+		{
 			throw new PreparedQueryUnavailableException();
+		}
 
 		return prepared;
 	}
 
+	/// <summary>
+	/// Propagates cancellation to the owning snapshot demand.
+	/// </summary>
 	internal void CheckCancellation()
 	{
 		cancellation.ThrowIfCancellationRequested();
@@ -189,32 +260,52 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 	private void ChargeWork()
 	{
 		CheckCancellation();
+
 		if (_work >= limits.MaxWork)
+		{
 			throw new QueryBudgetExceededException("Semantic query work budget exhausted.");
+		}
 
 		_work++;
 	}
 
+	/// <summary>
+	/// Executes or reuses the entry for one request while maintaining the active
+	/// dependency chain and validation state.
+	/// </summary>
 	internal QueryEntry Get(QueryRequest request)
 	{
 		ChargeWork();
+
 		var index = _active.FindIndex(frame => frame.Request.Equals(request));
 		if (index >= 0)
 		{
-			var validating = _active.Skip(index).FirstOrDefault(frame => frame.Validating);
+			var validating = _active
+				.Skip(index)
+				.FirstOrDefault(frame => frame.Validating);
 			if (validating is not null)
+			{
 				throw new ValidationCycleException(validating);
+			}
 
-			var chain = _active.Skip(index).Select(frame => frame.Request).Append(request);
+			var chain = _active
+				.Skip(index)
+				.Select(frame => frame.Request)
+				.Append(request);
 			Snapshot.RecordCycle(request);
+
 			throw new QueryCycleException(string.Join(" -> ", chain));
 		}
 
 		if (Snapshot.TryGet(request, out var existing))
+		{
 			return existing;
+		}
 
 		if (_active.Count >= limits.MaxDepth)
+		{
 			throw new QueryBudgetExceededException("Semantic query dependency depth budget exhausted.");
+		}
 
 		var frame = new Frame(request);
 		_active.Add(frame);
@@ -224,23 +315,39 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 			frame.Validating = true;
 			var candidate = Snapshot.FindCandidate(request);
 			candidate = candidate is null ? null : Snapshot.ApplyReuseContract(request, candidate);
+
 			if (candidate is not null)
 			{
 				var validationReads = new Dictionary<object, object>();
 				var validated = false;
+
 				try
 				{
 					validated = Validate(candidate, validationReads);
+
 					if (validated && prepared is not null && prepared.Request.Equals(request))
 					{
-						validated = QueryResultEquality.AreEqual(candidate.Value, candidate.Status, candidate.Diagnostics,
-							prepared.Value, prepared.Status, []);
+						validated = QueryResultEquality.AreEqual(
+							candidate.Value,
+							candidate.Status,
+							candidate.Diagnostics,
+							prepared.Value,
+							prepared.Status,
+							[]);
 					}
 
 					if (validated)
 					{
 						CheckCancellation();
-						return Snapshot.Publish(request, candidate.Value, candidate.Stamp, validationReads, candidate.Status, candidate.Diagnostics, reused: true);
+
+						return Snapshot.Publish(
+							request,
+							candidate.Value,
+							candidate.Stamp,
+							validationReads,
+							candidate.Status,
+							candidate.Diagnostics,
+							reused: true);
 					}
 				}
 				catch (ValidationCycleException exception) when (ReferenceEquals(exception.Owner, frame))
@@ -260,7 +367,9 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 				finally
 				{
 					if (!validated)
+					{
 						Snapshot.RecordValidationMiss(request);
+					}
 				}
 			}
 
@@ -272,7 +381,15 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 			{
 				var value = request.Evaluate(context);
 				CheckCancellation();
-				return Snapshot.Publish(request, value, new object(), reads, context.Status, context.Diagnostics, reused: false);
+
+				return Snapshot.Publish(
+					request,
+					value,
+					new object(),
+					reads,
+					context.Status,
+					context.Diagnostics,
+					reused: false);
 			}
 			finally
 			{
@@ -285,32 +402,44 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 		}
 	}
 
+	/// <summary>
+	/// Validates candidate dependencies against the current snapshot inputs and
+	/// resolves reusable child requests in their original observation order.
+	/// </summary>
 	private bool Validate(QueryEntry candidate, Dictionary<object, object> reads)
 	{
 		foreach (var dependency in candidate.Dependencies)
 		{
 			ChargeWork();
+
 			object stamp;
+
 			if (dependency.Key is QueryRequest request)
 			{
 				// The historical request may retain an arena-local key or callback.
 				// Never execute it in the current revision to test its validity.
 				// Recompute the parent, which must demand current dependencies.
 				if (!request.Reusable)
+				{
 					return false;
+				}
 
 				stamp = Get(request).Stamp;
 			}
 			else
 			{
 				if (!Snapshot.Inputs.TryRead(dependency.Key, out var input))
+				{
 					return false;
+				}
 
 				stamp = input.Stamp;
 			}
 
 			if (!ReferenceEquals(stamp, dependency.Stamp))
+			{
 				return false;
+			}
 
 			reads.Add(dependency.Key, stamp);
 		}
@@ -318,12 +447,18 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 		return true;
 	}
 
+	/// <summary>
+	/// Tracks one active request frame during dependency resolution.
+	/// </summary>
 	private sealed class Frame(QueryRequest request)
 	{
 		public QueryRequest Request { get; } = request;
 		public bool Validating { get; set; }
 	}
 
+	/// <summary>
+	/// Signals a validation-only recursion edge that unwinds to its owning frame.
+	/// </summary>
 	private sealed class ValidationCycleException(Frame owner) : Exception
 	{
 		public Frame Owner { get; } = owner;

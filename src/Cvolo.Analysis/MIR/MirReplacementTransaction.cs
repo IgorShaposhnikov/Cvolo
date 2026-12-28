@@ -15,7 +15,15 @@ internal sealed record MirReplacementTransaction(MirBlockId Block, int BeginOrdi
 	MirValueId? Staged, HirCallSelection? Constructor, ImmutableArray<MirValueId> Arguments, DestinationCleanupPlan Cleanup)
 {
 	private MirReplacementPhase CurrentPhase { get; init; } = MirReplacementPhase.Replacing;
-	internal MirReplacementPhase Phase => CurrentPhase;
+
+	/// <summary>
+	/// Current advancement phase of the replacement transaction.
+	/// </summary>
+	internal MirReplacementPhase Phase
+	{
+		get => CurrentPhase;
+	}
+
 	internal MirReplacementOtherDisposition OtherDisposition { get; init; } = MirReplacementOtherDisposition.None;
 
 	/// <summary>
@@ -30,18 +38,35 @@ internal sealed record MirReplacementTransaction(MirBlockId Block, int BeginOrdi
 	internal static bool Advance(MirBlock block, int ordinal, ref MirReplacementTransaction? transaction)
 	{
 		var instruction = block.Instructions[ordinal];
+
 		if (transaction is null)
 		{
 			switch (instruction)
 			{
 				case MirBeginReplacement begin:
-					transaction = new MirReplacementTransaction(block.Id, ordinal, begin.Destination, begin.Origin,
-						begin.Staged, null, [], begin.Cleanup);
+					transaction = new MirReplacementTransaction(
+						block.Id,
+						ordinal,
+						begin.Destination,
+						begin.Origin,
+						begin.Staged,
+						null,
+						[],
+						begin.Cleanup);
+
 					return true;
 
 				case MirBeginConstructorReplacement begin:
-					transaction = new MirReplacementTransaction(block.Id, ordinal, begin.Destination, begin.Origin,
-						null, begin.Selection, begin.Arguments, begin.Cleanup);
+					transaction = new MirReplacementTransaction(
+						block.Id,
+						ordinal,
+						begin.Destination,
+						begin.Origin,
+						null,
+						begin.Selection,
+						begin.Arguments,
+						begin.Cleanup);
+
 					return true;
 
 				case MirDestroyOld or MirInstallReplacement or MirConstructInto or MirPublishReplacement:
@@ -58,7 +83,13 @@ internal sealed record MirReplacementTransaction(MirBlockId Block, int BeginOrdi
 
 		switch (current.CurrentPhase)
 		{
-			case MirReplacementPhase.Replacing when instruction is MirDestroyOld destroy && destroy.Destination == current.Destination:
+			case MirReplacementPhase.Replacing:
+				if (instruction is not MirDestroyOld destroy)
+					return false;
+
+				if (destroy.Destination != current.Destination)
+					return false;
+
 				// Elaboration may omit the old drop only for an explicitly
 				// selected no-owner disposition. The bound recipe is
 				// independently reconstructed by MirCleanupElaboration.
@@ -66,21 +97,56 @@ internal sealed record MirReplacementTransaction(MirBlockId Block, int BeginOrdi
 					return false;
 
 				transaction = current with { CurrentPhase = MirReplacementPhase.OldDischarged };
+
 				return true;
 
-			case MirReplacementPhase.OldDischarged when instruction is MirInstallReplacement install
-				&& current.Staged == install.Staged && current.Destination == install.Destination && current.Constructor is null:
-				transaction = current with { CurrentPhase = MirReplacementPhase.Installed };
-				return true;
+			case MirReplacementPhase.OldDischarged:
+				if (instruction is MirInstallReplacement install)
+				{
+					if (current.Staged != install.Staged)
+						return false;
 
-			case MirReplacementPhase.OldDischarged when instruction is MirConstructInto construct
-				&& current.Staged is null && current.Destination == construct.Destination
-				&& ReferenceEquals(current.Constructor, construct.Selection) && current.Arguments.SequenceEqual(construct.Arguments):
-				transaction = current with { CurrentPhase = MirReplacementPhase.Installed };
-				return true;
+					if (current.Destination != install.Destination)
+						return false;
 
-			case MirReplacementPhase.Installed when instruction is MirPublishReplacement publish && publish.Destination == current.Destination:
+					if (current.Constructor is not null)
+						return false;
+
+					transaction = current with { CurrentPhase = MirReplacementPhase.Installed };
+
+					return true;
+				}
+
+				if (instruction is MirConstructInto construct)
+				{
+					if (current.Staged is not null)
+						return false;
+
+					if (current.Destination != construct.Destination)
+						return false;
+
+					if (!ReferenceEquals(current.Constructor, construct.Selection))
+						return false;
+
+					if (!current.Arguments.SequenceEqual(construct.Arguments))
+						return false;
+
+					transaction = current with { CurrentPhase = MirReplacementPhase.Installed };
+
+					return true;
+				}
+
+				return false;
+
+			case MirReplacementPhase.Installed:
+				if (instruction is not MirPublishReplacement publish)
+					return false;
+
+				if (publish.Destination != current.Destination)
+					return false;
+
 				transaction = null;
+
 				return true;
 
 			default:

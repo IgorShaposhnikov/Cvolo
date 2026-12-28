@@ -12,17 +12,26 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal static class MirCapturedLoanVerifier
 {
+	/// <summary>
+	/// Checks that a new captured index loan conflicts only with known, complete
+	/// prior captured loans that remain live at the current activation.
+	/// </summary>
 	internal static bool IsValid(MirBody body, MirControlFlow flow, MirFlowPosition position, int ordinal, MirBorrow borrow,
 		MirReferenceOrigins origins, ImmutableHashSet<MirValueId> liveValues, ImmutableHashSet<HirLocalId> liveSlots)
 	{
-		if (MirDirectPlace.Resolve(body, borrow.Place) is not { } current || !IsCapturedPath(current))
+		if (MirDirectPlace.Resolve(body, borrow.Place) is not { } current)
+			return false;
+
+		if (!IsCapturedPath(current))
 			return false;
 
 		// The new result is not a prior live handle. A stale value of
 		// its static ID may exist in the input of a repeated activation;
 		// a still-live slot containing that prior result is not exempt.
 		var result = new MirValueId(position.Block, ordinal);
-		var facts = liveValues.Where(value => value != result).Select(value => origins.Values.GetValueOrDefault(value))
+		var facts = liveValues
+			.Where(liveValue => liveValue != result)
+			.Select(liveValue => origins.Values.GetValueOrDefault(liveValue))
 			.Concat(liveSlots.Select(slot => origins.Locals.GetValueOrDefault(slot)))
 			.Concat(origins.PendingCaptures.Values)
 			.Concat(origins.Suspended.Values);
@@ -39,8 +48,17 @@ internal static class MirCapturedLoanVerifier
 
 			// A static identity reused on a backedge is not evidence of
 			// a distinct, available captured index in the current activation.
-			if (site.Block == position.Block ? site.Ordinal >= ordinal : !flow.Dominates(site.Block, position.Block))
+			if (site.Block == position.Block)
+			{
+				if (site.Ordinal >= ordinal)
+				{
+					return false;
+				}
+			}
+			else if (!flow.Dominates(site.Block, position.Block))
+			{
 				return false;
+			}
 
 			if (body.Blocks[site.Block.Ordinal].Instructions[site.Ordinal] is not MirBorrow previous)
 				return false;
@@ -48,8 +66,13 @@ internal static class MirCapturedLoanVerifier
 			if (!borrow.IsMutable && !previous.IsMutable)
 				continue;
 
-			if (MirDirectPlace.Resolve(body, previous.Place) is not { } prior
-				|| prior.Local != current.Local || !IsCapturedPath(prior))
+			if (MirDirectPlace.Resolve(body, previous.Place) is not { } prior)
+				return false;
+
+			if (prior.Local != current.Local)
+				return false;
+
+			if (!IsCapturedPath(prior))
 				return false;
 
 			if (!previous.CapturesIndex)
@@ -81,10 +104,13 @@ internal static class MirCapturedLoanVerifier
 	/// </summary>
 	internal static ImmutableHashSet<HirLocalId> CapturedRoots(MirBody body)
 	{
-		return body.Blocks.SelectMany(block => block.Instructions.OfType<MirBorrow>())
+		return body.Blocks
+			.SelectMany(block => block.Instructions.OfType<MirBorrow>())
 			.Where(borrow => borrow.CapturesIndex)
 			.Select(borrow => MirDirectPlace.Resolve(body, borrow.Place))
-			.OfType<MirDirectPlace>().Select(place => place.Local).ToImmutableHashSet();
+			.OfType<MirDirectPlace>()
+			.Select(place => place.Local)
+			.ToImmutableHashSet();
 	}
 
 	/// <summary>
@@ -96,20 +122,36 @@ internal static class MirCapturedLoanVerifier
 	internal static bool VerifyCallRetention(MirBody body, MirInstruction instruction, MirReferenceOrigins origins,
 		ImmutableHashSet<HirLocalId> capturedRoots, MirCallEffects? effects)
 	{
-		if (capturedRoots.IsEmpty || instruction is not (MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke
-			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
+		if (capturedRoots.IsEmpty)
 			return true;
+
+		if (instruction is not (MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke
+			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
+		{
+			return true;
+		}
 
 		foreach (var argument in MirOperandUses.Values(body, instruction))
 		{
 			if (!origins.Values.TryGetValue(argument, out var fact) || !fact.Roots.Overlaps(capturedRoots))
 				continue;
 
-			if (instruction is not MirInvoke { Receiver: null } call
-				|| call.Arguments.Length != 1 || call.Arguments[0] != argument
-				|| fact is not { IsComplete: true, MayBeExpired: false, DirectLoan: { } site }
-				|| body.Blocks[site.Block.Ordinal].Instructions[site.Ordinal] is not MirBorrow { CapturesIndex: true }
-				|| effects?.ProvesNonRetainingLoanCall(body, call) != true)
+			if (instruction is not MirInvoke { Receiver: null } call)
+				return false;
+
+			if (call.Arguments.Length != 1)
+				return false;
+
+			if (call.Arguments[0] != argument)
+				return false;
+
+			if (fact is not { IsComplete: true, MayBeExpired: false, DirectLoan: { } site })
+				return false;
+
+			if (body.Blocks[site.Block.Ordinal].Instructions[site.Ordinal] is not MirBorrow { CapturesIndex: true })
+				return false;
+
+			if (effects?.ProvesNonRetainingLoanCall(body, call) != true)
 				return false;
 		}
 
@@ -122,9 +164,15 @@ internal static class MirCapturedLoanVerifier
 	/// </summary>
 	private static bool IsCapturedPath(MirDirectPlace place)
 	{
-		return !place.Projections.IsEmpty
-			&& place.Projections[0].Kind is MirProjectionKind.FixedIndex or MirProjectionKind.DynamicIndex
-			&& place.Projections.Skip(1).All(projection => projection.Kind == MirProjectionKind.Field);
+		if (place.Projections.IsEmpty)
+			return false;
+
+		if (place.Projections[0].Kind is not (MirProjectionKind.FixedIndex or MirProjectionKind.DynamicIndex))
+			return false;
+
+		return place.Projections
+			.Skip(1)
+			.All(projection => projection.Kind == MirProjectionKind.Field);
 	}
 
 	/// <summary>
@@ -132,6 +180,10 @@ internal static class MirCapturedLoanVerifier
 	/// </summary>
 	private static ImmutableArray<int> FieldPath(MirDirectPlace place)
 	{
-		return [.. place.Projections.Skip(1).Select(projection => projection.Ordinal)];
+		var fieldOrdinals = place.Projections
+			.Skip(1)
+			.Select(projection => projection.Ordinal);
+
+		return [.. fieldOrdinals];
 	}
 }

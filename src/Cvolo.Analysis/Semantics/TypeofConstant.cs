@@ -16,9 +16,10 @@ internal sealed record TypeofConstant(TypeSymbol Descriptor, TypeIdentity Subjec
 		unchecked
 		{
 			var hash = 2166136261U;
-			foreach (var c in value)
+
+			foreach (var character in value)
 			{
-				hash ^= c;
+				hash ^= character;
 				hash *= 16777619;
 			}
 

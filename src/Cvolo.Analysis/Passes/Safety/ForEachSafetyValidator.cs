@@ -38,7 +38,9 @@ internal sealed class ForEachSafetyValidator(
 		}
 
 		if (collectionBase is not null)
+		{
 			ValidateCollectionImmutability(body, collectionBase);
+		}
 	}
 
 	/// <summary>
@@ -46,12 +48,15 @@ internal sealed class ForEachSafetyValidator(
 	/// </summary>
 	private void ValidateReferenceItemReturns(BlockStatementSyntax body, string itemName)
 	{
-		foreach (var ret in EnumerateNodes<ReturnStatementSyntax>(body))
+		foreach (var returnStatement in EnumerateNodes<ReturnStatementSyntax>(body))
 		{
-			if (ret.Expression is not null && BorrowLivenessAnalyzer.ExpressionContainsRefUse(ret.Expression, itemName))
-			{
-				ReportReferenceEscape(ret.Span, itemName);
-			}
+			if (returnStatement.Expression is null)
+				continue;
+
+			if (!BorrowLivenessAnalyzer.ExpressionContainsRefUse(returnStatement.Expression, itemName))
+				continue;
+
+			ReportReferenceEscape(returnStatement.Span, itemName);
 		}
 	}
 
@@ -64,18 +69,22 @@ internal sealed class ForEachSafetyValidator(
 		string itemName,
 		IReadOnlySet<string> safeTargets)
 	{
-		foreach (var assign in EnumerateNodes<BinaryExpressionSyntax>(body))
+		foreach (var assignment in EnumerateNodes<BinaryExpressionSyntax>(body))
 		{
-			if (assign.Operator != "=")
+			if (assignment.Operator != "=")
 				continue;
 
-			var lhsBase = getBaseIdentifierName(assign.Left);
-			if (lhsBase is not null &&
-				!safeTargets.Contains(lhsBase) &&
-				BorrowLivenessAnalyzer.ExpressionContainsRefUse(assign.Right, itemName))
-			{
-				ReportReferenceEscape(assign.Span, itemName);
-			}
+			var leftBase = getBaseIdentifierName(assignment.Left);
+			if (leftBase is null)
+				continue;
+
+			if (safeTargets.Contains(leftBase))
+				continue;
+
+			if (!BorrowLivenessAnalyzer.ExpressionContainsRefUse(assignment.Right, itemName))
+				continue;
+
+			ReportReferenceEscape(assignment.Span, itemName);
 		}
 	}
 
@@ -85,18 +94,20 @@ internal sealed class ForEachSafetyValidator(
 	/// </summary>
 	private void ValidateReferenceItemArguments(BlockStatementSyntax body, string itemName)
 	{
-		foreach (var call in EnumerateNodes<CallExpressionSyntax>(body))
+		foreach (var callExpression in EnumerateNodes<CallExpressionSyntax>(body))
 		{
-			if (!context.Facts.Calls.TryGetValue(call, out var callee))
+			if (!context.Facts.Calls.TryGetValue(callExpression, out var callee))
 				continue;
 
-			for (var i = 0; i < call.Arguments.Count && i < callee.Parameters.Count; i++)
+			for (var i = 0; i < callExpression.Arguments.Count && i < callee.Parameters.Count; i++)
 			{
-				if (callee.Parameters[i].Type is PointerTypeSymbol &&
-					BorrowLivenessAnalyzer.ExpressionContainsRefUse(call.Arguments[i], itemName))
-				{
-					ReportReferenceEscape(call.Arguments[i].Span, itemName);
-				}
+				if (callee.Parameters[i].Type is not PointerTypeSymbol)
+					continue;
+
+				if (!BorrowLivenessAnalyzer.ExpressionContainsRefUse(callExpression.Arguments[i], itemName))
+					continue;
+
+				ReportReferenceEscape(callExpression.Arguments[i].Span, itemName);
 			}
 		}
 	}
@@ -107,22 +118,30 @@ internal sealed class ForEachSafetyValidator(
 	/// </summary>
 	private void ValidateCollectionImmutability(BlockStatementSyntax body, string collectionBase)
 	{
-		foreach (var assign in EnumerateNodes<BinaryExpressionSyntax>(body))
+		foreach (var assignment in EnumerateNodes<BinaryExpressionSyntax>(body))
 		{
-			if (assign.Operator == "=" && getBaseIdentifierName(assign.Left) == collectionBase)
+			if (assignment.Operator == "=" && getBaseIdentifierName(assignment.Left) == collectionBase)
 			{
-				context.Diagnostics.Report(context.CurrentUnit!.Context, assign.Span,
-					$"'{collectionBase}' is under an immutable borrow contract while it is being iterated: structural mutation is not allowed inside the 'foreach' body.", DiagnosticIds.IsUnderAnImmutableBorrowContractWhileItIsBeingIteratedStruct);
+				var message = $"'{collectionBase}' is under an immutable borrow contract while it is being iterated: structural mutation is not allowed inside the 'foreach' body.";
+				context.Diagnostics.Report(
+					context.CurrentUnit!.Context,
+					assignment.Span,
+					message,
+					DiagnosticIds.IsUnderAnImmutableBorrowContractWhileItIsBeingIteratedStruct);
 			}
 		}
 
-		foreach (var call in EnumerateNodes<CallExpressionSyntax>(body))
+		foreach (var callExpression in EnumerateNodes<CallExpressionSyntax>(body))
 		{
-			var dot = call.FunctionName.IndexOf('.');
-			if (dot > 0 && call.FunctionName.AsSpan(0, dot).SequenceEqual(collectionBase))
+			var dot = callExpression.FunctionName.IndexOf('.');
+			if (dot > 0 && callExpression.FunctionName.AsSpan(0, dot).SequenceEqual(collectionBase))
 			{
-				context.Diagnostics.Report(context.CurrentUnit!.Context, call.Span,
-					$"'{collectionBase}' is under an immutable borrow contract while it is being iterated: mutating method calls are not allowed inside the 'foreach' body.", DiagnosticIds.IsUnderAnImmutableBorrowContractWhileItIsBeingIteratedMutati);
+				var message = $"'{collectionBase}' is under an immutable borrow contract while it is being iterated: mutating method calls are not allowed inside the 'foreach' body.";
+				context.Diagnostics.Report(
+					context.CurrentUnit!.Context,
+					callExpression.Span,
+					message,
+					DiagnosticIds.IsUnderAnImmutableBorrowContractWhileItIsBeingIteratedMutati);
 			}
 		}
 	}
@@ -134,10 +153,14 @@ internal sealed class ForEachSafetyValidator(
 	private static void CollectLocalDeclarationNames(SyntaxNode root, HashSet<string> destinationNames)
 	{
 		if (root is VariableDeclarationSyntax declaration)
+		{
 			destinationNames.Add(declaration.Name);
+		}
 
 		foreach (var child in root.GetChildren())
+		{
 			CollectLocalDeclarationNames(child, destinationNames);
+		}
 	}
 
 	/// <summary>
@@ -147,12 +170,16 @@ internal sealed class ForEachSafetyValidator(
 		where TSyntax : SyntaxNode
 	{
 		if (root is TSyntax match)
+		{
 			yield return match;
+		}
 
 		foreach (var child in root.GetChildren())
 		{
 			foreach (var nested in EnumerateNodes<TSyntax>(child))
+			{
 				yield return nested;
+			}
 		}
 	}
 
@@ -161,8 +188,11 @@ internal sealed class ForEachSafetyValidator(
 	/// </summary>
 	private void ReportReferenceEscape(TextSpan span, string itemName)
 	{
-		context.Diagnostics.Report(context.CurrentUnit!.Context, span,
-			$"Escape Boundary Violation: reference loop variable '{itemName}' uses an internal stack provenance exception and cannot cross the lexical boundary of the loop block.",
+		var message = $"Escape Boundary Violation: reference loop variable '{itemName}' uses an internal stack provenance exception and cannot cross the lexical boundary of the loop block.";
+		context.Diagnostics.Report(
+			context.CurrentUnit!.Context,
+			span,
+			message,
 			DiagnosticIds.ForeachEscapeBoundary);
 	}
 }

@@ -11,7 +11,7 @@ namespace Cvolo.Analysis.Formatting;
 /// </summary>
 public sealed record ResolvedFormattingOperation
 {
-	/// <summary>\n\n
+	/// <summary>
 	/// The semantic type of the formatted value.
 	/// </summary>
 	public required TypeSymbol ValueType { get; init; }
@@ -62,7 +62,6 @@ public sealed record ResolvedFormattingOperation
 	/// operation was bound through a resolved builtin overload rather than the formatting fallback.
 	/// </summary>
 	public BuiltinId? BuiltinId { get; init; }
-
 	/// <summary>
 	/// The resolved builtin extension callable selected for the call, retained for editor tooling
 	/// such as signature help without requiring an executable body.

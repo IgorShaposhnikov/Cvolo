@@ -12,7 +12,14 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal enum MirCallableAbiKind
 {
+	/// <summary>
+	/// Transports a safe callable using the uniform context slot convention.
+	/// </summary>
 	SafeUniformContext,
+
+	/// <summary>
+	/// Transports a native function pointer without a hidden context slot.
+	/// </summary>
 	NativePointer
 }
 
@@ -67,91 +74,279 @@ internal sealed record MirDelegateReceiverPlan(TypeIdentity Type, bool BorrowsRe
 /// </summary>
 internal static class MirDelegatePlanValidator
 {
+	/// <summary>
+	/// Validates the common shape and signature of a safe callable descriptor.
+	/// </summary>
 	internal static bool IsValidSafeDescriptor(MirCallableAbiDescriptor descriptor, HirSignature signature)
 	{
-		return descriptor is { Kind: MirCallableAbiKind.SafeUniformContext, HasContextSlot: true, NativeAbi: null }
-			&& !descriptor.Parameters.IsDefault
-			&& descriptor.ReturnType is not null
-			&& descriptor.ReturnType.Equals(signature.ReturnType)
-			&& descriptor.Parameters.SequenceEqual(signature.Parameters.Select(parameter => parameter.Type));
+		if (descriptor is not { Kind: MirCallableAbiKind.SafeUniformContext, HasContextSlot: true, NativeAbi: null })
+		{
+			return false;
+		}
+
+		if (descriptor.Parameters.IsDefault)
+		{
+			return false;
+		}
+
+		if (descriptor.ReturnType is null)
+		{
+			return false;
+		}
+
+		if (!descriptor.ReturnType.Equals(signature.ReturnType))
+		{
+			return false;
+		}
+
+		var parameterTypes = signature.Parameters
+			.Select(parameter => parameter.Type);
+
+		return descriptor.Parameters.SequenceEqual(parameterTypes);
 	}
 
+	/// <summary>
+	/// Validates a safe invoke descriptor, which additionally carries a
+	/// nullable context without a concrete context type.
+	/// </summary>
 	internal static bool IsValidSafeInvokeDescriptor(MirCallableAbiDescriptor descriptor, HirSignature signature)
 	{
-		return descriptor is
+		if (descriptor is not
 		{
-			Kind: MirCallableAbiKind.SafeUniformContext, HasContextSlot: true, ContextMayBeNull: true,
-			ContextType: null, NativeAbi: null
+			Kind: MirCallableAbiKind.SafeUniformContext,
+			HasContextSlot: true,
+			ContextMayBeNull: true,
+			ContextType: null,
+			NativeAbi: null
+		})
+		{
+			return false;
 		}
-			&& IsValidSafeDescriptor(descriptor, signature);
+
+		return IsValidSafeDescriptor(descriptor, signature);
 	}
 
-	internal static bool IsValidNativeDescriptor(MirCallableAbiDescriptor descriptor, HirSignature signature, AbiSignatureIdentity abi)
+	/// <summary>
+	/// Validates a native function pointer descriptor against the selected
+	/// ABI signature and source signature.
+	/// </summary>
+	internal static bool IsValidNativeDescriptor(MirCallableAbiDescriptor descriptor, HirSignature signature,
+		AbiSignatureIdentity abi)
 	{
-		return descriptor is { Kind: MirCallableAbiKind.NativePointer, HasContextSlot: false, NativeAbi: not null }
-			&& descriptor.NativeAbi.Equals(abi)
-			&& descriptor.ReturnType.Equals(signature.ReturnType)
-			&& !descriptor.Parameters.IsDefault
-			&& descriptor.Parameters.SequenceEqual(signature.Parameters.Select(parameter => parameter.Type))
-			&& abi.MatchesNativeSourceSignature(signature.ReturnType, signature.Parameters.Select(parameter => parameter.Type));
+		if (descriptor is not
+		{
+			Kind: MirCallableAbiKind.NativePointer,
+			HasContextSlot: false,
+			NativeAbi: { } nativeAbi
+		})
+		{
+			return false;
+		}
+
+		if (!nativeAbi.Equals(abi))
+		{
+			return false;
+		}
+
+		if (!descriptor.ReturnType.Equals(signature.ReturnType))
+		{
+			return false;
+		}
+
+		if (descriptor.Parameters.IsDefault)
+		{
+			return false;
+		}
+
+		var parameterTypes = signature.Parameters
+			.Select(parameter => parameter.Type);
+		if (!descriptor.Parameters.SequenceEqual(parameterTypes))
+		{
+			return false;
+		}
+
+		return abi.MatchesNativeSourceSignature(signature.ReturnType, signature.Parameters.Select(parameter => parameter.Type));
 	}
 
+	/// <summary>
+	/// Creates the descriptor for a free safe callable whose context slot is
+	/// optional and carries no context type.
+	/// </summary>
 	internal static MirCallableAbiDescriptor SafeFreeDescriptor(HirSignature target)
 	{
-		return new MirCallableAbiDescriptor(MirCallableAbiKind.SafeUniformContext, true, true, null, null,
-			target.ReturnType, target.Parameters.Select(parameter => parameter.Type).ToImmutableArray());
+		var parameterTypes = target.Parameters
+			.Select(parameter => parameter.Type)
+			.ToImmutableArray();
+
+		return new MirCallableAbiDescriptor(
+			Kind: MirCallableAbiKind.SafeUniformContext,
+			HasContextSlot: true,
+			ContextMayBeNull: true,
+			ContextType: null,
+			NativeAbi: null,
+			ReturnType: target.ReturnType,
+			Parameters: parameterTypes);
 	}
 
+	/// <summary>
+	/// Creates the descriptor for a safe bound method that carries one
+	/// required receiver context.
+	/// </summary>
 	internal static MirCallableAbiDescriptor SafeBindingDescriptor(HirSignature target, TypeIdentity contextType)
 	{
-		return new MirCallableAbiDescriptor(MirCallableAbiKind.SafeUniformContext, true, false, contextType, null,
-			target.ReturnType, target.Parameters.Skip(1).Select(parameter => parameter.Type).ToImmutableArray());
+		var parameterTypes = target.Parameters
+			.Skip(1)
+			.Select(parameter => parameter.Type)
+			.ToImmutableArray();
+
+		return new MirCallableAbiDescriptor(
+			Kind: MirCallableAbiKind.SafeUniformContext,
+			HasContextSlot: true,
+			ContextMayBeNull: false,
+			ContextType: contextType,
+			NativeAbi: null,
+			ReturnType: target.ReturnType,
+			Parameters: parameterTypes);
 	}
 
+	/// <summary>
+	/// Creates the descriptor for a safe closure with a required environment
+	/// context slot.
+	/// </summary>
 	internal static MirCallableAbiDescriptor SafeClosureDescriptor(HirSignature signature)
 	{
-		return new MirCallableAbiDescriptor(MirCallableAbiKind.SafeUniformContext, true, false, null, null,
-			signature.ReturnType, signature.Parameters.Select(parameter => parameter.Type).ToImmutableArray());
+		var parameterTypes = signature.Parameters
+			.Select(parameter => parameter.Type)
+			.ToImmutableArray();
+
+		return new MirCallableAbiDescriptor(
+			Kind: MirCallableAbiKind.SafeUniformContext,
+			HasContextSlot: true,
+			ContextMayBeNull: false,
+			ContextType: null,
+			NativeAbi: null,
+			ReturnType: signature.ReturnType,
+			Parameters: parameterTypes);
 	}
 
+	/// <summary>
+	/// Creates the descriptor for a safe invoke operation with an optional
+	/// context slot.
+	/// </summary>
 	internal static MirCallableAbiDescriptor SafeInvokeDescriptor(HirSignature signature)
 	{
-		return new MirCallableAbiDescriptor(MirCallableAbiKind.SafeUniformContext, true, true, null, null,
-			signature.ReturnType, signature.Parameters.Select(parameter => parameter.Type).ToImmutableArray());
+		var parameterTypes = signature.Parameters
+			.Select(parameter => parameter.Type)
+			.ToImmutableArray();
+
+		return new MirCallableAbiDescriptor(
+			Kind: MirCallableAbiKind.SafeUniformContext,
+			HasContextSlot: true,
+			ContextMayBeNull: true,
+			ContextType: null,
+			NativeAbi: null,
+			ReturnType: signature.ReturnType,
+			Parameters: parameterTypes);
 	}
 
+	/// <summary>
+	/// Creates the descriptor for a native function pointer using the
+	/// selected target ABI.
+	/// </summary>
 	internal static MirCallableAbiDescriptor NativeDescriptor(HirSignature signature, AbiSignatureIdentity abi)
 	{
-		return new MirCallableAbiDescriptor(MirCallableAbiKind.NativePointer, false, false, null, abi,
-			signature.ReturnType, signature.Parameters.Select(parameter => parameter.Type).ToImmutableArray());
+		var parameterTypes = signature.Parameters
+			.Select(parameter => parameter.Type)
+			.ToImmutableArray();
+
+		return new MirCallableAbiDescriptor(
+			Kind: MirCallableAbiKind.NativePointer,
+			HasContextSlot: false,
+			ContextMayBeNull: false,
+			ContextType: null,
+			NativeAbi: abi,
+			ReturnType: signature.ReturnType,
+			Parameters: parameterTypes);
 	}
 
-	internal static bool MatchesFormationShape(MirCallableAbiDescriptor descriptor, HirDelegateShape shape, HirSignature target,
-		bool bound, bool closure)
+	/// <summary>
+	/// Checks whether a safe descriptor matches the delegate shape formed by
+	/// a free, bound, or closure target.
+	/// </summary>
+	internal static bool MatchesFormationShape(MirCallableAbiDescriptor descriptor, HirDelegateShape shape,
+		HirSignature target, bool bound, bool closure)
 	{
 		if (shape.NativeAbi is not null)
+		{
 			return false;
+		}
 
-		if (descriptor.Kind != MirCallableAbiKind.SafeUniformContext || descriptor.NativeAbi is not null
-			|| !descriptor.HasContextSlot || !descriptor.ReturnType.Equals(shape.ReturnType) || descriptor.Parameters.IsDefault)
+		if (descriptor.Kind != MirCallableAbiKind.SafeUniformContext)
+		{
 			return false;
+		}
+
+		if (descriptor.NativeAbi is not null)
+		{
+			return false;
+		}
+
+		if (!descriptor.HasContextSlot)
+		{
+			return false;
+		}
+
+		if (!descriptor.ReturnType.Equals(shape.ReturnType))
+		{
+			return false;
+		}
+
+		if (descriptor.Parameters.IsDefault)
+		{
+			return false;
+		}
 
 		var parameters = bound ? target.Parameters.RemoveAt(0) : target.Parameters;
-		if (!parameters.IsDefault && !descriptor.Parameters.SequenceEqual(parameters.Select(parameter => parameter.Type)))
-			return false;
+		if (!parameters.IsDefault)
+		{
+			var parameterTypes = parameters
+				.Select(parameter => parameter.Type);
+			if (!descriptor.Parameters.SequenceEqual(parameterTypes))
+			{
+				return false;
+			}
+		}
 
 		if (closure)
 			return !descriptor.ContextMayBeNull;
 
 		if (bound)
-			return !descriptor.ContextMayBeNull && descriptor.ContextType is { } context
-				&& context.Equals(target.Parameters[0].Type);
+		{
+			if (descriptor.ContextMayBeNull)
+				return false;
 
-		return descriptor.ContextMayBeNull && descriptor.ContextType is null
-			&& !descriptor.Parameters.IsDefault
-			&& descriptor.Parameters.SequenceEqual(target.Parameters.Select(parameter => parameter.Type));
+			if (descriptor.ContextType is not { } context)
+				return false;
+
+			return context.Equals(target.Parameters[0].Type);
+		}
+
+		if (!descriptor.ContextMayBeNull)
+			return false;
+
+		if (descriptor.ContextType is not null)
+			return false;
+
+		if (descriptor.Parameters.IsDefault)
+			return false;
+
+		return descriptor.Parameters.SequenceEqual(target.Parameters.Select(parameter => parameter.Type));
 	}
 
+	/// <summary>
+	/// Validates one capture plan against its slot mode, ownership, and
+	/// transfer flags.
+	/// </summary>
 	internal static bool IsValidCapture(MirDelegateCapturePlan plan, HirCaptureSlot slot,
 		IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
@@ -159,16 +354,57 @@ internal static class MirDelegatePlanValidator
 			return false;
 
 		var owned = MirTypeContracts.IsOwned(slot.Type, shapes);
-		return plan.Mode switch
+
+		switch (plan.Mode)
 		{
-			LambdaCaptureMode.Ref => plan.BorrowsReadonly && !plan.OwnsCapture && !plan.MovesOwner && !plan.CopiesSnapshot,
-			LambdaCaptureMode.Default => plan.CopiesSnapshot && !plan.MovesOwner && !plan.BorrowsReadonly && !plan.OwnsCapture && !owned,
-			LambdaCaptureMode.Move => plan.MovesOwner && !plan.CopiesSnapshot && !plan.BorrowsReadonly
-				&& plan.OwnsCapture == owned,
-			_ => false
-		};
+			case LambdaCaptureMode.Ref:
+				if (!plan.BorrowsReadonly)
+					return false;
+
+				if (plan.OwnsCapture)
+					return false;
+
+				if (plan.MovesOwner)
+					return false;
+
+				return !plan.CopiesSnapshot;
+
+			case LambdaCaptureMode.Default:
+				if (!plan.CopiesSnapshot)
+					return false;
+
+				if (plan.MovesOwner)
+					return false;
+
+				if (plan.BorrowsReadonly)
+					return false;
+
+				if (plan.OwnsCapture)
+					return false;
+
+				return !owned;
+
+			case LambdaCaptureMode.Move:
+				if (!plan.MovesOwner)
+					return false;
+
+				if (plan.CopiesSnapshot)
+					return false;
+
+				if (plan.BorrowsReadonly)
+					return false;
+
+				return plan.OwnsCapture == owned;
+
+			default:
+				return false;
+		}
 	}
 
+	/// <summary>
+	/// Validates the lexical cleanup and capture plan for one closure
+	/// environment.
+	/// </summary>
 	internal static bool IsValidEnvironment(MirDelegateEnvironmentPlan plan, MirBody parent,
 		ImmutableArray<HirCaptureSlot> slots, IReadOnlyDictionary<TypeIdentity, HirStorageShape> parentShapes)
 	{
@@ -196,10 +432,18 @@ internal static class MirDelegatePlanValidator
 		return true;
 	}
 
+	/// <summary>
+	/// Validates the read-only receiver borrow contract for a bound method
+	/// delegate.
+	/// </summary>
 	internal static bool IsValidReceiver(MirDelegateReceiverPlan plan, MirValueInstruction receiver)
 	{
-		return receiver is MirBorrow { IsMutable: false }
-			&& plan.BorrowsReadonly && !plan.CopiesReceiver
-			&& plan.Type.Equals(receiver.Type);
+		if (receiver is not MirBorrow { IsMutable: false })
+			return false;
+
+		if (!plan.BorrowsReadonly || plan.CopiesReceiver)
+			return false;
+
+		return plan.Type.Equals(receiver.Type);
 	}
 }

@@ -23,6 +23,10 @@ internal abstract record HirStorageShape(TypeIdentity Type)
 		return new PlaceMemberId(Type, ordinal);
 	}
 }
+
+/// <summary>
+/// Logical field layout of a struct in declaration order.
+/// </summary>
 internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStorageField> Fields) : HirStorageShape(Type)
 {
 	/// <summary>
@@ -45,11 +49,23 @@ internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStora
 	/// </summary>
 	internal bool SupportsHeapFormation(IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
-		return !Fields.IsDefault && (Destructor is null
-			? HirCopyableCallValue.SupportsHeapStorage(Type, shapes)
-			: Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)));
+		if (Fields.IsDefault)
+		{
+			return false;
+		}
+
+		if (Destructor is not null)
+		{
+			return Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+		}
+
+		return HirCopyableCallValue.SupportsHeapStorage(Type, shapes);
 	}
 }
+
+/// <summary>
+/// Fixed-length array storage with a statically known element count.
+/// </summary>
 internal sealed record HirArrayShape(TypeIdentity Type, TypeIdentity Element, int Extent) : HirStorageShape(Type);
 
 /// <summary>
@@ -62,6 +78,7 @@ internal sealed record HirSliceShape(TypeIdentity Type, TypeIdentity Element) : 
 /// Raw-pointer transport never implies a safe loan or a bounds guarantee.
 /// </summary>
 internal sealed record HirRawPointerShape(TypeIdentity Type, TypeIdentity Element) : HirStorageShape(Type);
+
 /// <summary>
 /// A canonical tagged Option with a finite value payload. Ordinals identify
 /// logical variants, never their physical discriminator encoding.
@@ -177,50 +194,125 @@ internal static class HirCopyableCallValue
 	{
 		var active = new HashSet<TypeIdentity>();
 		var fact = Visit(type);
+
 		return fact.Valid && fact.CarriesReference;
 
+		// <summary>
+		// Validates one candidate shape and reports whether it carries a readonly reference.
+		// </summary>
 		(bool Valid, bool CarriesReference) Visit(TypeIdentity candidate)
 		{
 			if (candidate.IsDependent)
+			{
 				return (false, false);
+			}
 
 			if (SupportsDetachedStorage(candidate, shapes))
-				return (true, false);
-
-			if (!active.Add(candidate))
-				return (false, false);
-
-			var result = shapes.GetValueOrDefault(candidate) switch
 			{
-				HirReferenceShape { IsMutable: false } reference when reference.Type.Equals(candidate)
-					&& SupportsDetachedStorage(reference.Referent, shapes) => (true, true),
-				HirStructShape { Destructor: null } structure when structure.Type.Equals(candidate) && !structure.Fields.IsDefault
-					=> VisitChildren(structure.Fields.Select(field => field.Type)),
-				HirArrayShape array when array.Type.Equals(candidate) && array.Extent > 0
-					&& shapes.GetValueOrDefault(array.Element) is not HirReferenceShape => Visit(array.Element),
-				HirOptionShape option when option.Type.Equals(candidate) => Visit(option.Payload),
-				HirResultShape resultShape when resultShape.Type.Equals(candidate)
-					=> VisitChildren([resultShape.Ok.Payload, resultShape.Err.Payload]),
-				HirUnionShape union when union.Type.Equals(candidate) && !union.Variants.IsDefaultOrEmpty
-					=> VisitChildren(union.Variants.Select(variant => variant.Type)),
-				_ => (false, false)
-			};
+				return (true, false);
+			}
+
+			var added = active.Add(candidate);
+			if (!added)
+			{
+				return (false, false);
+			}
+
+			var result = (Valid: false, CarriesReference: false);
+
+			switch (shapes.GetValueOrDefault(candidate))
+			{
+				case HirReferenceShape { IsMutable: false } reference:
+					if (reference.Type.Equals(candidate) && SupportsDetachedStorage(reference.Referent, shapes))
+					{
+						result = (true, true);
+					}
+
+					break;
+
+				case HirStructShape { Destructor: null } structure:
+					if (structure.Type.Equals(candidate) && !structure.Fields.IsDefault)
+					{
+						result = VisitChildren(structure.Fields.Select(field => field.Type));
+					}
+
+					break;
+
+				case HirArrayShape array:
+					if (IsValidArray(array))
+					{
+						result = Visit(array.Element);
+					}
+
+					break;
+
+				case HirOptionShape option:
+					if (option.Type.Equals(candidate))
+					{
+						result = Visit(option.Payload);
+					}
+
+					break;
+
+				case HirResultShape resultShape:
+					if (resultShape.Type.Equals(candidate))
+					{
+						result = VisitChildren([resultShape.Ok.Payload, resultShape.Err.Payload]);
+					}
+
+					break;
+
+				case HirUnionShape union:
+					if (union.Type.Equals(candidate) && !union.Variants.IsDefaultOrEmpty)
+					{
+						result = VisitChildren(union.Variants.Select(variant => variant.Type));
+					}
+
+					break;
+			}
 
 			active.Remove(candidate);
+
 			return result;
+
+			// <summary>
+			// Checks that an array shape matches its candidate and has a supported fixed extent.
+			// </summary>
+			bool IsValidArray(HirArrayShape array)
+			{
+				if (!array.Type.Equals(candidate))
+				{
+					return false;
+				}
+
+				if (array.Extent <= 0)
+				{
+					return false;
+				}
+
+				return shapes.GetValueOrDefault(array.Element) is not HirReferenceShape;
+			}
 		}
 
+		// <summary>
+		// Validates all children of an aggregate and combines their reference facts.
+		// </summary>
 		(bool Valid, bool CarriesReference) VisitChildren(IEnumerable<TypeIdentity> children)
 		{
 			var carriesReference = false;
+
 			foreach (var child in children)
 			{
 				if (child.Equals(TypeSymbol.Void.Identity))
+				{
 					continue;
+				}
 
 				var fact = Visit(child);
 				if (!fact.Valid)
+				{
 					return (false, false);
+				}
 
 				carriesReference |= fact.CarriesReference;
 			}
@@ -229,65 +321,267 @@ internal static class HirCopyableCallValue
 		}
 	}
 
+	/// <summary>
+	/// Checks the shared copyable storage domain using the caller-selected
+	/// inclusion flags for enums, tagged storage, strings, and references.
+	/// </summary>
 	private static bool SupportsCore(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes, bool includeEnums, bool includeTaggedStorage, bool includeStrings, bool includeReferences = false)
 	{
 		var active = new HashSet<TypeIdentity>();
 		var verified = new HashSet<TypeIdentity>();
+
 		return Visit(type);
 
+		// <summary>
+		// Validates one candidate while rejecting cycles unless a reference cycle is admitted.
+		// </summary>
 		bool Visit(TypeIdentity candidate)
 		{
 			if (candidate.IsDependent)
-				return false;
-
-			if (ScalarPrimitiveFacts.IsScalar(candidate)
-				|| includeStrings && candidate.Equals(TypeSymbol.String.Identity)
-				|| shapes.GetValueOrDefault(candidate) is HirDelegateShape { NativeAbi: not null } || verified.Contains(candidate))
-				return true;
-
-			if (!active.Add(candidate))
 			{
-				if (!includeReferences)
-					return false;
-
-				var repeated = shapes.GetValueOrDefault(candidate);
-				return repeated is HirOptionShape { IsNpo: true }
-					|| repeated is HirReferenceShape activeReference
-						&& shapes.GetValueOrDefault(activeReference.Referent) is not HirReferenceShape
-						&& active.Contains(activeReference.Referent);
+				return false;
 			}
 
-			var valid = shapes.GetValueOrDefault(candidate) switch
+			if (ScalarPrimitiveFacts.IsScalar(candidate))
 			{
-				HirEnumShape enumeration => includeEnums && enumeration.Type.Equals(candidate),
-				HirReferenceShape reference when includeReferences => reference.Type.Equals(candidate)
-					&& shapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape
-					&& (shapes.GetValueOrDefault(reference.Referent) is HirStructShape && active.Contains(reference.Referent)
-						|| Visit(reference.Referent)),
-				HirStructShape { Destructor: null } structure => structure.Type.Equals(candidate)
-					&& !structure.Fields.IsDefault && structure.Fields.All(field => Visit(field.Type)),
-				HirArrayShape array when includeTaggedStorage => array.Type.Equals(candidate)
-					&& array.Extent > 0 && Visit(array.Element),
-				HirOptionShape option when includeTaggedStorage && (includeReferences || !option.IsNpo) => option.Type.Equals(candidate)
-					&& Visit(option.Payload),
-				HirResultShape result when includeTaggedStorage => result.Type.Equals(candidate)
-					&& (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || Visit(result.Ok.Payload))
-					&& Visit(result.Err.Payload),
-				HirDelegateShape { NativeAbi: null } delegateShape when includeTaggedStorage
-					=> delegateShape.Type.Equals(candidate),
-				HirRawPointerShape pointer when includeTaggedStorage
-					=> pointer.Type.Equals(candidate),
-				HirUnionShape union when includeTaggedStorage => union.Type.Equals(candidate)
-					&& !union.Variants.IsDefaultOrEmpty && union.Variants.All(variant =>
-						variant.Type.Equals(TypeSymbol.Void.Identity) || Visit(variant.Type)),
-				_ => false
-			};
+				return true;
+			}
+
+			if (includeStrings && candidate.Equals(TypeSymbol.String.Identity))
+			{
+				return true;
+			}
+
+			if (shapes.GetValueOrDefault(candidate) is HirDelegateShape { NativeAbi: not null })
+			{
+				return true;
+			}
+
+			if (verified.Contains(candidate))
+			{
+				return true;
+			}
+
+			var added = active.Add(candidate);
+			if (!added)
+			{
+				if (!includeReferences)
+				{
+					return false;
+				}
+
+				var repeated = shapes.GetValueOrDefault(candidate);
+				if (repeated is HirOptionShape { IsNpo: true })
+				{
+					return true;
+				}
+
+				if (repeated is not HirReferenceShape activeReference)
+				{
+					return false;
+				}
+
+				if (shapes.GetValueOrDefault(activeReference.Referent) is HirReferenceShape)
+				{
+					return false;
+				}
+
+				return active.Contains(activeReference.Referent);
+			}
+
+			var valid = false;
+
+			switch (shapes.GetValueOrDefault(candidate))
+			{
+				case HirEnumShape enumeration:
+					valid = includeEnums && enumeration.Type.Equals(candidate);
+
+					break;
+
+				case HirReferenceShape reference:
+					if (includeReferences)
+					{
+						valid = IsValidReference(reference);
+					}
+
+					break;
+
+				case HirStructShape { Destructor: null } structure:
+					valid = IsValidStruct(structure);
+
+					break;
+
+				case HirArrayShape array:
+					if (includeTaggedStorage)
+					{
+						valid = IsValidArray(array);
+					}
+
+					break;
+
+				case HirOptionShape option:
+					if (includeTaggedStorage)
+					{
+						if (includeReferences || !option.IsNpo)
+						{
+							valid = IsValidOption(option);
+						}
+					}
+
+					break;
+
+				case HirResultShape result:
+					if (includeTaggedStorage)
+					{
+						valid = IsValidResult(result);
+					}
+
+					break;
+
+				case HirDelegateShape { NativeAbi: null } delegateShape:
+					if (includeTaggedStorage)
+					{
+						valid = delegateShape.Type.Equals(candidate);
+					}
+
+					break;
+
+				case HirRawPointerShape pointer:
+					if (includeTaggedStorage)
+					{
+						valid = pointer.Type.Equals(candidate);
+					}
+
+					break;
+
+				case HirUnionShape union:
+					if (includeTaggedStorage)
+					{
+						valid = IsValidUnion(union);
+					}
+
+					break;
+			}
 
 			active.Remove(candidate);
+
 			if (valid)
+			{
 				verified.Add(candidate);
+			}
 
 			return valid;
+
+			// <summary>
+			// Checks that a reference shape targets the candidate with a non-reference referent.
+			// </summary>
+			bool IsValidReference(HirReferenceShape reference)
+			{
+				if (!reference.Type.Equals(candidate))
+				{
+					return false;
+				}
+
+				if (shapes.GetValueOrDefault(reference.Referent) is HirReferenceShape)
+				{
+					return false;
+				}
+
+				if (shapes.GetValueOrDefault(reference.Referent) is HirStructShape && active.Contains(reference.Referent))
+				{
+					return true;
+				}
+
+				return Visit(reference.Referent);
+			}
+
+			// <summary>
+			// Checks that a struct shape targets the candidate and all fields are supported.
+			// </summary>
+			bool IsValidStruct(HirStructShape structure)
+			{
+				if (!structure.Type.Equals(candidate))
+				{
+					return false;
+				}
+
+				if (structure.Fields.IsDefault)
+				{
+					return false;
+				}
+
+				return structure.Fields.All(field => Visit(field.Type));
+			}
+
+			// <summary>
+			// Checks that an array shape targets the candidate with a positive extent and supported element.
+			// </summary>
+			bool IsValidArray(HirArrayShape array)
+			{
+				if (!array.Type.Equals(candidate))
+				{
+					return false;
+				}
+
+				if (array.Extent <= 0)
+				{
+					return false;
+				}
+
+				return Visit(array.Element);
+			}
+
+			// <summary>
+			// Checks that an option shape targets the candidate and its payload is supported.
+			// </summary>
+			bool IsValidOption(HirOptionShape option)
+			{
+				if (!option.Type.Equals(candidate))
+				{
+					return false;
+				}
+
+				return Visit(option.Payload);
+			}
+
+			// <summary>
+			// Checks that a Result shape targets the candidate and both variant payloads are supported.
+			// </summary>
+			bool IsValidResult(HirResultShape result)
+			{
+				if (!result.Type.Equals(candidate))
+				{
+					return false;
+				}
+
+				if (!result.Ok.Payload.Equals(TypeSymbol.Void.Identity))
+				{
+					if (!Visit(result.Ok.Payload))
+					{
+						return false;
+					}
+				}
+
+				return Visit(result.Err.Payload);
+			}
+
+			// <summary>
+			// Checks that a union shape targets the candidate and all variants are supported.
+			// </summary>
+			bool IsValidUnion(HirUnionShape union)
+			{
+				if (!union.Type.Equals(candidate))
+				{
+					return false;
+				}
+
+				if (union.Variants.IsDefaultOrEmpty)
+				{
+					return false;
+				}
+
+				return union.Variants.All(variant => variant.Type.Equals(TypeSymbol.Void.Identity) || Visit(variant.Type));
+			}
 		}
 	}
 }
@@ -298,7 +592,14 @@ internal static class HirCopyableCallValue
 /// </summary>
 internal sealed record HirFormatterShape(TypeIdentity Type) : HirStorageShape(Type);
 
+/// <summary>
+/// Safe reference storage whose referent type and mutability restrict access.
+/// </summary>
 internal sealed record HirReferenceShape(TypeIdentity Type, TypeIdentity Referent, bool IsMutable) : HirStorageShape(Type);
+
+/// <summary>
+/// One named logical field inside aggregate storage.
+/// </summary>
 internal readonly record struct HirStorageField(string Name, TypeIdentity Type);
 
 /// <summary>
@@ -307,5 +608,9 @@ internal readonly record struct HirStorageField(string Name, TypeIdentity Type);
 /// The syntax index is not part of the immutable published HIR body.
 /// </summary>
 internal sealed record HirAggregateFact(TypeIdentity Type, ImmutableArray<int> FieldOrdinals);
+
+/// <summary>
+/// Storage shapes and per-expression aggregate facts for one checked binding revision.
+/// </summary>
 internal sealed record HirAggregateBindings(ImmutableDictionary<TypeIdentity, HirStorageShape> Shapes,
 	ImmutableDictionary<ExpressionSyntax, HirAggregateFact> Expressions);

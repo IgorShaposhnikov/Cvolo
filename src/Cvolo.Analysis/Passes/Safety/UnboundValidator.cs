@@ -24,8 +24,13 @@ internal sealed class UnboundValidator(
 	private readonly Func<SafetyTier> _getCurrentTier = getCurrentTier;
 	private readonly Func<bool> _isInsideUnbound = isInsideUnbound;
 
-	/// <summary>Clears per-function unbound-reference tracking.</summary>
-	public void Reset() => _localRefs.Clear();
+	/// <summary>
+	/// Clears per-function unbound-reference tracking.
+	/// </summary>
+	public void Reset()
+	{
+		_localRefs.Clear();
+	}
 
 	/// <summary>
 	/// Records a local <c>ref</c>/<c>refvar</c> declaration created while an unbound frame is
@@ -33,12 +38,16 @@ internal sealed class UnboundValidator(
 	/// </summary>
 	public void TrackLocalReferenceDeclaration(VariableDeclarationSyntax declaration)
 	{
-		if (declaration.Type is not null
-			&& declaration.Type.StartsWith("ref")
-			&& _isInsideUnbound())
-		{
-			_localRefs.Add(declaration.Name);
-		}
+		if (declaration.Type is null)
+			return;
+
+		if (!declaration.Type.StartsWith("ref"))
+			return;
+
+		if (!_isInsideUnbound())
+			return;
+
+		_localRefs.Add(declaration.Name);
 	}
 
 	/// <summary>
@@ -56,11 +65,21 @@ internal sealed class UnboundValidator(
 	/// </summary>
 	public void ValidateGlobalAssignmentEscape(BinaryExpressionSyntax assignment, VariableSymbol destination, SymbolTable scope)
 	{
-		if (!_isInsideUnbound() || !destination.IsGlobal || !IsLocalUnboundReference(assignment.Right, scope))
+		if (!_isInsideUnbound())
 			return;
 
-		context.Diagnostics.Report(context.CurrentUnit!.Context, assignment.Span,
-			$"Reference cannot escape unbound scope: cannot assign local reference to global variable '{_getBaseIdentifierName(assignment.Left) ?? destination.Name}'", DiagnosticIds.ReferenceCannotEscapeUnboundScopeCannotAssignLocalReferenceT);
+		if (!destination.IsGlobal)
+			return;
+
+		if (!IsLocalUnboundReference(assignment.Right, scope))
+			return;
+
+		var message = $"Reference cannot escape unbound scope: cannot assign local reference to global variable '{_getBaseIdentifierName(assignment.Left) ?? destination.Name}'";
+		context.Diagnostics.Report(
+			context.CurrentUnit!.Context,
+			assignment.Span,
+			message,
+			DiagnosticIds.ReferenceCannotEscapeUnboundScopeCannotAssignLocalReferenceT);
 	}
 
 	/// <summary>
@@ -69,36 +88,57 @@ internal sealed class UnboundValidator(
 	/// </summary>
 	public void ValidateReferenceFieldAssignment(BinaryExpressionSyntax assignment, SymbolTable scope)
 	{
-		if (assignment.Operator != "=" || assignment.Left is not MemberAccessExpressionSyntax member)
+		if (assignment.Operator != "=")
+			return;
+
+		if (assignment.Left is not MemberAccessExpressionSyntax member)
 			return;
 
 		// Structural Field-Mutation Isolation (§2 Rule 7): safe code must not directly write
 		// to a struct's ref/refvar fields. Preserve the original CurrentTier != Unbound check,
 		// including its behavior for an unsafe block nested inside an unbound frame.
-		if (_getCurrentTier() != SafetyTier.Unbound
-			&& GetReferenceFieldName(member.Expression, member.MemberName, scope) is { } mutableReferenceField)
+		if (_getCurrentTier() != SafetyTier.Unbound)
 		{
-			var baseName = _getBaseIdentifierName(member.Expression) ?? "?";
-			context.Diagnostics.Report(context.CurrentUnit!.Context, assignment.Span,
-				$"Cannot assign to reference field '{mutableReferenceField}' of variable '{baseName}' in safe code. Use an 'unbound' block or function to modify structural reference fields.", DiagnosticIds.CannotAssignToReferenceFieldOfVariableInSafeCodeUseAnUnbound);
+			if (GetReferenceFieldName(member.Expression, member.MemberName, scope) is { } mutableReferenceField)
+			{
+				var baseName = _getBaseIdentifierName(member.Expression) ?? "?";
+				var message = $"Cannot assign to reference field '{mutableReferenceField}' of variable '{baseName}' in safe code. Use an 'unbound' block or function to modify structural reference fields.";
+				context.Diagnostics.Report(
+					context.CurrentUnit!.Context,
+					assignment.Span,
+					message,
+					DiagnosticIds.CannotAssignToReferenceFieldOfVariableInSafeCodeUseAnUnbound);
+			}
 		}
 
 		// CVL1035 is intentionally checked here as well as during member traversal, preserving
 		// the previous validation sequence for assignment left-hand sides.
 		if (_isInsideUnbound())
+		{
 			ReportReferenceFieldVisibilityLeak(member.Expression, member.MemberName, assignment.Span, scope);
+		}
 
 		// CVL1008: a local reference created inside unbound cannot escape into a reference field
 		// of a parameter or global object that outlives the sandbox.
-		if (_isInsideUnbound()
-			&& IsLocalUnboundReference(assignment.Right, scope)
-			&& IsExternalEscapeBase(member.Expression, scope)
-			&& GetReferenceFieldName(member.Expression, member.MemberName, scope) is { } referenceField)
-		{
-			var baseName = _getBaseIdentifierName(member.Expression) ?? "?";
-			context.Diagnostics.Report(context.CurrentUnit!.Context, assignment.Span,
-				$"Reference cannot escape unbound scope: cannot assign local reference to reference field '{referenceField}' of non-local variable '{baseName}'", DiagnosticIds.ReferenceCannotEscapeUnboundScopeCannotAssignLocalReferenceT2);
-		}
+		if (!_isInsideUnbound())
+			return;
+
+		if (!IsLocalUnboundReference(assignment.Right, scope))
+			return;
+
+		if (!IsExternalEscapeBase(member.Expression, scope))
+			return;
+
+		if (GetReferenceFieldName(member.Expression, member.MemberName, scope) is not { } referenceField)
+			return;
+
+		var escapeBaseName = _getBaseIdentifierName(member.Expression) ?? "?";
+		var escapeMessage = $"Reference cannot escape unbound scope: cannot assign local reference to reference field '{referenceField}' of non-local variable '{escapeBaseName}'";
+		context.Diagnostics.Report(
+			context.CurrentUnit!.Context,
+			assignment.Span,
+			escapeMessage,
+			DiagnosticIds.ReferenceCannotEscapeUnboundScopeCannotAssignLocalReferenceT2);
 	}
 
 	/// <summary>
@@ -124,18 +164,27 @@ internal sealed class UnboundValidator(
 		if (name is null)
 			return false;
 
-		return scope.Lookup(name) is VariableSymbol symbol
-			&& (symbol.IsGlobal || symbol.Origin == OriginKind.Parameter);
+		if (scope.Lookup(name) is not VariableSymbol symbol)
+			return false;
+
+		return symbol.IsGlobal || symbol.Origin == OriginKind.Parameter;
 	}
 
-	/// <summary>Returns the field name only when the resolved struct field is a ref/refvar field.</summary>
+	/// <summary>
+	/// Returns the field name only when the resolved struct field is a ref/refvar field.
+	/// </summary>
 	private string? GetReferenceFieldName(ExpressionSyntax baseExpression, string fieldName, SymbolTable scope)
 	{
 		var (_, field) = ResolveStructField(baseExpression, fieldName, scope);
-		return field is { Type: PointerTypeSymbol } ? field.Name : null;
+		if (field is { Type: PointerTypeSymbol })
+			return field.Name;
+
+		return null;
 	}
 
-	/// <summary>Resolves a member-access base to its containing struct and requested field.</summary>
+	/// <summary>
+	/// Resolves a member-access base to its containing struct and requested field.
+	/// </summary>
 	private (StructTypeSymbol? Container, StructFieldSymbol? Field) ResolveStructField(
 		ExpressionSyntax baseExpression,
 		string fieldName,
@@ -170,19 +219,36 @@ internal sealed class UnboundValidator(
 			return;
 
 		var (container, field) = ResolveStructField(baseExpression, fieldName, scope);
-		if (container is null || field is null || field.Type is not PointerTypeSymbol)
+		if (container is null)
 			return;
+
+		if (field is null)
+			return;
+
+		if (field.Type is not PointerTypeSymbol)
+			return;
+
 		if (field.Visibility == Visibility.Public)
 			return;
 
 		CompilationUnitSyntax? declaringUnit = null;
+
 		if (context.SymbolUnits.TryGetValue(container.Name, out var unit))
+		{
 			declaringUnit = unit;
-		if (declaringUnit is null || VisibilityChecker.IsAccessible(field.Visibility, context.CurrentUnit, declaringUnit))
+		}
+
+		if (declaringUnit is null)
 			return;
 
-		context.Diagnostics.Report(context.CurrentUnit!.Context, span,
-			$"The 'unbound' sandbox cannot suspend access restrictions. Structural mutation of refvar field '{field.Name}' is blocked because it is not visible to this compilation scope.",
+		if (VisibilityChecker.IsAccessible(field.Visibility, context.CurrentUnit, declaringUnit))
+			return;
+
+		var message = $"The 'unbound' sandbox cannot suspend access restrictions. Structural mutation of refvar field '{field.Name}' is blocked because it is not visible to this compilation scope.";
+		context.Diagnostics.Report(
+			context.CurrentUnit!.Context,
+			span,
+			message,
 			DiagnosticIds.UnboundVisibilityLeak);
 	}
 }

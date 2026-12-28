@@ -12,9 +12,24 @@ namespace Cvolo.Analysis.HIR;
 /// </summary>
 internal enum HirSourceKindRole
 {
+	/// <summary>
+	/// Marks a syntax kind that contributes declarations rather than executable operations.
+	/// </summary>
 	Declaration,
+
+	/// <summary>
+	/// Marks a syntax kind that produces executable HIR operations.
+	/// </summary>
 	Executable,
+
+	/// <summary>
+	/// Marks a syntax kind that supplies supporting structure for another executable operation.
+	/// </summary>
 	Auxiliary,
+
+	/// <summary>
+	/// Marks a legacy syntax kind whose concrete syntax class emits a different canonical kind.
+	/// </summary>
 	Alias
 }
 
@@ -43,31 +58,61 @@ internal sealed record HirSyntaxKindCoverage(
 internal static class HirSyntaxCoverageManifest
 {
 	/// <summary>
-	/// INC 11.6 owns typed MIR lowering, structural/semantic verification and
-	/// cleanup elaboration. It does not retire legacy syntax lowering or source
-	/// emission consumers, which remain gated until the INC 11.8 cutover.
+	/// Owns the typed MIR lowering, structural and semantic verification, and cleanup
+	/// elaboration boundary while legacy syntax lowering and source emission consumers
+	/// remain gated until their cutover.
 	/// </summary>
 	private static readonly ImmutableArray<HirSyntaxKindCoverage> Rows = Build();
+
+	/// <summary>
+	/// Indexes the coverage rows by syntax kind for constant-time lookup.
+	/// </summary>
 	private static readonly ImmutableDictionary<SyntaxKind, HirSyntaxKindCoverage> ByKind =
 		Rows.ToImmutableDictionary(row => row.Kind);
 
-	internal static ImmutableArray<HirSyntaxKindCoverage> SyntaxKinds => Rows;
+	/// <summary>
+	/// Returns the closed syntax kind coverage rows in manifest order.
+	/// </summary>
+	internal static ImmutableArray<HirSyntaxKindCoverage> SyntaxKinds
+	{
+		get => Rows;
+	}
 
+	/// <summary>
+	/// Resolves the coverage row for a syntax kind reported by a concrete syntax node.
+	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when the manifest contains the kind; otherwise <see langword="false"/>.
+	/// </returns>
 	internal static bool TryGet(SyntaxKind kind, out HirSyntaxKindCoverage coverage)
 	{
 		return ByKind.TryGetValue(kind, out coverage!);
 	}
 
+	/// <summary>
+	/// Returns the coverage row for a syntax node or rejects an unknown kind as a broken
+	/// dispatch invariant.
+	/// </summary>
+	/// <exception cref="InvalidOperationException">
+	/// The node reports a syntax kind that the closed manifest does not define.
+	/// </exception>
 	internal static HirSyntaxKindCoverage Require(SyntaxNode syntax, string producer)
 	{
 		ArgumentNullException.ThrowIfNull(syntax);
+
 		if (!TryGet(syntax.Kind, out var coverage) || !Enum.IsDefined(syntax.Kind))
-			throw new InvalidOperationException(
-				$"HIR dispatch invariant: unknown SyntaxKind '{(int)syntax.Kind}' ({syntax.Kind}) from '{syntax.GetType().Name}' reached {producer} at [{syntax.Span.Start}..{syntax.Span.End}].");
+		{
+			var message = $"HIR dispatch invariant: unknown SyntaxKind '{(int)syntax.Kind}' ({syntax.Kind}) from '{syntax.GetType().Name}' reached {producer} at [{syntax.Span.Start}..{syntax.Span.End}].";
+
+			throw new InvalidOperationException(message);
+		}
 
 		return coverage;
 	}
 
+	/// <summary>
+	/// Builds the immutable coverage rows that document every syntax kind boundary.
+	/// </summary>
 	private static ImmutableArray<HirSyntaxKindCoverage> Build()
 	{
 		const string Verifier = "HirVerifier.IsValid";
@@ -415,6 +460,9 @@ internal static class HirSyntaxCoverageManifest
 				"Delegates/BoundLambdaBodies.cvl", Unknown)
 		];
 
+		// <summary>
+		// Creates one manifest row while expanding the concise syntax type list.
+		// </summary>
 		static HirSyntaxKindCoverage Row(SyntaxKind kind, HirSourceKindRole role, Type[] syntaxTypes,
 			string producer, string operation, string consumer, string mirLowering, string verifierRule,
 			string positiveFixture, string negativeTest)
@@ -430,15 +478,54 @@ internal static class HirSyntaxCoverageManifest
 /// </summary>
 internal enum HirGeneratedBodyKind
 {
+	/// <summary>
+	/// Identifies a generated constructor body bound to a constructor owner.
+	/// </summary>
 	Constructor,
+
+	/// <summary>
+	/// Identifies a generated destructor body bound to a destructor owner.
+	/// </summary>
 	Destructor,
+
+	/// <summary>
+	/// Identifies a generated operator body selected by an operator declaration.
+	/// </summary>
 	Operator,
+
+	/// <summary>
+	/// Identifies a generated closure implementation body for a lambda expression.
+	/// </summary>
 	Lambda,
+
+	/// <summary>
+	/// Identifies a generated adapter forwarding to a bound method or free function.
+	/// </summary>
 	ForwardingThunk,
+
+	/// <summary>
+	/// Identifies a generated static initializer forwarding body.
+	/// </summary>
 	StaticForwardingThunk,
+
+	/// <summary>
+	/// Identifies a generated global storage initializer body.
+	/// </summary>
 	GlobalInitializer,
+
+	/// <summary>
+	/// Identifies a generated body exported through the native callable boundary.
+	/// </summary>
 	NativeExport,
+
+	/// <summary>
+	/// Identifies a generated specialized body for a generic declaration instance.
+	/// </summary>
 	GeneratedSpecialization,
+
+	/// <summary>
+	/// Identifies cleanup regions composed for deferred or discarded resources.
+	/// </summary>
 	Cleanup
 }
 
@@ -465,6 +552,9 @@ internal sealed record HirGeneratedBodyCoverage(
 /// </summary>
 internal static class HirGeneratedBodyLedger
 {
+	/// <summary>
+	/// Lists every compiler-generated body family with its producer, verifier and test evidence.
+	/// </summary>
 	internal static readonly ImmutableArray<HirGeneratedBodyCoverage> Entries =
 	[
 		new(HirGeneratedBodyKind.Constructor, "ScalarHirBuilder.Build constructor / BindingContext.PublishValidatedConstructorHir",
@@ -520,7 +610,14 @@ internal static class HirGeneratedBodyLedger
 /// </summary>
 internal enum HirResolvedMapDisposition
 {
+	/// <summary>
+	/// Marks a resolved map represented as a derived HIR view rather than mutable authority.
+	/// </summary>
 	HirDerivedView,
+
+	/// <summary>
+	/// Marks a resolved map retired behind explicit verified-mirror facts.
+	/// </summary>
 	RetirementGate
 }
 
@@ -544,6 +641,9 @@ internal sealed record HirResolvedMapLedgerEntry(
 /// </summary>
 internal static class HirResolvedMapLedger
 {
+	/// <summary>
+	/// Names the successor boundary recorded for every retired resolved map.
+	/// </summary>
 	private const string Gate = "BoundFactStore frozen snapshot and verified MIR facts";
 
 	/// <summary>
@@ -566,6 +666,9 @@ internal static class HirResolvedMapLedger
 		"ResolvedOwnedProjectionMoves"
 	];
 
+	/// <summary>
+	/// Lists every former resolved map together with its typed replacement and gate owner.
+	/// </summary>
 	internal static readonly ImmutableArray<HirResolvedMapLedgerEntry> Entries =
 	[
 		Entry("ResolvedCalls", "HirCall and HirCallSelection", Gate),
@@ -626,6 +729,9 @@ internal static class HirResolvedMapLedger
 		Entry("ResolvedForeachPlans", "HirForeach", Gate)
 	];
 
+	/// <summary>
+	/// Creates a retirement-gate ledger row for one former resolved map.
+	/// </summary>
 	private static HirResolvedMapLedgerEntry Entry(string name, string replacement, string owner)
 	{
 		return new HirResolvedMapLedgerEntry(name, HirResolvedMapDisposition.RetirementGate, replacement, owner);
@@ -635,11 +741,27 @@ internal static class HirResolvedMapLedger
 	/// Reports whether an ownership-classified map has an explicit retirement
 	/// gate, replacement and owner instead of remaining a silent authority.
 	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when the row names an ownership map behind the retirement gate
+	/// with both replacement and owner; otherwise <see langword="false"/>.
+	/// </returns>
 	internal static bool IsOwnershipMapRetirementGated(HirResolvedMapLedgerEntry entry)
 	{
-		return OwnershipMapNames.Contains(entry.Name)
-			&& entry.Disposition == HirResolvedMapDisposition.RetirementGate
-			&& !string.IsNullOrWhiteSpace(entry.HirReplacement)
-			&& !string.IsNullOrWhiteSpace(entry.Owner);
+		if (!OwnershipMapNames.Contains(entry.Name))
+		{
+			return false;
+		}
+
+		if (entry.Disposition != HirResolvedMapDisposition.RetirementGate)
+		{
+			return false;
+		}
+
+		if (string.IsNullOrWhiteSpace(entry.HirReplacement))
+		{
+			return false;
+		}
+
+		return !string.IsNullOrWhiteSpace(entry.Owner);
 	}
 }

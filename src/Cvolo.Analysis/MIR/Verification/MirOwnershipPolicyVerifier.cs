@@ -10,14 +10,30 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal static class MirOwnershipPolicyVerifier
 {
+	/// <summary>
+	/// Checks that both policy tables are closed and forbid shared borrowing.
+	/// </summary>
 	internal static bool IsClosed()
 	{
-		return OwnershipPolicyTable.IsClosed()
-			&& EffectPolicyTable.IsClosed()
-			&& !OwnershipPolicyTable.IsPermitted(OwnershipOperationFamily.SharedBorrow)
-			&& !EffectPolicyTable.IsPermitted(EffectOperationFamily.SharedBorrowEffect);
+		if (!OwnershipPolicyTable.IsClosed())
+			return false;
+
+		if (!EffectPolicyTable.IsClosed())
+			return false;
+
+		if (OwnershipPolicyTable.IsPermitted(OwnershipOperationFamily.SharedBorrow))
+			return false;
+
+		if (EffectPolicyTable.IsPermitted(EffectOperationFamily.SharedBorrowEffect))
+			return false;
+
+		return true;
 	}
 
+	/// <summary>
+	/// Checks that every instruction and terminator of the graph has permitted
+	/// ownership and effect classifications.
+	/// </summary>
 	internal static bool IsValid(MirBody body)
 	{
 		if (body is null || !IsClosed())

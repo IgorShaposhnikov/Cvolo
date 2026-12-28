@@ -62,40 +62,96 @@ internal static class SharedPolicySeam
 		new("B8", "Cross-thread authorization remains a separate domain", false)
 	];
 
-	internal static bool IsActivated => Activated;
+	internal static bool IsActivated
+	{
+		get => Activated;
+	}
 
+	/// <summary>
+	/// Collects every mandatory place, owner and resource validity violation.
+	/// </summary>
+	/// <param name="facts">
+	/// The place facts to validate; read but not mutated.
+	/// </param>
+	/// <returns>
+	/// A result whose violations are empty when every mandatory fact is valid.
+	/// </returns>
 	internal static MandatoryValidityFacts ValidateMandatory(PlaceOwnerResourceFacts facts)
 	{
 		ArgumentNullException.ThrowIfNull(facts);
 		var violations = ImmutableArray.CreateBuilder<string>();
+
 		if (!facts.IsClosed)
+		{
 			violations.Add("place identity is invalid");
+		}
+
 		if (!facts.StorageValid)
+		{
 			violations.Add("storage is not valid");
+		}
+
 		if (!facts.Initialized)
+		{
 			violations.Add("storage is not initialized");
+		}
+
 		if (!facts.Live)
+		{
 			violations.Add("owner is not live");
+		}
+
 		if (facts.Owner is { IsValid: false })
+		{
 			violations.Add("owner identity is invalid");
+		}
+
 		if (facts.Resource is { IsValid: false })
+		{
 			violations.Add("resource identity is invalid");
+		}
+
 		return new MandatoryValidityFacts(violations.Count == 0, violations.ToImmutable());
 	}
 
+	/// <summary>
+	/// Evaluates the shared-policy seam for one set of place facts.
+	/// </summary>
+	/// <param name="facts">
+	/// The place facts to evaluate; read but not mutated.
+	/// </param>
+	/// <returns>
+	/// A decision that reports mandatory validity independently from shared
+	/// permission, which remains unestablished until activation.
+	/// </returns>
 	internal static SharedPolicyDecision Evaluate(PlaceOwnerResourceFacts facts)
 	{
 		var validity = ValidateMandatory(facts);
 		if (!validity.AllValid)
+		{
 			return new SharedPolicyDecision(false, false, false, "Mandatory validity failed; policy cannot authorize access.");
+		}
 
 		return new SharedPolicyDecision(true, false, false, "Shared borrowing policy is not activated.");
 	}
 
+	/// <summary>
+	/// Attempts to authorize a shared borrow through the inactive policy seam.
+	/// </summary>
+	/// <param name="facts">
+	/// The place facts to evaluate; read but not mutated.
+	/// </param>
+	/// <param name="reason">
+	/// Receives the decision reason explaining why authorization succeeded or failed.
+	/// </param>
+	/// <returns>
+	/// Always <see langword="false"/> while the shared borrowing policy is inactive.
+	/// </returns>
 	internal static bool TryAuthorizeSharedBorrow(PlaceOwnerResourceFacts facts, out string reason)
 	{
 		var decision = Evaluate(facts);
 		reason = decision.Reason;
+
 		return Activated && decision.MandatoryValiditySatisfied && decision.SharedPermissionEstablished;
 	}
 
@@ -106,13 +162,32 @@ internal static class SharedPolicySeam
 	internal static bool PolicyImpliesNoAlias(PlaceOwnerResourceFacts facts)
 	{
 		ArgumentNullException.ThrowIfNull(facts);
+
 		return false;
 	}
 
+	/// <summary>
+	/// Checks that the shared-policy crosswalk contains the exact B0-B8 rows
+	/// and that no row is activated.
+	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when the crosswalk has all nine inactive rows in order.
+	/// </returns>
 	internal static bool IsCrosswalkClosed()
 	{
-		return Crosswalk.Length == 9
-			&& Crosswalk.Select((row, index) => row.Boundary == "B" + index).All(match => match)
-			&& Crosswalk.All(row => !row.Activated && !string.IsNullOrWhiteSpace(row.Requirement));
+		if (Crosswalk.Length != 9)
+		{
+			return false;
+		}
+
+		var boundariesMatch = Crosswalk
+			.Select((row, index) => row.Boundary == "B" + index)
+			.All(match => match);
+		if (!boundariesMatch)
+		{
+			return false;
+		}
+
+		return Crosswalk.All(row => !row.Activated && !string.IsNullOrWhiteSpace(row.Requirement));
 	}
 }

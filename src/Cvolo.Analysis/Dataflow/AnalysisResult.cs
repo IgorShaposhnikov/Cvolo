@@ -5,19 +5,28 @@ namespace Cvolo.Analysis.Dataflow;
 /// <summary>
 /// Identifies one node, edge, or program point in a dataflow result.
 /// </summary>
-internal readonly record struct FlowEdgeKey<TNode>(TNode Source, TNode Target, int Ordinal)
+internal readonly record struct FlowEdgeKey<TNode>(
+	TNode Source,
+	TNode Target,
+	int Ordinal)
 	where TNode : notnull;
 
 /// <summary>
 /// Identifies a point inside a node, such as an instruction ordinal.
 /// </summary>
-internal readonly record struct FlowProgramPoint<TNode>(TNode Node, int? Ordinal, FlowEdgeKey<TNode>? Edge = null)
+internal readonly record struct FlowProgramPoint<TNode>(
+	TNode Node,
+	int? Ordinal,
+	FlowEdgeKey<TNode>? Edge = null)
 	where TNode : notnull;
 
 /// <summary>
 /// Stable diagnostic produced only after a converged solve.
 /// </summary>
-internal sealed record FlowDiagnostic(string Code, string Message, object? Position = null);
+internal sealed record FlowDiagnostic(
+	string Code,
+	string Message,
+	object? Position = null);
 
 /// <summary>
 /// Immutable facts published for one exact graph, body instance, and policy
@@ -28,6 +37,9 @@ internal sealed class AnalysisResult<TPoint, TState>
 	where TPoint : notnull
 	where TState : class
 {
+	/// <summary>
+	/// Creates an immutable result from already materialized fact tables.
+	/// </summary>
 	private AnalysisResult(
 		object graphRevision,
 		object? bodyInstance,
@@ -116,10 +128,16 @@ internal sealed class AnalysisResult<TPoint, TState>
 	/// </summary>
 	internal bool Matches(object graphRevision, object? bodyInstance, string policyRevision)
 	{
-		return ReferenceEquals(GraphRevision, graphRevision)
-			&& Equals(BodyInstance, bodyInstance)
-			&& string.Equals(PolicyRevision, policyRevision, StringComparison.Ordinal)
-			&& CompletionStatus == FlowSolveStatus.Converged;
+		if (!ReferenceEquals(GraphRevision, graphRevision))
+			return false;
+
+		if (!Equals(BodyInstance, bodyInstance))
+			return false;
+
+		if (!string.Equals(PolicyRevision, policyRevision, StringComparison.Ordinal))
+			return false;
+
+		return CompletionStatus == FlowSolveStatus.Converged;
 	}
 
 	/// <summary>
@@ -129,21 +147,18 @@ internal sealed class AnalysisResult<TPoint, TState>
 	internal bool Matches(object graphRevision, object? bodyInstance, string policyRevision, DependencyGraph dependencies)
 	{
 		if (!Matches(graphRevision, bodyInstance, policyRevision))
-		{
 			return false;
-		}
 
 		if (DependencyVersions.Count != dependencies.Versions.Count)
-		{
 			return false;
-		}
 
 		foreach (var pair in dependencies.Versions)
 		{
-			if (!DependencyVersions.TryGetValue(pair.Key, out var value) || !string.Equals(value, pair.Value, StringComparison.Ordinal))
-			{
+			if (!DependencyVersions.TryGetValue(pair.Key, out var dependencyVersion))
 				return false;
-			}
+
+			if (!string.Equals(dependencyVersion, pair.Value, StringComparison.Ordinal))
+				return false;
 		}
 
 		return true;
@@ -168,21 +183,23 @@ internal sealed class AnalysisResult<TPoint, TState>
 	{
 		ArgumentNullException.ThrowIfNull(graphRevision);
 		ArgumentException.ThrowIfNullOrWhiteSpace(policyRevision);
-		if (completionStatus != FlowSolveStatus.Converged)
-		{
-			throw new InvalidOperationException("Only a converged analysis may publish facts.");
-		}
 
-		if (reachability is null || inStates is null || outStates is null || edgeStates is null
-			|| programPointFacts is null || diagnostics.IsDefault || dependencyVersions is null)
-		{
+		if (completionStatus != FlowSolveStatus.Converged)
+			throw new InvalidOperationException("Only a converged analysis may publish facts.");
+
+		var areFactTablesMaterialized = AreFactTablesMaterialized(
+			reachability,
+			inStates,
+			outStates,
+			edgeStates,
+			programPointFacts,
+			diagnostics,
+			dependencyVersions);
+		if (!areFactTablesMaterialized)
 			throw new InvalidOperationException("Published analysis facts must be fully materialized.");
-		}
 
 		if (!inStates.Keys.All(reachability.Contains) || !outStates.Keys.All(reachability.Contains))
-		{
 			throw new InvalidOperationException("Published states may only exist at reachable positions.");
-		}
 
 		return new AnalysisResult<TPoint, TState>(
 			graphRevision,
@@ -197,6 +214,40 @@ internal sealed class AnalysisResult<TPoint, TState>
 			dependencyVersions,
 			completionStatus);
 	}
+
+	/// <summary>
+	/// Checks whether every immutable fact table is materialized before the
+	/// published result is constructed.
+	/// </summary>
+	private static bool AreFactTablesMaterialized(
+		ImmutableHashSet<TPoint>? reachability,
+		ImmutableDictionary<TPoint, TState>? inStates,
+		ImmutableDictionary<TPoint, TState>? outStates,
+		ImmutableDictionary<FlowEdgeKey<TPoint>, TState>? edgeStates,
+		ImmutableDictionary<FlowProgramPoint<TPoint>, TState>? programPointFacts,
+		ImmutableArray<FlowDiagnostic> diagnostics,
+		ImmutableDictionary<string, string>? dependencyVersions)
+	{
+		if (reachability is null)
+			return false;
+
+		if (inStates is null)
+			return false;
+
+		if (outStates is null)
+			return false;
+
+		if (edgeStates is null)
+			return false;
+
+		if (programPointFacts is null)
+			return false;
+
+		if (diagnostics.IsDefault)
+			return false;
+
+		return dependencyVersions is not null;
+	}
 }
 
 /// <summary>
@@ -208,8 +259,7 @@ internal sealed class FlowAnalysisFailedException : Exception
 	/// <summary>
 	/// Creates an exception carrying the explicit solver failure.
 	/// </summary>
-	internal FlowAnalysisFailedException(FlowSolveFailure failure)
-		: base(failure.Message)
+	internal FlowAnalysisFailedException(FlowSolveFailure failure) : base(failure.Message)
 	{
 		Failure = failure;
 	}

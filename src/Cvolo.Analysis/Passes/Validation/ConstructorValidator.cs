@@ -30,8 +30,12 @@ internal sealed class ConstructorValidator(
 	/// Validates a constructor as a mutable extension body, then checks constructor delegation or
 	/// verifies that every field is definitely assigned by the constructor body.
 	/// </summary>
-	/// <param name="extendedTypeName">Semantic name of the struct being constructed.</param>
-	/// <param name="ctor">Constructor declaration encountered by the validation traversal.</param>
+	/// <param name="extendedTypeName">
+	/// Semantic name of the struct being constructed.
+	/// </param>
+	/// <param name="ctor">
+	/// Constructor declaration encountered by the validation traversal.
+	/// </param>
 	public void ValidateBody(string extendedTypeName, ConstructorDeclarationSyntax ctor)
 	{
 		var extendedType = context.FindGeneratedExtensionOwner(ctor) ?? context.ResolveExtensionBodyOwner(extendedTypeName);
@@ -52,6 +56,7 @@ internal sealed class ConstructorValidator(
 		{
 			ValidateInitializer(extendedType, ctor);
 			RecordValidatedBody();
+
 			return;
 		}
 
@@ -68,21 +73,28 @@ internal sealed class ConstructorValidator(
 				if (!assignedFields.Contains(field.Name))
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
+					var message = $"Defensive initialization: constructor '{extendedTypeName}' does not initialize field '{field.Name}'.";
 					context.Diagnostics.Report(
 						currentFileContext,
 						ctor.NameSpan,
-						$"Defensive initialization: constructor '{extendedTypeName}' does not initialize field '{field.Name}'."
-					, DiagnosticIds.DefensiveInitializationConstructorDoesNotInitializeField);
+						message,
+						DiagnosticIds.DefensiveInitializationConstructorDoesNotInitializeField);
 				}
 			}
 		}
 
 		RecordValidatedBody();
 
+		// <summary>
+		// Records the constructor as validated only when its validation introduced no new errors.
+		// </summary>
 		void RecordValidatedBody()
 		{
-			if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) == errorsBefore)
+			var errorCount = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+			if (errorCount == errorsBefore)
+			{
 				context.RecordValidatedConstructor(ctor);
+			}
 		}
 	}
 
@@ -102,14 +114,15 @@ internal sealed class ConstructorValidator(
 		});
 
 		var ctorParamTypes = new List<TypeSymbol>();
-		foreach (var p in ctor.Parameters)
+
+		foreach (var parameter in ctor.Parameters)
 		{
-			var pt = context.ResolveType(p.Type);
-			if (pt is null)
+			var parameterType = context.ResolveType(parameter.Type);
+			if (parameterType is null)
 				continue;
 
-			ctorParamTypes.Add(pt);
-			scope.Declare(new VariableSymbol(p.Name, pt, isMutable: false)
+			ctorParamTypes.Add(parameterType);
+			scope.Declare(new VariableSymbol(parameter.Name, parameterType, isMutable: false)
 			{
 				IsInitialized = true,
 				Origin = OriginKind.Parameter
@@ -117,10 +130,11 @@ internal sealed class ConstructorValidator(
 		}
 
 		var argTypes = new List<TypeSymbol>();
-		foreach (var arg in ctor.ConstructorArguments!)
+
+		foreach (var argument in ctor.ConstructorArguments!)
 		{
-			validateExpression(arg, scope);
-			argTypes.Add(getExpressionType(arg, scope) ?? TypeSymbol.Int);
+			validateExpression(argument, scope);
+			argTypes.Add(getExpressionType(argument, scope) ?? TypeSymbol.Int);
 		}
 
 		// An open generic constructor has no concrete sibling-constructor signature yet. For example,
@@ -129,26 +143,36 @@ internal sealed class ConstructorValidator(
 		// initializer now would therefore manufacture CVL4083. The expressions above are still fully
 		// validated; target selection, accessibility and cycle checks run again on the substituted
 		// monomorphized constructor where A/T are concrete.
-		if (argTypes.Any(ExpressionValidator.ContainsTypeParameter)
-			|| ctorParamTypes.Any(ExpressionValidator.ContainsTypeParameter))
+		if (HasOpenTypeParameterArgument(argTypes, ctorParamTypes))
 		{
 			WarnOnNonEmptyDelegatingBody(ctor);
+
 			return;
 		}
 
 		// 2. Overload resolution: pick the sibling constructor (same type, by
 		//    construction) whose signature best matches the initializer arguments.
-		var writtenArgTypes = argTypes.Take(ctor.WrittenConstructorArgumentCount).ToList();
+		var writtenArgTypes = argTypes
+			.Take(ctor.WrittenConstructorArgumentCount)
+			.ToList();
 		var initializerSpan = ctor.ConstructorInitializerSpan ?? ctor.NameSpan;
-		var call = new CallExpressionSyntax(initializerSpan, ctor.StructName, [], ctor.ConstructorArguments!, initializerSpan, ctor.WrittenConstructorArgumentCount);
+		var call = new CallExpressionSyntax(
+			initializerSpan,
+			ctor.StructName,
+			[],
+			ctor.ConstructorArguments!,
+			initializerSpan,
+			ctor.WrittenConstructorArgumentCount);
 		var target = ResolveInitializerTarget(extendedType, writtenArgTypes, call, out var ambiguous);
 		if (ambiguous)
 		{
+			var message = $"Constructor initializer for '{extendedType.Name}' is ambiguous between multiple overloads.";
 			context.Diagnostics.Report(
 				context.FileContexts[context.CurrentUnit!],
 				ctor.ConstructorInitializerSpan ?? ctor.NameSpan,
-				$"Constructor initializer for '{extendedType.Name}' is ambiguous between multiple overloads.",
+				message,
 				DiagnosticIds.AmbiguousFunctionConversion);
+
 			return;
 		}
 
@@ -160,24 +184,37 @@ internal sealed class ConstructorValidator(
 		if (target is not null)
 		{
 			var defaults = CallDefaultQueries.Get(context.SemanticQueries, target, call.WrittenArgumentCount);
-			var expressions = defaults.Select(argument => argument.CreateExpression(initializerSpan)).ToArray();
+			var expressions = defaults
+				.Select(argument => argument.CreateExpression(initializerSpan))
+				.ToArray();
+
 			foreach (var expression in expressions)
 			{
 				validateExpression(expression, scope);
 			}
 
-			context.PublishConstructorDelegation(callerName, ctor, call, target, defaults, expressions, writtenArgTypes);
+			context.PublishConstructorDelegation(
+				callerName,
+				ctor,
+				call,
+				target,
+				defaults,
+				expressions,
+				writtenArgTypes);
 
 			// 4. Accessibility: the target must be visible from the delegating constructor.
-			if (target.Visibility == Visibility.Private
-				&& target.DeclaringUnit is not null
-				&& target.DeclaringUnit != context.CurrentUnit)
+			if (target.Visibility == Visibility.Private)
 			{
-				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(
-					currentFileContext,
-					ctor.ConstructorInitializerSpan ?? ctor.NameSpan,
-					$"Constructor '{ctor.StructName}' is not accessible from the current constructor.", DiagnosticIds.ConstructorIsNotAccessibleFromTheCurrentConstructor);
+				if (target.DeclaringUnit is not null && target.DeclaringUnit != context.CurrentUnit)
+				{
+					var currentFileContext = context.FileContexts[context.CurrentUnit!];
+					var message = $"Constructor '{ctor.StructName}' is not accessible from the current constructor.";
+					context.Diagnostics.Report(
+						currentFileContext,
+						ctor.ConstructorInitializerSpan ?? ctor.NameSpan,
+						message,
+						DiagnosticIds.ConstructorIsNotAccessibleFromTheCurrentConstructor);
+				}
 			}
 
 			// 5. Cycle detection: follow the delegation chain; if it loops back onto
@@ -185,22 +222,27 @@ internal sealed class ConstructorValidator(
 			if (HasDelegationCycle(callerName))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
+				var message = "Constructor initializer `this(...)` cannot call itself (cyclic delegation).";
 				context.Diagnostics.Report(
 					currentFileContext,
 					ctor.ConstructorInitializerSpan ?? ctor.NameSpan,
-					"Constructor initializer `this(...)` cannot call itself (cyclic delegation).",
+					message,
 					DiagnosticIds.CyclicConstructorDelegation);
+
 				return;
 			}
 		}
 		else
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			var sigString = string.Join(", ", writtenArgTypes.Select(t => t.Name));
+			var sigString = string.Join(", ", writtenArgTypes.Select(type => type.Name));
+			var message = $"No constructor of '{extendedType.Name}' matches initializer argument types ({sigString}).";
 			context.Diagnostics.Report(
 				currentFileContext,
 				ctor.ConstructorInitializerSpan ?? ctor.NameSpan,
-				$"No constructor of '{extendedType.Name}' matches initializer argument types ({sigString}).", DiagnosticIds.NoConstructorOfMatchesInitializerArgumentTypes);
+				message,
+				DiagnosticIds.NoConstructorOfMatchesInitializerArgumentTypes);
+
 			return;
 		}
 
@@ -208,17 +250,37 @@ internal sealed class ConstructorValidator(
 		WarnOnNonEmptyDelegatingBody(ctor);
 	}
 
-	/// <summary>Reports the existing style warning for a non-empty delegating constructor body.</summary>
+	/// <summary>
+	/// Returns whether either initializer argument types or constructor parameter types contain
+	/// an open type parameter that prevents sibling overload binding.
+	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when a type parameter is present; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool HasOpenTypeParameterArgument(
+		IReadOnlyList<TypeSymbol> argTypes,
+		IReadOnlyList<TypeSymbol> ctorParamTypes)
+	{
+		if (argTypes.Any(ExpressionValidator.ContainsTypeParameter))
+			return true;
+
+		return ctorParamTypes.Any(ExpressionValidator.ContainsTypeParameter);
+	}
+
+	/// <summary>
+	/// Reports the existing style warning for a non-empty delegating constructor body.
+	/// </summary>
 	private void WarnOnNonEmptyDelegatingBody(ConstructorDeclarationSyntax ctor)
 	{
 		if (ctor.Body.Statements.Count == 0)
 			return;
 
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
+		var message = "Constructor body is not empty after `this(...)`; consider moving logic to the target constructor.";
 		context.Diagnostics.ReportWarning(
 			currentFileContext,
 			ctor.Body.Span,
-			"Constructor body is not empty after `this(...)`; consider moving logic to the target constructor.",
+			message,
 			DiagnosticIds.NonEmptyDelegatingConstructorBody);
 	}
 
@@ -231,6 +293,7 @@ internal sealed class ConstructorValidator(
 	{
 		var visiting = new HashSet<string>(StringComparer.Ordinal);
 		var current = callerName;
+
 		while (context.GetConstructorDelegationCall(current) is { } call)
 		{
 			if (!visiting.Add(current))
@@ -242,18 +305,29 @@ internal sealed class ConstructorValidator(
 		return false;
 	}
 
-	/// <summary>Uses the ordinary callable ranking contract for sibling constructors.</summary>
-	private FunctionSymbol? ResolveInitializerTarget(TypeSymbol extendedType, IReadOnlyList<TypeSymbol> argTypes, CallExpressionSyntax call, out bool ambiguous)
+	/// <summary>
+	/// Uses the ordinary callable ranking contract for sibling constructors.
+	/// </summary>
+	private FunctionSymbol? ResolveInitializerTarget(
+		TypeSymbol extendedType,
+		IReadOnlyList<TypeSymbol> argTypes,
+		CallExpressionSyntax call,
+		out bool ambiguous)
 	{
 		ambiguous = false;
+
 		if (!context.Constructors.TryGetValue(extendedType.Name, out var registeredCtors))
-		{
 			return null;
-		}
 
 		var adjustedArguments = new List<TypeSymbol> { context.GetReferenceType(extendedType, true) };
 		adjustedArguments.AddRange(argTypes);
-		return overloads.SelectBestCandidate(registeredCtors, adjustedArguments, adjustedArguments.Count, call, out ambiguous);
+
+		return overloads.SelectBestCandidate(
+			registeredCtors,
+			adjustedArguments,
+			adjustedArguments.Count,
+			call,
+			out ambiguous);
 	}
 
 	/// <summary>
@@ -262,35 +336,42 @@ internal sealed class ConstructorValidator(
 	/// </summary>
 	private void CollectFieldAssignments(SyntaxNode node, HashSet<string> assigned)
 	{
-		if (node is BinaryExpressionSyntax bin && bin.Operator == "=")
+		if (node is BinaryExpressionSyntax assignment && assignment.Operator == "=")
 		{
-			if (bin.Left is MemberAccessExpressionSyntax member && GetBaseIdentifierName(member.Expression) == "this")
+			if (assignment.Left is MemberAccessExpressionSyntax member && GetBaseIdentifierName(member.Expression) == "this")
 			{
 				assigned.Add(member.MemberName);
 			}
 			else
 			{
-				var baseName = GetBaseIdentifierName(bin.Left);
-				if (baseName != null && baseName != "this")
+				var baseName = GetBaseIdentifierName(assignment.Left);
+				if (baseName is not null && baseName != "this")
+				{
 					assigned.Add(baseName);
+				}
 			}
 		}
 
 		foreach (var child in node.GetChildren())
+		{
 			CollectFieldAssignments(child, assigned);
+		}
 	}
 
 	/// <summary>
 	/// Returns the left-most identifier underlying an identifier/member/borrow expression chain.
 	/// </summary>
-	private static string? GetBaseIdentifierName(ExpressionSyntax expr)
+	private static string? GetBaseIdentifierName(ExpressionSyntax expression)
 	{
-		if (expr is IdentifierExpressionSyntax id)
-			return id.Name;
-		if (expr is MemberAccessExpressionSyntax member)
+		if (expression is IdentifierExpressionSyntax identifier)
+			return identifier.Name;
+
+		if (expression is MemberAccessExpressionSyntax member)
 			return GetBaseIdentifierName(member.Expression);
-		if (expr is BorrowExpressionSyntax borrow)
+
+		if (expression is BorrowExpressionSyntax borrow)
 			return GetBaseIdentifierName(borrow.Expression);
+
 		return null;
 	}
 }

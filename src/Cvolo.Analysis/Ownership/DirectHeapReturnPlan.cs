@@ -35,7 +35,10 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 	/// Number of consecutive reference-copy declarations between the
 	/// branch and return. They execute once on the selected predecessor.
 	/// </summary>
-	public int PredecessorCopies => PredecessorStatements.Count(statement => statement is VariableDeclarationSyntax);
+	public int PredecessorCopies
+	{
+		get => PredecessorStatements.Count(statement => statement is VariableDeclarationSyntax);
+	}
 
 	/// <summary>
 	/// Exact source operations replayed on the selected predecessor.
@@ -50,11 +53,19 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 	public static (ReturnStatementSyntax Returned, HeapReturnSelection Selection, IReadOnlyList<SyntaxNode> Suffix)? FindSplit(
 		BlockStatementSyntax block, int branchIndex, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? plan)
 	{
-		if (plan is null || FindPredecessorSuffix(block, branchIndex, returned =>
-			plan.GetValueOrDefault(returned) is { SplitPredecessor: true } selection ? selection.PredecessorStatements : null) is not { } split)
+		if (plan is null)
 			return null;
 
-		return (split.Returned, plan[split.Returned], split.Suffix);
+		var split = FindPredecessorSuffix(
+			block,
+			branchIndex,
+			returned => plan.GetValueOrDefault(returned) is { SplitPredecessor: true } selection
+				? selection.PredecessorStatements
+				: null);
+		if (split is not { } foundSplit)
+			return null;
+
+		return (foundSplit.Returned, plan[foundSplit.Returned], foundSplit.Suffix);
 	}
 
 	/// <summary>
@@ -65,20 +76,28 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 		BlockStatementSyntax block, int branchIndex, Func<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>?> getReplay)
 	{
 		var suffix = new List<SyntaxNode>();
+
 		for (var index = branchIndex + 1; index < block.Statements.Count; index++)
 		{
 			var statement = block.Statements[index];
 			if (statement is VariableDeclarationSyntax or ExpressionStatementSyntax)
 			{
 				suffix.Add(statement);
+
 				continue;
 			}
 
-			if (statement is ReturnStatementSyntax returned && getReplay(returned) is { } replay
-				&& replay.SequenceEqual(suffix, ReferenceEqualityComparer.Instance))
-				return (returned, suffix);
+			if (statement is not ReturnStatementSyntax returned)
+				break;
 
-			break;
+			var replay = getReplay(returned);
+			if (replay is null)
+				break;
+
+			if (!replay.SequenceEqual(suffix, ReferenceEqualityComparer.Instance))
+				break;
+
+			return (returned, suffix);
 		}
 
 		return null;
@@ -122,8 +141,8 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 	/// to that occurrence. Nonowning contracts use the bound origin.
 	/// Every executable container independently verifies its occurrences.
 	/// </summary>
-	public IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator> StructuralIterators { get; init; }
-		= new Dictionary<ForEachStatementSyntax, VerifiedStructuralIterator>(ReferenceEqualityComparer.Instance);
+	public IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator> StructuralIterators { get; init; } =
+		new Dictionary<ForEachStatementSyntax, VerifiedStructuralIterator>(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// For a verified ordinary void body, indicates whether its root
@@ -178,8 +197,17 @@ public sealed record VerifiedStructuralIterator(TypeIdentity Type, bool Requires
 	/// </summary>
 	public bool MatchesSelection(ForEachStatementSyntax loop)
 	{
-		return GetEnumerator == loop.GetEnumeratorFunctionName && MoveNext == loop.MoveNextFunctionName
-			&& Current == loop.CurrentFunctionName;
+		if (GetEnumerator != loop.GetEnumeratorFunctionName)
+		{
+			return false;
+		}
+
+		if (MoveNext != loop.MoveNextFunctionName)
+		{
+			return false;
+		}
+
+		return Current == loop.CurrentFunctionName;
 	}
 }
 

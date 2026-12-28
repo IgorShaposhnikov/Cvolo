@@ -11,6 +11,9 @@ namespace Cvolo.Analysis.HIR;
 /// </summary>
 internal sealed record HirResultVariant(int Ordinal, TypeIdentity Payload);
 
+/// <summary>
+/// Storage shape of the attributed binary Result with its Ok and Err variants.
+/// </summary>
 internal sealed record HirResultShape(TypeIdentity Type, HirResultVariant Ok, HirResultVariant Err) : HirStorageShape(Type)
 {
 	/// <summary>
@@ -33,11 +36,29 @@ internal sealed record HirResultShape(TypeIdentity Type, HirResultVariant Ok, Hi
 	}
 }
 
+/// <summary>
+/// Source statement seam that consumes the selected Result occurrence.
+/// </summary>
 internal enum HirCatchSeam
 {
+	/// <summary>
+	/// The Result is consumed by a local declaration.
+	/// </summary>
 	Declaration,
+
+	/// <summary>
+	/// The Result is consumed by an assignment to an existing destination.
+	/// </summary>
 	Assignment,
+
+	/// <summary>
+	/// The Result is discarded without binding its success payload.
+	/// </summary>
 	Discard,
+
+	/// <summary>
+	/// The Result is returned from the enclosing callable.
+	/// </summary>
 	Return
 }
 
@@ -47,12 +68,26 @@ internal enum HirCatchSeam
 /// runs only on Err; no second invocation is selected for the fallback.
 /// </summary>
 internal sealed record HirCatchExpressionPlan(HirOrigin Origin, HirResultShape Shape, HirCallSelection? Selection,
-HirCatchSeam Seam, bool HasHandlerBinding);
+	HirCatchSeam Seam, bool HasHandlerBinding);
 
+/// <summary>
+/// How the selected Result step consumes its invocation result.
+/// </summary>
 internal enum HirResultDisposition
 {
+	/// <summary>
+	/// The complete Result value is stored or returned without checking it.
+	/// </summary>
 	Raw,
+
+	/// <summary>
+	/// The Ok payload is bound or stored while Err transfers control to catch dispatch.
+	/// </summary>
 	CheckedValue,
+
+	/// <summary>
+	/// The Ok payload is discarded while Err transfers control to catch dispatch.
+	/// </summary>
 	CheckedDiscard
 }
 
@@ -64,10 +99,44 @@ internal enum HirResultDisposition
 internal sealed record HirResultStep(int StatementOrdinal, HirOrigin Origin, HirCallSelection Selection, HirResultShape Shape,
 	HirResultDisposition Disposition, TypeIdentity? Destination, ImmutableArray<HirOrigin> ErrorCleanup)
 {
-	internal HirSignature Signature => Selection.Signature;
-	internal bool IsDelegate => Selection.IsDelegate;
-	internal int WrittenArgumentCount => Selection.WrittenArgumentCount;
-	internal ImmutableArray<BoundDefaultArgument> Defaults => [.. Selection.Arguments.Where(argument => argument.Default is not null).Select(argument => argument.Default!)];
+	/// <summary>
+	/// The signature of the selected direct call.
+	/// </summary>
+	internal HirSignature Signature
+	{
+		get => Selection.Signature;
+	}
+
+	/// <summary>
+	/// Indicates that the selected call invokes a delegate value.
+	/// </summary>
+	internal bool IsDelegate
+	{
+		get => Selection.IsDelegate;
+	}
+
+	/// <summary>
+	/// The number of arguments written at the call site before omitted defaults.
+	/// </summary>
+	internal int WrittenArgumentCount
+	{
+		get => Selection.WrittenArgumentCount;
+	}
+
+	/// <summary>
+	/// Default arguments supplied for omitted trailing parameters in source order.
+	/// </summary>
+	internal ImmutableArray<BoundDefaultArgument> Defaults
+	{
+		get
+		{
+			var defaults = Selection.Arguments
+				.Where(argument => argument.Default is not null)
+				.Select(argument => argument.Default!);
+
+			return [.. defaults];
+		}
+	}
 }
 
 /// <summary>

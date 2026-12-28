@@ -3,17 +3,48 @@ using Cvolo.Analysis.Effects;
 
 namespace Cvolo.Analysis.MIR;
 
+/// <summary>
+/// Distinguishes executable MIR operations from control-flow terminators in
+/// the closed schema registry.
+/// </summary>
 internal enum MirSchemaFamily
 {
+	/// <summary>
+	/// An executable instruction that produces an optional result and
+	/// continues to the next instruction.
+	/// </summary>
 	Operation,
+
+	/// <summary>
+	/// A control-flow terminator that ends its block and selects successors.
+	/// </summary>
 	Terminator
 }
 
+/// <summary>
+/// Classifies the typed result category produced by one MIR operation
+/// schema.
+/// </summary>
 internal enum MirResultCategory
 {
+	/// <summary>
+	/// The operation produces no continuation value, place or format sink.
+	/// </summary>
 	None,
+
+	/// <summary>
+	/// The operation produces a typed value identifier.
+	/// </summary>
 	Value,
+
+	/// <summary>
+	/// The operation produces a place identifier.
+	/// </summary>
 	Place,
+
+	/// <summary>
+	/// The operation produces a format sink identifier.
+	/// </summary>
 	FormatSink
 }
 
@@ -33,16 +64,49 @@ internal sealed record MirOperationSchema(
 	MirObligationContract Obligations,
 	MirTerminationContract Termination)
 {
-	internal bool IsClosed =>
-		OperationType is not null
-		&& !Operands.IsDefaultOrEmpty
-		&& Operands.All(kind => Enum.IsDefined(kind))
-		&& SelectedPlans is { IsClosed: true }
-		&& Events is { IsClosed: true }
-		&& Obligations is { IsClosed: true }
-		&& Termination is not null;
+	internal bool IsClosed
+	{
+		get
+		{
+			if (OperationType is null)
+			{
+				return false;
+			}
+
+			if (Operands.IsDefaultOrEmpty)
+			{
+				return false;
+			}
+
+			if (!Operands.All(kind => Enum.IsDefined(kind)))
+			{
+				return false;
+			}
+
+			if (SelectedPlans is not { IsClosed: true })
+			{
+				return false;
+			}
+
+			if (Events is not { IsClosed: true })
+			{
+				return false;
+			}
+
+			if (Obligations is not { IsClosed: true })
+			{
+				return false;
+			}
+
+			return Termination is not null;
+		}
+	}
 }
 
+/// <summary>
+/// Owns the closed schema registry for every admitted MIR operation and
+/// terminator type and rejects unknown or incomplete runtime types.
+/// </summary>
 internal static class MirInstructionSchema
 {
 	private static readonly MirOrderedEventContract ReadOnlyEvents = MirEffectContractBuilder.Build("read-only",
@@ -95,33 +159,70 @@ internal static class MirInstructionSchema
 		.ThenBy(schema => schema.OperationType.FullName, StringComparer.Ordinal)
 		.ToImmutableArray();
 
+	/// <summary>
+	/// Resolves the unique closed schema registered for one runtime
+	/// operation or terminator type.
+	/// </summary>
 	internal static bool TryGet(Type? operationType, out MirOperationSchema schema)
 	{
 		if (operationType is not null && Schemas.TryGetValue(operationType, out var found))
 		{
 			schema = found;
+
 			return true;
 		}
 
 		schema = null!;
+
 		return false;
 	}
 
+	/// <summary>
+	/// Checks that an instruction has a registered closed operation schema
+	/// before it is admitted into a MIR block.
+	/// </summary>
 	internal static bool IsAdmitted(MirInstruction instruction)
 	{
-		return TryGet(instruction.GetType(), out var schema) && schema.Family == MirSchemaFamily.Operation && schema.IsClosed;
+		if (!TryGet(instruction.GetType(), out var schema))
+		{
+			return false;
+		}
+
+		return schema.Family == MirSchemaFamily.Operation && schema.IsClosed;
 	}
 
+	/// <summary>
+	/// Checks that a terminator has a registered closed terminator schema
+	/// before it is admitted into a MIR block.
+	/// </summary>
 	internal static bool IsAdmitted(MirTerminator terminator)
 	{
-		return TryGet(terminator.GetType(), out var schema) && schema.Family == MirSchemaFamily.Terminator && schema.IsClosed;
+		if (!TryGet(terminator.GetType(), out var schema))
+		{
+			return false;
+		}
+
+		return schema.Family == MirSchemaFamily.Terminator && schema.IsClosed;
 	}
 
+	/// <summary>
+	/// Checks that a runtime operation type has a registered closed schema
+	/// regardless of its family.
+	/// </summary>
 	internal static bool IsAdmitted(Type operationType)
 	{
-		return TryGet(operationType, out var schema) && schema.IsClosed;
+		if (!TryGet(operationType, out var schema))
+		{
+			return false;
+		}
+
+		return schema.IsClosed;
 	}
 
+	/// <summary>
+	/// Builds the immutable registry of closed operation and terminator
+	/// schemas shared by the MIR builder.
+	/// </summary>
 	private static ImmutableDictionary<Type, MirOperationSchema> BuildSchemas()
 	{
 		var builder = ImmutableDictionary.CreateBuilder<Type, MirOperationSchema>();
@@ -205,26 +306,64 @@ internal static class MirInstructionSchema
 		return builder.ToImmutable();
 	}
 
+	/// <summary>
+	/// Creates one ordered effect event bound to its identity within a
+	/// schema contract.
+	/// </summary>
 	private static EffectEvent Event(string identity, Effect effect)
 	{
 		return new EffectEvent(identity, effect);
 	}
 
+	/// <summary>
+	/// Creates and registers closed schemas for a group of operations that
+	/// share one transfer owner, operand contract and event contract.
+	/// </summary>
 	private static void Add(ImmutableDictionary<Type, MirOperationSchema>.Builder builder, MirSchemaFamily family,
 		MirTransferOwner owner, ImmutableArray<MirOperandClass> operands, MirObligationContract obligations,
 		MirOrderedEventContract events, MirTerminationKind termination, params Type[] types)
 	{
 		var plans = new MirSelectedPlanSet([new MirSelectedPlanRef(owner.ToString(), "closed-mir-schema-v1")]);
+
 		foreach (var type in types)
 		{
-			var result = type == typeof(MirFormatSink) ? MirResultCategory.FormatSink
-				: typeof(MirValueInstruction).IsAssignableFrom(type) ? MirResultCategory.Value
-				: typeof(MirPlaceInstruction).IsAssignableFrom(type) ? MirResultCategory.Place
-				: MirResultCategory.None;
+			var result = ClassifyResult(type);
 			var schema = new MirOperationSchema(type, family, owner, operands, result, plans, events, obligations,
 				new MirTerminationContract(termination));
-			if (!schema.IsClosed || !builder.TryAdd(type, schema))
+			var isAdmittedSchema = schema.IsClosed;
+			if (isAdmittedSchema)
+			{
+				isAdmittedSchema = builder.TryAdd(type, schema);
+			}
+
+			if (!isAdmittedSchema)
+			{
 				throw new InvalidOperationException($"Duplicate or incomplete MIR schema for {type.Name}.");
+			}
 		}
+	}
+
+	/// <summary>
+	/// Classifies the continuation result category of one operation type
+	/// from its instruction base shape and format-sink special case.
+	/// </summary>
+	private static MirResultCategory ClassifyResult(Type type)
+	{
+		if (type == typeof(MirFormatSink))
+		{
+			return MirResultCategory.FormatSink;
+		}
+
+		if (typeof(MirValueInstruction).IsAssignableFrom(type))
+		{
+			return MirResultCategory.Value;
+		}
+
+		if (typeof(MirPlaceInstruction).IsAssignableFrom(type))
+		{
+			return MirResultCategory.Place;
+		}
+
+		return MirResultCategory.None;
 	}
 }

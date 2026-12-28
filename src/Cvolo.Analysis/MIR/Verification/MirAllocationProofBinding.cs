@@ -30,11 +30,25 @@ internal sealed record MirAllocationProofBinding(
 	/// </summary>
 	internal static MirAllocationProofBinding? Capture(MirBody graph, TargetContext target)
 	{
-		if (target is null || graph.BodyInstanceId is not { } instance || graph.CleanupReceipt is not { } receipt
-			|| graph.NativeIntegerBits != target.PointerBytes * 8
-			|| !ReferenceEquals(receipt.ElaboratedRevision, graph.Revision)
-			|| !Equals(receipt.ElaboratedInstance, graph.BodyInstanceId)
-			|| graph.AllocationPlans.IsDefault || graph.PanicPlans.IsDefault)
+		if (target is null)
+			return null;
+
+		if (graph.BodyInstanceId is not { } instance)
+			return null;
+
+		if (graph.CleanupReceipt is not { } receipt)
+			return null;
+
+		if (graph.NativeIntegerBits != target.PointerBytes * 8)
+			return null;
+
+		if (!ReferenceEquals(receipt.ElaboratedRevision, graph.Revision))
+			return null;
+
+		if (!Equals(receipt.ElaboratedInstance, graph.BodyInstanceId))
+			return null;
+
+		if (graph.AllocationPlans.IsDefault || graph.PanicPlans.IsDefault)
 			return null;
 
 		var planText = new List<string>();
@@ -43,8 +57,13 @@ internal sealed record MirAllocationProofBinding(
 		for (var index = 0; index < graph.AllocationPlans.Length; index++)
 		{
 			var plan = graph.AllocationPlans[index];
-			if (plan is null || plan.Descriptor is null || plan.Mode == MirAllocationMode.Synthetic
-				|| !MirAllocationPlanValidator.IsValid(graph, plan))
+			if (plan is null || plan.Descriptor is null)
+				return null;
+
+			if (plan.Mode == MirAllocationMode.Synthetic)
+				return null;
+
+			if (!MirAllocationPlanValidator.IsValid(graph, plan))
 				return null;
 
 			var descriptor = plan.Descriptor;
@@ -52,12 +71,16 @@ internal sealed record MirAllocationProofBinding(
 			var livePrefix = plan.LivePrefix is { } prefix
 				? $"{prefix.LivePrefixCheck.Ordinal}:{prefix.DestroyElement.Ordinal}:{prefix.NextElement.Ordinal}:{prefix.ReleaseAllocator.Ordinal}:{prefix.InitializedExtent.ToString(CultureInfo.InvariantCulture)}"
 				: "none";
-			planText.Add($"{identity}|{plan.Mode}|{descriptor.Provider}|{descriptor.ProviderIdentity ?? string.Empty}|{plan.AllocatorInstanceIdentity ?? string.Empty}|{descriptor.Type.ToDebugString()}|{descriptor.ElementType.ToDebugString()}|{descriptor.ElementCount.ToString(CultureInfo.InvariantCulture)}|{descriptor.ElementSize.ToString(CultureInfo.InvariantCulture)}|{descriptor.ElementStride.ToString(CultureInfo.InvariantCulture)}|{descriptor.ElementAlignment.ToString(CultureInfo.InvariantCulture)}|{descriptor.LayoutProvenance ?? string.Empty}|{descriptor.DynamicElementCount}|{livePrefix}");
+			var planEntry = $"{identity}|{plan.Mode}|{descriptor.Provider}|{descriptor.ProviderIdentity ?? string.Empty}|{plan.AllocatorInstanceIdentity ?? string.Empty}|{descriptor.Type.ToDebugString()}|{descriptor.ElementType.ToDebugString()}|{descriptor.ElementCount.ToString(CultureInfo.InvariantCulture)}|{descriptor.ElementSize.ToString(CultureInfo.InvariantCulture)}|{descriptor.ElementStride.ToString(CultureInfo.InvariantCulture)}|{descriptor.ElementAlignment.ToString(CultureInfo.InvariantCulture)}|{descriptor.LayoutProvenance ?? string.Empty}|{descriptor.DynamicElementCount}|{livePrefix}";
+			planText.Add(planEntry);
+
 			if (descriptor.Provider == MirAllocationProvider.Hosted)
 			{
 				if (string.IsNullOrWhiteSpace(descriptor.ProviderIdentity)
 					|| string.IsNullOrWhiteSpace(plan.AllocatorInstanceIdentity))
+				{
 					return null;
+				}
 
 				hostedProviders.Add(descriptor.ProviderIdentity);
 				seededAllocators.Add(plan.AllocatorInstanceIdentity);
@@ -74,11 +97,13 @@ internal sealed record MirAllocationProofBinding(
 					continue;
 
 				var place = new MirPlaceId(block.Id, ordinal);
-				var matches = graph.AllocationPlans.Where(plan => plan is not null
-					&& plan.Mode != MirAllocationMode.Synthetic && plan.Reservation == place
-					&& plan.Local == reserve.Local && plan.Descriptor is not null
-					&& plan.Descriptor.Type.Equals(reserve.Type)).ToArray();
-				if (matches.Length != 1 || !MirAllocationPlanValidator.IsValid(graph, matches[0]))
+				var matches = graph.AllocationPlans
+					.Where(plan => MatchesReservationPlan(plan, place, reserve))
+					.ToArray();
+				if (matches.Length != 1)
+					return null;
+
+				if (!MirAllocationPlanValidator.IsValid(graph, matches[0]))
 					return null;
 			}
 		}
@@ -94,19 +119,28 @@ internal sealed record MirAllocationProofBinding(
 			var payloadText = payload is null
 				? "none"
 				: $"{payload.Revision.ToString(CultureInfo.InvariantCulture)}|{payload.Reason}|{payload.StaticDiagnostic ?? string.Empty}|{payload.StaticDiagnosticByteLength.ToString(CultureInfo.InvariantCulture)}";
-			panicText.Add($"{index.ToString(CultureInfo.InvariantCulture)}|{panic.HandlerIdentity}|{panic.PanicBlock.Ordinal.ToString(CultureInfo.InvariantCulture)}|{panic.Origin.FilePath}|{payloadText}");
+			var panicEntry = $"{index.ToString(CultureInfo.InvariantCulture)}|{panic.HandlerIdentity}|{panic.PanicBlock.Ordinal.ToString(CultureInfo.InvariantCulture)}|{panic.Origin.FilePath}|{payloadText}";
+			panicText.Add(panicEntry);
 		}
 
 		var reachableTraps = 0;
 		var flow = MirControlFlow.Create(graph);
 		foreach (var block in graph.Blocks)
 		{
-			if (block.Terminator is not MirTrap || flow is not null && !flow.IsReachable(block.Id))
+			if (block.Terminator is not MirTrap)
+				continue;
+
+			if (flow is not null && !flow.IsReachable(block.Id))
 				continue;
 
 			reachableTraps++;
-			var trapPlans = graph.PanicPlans.Where(plan => plan is not null && plan.PanicBlock == block.Id).ToArray();
-			if (trapPlans.Length != 1 || trapPlans[0] is not { Payload.Reason: not MirPanicReasonCode.None })
+			var trapPlans = graph.PanicPlans
+				.Where(plan => plan is not null && plan.PanicBlock == block.Id)
+				.ToArray();
+			if (trapPlans.Length != 1)
+				return null;
+
+			if (trapPlans[0] is not { Payload.Reason: not MirPanicReasonCode.None })
 				return null;
 		}
 
@@ -121,12 +155,36 @@ internal sealed record MirAllocationProofBinding(
 		var adapterRevision = VerifiedPublicationBoundary.Hash(adapterText);
 		var runtimeInputText = $"{target.Triple}|{target.PointerBytes.ToString(CultureInfo.InvariantCulture)}|{target.LayoutProvenance}|{planRevision}|{panicRevision}|{adapterRevision}|{receiptRevision}|{receiptInstance}";
 		var runtimeInputRevision = VerifiedPublicationBoundary.Hash(runtimeInputText);
-		var digest = VerifiedPublicationBoundary.Hash(
-			$"{graph.Revision.Identity.ToString(CultureInfo.InvariantCulture)}|{instance}|{target.Triple}|{target.PointerBytes.ToString(CultureInfo.InvariantCulture)}|{planRevision}|{panicRevision}|{receiptRevision}|{receiptInstance}|{adapterRevision}|{runtimeInputRevision}");
+		var digestInput = $"{graph.Revision.Identity.ToString(CultureInfo.InvariantCulture)}|{instance}|{target.Triple}|{target.PointerBytes.ToString(CultureInfo.InvariantCulture)}|{planRevision}|{panicRevision}|{receiptRevision}|{receiptInstance}|{adapterRevision}|{runtimeInputRevision}";
+		var digest = VerifiedPublicationBoundary.Hash(digestInput);
+
 		return new MirAllocationProofBinding(
 			graph.Revision.Identity.ToString(CultureInfo.InvariantCulture), instance.ToString(), target.Triple,
 			target.PointerBytes, planRevision, panicRevision, receiptRevision, receiptInstance, adapterRevision,
 			runtimeInputRevision, digest);
+
+		// <summary>
+		// Selects the admitted non-synthetic plan for one real heap reservation.
+		// </summary>
+		bool MatchesReservationPlan(MirAllocationPlan candidate, MirPlaceId place, MirHeapReserve reserve)
+		{
+			if (candidate is null)
+				return false;
+
+			if (candidate.Mode == MirAllocationMode.Synthetic)
+				return false;
+
+			if (candidate.Reservation != place)
+				return false;
+
+			if (candidate.Local != reserve.Local)
+				return false;
+
+			if (candidate.Descriptor is null)
+				return false;
+
+			return candidate.Descriptor.Type.Equals(reserve.Type);
+		}
 	}
 
 	/// <summary>
@@ -146,25 +204,49 @@ internal sealed record MirAllocationProofBinding(
 	/// </summary>
 	internal bool Matches(MirBody graph)
 	{
-		if (graph.Revision.Identity.ToString(CultureInfo.InvariantCulture) != GraphRevision
-			|| graph.BodyInstanceId?.ToString() != BodyInstance
-			|| graph.CleanupReceipt is not { } receipt
-			|| receipt.ElaboratedRevision.Identity.ToString(CultureInfo.InvariantCulture) != CleanupReceiptRevision
-			|| receipt.ElaboratedInstance?.ToString() != CleanupReceiptInstance)
+		if (graph.Revision.Identity.ToString(CultureInfo.InvariantCulture) != GraphRevision)
+			return false;
+
+		if (graph.BodyInstanceId?.ToString() != BodyInstance)
+			return false;
+
+		if (graph.CleanupReceipt is not { } receipt)
+			return false;
+
+		if (receipt.ElaboratedRevision.Identity.ToString(CultureInfo.InvariantCulture) != CleanupReceiptRevision)
+			return false;
+
+		if (receipt.ElaboratedInstance?.ToString() != CleanupReceiptInstance)
 			return false;
 
 		var probe = TargetContext.CreateLayoutProbe(TargetTriple, PointerBytes, null);
 		if (Capture(graph, probe) is not { } fresh)
 			return false;
 
-		return fresh.GraphRevision == GraphRevision
-			&& fresh.BodyInstance == BodyInstance
-			&& fresh.TargetTriple == TargetTriple
-			&& fresh.PointerBytes == PointerBytes
-			&& fresh.AllocationPlanRevision == AllocationPlanRevision
-			&& fresh.PanicPlanRevision == PanicPlanRevision
-			&& fresh.CleanupReceiptRevision == CleanupReceiptRevision
-			&& fresh.CleanupReceiptInstance == CleanupReceiptInstance
-			&& fresh.AdapterPlanRevision == AdapterPlanRevision;
+		if (fresh.GraphRevision != GraphRevision)
+			return false;
+
+		if (fresh.BodyInstance != BodyInstance)
+			return false;
+
+		if (fresh.TargetTriple != TargetTriple)
+			return false;
+
+		if (fresh.PointerBytes != PointerBytes)
+			return false;
+
+		if (fresh.AllocationPlanRevision != AllocationPlanRevision)
+			return false;
+
+		if (fresh.PanicPlanRevision != PanicPlanRevision)
+			return false;
+
+		if (fresh.CleanupReceiptRevision != CleanupReceiptRevision)
+			return false;
+
+		if (fresh.CleanupReceiptInstance != CleanupReceiptInstance)
+			return false;
+
+		return fresh.AdapterPlanRevision == AdapterPlanRevision;
 	}
 }

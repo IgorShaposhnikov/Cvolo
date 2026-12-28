@@ -11,9 +11,24 @@ namespace Cvolo.Analysis.Layout;
 /// </summary>
 public enum NativeAggregateAbiFamily
 {
+	/// <summary>
+	/// Native aggregate transport is not available for this target or configuration.
+	/// </summary>
 	Unsupported,
+
+	/// <summary>
+	/// Uses the Windows x64 aggregate argument classification and register transport.
+	/// </summary>
 	WindowsX64,
+
+	/// <summary>
+	/// Uses the System V AMD64 aggregate argument classification and register transport.
+	/// </summary>
 	SysVX64,
+
+	/// <summary>
+	/// Uses the AArch64 aggregate argument classification and register transport.
+	/// </summary>
 	AArch64
 }
 
@@ -24,19 +39,41 @@ public enum NativeAggregateAbiFamily
 /// </summary>
 public sealed class TargetContext : IEquatable<TargetContext>
 {
+	/// <summary>
+	/// ABI alignment in bytes for each represented scalar kind and bit width on this target.
+	/// </summary>
 	private readonly Dictionary<(char Kind, int Bits), int> _scalarAlignments = [];
 
-	private TargetContext(string triple, int pointerBytes, string? dataLayout, bool allowNativeAggregates, bool explicitLayoutProbe, TargetAbiMode? abiMode = null)
+	/// <summary>
+	/// Builds an immutable target snapshot from explicit triple, width, optional data layout,
+	/// and ABI mode facts; unsupported or inconsistent inputs remain non-executable instead
+	/// of borrowing host defaults.
+	/// </summary>
+	private TargetContext(
+		string triple,
+		int pointerBytes,
+		string? dataLayout,
+		bool allowNativeAggregates,
+		bool explicitLayoutProbe,
+		TargetAbiMode? abiMode = null)
 	{
 		Triple = string.IsNullOrWhiteSpace(triple) ? "host" : triple.Trim();
 		PointerBytes = pointerBytes;
 		DataLayout = string.IsNullOrWhiteSpace(dataLayout) ? null : dataLayout;
 		AbiMode = abiMode ?? TargetAbiMode.Standard;
+
 		if (!AbiMode.IsValid)
 			throw new InvalidOperationException("Target ABI mode is incomplete.");
-		var architecture = Triple == "host" ? HostArchitecture() : Triple.Split('-')[0].ToLowerInvariant();
-		var windows = Triple == "host" ? OperatingSystem.IsWindows() : Triple.Contains("windows", StringComparison.OrdinalIgnoreCase) || Triple.Contains("mingw", StringComparison.OrdinalIgnoreCase);
-		var unix = Triple == "host" ? OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() : Triple.Contains("linux", StringComparison.OrdinalIgnoreCase) || Triple.Contains("darwin", StringComparison.OrdinalIgnoreCase) || Triple.Contains("apple", StringComparison.OrdinalIgnoreCase);
+
+		var architecture = Triple == "host"
+			? HostArchitecture()
+			: Triple.Split('-')[0].ToLowerInvariant();
+		var windows = Triple == "host"
+			? OperatingSystem.IsWindows()
+			: IsWindowsTriple(Triple);
+		var unix = Triple == "host"
+			? OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()
+			: IsUnixTriple(Triple);
 		Architecture = architecture;
 		IsWindows = windows;
 		var x86 = architecture is "i386" or "i486" or "i586" or "i686" or "x86";
@@ -46,54 +83,19 @@ public sealed class TargetContext : IEquatable<TargetContext>
 
 		// Standalone layout probes historically accept an explicitly supplied 32/64-bit width.
 		// Production target construction validates the triple/width pair instead.
-		IsLayoutSupported = (windows || unix) && (x86 || x64 || arm64)
-			&& pointerBytes is 4 or 8 && (explicitLayoutProbe || pointerBytes == expectedWidth);
-		IsLittleEndian = DataLayout is null || !DataLayout.StartsWith("E", StringComparison.Ordinal);
-		Endianness = DataLayout is null ? TargetEndianness.Unknown
-			: DataLayout.StartsWith("E", StringComparison.Ordinal) ? TargetEndianness.Big
-			: DataLayout.StartsWith("e", StringComparison.Ordinal) ? TargetEndianness.Little
-			: TargetEndianness.Unknown;
+		var isRecognizedPlatform = windows || unix;
+		var isRecognizedArchitecture = x86 || x64 || arm64;
+		var hasExpectedPointerWidth = explicitLayoutProbe || pointerBytes == expectedWidth;
+		var isLayoutSupported = isRecognizedPlatform && isRecognizedArchitecture;
+		isLayoutSupported &= pointerBytes is 4 or 8;
+		isLayoutSupported &= hasExpectedPointerWidth;
+
+		Endianness = ResolveEndianness(DataLayout);
 		IsLittleEndian = Endianness != TargetEndianness.Big;
-		IsLayoutSupported &= Endianness is TargetEndianness.Little or TargetEndianness.Unknown;
-		PointerAlignment = pointerBytes;
-
-		if (DataLayout is null)
-		{
-			var wideAlignment = pointerBytes == 4 && x86 && !windows ? 4 : 8;
-			_scalarAlignments[('i', 64)] = wideAlignment;
-			_scalarAlignments[('f', 64)] = wideAlignment;
-		}
-		else
-		{
-			// LLVM's implicit i64/f64 ABI defaults, overridden by explicit entries.
-			_scalarAlignments[('i', 64)] = 4;
-			_scalarAlignments[('f', 64)] = 8;
-			foreach (var component in DataLayout.Split('-'))
-			{
-				var parts = component.Split(':');
-				if (parts.Length < 2)
-					continue;
-
-				if (parts[0] is "p" or "p0")
-				{
-					if (parts.Length < 3 || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var bits) || bits != pointerBytes * 8)
-					{
-						throw new InvalidOperationException($"Default pointer width disagrees with target '{Triple}'.");
-					}
-
-					PointerAlignment = ParseAlignment(parts[2], component);
-				}
-				else if (parts[0].Length > 1 && parts[0][0] is 'i' or 'f'
-					&& int.TryParse(parts[0].AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var scalarBits))
-				{
-					// Only the currently represented scalar categories need byte alignment facts.
-					if (scalarBits is 8 or 16 or 32 or 64)
-					{
-						_scalarAlignments[(parts[0][0], scalarBits)] = ParseAlignment(parts[1], component);
-					}
-				}
-			}
-		}
+		isLayoutSupported &= Endianness is TargetEndianness.Little or TargetEndianness.Unknown;
+		IsLayoutSupported = isLayoutSupported;
+		var managedWideAlignment = pointerBytes == 4 && x86 && !windows ? 4 : 8;
+		PointerAlignment = InitializeScalarAlignments(DataLayout, pointerBytes, managedWideAlignment);
 
 		if (!IsLayoutSupported || !allowNativeAggregates || pointerBytes != 8)
 		{
@@ -110,22 +112,63 @@ public sealed class TargetContext : IEquatable<TargetContext>
 	}
 
 	public string Triple { get; }
+
 	public string Architecture { get; }
+
 	public bool IsWindows { get; }
+
 	public int PointerBytes { get; }
+
 	public TargetAbiMode AbiMode { get; }
-	public string ToolchainAbiMode => AbiMode.Name;
-	public TargetCharSignedness PlainCharSignedness => AbiMode.PlainCharSignedness;
+
+	public string ToolchainAbiMode
+	{
+		get => AbiMode.Name;
+	}
+
+	public TargetCharSignedness PlainCharSignedness
+	{
+		get => AbiMode.PlainCharSignedness;
+	}
+
 	public TargetEndianness Endianness { get; }
+
 	public int PointerAddressSpace => 0;
-	public int FunctionPointerBytes => PointerBytes;
-	public int FunctionPointerAlignment => PointerAlignment;
+
+	public int FunctionPointerBytes
+	{
+		get => PointerBytes;
+	}
+
+	public int FunctionPointerAlignment
+	{
+		get => PointerAlignment;
+	}
+
 	public int FunctionPointerAddressSpace => 0;
-	public System.Collections.Immutable.ImmutableArray<string> SupportedCallingConventions => AbiMode.EffectiveCallingConventions;
-	public bool ExtendsSubWordIntegerArguments => AbiMode.ExtendsSubWordIntegerArguments;
-	public bool BooleanArgumentsZeroExtended => AbiMode.BooleanArgumentsZeroExtended;
+
+	public System.Collections.Immutable.ImmutableArray<string> SupportedCallingConventions
+	{
+		get => AbiMode.EffectiveCallingConventions;
+	}
+
+	public bool ExtendsSubWordIntegerArguments
+	{
+		get => AbiMode.ExtendsSubWordIntegerArguments;
+	}
+
+	public bool BooleanArgumentsZeroExtended
+	{
+		get => AbiMode.BooleanArgumentsZeroExtended;
+	}
+
 	public int NativeIntegerBitWidth => PointerBytes * 8;
-	public int NativeIntegerBytes => PointerBytes;
+
+	public int NativeIntegerBytes
+	{
+		get => PointerBytes;
+	}
+
 	public string LayoutProvenance => $"{Triple}/{PointerBytes}/{DataLayout ?? "none"}/{ToolchainAbiMode}/{PlainCharSignedness}";
 
 	/// <summary>
@@ -141,7 +184,9 @@ public sealed class TargetContext : IEquatable<TargetContext>
 	}
 
 	public int PointerAlignment { get; }
+
 	public string? DataLayout { get; }
+
 	public bool IsLittleEndian { get; }
 
 	/// <summary>
@@ -153,18 +198,21 @@ public sealed class TargetContext : IEquatable<TargetContext>
 	public bool TryGetPrimitiveFacts(TypeSymbol type, out TargetPrimitiveFacts facts)
 	{
 		facts = default;
+
 		if (type is null)
 			return false;
 
 		if (type.Equals(TypeSymbol.Bool))
 		{
 			facts = new TargetPrimitiveFacts(1, 1, 1, TargetPrimitiveKind.Boolean, false);
+
 			return true;
 		}
 
 		if (type.Equals(TypeSymbol.Char))
 		{
 			facts = new TargetPrimitiveFacts(4, ScalarAlignment('i', 32), 32, TargetPrimitiveKind.Character, false);
+
 			return true;
 		}
 
@@ -177,29 +225,45 @@ public sealed class TargetContext : IEquatable<TargetContext>
 				_ => null
 			};
 			facts = new TargetPrimitiveFacts(1, 1, 8, TargetPrimitiveKind.Character, signed);
+
 			return true;
 		}
 
 		if (type.Equals(TypeSymbol.Float) || type.Equals(TypeSymbol.Double))
 		{
 			var bits = type.Equals(TypeSymbol.Float) ? 32 : 64;
-			facts = new TargetPrimitiveFacts(bits / 8, ScalarAlignment('f', bits), bits,
-				TargetPrimitiveKind.FloatingPoint, true);
+			facts = new TargetPrimitiveFacts(
+				bits / 8,
+				ScalarAlignment('f', bits),
+				bits,
+				TargetPrimitiveKind.FloatingPoint,
+				true);
+
 			return true;
 		}
 
 		if (type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt))
 		{
 			var signed = type.Equals(TypeSymbol.NInt);
-			facts = new TargetPrimitiveFacts(PointerBytes, PointerAlignment, PointerBytes * 8,
-				TargetPrimitiveKind.Integer, signed);
+			facts = new TargetPrimitiveFacts(
+				PointerBytes,
+				PointerAlignment,
+				PointerBytes * 8,
+				TargetPrimitiveKind.Integer,
+				signed);
+
 			return true;
 		}
 
-		if (type is RawPointerTypeSymbol or PointerTypeSymbol || type.Equals(TypeSymbol.String))
+		if (IsPointerLike(type))
 		{
-			facts = new TargetPrimitiveFacts(PointerBytes, PointerAlignment, PointerBytes * 8,
-				TargetPrimitiveKind.Pointer, false);
+			facts = new TargetPrimitiveFacts(
+				PointerBytes,
+				PointerAlignment,
+				PointerBytes * 8,
+				TargetPrimitiveKind.Pointer,
+				false);
+
 			return true;
 		}
 
@@ -207,44 +271,85 @@ public sealed class TargetContext : IEquatable<TargetContext>
 			return false;
 
 		var width = GetIntegerBitWidth(type);
-		var isSigned = type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Short)
-			|| type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.Long);
-		facts = new TargetPrimitiveFacts(width / 8, ScalarAlignment('i', width), width,
-			TargetPrimitiveKind.Integer, isSigned);
+		var isSigned = IsSignedInteger(type);
+		facts = new TargetPrimitiveFacts(
+			width / 8,
+			ScalarAlignment('i', width),
+			width,
+			TargetPrimitiveKind.Integer,
+			isSigned);
+
 		return true;
 	}
+
 	public bool IsLayoutSupported { get; }
+
 	public NativeAggregateAbiFamily NativeAggregateFamily { get; }
+
 	public bool SupportsNativeAggregateAbi => NativeAggregateFamily != NativeAggregateAbiFamily.Unsupported;
 
 	/// <summary>
 	/// Compares the effective immutable target facts so independently rehydrated
 	/// snapshots can share ABI identities without sharing object instances.
 	/// </summary>
+	/// <param name="other">
+	/// The target snapshot to compare against; <see langword="null"/> is never equal.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when every effective target fact matches; otherwise <see langword="false"/>.
+	/// </returns>
 	public bool Equals(TargetContext? other)
 	{
 		if (ReferenceEquals(this, other))
 			return true;
 
-		return other is not null
-			&& string.Equals(Triple, other.Triple, StringComparison.Ordinal)
-			&& PointerBytes == other.PointerBytes
-			&& string.Equals(DataLayout, other.DataLayout, StringComparison.Ordinal)
-			&& string.Equals(Architecture, other.Architecture, StringComparison.Ordinal)
-			&& IsWindows == other.IsWindows
-			&& IsLittleEndian == other.IsLittleEndian
-			&& Endianness == other.Endianness
-			&& IsLayoutSupported == other.IsLayoutSupported
-			&& PointerAlignment == other.PointerAlignment
-			&& NativeAggregateFamily == other.NativeAggregateFamily
-			&& AbiMode == other.AbiMode;
+		if (other is null)
+			return false;
+
+		if (!string.Equals(Triple, other.Triple, StringComparison.Ordinal))
+			return false;
+
+		if (PointerBytes != other.PointerBytes)
+			return false;
+
+		if (!string.Equals(DataLayout, other.DataLayout, StringComparison.Ordinal))
+			return false;
+
+		if (!string.Equals(Architecture, other.Architecture, StringComparison.Ordinal))
+			return false;
+
+		if (IsWindows != other.IsWindows)
+			return false;
+
+		if (IsLittleEndian != other.IsLittleEndian)
+			return false;
+
+		if (Endianness != other.Endianness)
+			return false;
+
+		if (IsLayoutSupported != other.IsLayoutSupported)
+			return false;
+
+		if (PointerAlignment != other.PointerAlignment)
+			return false;
+
+		if (NativeAggregateFamily != other.NativeAggregateFamily)
+			return false;
+
+		return AbiMode == other.AbiMode;
 	}
 
+	/// <summary>
+	/// Compares this target snapshot with another object through the strong target contract.
+	/// </summary>
 	public override bool Equals(object? obj)
 	{
 		return Equals(obj as TargetContext);
 	}
 
+	/// <summary>
+	/// Produces a hash code consistent with the effective target fact comparison.
+	/// </summary>
 	public override int GetHashCode()
 	{
 		var hash = new HashCode();
@@ -259,6 +364,7 @@ public sealed class TargetContext : IEquatable<TargetContext>
 		hash.Add(PointerAlignment);
 		hash.Add(NativeAggregateFamily);
 		hash.Add(AbiMode);
+
 		return hash.ToHashCode();
 	}
 
@@ -266,7 +372,11 @@ public sealed class TargetContext : IEquatable<TargetContext>
 	/// Creates a production target from the selected triple and either a verified managed
 	/// profile or native target data. Unsupported combinations have no executable layout.
 	/// </summary>
-	public static TargetContext Create(string triple, int pointerBytes, string? dataLayout = null, bool allowNativeAggregates = true,
+	public static TargetContext Create(
+		string triple,
+		int pointerBytes,
+		string? dataLayout = null,
+		bool allowNativeAggregates = true,
 		TargetAbiMode? abiMode = null)
 	{
 		return new TargetContext(triple, pointerBytes, dataLayout, allowNativeAggregates, explicitLayoutProbe: false, abiMode);
@@ -276,7 +386,11 @@ public sealed class TargetContext : IEquatable<TargetContext>
 	/// Preserves the explicit-width standalone layout inspection API. A synthetic width is
 	/// not a validated compilation target and must not be used to configure a binder.
 	/// </summary>
-	internal static TargetContext CreateLayoutProbe(string? triple, int pointerBytes, string? dataLayout, TargetAbiMode? abiMode = null)
+	internal static TargetContext CreateLayoutProbe(
+		string? triple,
+		int pointerBytes,
+		string? dataLayout,
+		TargetAbiMode? abiMode = null)
 	{
 		return new TargetContext(triple ?? "host", pointerBytes, dataLayout, allowNativeAggregates: true, explicitLayoutProbe: true, abiMode);
 	}
@@ -293,6 +407,163 @@ public sealed class TargetContext : IEquatable<TargetContext>
 		return bits / 8;
 	}
 
+	/// <summary>
+	/// Checks whether the raw triple contains a Windows or MinGW platform tag.
+	/// </summary>
+	private static bool IsWindowsTriple(string triple)
+	{
+		if (triple.Contains("windows", StringComparison.OrdinalIgnoreCase))
+			return true;
+
+		return triple.Contains("mingw", StringComparison.OrdinalIgnoreCase);
+	}
+
+	/// <summary>
+	/// Checks whether the raw triple contains a Linux, Darwin, or Apple platform tag.
+	/// </summary>
+	private static bool IsUnixTriple(string triple)
+	{
+		if (triple.Contains("linux", StringComparison.OrdinalIgnoreCase))
+			return true;
+
+		if (triple.Contains("darwin", StringComparison.OrdinalIgnoreCase))
+			return true;
+
+		return triple.Contains("apple", StringComparison.OrdinalIgnoreCase);
+	}
+
+	/// <summary>
+	/// Resolves the byte order declared by the optional LLVM data-layout string.
+	/// </summary>
+	private static TargetEndianness ResolveEndianness(string? dataLayout)
+	{
+		if (dataLayout is null)
+			return TargetEndianness.Unknown;
+
+		if (dataLayout.StartsWith("E", StringComparison.Ordinal))
+			return TargetEndianness.Big;
+
+		if (dataLayout.StartsWith("e", StringComparison.Ordinal))
+			return TargetEndianness.Little;
+
+		return TargetEndianness.Unknown;
+	}
+
+	/// <summary>
+	/// Initializes scalar alignment facts from managed defaults or the explicit LLVM
+	/// data layout and returns the pointer alignment declared by that layout.
+	/// </summary>
+	private int InitializeScalarAlignments(string? dataLayout, int pointerBytes, int managedWideAlignment)
+	{
+		if (dataLayout is null)
+		{
+			_scalarAlignments[('i', 64)] = managedWideAlignment;
+			_scalarAlignments[('f', 64)] = managedWideAlignment;
+
+			return pointerBytes;
+		}
+
+		// LLVM's implicit i64/f64 ABI defaults, overridden by explicit entries.
+		_scalarAlignments[('i', 64)] = 4;
+		_scalarAlignments[('f', 64)] = 8;
+		var pointerAlignment = pointerBytes;
+
+		foreach (var component in dataLayout.Split('-'))
+		{
+			var parts = component.Split(':');
+			if (parts.Length < 2)
+				continue;
+
+			if (parts[0] is "p" or "p0")
+			{
+				pointerAlignment = ParsePointerAlignment(component, parts, pointerBytes);
+
+				continue;
+			}
+
+			if (TryParseScalarComponent(parts[0], out var kind, out var scalarBits))
+			{
+				// Only the currently represented scalar categories need byte alignment facts.
+				if (scalarBits is 8 or 16 or 32 or 64)
+				{
+					_scalarAlignments[(kind, scalarBits)] = ParseAlignment(parts[1], component);
+				}
+			}
+		}
+
+		return pointerAlignment;
+	}
+
+	/// <summary>
+	/// Validates the default pointer entry of one data-layout component and returns its
+	/// declared byte alignment while keeping malformed widths as hard target errors.
+	/// </summary>
+	private int ParsePointerAlignment(string component, string[] parts, int pointerBytes)
+	{
+		var mismatchMessage = $"Default pointer width disagrees with target '{Triple}'.";
+
+		if (parts.Length < 3)
+			throw new InvalidOperationException(mismatchMessage);
+
+		if (!int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var bits))
+			throw new InvalidOperationException(mismatchMessage);
+
+		if (bits != pointerBytes * 8)
+			throw new InvalidOperationException(mismatchMessage);
+
+		return ParseAlignment(parts[2], component);
+	}
+
+	/// <summary>
+	/// Recognizes a scalar data-layout entry such as "i64" and separates its kind and bit
+	/// width without accepting malformed or truncated names.
+	/// </summary>
+	private static bool TryParseScalarComponent(string part, out char kind, out int bits)
+	{
+		kind = default;
+		bits = default;
+
+		if (part.Length <= 1)
+			return false;
+
+		if (part[0] is not ('i' or 'f'))
+			return false;
+
+		if (!int.TryParse(part.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out bits))
+			return false;
+
+		kind = part[0];
+		return true;
+	}
+
+	/// <summary>
+	/// Checks whether the type is a string or pointer represented by a single opaque address.
+	/// </summary>
+	private static bool IsPointerLike(TypeSymbol type)
+	{
+		if (type is RawPointerTypeSymbol or PointerTypeSymbol)
+			return true;
+
+		return type.Equals(TypeSymbol.String);
+	}
+
+	/// <summary>
+	/// Checks whether the integer type is one of the signed built-in integer scalars.
+	/// </summary>
+	private static bool IsSignedInteger(TypeSymbol type)
+	{
+		if (type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Short))
+			return true;
+
+		if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.Long))
+			return true;
+
+		return false;
+	}
+
+	/// <summary>
+	/// Resolves the architecture name of the process hosting the compiler.
+	/// </summary>
 	private static string HostArchitecture()
 	{
 		return RuntimeInformation.ProcessArchitecture switch
@@ -304,13 +575,18 @@ public sealed class TargetContext : IEquatable<TargetContext>
 		};
 	}
 
+	/// <summary>
+	/// Parses one LLVM alignment entry as a positive power-of-two byte count.
+	/// </summary>
 	private static int ParseAlignment(string text, string component)
 	{
-		if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var bits)
-			|| bits <= 0 || bits % 8 != 0 || (bits & (bits - 1)) != 0)
-		{
-			throw new InvalidOperationException($"Invalid ABI alignment '{component}'.");
-		}
+		var message = $"Invalid ABI alignment '{component}'.";
+
+		if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var bits))
+			throw new InvalidOperationException(message);
+
+		if (bits <= 0 || bits % 8 != 0 || (bits & (bits - 1)) != 0)
+			throw new InvalidOperationException(message);
 
 		return bits / 8;
 	}

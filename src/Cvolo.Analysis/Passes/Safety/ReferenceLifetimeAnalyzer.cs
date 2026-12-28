@@ -33,17 +33,22 @@ internal sealed class ReferenceLifetimeAnalyzer(
 	/// <summary>
 	/// Lazily creates the validator that consumes the shared reference-provenance state for return checks.
 	/// </summary>
-	private ReferenceReturnValidator ReturnValidator => _returnValidator ??= new ReferenceReturnValidator(
-		context,
-		_structReferences.Targets,
-		_refVarTargets,
-		_heapVariables,
-		_resolveExpressionType,
-		_getBaseIdentifierName,
-		_hasParentLock,
-		_getCurrentTier);
+	private ReferenceReturnValidator ReturnValidator
+	{
+		get => _returnValidator ??= new ReferenceReturnValidator(
+			context,
+			_structReferences.Targets,
+			_refVarTargets,
+			_heapVariables,
+			_resolveExpressionType,
+			_getBaseIdentifierName,
+			_hasParentLock,
+			_getCurrentTier);
+	}
 
-	/// <summary>Clears all per-function reference provenance state.</summary>
+	/// <summary>
+	/// Clears all per-function reference provenance state.
+	/// </summary>
 	public void Reset()
 	{
 		_structReferences.Reset();
@@ -62,8 +67,13 @@ internal sealed class ReferenceLifetimeAnalyzer(
 		_refVarTargets.Remove(name);
 	}
 
-	/// <summary>Marks a local as owning heap-backed storage that may safely outlive the function.</summary>
-	public void MarkHeapVariable(string name) => _heapVariables.Add(name);
+	/// <summary>
+	/// Marks a local as owning heap-backed storage that may safely outlive the function.
+	/// </summary>
+	public void MarkHeapVariable(string name)
+	{
+		_heapVariables.Add(name);
+	}
 
 	/// <summary>
 	/// Records reference provenance introduced by a variable declaration, including origin
@@ -74,21 +84,41 @@ internal sealed class ReferenceLifetimeAnalyzer(
 		if (declaration.Initializer is not { } initializer)
 			return;
 
-		if (declaration.Type is "ref" or "refvar" && initializer is BorrowExpressionSyntax borrowExpr)
+		var isReferenceDeclaration = declaration.Type is "ref" or "refvar";
+		if (isReferenceDeclaration && initializer is BorrowExpressionSyntax borrowExpression)
 		{
-			var borrowedName = _getBaseIdentifierName(borrowExpr.Expression);
-			if (borrowedName != null && scope.Lookup(borrowedName) is VariableSymbol borrowed)
-				symbol.Origin = borrowed.Origin;
+			TrackBorrowOrigin(symbol, borrowExpression, scope);
 		}
 
 		if (initializer is HeapAllocationExpressionSyntax)
+		{
 			MarkHeapVariable(declaration.Name);
+		}
 
 		if (IsTrackedReferenceType(symbol.Type))
+		{
 			TrackReferenceTarget(declaration.Name, initializer, scope, clearWhenMissing: false);
+		}
 
-		if (declaration.Type is not "ref" and not "refvar" && symbol.Type is StructTypeSymbol)
+		if (!isReferenceDeclaration && symbol.Type is StructTypeSymbol)
+		{
 			_structReferences.TrackStructRefTargets(declaration.Name, initializer, scope);
+		}
+	}
+
+	/// <summary>
+	/// Copies the borrowed local's origin onto a ref/refvar declaration symbol.
+	/// </summary>
+	private void TrackBorrowOrigin(VariableSymbol symbol, BorrowExpressionSyntax borrowExpression, SymbolTable scope)
+	{
+		var borrowedName = _getBaseIdentifierName(borrowExpression.Expression);
+		if (borrowedName is null)
+			return;
+
+		if (scope.Lookup(borrowedName) is not VariableSymbol borrowed)
+			return;
+
+		symbol.Origin = borrowed.Origin;
 	}
 
 	/// <summary>
@@ -103,44 +133,61 @@ internal sealed class ReferenceLifetimeAnalyzer(
 		SymbolTable scope)
 	{
 		if (leftSymbol.Type is StructTypeSymbol)
+		{
 			_structReferences.TrackStructRefTargets(left.Name, right, scope);
+		}
 
 		if (IsTrackedReferenceType(leftSymbol.Type))
+		{
 			TrackReferenceTarget(left.Name, right, scope, clearWhenMissing: true);
+		}
 
 		if (leftSymbol.Type is not PointerTypeSymbol)
 			return;
 
 		VariableSymbol? rightSymbol = null;
+
 		if (right is BorrowExpressionSyntax borrow)
 		{
 			var rightName = _getBaseIdentifierName(borrow.Expression);
-			if (rightName != null)
+			if (rightName is not null)
+			{
 				rightSymbol = scope.Lookup(rightName) as VariableSymbol;
+			}
 		}
-		else if (right is IdentifierExpressionSyntax rightId
-			&& scope.Lookup(rightId.Name) is VariableSymbol candidate
-			&& candidate.Type is PointerTypeSymbol)
+		else if (right is IdentifierExpressionSyntax rightIdentifier)
 		{
-			rightSymbol = candidate;
+			if (scope.Lookup(rightIdentifier.Name) is VariableSymbol { Type: PointerTypeSymbol } candidate)
+			{
+				rightSymbol = candidate;
+			}
 		}
 
 		if (rightSymbol is null)
 			return;
 
 		leftSymbol.Origin = rightSymbol.Origin;
+
 		if (leftSymbol.IsGlobal && rightSymbol.Origin != OriginKind.Global)
 		{
-			context.Diagnostics.Report(context.CurrentUnit!.Context, span,
-				$"Cannot assign {rightSymbol.Origin.ToString().ToLower()}-origin reference to global variable '{left.Name}': only global-origin references may be stored in globals", DiagnosticIds.CannotAssignOriginReferenceToGlobalVariableOnlyGlobalOriginR);
+			var message = $"Cannot assign {rightSymbol.Origin.ToString().ToLower()}-origin reference to global variable '{left.Name}': only global-origin references may be stored in globals";
+			context.Diagnostics.Report(
+				context.CurrentUnit!.Context,
+				span,
+				message,
+				DiagnosticIds.CannotAssignOriginReferenceToGlobalVariableOnlyGlobalOriginR);
 		}
 	}
 
-	/// <summary>Returns whether a type participates in tracked reference-chain provenance.</summary>
+	/// <summary>
+	/// Returns whether a type participates in tracked reference-chain provenance.
+	/// </summary>
 	private static bool IsTrackedReferenceType(TypeSymbol type)
 	{
-		return type is PointerTypeSymbol
-			|| type is UnionTypeSymbol { IsOption: true, IsNpoEligible: true };
+		if (type is PointerTypeSymbol)
+			return true;
+
+		return type is UnionTypeSymbol { IsOption: true, IsNpoEligible: true };
 	}
 
 	/// <summary>
@@ -150,38 +197,42 @@ internal sealed class ReferenceLifetimeAnalyzer(
 	public void TrackReferenceTarget(string name, ExpressionSyntax expression, SymbolTable scope, bool clearWhenMissing)
 	{
 		var targetBase = TryGetPayloadBase(expression, scope);
-		if (targetBase != null)
+		if (targetBase is not null)
+		{
 			_refVarTargets[name] = targetBase;
+		}
 		else if (clearWhenMissing)
+		{
 			_refVarTargets.Remove(name);
+		}
 	}
 
 	/// <summary>
 	/// Validates reference lifetimes for a return statement using the shared per-function provenance state.
 	/// </summary>
-	public void VerifyReturnLifetime(ReturnStatementSyntax ret, FunctionDeclarationSyntax func, SymbolTable scope)
+	public void VerifyReturnLifetime(ReturnStatementSyntax returnStatement, FunctionDeclarationSyntax function, SymbolTable scope)
 	{
-		ReturnValidator.VerifyReturnLifetime(ret, func, scope);
+		ReturnValidator.VerifyReturnLifetime(returnStatement, function, scope);
 	}
 
 	/// <summary>
 	/// For a ref/refvar or nullable-reference-option initializer, return the base identifier the
 	/// reference ultimately points at (the payload expression for a reference option literal).
 	/// </summary>
-	private string? TryGetPayloadBase(ExpressionSyntax expr, SymbolTable scope)
+	private string? TryGetPayloadBase(ExpressionSyntax expression, SymbolTable scope)
 	{
-		if (expr is StructInitializationExpressionSyntax init && init.Initializers.Count == 1)
+		if (expression is StructInitializationExpressionSyntax { Initializers.Count: 1 } structInitialization)
 		{
-			if (_resolveExpressionType(init, scope) is UnionTypeSymbol ut)
+			if (_resolveExpressionType(structInitialization, scope) is UnionTypeSymbol unionType)
 			{
-				var variant = ut.FindField(init.Initializers[0].MemberName);
+				var variant = unionType.FindField(structInitialization.Initializers[0].MemberName);
 				if (variant?.Type is PointerTypeSymbol)
-					return _getBaseIdentifierName(init.Initializers[0].Expression);
+					return _getBaseIdentifierName(structInitialization.Initializers[0].Expression);
+
 				return null;
 			}
 		}
 
-		return _getBaseIdentifierName(expr);
+		return _getBaseIdentifierName(expression);
 	}
-
 }

@@ -22,40 +22,50 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 	public void Promote(IEnumerable<CompilationUnitSyntax> units)
 	{
 		var extensionsByType = new Dictionary<TypeIdentity, List<(CompilationUnitSyntax Unit, ExtensionDeclarationSyntax Decl)>>();
+
 		foreach (var unit in units)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);
 			var members = unit.NamespaceDeclaration is not null ? unit.NamespaceDeclaration.Members : unit.Members;
+
 			foreach (var member in members)
 			{
-				if (member is not ExtensionDeclarationSyntax extDecl)
-					continue;
-				if (context.ResolveType(extDecl.ExtendedTypeName) is not StructTypeSymbol targetType)
+				if (member is not ExtensionDeclarationSyntax extensionDeclaration)
 					continue;
 
-				if (!extensionsByType.TryGetValue(targetType.Identity, out var list))
+				if (context.ResolveType(extensionDeclaration.ExtendedTypeName) is not StructTypeSymbol targetType)
+					continue;
+
+				if (!extensionsByType.TryGetValue(targetType.Identity, out var extensions))
 				{
-					list = [];
-					extensionsByType[targetType.Identity] = list;
+					extensions = [];
+					extensionsByType[targetType.Identity] = extensions;
 				}
 
-				list.Add((unit, extDecl));
+				extensions.Add((unit, extensionDeclaration));
 			}
 		}
 
 		var promotedAny = new HashSet<TypeIdentity>();
+
 		foreach (var unit in units)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);
 			var members = unit.NamespaceDeclaration is not null ? unit.NamespaceDeclaration.Members : unit.Members;
+
 			foreach (var member in members)
 			{
-				if (member is not StructDeclarationSyntax outerDecl || outerDecl.EmbeddedType is null)
+				if (member is not StructDeclarationSyntax outerDeclaration || outerDeclaration.EmbeddedType is null)
 					continue;
 
-				var outerName = context.GetMangledName(outerDecl.Name, unit.NamespaceDeclaration?.Name);
-				if (context.StructTypes.TryGetValue(outerName, out var outerSym) && outerSym is StructTypeSymbol outerStruct)
-					PromoteForStruct(outerStruct, unit, extensionsByType, promotedAny);
+				var outerName = context.GetMangledName(outerDeclaration.Name, unit.NamespaceDeclaration?.Name);
+				if (context.StructTypes.TryGetValue(outerName, out var outerSymbol))
+				{
+					if (outerSymbol is StructTypeSymbol outerStruct)
+					{
+						PromoteForStruct(outerStruct, unit, extensionsByType, promotedAny);
+					}
+				}
 			}
 		}
 	}
@@ -72,6 +82,7 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 	{
 		var chain = new List<StructTypeSymbol>();
 		var cursor = outerStruct.EmbeddedType;
+
 		while (cursor is not null)
 		{
 			chain.Add(cursor);
@@ -90,23 +101,31 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 
 		foreach (var baseStruct in chain)
 		{
-			if (!extensionsByType.TryGetValue(baseStruct.Identity, out var extList))
+			if (!extensionsByType.TryGetValue(baseStruct.Identity, out var baseExtensions))
 				continue;
 
-			foreach (var (sourceUnit, extDecl) in extList)
+			foreach (var (sourceUnit, extensionDeclaration) in baseExtensions)
 			{
-				foreach (var method in extDecl.Methods.Concat(extDecl.Destructors.Select(static d => d.ToFunctionDeclaration())))
+				var candidateMethods = extensionDeclaration.Methods
+					.Concat(extensionDeclaration.Destructors.Select(static destructor => destructor.ToFunctionDeclaration()));
+
+				foreach (var method in candidateMethods)
 				{
 					// Resolve the embedded method's explicit parameter types against
 					// its declaring unit's context (namespace-sensitive types).
-					var mutatesReceiver = method.Receiver == ReceiverContract.Refvar
-						|| method.Receiver != ReceiverContract.Ref && MutatesStructure(method.Body, baseStruct);
+					var mutatesReceiver = method.Receiver == ReceiverContract.Refvar;
+					if (!mutatesReceiver && method.Receiver != ReceiverContract.Ref)
+					{
+						mutatesReceiver = MutatesStructure(method.Body, baseStruct);
+					}
+
 					var parameters = new List<ParameterSymbol>
 					{
 						new("this", new PointerTypeSymbol(outerStruct, isMutable: mutatesReceiver))
 					};
-					var paramOk = true;
+					var parameterValid = true;
 					TypeSymbol? returnType;
+
 					using (context.EnterResolutionEnvironment(sourceUnit))
 					{
 						foreach (var param in method.Parameters)
@@ -114,29 +133,36 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 							var paramType = context.ResolveType(param.Type);
 							if (paramType is null)
 							{
-								paramOk = false;
+								parameterValid = false;
+
 								break;
 							}
 
 							parameters.Add(new ParameterSymbol(param.Name, paramType));
 						}
 
-						returnType = paramOk ? context.ResolveType(method.ReturnType) : null;
+						returnType = parameterValid ? context.ResolveType(method.ReturnType) : null;
 					}
 
-					if (!paramOk || returnType is null)
+					if (!parameterValid || returnType is null)
 						continue;
 
 					// Register under the OUTER struct's method key so `w.Method(...)`
 					// resolves through the existing dotted-extension machinery.
+					// Associated functions are never promoted across embedding per spec §18.
 					if (method.IsAssociated)
-						continue; // associated functions are never promoted across embedding per spec §18
+						continue;
 
 					var baseKey = context.GetMangledName($"{outerStruct.Name}.{method.Name}", outerBaseNamespace);
-					var overloadedName = context.GetOverloadedMangledName(baseKey, parameters.Select(p => p.Type).ToList());
+					var overloadedName = context.GetOverloadedMangledName(
+						baseKey,
+						parameters
+							.Select(parameter => parameter.Type)
+							.ToList());
 
+					// The outer struct already declares this signature, so its own method wins.
 					if (context.Globals.Lookup(overloadedName) is not null)
-						continue; // outer already declares this signature — own method wins
+						continue;
 
 					var newSymbol = new FunctionSymbol(overloadedName, returnType, parameters)
 					{
@@ -157,8 +183,17 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 					context.SymbolUnits[overloadedName] = outerUnit;
 
 					var copiedBody = new GenericSyntaxCloner().RewriteBlock(method.Body);
-					var copiedDecl = new FunctionDeclarationSyntax(method.Span, method.ReturnType, overloadedName, [], method.Parameters, copiedBody, method.Attributes, method.Modifier, visibility: method.Visibility);
-					context.RegisterGeneratedExtension(copiedDecl, newSymbol, outerStruct);
+					var copiedDeclaration = new FunctionDeclarationSyntax(
+						method.Span,
+						method.ReturnType,
+						overloadedName,
+						[],
+						method.Parameters,
+						copiedBody,
+						method.Attributes,
+						method.Modifier,
+						visibility: method.Visibility);
+					context.RegisterGeneratedExtension(copiedDeclaration, newSymbol, outerStruct);
 				}
 			}
 		}
@@ -171,10 +206,12 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 	/// </summary>
 	private static bool MutatesStructure(SyntaxNode node, StructTypeSymbol structure)
 	{
-		if (node is BinaryExpressionSyntax { Operator: "=" } assignment
-			&& BaseIdentifierName(assignment.Left) is { } baseName
-			&& structure.FindField(baseName) is not null)
-			return true;
+		if (node is BinaryExpressionSyntax { Operator: "=" } assignment)
+		{
+			var baseName = BaseIdentifierName(assignment.Left);
+			if (baseName is not null && structure.FindField(baseName) is not null)
+				return true;
+		}
 
 		foreach (var child in node.GetChildren())
 		{
@@ -185,14 +222,24 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 		return false;
 	}
 
+	/// <summary>
+	/// Returns the root identifier name of a member-access, borrow, or identifier expression chain.
+	/// </summary>
 	private static string? BaseIdentifierName(ExpressionSyntax expression)
 	{
-		return expression switch
+		switch (expression)
 		{
-			IdentifierExpressionSyntax identifier => identifier.Name,
-			MemberAccessExpressionSyntax member => BaseIdentifierName(member.Expression),
-			BorrowExpressionSyntax borrow => BaseIdentifierName(borrow.Expression),
-			_ => null
-		};
+			case IdentifierExpressionSyntax identifier:
+				return identifier.Name;
+
+			case MemberAccessExpressionSyntax memberAccess:
+				return BaseIdentifierName(memberAccess.Expression);
+
+			case BorrowExpressionSyntax borrowExpression:
+				return BaseIdentifierName(borrowExpression.Expression);
+
+			default:
+				return null;
+		}
 	}
 }

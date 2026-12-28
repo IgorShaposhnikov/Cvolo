@@ -7,12 +7,22 @@ namespace Cvolo.Analysis.Symbols.Base;
 /// </summary>
 public sealed class OpenGenericApplication
 {
+	/// <summary>
+	/// Captures a generic declaration together with its bound arguments as an immutable snapshot.
+	/// </summary>
 	internal OpenGenericApplication(TypeSymbol definition, IReadOnlyList<TypeSymbol> arguments)
 	{
 		Definition = definition;
 		Arguments = Array.AsReadOnly(arguments.ToArray());
 	}
 
+	/// <summary>
+	/// The generic declaration that receives the arguments.
+	/// </summary>
 	public TypeSymbol Definition { get; }
+
+	/// <summary>
+	/// Ordered bound argument identities of the application.
+	/// </summary>
 	public IReadOnlyList<TypeSymbol> Arguments { get; }
 }

@@ -22,21 +22,44 @@ internal sealed class GenericDefaultCopyValidator(BindingContext context)
 
 			foreach (var member in members)
 			{
+				IReadOnlyDictionary<string, string> defaults;
+				IReadOnlyList<string> genericParameters;
+				SyntaxNode declaration;
 				switch (member)
 				{
-					case StructDeclarationSyntax declaration:
-						ValidateDefaults(declaration.GenericParameterDefaults, declaration, unit, context.CreateDeclarationSubstitution(declaration, declaration.GenericParameters));
+					case StructDeclarationSyntax structDeclaration:
+						defaults = structDeclaration.GenericParameterDefaults;
+						genericParameters = structDeclaration.GenericParameters;
+						declaration = structDeclaration;
+
 						break;
-					case UnionDeclarationSyntax declaration:
-						ValidateDefaults(declaration.GenericParameterDefaults, declaration, unit, context.CreateDeclarationSubstitution(declaration, declaration.GenericParameters));
+
+					case UnionDeclarationSyntax unionDeclaration:
+						defaults = unionDeclaration.GenericParameterDefaults;
+						genericParameters = unionDeclaration.GenericParameters;
+						declaration = unionDeclaration;
+
 						break;
-					case ExtensionDeclarationSyntax declaration:
-						ValidateDefaults(declaration.GenericParameterDefaults, declaration, unit, context.CreateDeclarationSubstitution(declaration, declaration.GenericParameters));
+
+					case ExtensionDeclarationSyntax extensionDeclaration:
+						defaults = extensionDeclaration.GenericParameterDefaults;
+						genericParameters = extensionDeclaration.GenericParameters;
+						declaration = extensionDeclaration;
+
 						break;
-					case FunctionDeclarationSyntax declaration:
-						ValidateDefaults(declaration.GenericParameterDefaults, declaration, unit, context.CreateDeclarationSubstitution(declaration, declaration.GenericParameters));
+
+					case FunctionDeclarationSyntax functionDeclaration:
+						defaults = functionDeclaration.GenericParameterDefaults;
+						genericParameters = functionDeclaration.GenericParameters;
+						declaration = functionDeclaration;
+
 						break;
+
+					default:
+						continue;
 				}
+
+				ValidateDefaults(defaults, declaration, unit, genericParameters);
 			}
 		}
 	}
@@ -46,20 +69,29 @@ internal sealed class GenericDefaultCopyValidator(BindingContext context)
 	/// <see cref="CopyKind.TrivialCopy"/>. Unknown types are left to the existing
 	/// type-resolution diagnostics, preserving the previous declaration behavior.
 	/// </summary>
-	private void ValidateDefaults(IReadOnlyDictionary<string, string> defaults, SyntaxNode declaration, CompilationUnitSyntax unit, BindingContext.GenericSubstitution substitution)
+	private void ValidateDefaults(
+		IReadOnlyDictionary<string, string> defaults,
+		SyntaxNode declaration,
+		CompilationUnitSyntax unit,
+		IReadOnlyList<string> genericParameters)
 	{
+		var substitution = context.CreateDeclarationSubstitution(declaration, genericParameters);
+
 		foreach (var (parameterName, defaultTypeName) in defaults)
 		{
 			var defaultType = context.ResolveType(defaultTypeName, substitution);
-			if (defaultType is null || defaultType.Identity.IsDependent || context.Classification.Classify(defaultType) is CopyKind.TrivialCopy or CopyKind.Unavailable)
+			if (defaultType is null)
+				continue;
+
+			if (defaultType.Identity.IsDependent)
+				continue;
+
+			if (context.Classification.Classify(defaultType) is CopyKind.TrivialCopy or CopyKind.Unavailable)
 				continue;
 
 			var currentFileContext = context.FileContexts[unit];
-			context.Diagnostics.Report(
-				currentFileContext,
-				declaration.Span,
-				$"Default value for generic parameter '{parameterName}' must be a Trivial Copy Type",
-				DiagnosticIds.DefaultMustBeTrivialCopy);
+			var message = $"Default value for generic parameter '{parameterName}' must be a Trivial Copy Type";
+			context.Diagnostics.Report(currentFileContext, declaration.Span, message, DiagnosticIds.DefaultMustBeTrivialCopy);
 		}
 	}
 }

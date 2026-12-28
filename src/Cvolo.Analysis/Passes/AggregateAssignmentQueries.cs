@@ -13,7 +13,7 @@ namespace Cvolo.Analysis.Passes;
 /// </summary>
 internal static class AggregateAssignmentQueries
 {
-	private static readonly QueryDefinition<CoverageKey, bool> Coverage =
+	private static readonly QueryDefinition<CoverageKey, bool> _coverage =
 		new("body.flow.aggregate-coverage", Evaluate, revisionIndependent: true);
 
 	/// <summary>
@@ -22,17 +22,26 @@ internal static class AggregateAssignmentQueries
 	/// </summary>
 	internal static bool TryEvaluate(QuerySnapshot snapshot, MovePath path, TypeSymbol? type, IEnumerable<MovePath> assigned, out bool result)
 	{
-		return TryEvaluate(path, type, assigned, key => snapshot.Get(Coverage, key), out result);
+		return TryEvaluate(path, type, assigned, key => snapshot.Get(_coverage, key), out result);
 	}
 
+	/// <summary>
+	/// Reuses the captured aggregate coverage decision through the active query
+	/// runtime, keeping source symbols out of the query key.
+	/// </summary>
 	internal static bool TryEvaluate(QueryContext query, MovePath path, TypeSymbol? type, IEnumerable<MovePath> assigned, out bool result)
 	{
-		return TryEvaluate(path, type, assigned, key => query.Require(Coverage, key), out result);
+		return TryEvaluate(path, type, assigned, key => query.Require(_coverage, key), out result);
 	}
 
+	/// <summary>
+	/// Projects only the relative assignment paths below or above the target
+	/// path, then evaluates the cached coverage decision for that finite shape.
+	/// </summary>
 	private static bool TryEvaluate(MovePath path, TypeSymbol? type, IEnumerable<MovePath> assigned, Func<CoverageKey, bool> evaluate, out bool result)
 	{
 		result = false;
+
 		if (type is not (StructTypeSymbol or ArrayTypeSymbol))
 			return false;
 
@@ -41,15 +50,24 @@ internal static class AggregateAssignmentQueries
 			return false;
 
 		var relative = new HashSet<MovePath>();
-		foreach (var item in assigned)
+
+		foreach (var assignedPath in assigned)
 		{
-			if (item.IsPrefixOf(path))
+			if (assignedPath.IsPrefixOf(path))
+			{
 				relative.Add(new MovePath(string.Empty));
-			else if (path.IsPrefixOf(item))
-				relative.Add(new MovePath(string.Empty, item.Steps.Skip(path.Depth).ToArray()));
+			}
+			else if (path.IsPrefixOf(assignedPath))
+			{
+				var relativeSteps = assignedPath.Steps
+					.Skip(path.Depth)
+					.ToArray();
+				relative.Add(new MovePath(string.Empty, relativeSteps));
+			}
 		}
 
 		result = evaluate(new CoverageKey(shape, new AssignedPaths(relative)));
+
 		return true;
 	}
 
@@ -62,7 +80,14 @@ internal static class AggregateAssignmentQueries
 		if (type is not (StructTypeSymbol or ArrayTypeSymbol))
 			return Shape.Leaf;
 
-		if (type.OpenApplication is not null || type.Identity.IsDependent || !active.Add(type))
+		if (type.OpenApplication is not null)
+			return null;
+
+		if (type.Identity.IsDependent)
+			return null;
+
+		var isTypeAdded = active.Add(type);
+		if (!isTypeAdded)
 			return null;
 
 		try
@@ -73,6 +98,7 @@ internal static class AggregateAssignmentQueries
 					return null;
 
 				var element = Capture(array.ElementType, active);
+
 				return element is null ? null : new Shape(array.Size, element, []);
 			}
 
@@ -81,6 +107,7 @@ internal static class AggregateAssignmentQueries
 				return null;
 
 			var fields = new List<Field>();
+
 			foreach (var field in structure.Fields)
 			{
 				var child = Capture(field.Type, active);
@@ -98,6 +125,10 @@ internal static class AggregateAssignmentQueries
 		}
 	}
 
+	/// <summary>
+	/// Evaluates the cached coverage key by delegating to the shared assignment
+	/// traversal with the root path of the captured aggregate shape.
+	/// </summary>
 	private static bool Evaluate(QueryContext query, CoverageKey key)
 	{
 		return IsAssigned(query, key.Shape, new MovePath(string.Empty), key.Assigned);
@@ -110,6 +141,7 @@ internal static class AggregateAssignmentQueries
 	private static bool IsAssigned(QueryContext query, Shape shape, MovePath path, AssignedPaths assigned)
 	{
 		query.CheckCancellation();
+
 		if (assigned.ContainsAncestor(path))
 			return true;
 
@@ -123,7 +155,8 @@ internal static class AggregateAssignmentQueries
 
 			for (var index = 0; index < extent; index++)
 			{
-				if (!IsAssigned(query, shape.Element!, path.Append(ProjectionStep.FixedIndex(index)), assigned))
+				var elementPath = path.Append(ProjectionStep.FixedIndex(index));
+				if (!IsAssigned(query, shape.Element!, elementPath, assigned))
 					return false;
 			}
 
@@ -135,7 +168,8 @@ internal static class AggregateAssignmentQueries
 
 		foreach (var field in shape.Fields)
 		{
-			if (!IsAssigned(query, field.Shape, path.Append(ProjectionStep.Field(field.Name)), assigned))
+			var fieldPath = path.Append(ProjectionStep.Field(field.Name));
+			if (!IsAssigned(query, field.Shape, fieldPath, assigned))
 				return false;
 		}
 
@@ -143,6 +177,7 @@ internal static class AggregateAssignmentQueries
 	}
 
 	private sealed record CoverageKey(Shape Shape, AssignedPaths Assigned);
+
 	private sealed record Field(string Name, Shape Shape);
 
 	/// <summary>
@@ -151,26 +186,49 @@ internal static class AggregateAssignmentQueries
 	private sealed class Shape(int? extent, Shape? element, IEnumerable<Field> fields) : IEquatable<Shape>
 	{
 		internal static readonly Shape Leaf = new(null, null, []);
+
 		public int? Extent { get; } = extent;
+
 		public Shape? Element { get; } = element;
+
 		public IReadOnlyList<Field> Fields { get; } = Array.AsReadOnly(fields.ToArray());
 
+		/// <summary>
+		/// Compares extent, element shape, and ordered field shapes for structural
+		/// equality without consulting type symbols.
+		/// </summary>
 		public bool Equals(Shape? other)
 		{
-			return other is not null && Extent == other.Extent && Equals(Element, other.Element)
-				&& Fields.SequenceEqual(other.Fields);
+			if (other is null)
+				return false;
+
+			if (Extent != other.Extent)
+				return false;
+
+			if (!Equals(Element, other.Element))
+				return false;
+
+			return Fields.SequenceEqual(other.Fields);
 		}
 
+		/// <summary>
+		/// Compares this shape with another object when it is also a shape.
+		/// </summary>
 		public override bool Equals(object? obj)
 		{
 			return Equals(obj as Shape);
 		}
 
+		/// <summary>
+		/// Combines the extent, element shape, and ordered fields into a stable
+		/// hash code consistent with structural equality.
+		/// </summary>
 		public override int GetHashCode()
 		{
 			var hash = new HashCode();
 			hash.Add(Extent);
 			hash.Add(Element);
+
 			foreach (var field in Fields)
 			{
 				hash.Add(field);
@@ -188,29 +246,50 @@ internal static class AggregateAssignmentQueries
 	{
 		private readonly HashSet<MovePath> _paths = new(paths);
 
+		/// <summary>
+		/// Reports whether any stored path is an ancestor of the queried path.
+		/// </summary>
 		public bool ContainsAncestor(MovePath path)
 		{
-			return _paths.Any(item => item.IsPrefixOf(path));
+			return _paths.Any(assignedPath => assignedPath.IsPrefixOf(path));
 		}
 
+		/// <summary>
+		/// Reports whether any stored path extends the queried path with a
+		/// descendant projection.
+		/// </summary>
 		public bool ContainsDescendant(MovePath path)
 		{
 			return _paths.Any(path.IsPrefixOf);
 		}
 
+		/// <summary>
+		/// Compares the stored relative path sets for exact set equality.
+		/// </summary>
 		public bool Equals(AssignedPaths? other)
 		{
-			return other is not null && _paths.SetEquals(other._paths);
+			if (other is null)
+				return false;
+
+			return _paths.SetEquals(other._paths);
 		}
 
+		/// <summary>
+		/// Compares this assignment set with another object when it is also an
+		/// assignment path set.
+		/// </summary>
 		public override bool Equals(object? obj)
 		{
 			return Equals(obj as AssignedPaths);
 		}
 
+		/// <summary>
+		/// Combines all stored path hashes into an order-independent hash code.
+		/// </summary>
 		public override int GetHashCode()
 		{
 			var hash = 0;
+
 			foreach (var path in _paths)
 			{
 				hash ^= path.GetHashCode();

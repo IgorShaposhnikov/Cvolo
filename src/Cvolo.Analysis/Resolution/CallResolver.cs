@@ -2,8 +2,8 @@ using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Expressions;
-
 using Cvolo.Core.Diagnostics;
+
 namespace Cvolo.Analysis.Resolution;
 
 /// <summary>
@@ -17,17 +17,22 @@ namespace Cvolo.Analysis.Resolution;
 /// <remarks>
 /// Creates a callable-target resolver over the shared binding state and overload service.
 /// </remarks>
-/// <param name="context">Binding context that owns semantic symbols and call-resolution tables.</param>
-/// <param name="overloads">Shared overload resolver used for ordinary function selection.</param>
+/// <param name="context">
+/// Binding context that owns semantic symbols and call-resolution tables.
+/// </param>
+/// <param name="overloads">
+/// Shared overload resolver used for ordinary function selection.
+/// </param>
 internal sealed class CallResolver(BindingContext context, OverloadResolver overloads)
 {
-
 	/// <summary>
 	/// Resolves a non-generic ordinary call, preferring synthesized enum helpers before the standard
 	/// overload set exactly as the legacy validation path did.
 	/// </summary>
 	public FunctionSymbol? ResolveOrdinaryCall(CallExpressionSyntax call, IReadOnlyList<TypeSymbol> argumentTypes, SymbolTable scope)
-		=> ResolveOrdinaryCall(call, argumentTypes, scope, out _, out _, out _);
+	{
+		return ResolveOrdinaryCall(call, argumentTypes, scope, out _, out _, out _);
+	}
 
 	/// <summary>
 	/// Resolves a non-generic ordinary call and reports any dotted-call form that disagreed with the
@@ -39,7 +44,9 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 		SymbolTable scope,
 		out DottedCallMismatch mismatch,
 		out string? mismatchOwnerName)
-		=> ResolveOrdinaryCall(call, argumentTypes, scope, out mismatch, out mismatchOwnerName, out _);
+	{
+		return ResolveOrdinaryCall(call, argumentTypes, scope, out mismatch, out mismatchOwnerName, out _);
+	}
 
 	/// <summary>
 	/// Resolves a non-generic ordinary call and additionally reports whether two or more distinct
@@ -62,10 +69,19 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 		if (synthesized is not null)
 		{
 			ambiguous = false;
+
 			return synthesized;
 		}
 
-		return overloads.Resolve(call.FunctionName, argumentTypes, scope, call, out mismatch, out mismatchOwnerName, out ambiguous, genericCandidate: genericCandidate);
+		return overloads.Resolve(
+			call.FunctionName,
+			argumentTypes,
+			scope,
+			call,
+			out mismatch,
+			out mismatchOwnerName,
+			out ambiguous,
+			genericCandidate: genericCandidate);
 	}
 
 	/// <summary>
@@ -76,8 +92,10 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 	{
 		if (scope.Lookup(identifier.Name) is VariableSymbol)
 			return true;
+
 		if (context.ResolveGlobalReference(identifier.Name, out _) is VariableSymbol)
 			return true;
+
 		return identifier.Name is "self" or "this";
 	}
 
@@ -100,18 +118,22 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 	public bool TryResolveDelegateInvocation(CallExpressionSyntax call, SymbolTable scope, out DelegateTypeSymbol? delegateType, out VariableSymbol? global)
 	{
 		delegateType = null;
+
 		if (!TryResolveDelegateTarget(call.FunctionName, scope, out var targetPath, out var delegateMemberType, out global))
 			return false;
 
 		delegateType = delegateMemberType;
 		context.FactsWriter.DelegateTargets[call] = targetPath;
+
 		if (call.Arguments.Count != delegateMemberType!.Parameters.Count)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
+			var message = $"Delegate '{delegateMemberType.Name}' expects {delegateMemberType.Parameters.Count} argument(s) but received {call.Arguments.Count}";
 			context.Diagnostics.Report(
 				currentFileContext,
 				call.ArgumentListSpan,
-				$"Delegate '{delegateMemberType.Name}' expects {delegateMemberType.Parameters.Count} argument(s) but received {call.Arguments.Count}", DiagnosticIds.DelegateExpectsArgumentSButReceived);
+				message,
+				DiagnosticIds.DelegateExpectsArgumentSButReceived);
 		}
 
 		return true;
@@ -139,12 +161,12 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 		// itself the callable value. Resolve that exact value path before interpreting the
 		// final segment as a struct-field invocation. The call-site scope is handed down so a
 		// local named like a namespace alias keeps value-path precedence over alias expansion.
-		if (context.ResolveGlobalReference(calleePath, scope, out _) is VariableSymbol qualifiedGlobal
-			&& qualifiedGlobal.Type is DelegateTypeSymbol qualifiedDelegate)
+		if (context.ResolveGlobalReference(calleePath, scope, out _) is VariableSymbol { Type: DelegateTypeSymbol qualifiedDelegate } qualifiedGlobal)
 		{
 			targetPath = calleePath;
 			delegateType = qualifiedDelegate;
 			global = qualifiedGlobal;
+
 			return true;
 		}
 
@@ -167,8 +189,11 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 
 			targetPath = first;
 			delegateType = bareDelegate;
+
 			if (owner.IsGlobal && owner.Type is DelegateTypeSymbol)
+			{
 				global = owner;
+			}
 
 			return true;
 		}
@@ -196,8 +221,11 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 				// member has no storage of its own: the delegate lives at the receiver path.
 				targetPath = isSynthesizedInvoke ? currentPath : $"{currentPath}.{segments[i]}";
 				delegateType = stepDelegate;
-				if (isSynthesizedInvoke && i == 1 && owner.IsGlobal && owner.Type is DelegateTypeSymbol)
+
+				if (IsRootGlobalDelegateOwner(isSynthesizedInvoke, i, owner))
+				{
 					global = owner;
+				}
 
 				return true;
 			}
@@ -211,29 +239,61 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 	}
 
 	/// <summary>
+	/// Checks whether a synthesized root <c>Invoke</c> member belongs to a global delegate variable.
+	/// </summary>
+	/// <param name="isSynthesizedInvoke">
+	/// Whether the current segment is a synthesized <c>Invoke</c> member.
+	/// </param>
+	/// <param name="segmentIndex">
+	/// The zero-based segment index being resolved.
+	/// </param>
+	/// <param name="owner">
+	/// The root variable that owns the delegate value.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the segment is the root global delegate invocation; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool IsRootGlobalDelegateOwner(bool isSynthesizedInvoke, int segmentIndex, VariableSymbol owner)
+	{
+		if (!isSynthesizedInvoke || segmentIndex != 1)
+			return false;
+
+		if (!owner.IsGlobal)
+			return false;
+
+		return owner.Type is DelegateTypeSymbol;
+	}
+
+	/// <summary>
 	/// Returns the type of a named member of an aggregate, or <see langword="null"/> when absent.
 	/// </summary>
 	private static TypeSymbol? MemberType(TypeSymbol ownerType, string memberName)
-		=> ownerType switch
+	{
+		return ownerType switch
 		{
 			StructTypeSymbol structType => structType.FindField(memberName)?.Type,
 			UnionTypeSymbol unionType => unionType.FindField(memberName)?.Type,
 			_ => null,
 		};
+	}
 
 	/// <summary>
 	/// Returns the delegate type of the synthesized <c>Invoke</c> member, which exists on every
 	/// delegate type and carries that delegate's own signature.
 	/// </summary>
 	private static DelegateTypeSymbol? SynthesizedInvokeMemberType(TypeSymbol ownerType)
-		=> ownerType as DelegateTypeSymbol;
+	{
+		return ownerType as DelegateTypeSymbol;
+	}
 
 	/// <summary>
 	/// Strips an optional <c>ref</c>/<c>refvar</c> pointer wrapper so members are looked up on the
 	/// aggregate a pointer refers to.
 	/// </summary>
 	private static TypeSymbol Dereference(TypeSymbol type)
-		=> type is PointerTypeSymbol pointer ? pointer.ReferencedType : type;
+	{
+		return type is PointerTypeSymbol pointer ? pointer.ReferencedType : type;
+	}
 
 	/// <summary>
 	/// Resolves the synthesized zero-argument <c>Enum.Name()</c> helper and reports invalid arity.
@@ -249,14 +309,22 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 
 		var receiverType = receiverSymbol.Type;
 		if (receiverType is PointerTypeSymbol receiverPointer)
+		{
 			receiverType = receiverPointer.ReferencedType;
+		}
+
 		if (receiverType is not EnumTypeSymbol enumType)
 			return null;
 
 		if (argumentTypes.Count != 0)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, call.Span, "Name expects no arguments.", DiagnosticIds.NameExpectsNoArguments);
+			var message = "Name expects no arguments.";
+			context.Diagnostics.Report(
+				currentFileContext,
+				call.Span,
+				message,
+				DiagnosticIds.NameExpectsNoArguments);
 		}
 
 		return new FunctionSymbol(
@@ -279,21 +347,27 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 
 		var receiverType = receiverSymbol.Type;
 		if (receiverType is PointerTypeSymbol receiverPointer)
+		{
 			receiverType = receiverPointer.ReferencedType;
+		}
+
 		if (receiverType is not EnumTypeSymbol { IsFlags: true } flagsEnum)
 			return null;
 
 		if (argumentTypes.Count != 1 || argumentTypes[0] != flagsEnum)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
+			var message = $"HasFlag expects exactly one argument of the same [Flags] enum type '{flagsEnum.Name}'.";
 			context.Diagnostics.Report(
 				currentFileContext,
 				call.Span,
-				$"HasFlag expects exactly one argument of the same [Flags] enum type '{flagsEnum.Name}'.", DiagnosticIds.HasFlagExpectsExactlyOneArgumentOfTheSameFlagsEnumType);
+				message,
+				DiagnosticIds.HasFlagExpectsExactlyOneArgumentOfTheSameFlagsEnumType);
 		}
 
 		var receiverParameter = new ParameterSymbol("this", new PointerTypeSymbol(flagsEnum, isMutable: false));
 		var flagParameter = new ParameterSymbol("flag", flagsEnum);
+
 		return new FunctionSymbol($"$HasFlag${flagsEnum.Name}", TypeSymbol.Bool, [receiverParameter, flagParameter]);
 	}
 }

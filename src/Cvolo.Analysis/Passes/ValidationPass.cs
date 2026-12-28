@@ -2,6 +2,7 @@ using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Resolution;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
@@ -12,115 +13,212 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Passes;
 
+/// <summary>
+/// Runs the single validation traversal over declarations and expressions,
+/// sharing the semantic validator services owned by the pass instance.
+/// </summary>
 public sealed class ValidationPass(BindingContext context)
 {
-	private ClassificationAnalyzer Classification => context.Classification;
+	/// <summary>
+	/// Shared copy-classification analyzer used by validation services.
+	/// </summary>
+	private ClassificationAnalyzer Classification
+	{
+		get => context.Classification;
+	}
 
 	private OverloadResolver? _overloadResolver;
-	/// <summary>Shared overload candidate discovery and signature scoring service.</summary>
-	private OverloadResolver Overloads => _overloadResolver ??= new OverloadResolver(context);
+
+	/// <summary>
+	/// Shared overload candidate discovery and signature scoring service.
+	/// </summary>
+	private OverloadResolver Overloads
+	{
+		get => _overloadResolver ??= new OverloadResolver(context);
+	}
+
 	private CallResolver? _callResolver;
-	/// <summary>Shared callable-target resolver for ordinary, synthetic enum, and delegate-value calls.</summary>
-	private CallResolver Calls => _callResolver ??= new CallResolver(context, Overloads);
+
+	/// <summary>
+	/// Shared callable-target resolver for ordinary, synthetic enum, and delegate-value calls.
+	/// </summary>
+	private CallResolver Calls
+	{
+		get => _callResolver ??= new CallResolver(context, Overloads);
+	}
 
 	private InlineAsmValidator? _inlineAsmValidator;
-	/// <summary>Shared inline-assembly semantic validator.</summary>
-	private InlineAsmValidator InlineAsm => _inlineAsmValidator ??= new InlineAsmValidator(
-		context,
-		_validation,
-		CheckExpression,
-		GetExpressionType);
+
+	/// <summary>
+	/// Shared inline-assembly semantic validator.
+	/// </summary>
+	private InlineAsmValidator InlineAsm
+	{
+		get => _inlineAsmValidator ??= new InlineAsmValidator(
+			context,
+			_validation,
+			CheckExpression,
+			GetExpressionType);
+	}
 
 	private IntrinsicValidator? _intrinsicValidator;
-	/// <summary>Shared compiler-intrinsic declaration and expression validator.</summary>
-	private IntrinsicValidator Intrinsics => _intrinsicValidator ??= new IntrinsicValidator(
-		context,
-		CheckExpression,
-		GetExpressionType,
-		GetBaseIdentifierName);
+
+	/// <summary>
+	/// Shared compiler-intrinsic declaration and expression validator.
+	/// </summary>
+	private IntrinsicValidator Intrinsics
+	{
+		get => _intrinsicValidator ??= new IntrinsicValidator(
+			context,
+			CheckExpression,
+			GetExpressionType,
+			GetBaseIdentifierName);
+	}
 
 	private ExpressionValidator? _expressionValidator;
-	/// <summary>Shared expression semantic validator used by the single validation traversal.</summary>
-	private ExpressionValidator Expressions => _expressionValidator ??= new ExpressionValidator(
-		context,
-		_validation,
-		Classification,
-		Overloads,
-		Calls,
-		InlineAsm,
-		Intrinsics,
-		CheckBlock,
-		Generics,
-		node => BodyReturnQueries.EndsWithReturn(context.SemanticQueries, node));
+
+	/// <summary>
+	/// Shared expression semantic validator used by the single validation traversal.
+	/// </summary>
+	private ExpressionValidator Expressions
+	{
+		get => _expressionValidator ??= new ExpressionValidator(
+			context,
+			_validation,
+			Classification,
+			Overloads,
+			Calls,
+			InlineAsm,
+			Intrinsics,
+			CheckBlock,
+			Generics,
+			body => BodyReturnQueries.EndsWithReturn(context.SemanticQueries, body));
+	}
 
 	private SwitchValidator? _switchValidator;
-	/// <summary>Shared enum/union switch semantic validator.</summary>
-	private SwitchValidator Switches => _switchValidator ??= new SwitchValidator(
-		context,
-		_validation,
-		CheckExpression,
-		GetExpressionType,
-		CheckBlock);
+
+	/// <summary>
+	/// Shared enum/union switch semantic validator.
+	/// </summary>
+	private SwitchValidator Switches
+	{
+		get => _switchValidator ??= new SwitchValidator(
+			context,
+			_validation,
+			CheckExpression,
+			GetExpressionType,
+			CheckBlock);
+	}
 
 	private StatementValidator? _statementValidator;
-	/// <summary>Shared statement validator used by the single validation traversal.</summary>
-	private StatementValidator Statements => _statementValidator ??= new StatementValidator(
-		context,
-		_validation,
-		Classification,
-		Overloads,
-		Calls,
-		CheckExpression,
-		Expressions.CheckPreboundAssignment,
-		GetExpressionType,
-		CheckTargetTypedLambda,
-		CheckFunctionGroupConversion,
-		CheckDelegateValue,
-		IsMethodGroupReference,
-		CheckMustUseDiscard,
-		() => Switches);
+
+	/// <summary>
+	/// Shared statement validator used by the single validation traversal.
+	/// </summary>
+	private StatementValidator Statements
+	{
+		get => _statementValidator ??= new StatementValidator(
+			context,
+			_validation,
+			Classification,
+			Overloads,
+			Calls,
+			CheckExpression,
+			Expressions.CheckPreboundAssignment,
+			GetExpressionType,
+			CheckTargetTypedLambda,
+			CheckFunctionGroupConversion,
+			CheckDelegateValue,
+			IsMethodGroupReference,
+			CheckMustUseDiscard,
+			() => Switches);
+	}
 
 	private VisibilityValidator? _visibilityValidator;
-	/// <summary>Shared declaration-level visibility validator.</summary>
-	private VisibilityValidator Visibility => _visibilityValidator ??= new VisibilityValidator(context);
+
+	/// <summary>
+	/// Shared declaration-level visibility validator.
+	/// </summary>
+	private VisibilityValidator Visibility
+	{
+		get => _visibilityValidator ??= new VisibilityValidator(context);
+	}
 
 	private FunctionBodyValidator? _functionBodyValidator;
-	/// <summary>Shared ordinary/extension function-body validator.</summary>
-	private FunctionBodyValidator FunctionBodies => _functionBodyValidator ??= new FunctionBodyValidator(
-		context,
-		_validation,
-		Statements,
-		Intrinsics,
-		Visibility,
-		GetBaseIdentifierName);
+
+	/// <summary>
+	/// Shared ordinary/extension function-body validator.
+	/// </summary>
+	private FunctionBodyValidator FunctionBodies
+	{
+		get => _functionBodyValidator ??= new FunctionBodyValidator(
+			context,
+			_validation,
+			Statements,
+			Intrinsics,
+			Visibility,
+			GetBaseIdentifierName);
+	}
 
 	private InterfaceConformance? _interfaceConformance;
-	/// <summary>Shared nominal interface-conformance service.</summary>
-	private InterfaceConformance Interfaces => _interfaceConformance ??= new InterfaceConformance(context);
+
+	/// <summary>
+	/// Shared nominal interface-conformance service.
+	/// </summary>
+	private InterfaceConformance Interfaces
+	{
+		get => _interfaceConformance ??= new InterfaceConformance(context);
+	}
+
 	private ProtocolConformance? _protocolConformance;
-	/// <summary>Shared structural protocol-conformance and ambiguity service.</summary>
-	private ProtocolConformance Protocols => _protocolConformance ??= new ProtocolConformance(context, Interfaces);
+
+	/// <summary>
+	/// Shared structural protocol-conformance and ambiguity service.
+	/// </summary>
+	private ProtocolConformance Protocols
+	{
+		get => _protocolConformance ??= new ProtocolConformance(context, Interfaces);
+	}
+
 	private ProtocolDefaultMaterializer? _protocolDefaults;
-	/// <summary>Shared materializer for inherited protocol default implementations.</summary>
-	private ProtocolDefaultMaterializer ProtocolDefaults => _protocolDefaults ??= new ProtocolDefaultMaterializer(context);
+
+	/// <summary>
+	/// Shared materializer for inherited protocol default implementations.
+	/// </summary>
+	private ProtocolDefaultMaterializer ProtocolDefaults
+	{
+		get => _protocolDefaults ??= new ProtocolDefaultMaterializer(context);
+	}
 
 	private GenericFunctionInstantiator? _genericFunctionInstantiator;
-	/// <summary>Shared explicit-generic and contract-dispatch monomorphization service.</summary>
-	private GenericFunctionInstantiator Generics => _genericFunctionInstantiator ??= new GenericFunctionInstantiator(
-		context,
-		Interfaces,
-		Protocols,
-		ProtocolDefaults,
-		CheckBlock);
+
+	/// <summary>
+	/// Shared explicit-generic and contract-dispatch monomorphization service.
+	/// </summary>
+	private GenericFunctionInstantiator Generics
+	{
+		get => _genericFunctionInstantiator ??= new GenericFunctionInstantiator(
+			context,
+			Interfaces,
+			Protocols,
+			ProtocolDefaults,
+			CheckBlock);
+	}
 
 	private ConstructorValidator? _constructorValidator;
-	/// <summary>Constructor-specific validation service used by the single validation traversal.</summary>
-	private ConstructorValidator Constructors => _constructorValidator ??= new ConstructorValidator(
-		context,
-		Overloads,
-		(extendedTypeName, method, forceMutableThis, owner) => FunctionBodies.ValidateExtensionBody(extendedTypeName, method, forceMutableThis, owner),
-		CheckExpression,
-		GetExpressionType);
+
+	/// <summary>
+	/// Constructor-specific validation service used by the single validation traversal.
+	/// </summary>
+	private ConstructorValidator Constructors
+	{
+		get => _constructorValidator ??= new ConstructorValidator(
+			context,
+			Overloads,
+			(extendedTypeName, method, forceMutableThis, owner) => FunctionBodies.ValidateExtensionBody(extendedTypeName, method, forceMutableThis, owner),
+			CheckExpression,
+			GetExpressionType);
+	}
 
 	/// <summary>
 	/// Mutable traversal state for the validation run. The state object is kept separate from the
@@ -129,14 +227,21 @@ public sealed class ValidationPass(BindingContext context)
 	/// </summary>
 	private readonly ValidationContext _validation = new();
 
+	/// <summary>
+	/// Runs validation over every compilation unit, validates global initializers
+	/// and concrete function or extension bodies, then binds deferred generic
+	/// specializations.
+	/// </summary>
 	public void Process(IEnumerable<CompilationUnitSyntax> units)
 	{
 		_validation.Units = units as IReadOnlyList<CompilationUnitSyntax> ?? units.ToList();
+
 		foreach (var unit in _validation.Units)
 		{
 			using var resolution = context.EnterResolutionEnvironment(unit);
 
-			var members = context.CurrentNamespace != null ? unit.NamespaceDeclaration!.Members : unit.Members;
+			var members = context.CurrentNamespace is not null ? unit.NamespaceDeclaration!.Members : unit.Members;
+
 			foreach (var member in members)
 			{
 				// Global constant expressions are emitted without a function frame, but their binary
@@ -145,7 +250,9 @@ public sealed class ValidationPass(BindingContext context)
 				// universe (including cross-file operators) is stable.
 				if (member is GlobalVariableDeclarationSyntax { IsForeign: false } global)
 				{
-					var symbol = context.GlobalVariables.FirstOrDefault(entry => ReferenceEquals(entry.Node, global)).Symbol;
+					var symbol = context.GlobalVariables
+						.FirstOrDefault(globalVariable => ReferenceEquals(globalVariable.Node, global))
+						.Symbol;
 					if (symbol is null)
 						continue;
 
@@ -155,86 +262,111 @@ public sealed class ValidationPass(BindingContext context)
 						continue;
 
 					var diagnosticStart = context.Diagnostics.Diagnostics.Count;
+
 					if (global.Initializer is not null)
+					{
 						BindGlobalInitializerBinaries(global.Initializer);
+					}
 
 					Expressions.ValidateGlobalDefaultSlots(symbol.Type, global.Initializer, global.Span);
-					if (context.Diagnostics.Diagnostics.Skip(diagnosticStart).Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+					var hasNewErrors = context.Diagnostics.Diagnostics
+						.Skip(diagnosticStart)
+						.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+					if (hasNewErrors)
 						continue;
 
 					if (symbol.Type is DelegateTypeSymbol delegateType && global.Initializer is IdentifierExpressionSyntax group)
 					{
 						if (BindStaticFunctionInitializer(delegateType, group) is { } relocation)
+						{
 							context.PublishGlobalInitializer(global, symbol, relocation);
+						}
 					}
 					else
 					{
-						if (new StaticInitializerPlanner(context).Build(symbol.Type, global.Initializer) is { } plan)
+						var staticInitializerPlanner = new StaticInitializerPlanner(context);
+						if (staticInitializerPlanner.Build(symbol.Type, global.Initializer) is { } plan)
+						{
 							context.PublishGlobalInitializer(global, symbol, plan);
+						}
 					}
 				}
-				else if (member is FunctionDeclarationSyntax func)
+				else if (member is FunctionDeclarationSyntax function)
 				{
-					var isTemplate = func.GenericParameters.Count > 0;
+					var isGenericTemplate = function.GenericParameters.Count > 0;
 
 					// Interface-parameterized functions are implicit generic templates: their bodies are
 					// validated at each call site (monomorphized), never here with an abstract interface type.
-					var ifaceTemplateName = context.GetMangledName(func.Name, context.CurrentNamespace);
-					var isInterfaceTemplate = context.InterfaceFunctionTemplates.ContainsKey(ifaceTemplateName);
-
+					var mangledFunctionName = context.GetMangledName(function.Name, context.CurrentNamespace);
+					var isInterfaceTemplate = context.InterfaceFunctionTemplates.ContainsKey(mangledFunctionName);
 					if (isInterfaceTemplate)
 						continue;
 
 					// Protocol-parameterized functions are likewise implicit templates: a protocol name has
 					// no value representation, so the body is validated when monomorphized at a call site.
-					var isProtocolTemplate = context.ProtocolFunctionTemplates.ContainsKey(ifaceTemplateName);
-
+					var isProtocolTemplate = context.ProtocolFunctionTemplates.ContainsKey(mangledFunctionName);
 					if (isProtocolTemplate)
 						continue;
 
-					if (!isTemplate)
-						FunctionBodies.ValidateFunctionBody(func);
+					if (!isGenericTemplate)
+					{
+						FunctionBodies.ValidateFunctionBody(function);
+					}
 				}
 				else if (member is ExposeExternBlockSyntax exportBlock)
 				{
-					foreach (var exportFunc in exportBlock.Functions)
+					foreach (var exportedFunction in exportBlock.Functions)
 					{
-						var isTemplate = exportFunc.GenericParameters.Count > 0;
-						var ifaceTemplateName = context.GetMangledName(exportFunc.Name, context.CurrentNamespace);
-						var isInterfaceTemplate = context.InterfaceFunctionTemplates.ContainsKey(ifaceTemplateName);
-						var isProtocolTemplate = context.ProtocolFunctionTemplates.ContainsKey(ifaceTemplateName);
-						if (isTemplate || isInterfaceTemplate || isProtocolTemplate)
+						var isGenericTemplate = exportedFunction.GenericParameters.Count > 0;
+						var mangledFunctionName = context.GetMangledName(exportedFunction.Name, context.CurrentNamespace);
+						var isInterfaceTemplate = context.InterfaceFunctionTemplates.ContainsKey(mangledFunctionName);
+						var isProtocolTemplate = context.ProtocolFunctionTemplates.ContainsKey(mangledFunctionName);
+
+						if (isGenericTemplate)
+							continue;
+
+						if (isInterfaceTemplate)
+							continue;
+
+						if (isProtocolTemplate)
 							continue;
 
 						// Exposed functions are never generic; fall back to direct body validation.
-						FunctionBodies.ValidateFunctionBody(exportFunc);
+						FunctionBodies.ValidateFunctionBody(exportedFunction);
 					}
 				}
-				else if (member is ExtensionDeclarationSyntax extDecl)
+				else if (member is ExtensionDeclarationSyntax extensionDeclaration)
 				{
-					var extendedType = context.ResolveType(extDecl.ExtendedTypeName);
+					var extendedType = context.ResolveType(extensionDeclaration.ExtendedTypeName);
 					// The declaration itself is the primary authority for an open extension scope: if the AST
 					// carries T/E/... on `extension Result<T, E>`, those names must resolve while its body is
 					// validated regardless of how an imported short owner name re-resolves at this later stage.
 					// Registration/type lookup remain defensive fallbacks for rewritten/template-owned blocks.
-					var genericExtendedType = extDecl.GenericParameters.Count > 0
-						|| context.GenericExtensionTemplateUnits.ContainsKey(extDecl)
-						|| (extendedType != null
-							&& (context.GenericStructTemplates.ContainsKey(extendedType.Name)
-								|| context.GenericUnionTemplates.ContainsKey(extendedType.Name)));
+					var isGenericExtension = IsOpenGenericExtension(extensionDeclaration, extendedType);
 
 					// A body that extends an open generic type can still be bound: the extension's own
 					// type parameters name the same parameters the extended declaration uses, so pushing
 					// their scope lets the members be checked instead of silently skipped.
 					var extensionScopeDepth = context.GenericParameterScopes.Count;
-					if (genericExtendedType)
-						context.PushGenericScope("extension", extDecl.ExtendedTypeName, extDecl.GenericParameters, extDecl);
 
-					var destructorMethods = extDecl.Destructors.ToDictionary(declaration => declaration.ToFunctionDeclaration());
-					var operatorMethods = extDecl.Operators.ToDictionary(declaration => declaration.ToFunctionDeclaration());
-					foreach (var method in extDecl.Methods
+					if (isGenericExtension)
+					{
+						context.PushGenericScope(
+							"extension",
+							extensionDeclaration.ExtendedTypeName,
+							extensionDeclaration.GenericParameters,
+							extensionDeclaration);
+					}
+
+					var destructorMethods = extensionDeclaration.Destructors
+						.ToDictionary(declaration => declaration.ToFunctionDeclaration());
+					var operatorMethods = extensionDeclaration.Operators
+						.ToDictionary(declaration => declaration.ToFunctionDeclaration());
+					var extensionMethods = extensionDeclaration.Methods
 						.Concat(destructorMethods.Keys)
-						.Concat(operatorMethods.Keys))
+						.Concat(operatorMethods.Keys);
+
+					foreach (var method in extensionMethods)
 					{
 						// A method's own type parameters are not registered while the pass walks the
 						// declaration, so push their scope before deciding whether the body is still a
@@ -242,41 +374,62 @@ public sealed class ValidationPass(BindingContext context)
 						// the body uninstantiable (and therefore skipped); a method that introduces its
 						// own parameters can still be bound and checked.
 						var genericScopeDepth = context.GenericParameterScopes.Count;
+
 						if (method.GenericParameters.Count > 0)
-							context.PushGenericScope("method", method.Name, method.GenericParameters, method);
+						{
+							context.PushGenericScope(
+								"method",
+								method.Name,
+								method.GenericParameters,
+								method);
+						}
 
 						try
 						{
-							var isMethodTemplate = method.GenericParameters.Count > 0 && method.GenericParameters.Any(p => context.ResolveType(p) == null);
+							var isMethodTemplate = IsMethodTemplate(method);
 							if (isMethodTemplate)
 								continue;
 
 							// Associated functions are receiverless: no `this`, no lifted fields, and no
 							// mutability contract, so they take a separate body-validation path.
 							if (method.IsAssociated)
-								FunctionBodies.ValidateAssociatedFunctionBody(extDecl.ExtendedTypeName, method);
+							{
+								FunctionBodies.ValidateAssociatedFunctionBody(extensionDeclaration.ExtendedTypeName, method);
+							}
 							else
-								FunctionBodies.ValidateExtensionBody(extDecl.ExtendedTypeName, method);
+							{
+								FunctionBodies.ValidateExtensionBody(extensionDeclaration.ExtendedTypeName, method);
+							}
 
 							if (destructorMethods.TryGetValue(method, out var destructor))
+							{
 								context.PublishDestructorHir(destructor, method);
+							}
 							else if (operatorMethods.TryGetValue(method, out var declaredOperator))
+							{
 								context.PublishOperatorHir(declaredOperator, method);
+							}
 						}
 						finally
 						{
 							while (context.GenericParameterScopes.Count > genericScopeDepth)
+							{
 								context.PopGenericScope();
+							}
 						}
 					}
 
-					foreach (var ctorDecl in extDecl.Constructors)
+					foreach (var constructorDeclaration in extensionDeclaration.Constructors)
 					{
-						Constructors.ValidateBody(extDecl.ExtendedTypeName, ctorDecl);
+						Constructors.ValidateBody(
+							extensionDeclaration.ExtendedTypeName,
+							constructorDeclaration);
 					}
 
 					while (context.GenericParameterScopes.Count > extensionScopeDepth)
+					{
 						context.PopGenericScope();
+					}
 				}
 			}
 		}
@@ -288,7 +441,8 @@ public sealed class ValidationPass(BindingContext context)
 			var declaration = context.MonomorphizedExtensionDecls[index];
 			var symbol = context.GetGeneratedFunctionSymbol(declaration);
 			var owner = context.FindGeneratedExtensionOwner(declaration)!;
-			var unit = symbol.DeclaringUnit ?? context.SymbolUnits.GetValueOrDefault(symbol.Name)
+			var unit = symbol.DeclaringUnit
+				?? context.SymbolUnits.GetValueOrDefault(symbol.Name)
 				?? throw new InvalidOperationException($"Generated extension '{symbol.Name}' has no declaring unit.");
 			using var resolution = context.EnterResolutionEnvironment(unit);
 
@@ -297,6 +451,7 @@ public sealed class ValidationPass(BindingContext context)
 				if (!context.TryEnterDeferredExtensionBody(declaration))
 				{
 					context.SetMonomorphizationState(symbol, MonomorphizationState.Rejected);
+
 					continue;
 				}
 
@@ -305,20 +460,25 @@ public sealed class ValidationPass(BindingContext context)
 					using var substitutionScope = context.EnterGeneratedGenericSubstitution(declaration);
 					context.SetMonomorphizationState(symbol, MonomorphizationState.BodyComputing);
 					context.SpecializationBodyValidationObserver?.Invoke(symbol);
-					var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+					var errorsBefore = CountErrorDiagnostics();
+
 					if (declaration is FunctionDeclarationSyntax method)
 					{
 						if (method.IsAssociated)
+						{
 							FunctionBodies.ValidateAssociatedFunctionBody(owner.Name, method);
+						}
 						else
+						{
 							FunctionBodies.ValidateExtensionBody(owner.Name, method);
+						}
 					}
 					else if (declaration is ConstructorDeclarationSyntax constructor)
 					{
 						Constructors.ValidateBody(owner.Name, constructor);
 					}
 
-					var state = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore
+					var state = CountErrorDiagnostics() > errorsBefore
 						? MonomorphizationState.Failed
 						: MonomorphizationState.BodyBound;
 					context.SetMonomorphizationState(symbol, state);
@@ -331,19 +491,25 @@ public sealed class ValidationPass(BindingContext context)
 			catch (OperationCanceledException)
 			{
 				context.SetMonomorphizationState(symbol, MonomorphizationState.Cancelled);
+
 				throw;
 			}
 			catch (Exception exception) when (exception is not OperationCanceledException)
 			{
 				context.SetMonomorphizationState(symbol, MonomorphizationState.Failed);
+
 				throw;
 			}
 			finally
 			{
 				var lifecycle = context.GetSpecializationLifecycle(symbol);
-				if (lifecycle is MonomorphizationState.DefinitionRegistered or MonomorphizationState.SignatureComputing
-					or MonomorphizationState.SignatureReady or MonomorphizationState.BodyComputing)
+				if (lifecycle is MonomorphizationState.DefinitionRegistered
+					or MonomorphizationState.SignatureComputing
+					or MonomorphizationState.SignatureReady
+					or MonomorphizationState.BodyComputing)
+				{
 					context.SetMonomorphizationState(symbol, MonomorphizationState.Failed);
+				}
 			}
 		}
 
@@ -355,6 +521,73 @@ public sealed class ValidationPass(BindingContext context)
 	}
 
 	/// <summary>
+	/// Reports whether an extension declaration operates on an open generic type
+	/// through its own parameters, registered template metadata, or extended type name.
+	/// </summary>
+	private bool IsOpenGenericExtension(
+		ExtensionDeclarationSyntax extensionDeclaration,
+		TypeSymbol? extendedType)
+	{
+		if (extensionDeclaration.GenericParameters.Count > 0)
+			return true;
+
+		if (context.GenericExtensionTemplateUnits.ContainsKey(extensionDeclaration))
+			return true;
+
+		if (extendedType is null)
+			return false;
+
+		if (context.GenericStructTemplates.ContainsKey(extendedType.Name))
+			return true;
+
+		return context.GenericUnionTemplates.ContainsKey(extendedType.Name);
+	}
+
+	/// <summary>
+	/// Reports whether an extension method is still an unresolved template because
+	/// its own generic parameters could not be bound in the current declaration scope.
+	/// </summary>
+	private bool IsMethodTemplate(FunctionDeclarationSyntax method)
+	{
+		if (method.GenericParameters.Count == 0)
+			return false;
+
+		return method.GenericParameters.Any(parameter => context.ResolveType(parameter) is null);
+	}
+
+	/// <summary>
+	/// Counts error-severity diagnostics currently recorded in the binding context
+	/// so deferred specialization validation can detect newly reported errors.
+	/// </summary>
+	private int CountErrorDiagnostics()
+	{
+		return context.Diagnostics.Diagnostics.Count(
+			diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+	}
+
+	/// <summary>
+	/// Reports whether a converted function target cannot form a safe static
+	/// delegate because it is native, external, intrinsic, unsafely tiered, or
+	/// carries a receiver parameter.
+	/// </summary>
+	private static bool IsInvalidStaticDelegateTarget(FunctionSymbol target)
+	{
+		if (target.IsNativeAbi)
+			return true;
+
+		if (target.IsExtern)
+			return true;
+
+		if (target.IntrinsicName is not null)
+			return true;
+
+		if (target.SafetyTier != SafetyTier.Safe)
+			return true;
+
+		return target.Parameters.Any(parameter => parameter.Name == "this");
+	}
+
+	/// <summary>
 	/// Resolves a global function group with the ordinary delegate conversion
 	/// rules. Only context-free internal functions can form safe static thunks.
 	/// Native addresses require the existing explicit unsafe executable path.
@@ -362,28 +595,53 @@ public sealed class ValidationPass(BindingContext context)
 	private StaticInitializerPlan? BindStaticFunctionInitializer(DelegateTypeSymbol delegateType, IdentifierExpressionSyntax group)
 	{
 		CompilationContext? fileContext = null;
-		if (context.CurrentUnit is { } unit && context.FileContexts.TryGetValue(unit, out var current))
-			fileContext = current;
-		else
+		var hasCurrentContext = false;
+
+		if (context.CurrentUnit is { } unit)
+		{
+			if (context.FileContexts.TryGetValue(unit, out var currentContext))
+			{
+				fileContext = currentContext;
+				hasCurrentContext = true;
+			}
+		}
+
+		if (!hasCurrentContext)
+		{
 			fileContext = context.FileContexts.Values.FirstOrDefault();
+		}
 
 		if (delegateType.IsNative)
 		{
 			if (fileContext is not null)
-				context.Diagnostics.Report(fileContext, group.Span, "A native delegate global requires executable explicit function-address initialization.", DiagnosticIds.InvalidFunctionConversion);
+			{
+				var nativeDelegateMessage = "A native delegate global requires executable explicit function-address initialization.";
+				context.Diagnostics.Report(
+					fileContext,
+					group.Span,
+					nativeDelegateMessage,
+					DiagnosticIds.InvalidFunctionConversion);
+			}
 
 			return null;
 		}
 
 		CheckFunctionGroupConversion(group, delegateType, new SymbolTable());
+
 		if (!context.Facts.FunctionConversions.TryGetValue(group, out var selected))
 			return null;
 
-		if (selected.IsNativeAbi || selected.IsExtern || selected.IntrinsicName is not null
-			|| selected.SafetyTier != SafetyTier.Safe || selected.Parameters.Any(parameter => parameter.Name == "this"))
+		if (IsInvalidStaticDelegateTarget(selected))
 		{
 			if (fileContext is not null)
-				context.Diagnostics.Report(fileContext, group.Span, "A static safe delegate must refer to a context-free safe internal function.", DiagnosticIds.InvalidFunctionConversion);
+			{
+				var staticDelegateMessage = "A static safe delegate must refer to a context-free safe internal function.";
+				context.Diagnostics.Report(
+					fileContext,
+					group.Span,
+					staticDelegateMessage,
+					DiagnosticIds.InvalidFunctionConversion);
+			}
 
 			return null;
 		}
@@ -401,66 +659,125 @@ public sealed class ValidationPass(BindingContext context)
 		var globalScope = new SymbolTable();
 		Bind(expression);
 
+		// <summary>
+		// Walks the restricted global-initializer syntax and binds each binary
+		// operation through the shared expression validator.
+		// </summary>
 		void Bind(ExpressionSyntax current)
 		{
-			switch (current)
+			if (current is BinaryExpressionSyntax binary)
 			{
-				case BinaryExpressionSyntax binary:
-					Expressions.Check(binary, globalScope);
-					break;
-				case UnaryExpressionSyntax unary:
-					Bind(unary.Operand);
-					break;
-				case StructInitializationExpressionSyntax structInitializer:
-					foreach (var member in structInitializer.Initializers)
-						Bind(member.Expression);
-					break;
+				Expressions.Check(binary, globalScope);
+			}
+			else if (current is UnaryExpressionSyntax unary)
+			{
+				Bind(unary.Operand);
+			}
+			else if (current is StructInitializationExpressionSyntax structInitializer)
+			{
+				foreach (var member in structInitializer.Initializers)
+				{
+					Bind(member.Expression);
+				}
 			}
 		}
 	}
 
-	/// <summary>Delegates block validation to the shared statement validator.</summary>
+	/// <summary>
+	/// Delegates block validation to the shared statement validator.
+	/// </summary>
 	private void CheckBlock(BlockStatementSyntax? block, SymbolTable scope, FunctionDeclarationSyntax currentFunction)
-		=> Statements.CheckBlock(block, scope, currentFunction);
+	{
+		Statements.CheckBlock(block, scope, currentFunction);
+	}
 
-	/// <summary>Validates one expression through the shared expression semantic service.</summary>
-	private void CheckExpression(ExpressionSyntax expr, SymbolTable scope) => Expressions.Check(expr, scope);
+	/// <summary>
+	/// Validates one expression through the shared expression semantic service.
+	/// </summary>
+	private void CheckExpression(ExpressionSyntax expression, SymbolTable scope)
+	{
+		Expressions.Check(expression, scope);
+	}
 
-	/// <summary>Returns the semantic type of an expression through the shared expression semantic service.</summary>
-	private TypeSymbol? GetExpressionType(ExpressionSyntax expr, SymbolTable scope) => Expressions.GetType(expr, scope);
+	/// <summary>
+	/// Returns the semantic type of an expression through the shared expression semantic service.
+	/// </summary>
+	private TypeSymbol? GetExpressionType(ExpressionSyntax expression, SymbolTable scope)
+	{
+		return Expressions.GetType(expression, scope);
+	}
 
 	/// <summary>
 	/// Validates one expression that sits in a position with a target type, forwarding it so
 	/// context-typed forms can bind against it.
 	/// </summary>
-	private void CheckExpression(ExpressionSyntax expr, SymbolTable scope, TypeSymbol? expectedType)
-		=> Expressions.Check(expr, scope, expectedType);
+	private void CheckExpression(ExpressionSyntax expression, SymbolTable scope, TypeSymbol? expectedType)
+	{
+		Expressions.Check(expression, scope, expectedType);
+	}
 
-	/// <summary>Returns the semantic type of an expression that sits in a position with a target type.</summary>
-	private TypeSymbol? GetExpressionType(ExpressionSyntax expr, SymbolTable scope, TypeSymbol? expectedType)
-		=> Expressions.GetType(expr, scope, expectedType);
+	/// <summary>
+	/// Returns the semantic type of an expression that sits in a position with a target type.
+	/// </summary>
+	private TypeSymbol? GetExpressionType(ExpressionSyntax expression, SymbolTable scope, TypeSymbol? expectedType)
+	{
+		return Expressions.GetType(expression, scope, expectedType);
+	}
 
+	/// <summary>
+	/// Validates a lambda against an expected delegate type through the shared expression validator.
+	/// </summary>
+	private void CheckTargetTypedLambda(
+		LambdaExpressionSyntax lambda,
+		DelegateTypeSymbol delegateType,
+		SymbolTable scope)
+	{
+		Expressions.CheckTargetTypedLambda(lambda, delegateType, scope);
+	}
 
-	/// <summary>Validates a lambda against an expected delegate type through the shared expression validator.</summary>
-	private void CheckTargetTypedLambda(LambdaExpressionSyntax lambda, DelegateTypeSymbol delegateType, SymbolTable scope)
-		=> Expressions.CheckTargetTypedLambda(lambda, delegateType, scope);
+	/// <summary>
+	/// Validates a function or bound-method group conversion through the shared expression validator.
+	/// </summary>
+	private void CheckFunctionGroupConversion(
+		ExpressionSyntax expression,
+		DelegateTypeSymbol delegateType,
+		SymbolTable scope)
+	{
+		Expressions.CheckFunctionGroupConversion(expression, delegateType, scope);
+	}
 
-	/// <summary>Validates a function or bound-method group conversion through the shared expression validator.</summary>
-	private void CheckFunctionGroupConversion(ExpressionSyntax expression, DelegateTypeSymbol delegateType, SymbolTable scope)
-		=> Expressions.CheckFunctionGroupConversion(expression, delegateType, scope);
+	/// <summary>
+	/// Validates an expression against an expected delegate value type.
+	/// </summary>
+	private void CheckDelegateValue(
+		ExpressionSyntax expression,
+		DelegateTypeSymbol delegateType,
+		SymbolTable scope)
+	{
+		Expressions.CheckDelegateValue(expression, delegateType, scope);
+	}
 
-	/// <summary>Validates an expression against an expected delegate value type.</summary>
-	private void CheckDelegateValue(ExpressionSyntax expression, DelegateTypeSymbol delegateType, SymbolTable scope)
-		=> Expressions.CheckDelegateValue(expression, delegateType, scope);
-
-	/// <summary>Returns whether a member access denotes a bound method group rather than data access.</summary>
+	/// <summary>
+	/// Returns whether a member access denotes a bound method group rather than data access.
+	/// </summary>
 	private bool IsMethodGroupReference(MemberAccessExpressionSyntax memberAccess, SymbolTable scope)
-		=> Expressions.IsMethodGroupReference(memberAccess, scope);
+	{
+		return Expressions.IsMethodGroupReference(memberAccess, scope);
+	}
 
-	/// <summary>Returns the root identifier of a nested member/borrow expression when one exists.</summary>
-	private string? GetBaseIdentifierName(ExpressionSyntax expr) => Expressions.GetBaseIdentifierName(expr);
+	/// <summary>
+	/// Returns the root identifier of a nested member/borrow expression when one exists.
+	/// </summary>
+	private string? GetBaseIdentifierName(ExpressionSyntax expression)
+	{
+		return Expressions.GetBaseIdentifierName(expression);
+	}
 
-
-	/// <summary>Checks that discarding an expression result does not violate must-use semantics.</summary>
-	private void CheckMustUseDiscard(ExpressionSyntax expr, SymbolTable scope) => Expressions.CheckMustUseDiscard(expr, scope);
+	/// <summary>
+	/// Checks that discarding an expression result does not violate must-use semantics.
+	/// </summary>
+	private void CheckMustUseDiscard(ExpressionSyntax expression, SymbolTable scope)
+	{
+		Expressions.CheckMustUseDiscard(expression, scope);
+	}
 }

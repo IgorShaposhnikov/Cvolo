@@ -2,6 +2,9 @@ using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.Symbols.Structs;
 
+/// <summary>
+/// A nominal tagged union or raw C-compatible union type with an ordered variant list.
+/// </summary>
 public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol> fields, TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
 	private readonly List<UnionFieldSymbol> _fields = [.. fields];
@@ -17,7 +20,13 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 	/// </summary>
 	internal IReadOnlyList<TypeSymbol> GenericTypeArguments { get; init; } = [];
 
-	public IReadOnlyList<UnionFieldSymbol> Fields => ProjectOpenFields is null ? _fields : ProjectOpenFields();
+	/// <summary>
+	/// Effective variants of the union, projected from the definition for open applications.
+	/// </summary>
+	public IReadOnlyList<UnionFieldSymbol> Fields
+	{
+		get => ProjectOpenFields is null ? _fields : ProjectOpenFields();
+	}
 
 	/// <summary>
 	/// Distinguishes a published declaration shell from a union with resolved storage variants.
@@ -52,7 +61,14 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 	/// </summary>
 	public bool IsUnsafe { get; set; }
 
+	/// <summary>
+	/// True when unused results of this union type are rejected.
+	/// </summary>
 	public bool IsMustUse { get; set; } = false;
+
+	/// <summary>
+	/// Optional diagnostic message for an unused must-use result.
+	/// </summary>
 	public string? MustUseMessage { get; set; }
 
 	/// <summary>
@@ -62,7 +78,11 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 	/// Payload variants are still recursively defaultability-checked. Non-Option, non-Error unions
 	/// are rejected by the defaultability rules.
 	/// </summary>
-	public bool IsErrorUnion { get => IsDeclaredError; set => IsDeclaredError = value; }
+	public bool IsErrorUnion
+	{
+		get => IsDeclaredError;
+		set => IsDeclaredError = value;
+	}
 
 	/// <summary>
 	/// The declaration carries Result authorization. Consumers must additionally
@@ -78,7 +98,13 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 	/// </summary>
 	public bool IsCanonicalOption { get; set; }
 
-	public UnionFieldSymbol? FindField(string name) => Fields.FirstOrDefault(f => f.Name == name);
+	/// <summary>
+	/// Finds the variant with the given source name, or returns null when no variant matches.
+	/// </summary>
+	public UnionFieldSymbol? FindField(string name)
+	{
+		return Fields.FirstOrDefault(field => field.Name == name);
+	}
 
 	/// <summary>
 	/// True when this union has the Option shape: exactly one empty (void) variant and
@@ -91,6 +117,7 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 		{
 			var payload = PayloadVariant;
 			var none = NoneVariant;
+
 			return payload is not null && none is not null;
 		}
 	}
@@ -102,9 +129,13 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 	{
 		get
 		{
-			var nonVoid = Fields.Where(f => !f.IsVoidVariant).ToList();
-			if (nonVoid.Count != 1) return null;
-			return Fields.Count(f => f.IsVoidVariant) == 1 ? nonVoid[0] : null;
+			var nonVoidVariants = Fields
+				.Where(variant => !variant.IsVoidVariant)
+				.ToList();
+			if (nonVoidVariants.Count != 1)
+				return null;
+
+			return Fields.Count(variant => variant.IsVoidVariant) == 1 ? nonVoidVariants[0] : null;
 		}
 	}
 
@@ -115,9 +146,13 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 	{
 		get
 		{
-			var voidVariants = Fields.Where(f => f.IsVoidVariant).ToList();
-			if (voidVariants.Count != 1) return null;
-			return Fields.Count(f => !f.IsVoidVariant) == 1 ? voidVariants[0] : null;
+			var voidVariants = Fields
+				.Where(variant => variant.IsVoidVariant)
+				.ToList();
+			if (voidVariants.Count != 1)
+				return null;
+
+			return Fields.Count(variant => !variant.IsVoidVariant) == 1 ? voidVariants[0] : null;
 		}
 	}
 
@@ -131,6 +166,7 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 		get
 		{
 			var payload = PayloadVariant;
+
 			return payload is not null && payload.Type is PointerTypeSymbol;
 		}
 	}

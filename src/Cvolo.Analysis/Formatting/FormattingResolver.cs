@@ -23,7 +23,7 @@ internal sealed class FormattingResolver(
 	Action<ExpressionSyntax, SymbolTable> validate,
 	Func<ExpressionSyntax, SymbolTable, TypeSymbol?> getType)
 {
-	private static readonly HashSet<string> PrimitiveNames =
+	private static readonly HashSet<string> _primitiveNames =
 	[
 		"int", "uint", "long", "ulong", "short", "ushort", "byte", "sbyte",
 		"nint", "nuint", "float", "double", "bool", "char", "nchar",
@@ -34,9 +34,14 @@ internal sealed class FormattingResolver(
 	/// <c>formatter.Write(value)</c> on a canonical Base <c>Formatter</c> value, or
 	/// <c>Console.Write(value)</c>/<c>Console.WriteLine(value)</c> against the console backend.
 	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when the call matches a canonical formatting context; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
 	public bool TryClassifyContext(CallExpressionSyntax call, SymbolTable scope, out FormattingContextKind kind)
 	{
 		kind = default;
+
 		if (call.Arguments.Count != 1)
 			return false;
 
@@ -53,16 +58,12 @@ internal sealed class FormattingResolver(
 
 		// (i) A value receiver whose unwrapped type is the canonical Base Formatter struct selects the
 		// formatter-interpolation/format-context dispatch, regardless of the source spelling used.
-		if (overloads.TryGetValueReceiver(functionName, scope, out var variable, out var splitMember)
-			&& variable is not null && splitMember == memberName)
+		var formatterKind = ResolveFormatterWriteContext(call, functionName, scope, memberName);
+		if (formatterKind is { } contextKind)
 		{
-			var unwrapped = variable.Type is PointerTypeSymbol pointer ? pointer.ReferencedType : variable.Type;
-			if (memberName == "Write" && unwrapped is StructTypeSymbol { IsCanonicalFormatter: true })
-			{
-				kind = FormattingContextKind.FormatterWrite;
-				context.FactsWriter.FormatterReceivers[call] = variable;
-				return true;
-			}
+			kind = contextKind;
+
+			return true;
 		}
 
 		// (ii) The console backend namespace. 'Console' only counts when it resolves as the
@@ -71,6 +72,7 @@ internal sealed class FormattingResolver(
 		if (receiver is "Console" or "System.Console" && isNamespaceName(receiver))
 		{
 			kind = memberName == "WriteLine" ? FormattingContextKind.ConsoleWriteLine : FormattingContextKind.ConsoleWrite;
+
 			return true;
 		}
 
@@ -85,6 +87,7 @@ internal sealed class FormattingResolver(
 	public bool TryGetFormatterReceiver(CallExpressionSyntax call, SymbolTable scope, out VariableSymbol? receiver)
 	{
 		receiver = null;
+
 		if (call.Arguments.Count != 1)
 			return false;
 
@@ -96,18 +99,21 @@ internal sealed class FormattingResolver(
 		if (!string.Equals(functionName[(lastDot + 1)..], "Write", StringComparison.Ordinal))
 			return false;
 
-		if (!overloads.TryGetValueReceiver(functionName, scope, out var variable, out var splitMember)
-			|| variable is null
-			|| !string.Equals(splitMember, "Write", StringComparison.Ordinal))
-		{
+		if (!overloads.TryGetValueReceiver(functionName, scope, out var variable, out var splitMember))
 			return false;
-		}
 
-		var unwrapped = variable.Type is PointerTypeSymbol pointer ? pointer.ReferencedType : variable.Type;
+		if (variable is null)
+			return false;
+
+		if (!string.Equals(splitMember, "Write", StringComparison.Ordinal))
+			return false;
+
+		var unwrapped = UnwrapFormatterReceiverType(variable.Type);
 		if (unwrapped is not StructTypeSymbol { IsCanonicalFormatter: true })
 			return false;
 
 		receiver = variable;
+
 		return true;
 	}
 
@@ -118,19 +124,18 @@ internal sealed class FormattingResolver(
 	public bool IsCatalogFormatterWriteFunction(FunctionSymbol? function, out BuiltinExtensionEntry entry)
 	{
 		entry = null!;
+
 		if (function is null || !function.IsBuiltin)
 			return false;
 
 		if (!BuiltinCatalog.TryGetExtension(function.BuiltinId, out var catalogEntry))
 			return false;
 
-		var matchesCatalog = catalogEntry.Receiver == "Formatter"
-			&& catalogEntry.Name == "Write"
-			&& catalogEntry.GenericArity == 0;
-		if (!matchesCatalog)
+		if (!IsCatalogFormatterWriteEntry(catalogEntry))
 			return false;
 
 		entry = catalogEntry;
+
 		return true;
 	}
 
@@ -140,17 +145,21 @@ internal sealed class FormattingResolver(
 	/// </summary>
 	public bool HasCatalogFormatterWriteOverload(VariableSymbol receiver, string parameterTypeName)
 	{
-		var unwrapped = receiver.Type is PointerTypeSymbol pointer ? pointer.ReferencedType : receiver.Type;
-		foreach (var (_, function) in context.GetExtensionMethodCandidates(unwrapped, context.CurrentUnit, "Write"))
+		var unwrapped = UnwrapFormatterReceiverType(receiver.Type);
+		var extensionCandidates = context.GetExtensionMethodCandidates(unwrapped, context.CurrentUnit, "Write");
+
+		foreach (var (_, function) in extensionCandidates)
 		{
 			if (!IsCatalogFormatterWriteFunction(function, out var entry))
 				continue;
 
-			if (entry.ParameterTypes.Count == 1
-				&& string.Equals(entry.ParameterTypes[0], parameterTypeName, StringComparison.Ordinal))
-			{
-				return true;
-			}
+			if (entry.ParameterTypes.Count != 1)
+				continue;
+
+			if (!string.Equals(entry.ParameterTypes[0], parameterTypeName, StringComparison.Ordinal))
+				continue;
+
+			return true;
 		}
 
 		return false;
@@ -169,6 +178,7 @@ internal sealed class FormattingResolver(
 		out ResolvedFormattingOperation? operation)
 	{
 		operation = null;
+
 		if (!IsCatalogFormatterWriteFunction(function, out var entry))
 			return false;
 
@@ -176,19 +186,23 @@ internal sealed class FormattingResolver(
 			return false;
 
 		var argumentType = argTypes[0];
-		if (ReferenceEquals(argumentType, OverloadResolver.DeferredCallableArgument)
-			|| ReferenceEquals(argumentType, OverloadResolver.UnresolvedArgument))
-		{
+		if (ReferenceEquals(argumentType, OverloadResolver.DeferredCallableArgument))
 			return false;
-		}
 
-		if (!TryGetFormatterReceiver(call, scope, out var receiver) || receiver is null)
+		if (ReferenceEquals(argumentType, OverloadResolver.UnresolvedArgument))
+			return false;
+
+		if (!TryGetFormatterReceiver(call, scope, out var receiver))
+			return false;
+
+		if (receiver is null)
 			return false;
 
 		var bound = TryBind(argumentType, scope);
 		if (bound is null)
 		{
 			ReportTypeIsNotFormattable(call, argumentType, call.ArgumentListSpan);
+
 			return true;
 		}
 
@@ -199,6 +213,7 @@ internal sealed class FormattingResolver(
 			BuiltinId = entry.Id,
 			BuiltinCallable = function,
 		};
+
 		return true;
 	}
 
@@ -211,23 +226,31 @@ internal sealed class FormattingResolver(
 	public bool TryBindFormatterInterpolation(CallExpressionSyntax call, SymbolTable scope, out ResolvedFormatterInterpolationOperation operation)
 	{
 		operation = null!;
-		if (call.Arguments.Count != 1
-			|| call.Arguments[0] is not InterpolatedStringExpressionSyntax interpolated
-			|| interpolated.Segments.Count == 0)
-		{
-			return false;
-		}
 
-		if (!TryGetFormatterReceiver(call, scope, out var receiver) || receiver is null)
+		if (call.Arguments.Count != 1)
+			return false;
+
+		if (call.Arguments[0] is not InterpolatedStringExpressionSyntax interpolated)
+			return false;
+
+		if (interpolated.Segments.Count == 0)
+			return false;
+
+		if (!TryGetFormatterReceiver(call, scope, out var receiver))
+			return false;
+
+		if (receiver is null)
 			return false;
 
 		if (!HasCatalogFormatterWriteOverload(receiver, "string"))
 			return false;
 
-		if (!BindInterpolationSegments(interpolated, scope, out operation))
+		var isBound = BindInterpolationSegments(interpolated, scope, out operation);
+		if (!isBound)
 			return false;
 
 		context.FactsWriter.FormatterReceivers[call] = receiver;
+
 		return true;
 	}
 
@@ -238,28 +261,39 @@ internal sealed class FormattingResolver(
 	/// operation so interpolation can build one immutable UTF-8 result without
 	/// re-running overload or conformance resolution.
 	/// </summary>
-	public bool TryBindStringInterpolation(InterpolatedStringExpressionSyntax interpolated, SymbolTable scope,
+	public bool TryBindStringInterpolation(
+		InterpolatedStringExpressionSyntax interpolated,
+		SymbolTable scope,
 		out ResolvedFormatterInterpolationOperation operation)
 	{
 		return BindInterpolationSegments(interpolated, scope, out operation);
 	}
 
-	private bool BindInterpolationSegments(InterpolatedStringExpressionSyntax interpolated, SymbolTable scope,
+	/// <summary>
+	/// Binds every literal and expression segment of an interpolated string in source order so
+	/// formatter-directed interpolation can reuse the canonical formatting operations.
+	/// </summary>
+	private bool BindInterpolationSegments(
+		InterpolatedStringExpressionSyntax interpolated,
+		SymbolTable scope,
 		out ResolvedFormatterInterpolationOperation operation)
 	{
 		operation = null!;
 		var segments = new List<FormatterInterpolationSegment>(interpolated.Segments.Count);
+
 		foreach (var segment in interpolated.Segments)
 		{
 			if (!segment.IsExpression)
 			{
 				segments.Add(new FormatterInterpolationSegment(false, segment.Text, null, null));
+
 				continue;
 			}
 
 			if (segment.Expression is not { } expression)
 			{
 				ReportNotFormattable(interpolated.Span, "interpolation segment", null);
+
 				return false;
 			}
 
@@ -268,6 +302,7 @@ internal sealed class FormattingResolver(
 			if (expressionType is null)
 			{
 				ReportNotFormattable(expression.Span, "interpolation segment", null);
+
 				return false;
 			}
 
@@ -275,6 +310,7 @@ internal sealed class FormattingResolver(
 			if (valueOperation is null)
 			{
 				ReportNotFormattable(expression.Span, expressionType.Name, null);
+
 				return false;
 			}
 
@@ -282,6 +318,7 @@ internal sealed class FormattingResolver(
 		}
 
 		operation = new ResolvedFormatterInterpolationOperation { Segments = segments };
+
 		return true;
 	}
 
@@ -293,27 +330,24 @@ internal sealed class FormattingResolver(
 	/// </summary>
 	public ResolvedFormattingOperation? TryBind(TypeSymbol valueType, SymbolTable scope)
 	{
-		// (1) Explicit user IFormattable conformance takes precedence over everything below it.
+		// (1) Explicit user IFormattable conformance takes precedence over every kind below.
 		var formatTarget = FindConformanceMember(valueType, scope, "IFormattable", "Format", IsFormatSignature);
 		if (formatTarget is not null)
 		{
 			return Present(valueType, FormattingOperationKind.IFormattable, formatTarget);
 		}
 
-		// (2) Explicit user IStringable conformance.
+		// (2) Explicit user IStringable conformance is checked after IFormattable.
 		var toStringTarget = FindConformanceMember(valueType, scope, "IStringable", "ToString", IsToStringSignature);
 		if (toStringTarget is not null)
 		{
 			return Present(valueType, FormattingOperationKind.IStringable, toStringTarget);
 		}
 
-		// (3) Canonical Option<T> composite.
-		if (valueType is UnionTypeSymbol optionUnion
-			&& (optionUnion.Name == "Option" || optionUnion.Name.StartsWith("Option<", StringComparison.Ordinal))
-			&& optionUnion.PayloadVariant is not null
-			&& optionUnion.NoneVariant is not null)
+		// (3) The canonical Option<T> composite formats as Some(...) or None.
+		if (TryGetCanonicalOptionPayload(valueType, out var payloadVariant))
 		{
-			var payloadOperation = TryBind(optionUnion.PayloadVariant.Type, scope);
+			var payloadOperation = TryBind(payloadVariant.Type, scope);
 			if (payloadOperation is null)
 				return null;
 
@@ -329,11 +363,8 @@ internal sealed class FormattingResolver(
 			};
 		}
 
-		// (4) Canonical Result<T, E> composite.
-		if (valueType is UnionTypeSymbol resultUnion
-			&& (resultUnion.Name == "Result" || resultUnion.Name.StartsWith("Result<", StringComparison.Ordinal))
-			&& resultUnion.FindField("Ok") is { } okVariant
-			&& resultUnion.FindField("Err") is { } errVariant)
+		// (4) The canonical Result<T, E> composite formats as Ok(...) or Err(...).
+		if (TryGetCanonicalResultVariants(valueType, out var okVariant, out var errVariant))
 		{
 			var successOperation = TryBind(okVariant.Type, scope);
 			var errorOperation = TryBind(errVariant.Type, scope);
@@ -353,8 +384,8 @@ internal sealed class FormattingResolver(
 			};
 		}
 
-		// (5) Primitive/string exact handling.
-		if (PrimitiveNames.Contains(valueType.Name))
+		// (5) Exact primitive and string names use their canonical spelling.
+		if (_primitiveNames.Contains(valueType.Name))
 			return Present(valueType, FormattingOperationKind.Primitive, null);
 
 		if (valueType.Name == "string")
@@ -371,7 +402,14 @@ internal sealed class FormattingResolver(
 		ReportNotFormattable(span, valueType.Name, call.FunctionName);
 	}
 
-	private static ResolvedFormattingOperation Present(TypeSymbol valueType, FormattingOperationKind kind, FunctionSymbol? target)
+	/// <summary>
+	/// Creates a canonical formatting operation that targets the Base <c>Formatter</c> receiver for
+	/// the supplied value type and operation kind.
+	/// </summary>
+	private static ResolvedFormattingOperation Present(
+		TypeSymbol valueType,
+		FormattingOperationKind kind,
+		FunctionSymbol? target)
 	{
 		return new()
 		{
@@ -382,21 +420,156 @@ internal sealed class FormattingResolver(
 		};
 	}
 
+	/// <summary>
+	/// Resolves the canonical formatter-write context when the call targets the Base
+	/// <c>Formatter</c> value receiver and <c>Write</c>; records the selected receiver for the emitter.
+	/// </summary>
+	private FormattingContextKind? ResolveFormatterWriteContext(
+		CallExpressionSyntax call,
+		string functionName,
+		SymbolTable scope,
+		string memberName)
+	{
+		if (!overloads.TryGetValueReceiver(functionName, scope, out var variable, out var splitMember))
+			return null;
+
+		if (variable is null || splitMember != memberName)
+			return null;
+
+		if (memberName != "Write")
+			return null;
+
+		var unwrapped = UnwrapFormatterReceiverType(variable.Type);
+		if (unwrapped is not StructTypeSymbol { IsCanonicalFormatter: true })
+			return null;
+
+		context.FactsWriter.FormatterReceivers[call] = variable;
+
+		return FormattingContextKind.FormatterWrite;
+	}
+
+	/// <summary>
+	/// Checks whether a catalog extension entry names the canonical <c>Formatter</c> <c>Write</c>
+	/// overload with no generic arity.
+	/// </summary>
+	private static bool IsCatalogFormatterWriteEntry(BuiltinExtensionEntry entry)
+	{
+		if (entry.Receiver != "Formatter")
+			return false;
+
+		if (entry.Name != "Write")
+			return false;
+
+		return entry.GenericArity == 0;
+	}
+
+	/// <summary>
+	/// Resolves the file context for the active compilation unit, falling back to the first
+	/// registered context when the unit is absent or has no entry.
+	/// </summary>
+	private CompilationContext? ResolveCurrentFileContext()
+	{
+		if (context.CurrentUnit is not { } currentUnit)
+			return context.FileContexts.Values.FirstOrDefault();
+
+		if (!context.FileContexts.TryGetValue(currentUnit, out var named))
+			return context.FileContexts.Values.FirstOrDefault();
+
+		return named;
+	}
+
+	/// <summary>
+	/// Reports the dedicated <c>not formattable</c> diagnostic for a value type at the supplied
+	/// span, naming the callee when the failure came from a call.
+	/// </summary>
 	private void ReportNotFormattable(TextSpan span, string typeName, string? callee)
 	{
-		var fileContext = context.CurrentUnit is not null
-			&& context.FileContexts.TryGetValue(context.CurrentUnit, out var named)
-				? named
-				: context.FileContexts.Values.FirstOrDefault();
+		var fileContext = ResolveCurrentFileContext();
 		if (fileContext is null)
 			return;
 
 		var callNote = callee is null ? "" : $" in '{callee}'";
-		context.Diagnostics.Report(
-			fileContext,
-			span,
-			$"Type '{typeName}' is not formattable{callNote}; it must conform to IFormattable or IStringable or be a supported primitive, string, Option, or Result.",
-			DiagnosticIds.TypeIsNotFormattable);
+		var message = $"Type '{typeName}' is not formattable{callNote}; it must conform to IFormattable or IStringable or be a supported primitive, string, Option, or Result.";
+		context.Diagnostics.Report(fileContext, span, message, DiagnosticIds.TypeIsNotFormattable);
+	}
+
+	/// <summary>
+	/// Unwraps a formatter receiver pointer to its referenced type so the canonical Base
+	/// <c>Formatter</c> struct is detected behind <c>refvar</c> storage.
+	/// </summary>
+	private static TypeSymbol UnwrapFormatterReceiverType(TypeSymbol type)
+	{
+		if (type is PointerTypeSymbol pointer)
+			return pointer.ReferencedType;
+
+		return type;
+	}
+
+	/// <summary>
+	/// Checks whether a type is the canonical <c>Option</c> composite and exposes its payload
+	/// variant when the empty variant is also present.
+	/// </summary>
+	private static bool TryGetCanonicalOptionPayload(TypeSymbol valueType, out UnionFieldSymbol payloadVariant)
+	{
+		payloadVariant = null!;
+
+		if (valueType is not UnionTypeSymbol optionUnion)
+			return false;
+
+		if (!IsCompositeName(optionUnion.Name, "Option"))
+			return false;
+
+		if (optionUnion.PayloadVariant is not { } payload)
+			return false;
+
+		if (optionUnion.NoneVariant is null)
+			return false;
+
+		payloadVariant = payload;
+
+		return true;
+	}
+
+	/// <summary>
+	/// Checks whether a type is the canonical <c>Result</c> composite and exposes its <c>Ok</c> and
+	/// <c>Err</c> variants when both are present.
+	/// </summary>
+	private static bool TryGetCanonicalResultVariants(
+		TypeSymbol valueType,
+		out UnionFieldSymbol okVariant,
+		out UnionFieldSymbol errVariant)
+	{
+		okVariant = null!;
+		errVariant = null!;
+
+		if (valueType is not UnionTypeSymbol resultUnion)
+			return false;
+
+		if (!IsCompositeName(resultUnion.Name, "Result"))
+			return false;
+
+		if (resultUnion.FindField("Ok") is not { } ok)
+			return false;
+
+		if (resultUnion.FindField("Err") is not { } err)
+			return false;
+
+		okVariant = ok;
+		errVariant = err;
+
+		return true;
+	}
+
+	/// <summary>
+	/// Checks whether a candidate union name matches the composite base name either as the bare
+	/// definition or as an instantiated generic spelling.
+	/// </summary>
+	private static bool IsCompositeName(string name, string compositeName)
+	{
+		if (name == compositeName)
+			return true;
+
+		return name.StartsWith(compositeName + "<", StringComparison.Ordinal);
 	}
 
 	/// <summary>
@@ -413,20 +586,28 @@ internal sealed class FormattingResolver(
 		Func<FunctionSymbol, bool> signatureMatches)
 	{
 		_ = scope;
+
 		if (!ConformsToFormattingInterface(valueType, interfaceName))
 			return null;
 
-		foreach (var (_, function) in context.GetExtensionMethodCandidates(valueType, context.CurrentUnit, memberName))
+		var valueCandidates = context.GetExtensionMethodCandidates(valueType, context.CurrentUnit, memberName);
+
+		foreach (var (_, function) in valueCandidates)
 		{
 			if (signatureMatches(function))
 				return function;
 		}
 
 		var baseName = BaseTypeName(valueType.Name);
-		if (baseName == valueType.Name || context.ResolveType(baseName) is not { } baseType)
+		if (baseName == valueType.Name)
 			return null;
 
-		foreach (var (_, function) in context.GetExtensionMethodCandidates(baseType, context.CurrentUnit, memberName))
+		if (context.ResolveType(baseName) is not { } baseType)
+			return null;
+
+		var baseCandidates = context.GetExtensionMethodCandidates(baseType, context.CurrentUnit, memberName);
+
+		foreach (var (_, function) in baseCandidates)
 		{
 			if (signatureMatches(function))
 				return function;
@@ -436,19 +617,37 @@ internal sealed class FormattingResolver(
 	}
 
 	/// <summary>
-	/// <c>void Format(refvar Formatter formatter)</c>.
+	/// Checks whether the extension function carries the frozen
+	/// <c>void Format(refvar Formatter formatter)</c> signature.
 	/// </summary>
 	private static bool IsFormatSignature(FunctionSymbol function)
-		=> function.Parameters.Count == 2
-			&& function.Parameters[0].Name == "this"
-			&& function.Parameters[1].Type is PointerTypeSymbol formatter
-			&& formatter.ReferencedType is StructTypeSymbol { IsCanonicalFormatter: true };
+	{
+		if (function.Parameters.Count != 2)
+			return false;
+
+		if (function.Parameters[0].Name != "this")
+			return false;
+
+		if (function.Parameters[1].Type is not PointerTypeSymbol formatter)
+			return false;
+
+		if (formatter.ReferencedType is not StructTypeSymbol { IsCanonicalFormatter: true })
+			return false;
+
+		return true;
+	}
 
 	/// <summary>
-	/// <c>string ToString()</c> (extension 'this' parameter only).
+	/// Checks whether the extension function carries the frozen <c>string ToString()</c> signature,
+	/// which declares only the implicit receiver parameter.
 	/// </summary>
 	private static bool IsToStringSignature(FunctionSymbol function)
-		=> function.Parameters.Count == 1 && function.Parameters[0].Name == "this";
+	{
+		if (function.Parameters.Count != 1)
+			return false;
+
+		return function.Parameters[0].Name == "this";
+	}
 
 	/// <summary>
 	/// Queries published nominal evidence for the formatting contract. Retains the
@@ -463,32 +662,47 @@ internal sealed class FormattingResolver(
 			return true;
 
 		var baseName = BaseTypeName(type.Name);
-		return baseName != type.Name && context.ResolveType(baseName) is { } definition
-			&& context.HasInterfaceConformance(definition, contract);
+		if (baseName == type.Name)
+			return false;
+
+		if (context.ResolveType(baseName) is not { } definition)
+			return false;
+
+		return context.HasInterfaceConformance(definition, contract);
 	}
 
+	/// <summary>
+	/// Extracts the uninstantiated base name from a possibly generic type spelling.
+	/// </summary>
 	private static string BaseTypeName(string name)
 	{
 		var typeArgumentStart = name.IndexOf('<', StringComparison.Ordinal);
+
 		return typeArgumentStart > 0 ? name[..typeArgumentStart] : name;
 	}
 
 	/// <summary>
-	/// Index of the last top-level '.', skipping dots inside generic brackets.
+	/// Returns the index of the last top-level '.' in a qualified name, skipping dots inside
+	/// generic brackets, or <c>-1</c> when no top-level dot exists.
 	/// </summary>
 	private static int LastTopLevelDotIndex(string name)
 	{
 		var bracketDepth = 0;
+
 		for (var i = name.Length - 1; i >= 0; i--)
 		{
 			switch (name[i])
 			{
 				case '>' or ']':
 					bracketDepth++;
+
 					break;
 				case '<' or '[':
 					if (bracketDepth > 0)
+					{
 						bracketDepth--;
+					}
+
 					break;
 				case '.' when bracketDepth == 0:
 					return i;

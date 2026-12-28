@@ -4,8 +4,14 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Symbols;
 
+/// <summary>
+/// A callable parameter binding with its type, optional default argument, and alias metadata.
+/// </summary>
 public sealed class ParameterSymbol(string name, TypeSymbol type, BoundDefaultArgument? defaultArgument = null) : Symbol(name)
 {
+	/// <summary>
+	/// Resolved type of the parameter.
+	/// </summary>
 	public TypeSymbol Type { get; internal set; } = type;
 
 	/// <summary>
@@ -19,9 +25,15 @@ public sealed class ParameterSymbol(string name, TypeSymbol type, BoundDefaultAr
 	/// parameter. Deferred body binding consumes these without repeating lookup.
 	/// </summary>
 	internal IReadOnlyList<ProtocolConformanceEvidence> ProtocolProofs { get; set; } = [];
+
+	/// <summary>
+	/// Structural members selected for this parameter's protocol requirements.
+	/// </summary>
 	internal IReadOnlyList<(string Member, FunctionSymbol Implementation)> ProtocolWitnesses { get; set; } = [];
 
-	/// <summary>Intrinsic [NoAlias] applied directly to this parameter.</summary>
+	/// <summary>
+	/// Intrinsic [NoAlias] applied directly to this parameter.
+	/// </summary>
 	public bool IsNoAlias { get; set; }
 
 	/// <summary>
@@ -35,5 +47,8 @@ public sealed class ParameterSymbol(string name, TypeSymbol type, BoundDefaultAr
 	/// </summary>
 	public BoundDefaultArgument? DefaultArgument { get; } = defaultArgument;
 
+	/// <summary>
+	/// True when an omitted argument can use the declaration-bound default.
+	/// </summary>
 	public bool HasDefault => DefaultArgument is not null;
 }

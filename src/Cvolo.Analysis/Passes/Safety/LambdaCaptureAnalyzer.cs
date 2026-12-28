@@ -23,6 +23,13 @@ internal sealed class LambdaCaptureAnalyzer(
 	Action<ExpressionSyntax, SymbolTable> checkExpressionSafety,
 	Action<BlockStatementSyntax, SymbolTable, FunctionDeclarationSyntax> checkBlockSafety)
 {
+	private readonly LambdaBodySafetyValidator _bodySafety = new(
+		context,
+		unsafeContext,
+		getBaseIdentifierName,
+		checkExpressionSafety,
+		checkBlockSafety);
+
 	/// <summary>
 	/// Selects the active file context, falling back to the current compilation unit
 	/// or any recorded unit when a generated specialization reports during a pass.
@@ -41,17 +48,12 @@ internal sealed class LambdaCaptureAnalyzer(
 		}
 	}
 
-	private readonly LambdaBodySafetyValidator _bodySafety = new(
-		context,
-		unsafeContext,
-		getBaseIdentifierName,
-		checkExpressionSafety,
-		checkBlockSafety);
-
-	/// <summary>Clears per-function lambda-capture state and resets lambda-body safety state.</summary>
-	public void Reset(FunctionDeclarationSyntax func)
+	/// <summary>
+	/// Clears per-function lambda-capture state and resets lambda-body safety state.
+	/// </summary>
+	public void Reset(FunctionDeclarationSyntax function)
 	{
-		_bodySafety.Reset(func);
+		_bodySafety.Reset(function);
 	}
 
 	/// <summary>
@@ -60,96 +62,79 @@ internal sealed class LambdaCaptureAnalyzer(
 	/// </summary>
 	public void ValidateLambda(LambdaExpressionSyntax lambda, SymbolTable scope)
 	{
-		// §8.7 capture sources are outer locals + by-value parameters only; borrowed-ref
+		// §8.7 Capture sources are outer locals + by-value parameters only; borrowed-ref
 		// lexical bindings are never capture sources (§8.8). Compute the set from the
 		// enclosing scope: any identifier in the body resolving to a non-global variable.
 		var capturedNames = captureResolver.ComputeCapturedNames(lambda, scope);
 
-		// Capture-policy validation (§8.2/8.3/8.5/8.7/8.9)
+		// Capture-policy validation (§8.2/8.3/8.5/8.7/8.9).
 		foreach (var name in capturedNames)
 		{
-			if (scope.Lookup(name) is not VariableSymbol capturedSym)
+			if (scope.Lookup(name) is not VariableSymbol capturedSymbol)
 				continue;
 
-			if (capturedSym.ReceiverField is not null)
+			if (capturedSymbol.ReceiverField is not null)
 			{
-				if (scope.Lookup("this") is VariableSymbol receiver && receiver.Type is PointerTypeSymbol receiverPointer)
-				{
-					if (receiverPointer.IsMutable)
-					{
-						context.Diagnostics.Report(CurrentContext, lambda.Span,
-							$"Cannot capture receiver field '{name}': a lambda may not capture receiver state from a 'refvar this' method.",
-							DiagnosticIds.RefvarThisFieldCapture);
-					}
-					else if (lambda.CaptureMode == LambdaCaptureMode.Ref)
-					{
-						RegisterRefCaptureLock("this", lambda.Span);
-					}
-				}
+				ValidateReceiverFieldCapture(lambda, scope, name);
 
 				continue;
 			}
 
-			if (ReferenceEquals(scope.Lookup("this"), capturedSym) && capturedSym.Type is PointerTypeSymbol receiverType)
+			if (ReferenceEquals(scope.Lookup("this"), capturedSymbol))
 			{
-				if (receiverType.IsMutable)
+				if (capturedSymbol.Type is PointerTypeSymbol receiverType)
 				{
-					context.Diagnostics.Report(CurrentContext, lambda.Span,
-						$"Cannot capture receiver '{name}': a lambda may not capture the receiver from a 'refvar this' method.",
-						DiagnosticIds.RefvarThisFieldCapture);
-				}
-				else if (lambda.CaptureMode == LambdaCaptureMode.Ref)
-				{
-					RegisterRefCaptureLock("this", lambda.Span);
-				}
+					ValidateReceiverCapture(lambda, name, receiverType);
 
-				continue;
+					continue;
+				}
 			}
 
-			var isReferenceBinding = capturedSym.Type is PointerTypeSymbol;
-			var hasMutableCapability = DelegateTypeHelpers.ContainsMutableBorrowCapabilityStatus(capturedSym.Type) == TypeFactStatus.True;
-			var isMoveOnly = moves.IsMoveOnly(capturedSym.Type);
+			var isReferenceBinding = capturedSymbol.Type is PointerTypeSymbol;
+			var hasMutableCapability = DelegateTypeHelpers.ContainsMutableBorrowCapabilityStatus(capturedSymbol.Type) == TypeFactStatus.True;
+			var isMoveOnly = moves.IsMoveOnly(capturedSymbol.Type);
 			var captureMode = lambda.CaptureMode switch
 			{
 				LambdaCaptureMode.Move => DelegateCaptureMode.Move,
 				LambdaCaptureMode.Ref => DelegateCaptureMode.Ref,
 				_ => DelegateCaptureMode.Default
 			};
-			var captureVerdict = DelegateRetentionRules.InspectCapture(captureMode, isReferenceBinding,
-				hasMutableCapability, isMoveOnly);
+			var captureVerdict = DelegateRetentionRules.InspectCapture(
+				captureMode,
+				isReferenceBinding,
+				hasMutableCapability,
+				isMoveOnly);
 			var captureEffect = DelegateRetentionRules.CaptureEffect(captureMode, isMoveOnly, !isMoveOnly);
+
 			if (captureVerdict == DelegateCaptureVerdict.RejectedDirectReferenceBinding)
 			{
-				// §8.8 borrowed-ref lexical bindings are never capture sources in any mode.
-				context.Diagnostics.Report(CurrentContext, lambda.Span,
-					$"Cannot capture reference binding '{name}' in a lambda; capture sources must be by-value locals and parameters.",
-					DiagnosticIds.RefBindingCaptureUnsupported);
+				// §8.8 Borrowed-ref lexical bindings are never capture sources in any mode.
+				var message = $"Cannot capture reference binding '{name}' in a lambda; capture sources must be by-value locals and parameters.";
+				context.Diagnostics.Report(CurrentContext, lambda.Span, message, DiagnosticIds.RefBindingCaptureUnsupported);
 			}
 			else if (captureVerdict == DelegateCaptureVerdict.RejectedMutableCapability)
 			{
-				// §8.9 the captured value carries a concrete mutable-borrow capability.
+				// §8.9 The captured value carries a concrete mutable-borrow capability.
 				// Dependent generic values defer until concrete substitution.
-				context.Diagnostics.Report(CurrentContext, lambda.Span,
-					$"Cannot capture '{name}' of type '{capturedSym.Type.Name}': the type carries a mutable-borrow capability (refvar/slice/aggregate) which may not be captured.",
-					DiagnosticIds.MutableBorrowCapabilityCapture);
+				var message = $"Cannot capture '{name}' of type '{capturedSymbol.Type.Name}': the type carries a mutable-borrow capability (refvar/slice/aggregate) which may not be captured.";
+				context.Diagnostics.Report(CurrentContext, lambda.Span, message, DiagnosticIds.MutableBorrowCapabilityCapture);
 			}
 			else if (captureVerdict == DelegateCaptureVerdict.RejectedDefaultModeMoveOnly)
 			{
-				// §8.2 default mode copies a snapshot; move-only values cannot be copied.
-				context.Diagnostics.Report(CurrentContext, lambda.Span,
-					$"Cannot capture '{name}' in default mode: '{capturedSym.Type.Name}' is move-only and cannot be copied; use 'move' or 'ref' capture.",
-					DiagnosticIds.DefaultModeCaptureOfMoveOnly);
+				// §8.2 Default mode copies a snapshot; move-only values cannot be copied.
+				var message = $"Cannot capture '{name}' in default mode: '{capturedSymbol.Type.Name}' is move-only and cannot be copied; use 'move' or 'ref' capture.";
+				context.Diagnostics.Report(CurrentContext, lambda.Span, message, DiagnosticIds.DefaultModeCaptureOfMoveOnly);
 			}
 
 			if (captureEffect.MovesOwner)
 			{
-				// §8.3 'move' capture moves the move-only source: it becomes unavailable.
-				moves.MarkMoved(capturedSym);
+				// §8.3 A 'move' capture moves the move-only source: it becomes unavailable.
+				moves.MarkMoved(capturedSymbol);
 			}
 
 			if (captureEffect.BorrowsReadonly)
 			{
-				// §8.6 active immutable-borrow lock while the lambda may be invoked:
+				// §8.6 An active immutable-borrow lock applies while the lambda may be invoked:
 				// mutation, move, and incompatible mutable borrows of the captured
 				// variable are blocked while the borrow is live.
 				RegisterRefCaptureLock(name, lambda.Span);
@@ -157,6 +142,57 @@ internal sealed class LambdaCaptureAnalyzer(
 		}
 
 		_bodySafety.Validate(lambda, scope, capturedNames);
+	}
+
+	/// <summary>
+	/// Validates a capture that resolves through the receiver's fields and registers a
+	/// ref-capture lock when the receiver borrow is immutable.
+	/// </summary>
+	private void ValidateReceiverFieldCapture(LambdaExpressionSyntax lambda, SymbolTable scope, string name)
+	{
+		if (scope.Lookup("this") is not VariableSymbol { Type: PointerTypeSymbol receiverPointer })
+			return;
+
+		if (receiverPointer.IsMutable)
+		{
+			var message = $"Cannot capture receiver field '{name}': a lambda may not capture receiver state from a 'refvar this' method.";
+			context.Diagnostics.Report(
+				CurrentContext,
+				lambda.Span,
+				message,
+				DiagnosticIds.RefvarThisFieldCapture);
+
+			return;
+		}
+
+		if (lambda.CaptureMode == LambdaCaptureMode.Ref)
+		{
+			RegisterRefCaptureLock("this", lambda.Span);
+		}
+	}
+
+	/// <summary>
+	/// Validates capturing the receiver itself, reporting mutable-refvar captures and
+	/// recording the immutable borrow lock for ref-capturing lambdas.
+	/// </summary>
+	private void ValidateReceiverCapture(LambdaExpressionSyntax lambda, string name, PointerTypeSymbol receiverType)
+	{
+		if (receiverType.IsMutable)
+		{
+			var message = $"Cannot capture receiver '{name}': a lambda may not capture the receiver from a 'refvar this' method.";
+			context.Diagnostics.Report(
+				CurrentContext,
+				lambda.Span,
+				message,
+				DiagnosticIds.RefvarThisFieldCapture);
+
+			return;
+		}
+
+		if (lambda.CaptureMode == LambdaCaptureMode.Ref)
+		{
+			RegisterRefCaptureLock("this", lambda.Span);
+		}
 	}
 
 	/// <summary>

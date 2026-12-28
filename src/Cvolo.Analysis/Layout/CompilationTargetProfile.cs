@@ -31,6 +31,7 @@ public static class CompilationTargetProfile
 			Architecture.X86 => "i686",
 			_ => "x86_64"
 		};
+
 		if (OperatingSystem.IsWindows())
 			return $"{arch}-pc-windows-msvc";
 
@@ -40,7 +41,9 @@ public static class CompilationTargetProfile
 		return $"{arch}-pc-linux-gnu";
 	}
 
-	/// <summary>Resolves the managed host target profile from explicit host platform facts.</summary>
+	/// <summary>
+	/// Resolves the managed host target profile from explicit host platform facts.
+	/// </summary>
 	public static TargetContext ResolveHost()
 	{
 		return Resolve(HostTriple(), IntPtr.Size);
@@ -52,11 +55,7 @@ public static class CompilationTargetProfile
 	public static int ResolvePointerBytes(string triple)
 	{
 		var normalized = triple.Trim().ToLowerInvariant();
-		if (normalized.StartsWith("i386", StringComparison.Ordinal)
-			|| normalized.StartsWith("i486", StringComparison.Ordinal)
-			|| normalized.StartsWith("i586", StringComparison.Ordinal)
-			|| normalized.StartsWith("i686", StringComparison.Ordinal)
-			|| normalized.StartsWith("x86-", StringComparison.Ordinal))
+		if (IsX86Target(normalized))
 			return 4;
 
 		return 8;
@@ -71,6 +70,7 @@ public static class CompilationTargetProfile
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(triple);
 		var dataLayout = ResolveDataLayout(triple, pointerBytes, abiMode);
+
 		return TargetContext.Create(triple, pointerBytes, dataLayout, abiMode: abiMode);
 	}
 
@@ -82,20 +82,12 @@ public static class CompilationTargetProfile
 	{
 		_ = abiMode;
 		var normalized = triple.Trim().ToLowerInvariant();
-		var windows = normalized.Contains("windows", StringComparison.Ordinal)
-			|| normalized.Contains("mingw", StringComparison.Ordinal);
-		var mac = normalized.Contains("darwin", StringComparison.Ordinal)
-			|| normalized.Contains("apple", StringComparison.Ordinal)
-			|| normalized.Contains("macos", StringComparison.Ordinal);
-		var x86 = normalized.StartsWith("i386", StringComparison.Ordinal)
-			|| normalized.StartsWith("i486", StringComparison.Ordinal)
-			|| normalized.StartsWith("i586", StringComparison.Ordinal)
-			|| normalized.StartsWith("i686", StringComparison.Ordinal)
-			|| normalized.StartsWith("x86-", StringComparison.Ordinal);
-		var x64 = normalized.StartsWith("x86_64", StringComparison.Ordinal)
-			|| normalized.StartsWith("amd64", StringComparison.Ordinal);
-		var arm64 = normalized.StartsWith("aarch64", StringComparison.Ordinal)
-			|| normalized.StartsWith("arm64", StringComparison.Ordinal);
+		var windows = IsWindowsTarget(normalized);
+		var mac = IsMacTarget(normalized);
+		var x86 = IsX86Target(normalized);
+		var x64 = IsX64Target(normalized);
+		var arm64 = IsArm64Target(normalized);
+
 		if (pointerBytes == 4 && x86)
 			return windows ? WindowsX86Layout : LinuxX86Layout;
 
@@ -116,5 +108,72 @@ public static class CompilationTargetProfile
 		}
 
 		return null;
+	}
+
+	/// <summary>
+	/// Checks whether the normalized triple contains a Windows or MinGW platform tag.
+	/// </summary>
+	private static bool IsWindowsTarget(string normalized)
+	{
+		if (normalized.Contains("windows", StringComparison.Ordinal))
+			return true;
+
+		return normalized.Contains("mingw", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Checks whether the normalized triple contains a Darwin, Apple, or macOS platform tag.
+	/// </summary>
+	private static bool IsMacTarget(string normalized)
+	{
+		if (normalized.Contains("darwin", StringComparison.Ordinal))
+			return true;
+
+		if (normalized.Contains("apple", StringComparison.Ordinal))
+			return true;
+
+		return normalized.Contains("macos", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Checks whether the normalized triple names a 32-bit x86 target.
+	/// </summary>
+	private static bool IsX86Target(string normalized)
+	{
+		if (normalized.StartsWith("i386", StringComparison.Ordinal))
+			return true;
+
+		if (normalized.StartsWith("i486", StringComparison.Ordinal))
+			return true;
+
+		if (normalized.StartsWith("i586", StringComparison.Ordinal))
+			return true;
+
+		if (normalized.StartsWith("i686", StringComparison.Ordinal))
+			return true;
+
+		return normalized.StartsWith("x86-", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Checks whether the normalized triple names a 64-bit x86 target.
+	/// </summary>
+	private static bool IsX64Target(string normalized)
+	{
+		if (normalized.StartsWith("x86_64", StringComparison.Ordinal))
+			return true;
+
+		return normalized.StartsWith("amd64", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Checks whether the normalized triple names a 64-bit ARM target.
+	/// </summary>
+	private static bool IsArm64Target(string normalized)
+	{
+		if (normalized.StartsWith("aarch64", StringComparison.Ordinal))
+			return true;
+
+		return normalized.StartsWith("arm64", StringComparison.Ordinal);
 	}
 }

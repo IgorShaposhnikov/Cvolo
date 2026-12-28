@@ -38,22 +38,23 @@ internal sealed class BindingOwnershipFlowFactsSource(BindingContext context) : 
 	{
 		ArgumentNullException.ThrowIfNull(function);
 		var requiresFacts = RequiresVerifiedFacts(context, function);
+
 		if (context.GetHirBody(function) is not { } body)
 		{
-			if (requiresFacts)
-			{
-				throw new InvalidOperationException(
-					$"Verified ownership-flow facts are unavailable for executable function '{function.Name}' because no concrete HIR body was published.");
-			}
+			if (!requiresFacts)
+				return null;
 
-			return null;
+			var missingPublicationMessage = $"Verified ownership-flow facts are unavailable for executable function '{function.Name}' because no concrete HIR body was published.";
+
+			throw new InvalidOperationException(missingPublicationMessage);
 		}
 
 		var holder = _facts.GetValue(body, ResolveCore);
 		if (holder.Facts is null && requiresFacts)
 		{
-			throw new InvalidOperationException(
-				$"Verified ownership-flow facts are unavailable for executable function '{function.Name}': {holder.FailureReason}");
+			var failureMessage = $"Verified ownership-flow facts are unavailable for executable function '{function.Name}': {holder.FailureReason}";
+
+			throw new InvalidOperationException(failureMessage);
 		}
 
 		return holder.Facts;
@@ -66,15 +67,11 @@ internal sealed class BindingOwnershipFlowFactsSource(BindingContext context) : 
 	private FactsHolder ResolveCore(HirBody body)
 	{
 		if (context.EffectCandidateLowering.Lower(body) is not MirLoweredBody lowered)
-		{
 			return new FactsHolder(null, "the verified lowering did not produce a MIR graph");
-		}
 
 		var facts = MirOwnershipFlowFacts.Capture(lowered.Body);
 		if (facts is null || !facts.Matches(lowered.Body, MirOwnershipFlowFacts.SemanticPolicyRevision))
-		{
 			return new FactsHolder(null, "the MIR graph did not produce matching verified ownership-flow facts");
-		}
 
 		return new FactsHolder(facts, null);
 	}
@@ -87,19 +84,16 @@ internal sealed class BindingOwnershipFlowFactsSource(BindingContext context) : 
 	{
 		ArgumentNullException.ThrowIfNull(context);
 		ArgumentNullException.ThrowIfNull(function);
+
 		if (!function.HasBody)
-		{
 			return false;
-		}
 
 		// Concrete HIR publications that have a verified MIR lowering are
 		// executable bodies whose graph facts are mandatory. Recovery,
 		// dependent-template, rejected, and unsupported-lowering bodies are
 		// non-executable snapshots that keep the isolated recovery/tooling path.
 		if (context.GetHirBodyResult(function) is not HirConcreteBody concrete)
-		{
 			return false;
-		}
 
 		return context.EffectCandidateLowering.Lower(concrete.Body) is MirLoweredBody;
 	}
@@ -118,6 +112,7 @@ internal sealed class BindingOwnershipFlowFactsSource(BindingContext context) : 
 		ArgumentNullException.ThrowIfNull(context);
 		ArgumentNullException.ThrowIfNull(function);
 		ArgumentNullException.ThrowIfNull(consumer);
+
 		if (!RequiresVerifiedFacts(context, function))
 		{
 			return facts;
@@ -125,55 +120,86 @@ internal sealed class BindingOwnershipFlowFactsSource(BindingContext context) : 
 
 		if (facts is null)
 		{
-			throw new InvalidOperationException(
-				$"{consumer} requires verified ownership-flow facts for executable function '{function.Name}' but none were supplied.");
+			var missingFactsMessage = $"{consumer} requires verified ownership-flow facts for executable function '{function.Name}' but none were supplied.";
+
+			throw new InvalidOperationException(missingFactsMessage);
 		}
 
 		if (!string.Equals(facts.PolicyRevision, MirOwnershipFlowFacts.SemanticPolicyRevision, StringComparison.Ordinal))
 		{
-			throw new InvalidOperationException(
-				$"{consumer} rejected ownership-flow facts for executable function '{function.Name}' because policy revision '{facts.PolicyRevision}' does not match '{MirOwnershipFlowFacts.SemanticPolicyRevision}'.");
+			var policyRevisionMessage = $"{consumer} rejected ownership-flow facts for executable function '{function.Name}' because policy revision '{facts.PolicyRevision}' does not match '{MirOwnershipFlowFacts.SemanticPolicyRevision}'.";
+
+			throw new InvalidOperationException(policyRevisionMessage);
 		}
 
-		if (context.GetHirBody(function) is not { } body
-			|| context.GetCurrentHirBodyInstance(function) is not { } currentInstance)
+		if (!TryResolveCurrentPublication(context, function, out var body, out var currentInstance))
 		{
-			throw new InvalidOperationException(
-				$"{consumer} requires a concrete HIR body and instance for executable function '{function.Name}'.");
+			var missingPublicationMessage = $"{consumer} requires a concrete HIR body and instance for executable function '{function.Name}'.";
+
+			throw new InvalidOperationException(missingPublicationMessage);
 		}
 
 		if (!facts.Instance.Source.Equals(currentInstance))
 		{
-			throw new InvalidOperationException(
-				$"{consumer} rejected ownership-flow facts for executable function '{function.Name}' because the body instance does not match the current HIR publication.");
+			var bodyInstanceMessage = $"{consumer} rejected ownership-flow facts for executable function '{function.Name}' because the body instance does not match the current HIR publication.";
+
+			throw new InvalidOperationException(bodyInstanceMessage);
 		}
 
 		if (!ReferenceEquals(facts.Revision, facts.Instance.Revision))
 		{
-			throw new InvalidOperationException(
-				$"{consumer} rejected ownership-flow facts for executable function '{function.Name}' because the fact revision does not match the body instance revision.");
+			var factRevisionMessage = $"{consumer} rejected ownership-flow facts for executable function '{function.Name}' because the fact revision does not match the body instance revision.";
+
+			throw new InvalidOperationException(factRevisionMessage);
 		}
 
 		if (context.EffectCandidateLowering.Lower(body) is not MirLoweredBody lowered)
 		{
-			throw new InvalidOperationException(
-				$"{consumer} requires a verified MIR lowering for executable function '{function.Name}'.");
+			var missingLoweringMessage = $"{consumer} requires a verified MIR lowering for executable function '{function.Name}'.";
+
+			throw new InvalidOperationException(missingLoweringMessage);
 		}
 
 		if (!ReferenceEquals(lowered.Body.Revision, facts.Revision))
 		{
-			throw new InvalidOperationException(
-				$"{consumer} rejected ownership-flow facts for executable function '{function.Name}' because the graph revision does not match the verified MIR lowering.");
+			var graphRevisionMessage = $"{consumer} rejected ownership-flow facts for executable function '{function.Name}' because the graph revision does not match the verified MIR lowering.";
+
+			throw new InvalidOperationException(graphRevisionMessage);
 		}
 
-		if (facts is MirOwnershipFlowFacts concrete
-			&& !concrete.Matches(lowered.Body, MirOwnershipFlowFacts.SemanticPolicyRevision))
+		if (facts is not MirOwnershipFlowFacts concrete)
+			return facts;
+
+		if (!concrete.Matches(lowered.Body, MirOwnershipFlowFacts.SemanticPolicyRevision))
 		{
-			throw new InvalidOperationException(
-				$"{consumer} rejected ownership-flow facts for executable function '{function.Name}' because the verified graph dependencies do not match.");
+			var graphDependencyMessage = $"{consumer} rejected ownership-flow facts for executable function '{function.Name}' because the verified graph dependencies do not match.";
+
+			throw new InvalidOperationException(graphDependencyMessage);
 		}
 
 		return facts;
+	}
+
+	/// <summary>
+	/// Resolves the current concrete HIR body and instance for one function
+	/// while preserving the body-first lookup order.
+	/// </summary>
+	private static bool TryResolveCurrentPublication(BindingContext context, FunctionDeclarationSyntax function,
+		out HirBody body, out HirBodyInstanceId currentInstance)
+	{
+		body = null!;
+		currentInstance = null!;
+
+		if (context.GetHirBody(function) is not { } resolvedBody)
+			return false;
+
+		if (context.GetCurrentHirBodyInstance(function) is not { } resolvedInstance)
+			return false;
+
+		body = resolvedBody;
+		currentInstance = resolvedInstance;
+
+		return true;
 	}
 
 	/// <summary>

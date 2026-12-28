@@ -5,19 +5,58 @@ using Cvolo.Analysis.Symbols.Base;
 namespace Cvolo.Analysis.HIR;
 
 /// <summary>
-/// Role played by one operation operand reference in the closed catalog.
+/// Semantic role played by one operation operand reference in the closed catalog.
 /// </summary>
 internal enum HirOperandRole
 {
+	/// <summary>
+	/// The operand is a general data input or child operation.
+	/// </summary>
 	Operand,
+
+	/// <summary>
+	/// The operand supplies the condition evaluated by structured control.
+	/// </summary>
 	Condition,
+
+	/// <summary>
+	/// The operand is the region executed when a condition holds.
+	/// </summary>
 	ThenBranch,
+
+	/// <summary>
+	/// The operand is the region executed when a condition fails.
+	/// </summary>
 	ElseBranch,
+
+	/// <summary>
+	/// The operand addresses storage rather than producing a loaded value.
+	/// </summary>
 	Place,
+
+	/// <summary>
+	/// The operand supplies the receiver of a call or member access.
+	/// </summary>
 	Receiver,
+
+	/// <summary>
+	/// The operand names a target region, local, or dispatch destination.
+	/// </summary>
 	Target,
+
+	/// <summary>
+	/// The operand identifies a local storage slot.
+	/// </summary>
 	Local,
+
+	/// <summary>
+	/// The operand identifies a lexical region.
+	/// </summary>
 	Region,
+
+	/// <summary>
+	/// The operand is one element of an ordered child sequence.
+	/// </summary>
 	Sequence
 }
 
@@ -59,66 +98,156 @@ internal sealed record HirOperationDescriptor(
 /// </summary>
 internal static class HirOperationCatalog
 {
-	private static readonly ImmutableDictionary<Type, HirOperationDescriptor> Descriptors = Build();
+	private static readonly ImmutableDictionary<Type, HirOperationDescriptor> _descriptors = Build();
 
+	/// <summary>
+	/// Looks up catalog metadata for a concrete operation type.
+	/// </summary>
 	internal static bool TryGetDescriptor(Type operationType, out HirOperationDescriptor descriptor)
 	{
 		ArgumentNullException.ThrowIfNull(operationType);
-		if (Descriptors.TryGetValue(operationType, out var found))
+
+		if (_descriptors.TryGetValue(operationType, out var found))
 		{
 			descriptor = found;
+
 			return true;
 		}
 
 		descriptor = null!;
+
 		return false;
 	}
 
+	/// <summary>
+	/// Looks up catalog metadata for an instantiated operation's concrete type.
+	/// </summary>
 	internal static bool TryGetDescriptor(HirOperation operation, out HirOperationDescriptor descriptor)
 	{
 		ArgumentNullException.ThrowIfNull(operation);
+
 		return TryGetDescriptor(operation.GetType(), out descriptor);
 	}
 
+	/// <summary>
+	/// Checks that a descriptor carries every required catalog rule, role, and
+	/// obligation invariant before it can be registered.
+	/// </summary>
 	internal static bool IsWellFormed(HirOperationDescriptor? descriptor)
 	{
-		if (descriptor is null || descriptor.OperationType is null)
+		if (descriptor is null)
+		{
 			return false;
+		}
 
-		var typeName = descriptor.OperationType.Name;
-		if (descriptor.OperationType == typeof(HirOperation) || !descriptor.OperationType.IsSubclassOf(typeof(HirOperation))
-			|| string.IsNullOrWhiteSpace(typeName)
-			|| descriptor.ResultCategory == HirValueCategory.Unset || descriptor.ChildRoles.IsDefault
-			|| descriptor.PayloadFields.IsDefault
-			|| !string.Equals(descriptor.LoweringHandler, $"mir.lower.{typeName}", StringComparison.Ordinal)
-			|| !string.Equals(descriptor.StructuralVerifier, $"hir.verify.{typeName}", StringComparison.Ordinal)
-			|| !string.Equals(descriptor.MirConstructionRule, $"mir.construct.{typeName}", StringComparison.Ordinal)
-			|| !string.Equals(descriptor.RequiredAnalysisObligation, $"analysis.hir.{typeName}", StringComparison.Ordinal)
-			|| descriptor.RequiredObligations.IsDefaultOrEmpty
-			|| descriptor.DischargePhase == HirDischargePhase.Unset)
+		if (descriptor.OperationType is null)
+		{
 			return false;
+		}
+
+		var operationType = descriptor.OperationType;
+		var typeName = operationType.Name;
+
+		if (operationType == typeof(HirOperation))
+		{
+			return false;
+		}
+
+		if (!operationType.IsSubclassOf(typeof(HirOperation)))
+		{
+			return false;
+		}
+
+		if (string.IsNullOrWhiteSpace(typeName))
+		{
+			return false;
+		}
+
+		if (descriptor.ResultCategory == HirValueCategory.Unset)
+		{
+			return false;
+		}
+
+		if (descriptor.ChildRoles.IsDefault)
+		{
+			return false;
+		}
+
+		if (descriptor.PayloadFields.IsDefault)
+		{
+			return false;
+		}
+
+		if (!string.Equals(descriptor.LoweringHandler, $"mir.lower.{typeName}", StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		if (!string.Equals(descriptor.StructuralVerifier, $"hir.verify.{typeName}", StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		if (!string.Equals(descriptor.MirConstructionRule, $"mir.construct.{typeName}", StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		if (!string.Equals(descriptor.RequiredAnalysisObligation, $"analysis.hir.{typeName}", StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		if (descriptor.RequiredObligations.IsDefaultOrEmpty)
+		{
+			return false;
+		}
+
+		if (descriptor.DischargePhase == HirDischargePhase.Unset)
+		{
+			return false;
+		}
 
 		if (descriptor.ChildRoles.Any(role => role is null || string.IsNullOrWhiteSpace(role.PropertyName)))
+		{
 			return false;
+		}
 
 		if (descriptor.PayloadFields.Any(string.IsNullOrWhiteSpace))
+		{
 			return false;
+		}
 
 		var obligations = new HashSet<HirObligationKind>();
+
 		foreach (var obligation in descriptor.RequiredObligations)
 		{
-			if (!Enum.IsDefined(obligation) || !obligations.Add(obligation))
+			if (!Enum.IsDefined(obligation))
+			{
 				return false;
+			}
+
+			var added = obligations.Add(obligation);
+			if (!added)
+			{
+				return false;
+			}
 		}
 
 		return obligations.Count != 0;
 	}
 
+	/// <summary>
+	/// Returns all descriptor metadata ordered by full operation type name.
+	/// </summary>
 	internal static ImmutableArray<HirOperationDescriptor> All()
 	{
-		return [.. Descriptors.Values.OrderBy(descriptor => descriptor.OperationType.FullName, StringComparer.Ordinal)];
+		return [.. _descriptors.Values.OrderBy(descriptor => descriptor.OperationType.FullName, StringComparer.Ordinal)];
 	}
 
+	/// <summary>
+	/// Builds the immutable registry of all concrete HIR operation descriptors.
+	/// </summary>
 	private static ImmutableDictionary<Type, HirOperationDescriptor> Build()
 	{
 		var builder = ImmutableDictionary.CreateBuilder<Type, HirOperationDescriptor>();
@@ -221,67 +350,107 @@ internal static class HirOperationCatalog
 		RegisterControl(builder, typeof(HirExpressionStatement));
 
 		RegisterCleanup(builder, typeof(HirDiscard));
+
 		return builder.ToImmutable();
 	}
 
+	/// <summary>
+	/// Registers a pure value operation descriptor.
+	/// </summary>
 	private static void RegisterValue(ImmutableDictionary<Type, HirOperationDescriptor>.Builder builder, Type type)
 	{
 		Add(builder, type, HirValueCategory.Value, HirDischargePhase.Selection);
 	}
 
+	/// <summary>
+	/// Registers a place operation descriptor.
+	/// </summary>
 	private static void RegisterPlace(ImmutableDictionary<Type, HirOperationDescriptor>.Builder builder, Type type)
 	{
 		Add(builder, type, HirValueCategory.Place, HirDischargePhase.Selection);
 	}
 
+	/// <summary>
+	/// Registers an update operation descriptor.
+	/// </summary>
 	private static void RegisterUpdate(ImmutableDictionary<Type, HirOperationDescriptor>.Builder builder, Type type)
 	{
 		Add(builder, type, HirValueCategory.Update, HirDischargePhase.Ownership);
 	}
 
+	/// <summary>
+	/// Registers a storage operation descriptor.
+	/// </summary>
 	private static void RegisterStorage(ImmutableDictionary<Type, HirOperationDescriptor>.Builder builder, Type type)
 	{
 		Add(builder, type, HirValueCategory.Storage, HirDischargePhase.Ownership);
 	}
 
+	/// <summary>
+	/// Registers a structured control operation descriptor.
+	/// </summary>
 	private static void RegisterControl(ImmutableDictionary<Type, HirOperationDescriptor>.Builder builder, Type type)
 	{
 		Add(builder, type, HirValueCategory.Control, HirDischargePhase.Flow);
 	}
 
+	/// <summary>
+	/// Registers a cleanup operation descriptor.
+	/// </summary>
 	private static void RegisterCleanup(ImmutableDictionary<Type, HirOperationDescriptor>.Builder builder, Type type)
 	{
 		Add(builder, type, HirValueCategory.Cleanup, HirDischargePhase.Completion);
 	}
 
+	/// <summary>
+	/// Describes and registers one operation type, rejecting duplicate or malformed entries.
+	/// </summary>
 	private static void Add(ImmutableDictionary<Type, HirOperationDescriptor>.Builder builder, Type type,
 		HirValueCategory category, HirDischargePhase phase)
 	{
 		var descriptor = Describe(type, category, phase);
-		if (!IsWellFormed(descriptor) || !builder.TryAdd(type, descriptor))
+		if (!IsWellFormed(descriptor))
+		{
 			throw new InvalidOperationException($"The HIR operation catalog cannot register '{type.Name}'.");
+		}
+
+		var added = builder.TryAdd(type, descriptor);
+		if (!added)
+		{
+			throw new InvalidOperationException($"The HIR operation catalog cannot register '{type.Name}'.");
+		}
 	}
 
+	/// <summary>
+	/// Inspects an operation type's declared properties and builds its catalog descriptor.
+	/// </summary>
 	private static HirOperationDescriptor Describe(Type type, HirValueCategory category, HirDischargePhase phase)
 	{
 		var properties = type.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
 			.Where(property => property.GetMethod is not null && property.Name != "EqualityContract")
-			.OrderBy(property => property.Name, StringComparer.Ordinal).ToArray();
+			.OrderBy(property => property.Name, StringComparer.Ordinal)
+			.ToArray();
 		var children = ImmutableArray.CreateBuilder<HirOperandRoleSpec>();
 		var payload = ImmutableArray.CreateBuilder<string>();
+
 		foreach (var property in properties)
 		{
 			if (property.Name is "Id" or "Origin")
+			{
 				continue;
+			}
 
 			if (TryGetChildSpec(property, out var child))
 			{
 				children.Add(child);
+
 				continue;
 			}
 
 			if (property.PropertyType != typeof(TypeIdentity) && property.PropertyType != typeof(HirSignature))
+			{
 				payload.Add(property.Name);
+			}
 		}
 
 		var obligations = ImmutableArray.CreateBuilder<HirObligationKind>();
@@ -289,14 +458,26 @@ internal static class HirOperationCatalog
 		obligations.Add(HirObligationKind.ResultTyped);
 		obligations.Add(HirObligationKind.OriginBound);
 		obligations.Add(HirObligationKind.SafetyChecked);
+
 		if (category is HirValueCategory.Place or HirValueCategory.Update or HirValueCategory.Storage)
+		{
 			obligations.Add(HirObligationKind.ScopeValid);
+		}
+
 		if (category is HirValueCategory.Update or HirValueCategory.Cleanup)
+		{
 			obligations.Add(HirObligationKind.TransferChecked);
+		}
+
 		if (category is HirValueCategory.Update or HirValueCategory.Storage or HirValueCategory.Cleanup)
+		{
 			obligations.Add(HirObligationKind.CleanupScheduled);
+		}
+
 		if (category == HirValueCategory.Control)
+		{
 			obligations.Add(HirObligationKind.ControlClosed);
+		}
 
 		return new HirOperationDescriptor(type, category, children.ToImmutable(), payload.ToImmutable(),
 			$"mir.lower.{type.Name}", $"hir.verify.{type.Name}", obligations.ToImmutable(), phase)
@@ -306,12 +487,17 @@ internal static class HirOperationCatalog
 		};
 	}
 
+	/// <summary>
+	/// Recognizes one declared property as a child operation, local, or region operand.
+	/// </summary>
 	private static bool TryGetChildSpec(PropertyInfo property, out HirOperandRoleSpec spec)
 	{
 		var propertyType = property.PropertyType;
-		var isNullable = Nullable.GetUnderlyingType(propertyType) is not null;
-		var underlying = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
+		var nullableUnderlying = Nullable.GetUnderlyingType(propertyType);
+		var isNullable = nullableUnderlying is not null;
+		var underlying = nullableUnderlying ?? propertyType;
 		var isSequence = false;
+
 		if (underlying.IsGenericType && underlying.GetGenericTypeDefinition() == typeof(ImmutableArray<>))
 		{
 			isSequence = true;
@@ -331,22 +517,26 @@ internal static class HirOperationCatalog
 				_ => isSequence ? HirOperandRole.Sequence : HirOperandRole.Operand
 			};
 			spec = new HirOperandRoleSpec(property.Name, role, isNullable, isSequence);
+
 			return true;
 		}
 
 		if (underlying == typeof(HirLocalId))
 		{
 			spec = new HirOperandRoleSpec(property.Name, HirOperandRole.Local, isNullable, isSequence);
+
 			return true;
 		}
 
 		if (underlying == typeof(HirRegionId))
 		{
 			spec = new HirOperandRoleSpec(property.Name, HirOperandRole.Region, isNullable, isSequence);
+
 			return true;
 		}
 
 		spec = null!;
+
 		return false;
 	}
 }

@@ -9,13 +9,34 @@ namespace Cvolo.Analysis.HIR;
 /// </summary>
 internal abstract record HirBodyResult;
 
+/// <summary>
+/// A completely bound and structurally verified concrete body product.
+/// </summary>
 internal sealed record HirConcreteBody(HirBody Body) : HirBodyResult;
 
+/// <summary>
+/// Reason why binding produced no executable body for a source declaration.
+/// </summary>
 internal enum HirUnavailableBodyKind
 {
+	/// <summary>
+	/// The declaration has erroneous source input and retains recovery diagnostics.
+	/// </summary>
 	Recovery,
+
+	/// <summary>
+	/// The declaration depends on generic substitution that has not been provided.
+	/// </summary>
 	Dependent,
+
+	/// <summary>
+	/// The declaration uses syntax that has no represented HIR form yet.
+	/// </summary>
 	Unrepresented,
+
+	/// <summary>
+	/// The requested specialization was rejected by semantic validation.
+	/// </summary>
 	RejectedSpecialization
 }
 

@@ -5,21 +5,35 @@ namespace Cvolo.Analysis.Semantics;
 /// <summary>
 /// Primitive categories shared by selected scalar descriptors and their
 /// frozen HIR verifier. Native width is supplied by the binding target;
-/// character storage retains the current pre-INC10 contract.
+/// character storage retains the existing scalar contract.
 /// </summary>
 public static class ScalarPrimitiveFacts
 {
+	/// <summary>
+	/// Checks whether the primitive is a signed integer type, including native signed integers.
+	/// </summary>
 	internal static bool IsSignedInteger(TypeIdentity type)
 	{
 		return type.Primitive is PrimitiveKind.SByte or PrimitiveKind.Short or PrimitiveKind.Int or PrimitiveKind.Long or PrimitiveKind.NInt;
 	}
 
+	/// <summary>
+	/// Checks whether the primitive is an integer type that participates in numeric arithmetic.
+	/// </summary>
 	internal static bool IsNumericInteger(TypeIdentity type)
 	{
-		return IsSignedInteger(type) || type.Primitive is PrimitiveKind.Byte or PrimitiveKind.UShort or PrimitiveKind.UInt
+		if (IsSignedInteger(type))
+		{
+			return true;
+		}
+
+		return type.Primitive is PrimitiveKind.Byte or PrimitiveKind.UShort or PrimitiveKind.UInt
 			or PrimitiveKind.ULong or PrimitiveKind.NUInt;
 	}
 
+	/// <summary>
+	/// Checks whether the primitive is any integer type, including character types.
+	/// </summary>
 	internal static bool IsInteger(TypeIdentity type)
 	{
 		return IsNumericInteger(type) || type.Primitive is PrimitiveKind.Char or PrimitiveKind.NChar;
@@ -33,6 +47,9 @@ public static class ScalarPrimitiveFacts
 		return IsNumericInteger(type);
 	}
 
+	/// <summary>
+	/// Checks whether the primitive is one of the floating-point types.
+	/// </summary>
 	internal static bool IsFloating(TypeIdentity type)
 	{
 		return type.Primitive is PrimitiveKind.Float or PrimitiveKind.Double;
@@ -43,9 +60,22 @@ public static class ScalarPrimitiveFacts
 	/// </summary>
 	public static bool IsScalar(TypeIdentity type)
 	{
-		return IsInteger(type) || IsFloating(type) || type.Primitive == PrimitiveKind.Bool;
+		if (IsInteger(type))
+		{
+			return true;
+		}
+
+		if (IsFloating(type))
+		{
+			return true;
+		}
+
+		return type.Primitive == PrimitiveKind.Bool;
 	}
 
+	/// <summary>
+	/// Returns the bit width of an integer or character primitive, or zero when it is not an integer type.
+	/// </summary>
 	internal static int IntegerWidth(TypeIdentity type, int nativeBits)
 	{
 		return type.Primitive switch

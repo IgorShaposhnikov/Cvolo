@@ -5,8 +5,14 @@ using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.Symbols;
 
+/// <summary>
+/// A local, parameter, or global variable binding together with its storage metadata.
+/// </summary>
 public sealed class VariableSymbol(string name, TypeSymbol type, bool isMutable) : Symbol(name)
 {
+	/// <summary>
+	/// Declared type of the variable.
+	/// </summary>
 	public TypeSymbol Type { get; } = type;
 
 	/// <summary>
@@ -20,6 +26,7 @@ public sealed class VariableSymbol(string name, TypeSymbol type, bool isMutable)
 	/// of materialized default implementations for nested specialization demands.
 	/// </summary>
 	internal IReadOnlyList<ProtocolConformanceEvidence> ProtocolProofs { get; init; } = [];
+
 	/// <summary>
 	/// Declaration slot of a struct field lifted into an extension's scope.
 	/// Ordinary locals with the same name do not inherit this binding.
@@ -32,27 +39,53 @@ public sealed class VariableSymbol(string name, TypeSymbol type, bool isMutable)
 	/// </summary>
 	internal (TypeIdentity Owner, int Ordinal)? EnumVariant { get; init; }
 
+	/// <summary>
+	/// True when the binding can be assigned after initialization.
+	/// </summary>
 	public bool IsMutable { get; } = isMutable;
 	/// <summary>
 	/// Source-level `val` (distinct from a legacy bare typed declaration).
 	/// </summary>
 	public bool IsExplicitVal { get; set; }
+	/// <summary>
+	/// True when ownership of the current value has been moved elsewhere.
+	/// </summary>
 	public bool IsMoved { get; set; } = false;
+	/// <summary>
+	/// Lexical origin that introduced this binding.
+	/// </summary>
 	public OriginKind Origin { get; set; } = OriginKind.Local;
+	/// <summary>
+	/// True when the storage for this binding lives on the heap.
+	/// </summary>
 	public bool IsHeapAllocated { get; set; } = false;
+	/// <summary>
+	/// True when semantic analysis has proved the binding initialized before use.
+	/// </summary>
 	public bool IsInitialized { get; set; } = false;
+	/// <summary>
+	/// True when the binding is a module-level global.
+	/// </summary>
 	public bool IsGlobal { get; set; } = false;
 
 	/// <summary>
 	/// Declaration-bound static storage plan, required for defined globals
 	/// after semantic validation. Foreign globals have no initializer.
 	/// </summary>
-	public StaticInitializerPlan? StaticInitializer => BoundStaticInitializer?.Plan;
+	public StaticInitializerPlan? StaticInitializer
+	{
+		get => BoundStaticInitializer?.Plan;
+	}
 
+	/// <summary>
+	/// Bound initializer syntax backing the static storage plan, when the global has one.
+	/// </summary>
 	internal HirGlobalInitializer? BoundStaticInitializer { get; set; }
 
+	/// <summary>
+	/// True when the variable stores an unsafe raw pointer.
+	/// </summary>
 	public bool IsRawPointer { get; set; } = false;
-
 	/// <summary>
 	/// The namespace that declared this global; null for the global (root) namespace.
 	/// </summary>
@@ -61,8 +94,10 @@ public sealed class VariableSymbol(string name, TypeSymbol type, bool isMutable)
 	/// <summary>
 	/// Fully-qualified name ("Ns.Sub.Name", or just "Name" for the root namespace).
 	/// </summary>
-	public string QualifiedGlobalName =>
-		string.IsNullOrEmpty(DeclaringNamespace) ? Name : $"{DeclaringNamespace}.{Name}";
+	public string QualifiedGlobalName
+	{
+		get => string.IsNullOrEmpty(DeclaringNamespace) ? Name : $"{DeclaringNamespace}.{Name}";
+	}
 
 	/// <summary>
 	/// True for imported foreign globals (from an extern block or standalone 'extern "C" global ...').

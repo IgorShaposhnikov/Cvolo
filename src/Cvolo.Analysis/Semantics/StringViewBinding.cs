@@ -29,6 +29,10 @@ internal enum StringViewKind
 /// <summary>
 /// Describes one compiler-bound borrowed view over immutable string storage.
 /// </summary>
-/// <param name="Kind">The selected raw view contract.</param>
-/// <param name="ViewType">The slice type presented to source code.</param>
+/// <param name="Kind">
+/// The selected raw view contract.
+/// </param>
+/// <param name="ViewType">
+/// The slice type presented to source code.
+/// </param>
 internal sealed record StringViewBinding(StringViewKind Kind, TypeSymbol ViewType);

@@ -7,7 +7,13 @@ namespace Cvolo.Analysis.Dataflow;
 /// </summary>
 internal enum FlowDirection
 {
+	/// <summary>
+	/// Propagates facts forward along graph edges from entry boundaries.
+	/// </summary>
 	Forward,
+	/// <summary>
+	/// Propagates facts backward against graph edges toward exit boundaries.
+	/// </summary>
 	Backward
 }
 
@@ -17,7 +23,13 @@ internal enum FlowDirection
 /// </summary>
 internal enum FlowLatticeKind
 {
+	/// <summary>
+	/// Facts grow by union as additional paths are discovered.
+	/// </summary>
 	May,
+	/// <summary>
+	/// Facts remain must-hold guarantees and meet by intersection.
+	/// </summary>
 	Must
 }
 
@@ -27,9 +39,21 @@ internal enum FlowLatticeKind
 /// </summary>
 internal enum FlowSolveStatus
 {
+	/// <summary>
+	/// The solver reached a fixed point and may publish facts.
+	/// </summary>
 	Converged,
+	/// <summary>
+	/// The caller cancelled the solve before convergence.
+	/// </summary>
 	Cancelled,
+	/// <summary>
+	/// The solve exhausted its configured propagation or iteration budget.
+	/// </summary>
 	BudgetExceeded,
+	/// <summary>
+	/// The domain rejected a join between states at a boundary.
+	/// </summary>
 	JoinRejected
 }
 
@@ -61,8 +85,12 @@ internal sealed record FlowDependency(string Name, string Revision);
 /// </summary>
 internal sealed class DependencyGraph
 {
+	// Stores the exact named revisions used to validate cached facts.
 	private readonly ImmutableDictionary<string, string> _versions;
 
+	/// <summary>
+	/// Creates a dependency graph backed by immutable version mappings.
+	/// </summary>
 	private DependencyGraph(ImmutableDictionary<string, string> versions)
 	{
 		_versions = versions;
@@ -76,7 +104,10 @@ internal sealed class DependencyGraph
 	/// <summary>
 	/// Exact named dependency revisions.
 	/// </summary>
-	internal ImmutableDictionary<string, string> Versions => _versions;
+	internal ImmutableDictionary<string, string> Versions
+	{
+		get => _versions;
+	}
 
 	/// <summary>
 	/// Adds or replaces one dependency revision.
@@ -84,6 +115,7 @@ internal sealed class DependencyGraph
 	internal DependencyGraph With(string name, string revision)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
 		return new DependencyGraph(_versions.SetItem(name, revision));
 	}
 
@@ -93,16 +125,15 @@ internal sealed class DependencyGraph
 	internal bool Matches(DependencyGraph other)
 	{
 		if (_versions.Count != other._versions.Count)
-		{
 			return false;
-		}
 
 		foreach (var pair in _versions)
 		{
-			if (!other._versions.TryGetValue(pair.Key, out var value) || !string.Equals(value, pair.Value, StringComparison.Ordinal))
-			{
+			if (!other._versions.TryGetValue(pair.Key, out var revision))
 				return false;
-			}
+
+			if (!string.Equals(revision, pair.Value, StringComparison.Ordinal))
+				return false;
 		}
 
 		return true;
@@ -133,8 +164,13 @@ internal sealed record FlowDomainContract(
 internal sealed class FlowDomain<TState>
 	where TState : class
 {
+	// Joins two carrier states and rejects incompatible refinements with null.
 	private readonly Func<TState, TState, TState?> _join;
+
+	// Checks whether two states represent equivalent facts.
 	private readonly Func<TState, TState, bool> _equivalent;
+
+	// Applies the domain-declared operation and edge transfers.
 	private readonly Func<object?, TState, TState> _transferOperation;
 	private readonly Func<object?, TState, TState> _transferEdge;
 
@@ -247,9 +283,7 @@ internal sealed class FlowDomain<TState>
 	{
 		var joined = _join(left, right);
 		if (joined is null)
-		{
 			return null;
-		}
 
 		return _equivalent(left, joined) ? left : joined;
 	}
@@ -259,7 +293,8 @@ internal sealed class FlowDomain<TState>
 	/// </summary>
 	internal TState Join(TState left, TState right)
 	{
-		return TryJoin(left, right) ?? throw new InvalidOperationException($"Domain '{Name}' rejected the join.");
+		return TryJoin(left, right)
+			?? throw new InvalidOperationException($"Domain '{Name}' rejected the join.");
 	}
 
 	/// <summary>
@@ -288,11 +323,7 @@ internal sealed class FlowDomain<TState>
 			ImmutableHashSet<TValue>.Empty,
 			universe,
 			boundary,
-			(left, right) =>
-			{
-				var joined = left.Union(right);
-				return left.SetEquals(joined) ? left : joined;
-			},
+			JoinWithUnion,
 			(left, right) => left.SetEquals(right),
 			(_, state) => state,
 			(_, state) => state,
@@ -320,11 +351,7 @@ internal sealed class FlowDomain<TState>
 			ImmutableHashSet<TValue>.Empty,
 			universe,
 			boundary,
-			(left, right) =>
-			{
-				var joined = left.Intersect(right);
-				return left.SetEquals(joined) ? left : joined;
-			},
+			JoinWithIntersection,
 			(left, right) => left.SetEquals(right),
 			(_, state) => state,
 			(_, state) => state,
@@ -332,6 +359,34 @@ internal sealed class FlowDomain<TState>
 			[],
 			terminationPolicy ?? FlowTerminationPolicy.Finite,
 			name);
+	}
+
+	/// <summary>
+	/// Joins two may-set states by union and reuses the left state when the
+	/// facts are unchanged.
+	/// </summary>
+	private static ImmutableHashSet<TValue> JoinWithUnion<TValue>(
+		ImmutableHashSet<TValue> left,
+		ImmutableHashSet<TValue> right)
+		where TValue : notnull
+	{
+		var joined = left.Union(right);
+
+		return left.SetEquals(joined) ? left : joined;
+	}
+
+	/// <summary>
+	/// Joins two must-set states by intersection and reuses the left state
+	/// when the facts are unchanged.
+	/// </summary>
+	private static ImmutableHashSet<TValue> JoinWithIntersection<TValue>(
+		ImmutableHashSet<TValue> left,
+		ImmutableHashSet<TValue> right)
+		where TValue : notnull
+	{
+		var joined = left.Intersect(right);
+
+		return left.SetEquals(joined) ? left : joined;
 	}
 }
 
@@ -342,28 +397,44 @@ internal sealed class FlowDomain<TState>
 internal sealed class FlowGraph<TNode>
 	where TNode : notnull
 {
+	// Immutable successor and predecessor adjacency tables for every carrier node.
 	private readonly Dictionary<TNode, ImmutableArray<TNode>> _successors;
 	private readonly Dictionary<TNode, ImmutableArray<TNode>> _predecessors;
 
-	private FlowGraph(IEnumerable<TNode> nodes, IEnumerable<(TNode Source, TNode Target)> edges, TNode? entry)
+	/// <summary>
+	/// Builds immutable adjacency tables and validates every edge endpoint.
+	/// </summary>
+	private FlowGraph(
+		IEnumerable<TNode> nodes,
+		IEnumerable<(TNode Source, TNode Target)> edges,
+		TNode? entry)
 	{
-		var nodeList = nodes.Distinct().ToList();
-		var successors = nodeList.ToDictionary(node => node, _ => ImmutableArray.CreateBuilder<TNode>());
-		var predecessors = nodeList.ToDictionary(node => node, _ => ImmutableArray.CreateBuilder<TNode>());
+		var nodeList = nodes
+			.Distinct()
+			.ToList();
+		var successors = nodeList.ToDictionary(
+			node => node,
+			_ => ImmutableArray.CreateBuilder<TNode>());
+		var predecessors = nodeList.ToDictionary(
+			node => node,
+			_ => ImmutableArray.CreateBuilder<TNode>());
+
 		foreach (var (source, target) in edges)
 		{
 			if (!successors.ContainsKey(source) || !predecessors.ContainsKey(target))
-			{
 				throw new ArgumentException("Flow edge references a node outside the declared carrier.");
-			}
 
 			successors[source].Add(target);
 			predecessors[target].Add(source);
 		}
 
 		Nodes = nodeList.ToImmutableArray();
-		_successors = successors.ToDictionary(pair => pair.Key, pair => pair.Value.ToImmutable());
-		_predecessors = predecessors.ToDictionary(pair => pair.Key, pair => pair.Value.ToImmutable());
+		_successors = successors.ToDictionary(
+			pair => pair.Key,
+			pair => pair.Value.ToImmutable());
+		_predecessors = predecessors.ToDictionary(
+			pair => pair.Key,
+			pair => pair.Value.ToImmutable());
 		Entry = entry;
 	}
 
@@ -399,19 +470,16 @@ internal sealed class FlowGraph<TNode>
 	internal ImmutableHashSet<TNode> Reachable()
 	{
 		if (Entry is null)
-		{
 			return Nodes.ToImmutableHashSet();
-		}
 
 		var reached = ImmutableHashSet.CreateBuilder<TNode>();
 		var pending = new Queue<TNode>();
 		pending.Enqueue(Entry);
+
 		while (pending.TryDequeue(out var current))
 		{
 			if (!reached.Add(current))
-			{
 				continue;
-			}
 
 			foreach (var successor in _successors[current])
 			{
@@ -433,6 +501,7 @@ internal sealed class FlowGraph<TNode>
 		var stack = new Stack<TNode>();
 		var onStack = new HashSet<TNode>();
 		var components = ImmutableArray.CreateBuilder<ImmutableArray<TNode>>();
+
 		foreach (var node in Nodes)
 		{
 			if (!indexes.ContainsKey(node))
@@ -443,6 +512,10 @@ internal sealed class FlowGraph<TNode>
 
 		return components.ToImmutable();
 
+		// <summary>
+		// Performs Tarjan's depth-first visit for one node and emits a strongly
+		// connected component whenever the node is a component root.
+		// </summary>
 		void Visit(TNode node)
 		{
 			indexes[node] = index;
@@ -465,19 +538,17 @@ internal sealed class FlowGraph<TNode>
 			}
 
 			if (lowLinks[node] != indexes[node])
-			{
 				return;
-			}
 
 			var component = ImmutableArray.CreateBuilder<TNode>();
+
 			while (stack.TryPop(out var member))
 			{
 				onStack.Remove(member);
 				component.Add(member);
+
 				if (EqualityComparer<TNode>.Default.Equals(member, node))
-				{
 					break;
-				}
 			}
 
 			components.Add(component.ToImmutable());
@@ -487,7 +558,10 @@ internal sealed class FlowGraph<TNode>
 	/// <summary>
 	/// Builds a sealed graph with optional entry for exact reachability.
 	/// </summary>
-	internal static FlowGraph<TNode> Create(IEnumerable<TNode> nodes, IEnumerable<(TNode Source, TNode Target)> edges, TNode? entry = default)
+	internal static FlowGraph<TNode> Create(
+		IEnumerable<TNode> nodes,
+		IEnumerable<(TNode Source, TNode Target)> edges,
+		TNode? entry = default)
 	{
 		return new FlowGraph<TNode>(nodes, edges, entry);
 	}
@@ -501,7 +575,13 @@ internal sealed class FlowSolveResult<TNode, TState>
 	where TNode : notnull
 	where TState : class
 {
-	private FlowSolveResult(AnalysisResult<TNode, TState>? result, FlowSolveFailure? failure)
+	/// <summary>
+	/// Creates a solve result containing either published facts or an explicit
+	/// failure.
+	/// </summary>
+	private FlowSolveResult(
+		AnalysisResult<TNode, TState>? result,
+		FlowSolveFailure? failure)
 	{
 		Result = result;
 		Failure = failure;
@@ -563,8 +643,10 @@ internal static class FlowSolver
 	{
 		if (seeds.Count == 0)
 		{
-			return FlowSolveResult<TNode, TState>.Failed(new FlowSolveFailure(FlowSolveStatus.JoinRejected,
-				"At least one reachable boundary seed is required."));
+			return FlowSolveResult<TNode, TState>.Failed(
+				new FlowSolveFailure(
+					FlowSolveStatus.JoinRejected,
+					"At least one reachable boundary seed is required."));
 		}
 
 		var policy = limits ?? domain.TerminationPolicy;
@@ -579,49 +661,52 @@ internal static class FlowSolver
 		{
 			if (!DomainContains(graph, pair.Key))
 			{
-				return FlowSolveResult<TNode, TState>.Failed(new FlowSolveFailure(FlowSolveStatus.JoinRejected,
-					"Boundary seed references a node outside the sealed graph."));
+				return FlowSolveResult<TNode, TState>.Failed(
+					new FlowSolveFailure(
+						FlowSolveStatus.JoinRejected,
+						"Boundary seed references a node outside the sealed graph."));
 			}
 
 			var propagated = Propagate(pair.Key, pair.Value, out var failure);
 			if (!propagated)
-			{
 				return FlowSolveResult<TNode, TState>.Failed(failure!);
-			}
 		}
 
 		while (schedule.Count != 0)
 		{
 			if (cancellationToken.IsCancellationRequested)
 			{
-				return FlowSolveResult<TNode, TState>.Failed(new FlowSolveFailure(FlowSolveStatus.Cancelled,
-					$"Domain '{domain.Name}' was cancelled before convergence."));
+				return FlowSolveResult<TNode, TState>.Failed(
+					new FlowSolveFailure(
+						FlowSolveStatus.Cancelled,
+						$"Domain '{domain.Name}' was cancelled before convergence."));
 			}
 
 			if (policy.MaxIterations is { } iterationLimit && steps >= iterationLimit)
-			{
 				return BudgetFailure();
-			}
 
 			var node = schedule.Dequeue();
 			scheduled.Remove(node);
 			steps++;
 			var transferred = nodeTransfer(node, states[node]);
 			outgoing[node] = transferred;
-			var neighbors = domain.Direction == FlowDirection.Forward ? graph.Successors(node) : graph.Predecessors(node);
+			var neighbors = domain.Direction == FlowDirection.Forward
+				? graph.Successors(node)
+				: graph.Predecessors(node);
+
 			for (var ordinal = 0; ordinal < neighbors.Length; ordinal++)
 			{
 				var neighbor = neighbors[ordinal];
-				var refined = edgeTransfer is null ? transferred : edgeTransfer(node, neighbor, transferred);
+				var refined = edgeTransfer is null
+					? transferred
+					: edgeTransfer(node, neighbor, transferred);
 				var key = domain.Direction == FlowDirection.Forward
 					? new FlowEdgeKey<TNode>(node, neighbor, ordinal)
 					: new FlowEdgeKey<TNode>(neighbor, node, ordinal);
 				edgeStates[key] = refined;
 				var propagated = Propagate(neighbor, refined, out var failure);
 				if (!propagated)
-				{
 					return FlowSolveResult<TNode, TState>.Failed(failure!);
-				}
 			}
 		}
 
@@ -638,22 +723,32 @@ internal static class FlowSolver
 			ImmutableDictionary<FlowProgramPoint<TNode>, TState>.Empty,
 			diagnostics.IsDefault ? [] : diagnostics,
 			DependencyGraph.Empty.Versions);
+
 		return FlowSolveResult<TNode, TState>.Converged(result);
 
+		// <summary>
+		// Attempts to join one incoming state into the worklist and reports whether
+		// propagation succeeded without a policy or join failure.
+		// </summary>
 		bool Propagate(TNode node, TState incoming, out FlowSolveFailure? failure)
 		{
 			failure = null;
+
 			if (cancellationToken.IsCancellationRequested)
 			{
-				failure = new FlowSolveFailure(FlowSolveStatus.Cancelled,
+				failure = new FlowSolveFailure(
+					FlowSolveStatus.Cancelled,
 					$"Domain '{domain.Name}' was cancelled before convergence.");
+
 				return false;
 			}
 
 			if (policy.MaxSteps is { } stepLimit && steps >= stepLimit)
 			{
-				failure = new FlowSolveFailure(FlowSolveStatus.BudgetExceeded,
+				failure = new FlowSolveFailure(
+					FlowSolveStatus.BudgetExceeded,
 					$"Domain '{domain.Name}' exceeded its propagation budget of {stepLimit} steps.");
+
 				return false;
 			}
 
@@ -662,15 +757,15 @@ internal static class FlowSolver
 				var joined = domain.TryJoin(previous, incoming);
 				if (joined is null)
 				{
-					failure = new FlowSolveFailure(FlowSolveStatus.JoinRejected,
+					failure = new FlowSolveFailure(
+						FlowSolveStatus.JoinRejected,
 						$"Domain '{domain.Name}' rejected a join at an outgoing boundary.");
+
 					return false;
 				}
 
 				if (domain.Equivalent(previous, joined))
-				{
 					return true;
-				}
 
 				states[node] = joined;
 			}
@@ -687,13 +782,21 @@ internal static class FlowSolver
 			return true;
 		}
 
+		// <summary>
+		// Creates an explicit budget-exceeded failure for the configured iteration limit.
+		// </summary>
 		FlowSolveResult<TNode, TState> BudgetFailure()
 		{
-			return FlowSolveResult<TNode, TState>.Failed(new FlowSolveFailure(FlowSolveStatus.BudgetExceeded,
-				$"Domain '{domain.Name}' exceeded its iteration budget of {policy.MaxIterations}."));
+			return FlowSolveResult<TNode, TState>.Failed(
+				new FlowSolveFailure(
+					FlowSolveStatus.BudgetExceeded,
+					$"Domain '{domain.Name}' exceeded its iteration budget of {policy.MaxIterations}."));
 		}
 	}
 
+	/// <summary>
+	/// Returns whether the sealed graph contains the supplied carrier node.
+	/// </summary>
 	private static bool DomainContains<TNode>(FlowGraph<TNode> graph, TNode node)
 		where TNode : notnull
 	{

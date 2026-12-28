@@ -13,17 +13,43 @@ namespace Cvolo.Analysis.Queries;
 /// </summary>
 internal sealed record InspectionDumpIdentity(TargetContext Target, CompilationSessionPolicy Policy, string Revision)
 {
+	/// <summary>
+	/// Captures the stable dump identity from a published semantic snapshot.
+	/// </summary>
+	/// <param name="snapshot">
+	/// The published snapshot whose target, policy, and revision are captured.
+	/// </param>
+	/// <returns>
+	/// The inspection dump identity for the supplied snapshot.
+	/// </returns>
 	internal static InspectionDumpIdentity From(SemanticSnapshot snapshot)
 	{
 		ArgumentNullException.ThrowIfNull(snapshot);
+
 		return new InspectionDumpIdentity(snapshot.Target, snapshot.Policy, snapshot.Revision);
 	}
 
+	/// <summary>
+	/// Computes the stable policy identity from the explicit policy values and
+	/// ordinal-sorted source path lists.
+	/// </summary>
+	/// <returns>
+	/// The verified hash of the canonical policy identity text.
+	/// </returns>
 	internal string PolicyIdentity()
 	{
-		var baseSources = string.Join(",", Policy.BaseSourcePaths.OrderBy(path => path, StringComparer.Ordinal).Select(path => JsonSerializer.Serialize(path)));
-		var systemSources = string.Join(",", Policy.SystemSourcePaths.OrderBy(path => path, StringComparer.Ordinal).Select(path => JsonSerializer.Serialize(path)));
+		var baseSources = string.Join(
+			",",
+			Policy.BaseSourcePaths
+				.OrderBy(path => path, StringComparer.Ordinal)
+				.Select(path => JsonSerializer.Serialize(path)));
+		var systemSources = string.Join(
+			",",
+			Policy.SystemSourcePaths
+				.OrderBy(path => path, StringComparer.Ordinal)
+				.Select(path => JsonSerializer.Serialize(path)));
 		var canonical = $"strict:{Policy.StrictOption}|legacy:{Policy.LegacyVisibility}|base:[{baseSources}]|system:[{systemSources}]";
+
 		return VerifiedPublicationBoundary.Hash(canonical);
 	}
 

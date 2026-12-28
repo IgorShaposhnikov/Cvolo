@@ -5,12 +5,34 @@ using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.HIR;
 
+/// <summary>
+/// Parameter passing mode of one selected call argument.
+/// </summary>
 internal enum HirPassingMode
 {
+	/// <summary>
+	/// The argument is passed by value.
+	/// </summary>
 	Value,
+
+	/// <summary>
+	/// The argument is passed as a read-only reference.
+	/// </summary>
 	ReadOnlyReference,
+
+	/// <summary>
+	/// The argument is passed as a mutable reference.
+	/// </summary>
 	MutableReference,
+
+	/// <summary>
+	/// The argument is passed as a raw pointer.
+	/// </summary>
 	RawPointer,
+
+	/// <summary>
+	/// The argument is one trailing variadic operand without a declared parameter.
+	/// </summary>
 	Variadic
 }
 
@@ -29,12 +51,34 @@ internal sealed record HirCallArgument(int? ParameterOrdinal, TypeIdentity? Para
 /// </summary>
 internal sealed record HirArgumentConversion(CallArgumentConversionKind Kind, TypeIdentity? Source, TypeIdentity? Target);
 
+/// <summary>
+/// Classification of the selected receiver source.
+/// </summary>
 internal enum HirReceiverKind
 {
+	/// <summary>
+	/// The receiver source is not yet classified and carries no capability facts.
+	/// </summary>
 	Unclassified,
+
+	/// <summary>
+	/// The receiver is a written explicit value expression.
+	/// </summary>
 	ExplicitValue,
+
+	/// <summary>
+	/// The receiver is the implicit this value of an instance member.
+	/// </summary>
 	ImplicitThis,
+
+	/// <summary>
+	/// The receiver identifies the fresh destination of a constructor call.
+	/// </summary>
 	ConstructorDestination,
+
+	/// <summary>
+	/// The receiver identifies the destination supplied by a delegating constructor.
+	/// </summary>
 	DelegatingDestination
 }
 
@@ -57,6 +101,10 @@ internal sealed record HirReceiverSource(HirReceiverKind Kind, TypeIdentity? Typ
 	/// and cannot be admitted as a concrete constrained HIR invocation.
 	/// </summary>
 	internal bool UsesConstraintWitness { get; init; }
+
+	/// <summary>
+	/// The materialized constraint witnesses captured for the receiver parameter.
+	/// </summary>
 	internal ImmutableArray<HirConstraintWitness> ConstraintWitnesses { get; init; } = [];
 }
 
@@ -118,82 +166,463 @@ internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kin
 	/// </summary>
 	internal HirSnapshotRevision? QueryRevision { get; init; }
 
+	/// <summary>
+	/// Checks that the selection carries a consistent receiver, call shape,
+	/// conversion set, and argument vector before it is admitted to HIR.
+	/// </summary>
 	internal bool IsValid()
 	{
-		if (ReceiverParameterCount is < 0 or > 1 || IsDelegate && ReceiverParameterCount != 0
-			|| IsSafeExportCall && (!IsNative || IsDelegate || IsVariadic || Kind != CallableKind.Free || ReceiverParameterCount != 0)
-			|| IsSafeNativeImport && (IsSafeExportCall || !IsNative || IsDelegate || IsVariadic || Kind != CallableKind.Free || ReceiverParameterCount != 0)
-			|| IsSafeStandaloneExtern && (IsSafeExportCall || !IsNative || IsDelegate || Kind != CallableKind.Free || ReceiverParameterCount != 0)
-			|| DelegateGlobal is { } global && (!IsDelegate || !global.Type.Equals(Signature.Callable))
-			|| Kind == CallableKind.Associated && ReceiverParameterCount != 0
-			|| (ReceiverParameterCount == 1) != (Receiver is not null)
-			|| WrittenArgumentCount < 0 || WrittenArgumentCount > Arguments.Length
-			|| Arguments.Length < Signature.Parameters.Length || !IsVariadic && Arguments.Length != Signature.Parameters.Length)
-			return false;
-
-		if (Receiver is { } receiver)
+		if (!HasValidConfiguration())
 		{
-			var source = receiver.Source;
-			if (receiver.Origin is not (HirWrittenOrigin or HirGeneratedOrigin) || receiver.Origin.DefaultParameter is not null
-				|| receiver.PassingMode == HirPassingMode.Variadic
-				|| (source.Kind == HirReceiverKind.Unclassified) != (source.Type is null)
-				|| (source.Type is null) != (source.IsMutable is null)
-				|| (source.Kind is HirReceiverKind.ExplicitValue or HirReceiverKind.ImplicitThis) != (source.StoragePath is not null)
-				|| (source.Kind is HirReceiverKind.ConstructorDestination or HirReceiverKind.DelegatingDestination) && source.IsMutable != true
-				|| source.ReceiverField is { } field && (source.Kind != HirReceiverKind.ExplicitValue || field.Ordinal < 0 || !field.Type.Equals(source.Type))
-				|| source.UsesConstraintWitness && source.Kind != HirReceiverKind.ExplicitValue
-				|| !source.UsesConstraintWitness && !source.ConstraintWitnesses.IsEmpty
-				|| source.ConstraintWitnesses.Any(witness => !witness.Implementation.Equals(Signature.Callable)
-					|| witness.Subject.IsDependent || witness.Protocol.IsDependent || witness.Requirement.IsDependent
-					|| witness.DefaultDeclaration is { IsDependent: true }))
-				return false;
+			return false;
 		}
 
+		if (!HasValidReceiver())
+		{
+			return false;
+		}
+
+		return AreArgumentsValid();
+	}
+
+	/// <summary>
+	/// Validates call flags, receiver counts, declared argument counts, and the
+	/// compatibility association between those fields.
+	/// </summary>
+	private bool HasValidConfiguration()
+	{
+		if (ReceiverParameterCount is < 0 or > 1)
+		{
+			return false;
+		}
+
+		if (IsDelegate && ReceiverParameterCount != 0)
+		{
+			return false;
+		}
+
+		if (IsSafeExportCall && !HasFreeNativeCallShape())
+		{
+			return false;
+		}
+
+		if (IsSafeNativeImport)
+		{
+			if (IsSafeExportCall || !HasFreeNativeCallShape())
+			{
+				return false;
+			}
+		}
+
+		if (IsSafeStandaloneExtern)
+		{
+			if (IsSafeExportCall || !HasStandaloneExternShape())
+			{
+				return false;
+			}
+		}
+
+		if (DelegateGlobal is { } global)
+		{
+			if (!IsDelegate)
+			{
+				return false;
+			}
+
+			if (!global.Type.Equals(Signature.Callable))
+			{
+				return false;
+			}
+		}
+
+		if (Kind == CallableKind.Associated && ReceiverParameterCount != 0)
+		{
+			return false;
+		}
+
+		if ((ReceiverParameterCount == 1) != (Receiver is not null))
+		{
+			return false;
+		}
+
+		if (WrittenArgumentCount < 0)
+		{
+			return false;
+		}
+
+		if (WrittenArgumentCount > Arguments.Length)
+		{
+			return false;
+		}
+
+		if (Arguments.Length < Signature.Parameters.Length)
+		{
+			return false;
+		}
+
+		if (!IsVariadic && Arguments.Length != Signature.Parameters.Length)
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Checks the free-function native call shape required by safe export and
+	/// safe imported calls.
+	/// </summary>
+	private bool HasFreeNativeCallShape()
+	{
+		if (!IsNative)
+		{
+			return false;
+		}
+
+		if (IsDelegate)
+		{
+			return false;
+		}
+
+		if (IsVariadic)
+		{
+			return false;
+		}
+
+		if (Kind != CallableKind.Free)
+		{
+			return false;
+		}
+
+		return ReceiverParameterCount == 0;
+	}
+
+	/// <summary>
+	/// Checks the native call shape permitted for a safe standalone extern,
+	/// which may be variadic.
+	/// </summary>
+	private bool HasStandaloneExternShape()
+	{
+		if (!IsNative)
+		{
+			return false;
+		}
+
+		if (IsDelegate)
+		{
+			return false;
+		}
+
+		if (Kind != CallableKind.Free)
+		{
+			return false;
+		}
+
+		return ReceiverParameterCount == 0;
+	}
+
+	/// <summary>
+	/// Validates the selected receiver origin, capability facts, and constraint
+	/// witnesses when a receiver is present.
+	/// </summary>
+	private bool HasValidReceiver()
+	{
+		if (Receiver is not { } receiver)
+		{
+			return true;
+		}
+
+		var source = receiver.Source;
+
+		if (receiver.Origin is not (HirWrittenOrigin or HirGeneratedOrigin))
+		{
+			return false;
+		}
+
+		if (receiver.Origin.DefaultParameter is not null)
+		{
+			return false;
+		}
+
+		if (receiver.PassingMode == HirPassingMode.Variadic)
+		{
+			return false;
+		}
+
+		if ((source.Kind == HirReceiverKind.Unclassified) != (source.Type is null))
+		{
+			return false;
+		}
+
+		if ((source.Type is null) != (source.IsMutable is null))
+		{
+			return false;
+		}
+
+		if ((source.Kind is HirReceiverKind.ExplicitValue or HirReceiverKind.ImplicitThis) != (source.StoragePath is not null))
+		{
+			return false;
+		}
+
+		if (source.Kind is HirReceiverKind.ConstructorDestination or HirReceiverKind.DelegatingDestination)
+		{
+			if (source.IsMutable != true)
+			{
+				return false;
+			}
+		}
+
+		if (source.ReceiverField is { } field)
+		{
+			if (source.Kind != HirReceiverKind.ExplicitValue)
+			{
+				return false;
+			}
+
+			if (field.Ordinal < 0)
+			{
+				return false;
+			}
+
+			if (!field.Type.Equals(source.Type))
+			{
+				return false;
+			}
+		}
+
+		if (source.UsesConstraintWitness && source.Kind != HirReceiverKind.ExplicitValue)
+		{
+			return false;
+		}
+
+		if (!source.UsesConstraintWitness && !source.ConstraintWitnesses.IsEmpty)
+		{
+			return false;
+		}
+
+		return !source.ConstraintWitnesses.Any(HasInvalidConstraintWitness);
+	}
+
+	/// <summary>
+	/// Checks whether one captured constraint witness names a different
+	/// callable or depends on unresolved substitution.
+	/// </summary>
+	private bool HasInvalidConstraintWitness(HirConstraintWitness witness)
+	{
+		if (!witness.Implementation.Equals(Signature.Callable))
+		{
+			return true;
+		}
+
+		if (witness.Subject.IsDependent)
+		{
+			return true;
+		}
+
+		if (witness.Protocol.IsDependent)
+		{
+			return true;
+		}
+
+		if (witness.Requirement.IsDependent)
+		{
+			return true;
+		}
+
+		return witness.DefaultDeclaration is { IsDependent: true };
+	}
+
+	/// <summary>
+	/// Validates every argument against its conversion, declared parameter, or
+	/// variadic tail position.
+	/// </summary>
+	private bool AreArgumentsValid()
+	{
 		for (var index = 0; index < Arguments.Length; index++)
 		{
 			var argument = Arguments[index];
 			if (argument.Conversion is { } conversion)
 			{
-				var producedInTarget = conversion.Kind is CallArgumentConversionKind.TargetTypedCallable or CallArgumentConversionKind.DefaultMaterialization;
-				if (!Equals(conversion.Target, argument.ParameterType)
-					|| producedInTarget != (conversion.Source is null)
-					|| conversion.Kind == CallArgumentConversionKind.Identity && !Equals(conversion.Source, conversion.Target)
-					|| (conversion.Kind == CallArgumentConversionKind.DefaultMaterialization) != (argument.Default is not null)
-					|| (conversion.Kind == CallArgumentConversionKind.Variadic) != (argument.ParameterOrdinal is null))
+				if (!IsValidConversion(argument, conversion))
+				{
 					return false;
+				}
 			}
+
 			if (index >= Signature.Parameters.Length)
 			{
-				if (!IsVariadic || index >= WrittenArgumentCount || argument.PassingMode != HirPassingMode.Variadic
-					|| argument.ParameterOrdinal is not null || argument.ParameterType is not null
-					|| argument.Default is not null || argument.Origin is not (HirWrittenOrigin or HirGeneratedOrigin))
+				if (!IsValidVariadicTailArgument(argument, index))
+				{
 					return false;
+				}
 
 				continue;
 			}
 
 			var parameter = Signature.Parameters[index];
-			if (argument.ParameterOrdinal != ReceiverParameterCount + index || !parameter.Type.Equals(argument.ParameterType)
-				|| argument.PassingMode != parameter.PassingMode)
-				return false;
-
-			if (index < WrittenArgumentCount)
-			{
-				if (argument.Default is not null || argument.Origin is not (HirWrittenOrigin or HirGeneratedOrigin))
-					return false;
-			}
-			else if (argument.Default is null || argument.Default != parameter.Default || !argument.Default.HasValidPayload()
-				|| argument.Origin is not HirDefaultedOrigin defaulted
-				|| defaulted.ParameterOrdinal != argument.ParameterOrdinal
-				|| defaulted.ParameterOrdinal < 0
-				|| defaulted.ParameterOrigin is not HirWrittenOrigin
-				|| defaulted.CallOrigin is not HirWrittenOrigin
-				|| Equals(defaulted.ParameterOrigin, defaulted.CallOrigin))
+			if (!IsValidParameterArgument(argument, parameter, index))
 			{
 				return false;
 			}
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// Validates the frozen conversion facts attached to one call argument.
+	/// </summary>
+	private static bool IsValidConversion(HirCallArgument argument, HirArgumentConversion conversion)
+	{
+		var producedInTarget = conversion.Kind is CallArgumentConversionKind.TargetTypedCallable
+			or CallArgumentConversionKind.DefaultMaterialization;
+
+		if (!Equals(conversion.Target, argument.ParameterType))
+		{
+			return false;
+		}
+
+		if (producedInTarget != (conversion.Source is null))
+		{
+			return false;
+		}
+
+		if (conversion.Kind == CallArgumentConversionKind.Identity && !Equals(conversion.Source, conversion.Target))
+		{
+			return false;
+		}
+
+		if ((conversion.Kind == CallArgumentConversionKind.DefaultMaterialization) != (argument.Default is not null))
+		{
+			return false;
+		}
+
+		if ((conversion.Kind == CallArgumentConversionKind.Variadic) != (argument.ParameterOrdinal is null))
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Validates one trailing argument beyond the declared signature parameters.
+	/// </summary>
+	private bool IsValidVariadicTailArgument(HirCallArgument argument, int index)
+	{
+		if (!IsVariadic)
+		{
+			return false;
+		}
+
+		if (index >= WrittenArgumentCount)
+		{
+			return false;
+		}
+
+		if (argument.PassingMode != HirPassingMode.Variadic)
+		{
+			return false;
+		}
+
+		if (argument.ParameterOrdinal is not null)
+		{
+			return false;
+		}
+
+		if (argument.ParameterType is not null)
+		{
+			return false;
+		}
+
+		if (argument.Default is not null)
+		{
+			return false;
+		}
+
+		return argument.Origin is HirWrittenOrigin or HirGeneratedOrigin;
+	}
+
+	/// <summary>
+	/// Validates one argument bound to a declared parameter ordinal, including
+	/// the omitted-default distinction for trailing parameters.
+	/// </summary>
+	private bool IsValidParameterArgument(HirCallArgument argument, HirParameter parameter, int index)
+	{
+		if (argument.ParameterOrdinal != ReceiverParameterCount + index)
+		{
+			return false;
+		}
+
+		if (!parameter.Type.Equals(argument.ParameterType))
+		{
+			return false;
+		}
+
+		if (argument.PassingMode != parameter.PassingMode)
+		{
+			return false;
+		}
+
+		if (index < WrittenArgumentCount)
+		{
+			if (argument.Default is not null)
+			{
+				return false;
+			}
+
+			return argument.Origin is HirWrittenOrigin or HirGeneratedOrigin;
+		}
+
+		return IsValidDefaultedArgument(argument, parameter);
+	}
+
+	/// <summary>
+	/// Validates an omitted trailing argument against the selected default and
+	/// its written parameter and call origins.
+	/// </summary>
+	private static bool IsValidDefaultedArgument(HirCallArgument argument, HirParameter parameter)
+	{
+		if (argument.Default is null)
+		{
+			return false;
+		}
+
+		if (argument.Default != parameter.Default)
+		{
+			return false;
+		}
+
+		if (!argument.Default.HasValidPayload())
+		{
+			return false;
+		}
+
+		if (argument.Origin is not HirDefaultedOrigin defaulted)
+		{
+			return false;
+		}
+
+		if (defaulted.ParameterOrdinal != argument.ParameterOrdinal)
+		{
+			return false;
+		}
+
+		if (defaulted.ParameterOrdinal < 0)
+		{
+			return false;
+		}
+
+		if (defaulted.ParameterOrigin is not HirWrittenOrigin)
+		{
+			return false;
+		}
+
+		if (defaulted.CallOrigin is not HirWrittenOrigin)
+		{
+			return false;
+		}
+
+		return !Equals(defaulted.ParameterOrigin, defaulted.CallOrigin);
 	}
 }

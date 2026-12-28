@@ -22,17 +22,20 @@ internal sealed class LambdaCaptureResolver
 		if (body is null)
 			return captured;
 
-		foreach (var id in EnumerateNodes<IdentifierExpressionSyntax>(body))
+		foreach (var identifier in EnumerateNodes<IdentifierExpressionSyntax>(body))
 		{
-			if (captured.Contains(id.Name))
+			if (captured.Contains(identifier.Name))
 				continue;
-			if (scope.Lookup(id.Name) is VariableSymbol v && !v.IsGlobal)
-				captured.Add(id.Name);
+
+			if (scope.Lookup(identifier.Name) is VariableSymbol { IsGlobal: false })
+			{
+				captured.Add(identifier.Name);
+			}
 		}
 
-		foreach (var call in EnumerateNodes<CallExpressionSyntax>(body))
+		foreach (var callExpression in EnumerateNodes<CallExpressionSyntax>(body))
 		{
-			var calleeName = call.FunctionName;
+			var calleeName = callExpression.FunctionName;
 			var separator = calleeName.IndexOf('.', StringComparison.Ordinal);
 			if (separator > 0)
 			{
@@ -40,24 +43,16 @@ internal sealed class LambdaCaptureResolver
 			}
 
 			if (captured.Contains(calleeName))
-			{
 				continue;
-			}
 
 			if (scope.Lookup(calleeName) is not VariableSymbol delegateVariable)
-			{
 				continue;
-			}
 
 			if (delegateVariable.IsGlobal)
-			{
 				continue;
-			}
 
 			if (delegateVariable.Type is not DelegateTypeSymbol)
-			{
 				continue;
-			}
 
 			captured.Add(calleeName);
 		}
@@ -65,11 +60,17 @@ internal sealed class LambdaCaptureResolver
 		return captured;
 	}
 
-	/// <summary>Enumerates syntax nodes of the requested type using the existing recursive shape.</summary>
-	private static IEnumerable<TSyntax> EnumerateNodes<TSyntax>(SyntaxNode root) where TSyntax : SyntaxNode
+	/// <summary>
+	/// Enumerates syntax nodes of the requested type using the existing recursive shape.
+	/// </summary>
+	private static IEnumerable<TSyntax> EnumerateNodes<TSyntax>(SyntaxNode root)
+		where TSyntax : SyntaxNode
 	{
 		if (root is TSyntax match)
+		{
 			yield return match;
+		}
+
 		foreach (var child in root.GetChildren())
 		{
 			foreach (var nested in EnumerateNodes<TSyntax>(child))

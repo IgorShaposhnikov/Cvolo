@@ -8,8 +8,19 @@ namespace Cvolo.Analysis.Layout;
 /// </summary>
 public enum TargetEndianness
 {
+	/// <summary>
+	/// The byte order is not known from verified target facts.
+	/// </summary>
 	Unknown,
+
+	/// <summary>
+	/// Multi-byte scalars are stored least-significant byte first.
+	/// </summary>
 	Little,
+
+	/// <summary>
+	/// Multi-byte scalars are stored most-significant byte first.
+	/// </summary>
 	Big
 }
 
@@ -19,8 +30,19 @@ public enum TargetEndianness
 /// </summary>
 public enum TargetCharSignedness
 {
+	/// <summary>
+	/// Plain-char signedness is not fixed by the selected ABI mode.
+	/// </summary>
 	Unspecified,
+
+	/// <summary>
+	/// Plain char is a signed 8-bit integer.
+	/// </summary>
 	Signed,
+
+	/// <summary>
+	/// Plain char is an unsigned 8-bit integer.
+	/// </summary>
 	Unsigned
 }
 
@@ -29,10 +51,29 @@ public enum TargetCharSignedness
 /// </summary>
 public enum TargetPrimitiveKind
 {
+	/// <summary>
+	/// An integer scalar with an explicit storage width and signedness.
+	/// </summary>
 	Integer,
+
+	/// <summary>
+	/// A floating-point scalar with an explicit storage width.
+	/// </summary>
 	FloatingPoint,
+
+	/// <summary>
+	/// A logical boolean value stored in one byte.
+	/// </summary>
 	Boolean,
+
+	/// <summary>
+	/// A character scalar, including plain char and Unicode code units.
+	/// </summary>
 	Character,
+
+	/// <summary>
+	/// A pointer-sized address scalar.
+	/// </summary>
 	Pointer
 }
 
@@ -58,21 +99,41 @@ public sealed record TargetAbiMode(
 	bool BooleanArgumentsZeroExtended = false,
 	ImmutableArray<string>? CallingConventions = null)
 {
+	/// <summary>
+	/// The canonical name used by the default standard ABI mode.
+	/// </summary>
 	public const string StandardName = "standard";
 
+	/// <summary>
+	/// The default ABI mode used when a target supplies no explicit mode.
+	/// </summary>
 	public static TargetAbiMode Standard { get; } = new(StandardName);
 
+	/// <summary>
+	/// The calling conventions this mode supports, falling back to the standard C and system conventions.
+	/// </summary>
 	public ImmutableArray<string> EffectiveCallingConventions
 	{
 		get
 		{
-			if (CallingConventions is { IsDefault: false } conventions && conventions.Length > 0)
+			if (CallingConventions is { IsDefault: false, Length: > 0 } conventions)
 				return conventions;
 
 			return ImmutableArray.Create("C", "system");
 		}
 	}
 
-	public bool IsValid => !string.IsNullOrWhiteSpace(Name)
-		&& EffectiveCallingConventions.All(convention => !string.IsNullOrWhiteSpace(convention));
+	/// <summary>
+	/// Checks that the mode has a non-blank name and no blank calling convention entries.
+	/// </summary>
+	public bool IsValid
+	{
+		get
+		{
+			if (string.IsNullOrWhiteSpace(Name))
+				return false;
+
+			return EffectiveCallingConventions.All(convention => !string.IsNullOrWhiteSpace(convention));
+		}
+	}
 }

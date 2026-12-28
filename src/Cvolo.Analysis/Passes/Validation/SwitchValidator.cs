@@ -19,14 +19,21 @@ namespace Cvolo.Analysis.Passes.Validation;
 /// back to the shared statement traversal, so extracting this service does not introduce another
 /// AST pass.
 /// </remarks>
-/// <remarks>
-/// Creates a switch validator over the active binding and traversal state.
-/// </remarks>
-/// <param name="context">Compilation-wide semantic state and diagnostics.</param>
-/// <param name="validation">Mutable state shared by the single validation traversal.</param>
-/// <param name="validateExpression">Validates the switch target through the shared expression validator.</param>
-/// <param name="getExpressionType">Returns the semantic type of the switch target expression.</param>
-/// <param name="validateBlock">Validates one case body through the shared statement traversal.</param>
+/// <param name="context">
+/// Compilation-wide semantic state and diagnostics.
+/// </param>
+/// <param name="validation">
+/// Mutable state shared by the single validation traversal.
+/// </param>
+/// <param name="validateExpression">
+/// Validates the switch target through the shared expression validator.
+/// </param>
+/// <param name="getExpressionType">
+/// Returns the semantic type of the switch target expression.
+/// </param>
+/// <param name="validateBlock">
+/// Validates one case body through the shared statement traversal.
+/// </param>
 internal sealed class SwitchValidator(
 	BindingContext context,
 	ValidationContext validation,
@@ -34,18 +41,26 @@ internal sealed class SwitchValidator(
 	Func<ExpressionSyntax, SymbolTable, TypeSymbol?> getExpressionType,
 	Action<BlockStatementSyntax?, SymbolTable, FunctionDeclarationSyntax> validateBlock)
 {
-
 	/// <summary>
 	/// Validates an enum or union switch, including promoted case bindings and exhaustiveness rules.
 	/// </summary>
-	/// <param name="statement">Switch statement being validated.</param>
-	/// <param name="scope">Lexical scope visible at the switch site.</param>
-	/// <param name="currentFunction">Function whose body owns the switch.</param>
+	/// <param name="statement">
+	/// Switch statement being validated.
+	/// </param>
+	/// <param name="scope">
+	/// Lexical scope visible at the switch site.
+	/// </param>
+	/// <param name="currentFunction">
+	/// Function whose body owns the switch.
+	/// </param>
 	public void Validate(SwitchStatementSyntax statement, SymbolTable scope, FunctionDeclarationSyntax currentFunction)
 	{
 		context.FactsWriter.SwitchSubjects.Remove(statement);
+
 		foreach (var arm in statement.Cases)
+		{
 			context.FactsWriter.SwitchCases.Remove(arm);
+		}
 
 		validateExpression(statement.Expression, scope);
 		var expressionType = getExpressionType(statement.Expression, scope);
@@ -53,20 +68,30 @@ internal sealed class SwitchValidator(
 			return;
 
 		var sourceType = expressionType;
+
 		if (expressionType is PointerTypeSymbol pointer)
+		{
 			expressionType = pointer.ReferencedType;
+		}
 
 		if (expressionType is EnumTypeSymbol enumType)
 		{
 			context.FactsWriter.SwitchSubjects[statement] = (enumType, sourceType);
 			ValidateEnumSwitch(statement, enumType, scope, currentFunction);
+
 			return;
 		}
 
 		if (expressionType is not UnionTypeSymbol unionType)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, statement.Expression.Span, "Switch statement target must be a union type.", DiagnosticIds.SwitchStatementTargetMustBeAUnionType);
+			var message = "Switch statement target must be a union type.";
+			context.Diagnostics.Report(
+				currentFileContext,
+				statement.Expression.Span,
+				message,
+				DiagnosticIds.SwitchStatementTargetMustBeAUnionType);
+
 			return;
 		}
 
@@ -82,12 +107,14 @@ internal sealed class SwitchValidator(
 		if (unionType.IsUnsafe)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
+			var message = $"Cannot switch on raw 'unsafe union' '{unionType.Name}'; it has no tag and cannot be pattern-matched over variants.";
 			context.Diagnostics.Report(
 				currentFileContext,
 				statement.Expression.Span,
-				$"Cannot switch on raw 'unsafe union' '{unionType.Name}'; it has no tag and cannot be pattern-matched over variants.",
+				message,
 				DiagnosticIds.UnsafeUnionTaggedOperation);
 			validateExpression(statement.Expression, scope);
+
 			return;
 		}
 
@@ -95,6 +122,7 @@ internal sealed class SwitchValidator(
 		var hasDefault = false;
 
 		validation.SwitchDepth++;
+
 		try
 		{
 			foreach (var @case in statement.Cases)
@@ -104,6 +132,7 @@ internal sealed class SwitchValidator(
 					hasDefault = true;
 					context.FactsWriter.SwitchCases[@case] = (unionType.Identity, null, null);
 					validateBlock(new BlockStatementSyntax(@case.Span, @case.Body), new SymbolTable(scope), currentFunction);
+
 					continue;
 				}
 
@@ -112,34 +141,50 @@ internal sealed class SwitchValidator(
 				if (variant is null)
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, @case.Span, $"Union '{unionType.Name}' does not contain variant '{@case.VariantName}'", DiagnosticIds.UnionDoesNotContainVariant);
-					continue;
-				}
-
-				if (!context.LegacyVisibility
-					&& @case.VariableName is not null
-					&& !VisibilityChecker.IsAccessible(variant.Visibility, context.CurrentUnit, GetDeclaringUnit(unionType)))
-				{
-					var currentFileContext = context.FileContexts[context.CurrentUnit!];
+					var message = $"Union '{unionType.Name}' does not contain variant '{@case.VariantName}'";
 					context.Diagnostics.Report(
 						currentFileContext,
 						@case.Span,
-						$"Pattern matching binding failed for type '{unionType.Name}'. Payload variant field '{variant.Name}' is obscured by visibility constraints.",
-						DiagnosticIds.HiddenPayloadMatch);
+						message,
+						DiagnosticIds.UnionDoesNotContainVariant);
+
+					continue;
+				}
+
+				if (!context.LegacyVisibility && @case.VariableName is not null)
+				{
+					if (!VisibilityChecker.IsAccessible(variant.Visibility, context.CurrentUnit, GetDeclaringUnit(unionType)))
+					{
+						var currentFileContext = context.FileContexts[context.CurrentUnit!];
+						var message = $"Pattern matching binding failed for type '{unionType.Name}'. Payload variant field '{variant.Name}' is obscured by visibility constraints.";
+						context.Diagnostics.Report(
+							currentFileContext,
+							@case.Span,
+							message,
+							DiagnosticIds.HiddenPayloadMatch);
+					}
 				}
 
 				var caseScope = new SymbolTable(scope);
 				TypeSymbol? bindingType = null;
+
 				if (@case.VariableName is not null)
 				{
 					if (variant.IsVoidVariant)
 					{
 						var currentFileContext = context.FileContexts[context.CurrentUnit!];
-						context.Diagnostics.Report(currentFileContext, @case.Span, $"Void variant '{@case.VariantName}' cannot carry a promoted variable.", DiagnosticIds.VoidVariantCannotCarryAPromotedVariable);
+						var message = $"Void variant '{@case.VariantName}' cannot carry a promoted variable.";
+						context.Diagnostics.Report(
+							currentFileContext,
+							@case.Span,
+							message,
+							DiagnosticIds.VoidVariantCannotCarryAPromotedVariable);
+
 						continue;
 					}
 
 					TypeSymbol promotedType;
+
 					if (unionType.IsNpoEligible)
 					{
 						if (variant.Type is not PointerTypeSymbol)
@@ -149,10 +194,13 @@ internal sealed class SwitchValidator(
 						else if (getExpressionType(statement.Expression, scope) is not PointerTypeSymbol)
 						{
 							var currentFileContext = context.FileContexts[context.CurrentUnit!];
+							var message = $"Cannot pattern-match '{@case.VariantName} {@case.VariableName}' by value on a nullable reference option; switch on 'ref'/'refvar' to extract the reference safely.";
 							context.Diagnostics.Report(
 								currentFileContext,
 								@case.Span,
-								$"Cannot pattern-match '{@case.VariantName} {@case.VariableName}' by value on a nullable reference option; switch on 'ref'/'refvar' to extract the reference safely.", DiagnosticIds.CannotPatternMatchByValueOnANullableReferenceOptionSwitchOnR);
+								message,
+								DiagnosticIds.CannotPatternMatchByValueOnANullableReferenceOptionSwitchOnR);
+
 							continue;
 						}
 						else
@@ -189,7 +237,12 @@ internal sealed class SwitchValidator(
 				if (!matchedVariants.Contains(variant.Name))
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, statement.Span, $"Switch statement is not exhaustive. Missing case for variant '{variant.Name}'.", DiagnosticIds.SwitchStatementIsNotExhaustiveMissingCaseForVariant);
+					var message = $"Switch statement is not exhaustive. Missing case for variant '{variant.Name}'.";
+					context.Diagnostics.Report(
+						currentFileContext,
+						statement.Span,
+						message,
+						DiagnosticIds.SwitchStatementIsNotExhaustiveMissingCaseForVariant);
 				}
 			}
 		}
@@ -204,6 +257,7 @@ internal sealed class SwitchValidator(
 		var hasDefault = false;
 
 		validation.SwitchDepth++;
+
 		try
 		{
 			foreach (var @case in statement.Cases)
@@ -213,13 +267,20 @@ internal sealed class SwitchValidator(
 					hasDefault = true;
 					context.FactsWriter.SwitchCases[@case] = (enumType.Identity, null, null);
 					validateBlock(new BlockStatementSyntax(@case.Span, @case.Body), new SymbolTable(scope), currentFunction);
+
 					continue;
 				}
 
 				if (@case.VariableName is not null)
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, @case.Span, "Enum variants cannot carry a promoted variable.", DiagnosticIds.EnumVariantsCannotCarryAPromotedVariable);
+					var message = "Enum variants cannot carry a promoted variable.";
+					context.Diagnostics.Report(
+						currentFileContext,
+						@case.Span,
+						message,
+						DiagnosticIds.EnumVariantsCannotCarryAPromotedVariable);
+
 					continue;
 				}
 
@@ -228,7 +289,13 @@ internal sealed class SwitchValidator(
 				if (variant is null)
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, @case.Span, $"Enum '{enumType.Name}' does not contain variant '{@case.VariantName}'", DiagnosticIds.EnumDoesNotContainVariant);
+					var message = $"Enum '{enumType.Name}' does not contain variant '{@case.VariantName}'";
+					context.Diagnostics.Report(
+						currentFileContext,
+						@case.Span,
+						message,
+						DiagnosticIds.EnumDoesNotContainVariant);
+
 					continue;
 				}
 
@@ -241,10 +308,7 @@ internal sealed class SwitchValidator(
 			validation.SwitchDepth--;
 		}
 
-		var isExternalConsumer = enumType.IsNonExhaustive
-			&& context.SymbolUnits.TryGetValue(enumType.Name, out var declaringUnit)
-			&& !ReferenceEquals(declaringUnit, context.CurrentUnit);
-
+		var isExternalConsumer = IsExternalNonExhaustiveConsumer(enumType);
 		if (!hasDefault && !enumType.IsFlags && !isExternalConsumer)
 		{
 			foreach (var variant in enumType.Variants)
@@ -252,7 +316,12 @@ internal sealed class SwitchValidator(
 				if (!matchedVariants.Contains(variant.Name))
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, statement.Span, $"Switch statement is not exhaustive. Missing case for variant '{variant.Name}'.", DiagnosticIds.SwitchStatementIsNotExhaustiveMissingCaseForVariant);
+					var message = $"Switch statement is not exhaustive. Missing case for variant '{variant.Name}'.";
+					context.Diagnostics.Report(
+						currentFileContext,
+						statement.Span,
+						message,
+						DiagnosticIds.SwitchStatementIsNotExhaustiveMissingCaseForVariant);
 				}
 			}
 		}
@@ -260,41 +329,89 @@ internal sealed class SwitchValidator(
 		if (isExternalConsumer && !hasDefault)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
+			var message = $"[NonExhaustive] enum '{enumType.Name}' is consumed from another unit and requires an explicit 'default' or 'case _' branch.";
 			context.Diagnostics.Report(
 				currentFileContext,
 				statement.Span,
-				$"[NonExhaustive] enum '{enumType.Name}' is consumed from another unit and requires an explicit 'default' or 'case _' branch.", DiagnosticIds.NonExhaustiveEnumIsConsumedFromAnotherUnitAndRequiresAnExpli);
+				message,
+				DiagnosticIds.NonExhaustiveEnumIsConsumedFromAnotherUnitAndRequiresAnExpli);
 		}
 
-		if (enumType.IsNonExhaustive
-			&& currentFunction.ReturnType != "void"
-			&& hasDefault
-			&& currentFunction.Body is BlockStatementSyntax functionBody
-			&& functionBody.Statements.Count > 0
-			&& ReferenceEquals(functionBody.Statements[^1], statement))
+		if (IsTerminalNonExhaustiveSwitch(enumType, currentFunction, statement, hasDefault))
 		{
 			var defaultCase = statement.Cases.First(@case => @case.IsDefault || @case.VariantName == "_");
 			if (!EndsWithDivergingStatement(defaultCase.Body))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
+				var message = $"The 'default' branch of a switch over [NonExhaustive] enum '{enumType.Name}' must terminate with a 'return' but ends in non-terminating statement(s).";
 				context.Diagnostics.Report(
 					currentFileContext,
 					defaultCase.Span,
-					$"The 'default' branch of a switch over [NonExhaustive] enum '{enumType.Name}' must terminate with a 'return' but ends in non-terminating statement(s).", DiagnosticIds.TheDefaultBranchOfASwitchOverNonExhaustiveEnumMustTerminateW);
+					message,
+					DiagnosticIds.TheDefaultBranchOfASwitchOverNonExhaustiveEnumMustTerminateW);
 			}
 		}
+	}
+
+	/// <summary>
+	/// Returns whether a non-exhaustive enum is declared outside the current compilation unit
+	/// and therefore requires an explicit default branch.
+	/// </summary>
+	private bool IsExternalNonExhaustiveConsumer(EnumTypeSymbol enumType)
+	{
+		if (!enumType.IsNonExhaustive)
+			return false;
+
+		if (!context.SymbolUnits.TryGetValue(enumType.Name, out var declaringUnit))
+			return false;
+
+		return !ReferenceEquals(declaringUnit, context.CurrentUnit);
+	}
+
+	/// <summary>
+	/// Returns whether the switch is a terminal non-void enum switch that is subject to the
+	/// non-exhaustive default-branch termination rule.
+	/// </summary>
+	private static bool IsTerminalNonExhaustiveSwitch(
+		EnumTypeSymbol enumType,
+		FunctionDeclarationSyntax currentFunction,
+		SwitchStatementSyntax statement,
+		bool hasDefault)
+	{
+		if (!enumType.IsNonExhaustive)
+			return false;
+
+		if (currentFunction.ReturnType == "void")
+			return false;
+
+		if (!hasDefault)
+			return false;
+
+		if (currentFunction.Body is not BlockStatementSyntax functionBody)
+			return false;
+
+		if (functionBody.Statements.Count == 0)
+			return false;
+
+		return ReferenceEquals(functionBody.Statements[^1], statement);
 	}
 
 	/// <summary>
 	/// Returns whether a case body ends in a return or one of the existing diverging calls accepted
 	/// by non-void non-exhaustive enum validation.
 	/// </summary>
-	private static bool EndsWithDivergingStatement(IReadOnlyList<SyntaxNode> body) => body.Count > 0 && body[^1] switch
+	private static bool EndsWithDivergingStatement(IReadOnlyList<SyntaxNode> body)
 	{
-		ReturnStatementSyntax => true,
-		ExpressionStatementSyntax { Expression: CallExpressionSyntax call } when call.FunctionName == "exit" || call.FunctionName == "panic" => true,
-		_ => false,
-	};
+		if (body.Count == 0)
+			return false;
+
+		return body[^1] switch
+		{
+			ReturnStatementSyntax => true,
+			ExpressionStatementSyntax { Expression: CallExpressionSyntax call } when call.FunctionName == "exit" || call.FunctionName == "panic" => true,
+			_ => false
+		};
+	}
 
 	/// <summary>
 	/// Resolves the compilation unit that declared a semantic type, falling back from a concrete
@@ -321,6 +438,8 @@ internal sealed class SwitchValidator(
 		var name = type.Name;
 		var openBracket = name.IndexOf('<');
 		if (openBracket > 0)
+		{
 			yield return name[..openBracket];
+		}
 	}
 }

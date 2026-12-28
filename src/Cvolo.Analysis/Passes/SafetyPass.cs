@@ -5,11 +5,23 @@ using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis.Passes;
 
+/// <summary>
+/// Coordinates the safety pass over concrete functions and extensions, then
+/// checks monomorphized generic declarations.
+/// </summary>
 public sealed class SafetyPass
 {
-	private readonly BindingContext context;
-	private readonly IMirOwnershipFlowFactsSource graphFacts;
+	private readonly BindingContext _context;
+	private readonly IMirOwnershipFlowFactsSource _graphFacts;
 	private SafetyAnalysisServices? _services;
+
+	/// <summary>
+	/// Lazily creates the safety-analysis service graph used by this pass instance.
+	/// </summary>
+	private SafetyAnalysisServices Services
+	{
+		get => _services ??= new SafetyAnalysisServices(_context, _graphFacts);
+	}
 
 	/// <summary>
 	/// Creates the safety pass with the required source of verified graph
@@ -17,77 +29,98 @@ public sealed class SafetyPass
 	/// </summary>
 	internal SafetyPass(BindingContext context, IMirOwnershipFlowFactsSource graphFacts)
 	{
-		this.context = context;
-		this.graphFacts = graphFacts;
+		_context = context;
+		_graphFacts = graphFacts;
 	}
 
 	/// <summary>
-	/// Lazily creates the safety-analysis service graph used by this pass instance.
+	/// Checks concrete functions, exported functions, and extension members,
+	/// then checks monomorphized generic declarations.
 	/// </summary>
-	private SafetyAnalysisServices Services => _services ??= new SafetyAnalysisServices(context, graphFacts);
-
 	public void Process(IEnumerable<CompilationUnitSyntax> units)
 	{
 		foreach (var unit in units)
 		{
-			using var resolution = context.EnterResolutionEnvironment(unit);
-			var members = context.CurrentNamespace != null ? unit.NamespaceDeclaration!.Members : unit.Members;
+			using var resolution = _context.EnterResolutionEnvironment(unit);
+			var members = _context.CurrentNamespace is not null ? unit.NamespaceDeclaration!.Members : unit.Members;
 
 			foreach (var member in members)
 			{
-				if (member is FunctionDeclarationSyntax func && func.GenericParameters.Count == 0 && !func.Name.Contains('<'))
+				if (member is FunctionDeclarationSyntax function && IsConcreteFunction(function))
 				{
-					Services.FunctionSafety.Check(func);
+					Services.FunctionSafety.Check(function);
 				}
 				else if (member is ExposeExternBlockSyntax exportBlock)
 				{
-					foreach (var exportFunc in exportBlock.Functions)
+					foreach (var exportedFunction in exportBlock.Functions)
 					{
-						if (exportFunc.GenericParameters.Count == 0 && !exportFunc.Name.Contains('<'))
-							Services.FunctionSafety.Check(exportFunc);
+						if (IsConcreteFunction(exportedFunction))
+						{
+							Services.FunctionSafety.Check(exportedFunction);
+						}
 					}
 				}
-				else if (member is ExtensionDeclarationSyntax extDecl)
+				else if (member is ExtensionDeclarationSyntax extensionDeclaration)
 				{
-					// Skip generic templates; their monomorphized concrete instances are checked below
-					if (context.GenericStructTemplates.ContainsKey(extDecl.ExtendedTypeName) ||
-						context.GenericUnionTemplates.ContainsKey(extDecl.ExtendedTypeName))
-					{
+					// Generic templates are checked through their monomorphized concrete instances below.
+					if (_context.GenericStructTemplates.ContainsKey(extensionDeclaration.ExtendedTypeName))
 						continue;
-					}
 
-					foreach (var method in extDecl.Methods
-						.Concat(extDecl.Destructors.Select(static d => d.ToFunctionDeclaration())))
+					if (_context.GenericUnionTemplates.ContainsKey(extensionDeclaration.ExtendedTypeName))
+						continue;
+
+					foreach (var method in extensionDeclaration.Methods)
 					{
 						Services.FunctionSafety.Check(method);
 					}
 
-					foreach (var ctor in extDecl.Constructors)
+					foreach (var destructor in extensionDeclaration.Destructors)
 					{
-						Services.FunctionSafety.Check(ctor.ToFunctionDeclaration());
+						var destructorFunction = destructor.ToFunctionDeclaration();
+						Services.FunctionSafety.Check(destructorFunction);
+					}
+
+					foreach (var constructor in extensionDeclaration.Constructors)
+					{
+						var constructorFunction = constructor.ToFunctionDeclaration();
+						Services.FunctionSafety.Check(constructorFunction);
 					}
 				}
 			}
 		}
 
-		// Enforce safety pass on all monomorphized generic functions and extension methods!
-		foreach (var instDecl in context.MonomorphizedFunctionDecls)
+		// Enforce the safety pass on all monomorphized generic functions and extension methods.
+		foreach (var instantiation in _context.MonomorphizedFunctionDecls)
 		{
-			using var substitutionScope = context.EnterGeneratedGenericSubstitution(instDecl);
-			Services.FunctionSafety.Check(instDecl);
+			using var substitutionScope = _context.EnterGeneratedGenericSubstitution(instantiation);
+			Services.FunctionSafety.Check(instantiation);
 		}
 
-		foreach (var decl in context.MonomorphizedExtensionDecls)
+		foreach (var generatedDeclaration in _context.MonomorphizedExtensionDecls)
 		{
-			using var substitutionScope = context.EnterGeneratedGenericSubstitution(decl);
-			if (decl is FunctionDeclarationSyntax func)
+			using var substitutionScope = _context.EnterGeneratedGenericSubstitution(generatedDeclaration);
+
+			if (generatedDeclaration is FunctionDeclarationSyntax function)
 			{
-				Services.FunctionSafety.Check(func);
+				Services.FunctionSafety.Check(function);
 			}
-			else if (decl is ConstructorDeclarationSyntax ctor)
+			else if (generatedDeclaration is ConstructorDeclarationSyntax constructor)
 			{
-				Services.FunctionSafety.Check(ctor.ToFunctionDeclaration());
+				var generatedFunction = constructor.ToFunctionDeclaration();
+				Services.FunctionSafety.Check(generatedFunction);
 			}
 		}
+	}
+
+	/// <summary>
+	/// Reports whether a declared function can be checked before monomorphization,
+	/// excluding generic templates and generated names carrying type arguments.
+	/// </summary>
+	private static bool IsConcreteFunction(FunctionDeclarationSyntax function)
+	{
+		if (function.GenericParameters.Count == 0)
+			return !function.Name.Contains('<');
+
+		return false;
 	}
 }

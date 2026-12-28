@@ -9,17 +9,59 @@ namespace Cvolo.Analysis.Symbols.Base;
 /// </summary>
 public sealed class TypeIdentity : IEquatable<TypeIdentity>
 {
+	/// <summary>
+	/// Discriminates the stored semantic shape of a type identity.
+	/// </summary>
 	private enum Kind
 	{
+		/// <summary>
+		/// A nominal declaration handle allocated by a binder universe or detached fixture.
+		/// </summary>
 		Declaration = 1,
+
+		/// <summary>
+		/// A generic parameter position owned by a declaration identity.
+		/// </summary>
 		Parameter = 2,
+
+		/// <summary>
+		/// A nominal declaration applied to ordered argument identities.
+		/// </summary>
 		Constructed = 3,
+
+		/// <summary>
+		/// A safe reference to a referent with an access mode.
+		/// </summary>
 		Reference = 4,
+
+		/// <summary>
+		/// A raw pointer to an element identity.
+		/// </summary>
 		RawPointer = 5,
+
+		/// <summary>
+		/// A fixed-size array identity with an element and extent.
+		/// </summary>
 		Array = 6,
+
+		/// <summary>
+		/// A dynamic slice identity with an element identity.
+		/// </summary>
 		Slice = 7,
+
+		/// <summary>
+		/// A built-in primitive category.
+		/// </summary>
 		Primitive = 8,
+
+		/// <summary>
+		/// An instance identity carrying ordered witness evidence.
+		/// </summary>
 		Evidence = 9,
+
+		/// <summary>
+		/// A stable textual evidence token.
+		/// </summary>
 		Token = 10
 	}
 
@@ -31,6 +73,7 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// declaration handles always carry the universe that allocated them.
 	/// </summary>
 	internal TypeUniverse? Universe { get; }
+
 	private readonly Kind _kind;
 	private readonly long _value;
 	private readonly TypeIdentity[] _components;
@@ -64,6 +107,9 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// </summary>
 	internal TypeIdentity? ConstructedDefinition => _kind == Kind.Constructed ? _components[0] : null;
 
+	/// <summary>
+	/// True when this key identifies a nominal declaration allocated by a binder universe.
+	/// </summary>
 	internal bool IsNominalDeclaration => _kind == Kind.Declaration;
 
 	/// <summary>
@@ -112,7 +158,10 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// </summary>
 	internal bool MatchesSingleTypeArgument(TypeIdentity argument)
 	{
-		return ConstructedArity == 1 && _components[1].Equals(argument);
+		if (ConstructedArity != 1)
+			return false;
+
+		return _components[1].Equals(argument);
 	}
 
 	/// <summary>
@@ -121,7 +170,13 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// </summary>
 	internal bool MatchesArray(TypeIdentity element, int extent)
 	{
-		return _kind == Kind.Array && _value == extent && _components[0].Equals(element);
+		if (_kind != Kind.Array)
+			return false;
+
+		if (_value != extent)
+			return false;
+
+		return _components[0].Equals(element);
 	}
 
 	/// <summary>
@@ -129,7 +184,10 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// </summary>
 	internal bool MatchesSlice(TypeIdentity element)
 	{
-		return _kind == Kind.Slice && _components[0].Equals(element);
+		if (_kind != Kind.Slice)
+			return false;
+
+		return _components[0].Equals(element);
 	}
 
 	/// <summary>
@@ -137,7 +195,10 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// </summary>
 	internal bool MatchesRawPointer(TypeIdentity element)
 	{
-		return _kind == Kind.RawPointer && _components[0].Equals(element);
+		if (_kind != Kind.RawPointer)
+			return false;
+
+		return _components[0].Equals(element);
 	}
 
 	/// <summary>
@@ -145,10 +206,25 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// </summary>
 	internal bool MatchesReference(TypeIdentity referent, bool isMutable)
 	{
-		return _kind == Kind.Reference && _value == (isMutable ? 1 : 0) && _components[0].Equals(referent);
+		if (_kind != Kind.Reference)
+			return false;
+
+		if (_value != (isMutable ? 1 : 0))
+			return false;
+
+		return _components[0].Equals(referent);
 	}
 
-	private TypeIdentity(Kind kind, long value, IEnumerable<TypeIdentity> components, PackageDeclarationKey? declarationKey = null, TypeUniverse? universe = null, string? stableToken = null)
+	/// <summary>
+	/// Initializes an immutable identity, captures its universe, and computes its full semantic hash.
+	/// </summary>
+	private TypeIdentity(
+		Kind kind,
+		long value,
+		IEnumerable<TypeIdentity> components,
+		PackageDeclarationKey? declarationKey = null,
+		TypeUniverse? universe = null,
+		string? stableToken = null)
 	{
 		_kind = kind;
 		_value = value;
@@ -164,7 +240,8 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 			_detachedDeclaration = new object();
 		}
 
-		IsDependent = kind == Kind.Parameter || _components.Any(component => component.IsDependent);
+		IsDependent = kind == Kind.Parameter
+			|| _components.Any(component => component.IsDependent);
 
 		var hash = new HashCode();
 		hash.Add(kind);
@@ -188,6 +265,9 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		return new TypeIdentity(Kind.Declaration, 0, []);
 	}
 
+	/// <summary>
+	/// Allocates a declaration token owned by a binder universe with optional stable producer key.
+	/// </summary>
 	internal static TypeIdentity ForDeclaration(TypeUniverse universe, long ordinal, PackageDeclarationKey? declarationKey, string? stableToken = null)
 	{
 		return new TypeIdentity(Kind.Declaration, ordinal, [], declarationKey, universe, stableToken);
@@ -218,7 +298,9 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 				continue;
 
 			if (owner is not null && !ReferenceEquals(owner, universe))
+			{
 				throw new InvalidOperationException("A compound type cannot contain handles from different compilation universes.");
+			}
 
 			owner = universe;
 		}
@@ -226,25 +308,44 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		return owner;
 	}
 
+	/// <summary>
+	/// Creates a compound identity and interns it when the components belong to a binder universe.
+	/// </summary>
 	private static TypeIdentity InternCompound(Kind kind, long value, TypeIdentity[] components)
 	{
 		var identity = new TypeIdentity(kind, value, components);
-		return identity.Universe is { } universe ? universe.Intern(identity) : identity;
+		if (identity.Universe is { } universe)
+			return universe.Intern(identity);
+
+		return identity;
 	}
 
+	/// <summary>
+	/// Creates the identity key of a built-in primitive category.
+	/// </summary>
 	internal static TypeIdentity ForPrimitive(PrimitiveKind kind)
 	{
 		return new TypeIdentity(Kind.Primitive, (long)kind, []);
 	}
 
+	/// <summary>
+	/// Creates the identity of a generic parameter at a declaration-owned ordinal.
+	/// </summary>
 	internal static TypeIdentity Parameter(TypeIdentity owner, int ordinal)
 	{
 		return InternCompound(Kind.Parameter, ordinal, [owner]);
 	}
 
+	/// <summary>
+	/// Creates the identity of a nominal declaration applied to ordered type arguments.
+	/// </summary>
 	internal static TypeIdentity Constructed(TypeIdentity definition, IEnumerable<TypeSymbol> arguments)
 	{
-		return InternCompound(Kind.Constructed, 0, [definition, .. arguments.Select(argument => argument.Identity)]);
+		var argumentIdentities = arguments
+			.Select(argument => argument.Identity)
+			.ToArray();
+
+		return InternCompound(Kind.Constructed, 0, [definition, .. argumentIdentities]);
 	}
 
 	/// <summary>
@@ -256,21 +357,33 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		return InternCompound(Kind.Evidence, 0, [subject, .. evidence]);
 	}
 
+	/// <summary>
+	/// Creates the identity of a safe reference with the requested mutability capability.
+	/// </summary>
 	internal static TypeIdentity Reference(TypeSymbol referent, bool isMutable)
 	{
 		return InternCompound(Kind.Reference, isMutable ? 1 : 0, [referent.Identity]);
 	}
 
+	/// <summary>
+	/// Creates the identity of a raw pointer to the given element type.
+	/// </summary>
 	internal static TypeIdentity RawPointer(TypeSymbol element)
 	{
 		return InternCompound(Kind.RawPointer, 0, [element.Identity]);
 	}
 
+	/// <summary>
+	/// Creates the identity of a fixed-size array with the given element and extent.
+	/// </summary>
 	internal static TypeIdentity Array(TypeSymbol element, int extent)
 	{
 		return InternCompound(Kind.Array, extent, [element.Identity]);
 	}
 
+	/// <summary>
+	/// Creates the identity of a dynamic slice with the given element type.
+	/// </summary>
 	internal static TypeIdentity Slice(TypeSymbol element)
 	{
 		return InternCompound(Kind.Slice, 0, [element.Identity]);
@@ -285,6 +398,7 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	{
 		var builder = new StringBuilder();
 		AppendDebugString(builder);
+
 		return builder.ToString();
 	}
 
@@ -297,18 +411,23 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		var terms = new List<string>();
 		var seen = new HashSet<string>(StringComparer.Ordinal);
 		CollectEvidenceDisplayTerms(this, terms, seen);
+
 		return terms;
 	}
 
+	/// <summary>
+	/// Collects stable display terms from token and declaration components while filtering duplicates.
+	/// </summary>
 	private static void CollectEvidenceDisplayTerms(TypeIdentity identity, List<string> terms, HashSet<string> seen)
 	{
 		if (identity._kind == Kind.Token && identity._stableToken is { Length: > 0 } token)
 		{
-			if ((token.StartsWith("requirement:", StringComparison.Ordinal)
-				|| token.StartsWith("member:", StringComparison.Ordinal))
-				&& seen.Add(token))
+			if (IsDisplayTermToken(token))
 			{
-				terms.Add(token);
+				if (seen.Add(token))
+				{
+					terms.Add(token);
+				}
 			}
 
 			return;
@@ -317,15 +436,37 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		if (identity._kind == Kind.Declaration)
 		{
 			var name = identity.DeclarationKey?.QualifiedName ?? identity._stableToken;
-			if (!string.IsNullOrWhiteSpace(name) && seen.Add(name))
-				terms.Add(name);
+			if (!string.IsNullOrWhiteSpace(name))
+			{
+				if (seen.Add(name))
+				{
+					terms.Add(name);
+				}
+			}
+
 			return;
 		}
 
 		foreach (var component in identity._components)
+		{
 			CollectEvidenceDisplayTerms(component, terms, seen);
+		}
 	}
 
+	/// <summary>
+	/// Checks whether a stable token carries a tooling-visible evidence prefix.
+	/// </summary>
+	private static bool IsDisplayTermToken(string token)
+	{
+		if (token.StartsWith("requirement:", StringComparison.Ordinal))
+			return true;
+
+		return token.StartsWith("member:", StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Appends a deterministic diagnostic spelling for this identity without exposing arena addresses.
+	/// </summary>
 	private void AppendDebugString(StringBuilder builder)
 	{
 		switch (_kind)
@@ -333,51 +474,79 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 			case Kind.Primitive:
 				builder.Append("primitive(").Append(Primitive).Append(')');
 				break;
+
 			case Kind.Declaration:
-				if (DeclarationKey is { } declaration)
-					builder.Append("declaration(").Append(declaration.Module.PackageId).Append('@')
-						.Append(declaration.Module.Version).Append(':').Append(declaration.Kind)
-						.Append(':').Append(declaration.QualifiedName).Append(')');
-				else
-					builder.Append("declaration(#").Append(_value).Append(')');
+				AppendDeclarationDebugString(builder);
 				break;
+
 			case Kind.Parameter:
 				builder.Append("parameter(").Append(_components[0].ToDebugString()).Append(',').Append(_value).Append(')');
 				break;
+
 			case Kind.Constructed:
-				builder.Append("constructed(");
-				for (var index = 0; index < _components.Length; index++)
-				{
-					if (index != 0) builder.Append(',');
-					_components[index].AppendDebugString(builder);
-				}
-				builder.Append(')');
+				AppendComponentListDebugString(builder, "constructed(");
 				break;
+
 			case Kind.Reference:
 				builder.Append(_value == 0 ? "ref(" : "refvar(").Append(_components[0].ToDebugString()).Append(')');
 				break;
+
 			case Kind.RawPointer:
 				builder.Append("rawptr(").Append(_components[0].ToDebugString()).Append(')');
 				break;
+
 			case Kind.Array:
 				builder.Append("array(").Append(_components[0].ToDebugString()).Append(',').Append(_value).Append(')');
 				break;
+
 			case Kind.Slice:
 				builder.Append("slice(").Append(_components[0].ToDebugString()).Append(')');
 				break;
+
 			case Kind.Token:
 				builder.Append("token(").Append(_stableToken).Append(')');
 				break;
+
 			case Kind.Evidence:
-				builder.Append("evidence(");
-				for (var index = 0; index < _components.Length; index++)
-				{
-					if (index != 0) builder.Append(',');
-					_components[index].AppendDebugString(builder);
-				}
-				builder.Append(')');
+				AppendComponentListDebugString(builder, "evidence(");
 				break;
 		}
+	}
+
+	/// <summary>
+	/// Appends the debug spelling of a declaration with its package identity or detached ordinal.
+	/// </summary>
+	private void AppendDeclarationDebugString(StringBuilder builder)
+	{
+		if (DeclarationKey is { } declaration)
+		{
+			builder.Append("declaration(").Append(declaration.Module.PackageId).Append('@')
+				.Append(declaration.Module.Version).Append(':').Append(declaration.Kind)
+				.Append(':').Append(declaration.QualifiedName).Append(')');
+
+			return;
+		}
+
+		builder.Append("declaration(#").Append(_value).Append(')');
+	}
+
+	/// <summary>
+	/// Appends a comma-delimited child component list in the debug spelling.
+	/// </summary>
+	private void AppendComponentListDebugString(StringBuilder builder, string prefix)
+	{
+		builder.Append(prefix);
+		for (var index = 0; index < _components.Length; index++)
+		{
+			if (index != 0)
+			{
+				builder.Append(',');
+			}
+
+			_components[index].AppendDebugString(builder);
+		}
+
+		builder.Append(')');
 	}
 
 	/// <summary>
@@ -391,22 +560,29 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		if (!AppendExternalKey(builder))
 		{
 			key = string.Empty;
+
 			return false;
 		}
 
 		key = builder.ToString();
+
 		return true;
 	}
 
+	/// <summary>
+	/// Appends the versioned external key body for this identity, failing for non-exportable declarations.
+	/// </summary>
 	private bool AppendExternalKey(StringBuilder builder)
 	{
 		AppendNumber(builder, (int)_kind);
+
 		if (_kind == Kind.Token)
 		{
 			if (_stableToken is not { Length: > 0 } token)
 				return false;
 
 			AppendString(builder, token);
+
 			return true;
 		}
 
@@ -418,6 +594,7 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 				AppendString(builder, declaration.Module.Version);
 				AppendNumber(builder, (int)declaration.Kind);
 				AppendString(builder, declaration.QualifiedName);
+
 				return true;
 			}
 
@@ -426,6 +603,7 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 
 			AppendString(builder, "@stable");
 			AppendString(builder, stable);
+
 			return true;
 		}
 
@@ -440,27 +618,47 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		return true;
 	}
 
+	/// <summary>
+	/// Appends a length-prefixed invariant number to the external key builder.
+	/// </summary>
 	private static void AppendNumber(StringBuilder builder, long value)
 	{
 		builder.Append(value.ToString(CultureInfo.InvariantCulture)).Append(':');
 	}
 
+	/// <summary>
+	/// Appends a length-prefixed string to the external key builder.
+	/// </summary>
 	private static void AppendString(StringBuilder builder, string value)
 	{
 		AppendNumber(builder, value.Length);
 		builder.Append(value);
 	}
 
+	/// <summary>
+	/// Compares two type identities by full semantic key equality.
+	/// </summary>
 	public bool Equals(TypeIdentity? other)
 	{
 		if (ReferenceEquals(this, other))
 			return true;
 
-		return other is not null && _kind == other._kind && _value == other._value
-			&& ReferenceEquals(Universe, other.Universe)
-			&& ReferenceEquals(_detachedDeclaration, other._detachedDeclaration)
-			&& string.Equals(_stableToken, other._stableToken, StringComparison.Ordinal)
-			&& _components.SequenceEqual(other._components);
+		if (other is null)
+			return false;
+
+		if (_kind != other._kind || _value != other._value)
+			return false;
+
+		if (!ReferenceEquals(Universe, other.Universe))
+			return false;
+
+		if (!ReferenceEquals(_detachedDeclaration, other._detachedDeclaration))
+			return false;
+
+		if (!string.Equals(_stableToken, other._stableToken, StringComparison.Ordinal))
+			return false;
+
+		return _components.SequenceEqual(other._components);
 	}
 
 	/// <summary>
@@ -473,6 +671,7 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		if (string.IsNullOrEmpty(key))
 		{
 			error = "The external type key is empty.";
+
 			return false;
 		}
 
@@ -480,35 +679,42 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		if (!key.StartsWith(prefix, StringComparison.Ordinal))
 		{
 			error = "The external type key has an unsupported version prefix.";
+
 			return false;
 		}
 
 		var position = prefix.Length;
-		if (!ReadKind(key, ref position, out var kind, out error) || !ReadNodeBody(key, ref position, kind, out error))
+		if (!ReadKind(key, ref position, out var kind, out error))
+			return false;
+
+		if (!ReadNodeBody(key, ref position, kind, out error))
 			return false;
 
 		if (position != key.Length)
 		{
 			error = "The external type key has trailing data.";
+
 			return false;
 		}
 
 		return true;
 	}
 
+	/// <summary>
+	/// Parses one external key node body and validates its kind-specific payload shape.
+	/// </summary>
 	private static bool ReadNodeBody(string text, ref int position, int kind, out string? error)
 	{
 		error = null;
 		if (kind is < 1 or > 10)
 		{
 			error = "The external type key has an unknown kind.";
+
 			return false;
 		}
 
 		if (kind == 10)
-		{
 			return ReadNonEmptyString(text, ref position, out error);
-		}
 
 		if (kind == 1)
 		{
@@ -521,40 +727,60 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 			if (first.Length == 0)
 			{
 				error = "The declaration package identifier is empty.";
+
 				return false;
 			}
 
-			if (!ReadString(text, ref position, out _, out error) || !ReadNumber(text, ref position, out _, out error))
+			if (!ReadString(text, ref position, out _, out error))
+				return false;
+
+			if (!ReadNumber(text, ref position, out _, out error))
 				return false;
 
 			return ReadNonEmptyString(text, ref position, out error);
 		}
 
-		if (!ReadNumber(text, ref position, out _, out error) || !ReadNumber(text, ref position, out var count, out error)
-			|| count < 0 || count > 100000)
+		if (!ReadNumber(text, ref position, out _, out error))
+			return false;
+
+		if (!ReadNumber(text, ref position, out var count, out error))
+			return false;
+
+		if (count < 0 || count > 100000)
 			return false;
 
 		for (var index = 0; index < count; index++)
 		{
-			if (!ReadKind(text, ref position, out var childKind, out error) || !ReadNodeBody(text, ref position, childKind, out error))
+			if (!ReadKind(text, ref position, out var childKind, out error))
+				return false;
+
+			if (!ReadNodeBody(text, ref position, childKind, out error))
 				return false;
 		}
 
 		return true;
 	}
 
+	/// <summary>
+	/// Reads the numeric kind field of an external node and rejects malformed numbers.
+	/// </summary>
 	private static bool ReadKind(string text, ref int position, out int kind, out string? error)
 	{
 		if (!ReadNumber(text, ref position, out var value, out error))
 		{
 			kind = 0;
+
 			return false;
 		}
 
 		kind = (int)value;
+
 		return true;
 	}
 
+	/// <summary>
+	/// Reads a colon-terminated invariant integer using the current key position.
+	/// </summary>
 	private static bool ReadNumber(string text, ref int position, out long value, out string? error)
 	{
 		error = null;
@@ -563,6 +789,7 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		{
 			value = 0;
 			error = "The external type key has a malformed number.";
+
 			return false;
 		}
 
@@ -570,18 +797,31 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		if (!long.TryParse(slice, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value))
 		{
 			error = "The external type key has a malformed number.";
+
 			return false;
 		}
 
 		position = separator + 1;
+
 		return true;
 	}
 
+	/// <summary>
+	/// Reads a length-prefixed string payload from the external key and advances the position.
+	/// </summary>
 	private static bool ReadString(string text, ref int position, out string value, out string? error)
 	{
-		if (!ReadNumber(text, ref position, out var length, out error) || length < 0 || length > int.MaxValue)
+		if (!ReadNumber(text, ref position, out var length, out error))
 		{
 			value = string.Empty;
+
+			return false;
+		}
+
+		if (length < 0 || length > int.MaxValue)
+		{
+			value = string.Empty;
+
 			return false;
 		}
 
@@ -589,14 +829,19 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		{
 			value = string.Empty;
 			error = "The external type key has a truncated string.";
+
 			return false;
 		}
 
 		value = text.Substring(position, (int)length);
 		position += (int)length;
+
 		return true;
 	}
 
+	/// <summary>
+	/// Reads a length-prefixed string and requires the payload to be non-empty.
+	/// </summary>
 	private static bool ReadNonEmptyString(string text, ref int position, out string? error)
 	{
 		if (!ReadString(text, ref position, out var value, out error))
@@ -605,17 +850,24 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		if (value.Length == 0)
 		{
 			error = "The external type key has an empty required identifier.";
+
 			return false;
 		}
 
 		return true;
 	}
 
+	/// <summary>
+	/// Checks semantic identity equality against an arbitrary object.
+	/// </summary>
 	public override bool Equals(object? obj)
 	{
 		return Equals(obj as TypeIdentity);
 	}
 
+	/// <summary>
+	/// Returns the cached full semantic hash code of this identity.
+	/// </summary>
 	public override int GetHashCode()
 	{
 		return _hashCode;

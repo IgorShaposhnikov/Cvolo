@@ -12,7 +12,7 @@ namespace Cvolo.Analysis.Passes;
 /// </summary>
 internal static class BodyFlowTypeQueries
 {
-	private static readonly QueryDefinition<ExhaustivenessKey, bool> Exhaustiveness =
+	private static readonly QueryDefinition<ExhaustivenessKey, bool> _exhaustiveness =
 		new("body.flow.switch-exhaustiveness", EvaluateExhaustiveness, revisionIndependent: true);
 
 	/// <summary>
@@ -21,14 +21,22 @@ internal static class BodyFlowTypeQueries
 	/// </summary>
 	internal static bool IsExhaustive(QuerySnapshot snapshot, TypeSymbol? type, IEnumerable<string?> cases)
 	{
-		return IsExhaustive(type, cases, key => snapshot.Get(Exhaustiveness, key));
+		return IsExhaustive(type, cases, key => snapshot.Get(_exhaustiveness, key));
 	}
 
+	/// <summary>
+	/// Evaluates switch exhaustiveness through the active query runtime while
+	/// keeping only immutable ordered variant and case names in the key.
+	/// </summary>
 	internal static bool IsExhaustive(QueryContext query, TypeSymbol? type, IEnumerable<string?> cases)
 	{
-		return IsExhaustive(type, cases, key => query.Require(Exhaustiveness, key));
+		return IsExhaustive(type, cases, key => query.Require(_exhaustiveness, key));
 	}
 
+	/// <summary>
+	/// Projects an enum or union type into ordered variant names and evaluates
+	/// exhaustiveness through the supplied cached lookup.
+	/// </summary>
 	private static bool IsExhaustive(TypeSymbol? type, IEnumerable<string?> cases, Func<ExhaustivenessKey, bool> evaluate)
 	{
 		var variants = type switch
@@ -37,13 +45,13 @@ internal static class BodyFlowTypeQueries
 			UnionTypeSymbol union => union.Fields.Select(field => field.Name),
 			_ => null
 		};
-
 		if (variants is null)
 			return false;
 
-		var key = new ExhaustivenessKey(new BindingContext.OrderedLookupNames(variants),
-			new BindingContext.OrderedLookupNames(cases.OfType<string>()));
-		return evaluate(key);
+		var variantNames = new BindingContext.OrderedLookupNames(variants);
+		var caseNames = new BindingContext.OrderedLookupNames(cases.OfType<string>());
+
+		return evaluate(new ExhaustivenessKey(variantNames, caseNames));
 	}
 
 	/// <summary>
@@ -53,9 +61,11 @@ internal static class BodyFlowTypeQueries
 	private static bool EvaluateExhaustiveness(QueryContext query, ExhaustivenessKey key)
 	{
 		var cases = key.Cases.Names.ToHashSet(StringComparer.Ordinal);
+
 		foreach (var variant in key.Variants.Names)
 		{
 			query.CheckCancellation();
+
 			if (!cases.Contains(variant))
 				return false;
 		}
@@ -65,10 +75,10 @@ internal static class BodyFlowTypeQueries
 
 	private sealed record ExhaustivenessKey(BindingContext.OrderedLookupNames Variants, BindingContext.OrderedLookupNames Cases);
 
-	private static readonly QueryDefinition<MemberKey, int> MemberIndex =
+	private static readonly QueryDefinition<MemberKey, int> _memberIndex =
 		new("body.flow.member-index", EvaluateMemberIndex, revisionIndependent: true);
 
-	private static readonly QueryDefinition<TaggedUnionKey, bool> TaggedUnion =
+	private static readonly QueryDefinition<TaggedUnionKey, bool> _taggedUnion =
 		new("body.flow.tagged-union", (query, key) => !key.IsUnsafe, revisionIndependent: true);
 
 	/// <summary>
@@ -78,28 +88,40 @@ internal static class BodyFlowTypeQueries
 	/// </summary>
 	internal static TypeSymbol? GetMemberType(QuerySnapshot snapshot, TypeSymbol? type, string? name)
 	{
-		return GetMemberType(type, name, key => snapshot.Get(MemberIndex, key));
+		return GetMemberType(type, name, key => snapshot.Get(_memberIndex, key));
 	}
 
+	/// <summary>
+	/// Resolves the member type through the active query runtime using the
+	/// captured immutable field inventory.
+	/// </summary>
 	internal static TypeSymbol? GetMemberType(QueryContext query, TypeSymbol? type, string? name)
 	{
-		return GetMemberType(type, name, key => query.Require(MemberIndex, key));
+		return GetMemberType(type, name, key => query.Require(_memberIndex, key));
 	}
 
+	/// <summary>
+	/// Captures ordered struct or union member names, selects the first matching
+	/// index, and reattaches the current member's type symbol.
+	/// </summary>
 	private static TypeSymbol? GetMemberType(TypeSymbol? type, string? name, Func<MemberKey, int> select)
 	{
 		var members = type switch
 		{
-			StructTypeSymbol structure => structure.Fields.Select(field => (field.Name, field.Type)).ToArray(),
-			UnionTypeSymbol union => union.Fields.Select(field => (field.Name, field.Type)).ToArray(),
+			StructTypeSymbol structure => structure.Fields
+				.Select(field => (field.Name, field.Type))
+				.ToArray(),
+			UnionTypeSymbol union => union.Fields
+				.Select(field => (field.Name, field.Type))
+				.ToArray(),
 			_ => null
 		};
-
 		if (members is null)
 			return null;
 
-		var key = new MemberKey(new BindingContext.OrderedLookupNames(members.Select(member => member.Name)), name);
-		var index = select(key);
+		var names = new BindingContext.OrderedLookupNames(members.Select(member => member.Name));
+		var index = select(new MemberKey(names, name));
+
 		return index < 0 ? null : members[index].Type;
 	}
 
@@ -109,14 +131,22 @@ internal static class BodyFlowTypeQueries
 	/// </summary>
 	internal static UnionTypeSymbol? GetTaggedUnion(QuerySnapshot snapshot, TypeSymbol? type)
 	{
-		return GetTaggedUnion(type, key => snapshot.Get(TaggedUnion, key));
+		return GetTaggedUnion(type, key => snapshot.Get(_taggedUnion, key));
 	}
 
+	/// <summary>
+	/// Resolves the current union discriminator policy through the active query
+	/// runtime while retaining the local symbol for the caller.
+	/// </summary>
 	internal static UnionTypeSymbol? GetTaggedUnion(QueryContext query, TypeSymbol? type)
 	{
-		return GetTaggedUnion(type, key => query.Require(TaggedUnion, key));
+		return GetTaggedUnion(type, key => query.Require(_taggedUnion, key));
 	}
 
+	/// <summary>
+	/// Checks whether the supplied union type has safe tagged-union semantics
+	/// through the cached policy query.
+	/// </summary>
 	private static UnionTypeSymbol? GetTaggedUnion(TypeSymbol? type, Func<TaggedUnionKey, bool> evaluate)
 	{
 		if (type is not UnionTypeSymbol union)
@@ -125,11 +155,16 @@ internal static class BodyFlowTypeQueries
 		return evaluate(new TaggedUnionKey(union.IsUnsafe)) ? union : null;
 	}
 
+	/// <summary>
+	/// Evaluates the first ordinal whose captured member name matches the
+	/// requested name exactly, returning -1 when no member matches.
+	/// </summary>
 	private static int EvaluateMemberIndex(QueryContext query, MemberKey key)
 	{
 		for (var index = 0; index < key.Names.Names.Count; index++)
 		{
 			query.CheckCancellation();
+
 			if (string.Equals(key.Names.Names[index], key.Name, StringComparison.Ordinal))
 				return index;
 		}
@@ -138,9 +173,10 @@ internal static class BodyFlowTypeQueries
 	}
 
 	private sealed record MemberKey(BindingContext.OrderedLookupNames Names, string? Name);
+
 	private sealed record TaggedUnionKey(bool IsUnsafe);
 
-	private static readonly QueryDefinition<BindingContext.OrderedLookupNames, IReadOnlyList<ProjectionStep>> FieldProjections =
+	private static readonly QueryDefinition<BindingContext.OrderedLookupNames, IReadOnlyList<ProjectionStep>> _fieldProjections =
 		new("body.flow.aggregate-fields", EvaluateFieldProjections, revisionIndependent: true);
 
 	/// <summary>
@@ -150,7 +186,8 @@ internal static class BodyFlowTypeQueries
 	internal static bool AreStructFieldsAssigned(QuerySnapshot snapshot, StructTypeSymbol structure, Func<ProjectionStep, TypeSymbol, bool> isAssigned)
 	{
 		var fields = structure.Fields.ToArray();
-		var projections = snapshot.Get(FieldProjections, new BindingContext.OrderedLookupNames(fields.Select(field => field.Name)));
+		var names = new BindingContext.OrderedLookupNames(fields.Select(field => field.Name));
+		var projections = snapshot.Get(_fieldProjections, names);
 		if (projections.Count == 0)
 			return false;
 
@@ -181,9 +218,14 @@ internal static class BodyFlowTypeQueries
 		return true;
 	}
 
+	/// <summary>
+	/// Builds the ordered field projection steps from the captured member names
+	/// while observing cancellation for every requested step.
+	/// </summary>
 	private static IReadOnlyList<ProjectionStep> EvaluateFieldProjections(QueryContext query, BindingContext.OrderedLookupNames key)
 	{
 		var projections = new ProjectionStep[key.Names.Count];
+
 		for (var index = 0; index < projections.Length; index++)
 		{
 			query.CheckCancellation();

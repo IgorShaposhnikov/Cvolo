@@ -32,6 +32,10 @@ internal sealed record QueryReuseContract(
 	public static QueryReuseContract ImmutableValueOnly { get; } = new();
 }
 
+/// <summary>
+/// Signals that a reuse contract rejected a candidate result, which turns the
+/// rejection into a safe cache miss.
+/// </summary>
 internal sealed class QueryReuseRejectedException(string message) : InvalidOperationException(message)
 {
 }
@@ -48,6 +52,15 @@ internal sealed class QueryDefinition<TKey, TResult>(string name, Func<QueryCont
 	public bool DiagnosticsRevisionIndependent { get; } = diagnosticsRevisionIndependent;
 	public QueryReuseContract? ReuseContract { get; } = reuseContract ?? (revisionIndependent ? QueryReuseContract.ImmutableValueOnly : null);
 
+	/// <summary>
+	/// Creates one request bound to this family and the supplied logical key.
+	/// </summary>
+	/// <param name="key">
+	/// The family-specific logical key identifying the requested result.
+	/// </param>
+	/// <returns>
+	/// The request carrying this family's identity, policy, and evaluator.
+	/// </returns>
 	internal QueryRequest Request(TKey key)
 	{
 		return new QueryRequest(this, key, Name, RevisionIndependent, DiagnosticsRevisionIndependent, ReuseContract, context => evaluate(context, key)!);
@@ -66,26 +79,82 @@ internal sealed class QueryRequest(object family, object key, string name, bool 
 	public object Family { get; } = family;
 	public object Key { get; } = key;
 
+	/// <summary>
+	/// Evaluates the request with the supplied query context.
+	/// </summary>
+	/// <param name="context">
+	/// The active evaluation context collecting reads and diagnostics.
+	/// </param>
+	/// <returns>
+	/// The evaluated family result for this request's key.
+	/// </returns>
 	public object Evaluate(QueryContext context)
 	{
 		return evaluate(context);
 	}
 
+	/// <summary>
+	/// Checks whether another request addresses the same family and logical key.
+	/// </summary>
+	/// <param name="other">
+	/// The request compared with this request.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when both requests share the same family and key;
+	/// otherwise <see langword="false"/>.
+	/// </returns>
 	public bool Equals(QueryRequest? other)
 	{
-		return other is not null && ReferenceEquals(Family, other.Family) && Equals(Key, other.Key);
+		if (other is null)
+		{
+			return false;
+		}
+
+		if (!ReferenceEquals(Family, other.Family))
+		{
+			return false;
+		}
+
+		return Equals(Key, other.Key);
 	}
 
+	/// <summary>
+	/// Checks whether another object is a request with the same family and key.
+	/// </summary>
+	/// <param name="obj">
+	/// The object compared with this request.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the object is an equal query request;
+	/// otherwise <see langword="false"/>.
+	/// </returns>
 	public override bool Equals(object? obj)
 	{
-		return obj is QueryRequest other && Equals(other);
+		if (obj is not QueryRequest other)
+		{
+			return false;
+		}
+
+		return Equals(other);
 	}
 
+	/// <summary>
+	/// Computes a hash from the request family and logical key.
+	/// </summary>
+	/// <returns>
+	/// The combined hash code of the family and key.
+	/// </returns>
 	public override int GetHashCode()
 	{
 		return HashCode.Combine(Family, Key);
 	}
 
+	/// <summary>
+	/// Formats the request as its display name followed by the logical key.
+	/// </summary>
+	/// <returns>
+	/// The diagnostic text identifying this request.
+	/// </returns>
 	public override string ToString()
 	{
 		return $"{Name}({Key})";

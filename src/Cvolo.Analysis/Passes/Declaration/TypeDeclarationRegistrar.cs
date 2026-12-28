@@ -98,27 +98,42 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		{
 			switch (member)
 			{
-				case StructDeclarationSyntax structDecl:
-					PredeclareStruct(unit, structDecl);
+				case StructDeclarationSyntax structDeclaration:
+					PredeclareStruct(unit, structDeclaration);
+
 					break;
-				case UnionDeclarationSyntax unionDecl:
-					PredeclareUnion(unit, unionDecl);
+
+				case UnionDeclarationSyntax unionDeclaration:
+					PredeclareUnion(unit, unionDeclaration);
+
 					break;
-				case InterfaceDeclarationSyntax interfaceDecl:
-					DeclareInterface(interfaceDecl);
+
+				case InterfaceDeclarationSyntax interfaceDeclaration:
+					DeclareInterface(interfaceDeclaration);
+
 					break;
-				case ProtocolDeclarationSyntax protocolDecl:
-					PredeclareProtocol(unit, protocolDecl);
+
+				case ProtocolDeclarationSyntax protocolDeclaration:
+					PredeclareProtocol(unit, protocolDeclaration);
+
 					break;
-				case EnumDeclarationSyntax enumDecl:
-					DeclareEnum(enumDecl);
+
+				case EnumDeclarationSyntax enumDeclaration:
+					DeclareEnum(enumDeclaration);
+
 					break;
-				case DelegateDeclarationSyntax delegateDecl:
-					PredeclareDelegate(unit, delegateDecl);
+
+				case DelegateDeclarationSyntax delegateDeclaration:
+					PredeclareDelegate(unit, delegateDeclaration);
+
 					break;
+
 				case DelegateBlockDeclarationSyntax delegateBlock:
-					foreach (var declared in EffectiveDelegatesIn(delegateBlock))
-						PredeclareDelegate(unit, declared);
+					foreach (var declaredDelegate in EffectiveDelegatesIn(delegateBlock))
+					{
+						PredeclareDelegate(unit, declaredDelegate);
+					}
+
 					break;
 			}
 		}
@@ -137,25 +152,25 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		// Bind templates before concrete fields that may instantiate them. This
 		// preserves the declaration-site failure as the root even across files
 		// whose enumeration order changes between compilation snapshots.
-		foreach (var pending in _pendingStructs.Where(p => p.IsGenericTemplate))
+		foreach (var pending in _pendingStructs.Where(pendingStruct => pendingStruct.IsGenericTemplate))
 		{
 			using var resolution = UseUnit(pending.Unit);
 			CompleteStruct(pending);
 		}
 
-		foreach (var pending in _pendingUnions.Where(p => p.IsGenericTemplate))
+		foreach (var pending in _pendingUnions.Where(pendingUnion => pendingUnion.IsGenericTemplate))
 		{
 			using var resolution = UseUnit(pending.Unit);
 			CompleteUnion(pending);
 		}
 
-		foreach (var pending in _pendingStructs.Where(p => !p.IsGenericTemplate))
+		foreach (var pending in _pendingStructs.Where(pendingStruct => !pendingStruct.IsGenericTemplate))
 		{
 			using var resolution = UseUnit(pending.Unit);
 			CompleteStruct(pending);
 		}
 
-		foreach (var pending in _pendingUnions.Where(p => !p.IsGenericTemplate))
+		foreach (var pending in _pendingUnions.Where(pendingUnion => !pendingUnion.IsGenericTemplate))
 		{
 			using var resolution = UseUnit(pending.Unit);
 			CompleteUnion(pending);
@@ -186,12 +201,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			if (!ContainsByValueCycle(pending.Symbol, [pending.Symbol.Identity]))
 				continue;
 
-			using var resolution = UseUnit(pending.Unit);
-			context.Diagnostics.Report(
-				context.FileContexts[context.CurrentUnit!],
-				pending.Declaration.Span,
-				$"Type '{pending.Declaration.Name}' contains itself by value and therefore has no finite size. Use a pointer or reference field instead.",
-				DiagnosticIds.TypeContainsItselfByValue);
+			ReportByValueCycle(pending.Unit, pending.Declaration.Span, pending.Declaration.Name);
 		}
 
 		foreach (var pending in _pendingUnions)
@@ -199,25 +209,48 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			if (!ContainsByValueCycle(pending.Symbol, [pending.Symbol.Identity]))
 				continue;
 
-			using var resolution = UseUnit(pending.Unit);
-			context.Diagnostics.Report(
-				context.FileContexts[context.CurrentUnit!],
-				pending.Declaration.Span,
-				$"Type '{pending.Declaration.Name}' contains itself by value and therefore has no finite size. Use a pointer or reference field instead.",
-				DiagnosticIds.TypeContainsItselfByValue);
+			ReportByValueCycle(pending.Unit, pending.Declaration.Span, pending.Declaration.Name);
 		}
+	}
+
+	/// <summary>
+	/// Reports a by-value cycle diagnostic against the declaration in its own lexical unit environment.
+	/// </summary>
+	private void ReportByValueCycle(CompilationUnitSyntax unit, TextSpan span, string typeName)
+	{
+		using var resolution = UseUnit(unit);
+		var message = $"Type '{typeName}' contains itself by value and therefore has no finite size. Use a pointer or reference field instead.";
+		context.Diagnostics.Report(
+			context.FileContexts[context.CurrentUnit!],
+			span,
+			message,
+			DiagnosticIds.TypeContainsItselfByValue);
 	}
 
 	/// <summary>
 	/// Returns whether <paramref name="symbol"/> is reachable from itself by value. Only aggregates
 	/// contribute to size, so every other type kind ends the walk.
 	/// </summary>
-	private static bool ContainsByValueCycle(TypeSymbol symbol, HashSet<TypeIdentity> active) => symbol switch
+	private static bool ContainsByValueCycle(TypeSymbol symbol, HashSet<TypeIdentity> active)
 	{
-		StructTypeSymbol structType => AnyByValueFieldReaches(structType.Fields.Select(f => f.Type), active),
-		UnionTypeSymbol unionType => AnyByValueFieldReaches(unionType.Fields.Where(f => !f.IsVoidVariant).Select(f => f.Type), active),
-		_ => false,
-	};
+		switch (symbol)
+		{
+			case StructTypeSymbol structType:
+				return AnyByValueFieldReaches(
+					structType.Fields.Select(field => field.Type),
+					active);
+
+			case UnionTypeSymbol unionType:
+				return AnyByValueFieldReaches(
+					unionType.Fields
+						.Where(field => !field.IsVoidVariant)
+						.Select(field => field.Type),
+					active);
+
+			default:
+				return false;
+		}
+	}
 
 	/// <summary>
 	/// Checks declaration dependencies while a generic shape is still open. Follow its defining
@@ -239,25 +272,46 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 					var structureKey = structType.Identity;
 					if (!active.Add(structureKey))
 						return true;
-					if (AnyByValueFieldReaches(structType.Fields.Select(f => f.Type), active))
+
+					if (AnyByValueFieldReaches(
+						structType.Fields.Select(field => field.Type),
+						active))
+					{
 						return true;
+					}
+
 					active.Remove(structureKey);
+
 					break;
+
 				case UnionTypeSymbol unionType:
 					var unionKey = unionType.Identity;
 					if (!active.Add(unionKey))
 						return true;
-					if (AnyByValueFieldReaches(unionType.Fields.Where(f => !f.IsVoidVariant).Select(f => f.Type), active))
+
+					if (AnyByValueFieldReaches(
+						unionType.Fields
+							.Where(field => !field.IsVoidVariant)
+							.Select(field => field.Type),
+						active))
+					{
 						return true;
+					}
+
 					active.Remove(unionKey);
+
 					break;
+
 				case ArrayTypeSymbol arrayType:
 					if (AnyByValueFieldReaches([arrayType.ElementType], active))
 						return true;
+
 					break;
+
 				case SliceTypeSymbol sliceType:
 					if (AnyByValueFieldReaches([sliceType.ElementType], active))
 						return true;
+
 					break;
 			}
 		}
@@ -315,89 +369,119 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (blockConvention is not ("C" or "system"))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, delegateBlock.Span,
-				$"Unknown calling convention '{delegateBlock.CallingConvention}'. Supported calling conventions are \"C\" and \"system\".",
+			var message = $"Unknown calling convention '{delegateBlock.CallingConvention}'. Supported calling conventions are \"C\" and \"system\".";
+			context.Diagnostics.Report(
+				currentFileContext,
+				delegateBlock.Span,
+				message,
 				DiagnosticIds.UnknownCallingConvention);
+
 			yield break;
 		}
 
-		foreach (var d in delegateBlock.Delegates)
+		foreach (var delegateDeclaration in delegateBlock.Delegates)
 		{
 			// If the inner delegate already declares a convention it wins; otherwise
 			// it inherits the block's. Emit as a fresh node so PredeclareDelegate sees
 			// the effective convention without mutating syntax.
-			yield return d.IsNative || d.CallingConvention is not null
-				? d
-				: new DelegateDeclarationSyntax(d.Span, d.ReturnType, d.Name, d.GenericParameters, d.Parameters,
-					d.Visibility, isNative: true, callingConvention: blockConvention, d.NameSpan, d.ReturnTypeSpan);
+			var effectiveDelegate = delegateDeclaration.IsNative || delegateDeclaration.CallingConvention is not null
+				? delegateDeclaration
+				: new DelegateDeclarationSyntax(
+					delegateDeclaration.Span,
+					delegateDeclaration.ReturnType,
+					delegateDeclaration.Name,
+					delegateDeclaration.GenericParameters,
+					delegateDeclaration.Parameters,
+					delegateDeclaration.Visibility,
+					isNative: true,
+					callingConvention: blockConvention,
+					delegateDeclaration.NameSpan,
+					delegateDeclaration.ReturnTypeSpan);
+			yield return effectiveDelegate;
 		}
 	}
 
 	/// <summary>
 	/// Publishes a struct identity (and its generic template, when applicable) without resolving fields.
 	/// </summary>
-	private void PredeclareStruct(CompilationUnitSyntax unit, StructDeclarationSyntax structDecl)
+	private void PredeclareStruct(CompilationUnitSyntax unit, StructDeclarationSyntax structDeclaration)
 	{
-		var mangledName = context.GetMangledName(structDecl.Name, context.CurrentNamespace);
-
-		if (IsTypeNameTaken(mangledName, structDecl.Name))
+		var mangledName = context.GetMangledName(structDeclaration.Name, context.CurrentNamespace);
+		if (IsTypeNameTaken(mangledName, structDeclaration.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, structDecl.Name, structDecl.Span), DescribeTypeCollision(mangledName, $"Duplicate type definition '{structDecl.Name}'"), DiagnosticIds.DuplicateTypeDefinition);
+			var message = DescribeTypeCollision(mangledName, $"Duplicate type definition '{structDeclaration.Name}'");
+			context.Diagnostics.Report(
+				currentFileContext,
+				DeclarationNameSpan(currentFileContext, structDeclaration.Name, structDeclaration.Span),
+				message,
+				DiagnosticIds.DuplicateTypeDefinition);
+
 			return;
 		}
 
-		var appliedAttrs = _attributes.Verify(structDecl.Attributes, "Struct", []);
-		var (isMustUse, mustUseMsg) = _attributes.ExtractMustUse(structDecl.Attributes);
+		var appliedAttributes = _attributes.Verify(structDeclaration.Attributes, "Struct", []);
+		var (isMustUse, mustUseMessage) = _attributes.ExtractMustUse(structDeclaration.Attributes);
 
 		context.SymbolUnits[mangledName] = unit;
 
-		var isGenericTemplate = structDecl.GenericParameters.Count > 0;
+		var isGenericTemplate = structDeclaration.GenericParameters.Count > 0;
 		if (isGenericTemplate)
-			context.GenericStructTemplates[mangledName] = structDecl;
+		{
+			context.GenericStructTemplates[mangledName] = structDeclaration;
+		}
 
 		// Publish the identity before any field is resolved so self-referential and
 		// cross-unit forward field types resolve to this exact instance, which
 		// CompleteStruct later populates in place.
 		var isCanonicalFormatter = !isGenericTemplate && mangledName == "Formatter" && IsBaseSdkDeclaration(unit);
-		var symbol = new StructTypeSymbol(mangledName, [], identity: context.RegisterNominalIdentity(structDecl, NominalDeclarationKind.Struct, mangledName))
+		var symbol = new StructTypeSymbol(
+			mangledName,
+			[],
+			identity: context.RegisterNominalIdentity(structDeclaration, NominalDeclarationKind.Struct, mangledName))
 		{
 			RequiresProducerLayout = !isGenericTemplate && context.RequiresProducerLayout(unit),
 			IsCanonicalFormatter = isCanonicalFormatter,
-			IsDeclaredError = HasErrorAttribute(structDecl.Attributes),
-			IsStrictMutability = appliedAttrs.Contains("StrictMutability"),
-			IsSequentialLayout = appliedAttrs.Contains("SequentialLayout") || isCanonicalFormatter,
-			Visibility = structDecl.Visibility,
+			IsDeclaredError = HasErrorAttribute(structDeclaration.Attributes),
+			IsStrictMutability = appliedAttributes.Contains("StrictMutability"),
+			IsSequentialLayout = appliedAttributes.Contains("SequentialLayout") || isCanonicalFormatter,
+			Visibility = structDeclaration.Visibility,
 			IsMustUse = isMustUse,
-			MustUseMessage = mustUseMsg
+			MustUseMessage = mustUseMessage
 		};
 		symbol.MarkLayoutIncomplete();
 
 		context.StructTypes[mangledName] = symbol;
-		_pendingStructs.Add(new PendingStruct(unit, structDecl, symbol, appliedAttrs, isGenericTemplate));
+		_pendingStructs.Add(new PendingStruct(unit, structDeclaration, symbol, appliedAttributes, isGenericTemplate));
 	}
 
 	/// <summary>
-	/// Resolves a struct's field symbols into the identity published by <see cref="PredeclareStruct"/>.
+	/// Locates the declared type name inside a declaration span so diagnostics can point at the written name.
 	/// </summary>
 	private TextSpan DeclaredTypeSpan(TextSpan declaration, string typeName)
 	{
 		var source = context.FileContexts[context.CurrentUnit!].Source;
 		if (declaration.Start < 0 || declaration.Start >= source.Length)
 			return declaration;
+
 		var length = Math.Min(declaration.Length, source.Length - declaration.Start);
 		var offset = source.Substring(declaration.Start, length).IndexOf(typeName, StringComparison.Ordinal);
-		return offset >= 0 ? new TextSpan(declaration.Start + offset, typeName.Length) : declaration;
+		if (offset >= 0)
+			return new TextSpan(declaration.Start + offset, typeName.Length);
+
+		return declaration;
 	}
 
+	/// <summary>
+	/// Resolves a struct's field symbols into the identity published by <see cref="PredeclareStruct"/>.
+	/// </summary>
 	private void CompleteStruct(PendingStruct pending)
 	{
-		var structDecl = pending.Declaration;
+		var structDeclaration = pending.Declaration;
 
 		// If this is a generic struct template (e.g. struct Point<T>)
 		if (pending.IsGenericTemplate)
 		{
-
 			// A generic template is never instantiated for the editor, but its body must still
 			// be bound so that field types resolve to type parameters (e.g. `T* Ptr` where T is
 			// this struct's own parameter). Bind the fields inside a generic scope so completion,
@@ -405,23 +489,38 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			// this symbol; instantiation still happens per use site as before.
 			var templateFields = new List<StructFieldSymbol>();
 			var templateFieldNames = new HashSet<string>();
-			context.PushGenericScope("struct", structDecl.Name, structDecl.GenericParameters, structDecl);
+			context.PushGenericScope("struct", structDeclaration.Name, structDeclaration.GenericParameters, structDeclaration);
 			try
 			{
-				foreach (var field in structDecl.Fields)
+				foreach (var field in structDeclaration.Fields)
 				{
 					if (!templateFieldNames.Add(field.Name))
 					{
-						context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], field.Span,
-							$"Duplicate field '{field.Name}' in struct '{structDecl.Name}'", DiagnosticIds.DuplicateFieldInStruct);
+						var message = $"Duplicate field '{field.Name}' in struct '{structDeclaration.Name}'";
+						context.Diagnostics.Report(
+							context.FileContexts[context.CurrentUnit!],
+							field.Span,
+							message,
+							DiagnosticIds.DuplicateFieldInStruct);
+
 						continue;
 					}
 
 					if (context.ResolveType(field.Type) is not { } fieldType)
 					{
-						context.RegisterInvalidAggregateMember(pending.Symbol.Name, field.Name, field, DiagnosticIds.UnknownTypeOfField, isUnion: false);
-						context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], DeclaredTypeSpan(field.Span, field.Type),
-							$"Unknown type '{field.Type}' of field '{field.Name}'", DiagnosticIds.UnknownTypeOfField);
+						var message = $"Unknown type '{field.Type}' of field '{field.Name}'";
+						context.RegisterInvalidAggregateMember(
+							pending.Symbol.Name,
+							field.Name,
+							field,
+							DiagnosticIds.UnknownTypeOfField,
+							isUnion: false);
+						context.Diagnostics.Report(
+							context.FileContexts[context.CurrentUnit!],
+							DeclaredTypeSpan(field.Span, field.Type),
+							message,
+							DiagnosticIds.UnknownTypeOfField);
+
 						continue;
 					}
 
@@ -438,18 +537,25 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 			pending.Symbol.PopulateFields(templateFields);
 			context.ReplaceTypeInCache(pending.Symbol.Name, pending.Symbol);
+
 			return;
 		}
 
 		var fields = new List<StructFieldSymbol>();
 		var fieldNames = new HashSet<string>();
 
-		foreach (var field in structDecl.Fields)
+		foreach (var field in structDeclaration.Fields)
 		{
 			if (!fieldNames.Add(field.Name))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, field.Span, $"Duplicate field '{field.Name}' in struct '{structDecl.Name}'", DiagnosticIds.DuplicateFieldInStruct);
+				var message = $"Duplicate field '{field.Name}' in struct '{structDeclaration.Name}'";
+				context.Diagnostics.Report(
+					currentFileContext,
+					field.Span,
+					message,
+					DiagnosticIds.DuplicateFieldInStruct);
+
 				continue;
 			}
 
@@ -457,8 +563,19 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			if (fieldType is null)
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.RegisterInvalidAggregateMember(pending.Symbol.Name, field.Name, field, DiagnosticIds.UnknownTypeOfField, isUnion: false);
-				context.Diagnostics.Report(currentFileContext, DeclaredTypeSpan(field.Span, field.Type), $"Unknown type '{field.Type}' of field '{field.Name}'", DiagnosticIds.UnknownTypeOfField);
+				var message = $"Unknown type '{field.Type}' of field '{field.Name}'";
+				context.RegisterInvalidAggregateMember(
+					pending.Symbol.Name,
+					field.Name,
+					field,
+					DiagnosticIds.UnknownTypeOfField,
+					isUnion: false);
+				context.Diagnostics.Report(
+					currentFileContext,
+					DeclaredTypeSpan(field.Span, field.Type),
+					message,
+					DiagnosticIds.UnknownTypeOfField);
+
 				continue;
 			}
 
@@ -478,65 +595,79 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// <summary>
 	/// Publishes a union identity (and its generic template, when applicable) without resolving variants.
 	/// </summary>
-	private void PredeclareUnion(CompilationUnitSyntax unit, UnionDeclarationSyntax unionDecl)
+	private void PredeclareUnion(CompilationUnitSyntax unit, UnionDeclarationSyntax unionDeclaration)
 	{
-		var mangledName = context.GetMangledName(unionDecl.Name, context.CurrentNamespace);
+		var mangledName = context.GetMangledName(unionDeclaration.Name, context.CurrentNamespace);
 		// A local/global declaration shadows any imported resolution of the same bare name
 		// that may have been cached via a 'using' lookup (e.g. user `Result<T>` vs stdlib
 		// `System.Result<T,E>`); drop the stale entry so the new declaration can win.
-		context.InvalidateTypeCache(unionDecl.Name);
+		context.InvalidateTypeCache(unionDeclaration.Name);
 
-		if (IsTypeNameTaken(mangledName, unionDecl.Name))
+		if (IsTypeNameTaken(mangledName, unionDeclaration.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, unionDecl.Name, unionDecl.Span), DescribeTypeCollision(mangledName, $"Duplicate type definition '{unionDecl.Name}'"), DiagnosticIds.DuplicateTypeDefinition);
+			var message = DescribeTypeCollision(mangledName, $"Duplicate type definition '{unionDeclaration.Name}'");
+			context.Diagnostics.Report(
+				currentFileContext,
+				DeclarationNameSpan(currentFileContext, unionDeclaration.Name, unionDeclaration.Span),
+				message,
+				DiagnosticIds.DuplicateTypeDefinition);
+
 			return;
 		}
 
-		var (isMustUse, mustUseMsg) = _attributes.ExtractMustUse(unionDecl.Attributes);
-		_attributes.VerifyNoSequentialLayout(unionDecl.Attributes, "Union");
+		var (isMustUse, mustUseMessage) = _attributes.ExtractMustUse(unionDeclaration.Attributes);
+		_attributes.VerifyNoSequentialLayout(unionDeclaration.Attributes, "Union");
 
-		ValidateResultShape(unionDecl);
+		ValidateResultShape(unionDeclaration);
 
-		if (unionDecl.IsUnsafe && unionDecl.GenericParameters.Count > 0)
+		if (unionDeclaration.IsUnsafe && unionDeclaration.GenericParameters.Count > 0)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, unionDecl.Span, $"Raw unsafe union '{unionDecl.Name}' cannot be generic.", DiagnosticIds.UnsafeUnionGenericUnsupported);
+			var message = $"Raw unsafe union '{unionDeclaration.Name}' cannot be generic.";
+			context.Diagnostics.Report(
+				currentFileContext,
+				unionDeclaration.Span,
+				message,
+				DiagnosticIds.UnsafeUnionGenericUnsupported);
+
 			return;
 		}
 
 		context.SymbolUnits[mangledName] = unit;
 
-		var isGenericTemplate = unionDecl.GenericParameters.Count > 0;
+		var isGenericTemplate = unionDeclaration.GenericParameters.Count > 0;
 		if (isGenericTemplate)
-			context.GenericUnionTemplates[mangledName] = unionDecl;
-
-		var symbol = new UnionTypeSymbol(mangledName, [], context.RegisterNominalIdentity(unionDecl, NominalDeclarationKind.Union, mangledName))
 		{
-			Visibility = unionDecl.Visibility,
+			context.GenericUnionTemplates[mangledName] = unionDeclaration;
+		}
+
+		var symbol = new UnionTypeSymbol(mangledName, [], context.RegisterNominalIdentity(unionDeclaration, NominalDeclarationKind.Union, mangledName))
+		{
+			Visibility = unionDeclaration.Visibility,
 			IsMustUse = isMustUse,
-			MustUseMessage = mustUseMsg,
-			IsUnsafe = unionDecl.IsUnsafe,
-			IsErrorUnion = HasErrorAttribute(unionDecl.Attributes),
-			IsDeclaredResult = FindResultAttribute(unionDecl.Attributes) is not null,
-			IsCanonicalOption = IsCanonicalOptionDeclaration(unit, unionDecl)
+			MustUseMessage = mustUseMessage,
+			IsUnsafe = unionDeclaration.IsUnsafe,
+			IsErrorUnion = HasErrorAttribute(unionDeclaration.Attributes),
+			IsDeclaredResult = FindResultAttribute(unionDeclaration.Attributes) is not null,
+			IsCanonicalOption = IsCanonicalOptionDeclaration(unit, unionDeclaration)
 		};
 
 		symbol.MarkLayoutIncomplete();
 		context.UnionTypes[mangledName] = symbol;
-		_pendingUnions.Add(new PendingUnion(unit, unionDecl, symbol, isGenericTemplate));
+		_pendingUnions.Add(new PendingUnion(unit, unionDeclaration, symbol, isGenericTemplate));
 	}
 
 	/// <summary>
-	/// True when the declaration carries <c>[Error]</c>/<c>[ErrorAttribute]</c. Error unions are
+	/// Returns whether the declaration carries <c>[Error]</c> or <c>[ErrorAttribute]</c>. Error unions are
 	/// try/catch error types; the lowering synthesizes <c>default(ErrorUnion)</c> for catch slots,
 	/// which the defaultability rules must allow.
 	/// </summary>
 	private bool HasErrorAttribute(IReadOnlyList<AttributeSyntax> attributes)
 	{
-		foreach (var attr in attributes)
+		foreach (var attribute in attributes)
 		{
-			if (_attributes.NormalizeName(attr.Name) == "Error")
+			if (_attributes.NormalizeName(attribute.Name) == "Error")
 				return true;
 		}
 
@@ -550,9 +681,9 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// symbol flag, never on a display-name or shape test, so a user declaration with the same
 	/// spelling cannot acquire the flag.
 	/// </summary>
-	private bool IsCanonicalOptionDeclaration(CompilationUnitSyntax unit, UnionDeclarationSyntax unionDecl)
+	private bool IsCanonicalOptionDeclaration(CompilationUnitSyntax unit, UnionDeclarationSyntax unionDeclaration)
 	{
-		if (unionDecl.Name != "Option" || unionDecl.GenericParameters.Count != 1)
+		if (unionDeclaration.Name != "Option" || unionDeclaration.GenericParameters.Count != 1)
 			return false;
 
 		return IsBaseSdkDeclaration(unit);
@@ -580,25 +711,29 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// </summary>
 	private void CompleteUnion(PendingUnion pending)
 	{
-		var unionDecl = pending.Declaration;
+		var unionDeclaration = pending.Declaration;
 
 		if (pending.IsGenericTemplate)
 		{
-
 			// Same editor-semantics contract as generic structs: bind the variant types inside a
 			// generic scope so the uninstantiated template resolves its own type parameters,
 			// without instantiating or emitting anything for it.
 			var templateFields = new List<UnionFieldSymbol>();
 			var templateFieldNames = new HashSet<string>();
-			context.PushGenericScope("union", unionDecl.Name, unionDecl.GenericParameters, unionDecl);
+			context.PushGenericScope("union", unionDeclaration.Name, unionDeclaration.GenericParameters, unionDeclaration);
 			try
 			{
-				foreach (var field in unionDecl.Fields)
+				foreach (var field in unionDeclaration.Fields)
 				{
 					if (!templateFieldNames.Add(field.Name))
 					{
-						context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], field.Span,
-							$"Duplicate field '{field.Name}' in union '{unionDecl.Name}'", DiagnosticIds.DuplicateFieldInUnion);
+						var message = $"Duplicate field '{field.Name}' in union '{unionDeclaration.Name}'";
+						context.Diagnostics.Report(
+							context.FileContexts[context.CurrentUnit!],
+							field.Span,
+							message,
+							DiagnosticIds.DuplicateFieldInUnion);
+
 						continue;
 					}
 
@@ -608,14 +743,25 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 						{
 							Visibility = field.Visibility
 						});
+
 						continue;
 					}
 
 					if (context.ResolveType(field.Type) is not { } templateFieldType)
 					{
-						context.RegisterInvalidAggregateMember(pending.Symbol.Name, field.Name, field, DiagnosticIds.UnknownTypeOfFieldInUnion, isUnion: true);
-						context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], DeclaredTypeSpan(field.Span, field.Type),
-							$"Unknown type '{field.Type}' of field '{field.Name}' in union '{unionDecl.Name}'", DiagnosticIds.UnknownTypeOfFieldInUnion);
+						var message = $"Unknown type '{field.Type}' of field '{field.Name}' in union '{unionDeclaration.Name}'";
+						context.RegisterInvalidAggregateMember(
+							pending.Symbol.Name,
+							field.Name,
+							field,
+							DiagnosticIds.UnknownTypeOfFieldInUnion,
+							isUnion: true);
+						context.Diagnostics.Report(
+							context.FileContexts[context.CurrentUnit!],
+							DeclaredTypeSpan(field.Span, field.Type),
+							message,
+							DiagnosticIds.UnknownTypeOfFieldInUnion);
+
 						continue;
 					}
 
@@ -632,18 +778,25 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 			pending.Symbol.PopulateFields(templateFields);
 			context.ReplaceTypeInCache(pending.Symbol.Name, pending.Symbol);
+
 			return;
 		}
 
 		var fields = new List<UnionFieldSymbol>();
 		var fieldNames = new HashSet<string>();
 
-		foreach (var field in unionDecl.Fields)
+		foreach (var field in unionDeclaration.Fields)
 		{
 			if (!fieldNames.Add(field.Name))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, field.Span, $"Duplicate field '{field.Name}' in union '{unionDecl.Name}'", DiagnosticIds.DuplicateFieldInUnion);
+				var message = $"Duplicate field '{field.Name}' in union '{unionDeclaration.Name}'";
+				context.Diagnostics.Report(
+					currentFileContext,
+					field.Span,
+					message,
+					DiagnosticIds.DuplicateFieldInUnion);
+
 				continue;
 			}
 
@@ -651,12 +804,16 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			var isVoidVariant = field.Type == "void";
 			if (isVoidVariant)
 			{
-				if (unionDecl.IsUnsafe)
+				if (unionDeclaration.IsUnsafe)
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, field.Span,
-						$"Raw 'unsafe union' '{unionDecl.Name}' cannot contain a 'void' variant; raw unions have no tag and every field must be a concrete ABI-safe value type.",
+					var message = $"Raw 'unsafe union' '{unionDeclaration.Name}' cannot contain a 'void' variant; raw unions have no tag and every field must be a concrete ABI-safe value type.";
+					context.Diagnostics.Report(
+						currentFileContext,
+						field.Span,
+						message,
 						DiagnosticIds.UnsafeUnionFieldNotAbiSafe);
+
 					continue;
 				}
 
@@ -667,19 +824,37 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				fieldType = context.ResolveType(field.Type ?? "");
 				if (fieldType is null)
 				{
-					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.RegisterInvalidAggregateMember(pending.Symbol.Name, field.Name, field, DiagnosticIds.UnknownTypeOfFieldInUnion, isUnion: true);
-					context.Diagnostics.Report(currentFileContext, DeclaredTypeSpan(field.Span, field.Type), $"Unknown type '{field.Type}' of field '{field.Name}' in union '{unionDecl.Name}'", DiagnosticIds.UnknownTypeOfFieldInUnion);
+					var message = $"Unknown type '{field.Type}' of field '{field.Name}' in union '{unionDeclaration.Name}'";
+					context.RegisterInvalidAggregateMember(
+						pending.Symbol.Name,
+						field.Name,
+						field,
+						DiagnosticIds.UnknownTypeOfFieldInUnion,
+						isUnion: true);
+					context.Diagnostics.Report(
+						context.FileContexts[context.CurrentUnit!],
+						DeclaredTypeSpan(field.Span, field.Type),
+						message,
+						DiagnosticIds.UnknownTypeOfFieldInUnion);
+
 					continue;
 				}
 
-				if (unionDecl.IsUnsafe && !NativeAbiRepresentability.IsNativeAbiRepresentable(fieldType, NativeAbiPosition.RawUnionField))
+				if (unionDeclaration.IsUnsafe)
 				{
-					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, field.Span,
-						$"Field '{field.Name}' of type '{fieldType.Name}' is not representable in an 'unsafe union' across the C ABI boundary.{NativeAbiRepresentability.SequentialLayoutHint(fieldType, NativeAbiPosition.RawUnionField)}",
-						DiagnosticIds.UnsafeUnionFieldNotAbiSafe);
-					continue;
+					if (!NativeAbiRepresentability.IsNativeAbiRepresentable(fieldType, NativeAbiPosition.RawUnionField))
+					{
+						var currentFileContext = context.FileContexts[context.CurrentUnit!];
+						var hint = NativeAbiRepresentability.SequentialLayoutHint(fieldType, NativeAbiPosition.RawUnionField);
+						var message = $"Field '{field.Name}' of type '{fieldType.Name}' is not representable in an 'unsafe union' across the C ABI boundary.{hint}";
+						context.Diagnostics.Report(
+							currentFileContext,
+							field.Span,
+							message,
+							DiagnosticIds.UnsafeUnionFieldNotAbiSafe);
+
+						continue;
+					}
 				}
 			}
 
@@ -688,16 +863,16 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				// An omitted field modifier inherits the union visibility for compatibility with
 				// existing tagged-union semantics. An explicit modifier remains authoritative so
 				// package metadata can preserve a narrower field across serialization boundaries.
-				Visibility = field.SyntacticVisibility ?? unionDecl.Visibility
+				Visibility = field.SyntacticVisibility ?? unionDeclaration.Visibility
 			});
 		}
 
-		if (unionDecl.IsUnsafe && fields.Count == 0)
+		if (unionDeclaration.IsUnsafe && fields.Count == 0)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, unionDecl.Span,
-				$"Raw 'unsafe union' '{unionDecl.Name}' requires at least one field.",
-				DiagnosticIds.UnsafeUnionEmpty);
+			var message = $"Raw 'unsafe union' '{unionDeclaration.Name}' requires at least one field.";
+			context.Diagnostics.Report(currentFileContext, unionDeclaration.Span, message, DiagnosticIds.UnsafeUnionEmpty);
+
 			return;
 		}
 
@@ -707,49 +882,67 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// <summary>
 	/// Publishes a protocol identity without building its canonical member tokens.
 	/// </summary>
-	private void PredeclareProtocol(CompilationUnitSyntax unit, ProtocolDeclarationSyntax protocolDecl)
+	private void PredeclareProtocol(CompilationUnitSyntax unit, ProtocolDeclarationSyntax protocolDeclaration)
 	{
-		var mangledName = context.GetMangledName(protocolDecl.Name, context.CurrentNamespace);
-
-		if (IsTypeNameTaken(mangledName, protocolDecl.Name))
+		var mangledName = context.GetMangledName(protocolDeclaration.Name, context.CurrentNamespace);
+		if (IsTypeNameTaken(mangledName, protocolDeclaration.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, protocolDecl.Span, DescribeTypeCollision(mangledName, $"Duplicate protocol definition '{protocolDecl.Name}'"), DiagnosticIds.DuplicateProtocolDefinition);
+			var message = DescribeTypeCollision(mangledName, $"Duplicate protocol definition '{protocolDeclaration.Name}'");
+			context.Diagnostics.Report(
+				currentFileContext,
+				protocolDeclaration.Span,
+				message,
+				DiagnosticIds.DuplicateProtocolDefinition);
+
 			return;
 		}
 
 		context.SymbolUnits[mangledName] = unit;
-		context.ProtocolTemplates[mangledName] = protocolDecl;
+		context.ProtocolTemplates[mangledName] = protocolDeclaration;
 
-		var symbol = new ProtocolTypeSymbol(mangledName, protocolDecl.Members, protocolDecl.GenericParameters, protocolDecl.Constraint, new HashSet<string>(), identity: context.RegisterNominalIdentity(protocolDecl, NominalDeclarationKind.Protocol, mangledName))
+		var symbol = new ProtocolTypeSymbol(
+			mangledName,
+			protocolDeclaration.Members,
+			protocolDeclaration.GenericParameters,
+			protocolDeclaration.Constraint,
+			new HashSet<string>(),
+			identity: context.RegisterNominalIdentity(protocolDeclaration, NominalDeclarationKind.Protocol, mangledName))
 		{
-			Visibility = protocolDecl.Visibility
+			Visibility = protocolDeclaration.Visibility
 		};
 
 		context.ProtocolTypes[mangledName] = symbol;
-		_pendingProtocols.Add(new PendingProtocol(unit, protocolDecl, symbol));
+		_pendingProtocols.Add(new PendingProtocol(unit, protocolDeclaration, symbol));
 	}
-
 
 	/// <summary>
 	/// Registers an interface declaration and its raw template symbol before contract hierarchy linking.
 	/// </summary>
-	public void DeclareInterface(InterfaceDeclarationSyntax interfaceDecl)
+	public void DeclareInterface(InterfaceDeclarationSyntax interfaceDeclaration)
 	{
-		var mangledName = context.GetMangledName(interfaceDecl.Name, context.CurrentNamespace);
-
-		if (IsTypeNameTaken(mangledName, interfaceDecl.Name))
+		var mangledName = context.GetMangledName(interfaceDeclaration.Name, context.CurrentNamespace);
+		if (IsTypeNameTaken(mangledName, interfaceDeclaration.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, interfaceDecl.Span, DescribeTypeCollision(mangledName, $"Duplicate interface definition '{interfaceDecl.Name}'"), DiagnosticIds.DuplicateInterfaceDefinition);
+			var message = DescribeTypeCollision(mangledName, $"Duplicate interface definition '{interfaceDeclaration.Name}'");
+			context.Diagnostics.Report(
+				currentFileContext,
+				interfaceDeclaration.Span,
+				message,
+				DiagnosticIds.DuplicateInterfaceDefinition);
+
 			return;
 		}
 
 		context.SymbolUnits[mangledName] = context.CurrentUnit!;
-		context.InterfaceTemplates[mangledName] = interfaceDecl;
-		context.InterfaceTypes[mangledName] = new InterfaceTypeSymbol(mangledName, interfaceDecl, identity: context.RegisterNominalIdentity(interfaceDecl, NominalDeclarationKind.Interface, mangledName))
+		context.InterfaceTemplates[mangledName] = interfaceDeclaration;
+		context.InterfaceTypes[mangledName] = new InterfaceTypeSymbol(
+			mangledName,
+			interfaceDeclaration,
+			identity: context.RegisterNominalIdentity(interfaceDeclaration, NominalDeclarationKind.Interface, mangledName))
 		{
-			Visibility = interfaceDecl.Visibility
+			Visibility = interfaceDeclaration.Visibility
 		};
 	}
 
@@ -757,33 +950,47 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// Publishes a delegate identity (and its generic template, when applicable) without resolving
 	/// the return or parameter types.
 	/// </summary>
-	private void PredeclareDelegate(CompilationUnitSyntax unit, DelegateDeclarationSyntax delegateDecl)
+	private void PredeclareDelegate(CompilationUnitSyntax unit, DelegateDeclarationSyntax delegateDeclaration)
 	{
-		var mangledName = context.GetMangledName(delegateDecl.Name, context.CurrentNamespace);
-
-		if (IsTypeNameTaken(mangledName, delegateDecl.Name))
+		var mangledName = context.GetMangledName(delegateDeclaration.Name, context.CurrentNamespace);
+		if (IsTypeNameTaken(mangledName, delegateDeclaration.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, delegateDecl.NameSpan, DescribeTypeCollision(mangledName, $"Duplicate type definition '{delegateDecl.Name}'"), DiagnosticIds.DuplicateTypeDefinition);
+			var message = DescribeTypeCollision(mangledName, $"Duplicate type definition '{delegateDeclaration.Name}'");
+			context.Diagnostics.Report(
+				currentFileContext,
+				delegateDeclaration.NameSpan,
+				message,
+				DiagnosticIds.DuplicateTypeDefinition);
+
 			return;
 		}
 
-		var isNative = delegateDecl.IsNative;
-		var callingConvention = delegateDecl.CallingConvention;
-
+		var isNative = delegateDeclaration.IsNative;
+		var callingConvention = delegateDeclaration.CallingConvention;
 		if (isNative && callingConvention is not ("C" or "system"))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, delegateDecl.Span,
-				$"Unknown calling convention '{callingConvention}'. Supported calling conventions are \"C\" and \"system\".",
+			var message = $"Unknown calling convention '{callingConvention}'. Supported calling conventions are \"C\" and \"system\".";
+			context.Diagnostics.Report(
+				currentFileContext,
+				delegateDeclaration.Span,
+				message,
 				DiagnosticIds.UnknownCallingConvention);
+
 			return;
 		}
 
-		if (isNative && delegateDecl.GenericParameters.Count > 0)
+		if (isNative && delegateDeclaration.GenericParameters.Count > 0)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, delegateDecl.Span, $"Native delegate '{delegateDecl.Name}' cannot be generic.", DiagnosticIds.NativeDelegateGenericUnsupported);
+			var message = $"Native delegate '{delegateDeclaration.Name}' cannot be generic.";
+			context.Diagnostics.Report(
+				currentFileContext,
+				delegateDeclaration.Span,
+				message,
+				DiagnosticIds.NativeDelegateGenericUnsupported);
+
 			return;
 		}
 
@@ -791,25 +998,27 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 		// Generic delegate template: register the template; parameters/return are resolved
 		// per-instantiation (mirroring generic structs).
-		var isGenericTemplate = delegateDecl.GenericParameters.Count > 0;
+		var isGenericTemplate = delegateDeclaration.GenericParameters.Count > 0;
 		if (isGenericTemplate)
-			context.GenericDelegateTemplates[mangledName] = delegateDecl;
+		{
+			context.GenericDelegateTemplates[mangledName] = delegateDeclaration;
+		}
 
 		var symbol = new DelegateTypeSymbol(
 			mangledName,
 			TypeSymbol.Void,
 			Array.Empty<ParameterSymbol>(),
-			delegateDecl.GenericParameters,
+			delegateDeclaration.GenericParameters,
 			Array.Empty<TypeSymbol>(),
 			isNative,
 			callingConvention,
-			context.RegisterNominalIdentity(delegateDecl, isNative ? NominalDeclarationKind.NativeDelegate : NominalDeclarationKind.SafeDelegate, mangledName))
+			context.RegisterNominalIdentity(delegateDeclaration, isNative ? NominalDeclarationKind.NativeDelegate : NominalDeclarationKind.SafeDelegate, mangledName))
 		{
-			Visibility = delegateDecl.Visibility
+			Visibility = delegateDeclaration.Visibility
 		};
 
 		context.DelegateTypes[mangledName] = symbol;
-		_pendingDelegates.Add(new PendingDelegate(unit, delegateDecl, symbol, isGenericTemplate));
+		_pendingDelegates.Add(new PendingDelegate(unit, delegateDeclaration, symbol, isGenericTemplate));
 	}
 
 	/// <summary>
@@ -819,19 +1028,19 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// </summary>
 	private void CompleteDelegate(PendingDelegate pending)
 	{
-		var delegateDecl = pending.Declaration;
+		var delegateDeclaration = pending.Declaration;
 		var isNative = pending.Symbol.IsNative;
 
 		if (pending.IsGenericTemplate)
 		{
-			context.PushGenericScope("delegate", delegateDecl.Name, delegateDecl.GenericParameters, delegateDecl);
+			context.PushGenericScope("delegate", delegateDeclaration.Name, delegateDeclaration.GenericParameters, delegateDeclaration);
 			try
 			{
-				var templateReturn = context.ResolveType(delegateDecl.ReturnType);
-				var templateParams = delegateDecl.Parameters
-					.Select(p => new ParameterSymbol(p.Name, context.ResolveType(p.Type) ?? TypeSymbol.Void))
+				var templateReturn = context.ResolveType(delegateDeclaration.ReturnType);
+				var templateParameters = delegateDeclaration.Parameters
+					.Select(parameter => new ParameterSymbol(parameter.Name, context.ResolveType(parameter.Type) ?? TypeSymbol.Void))
 					.ToList();
-				pending.Symbol.CompleteSignature(templateReturn ?? TypeSymbol.Void, templateParams);
+				pending.Symbol.CompleteSignature(templateReturn ?? TypeSymbol.Void, templateParameters);
 			}
 			finally
 			{
@@ -841,12 +1050,17 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			return;
 		}
 
-		var returnType = context.ResolveType(delegateDecl.ReturnType);
+		var returnType = context.ResolveType(delegateDeclaration.ReturnType);
 		if (returnType is null)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, delegateDecl.ReturnTypeSpan,
-				$"Unknown return type '{delegateDecl.ReturnType}' in delegate declaration '{delegateDecl.Name}'", DiagnosticIds.UnknownReturnTypeInDelegateDeclaration);
+			var message = $"Unknown return type '{delegateDeclaration.ReturnType}' in delegate declaration '{delegateDeclaration.Name}'";
+			context.Diagnostics.Report(
+				currentFileContext,
+				delegateDeclaration.ReturnTypeSpan,
+				message,
+				DiagnosticIds.UnknownReturnTypeInDelegateDeclaration);
+
 			return;
 		}
 
@@ -855,32 +1069,53 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			if (NativeAbiSemanticSafety.ContainsResourceBearingValue(context, returnType))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, delegateDecl.ReturnTypeSpan, $"Return type '{returnType.Name}' is resource-bearing.", DiagnosticIds.NativeAbiResourceBearing);
+				var message = $"Return type '{returnType.Name}' is resource-bearing.";
+				context.Diagnostics.Report(
+					currentFileContext,
+					delegateDeclaration.ReturnTypeSpan,
+					message,
+					DiagnosticIds.NativeAbiResourceBearing);
+
 				return;
 			}
 
 			if (NativeAbiRepresentability.ContainsEnumWithoutExplicitStorage(returnType))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, delegateDecl.ReturnTypeSpan, $"Return type '{returnType.Name}' contains an enum without explicit ABI storage.", DiagnosticIds.NativeEnumRequiresExplicitStorage);
+				var message = $"Return type '{returnType.Name}' contains an enum without explicit ABI storage.";
+				context.Diagnostics.Report(
+					currentFileContext,
+					delegateDeclaration.ReturnTypeSpan,
+					message,
+					DiagnosticIds.NativeEnumRequiresExplicitStorage);
+
 				return;
 			}
 
 			if (!NativeAbiRepresentability.IsNativeAbiRepresentable(returnType, NativeAbiPosition.Return))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, delegateDecl.ReturnTypeSpan,
-					$"Return type '{returnType.Name}' of native delegate '{delegateDecl.Name}' is not representable across the C ABI boundary.{NativeAbiRepresentability.SequentialLayoutHint(returnType, NativeAbiPosition.Return)}",
+				var hint = NativeAbiRepresentability.SequentialLayoutHint(returnType, NativeAbiPosition.Return);
+				var message = $"Return type '{returnType.Name}' of native delegate '{delegateDeclaration.Name}' is not representable across the C ABI boundary.{hint}";
+				context.Diagnostics.Report(
+					currentFileContext,
+					delegateDeclaration.ReturnTypeSpan,
+					message,
 					DiagnosticIds.NativeAbiTypeNotRepresentable);
+
 				return;
 			}
 
 			if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(returnType, context.LayoutService, context.NativeAggregateAbiSupported))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, delegateDecl.ReturnTypeSpan,
-					$"Return aggregate '{returnType.Name}' of native delegate '{delegateDecl.Name}' has no verified target ABI classification.",
+				var message = $"Return aggregate '{returnType.Name}' of native delegate '{delegateDeclaration.Name}' has no verified target ABI classification.";
+				context.Diagnostics.Report(
+					currentFileContext,
+					delegateDeclaration.ReturnTypeSpan,
+					message,
 					DiagnosticIds.NativeAbiAggregateUnclassified);
+
 				return;
 			}
 		}
@@ -893,128 +1128,153 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				SliceTypeSymbol => DiagnosticIds.DelegateReturnSliceType,
 				_ => DiagnosticIds.DelegateReturnTransitiveProvenance,
 			};
-			context.Diagnostics.Report(currentFileContext, delegateDecl.ReturnTypeSpan,
-				$"Invalid delegate return type '{returnType.Name}': delegate '{delegateDecl.Name}' may not return a provenance-bearing type (§3.2).",
+			var message = $"Invalid delegate return type '{returnType.Name}': delegate '{delegateDeclaration.Name}' may not return a provenance-bearing type (§3.2).";
+			context.Diagnostics.Report(
+				currentFileContext,
+				delegateDeclaration.ReturnTypeSpan,
+				message,
 				provenanceId);
 		}
 
 		var parameters = new List<ParameterSymbol>();
-		foreach (var p in delegateDecl.Parameters)
+
+		foreach (var parameter in delegateDeclaration.Parameters)
 		{
 			// Receiver forms ('ref this'/'refvar this') are not permitted on delegate parameters.
-			if (p.Name == "this")
+			if (parameter.Name == "this")
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, p.Span,
-					$"Delegate parameter may not be a receiver ('{p.Type} this'); delegates declare ordinary value/reference parameters only.",
+				var message = $"Delegate parameter may not be a receiver ('{parameter.Type} this'); delegates declare ordinary value/reference parameters only.";
+				context.Diagnostics.Report(
+					currentFileContext,
+					parameter.Span,
+					message,
 					DiagnosticIds.ReceiverParamInDelegateDeclaration);
+
 				continue;
 			}
 
-			var paramType = context.ResolveType(p.Type);
+			var paramType = context.ResolveType(parameter.Type);
 			if (paramType is null)
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, p.Span,
-					$"Unknown parameter type '{p.Type}' in delegate declaration '{delegateDecl.Name}'", DiagnosticIds.UnknownParameterTypeInDelegateDeclaration);
+				var message = $"Unknown parameter type '{parameter.Type}' in delegate declaration '{delegateDeclaration.Name}'";
+				context.Diagnostics.Report(
+					currentFileContext,
+					parameter.Span,
+					message,
+					DiagnosticIds.UnknownParameterTypeInDelegateDeclaration);
+
 				continue;
 			}
 
-			if (isNative && NativeAbiSemanticSafety.ContainsResourceBearingValue(context, paramType))
+			if (isNative)
 			{
-				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, p.Span, $"Parameter '{p.Name}' is resource-bearing.", DiagnosticIds.NativeAbiResourceBearing);
-				continue;
+				if (NativeAbiSemanticSafety.ContainsResourceBearingValue(context, paramType))
+				{
+					var currentFileContext = context.FileContexts[context.CurrentUnit!];
+					var message = $"Parameter '{parameter.Name}' is resource-bearing.";
+					context.Diagnostics.Report(currentFileContext, parameter.Span, message, DiagnosticIds.NativeAbiResourceBearing);
+
+					continue;
+				}
+
+				if (NativeAbiRepresentability.ContainsEnumWithoutExplicitStorage(paramType))
+				{
+					var currentFileContext = context.FileContexts[context.CurrentUnit!];
+					var message = $"Parameter '{parameter.Name}' contains an enum without explicit ABI storage.";
+					context.Diagnostics.Report(currentFileContext, parameter.Span, message, DiagnosticIds.NativeEnumRequiresExplicitStorage);
+
+					continue;
+				}
+
+				if (!NativeAbiRepresentability.IsNativeAbiRepresentable(paramType, NativeAbiPosition.Parameter))
+				{
+					var currentFileContext = context.FileContexts[context.CurrentUnit!];
+					var hint = NativeAbiRepresentability.SequentialLayoutHint(paramType, NativeAbiPosition.Parameter);
+					var message = $"Parameter '{parameter.Name}' of type '{paramType.Name}' in native delegate '{delegateDeclaration.Name}' is not representable across the C ABI boundary.{hint}";
+					context.Diagnostics.Report(
+						currentFileContext,
+						parameter.Span,
+						message,
+						DiagnosticIds.NativeAbiTypeNotRepresentable);
+
+					continue;
+				}
+
+				if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(paramType, context.LayoutService, context.NativeAggregateAbiSupported))
+				{
+					var currentFileContext = context.FileContexts[context.CurrentUnit!];
+					var message = $"Parameter aggregate '{paramType.Name}' in native delegate '{delegateDeclaration.Name}' has no verified target ABI classification.";
+					context.Diagnostics.Report(
+						currentFileContext,
+						parameter.Span,
+						message,
+						DiagnosticIds.NativeAbiAggregateUnclassified);
+
+					continue;
+				}
 			}
 
-			if (isNative && NativeAbiRepresentability.ContainsEnumWithoutExplicitStorage(paramType))
-			{
-				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, p.Span, $"Parameter '{p.Name}' contains an enum without explicit ABI storage.", DiagnosticIds.NativeEnumRequiresExplicitStorage);
-				continue;
-			}
-
-			if (isNative && !NativeAbiRepresentability.IsNativeAbiRepresentable(paramType, NativeAbiPosition.Parameter))
-			{
-				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, p.Span,
-					$"Parameter '{p.Name}' of type '{paramType.Name}' in native delegate '{delegateDecl.Name}' is not representable across the C ABI boundary.{NativeAbiRepresentability.SequentialLayoutHint(paramType, NativeAbiPosition.Parameter)}",
-					DiagnosticIds.NativeAbiTypeNotRepresentable);
-				continue;
-			}
-
-			if (isNative && !NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(paramType, context.LayoutService, context.NativeAggregateAbiSupported))
-			{
-				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, p.Span,
-					$"Parameter aggregate '{paramType.Name}' in native delegate '{delegateDecl.Name}' has no verified target ABI classification.",
-					DiagnosticIds.NativeAbiAggregateUnclassified);
-				continue;
-			}
-
-			parameters.Add(new ParameterSymbol(p.Name, paramType));
+			parameters.Add(new ParameterSymbol(parameter.Name, paramType));
 		}
 
 		pending.Symbol.CompleteSignature(returnType, parameters);
 	}
 
-
-	private void ValidateResultShape(UnionDeclarationSyntax unionDecl)
+	/// <summary>
+	/// Validates the shape of a union marked with <c>[Result]</c>.
+	/// </summary>
+	private void ValidateResultShape(UnionDeclarationSyntax unionDeclaration)
 	{
-		var attribute = FindResultAttribute(unionDecl.Attributes);
+		var attribute = FindResultAttribute(unionDeclaration.Attributes);
 		if (attribute is null)
-		{
 			return;
-		}
 
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 
 		if (attribute.Arguments.Count > 0)
 		{
-			context.Diagnostics.Report(currentFileContext, unionDecl.Span,
-				"The '[Result]' attribute does not accept arguments.",
-				DiagnosticIds.ResultShapeArguments);
+			var message = "The '[Result]' attribute does not accept arguments.";
+			context.Diagnostics.Report(currentFileContext, unionDeclaration.Span, message, DiagnosticIds.ResultShapeArguments);
 		}
 
-		var okCount = unionDecl.Fields.Count(field => field.Name == "Ok");
-		var errCount = unionDecl.Fields.Count(field => field.Name == "Err");
+		var okCount = unionDeclaration.Fields.Count(field => field.Name == "Ok");
+		var errCount = unionDeclaration.Fields.Count(field => field.Name == "Err");
 
 		if (okCount == 0)
 		{
-			context.Diagnostics.Report(currentFileContext, unionDecl.Span,
-				$"Result union '{unionDecl.Name}' must declare an 'Ok' variant.",
-				DiagnosticIds.ResultShapeMissingOk);
+			var message = $"Result union '{unionDeclaration.Name}' must declare an 'Ok' variant.";
+			context.Diagnostics.Report(currentFileContext, unionDeclaration.Span, message, DiagnosticIds.ResultShapeMissingOk);
 		}
 
 		if (errCount == 0)
 		{
-			context.Diagnostics.Report(currentFileContext, unionDecl.Span,
-				$"Result union '{unionDecl.Name}' must declare an 'Err' variant.",
-				DiagnosticIds.ResultShapeMissingErr);
+			var message = $"Result union '{unionDeclaration.Name}' must declare an 'Err' variant.";
+			context.Diagnostics.Report(currentFileContext, unionDeclaration.Span, message, DiagnosticIds.ResultShapeMissingErr);
 		}
 
-		if (okCount == 1 && errCount == 1 && unionDecl.Fields.Count > 2)
+		if (okCount == 1 && errCount == 1 && unionDeclaration.Fields.Count > 2)
 		{
-			context.Diagnostics.Report(currentFileContext, unionDecl.Span,
-				$"Result union '{unionDecl.Name}' must declare exactly the 'Ok' and 'Err' variants.",
-				DiagnosticIds.ResultShapeExtraVariant);
+			var message = $"Result union '{unionDeclaration.Name}' must declare exactly the 'Ok' and 'Err' variants.";
+			context.Diagnostics.Report(currentFileContext, unionDeclaration.Span, message, DiagnosticIds.ResultShapeExtraVariant);
 		}
 
-		var errField = unionDecl.Fields.FirstOrDefault(field => field.Name == "Err");
+		var errField = unionDeclaration.Fields.FirstOrDefault(field => field.Name == "Err");
 		if (errField is not null && errField.Type == "void")
 		{
-			context.Diagnostics.Report(currentFileContext, errField.Span,
-				$"Result union '{unionDecl.Name}' cannot use a 'void' error variant.",
-				DiagnosticIds.ResultShapeVoidErr);
+			var message = $"Result union '{unionDeclaration.Name}' cannot use a 'void' error variant.";
+			context.Diagnostics.Report(currentFileContext, errField.Span, message, DiagnosticIds.ResultShapeVoidErr);
 		}
 	}
 
+	/// <summary>
+	/// Finds the <c>[Result]</c> attribute in a declaration's attribute list, accepting optional qualification and suffix.
+	/// </summary>
 	private static AttributeSyntax? FindResultAttribute(IReadOnlyList<AttributeSyntax>? attributes)
 	{
 		if (attributes is null)
-		{
 			return null;
-		}
 
 		foreach (var attribute in attributes)
 		{
@@ -1027,14 +1287,11 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			}
 
 			if (leaf == "Result")
-			{
 				return attribute;
-			}
 		}
 
 		return null;
 	}
-
 
 	/// <summary>
 	/// Determines whether a type name is already taken by any declared type, in any kind, or by a
@@ -1048,14 +1305,28 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// any storage is resolved, an undetected clash would otherwise silently leave two distinct
 	/// symbols reachable under one name.
 	/// </remarks>
-	private bool IsTypeNameTaken(string mangledName, string declaredName) =>
-		context.StructTypes.ContainsKey(mangledName)
-		|| context.UnionTypes.ContainsKey(mangledName)
-		|| context.InterfaceTypes.ContainsKey(mangledName)
-		|| context.ProtocolTypes.ContainsKey(mangledName)
-		|| context.EnumTypes.ContainsKey(mangledName)
-		|| context.DelegateTypes.ContainsKey(mangledName)
-		|| TypeSymbol.FromName(declaredName) is not null;
+	private bool IsTypeNameTaken(string mangledName, string declaredName)
+	{
+		if (context.StructTypes.ContainsKey(mangledName))
+			return true;
+
+		if (context.UnionTypes.ContainsKey(mangledName))
+			return true;
+
+		if (context.InterfaceTypes.ContainsKey(mangledName))
+			return true;
+
+		if (context.ProtocolTypes.ContainsKey(mangledName))
+			return true;
+
+		if (context.EnumTypes.ContainsKey(mangledName))
+			return true;
+
+		if (context.DelegateTypes.ContainsKey(mangledName))
+			return true;
+
+		return TypeSymbol.FromName(declaredName) is not null;
+	}
 
 	/// <summary>
 	/// Keeps ordinary duplicate-type diagnostics intact while naming independent package
@@ -1073,6 +1344,9 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		return $"{message}. Declarations from {conflict} cannot be distinguished by current lookup.";
 	}
 
+	/// <summary>
+	/// Locates the written declaration name inside a span, falling back to a bounded span when it cannot be found.
+	/// </summary>
 	private static TextSpan DeclarationNameSpan(CompilationContext fileContext, string name, TextSpan declarationSpan)
 	{
 		var source = fileContext.Source;
@@ -1090,30 +1364,40 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// <summary>
 	/// Publishes an enum declaration, validates its storage and flag rules, and evaluates compile-time variant values.
 	/// </summary>
-	public void DeclareEnum(EnumDeclarationSyntax enumDecl)
+	public void DeclareEnum(EnumDeclarationSyntax enumDeclaration)
 	{
-		var mangledName = context.GetMangledName(enumDecl.Name, context.CurrentNamespace);
-
-		if (IsTypeNameTaken(mangledName, enumDecl.Name))
+		var mangledName = context.GetMangledName(enumDeclaration.Name, context.CurrentNamespace);
+		if (IsTypeNameTaken(mangledName, enumDeclaration.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, enumDecl.Name, enumDecl.Span), DescribeTypeCollision(mangledName, $"Duplicate type definition '{enumDecl.Name}'"), DiagnosticIds.DuplicateTypeDefinition);
+			var message = DescribeTypeCollision(mangledName, $"Duplicate type definition '{enumDeclaration.Name}'");
+			context.Diagnostics.Report(
+				currentFileContext,
+				DeclarationNameSpan(currentFileContext, enumDeclaration.Name, enumDeclaration.Span),
+				message,
+				DiagnosticIds.DuplicateTypeDefinition);
+
 			return;
 		}
 
-		var appliedAttributes = _attributes.Verify(enumDecl.Attributes, "Struct", new List<string>());
+		var appliedAttributes = _attributes.Verify(enumDeclaration.Attributes, "Struct", []);
 		// Enums reuse the "Struct" target string for legacy reasons; SequentialLayout is
 		// struct-only and must still be rejected here.
-		_attributes.VerifyNoSequentialLayout(enumDecl.Attributes, "Enum");
+		_attributes.VerifyNoSequentialLayout(enumDeclaration.Attributes, "Enum");
 		var isFlags = appliedAttributes.Contains("Flags");
 		var isNonExhaustive = appliedAttributes.Contains("NonExhaustive");
 
-		var storageName = enumDecl.StorageType ?? "int";
+		var storageName = enumDeclaration.StorageType ?? "int";
 		if (!AllowedEnumStorageTypes.Contains(storageName))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, enumDecl.Span,
-				$"Invalid underlying storage type '{storageName}' for enum '{enumDecl.Name}'. Allowed storage types: int, uint, short, ushort, long, ulong, char, byte, sbyte.", DiagnosticIds.InvalidUnderlyingStorageTypeForEnumAllowedStorageTypesIntUin);
+			var message = $"Invalid underlying storage type '{storageName}' for enum '{enumDeclaration.Name}'. Allowed storage types: int, uint, short, ushort, long, ulong, char, byte, sbyte.";
+			context.Diagnostics.Report(
+				currentFileContext,
+				enumDeclaration.Span,
+				message,
+				DiagnosticIds.InvalidUnderlyingStorageTypeForEnumAllowedStorageTypesIntUin);
+
 			return;
 		}
 
@@ -1122,17 +1406,27 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (isFlags && storageName is "int" or "short" or "long" or "sbyte")
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, enumDecl.Span,
-				$"Invalid underlying storage type '{storageName}' for [Flags] enum '{enumDecl.Name}': [Flags] enums require unsigned storage (uint, ushort, byte, ulong, or char).", DiagnosticIds.InvalidUnderlyingStorageTypeForFlagsEnumFlagsEnumsRequireUns);
+			var message = $"Invalid underlying storage type '{storageName}' for [Flags] enum '{enumDeclaration.Name}': [Flags] enums require unsigned storage (uint, ushort, byte, ulong, or char).";
+			context.Diagnostics.Report(
+				currentFileContext,
+				enumDeclaration.Span,
+				message,
+				DiagnosticIds.InvalidUnderlyingStorageTypeForFlagsEnumFlagsEnumsRequireUns);
+
 			return;
 		}
 
 		// The Empty Restriction (§1.A): an enum must contain at least one variant.
-		if (enumDecl.Variants.Count == 0)
+		if (enumDeclaration.Variants.Count == 0)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, enumDecl.Span,
-				$"Enum '{enumDecl.Name}' must contain at least one variant (empty enums are prohibited).", DiagnosticIds.EnumMustContainAtLeastOneVariantEmptyEnumsAreProhibited);
+			var message = $"Enum '{enumDeclaration.Name}' must contain at least one variant (empty enums are prohibited).";
+			context.Diagnostics.Report(
+				currentFileContext,
+				enumDeclaration.Span,
+				message,
+				DiagnosticIds.EnumMustContainAtLeastOneVariantEmptyEnumsAreProhibited);
+
 			return;
 		}
 
@@ -1149,16 +1443,19 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		var usedFlagValues = isFlags ? new HashSet<BigInteger>() : null;
 		BigInteger? highestAtomicFlag = null;
 
-		foreach (var variant in enumDecl.Variants)
+		foreach (var variant in enumDeclaration.Variants)
 		{
 			if (!variantNames.Add(variant.Name))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, variant.Span, $"Duplicate variant '{variant.Name}' in enum '{enumDecl.Name}'", DiagnosticIds.DuplicateVariantInEnum);
+				var message = $"Duplicate variant '{variant.Name}' in enum '{enumDeclaration.Name}'";
+				context.Diagnostics.Report(currentFileContext, variant.Span, message, DiagnosticIds.DuplicateVariantInEnum);
+
 				continue;
 			}
 
 			BigInteger value;
+
 			if (variant.Value is null)
 			{
 				if (!isFlags)
@@ -1170,7 +1467,6 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 					// (§3.A.3) First unvalued flag: a leading None/Zero names the empty
 					// mask (0); anything else starts the sequence at the first bit (1).
 					value = IsZeroFlagName(variant.Name) ? 0 : 1;
-
 				}
 				else
 				{
@@ -1180,13 +1476,21 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			}
 			else
 			{
-				var resolved = ConstantExpressionEvaluator.EvaluateEnumInitializer(variant.Value, storageType,
+				var resolved = ConstantExpressionEvaluator.EvaluateEnumInitializer(
+					variant.Value,
+					storageType,
 					name => declaredValues.TryGetValue(name, out var previous) ? previous : null);
 				if (resolved is not IntegerConstant integer)
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, variant.Value.Span,
-						$"Variant '{variant.Name}' in enum '{enumDecl.Name}' must be assigned a compile-time constant integer value. {(resolved is ConstantInvalid invalid ? invalid.Reason : string.Empty)}", DiagnosticIds.VariantInEnumMustBeAssignedACompileTimeConstantIntegerValue);
+					var invalidReason = resolved is ConstantInvalid invalid ? invalid.Reason : string.Empty;
+					var message = $"Variant '{variant.Name}' in enum '{enumDeclaration.Name}' must be assigned a compile-time constant integer value. {invalidReason}";
+					context.Diagnostics.Report(
+						currentFileContext,
+						variant.Value.Span,
+						message,
+						DiagnosticIds.VariantInEnumMustBeAssignedACompileTimeConstantIntegerValue);
+
 					continue;
 				}
 
@@ -1196,7 +1500,12 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			if (IntegerConstantOperations.FormEnumInteger(value, storageType) is ConstantInvalid rangeFailure)
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, variant.Span, rangeFailure.Reason, DiagnosticIds.VariantInEnumMustBeAssignedACompileTimeConstantIntegerValue);
+				context.Diagnostics.Report(
+					currentFileContext,
+					variant.Span,
+					rangeFailure.Reason,
+					DiagnosticIds.VariantInEnumMustBeAssignedACompileTimeConstantIntegerValue);
+
 				continue;
 			}
 
@@ -1206,8 +1515,13 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				if (value == 0 && !IsZeroFlagName(variant.Name))
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, variant.Span,
-						$"Variant '{variant.Name}' in [Flags] enum '{enumDecl.Name}' has value 0 and must be named None, Empty, Unset, or Zero.", DiagnosticIds.VariantInFlagsEnumHasValue0AndMustBeNamedNoneEmptyUnsetOrZer);
+					var message = $"Variant '{variant.Name}' in [Flags] enum '{enumDeclaration.Name}' has value 0 and must be named None, Empty, Unset, or Zero.";
+					context.Diagnostics.Report(
+						currentFileContext,
+						variant.Span,
+						message,
+						DiagnosticIds.VariantInFlagsEnumHasValue0AndMustBeNamedNoneEmptyUnsetOrZer);
+
 					continue;
 				}
 
@@ -1216,14 +1530,24 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				if (!usedFlagValues!.Add(value))
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, variant.Span,
-						$"Variant '{variant.Name}' in [Flags] enum '{enumDecl.Name}' collides with an existing value '{value}'.", DiagnosticIds.VariantInFlagsEnumCollidesWithAnExistingValue);
+					var message = $"Variant '{variant.Name}' in [Flags] enum '{enumDeclaration.Name}' collides with an existing value '{value}'.";
+					context.Diagnostics.Report(
+						currentFileContext,
+						variant.Span,
+						message,
+						DiagnosticIds.VariantInFlagsEnumCollidesWithAnExistingValue);
+
 					continue;
 				}
 			}
 
-			if (isFlags && IsPowerOfTwo(value) && (highestAtomicFlag is null || value > highestAtomicFlag.Value))
-				highestAtomicFlag = value;
+			if (isFlags && IsPowerOfTwo(value))
+			{
+				if (highestAtomicFlag is null || value > highestAtomicFlag.Value)
+				{
+					highestAtomicFlag = value;
+				}
+			}
 
 			declaredValues.Add(variant.Name, value);
 			// EnumVariantSymbol retains its existing 64-bit storage carrier.
@@ -1233,35 +1557,43 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			nextAuto = value + 1;
 		}
 
-		var (isMustUse, mustUseMsg) = _attributes.ExtractMustUse(enumDecl.Attributes);
+		var (isMustUse, mustUseMessage) = _attributes.ExtractMustUse(enumDeclaration.Attributes);
 
-		var enumSymbol = new EnumTypeSymbol(mangledName, variants, storageType, context.RegisterNominalIdentity(enumDecl, NominalDeclarationKind.Enum, mangledName))
+		var enumSymbol = new EnumTypeSymbol(
+			mangledName,
+			variants,
+			storageType,
+			context.RegisterNominalIdentity(enumDeclaration, NominalDeclarationKind.Enum, mangledName))
 		{
-			HasExplicitStorageType = enumDecl.StorageType is not null,
-			IsDeclaredError = HasErrorAttribute(enumDecl.Attributes),
+			HasExplicitStorageType = enumDeclaration.StorageType is not null,
+			IsDeclaredError = HasErrorAttribute(enumDeclaration.Attributes),
 			IsFlags = isFlags,
 			IsNonExhaustive = isNonExhaustive,
-			Visibility = enumDecl.Visibility,
+			Visibility = enumDeclaration.Visibility,
 			IsMustUse = isMustUse,
-			MustUseMessage = mustUseMsg
+			MustUseMessage = mustUseMessage
 		};
 
 		context.EnumTypes[mangledName] = enumSymbol;
 		context.ReplaceTypeInCache(mangledName, enumSymbol);
 	}
 
-
 	/// <summary>
 	/// Returns whether a flag variant name is one of the canonical names permitted for the zero-valued empty mask.
 	/// </summary>
-	private static bool IsZeroFlagName(string name) => name is "None" or "Empty" or "Unset" or "Zero";
-
+	private static bool IsZeroFlagName(string name)
+	{
+		return name is "None" or "Empty" or "Unset" or "Zero";
+	}
 
 	/// <summary>
 	/// Returns whether a positive integral flag value contains exactly one set bit.
 	/// </summary>
 	private static bool IsPowerOfTwo(BigInteger value)
 	{
-		return value > 0 && (value & (value - 1)) == 0;
+		if (value <= 0)
+			return false;
+
+		return (value & (value - 1)) == 0;
 	}
 }

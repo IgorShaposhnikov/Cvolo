@@ -5,8 +5,17 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Passes.Declaration;
 
+/// <summary>
+/// Validates builtin declaration manifests and binds recognized builtin declarations in the Base SDK.
+/// </summary>
 internal sealed class BuiltinValidator(BindingContext context)
 {
+	private const string BuiltinOutsideBaseMessage =
+		"'builtin' declarations are restricted to the Base SDK; project, System, and package source cannot declare builtins.";
+
+	private const string BuiltinCallableHasBodyMessage =
+		"A 'builtin' callable must be declaration-only and cannot declare a body.";
+
 	private static readonly BuiltinId[] RequiredBuiltins =
 	[
 		BuiltinId.SizeOf,
@@ -31,6 +40,9 @@ internal sealed class BuiltinValidator(BindingContext context)
 		BuiltinId.SequentialLayoutAttribute
 	];
 
+	/// <summary>
+	/// Validates builtin declarations across all compilation units and reports missing required Base SDK builtins.
+	/// </summary>
 	public void Validate(IEnumerable<CompilationUnitSyntax> units)
 	{
 		var declared = new Dictionary<BuiltinId, SyntaxNode>();
@@ -40,7 +52,6 @@ internal sealed class BuiltinValidator(BindingContext context)
 		foreach (var unit in units)
 		{
 			var origin = ResolveOrigin(unit);
-
 			if (origin == SourceOrigin.BaseSdk)
 			{
 				firstBaseUnit ??= unit;
@@ -51,7 +62,9 @@ internal sealed class BuiltinValidator(BindingContext context)
 			// transport) is not the builtin manifest. Once a Base unit
 			// declares any builtin, its manifest must be complete.
 			if (origin == SourceOrigin.BaseSdk && members.Any(IsBuiltinDeclaration))
+			{
 				builtinDomainSeen = true;
+			}
 
 			foreach (var member in members)
 			{
@@ -59,24 +72,58 @@ internal sealed class BuiltinValidator(BindingContext context)
 				{
 					case FunctionDeclarationSyntax function:
 						ValidateFunction(unit, origin, function, declared);
+
 						break;
+
 					case ConstructorDeclarationSyntax constructor:
 						ValidateConstructor(unit, origin, constructor, declared);
+
 						break;
+
 					case DestructorDeclarationSyntax destructor:
 						ValidateDestructor(unit, origin, destructor, declared);
+
 						break;
+
 					case StructDeclarationSyntax structDeclaration:
-						ValidateType(unit, origin, structDeclaration, structDeclaration.IsBuiltin, structDeclaration.Name, BuiltinDeclarationKind.Struct, declared);
+						ValidateType(
+							unit,
+							origin,
+							structDeclaration,
+							structDeclaration.IsBuiltin,
+							structDeclaration.Name,
+							BuiltinDeclarationKind.Struct,
+							declared);
+
 						break;
+
 					case UnionDeclarationSyntax unionDeclaration:
-						ValidateType(unit, origin, unionDeclaration, unionDeclaration.IsBuiltin, unionDeclaration.Name, BuiltinDeclarationKind.Union, declared);
+						ValidateType(
+							unit,
+							origin,
+							unionDeclaration,
+							unionDeclaration.IsBuiltin,
+							unionDeclaration.Name,
+							BuiltinDeclarationKind.Union,
+							declared);
+
 						break;
+
 					case EnumDeclarationSyntax enumDeclaration:
-						ValidateType(unit, origin, enumDeclaration, enumDeclaration.IsBuiltin, enumDeclaration.Name, BuiltinDeclarationKind.Enum, declared);
+						ValidateType(
+							unit,
+							origin,
+							enumDeclaration,
+							enumDeclaration.IsBuiltin,
+							enumDeclaration.Name,
+							BuiltinDeclarationKind.Enum,
+							declared);
+
 						break;
+
 					case ExtensionDeclarationSyntax extension:
 						ValidateExtension(unit, origin, extension, declared);
+
 						break;
 				}
 			}
@@ -85,15 +132,19 @@ internal sealed class BuiltinValidator(BindingContext context)
 		if (builtinDomainSeen && firstBaseUnit is not null)
 		{
 			var fileContext = context.FileContexts[firstBaseUnit];
+
 			foreach (var required in RequiredBuiltins)
 			{
-				if (!declared.ContainsKey(required))
-				{
-					var entry = BuiltinCatalog.All.First(e => e.Id == required);
-					context.Diagnostics.Report(fileContext, new TextSpan(0, 0),
-						$"The Base SDK is missing the required builtin declaration '{entry.Name}'.",
-						DiagnosticIds.RequiredBuiltinMissing);
-				}
+				if (declared.ContainsKey(required))
+					continue;
+
+				var entry = BuiltinCatalog.All.First(candidate => candidate.Id == required);
+				var message = $"The Base SDK is missing the required builtin declaration '{entry.Name}'.";
+				context.Diagnostics.Report(
+					fileContext,
+					new TextSpan(0, 0),
+					message,
+					DiagnosticIds.RequiredBuiltinMissing);
 			}
 		}
 	}
@@ -105,21 +156,43 @@ internal sealed class BuiltinValidator(BindingContext context)
 	/// </summary>
 	private static bool IsBuiltinDeclaration(SyntaxNode declaration)
 	{
-		return declaration switch
+		switch (declaration)
 		{
-			FunctionDeclarationSyntax function => function.IsBuiltin,
-			ConstructorDeclarationSyntax constructor => constructor.IsBuiltin,
-			DestructorDeclarationSyntax destructor => destructor.IsBuiltin,
-			StructDeclarationSyntax structure => structure.IsBuiltin,
-			UnionDeclarationSyntax union => union.IsBuiltin,
-			EnumDeclarationSyntax enumeration => enumeration.IsBuiltin,
-			ExtensionDeclarationSyntax extension => extension.Methods.Any(method => method.IsBuiltin)
-				|| extension.Constructors.Any(constructor => constructor.IsBuiltin)
-				|| extension.Destructors.Any(destructor => destructor.IsBuiltin),
-			_ => false
-		};
+			case FunctionDeclarationSyntax function:
+				return function.IsBuiltin;
+
+			case ConstructorDeclarationSyntax constructor:
+				return constructor.IsBuiltin;
+
+			case DestructorDeclarationSyntax destructor:
+				return destructor.IsBuiltin;
+
+			case StructDeclarationSyntax structure:
+				return structure.IsBuiltin;
+
+			case UnionDeclarationSyntax union:
+				return union.IsBuiltin;
+
+			case EnumDeclarationSyntax enumeration:
+				return enumeration.IsBuiltin;
+
+			case ExtensionDeclarationSyntax extension:
+				if (extension.Methods.Any(method => method.IsBuiltin))
+					return true;
+
+				if (extension.Constructors.Any(constructor => constructor.IsBuiltin))
+					return true;
+
+				return extension.Destructors.Any(destructor => destructor.IsBuiltin);
+
+			default:
+				return false;
+		}
 	}
 
+	/// <summary>
+	/// Resolves the trusted source origin of a compilation unit, including configured Base SDK source paths.
+	/// </summary>
 	private SourceOrigin ResolveOrigin(CompilationUnitSyntax unit)
 	{
 		if (!context.FileContexts.TryGetValue(unit, out var fileContext))
@@ -128,24 +201,43 @@ internal sealed class BuiltinValidator(BindingContext context)
 		if (fileContext.Origin == SourceOrigin.BaseSdk)
 			return SourceOrigin.BaseSdk;
 
-		if (context.BaseSourcePaths.Count > 0 && context.BaseSourcePaths.Contains(Path.GetFullPath(fileContext.FilePath)))
+		if (context.BaseSourcePaths.Count == 0)
+			return fileContext.Origin;
+
+		if (context.BaseSourcePaths.Contains(Path.GetFullPath(fileContext.FilePath)))
 			return SourceOrigin.BaseSdk;
 
 		return fileContext.Origin;
 	}
 
-	private void ValidateExtension(CompilationUnitSyntax unit, SourceOrigin origin, ExtensionDeclarationSyntax extension, Dictionary<BuiltinId, SyntaxNode> declared)
+	/// <summary>
+	/// Validates every builtin-candidate method, constructor, and destructor declared by an extension block.
+	/// </summary>
+	private void ValidateExtension(
+		CompilationUnitSyntax unit,
+		SourceOrigin origin,
+		ExtensionDeclarationSyntax extension,
+		Dictionary<BuiltinId, SyntaxNode> declared)
 	{
 		foreach (var method in extension.Methods)
+		{
 			ValidateExtensionMethod(unit, origin, extension, method, declared);
+		}
 
 		foreach (var constructor in extension.Constructors)
+		{
 			ValidateConstructor(unit, origin, constructor, declared);
+		}
 
 		foreach (var destructor in extension.Destructors)
+		{
 			ValidateDestructor(unit, origin, destructor, declared);
+		}
 	}
 
+	/// <summary>
+	/// Validates and binds one builtin extension method declaration against the builtin catalog.
+	/// </summary>
 	private void ValidateExtensionMethod(
 		CompilationUnitSyntax unit,
 		SourceOrigin origin,
@@ -160,24 +252,33 @@ internal sealed class BuiltinValidator(BindingContext context)
 
 		if (origin != SourceOrigin.BaseSdk)
 		{
-			context.Diagnostics.Report(fileContext, method.Span,
-				"'builtin' declarations are restricted to the Base SDK; project, System, and package source cannot declare builtins.",
+			context.Diagnostics.Report(
+				fileContext,
+				method.Span,
+				BuiltinOutsideBaseMessage,
 				DiagnosticIds.BuiltinOutsideBase);
+
 			return;
 		}
 
 		if (method.HasBody)
 		{
-			context.Diagnostics.Report(fileContext, method.NameSpan,
-				$"A 'builtin' callable must be declaration-only and cannot declare a body.",
+			context.Diagnostics.Report(
+				fileContext,
+				method.NameSpan,
+				BuiltinCallableHasBodyMessage,
 				DiagnosticIds.BuiltinCallableHasBody);
 		}
 
 		if (method.IsAssociated)
 		{
-			context.Diagnostics.Report(fileContext, method.Span,
-				"A 'builtin' extension method must be an instance method reachable through its receiver.",
+			var message = "A 'builtin' extension method must be an instance method reachable through its receiver.";
+			context.Diagnostics.Report(
+				fileContext,
+				method.Span,
+				message,
 				DiagnosticIds.BuiltinShapeMismatch);
+
 			return;
 		}
 
@@ -185,11 +286,16 @@ internal sealed class BuiltinValidator(BindingContext context)
 			extension.ExtendedTypeName,
 			method.Name,
 			method.ReturnType,
-			method.Parameters.Select(parameter => parameter.Type).ToArray(),
+			method.Parameters
+				.Select(parameter => parameter.Type)
+				.ToArray(),
 			method.GenericParameters.Count);
 		BindExtension(fileContext, signature, method, declared);
 	}
 
+	/// <summary>
+	/// Binds a validated builtin extension signature to its catalog entry and reports unknown or duplicate entries.
+	/// </summary>
 	private void BindExtension(
 		CompilationContext fileContext,
 		BuiltinExtensionSignature signature,
@@ -198,17 +304,25 @@ internal sealed class BuiltinValidator(BindingContext context)
 	{
 		if (!BuiltinCatalog.TryGetExtension(signature, out var entry))
 		{
-			context.Diagnostics.Report(fileContext, declaration.Span,
-				$"Unknown builtin extension signature '{signature.DisplayText}'.",
+			var message = $"Unknown builtin extension signature '{signature.DisplayText}'.";
+			context.Diagnostics.Report(
+				fileContext,
+				declaration.Span,
+				message,
 				DiagnosticIds.UnknownBuiltinDeclaration);
+
 			return;
 		}
 
 		if (declared.TryGetValue(entry.Id, out _))
 		{
-			context.Diagnostics.Report(fileContext, declaration.Span,
-				$"Builtin extension method '{signature.DisplayText}' is declared more than once in the Base SDK.",
+			var message = $"Builtin extension method '{signature.DisplayText}' is declared more than once in the Base SDK.";
+			context.Diagnostics.Report(
+				fileContext,
+				declaration.Span,
+				message,
 				DiagnosticIds.DuplicateBuiltinDeclaration);
+
 			return;
 		}
 
@@ -216,7 +330,14 @@ internal sealed class BuiltinValidator(BindingContext context)
 		context.BuiltinBindings[declaration] = entry.Id;
 	}
 
-	private void ValidateFunction(CompilationUnitSyntax unit, SourceOrigin origin, FunctionDeclarationSyntax function, Dictionary<BuiltinId, SyntaxNode> declared)
+	/// <summary>
+	/// Validates and binds one builtin top-level function declaration.
+	/// </summary>
+	private void ValidateFunction(
+		CompilationUnitSyntax unit,
+		SourceOrigin origin,
+		FunctionDeclarationSyntax function,
+		Dictionary<BuiltinId, SyntaxNode> declared)
 	{
 		if (!function.IsBuiltin)
 			return;
@@ -225,23 +346,35 @@ internal sealed class BuiltinValidator(BindingContext context)
 
 		if (origin != SourceOrigin.BaseSdk)
 		{
-			context.Diagnostics.Report(fileContext, function.Span,
-				"'builtin' declarations are restricted to the Base SDK; project, System, and package source cannot declare builtins.",
+			context.Diagnostics.Report(
+				fileContext,
+				function.Span,
+				BuiltinOutsideBaseMessage,
 				DiagnosticIds.BuiltinOutsideBase);
+
 			return;
 		}
 
 		if (function.HasBody)
 		{
-			context.Diagnostics.Report(fileContext, function.NameSpan,
-				$"A 'builtin' callable must be declaration-only and cannot declare a body.",
+			context.Diagnostics.Report(
+				fileContext,
+				function.NameSpan,
+				BuiltinCallableHasBodyMessage,
 				DiagnosticIds.BuiltinCallableHasBody);
 		}
 
 		Bind(fileContext, function, function.Name, BuiltinDeclarationKind.Function, declared);
 	}
 
-	private void ValidateConstructor(CompilationUnitSyntax unit, SourceOrigin origin, ConstructorDeclarationSyntax constructor, Dictionary<BuiltinId, SyntaxNode> declared)
+	/// <summary>
+	/// Allows bodyless constructors only when marked builtin and binds builtin constructors in the Base SDK.
+	/// </summary>
+	private void ValidateConstructor(
+		CompilationUnitSyntax unit,
+		SourceOrigin origin,
+		ConstructorDeclarationSyntax constructor,
+		Dictionary<BuiltinId, SyntaxNode> declared)
 	{
 		var fileContext = context.FileContexts[unit];
 
@@ -249,8 +382,11 @@ internal sealed class BuiltinValidator(BindingContext context)
 		{
 			if (constructor.IsDeclarationOnly)
 			{
-				context.Diagnostics.Report(fileContext, constructor.Span,
-					$"Constructor '{constructor.StructName}' must declare a body unless it is marked 'builtin'.",
+				var message = $"Constructor '{constructor.StructName}' must declare a body unless it is marked 'builtin'.";
+				context.Diagnostics.Report(
+					fileContext,
+					constructor.Span,
+					message,
 					DiagnosticIds.OrdinaryCallableBodyless);
 			}
 
@@ -259,16 +395,26 @@ internal sealed class BuiltinValidator(BindingContext context)
 
 		if (origin != SourceOrigin.BaseSdk)
 		{
-			context.Diagnostics.Report(fileContext, constructor.Span,
-				"'builtin' declarations are restricted to the Base SDK; project, System, and package source cannot declare builtins.",
+			context.Diagnostics.Report(
+				fileContext,
+				constructor.Span,
+				BuiltinOutsideBaseMessage,
 				DiagnosticIds.BuiltinOutsideBase);
+
 			return;
 		}
 
 		Bind(fileContext, constructor, constructor.StructName, BuiltinDeclarationKind.Function, declared);
 	}
 
-	private void ValidateDestructor(CompilationUnitSyntax unit, SourceOrigin origin, DestructorDeclarationSyntax destructor, Dictionary<BuiltinId, SyntaxNode> declared)
+	/// <summary>
+	/// Allows bodyless destructors only when marked builtin and binds builtin destructors in the Base SDK.
+	/// </summary>
+	private void ValidateDestructor(
+		CompilationUnitSyntax unit,
+		SourceOrigin origin,
+		DestructorDeclarationSyntax destructor,
+		Dictionary<BuiltinId, SyntaxNode> declared)
 	{
 		var fileContext = context.FileContexts[unit];
 
@@ -276,8 +422,11 @@ internal sealed class BuiltinValidator(BindingContext context)
 		{
 			if (destructor.IsDeclarationOnly)
 			{
-				context.Diagnostics.Report(fileContext, destructor.Span,
-					$"Destructor '~{destructor.StructName}' must declare a body unless it is marked 'builtin'.",
+				var message = $"Destructor '~{destructor.StructName}' must declare a body unless it is marked 'builtin'.";
+				context.Diagnostics.Report(
+					fileContext,
+					destructor.Span,
+					message,
 					DiagnosticIds.OrdinaryCallableBodyless);
 			}
 
@@ -286,16 +435,29 @@ internal sealed class BuiltinValidator(BindingContext context)
 
 		if (origin != SourceOrigin.BaseSdk)
 		{
-			context.Diagnostics.Report(fileContext, destructor.Span,
-				"'builtin' declarations are restricted to the Base SDK; project, System, and package source cannot declare builtins.",
+			context.Diagnostics.Report(
+				fileContext,
+				destructor.Span,
+				BuiltinOutsideBaseMessage,
 				DiagnosticIds.BuiltinOutsideBase);
+
 			return;
 		}
 
 		Bind(fileContext, destructor, destructor.StructName, BuiltinDeclarationKind.Function, declared);
 	}
 
-	private void ValidateType(CompilationUnitSyntax unit, SourceOrigin origin, SyntaxNode declaration, bool isBuiltin, string name, BuiltinDeclarationKind kind, Dictionary<BuiltinId, SyntaxNode> declared)
+	/// <summary>
+	/// Binds one builtin type declaration and tracks compile-time-only builtin types.
+	/// </summary>
+	private void ValidateType(
+		CompilationUnitSyntax unit,
+		SourceOrigin origin,
+		SyntaxNode declaration,
+		bool isBuiltin,
+		string name,
+		BuiltinDeclarationKind kind,
+		Dictionary<BuiltinId, SyntaxNode> declared)
 	{
 		if (!isBuiltin)
 			return;
@@ -304,46 +466,71 @@ internal sealed class BuiltinValidator(BindingContext context)
 
 		if (origin != SourceOrigin.BaseSdk)
 		{
-			context.Diagnostics.Report(fileContext, declaration.Span,
-				"'builtin' declarations are restricted to the Base SDK; project, System, and package source cannot declare builtins.",
+			context.Diagnostics.Report(
+				fileContext,
+				declaration.Span,
+				BuiltinOutsideBaseMessage,
 				DiagnosticIds.BuiltinOutsideBase);
+
 			return;
 		}
 
-		if (Bind(fileContext, declaration, name, kind, declared) is { Policy: BuiltinImplementationPolicy.CompileTimeOnly })
+		var entry = Bind(fileContext, declaration, name, kind, declared);
+		if (entry is { Policy: BuiltinImplementationPolicy.CompileTimeOnly })
 		{
 			context.CompileTimeOnlyBuiltinTypes.Add(name);
 		}
 	}
 
-	private BuiltinEntry? Bind(CompilationContext fileContext, SyntaxNode declaration, string name, BuiltinDeclarationKind kind, Dictionary<BuiltinId, SyntaxNode> declared)
+	/// <summary>
+	/// Resolves and registers one builtin catalog entry for a declaration, reporting unknown shapes and duplicates.
+	/// </summary>
+	private BuiltinEntry? Bind(
+		CompilationContext fileContext,
+		SyntaxNode declaration,
+		string name,
+		BuiltinDeclarationKind kind,
+		Dictionary<BuiltinId, SyntaxNode> declared)
 	{
 		if (!BuiltinCatalog.TryGet(name, out var entry))
 		{
-			context.Diagnostics.Report(fileContext, declaration.Span,
-				$"Unknown builtin declaration '{name}'.",
+			var message = $"Unknown builtin declaration '{name}'.";
+			context.Diagnostics.Report(
+				fileContext,
+				declaration.Span,
+				message,
 				DiagnosticIds.UnknownBuiltinDeclaration);
+
 			return null;
 		}
 
 		if (entry.Kind != kind)
 		{
-			context.Diagnostics.Report(fileContext, declaration.Span,
-				$"Builtin '{name}' is declared with the wrong shape; expected a {entry.Kind.ToString().ToLowerInvariant()} declaration.",
+			var message = $"Builtin '{name}' is declared with the wrong shape; expected a {entry.Kind.ToString().ToLowerInvariant()} declaration.";
+			context.Diagnostics.Report(
+				fileContext,
+				declaration.Span,
+				message,
 				DiagnosticIds.BuiltinShapeMismatch);
+
 			return null;
 		}
 
 		if (declared.TryGetValue(entry.Id, out _))
 		{
-			context.Diagnostics.Report(fileContext, declaration.Span,
-				$"Builtin '{name}' is declared more than once in the Base SDK.",
+			var message = $"Builtin '{name}' is declared more than once in the Base SDK.";
+			context.Diagnostics.Report(
+				fileContext,
+				declaration.Span,
+				message,
 				DiagnosticIds.DuplicateBuiltinDeclaration);
+
 			return null;
 		}
 
 		declared[entry.Id] = declaration;
 		context.BuiltinBindings[declaration] = entry.Id;
+
 		return entry;
 	}
 }

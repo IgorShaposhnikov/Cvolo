@@ -11,6 +11,9 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal static class MirCleanupPlanner
 {
+	/// <summary>
+	/// Builds the immutable cleanup fact snapshot for every graph exit and replacement edge.
+	/// </summary>
 	internal static MirCleanupFactSnapshot Build(MirBody body, IMirOwnershipFlowFacts? flow = null,
 		MirCallEffects? effects = null)
 	{
@@ -18,27 +21,25 @@ internal static class MirCleanupPlanner
 		var allocations = ImmutableDictionary.CreateBuilder<AllocationObligationId, AllocationObligation>();
 		var plans = ImmutableDictionary.CreateBuilder<MirExitSite, ExitActionPlan>();
 		var moves = MoveEvidence(body);
-		var reservations = body.Blocks
-			.SelectMany(block => block.Instructions.Select((instruction, ordinal) => (block, ordinal, instruction)))
-			.OfType<(MirBlock, int, MirInstruction)>()
-			.Where(item => item.Item3 is MirHeapReserve)
-			.ToDictionary(item => ((MirHeapReserve)item.Item3).Local, item => new MirPlaceId(item.Item1.Id, item.Item2));
+		var reservations = CollectHeapReservations(body);
 		var sites = CollectSites(body);
+
 		foreach (var site in sites)
 		{
 			var actions = ImmutableArray.CreateBuilder<CleanupAction>();
 			var obligations = body.ExitCleanup.GetValueOrDefault(site, []);
-			var transferred = site.Target is null && body.Blocks[site.Source.Ordinal].Terminator is MirReturn returned
-				? returned.TransferredBackings.Select(place => place.Block).ToHashSet()
-				: [];
+
 			foreach (var cleanup in obligations)
 			{
 				var local = body.Locals[cleanup.Local.Ordinal];
 				var ownerId = OwnerObligationId.ForLocal(cleanup.Local);
 				var childOwnerIds = BuildChildren(body, ownerId, local.Type);
 				var hasDestroy = cleanup.DestroysValue;
-				var disposition = hasDestroy ? OwnerRequiredDisposition.Destroyed
-					: moves.Contains(cleanup.Local) ? OwnerRequiredDisposition.Transferred : OwnerRequiredDisposition.NoAction;
+				var disposition = hasDestroy
+					? OwnerRequiredDisposition.Destroyed
+					: moves.Contains(cleanup.Local)
+						? OwnerRequiredDisposition.Transferred
+						: OwnerRequiredDisposition.NoAction;
 				var ownerFact = new OwnerObligation(ownerId, cleanup.Local, ScopeOf(body, cleanup.Local), local.Type,
 					disposition, childOwnerIds.ToImmutableArray())
 				{
@@ -46,12 +47,19 @@ internal static class MirCleanupPlanner
 					MayBeUnavailable = cleanup.MayBeUnpublished,
 					Reservation = reservations.GetValueOrDefault(cleanup.Local)
 				};
-				if (!owners.TryGetValue(ownerId, out var existingOwner)
-					|| !existingOwner.Disposition.Equals(OwnerRequiredDisposition.Destroyed) && hasDestroy)
+
+				if (!owners.TryGetValue(ownerId, out var existingOwner))
+				{
 					owners[ownerId] = ownerFact;
+				}
+				else if (!existingOwner.Disposition.Equals(OwnerRequiredDisposition.Destroyed) && hasDestroy)
+				{
+					owners[ownerId] = ownerFact;
+				}
 
 				AppendDeferAndFinally(body, site, local.Origin, actions);
 				AppendOwnerDestruction(body, site, local, cleanup, ownerId, childOwnerIds, actions);
+
 				if (cleanup.ReleasesBacking)
 				{
 					AppendBackingRelease(body, site, local, cleanup, ownerId, reservations.GetValueOrDefault(cleanup.Local),
@@ -85,52 +93,100 @@ internal static class MirCleanupPlanner
 			plans[site] = plan;
 		}
 
-		return new MirCleanupFactSnapshot(body.Revision, body.BodyInstanceId, owners.ToImmutable(), allocations.ToImmutable(),
+		return new MirCleanupFactSnapshot(
+			body.Revision,
+			body.BodyInstanceId,
+			owners.ToImmutable(),
+			allocations.ToImmutable(),
 			plans.ToImmutable());
 	}
 
+	/// <summary>
+	/// Maps each local to the exact heap reservation place recorded in the body instructions.
+	/// </summary>
+	private static Dictionary<HirLocalId, MirPlaceId> CollectHeapReservations(MirBody body)
+	{
+		var reservations = new Dictionary<HirLocalId, MirPlaceId>();
+
+		foreach (var block in body.Blocks)
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				if (block.Instructions[ordinal] is MirHeapReserve reservation)
+				{
+					reservations.Add(reservation.Local, new MirPlaceId(block.Id, ordinal));
+				}
+			}
+		}
+
+		return reservations;
+	}
+
+	/// <summary>
+	/// Verifies that a cleanup fact snapshot is internally consistent and covers every graph exit.
+	/// </summary>
 	internal static bool Validate(MirBody body, MirCleanupFactSnapshot snapshot, out string reason)
 	{
 		reason = string.Empty;
+
 		if (!snapshot.Matches(body) || !ReferenceEquals(snapshot.Revision, body.Revision))
 		{
 			reason = "Cleanup facts are bound to a different graph revision.";
+
 			return false;
 		}
 
 		var recipeTypes = body.DropRecipes.Keys.ToHashSet();
+
 		foreach (var pair in snapshot.Plans)
 		{
 			var plan = pair.Value;
 			if (!ReferenceEquals(plan.ProofRevision, body.Revision) || plan.Edge != pair.Key)
 			{
 				reason = "Cleanup plan proof revision does not match the exact graph.";
+
 				return false;
 			}
 
 			var seen = new HashSet<string>(StringComparer.Ordinal);
 			var discharged = new HashSet<OwnerObligationId>();
 			var releasedBackings = new HashSet<AllocationObligationId>();
+
 			foreach (var action in plan.OrderedActions)
 			{
-				if (string.IsNullOrWhiteSpace(action.ActionId) || !seen.Add(action.ActionId))
+				var hasActionIdentity = !string.IsNullOrWhiteSpace(action.ActionId);
+				if (hasActionIdentity)
+				{
+					hasActionIdentity = seen.Add(action.ActionId);
+				}
+
+				if (!hasActionIdentity)
 				{
 					reason = "Cleanup plan contains a missing or duplicated action identity.";
+
 					return false;
 				}
 
 				if (!snapshot.Owners.TryGetValue(action.Owner, out var owner))
 				{
-					if (action.Kind is not (CleanupActionKind.ExecuteRegisteredDefer or CleanupActionKind.ExecuteFinally)
-						|| !action.Owner.Value.StartsWith("action:", StringComparison.Ordinal))
+					if (action.Kind is not (CleanupActionKind.ExecuteRegisteredDefer or CleanupActionKind.ExecuteFinally))
 					{
 						reason = "Cleanup plan refers to an owner fact outside this graph.";
+
+						return false;
+					}
+
+					if (!action.Owner.Value.StartsWith("action:", StringComparison.Ordinal))
+					{
+						reason = "Cleanup plan refers to an owner fact outside this graph.";
+
 						return false;
 					}
 
 					if (!seen.Contains(action.ActionId) || action.RequiredDisposition != OwnerRequiredDisposition.NoAction)
 					{
 						reason = "Cleanup action authority is malformed.";
+
 						return false;
 					}
 
@@ -142,41 +198,33 @@ internal static class MirCleanupPlanner
 					if (owner.Disposition == OwnerRequiredDisposition.Transferred)
 					{
 						reason = "A transferred owner cannot retain a local drop action.";
+
 						return false;
 					}
 
-					if (!discharged.Add(action.Owner))
+					if (discharged.Contains(action.Owner))
 					{
 						reason = "An owner obligation was discharged more than once.";
+
 						return false;
 					}
+
+					discharged.Add(action.Owner);
 
 					if (!recipeTypes.Contains(owner.Type) && !action.RecipeSteps.IsEmpty)
 					{
 						reason = "Drop action cites a recipe outside the frozen shape contract.";
+
 						return false;
 					}
 				}
 
 				if (action.Kind == CleanupActionKind.FreeExactBacking)
 				{
-					if (action.Allocation is not { } allocationId
-						|| !releasedBackings.Add(allocationId)
-						|| !snapshot.Allocations.TryGetValue(allocationId, out var allocation)
-						|| !allocation.IsValid()
-						|| !allocation.RequiresProviderCall
-						|| !string.Equals(action.AllocatorIdentity, allocation.AllocatorIdentity, StringComparison.Ordinal)
-						|| !string.Equals(action.AllocatorInstanceIdentity, allocation.AllocatorInstanceIdentity, StringComparison.Ordinal)
-						|| !string.Equals(action.PlanIdentity, allocation.PlanIdentity, StringComparison.Ordinal)
-						|| action.AllocationProvider != allocation.Provider
-						|| action.ByteLength != allocation.ByteLength
-						|| action.InitializedExtent != allocation.InitializedExtent
-						|| action.RecipeSteps.Length != 3
-						|| action.RecipeSteps[0] != MirDropStepKind.GuardBacking
-						|| action.RecipeSteps[1] != MirDropStepKind.ReleaseBacking
-						|| action.RecipeSteps[2] != MirDropStepKind.DischargeBacking)
+					if (!HasValidBackingRelease(action, snapshot, releasedBackings))
 					{
 						reason = "Backing release does not match the exact allocation identity and allocator.";
+
 						return false;
 					}
 				}
@@ -184,16 +232,25 @@ internal static class MirCleanupPlanner
 				if (action.Kind == CleanupActionKind.NoAction && action.Reason == NoActionReason.None)
 				{
 					reason = "NoAction cleanup requires an explicit disposition reason.";
+
 					return false;
 				}
 
-				if (action.Allocation is { } boundAllocation && snapshot.Allocations.TryGetValue(boundAllocation, out var bound)
-					&& !string.Equals(action.PlanIdentity, bound.PlanIdentity, StringComparison.Ordinal)
-					&& action.Kind != CleanupActionKind.Conditional)
-				{
-					reason = "Cleanup action allocation plan identity differs from the resolved plan.";
-					return false;
-				}
+				if (action.Allocation is not { } boundAllocation)
+					continue;
+
+				if (!snapshot.Allocations.TryGetValue(boundAllocation, out var bound))
+					continue;
+
+				if (string.Equals(action.PlanIdentity, bound.PlanIdentity, StringComparison.Ordinal))
+					continue;
+
+				if (action.Kind == CleanupActionKind.Conditional)
+					continue;
+
+				reason = "Cleanup action allocation plan identity differs from the resolved plan.";
+
+				return false;
 			}
 		}
 
@@ -201,14 +258,18 @@ internal static class MirCleanupPlanner
 		if (!sites.All(snapshot.Plans.ContainsKey))
 		{
 			reason = "Cleanup facts do not cover every reachable graph exit.";
+
 			return false;
 		}
 
-		var representedOwners = snapshot.Plans.Values.SelectMany(plan => plan.OrderedActions).Select(action => action.Owner)
+		var representedOwners = snapshot.Plans.Values
+			.SelectMany(plan => plan.OrderedActions)
+			.Select(action => action.Owner)
 			.ToHashSet();
 		if (snapshot.Owners.Keys.Any(owner => !representedOwners.Contains(owner)))
 		{
 			reason = "An active owner obligation has no cleanup disposition.";
+
 			return false;
 		}
 
@@ -217,91 +278,200 @@ internal static class MirCleanupPlanner
 			if (!snapshot.Owners.ContainsKey(pair.Value.Owner))
 			{
 				reason = "Allocation obligation has no owning resource.";
+
 				return false;
 			}
 
-			if (pair.Value.Provider is MirAllocationProvider.Borrowed or MirAllocationProvider.Static or MirAllocationProvider.Sentinel
-				&& pair.Value.RequiresProviderCall)
+			if (pair.Value.Provider is MirAllocationProvider.Borrowed or MirAllocationProvider.Static or MirAllocationProvider.Sentinel)
 			{
-				reason = "A borrowed, static or sentinel backing cannot release through a provider.";
-				return false;
+				if (pair.Value.RequiresProviderCall)
+				{
+					reason = "A borrowed, static or sentinel backing cannot release through a provider.";
+
+					return false;
+				}
 			}
 
 			if (!pair.Value.IsValid())
 			{
 				reason = "Allocation obligation is malformed.";
+
 				return false;
 			}
 		}
 
-		var released = snapshot.Plans.Values.SelectMany(plan => plan.OrderedActions)
-			.Where(action => action.Kind == CleanupActionKind.FreeExactBacking && action.Allocation is not null)
-			.Select(action => action.Allocation!.Value)
-			.ToHashSet(StringComparer.Ordinal);
+		var released = new HashSet<string>(StringComparer.Ordinal);
+
+		foreach (var plan in snapshot.Plans.Values)
+		{
+			foreach (var action in plan.OrderedActions)
+			{
+				if (action.Kind != CleanupActionKind.FreeExactBacking)
+					continue;
+
+				if (action.Allocation is not { } allocation)
+					continue;
+
+				released.Add(allocation.Value);
+			}
+		}
+
 		if (snapshot.Allocations.Any(pair => pair.Value.RequiresProviderCall && !released.Contains(pair.Key.Value)))
 		{
 			reason = "A provider-backed allocation obligation has no exact release action.";
+
 			return false;
 		}
 
 		return true;
 	}
 
+	/// <summary>
+	/// Checks whether a FreeExactBacking action matches one exact valid provider-backed allocation.
+	/// </summary>
+	private static bool HasValidBackingRelease(CleanupAction action, MirCleanupFactSnapshot snapshot,
+		HashSet<AllocationObligationId> releasedBackings)
+	{
+		if (action.Allocation is not { } allocationId)
+			return false;
+
+		if (releasedBackings.Contains(allocationId))
+			return false;
+
+		releasedBackings.Add(allocationId);
+
+		if (!snapshot.Allocations.TryGetValue(allocationId, out var allocation))
+			return false;
+
+		if (!allocation.IsValid())
+			return false;
+
+		if (!allocation.RequiresProviderCall)
+			return false;
+
+		if (!string.Equals(action.AllocatorIdentity, allocation.AllocatorIdentity, StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		if (!string.Equals(action.AllocatorInstanceIdentity, allocation.AllocatorInstanceIdentity, StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		if (!string.Equals(action.PlanIdentity, allocation.PlanIdentity, StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		if (action.AllocationProvider != allocation.Provider)
+			return false;
+
+		if (action.ByteLength != allocation.ByteLength)
+			return false;
+
+		if (action.InitializedExtent != allocation.InitializedExtent)
+			return false;
+
+		if (action.RecipeSteps.Length != 3)
+			return false;
+
+		if (action.RecipeSteps[0] != MirDropStepKind.GuardBacking)
+			return false;
+
+		if (action.RecipeSteps[1] != MirDropStepKind.ReleaseBacking)
+			return false;
+
+		return action.RecipeSteps[2] == MirDropStepKind.DischargeBacking;
+	}
+
+	/// <summary>
+	/// Enumerates every edge and return exit site reachable in the graph plus cleanup-keyed exits.
+	/// </summary>
 	private static IEnumerable<MirExitSite> CollectSites(MirBody body)
 	{
 		var seen = new HashSet<MirExitSite>();
+
 		foreach (var block in body.Blocks)
 		{
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
 			{
 				var site = new MirExitSite(block.Id, edge.Target);
-				if (seen.Add(site))
-					yield return site;
+				if (seen.Contains(site))
+					continue;
+
+				seen.Add(site);
+				yield return site;
 			}
 
 			if (block.Terminator is MirReturn)
 			{
 				var site = new MirExitSite(block.Id, null);
-				if (seen.Add(site))
-					yield return site;
+				if (seen.Contains(site))
+					continue;
+
+				seen.Add(site);
+				yield return site;
 			}
 		}
 
 		foreach (var site in body.ExitCleanup.Keys)
 		{
-			if (seen.Add(site))
-				yield return site;
+			if (seen.Contains(site))
+				continue;
+
+			seen.Add(site);
+			yield return site;
 		}
 	}
 
+	/// <summary>
+	/// Appends the conditional wrapper and exact drop action for a destroyed owner value.
+	/// </summary>
 	private static void AppendOwnerDestruction(MirBody body, MirExitSite site, HirLocal local, MirLocalCleanup cleanup,
 		OwnerObligationId ownerId, HashSet<OwnerObligationId> children, ImmutableArray<CleanupAction>.Builder actions)
 	{
 		var scope = site.Target is null ? body.RootScope : ScopeAt(body, site.Target.Value);
+
 		if (!cleanup.DestroysValue)
 			return;
 
 		var condition = cleanup.ConditionalValue ? CleanupActivationCondition.IfValueLive : CleanupActivationCondition.Always;
 		var recipe = body.DropRecipes.TryGetValue(local.Type, out var steps) ? steps : [];
-		var hasCustomDestructor = recipe.Any(step => step.Kind == MirDropStepKind.InvokeDestructor);
-		var childCoverage = hasCustomDestructor ? children.ToImmutableArray() : children.ToImmutableArray();
+		var childCoverage = children.ToImmutableArray();
+		var recipeSteps = recipe
+			.Select(step => step.Kind)
+			.ToImmutableArray();
+
 		if (cleanup.ConditionalValue)
 		{
-			actions.Add(NewAction(ownerId, CleanupActionKind.Conditional, CleanupActivationCondition.IfValueLive, scope, local.Origin,
-				actions.Count, local: cleanup.Local) with
+			actions.Add(NewAction(
+				ownerId,
+				CleanupActionKind.Conditional,
+				CleanupActivationCondition.IfValueLive,
+				scope,
+				local.Origin,
+				actions.Count,
+				local: cleanup.Local) with
 			{
 				RequiredDisposition = OwnerRequiredDisposition.Destroyed,
 				ChildCoverage = childCoverage,
-				RecipeSteps = recipe.Select(step => step.Kind).ToImmutableArray()
+				RecipeSteps = recipeSteps
 			});
 		}
 
-		actions.Add(NewAction(ownerId, CleanupActionKind.DropExactOwner, condition, scope, local.Origin, actions.Count,
+		actions.Add(NewAction(
+			ownerId,
+			CleanupActionKind.DropExactOwner,
+			condition,
+			scope,
+			local.Origin,
+			actions.Count,
 			local: cleanup.Local) with
 		{
 			RequiredDisposition = OwnerRequiredDisposition.Destroyed,
 			ChildCoverage = childCoverage,
-			RecipeSteps = recipe.Select(step => step.Kind).ToImmutableArray(),
+			RecipeSteps = recipeSteps,
 			Dependencies = ["mir.ownership", "mir.recipe:" + local.Type.ToDebugString()]
 		});
 	}
@@ -320,6 +490,7 @@ internal static class MirCleanupPlanner
 		if (plan is null)
 		{
 			var missingProvider = local.IsHeapAllocated ? MirAllocationProvider.Hosted : MirAllocationProvider.Borrowed;
+
 			return new AllocationObligation(id, ownerId, local.Type, missingProvider, null, 0, 0, 0)
 			{
 				Reservation = reservation,
@@ -330,8 +501,16 @@ internal static class MirCleanupPlanner
 		var descriptor = plan.Descriptor;
 		var elementCount = descriptor.ElementCount > int.MaxValue ? int.MaxValue : (int)descriptor.ElementCount;
 		var elementSize = descriptor.ElementSize > int.MaxValue ? int.MaxValue : (int)descriptor.ElementSize;
-		return new AllocationObligation(id, ownerId, local.Type, descriptor.Provider, descriptor.ProviderIdentity,
-			descriptor.DynamicElementCount ? descriptor.ElementStride : descriptor.ByteLength, elementCount, elementSize)
+
+		return new AllocationObligation(
+			id,
+			ownerId,
+			local.Type,
+			descriptor.Provider,
+			descriptor.ProviderIdentity,
+			descriptor.DynamicElementCount ? descriptor.ElementStride : descriptor.ByteLength,
+			elementCount,
+			elementSize)
 		{
 			PlanIdentity = MirAllocationContract.PlanIdentity(plan),
 			AllocatorInstanceIdentity = plan.AllocatorInstanceIdentity,
@@ -352,13 +531,44 @@ internal static class MirCleanupPlanner
 	/// </summary>
 	internal static bool TryResolveSelection(MirBody body, HirLocal local, MirPlaceId? reservation, out MirAllocationPlan? plan)
 	{
-		plan = reservation is null || body.AllocationPlans.IsDefault ? null : body.AllocationPlans.FirstOrDefault(candidate =>
-			candidate is not null && candidate.Reservation == reservation && candidate.Local == local.Id
-				&& candidate.Descriptor is not null && candidate.Descriptor.Type.Equals(local.Type)
-				&& MirAllocationPlanValidator.IsValid(body, candidate));
+		plan = null;
+
+		if (reservation is not { } reservationId || body.AllocationPlans.IsDefault)
+			return false;
+
+		plan = body.AllocationPlans.FirstOrDefault(candidate =>
+			IsMatchingAllocationPlan(body, local, reservationId, candidate));
+
 		return plan is not null;
 	}
 
+	/// <summary>
+	/// Checks whether a candidate allocation plan matches the exact reservation, local and valid descriptor.
+	/// </summary>
+	private static bool IsMatchingAllocationPlan(MirBody body, HirLocal local, MirPlaceId reservation,
+		MirAllocationPlan? candidate)
+	{
+		if (candidate is null)
+			return false;
+
+		if (candidate.Reservation != reservation)
+			return false;
+
+		if (candidate.Local != local.Id)
+			return false;
+
+		if (candidate.Descriptor is null)
+			return false;
+
+		if (!candidate.Descriptor.Type.Equals(local.Type))
+			return false;
+
+		return MirAllocationPlanValidator.IsValid(body, candidate);
+	}
+
+	/// <summary>
+	/// Appends conditional and provider-specific release actions for one backing allocation obligation.
+	/// </summary>
 	private static void AppendBackingRelease(MirBody body, MirExitSite site, HirLocal local, MirLocalCleanup cleanup,
 		OwnerObligationId ownerId, MirPlaceId? reservation,
 		ImmutableDictionary<AllocationObligationId, AllocationObligation>.Builder allocations,
@@ -368,12 +578,20 @@ internal static class MirCleanupPlanner
 		var allocation = ResolveAllocation(body, local, reservation, ownerId);
 		var id = allocation.Id;
 		if (!allocations.ContainsKey(id))
+		{
 			allocations.Add(id, allocation);
+		}
 
 		if (cleanup.ConditionalBacking)
 		{
-			actions.Add(NewAction(ownerId, CleanupActionKind.Conditional, CleanupActivationCondition.IfBackingAcquired, scope,
-				local.Origin, actions.Count, local: local.Id) with
+			actions.Add(NewAction(
+				ownerId,
+				CleanupActionKind.Conditional,
+				CleanupActivationCondition.IfBackingAcquired,
+				scope,
+				local.Origin,
+				actions.Count,
+				local: local.Id) with
 			{
 				Allocation = id,
 				AllocatorIdentity = allocation.AllocatorIdentity,
@@ -388,9 +606,16 @@ internal static class MirCleanupPlanner
 		switch (allocation.Provider)
 		{
 			case MirAllocationProvider.Hosted:
-				actions.Add(NewAction(ownerId, CleanupActionKind.FreeExactBacking, cleanup.ConditionalBacking
-					? CleanupActivationCondition.IfBackingAcquired : CleanupActivationCondition.Always, scope, local.Origin,
-					actions.Count, local: local.Id) with
+				actions.Add(NewAction(
+					ownerId,
+					CleanupActionKind.FreeExactBacking,
+					cleanup.ConditionalBacking
+						? CleanupActivationCondition.IfBackingAcquired
+						: CleanupActivationCondition.Always,
+					scope,
+					local.Origin,
+					actions.Count,
+					local: local.Id) with
 				{
 					Allocation = id,
 					AllocatorIdentity = allocation.AllocatorIdentity,
@@ -407,8 +632,14 @@ internal static class MirCleanupPlanner
 				break;
 
 			case MirAllocationProvider.Static:
-				actions.Add(NewAction(ownerId, CleanupActionKind.NoAction, CleanupActivationCondition.Always, scope, local.Origin,
-					actions.Count, local: local.Id) with
+				actions.Add(NewAction(
+					ownerId,
+					CleanupActionKind.NoAction,
+					CleanupActivationCondition.Always,
+					scope,
+					local.Origin,
+					actions.Count,
+					local: local.Id) with
 				{
 					Allocation = id,
 					AllocatorIdentity = allocation.AllocatorIdentity,
@@ -422,8 +653,14 @@ internal static class MirCleanupPlanner
 				break;
 
 			case MirAllocationProvider.Borrowed:
-				actions.Add(NewAction(ownerId, CleanupActionKind.NoAction, CleanupActivationCondition.Always, scope, local.Origin,
-					actions.Count, local: local.Id) with
+				actions.Add(NewAction(
+					ownerId,
+					CleanupActionKind.NoAction,
+					CleanupActivationCondition.Always,
+					scope,
+					local.Origin,
+					actions.Count,
+					local: local.Id) with
 				{
 					Allocation = id,
 					AllocatorIdentity = allocation.AllocatorIdentity,
@@ -437,8 +674,14 @@ internal static class MirCleanupPlanner
 				break;
 
 			case MirAllocationProvider.Sentinel:
-				actions.Add(NewAction(ownerId, CleanupActionKind.NoAction, CleanupActivationCondition.Always, scope, local.Origin,
-					actions.Count, local: local.Id) with
+				actions.Add(NewAction(
+					ownerId,
+					CleanupActionKind.NoAction,
+					CleanupActivationCondition.Always,
+					scope,
+					local.Origin,
+					actions.Count,
+					local: local.Id) with
 				{
 					Allocation = id,
 					AllocatorIdentity = allocation.AllocatorIdentity,
@@ -453,17 +696,34 @@ internal static class MirCleanupPlanner
 		}
 	}
 
+	/// <summary>
+	/// Finds the unique valid allocation plan bound to the given local and reservation.
+	/// </summary>
 	private static MirAllocationPlan? FindAllocation(MirBody body, HirLocal local, MirPlaceId? reservation)
 	{
 		if (reservation is null || body.AllocationPlans.IsDefault)
 			return null;
 
 		MirAllocationPlan? found = null;
+
 		foreach (var plan in body.AllocationPlans)
 		{
-			if (plan is null || plan.Reservation != reservation || plan.Local != local.Id
-				|| plan.Mode == MirAllocationMode.Synthetic || plan.Descriptor is null
-				|| !plan.Descriptor.Type.Equals(local.Type))
+			if (plan is null)
+				continue;
+
+			if (plan.Reservation != reservation)
+				continue;
+
+			if (plan.Local != local.Id)
+				continue;
+
+			if (plan.Mode == MirAllocationMode.Synthetic)
+				continue;
+
+			if (plan.Descriptor is null)
+				continue;
+
+			if (!plan.Descriptor.Type.Equals(local.Type))
 				continue;
 
 			if (!MirAllocationPlanValidator.IsValid(body, plan))
@@ -478,12 +738,17 @@ internal static class MirCleanupPlanner
 		return found;
 	}
 
+	/// <summary>
+	/// Appends registered defer and finally actions for scopes exited by the site.
+	/// </summary>
 	private static void AppendDeferAndFinally(MirBody body, MirExitSite site, HirOrigin origin,
 		ImmutableArray<CleanupAction>.Builder actions)
 	{
 		var block = body.Blocks[site.Source.Ordinal];
 		IEnumerable<HirRegionId> exited = site.Target is null && block.Terminator is MirReturn returned
-			? returned.ExitedScopes : [];
+			? returned.ExitedScopes
+			: [];
+
 		foreach (var scope in exited)
 		{
 			foreach (var action in body.CleanupActions.Where(candidate => candidate.Scope == scope))
@@ -491,7 +756,9 @@ internal static class MirCleanupPlanner
 				var kind = action.Registration is null ? CleanupActionKind.ExecuteFinally : CleanupActionKind.ExecuteRegisteredDefer;
 				var condition = action.IsCounted || action.IsStacked
 					? CleanupActivationCondition.IfRegistrationActive
-					: action.Registration is null ? CleanupActivationCondition.IfFinallyActive : CleanupActivationCondition.Always;
+					: action.Registration is null
+						? CleanupActivationCondition.IfFinallyActive
+						: CleanupActivationCondition.Always;
 				var owner = new OwnerObligationId($"action:{action.Entry.Ordinal}:{action.Entry.Ordinal}");
 				actions.Add(new CleanupAction(owner, kind, condition, scope, origin)
 				{
@@ -505,6 +772,9 @@ internal static class MirCleanupPlanner
 		}
 	}
 
+	/// <summary>
+	/// Synthesizes transferred owner evidence for exits that carry no explicit cleanup entries.
+	/// </summary>
 	private static void AppendNoOwnerEvidence(MirBody body, MirExitSite site, ImmutableArray<CleanupAction>.Builder actions,
 		HashSet<HirLocalId> moved, ImmutableDictionary<OwnerObligationId, OwnerObligation>.Builder owners)
 	{
@@ -514,8 +784,13 @@ internal static class MirCleanupPlanner
 		var block = body.Blocks[site.Source.Ordinal];
 		var scope = ScopeAt(body, block.Id);
 		var transferred = block.Terminator is MirReturn returned ? returned.TransferredBackings : [];
-		foreach (var local in body.Locals.Where(candidate => moved.Contains(candidate.Id) || transferred.Any(place => place.Block == block.Id)))
+		var hasTransferredBacking = transferred.Any(place => place.Block == block.Id);
+
+		foreach (var local in body.Locals)
 		{
+			if (!moved.Contains(local.Id) && !hasTransferredBacking)
+				continue;
+
 			var ownerId = OwnerObligationId.ForLocal(local.Id);
 			if (!owners.ContainsKey(ownerId))
 			{
@@ -525,8 +800,14 @@ internal static class MirCleanupPlanner
 				});
 			}
 
-			actions.Add(NewAction(ownerId, CleanupActionKind.NoAction, CleanupActivationCondition.Always, scope, local.Origin,
-				actions.Count, local: local.Id) with
+			actions.Add(NewAction(
+				ownerId,
+				CleanupActionKind.NoAction,
+				CleanupActivationCondition.Always,
+				scope,
+				local.Origin,
+				actions.Count,
+				local: local.Id) with
 			{
 				Reason = NoActionReason.Transferred,
 				RequiredDisposition = OwnerRequiredDisposition.Transferred
@@ -534,9 +815,13 @@ internal static class MirCleanupPlanner
 		}
 	}
 
+	/// <summary>
+	/// Collects locals whose address was moved by a stage-move instruction in the graph.
+	/// </summary>
 	private static HashSet<HirLocalId> MoveEvidence(MirBody body)
 	{
 		var moved = new HashSet<HirLocalId>();
+
 		foreach (var block in body.Blocks)
 		{
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
@@ -547,31 +832,43 @@ internal static class MirCleanupPlanner
 
 				var source = body.Blocks[move.Source.Block.Ordinal].Instructions[move.Source.Ordinal];
 				if (source is MirLocalAddress address)
+				{
 					moved.Add(address.Local);
+				}
 			}
 		}
 
 		return moved;
 	}
 
+	/// <summary>
+	/// Builds the child owner identities covered by a parent drop recipe.
+	/// </summary>
 	private static HashSet<OwnerObligationId> BuildChildren(MirBody body, OwnerObligationId parent, TypeIdentity type)
 	{
 		var children = new HashSet<OwnerObligationId>();
+
 		if (!body.DropRecipes.TryGetValue(type, out var recipe))
 			return children;
 
 		foreach (var step in recipe.Where(step => step.Kind is MirDropStepKind.SelectField or MirDropStepKind.SelectActiveVariant
 			or MirDropStepKind.ReverseArraySlots or MirDropStepKind.SelectDestructorChild))
 		{
-			if (stepsParentIsRoot(recipe, step))
+			if (HasRootParent(recipe, step))
+			{
 				children.Add(OwnerObligationId.ForChild(parent, step.Slot ?? -1, step.Type));
+			}
 		}
 
 		return children;
 
-		static bool stepsParentIsRoot(ImmutableArray<MirDropStep> recipe, MirDropStep step)
+		// <summary>
+		// Checks whether the step chain reaches a root BeginDestroy step.
+		// </summary>
+		static bool HasRootParent(ImmutableArray<MirDropStep> recipe, MirDropStep step)
 		{
 			var parent = step.Parent;
+
 			while (parent >= 0 && parent < recipe.Length)
 			{
 				var current = recipe[parent];
@@ -585,6 +882,9 @@ internal static class MirCleanupPlanner
 		}
 	}
 
+	/// <summary>
+	/// Resolves the lexical scope that owns cleanup for a local.
+	/// </summary>
 	private static HirRegionId ScopeOf(MirBody body, HirLocalId local)
 	{
 		foreach (var scope in body.Scopes)
@@ -596,11 +896,20 @@ internal static class MirCleanupPlanner
 		return body.RootScope;
 	}
 
+	/// <summary>
+	/// Resolves the lexical scope of a block, falling back to the root scope for out-of-range ids.
+	/// </summary>
 	private static HirRegionId ScopeAt(MirBody body, MirBlockId block)
 	{
-		return block.Ordinal >= 0 && block.Ordinal < body.Blocks.Length ? body.Blocks[block.Ordinal].Scope : body.RootScope;
+		if (block.Ordinal < 0 || block.Ordinal >= body.Blocks.Length)
+			return body.RootScope;
+
+		return body.Blocks[block.Ordinal].Scope;
 	}
 
+	/// <summary>
+	/// Creates one cleanup action bound to the exact owner and scope at the next plan ordinal.
+	/// </summary>
 	private static CleanupAction NewAction(OwnerObligationId owner, CleanupActionKind kind, CleanupActivationCondition condition,
 		HirRegionId scope, HirOrigin origin, int ordinal, HirLocalId? local = null)
 	{

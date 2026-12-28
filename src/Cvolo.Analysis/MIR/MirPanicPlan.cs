@@ -11,14 +11,49 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal enum MirPanicReasonCode
 {
+	/// <summary>
+	/// No panic reason is attached to the payload.
+	/// </summary>
 	None = 0,
+
+	/// <summary>
+	/// An array or slice index was outside its valid bounds.
+	/// </summary>
 	Bounds = 1,
+
+	/// <summary>
+	/// A borrow referenced an unavailable array element.
+	/// </summary>
 	UnavailableOwner = 2,
+
+	/// <summary>
+	/// Integer arithmetic left its allowed domain.
+	/// </summary>
 	IntegerDomain = 3,
+
+	/// <summary>
+	/// Floating-point to integer conversion was out of range.
+	/// </summary>
 	FloatingIntegerRange = 4,
+
+	/// <summary>
+	/// An enum switch had no matching arm.
+	/// </summary>
 	UnmatchedEnum = 5,
+
+	/// <summary>
+	/// Two indexed borrows conflicted at the same element.
+	/// </summary>
 	IndexConflict = 6,
+
+	/// <summary>
+	/// A runtime allocation could not be satisfied.
+	/// </summary>
 	AllocationFailure = 7,
+
+	/// <summary>
+	/// A string contained an interior NUL byte.
+	/// </summary>
 	InteriorNul = 8
 }
 
@@ -33,11 +68,18 @@ internal sealed record MirPanicPayload(int Revision, MirPanicReasonCode Reason, 
 
 	internal static MirPanicPayload None { get; } = new(CurrentRevision, MirPanicReasonCode.None, null, 0);
 
+	/// <summary>
+	/// Builds the payload matching the kind of the supplied trap.
+	/// </summary>
 	internal static MirPanicPayload ForTrap(MirTrap trap)
 	{
 		return ForReason(ReasonFor(trap.Kind));
 	}
 
+	/// <summary>
+	/// Builds the versioned payload for one panic reason, falling back to no
+	/// payload when the reason has no matching trap kind.
+	/// </summary>
 	internal static MirPanicPayload ForReason(MirPanicReasonCode reason)
 	{
 		var kind = reason switch
@@ -56,9 +98,14 @@ internal sealed record MirPanicPayload(int Revision, MirPanicReasonCode Reason, 
 			return None;
 
 		var diagnostic = DiagnosticFor(trapKind);
-		return new MirPanicPayload(CurrentRevision, reason, diagnostic, Encoding.UTF8.GetByteCount(diagnostic));
+		var byteLength = Encoding.UTF8.GetByteCount(diagnostic);
+
+		return new MirPanicPayload(CurrentRevision, reason, diagnostic, byteLength);
 	}
 
+	/// <summary>
+	/// Maps one trap kind to its stable panic reason code.
+	/// </summary>
 	internal static MirPanicReasonCode ReasonFor(MirTrapKind kind)
 	{
 		return kind switch
@@ -75,6 +122,9 @@ internal sealed record MirPanicPayload(int Revision, MirPanicReasonCode Reason, 
 		};
 	}
 
+	/// <summary>
+	/// Returns the static diagnostic message associated with one trap kind.
+	/// </summary>
 	internal static string DiagnosticFor(MirTrapKind kind)
 	{
 		return kind switch
@@ -91,6 +141,10 @@ internal sealed record MirPanicPayload(int Revision, MirPanicReasonCode Reason, 
 		};
 	}
 
+	/// <summary>
+	/// Checks that the payload revision, reason, and diagnostic byte count
+	/// agree with the supplied trap kind.
+	/// </summary>
 	internal bool IsValidFor(MirTrapKind kind)
 	{
 		if (Revision != CurrentRevision || Reason is MirPanicReasonCode.None)
@@ -102,8 +156,10 @@ internal sealed record MirPanicPayload(int Revision, MirPanicReasonCode Reason, 
 		if (StaticDiagnostic is null)
 			return StaticDiagnosticByteLength == 0;
 
-		return StaticDiagnosticByteLength == Encoding.UTF8.GetByteCount(StaticDiagnostic)
-			&& StaticDiagnosticByteLength == Encoding.UTF8.GetByteCount(DiagnosticFor(kind));
+		if (StaticDiagnosticByteLength != Encoding.UTF8.GetByteCount(StaticDiagnostic))
+			return false;
+
+		return StaticDiagnosticByteLength == Encoding.UTF8.GetByteCount(DiagnosticFor(kind));
 	}
 }
 
@@ -116,14 +172,26 @@ internal sealed record MirPanicPayload(int Revision, MirPanicReasonCode Reason, 
 /// </summary>
 internal sealed record MirPanicPlan(HirOrigin Origin, string HandlerIdentity, MirBlockId PanicBlock, MirPanicPayload Payload)
 {
+	/// <summary>
+	/// Creates a panic plan without a panic payload reason, using the default
+	/// empty payload.
+	/// </summary>
 	internal MirPanicPlan(HirOrigin origin, string handlerIdentity, MirBlockId panicBlock)
 		: this(origin, handlerIdentity, panicBlock, MirPanicPayload.None)
 	{
 	}
 
+	/// <summary>
+	/// Builds the panic plan for one trap at the specified block using the
+	/// canonical panic adapter.
+	/// </summary>
 	internal static MirPanicPlan ForTrap(MirTrap trap, MirBlockId block)
 	{
-		return new MirPanicPlan(trap.Origin, RuntimeRequirementCollector.PanicAdapterSymbol, block, MirPanicPayload.ForTrap(trap));
+		return new MirPanicPlan(
+			trap.Origin,
+			RuntimeRequirementCollector.PanicAdapterSymbol,
+			block,
+			MirPanicPayload.ForTrap(trap));
 	}
 }
 
@@ -135,15 +203,31 @@ internal sealed record MirPanicPlan(HirOrigin Origin, string HandlerIdentity, Mi
 /// </summary>
 internal static class MirPanicPlanValidator
 {
+	/// <summary>
+	/// Checks that a panic plan names a valid handler and points at a
+	/// terminal trap in the exact graph revision.
+	/// </summary>
 	internal static bool IsValid(MirBody body, MirPanicPlan plan)
 	{
-		if (plan is null || string.IsNullOrWhiteSpace(plan.HandlerIdentity) || plan.Origin is null
-			|| plan.Payload is null)
+		if (plan is null)
 			return false;
 
-		if (!body.Scopes.Any(scope => scope.Origin.FilePath == plan.Origin.FilePath)
-			|| !ReferenceEquals(plan.PanicBlock.Revision, body.Revision)
-			|| plan.PanicBlock.Ordinal < 0 || plan.PanicBlock.Ordinal >= body.Blocks.Length)
+		if (string.IsNullOrWhiteSpace(plan.HandlerIdentity))
+			return false;
+
+		if (plan.Origin is null)
+			return false;
+
+		if (plan.Payload is null)
+			return false;
+
+		if (!body.Scopes.Any(scope => scope.Origin.FilePath == plan.Origin.FilePath))
+			return false;
+
+		if (!ReferenceEquals(plan.PanicBlock.Revision, body.Revision))
+			return false;
+
+		if (plan.PanicBlock.Ordinal < 0 || plan.PanicBlock.Ordinal >= body.Blocks.Length)
 			return false;
 
 		var block = body.Blocks[plan.PanicBlock.Ordinal];

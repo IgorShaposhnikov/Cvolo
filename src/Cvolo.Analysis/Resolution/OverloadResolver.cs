@@ -4,6 +4,7 @@ using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 
@@ -18,6 +19,7 @@ internal enum DottedCallForm
 	/// Not a dotted call, or the receiver is neither a value nor a resolvable type.
 	/// </summary>
 	None,
+
 	/// <summary>
 	/// <c>value.Member(...)</c> — instance extension dispatch with a synthetic receiver.
 	/// </summary>
@@ -39,10 +41,12 @@ internal enum DottedCallMismatch
 	/// The call form matches the declared callable kind.
 	/// </summary>
 	None,
+
 	/// <summary>
 	/// Only a receiverless associated function exists but the call went through a value.
 	/// </summary>
 	AssociatedCalledThroughValue,
+
 	/// <summary>
 	/// Only a receiver-backed instance method exists but the call went through the type.
 	/// </summary>
@@ -60,30 +64,45 @@ internal enum DottedCallMismatch
 /// <remarks>
 /// Creates an overload resolver over the shared semantic binding state.
 /// </remarks>
-/// <param name="context">Binding context that owns overload registries, namespaces, and extension candidates.</param>
+/// <param name="context">
+/// Binding context that owns overload registries, namespaces, and extension candidates.
+/// </param>
 internal sealed class OverloadResolver(BindingContext context)
 {
-
 	/// <summary>
 	/// Semantic sentinel used while a lambda or function group awaits target typing from the selected
 	/// delegate-typed parameter.
 	/// </summary>
 	public static TypeSymbol DeferredCallableArgument { get; } = new TypeSymbol("<lambda-argument>");
 
-	/// <summary>Semantic sentinel for an expression that has already bound to an error. It must never
-	/// participate in overload selection as a fabricated primitive type.</summary>
+	/// <summary>
+	/// Semantic sentinel for an expression that has already bound to an error. It must never
+	/// participate in overload selection as a fabricated primitive type.
+	/// </summary>
 	public static TypeSymbol UnresolvedArgument { get; } = new TypeSymbol("<unresolved-argument>");
 
 	/// <summary>
 	/// Resolves the best ordinary function, constructor, or extension-method overload for a call shape.
 	/// </summary>
-	/// <param name="name">Source-level callable name.</param>
-	/// <param name="argumentTypes">Semantic argument types already computed at the call site.</param>
-	/// <param name="scope">Lexical scope used to discover dotted receivers and implicit <c>this</c>.</param>
-	/// <param name="call">Optional call syntax used to reconstruct generic constructor names.</param>
-	/// <returns>The highest-scoring compatible function, or <see langword="null"/> when none matches.</returns>
+	/// <param name="name">
+	/// Source-level callable name.
+	/// </param>
+	/// <param name="argumentTypes">
+	/// Semantic argument types already computed at the call site.
+	/// </param>
+	/// <param name="scope">
+	/// Lexical scope used to discover dotted receivers and implicit <c>this</c>.
+	/// </param>
+	/// <param name="call">
+	/// Optional call syntax used to reconstruct generic constructor names.
+	/// </param>
+	/// <returns>
+	/// The highest-scoring compatible function, or <see langword="null"/> when none matches.
+	/// </returns>
 	public FunctionSymbol? Resolve(string name, IReadOnlyList<TypeSymbol> argumentTypes, SymbolTable scope, CallExpressionSyntax? call = null)
-		=> Resolve(name, argumentTypes, scope, call, out _, out _);
+	{
+		return Resolve(name, argumentTypes, scope, call, out _, out _);
+	}
 
 	/// <summary>
 	/// Resolves a call and additionally reports how a dotted call form disagreed with the declared
@@ -113,7 +132,9 @@ internal sealed class OverloadResolver(BindingContext context)
 		out DottedCallMismatch mismatch,
 		out string? mismatchOwnerName,
 		bool allowTypeReceiverInstanceFallback = false)
-		=> Resolve(name, argumentTypes, scope, call, out mismatch, out mismatchOwnerName, out _, allowTypeReceiverInstanceFallback);
+	{
+		return Resolve(name, argumentTypes, scope, call, out mismatch, out mismatchOwnerName, out _, allowTypeReceiverInstanceFallback);
+	}
 
 	/// <summary>
 	/// Resolves a call and additionally distinguishes "no applicable candidate" from "two or more
@@ -154,7 +175,9 @@ internal sealed class OverloadResolver(BindingContext context)
 			{
 				var receiverType = receiver.ValueType!;
 				if (receiverType is PointerTypeSymbol receiverPointer)
+				{
 					receiverType = receiverPointer.ReferencedType;
+				}
 
 				// Aggregate values carry ordinary extension receivers. An open generic type parameter
 				// can also carry a receiver when its declaration has a protocol/interface bound: during
@@ -186,17 +209,22 @@ internal sealed class OverloadResolver(BindingContext context)
 		if (form == DottedCallForm.None)
 		{
 			var constructorName = name;
+
 			if (call is not null && call.TypeArguments.Count > 0 && !name.Contains('<'))
 			{
 				var concreteTypeName = $"{name}<{string.Join(", ", call.TypeArguments)}>";
 				var resolvedType = context.ResolveType(concreteTypeName);
 				if (resolvedType is not null)
+				{
 					constructorName = resolvedType.Name;
+				}
 			}
 
 			var shortConstructorName = constructorName;
 			if (shortConstructorName.Contains('.'))
+			{
 				shortConstructorName = shortConstructorName[(shortConstructorName.LastIndexOf('.') + 1)..];
+			}
 
 			if (context.Constructors.ContainsKey(constructorName) || context.Constructors.ContainsKey(shortConstructorName))
 			{
@@ -208,12 +236,8 @@ internal sealed class OverloadResolver(BindingContext context)
 					receiverSource = new HirReceiverSource(HirReceiverKind.ConstructorDestination, constructorType.Identity, true, null);
 				}
 			}
-			else if (scope.Lookup("this") is VariableSymbol enclosingThis
-					 && enclosingThis.Type is PointerTypeSymbol thisPointer
-					 && thisPointer.ReferencedType is StructTypeSymbol or UnionTypeSymbol or EnumTypeSymbol)
+			else if (TryGetEnclosingThisReceiver(scope, out var enclosingThis, out var thisPointer, out var enclosingType))
 			{
-				var enclosingType = thisPointer.ReferencedType;
-
 				// An unqualified call inside an extension body (for example IsOk() -> IsErr())
 				// is an implicit-this instance call. Do not probe OverloadedFunctions with the raw
 				// "Type.Member" spelling here: extension registrations may be namespace-qualified,
@@ -246,14 +270,18 @@ internal sealed class OverloadResolver(BindingContext context)
 			// parameter uses the receiver-backed members guaranteed by its declared contract bound.
 			if (ownerType is TypeParameterSymbol typeParameter)
 			{
-				candidates.AddRange(GetConstrainedGenericReceiverCandidates(typeParameter, memberName, receiverIsMutable: adjustedArgumentTypes[0] is PointerTypeSymbol { IsMutable: true }));
+				candidates.AddRange(GetConstrainedGenericReceiverCandidates(
+					typeParameter,
+					memberName,
+					receiverIsMutable: adjustedArgumentTypes[0] is PointerTypeSymbol { IsMutable: true }));
 			}
 			else
 			{
 				var selectedWitnesses = receiverVariable?.ProtocolWitnesses
 					.Where(witness => witness.Member == memberName)
-					.Select(witness => witness.Implementation).Distinct().ToList();
-
+					.Select(witness => witness.Implementation)
+					.Distinct()
+					.ToList();
 				if (selectedWitnesses is { Count: > 0 })
 				{
 					witnessCandidates = selectedWitnesses;
@@ -261,15 +289,19 @@ internal sealed class OverloadResolver(BindingContext context)
 				}
 				else
 				{
-					candidates.AddRange(context.GetExtensionMethodCandidates(ownerType, context.CurrentUnit, memberName)
+					candidates.AddRange(context
+						.GetExtensionMethodCandidates(ownerType, context.CurrentUnit, memberName)
 						.Select(candidate => candidate.Function));
 				}
 
-				if (candidates.Count == 0
-					&& context.GetAssociatedFunctionCandidates(ownerType, context.CurrentUnit, memberName).Count > 0)
+				if (candidates.Count == 0)
 				{
-					mismatch = DottedCallMismatch.AssociatedCalledThroughValue;
-					mismatchOwnerName = ownerType.Name;
+					var associatedCount = context.GetAssociatedFunctionCandidates(ownerType, context.CurrentUnit, memberName).Count;
+					if (associatedCount > 0)
+					{
+						mismatch = DottedCallMismatch.AssociatedCalledThroughValue;
+						mismatchOwnerName = ownerType.Name;
+					}
 				}
 			}
 		}
@@ -290,20 +322,27 @@ internal sealed class OverloadResolver(BindingContext context)
 				}
 
 				if (allowTypeReceiverInstanceFallback)
+				{
 					lookup = GatherCandidatesCore(baseName, candidates);
+				}
 			}
 		}
 		else if (form == DottedCallForm.None)
 		{
 			if (implicitThisCandidates is { Count: > 0 })
+			{
 				candidates.AddRange(implicitThisCandidates);
+			}
 			else
+			{
 				lookup = GatherCandidatesCore(baseName, candidates);
+			}
 
 			if (genericCandidate is not null && implicitThisCandidates is not { Count: > 0 })
+			{
 				AddRangeUnique(candidates, [genericCandidate]);
+			}
 		}
-
 
 		// Applicable candidates with per-argument conversion ranks computed only over the arguments
 		// written at the call site. Defaults fill omitted trailing slots after selection, so they must
@@ -313,20 +352,26 @@ internal sealed class OverloadResolver(BindingContext context)
 		var writtenParameterCount = call is null
 			? adjustedArgumentTypes.Count
 			: adjustedArgumentTypes.Count - call.Arguments.Count + call.WrittenArgumentCount;
-		candidates.RemoveAll(candidate => (candidate.IsInstanceExtension || candidate.IsAssociated)
-			&& context.MonomorphizedFunctions.TryGetValue(candidate.Name, out var instance)
-			&& ReferenceEquals(instance, candidate));
-		var selected = SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, lookup, out ambiguous);
+		candidates.RemoveAll(IsMonomorphizedInstance);
+		var selected = SelectBestCandidateCore(
+			candidates,
+			adjustedArgumentTypes,
+			writtenParameterCount,
+			call,
+			lookup,
+			out ambiguous);
 		if (call is not null && selected is { DeclaredParameterStart: 1, IsAssociated: false } && receiverSource is not null)
 		{
-			if (receiverVariable is not null && ownerType is not null
-				&& witnessCandidates?.Any(witness => ReferenceEquals(witness, selected)) == true)
+			if (receiverVariable is not null && ownerType is not null)
 			{
-				receiverSource = receiverSource with
+				if (witnessCandidates?.Any(witness => ReferenceEquals(witness, selected)) == true)
 				{
-					UsesConstraintWitness = true,
-					ConstraintWitnesses = context.CaptureSelectedReceiverEvidence(receiverVariable, ownerType, selected)
-				};
+					receiverSource = receiverSource with
+					{
+						UsesConstraintWitness = true,
+						ConstraintWitnesses = context.CaptureSelectedReceiverEvidence(receiverVariable, ownerType, selected)
+					};
+				}
 			}
 
 			context.RecordSelectedReceiver(call, selected, receiverSource);
@@ -335,7 +380,9 @@ internal sealed class OverloadResolver(BindingContext context)
 		return selected;
 	}
 
-	/// <summary>Ranks already discovered callables using only source-written arguments.</summary>
+	/// <summary>
+	/// Ranks already discovered callables using only source-written arguments.
+	/// </summary>
 	internal FunctionSymbol? SelectBestCandidate(
 		IReadOnlyList<FunctionSymbol> candidates,
 		IReadOnlyList<TypeSymbol> adjustedArgumentTypes,
@@ -355,11 +402,13 @@ internal sealed class OverloadResolver(BindingContext context)
 		SymbolTable scope, TypeSymbol owner, IReadOnlyList<FunctionSymbol> candidates, out bool ambiguous)
 	{
 		ambiguous = false;
+
 		if (!TrySplitDottedReceiver(call.FunctionName, scope, out var receiver))
 			return null;
 
 		var adjusted = argumentTypes.ToList();
 		var writtenCount = call.WrittenArgumentCount;
+
 		if (receiver.IsValue)
 		{
 			adjusted.Insert(0, new PointerTypeSymbol(owner, isMutable: receiver.IsMutable));
@@ -368,15 +417,48 @@ internal sealed class OverloadResolver(BindingContext context)
 
 		var selected = SelectBestCandidate(candidates, adjusted, writtenCount, call, out ambiguous);
 		if (selected is { DeclaredParameterStart: 1, IsAssociated: false } && receiver.IsValue)
+		{
 			context.RecordSelectedReceiver(call, selected, CaptureValueReceiver(call.FunctionName, receiver));
+		}
 
 		return selected;
 	}
 
-	private FunctionSymbol? SelectBestCandidateCore(IReadOnlyList<FunctionSymbol> candidates, IReadOnlyList<TypeSymbol> adjustedArgumentTypes, int writtenParameterCount, CallExpressionSyntax? call, LookupShape? lookup, out bool ambiguous)
+	/// <summary>
+	/// Scores applicable candidates against the adjusted argument vector and selects the best overload.
+	/// </summary>
+	/// <param name="candidates">
+	/// The candidate overloads to score.
+	/// </param>
+	/// <param name="adjustedArgumentTypes">
+	/// The semantic argument types including any synthesized receiver.
+	/// </param>
+	/// <param name="writtenParameterCount">
+	/// The number of parameters expressed by source-written arguments.
+	/// </param>
+	/// <param name="call">
+	/// The optional call syntax used for per-argument semantics.
+	/// </param>
+	/// <param name="lookup">
+	/// The consulted lookup shape, or <see langword="null"/> for caller-provided candidate lists.
+	/// </param>
+	/// <param name="ambiguous">
+	/// Receives whether multiple best candidates remained tied.
+	/// </param>
+	/// <returns>
+	/// The selected candidate, or <see langword="null"/> when none applies or the choice is ambiguous.
+	/// </returns>
+	private FunctionSymbol? SelectBestCandidateCore(
+		IReadOnlyList<FunctionSymbol> candidates,
+		IReadOnlyList<TypeSymbol> adjustedArgumentTypes,
+		int writtenParameterCount,
+		CallExpressionSyntax? call,
+		LookupShape? lookup,
+		out bool ambiguous)
 	{
 		var applicable = new List<(FunctionSymbol Candidate, List<int> Ranks, int OmittedDefaults)>();
 		var includeVectorDominance = true;
+
 		foreach (var candidate in candidates)
 		{
 			var writtenDeclaredCount = writtenParameterCount - candidate.DeclaredParameterStart;
@@ -394,26 +476,42 @@ internal sealed class OverloadResolver(BindingContext context)
 			}
 
 			var omittedDefaults = Math.Max(0, candidate.TotalDeclaredParameterCount - writtenDeclaredCount);
-			var parameterTypes = candidate.Parameters.Select(parameter => parameter.Type).ToList();
-			var ranks = CompareSignatureRanks(parameterTypes, adjustedArgumentTypes, candidate.IsVariadic, call, writtenParameterCount, candidate);
+			var parameterTypes = candidate.Parameters
+				.Select(parameter => parameter.Type)
+				.ToList();
+			var ranks = CompareSignatureRanks(
+				parameterTypes,
+				adjustedArgumentTypes,
+				candidate.IsVariadic,
+				call,
+				writtenParameterCount,
+				candidate);
 			if (ranks is null)
 				continue;
 
 			if (ranks.Count != writtenParameterCount)
+			{
 				includeVectorDominance = false;
+			}
 
 			applicable.Add((candidate, ranks, omittedDefaults));
 		}
 
-		if (applicable.Select(entry => entry.Candidate).Distinct(ReferenceEqualityComparer.Instance).Count() != applicable.Count)
+		var distinctCandidateCount = applicable
+			.Select(entry => entry.Candidate)
+			.Distinct(ReferenceEqualityComparer.Instance)
+			.Count();
+		if (distinctCandidateCount != applicable.Count)
 			return SelectRepeatedCandidates(applicable, includeVectorDominance, out ambiguous);
 
-		var facts = new CandidateFacts(includeVectorDominance, applicable.Select(entry =>
-			new RankedCandidate(entry.Ranks.ToArray(), entry.OmittedDefaults)));
+		var facts = new CandidateFacts(
+			includeVectorDominance,
+			applicable.Select(entry => new RankedCandidate(entry.Ranks.ToArray(), entry.OmittedDefaults)));
 		var decision = lookup is null
-			? context.SemanticQueries.Get(SelectionQuery, facts)
-			: context.SemanticQueries.Get(ResolveVisibleCall, new VisibleCallKey(lookup, facts));
+			? context.SemanticQueries.Get(_selectionQuery, facts)
+			: context.SemanticQueries.Get(_resolveVisibleCall, new VisibleCallKey(lookup, facts));
 		ambiguous = decision.Ambiguous;
+
 		return decision.Index is { } index ? applicable[index].Candidate : null;
 	}
 
@@ -426,15 +524,18 @@ internal sealed class OverloadResolver(BindingContext context)
 		if (applicable.Count == 0)
 		{
 			ambiguous = false;
+
 			return null;
 		}
 
 		if (includeVectorDominance)
 		{
 			var undominated = new List<(FunctionSymbol Candidate, List<int> Ranks, int OmittedDefaults)>();
+
 			foreach (var entry in applicable)
 			{
 				var candidateIsDominated = false;
+
 				foreach (var other in applicable)
 				{
 					if (ReferenceEquals(entry.Candidate, other.Candidate))
@@ -444,32 +545,40 @@ internal sealed class OverloadResolver(BindingContext context)
 					// better on at least one argument.
 					var dominates = true;
 					var strictlyBetter = false;
+
 					for (var i = 0; i < entry.Ranks.Count; i++)
 					{
 						if (other.Ranks[i] < entry.Ranks[i])
 						{
 							dominates = false;
+
 							break;
 						}
 
 						if (other.Ranks[i] > entry.Ranks[i])
+						{
 							strictlyBetter = true;
+						}
 					}
 
 					if (dominates && strictlyBetter)
 					{
 						candidateIsDominated = true;
+
 						break;
 					}
 				}
 
 				if (!candidateIsDominated)
+				{
 					undominated.Add(entry);
+				}
 			}
 
 			if (undominated.Count == 1)
 			{
 				ambiguous = false;
+
 				return undominated[0].Candidate;
 			}
 
@@ -477,11 +586,13 @@ internal sealed class OverloadResolver(BindingContext context)
 			// conversion vectors. A better conversion still wins before optionality is considered.
 			var firstRanks = undominated[0].Ranks;
 			var sameConversionRanks = true;
+
 			foreach (var entry in undominated.Skip(1))
 			{
 				if (!entry.Ranks.SequenceEqual(firstRanks))
 				{
 					sameConversionRanks = false;
+
 					break;
 				}
 			}
@@ -496,6 +607,7 @@ internal sealed class OverloadResolver(BindingContext context)
 				if (best.Length == 1)
 				{
 					ambiguous = false;
+
 					return best[0];
 				}
 			}
@@ -503,6 +615,7 @@ internal sealed class OverloadResolver(BindingContext context)
 			// Two or more incomparable undominated candidates: ambiguous; never pick by registration
 			// order or total sum.
 			ambiguous = true;
+
 			return null;
 		}
 
@@ -510,31 +623,45 @@ internal sealed class OverloadResolver(BindingContext context)
 		var bestScore = -1;
 		var bestOmittedDefaults = int.MaxValue;
 		ambiguous = false;
+
 		foreach (var (candidate, ranks, omittedDefaults) in applicable)
 		{
 			var score = 0;
+
 			foreach (var rank in ranks)
 			{
 				score += rank;
 			}
 
-			if (score > bestScore || (score == bestScore && omittedDefaults < bestOmittedDefaults))
+			if (score > bestScore)
 			{
 				bestScore = score;
 				bestOmittedDefaults = omittedDefaults;
 				bestMatch = candidate;
 				ambiguous = false;
 			}
-			else if (score == bestScore && omittedDefaults == bestOmittedDefaults && !ReferenceEquals(bestMatch, candidate))
+			else if (score == bestScore && omittedDefaults < bestOmittedDefaults)
 			{
-				bestMatch = null;
-				ambiguous = true;
+				bestOmittedDefaults = omittedDefaults;
+				bestMatch = candidate;
+				ambiguous = false;
+			}
+			else if (score == bestScore && omittedDefaults == bestOmittedDefaults)
+			{
+				if (!ReferenceEquals(bestMatch, candidate))
+				{
+					bestMatch = null;
+					ambiguous = true;
+				}
 			}
 		}
 
 		return ambiguous ? null : bestMatch;
 	}
 
+	/// <summary>
+	/// Identifies one ordinary call lookup and its applicable ranking evidence for memoized selection.
+	/// </summary>
 	private sealed record VisibleCallKey(LookupShape Lookup, CandidateFacts Ranking);
 
 	/// <summary>
@@ -542,13 +669,37 @@ internal sealed class OverloadResolver(BindingContext context)
 	/// set, including absent overloads, as well as the current applicability facts.
 	/// The returned index is interpreted only against the caller's current list.
 	/// </summary>
-	private static readonly QueryDefinition<VisibleCallKey, SelectionDecision> ResolveVisibleCall = new("call.resolve.visible", (query, key) =>
-	{
-		query.Require(LookupQuery, key.Lookup);
-		return query.Require(SelectionQuery, key.Ranking);
-	}, revisionIndependent: true);
+	private static readonly QueryDefinition<VisibleCallKey, SelectionDecision> _resolveVisibleCall = new(
+		"call.resolve.visible",
+		EvaluateVisibleCall,
+		revisionIndependent: true);
 
-	private static readonly QueryDefinition<CandidateFacts, SelectionDecision> SelectionQuery = new("overload.selection", SelectRankedCandidate, revisionIndependent: true);
+	/// <summary>
+	/// Query definition for selecting the best overload from ordered applicability facts.
+	/// </summary>
+	private static readonly QueryDefinition<CandidateFacts, SelectionDecision> _selectionQuery = new(
+		"overload.selection",
+		SelectRankedCandidate,
+		revisionIndependent: true);
+
+	/// <summary>
+	/// Requires the visible lookup evidence and then evaluates the overload ranking query.
+	/// </summary>
+	/// <param name="query">
+	/// The active query context that records dependencies.
+	/// </param>
+	/// <param name="key">
+	/// The call lookup and ranking evidence key.
+	/// </param>
+	/// <returns>
+	/// The selected candidate index and ambiguity decision.
+	/// </returns>
+	private static SelectionDecision EvaluateVisibleCall(QueryContext query, VisibleCallKey key)
+	{
+		query.Require(_lookupQuery, key.Lookup);
+
+		return query.Require(_selectionQuery, key.Ranking);
+	}
 
 	/// <summary>
 	/// Selects a candidate using immutable ranking evidence. The index is relative to the
@@ -564,10 +715,12 @@ internal sealed class OverloadResolver(BindingContext context)
 		if (facts.VectorDominance)
 		{
 			var undominated = new List<int>();
+
 			for (var index = 0; index < candidates.Count; index++)
 			{
 				query.CheckCancellation();
 				var dominated = false;
+
 				for (var other = 0; other < candidates.Count; other++)
 				{
 					if (index == other)
@@ -575,6 +728,7 @@ internal sealed class OverloadResolver(BindingContext context)
 
 					var better = false;
 					var worse = false;
+
 					for (var rank = 0; rank < candidates[index].Ranks.Count; rank++)
 					{
 						better |= candidates[other].Ranks[rank] > candidates[index].Ranks[rank];
@@ -584,12 +738,15 @@ internal sealed class OverloadResolver(BindingContext context)
 					if (better && !worse)
 					{
 						dominated = true;
+
 						break;
 					}
 				}
 
 				if (!dominated)
+				{
 					undominated.Add(index);
+				}
 			}
 
 			if (undominated.Count == 1)
@@ -599,7 +756,9 @@ internal sealed class OverloadResolver(BindingContext context)
 			if (undominated.All(index => candidates[index].Ranks.SequenceEqual(first)))
 			{
 				var fewest = undominated.Min(index => candidates[index].OmittedDefaults);
-				var best = undominated.Where(index => candidates[index].OmittedDefaults == fewest).ToArray();
+				var best = undominated
+					.Where(index => candidates[index].OmittedDefaults == fewest)
+					.ToArray();
 				if (best.Length == 1)
 					return new SelectionDecision(best[0], false);
 			}
@@ -611,12 +770,20 @@ internal sealed class OverloadResolver(BindingContext context)
 		var bestScore = -1;
 		var bestDefaults = int.MaxValue;
 		var ambiguous = false;
+
 		for (var index = 0; index < candidates.Count; index++)
 		{
 			query.CheckCancellation();
 			var candidate = candidates[index];
 			var score = candidate.Ranks.Sum();
-			if (score > bestScore || (score == bestScore && candidate.OmittedDefaults < bestDefaults))
+			if (score > bestScore)
+			{
+				bestIndex = index;
+				bestScore = score;
+				bestDefaults = candidate.OmittedDefaults;
+				ambiguous = false;
+			}
+			else if (score == bestScore && candidate.OmittedDefaults < bestDefaults)
 			{
 				bestIndex = index;
 				bestScore = score;
@@ -633,7 +800,14 @@ internal sealed class OverloadResolver(BindingContext context)
 		return new SelectionDecision(ambiguous ? null : bestIndex, ambiguous);
 	}
 
+	/// <summary>
+	/// Records the selected applicable candidate index and whether the choice was ambiguous.
+	/// </summary>
 	private readonly record struct SelectionDecision(int? Index, bool Ambiguous);
+
+	/// <summary>
+	/// Captures one applicable candidate's per-argument conversion ranks and omitted default count.
+	/// </summary>
 	private sealed record RankedCandidate(IReadOnlyList<int> Ranks, int OmittedDefaults);
 
 	/// <summary>
@@ -645,9 +819,24 @@ internal sealed class OverloadResolver(BindingContext context)
 		public bool VectorDominance { get; } = vectorDominance;
 		public IReadOnlyList<RankedCandidate> Candidates { get; } = Array.AsReadOnly(candidates.ToArray());
 
+		/// <summary>
+		/// Compares the vector-dominance mode and every ranked candidate for value equality.
+		/// </summary>
+		/// <param name="other">
+		/// The other evidence object to compare against.
+		/// </param>
+		/// <returns>
+		/// <see langword="true"/> when both evidence objects describe the same ranking input; otherwise <see langword="false"/>.
+		/// </returns>
 		public bool Equals(CandidateFacts? other)
 		{
-			if (other is null || VectorDominance != other.VectorDominance || Candidates.Count != other.Candidates.Count)
+			if (other is null)
+				return false;
+
+			if (VectorDominance != other.VectorDominance)
+				return false;
+
+			if (Candidates.Count != other.Candidates.Count)
 				return false;
 
 			for (var index = 0; index < Candidates.Count; index++)
@@ -661,19 +850,39 @@ internal sealed class OverloadResolver(BindingContext context)
 			return true;
 		}
 
+		/// <summary>
+		/// Compares this evidence object with another object for value equality.
+		/// </summary>
+		/// <param name="obj">
+		/// The object to compare against.
+		/// </param>
+		/// <returns>
+		/// <see langword="true"/> when the object is equal evidence; otherwise <see langword="false"/>.
+		/// </returns>
 		public override bool Equals(object? obj)
 		{
-			return obj is CandidateFacts other && Equals(other);
+			if (obj is not CandidateFacts other)
+				return false;
+
+			return Equals(other);
 		}
 
+		/// <summary>
+		/// Computes a hash code over the dominance mode and every ranked candidate.
+		/// </summary>
+		/// <returns>
+		/// A deterministic hash code for the ranking evidence.
+		/// </returns>
 		public override int GetHashCode()
 		{
 			var hash = new HashCode();
 			hash.Add(VectorDominance);
+
 			foreach (var candidate in Candidates)
 			{
 				hash.Add(candidate.OmittedDefaults);
 				hash.Add(candidate.Ranks.Count);
+
 				foreach (var rank in candidate.Ranks)
 				{
 					hash.Add(rank);
@@ -700,10 +909,9 @@ internal sealed class OverloadResolver(BindingContext context)
 			var prefix = dottedName[..dot];
 			if ((scope.Lookup(prefix) ?? context.ResolveGlobalReference(prefix, out _)) is VariableSymbol value)
 			{
-				var receiverMutable = value.Type is PointerTypeSymbol reference
-					? reference.IsMutable
-					: value.IsMutable || IsBareMutableStructLocal(value);
+				var receiverMutable = ResolveReceiverMutability(value);
 				receiver = new DottedReceiver(true, value.Type, dottedName[(dot + 1)..], receiverMutable, value);
+
 				return true;
 			}
 
@@ -718,7 +926,25 @@ internal sealed class OverloadResolver(BindingContext context)
 			return false;
 
 		receiver = new DottedReceiver(false, null, memberName, false, null);
+
 		return true;
+	}
+
+	/// <summary>
+	/// Resolves whether a receiver value permits mutable member access through its storage type.
+	/// </summary>
+	/// <param name="value">
+	/// The receiver variable to inspect.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the receiver permits mutable member access; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool ResolveReceiverMutability(VariableSymbol value)
+	{
+		if (value.Type is PointerTypeSymbol reference)
+			return reference.IsMutable;
+
+		return value.IsMutable || IsBareMutableStructLocal(value);
 	}
 
 	/// <summary>
@@ -738,6 +964,7 @@ internal sealed class OverloadResolver(BindingContext context)
 
 		var current = root.Type;
 		var mutable = root.IsMutable || IsBareMutableStructLocal(root);
+
 		foreach (var segment in prefix[(firstDot + 1)..].Split('.'))
 		{
 			if (current is PointerTypeSymbol pointer)
@@ -759,6 +986,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		}
 
 		receiver = new DottedReceiver(true, current, memberName, mutable, root);
+
 		return true;
 	}
 
@@ -768,7 +996,9 @@ internal sealed class OverloadResolver(BindingContext context)
 	/// extension member with exactly the dispatch form it wrote: a value receiver selects the
 	/// receiver-backed template, a type receiver the receiverless one.
 	/// </summary>
-	/// <param name="receiverType">The receiver's type for a value receiver; null for a type receiver.</param>
+	/// <param name="receiverType">
+	/// The receiver's type for a value receiver; null for a type receiver.
+	/// </param>
 	public bool TrySplitDottedReceiver(
 		string dottedName,
 		SymbolTable scope,
@@ -786,6 +1016,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		receiverIsValue = receiver.IsValue;
 		receiverType = receiver.ValueType;
 		memberName = receiver.MemberName;
+
 		return true;
 	}
 
@@ -797,11 +1028,16 @@ internal sealed class OverloadResolver(BindingContext context)
 	{
 		variable = null;
 		memberName = "";
-		if (!TrySplitDottedReceiver(dottedName, scope, out var receiver) || !receiver.IsValue)
+
+		if (!TrySplitDottedReceiver(dottedName, scope, out var receiver))
+			return false;
+
+		if (!receiver.IsValue)
 			return false;
 
 		variable = receiver.Variable;
 		memberName = receiver.MemberName;
+
 		return variable is not null;
 	}
 
@@ -812,6 +1048,7 @@ internal sealed class OverloadResolver(BindingContext context)
 	private static HirReceiverSource CaptureValueReceiver(string name, DottedReceiver receiver)
 	{
 		var path = name[..(name.Length - receiver.MemberName.Length - 1)];
+
 		return new HirReceiverSource(HirReceiverKind.ExplicitValue, receiver.ValueType!.Identity, receiver.IsMutable, path)
 		{
 			ReceiverField = receiver.Variable?.ReceiverField
@@ -824,11 +1061,21 @@ internal sealed class OverloadResolver(BindingContext context)
 	/// </summary>
 	private static bool IsBareMutableStructLocal(VariableSymbol value)
 	{
-		return !value.IsMutable && !value.IsExplicitVal
-			&& value.Origin is OriginKind.Local or OriginKind.Parameter
-			&& !value.IsGlobal && !value.IsHeapAllocated && value.Type is StructTypeSymbol;
+		if (value.IsMutable || value.IsExplicitVal)
+			return false;
+
+		if (value.Origin is not (OriginKind.Local or OriginKind.Parameter))
+			return false;
+
+		if (value.IsGlobal || value.IsHeapAllocated)
+			return false;
+
+		return value.Type is StructTypeSymbol;
 	}
 
+	/// <summary>
+	/// Describes the receiver prefix and member name split from a dotted call path.
+	/// </summary>
 	private readonly record struct DottedReceiver(bool IsValue, TypeSymbol? ValueType, string MemberName, bool IsMutable, VariableSymbol? Variable);
 
 	/// <summary>
@@ -840,6 +1087,18 @@ internal sealed class OverloadResolver(BindingContext context)
 		GatherCandidatesCore(name, targetList);
 	}
 
+	/// <summary>
+	/// Gathers every visible overload for a name and records the exact consulted lookup shape.
+	/// </summary>
+	/// <param name="name">
+	/// The source-level callable name to look up.
+	/// </param>
+	/// <param name="targetList">
+	/// The target list receiving unique visible candidates in discovery order.
+	/// </param>
+	/// <returns>
+	/// The lookup shape that captures the ordered searched spellings.
+	/// </returns>
 	private LookupShape GatherCandidatesCore(string name, List<FunctionSymbol> targetList)
 	{
 		var names = new List<string>();
@@ -847,15 +1106,19 @@ internal sealed class OverloadResolver(BindingContext context)
 
 		var canonicalName = context.ExpandNamespaceAlias(context.CurrentUnit, name);
 		if (!string.Equals(canonicalName, name, StringComparison.Ordinal))
+		{
 			GatherLookupNames(canonicalName, names);
+		}
 
 		var buckets = new List<LookupBucket>();
 		var symbols = new List<FunctionSymbol>();
 		var identities = new Dictionary<FunctionSymbol, int>(ReferenceEqualityComparer.Instance);
+
 		foreach (var lookupName in names)
 		{
 			var indices = new List<int>();
 			var signatures = new List<CallableLookupEvidence>();
+
 			if (context.OverloadedFunctions.TryGetValue(lookupName, out var matches))
 			{
 				foreach (var match in matches)
@@ -882,13 +1145,25 @@ internal sealed class OverloadResolver(BindingContext context)
 		var shape = new LookupShape(buckets.Select(bucket => bucket.Name), context.CurrentResolution.Key);
 		var input = new QueryInput<LookupContents>(shape.InputName);
 		context.SemanticQueries.SetBindingInput(input, new LookupContents(buckets));
-		var selected = context.SemanticQueries.Get(LookupQuery, shape);
+		var selected = context.SemanticQueries.Get(_lookupQuery, shape);
+
 		foreach (var index in selected)
+		{
 			AddRangeUnique(targetList, [symbols[index]]);
+		}
 
 		return shape;
 	}
 
+	/// <summary>
+	/// Adds the source spelling and its namespace-mangled forms to the ordered lookup names.
+	/// </summary>
+	/// <param name="name">
+	/// The source-level callable name to expand.
+	/// </param>
+	/// <param name="names">
+	/// The ordered name list receiving the lookup spellings.
+	/// </param>
 	private void GatherLookupNames(string name, List<string> names)
 	{
 		names.Add(name);
@@ -898,11 +1173,13 @@ internal sealed class OverloadResolver(BindingContext context)
 			return;
 
 		foreach (var importedNamespace in context.GetActiveUsings(context.CurrentUnit))
+		{
 			names.Add(context.GetMangledName(name, importedNamespace));
+		}
 	}
 
-	private static readonly QueryDefinition<LookupBucket, IReadOnlyList<int>> BucketQuery = new("lookup.overload.bucket", (_, bucket) => bucket.Indices, revisionIndependent: true);
-	private static readonly QueryDefinition<LookupShape, IReadOnlyList<int>> LookupQuery = new("lookup.overload.visible", EvaluateLookup, revisionIndependent: true);
+	private static readonly QueryDefinition<LookupBucket, IReadOnlyList<int>> _bucketQuery = new("lookup.overload.bucket", (_, bucket) => bucket.Indices, revisionIndependent: true);
+	private static readonly QueryDefinition<LookupShape, IReadOnlyList<int>> _lookupQuery = new("lookup.overload.visible", EvaluateLookup, revisionIndependent: true);
 
 	/// <summary>
 	/// Combines the searched buckets in discovery order, including empty buckets.
@@ -913,66 +1190,151 @@ internal sealed class OverloadResolver(BindingContext context)
 		var seen = new HashSet<int>();
 		var result = new List<int>();
 		var contents = query.Read(new QueryInput<LookupContents>(shape.InputName));
+
 		foreach (var bucket in contents.Buckets)
 		{
-			foreach (var index in query.Require(BucketQuery, bucket))
+			foreach (var index in query.Require(_bucketQuery, bucket))
 			{
-				if (seen.Add(index))
+				var isFirstOccurrence = seen.Add(index);
+				if (isFirstOccurrence)
+				{
 					result.Add(index);
+				}
 			}
 		}
 
 		return result.AsReadOnly();
 	}
 
+	/// <summary>
+	/// Captures the ordered candidate indices and callable evidence found under one lookup spelling.
+	/// </summary>
 	private sealed class LookupBucket(string name, IEnumerable<int> indices, IEnumerable<CallableLookupEvidence> signatures) : IEquatable<LookupBucket>
 	{
 		public string Name { get; } = name;
 		public IReadOnlyList<int> Indices { get; } = Array.AsReadOnly(indices.ToArray());
 		public IReadOnlyList<CallableLookupEvidence> Signatures { get; } = Array.AsReadOnly(signatures.ToArray());
 
+		/// <summary>
+		/// Compares the searched spelling, indices, and captured signatures for equality.
+		/// </summary>
+		/// <param name="other">
+		/// The other bucket to compare against.
+		/// </param>
+		/// <returns>
+		/// <see langword="true"/> when both buckets describe the same lookup contents; otherwise <see langword="false"/>.
+		/// </returns>
 		public bool Equals(LookupBucket? other)
 		{
-			return other is not null && Name == other.Name && Indices.SequenceEqual(other.Indices) && Signatures.SequenceEqual(other.Signatures);
+			if (other is null)
+				return false;
+
+			if (Name != other.Name)
+				return false;
+
+			if (!Indices.SequenceEqual(other.Indices))
+				return false;
+
+			return Signatures.SequenceEqual(other.Signatures);
 		}
 
+		/// <summary>
+		/// Compares this bucket with another object for value equality.
+		/// </summary>
+		/// <param name="obj">
+		/// The object to compare against.
+		/// </param>
+		/// <returns>
+		/// <see langword="true"/> when the object is an equal bucket; otherwise <see langword="false"/>.
+		/// </returns>
 		public override bool Equals(object? obj)
 		{
-			return obj is LookupBucket other && Equals(other);
+			if (obj is not LookupBucket other)
+				return false;
+
+			return Equals(other);
 		}
 
+		/// <summary>
+		/// Computes a hash code over the searched spelling, indices, and signatures.
+		/// </summary>
+		/// <returns>
+		/// A deterministic hash code for the bucket.
+		/// </returns>
 		public override int GetHashCode()
 		{
 			var hash = new HashCode();
 			hash.Add(Name, StringComparer.Ordinal);
+
 			foreach (var index in Indices)
+			{
 				hash.Add(index);
+			}
+
 			foreach (var signature in Signatures)
+			{
 				hash.Add(signature);
+			}
 
 			return hash.ToHashCode();
 		}
 	}
 
+	/// <summary>
+	/// Captures the ordered bucket contents bound to one lookup shape for a resolution revision.
+	/// </summary>
 	private sealed class LookupContents(IEnumerable<LookupBucket> buckets) : IEquatable<LookupContents>
 	{
 		public IReadOnlyList<LookupBucket> Buckets { get; } = Array.AsReadOnly(buckets.ToArray());
 
+		/// <summary>
+		/// Compares the ordered lookup buckets for value equality.
+		/// </summary>
+		/// <param name="other">
+		/// The other lookup contents to compare against.
+		/// </param>
+		/// <returns>
+		/// <see langword="true"/> when both contents contain equal buckets; otherwise <see langword="false"/>.
+		/// </returns>
 		public bool Equals(LookupContents? other)
 		{
-			return other is not null && Buckets.SequenceEqual(other.Buckets);
+			if (other is null)
+				return false;
+
+			return Buckets.SequenceEqual(other.Buckets);
 		}
 
+		/// <summary>
+		/// Compares this lookup contents object with another object for value equality.
+		/// </summary>
+		/// <param name="obj">
+		/// The object to compare against.
+		/// </param>
+		/// <returns>
+		/// <see langword="true"/> when the object is equal lookup contents; otherwise <see langword="false"/>.
+		/// </returns>
 		public override bool Equals(object? obj)
 		{
-			return obj is LookupContents other && Equals(other);
+			if (obj is not LookupContents other)
+				return false;
+
+			return Equals(other);
 		}
 
+		/// <summary>
+		/// Computes a hash code over the ordered lookup buckets.
+		/// </summary>
+		/// <returns>
+		/// A deterministic hash code for the lookup contents.
+		/// </returns>
 		public override int GetHashCode()
 		{
 			var hash = new HashCode();
+
 			foreach (var bucket in Buckets)
+			{
 				hash.Add(bucket);
+			}
 
 			return hash.ToHashCode();
 		}
@@ -984,9 +1346,35 @@ internal sealed class OverloadResolver(BindingContext context)
 	/// </summary>
 	private sealed record LookupShape(string InputName, string EnvironmentKey = "")
 	{
+		/// <summary>
+		/// Creates a lookup shape whose identity encodes the ordered searched spellings.
+		/// </summary>
+		/// <param name="names">
+		/// The ordered spellings searched by the lookup.
+		/// </param>
+		/// <param name="environmentKey">
+		/// The resolution environment key that scopes the lookup.
+		/// </param>
 		public LookupShape(IEnumerable<string> names, string environmentKey)
-			: this("lookup.overload:" + string.Concat(names.Select(name => name.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + name)), environmentKey)
+			: this(BuildLookupInputName(names), environmentKey)
 		{
+		}
+
+		/// <summary>
+		/// Builds the length-prefixed input name that preserves ordered lookup spelling identity.
+		/// </summary>
+		/// <param name="names">
+		/// The ordered spellings searched by the lookup.
+		/// </param>
+		/// <returns>
+		/// The encoded lookup input name.
+		/// </returns>
+		private static string BuildLookupInputName(IEnumerable<string> names)
+		{
+			var encodedNames = names.Select(name =>
+				name.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + name);
+
+			return "lookup.overload:" + string.Concat(encodedNames);
 		}
 	}
 
@@ -997,6 +1385,7 @@ internal sealed class OverloadResolver(BindingContext context)
 	{
 		var candidates = new List<FunctionSymbol>();
 		GatherCandidates(name, candidates);
+
 		return candidates.Count > 0;
 	}
 
@@ -1009,24 +1398,58 @@ internal sealed class OverloadResolver(BindingContext context)
 	public int CompareSignatureExactly(IReadOnlyList<TypeSymbol> parameterTypes, IReadOnlyList<TypeSymbol> argumentTypes)
 	{
 		var score = 0;
+
 		for (var i = 0; i < parameterTypes.Count; i++)
 		{
 			if (parameterTypes[i].Equals(argumentTypes[i]))
+			{
 				score += 4;
-			else if (argumentTypes[i].Equals(TypeSymbol.Null)
-					 && (parameterTypes[i] is RawPointerTypeSymbol
-						 || parameterTypes[i] is UnionTypeSymbol { IsOption: true }
-						 || parameterTypes[i] is DelegateTypeSymbol { IsNative: true }))
+			}
+			else if (MatchesNullArgument(argumentTypes[i], parameterTypes[i]))
+			{
 				score += 3;
+			}
 			else if (TypeSymbol.IsIntegerType(parameterTypes[i]) && TypeSymbol.IsIntegerType(argumentTypes[i]))
+			{
 				score += 1;
+			}
 			else if (NumericConversionSemantics.IsImplicitConversionAllowed(parameterTypes[i], argumentTypes[i]))
+			{
 				score += 1;
+			}
 			else
+			{
 				return -1;
+			}
 		}
 
 		return score;
+	}
+
+	/// <summary>
+	/// Checks whether a null argument is compatible with a pointer, option union, or native delegate parameter.
+	/// </summary>
+	/// <param name="argumentType">
+	/// The semantic argument type to inspect.
+	/// </param>
+	/// <param name="parameterType">
+	/// The declared parameter type to inspect.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the argument is the null type and the parameter accepts null; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool MatchesNullArgument(TypeSymbol argumentType, TypeSymbol parameterType)
+	{
+		if (!argumentType.Equals(TypeSymbol.Null))
+			return false;
+
+		if (parameterType is RawPointerTypeSymbol)
+			return true;
+
+		if (parameterType is UnionTypeSymbol { IsOption: true })
+			return true;
+
+		return parameterType is DelegateTypeSymbol { IsNative: true };
 	}
 
 	/// <summary>
@@ -1040,8 +1463,12 @@ internal sealed class OverloadResolver(BindingContext context)
 			return -1;
 
 		var score = 0;
+
 		foreach (var rank in ranks)
+		{
 			score += rank;
+		}
+
 		return score;
 	}
 
@@ -1059,21 +1486,37 @@ internal sealed class OverloadResolver(BindingContext context)
 		FunctionSymbol? target = null)
 	{
 		var explicitCount = writtenParameterCount ?? argumentTypes.Count;
-		if (!isVariadic && (explicitCount > parameterTypes.Count || (call is null && writtenParameterCount is null && explicitCount != parameterTypes.Count)))
-			return null;
+
+		if (!isVariadic)
+		{
+			if (explicitCount > parameterTypes.Count)
+				return null;
+
+			if (call is null && writtenParameterCount is null && explicitCount != parameterTypes.Count)
+				return null;
+		}
+
 		if (isVariadic && explicitCount > argumentTypes.Count)
 			return null;
 
 		var ranks = new List<int>(Math.Min(explicitCount, parameterTypes.Count) + (isVariadic ? 1 : 0));
 		var expressionOffset = call is null ? 0 : explicitCount - call.WrittenArgumentCount;
 		var rankableCount = Math.Min(explicitCount, parameterTypes.Count);
+
 		for (var i = 0; i < rankableCount; i++)
 		{
 			var parameter = parameterTypes[i];
 			var argument = argumentTypes[i];
-			var argumentExpression = call is not null && i >= expressionOffset && i - expressionOffset < call.WrittenArgumentCount
-				? call.Arguments[i - expressionOffset]
-				: null;
+			ExpressionSyntax? argumentExpression = null;
+
+			if (call is not null && i >= expressionOffset)
+			{
+				var writtenIndex = i - expressionOffset;
+				if (writtenIndex < call.WrittenArgumentCount)
+				{
+					argumentExpression = call.Arguments[writtenIndex];
+				}
+			}
 
 			var conversion = CallArgumentSemantics.Classify(parameter, argument, argumentExpression, context, target);
 			if (conversion is null)
@@ -1083,7 +1526,10 @@ internal sealed class OverloadResolver(BindingContext context)
 		}
 
 		if (isVariadic && explicitCount >= parameterTypes.Count)
+		{
 			ranks.Add(1);
+		}
+
 		return ranks;
 	}
 
@@ -1105,12 +1551,16 @@ internal sealed class OverloadResolver(BindingContext context)
 		var ownerDefinition = normalizedOwner;
 		var ownerGenericStart = ownerDefinition.IndexOf('<');
 		if (ownerGenericStart > 0)
+		{
 			ownerDefinition = ownerDefinition[..ownerGenericStart];
+		}
 
 		var ownerLeaf = ownerDefinition;
 		var ownerDot = ownerLeaf.LastIndexOf('.');
 		if (ownerDot >= 0)
+		{
 			ownerLeaf = ownerLeaf[(ownerDot + 1)..];
+		}
 
 		var result = new List<TypeSymbol>();
 		var seen = new HashSet<TypeIdentity>();
@@ -1120,12 +1570,16 @@ internal sealed class OverloadResolver(BindingContext context)
 		// namespace or producer cannot contribute their constraints.
 		var ownerIdentity = activeScope.ExtendedDefinition?.Identity ?? activeScope.OwnerIdentity;
 		var templates = new List<KeyValuePair<string, StructDeclarationSyntax>>();
+
 		foreach (var entry in context.GenericStructTemplates)
 		{
-			if (context.StructTypes.TryGetValue(entry.Key, out var ownerSymbol) && ownerSymbol.Identity.Equals(ownerIdentity))
-			{
-				templates.Add(entry);
-			}
+			if (!context.StructTypes.TryGetValue(entry.Key, out var ownerSymbol))
+				continue;
+
+			if (!ownerSymbol.Identity.Equals(ownerIdentity))
+				continue;
+
+			templates.Add(entry);
 		}
 
 		// Synthetic test contexts may publish templates without a linked nominal symbol.
@@ -1139,11 +1593,11 @@ internal sealed class OverloadResolver(BindingContext context)
 				var keyLeaf = keyName;
 				var keyDot = keyLeaf.LastIndexOf('.');
 				if (keyDot >= 0)
+				{
 					keyLeaf = keyLeaf[(keyDot + 1)..];
+				}
 
-				if (string.Equals(templateName, ownerLeaf, StringComparison.Ordinal)
-					|| string.Equals(keyName, ownerDefinition, StringComparison.Ordinal)
-					|| string.Equals(keyLeaf, ownerLeaf, StringComparison.Ordinal))
+				if (MatchesOwnerTemplateName(templateName, keyName, keyLeaf, ownerDefinition, ownerLeaf))
 				{
 					templates.Add(entry);
 				}
@@ -1153,29 +1607,63 @@ internal sealed class OverloadResolver(BindingContext context)
 		foreach (var entry in templates)
 		{
 			var template = entry.Value;
-			if (!template.GenericParameters.Contains(parameterName)
-				|| !template.GenericParameterConstraints.TryGetValue(parameterName, out var constraints))
-			{
+			if (!template.GenericParameters.Contains(parameterName))
 				continue;
-			}
+
+			if (!template.GenericParameterConstraints.TryGetValue(parameterName, out var constraints))
+				continue;
 
 			var ownerUnit = context.SymbolUnits.TryGetValue(entry.Key, out var declaredUnit) ? declaredUnit : context.CurrentResolution.DeclaringUnit;
 			using var resolution = ownerUnit is null ? null : context.EnterResolutionEnvironment(ownerUnit);
 			var substitution = context.CreateDeclarationSubstitution(template, template.GenericParameters);
+
 			foreach (var constraint in constraints)
 			{
 				var bound = context.ResolveType(context.NormalizeGenericName(constraint), substitution);
 				if (bound is null)
-				{
 					continue;
-				}
 
-				if (seen.Add(bound.Identity))
+				var isNewBinding = seen.Add(bound.Identity);
+				if (isNewBinding)
+				{
 					result.Add(bound);
+				}
 			}
 		}
 
 		return result;
+	}
+
+	/// <summary>
+	/// Checks whether a synthetic template name matches the active generic owner definition.
+	/// </summary>
+	/// <param name="templateName">
+	/// The normalized declaration template name.
+	/// </param>
+	/// <param name="keyName">
+	/// The normalized registry key name.
+	/// </param>
+	/// <param name="keyLeaf">
+	/// The simple leaf name of the registry key.
+	/// </param>
+	/// <param name="ownerDefinition">
+	/// The normalized owner definition name without generic arguments.
+	/// </param>
+	/// <param name="ownerLeaf">
+	/// The simple leaf name of the active owner.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when any template name matches the active owner; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool MatchesOwnerTemplateName(string templateName, string keyName, string keyLeaf, string ownerDefinition, string ownerLeaf)
+	{
+		if (string.Equals(templateName, ownerLeaf, StringComparison.Ordinal))
+			return true;
+
+		if (string.Equals(keyName, ownerDefinition, StringComparison.Ordinal))
+			return true;
+
+		return string.Equals(keyLeaf, ownerLeaf, StringComparison.Ordinal);
 	}
 
 	/// <summary>
@@ -1191,26 +1679,34 @@ internal sealed class OverloadResolver(BindingContext context)
 			return [];
 
 		var unit = context.CurrentUnit;
-		var members = unit.NamespaceDeclaration is { } ns ? ns.Members : unit.Members;
+		var members = unit.NamespaceDeclaration is { } namespaceDeclaration ? namespaceDeclaration.Members : unit.Members;
 		var result = new List<FunctionSymbol>();
 
 		foreach (var node in members)
 		{
-			if (node is not ExtensionDeclarationSyntax extension || extension.GenericParameters.Count == 0)
+			if (node is not ExtensionDeclarationSyntax extension)
+				continue;
+
+			if (extension.GenericParameters.Count == 0)
 				continue;
 
 			var resolvedOwner = context.ResolveType(context.NormalizeGenericName(extension.ExtendedTypeName));
-			if (resolvedOwner is null || !string.Equals(resolvedOwner.Name, ownerType.Name, StringComparison.Ordinal))
+			if (resolvedOwner is null)
+				continue;
+
+			if (!string.Equals(resolvedOwner.Name, ownerType.Name, StringComparison.Ordinal))
 				continue;
 
 			foreach (var method in extension.Methods)
 			{
-				if (method.IsAssociated
-					|| method.GenericParameters.Count != 0
-					|| !string.Equals(method.Name, memberName, StringComparison.Ordinal))
-				{
+				if (method.IsAssociated)
 					continue;
-				}
+
+				if (method.GenericParameters.Count != 0)
+					continue;
+
+				if (!string.Equals(method.Name, memberName, StringComparison.Ordinal))
+					continue;
 
 				var returnType = context.ResolveType(method.ReturnType);
 				if (returnType is null)
@@ -1222,12 +1718,14 @@ internal sealed class OverloadResolver(BindingContext context)
 				};
 
 				var valid = true;
+
 				foreach (var parameter in method.Parameters)
 				{
 					var parameterType = context.ResolveType(parameter.Type);
 					if (parameterType is null)
 					{
 						valid = false;
+
 						break;
 					}
 
@@ -1275,10 +1773,22 @@ internal sealed class OverloadResolver(BindingContext context)
 					? effective.Select(entry => entry.Member)
 					: protocol.Members;
 
-				foreach (var member in members.Where(member => string.Equals(member.Name, memberName, StringComparison.Ordinal)))
+				foreach (var member in members)
 				{
-					if (TryBuildConstrainedMember(parameter, protocol.Name, member.Name, member.ReturnType, member.Parameters, receiverIsMutable, out var function))
+					if (!string.Equals(member.Name, memberName, StringComparison.Ordinal))
+						continue;
+
+					if (TryBuildConstrainedMember(
+						parameter,
+						protocol.Name,
+						member.Name,
+						member.ReturnType,
+						member.Parameters,
+						receiverIsMutable,
+						out var function))
+					{
 						result.Add(function);
+					}
 				}
 
 				continue;
@@ -1290,14 +1800,25 @@ internal sealed class OverloadResolver(BindingContext context)
 					? exact
 					: context.InterfaceTemplates.FirstOrDefault(entry =>
 						string.Equals(entry.Key[(entry.Key.LastIndexOf('.') + 1)..], iface.Name[(iface.Name.LastIndexOf('.') + 1)..], StringComparison.Ordinal)).Value;
-
 				if (declaration is null)
 					continue;
 
-				foreach (var member in declaration.Members.Where(member => string.Equals(member.Name, memberName, StringComparison.Ordinal)))
+				foreach (var member in declaration.Members)
 				{
-					if (TryBuildConstrainedMember(parameter, iface.Name, member.Name, member.ReturnType, member.Parameters, receiverIsMutable, out var function))
+					if (!string.Equals(member.Name, memberName, StringComparison.Ordinal))
+						continue;
+
+					if (TryBuildConstrainedMember(
+						parameter,
+						iface.Name,
+						member.Name,
+						member.ReturnType,
+						member.Parameters,
+						receiverIsMutable,
+						out var function))
+					{
 						result.Add(function);
+					}
 				}
 
 				continue;
@@ -1311,13 +1832,18 @@ internal sealed class OverloadResolver(BindingContext context)
 			// validation-only symbol, exactly like the protocol/interface projections above.
 			if (bound is StructTypeSymbol or UnionTypeSymbol or EnumTypeSymbol)
 			{
-				foreach (var (_, candidate) in context.GetExtensionMethodCandidates(bound, context.CurrentUnit, memberName))
+				var extensionCandidates = context.GetExtensionMethodCandidates(bound, context.CurrentUnit, memberName);
+
+				foreach (var (_, candidate) in extensionCandidates)
 				{
-					if (!candidate.IsInstanceExtension || candidate.Parameters.Count == 0
-						|| candidate.Parameters[0].Type is not PointerTypeSymbol boundReceiver)
-					{
+					if (!candidate.IsInstanceExtension)
 						continue;
-					}
+
+					if (candidate.Parameters.Count == 0)
+						continue;
+
+					if (candidate.Parameters[0].Type is not PointerTypeSymbol boundReceiver)
+						continue;
 
 					var projectedParameters = new List<ParameterSymbol>(candidate.Parameters.Count)
 					{
@@ -1338,6 +1864,33 @@ internal sealed class OverloadResolver(BindingContext context)
 		return result;
 	}
 
+	/// <summary>
+	/// Projects one declared contract member onto the open generic receiver parameter.
+	/// </summary>
+	/// <param name="parameter">
+	/// The open type parameter that acts as the receiver.
+	/// </param>
+	/// <param name="boundName">
+	/// The qualified owner name used to build the projected member name.
+	/// </param>
+	/// <param name="memberName">
+	/// The declared member name to project.
+	/// </param>
+	/// <param name="returnTypeName">
+	/// The written return type name resolved in the contract declaration's namespace.
+	/// </param>
+	/// <param name="writtenParameters">
+	/// The written parameter declarations after the receiver parameter.
+	/// </param>
+	/// <param name="receiverIsMutable">
+	/// Whether the projected receiver permits mutation.
+	/// </param>
+	/// <param name="function">
+	/// Receives the projected semantic function when all signature types resolve.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when every signature type resolves; otherwise <see langword="false"/>.
+	/// </returns>
 	private bool TryBuildConstrainedMember(
 		TypeParameterSymbol parameter,
 		string boundName,
@@ -1368,6 +1921,7 @@ internal sealed class OverloadResolver(BindingContext context)
 			var type = context.ResolveType(written.Type);
 			if (type is null)
 				return false;
+
 			parameters.Add(new ParameterSymbol(written.Name, type));
 		}
 
@@ -1375,7 +1929,72 @@ internal sealed class OverloadResolver(BindingContext context)
 		{
 			CallableKind = CallableKind.InstanceExtension
 		};
+
 		return true;
+	}
+
+	/// <summary>
+	/// Resolves the enclosing method receiver when an unqualified call is made inside an aggregate extension.
+	/// </summary>
+	/// <param name="scope">
+	/// The lexical scope that may declare an implicit <c>this</c> parameter.
+	/// </param>
+	/// <param name="enclosingThis">
+	/// Receives the declared <c>this</c> variable when the receiver is usable.
+	/// </param>
+	/// <param name="thisPointer">
+	/// Receives the pointer type of the implicit receiver when the receiver is usable.
+	/// </param>
+	/// <param name="enclosingType">
+	/// Receives the aggregate type referenced by the implicit receiver pointer.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when an aggregate implicit receiver exists; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool TryGetEnclosingThisReceiver(
+		SymbolTable scope,
+		out VariableSymbol enclosingThis,
+		out PointerTypeSymbol thisPointer,
+		out TypeSymbol enclosingType)
+	{
+		enclosingThis = null!;
+		thisPointer = null!;
+		enclosingType = null!;
+
+		if (scope.Lookup("this") is not VariableSymbol resolvedThis)
+			return false;
+
+		if (resolvedThis.Type is not PointerTypeSymbol resolvedPointer)
+			return false;
+
+		if (resolvedPointer.ReferencedType is not (StructTypeSymbol or UnionTypeSymbol or EnumTypeSymbol))
+			return false;
+
+		enclosingThis = resolvedThis;
+		thisPointer = resolvedPointer;
+		enclosingType = resolvedPointer.ReferencedType;
+
+		return true;
+	}
+
+	/// <summary>
+	/// Checks whether a candidate is the registered monomorphized instance for its own name.
+	/// </summary>
+	/// <param name="candidate">
+	/// The candidate overload to inspect.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the candidate is its registered monomorphized instance; otherwise <see langword="false"/>.
+	/// </returns>
+	private bool IsMonomorphizedInstance(FunctionSymbol candidate)
+	{
+		if (!candidate.IsInstanceExtension && !candidate.IsAssociated)
+			return false;
+
+		if (!context.MonomorphizedFunctions.TryGetValue(candidate.Name, out var instance))
+			return false;
+
+		return ReferenceEquals(instance, candidate);
 	}
 
 	/// <summary>
@@ -1386,7 +2005,9 @@ internal sealed class OverloadResolver(BindingContext context)
 		foreach (var candidate in candidates)
 		{
 			if (!targetList.Contains(candidate))
+			{
 				targetList.Add(candidate);
+			}
 		}
 	}
 }

@@ -15,7 +15,6 @@ public enum FormattingOperationKind
 	/// A <see langword="string"/> value written through the formatter sink.
 	/// </summary>
 	String,
-
 	/// <summary>
 	/// Explicit user conformance: the value's <c>Format(refvar Formatter)</c> is invoked.
 	/// </summary>

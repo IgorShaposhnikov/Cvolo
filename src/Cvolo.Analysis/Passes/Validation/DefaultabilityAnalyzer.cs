@@ -12,35 +12,65 @@ namespace Cvolo.Analysis.Passes.Validation;
 /// </summary>
 public sealed class DefaultabilityAnalyzer
 {
+	private static readonly QueryDefinition<DefaultShape, DefaultFact> DefaultQuery = new(
+		"type.defaultability",
+		Evaluate,
+		revisionIndependent: true);
 	private readonly QuerySnapshot _queries;
-	private static readonly QueryDefinition<DefaultShape, DefaultFact> DefaultQuery = new("type.defaultability", Evaluate, revisionIndependent: true);
 
+	/// <summary>
+	/// Creates an analyzer over a standalone compilation snapshot for callers without a shared query cache.
+	/// </summary>
 	public DefaultabilityAnalyzer()
 		: this(CompilationInputDomain.CreateStandaloneSnapshot())
 	{
 	}
 
+	/// <summary>
+	/// Creates an analyzer that reuses the supplied snapshot for defaultability queries.
+	/// </summary>
 	internal DefaultabilityAnalyzer(QuerySnapshot queries)
 	{
 		_queries = queries;
 	}
 
+	/// <summary>
+	/// Returns whether a raw pointer default is permitted in the given formation context.
+	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when the tier is unsafe or the context is embedded; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
 	public bool CanFormRawPointerDefault(IFormationContext context, SafetyTier tier)
 	{
 		return tier == SafetyTier.Unsafe || context.Kind == FormationContextKind.Embedded;
 	}
 
-	public DefaultPlan GetDefaultPlan(TypeSymbol type, IFormationContext context, SafetyTier tier, Func<TypeSymbol, bool>? isImportedType = null, Func<TypeSymbol, CopyKind>? classify = null, CancellationToken cancellation = default)
+	/// <summary>
+	/// Resolves the defaultability plan for a type in the supplied formation context.
+	/// </summary>
+	/// <remarks>
+	/// Imported type authorization is evaluated against the current binding context through the
+	/// callback rather than being retained in cached query facts.
+	/// </remarks>
+	public DefaultPlan GetDefaultPlan(
+		TypeSymbol type,
+		IFormationContext context,
+		SafetyTier tier,
+		Func<TypeSymbol, bool>? isImportedType = null,
+		Func<TypeSymbol, CopyKind>? classify = null,
+		CancellationToken cancellation = default)
 	{
 		var shape = Capture(type, context.Kind, tier, isImportedType, [with(ReferenceEqualityComparer.Instance)]);
 		var fact = _queries.Get(DefaultQuery, shape, cancellation);
+
 		return new DefaultPlan
 		{
 			Type = type ?? TypeSymbol.Int,
 			Context = context,
 			IsEligible = fact.State == DefaultabilityState.Eligible,
 			State = fact.State,
-			Reason = fact.Reason,
+			Reason = fact.Reason
 		};
 	}
 
@@ -86,8 +116,10 @@ public sealed class DefaultabilityAnalyzer
 
 			case UnionTypeSymbol { IsCanonicalOption: false, IsUnsafe: false } union:
 				// The legacy zero representation selects the first variant.
-				if (union.Fields.FirstOrDefault() is { IsVoidVariant: false } first
-					&& FindImplicitDelegate(first.Type, visited) is { } variantReason)
+				if (union.Fields.FirstOrDefault() is not { IsVoidVariant: false } first)
+					break;
+
+				if (FindImplicitDelegate(first.Type, visited) is { } variantReason)
 				{
 					return $"variant '{first.Name}': {variantReason}";
 				}
@@ -102,7 +134,12 @@ public sealed class DefaultabilityAnalyzer
 	/// Captures exactly the facts used by the existing default rules. Imported struct
 	/// authorization is evaluated against the current binding context, never a cached callback.
 	/// </summary>
-	private static DefaultShape Capture(TypeSymbol type, FormationContextKind formation, SafetyTier tier, Func<TypeSymbol, bool>? isImportedType, HashSet<TypeSymbol> visiting)
+	private static DefaultShape Capture(
+		TypeSymbol type,
+		FormationContextKind formation,
+		SafetyTier tier,
+		Func<TypeSymbol, bool>? isImportedType,
+		HashSet<TypeSymbol> visiting)
 	{
 		if (type is null)
 			return Reject("unknown type");
@@ -113,16 +150,15 @@ public sealed class DefaultabilityAnalyzer
 		if (type is PointerTypeSymbol)
 			return Reject("nonnullable ref/refvar has no default");
 
-		if (TypeSymbol.IsIntegerType(type) || type.Equals(TypeSymbol.Bool) || TypeSymbol.IsFloatingPointType(type)
-			|| type.Equals(TypeSymbol.Float) || type.Equals(TypeSymbol.Double) || type.Equals(TypeSymbol.NInt)
-			|| type.Equals(TypeSymbol.NUInt) || type.Equals(TypeSymbol.Char))
+		if (IsPrimitiveDefaultable(type))
 			return Accept();
 
 		if (type is RawPointerTypeSymbol)
 		{
-			return tier == SafetyTier.Unsafe || formation == FormationContextKind.Embedded
-				? Accept()
-				: Reject("raw pointer default requires an embedded struct-field slot or unsafe");
+			if (tier == SafetyTier.Unsafe || formation == FormationContextKind.Embedded)
+				return Accept();
+
+			return Reject("raw pointer default requires an embedded struct-field slot or unsafe");
 		}
 
 		if (type is UnionTypeSymbol union)
@@ -134,32 +170,59 @@ public sealed class DefaultabilityAnalyzer
 				return Accept();
 
 			if (union.IsErrorUnion)
-				return CaptureFields(union, union.Fields.Where(field => !field.IsVoidVariant).Select(field => (field.Name, field.Type)), FormationContextKind.General, tier, isImportedType, visiting);
+			{
+				return CaptureFields(
+					union,
+					union.Fields
+						.Where(field => !field.IsVoidVariant)
+						.Select(field => (field.Name, field.Type)),
+					FormationContextKind.General,
+					tier,
+					isImportedType,
+					visiting);
+			}
 
-			return union.IsOption
-				? Reject("union matches the Option shape but is not the canonical Option<T>")
-				: Reject("union is not a canonical Option nor an [Error] error union");
+			if (union.IsOption)
+				return Reject("union matches the Option shape but is not the canonical Option<T>");
+
+			return Reject("union is not a canonical Option nor an [Error] error union");
 		}
 
 		if (type is ArrayTypeSymbol array)
 		{
-			var child = Capture(array.ElementType, formation, tier, isImportedType, visiting);
-			return new ElementShape(array.ElementType.Name, child);
+			var elementShape = Capture(array.ElementType, formation, tier, isImportedType, visiting);
+
+			return new ElementShape(array.ElementType.Name, elementShape);
 		}
 
 		if (type is StructTypeSymbol structure)
 		{
 			if (isImportedType is not null && isImportedType(type))
-				return new LeafShape(new DefaultFact(DefaultabilityState.Unverified, "imported type lacks a verified defaultability proof"));
+			{
+				return new LeafShape(new DefaultFact(
+					DefaultabilityState.Unverified,
+					"imported type lacks a verified defaultability proof"));
+			}
 
 			if (structure.HasDestructor)
 				return Reject("destructor/resource obligations block structural default");
 
-			return CaptureFields(structure, structure.Fields.Select(field => (field.Name, field.Type)), FormationContextKind.Embedded, tier, isImportedType, visiting);
+			return CaptureFields(
+				structure,
+				structure.Fields.Select(field => (field.Name, field.Type)),
+				FormationContextKind.Embedded,
+				tier,
+				isImportedType,
+				visiting);
 		}
 
 		if (type is DelegateTypeSymbol { IsNative: true })
-			return tier == SafetyTier.Unsafe ? Accept() : Reject("native delegate default requires unsafe");
+		{
+			if (tier == SafetyTier.Unsafe)
+				return Accept();
+
+			return Reject("native delegate default requires unsafe");
+		}
 
 		if (type is DelegateTypeSymbol)
 			return Reject("delegates are non-null values");
@@ -170,7 +233,49 @@ public sealed class DefaultabilityAnalyzer
 		return Reject("type family has no proven default recipe");
 	}
 
-	private static DefaultShape CaptureFields(TypeSymbol owner, IEnumerable<(string Name, TypeSymbol Type)> fields, FormationContextKind formation, SafetyTier tier, Func<TypeSymbol, bool>? isImportedType, HashSet<TypeSymbol> visiting)
+	/// <summary>
+	/// Returns whether a primitive type has a direct default representation in every context.
+	/// </summary>
+	/// <remarks>
+	/// Checks follow the original rule order so evaluation remains short-circuited and
+	/// behaviorally identical for every semantic type family.
+	/// </remarks>
+	private static bool IsPrimitiveDefaultable(TypeSymbol type)
+	{
+		if (TypeSymbol.IsIntegerType(type))
+			return true;
+
+		if (type.Equals(TypeSymbol.Bool))
+			return true;
+
+		if (TypeSymbol.IsFloatingPointType(type))
+			return true;
+
+		if (type.Equals(TypeSymbol.Float))
+			return true;
+
+		if (type.Equals(TypeSymbol.Double))
+			return true;
+
+		if (type.Equals(TypeSymbol.NInt))
+			return true;
+
+		if (type.Equals(TypeSymbol.NUInt))
+			return true;
+
+		return type.Equals(TypeSymbol.Char);
+	}
+
+	/// <summary>
+	/// Captures the ordered field shapes for an aggregate while rejecting by-value self-reference.
+	/// </summary>
+	private static DefaultShape CaptureFields(
+		TypeSymbol owner,
+		IEnumerable<(string Name, TypeSymbol Type)> fields,
+		FormationContextKind formation,
+		SafetyTier tier,
+		Func<TypeSymbol, bool>? isImportedType,
+		HashSet<TypeSymbol> visiting)
 	{
 		if (!visiting.Add(owner))
 			return Reject("type contains itself by value");
@@ -178,6 +283,7 @@ public sealed class DefaultabilityAnalyzer
 		try
 		{
 			DefaultShape result = Accept();
+
 			foreach (var field in fields.Reverse())
 			{
 				var child = Capture(field.Type, formation, tier, isImportedType, visiting);
@@ -202,7 +308,9 @@ public sealed class DefaultabilityAnalyzer
 		{
 			var child = context.Require(DefaultQuery, field.Child);
 			if (child.State != DefaultabilityState.Eligible)
+			{
 				return child with { Reason = $"field '{field.Name}': {child.Reason}" };
+			}
 
 			shape = field.Next;
 		}
@@ -211,7 +319,9 @@ public sealed class DefaultabilityAnalyzer
 		{
 			var child = context.Require(DefaultQuery, element.Child);
 			if (child.State == DefaultabilityState.Ineligible)
+			{
 				return child with { Reason = $"element type '{element.Name}' is not defaultable: {child.Reason}" };
+			}
 
 			return child;
 		}
@@ -219,19 +329,44 @@ public sealed class DefaultabilityAnalyzer
 		return ((LeafShape)shape).Fact;
 	}
 
+	/// <summary>
+	/// Creates an eligible leaf fact for a type with a direct default representation.
+	/// </summary>
 	private static LeafShape Accept()
 	{
 		return new LeafShape(new DefaultFact(DefaultabilityState.Eligible, null));
 	}
 
+	/// <summary>
+	/// Creates an ineligible leaf fact carrying the reason the type lacks a default.
+	/// </summary>
 	private static LeafShape Reject(string reason)
 	{
 		return new LeafShape(new DefaultFact(DefaultabilityState.Ineligible, reason));
 	}
 
+	/// <summary>
+	/// Cached defaultability verdict for a single type shape.
+	/// </summary>
 	private readonly record struct DefaultFact(DefaultabilityState State, string? Reason);
+
+	/// <summary>
+	/// Captured type shape whose defaultability is evaluated by the cached query.
+	/// </summary>
 	private abstract record DefaultShape;
+
+	/// <summary>
+	/// Leaf shape whose verdict is known without child evaluation.
+	/// </summary>
 	private sealed record LeafShape(DefaultFact Fact) : DefaultShape;
+
+	/// <summary>
+	/// Array shape whose element shape must be evaluated before the result is accepted.
+	/// </summary>
 	private sealed record ElementShape(string Name, DefaultShape Child) : DefaultShape;
+
+	/// <summary>
+	/// Aggregate field shape that chains the remaining fields after this one.
+	/// </summary>
 	private sealed record FieldShape(string Name, DefaultShape Child, DefaultShape Next) : DefaultShape;
 }

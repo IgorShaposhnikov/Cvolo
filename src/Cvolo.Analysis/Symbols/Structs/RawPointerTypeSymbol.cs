@@ -8,7 +8,13 @@ namespace Cvolo.Analysis.Symbols.Structs;
 /// </summary>
 public sealed class RawPointerTypeSymbol(TypeSymbol elementType) : TypeSymbol($"{elementType.Name}*", TypeIdentity.RawPointer(elementType))
 {
+	/// <summary>
+	/// Pointee type addressed by the raw pointer.
+	/// </summary>
 	public TypeSymbol ElementType { get; } = elementType;
 
+	/// <summary>
+	/// Display spelling of the raw pointer type.
+	/// </summary>
 	public override string Name => $"{ElementType.Name}*";
 }

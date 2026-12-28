@@ -17,24 +17,40 @@ internal sealed record PartialAggregateState(
 	bool IsConditional,
 	bool IsUnknown)
 {
+	/// <summary>
+	/// Indicates whether all required children are initialized and live in a known state.
+	/// </summary>
 	internal bool IsComplete
 	{
 		get
 		{
 			if (IsUnknown || IsConditional || RequiredChildCount <= 0)
-			{
 				return false;
-			}
 
 			return InitializedChildren.Count == RequiredChildCount && InitializedChildren.All(LiveChildren.Contains);
 		}
 	}
 
+	/// <summary>
+	/// Indicates whether at least one logical child is live.
+	/// </summary>
 	internal bool HasLiveChildren => LiveChildren.Count > 0;
 
-	internal bool NeedsCleanup => HasLiveChildren;
+	/// <summary>
+	/// Indicates whether live children require cleanup obligations.
+	/// </summary>
+	internal bool NeedsCleanup
+	{
+		get => HasLiveChildren;
+	}
 
-	internal bool CanUseWholeValue => IsComplete;
+	/// <summary>
+	/// Indicates whether the whole aggregate value can be used without completeness checks.
+	/// </summary>
+	internal bool CanUseWholeValue
+	{
+		get => IsComplete;
+	}
 
 	/// <summary>
 	/// Whole-owner transfer of a partial aggregate is permitted only inside an
@@ -44,16 +60,16 @@ internal sealed record PartialAggregateState(
 	internal bool CanTransferWholeOwner(bool approvedPartialOwnerTransfer)
 	{
 		if (IsUnknown || IsConditional)
-		{
 			return false;
-		}
 
 		if (IsComplete)
-		{
 			return true;
-		}
 
-		return approvedPartialOwnerTransfer && InitializedChildren.All(child => LiveChildren.Contains(child) || UnavailableChildren.Contains(child));
+		if (!approvedPartialOwnerTransfer)
+			return false;
+
+		return InitializedChildren.All(
+			child => LiveChildren.Contains(child) || UnavailableChildren.Contains(child));
 	}
 }
 
@@ -76,24 +92,39 @@ internal static class PartialStateAnalysis
 		"cleanup planning and whole-value legality",
 		"partial.aggregate.v1");
 
-	internal static PartialAggregateState Derive(OwnershipDomainState domain, PlaceKey aggregate,
+	/// <summary>
+	/// Derives partial-aggregate child facts from the current ownership domain.
+	/// </summary>
+	internal static PartialAggregateState Derive(
+		OwnershipDomainState domain,
+		PlaceKey aggregate,
 		IEnumerable<PlaceKey> canonicalChildren)
 	{
-		var children = canonicalChildren.Distinct().ToImmutableArray();
+		var children = canonicalChildren
+			.Distinct()
+			.ToImmutableArray();
+
 		if (domain.IsUnknown)
 		{
-			return new PartialAggregateState(aggregate, children.Length, ImmutableHashSet<PlaceKey>.Empty,
-				ImmutableHashSet<PlaceKey>.Empty, ImmutableHashSet<PlaceKey>.Empty, false, true);
+			return new PartialAggregateState(
+				aggregate,
+				children.Length,
+				ImmutableHashSet<PlaceKey>.Empty,
+				ImmutableHashSet<PlaceKey>.Empty,
+				ImmutableHashSet<PlaceKey>.Empty,
+				false,
+				true);
 		}
 
 		var initialized = ImmutableHashSet.CreateBuilder<PlaceKey>();
 		var live = ImmutableHashSet.CreateBuilder<PlaceKey>();
 		var unavailable = ImmutableHashSet.CreateBuilder<PlaceKey>();
 		var conditional = false;
+
 		foreach (var child in children)
 		{
-			var anyInitialized = domain.Worlds.Any(world => world.TryGetCell(child, out var cell)
-				&& cell.Availability.Value != Availability.Uninitialized);
+			var anyInitialized = domain.Worlds.Any(
+				world => HasInitializedAvailability(world, child));
 			if (anyInitialized)
 			{
 				initialized.Add(child);
@@ -109,15 +140,28 @@ internal static class PartialStateAnalysis
 				unavailable.Add(child);
 			}
 
-			if (domain.Worlds.Length > 1 && anyInitialized && !domain.IsDefinitelyUnavailable(child)
-				&& !domain.IsDefinitelyLive(child))
+			if (domain.Worlds.Length <= 1)
+				continue;
+
+			if (!anyInitialized)
+				continue;
+
+			if (domain.IsDefinitelyUnavailable(child) || domain.IsDefinitelyLive(child))
 			{
-				conditional = true;
+				continue;
 			}
+
+			conditional = true;
 		}
 
-		return new PartialAggregateState(aggregate, children.Length, initialized.ToImmutable(), live.ToImmutable(),
-			unavailable.ToImmutable(), conditional, false);
+		return new PartialAggregateState(
+			aggregate,
+			children.Length,
+			initialized.ToImmutable(),
+			live.ToImmutable(),
+			unavailable.ToImmutable(),
+			conditional,
+			false);
 	}
 
 	/// <summary>
@@ -127,61 +171,80 @@ internal static class PartialStateAnalysis
 	/// </summary>
 	internal static ImmutableArray<PlaceKey> SelectCleanupObligations(PartialAggregateState state)
 	{
-		return state.LiveChildren.OrderBy(place => place, CanonicalCleanupComparer.Instance).ToImmutableArray();
+		return state.LiveChildren
+			.OrderBy(place => place, CanonicalCleanupComparer.Instance)
+			.ToImmutableArray();
 	}
 
-	internal static bool RequiresWholeValueCompleteness(PartialAggregateState state, bool approvedPartialOwnerTransfer = false)
+	/// <summary>
+	/// Checks whether whole-value use is blocked because the aggregate is incomplete and whole-owner transfer is disallowed.
+	/// </summary>
+	internal static bool RequiresWholeValueCompleteness(
+		PartialAggregateState state,
+		bool approvedPartialOwnerTransfer = false)
 	{
 		return !state.CanUseWholeValue && !state.CanTransferWholeOwner(approvedPartialOwnerTransfer);
 	}
 
+	/// <summary>
+	/// Checks whether one ownership world records a non-uninitialized availability for the child.
+	/// </summary>
+	private static bool HasInitializedAvailability(OwnershipWorld world, PlaceKey child)
+	{
+		if (!world.TryGetCell(child, out var cell))
+			return false;
+
+		return cell.Availability.Value != Availability.Uninitialized;
+	}
+
+	/// <summary>
+	/// Orders places by logical projection shape and canonical place identity for deterministic cleanup.
+	/// </summary>
 	private sealed class CanonicalCleanupComparer : IComparer<PlaceKey>
 	{
+		/// <summary>
+		/// Provides the shared stateless comparer instance.
+		/// </summary>
 		internal static CanonicalCleanupComparer Instance { get; } = new();
 
+		/// <summary>
+		/// Compares two places by projection shape and then canonical identity.
+		/// </summary>
 		public int Compare(PlaceKey? left, PlaceKey? right)
 		{
 			if (ReferenceEquals(left, right))
-			{
 				return 0;
-			}
 
 			if (left is null)
-			{
 				return -1;
-			}
 
 			if (right is null)
-			{
 				return 1;
-			}
 
 			var count = Math.Min(left.Projections.Length, right.Projections.Length);
+
 			for (var i = 0; i < count; i++)
 			{
 				var comparison = CompareProjection(left.Projections[i], right.Projections[i]);
 				if (comparison != 0)
-				{
 					return comparison;
-				}
 			}
 
 			if (left.Projections.Length != right.Projections.Length)
-			{
 				return left.Projections.Length.CompareTo(right.Projections.Length);
-			}
 
 			// Equal logical projection shape is decided by canonical place identity,
 			// never by a display name or pointer value.
 			return string.CompareOrdinal(left.ToString(), right.ToString());
 		}
 
+		/// <summary>
+		/// Compares two projection steps by kind and kind-specific logical order.
+		/// </summary>
 		private static int CompareProjection(PlaceProjection left, PlaceProjection right)
 		{
 			if (left.Kind != right.Kind)
-			{
 				return left.Kind.CompareTo(right.Kind);
-			}
 
 			return left.Kind switch
 			{
@@ -197,53 +260,50 @@ internal static class PartialStateAnalysis
 			};
 		}
 
+		/// <summary>
+		/// Compares optional variant identities by declaring type name and ordinal.
+		/// </summary>
 		private static int CompareVariant(VariantId? left, VariantId? right)
 		{
 			if (left == right)
-			{
 				return 0;
-			}
 
 			if (left is null)
-			{
 				return -1;
-			}
 
 			if (right is null)
-			{
 				return 1;
-			}
 
 			var ownerComparison = string.CompareOrdinal(left.Value.OwnerType.ToString(), right.Value.OwnerType.ToString());
-			return ownerComparison != 0 ? ownerComparison : left.Value.Ordinal.CompareTo(right.Value.Ordinal);
+
+			return ownerComparison != 0
+				? ownerComparison
+				: left.Value.Ordinal.CompareTo(right.Value.Ordinal);
 		}
 
+		/// <summary>
+		/// Compares dynamic-index projections by evaluated index, dependency count, and final identity.
+		/// </summary>
 		private static int CompareDynamicIndex(PlaceProjection left, PlaceProjection right)
 		{
-			var leftValue = left.EvaluatedIndex;
-			var rightValue = right.EvaluatedIndex;
-			if (leftValue == rightValue)
+			var leftIndex = left.EvaluatedIndex;
+			var rightIndex = right.EvaluatedIndex;
+			if (leftIndex == rightIndex)
 			{
 				return left.Extent.GetValueOrDefault().CompareTo(right.Extent.GetValueOrDefault());
 			}
 
-			if (leftValue is null)
-			{
+			if (leftIndex is null)
 				return -1;
-			}
 
-			if (rightValue is null)
-			{
+			if (rightIndex is null)
 				return 1;
-			}
 
-			var versionComparison = left.Dependencies.Length.CompareTo(right.Dependencies.Length);
-			if (versionComparison != 0)
-			{
-				return versionComparison;
-			}
+			var dependencyComparison = left.Dependencies.Length.CompareTo(right.Dependencies.Length);
+			if (dependencyComparison != 0)
+				return dependencyComparison;
 
-			return string.CompareOrdinal(leftValue.Value.ToString(), rightValue.Value.ToString());
+			return string.CompareOrdinal(leftIndex.Value.ToString(), rightIndex.Value.ToString());
 		}
 	}
 }

@@ -10,8 +10,8 @@ namespace Cvolo.Analysis.Passes;
 public sealed class FlowAnalysisPass
 {
 	private readonly DefiniteAssignmentAnalyzer _definiteAssignment;
-	private readonly BindingContext context;
-	private readonly IMirOwnershipFlowFactsSource graphFactsSource;
+	private readonly BindingContext _context;
+	private readonly IMirOwnershipFlowFactsSource _graphFactsSource;
 
 	/// <summary>
 	/// Creates the flow pass with the required source of verified graph facts
@@ -19,8 +19,8 @@ public sealed class FlowAnalysisPass
 	/// </summary>
 	internal FlowAnalysisPass(BindingContext context, IMirOwnershipFlowFactsSource graphFactsSource)
 	{
-		this.context = context;
-		this.graphFactsSource = graphFactsSource;
+		_context = context;
+		_graphFactsSource = graphFactsSource;
 		_definiteAssignment = new DefiniteAssignmentAnalyzer(context);
 	}
 
@@ -31,23 +31,23 @@ public sealed class FlowAnalysisPass
 	{
 		foreach (var unit in units)
 		{
-			using var resolution = context.EnterResolutionEnvironment(unit);
-			var members = context.CurrentNamespace != null ? unit.NamespaceDeclaration!.Members : unit.Members;
+			using var resolution = _context.EnterResolutionEnvironment(unit);
+			var members = _context.CurrentNamespace is not null ? unit.NamespaceDeclaration!.Members : unit.Members;
 
 			foreach (var member in members)
 			{
 				// Generic bodies are analyzed once as templates. Their concrete specializations are
 				// synthesized later from the same spans, so skipping templates would leave active-
 				// variant diagnostics unemitted for generic functions.
-				if (member is FunctionDeclarationSyntax func)
+				if (member is FunctionDeclarationSyntax function)
 				{
-					AnalyzeAndPublish(func, unit);
+					AnalyzeAndPublish(function, unit);
 				}
 				else if (member is ExposeExternBlockSyntax exportBlock)
 				{
-					foreach (var exportFunc in exportBlock.Functions)
+					foreach (var exportedFunction in exportBlock.Functions)
 					{
-						AnalyzeAndPublish(exportFunc, unit);
+						AnalyzeAndPublish(exportedFunction, unit);
 					}
 				}
 			}
@@ -63,12 +63,15 @@ public sealed class FlowAnalysisPass
 		if (!function.HasBody)
 			return;
 
-		var graphFacts = graphFactsSource.Resolve(function);
-		var result = _definiteAssignment.Analyze(function, graphFacts);
-		var file = context.FileContexts[unit];
-		foreach (var diagnostic in result.Diagnostics)
-			context.Diagnostics.Report(file, diagnostic.Span, diagnostic.Message, diagnostic.Id);
+		var graphFacts = _graphFactsSource.Resolve(function);
+		var analysisResult = _definiteAssignment.Analyze(function, graphFacts);
+		var file = _context.FileContexts[unit];
 
-		context.RecordBodyFlowAnalysis(function, result);
+		foreach (var diagnostic in analysisResult.Diagnostics)
+		{
+			_context.Diagnostics.Report(file, diagnostic.Span, diagnostic.Message, diagnostic.Id);
+		}
+
+		_context.RecordBodyFlowAnalysis(function, analysisResult);
 	}
 }

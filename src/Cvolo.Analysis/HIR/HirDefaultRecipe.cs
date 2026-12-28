@@ -20,15 +20,35 @@ internal static class HirDefaultRecipe
 	{
 		var active = new HashSet<TypeIdentity>();
 		var completed = new HashSet<TypeIdentity>();
+
 		return Visit(type);
 
+		// <summary>
+		// Proves that one candidate storage shape forms without reaching an active
+		// owning resource boundary.
+		// </summary>
 		bool Visit(TypeIdentity candidate)
 		{
-			if (ScalarPrimitiveFacts.IsScalar(candidate) || candidate.Equals(TypeSymbol.String.Identity) || completed.Contains(candidate))
+			if (ScalarPrimitiveFacts.IsScalar(candidate))
+			{
 				return true;
+			}
 
-			if (!active.Add(candidate))
+			if (candidate.Equals(TypeSymbol.String.Identity))
+			{
+				return true;
+			}
+
+			if (completed.Contains(candidate))
+			{
+				return true;
+			}
+
+			var added = active.Add(candidate);
+			if (!added)
+			{
 				return false;
+			}
 
 			var valid = shapes.GetValueOrDefault(candidate) switch
 			{
@@ -44,13 +64,19 @@ internal static class HirDefaultRecipe
 			};
 
 			active.Remove(candidate);
+
 			if (valid)
+			{
 				completed.Add(candidate);
+			}
 
 			return valid;
 		}
 	}
 
+	/// <summary>
+	/// Checks whether the storage shape can be formed from a represented default recipe.
+	/// </summary>
 	internal static bool IsSupported(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
 		if (ScalarPrimitiveFacts.IsScalar(type) || type.Equals(TypeSymbol.String.Identity))

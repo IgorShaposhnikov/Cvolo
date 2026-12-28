@@ -1599,11 +1599,6 @@ public static class CompletionQuery
 	/// templates, named types and nested namespaces. Uses the compiler's own symbol tables and
 	/// visibility rules; no name is hardcoded.
 	/// </summary>
-	/// <summary>
-	/// Enumerates the declarations directly inside a namespace: free functions, function
-	/// templates, named types and nested namespaces. Uses the compiler's own symbol tables and
-	/// visibility rules; no name is hardcoded.
-	/// </summary>
 	private static IReadOnlyList<CompletionCandidate> EnumerateNamespaceMembers(string namespaceName, QueryState state)
 	{
 		var candidates = new List<CompletionCandidate>();

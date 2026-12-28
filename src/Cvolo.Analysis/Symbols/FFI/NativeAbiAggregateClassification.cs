@@ -11,7 +11,14 @@ namespace Cvolo.Analysis.Symbols.FFI;
 /// </summary>
 public enum NativeAggregatePassKind
 {
+	/// <summary>
+	/// Passes the aggregate directly in an integer register class.
+	/// </summary>
 	DirectInteger,
+
+	/// <summary>
+	/// Passes the aggregate indirectly through a caller-allocated pointer.
+	/// </summary>
 	Indirect
 }
 
@@ -26,6 +33,9 @@ public readonly record struct NativeAggregateAbiPlan(NativeAggregatePassKind Kin
 /// </summary>
 public static class NativeAbiAggregateClassification
 {
+	/// <summary>
+	/// Checks whether a type needs target-dependent aggregate classification.
+	/// </summary>
 	public static bool RequiresTargetClassification(TypeSymbol type)
 	{
 		return type is StructTypeSymbol or UnionTypeSymbol { IsUnsafe: true };
@@ -40,9 +50,15 @@ public static class NativeAbiAggregateClassification
 		return IsVerifiedForDirectBoundary(type, new TypeLayoutService(nativePointerBytes), targetSupported);
 	}
 
+	/// <summary>
+	/// Checks whether a type passes directly across the native boundary under the selected layout.
+	/// </summary>
 	public static bool IsVerifiedForDirectBoundary(TypeSymbol type, TypeLayoutService layout, bool targetSupported)
 	{
-		return !RequiresTargetClassification(type) || TryGetPlan(type, layout, targetSupported, isReturn: false, out _);
+		if (!RequiresTargetClassification(type))
+			return true;
+
+		return TryGetPlan(type, layout, targetSupported, isReturn: false, out _);
 	}
 
 	/// <summary>
@@ -61,6 +77,7 @@ public static class NativeAbiAggregateClassification
 			return false;
 
 		plan = transport;
+
 		return true;
 	}
 
@@ -70,7 +87,13 @@ public static class NativeAbiAggregateClassification
 	/// </summary>
 	internal static NativeTransportKey? CaptureTransport(TypeSymbol type, TypeLayoutService layout, bool targetSupported, bool isReturn)
 	{
-		if (!RequiresTargetClassification(type) || !targetSupported || layout.PointerBytes != 8)
+		if (!RequiresTargetClassification(type))
+			return null;
+
+		if (!targetSupported)
+			return null;
+
+		if (layout.PointerBytes != 8)
 			return null;
 
 		var family = layout.Target.NativeAggregateFamily;
@@ -79,13 +102,23 @@ public static class NativeAbiAggregateClassification
 
 		var storage = layout.CaptureStorageQuery(type);
 		var physical = layout.SemanticQueries.Get(TypeLayoutService.ConcreteStorage, storage);
-		if (physical is not { } facts || facts.Size <= 0 || facts.Size > int.MaxValue || facts.Alignment > int.MaxValue)
+		if (physical is not { } facts)
 			return null;
 
-		var integerClass = facts.Size <= 8 && IsIntegerClassAggregate(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+		if (facts.Size <= 0 || facts.Size > int.MaxValue)
+			return null;
+
+		if (facts.Alignment > int.MaxValue)
+			return null;
+
+		var integerClass = facts.Size <= 8 && HasIntegerClass(type);
+
 		return new NativeTransportKey(storage, family, isReturn, integerClass);
 	}
 
+	/// <summary>
+	/// Cache key combining concrete storage, ABI family, return position, and aggregate class.
+	/// </summary>
 	internal sealed record NativeTransportKey(TypeLayoutService.StorageQueryKey Storage, NativeAggregateAbiFamily Family, bool IsReturn, bool IntegerClass);
 
 	/// <summary>
@@ -95,23 +128,37 @@ public static class NativeAbiAggregateClassification
 	/// </summary>
 	internal static readonly QueryDefinition<NativeTransportKey, NativeAggregateAbiPlan?> NativeTransport = new("abi.native.aggregate", EvaluateNativeTransport, revisionIndependent: true);
 
+	/// <summary>
+	/// Evaluates the target transport plan from cached concrete storage and aggregate classification.
+	/// </summary>
 	private static NativeAggregateAbiPlan? EvaluateNativeTransport(QueryContext query, NativeTransportKey key)
 	{
 		var storage = query.Require(TypeLayoutService.ConcreteStorage, key.Storage);
-		if (storage is not { } physical || physical.Size <= 0 || physical.Size > int.MaxValue || physical.Alignment > int.MaxValue)
+		if (storage is not { } physical)
+			return null;
+
+		if (physical.Size <= 0 || physical.Size > int.MaxValue)
+			return null;
+
+		if (physical.Alignment > int.MaxValue)
 			return null;
 
 		var size = (int)physical.Size;
 		var alignment = (int)physical.Alignment;
+
 		if (size <= 8)
 		{
 			if (!key.IntegerClass)
 				return null;
 
-			if (key.Family == NativeAggregateAbiFamily.WindowsX64 && size is not (1 or 2 or 4 or 8))
+			if (key.Family == NativeAggregateAbiFamily.WindowsX64
+				&& size is not (1 or 2 or 4 or 8))
+			{
 				return new NativeAggregateAbiPlan(NativeAggregatePassKind.Indirect, size, alignment, 0);
+			}
 
 			var bits = key.Family == NativeAggregateAbiFamily.AArch64 && !key.IsReturn ? 64 : size * 8;
+
 			return new NativeAggregateAbiPlan(NativeAggregatePassKind.DirectInteger, size, alignment, bits);
 		}
 
@@ -129,29 +176,41 @@ public static class NativeAbiAggregateClassification
 		return layout.Target.NativeAggregateFamily == NativeAggregateAbiFamily.SysVX64;
 	}
 
+	/// <summary>
+	/// Creates the reference-identity cycle guard used to classify one aggregate's integer class.
+	/// </summary>
+	private static bool HasIntegerClass(TypeSymbol type)
+	{
+		return IsIntegerClassAggregate(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+	}
+
+	/// <summary>
+	/// Classifies one aggregate as INTEGER for target ABI transport with cycle tracking.
+	/// </summary>
 	private static bool IsIntegerClassAggregate(TypeSymbol type, HashSet<TypeSymbol> active)
 	{
 		if (type is EnumTypeSymbol enumType)
 			return IsIntegerClassAggregate(enumType.StorageType, active);
+
 		if (type is PointerTypeSymbol or RawPointerTypeSymbol)
 			return true;
+
 		if (type is DelegateTypeSymbol delegateType)
 			return delegateType.IsNative;
+
 		if (type is ArrayTypeSymbol array)
 			return IsIntegerClassAggregate(array.ElementType, active);
-		if (type is UnionTypeSymbol union && union.IsUnsafe)
+
+		if (type is UnionTypeSymbol { IsUnsafe: true } union)
 		{
 			if (!active.Add(type))
-			{
 				return false;
-			}
 
 			try
 			{
 				// An INTEGER member dominates the SysV eightbyte class. Pure FP raw unions are left
 				// unverified rather than guessing their SSE class.
-				return union.Fields.Where(f => !f.IsVoidVariant)
-					.Any(f => IsIntegerClassAggregate(f.Type, active));
+				return union.Fields.Any(field => !field.IsVoidVariant && IsIntegerClassAggregate(field.Type, active));
 			}
 			finally
 			{
@@ -162,16 +221,14 @@ public static class NativeAbiAggregateClassification
 		if (type is StructTypeSymbol structure)
 		{
 			if (!active.Add(type))
-			{
 				return false;
-			}
 
 			try
 			{
 				// Within one eightbyte, the presence of any integer/pointer class member makes the
 				// aggregate INTEGER under SysV; Windows x64 also transports 1/2/4/8-byte structs in
 				// an integer register. Pure floating aggregates remain fail-closed here.
-				return structure.Fields.Any(f => IsIntegerClassAggregate(f.Type, active));
+				return structure.Fields.Any(field => IsIntegerClassAggregate(field.Type, active));
 			}
 			finally
 			{
@@ -179,11 +236,18 @@ public static class NativeAbiAggregateClassification
 			}
 		}
 
-		return type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Byte)
-			|| type.Equals(TypeSymbol.Short) || type.Equals(TypeSymbol.UShort)
-			|| type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt)
-			|| type.Equals(TypeSymbol.Long) || type.Equals(TypeSymbol.ULong)
-			|| type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt)
-			|| type.Equals(TypeSymbol.Char) || type.Equals(TypeSymbol.NChar) || type.Equals(TypeSymbol.Bool);
+		return type.Identity.Primitive is PrimitiveKind.SByte
+			or PrimitiveKind.Byte
+			or PrimitiveKind.Short
+			or PrimitiveKind.UShort
+			or PrimitiveKind.Int
+			or PrimitiveKind.UInt
+			or PrimitiveKind.Long
+			or PrimitiveKind.ULong
+			or PrimitiveKind.NInt
+			or PrimitiveKind.NUInt
+			or PrimitiveKind.Char
+			or PrimitiveKind.NChar
+			or PrimitiveKind.Bool;
 	}
 }

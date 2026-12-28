@@ -28,11 +28,15 @@ public enum CoalesceResultMode
 /// </summary>
 public enum CoalesceRightConversion
 {
-	/// <summary>The right operand already has the payload type <c>T</c>.</summary>
+	/// <summary>
+	/// The right operand already has the payload type <c>T</c>.
+	/// </summary>
 	Payload,
 
-	/// <summary>The right operand already has type <c>Option&lt;T&gt;</c>.</summary>
-	Optional,
+	/// <summary>
+	/// The right operand already has type <c>Option&lt;T&gt;</c>.
+	/// </summary>
+	Optional
 }
 
 /// <summary>
@@ -40,10 +44,14 @@ public enum CoalesceRightConversion
 /// </summary>
 public enum CoalesceBindingErrorKind
 {
-	/// <summary>An operand's type is not known yet; the binding is incomplete, not invalid.</summary>
+	/// <summary>
+	/// An operand's type is not known yet; the binding is incomplete, not invalid.
+	/// </summary>
 	UnresolvedOperand,
 
-	/// <summary>The left operand's type is not an Option, so it has no payload to unwrap.</summary>
+	/// <summary>
+	/// The left operand's type is not an Option, so it has no payload to unwrap.
+	/// </summary>
 	LeftOperandNotOption,
 
 	/// <summary>
@@ -63,6 +71,9 @@ public enum CoalesceBindingErrorKind
 /// </remarks>
 public sealed class ResolvedCoalesceExpression
 {
+	/// <summary>
+	/// Creates a descriptor from the already-resolved fallback binding facts.
+	/// </summary>
 	internal ResolvedCoalesceExpression(
 		CoalesceExpressionSyntax syntax,
 		UnionTypeSymbol? optionType,
@@ -85,16 +96,24 @@ public sealed class ResolvedCoalesceExpression
 		ErrorKind = errorKind;
 	}
 
-	/// <summary>The expression this descriptor was resolved from.</summary>
+	/// <summary>
+	/// The expression this descriptor was resolved from.
+	/// </summary>
 	public CoalesceExpressionSyntax Syntax { get; }
 
-	/// <summary>The left operand's Option type, or <see langword="null"/> when binding failed.</summary>
+	/// <summary>
+	/// The left operand's Option type, or <see langword="null"/> when binding failed.
+	/// </summary>
 	public UnionTypeSymbol? OptionType { get; }
 
-	/// <summary>The resolved left operand type, or <see langword="null"/> when unknown.</summary>
+	/// <summary>
+	/// The resolved left operand type, or <see langword="null"/> when unknown.
+	/// </summary>
 	public TypeSymbol? LeftType { get; }
 
-	/// <summary>The resolved right operand type, or <see langword="null"/> when unknown.</summary>
+	/// <summary>
+	/// The resolved right operand type, or <see langword="null"/> when unknown.
+	/// </summary>
 	public TypeSymbol? RightType { get; }
 
 	/// <summary>
@@ -103,10 +122,14 @@ public sealed class ResolvedCoalesceExpression
 	/// </summary>
 	public TypeSymbol? PayloadType { get; }
 
-	/// <summary>The result combination mode, or <see langword="null"/> when binding failed.</summary>
+	/// <summary>
+	/// The result combination mode, or <see langword="null"/> when binding failed.
+	/// </summary>
 	public CoalesceResultMode? Mode { get; }
 
-	/// <summary>How the right operand relates to the payload type, or <see langword="null"/> on failure.</summary>
+	/// <summary>
+	/// How the right operand relates to the payload type, or <see langword="null"/> on failure.
+	/// </summary>
 	public CoalesceRightConversion? RightConversion { get; }
 
 	/// <summary>
@@ -115,10 +138,14 @@ public sealed class ResolvedCoalesceExpression
 	/// </summary>
 	public TypeSymbol? ResultType { get; }
 
-	/// <summary>Why binding failed, or <see langword="null"/> when it succeeded.</summary>
+	/// <summary>
+	/// Why binding failed, or <see langword="null"/> when it succeeded.
+	/// </summary>
 	public CoalesceBindingErrorKind? ErrorKind { get; }
 
-	/// <summary>True when this descriptor represents a usable binding.</summary>
+	/// <summary>
+	/// True when this descriptor represents a usable binding.
+	/// </summary>
 	public bool IsSuccess => ErrorKind is null;
 
 	/// <summary>

@@ -32,6 +32,7 @@ internal sealed class TypeUniverse
 			return existing;
 
 		_identities.Add(identity, identity);
+
 		return identity;
 	}
 }

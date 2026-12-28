@@ -8,8 +8,19 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal enum MirTextOwnership
 {
+	/// <summary>
+	/// The text view owns its allocation and must release it once.
+	/// </summary>
 	Owned,
+
+	/// <summary>
+	/// The text view borrows memory owned by another value.
+	/// </summary>
 	Borrowed,
+
+	/// <summary>
+	/// The text view references static immutable memory.
+	/// </summary>
 	Static
 }
 
@@ -62,6 +73,10 @@ internal sealed record MirCStringPlan(
 /// </summary>
 internal static class MirTextPlanValidator
 {
+	/// <summary>
+	/// Returns the deterministic UTF-8 lead-byte width for one lead byte, or
+	/// zero when the byte cannot start a valid UTF-8 sequence.
+	/// </summary>
 	internal static int Utf8LeadWidth(byte lead)
 	{
 		if (lead <= 0x7F)
@@ -79,6 +94,10 @@ internal static class MirTextPlanValidator
 		return 0;
 	}
 
+	/// <summary>
+	/// Checks that one synthetic text plan has a valid origin and satisfies
+	/// the contract for its concrete plan kind.
+	/// </summary>
 	internal static bool IsValid(MirBody body, MirTextPlan plan)
 	{
 		if (plan is null || plan.Origin is null || !OriginValid(body, plan.Origin))
@@ -93,56 +112,124 @@ internal static class MirTextPlanValidator
 		};
 	}
 
+	/// <summary>
+	/// Validates one UTF-8 character iteration plan and its deterministic
+	/// decode width against the block order.
+	/// </summary>
 	private static bool ValidateChars(MirBody body, MirTextCharsPlan plan)
 	{
-		if (!Exists(body, plan.Decode) || !Exists(body, plan.Continue) || plan.Decode == plan.Continue
-			|| !plan.DecodesOnce || !plan.TerminatesAtNul)
+		if (!Exists(body, plan.Decode))
+			return false;
+
+		if (!Exists(body, plan.Continue))
+			return false;
+
+		if (plan.Decode == plan.Continue)
+			return false;
+
+		if (!plan.DecodesOnce)
+			return false;
+
+		if (!plan.TerminatesAtNul)
 			return false;
 
 		var width = Utf8LeadWidth(plan.LeadByte);
-		return width is > 0 and <= 4 && plan.DecodedWidth == width
-			&& plan.Decode.Ordinal < plan.Continue.Ordinal;
+		if (width <= 0 || width > 4)
+			return false;
+
+		if (plan.DecodedWidth != width)
+			return false;
+
+		return plan.Decode.Ordinal < plan.Continue.Ordinal;
 	}
 
+	/// <summary>
+	/// Validates one staged builder plan, including its ordered stage blocks
+	/// and distinct fallible failure target when present.
+	/// </summary>
 	private static bool ValidateBuilder(MirBody body, MirTextBuilderPlan plan)
 	{
-		if (!plan.EndsWithNul || !Exists(body, plan.Stage) || !Exists(body, plan.LayoutReceipt)
-			|| !Exists(body, plan.Publish))
+		if (!plan.EndsWithNul)
+			return false;
+
+		if (!Exists(body, plan.Stage))
+			return false;
+
+		if (!Exists(body, plan.LayoutReceipt))
+			return false;
+
+		if (!Exists(body, plan.Publish))
 			return false;
 
 		if (plan.Stage == plan.LayoutReceipt || plan.LayoutReceipt == plan.Publish || plan.Stage == plan.Publish)
 			return false;
 
-		if (plan.Stage.Ordinal >= plan.LayoutReceipt.Ordinal
-			|| plan.LayoutReceipt.Ordinal >= plan.Publish.Ordinal)
+		if (plan.Stage.Ordinal >= plan.LayoutReceipt.Ordinal)
+			return false;
+
+		if (plan.LayoutReceipt.Ordinal >= plan.Publish.Ordinal)
 			return false;
 
 		if (plan.FallibleFailure is not { } failure)
 			return true;
 
-		return Exists(body, failure) && failure != plan.Publish && failure != plan.LayoutReceipt
-			&& failure != plan.Stage;
+		if (!Exists(body, failure))
+			return false;
+
+		if (failure == plan.Publish)
+			return false;
+
+		if (failure == plan.LayoutReceipt)
+			return false;
+
+		return failure != plan.Stage;
 	}
 
+	/// <summary>
+	/// Validates one C-string plan, requiring exactly one distinct release
+	/// block for owned strings and no release block for borrowed or static
+	/// strings.
+	/// </summary>
 	private static bool ValidateCString(MirBody body, MirCStringPlan plan)
 	{
 		if (!Exists(body, plan.Source) || !plan.TerminatesAtNul)
 			return false;
 
 		if (plan.Ownership == MirTextOwnership.Owned)
-			return plan.Release is { } release && Exists(body, release) && release != plan.Source;
+		{
+			if (plan.Release is not { } release)
+				return false;
+
+			if (!Exists(body, release))
+				return false;
+
+			return release != plan.Source;
+		}
 
 		return plan.Release is null;
 	}
 
+	/// <summary>
+	/// Checks that at least one scope in the body carries the same source file
+	/// as the supplied origin.
+	/// </summary>
 	private static bool OriginValid(MirBody body, HirOrigin origin)
 	{
 		return body.Scopes.Any(scope => scope.Origin.FilePath == origin.FilePath);
 	}
 
+	/// <summary>
+	/// Checks that a block identity belongs to the body revision and has an
+	/// in-range ordinal.
+	/// </summary>
 	private static bool Exists(MirBody body, MirBlockId id)
 	{
-		return ReferenceEquals(id.Revision, body.Revision)
-			&& id.Ordinal >= 0 && id.Ordinal < body.Blocks.Length;
+		if (!ReferenceEquals(id.Revision, body.Revision))
+			return false;
+
+		if (id.Ordinal < 0)
+			return false;
+
+		return id.Ordinal < body.Blocks.Length;
 	}
 }

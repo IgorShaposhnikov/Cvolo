@@ -21,10 +21,29 @@ internal sealed class HirBodyRevision
 {
 }
 
+/// <summary>
+/// Identity of one operation ordinal within a body revision.
+/// </summary>
 internal readonly record struct HirOperationId(HirBodyRevision Revision, int Ordinal);
+
+/// <summary>
+/// Identity of one local slot ordinal within a body revision.
+/// </summary>
 internal readonly record struct HirLocalId(HirBodyRevision Revision, int Ordinal);
+
+/// <summary>
+/// Identity of one lexical region ordinal within a body revision.
+/// </summary>
 internal readonly record struct HirRegionId(HirBodyRevision Revision, int Ordinal);
+
+/// <summary>
+/// Identity of one source origin entry within a body revision.
+/// </summary>
 internal readonly record struct HirSourceOriginId(HirBodyRevision Revision, int Ordinal);
+
+/// <summary>
+/// Identity of one lexical scope ordinal within a body revision.
+/// </summary>
 internal readonly record struct HirScopeId(HirBodyRevision Revision, int Ordinal);
 
 /// <summary>
@@ -42,6 +61,10 @@ internal sealed record HirBodyInstanceId(HirSnapshotRevision Snapshot, long Ordi
 /// </summary>
 internal sealed record HirEnvironmentId(HirSnapshotRevision Snapshot, string ResolutionKey, string SubstitutionKey)
 {
+	/// <summary>
+	/// Captures the current resolution and substitution environment keys for
+	/// the supplied snapshot revision.
+	/// </summary>
 	internal static HirEnvironmentId Capture(HirSnapshotRevision snapshot, ResolutionEnvironment resolution, GenericSubstitutionIdentity substitution)
 	{
 		return new HirEnvironmentId(snapshot, resolution.Key, substitution.Key);
@@ -61,10 +84,29 @@ internal sealed record HirDeclarationEnvironment(string FilePath, string? Namesp
 /// </summary>
 internal enum HirBodyStatus
 {
+	/// <summary>
+	/// The body is concretely represented, verified, and executable.
+	/// </summary>
 	ValidConcrete,
+
+	/// <summary>
+	/// The body awaits generic substitution before it can become executable.
+	/// </summary>
 	Dependent,
+
+	/// <summary>
+	/// The body is non-executable because source errors require recovery diagnostics.
+	/// </summary>
 	Recovery,
+
+	/// <summary>
+	/// The body is non-executable because its syntax has no represented HIR form.
+	/// </summary>
 	Unrepresented,
+
+	/// <summary>
+	/// The body is non-executable because the requested specialization was rejected.
+	/// </summary>
 	RejectedSpecialization
 }
 
@@ -73,12 +115,39 @@ internal enum HirBodyStatus
 /// </summary>
 internal enum HirScopeKind
 {
+	/// <summary>
+	/// The root scope containing the body signature parameters.
+	/// </summary>
 	Body,
+
+	/// <summary>
+	/// An ordinary lexical block scope.
+	/// </summary>
 	Block,
+
+	/// <summary>
+	/// A loop scope that owns its loop-local bindings.
+	/// </summary>
 	Loop,
+
+	/// <summary>
+	/// A catch handler binding scope.
+	/// </summary>
 	Catch,
+
+	/// <summary>
+	/// A closure or lambda body scope.
+	/// </summary>
 	Lambda,
+
+	/// <summary>
+	/// A generated forwarding thunk scope.
+	/// </summary>
 	Forwarding,
+
+	/// <summary>
+	/// A switch dispatch arm scope.
+	/// </summary>
 	Switch
 }
 
@@ -109,12 +178,39 @@ internal sealed record HirGeneratedBodyRequest(HirBodyInstanceId InstanceId, Typ
 /// </summary>
 internal enum HirValueCategory
 {
+	/// <summary>
+	/// The operation category has not been selected and is rejected by verification.
+	/// </summary>
 	Unset,
+
+	/// <summary>
+	/// The operation produces a value.
+	/// </summary>
 	Value,
+
+	/// <summary>
+	/// The operation addresses writable or readable storage.
+	/// </summary>
 	Place,
+
+	/// <summary>
+	/// The operation updates existing storage.
+	/// </summary>
 	Update,
+
+	/// <summary>
+	/// The operation performs structured control or dispatch.
+	/// </summary>
 	Control,
+
+	/// <summary>
+	/// The operation declares or describes storage.
+	/// </summary>
 	Storage,
+
+	/// <summary>
+	/// The operation performs or schedules cleanup.
+	/// </summary>
 	Cleanup
 }
 
@@ -124,8 +220,19 @@ internal enum HirValueCategory
 /// </summary>
 internal enum HirSafetyContext
 {
+	/// <summary>
+	/// The safety context has not been selected and is rejected by verification.
+	/// </summary>
 	Unset,
+
+	/// <summary>
+	/// The operation was bound under checked safe authority.
+	/// </summary>
 	CheckedSafe,
+
+	/// <summary>
+	/// The operation was bound under checked unsafe authority.
+	/// </summary>
 	CheckedUnsafe
 }
 
@@ -134,13 +241,44 @@ internal enum HirSafetyContext
 /// </summary>
 internal enum HirObligationKind
 {
+	/// <summary>
+	/// Every operand must be defined before the operation executes.
+	/// </summary>
 	OperandDefined,
+
+	/// <summary>
+	/// The operation result must carry its selected semantic type.
+	/// </summary>
 	ResultTyped,
+
+	/// <summary>
+	/// The operation origin must resolve to the source map.
+	/// </summary>
 	OriginBound,
+
+	/// <summary>
+	/// The operation must stay within verified lexical scope bounds.
+	/// </summary>
 	ScopeValid,
+
+	/// <summary>
+	/// Ownership transfer semantics must be verified for the operation.
+	/// </summary>
 	TransferChecked,
+
+	/// <summary>
+	/// Required cleanup actions must be scheduled before lowering.
+	/// </summary>
 	CleanupScheduled,
+
+	/// <summary>
+	/// Every structured control exit must be closed.
+	/// </summary>
 	ControlClosed,
+
+	/// <summary>
+	/// The active safety context must admit the operation.
+	/// </summary>
 	SafetyChecked
 }
 
@@ -149,19 +287,60 @@ internal enum HirObligationKind
 /// </summary>
 internal enum HirDischargePhase
 {
+	/// <summary>
+	/// The discharging phase has not been selected and is rejected by verification.
+	/// </summary>
 	Unset,
+
+	/// <summary>
+	/// Selection discharges binding-time obligations.
+	/// </summary>
 	Selection,
+
+	/// <summary>
+	/// Structure discharges shape and child-reference obligations.
+	/// </summary>
 	Structure,
+
+	/// <summary>
+	/// Flow discharges control-flow and reachability obligations.
+	/// </summary>
 	Flow,
+
+	/// <summary>
+	/// Ownership discharges transfer and cleanup obligations.
+	/// </summary>
 	Ownership,
+
+	/// <summary>
+	/// Completion discharges final body-level obligations.
+	/// </summary>
 	Completion
 }
 
+/// <summary>
+/// Kind of source provenance carried by an origin node.
+/// </summary>
 internal enum HirOriginKind
 {
+	/// <summary>
+	/// The origin names an exact written document span.
+	/// </summary>
 	Written,
+
+	/// <summary>
+	/// The origin was generated by a compiler transformation from a trigger origin.
+	/// </summary>
 	Generated,
+
+	/// <summary>
+	/// The origin was instantiated from a generic definition at a demand site.
+	/// </summary>
 	Instantiated,
+
+	/// <summary>
+	/// The origin was materialized from a default parameter at a call site.
+	/// </summary>
 	Defaulted
 }
 
@@ -171,16 +350,59 @@ internal enum HirOriginKind
 /// </summary>
 internal enum HirGeneratedPurpose
 {
+	/// <summary>
+	/// The generated body implements a lambda expression.
+	/// </summary>
 	LambdaBody,
+
+	/// <summary>
+	/// The generated body adapts a delegate call to its target signature.
+	/// </summary>
 	ForwardingThunk,
+
+	/// <summary>
+	/// The generated body implements a constructor.
+	/// </summary>
 	ConstructorBody,
+
+	/// <summary>
+	/// The generated body implements a destructor.
+	/// </summary>
 	DestructorBody,
+
+	/// <summary>
+	/// The generated body implements an overloaded operator.
+	/// </summary>
 	OperatorBody,
+
+	/// <summary>
+	/// The generated body initializes a global declaration.
+	/// </summary>
 	GlobalInitializer,
+
+	/// <summary>
+	/// The generated body lowers a foreach iteration.
+	/// </summary>
 	ForeachLowering,
+
+	/// <summary>
+	/// The generated body lowers a console or string formatting operation.
+	/// </summary>
 	FormattingLowering,
+
+	/// <summary>
+	/// The generated body inserts a selected default value.
+	/// </summary>
 	DefaultInsertion,
+
+	/// <summary>
+	/// The generated body implements a concrete generic specialization.
+	/// </summary>
 	Specialization,
+
+	/// <summary>
+	/// The generated body was synthesized by the compiler without a narrower purpose.
+	/// </summary>
 	GeneratedBody
 }
 
@@ -191,16 +413,59 @@ internal enum HirGeneratedPurpose
 /// </summary>
 internal enum HirGeneratedRole
 {
+	/// <summary>
+	/// The generated body supplies a closure environment.
+	/// </summary>
 	ClosureBody,
+
+	/// <summary>
+	/// The generated body converts a call to a forwarding delegate signature.
+	/// </summary>
 	ForwardingAdapter,
+
+	/// <summary>
+	/// The generated body has the constructor role.
+	/// </summary>
 	ConstructorBody,
+
+	/// <summary>
+	/// The generated body has the destructor role.
+	/// </summary>
 	DestructorBody,
+
+	/// <summary>
+	/// The generated body has the overloaded operator role.
+	/// </summary>
 	OperatorBody,
+
+	/// <summary>
+	/// The generated body initializes static storage.
+	/// </summary>
 	StaticInitializer,
+
+	/// <summary>
+	/// The generated body advances or exits loop control.
+	/// </summary>
 	LoopControl,
+
+	/// <summary>
+	/// The generated body performs a formatting write or conversion.
+	/// </summary>
 	FormattingOperation,
+
+	/// <summary>
+	/// The generated body materializes a default value.
+	/// </summary>
 	DefaultValue,
+
+	/// <summary>
+	/// The generated body is a concrete generic specialization.
+	/// </summary>
 	SpecializedBody,
+
+	/// <summary>
+	/// The generated body uses the generic synthesized role.
+	/// </summary>
 	GeneratedBody
 }
 
@@ -210,14 +475,23 @@ internal enum HirGeneratedRole
 /// </summary>
 internal sealed class HirSnapshotRevision(object identity)
 {
+	/// <summary>
+	/// The reference identity token compared when matching snapshot revisions.
+	/// </summary>
 	internal object Identity { get; } = identity;
 
+	/// <summary>
+	/// Checks whether another revision shares the same identity token.
+	/// </summary>
 	internal bool IsSame(HirSnapshotRevision? other)
 	{
 		return other is not null && ReferenceEquals(Identity, other.Identity);
 	}
 }
 
+/// <summary>
+/// Logical identity of one source document within a snapshot.
+/// </summary>
 internal readonly record struct HirDocumentId(string FilePath);
 
 /// <summary>
@@ -234,21 +508,33 @@ internal abstract record HirOrigin
 	public virtual int? DefaultParameter => null;
 	public virtual HirOrigin? Trigger => null;
 
+	/// <summary>
+	/// Creates a written origin for one document revision span.
+	/// </summary>
 	internal static HirWrittenOrigin Written(string filePath, HirSnapshotRevision revision, TextSpan span)
 	{
 		return new HirWrittenOrigin(new HirDocumentId(filePath), revision, span);
 	}
 
+	/// <summary>
+	/// Creates a generated origin tied to its trigger and selected purpose and role.
+	/// </summary>
 	internal static HirGeneratedOrigin Generated(HirOrigin trigger, HirGeneratedPurpose purpose, HirGeneratedRole role)
 	{
 		return new HirGeneratedOrigin(trigger, purpose, role);
 	}
 
+	/// <summary>
+	/// Creates an instantiated origin for a generic definition at a demand site.
+	/// </summary>
 	internal static HirInstantiatedOrigin Instantiated(HirOrigin definition, TypeIdentity instanceKey, HirOrigin? demandOrigin = null)
 	{
 		return new HirInstantiatedOrigin(definition, instanceKey, demandOrigin);
 	}
 
+	/// <summary>
+	/// Creates a defaulted origin pairing parameter and call origins for an omitted argument.
+	/// </summary>
 	internal static HirDefaultedOrigin Defaulted(HirOrigin parameterOrigin, HirOrigin callOrigin, int parameterOrdinal)
 	{
 		return new HirDefaultedOrigin(parameterOrigin, callOrigin, parameterOrdinal);
@@ -261,10 +547,22 @@ internal abstract record HirOrigin
 	internal static bool IsGeneratedFrom(HirOrigin? origin, HirOrigin? trigger, HirGeneratedPurpose purpose,
 		HirGeneratedRole role)
 	{
-		return origin is HirGeneratedOrigin generated
-			&& generated.Purpose == purpose
-			&& generated.Role == role
-			&& Equals(generated.TriggerOrigin, trigger);
+		if (origin is not HirGeneratedOrigin generated)
+		{
+			return false;
+		}
+
+		if (generated.Purpose != purpose)
+		{
+			return false;
+		}
+
+		if (generated.Role != role)
+		{
+			return false;
+		}
+
+		return Equals(generated.TriggerOrigin, trigger);
 	}
 
 	/// <summary>
@@ -278,11 +576,17 @@ internal abstract record HirOrigin
 		return RemapCore(from, to, remapDocument, new HashSet<HirOrigin>(ReferenceEqualityComparer.Instance));
 	}
 
+	/// <summary>
+	/// Remaps one origin node while tracking the active chain to reject cycles.
+	/// </summary>
 	private HirOrigin? RemapCore(HirSnapshotRevision from, HirSnapshotRevision to,
 		Func<HirDocumentId, HirDocumentId>? remapDocument, HashSet<HirOrigin> active)
 	{
-		if (!active.Add(this))
+		var added = active.Add(this);
+		if (!added)
+		{
 			return null;
+		}
 
 		try
 		{
@@ -290,21 +594,41 @@ internal abstract record HirOrigin
 			{
 				case HirWrittenOrigin written when written.Revision.IsSame(from):
 					var document = remapDocument is null ? written.DocumentId : remapDocument(written.DocumentId);
+
 					return new HirWrittenOrigin(document, to, written.Span);
 				case HirGeneratedOrigin generated:
 					var trigger = generated.TriggerOrigin?.RemapCore(from, to, remapDocument, active);
+
 					return trigger is null ? null : new HirGeneratedOrigin(trigger, generated.Purpose, generated.Role);
 				case HirInstantiatedOrigin instantiated:
 					var definition = instantiated.Definition?.RemapCore(from, to, remapDocument, active);
 					var demand = instantiated.DemandOrigin?.RemapCore(from, to, remapDocument, active);
-					if (definition is null || instantiated.DemandOrigin is not null && demand is null)
+
+					if (definition is null)
+					{
 						return null;
+					}
+
+					if (instantiated.DemandOrigin is not null && demand is null)
+					{
+						return null;
+					}
+
 					return new HirInstantiatedOrigin(definition, instantiated.InstanceKey, demand);
 				case HirDefaultedOrigin defaulted:
 					var parameter = defaulted.ParameterOrigin?.RemapCore(from, to, remapDocument, active);
 					var call = defaulted.CallOrigin?.RemapCore(from, to, remapDocument, active);
-					if (parameter is null || call is null)
+
+					if (parameter is null)
+					{
 						return null;
+					}
+
+					if (call is null)
+					{
+						return null;
+					}
+
 					return new HirDefaultedOrigin(parameter, call, defaulted.ParameterOrdinal);
 				default:
 					return null;
@@ -317,8 +641,14 @@ internal abstract record HirOrigin
 	}
 }
 
+/// <summary>
+/// Origin that names an exact written document revision span.
+/// </summary>
 internal sealed record HirWrittenOrigin : HirOrigin
 {
+	/// <summary>
+	/// Creates a written origin from its document, revision, and source span.
+	/// </summary>
 	internal HirWrittenOrigin(HirDocumentId documentId, HirSnapshotRevision revision, TextSpan span)
 	{
 		DocumentId = documentId;
@@ -329,12 +659,26 @@ internal sealed record HirWrittenOrigin : HirOrigin
 	public HirDocumentId DocumentId { get; }
 	public HirSnapshotRevision Revision { get; }
 	public override HirOriginKind Kind => HirOriginKind.Written;
-	public override string FilePath => DocumentId.FilePath;
+
+	/// <summary>
+	/// The source file path of the written document.
+	/// </summary>
+	public override string FilePath
+	{
+		get => DocumentId.FilePath;
+	}
+
 	public override TextSpan Span { get; }
 }
 
+/// <summary>
+/// Origin generated by a compiler transformation from a trigger origin.
+/// </summary>
 internal sealed record HirGeneratedOrigin : HirOrigin
 {
+	/// <summary>
+	/// Creates a generated origin with its trigger and semantic purpose and role.
+	/// </summary>
 	internal HirGeneratedOrigin(HirOrigin trigger, HirGeneratedPurpose purpose, HirGeneratedRole role)
 	{
 		TriggerOrigin = trigger;
@@ -348,11 +692,24 @@ internal sealed record HirGeneratedOrigin : HirOrigin
 	public override HirOriginKind Kind => HirOriginKind.Generated;
 	public override string FilePath => TriggerOrigin?.FilePath ?? string.Empty;
 	public override TextSpan Span => TriggerOrigin?.Span ?? default;
-	public override HirOrigin? Trigger => TriggerOrigin;
+
+	/// <summary>
+	/// The trigger origin from which this generated origin was formed.
+	/// </summary>
+	public override HirOrigin? Trigger
+	{
+		get => TriggerOrigin;
+	}
 }
 
+/// <summary>
+/// Origin instantiated from a generic definition at a demand site.
+/// </summary>
 internal sealed record HirInstantiatedOrigin : HirOrigin
 {
+	/// <summary>
+	/// Creates an instantiated origin from its definition, instance key, and demand origin.
+	/// </summary>
 	internal HirInstantiatedOrigin(HirOrigin definition, TypeIdentity instanceKey, HirOrigin? demandOrigin = null)
 	{
 		Definition = definition;
@@ -368,8 +725,14 @@ internal sealed record HirInstantiatedOrigin : HirOrigin
 	public override TextSpan Span => Definition?.Span ?? default;
 }
 
+/// <summary>
+/// Origin materialized from a default parameter at a call site.
+/// </summary>
 internal sealed record HirDefaultedOrigin : HirOrigin
 {
+	/// <summary>
+	/// Creates a defaulted origin from its parameter origin, call origin, and ordinal.
+	/// </summary>
 	internal HirDefaultedOrigin(HirOrigin parameterOrigin, HirOrigin callOrigin, int parameterOrdinal)
 	{
 		ParameterOrigin = parameterOrigin;
@@ -383,16 +746,35 @@ internal sealed record HirDefaultedOrigin : HirOrigin
 	public override HirOriginKind Kind => HirOriginKind.Defaulted;
 	public override string FilePath => CallOrigin?.FilePath ?? string.Empty;
 	public override TextSpan Span => CallOrigin?.Span ?? default;
-	public override int? DefaultParameter => ParameterOrdinal;
+
+	/// <summary>
+	/// The selected default parameter ordinal represented by this origin.
+	/// </summary>
+	public override int? DefaultParameter
+	{
+		get => ParameterOrdinal;
+	}
 }
 
+/// <summary>
+/// One declared callable parameter with its type, default, and passing mode.
+/// </summary>
 internal sealed record HirParameter(TypeIdentity Type, BoundDefaultArgument? Default, HirPassingMode PassingMode = HirPassingMode.Value)
 {
+	/// <summary>
+	/// Selected ownership state plan when the parameter transports an array.
+	/// </summary>
 	internal OwnershipArrayStatePlan? ArrayState { get; init; }
 }
 
+/// <summary>
+/// Concrete callable signature frozen for HIR binding.
+/// </summary>
 internal sealed record HirSignature(TypeIdentity Callable, string DisplayName, TypeIdentity ReturnType, ImmutableArray<HirParameter> Parameters)
 {
+	/// <summary>
+	/// Selected ownership state plan when the return value transports an array.
+	/// </summary>
 	internal OwnershipArrayStatePlan? ReturnArrayState { get; init; }
 }
 
@@ -402,6 +784,9 @@ internal sealed record HirSignature(TypeIdentity Callable, string DisplayName, T
 /// </summary>
 internal sealed record HirNativeExport(string LinkageName, AbiSignatureIdentity Abi);
 
+/// <summary>
+/// One body local or parameter with its frozen type, origin, and mutability.
+/// </summary>
 internal sealed record HirLocal(HirLocalId Id, TypeIdentity Type, HirOrigin Origin, bool IsParameter, bool IsMutable)
 {
 	/// <summary>
@@ -429,31 +814,55 @@ internal sealed record HirLocal(HirLocalId Id, TypeIdentity Type, HirOrigin Orig
 /// </summary>
 internal abstract record HirOperation(HirOperationId Id, HirOrigin Origin)
 {
-	/// <summary>Catalog result category projected onto this frozen operation.</summary>
+	/// <summary>
+	/// Catalog result category projected onto this frozen operation.
+	/// </summary>
 	internal HirValueCategory ValueCategory { get; init; }
 
-	/// <summary>Safety context under which this operation was bound.</summary>
+	/// <summary>
+	/// Safety context under which this operation was bound.
+	/// </summary>
 	internal HirSafetyContext SafetyContext { get; init; }
 
-	/// <summary>Obligations required before executable lowering may consume this operation.</summary>
+	/// <summary>
+	/// Obligations required before executable lowering may consume this operation.
+	/// </summary>
 	internal ImmutableArray<HirObligationKind> RequiredObligations { get; init; }
 
-	/// <summary>Phase responsible for discharging the required obligations.</summary>
+	/// <summary>
+	/// Phase responsible for discharging the required obligations.
+	/// </summary>
 	internal HirDischargePhase DischargePhase { get; init; }
 
-	/// <summary>Canonical source-map entry projected for this operation.</summary>
+	/// <summary>
+	/// Canonical source-map entry projected for this operation.
+	/// </summary>
 	internal HirSourceOriginId OriginId { get; init; }
 }
 
+/// <summary>
+/// Base operation producing a typed value from its evaluated child operands.
+/// </summary>
 internal abstract record HirValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type) : HirOperation(Id, Origin);
 
+/// <summary>
+/// Integer literal payload in its selected destination type.
+/// </summary>
 internal sealed record HirInteger(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, ulong Value) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Boolean literal payload in its selected destination type.
+/// </summary>
 internal sealed record HirBoolean(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool Value) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// Exact literal payload in the selected binary32 or binary64 representation.
 /// </summary>
 internal sealed record HirFloating(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, ulong Bits) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Character literal scalar payload in its selected destination type.
+/// </summary>
 internal sealed record HirCharacter(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, int Value) : HirValue(Id, Origin, Type);
 
 /// <summary>
@@ -553,6 +962,10 @@ internal sealed record HirStringView(HirOperationId Id, HirOrigin Origin, TypeId
 /// Neither the original type spelling nor a backend layout lookup is needed.
 /// </summary>
 internal sealed record HirLayoutConstant(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, ulong Value) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// An omitted call argument materialized from its selected default binding.
+/// </summary>
 internal sealed record HirDefault(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, BoundDefaultArgument Value) : HirValue(Id, Origin, Type);
 
 /// <summary>
@@ -562,6 +975,10 @@ internal sealed record HirDefault(HirOperationId Id, HirOrigin Origin, TypeIdent
 /// </summary>
 internal sealed record HirFormDefault(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	FormationContextKind Formation) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Reads the value of one lexical local or parameter slot.
+/// </summary>
 internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Local) : HirValue(Id, Origin, Type);
 
 /// <summary>
@@ -678,8 +1095,20 @@ internal sealed record HirOptionPayload(HirOperationId Id, HirOrigin Origin, Typ
 /// logical slot of the payload; a method retains its full receiver signature.
 /// </summary>
 internal abstract record HirOptionalMember;
+
+/// <summary>
+/// Selects one logical field slot of the optional payload.
+/// </summary>
 internal sealed record HirOptionalField(int Ordinal) : HirOptionalMember;
+
+/// <summary>
+/// Selects one method member invoked with the optional payload receiver.
+/// </summary>
 internal sealed record HirOptionalMethod(HirSignature Signature) : HirOptionalMember;
+
+/// <summary>
+/// Selects one delegate member invoked with the optional payload receiver.
+/// </summary>
 internal sealed record HirOptionalDelegate(HirCallSelection Selection) : HirOptionalMember;
 
 /// <summary>
@@ -690,6 +1119,9 @@ internal sealed record HirOptionalDelegate(HirCallSelection Selection) : HirOpti
 internal sealed record HirOptionalChain(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	HirOperationId Receiver, TypeIdentity MemberType, HirOptionalMember Member, ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// Constructs one enum value at its selected declaration ordinal.
+/// </summary>
 internal sealed record HirEnumValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, int VariantOrdinal) : HirValue(Id, Origin, Type);
 
 /// <summary>
@@ -731,6 +1163,10 @@ internal sealed record HirCatchValue(HirOperationId Id, HirOrigin Origin, TypeId
 	/// Fallback is evaluated within that region, before its exit cleanup.
 	/// </summary>
 	internal HirRegion? Handler { get; init; }
+
+	/// <summary>
+	/// The local binding initialized from the matched Err payload on handler entry.
+	/// </summary>
 	internal HirLocalId? ErrorBinding { get; init; }
 }
 
@@ -749,8 +1185,21 @@ internal sealed record HirCatchDiscard(HirOperationId Id, HirOrigin Origin, HirO
 internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
 	ImmutableArray<HirOperationId> Arguments, HirOperationId? ReceiverPlace = null, HirOperationId? DelegateValue = null) : HirValue(Id, Origin, Type)
 {
-	internal HirSignature Signature => Selection.Signature;
-	internal int WrittenArgumentCount => Selection.WrittenArgumentCount;
+	/// <summary>
+	/// The selected callable signature frozen in the call selection.
+	/// </summary>
+	internal HirSignature Signature
+	{
+		get => Selection.Signature;
+	}
+
+	/// <summary>
+	/// The number of arguments written at the call site before omitted defaults.
+	/// </summary>
+	internal int WrittenArgumentCount
+	{
+		get => Selection.WrittenArgumentCount;
+	}
 
 	/// <summary>
 	/// Frozen native transport for the selected invocation, independent of
@@ -810,8 +1259,14 @@ internal sealed record HirNativeFunctionAddress(HirOperationId Id, HirOrigin Ori
 internal sealed record HirLambda(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	HirBody Implementation, ImmutableArray<HirOperationId> Captures) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// One captured environment binding stored in a generated closure body.
+/// </summary>
 internal sealed record HirCaptureSlot(HirLocalId Local, TypeIdentity Type, LambdaCaptureMode Mode);
 
+/// <summary>
+/// Generated forwarding body contract with its target and optional context slot.
+/// </summary>
 internal sealed record HirForwardingThunk(TypeIdentity DelegateType, HirSignature Target, HirLocalId? ContextReceiver);
 
 /// <summary>
@@ -820,6 +1275,9 @@ internal sealed record HirForwardingThunk(TypeIdentity DelegateType, HirSignatur
 /// </summary>
 internal abstract record HirPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable) : HirOperation(Id, Origin);
 
+/// <summary>
+/// Addressable storage of one lexical local or parameter slot.
+/// </summary>
 internal sealed record HirLocalPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Local,
 	bool IsWritable = true) : HirPlace(Id, Origin, Type, IsWritable);
 
@@ -836,7 +1294,14 @@ internal sealed record HirGlobalStorage(TypeIdentity Identity, string QualifiedN
 	internal HirForeignGlobalLinkage? ForeignLinkage { get; init; }
 }
 
+/// <summary>
+/// Imported native object linkage contract for one foreign global symbol.
+/// </summary>
 internal sealed record HirForeignGlobalLinkage(string Library, string Symbol, string CallingConvention, bool IsByteBoolean);
+
+/// <summary>
+/// Addressable storage of one declared global storage identity.
+/// </summary>
 internal sealed record HirGlobalPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
 	TypeIdentity Global) : HirPlace(Id, Origin, Type, IsWritable);
 
@@ -919,11 +1384,29 @@ internal sealed record HirRawDereferencePlace(HirOperationId Id, HirOrigin Origi
 /// </summary>
 internal sealed record HirRawNull(HirOperationId Id, HirOrigin Origin, TypeIdentity Type) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// Kind of non-owning representation conversion performed by a raw cast.
+/// </summary>
 internal enum HirRawCastKind
 {
+	/// <summary>
+	/// Reinterprets the operand bits in another pointer or scalar type.
+	/// </summary>
 	Reinterpret,
+
+	/// <summary>
+	/// Converts a raw pointer address to an integer value.
+	/// </summary>
 	PointerToInteger,
+
+	/// <summary>
+	/// Converts an integer value to a raw pointer address.
+	/// </summary>
 	IntegerToPointer,
+
+	/// <summary>
+	/// Converts a managed handle to a raw pointer value.
+	/// </summary>
 	HandleToPointer
 }
 
@@ -943,6 +1426,9 @@ internal sealed record HirRawBinary(HirOperationId Id, HirOrigin Origin, TypeIde
 	TypeIdentity PointerType, string Operator, BuiltinBinaryOperatorKind Builtin,
 	HirOperationId Left, HirOperationId Right) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// Loads the current value stored in a place.
+/// </summary>
 internal sealed record HirLoad(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirOperationId Place) : HirValue(Id, Origin, Type);
 
 /// <summary>
@@ -958,6 +1444,10 @@ internal sealed record HirBorrow(HirOperationId Id, HirOrigin Origin, TypeIdenti
 	/// Earlier conflicting loans are proof references, not child evaluations.
 	/// </summary>
 	internal bool CapturesIndex { get; init; }
+
+	/// <summary>
+	/// Earlier conflicting loans that must be checked by flow proof.
+	/// </summary>
 	internal ImmutableArray<HirOperationId> ConflictingLoans { get; init; } = [];
 }
 
@@ -975,6 +1465,9 @@ internal sealed record HirReferenceQualification(HirOperationId Id, HirOrigin Or
 internal sealed record HirDereferencePlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
 	HirOperationId Reference) : HirPlace(Id, Origin, Type, IsWritable);
 
+/// <summary>
+/// One field initialization operand paired with its logical field ordinal.
+/// </summary>
 internal readonly record struct HirFieldInitializer(int FieldOrdinal, HirOperationId Value);
 
 /// <summary>
@@ -984,6 +1477,9 @@ internal readonly record struct HirFieldInitializer(int FieldOrdinal, HirOperati
 internal sealed record HirStructValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	ImmutableArray<HirFieldInitializer> Fields) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// Constructs an array value by evaluating each element operand in index order.
+/// </summary>
 internal sealed record HirArrayValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	ImmutableArray<HirOperationId> Elements) : HirValue(Id, Origin, Type);
 
@@ -1023,14 +1519,15 @@ internal sealed record HirCatchRegion(HirCatchPattern Pattern, HirLocalId? Bindi
 /// exits the try. ErrorAlternatives names only errors that can reach
 /// dispatch after the success region's exit actions. Finally is a cleanup
 /// region on every exit, elaborated using the same machinery as defer.
-/// </summary>
-/// <summary>
 /// The control scope encloses the success region, dispatch, handlers and
 /// finally, retaining the pending finally obligation until the actual exit.
 /// </summary>
 internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegionId ControlScope, HirRegion Body,
 	ImmutableArray<HirCatchRegion> Catches, HirRegion? Finally, ImmutableArray<TypeIdentity> ErrorAlternatives) : HirOperation(Id, Origin);
 
+/// <summary>
+/// Stores a value into a writable place selected by binding.
+/// </summary>
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin)
 {
 	/// <summary>
@@ -1047,6 +1544,9 @@ internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOpe
 internal sealed record HirOwnedReplace(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value,
 	DestinationOwnershipState PreviousState, DestinationCleanupPlan Cleanup, TypeIdentity? Destructor) : HirOperation(Id, Origin)
 {
+	/// <summary>
+	/// Indicates that the destination element is selected by a runtime index.
+	/// </summary>
 	internal bool RuntimeSelected { get; init; }
 }
 
@@ -1066,6 +1566,9 @@ internal sealed record HirOwnedExternalStore(HirOperationId Id, HirOrigin Origin
 /// </summary>
 internal sealed record HirUnionStore(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin)
 {
+	/// <summary>
+	/// Indicates that the previous active variant requires tag-aware cleanup.
+	/// </summary>
 	internal bool TagAwareCleanup { get; init; }
 }
 
@@ -1077,6 +1580,10 @@ internal sealed record HirUnionStore(HirOperationId Id, HirOrigin Origin, HirOpe
 internal sealed record HirCompoundAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Right,
 	TypeIdentity OperationType, string Operator, BuiltinBinaryOperatorKind Builtin, BinaryNumericConversionKind LeftConversion,
 	HirIntegerEdgeChecks EdgeChecks, bool UseUnsignedIntegerSemantics) : HirOperation(Id, Origin);
+
+/// <summary>
+/// Executes one ordered lexical region, optionally serving as a break target.
+/// </summary>
 internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget, bool IsUnsafe = false) : HirOperation(Id, Origin)
 {
 	/// <summary>
@@ -1129,23 +1636,81 @@ internal sealed record HirDeferOwnerCapture(HirLocalId Source, HirLocalId Destin
 		{
 			HirArrayShape { Extent: > 0 } array => IsWholeResource(array.Element),
 			HirOptionShape { IsNpo: false } option => IsWholeResource(option.Payload),
-			HirResultShape result => SupportsVariant(result.Ok.Payload) && SupportsVariant(result.Err.Payload)
-				&& (IsWholeResource(result.Ok.Payload) || IsWholeResource(result.Err.Payload)),
-			HirUnionShape union => union.Variants.All(variant => SupportsVariant(variant.Type))
-				&& union.Variants.Any(variant => IsWholeResource(variant.Type)),
+			HirResultShape result => IsWholeResult(result.Ok.Payload, result.Err.Payload),
+			HirUnionShape union => IsWholeUnion(union),
 			_ => false
 		};
 
+		// <summary>
+		// Checks whether a candidate is a destructor-owning struct whose fields are all scalars.
+		// </summary>
 		bool IsWholeResource(TypeIdentity candidate)
 		{
-			return shapes.GetValueOrDefault(candidate) is HirStructShape { Destructor: not null } structure
-				&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+			if (shapes.GetValueOrDefault(candidate) is not HirStructShape { Destructor: not null } structure)
+			{
+				return false;
+			}
+
+			return structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
 		}
 
+		// <summary>
+		// Checks whether a variant payload can be transported without independent backing.
+		// </summary>
 		bool SupportsVariant(TypeIdentity candidate)
 		{
-			return candidate.Equals(TypeSymbol.Void.Identity) || ScalarPrimitiveFacts.IsScalar(candidate)
-				|| shapes.GetValueOrDefault(candidate) is HirEnumShape || IsWholeResource(candidate);
+			if (candidate.Equals(TypeSymbol.Void.Identity))
+			{
+				return true;
+			}
+
+			if (ScalarPrimitiveFacts.IsScalar(candidate))
+			{
+				return true;
+			}
+
+			if (shapes.GetValueOrDefault(candidate) is HirEnumShape)
+			{
+				return true;
+			}
+
+			return IsWholeResource(candidate);
+		}
+
+		// <summary>
+		// Checks that both Result payloads are supported and at least one is a whole resource.
+		// </summary>
+		bool IsWholeResult(TypeIdentity okPayload, TypeIdentity errPayload)
+		{
+			if (!SupportsVariant(okPayload))
+			{
+				return false;
+			}
+
+			if (!SupportsVariant(errPayload))
+			{
+				return false;
+			}
+
+			if (IsWholeResource(okPayload))
+			{
+				return true;
+			}
+
+			return IsWholeResource(errPayload);
+		}
+
+		// <summary>
+		// Checks that every union variant is supported and at least one is a whole resource.
+		// </summary>
+		bool IsWholeUnion(HirUnionShape union)
+		{
+			if (!union.Variants.All(variant => SupportsVariant(variant.Type)))
+			{
+				return false;
+			}
+
+			return union.Variants.Any(variant => IsWholeResource(variant.Type));
 		}
 	}
 
@@ -1160,6 +1725,9 @@ internal sealed record HirDeferOwnerCapture(HirLocalId Source, HirLocalId Destin
 	}
 }
 
+/// <summary>
+/// Evaluates a condition and selects one of two lexical regions.
+/// </summary>
 internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin)
 {
 	/// <summary>
@@ -1179,12 +1747,15 @@ internal sealed record HirSwitchArm(HirOrigin Origin, int? VariantOrdinal, HirLo
 /// Evaluates the subject once and selects the first matching arm.
 /// SubjectType names the nominal owner; Subject may be a reference to it.
 /// A promoted reference borrows the active payload of that same subject.
-/// Break
-/// targets the dispatch exit. Unmatched enum values trap unless a default
+/// Break targets the dispatch exit. Unmatched enum values trap unless a default
 /// handles them; tagged-union dispatch otherwise exits normally.
 /// </summary>
 internal sealed record HirSwitch(HirOperationId Id, HirOrigin Origin, TypeIdentity SubjectType, HirOperationId Subject,
 	HirRegionId Exit, ImmutableArray<HirSwitchArm> Arms, bool TrapUnmatched) : HirOperation(Id, Origin);
+
+/// <summary>
+/// Re-evaluates a condition before each loop body iteration.
+/// </summary>
 internal sealed record HirWhile(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Body) : HirOperation(Id, Origin);
 
 /// <summary>
@@ -1245,9 +1816,19 @@ internal sealed record HirJump(HirOperationId Id, HirOrigin Origin, HirRegionId 
 /// </summary>
 internal sealed record HirDeclaration(HirOperationId Id, HirOrigin Origin, HirLocalId Local, HirOperationId? Initializer) : HirOperation(Id, Origin);
 
+/// <summary>
+/// Kind of unmanaged heap allocation performed by a heap declaration.
+/// </summary>
 internal enum HirHeapKind
 {
+	/// <summary>
+	/// The declaration allocates one unmanaged object.
+	/// </summary>
 	Object,
+
+	/// <summary>
+	/// The declaration allocates uninitialized element storage for an array.
+	/// </summary>
 	Array
 }
 
@@ -1261,6 +1842,10 @@ internal enum HirHeapKind
 internal sealed record HirHeapDeclaration(HirOperationId Id, HirOrigin Origin, HirLocalId Local,
 	HirHeapKind Kind, TypeIdentity AllocatedType, HirOperationId Operand,
 	long ElementSize = 0, long ElementAlignment = 0, long AllocationStride = 0, string? LayoutProvenance = null) : HirOperation(Id, Origin);
+
+/// <summary>
+/// Returns an optional value from the enclosing callable.
+/// </summary>
 internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperationId? Value) : HirOperation(Id, Origin)
 {
 	/// <summary>
@@ -1275,6 +1860,7 @@ internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperati
 	/// </summary>
 	internal bool HasExactBackingSelection { get; init; }
 }
+
 /// <summary>
 /// A console formatting statement evaluates its value once and formats
 /// the selected active payload. The context controls the newline, not a
@@ -1283,8 +1869,19 @@ internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperati
 internal sealed record HirConsoleFormat(HirOperationId Id, HirOrigin Origin, HirOperationId Value,
 	FormattingContextKind Context, HirFormattingPlan Selection) : HirOperation(Id, Origin);
 
+/// <summary>
+/// One segment of an ordered formatter write or string interpolation.
+/// </summary>
 internal abstract record HirFormatterSegment;
+
+/// <summary>
+/// A literal text segment written without evaluating a value.
+/// </summary>
 internal sealed record HirFormatterText(string Text) : HirFormatterSegment;
+
+/// <summary>
+/// A value segment formatted through its selected formatting plan.
+/// </summary>
 internal sealed record HirFormatterValue(HirOperationId Value, HirFormattingPlan Selection) : HirFormatterSegment;
 
 /// <summary>
@@ -1295,6 +1892,9 @@ internal sealed record HirFormatterValue(HirOperationId Value, HirFormattingPlan
 internal sealed record HirFormatterWrite(HirOperationId Id, HirOrigin Origin, HirLocalId Receiver,
 	ImmutableArray<HirFormatterSegment> Segments) : HirOperation(Id, Origin);
 
+/// <summary>
+/// Evaluates one expression whose value is consumed only for its effects.
+/// </summary>
 internal sealed record HirExpressionStatement(HirOperationId Id, HirOrigin Origin, HirOperationId Value) : HirOperation(Id, Origin);
 
 /// <summary>
@@ -1384,7 +1984,10 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	/// <summary>
 	/// Primary origin chain of this body product, projected from the root region.
 	/// </summary>
-	internal HirOrigin BodyOrigin => Root.Origin;
+	internal HirOrigin BodyOrigin
+	{
+		get => Root.Origin;
+	}
 
 	/// <summary>
 	/// The written declaration extent that owns primary source origins in this
@@ -1494,6 +2097,7 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 		var capability = isWritable
 			? PlaceCapability.Read | PlaceCapability.Write | PlaceCapability.Borrow
 			: PlaceCapability.Read | PlaceCapability.Borrow;
+
 		return PlaceKey.Global(global, type, capability);
 	}
 
@@ -1506,11 +2110,32 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 			?? new PlaceMemberId(owner, ordinal);
 	}
 
+	/// <summary>
+	/// Returns the operation addressed by an id belonging to this body revision.
+	/// </summary>
+	/// <exception cref="ArgumentException">
+	/// The id belongs to another revision or addresses an ordinal outside this body.
+	/// </exception>
 	internal HirOperation GetOperation(HirOperationId id)
 	{
-		if (!ReferenceEquals(id.Revision, Revision) || id.Ordinal < 0 || id.Ordinal >= Operations.Length)
+		if (!IsWithinBody(id))
+		{
 			throw new ArgumentException("Operation belongs to a different body revision or is outside the body.", nameof(id));
+		}
 
 		return Operations[id.Ordinal];
+
+		// <summary>
+		// Checks that the operation id belongs to this revision and an existing ordinal.
+		// </summary>
+		bool IsWithinBody(HirOperationId candidate)
+		{
+			if (!ReferenceEquals(candidate.Revision, Revision))
+			{
+				return false;
+			}
+
+			return candidate.Ordinal >= 0 && candidate.Ordinal < Operations.Length;
+		}
 	}
 }

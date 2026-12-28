@@ -9,9 +9,13 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal static class MirScopeTransitions
 {
+	/// <summary>
+	/// Collects the scope chain from the supplied region up to the root.
+	/// </summary>
 	internal static ImmutableArray<HirRegionId> ExitPath(IReadOnlyDictionary<HirRegionId, MirScope> scopes, HirRegionId from)
 	{
 		var path = ImmutableArray.CreateBuilder<HirRegionId>();
+
 		for (HirRegionId? scope = from; scope is { } current; scope = scopes[current].Parent)
 		{
 			path.Add(current);
@@ -20,7 +24,12 @@ internal static class MirScopeTransitions
 		return path.ToImmutable();
 	}
 
-	internal static MirEdge Between(IReadOnlyDictionary<HirRegionId, MirScope> scopes, HirRegionId from, HirRegionId to, MirBlockId target)
+	/// <summary>
+	/// Builds the lexical edge between two scopes by excluding their common
+	/// ancestor suffix and ordering entry scopes from outermost to innermost.
+	/// </summary>
+	internal static MirEdge Between(IReadOnlyDictionary<HirRegionId, MirScope> scopes, HirRegionId from,
+		HirRegionId to, MirBlockId target)
 	{
 		var exits = ExitPath(scopes, from);
 		var entries = ExitPath(scopes, to);
@@ -33,6 +42,14 @@ internal static class MirScopeTransitions
 			entryCount--;
 		}
 
-		return new MirEdge(target, exits.Take(exitCount).ToImmutableArray(), entries.Take(entryCount).Reverse().ToImmutableArray());
+		return new MirEdge(
+			target,
+			exits
+				.Take(exitCount)
+				.ToImmutableArray(),
+			entries
+				.Take(entryCount)
+				.Reverse()
+				.ToImmutableArray());
 	}
 }

@@ -18,6 +18,9 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal static class MirSemanticVerifier
 {
+	/// <summary>
+	/// Rechecks a graph without optional effect evidence or backing dispositions.
+	/// </summary>
 	internal static bool IsValid(MirBody body)
 	{
 		return IsValid(body, null);
@@ -30,20 +33,53 @@ internal static class MirSemanticVerifier
 	internal static bool IsValid(MirBody body, MirCallEffects? effects,
 		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
 	{
-		if (!MirStructuralVerifier.IsStructurallyValid(body)
-			|| !MirOwnershipPolicyVerifier.IsValid(body)
-			|| body.BodyInstanceId is null || body.EnvironmentId is null
-			|| body.GraphState is not (MirGraphState.CleanupElaborated or MirGraphState.Verified)
-			|| MirFunction.Create(body) is not { } function || !function.MatchesRevision(body.Revision))
+		if (!MirStructuralVerifier.IsStructurallyValid(body))
+			return false;
+
+		if (!MirOwnershipPolicyVerifier.IsValid(body))
+			return false;
+
+		if (body.BodyInstanceId is null)
+			return false;
+
+		if (body.EnvironmentId is null)
+			return false;
+
+		if (body.GraphState is not (MirGraphState.CleanupElaborated or MirGraphState.Verified))
+			return false;
+
+		if (MirFunction.Create(body) is not { } function)
+			return false;
+
+		if (!function.MatchesRevision(body.Revision))
 			return false;
 
 		var checkedDispositions = backingDispositions is null && !body.PrivateBackingRelease
 			? null : new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
-		if (!TryVerifySymbolic(body, out var expected, elaborated: true, effects: effects, backingDispositions: checkedDispositions)
-			|| body.ExitCleanup is null || expected.Count != body.ExitCleanup.Count
-			|| !expected.All(pair => body.ExitCleanup.TryGetValue(pair.Key, out var actual)
-				&& !actual.IsDefault && pair.Value.SequenceEqual(actual))
-			|| !new MirCleanupElaboration(body, effects).IsValid())
+		if (!TryVerifySymbolic(body, out var expected, elaborated: true, effects: effects, backingDispositions: checkedDispositions))
+			return false;
+
+		var exitCleanup = body.ExitCleanup;
+		if (exitCleanup is null)
+			return false;
+
+		if (expected.Count != exitCleanup.Count)
+			return false;
+
+		foreach (var (site, cleanup) in expected)
+		{
+			if (!exitCleanup.TryGetValue(site, out var actual))
+				return false;
+
+			if (actual.IsDefault)
+				return false;
+
+			if (!cleanup.SequenceEqual(actual))
+				return false;
+		}
+
+		var cleanupElaboration = new MirCleanupElaboration(body, effects);
+		if (!cleanupElaboration.IsValid())
 			return false;
 
 		if (backingDispositions is not null && checkedDispositions is not null)
@@ -87,17 +123,33 @@ internal static class MirSemanticVerifier
 		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? dispositions = null)
 	{
 		releases = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
-		if (body.AllowsUnsafe || body.ConstructorOwner is not null || body.DestructorOwner is not null || body.NativeExport is not null
-			|| !body.CaptureSlots.IsEmpty
-			|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not (HirReferenceShape or HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
-			|| MirTypeContracts.IsOwned(body.Signature.ReturnType, body.StorageShapes)
-			|| !MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType)
-			|| body.Signature.Parameters.Any(parameter => !IsPrivateReleaseParameter(parameter))
-			|| body.Locals.Any(local => !local.IsHeapAllocated && MirTypeContracts.IsOwned(local.Type, body.StorageShapes)
-				&& !HirDeferOwnerCapture.SupportsTransport(local.Type, body.StorageShapes)))
+		if (body.AllowsUnsafe)
 			return false;
 
-		var instructions = body.Blocks.SelectMany(block => block.Instructions).ToArray();
+		if (body.ConstructorOwner is not null || body.DestructorOwner is not null || body.NativeExport is not null)
+			return false;
+
+		if (!body.CaptureSlots.IsEmpty)
+			return false;
+
+		if (body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not (HirReferenceShape or HirStructShape or HirOptionShape or HirResultShape or HirUnionShape))
+			return false;
+
+		if (MirTypeContracts.IsOwned(body.Signature.ReturnType, body.StorageShapes))
+			return false;
+
+		if (!MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType))
+			return false;
+
+		if (body.Signature.Parameters.Any(parameter => !IsPrivateReleaseParameter(parameter)))
+			return false;
+
+		if (body.Locals.Any(IsRejectedPrivateReleaseLocal))
+			return false;
+
+		var instructions = body.Blocks
+			.SelectMany(block => block.Instructions)
+			.ToArray();
 		// Local delegates still require checked formation, capture and
 		// selected target evidence. Scalar arguments alone do not admit
 		// an opaque callback as a private boundary.
@@ -106,21 +158,49 @@ internal static class MirSemanticVerifier
 
 		return TryVerifySymbolicCore(body, out releases, false, effects, null, privateRelease: true, backingDispositions: dispositions);
 
+		// <summary>
+		// Checks whether a non-heap owned local cannot be transported by a
+		// private release activation and must be rejected.
+		// </summary>
+		bool IsRejectedPrivateReleaseLocal(HirLocal local)
+		{
+			if (local.IsHeapAllocated)
+				return false;
+
+			if (!MirTypeContracts.IsOwned(local.Type, body.StorageShapes))
+				return false;
+
+			return !HirDeferOwnerCapture.SupportsTransport(local.Type, body.StorageShapes);
+		}
+
+		// <summary>
 		// Incoming references cannot designate allocations that have not
 		// yet been acquired by this invocation. Raw and owning parameters
 		// remain outside the subset; calls still require their own proof.
+		// </summary>
 		bool IsPrivateReleaseParameter(HirParameter parameter)
 		{
-			return parameter.PassingMode switch
+			if (parameter.PassingMode == HirPassingMode.Value)
 			{
-				HirPassingMode.Value => MirCallEffects.IsDetachedSnapshot(body, parameter)
-					|| body.StorageShapes.GetValueOrDefault(parameter.Type) is HirSliceShape slice && ScalarPrimitiveFacts.IsScalar(slice.Element),
-				HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference =>
-					body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
-					&& (ScalarPrimitiveFacts.IsScalar(reference.Referent)
-						|| body.StorageShapes.GetValueOrDefault(reference.Referent) is HirStructShape),
-				_ => false
-			};
+				if (MirCallEffects.IsDetachedSnapshot(body, parameter))
+					return true;
+
+				return body.StorageShapes.GetValueOrDefault(parameter.Type) is HirSliceShape slice
+					&& ScalarPrimitiveFacts.IsScalar(slice.Element);
+			}
+
+			if (parameter.PassingMode is HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
+			{
+				if (body.StorageShapes.GetValueOrDefault(parameter.Type) is not HirReferenceShape reference)
+					return false;
+
+				if (ScalarPrimitiveFacts.IsScalar(reference.Referent))
+					return true;
+
+				return body.StorageShapes.GetValueOrDefault(reference.Referent) is HirStructShape;
+			}
+
+			return false;
 		}
 	}
 
@@ -131,7 +211,9 @@ internal static class MirSemanticVerifier
 	/// </summary>
 	private static ImmutableHashSet<HirLocalId> PrivateReleaseCandidates(MirBody body, MirCallEffects effects, ImmutableHashSet<MirValueId> confinedLoans)
 	{
-		var instructions = body.Blocks.SelectMany(block => block.Instructions).ToArray();
+		var instructions = body.Blocks
+			.SelectMany(block => block.Instructions)
+			.ToArray();
 		var privateArrays = PrivateScalarArrayBackings(body);
 		var exposed = new HashSet<HirLocalId>();
 		foreach (var block in body.Blocks)
@@ -147,18 +229,42 @@ internal static class MirSemanticVerifier
 					MirSliceView view => view.Array,
 					_ => (MirPlaceId?)null
 				};
-				if (place is { } selected && MirDirectPlace.Resolve(body, selected) is { } direct)
-					exposed.Add(direct.Local);
+				if (place is { } selected)
+				{
+					if (MirDirectPlace.Resolve(body, selected) is { } direct)
+					{
+						exposed.Add(direct.Local);
+					}
+				}
 			}
 		}
 
-		return instructions.OfType<MirHeapReserve>().Where(reserve => !exposed.Contains(reserve.Local) && (reserve.Kind switch
+		return instructions
+			.OfType<MirHeapReserve>()
+			.Where(IsPrivateReserve)
+			.Select(reserve => reserve.Local)
+			.ToImmutableHashSet();
+
+		// <summary>
+		// Checks whether a heap reserve keeps its backing private and admits
+		// the storage shape required by its heap kind.
+		// </summary>
+		bool IsPrivateReserve(MirHeapReserve reserve)
 		{
-			HirHeapKind.Object => body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape shape
-				&& shape.SupportsHeapFormation(body.StorageShapes),
-			HirHeapKind.Array => privateArrays.Contains(reserve.Local),
-			_ => false
-		})).Select(reserve => reserve.Local).ToImmutableHashSet();
+			if (exposed.Contains(reserve.Local))
+				return false;
+
+			if (reserve.Kind == HirHeapKind.Object)
+			{
+				return body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape shape
+					&& shape.SupportsHeapFormation(body.StorageShapes);
+			}
+
+			if (reserve.Kind == HirHeapKind.Array)
+				return privateArrays.Contains(reserve.Local);
+
+			return false;
+		}
 	}
 
 	/// <summary>
@@ -171,10 +277,12 @@ internal static class MirSemanticVerifier
 	/// </summary>
 	private static ImmutableHashSet<HirLocalId> PrivateScalarArrayBackings(MirBody body)
 	{
-		var candidates = body.Blocks.SelectMany(block => block.Instructions).OfType<MirHeapReserve>()
-			.Where(reserve => reserve.Kind == HirHeapKind.Array
-				&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirSliceShape slice
-				&& ScalarPrimitiveFacts.IsScalar(slice.Element)).Select(reserve => reserve.Local).ToImmutableHashSet();
+		var candidates = body.Blocks
+			.SelectMany(block => block.Instructions)
+			.OfType<MirHeapReserve>()
+			.Where(IsScalarArrayReserve)
+			.Select(reserve => reserve.Local)
+			.ToImmutableHashSet();
 		if (candidates.IsEmpty)
 			return candidates;
 
@@ -197,9 +305,16 @@ internal static class MirSemanticVerifier
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
-				if (instruction is MirRead read && addresses.TryGetValue(read.Place, out var owner))
+				if (instruction is MirRead read)
 				{
-					descriptors.Add(new MirValueId(block.Id, ordinal), owner);
+					if (addresses.TryGetValue(read.Place, out var owner))
+					{
+						descriptors.Add(new MirValueId(block.Id, ordinal), owner);
+					}
+					else
+					{
+						ExcludeSlots(MirOperandUses.Places(instruction));
+					}
 				}
 				else
 				{
@@ -213,10 +328,12 @@ internal static class MirSemanticVerifier
 				{
 					case MirInitialize initialize:
 						excluded.Add(initialize.Local);
+
 						break;
 
 					case MirDeferCaptureAddress capture:
 						excluded.Add(capture.Local);
+
 						break;
 
 					case MirDeferRegister registration:
@@ -225,8 +342,11 @@ internal static class MirSemanticVerifier
 						{
 							excluded.Add(snapshot.Local);
 							if (snapshot.Destination is { } destination)
+							{
 								excluded.Add(destination);
+							}
 						}
+
 						break;
 				}
 			}
@@ -240,9 +360,12 @@ internal static class MirSemanticVerifier
 			{
 				foreach (var operand in MirOperandUses.Values(body, instruction))
 				{
-					if (descriptors.TryGetValue(operand, out var owner) && !IsScalarAccess(instruction, operand))
+					if (descriptors.TryGetValue(operand, out var owner))
 					{
-						excluded.Add(owner);
+						if (!IsScalarAccess(instruction, operand))
+						{
+							excluded.Add(owner);
+						}
 					}
 				}
 			}
@@ -258,7 +381,6 @@ internal static class MirSemanticVerifier
 					MirSliceIterationBranch iteration => iteration.Slice == operand,
 					_ => false
 				};
-
 				if (!allowed)
 				{
 					excluded.Add(owner);
@@ -270,22 +392,48 @@ internal static class MirSemanticVerifier
 				foreach (var argument in edge.Arguments)
 				{
 					if (descriptors.TryGetValue(argument, out var owner))
+					{
 						excluded.Add(owner);
+					}
 				}
 			}
 		}
 
 		return candidates.Except(excluded);
 
+		// <summary>
+		// Checks whether a heap reserve allocates a scalar slice backing.
+		// </summary>
+		bool IsScalarArrayReserve(MirHeapReserve reserve)
+		{
+			if (reserve.Kind != HirHeapKind.Array)
+				return false;
+
+			if (body.StorageShapes.GetValueOrDefault(reserve.Type) is not HirSliceShape slice)
+				return false;
+
+			return ScalarPrimitiveFacts.IsScalar(slice.Element);
+		}
+
+		// <summary>
+		// Excludes the backing owners of pointer places referenced by an
+		// instruction that names local slots directly.
+		// </summary>
 		void ExcludeSlots(IEnumerable<MirPlaceId> places)
 		{
 			foreach (var place in places)
 			{
 				if (addresses.TryGetValue(place, out var owner))
+				{
 					excluded.Add(owner);
+				}
 			}
 		}
 
+		// <summary>
+		// Checks whether an instruction reads or writes a confined scalar
+		// descriptor or element without exposing it.
+		// </summary>
 		bool IsScalarAccess(MirInstruction instruction, MirValueId descriptor)
 		{
 			return instruction switch
@@ -298,10 +446,19 @@ internal static class MirSemanticVerifier
 			};
 		}
 
+		// <summary>
+		// Checks that a place instruction addresses a scalar element of the
+		// selected descriptor.
+		// </summary>
 		bool IsScalarElement(MirPlaceId place, MirValueId descriptor)
 		{
-			return body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal] is MirSliceAddress address
-				&& address.Slice == descriptor && ScalarPrimitiveFacts.IsScalar(address.Type);
+			if (body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal] is not MirSliceAddress address)
+				return false;
+
+			if (address.Slice != descriptor)
+				return false;
+
+			return ScalarPrimitiveFacts.IsScalar(address.Type);
 		}
 	}
 
@@ -327,19 +484,43 @@ internal static class MirSemanticVerifier
 	{
 		var paths = new Dictionary<TypeIdentity, List<ImmutableArray<int>>?>();
 		var visiting = new HashSet<TypeIdentity>();
-		var slots = body.Locals.Where(local => !local.IsParameter && !local.IsHeapAllocated
-			&& (body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape || IsLoanDescriptor(local.Type)))
-			.Select(local => local.Id).ToHashSet();
-		var initializers = body.Blocks.SelectMany(block => block.Instructions).OfType<MirInitialize>().ToLookup(initialize => initialize.Local);
+		var slots = body.Locals
+			.Where(IsLoanSlot)
+			.Select(local => local.Id)
+			.ToHashSet();
+		var initializers = body.Blocks
+			.SelectMany(block => block.Instructions)
+			.OfType<MirInitialize>()
+			.ToLookup(initialize => initialize.Local);
 		slots.RemoveWhere(slot => initializers[slot].Count() != 1);
 
 		var reads = new Dictionary<HirLocalId, List<(MirValueId Value, int ValueLeaf, int SlotLeaf)>>();
 		var localSources = new Dictionary<(MirValueId Value, int Leaf), (MirValueId Value, int Leaf)>();
 		var lastWrites = new Dictionary<(MirBlockId Block, HirLocalId Slot, int Leaf), (MirValueId Value, int Leaf)>();
 		var storageBegins = new HashSet<(MirBlockId Block, HirLocalId Slot)>();
-		var storageScopes = body.Blocks.SelectMany(block => block.Instructions.OfType<MirStorageBegin>()
-			.Select(begin => (begin.Local, block.Scope)))
+		var storageScopes = body.Blocks
+			.SelectMany(block => block.Instructions
+				.OfType<MirStorageBegin>()
+				.Select(begin => (begin.Local, block.Scope)))
 			.ToLookup(begin => begin.Local, begin => begin.Scope);
+
+		// <summary>
+		// Selects non-parameter, non-heap locals whose storage carries a
+		// reference or a closed loan descriptor.
+		// </summary>
+		bool IsLoanSlot(HirLocal local)
+		{
+			if (local.IsParameter)
+				return false;
+
+			if (local.IsHeapAllocated)
+				return false;
+
+			if (body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
+				return true;
+
+			return IsLoanDescriptor(local.Type);
+		}
 
 		foreach (var slot in slots)
 		{
@@ -359,8 +540,11 @@ internal static class MirSemanticVerifier
 					if (MirReferenceOrigins.CarriesOrigin(body, read.Type))
 					{
 						var loaded = new MirValueId(block.Id, ordinal);
-						if (MirDirectPlace.Resolve(body, read.Place) is not { } direct
-							|| MapSlotComponents(slot, loaded, FieldPrefix(direct)) is not { } mapping)
+						if (MirDirectPlace.Resolve(body, read.Place) is not { } direct)
+						{
+							slots.Remove(slot);
+						}
+						else if (MapSlotComponents(slot, loaded, FieldPrefix(direct)) is not { } mapping)
 						{
 							slots.Remove(slot);
 						}
@@ -370,7 +554,9 @@ internal static class MirSemanticVerifier
 							{
 								uses.Add((loaded, valueLeaf, slotLeaf));
 								if (writes.TryGetValue((slot, slotLeaf), out var written))
+								{
 									localSources.Add((loaded, valueLeaf), written);
+								}
 							}
 						}
 					}
@@ -380,38 +566,60 @@ internal static class MirSemanticVerifier
 					// Formation alone does not expose the descriptor slot.
 					// All actual consumers are checked below.
 				}
-				else if (instruction is not MirStore store || !IsDescriptorScalarStore(store) && DescriptorStorePlace(store) is null)
+				else if (instruction is MirStore store)
 				{
-					if (instruction is not MirRebindReference rebind || Slot(rebind.Slot) is not { } destinationSlot
-						|| !slots.Contains(destinationSlot))
+					if (!IsDescriptorScalarStore(store) && DescriptorStorePlace(store) is null)
+					{
 						ExcludeSlots(MirOperandUses.Places(instruction));
+					}
+				}
+				else if (instruction is MirRebindReference rebind)
+				{
+					if (Slot(rebind.Slot) is not { } destinationSlot || !slots.Contains(destinationSlot))
+					{
+						ExcludeSlots(MirOperandUses.Places(instruction));
+					}
+				}
+				else
+				{
+					ExcludeSlots(MirOperandUses.Places(instruction));
 				}
 
 				switch (instruction)
 				{
 					case MirStorageBegin begin:
-						foreach (var key in writes.Keys.Where(key => key.Slot == begin.Local).ToArray())
+						var previousKeys = writes.Keys
+							.Where(key => key.Slot == begin.Local)
+							.ToArray();
+						foreach (var key in previousKeys)
 						{
 							writes.Remove(key);
 						}
 						if (slots.Contains(begin.Local))
+						{
 							storageBegins.Add((block.Id, begin.Local));
+						}
+
 						break;
 
 					case MirInitialize initialize when slots.Contains(initialize.Local):
 						RecordWrite(writes, initialize.Local, initialize.Value, []);
+
 						break;
 
 					case MirRebindReference binding when Slot(binding.Slot) is { } rebound && slots.Contains(rebound):
 						RecordWrite(writes, rebound, binding.Value, []);
+
 						break;
 
 					case MirStore replacement when DescriptorStorePlace(replacement) is { } replaced:
 						RecordWrite(writes, replaced.Local, replacement.Value, FieldPrefix(replaced));
+
 						break;
 
 					case MirDeferCaptureAddress capture:
 						slots.Remove(capture.Local);
+
 						break;
 
 					case MirDeferRegister registration:
@@ -420,8 +628,11 @@ internal static class MirSemanticVerifier
 						{
 							slots.Remove(snapshot.Local);
 							if (snapshot.Destination is { } destination)
+							{
 								slots.Remove(destination);
+							}
 						}
+
 						break;
 				}
 			}
@@ -447,9 +658,16 @@ internal static class MirSemanticVerifier
 				foreach (var (loaded, valueLeaf, slotLeaf) in reads[slot])
 				{
 					var component = (loaded, valueLeaf);
-					if (!localSources.ContainsKey(component) && !BeginsBeforeRead(loaded, slot)
-						&& FindIncomingWrites(loaded.Block, slot, slotLeaf, scope) is { Count: > 0 } sources)
-						incomingSources.Add(component, sources);
+					if (localSources.ContainsKey(component))
+						continue;
+
+					if (BeginsBeforeRead(loaded, slot))
+						continue;
+
+					if (FindIncomingWrites(loaded.Block, slot, slotLeaf, scope) is not { Count: > 0 } sources)
+						continue;
+
+					incomingSources.Add(component, sources);
 				}
 			}
 		}
@@ -457,9 +675,27 @@ internal static class MirSemanticVerifier
 		// Either every incoming edge of a parameter participates in the
 		// relation or none do. A mixed scope/cleanup join must not hide an
 		// unproved input from the downstream reborrow check.
-		var blockedJoins = body.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator))
-			.Where(edge => !edge.ExitedScopes.IsEmpty || !edge.EnteredScopes.IsEmpty || edge.CleanupBoundary is not null)
-			.Select(edge => edge.Target).ToHashSet();
+		var blockedJoins = body.Blocks
+			.SelectMany(block => MirControlFlow.Successors(block.Terminator))
+			.Where(IsBlockedJoin)
+			.Select(edge => edge.Target)
+			.ToHashSet();
+
+		// <summary>
+		// Checks whether an edge leaves or enters scopes or crosses a cleanup
+		// boundary, which blocks join transport.
+		// </summary>
+		bool IsBlockedJoin(MirEdge edge)
+		{
+			if (!edge.ExitedScopes.IsEmpty)
+				return true;
+
+			if (!edge.EnteredScopes.IsEmpty)
+				return true;
+
+			return edge.CleanupBoundary is not null;
+		}
+
 		var transports = new List<((MirValueId Value, int Leaf) Source, (MirValueId Value, int Leaf) Target)>();
 		var blocked = new HashSet<(MirValueId Value, int Leaf)>();
 		var confinedUses = new HashSet<(MirValueId Value, int Leaf)>();
@@ -476,6 +712,7 @@ internal static class MirSemanticVerifier
 						// The selected closed summary covers both declared
 						// arguments and the evaluated receiver place.
 						confinedUses.UnionWith(MirOperandUses.Values(body, call).SelectMany(Components));
+
 						break;
 
 					case MirInvoke forwarding when effects.ReturnedReferenceParameters(body, forwarding) is { } returnedParameters:
@@ -493,63 +730,87 @@ internal static class MirSemanticVerifier
 
 					case MirInitialize initialize when slots.Contains(initialize.Local):
 						AddSlotTransport(initialize.Local, initialize.Value, []);
+
 						break;
 
 					case MirRebindReference rebind when Slot(rebind.Slot) is { } slot && slots.Contains(slot):
 						AddSlotTransport(slot, rebind.Value, []);
+
 						break;
 
 					case MirStore replacement when DescriptorStorePlace(replacement) is { } replaced:
 						AddSlotTransport(replaced.Local, replacement.Value, FieldPrefix(replaced));
+
 						break;
 
 					case MirQualifyReference qualify:
 						Connect(qualify.Operand, id, [], []);
+
 						break;
 
 					case MirTaggedValue { Payload: { } payload } tagged when IsTaggedLoanDescriptor(tagged.Type):
 						if (MirReferenceOrigins.CarriesOrigin(body, ValueType(payload)))
+						{
 							Connect(payload, id, [], [tagged.VariantOrdinal]);
+						}
+
 						break;
 
 					case MirResultValue { Payload: { } payload } result when IsTaggedLoanDescriptor(result.Type):
 						if (MirReferenceOrigins.CarriesOrigin(body, ValueType(payload)))
+						{
 							Connect(payload, id, [], [result.VariantOrdinal]);
+						}
 
 						break;
 
 					case MirResultPayload extracted when IsTaggedLoanDescriptor(ValueType(extracted.Result)):
 						if (LoanPaths(extracted.Type) is not null)
+						{
 							Connect(extracted.Result, id, [extracted.VariantOrdinal], []);
+						}
 						else if (MirReferenceOrigins.CarriesOrigin(body, extracted.Type))
+						{
 							blocked.UnionWith(Components(extracted.Result));
+						}
 
 						break;
 
 					case MirOptionPayload extracted when IsTaggedLoanDescriptor(ValueType(extracted.Option))
 						&& body.StorageShapes[ValueType(extracted.Option)] is HirOptionShape optionShape:
 						Connect(extracted.Option, id, [optionShape.SomeOrdinal], []);
+
 						break;
 
 					case MirValueField field when IsLoanDescriptor(ValueType(field.Receiver)):
 						if (LoanPaths(field.Type) is not null)
+						{
 							Connect(field.Receiver, id, [field.FieldOrdinal], []);
+						}
 						else if (MirReferenceOrigins.CarriesOrigin(body, field.Type))
+						{
 							blocked.UnionWith(Components(field.Receiver));
+						}
 
 						break;
 
 					case MirPatternPayload pattern when ValueType(pattern.Subject).Equals(pattern.Owner)
 						&& IsTaggedLoanDescriptor(pattern.Owner):
 						if (LoanPaths(pattern.Type) is not null)
+						{
 							Connect(pattern.Subject, id, [pattern.VariantOrdinal], []);
+						}
 						else if (MirReferenceOrigins.CarriesOrigin(body, pattern.Type))
+						{
 							blocked.UnionWith(Components(pattern.Subject));
+						}
+
 						break;
 
 					case MirVariantTest test when IsTaggedLoanDescriptor(ValueType(test.Operand)):
 						// A verified discriminant observation does not publish the loan.
 						confinedUses.UnionWith(Components(test.Operand));
+
 						break;
 
 					case MirStructValue structure when IsLoanDescriptor(structure.Type):
@@ -557,13 +818,17 @@ internal static class MirSemanticVerifier
 						{
 							var operand = (MirValueInstruction)body.Blocks[field.Value.Block.Ordinal].Instructions[field.Value.Ordinal];
 							if (MirReferenceOrigins.CarriesOrigin(body, operand.Type))
+							{
 								Connect(field.Value, id, [], [field.FieldOrdinal]);
+							}
 						}
+
 						break;
 
 					case MirBorrow { CapturesIndex: false, ConflictingLoans.IsEmpty: true } borrow
 						when LoanSource(borrow.Place) is { } source:
 						Connect(source, id, [], []);
+
 						break;
 
 					case MirDereferenceAddress:
@@ -575,40 +840,51 @@ internal static class MirSemanticVerifier
 
 					case MirRead read when IsScalarLoanAccess(read.Place):
 						confinedUses.UnionWith(MirOperandUses.Values(body, instruction).SelectMany(Components));
+
 						break;
 
 					case MirStore store when IsScalarLoanAccess(store.Place)
 						&& body.Blocks[store.Value.Block.Ordinal].Instructions[store.Value.Ordinal] is MirValueInstruction value
 						&& ScalarPrimitiveFacts.IsScalar(value.Type):
 						confinedUses.UnionWith(MirOperandUses.Values(body, instruction).SelectMany(Components));
+
 						break;
 
 					default:
 						blocked.UnionWith(MirOperandUses.Values(body, instruction).SelectMany(Components));
 						if (instruction is MirBorrow { CapturesIndex: false } root && IsDirectHeapLoan(root))
+						{
 							roots.Add((id, 0));
+						}
+
 						break;
 				}
 			}
 
 			if (block.Terminator is MirOptionBranch optionBranch && IsTaggedLoanDescriptor(ValueType(optionBranch.Option)))
+			{
 				confinedUses.UnionWith(Components(optionBranch.Option));
+			}
 			else if (block.Terminator is MirResultBranch resultBranch && IsTaggedLoanDescriptor(ValueType(resultBranch.Result)))
+			{
 				confinedUses.UnionWith(Components(resultBranch.Result));
+			}
 			else if (block.Terminator is MirSwitch dispatch && ValueType(dispatch.Subject).Equals(dispatch.Owner)
 				&& IsTaggedLoanDescriptor(dispatch.Owner))
+			{
 				confinedUses.UnionWith(Components(dispatch.Subject));
+			}
 			else
+			{
 				blocked.UnionWith(MirOperandUses.Values(body, block.Terminator).SelectMany(Components));
+			}
 
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
 			{
 				for (var index = 0; index < edge.Arguments.Length; index++)
 				{
 					var argument = edge.Arguments[index];
-					if (body.CleanupActions.IsEmpty && !blockedJoins.Contains(edge.Target)
-						&& body.Blocks[edge.Target.Ordinal].Instructions[index] is MirBlockParameter parameter
-						&& (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape || IsLoanDescriptor(parameter.Type)))
+					if (CanConnectParameterArgument(edge, index))
 					{
 						Connect(argument, new MirValueId(edge.Target, index), [], []);
 					}
@@ -632,16 +908,59 @@ internal static class MirSemanticVerifier
 
 		// A read may also receive a value from an unproved writer.
 		// Do not suppress exposure at a shared downstream reborrow.
-		var mixed = Reach(transports.Select(edge => edge.Source).Where(source => !confined.Contains(source)), successors);
-		return confined.Where(component => !mixed.Contains(component) && !unsafeUses.Contains(component)
-			&& body.Blocks[component.Value.Block.Ordinal].Instructions[component.Value.Ordinal] is MirBorrow or MirInvoke)
-			.Select(component => component.Value).ToImmutableHashSet();
+		var unconfinedSources = transports
+			.Select(edge => edge.Source)
+			.Where(source => !confined.Contains(source));
+		var mixed = Reach(unconfinedSources, successors);
 
-		/// <summary>
-		/// Map each selected slot leaf to the matching evaluated value
-		/// leaf using logical field ordinals. A partial write cannot
-		/// define an unselected sibling.
-		/// </summary>
+		return confined
+			.Where(IsConfinedComponent)
+			.Select(component => component.Value)
+			.ToImmutableHashSet();
+
+		// <summary>
+		// Checks whether an edge argument can connect to a reference or loan
+		// block parameter through a clean join.
+		// </summary>
+		bool CanConnectParameterArgument(MirEdge edge, int index)
+		{
+			if (!body.CleanupActions.IsEmpty)
+				return false;
+
+			if (blockedJoins.Contains(edge.Target))
+				return false;
+
+			if (body.Blocks[edge.Target.Ordinal].Instructions[index] is not MirBlockParameter parameter)
+				return false;
+
+			if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape)
+				return true;
+
+			return IsLoanDescriptor(parameter.Type);
+		}
+
+		// <summary>
+		// Keeps confined components that are unblocked and originate at a
+		// borrow or invoke instruction.
+		// </summary>
+		bool IsConfinedComponent((MirValueId Value, int Leaf) component)
+		{
+			if (mixed.Contains(component))
+				return false;
+
+			if (unsafeUses.Contains(component))
+				return false;
+
+			var instruction = body.Blocks[component.Value.Block.Ordinal].Instructions[component.Value.Ordinal];
+
+			return instruction is MirBorrow or MirInvoke;
+		}
+
+		// <summary>
+		// Maps each selected slot leaf to the matching evaluated value leaf
+		// using logical field ordinals. A partial write cannot define an
+		// unselected sibling.
+		// </summary>
 		List<(int SlotLeaf, int ValueLeaf)>? MapSlotComponents(HirLocalId slot, MirValueId value, ImmutableArray<int> prefix)
 		{
 			var slotPaths = LoanPaths(body.Locals[slot.Ordinal].Type);
@@ -660,14 +979,24 @@ internal static class MirSemanticVerifier
 			}
 
 			var expected = slotPaths.Count(path => path.Take(prefix.Length).SequenceEqual(prefix));
+
 			return mapping.Count == expected && expected > 0 ? mapping : null;
 		}
 
+		// <summary>
+		// Returns the logical field ordinal prefix of a direct place.
+		// </summary>
 		ImmutableArray<int> FieldPrefix(MirDirectPlace direct)
 		{
-			return direct.Projections.Select(projection => projection.Ordinal).ToImmutableArray();
+			return direct.Projections
+				.Select(projection => projection.Ordinal)
+				.ToImmutableArray();
 		}
 
+		// <summary>
+		// Records a write to the selected slot leaves or drops the slot when
+		// the written value does not match its closed shape.
+		// </summary>
 		void RecordWrite(Dictionary<(HirLocalId Slot, int Leaf), (MirValueId Value, int Leaf)> writes,
 			HirLocalId slot, MirValueId written, ImmutableArray<int> prefix)
 		{
@@ -683,6 +1012,10 @@ internal static class MirSemanticVerifier
 			}
 		}
 
+		// <summary>
+		// Connects a slot write to matching reads or blocks the written
+		// components when its shape is not closed.
+		// </summary>
 		void AddSlotTransport(HirLocalId slot, MirValueId written, ImmutableArray<int> prefix)
 		{
 			if (MapSlotComponents(slot, written, prefix) is not { } mapping)
@@ -706,25 +1039,33 @@ internal static class MirSemanticVerifier
 							continue;
 					}
 					else if (incomingSources.TryGetValue(target, out var incoming) && !incoming.Contains(source))
+					{
 						continue;
+					}
 
 					transports.Add((source, target));
 				}
 			}
 		}
 
-		// An initialization in a previous activation is not a definition
-		// of a read following the current storage begin.
+		// <summary>
+		// An initialization in a previous activation is not a definition of a
+		// read following the current storage begin.
+		// </summary>
 		bool BeginsBeforeRead(MirValueId read, HirLocalId slot)
 		{
-			return body.Blocks[read.Block.Ordinal].Instructions.Take(read.Ordinal)
-				.OfType<MirStorageBegin>().Any(begin => begin.Local == slot);
+			return body.Blocks[read.Block.Ordinal].Instructions
+				.Take(read.Ordinal)
+				.OfType<MirStorageBegin>()
+				.Any(begin => begin.Local == slot);
 		}
 
-		// Search backwards through the existing verified CFG, stopping at
+		// <summary>
+		// Searches backwards through the existing verified CFG, stopping at
 		// the last direct writer on each path. Repeated nodes need not be
 		// expanded twice: this is a finite may-set of static value sites,
 		// not a claim about a particular dynamic loop iteration.
+		// </summary>
 		HashSet<(MirValueId Value, int Leaf)>? FindIncomingWrites(MirBlockId target, HirLocalId slot, int leaf, HirRegionId scope)
 		{
 			var result = new HashSet<(MirValueId Value, int Leaf)>();
@@ -750,6 +1091,10 @@ internal static class MirSemanticVerifier
 
 			return result;
 
+			// <summary>
+			// Enqueues all reachable predecessors of a block unless the walk
+			// crosses a scope-exiting edge.
+			// </summary>
 			bool AddPredecessors(MirBlockId block)
 			{
 				var predecessors = flow.Predecessors(block);
@@ -770,17 +1115,21 @@ internal static class MirSemanticVerifier
 			}
 		}
 
+		// <summary>
+		// Returns the local slot directly named by a place instruction, or null
+		// for projected or non-local places.
+		// </summary>
 		HirLocalId? Slot(MirPlaceId place)
 		{
 			return Instruction(place) is MirLocalAddress address ? address.Local : null;
 		}
 
-		/// <summary>
-		/// Enumerate logical reference leaves of a closed non-owning
-		/// descriptor. Unsupported shapes and recursive value paths do not
-		/// establish component transport. Limit expansion of wide shapes;
-		/// losing precision here cannot grant a release.
-		/// </summary>
+		// <summary>
+		// Enumerates logical reference leaves of a closed non-owning
+		// descriptor. Unsupported shapes and recursive value paths do not
+		// establish component transport. Limit expansion of wide shapes;
+		// losing precision here cannot grant a release.
+		// </summary>
 		List<ImmutableArray<int>>? LoanPaths(TypeIdentity type)
 		{
 			if (paths.TryGetValue(type, out var cached))
@@ -808,7 +1157,10 @@ internal static class MirSemanticVerifier
 					continue;
 
 				var componentShape = body.StorageShapes.GetValueOrDefault(component);
-				if (componentShape is HirEnumShape || componentShape is not HirReferenceShape && ScalarPrimitiveFacts.IsScalar(component))
+				if (componentShape is HirEnumShape)
+					continue;
+
+				if (componentShape is not HirReferenceShape && ScalarPrimitiveFacts.IsScalar(component))
 					continue;
 
 				var nested = LoanPaths(component);
@@ -825,52 +1177,68 @@ internal static class MirSemanticVerifier
 			}
 
 			visiting.Remove(type);
+
 			return paths[type] = leaves.Count == 0 ? null : leaves;
 		}
 
-		/// <summary>
-		/// Only closed, copyable tagged values with known reference paths
-		/// participate. A reference to tagged storage is a different
-		/// value and cannot use the by-value payload rule.
-		/// </summary>
+		// <summary>
+		// Checks that only closed, copyable tagged values with known reference
+		// paths participate. A reference to tagged storage is a different
+		// value and cannot use the by-value payload rule.
+		// </summary>
 		bool IsTaggedLoanDescriptor(TypeIdentity type)
 		{
-			return body.StorageShapes.GetValueOrDefault(type) is (HirOptionShape or HirUnionShape or HirResultShape)
-				&& LoanPaths(type) is not null;
+			if (body.StorageShapes.GetValueOrDefault(type) is not (HirOptionShape or HirUnionShape or HirResultShape))
+				return false;
+
+			return LoanPaths(type) is not null;
 		}
 
+		// <summary>
+		// Checks whether a struct or tagged type has closed reference leaves.
+		// </summary>
 		bool IsLoanDescriptor(TypeIdentity type)
 		{
-			return (body.StorageShapes.GetValueOrDefault(type) is HirStructShape || IsTaggedLoanDescriptor(type))
-				&& LoanPaths(type) is not null;
+			if (body.StorageShapes.GetValueOrDefault(type) is not HirStructShape && !IsTaggedLoanDescriptor(type))
+				return false;
+
+			return LoanPaths(type) is not null;
 		}
 
+		// <summary>
+		// Returns the declared type of an evaluated value instruction.
+		// </summary>
 		TypeIdentity ValueType(MirValueId value)
 		{
 			return ((MirValueInstruction)body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal]).Type;
 		}
 
+		// <summary>
+		// Returns the reference leaf paths of the evaluated value.
+		// </summary>
 		List<ImmutableArray<int>>? ValuePaths(MirValueId value)
 		{
 			return LoanPaths(ValueType(value));
 		}
 
-		/// <summary>
-		/// Whole-value consumers observe every logical reference leaf.
-		/// Unsupported value types keep a conservative opaque node.
-		/// </summary>
+		// <summary>
+		// Whole-value consumers observe every logical reference leaf.
+		// Unsupported value types keep a conservative opaque node.
+		// </summary>
 		IEnumerable<(MirValueId Value, int Leaf)> Components(MirValueId value)
 		{
 			var count = ValuePaths(value)?.Count ?? 1;
-			return Enumerable.Range(0, count).Select(leaf => (value, leaf));
+
+			return Enumerable.Range(0, count)
+				.Select(leaf => (value, leaf));
 		}
 
-		/// <summary>
-		/// Link only matching logical subpaths of the selected source
-		/// and target. Formation prefixes a field; extraction removes
-		/// that prefix; a copy preserves it. Missing evidence blocks the
-		/// entire source rather than silently dropping a dependency.
-		/// </summary>
+		// <summary>
+		// Links only matching logical subpaths of the selected source and
+		// target. Formation prefixes a field; extraction removes that prefix;
+		// a copy preserves it. Missing evidence blocks the entire source
+		// rather than silently dropping a dependency.
+		// </summary>
 		void Connect(MirValueId source, MirValueId target, ImmutableArray<int> sourcePrefix, ImmutableArray<int> targetPrefix)
 		{
 			var sourcePaths = ValuePaths(source);
@@ -902,64 +1270,112 @@ internal static class MirSemanticVerifier
 
 			var expected = targetPaths.Count(path => path.Take(targetPrefix.Length).SequenceEqual(targetPrefix));
 			if (matches == 0 || matches != expected)
+			{
 				blocked.UnionWith(Components(source));
+			}
 		}
 
-		/// <summary>
-		/// Resolve only direct field paths rooted in a closed reference
-		/// descriptor. Dereferences and indexed paths are not slot reads.
-		/// </summary>
+		// <summary>
+		// Resolves only direct field paths rooted in a closed reference
+		// descriptor. Dereferences and indexed paths are not slot reads.
+		// </summary>
 		HirLocalId? DescriptorSlot(MirFieldAddress field)
 		{
-			if (MirDirectPlace.Resolve(body, field.Receiver) is not { } direct
-				|| !direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)
-				|| !IsLoanDescriptor(direct.RootType))
+			if (MirDirectPlace.Resolve(body, field.Receiver) is not { } direct)
+				return null;
+
+			if (!direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field))
+				return null;
+
+			if (!IsLoanDescriptor(direct.RootType))
 				return null;
 
 			return direct.Local;
 		}
 
+		// <summary>
+		// Checks whether a field address is rooted in a closed descriptor slot.
+		// </summary>
 		bool IsDescriptorField(MirFieldAddress field)
 		{
 			return DescriptorSlot(field) is not null;
 		}
 
+		// <summary>
+		// Returns the closed descriptor slot read through a place, or null when
+		// the place is not a descriptor read.
+		// </summary>
 		HirLocalId? ReadSlot(MirPlaceId place)
 		{
 			return Instruction(place) is MirFieldAddress field ? DescriptorSlot(field) : Slot(place);
 		}
 
-		/// <summary>
-		/// Whole and projected writes of a closed descriptor define only
-		/// the reference leaves of the exact direct destination. Indirect,
-		/// indexed and reference-slot writes remain outside this seam.
-		/// </summary>
+		// <summary>
+		// Whole and projected writes of a closed descriptor define only the
+		// reference leaves of the exact direct destination. Indirect, indexed
+		// and reference-slot writes remain outside this seam.
+		// </summary>
 		MirDirectPlace? DescriptorStorePlace(MirStore store)
 		{
-			if (MirDirectPlace.Resolve(body, store.Place) is not { } direct || !slots.Contains(direct.Local)
-				|| !IsLoanDescriptor(direct.RootType) || direct.Projections.Any(projection => projection.Kind != MirProjectionKind.Field)
-				|| Instruction(store.Place) is not MirPlaceInstruction destination || !IsLoanDescriptor(destination.Type)
-				|| body.Blocks[store.Value.Block.Ordinal].Instructions[store.Value.Ordinal] is not MirValueInstruction value
-				|| !value.Type.Equals(destination.Type))
+			if (MirDirectPlace.Resolve(body, store.Place) is not { } direct)
+				return null;
+
+			if (!slots.Contains(direct.Local))
+				return null;
+
+			if (!IsLoanDescriptor(direct.RootType))
+				return null;
+
+			if (direct.Projections.Any(projection => projection.Kind != MirProjectionKind.Field))
+				return null;
+
+			if (Instruction(store.Place) is not MirPlaceInstruction destination)
+				return null;
+
+			if (!IsLoanDescriptor(destination.Type))
+				return null;
+
+			if (body.Blocks[store.Value.Block.Ordinal].Instructions[store.Value.Ordinal] is not MirValueInstruction value)
+				return null;
+
+			if (!value.Type.Equals(destination.Type))
 				return null;
 
 			return direct;
 		}
 
-		/// <summary>
-		/// A direct scalar sibling store cannot replace a reference
-		/// component or expose its containing descriptor. Reference writes
-		/// and indirect stores still invalidate the closed-slot proof.
-		/// </summary>
+		// <summary>
+		// A direct scalar sibling store cannot replace a reference component or
+		// expose its containing descriptor. Reference writes and indirect stores
+		// still invalidate the closed-slot proof.
+		// </summary>
 		bool IsDescriptorScalarStore(MirStore store)
 		{
-			return Instruction(store.Place) is MirFieldAddress field
-				&& ScalarPrimitiveFacts.IsScalar(field.Type) && !MirReferenceOrigins.CarriesOrigin(body, field.Type)
-				&& DescriptorSlot(field) is { } slot && slots.Contains(slot)
-				&& body.Blocks[store.Value.Block.Ordinal].Instructions[store.Value.Ordinal] is MirValueInstruction value
-				&& field.Type.Equals(value.Type);
+			if (Instruction(store.Place) is not MirFieldAddress field)
+				return false;
+
+			if (!ScalarPrimitiveFacts.IsScalar(field.Type))
+				return false;
+
+			if (MirReferenceOrigins.CarriesOrigin(body, field.Type))
+				return false;
+
+			if (DescriptorSlot(field) is not { } slot)
+				return false;
+
+			if (!slots.Contains(slot))
+				return false;
+
+			if (body.Blocks[store.Value.Block.Ordinal].Instructions[store.Value.Ordinal] is not MirValueInstruction value)
+				return false;
+
+			return field.Type.Equals(value.Type);
 		}
 
+		// <summary>
+		// Excludes the closed slot of every direct place used by an unsupported
+		// consumer, invalidating the descriptor proof.
+		// </summary>
 		void ExcludeSlots(IEnumerable<MirPlaceId> places)
 		{
 			foreach (var place in places)
@@ -967,30 +1383,39 @@ internal static class MirSemanticVerifier
 				// A reference write, borrow or other unsupported projected
 				// consumer invalidates the entire descriptor's closed-slot proof.
 				if (MirDirectPlace.Resolve(body, place) is { } direct)
+				{
 					slots.Remove(direct.Local);
+				}
 			}
 		}
 
+		// <summary>
+		// Returns the instruction defined at a place identity.
+		// </summary>
 		MirInstruction Instruction(MirPlaceId place)
 		{
 			return body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal];
 		}
 
-		/// <summary>
-		/// Finds the evaluated reference through a chain of detached
-		/// inline fields. Reference-bearing and owning intermediate
-		/// values, indexed projections and raw addresses are barriers.
-		/// The graph's field contracts have already been checked.
-		/// </summary>
+		// <summary>
+		// Finds the evaluated reference through a chain of detached inline
+		// fields. Reference-bearing and owning intermediate values, indexed
+		// projections and raw addresses are barriers. The graph's field
+		// contracts have already been checked.
+		// </summary>
 		MirValueId? FindLoanBase(MirPlaceId place)
 		{
 			var instruction = Instruction(place);
 			while (instruction is MirFieldAddress field)
 			{
-				if (!ScalarPrimitiveFacts.IsScalar(field.Type)
-					&& (body.StorageShapes.GetValueOrDefault(field.Type) is not HirStructShape
-						|| !HirCopyableCallValue.SupportsDetachedStorage(field.Type, body.StorageShapes)))
-					return null;
+				if (!ScalarPrimitiveFacts.IsScalar(field.Type))
+				{
+					if (body.StorageShapes.GetValueOrDefault(field.Type) is not HirStructShape)
+						return null;
+
+					if (!HirCopyableCallValue.SupportsDetachedStorage(field.Type, body.StorageShapes))
+						return null;
+				}
 
 				instruction = Instruction(field.Receiver);
 			}
@@ -998,8 +1423,10 @@ internal static class MirSemanticVerifier
 			return instruction is MirDereferenceAddress dereference ? dereference.Reference : null;
 		}
 
+		// <summary>
 		// Reborrowing a scalar leaf retains the evaluated parent loan.
 		// Every downstream use participates in the same relation.
+		// </summary>
 		MirValueId? LoanSource(MirPlaceId place)
 		{
 			if (Instruction(place) is MirDereferenceAddress dereference)
@@ -1009,40 +1436,71 @@ internal static class MirSemanticVerifier
 				? FindLoanBase(place) : null;
 		}
 
+		// <summary>
+		// Checks whether a place accesses a scalar payload of a confined loan.
+		// </summary>
 		bool IsScalarLoanAccess(MirPlaceId place)
 		{
-			return Instruction(place) is MirPlaceInstruction payload && ScalarPrimitiveFacts.IsScalar(payload.Type)
-				&& FindLoanBase(place) is not null;
+			if (Instruction(place) is not MirPlaceInstruction payload)
+				return false;
+
+			if (!ScalarPrimitiveFacts.IsScalar(payload.Type))
+				return false;
+
+			return FindLoanBase(place) is not null;
 		}
 
+		// <summary>
+		// Checks whether a borrow directly loans a heap local or one of its
+		// detached struct fields without dynamic indexing.
+		// </summary>
 		bool IsDirectHeapLoan(MirBorrow borrow)
 		{
-			return MirDirectPlace.Resolve(body, borrow.Place) is { } direct
-				&& body.Locals[direct.Local.Ordinal].IsHeapAllocated
-				&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)
-				&& Instruction(borrow.Place) is MirPlaceInstruction place
-				&& (direct.Projections.IsEmpty
-					? body.StorageShapes.GetValueOrDefault(place.Type) is HirStructShape
-						&& HirCopyableCallValue.SupportsDetachedStorage(place.Type, body.StorageShapes)
-					: ScalarPrimitiveFacts.IsScalar(place.Type));
-		}
+			if (MirDirectPlace.Resolve(body, borrow.Place) is not { } direct)
+				return false;
 
-		static HashSet<(MirValueId Value, int Leaf)> Reach(IEnumerable<(MirValueId Value, int Leaf)> seeds,
-			ILookup<(MirValueId Value, int Leaf), (MirValueId Value, int Leaf)> edges)
-		{
-			var visited = seeds.ToHashSet();
-			var pending = new Queue<(MirValueId Value, int Leaf)>(visited);
-			while (pending.TryDequeue(out var current))
+			if (!body.Locals[direct.Local.Ordinal].IsHeapAllocated)
+				return false;
+
+			if (!direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field))
+				return false;
+
+			if (Instruction(borrow.Place) is not MirPlaceInstruction place)
+				return false;
+
+			if (direct.Projections.IsEmpty)
 			{
-				foreach (var next in edges[current])
-				{
-					if (visited.Add(next))
-						pending.Enqueue(next);
-				}
+				if (body.StorageShapes.GetValueOrDefault(place.Type) is not HirStructShape)
+					return false;
+
+				return HirCopyableCallValue.SupportsDetachedStorage(place.Type, body.StorageShapes);
 			}
 
-			return visited;
+			return ScalarPrimitiveFacts.IsScalar(place.Type);
 		}
+	}
+
+	/// <summary>
+	/// Computes the finite reachability closure of seed components over the
+	/// transport relation.
+	/// </summary>
+	private static HashSet<(MirValueId Value, int Leaf)> Reach(IEnumerable<(MirValueId Value, int Leaf)> seeds,
+		ILookup<(MirValueId Value, int Leaf), (MirValueId Value, int Leaf)> edges)
+	{
+		var visited = seeds.ToHashSet();
+		var pending = new Queue<(MirValueId Value, int Leaf)>(visited);
+		while (pending.TryDequeue(out var current))
+		{
+			foreach (var next in edges[current])
+			{
+				if (visited.Add(next))
+				{
+					pending.Enqueue(next);
+				}
+			}
+		}
+
+		return visited;
 	}
 
 	/// <summary>
@@ -1054,94 +1512,242 @@ internal static class MirSemanticVerifier
 		bool privateRelease, Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
-		if (!MirStructuralVerifier.IsStructurallyValid(body)
-			|| body.BodyInstanceId is not { } instance || !ReferenceEquals(instance.Revision, body.Revision)
-			|| instance.Source.Snapshot is null || instance.Source.Ordinal < 0
-			|| body.EnvironmentId is not { } environment || environment.Source.Snapshot is null
-			|| string.IsNullOrWhiteSpace(environment.Source.ResolutionKey)
-			|| environment.Source.SubstitutionKey is null
-			|| body.NativeIntegerBits is not (32 or 64) || body.Signature.Callable.IsDependent
-			|| !MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes) || body.Blocks.IsDefaultOrEmpty || body.Scopes.IsDefaultOrEmpty
-			|| body.Locals.IsDefault || body.Locals.Length < body.Signature.Parameters.Length
-			|| !IsBlock(body.Entry))
-		{
+		if (!MirStructuralVerifier.IsStructurallyValid(body))
 			return false;
-		}
 
-		if (body.GlobalStorage.Any(pair => !pair.Key.Equals(pair.Value.Identity) || !pair.Key.IsNominalDeclaration
-			|| !ReferenceEquals(pair.Key.Universe, body.Signature.Callable.Universe) || string.IsNullOrWhiteSpace(pair.Value.QualifiedName)
-			|| !ValidGlobalLinkage(pair.Value) || !MirTypeContracts.SupportsValue(pair.Value.Type, body.StorageShapes)
-			|| IsOwned(pair.Value.Type)))
+		if (body.BodyInstanceId is not { } instance)
+			return false;
+
+		if (!ReferenceEquals(instance.Revision, body.Revision))
+			return false;
+
+		if (instance.Source.Snapshot is null)
+			return false;
+
+		if (instance.Source.Ordinal < 0)
+			return false;
+
+		if (body.EnvironmentId is not { } environment)
+			return false;
+
+		if (environment.Source.Snapshot is null)
+			return false;
+
+		if (string.IsNullOrWhiteSpace(environment.Source.ResolutionKey))
+			return false;
+
+		if (environment.Source.SubstitutionKey is null)
+			return false;
+
+		if (body.NativeIntegerBits is not (32 or 64))
+			return false;
+
+		if (body.Signature.Callable.IsDependent)
+			return false;
+
+		if (!MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes))
+			return false;
+
+		if (body.Blocks.IsDefaultOrEmpty || body.Scopes.IsDefaultOrEmpty || body.Locals.IsDefault)
+			return false;
+
+		if (body.Locals.Length < body.Signature.Parameters.Length)
+			return false;
+
+		if (!IsBlock(body.Entry))
+			return false;
+
+		if (body.GlobalStorage.Any(pair => !IsValidGlobalEntry(pair)))
 			return false;
 
 		var scopes = new Dictionary<HirRegionId, MirScope>();
 		foreach (var scope in body.Scopes)
 		{
-			if (!ReferenceEquals(scope.Id.Revision, body.SourceRevision) || scope.Id.Ordinal < 0
-				|| (scope.Parent is { } parent ? !scopes.ContainsKey(parent) : scope.Id != body.RootScope)
-				|| !scopes.TryAdd(scope.Id, scope))
+			if (!ReferenceEquals(scope.Id.Revision, body.SourceRevision))
+				return false;
+
+			if (scope.Id.Ordinal < 0)
+				return false;
+
+			if (scope.Parent is { } parent)
+			{
+				if (!scopes.ContainsKey(parent))
+					return false;
+			}
+			else if (scope.Id != body.RootScope)
 			{
 				return false;
 			}
+
+			if (!scopes.TryAdd(scope.Id, scope))
+				return false;
 		}
 
-		if (!scopes.TryGetValue(body.RootScope, out var root) || root.Parent is not null || body.Blocks[body.Entry.Ordinal].Scope != body.RootScope)
+		if (!scopes.TryGetValue(body.RootScope, out var root))
 			return false;
 
-		if (body.CaptureSlots.IsDefault || body.LambdaOrigin is null && !body.CaptureSlots.IsEmpty
-			|| body.LambdaOrigin is not null && (body.ForwardingThunk is not null || body.NativeExport is not null
-				|| body.LambdaOrigin is not HirGeneratedOrigin
+		if (root.Parent is not null)
+			return false;
+
+		if (body.Blocks[body.Entry.Ordinal].Scope != body.RootScope)
+			return false;
+
+		if (body.CaptureSlots.IsDefault)
+			return false;
+
+		var lambdaOrigin = body.LambdaOrigin;
+		if (lambdaOrigin is null && !body.CaptureSlots.IsEmpty)
+			return false;
+
+		if (lambdaOrigin is not null)
+		{
+			if (body.ForwardingThunk is not null || body.NativeExport is not null)
+				return false;
+
+			if (lambdaOrigin is not HirGeneratedOrigin
 				{
 					Purpose: HirGeneratedPurpose.LambdaBody,
 					Role: HirGeneratedRole.ClosureBody
-				}
-				|| body.AllowsUnsafe || body.Receiver is not null || body.ConstructorOwner is not null || body.DestructorOwner is not null
-				|| body.LambdaOrigin.FilePath != root.Origin.FilePath)
-			|| body.ForwardingThunk is { } forwarding && (body.AllowsUnsafe || body.NativeExport is not null
-				|| body.Receiver is not null || body.ConstructorOwner is not null || body.DestructorOwner is not null
-				|| forwarding.ContextReceiver is { } contextSlot && contextSlot != new HirLocalId(body.SourceRevision, body.Signature.Parameters.Length)
-				|| body.Locals.Length != body.Signature.Parameters.Length + (forwarding.ContextReceiver.HasValue ? 1 : 0))
-			|| body.Locals.Length < body.Signature.Parameters.Length + body.CaptureSlots.Length)
+				})
+			{
+				return false;
+			}
+
+			if (body.AllowsUnsafe)
+				return false;
+
+			if (body.Receiver is not null || body.ConstructorOwner is not null || body.DestructorOwner is not null)
+				return false;
+
+			if (lambdaOrigin.FilePath != root.Origin.FilePath)
+				return false;
+		}
+
+		if (body.ForwardingThunk is { } forwarding)
+		{
+			if (body.AllowsUnsafe || body.NativeExport is not null)
+				return false;
+
+			if (body.Receiver is not null || body.ConstructorOwner is not null || body.DestructorOwner is not null)
+				return false;
+
+			if (forwarding.ContextReceiver is { } contextSlot)
+			{
+				if (contextSlot != new HirLocalId(body.SourceRevision, body.Signature.Parameters.Length))
+					return false;
+			}
+
+			var expectedLocals = body.Signature.Parameters.Length + (forwarding.ContextReceiver.HasValue ? 1 : 0);
+			if (body.Locals.Length != expectedLocals)
+				return false;
+		}
+
+		if (body.Locals.Length < body.Signature.Parameters.Length + body.CaptureSlots.Length)
 			return false;
 
-		if (root.IsUnsafe || body.NativeExport is { } export && (string.IsNullOrWhiteSpace(export.LinkageName)
-			|| body.Receiver is not null || body.ConstructorOwner is not null || body.DestructorOwner is not null
-			|| body.Signature.Parameters.Any(parameter => parameter.PassingMode is not (HirPassingMode.Value or HirPassingMode.RawPointer) || parameter.Default is not null)
-			|| !export.Abi.MatchesNativeSourceSignature(body.Signature.ReturnType, body.Signature.Parameters.Select(parameter => parameter.Type))))
+		if (root.IsUnsafe)
 			return false;
 
-		if (body.Receiver is { } receiver && (body.Signature.Parameters.IsEmpty
-			|| receiver != body.Locals[0].Id || body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape))
-			return false;
+		if (body.NativeExport is { } export)
+		{
+			if (string.IsNullOrWhiteSpace(export.LinkageName))
+				return false;
+
+			if (body.Receiver is not null || body.ConstructorOwner is not null || body.DestructorOwner is not null)
+				return false;
+
+			if (body.Signature.Parameters.Any(parameter => parameter.PassingMode is not (HirPassingMode.Value or HirPassingMode.RawPointer) || parameter.Default is not null))
+				return false;
+
+			var parameterTypes = body.Signature.Parameters.Select(parameter => parameter.Type);
+			if (!export.Abi.MatchesNativeSourceSignature(body.Signature.ReturnType, parameterTypes))
+				return false;
+		}
+
+		if (body.Receiver is { } receiver)
+		{
+			if (body.Signature.Parameters.IsEmpty)
+				return false;
+
+			if (receiver != body.Locals[0].Id)
+				return false;
+
+			if (body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape)
+				return false;
+		}
 
 		// An incoming instance receiver predates every local reservation.
 		// Admit only an immutable descriptor of a scalar-field, non-owning
 		// struct. The ordinary reference-origin entry fact then accounts for
 		// its external backing; call/store retention checks remain mandatory.
 		// Check the same boundary on the final exact graph, not only inference.
-		if (body.Receiver is not null
-			&& (privateRelease || inferredTransfers is not null
-				|| body.Blocks.Any(block => block.Terminator is MirReturn { HasExactBackingSelection: true }))
-			&& (body.ConstructorOwner is not null || body.DestructorOwner is not null
-				|| body.Locals[0] is not { IsParameter: true, IsMutable: false, IsHeapAllocated: false }
-				|| body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape incoming
-				|| body.StorageShapes.GetValueOrDefault(incoming.Referent) is not HirStructShape { Destructor: null } receiverShape
-				|| !receiverShape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))))
-			return false;
+		if (body.Receiver is not null)
+		{
+			var requiresIncomingDescriptor = privateRelease || inferredTransfers is not null
+				|| body.Blocks.Any(block => block.Terminator is MirReturn { HasExactBackingSelection: true });
+			if (requiresIncomingDescriptor)
+			{
+				if (body.ConstructorOwner is not null || body.DestructorOwner is not null)
+					return false;
 
-		if (body.ConstructorOwner is { } constructor && (body.Receiver is null || body.DestructorOwner is not null
-			|| !body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
-			|| body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape { IsMutable: true } constructionReference
-			|| !constructionReference.Referent.Equals(constructor)))
-			return false;
+				if (body.Locals[0] is not { IsParameter: true, IsMutable: false, IsHeapAllocated: false })
+					return false;
 
-		if (body.DestructorOwner is { } destructor && (body.Receiver is null || body.ConstructorOwner is not null
-			|| body.Signature.Parameters.Length != 1 || !body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
-			|| body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape destructorReference
-			|| !destructorReference.Referent.Equals(destructor)
-			|| body.StorageShapes.GetValueOrDefault(destructor) is not HirStructShape { Destructor: { } selectedDestructor }
-			|| !selectedDestructor.Equals(body.Signature.Callable)))
-			return false;
+				if (body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape incoming)
+					return false;
+
+				if (body.StorageShapes.GetValueOrDefault(incoming.Referent) is not HirStructShape { Destructor: null } receiverShape)
+					return false;
+
+				if (!receiverShape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
+					return false;
+			}
+		}
+
+		if (body.ConstructorOwner is { } constructor)
+		{
+			if (body.Receiver is null)
+				return false;
+
+			if (body.DestructorOwner is not null)
+				return false;
+
+			if (!body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
+				return false;
+
+			if (body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape { IsMutable: true } constructionReference)
+				return false;
+
+			if (!constructionReference.Referent.Equals(constructor))
+				return false;
+		}
+
+		if (body.DestructorOwner is { } destructor)
+		{
+			if (body.Receiver is null)
+				return false;
+
+			if (body.ConstructorOwner is not null)
+				return false;
+
+			if (body.Signature.Parameters.Length != 1)
+				return false;
+
+			if (!body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
+				return false;
+
+			if (body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape destructorReference)
+				return false;
+
+			if (!destructorReference.Referent.Equals(destructor))
+				return false;
+
+			if (body.StorageShapes.GetValueOrDefault(destructor) is not HirStructShape { Destructor: { } selectedDestructor })
+				return false;
+
+			if (!selectedDestructor.Equals(body.Signature.Callable))
+				return false;
+		}
 
 		var declarations = new Dictionary<HirLocalId, HirRegionId>();
 		var declarationSites = new Dictionary<HirLocalId, (MirBlockId Block, int Ordinal)>();
@@ -1160,33 +1766,77 @@ internal static class MirSemanticVerifier
 			var captureIndex = index - body.Signature.Parameters.Length;
 			var isCapture = captureIndex >= 0 && captureIndex < body.CaptureSlots.Length;
 			var isContext = body.ForwardingThunk?.ContextReceiver == local.Id;
-			if (local.Id != new HirLocalId(body.SourceRevision, index) || !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes)
-				|| local.IsHeapAllocated && local.IsParameter || local.IsParameter != (isParameter || isCapture || isContext) || !OriginIsValid(local.Origin)
-				|| isParameter && (local.IsMutable || !local.Type.Equals(body.Signature.Parameters[index].Type)))
-			{
+			if (local.Id != new HirLocalId(body.SourceRevision, index))
 				return false;
+
+			if (!MirTypeContracts.SupportsValue(local.Type, body.StorageShapes))
+				return false;
+
+			if (local.IsHeapAllocated && local.IsParameter)
+				return false;
+
+			if (local.IsParameter != (isParameter || isCapture || isContext))
+				return false;
+
+			if (!OriginIsValid(local.Origin))
+				return false;
+
+			if (isParameter)
+			{
+				if (local.IsMutable)
+					return false;
+
+				if (!local.Type.Equals(body.Signature.Parameters[index].Type))
+					return false;
 			}
 
 			if (isCapture)
 			{
 				var slot = body.CaptureSlots[captureIndex];
-				if (slot.Local != local.Id || local.IsMutable || !slot.Type.Equals(local.Type) || !HirCopyableCallValue.SupportsCaptureStorage(slot.Type, body.StorageShapes)
-					|| slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move or LambdaCaptureMode.Ref))
+				if (slot.Local != local.Id)
+					return false;
+
+				if (local.IsMutable)
+					return false;
+
+				if (!slot.Type.Equals(local.Type))
+					return false;
+
+				if (!HirCopyableCallValue.SupportsCaptureStorage(slot.Type, body.StorageShapes))
+					return false;
+
+				if (slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move or LambdaCaptureMode.Ref))
 					return false;
 			}
 
-			if (isContext && (local.IsMutable || body.StorageShapes.GetValueOrDefault(local.Type) is not HirReferenceShape { IsMutable: false }))
-				return false;
+			if (isContext)
+			{
+				if (local.IsMutable)
+					return false;
+
+				if (body.StorageShapes.GetValueOrDefault(local.Type) is not HirReferenceShape { IsMutable: false })
+					return false;
+			}
 
 			if (local.IsParameter)
+			{
 				declarations.Add(local.Id, body.RootScope);
+			}
 		}
 
 		for (var index = 0; index < body.Blocks.Length; index++)
 		{
 			var block = body.Blocks[index];
-			if (block.Id != new MirBlockId(body.Revision, index) || !scopes.ContainsKey(block.Scope) || block.Instructions.IsDefault
-				|| !MirInstructionSchema.IsAdmitted(block.Terminator))
+			if (block.Id != new MirBlockId(body.Revision, index))
+				return false;
+
+			if (!scopes.ContainsKey(block.Scope))
+				return false;
+
+			if (block.Instructions.IsDefault)
+				return false;
+
+			if (!MirInstructionSchema.IsAdmitted(block.Terminator))
 				return false;
 
 			if (block.Instructions.Any(instruction => !MirInstructionSchema.IsAdmitted(instruction)))
@@ -1195,23 +1845,40 @@ internal static class MirSemanticVerifier
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
-				if (instruction is MirStorageBegin begin && (GetLocal(begin.Local) is not { IsParameter: false }
-					|| !declarations.TryAdd(begin.Local, block.Scope) || !declarationSites.TryAdd(begin.Local, (block.Id, ordinal))))
+				if (instruction is MirStorageBegin begin)
 				{
-					return false;
+					if (GetLocal(begin.Local) is not { IsParameter: false })
+						return false;
+
+					if (!declarations.TryAdd(begin.Local, block.Scope))
+						return false;
+
+					if (!declarationSites.TryAdd(begin.Local, (block.Id, ordinal)))
+						return false;
 				}
 
-				if (instruction is MirInitialize initialize && !initializationSites.TryAdd(initialize.Local, (block.Id, ordinal)))
-					return false;
+				if (instruction is MirInitialize initialize)
+				{
+					if (!initializationSites.TryAdd(initialize.Local, (block.Id, ordinal)))
+						return false;
+				}
 
 				if (instruction is MirInvoke { Selection.Receiver.Source.Kind: HirReceiverKind.DelegatingDestination })
+				{
 					delegations++;
+				}
 
-				if (instruction is MirHeapReserve reserve && !heapReservations.TryAdd(reserve.Local, new MirPlaceId(block.Id, ordinal)))
-					return false;
+				if (instruction is MirHeapReserve reserve)
+				{
+					if (!heapReservations.TryAdd(reserve.Local, new MirPlaceId(block.Id, ordinal)))
+						return false;
+				}
 
-				if (instruction is MirHeapPublish publish && !heapPublications.TryAdd(publish.Allocation, new MirValueId(block.Id, ordinal)))
-					return false;
+				if (instruction is MirHeapPublish publish)
+				{
+					if (!heapPublications.TryAdd(publish.Allocation, new MirValueId(block.Id, ordinal)))
+						return false;
+				}
 
 				if (instruction is MirHeapInitializeField field)
 				{
@@ -1225,7 +1892,9 @@ internal static class MirSemanticVerifier
 				}
 
 				if (instruction is MirConstructionAddress)
+				{
 					freshPlaces.Add(new MirPlaceId(block.Id, ordinal));
+				}
 
 				if (instruction is MirConstruct construct)
 				{
@@ -1242,15 +1911,29 @@ internal static class MirSemanticVerifier
 					}
 				}
 
-				if (instruction is MirBlockParameter && (block.Id == body.Entry
-					|| ordinal > 0 && block.Instructions[ordinal - 1] is not MirBlockParameter))
-					return false;
+				if (instruction is MirBlockParameter)
+				{
+					if (block.Id == body.Entry)
+						return false;
+
+					if (ordinal > 0 && block.Instructions[ordinal - 1] is not MirBlockParameter)
+						return false;
+				}
 			}
 		}
 
-		if (!heapReservations.Keys.ToHashSet().SetEquals(body.Locals.Where(local => local.IsHeapAllocated).Select(local => local.Id))
-			|| !heapReservations.Values.ToHashSet().SetEquals(heapPublications.Keys)
-			|| heapFields.Keys.Any(key => !heapPublications.ContainsKey(key)))
+		var reservedLocals = heapReservations.Keys.ToHashSet();
+		var allocatedLocals = body.Locals
+			.Where(local => local.IsHeapAllocated)
+			.Select(local => local.Id);
+		if (!reservedLocals.SetEquals(allocatedLocals))
+			return false;
+
+		var publishedReservations = heapReservations.Values.ToHashSet();
+		if (!publishedReservations.SetEquals(heapPublications.Keys))
+			return false;
+
+		if (heapFields.Keys.Any(key => !heapPublications.ContainsKey(key)))
 			return false;
 
 		foreach (var plan in body.AllocationPlans)
@@ -1258,76 +1941,99 @@ internal static class MirSemanticVerifier
 			if (!MirAllocationPlanValidator.IsValid(body, plan))
 				return false;
 
-			if (plan.Mode != MirAllocationMode.Synthetic
-				&& (plan.Local is not { } plannedLocal
-					|| !heapReservations.TryGetValue(plannedLocal, out var reservation)
-					|| reservation != plan.Reservation))
-				return false;
+			if (plan.Mode != MirAllocationMode.Synthetic)
+			{
+				if (plan.Local is not { } plannedLocal)
+					return false;
+
+				if (!heapReservations.TryGetValue(plannedLocal, out var reservation))
+					return false;
+
+				if (reservation != plan.Reservation)
+					return false;
+			}
 		}
 
-		if (delegations != (body.HasDelegation ? 1 : 0) || body.HasDelegation && body.ConstructorOwner is null
-			|| !freshPlaces.SetEquals(constructedPlaces) || declarations.Count != body.Locals.Length
-			|| scopes.Values.Any(scope => !OriginIsValid(scope.Origin) || scope.OwnedCleanup.IsDefault))
+		if (delegations != (body.HasDelegation ? 1 : 0))
+			return false;
+
+		if (body.HasDelegation && body.ConstructorOwner is null)
+			return false;
+
+		if (!freshPlaces.SetEquals(constructedPlaces))
+			return false;
+
+		if (declarations.Count != body.Locals.Length)
+			return false;
+
+		if (scopes.Values.Any(scope => !OriginIsValid(scope.Origin) || scope.OwnedCleanup.IsDefault))
 			return false;
 
 		foreach (var scope in scopes.Values)
 		{
-			var expected = body.Locals.Where(local => declarations[local.Id] == scope.Id
-				&& (local.IsHeapAllocated || IsOwned(local.Type) && !(local.IsParameter && local.Type.Equals(TypeSymbol.String.Identity))))
-				.Reverse().Select(local => local.Id);
+			var expected = body.Locals
+				.Where(local => IsOwnedCleanupLocal(local, scope.Id))
+				.Reverse()
+				.Select(local => local.Id);
 			if (!scope.OwnedCleanup.SequenceEqual(expected))
 				return false;
 		}
 
-		if ((inferredTransfers is not null || privateRelease) && ((elaborated && !body.PrivateBackingRelease) || body.AllowsUnsafe
-			|| body.Scopes.Any(scope => scope.IsUnsafe)
-			|| body.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is not
-				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish or MirHeapInitializeElements
-					or MirAllocationSucceeded or MirAllocationErrorCode
-					or MirLocalAddress or MirGlobalAddress or MirFieldAddress or MirIndexAddress or MirDereferenceAddress or MirBorrow or MirQualifyReference
-					or MirSliceLength or MirSliceAddress
-					or MirDeferRegister or MirDeferCaptureAddress or MirCleanupValue or MirFinallyActivate
-					or MirStageMove or MirTakeDeferOwner
-					or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
-					or MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant or MirEnumConstant
-					or MirScalarUnary or MirScalarBinary or MirIntegerConvert or MirFloatingConvert
-					or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirIteratorInvoke or MirEnumTest
-					// Formation and invocation are still checked by VerifyBlock
-					// and the activation verifier's retention/effect contracts.
-					or MirFunctionDelegate or MirLambda or MirBoundMethodDelegate or MirDelegateInvoke)
-				// These operations can form only detached values in this
-				// query. Their scalar/enum conversion and guard contracts
-				// are still independently checked by VerifyBlock.
-				&& !(instruction is (MirDefaultConstant or MirEnumUnary or MirEnumBinary)
-					&& instruction is MirValueInstruction value
-					&& HirCopyableCallValue.SupportsDetachedStorage(value.Type, body.StorageShapes))
-				&& !(instruction is MirResultPayload payload && (ScalarPrimitiveFacts.IsScalar(payload.Type)
-					|| body.StorageShapes.GetValueOrDefault(payload.Type) is HirEnumShape))
-				&& !((privateRelease || inferredTransfers is not null) && IsPrivateTaggedObservation(instruction))
-				&& !(inferredTransfers is not null && instruction is MirConstruct construct
-					&& body.Blocks[construct.Destination.Block.Ordinal].Instructions[construct.Destination.Ordinal] is MirHeapReserve { Kind: HirHeapKind.Object }))
-			|| body.Blocks.Select(block => block.Terminator).OfType<MirReturn>().Any(returned =>
-				!body.PrivateBackingRelease && !returned.HasExactBackingSelection
-				|| !returned.TransferredBackings.IsEmpty || returned.Value is null)))
-			return false;
+		if (inferredTransfers is not null || privateRelease)
+		{
+			if (elaborated && !body.PrivateBackingRelease)
+				return false;
+
+			if (body.AllowsUnsafe)
+				return false;
+
+			if (body.Scopes.Any(scope => scope.IsUnsafe))
+				return false;
+
+			var queryInstructions = body.Blocks
+				.SelectMany(block => block.Instructions);
+			if (queryInstructions.Any(IsRejectedPrivateQueryInstruction))
+				return false;
+
+			var queryReturns = body.Blocks
+				.Select(block => block.Terminator)
+				.OfType<MirReturn>();
+			if (queryReturns.Any(IsRejectedPrivateQueryReturn))
+				return false;
+		}
 
 		var flow = MirControlFlow.Create(body);
 		if (flow is null)
 			return false;
 
 		var cleanup = MirCleanupRouting.Create(body, flow, scopes);
-		if (cleanup is null || !body.Blocks.All(VerifyBlock) || !VerifyForwardingBody()
-			|| !VerifyReplacementSources(body, flow) || elaborated && !MirDropRecipes.Matches(body, effects))
+		if (cleanup is null)
+			return false;
+
+		if (!body.Blocks.All(VerifyBlock))
+			return false;
+
+		if (!VerifyForwardingBody())
+			return false;
+
+		if (!VerifyReplacementSources(body, flow))
+			return false;
+
+		if (elaborated && !MirDropRecipes.Matches(body, effects))
 			return false;
 
 		// Receiver children enter whole-live. Only the closed destructor
 		// vocabulary and selected leaf drop evidence establish that every
 		// transaction restores this invariant before another operation.
-		if (body.DestructorOwner is not null
-			&& body.Blocks.SelectMany(block => block.Instructions).OfType<MirBeginReplacement>()
-				.Any(begin => MirCallEffects.IsDestructorChildReplacementPlace(body, begin.Destination))
-			&& !MirCallEffects.PreservesDestructorChildren(body, effects))
-			return false;
+		if (body.DestructorOwner is not null)
+		{
+			var hasChildReplacement = body.Blocks
+				.SelectMany(block => block.Instructions)
+				.OfType<MirBeginReplacement>()
+				.Any(begin => MirCallEffects.IsDestructorChildReplacementPlace(body, begin.Destination));
+			if (hasChildReplacement && !MirCallEffects.PreservesDestructorChildren(body, effects))
+				return false;
+		}
 
 		if (!privateRelease)
 			return MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, backingDispositions: backingDispositions);
@@ -1361,25 +2067,152 @@ internal static class MirSemanticVerifier
 
 		return true;
 
+		// <summary>
+		// Checks that a global declaration identity, universe, name, linkage
+		// and type are valid for this graph.
+		// </summary>
+		bool IsValidGlobalEntry(KeyValuePair<TypeIdentity, HirGlobalStorage> entry)
+		{
+			var key = entry.Key;
+			var global = entry.Value;
+			if (!key.Equals(global.Identity))
+				return false;
+
+			if (!key.IsNominalDeclaration)
+				return false;
+
+			if (!ReferenceEquals(key.Universe, body.Signature.Callable.Universe))
+				return false;
+
+			if (string.IsNullOrWhiteSpace(global.QualifiedName))
+				return false;
+
+			if (!ValidGlobalLinkage(global))
+				return false;
+
+			if (!MirTypeContracts.SupportsValue(global.Type, body.StorageShapes))
+				return false;
+
+			return !IsOwned(global.Type);
+		}
+
+		// <summary>
+		// Checks whether a local belongs to one scope and requires lexical
+		// cleanup ownership.
+		// </summary>
+		bool IsOwnedCleanupLocal(HirLocal local, HirRegionId scopeId)
+		{
+			if (declarations[local.Id] != scopeId)
+				return false;
+
+			if (local.IsHeapAllocated)
+				return true;
+
+			if (!IsOwned(local.Type))
+				return false;
+
+			if (local.IsParameter && local.Type.Equals(TypeSymbol.String.Identity))
+				return false;
+
+			return true;
+		}
+
+		// <summary>
+		// Checks whether an instruction falls outside the admitted private
+		// release query set after applying detached-value exceptions.
+		// </summary>
+		bool IsRejectedPrivateQueryInstruction(MirInstruction instruction)
+		{
+			if (instruction is (MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish or MirHeapInitializeElements
+				or MirAllocationSucceeded or MirAllocationErrorCode
+				or MirLocalAddress or MirGlobalAddress or MirFieldAddress or MirIndexAddress or MirDereferenceAddress or MirBorrow or MirQualifyReference
+				or MirSliceLength or MirSliceAddress
+				or MirDeferRegister or MirDeferCaptureAddress or MirCleanupValue or MirFinallyActivate
+				or MirStageMove or MirTakeDeferOwner
+				or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
+				or MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant or MirEnumConstant
+				or MirScalarUnary or MirScalarBinary or MirIntegerConvert or MirFloatingConvert
+				or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirIteratorInvoke or MirEnumTest
+				// Formation and invocation are still checked by VerifyBlock
+				// and the activation verifier's retention/effect contracts.
+				or MirFunctionDelegate or MirLambda or MirBoundMethodDelegate or MirDelegateInvoke))
+			{
+				return false;
+			}
+
+			// These operations can form only detached values in this
+			// query. Their scalar/enum conversion and guard contracts
+			// are still independently checked by VerifyBlock.
+			if (instruction is (MirDefaultConstant or MirEnumUnary or MirEnumBinary)
+				&& instruction is MirValueInstruction value
+				&& HirCopyableCallValue.SupportsDetachedStorage(value.Type, body.StorageShapes))
+			{
+				return false;
+			}
+
+			if (instruction is MirResultPayload payload
+				&& (ScalarPrimitiveFacts.IsScalar(payload.Type)
+					|| body.StorageShapes.GetValueOrDefault(payload.Type) is HirEnumShape))
+			{
+				return false;
+			}
+
+			if ((privateRelease || inferredTransfers is not null) && IsPrivateTaggedObservation(instruction))
+				return false;
+
+			if (inferredTransfers is not null
+				&& instruction is MirConstruct construct
+				&& body.Blocks[construct.Destination.Block.Ordinal].Instructions[construct.Destination.Ordinal] is MirHeapReserve { Kind: HirHeapKind.Object })
+			{
+				return false;
+			}
+
+			return true;
+		}
+
+		// <summary>
+		// Checks whether a return terminator is rejected by the private release
+		// query selection rules.
+		// </summary>
+		bool IsRejectedPrivateQueryReturn(MirReturn returned)
+		{
+			if (!body.PrivateBackingRelease && !returned.HasExactBackingSelection)
+				return true;
+
+			if (!returned.TransferredBackings.IsEmpty)
+				return true;
+
+			return returned.Value is null;
+		}
+
+		// <summary>
+		// Checks one candidate set of private release owners and stores its
+		// obligations and receipts.
+		// </summary>
 		bool VerifyCandidates(ImmutableHashSet<HirLocalId> candidates, bool useConfinement)
 		{
 			var receipts = backingDispositions is null ? null : new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
 			if (!MirCleanupActivationVerifier.TryAnalyze(body, scopes, out var obligations, elaborated, flow, effects, inferredTransfers,
-				candidates, useConfinement ? confinedLoans : null, receipts)
-				|| receipts is not null && !MirBackingReceipts.MatchesPrivate(body, obligations, receipts))
+				candidates, useConfinement ? confinedLoans : null, receipts))
+			{
+				return false;
+			}
+
+			if (receipts is not null && !MirBackingReceipts.MatchesPrivate(body, obligations, receipts))
 				return false;
 
 			checkedCleanup = obligations;
 			checkedDispositions = receipts;
+
 			return true;
 		}
 
-		/// <summary>
-		/// By-value tagged observations may participate in the partial
-		/// release proof. The ordinary block verifier still checks the
-		/// exact variant, payload type and matched predecessor. A reference
-		/// to tagged storage does not establish the same transport.
-		/// </summary>
+		// <summary>
+		// By-value tagged observations may participate in the partial
+		// release proof. The ordinary block verifier still checks the
+		// exact variant, payload type and matched predecessor. A reference
+		// to tagged storage does not establish the same transport.
+		// </summary>
 		bool IsPrivateTaggedObservation(MirInstruction instruction)
 		{
 			var subject = instruction switch
@@ -1391,46 +2224,110 @@ internal static class MirSemanticVerifier
 				MirValueField field => field.Receiver,
 				_ => null
 			};
-			if (subject is not { } value || value.Block.Ordinal < 0 || value.Block.Ordinal >= body.Blocks.Length
-				|| value.Ordinal < 0 || value.Ordinal >= body.Blocks[value.Block.Ordinal].Instructions.Length
-				|| body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is not MirValueInstruction operand)
+			if (subject is not { } value)
+				return false;
+
+			if (value.Block.Ordinal < 0 || value.Block.Ordinal >= body.Blocks.Length)
+				return false;
+
+			if (value.Ordinal < 0 || value.Ordinal >= body.Blocks[value.Block.Ordinal].Instructions.Length)
+				return false;
+
+			if (body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is not MirValueInstruction operand)
 				return false;
 
 			if (instruction is MirValueField)
-				return operand is MirOptionPayload && !IsOwned(operand.Type)
-					&& body.StorageShapes.GetValueOrDefault(operand.Type) is HirStructShape;
+			{
+				if (operand is not MirOptionPayload)
+					return false;
 
-			return body.StorageShapes.GetValueOrDefault(operand.Type) is (HirOptionShape or HirUnionShape or HirResultShape)
-				&& MirTypeContracts.SupportsValue(operand.Type, body.StorageShapes) && !IsOwned(operand.Type);
+				if (IsOwned(operand.Type))
+					return false;
+
+				return body.StorageShapes.GetValueOrDefault(operand.Type) is HirStructShape;
+			}
+
+			if (body.StorageShapes.GetValueOrDefault(operand.Type) is not (HirOptionShape or HirUnionShape or HirResultShape))
+				return false;
+
+			if (!MirTypeContracts.SupportsValue(operand.Type, body.StorageShapes))
+				return false;
+
+			return !IsOwned(operand.Type);
 		}
 
+		// <summary>
+		// Checks the synthetic forwarding thunk body against its target callable and arguments.
+		// </summary>
 		bool VerifyForwardingBody()
 		{
 			if (body.ForwardingThunk is not { } thunk)
 				return true;
 
 			var offset = thunk.ContextReceiver.HasValue ? 1 : 0;
-			if (body.Blocks.Length != 1 || !body.Signature.Callable.IsNominalDeclaration
-				|| body.Signature.Callable.Equals(thunk.Target.Callable) || thunk.Target.Callable.IsDependent || thunk.DelegateType.IsDependent
-				|| !ReferenceEquals(body.Signature.Callable.Universe, thunk.Target.Callable.Universe)
-				|| !body.Signature.ReturnType.Equals(thunk.Target.ReturnType) || thunk.Target.Parameters.Length != body.Signature.Parameters.Length + offset
-				|| !body.Signature.Parameters.SequenceEqual(thunk.Target.Parameters.Skip(offset)))
+			if (body.Blocks.Length != 1)
+				return false;
+
+			if (!body.Signature.Callable.IsNominalDeclaration)
+				return false;
+
+			if (body.Signature.Callable.Equals(thunk.Target.Callable))
+				return false;
+
+			if (thunk.Target.Callable.IsDependent)
+				return false;
+
+			if (thunk.DelegateType.IsDependent)
+				return false;
+
+			if (!ReferenceEquals(body.Signature.Callable.Universe, thunk.Target.Callable.Universe))
+				return false;
+
+			if (!body.Signature.ReturnType.Equals(thunk.Target.ReturnType))
+				return false;
+
+			if (thunk.Target.Parameters.Length != body.Signature.Parameters.Length + offset)
+				return false;
+
+			if (!body.Signature.Parameters.SequenceEqual(thunk.Target.Parameters.Skip(offset)))
 				return false;
 
 			var entry = body.Blocks[body.Entry.Ordinal];
-			var invokes = entry.Instructions.OfType<MirInvoke>().ToArray();
-			if (invokes.Length != 1 || entry.Terminator is not MirReturn returned)
+			var invokes = entry.Instructions
+				.OfType<MirInvoke>()
+				.ToArray();
+			if (invokes.Length != 1)
+				return false;
+
+			if (entry.Terminator is not MirReturn returned)
 				return false;
 
 			var call = invokes[0];
-			if (!call.Selection.Signature.Callable.Equals(thunk.Target.Callable) || !call.Type.Equals(thunk.Target.ReturnType)
-				|| call.Selection.ReceiverParameterCount != offset || call.Arguments.Length != body.Signature.Parameters.Length
-				|| entry.Instructions.Length != body.Signature.Parameters.Length * 2 + 1 + offset * 3)
+			if (!call.Selection.Signature.Callable.Equals(thunk.Target.Callable))
+				return false;
+
+			if (!call.Type.Equals(thunk.Target.ReturnType))
+				return false;
+
+			if (call.Selection.ReceiverParameterCount != offset)
+				return false;
+
+			if (call.Arguments.Length != body.Signature.Parameters.Length)
+				return false;
+
+			if (entry.Instructions.Length != body.Signature.Parameters.Length * 2 + 1 + offset * 3)
 				return false;
 
 			var identity = new MirValueId(entry.Id, entry.Instructions.IndexOf(call));
-			if (call.Type.Equals(TypeSymbol.Void.Identity) ? returned.Value is not null : returned.Value != identity)
+			if (call.Type.Equals(TypeSymbol.Void.Identity))
+			{
+				if (returned.Value is not null)
+					return false;
+			}
+			else if (returned.Value != identity)
+			{
 				return false;
+			}
 
 			for (var index = 0; index < call.Arguments.Length; index++)
 			{
@@ -1438,50 +2335,102 @@ internal static class MirSemanticVerifier
 					return false;
 			}
 
-			return thunk.ContextReceiver is { } receiver
-				? call.Receiver is { } place && entry.Instructions[place.Ordinal] is MirDereferenceAddress dereference
-					&& ReadsSlot(dereference.Reference, receiver) && call.Selection.Receiver?.ParameterType.Equals(thunk.Target.Parameters[0].Type) == true
-				: call.Receiver is null;
+			if (thunk.ContextReceiver is { } receiver)
+			{
+				if (call.Receiver is not { } place)
+					return false;
 
+				if (entry.Instructions[place.Ordinal] is not MirDereferenceAddress dereference)
+					return false;
+
+				if (!ReadsSlot(dereference.Reference, receiver))
+					return false;
+
+				return call.Selection.Receiver?.ParameterType.Equals(thunk.Target.Parameters[0].Type) == true;
+			}
+
+			return call.Receiver is null;
+
+			// <summary>
+			// Checks that a value reads a direct local slot through a local address.
+			// </summary>
 			bool ReadsSlot(MirValueId value, HirLocalId slot)
 			{
-				return value.Block == entry.Id && entry.Instructions[value.Ordinal] is MirRead read
-					&& read.Place.Block == entry.Id && entry.Instructions[read.Place.Ordinal] is MirLocalAddress address && address.Local == slot;
+				if (value.Block != entry.Id)
+					return false;
+
+				if (entry.Instructions[value.Ordinal] is not MirRead read)
+					return false;
+
+				if (read.Place.Block != entry.Id)
+					return false;
+
+				if (entry.Instructions[read.Place.Ordinal] is not MirLocalAddress address)
+					return false;
+
+				return address.Local == slot;
 			}
 		}
 
+		// <summary>
+		// Checks foreign and non-foreign global linkage declarations against the graph.
+		// </summary>
 		bool ValidGlobalLinkage(HirGlobalStorage global)
 		{
 			if (!global.IsForeign)
 				return global.ForeignLinkage is null;
 
-			return MirTypeContracts.IsNativeObject(global.Type, body.StorageShapes)
-				&& global.ForeignLinkage is { } linkage && !string.IsNullOrWhiteSpace(linkage.Library)
-				&& !string.IsNullOrWhiteSpace(linkage.Symbol) && linkage.CallingConvention is "C" or "system"
-				&& linkage.IsByteBoolean == global.Type.Equals(TypeSymbol.Bool.Identity);
+			if (!MirTypeContracts.IsNativeObject(global.Type, body.StorageShapes))
+				return false;
+
+			if (global.ForeignLinkage is not { } linkage)
+				return false;
+
+			if (string.IsNullOrWhiteSpace(linkage.Library) || string.IsNullOrWhiteSpace(linkage.Symbol))
+				return false;
+
+			if (linkage.CallingConvention is not ("C" or "system"))
+				return false;
+
+			return linkage.IsByteBoolean == global.Type.Equals(TypeSymbol.Bool.Identity);
 		}
 
+		// <summary>
+		// Checks whether a type is owned under the graph storage shapes.
+		// </summary>
 		bool IsOwned(TypeIdentity type)
 		{
 			return MirTypeContracts.IsOwned(type, body.StorageShapes);
 		}
 
+		// <summary>
+		// Checks that an origin belongs to the same source file as the root scope.
+		// </summary>
 		bool OriginIsValid(HirOrigin origin)
 		{
 			return origin is not null && origin.FilePath == root.Origin.FilePath;
 		}
 
+		// <summary>
+		// Checks that a block identity belongs to the current graph revision.
+		// </summary>
 		bool IsBlock(MirBlockId id)
 		{
 			return ReferenceEquals(id.Revision, body.Revision) && id.Ordinal >= 0 && id.Ordinal < body.Blocks.Length;
 		}
 
+		// <summary>
+		// Returns the local declared at the given identity, or null when out of range.
+		// </summary>
 		HirLocal? GetLocal(HirLocalId id)
 		{
 			return ReferenceEquals(id.Revision, body.SourceRevision) && id.Ordinal >= 0 && id.Ordinal < body.Locals.Length
 				? body.Locals[id.Ordinal] : null;
 		}
 
+		// <summary>
+		// Checks one block instruction list, terminator, edge arguments and deferred state rules.
+		// </summary>
 		bool VerifyBlock(MirBlock block)
 		{
 			var scopePath = MirScopeTransitions.ExitPath(scopes, block.Scope);
@@ -2028,12 +2977,17 @@ internal static class MirSemanticVerifier
 					&& slot.Type.Equals(value.Type) && !IsOwned(slot.Type);
 			}
 
+			// <summary>
+			// Checks that a returned backing points to an active owned heap reservation.
+			// </summary>
 			bool VerifyBackingReturn(MirPlaceId selected, MirValueInstruction resultValue)
 			{
 				var use = block.Instructions.Length;
 				if (Allocation(selected, use) is not { Kind: HirHeapKind.Object } reservation
 					|| !scopePath.Any(scope => scopes[scope].OwnedCleanup.Contains(reservation.Local)) || IsOwned(reservation.Type))
+				{
 					return false;
+				}
 
 				// Cleanup continuations preserve the already evaluated return
 				// operand. Dynamic drains also carry it through typed block
@@ -2041,18 +2995,24 @@ internal static class MirSemanticVerifier
 				// actual invocation, type and restored exact origin set.
 				if (resultValue is MirCleanupValue || resultValue is MirBlockParameter
 					&& body.StorageShapes.GetValueOrDefault(resultValue.Type) is HirReferenceShape)
+				{
 					return !IsOwned(resultValue.Type);
+				}
 
 				// Composite formation is checked by the typed operands and
 				// the complete evaluated origin set in activation analysis.
 				if (resultValue is MirStructValue or MirTaggedValue or MirResultValue || IsLocalDescriptorRead(resultValue)
 					|| resultValue is MirBlockParameter && body.StorageShapes.GetValueOrDefault(resultValue.Type) is HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
+				{
 					return !IsOwned(resultValue.Type);
+				}
 
 				if (resultValue is MirRead descriptorRead && !IsOwned(resultValue.Type)
 					&& Place(descriptorRead.Place, use) is MirLocalAddress descriptorSlot
 					&& descriptorSlot.Local == reservation.Local && descriptorSlot.Type.Equals(resultValue.Type))
+				{
 					return true;
+				}
 
 				if (body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirReferenceShape reference)
 					return false;
@@ -2073,6 +3033,9 @@ internal static class MirSemanticVerifier
 				};
 			}
 
+			// <summary>
+			// Checks matched guard edges and the trap reached by the invalid edge.
+			// </summary>
 			bool VerifyGuard(MirEdge valid, MirEdge invalid, MirTrapKind kind)
 			{
 				return valid.Target != invalid.Target && VerifyEdge(valid) && VerifyEdge(invalid)
@@ -2081,6 +3044,9 @@ internal static class MirSemanticVerifier
 					&& body.Blocks[invalid.Target.Ordinal].Terminator is MirTrap trap && trap.Kind == kind;
 			}
 
+			// <summary>
+			// Checks an edge scope transitions, cleanup boundary and block parameter arguments.
+			// </summary>
 			bool VerifyEdge(MirEdge edge)
 			{
 				if (!IsBlock(edge.Target) || edge.ExitedScopes.IsDefault || edge.EnteredScopes.IsDefault || edge.Arguments.IsDefault)
@@ -2096,18 +3062,24 @@ internal static class MirSemanticVerifier
 					&& (!ReferenceEquals(error.Revision, body.SourceRevision) || error.Ordinal < 0
 						|| errorJump.SourceJump is not null || edge.CompletedScope is not null
 						|| edge.CleanupBoundary is not null || edge.ExitedScopes.IsEmpty || edge.Arguments.Length != 1))
+				{
 					return false;
+				}
 
 				if (edge.CompletedScope is { } completed && (completed != block.Scope || edge.ExitedScopes.Length != 1
 					|| edge.ExitedScopes[0] != completed || !scopes[completed].OwnedCleanup.Any(local => body.Locals[local.Ordinal].IsHeapAllocated)
 					|| !(block.Terminator is MirGoto { SourceJump: null } or MirBranch
 						|| block.Terminator is MirResumeCleanup resume && resume.Action == completed)))
+				{
 					return false;
+				}
 
 				if (edge.CleanupBoundary is { } boundary && (!ReferenceEquals(boundary.Transfer.Revision, body.SourceRevision)
 					|| boundary.Transfer.Ordinal < 0 || boundary.Ordinal < 0 || edge.CompletedScope is not null
 					|| block.Terminator is not (MirGoto { SourceJump: null } or MirEnterCleanup)))
+				{
 					return false;
+				}
 
 				var parameters = body.Blocks[edge.Target.Ordinal].Instructions.TakeWhile(instruction => instruction is MirBlockParameter)
 					.Cast<MirBlockParameter>().ToArray();
@@ -2118,29 +3090,36 @@ internal static class MirSemanticVerifier
 				{
 					if (Value(edge.Arguments[index], block.Instructions.Length) is not { } argument
 						|| !argument.Type.Equals(parameters[index].Type))
+					{
 						return false;
+					}
 				}
 
 				return true;
 			}
 
+			// <summary>
+			// Checks that a definition dominates or precedes a use inside the block.
+			// </summary>
 			bool Available(MirBlockId definition, int ordinal, int use)
 			{
 				return IsBlock(definition) && ordinal >= 0 && ordinal < body.Blocks[definition.Ordinal].Instructions.Length
 					&& (definition == block.Id ? ordinal < use : flow!.Dominates(definition, block.Id));
 			}
 
-			/// <summary>
-			/// Each transported capture must carry the evaluated scalar value
-			/// or staged owner from its initialized registration-local storage,
-			/// in the bound capture order.
-			/// </summary>
+			// <summary>
+			// Each transported capture must carry the evaluated scalar value
+			// or staged owner from its initialized registration-local storage,
+			// in the bound capture order.
+			// </summary>
 			bool VerifyDeferRegistration(MirDeferRegister registration, int use)
 			{
 				if (registration.Captures.IsDefault || registration.Snapshots.IsDefault
 					|| !registration.Captures.All(capture => GetLocal(capture) is { IsParameter: false, IsMutable: false }
 						&& LocalAvailable(capture, use)))
+				{
 					return false;
+				}
 
 				var stacked = body.CleanupActions.Single(action => action.Scope == registration.Action).IsStacked;
 				var expected = registration.Captures.Where(capture => ScalarPrimitiveFacts.IsScalar(GetLocal(capture)!.Type)
@@ -2154,7 +3133,9 @@ internal static class MirSemanticVerifier
 					if (snapshot.Value.Block != block.Id || value is null || value.Origin != registration.Origin
 						|| !initializationSites.TryGetValue(snapshot.Local, out var initialized)
 						|| !Available(initialized.Block, initialized.Ordinal, snapshot.Value.Ordinal))
+					{
 						return false;
+					}
 
 					MirPlaceId source;
 					if (snapshot.Destination is { } destination)
@@ -2164,7 +3145,9 @@ internal static class MirSemanticVerifier
 							|| !local.Type.Equals(value.Type) || declarations[destination] != registration.Action
 							|| !HirDeferOwnerCapture.SupportsTransport(value.Type, body.StorageShapes)
 							|| snapshot.FieldStateCount != HirDeferOwnerCapture.GetFieldStateCount(value.Type, body.StorageShapes))
+						{
 							return false;
+						}
 
 						source = move.Source;
 					}
@@ -2178,12 +3161,17 @@ internal static class MirSemanticVerifier
 
 					if (Place(source, snapshot.Value.Ordinal) is not MirLocalAddress { IsWritable: false } address
 						|| address.Local != snapshot.Local || !address.Type.Equals(value.Type))
+					{
 						return false;
+					}
 				}
 
 				return true;
 			}
 
+			// <summary>
+			// Checks a deferred owner take against its local, field state and cleanup routing.
+			// </summary>
 			bool VerifyDeferOwnerTake(MirTakeDeferOwner take, int use)
 			{
 				return GetLocal(take.Source) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false } local
@@ -2192,6 +3180,9 @@ internal static class MirSemanticVerifier
 					&& cleanup!.AllowsOwnerTake(block.Id, use, take, body);
 			}
 
+			// <summary>
+			// Checks whether a value is produced by an allocation-success instruction.
+			// </summary>
 			bool IsAllocationSuccessCondition(MirValueId condition)
 			{
 				if (condition.Block.Ordinal < 0 || condition.Block.Ordinal >= body.Blocks.Length)
@@ -2202,6 +3193,9 @@ internal static class MirSemanticVerifier
 					&& block.Instructions[condition.Ordinal] is MirAllocationSucceeded;
 			}
 
+			// <summary>
+			// Checks a deferred capture address against its local and cleanup routing.
+			// </summary>
 			bool ValidCaptureAddress(MirDeferCaptureAddress address)
 			{
 				return GetLocal(address.Local) is { IsMutable: false, IsParameter: false } local
@@ -2209,6 +3203,9 @@ internal static class MirSemanticVerifier
 					&& cleanup!.AllowsSnapshot(scopePath, address.Action, address.Local);
 			}
 
+			// <summary>
+			// Checks that a local is declared and available at a use with allowed cleanup.
+			// </summary>
 			bool LocalAvailable(HirLocalId id, int use)
 			{
 				return GetLocal(id) is { } local && scopePath.Contains(declarations[id])
@@ -2217,11 +3214,11 @@ internal static class MirSemanticVerifier
 						&& StorageAvailable(id, site.Block, site.Ordinal, use));
 			}
 
-			/// <summary>
-			/// Detached cleanup bodies have no executable predecessor. Outer
-			/// storage must dominate their activation rather than their body;
-			/// inner storage and ordinary uses still require CFG dominance.
-			/// </summary>
+			// <summary>
+			// Detached cleanup bodies have no executable predecessor. Outer
+			// storage must dominate their activation rather than their body;
+			// inner storage and ordinary uses still require CFG dominance.
+			// </summary>
 			bool StorageAvailable(HirLocalId local, MirBlockId definition, int ordinal, int use)
 			{
 				if (Available(definition, ordinal, use))
@@ -2231,6 +3228,9 @@ internal static class MirSemanticVerifier
 					&& (definition == activation.Block ? ordinal < activation.Ordinal : flow.Dominates(definition, activation.Block));
 			}
 
+			// <summary>
+			// Returns a supported value instruction when it is available at a use, or null.
+			// </summary>
 			MirValueInstruction? Value(MirValueId id, int use)
 			{
 				return Available(id.Block, id.Ordinal, use)
@@ -2238,6 +3238,9 @@ internal static class MirSemanticVerifier
 					&& MirTypeContracts.SupportsValue(value.Type, body.StorageShapes) ? value : null;
 			}
 
+			// <summary>
+			// Returns an admitted place instruction when it is available at a use, or null.
+			// </summary>
 			MirPlaceInstruction? Place(MirPlaceId id, int use)
 			{
 				if (!Available(id.Block, id.Ordinal, use))
@@ -2262,12 +3265,18 @@ internal static class MirSemanticVerifier
 				};
 			}
 
+			// <summary>
+			// Checks that a heap local has a valid reservation or publication available.
+			// </summary>
 			bool HeapAvailable(HirLocalId local, int use)
 			{
 				return !heapReservations.TryGetValue(local, out var reservation)
 					|| heapPublications.TryGetValue(reservation, out var publication) && StorageAvailable(local, publication.Block, publication.Ordinal, use);
 			}
 
+			// <summary>
+			// Returns the available heap reservation behind a place, or null.
+			// </summary>
 			MirHeapReserve? Allocation(MirPlaceId id, int use)
 			{
 				return Available(id.Block, id.Ordinal, use)
@@ -2275,11 +3284,16 @@ internal static class MirSemanticVerifier
 					&& LocalAvailable(reserve.Local, use) ? reserve : null;
 			}
 
+			// <summary>
+			// Checks a heap reserve local, descriptor and kind-specific allocation shape.
+			// </summary>
 			bool VerifyHeapReserve(MirHeapReserve reserve, int use)
 			{
 				if (GetLocal(reserve.Local) is not { IsHeapAllocated: true, IsParameter: false } local
 					|| !LocalAvailable(local.Id, use) || !local.Type.Equals(reserve.Type))
+				{
 					return false;
+				}
 
 				if (reserve.Descriptor is not { } descriptor
 					|| !descriptor.IsValid()
@@ -2287,7 +3301,9 @@ internal static class MirSemanticVerifier
 					|| !descriptor.ElementType.Equals(reserve.AllocatedType)
 					|| string.IsNullOrWhiteSpace(descriptor.LayoutProvenance)
 					|| descriptor.DynamicElementCount != (reserve.Kind == HirHeapKind.Array))
+				{
 					return false;
+				}
 
 				return reserve.Kind switch
 				{
@@ -2303,6 +3319,9 @@ internal static class MirSemanticVerifier
 				};
 			}
 
+			// <summary>
+			// Checks a heap field initialization against its object shape and value order.
+			// </summary>
 			bool VerifyHeapField(MirHeapInitializeField field, int use)
 			{
 				return Allocation(field.Allocation, use) is { Kind: HirHeapKind.Object } allocation
@@ -2313,6 +3332,9 @@ internal static class MirSemanticVerifier
 					&& field.Origin == allocation.Origin;
 			}
 
+			// <summary>
+			// Checks that a heap publish binds every field of its object shape.
+			// </summary>
 			bool VerifyHeapPublish(MirHeapPublish publish, int use)
 			{
 				if (Allocation(publish.Allocation, use) is not { } reserve || reserve.Origin != publish.Origin)
@@ -2332,6 +3354,9 @@ internal static class MirSemanticVerifier
 					&& fields.All(field => Available(field.Id.Block, field.Id.Ordinal, use));
 			}
 
+			// <summary>
+			// Checks that a slice index and length refer to a valid slice descriptor.
+			// </summary>
 			bool ValidSliceIndex(MirValueId slice, MirValueId index, MirValueId length, int use)
 			{
 				return Value(slice, use) is { } descriptor && body.StorageShapes.GetValueOrDefault(descriptor.Type) is HirSliceShape
@@ -2339,6 +3364,9 @@ internal static class MirSemanticVerifier
 					&& Value(length, use) is MirSliceLength captured && captured.Slice == slice;
 			}
 
+			// <summary>
+			// Checks a slice element address against its guard predecessor.
+			// </summary>
 			bool VerifySliceAddress(MirSliceAddress address, int use)
 			{
 				return ValidSliceIndex(address.Slice, address.Index, address.Length, use)
@@ -2355,13 +3383,18 @@ internal static class MirSemanticVerifier
 					});
 			}
 
+			// <summary>
+			// Checks a borrow shape, captured index conflicts and live guard placement.
+			// </summary>
 			bool VerifyBorrow(MirBorrow borrow, int use)
 			{
 				if (Place(borrow.Place, use) is not { } borrowed
 					|| body.StorageShapes.GetValueOrDefault(borrow.Type) is not HirReferenceShape shape
 					|| !shape.Referent.Equals(borrowed.Type) || shape.IsMutable != borrow.IsMutable
 					|| borrow.IsMutable && !borrowed.IsWritable)
+				{
 					return false;
+				}
 
 				if (borrow.ConflictingLoans.IsDefault || !borrow.CapturesIndex && !borrow.ConflictingLoans.IsEmpty)
 					return false;
@@ -2371,7 +3404,9 @@ internal static class MirSemanticVerifier
 					if (CapturedIndex(borrowed, use, out _) is not { } captured
 						|| Place(captured.Receiver, use) is not MirLocalAddress { IsWritable: true } root
 						|| GetLocal(root.Local) is not { IsParameter: false })
+					{
 						return false;
+					}
 
 					var needsLive = IsOwned(captured.Type);
 					if (borrow.ConflictingLoans.IsEmpty)
@@ -2410,6 +3445,9 @@ internal static class MirSemanticVerifier
 					|| path.IsEmpty && IsOwned(selected.Type) ? selected : null;
 			}
 
+			// <summary>
+			// Checks that a block uses a live-object guard for the exact borrow place.
+			// </summary>
 			bool HasLiveGuard(MirBlockId target, MirPlaceId place)
 			{
 				return flow!.Predecessors(target) is { Count: 1 } predecessors
@@ -2417,13 +3455,18 @@ internal static class MirSemanticVerifier
 					&& guard.Live.Target == target && guard.Place == place;
 			}
 
+			// <summary>
+			// Checks that an index conflict branch lists distinct valid captured loans.
+			// </summary>
 			bool VerifyIndexConflicts(MirPlaceId place, bool isMutable, ImmutableArray<MirValueId> loans, int use)
 			{
 				if (loans.IsDefaultOrEmpty || loans.Distinct().Count() != loans.Length
 					|| CapturedIndex(Place(place, use), use, out var fields) is not { } index
 					|| Place(index.Receiver, use) is not MirLocalAddress { IsWritable: true } root
 					|| GetLocal(root.Local) is not { IsParameter: false })
+				{
 					return false;
+				}
 
 				foreach (var loan in loans)
 				{
@@ -2434,29 +3477,43 @@ internal static class MirSemanticVerifier
 						|| prior.Extent != index.Extent || !prior.Type.Equals(index.Type)
 						|| CapturedIndexLoan.AreFieldsDisjoint(fields, priorFields)
 						|| Value(index.Index, use) is MirIntegerConstant && Value(prior.Index, use) is MirIntegerConstant)
+					{
 						return false;
+					}
 				}
 
 				return true;
 			}
 
+			// <summary>
+			// Checks that a type can be constructed in place as a struct or tagged shape.
+			// </summary>
 			bool SupportsConstruction(TypeIdentity type)
 			{
 				return MirTypeContracts.SupportsValue(type, body.StorageShapes)
 					&& body.StorageShapes.GetValueOrDefault(type) is HirStructShape or HirOptionShape or HirResultShape;
 			}
 
+			// <summary>
+			// Checks that one place precedes another in the same block or by dominance.
+			// </summary>
 			bool BeforePlace(MirPlaceId earlier, MirPlaceId later)
 			{
 				return IsBlock(earlier.Block) && (earlier.Block == later.Block
 					? earlier.Ordinal < later.Ordinal : flow!.Dominates(earlier.Block, later.Block));
 			}
 
+			// <summary>
+			// Checks whether a place instruction is writable directly or through a local projection.
+			// </summary>
 			bool ProjectionWritable(MirPlaceInstruction receiver)
 			{
 				return receiver.IsWritable || receiver is MirLocalAddress local && GetLocal(local.Local) is { AllowsProjectionWrite: true };
 			}
 
+			// <summary>
+			// Checks a field address against its receiver struct shape and writability.
+			// </summary>
 			bool VerifyField(MirFieldAddress field, int use)
 			{
 				return Place(field.Receiver, use) is { } receiver
@@ -2466,6 +3523,9 @@ internal static class MirSemanticVerifier
 					&& field.IsWritable == ProjectionWritable(receiver);
 			}
 
+			// <summary>
+			// Checks an array index address against its receiver shape and bounds guard.
+			// </summary>
 			bool VerifyIndex(MirIndexAddress projection, int use)
 			{
 				if (Place(projection.Receiver, use) is not { } receiver
@@ -2473,7 +3533,9 @@ internal static class MirSemanticVerifier
 					|| !projection.Type.Equals(shape.Element) || projection.Extent != shape.Extent
 					|| projection.IsWritable != ProjectionWritable(receiver)
 					|| Value(projection.Index, use) is not { } index || !ScalarPrimitiveFacts.IsInteger(index.Type))
+				{
 					return false;
+				}
 
 				if (index is MirIntegerConstant literal && literal.Value < (ulong)shape.Extent)
 					return true;
@@ -2488,6 +3550,9 @@ internal static class MirSemanticVerifier
 					});
 			}
 
+			// <summary>
+			// Checks whether a stored tagged value initializes the constructor receiver.
+			// </summary>
 			bool IsConstructorTaggedStore(MirPlaceInstruction target, MirValueInstruction stored)
 			{
 				var taggedType = stored switch
@@ -2504,6 +3569,9 @@ internal static class MirSemanticVerifier
 					&& Place(read.Place, block.Instructions.Length) is MirLocalAddress slot && slot.Local == receiver;
 			}
 
+			// <summary>
+			// Checks that a move source is an owned direct place for the runtime mode.
+			// </summary>
 			bool OwnedSource(MirPlaceInstruction place, int use, bool runtime)
 			{
 				switch (place)
@@ -2529,24 +3597,34 @@ internal static class MirSemanticVerifier
 				}
 			}
 
+			// <summary>
+			// Checks a staged move source, array state and optional live guard.
+			// </summary>
 			bool VerifyMove(MirStageMove move, int use)
 			{
 				if (Place(move.Source, use) is not { } source || !source.Type.Equals(move.Type) || !IsOwned(move.Type)
 					|| source.Origin != move.Origin || !OwnedSource(source, use, move.RuntimeSelected)
 					|| !OwnershipArrayStatePlan.Matches(move.ArrayState, body.StorageShapes.GetValueOrDefault(move.Type)))
+				{
 					return false;
+				}
 
 				return !move.RuntimeSelected || flow!.Predecessors(block.Id) is { Count: 1 } predecessors
 					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirLiveBranch guard
 					&& guard.Live.Target == block.Id && guard.Place == move.Source;
 			}
 
+			// <summary>
+			// Checks a struct value fields for completeness, types and order.
+			// </summary>
 			bool VerifyStruct(MirStructValue structure, int use)
 			{
 				if (!MirTypeContracts.SupportsValue(structure.Type, body.StorageShapes)
 					|| body.StorageShapes.GetValueOrDefault(structure.Type) is not HirStructShape shape
 					|| structure.Fields.IsDefault || structure.Fields.Length != shape.Fields.Length)
+				{
 					return false;
+				}
 
 				var initialized = new HashSet<int>();
 				MirValueId? previous = null;
@@ -2555,7 +3633,9 @@ internal static class MirSemanticVerifier
 					if (field.FieldOrdinal < 0 || field.FieldOrdinal >= shape.Fields.Length || !initialized.Add(field.FieldOrdinal)
 						|| Value(field.Value, use) is not { } value || !value.Type.Equals(shape.Fields[field.FieldOrdinal].Type)
 						|| previous is { } earlier && !Before(earlier, field.Value))
+					{
 						return false;
+					}
 
 					previous = field.Value;
 				}
@@ -2563,19 +3643,26 @@ internal static class MirSemanticVerifier
 				return true;
 			}
 
+			// <summary>
+			// Checks an array value element count, types and evaluation order.
+			// </summary>
 			bool VerifyArray(MirArrayValue array, int use)
 			{
 				if (!MirTypeContracts.SupportsValue(array.Type, body.StorageShapes)
 					|| body.StorageShapes.GetValueOrDefault(array.Type) is not HirArrayShape shape
 					|| array.Elements.IsDefault || array.Elements.Length != shape.Extent)
+				{
 					return false;
+				}
 
 				MirValueId? previous = null;
 				foreach (var element in array.Elements)
 				{
 					if (Value(element, use) is not { } value || !value.Type.Equals(shape.Element)
 						|| previous is { } earlier && !Before(earlier, element))
+					{
 						return false;
+					}
 
 					previous = element;
 				}
@@ -2583,18 +3670,26 @@ internal static class MirSemanticVerifier
 				return true;
 			}
 
+			// <summary>
+			// Checks a tagged value variant payload against its option or union shape.
+			// </summary>
 			bool VerifyTagged(MirTaggedValue tagged, int use)
 			{
 				if (!MirTypeContracts.SupportsValue(tagged.Type, body.StorageShapes)
 					|| body.StorageShapes.GetValueOrDefault(tagged.Type) is not (HirOptionShape or HirUnionShape)
 					|| MirTypeContracts.VariantPayload(tagged.Type, tagged.VariantOrdinal, body.StorageShapes) is not { } type)
+				{
 					return false;
+				}
 
 				return tagged.Payload is { } operand
 					? Value(operand, use) is { } payload && payload.Type.Equals(type)
 					: type.Equals(TypeSymbol.Void.Identity);
 			}
 
+			// <summary>
+			// Checks a replacement prefix, destination source and cleanup plan consistency.
+			// </summary>
 			bool VerifyReplacement(MirBeginReplacement begin, int use)
 			{
 				if (Place(begin.Destination, use) is not { IsWritable: true } destination
@@ -2612,7 +3707,9 @@ internal static class MirSemanticVerifier
 					|| block.Instructions[use + 2] is not MirInstallReplacement install || install.Destination != begin.Destination
 					|| install.Staged != begin.Staged || install.Origin != begin.Origin
 					|| block.Instructions[use + 3] is not MirPublishReplacement publish || publish.Destination != begin.Destination || publish.Origin != begin.Origin)
+				{
 					return false;
+				}
 
 				if (!Before(new MirValueId(begin.Destination.Block, begin.Destination.Ordinal), begin.Staged))
 					return false;
@@ -2620,6 +3717,9 @@ internal static class MirSemanticVerifier
 				return VerifyCleanupPlan(begin.Destination, destination, begin.PreviousState, begin.Cleanup, begin.Destructor);
 			}
 
+			// <summary>
+			// Checks a constructor replacement prefix, selection and cleanup plan consistency.
+			// </summary>
 			bool VerifyConstructorReplacement(MirBeginConstructorReplacement begin, int use)
 			{
 				if (Place(begin.Destination, use) is not { IsWritable: true } destination || !IsOwned(destination.Type)
@@ -2641,7 +3741,9 @@ internal static class MirSemanticVerifier
 					|| !ReferenceEquals(construct.Selection, begin.Selection) || !construct.Arguments.SequenceEqual(begin.Arguments)
 					|| construct.Origin != begin.Origin
 					|| block.Instructions[use + 3] is not MirPublishReplacement publish || publish.Destination != begin.Destination || publish.Origin != begin.Origin)
+				{
 					return false;
+				}
 
 				return true;
 			}
@@ -2672,6 +3774,9 @@ internal static class MirSemanticVerifier
 				};
 			}
 
+			// <summary>
+			// Checks that a reference slot may be rebound in place.
+			// </summary>
 			bool ValidReferenceRebind(MirPlaceInstruction slot)
 			{
 				if (!slot.IsWritable || body.StorageShapes.GetValueOrDefault(slot.Type) is not HirReferenceShape)
@@ -2683,22 +3788,33 @@ internal static class MirSemanticVerifier
 				return slot is MirLocalAddress local && GetLocal(local.Local) is { IsParameter: false };
 			}
 
+			// <summary>
+			// Checks that a global address matches the declared global and mutability.
+			// </summary>
 			bool ValidGlobal(MirGlobalAddress address)
 			{
 				return body.GlobalStorage.TryGetValue(address.Global, out var global) && global.Type.Equals(address.Type)
 					&& global.IsMutable == address.IsWritable && (!global.IsForeign || allowsUnsafe);
 			}
 
+			// <summary>
+			// Checks that one value precedes another in the same block or by dominance.
+			// </summary>
 			bool Before(MirValueId earlier, MirValueId later)
 			{
 				return earlier.Block == later.Block ? earlier.Ordinal < later.Ordinal : flow!.Dominates(earlier.Block, later.Block);
 			}
 
+			// <summary>
+			// Checks a result value variant payload against its result shape.
+			// </summary>
 			bool VerifyResult(MirResultValue result, int use)
 			{
 				if (!MirTypeContracts.SupportsValue(result.Type, body.StorageShapes)
 					|| body.StorageShapes.GetValueOrDefault(result.Type) is not HirResultShape shape)
+				{
 					return false;
+				}
 
 				var variant = result.VariantOrdinal == shape.Ok.Ordinal ? shape.Ok
 					: result.VariantOrdinal == shape.Err.Ordinal ? shape.Err : null;
@@ -2707,6 +3823,9 @@ internal static class MirSemanticVerifier
 					: variant.Payload.Equals(TypeSymbol.Void.Identity));
 			}
 
+			// <summary>
+			// Checks a result payload extraction against its branch guard and variant ordinal.
+			// </summary>
 			bool VerifyPayload(MirResultPayload payload, int use)
 			{
 				if (Value(payload.Result, use) is not { } result
@@ -2714,13 +3833,18 @@ internal static class MirSemanticVerifier
 					|| flow!.Predecessors(block.Id) is not { Count: 1 } predecessors
 					|| body.Blocks[predecessors[0].Ordinal].Terminator is not MirResultBranch guard
 					|| guard.Result != payload.Result)
+				{
 					return false;
+				}
 
 				var variant = guard.Ok.Target == block.Id ? shape.Ok : guard.Err.Target == block.Id ? shape.Err : null;
 				return variant is not null && payload.VariantOrdinal == variant.Ordinal
 					&& payload.Type.Equals(variant.Payload) && !payload.Type.Equals(TypeSymbol.Void.Identity);
 			}
 
+			// <summary>
+			// Checks a floating conversion kind against its source and target types.
+			// </summary>
 			bool ValidFloatingConversion(MirFloatingConvert conversion)
 			{
 				return conversion.Kind switch
@@ -2733,21 +3857,31 @@ internal static class MirSemanticVerifier
 				};
 			}
 
+			// <summary>
+			// Checks a scalar unary operation and optional float-cast guard.
+			// </summary>
 			bool VerifyUnary(MirScalarUnary unary, int use)
 			{
 				if (Value(unary.Operand, use) is not { } operand || !unary.Selection.IsValid() || unary.Selection.IsMutation
 					|| !operand.Type.Equals(unary.Selection.OperandType) || !unary.Type.Equals(unary.Selection.ResultType))
+				{
 					return false;
+				}
 
 				if (unary.Selection.Kind != ScalarUnaryKind.NumericCast || !ScalarPrimitiveFacts.IsFloating(operand.Type)
 					|| !ScalarPrimitiveFacts.IsInteger(unary.Type))
+				{
 					return true;
+				}
 
 				return flow!.Predecessors(block.Id) is { Count: 1 } predecessors
 					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirFloatCastBranch guard
 					&& guard.Valid.Target == block.Id && guard.Operand == unary.Operand && guard.Target.Equals(unary.Type);
 			}
 
+			// <summary>
+			// Checks an array iteration branch against its array shape and induction.
+			// </summary>
 			bool VerifyArrayIteration(MirArrayIterationBranch iteration)
 			{
 				var use = block.Instructions.Length;
@@ -2757,12 +3891,17 @@ internal static class MirSemanticVerifier
 					&& VerifyInduction(iteration.Index, iteration.InRange, iteration.Exhausted);
 			}
 
+			// <summary>
+			// Checks an induction parameter initial zero and increment predecessors.
+			// </summary>
 			bool VerifyInduction(MirValueId indexId, MirEdge inRange, MirEdge exhausted)
 			{
 				if (Value(indexId, block.Instructions.Length) is not MirBlockParameter index || !index.Type.Equals(TypeSymbol.Int.Identity)
 					|| indexId.Block != block.Id || inRange.Target == exhausted.Target
 					|| !VerifyEdge(inRange) || !VerifyEdge(exhausted))
+				{
 					return false;
+				}
 
 				// Every incoming edge supplies either the initial zero or
 				// the exact increment of this induction value.
@@ -2772,7 +3911,9 @@ internal static class MirSemanticVerifier
 					var source = body.Blocks[predecessor.Ordinal];
 					if (source.Terminator is not MirGoto jump || jump.Edge.Target != block.Id
 						|| jump.Edge.Arguments.Length != 1 || indexId.Ordinal != 0)
+					{
 						return false;
+					}
 
 					var argument = jump.Edge.Arguments[0];
 					if (!IsBlock(argument.Block) || argument.Ordinal < 0 || argument.Ordinal >= body.Blocks[argument.Block.Ordinal].Instructions.Length)
@@ -2790,12 +3931,17 @@ internal static class MirSemanticVerifier
 						|| !IsBlock(increment.Right.Block) || increment.Right.Ordinal < 0
 						|| increment.Right.Ordinal >= body.Blocks[increment.Right.Block.Ordinal].Instructions.Length
 						|| body.Blocks[increment.Right.Block.Ordinal].Instructions[increment.Right.Ordinal] is not MirIntegerConstant { Value: 1 })
+					{
 						return false;
+					}
 				}
 
 				return initial == 1;
 			}
 
+			// <summary>
+			// Checks an iterator invoke phase, selection and syntactic placement.
+			// </summary>
 			bool VerifyIteratorInvoke(MirIteratorInvoke iteration, int use)
 			{
 				var selection = iteration.Selection;
@@ -2804,7 +3950,9 @@ internal static class MirSemanticVerifier
 					|| body.StorageShapes.GetValueOrDefault(iterator.Type) is not HirStructShape
 					|| !selection.MoveNext.ReturnType.Equals(TypeSymbol.Bool.Identity)
 					|| Place(iteration.Receiver, use) is not { } receiver)
+				{
 					return false;
+				}
 
 				var signature = iteration.Phase switch
 				{
@@ -2818,7 +3966,9 @@ internal static class MirSemanticVerifier
 					|| !signature.Callable.IsNominalDeclaration || !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
 					|| body.StorageShapes.GetValueOrDefault(signature.Parameters[0].Type) is not HirReferenceShape reference
 					|| !reference.Referent.Equals(receiver.Type) || reference.IsMutable && !receiver.IsWritable)
+				{
 					return false;
+				}
 
 				var identity = new MirValueId(block.Id, use);
 				if (iteration.Phase == MirIteratorPhase.GetEnumerator)
@@ -2832,8 +3982,10 @@ internal static class MirSemanticVerifier
 				if (receiver is not MirLocalAddress slot || slot.Local != iterator.Id)
 					return false;
 
-				var definitions = body.Blocks.SelectMany(candidate => candidate.Instructions.OfType<MirIteratorInvoke>())
-					.Where(candidate => candidate.Iterator == iterator.Id && candidate.Phase == MirIteratorPhase.GetEnumerator).ToArray();
+				var definitions = body.Blocks
+					.SelectMany(candidate => candidate.Instructions.OfType<MirIteratorInvoke>())
+					.Where(candidate => candidate.Iterator == iterator.Id && candidate.Phase == MirIteratorPhase.GetEnumerator)
+					.ToArray();
 				if (definitions.Length != 1 || definitions[0].Selection != selection)
 					return false;
 
@@ -2844,12 +3996,17 @@ internal static class MirSemanticVerifier
 					|| body.Blocks[incoming[0].Ordinal].Terminator is not MirBranch guard
 					|| guard.WhenTrue.Target != block.Id || guard.WhenFalse.Target == block.Id
 					|| Value(guard.Condition, use) is not MirIteratorInvoke moveNext)
+				{
 					return false;
+				}
 
 				return moveNext.Phase == MirIteratorPhase.MoveNext && moveNext.Receiver == iteration.Receiver
 					&& moveNext.Iterator == iteration.Iterator && moveNext.Selection == selection;
 			}
 
+			// <summary>
+			// Checks a switch terminator subject, owner, arms and unmatched trap.
+			// </summary>
 			bool VerifySwitch(MirSwitch dispatch)
 			{
 				if (Value(dispatch.Subject, block.Instructions.Length) is not { } subject
@@ -2857,7 +4014,9 @@ internal static class MirSemanticVerifier
 					|| dispatch.Cases.IsDefault || !VerifyEdge(dispatch.Otherwise)
 					|| dispatch.Cases.Select(arm => arm.VariantOrdinal).Distinct().Count() != dispatch.Cases.Length
 					|| dispatch.Cases.Select(arm => arm.Edge.Target).Append(dispatch.Otherwise.Target).Distinct().Count() != dispatch.Cases.Length + 1)
+				{
 					return false;
+				}
 
 				var enumeration = body.StorageShapes.GetValueOrDefault(dispatch.Owner) as HirEnumShape;
 				if (dispatch.TrapUnmatched && enumeration is null)
@@ -2874,6 +4033,9 @@ internal static class MirSemanticVerifier
 				return !dispatch.TrapUnmatched || body.Blocks[dispatch.Otherwise.Target.Ordinal].Terminator is MirTrap { Kind: MirTrapKind.UnmatchedEnum };
 			}
 
+			// <summary>
+			// Checks a pattern payload extraction against its matched predecessor and promoted type.
+			// </summary>
 			bool VerifyPattern(MirPatternPayload pattern, int use)
 			{
 				if (Value(pattern.Subject, use) is not { } subject
@@ -2883,7 +4045,9 @@ internal static class MirSemanticVerifier
 					|| IsOwned(pattern.Type) && !pattern.Type.Equals(TypeSymbol.String.Identity)
 					|| !MirTypeContracts.SupportsValue(pattern.Type, body.StorageShapes)
 					|| flow!.Predecessors(block.Id) is not { Count: 1 } incoming)
+				{
 					return false;
+				}
 
 				var predecessor = body.Blocks[incoming[0].Ordinal];
 				var matched = predecessor.Terminator switch
@@ -2908,6 +4072,9 @@ internal static class MirSemanticVerifier
 					&& promoted.Referent.Equals(payload) && promoted.IsMutable == reference.IsMutable;
 			}
 
+			// <summary>
+			// Checks an optional invoke receiver, signature, arguments and ownership.
+			// </summary>
 			bool VerifyOptionalInvoke(MirOptionalInvoke call, int use)
 			{
 				var signature = call.Signature;
@@ -2919,13 +4086,17 @@ internal static class MirSemanticVerifier
 						|| owner.Fields.Any(field => IsOwned(field.Type)))
 					|| !(call.Type.Equals(TypeSymbol.Void.Identity) || MirTypeContracts.SupportsValue(call.Type, body.StorageShapes))
 					|| signature.Parameters[0].PassingMode != HirPassingMode.ReadOnlyReference)
+				{
 					return false;
+				}
 
 				var receiverOwner = body.StorageShapes.GetValueOrDefault(receiver.Type) is HirReferenceShape loan
 					? loan.Referent : receiver.Type;
 				if (IsOwned(receiverOwner) || body.StorageShapes.GetValueOrDefault(receiverOwner) is not HirStructShape
 					|| !signature.Parameters[0].Type.MatchesReference(receiverOwner, false))
+				{
 					return false;
+				}
 
 				var previous = call.Receiver;
 				for (var ordinal = 0; ordinal < call.Arguments.Length; ordinal++)
@@ -2936,7 +4107,9 @@ internal static class MirSemanticVerifier
 						|| parameter.PassingMode != HirPassingMode.Value || parameter.ArrayState is not null
 						|| !HirCopyableCallValue.Supports(parameter.Type, body.StorageShapes)
 						|| !MirTypeContracts.SupportsValue(parameter.Type, body.StorageShapes) || !parameter.Type.Equals(value.Type))
+					{
 						return false;
+					}
 
 					previous = argument;
 				}
@@ -2944,12 +4117,17 @@ internal static class MirSemanticVerifier
 				return true;
 			}
 
+			// <summary>
+			// Checks an option payload extraction against its shape and branch guard.
+			// </summary>
 			bool VerifyOptionPayload(MirOptionPayload payload, int use)
 			{
 				if (Value(payload.Option, use) is not { } operand
 					|| body.StorageShapes.GetValueOrDefault(operand.Type) is not HirOptionShape shape
 					|| !shape.Payload.Equals(payload.Type))
+				{
 					return false;
+				}
 
 				if (shape.IsNpo)
 					return true;
@@ -2959,6 +4137,9 @@ internal static class MirSemanticVerifier
 					&& guard.Some.Target == block.Id && guard.Option == payload.Option;
 			}
 
+			// <summary>
+			// Checks a scalar binary operation and optional integer guard.
+			// </summary>
 			bool VerifyBinary(MirScalarBinary binary, int use)
 			{
 				var left = Value(binary.Left, use);
@@ -2974,7 +4155,9 @@ internal static class MirSemanticVerifier
 				var rightType = right is MirIntegerConvert rightConversion ? rightConversion.SourceType : right.Type;
 				if (!HirVerifier.IsValidPrimitiveBinary(body.NativeIntegerBits, binary.OperationType, binary.Type, binary.Operator,
 					binary.Builtin, binary.EdgeChecks, binary.UseUnsignedIntegerSemantics, leftType, rightType))
+				{
 					return false;
+				}
 
 				return binary.EdgeChecks == default || flow!.Predecessors(block.Id) is { Count: 1 } predecessors
 					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirIntegerBranch guard
@@ -2982,6 +4165,9 @@ internal static class MirSemanticVerifier
 					&& guard.Checks == binary.EdgeChecks;
 			}
 
+			// <summary>
+			// Checks a constructor call selection against the constructed type and universe.
+			// </summary>
 			bool VerifyConstructorSelection(HirCallSelection selection, TypeIdentity type)
 			{
 				return MirTypeContracts.SupportsCall(selection, body.StorageShapes)
@@ -2992,6 +4178,9 @@ internal static class MirSemanticVerifier
 					&& Equals(receiver.Source.Type, type) && receiver.ParameterType.MatchesReference(type, true);
 			}
 
+			// <summary>
+			// Checks a construct instruction destination, selection and arguments.
+			// </summary>
 			bool VerifyConstruct(MirConstruct construct, int use)
 			{
 				if (!Available(construct.Destination.Block, construct.Destination.Ordinal, use))
@@ -3011,11 +4200,16 @@ internal static class MirSemanticVerifier
 					&& VerifyArguments(construct.Selection, construct.Arguments, use, construct.Destination);
 			}
 
+			// <summary>
+			// Checks a format sink context and receiver storage shape.
+			// </summary>
 			bool VerifyFormatSink(MirFormatSink sink, int use)
 			{
 				if (sink.Context is FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine
 					or FormattingContextKind.StringInterpolation)
+				{
 					return sink.Receiver is null;
+				}
 
 				return sink.Context == FormattingContextKind.FormatterWrite && sink.Receiver is { } receiver
 					&& LocalAvailable(receiver, use) && GetLocal(receiver) is { } local
@@ -3024,6 +4218,9 @@ internal static class MirSemanticVerifier
 							&& body.StorageShapes.GetValueOrDefault(reference.Referent) is HirFormatterShape);
 			}
 
+			// <summary>
+			// Returns the available format sink referenced by an identifier, or null.
+			// </summary>
 			MirFormatSink? Sink(MirFormatSinkId id, int use)
 			{
 				return Available(id.Block, id.Ordinal, use)
@@ -3032,6 +4229,9 @@ internal static class MirSemanticVerifier
 					? sink : null;
 			}
 
+			// <summary>
+			// Checks a formatting plan against its target signature and ownership rules.
+			// </summary>
 			bool VerifyFormatPart(HirFormattingPlan plan)
 			{
 				if (IsOwned(plan.Type) && !plan.Type.Equals(TypeSymbol.String.Identity) && plan is not HirMemberFormatting)
@@ -3051,12 +4251,16 @@ internal static class MirSemanticVerifier
 							if (signature.Callable.IsDependent || !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
 								|| signature.Parameters.IsDefaultOrEmpty || signature.Parameters.Any(parameter => parameter.Default is not null)
 								|| !MirTypeContracts.SupportsValue(member.Type, body.StorageShapes))
+							{
 								return false;
+							}
 
 							var receiver = signature.Parameters[0];
 							if (receiver.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
 								|| !receiver.Type.MatchesReference(member.Type, receiver.PassingMode == HirPassingMode.MutableReference))
+							{
 								return false;
+							}
 
 							if (member.Kind == FormattingOperationKind.IStringable)
 								return member.Formatter is null && signature.Parameters.Length == 1 && signature.ReturnType.Equals(TypeSymbol.String.Identity);
@@ -3074,11 +4278,16 @@ internal static class MirSemanticVerifier
 				}
 			}
 
+			// <summary>
+			// Checks an enum unary operation against its enum shape and mask rules.
+			// </summary>
 			bool VerifyEnumUnary(MirEnumUnary unary, int use)
 			{
 				if (Value(unary.Operand, use) is not { } operand || !operand.Type.Equals(unary.SourceType)
 					|| body.StorageShapes.GetValueOrDefault(unary.Enum) is not HirEnumShape enumeration)
+				{
 					return false;
+				}
 
 				if (unary.Kind == EnumUnaryKind.FlagsComplement)
 					return enumeration.IsFlags && unary.Type.Equals(unary.Enum) && unary.SourceType.Equals(unary.Enum)
@@ -3098,12 +4307,17 @@ internal static class MirSemanticVerifier
 				};
 			}
 
+			// <summary>
+			// Checks an enum binary operation against its enum shape and operator kind.
+			// </summary>
 			bool VerifyEnumBinary(MirEnumBinary binary, int use)
 			{
 				if (Value(binary.Left, use) is not { } left || Value(binary.Right, use) is not { } right
 					|| !Before(binary.Left, binary.Right) || !left.Type.Equals(binary.Enum) || !right.Type.Equals(binary.Enum)
 					|| body.StorageShapes.GetValueOrDefault(binary.Enum) is not HirEnumShape enumeration)
+				{
 					return false;
+				}
 
 				return binary.Builtin switch
 				{
@@ -3113,6 +4327,9 @@ internal static class MirSemanticVerifier
 				};
 			}
 
+			// <summary>
+			// Checks a string view conversion against its backing array or slice storage.
+			// </summary>
 			bool VerifyStringView(MirStringView view, int use)
 			{
 				if (!view.Type.Equals(TypeSymbol.String.Identity) || Place(view.Storage, use) is not { } backing || backing.Origin != view.Origin)
@@ -3126,17 +4343,25 @@ internal static class MirSemanticVerifier
 				};
 			}
 
+			// <summary>
+			// Checks that a raw pointer value points to the expected element type.
+			// </summary>
 			bool RawPointee(MirValueId pointer, int use, TypeIdentity type)
 			{
 				return Value(pointer, use) is { } value && body.StorageShapes.GetValueOrDefault(value.Type) is HirRawPointerShape shape
 					&& shape.Element.Equals(type) && MirTypeContracts.SupportsValue(type, body.StorageShapes);
 			}
 
+			// <summary>
+			// Checks a raw cast kind against its source and target pointer or handle types.
+			// </summary>
 			bool VerifyRawCast(MirRawCast cast, int use)
 			{
 				if (Value(cast.Operand, use) is not { } operand || !operand.Type.Equals(cast.SourceType)
 					|| !MirTypeContracts.SupportsValue(cast.Type, body.StorageShapes))
+				{
 					return false;
+				}
 
 				var sourcePointer = cast.SourceType.Equals(TypeSymbol.String.Identity)
 			|| body.StorageShapes.GetValueOrDefault(cast.SourceType) is HirRawPointerShape or HirDelegateShape { NativeAbi: not null };
@@ -3153,6 +4378,9 @@ internal static class MirSemanticVerifier
 				};
 			}
 
+			// <summary>
+			// Checks a raw binary operation on native pointers or delegates.
+			// </summary>
 			bool VerifyRawBinary(MirRawBinary binary, int use)
 			{
 				if (Value(binary.Left, use) is not { } left || Value(binary.Right, use) is not { } right
@@ -3165,7 +4393,9 @@ internal static class MirSemanticVerifier
 						&& binary.Type.Equals(TypeSymbol.Bool.Identity) && delegateLeft.Type.Equals(binary.PointerType)
 						&& delegateRight.Type.Equals(binary.PointerType) && binary.Operator is "==" or "!="
 						&& !(delegateLeft is MirRawNull && delegateRight is MirRawNull))
+					{
 						return true;
+					}
 
 					return false;
 				}
@@ -3209,7 +4439,9 @@ internal static class MirSemanticVerifier
 					|| thunk.Scopes.IsDefaultOrEmpty
 					|| !HirOrigin.IsGeneratedFrom(thunk.Scopes[0].Origin, origin,
 						HirGeneratedPurpose.ForwardingThunk, HirGeneratedRole.ForwardingAdapter) || !IsValid(thunk))
+				{
 					return false;
+				}
 
 				if (bound && target.Parameters.IsDefaultOrEmpty)
 					return false;
@@ -3217,6 +4449,9 @@ internal static class MirSemanticVerifier
 				return MirTypeContracts.MatchesDelegateSignature(shape, bound ? target with { Parameters = target.Parameters.RemoveAt(0) } : target);
 			}
 
+			// <summary>
+			// Checks a bound method delegate thunk, receiver plan and receiver type.
+			// </summary>
 			bool VerifyBoundMethod(MirBoundMethodDelegate method, int use)
 			{
 				return VerifyThunk(method.Type, method.Target, method.Thunk, method.Origin, true, method.CallableAbi)
@@ -3228,6 +4463,9 @@ internal static class MirSemanticVerifier
 					&& parameter.Type.Equals(receiver.Type);
 			}
 
+			// <summary>
+			// Checks a lambda delegate shape, environment, captures and child body.
+			// </summary>
 			bool VerifyLambda(MirLambda lambda, int use)
 			{
 				var child = lambda.Implementation;
@@ -3244,7 +4482,9 @@ internal static class MirSemanticVerifier
 					|| !MirTypeContracts.MatchesDelegateSignature(shape, child.Signature)
 					|| lambda.Captures.IsDefault || child.CaptureSlots.IsDefault || lambda.Captures.Length != child.CaptureSlots.Length
 					|| environment.Captures.Length != child.CaptureSlots.Length || !IsValid(child))
+				{
 					return false;
+				}
 
 				MirValueId? previous = null;
 				for (var index = 0; index < lambda.Captures.Length; index++)
@@ -3255,19 +4495,25 @@ internal static class MirSemanticVerifier
 					if (!MirDelegatePlanValidator.IsValidCapture(capturePlan, slot, body.StorageShapes)
 						|| Value(id, use) is not { } captured || !HirCopyableCallValue.SupportsCaptureStorage(slot.Type, body.StorageShapes)
 						|| previous is { } earlier && !Before(earlier, id))
+					{
 						return false;
+					}
 
 					if (slot.Mode == LambdaCaptureMode.Ref)
 					{
 						if (captured is not MirBorrow { IsMutable: false }
 							|| !captured.Type.MatchesReference(slot.Type, false))
+						{
 							return false;
+						}
 					}
 					else if (capturePlan.MovesOwner && IsOwned(slot.Type))
 					{
 						if (captured is not MirStageMove move || !move.Type.Equals(slot.Type)
 							|| captured.Origin != lambda.Origin)
+						{
 							return false;
+						}
 					}
 					else if (captured is not MirRead read || Place(read.Place, use) is not MirLocalAddress
 						|| !captured.Type.Equals(slot.Type))
@@ -3281,6 +4527,9 @@ internal static class MirSemanticVerifier
 				return true;
 			}
 
+			// <summary>
+			// Checks a delegate invoke selection, callable storage and arguments.
+			// </summary>
 			bool VerifyDelegateInvoke(MirDelegateInvoke call, int use)
 			{
 				var selection = call.Selection;
@@ -3296,7 +4545,9 @@ internal static class MirSemanticVerifier
 							&& MirDelegatePlanValidator.IsValidNativeDescriptor(descriptor, selection.Signature, nativeAbi)
 						: MirDelegatePlanValidator.IsValidSafeInvokeDescriptor(descriptor, selection.Signature))
 					|| call.Arguments.IsDefault || call.Arguments.Any(argument => !Before(call.Callable, argument)))
+				{
 					return false;
+				}
 
 				// The projected callable is already guarded by its exact Some
 				// edge. It is not a local/global delegate storage read.
@@ -3311,7 +4562,9 @@ internal static class MirSemanticVerifier
 				{
 					if (Place(read.Place, use) is not MirGlobalAddress address || !address.Global.Equals(global.Identity)
 						|| !Equals(body.GlobalStorage.GetValueOrDefault(global.Identity), global))
+					{
 						return false;
+					}
 				}
 				else if (Place(read.Place, use) is not (MirLocalAddress or MirFieldAddress))
 				{
@@ -3321,6 +4574,9 @@ internal static class MirSemanticVerifier
 				return VerifyArguments(selection, call.Arguments, use, null);
 			}
 
+			// <summary>
+			// Checks a native invoke selection, arguments, defaults and variadic conversions.
+			// </summary>
 			bool VerifyNativeInvoke(MirNativeInvoke call, int use)
 			{
 				var selection = call.Selection;
@@ -3331,7 +4587,9 @@ internal static class MirSemanticVerifier
 					|| !call.Type.Equals(signature.ReturnType) || call.Arguments.IsDefault || call.Arguments.Length != selection.Arguments.Length
 					|| call.VariadicConversions.IsDefault || call.VariadicConversions.Length != call.Arguments.Length - signature.Parameters.Length
 					|| !call.Abi.MatchesNativeSourceSignature(signature.ReturnType, signature.Parameters.Select(parameter => parameter.Type), selection.IsVariadic))
+				{
 					return false;
+				}
 
 				MirValueId? previous = null;
 				for (var ordinal = 0; ordinal < call.Arguments.Length; ordinal++)
@@ -3346,7 +4604,9 @@ internal static class MirSemanticVerifier
 						if (argument.Conversion is not { Kind: CallArgumentConversionKind.Variadic, Source: { } source, Target: null }
 							|| !value.Type.Equals(source) || !ScalarPrimitiveFacts.IsScalar(source) && !source.Equals(TypeSymbol.String.Identity) || value is MirDefaultConstant
 							|| call.VariadicConversions[ordinal - signature.Parameters.Length] != AbiPlanService.GetVariadicScalarConversion(source))
+						{
 							return false;
+						}
 					}
 					else if (!value.Type.Equals(argument.ParameterType) || (value is MirDefaultConstant) != (argument.Default is not null)
 						|| argument.Default is { } defaultValue && (value is not MirDefaultConstant literal || literal.Value != defaultValue))
@@ -3360,12 +4620,17 @@ internal static class MirSemanticVerifier
 				return true;
 			}
 
+			// <summary>
+			// Checks inline assembly operands, constraints, outputs and result type.
+			// </summary>
 			bool VerifyAssembly(MirInlineAsm assembly, int use)
 			{
 				if (assembly.Template is null || assembly.Operands.IsDefault || assembly.Clobbers.IsDefault
 					|| (assembly.Options & ~(AsmOptions.Volatile | AsmOptions.AlignStack | AsmOptions.Intel)) != 0
 					|| !assembly.Clobbers.All(InlineAsmValidator.IsValidClobber))
+				{
 					return false;
+				}
 
 				var outputs = 0;
 				MirValueId? previous = null;
@@ -3379,13 +4644,17 @@ internal static class MirSemanticVerifier
 						if (operand.Input is not null || operand.Output is not { } output || !LocalAvailable(output, use)
 							|| GetLocal(output) is not { IsHeapAllocated: false } slot || !slot.Type.Equals(operand.Type)
 							|| !assembly.Type.Equals(operand.Type) || ++outputs != 1)
+						{
 							return false;
+						}
 					}
 					else
 					{
 						if (operand.Output is not null || operand.Input is not { } input || Value(input, use) is not { } value
 							|| !value.Type.Equals(operand.Type) || previous is { } earlier && !Before(earlier, input))
+						{
 							return false;
+						}
 
 						previous = input;
 					}
@@ -3394,6 +4663,9 @@ internal static class MirSemanticVerifier
 				return (outputs == 0) == assembly.Type.Equals(TypeSymbol.Void.Identity);
 			}
 
+			// <summary>
+			// Checks an invoke call selection, receiver and arguments.
+			// </summary>
 			bool VerifyCall(MirInvoke call, int use)
 			{
 				var selection = call.Selection;
@@ -3401,13 +4673,17 @@ internal static class MirSemanticVerifier
 					|| !ReferenceEquals(selection.Signature.Callable.Universe, body.Signature.Callable.Universe)
 					|| (selection.Receiver is not null) != call.Receiver.HasValue
 					|| selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination)
+				{
 					return false;
+				}
 
 				var delegation = selection.Receiver?.Source.Kind == HirReceiverKind.DelegatingDestination;
 				if (delegation ? !body.HasDelegation || !Equals(body.ConstructorOwner, selection.Signature.ReturnType)
 						|| !call.Type.Equals(TypeSymbol.Void.Identity)
 					: !call.Type.Equals(selection.Signature.ReturnType))
+				{
 					return false;
+				}
 
 				if (call.Receiver is { } receiverId && (Place(receiverId, use) is not { } receiverPlace
 					|| selection.Receiver is not { } receiver || receiver.Origin != call.Origin
@@ -3418,11 +4694,16 @@ internal static class MirSemanticVerifier
 							&& GetLocal(projectionLocal.Local) is { AllowsProjectionWrite: true })
 					|| receiver.Source.UsesConstraintWitness && receiver.Source.ConstraintWitnesses.Any(witness => !witness.Subject.Equals(receiverPlace.Type))
 					|| !MatchesReceiver(receiverPlace, receiver.Source, use)))
+				{
 					return false;
+				}
 
 				return VerifyArguments(selection, call.Arguments, use, call.Receiver);
 			}
 
+			// <summary>
+			// Checks the evaluated receiver place against its selected receiver source.
+			// </summary>
 			bool MatchesReceiver(MirPlaceInstruction place, HirReceiverSource source, int use)
 			{
 				if (source.ReceiverField is { } field)
@@ -3459,6 +4740,9 @@ internal static class MirSemanticVerifier
 				};
 			}
 
+			// <summary>
+			// Resolves a dereference to its direct local receiver slot.
+			// </summary>
 			MirLocalAddress? ReceiverSlot(MirDereferenceAddress dereference, int use)
 			{
 				return Value(dereference.Reference, use) is MirRead read
@@ -3466,12 +4750,17 @@ internal static class MirSemanticVerifier
 					&& read.Origin == dereference.Origin ? local : null;
 			}
 
+			// <summary>
+			// Checks an intrinsic selection, arguments and terminal placement.
+			// </summary>
 			bool VerifyIntrinsic(MirIntrinsic intrinsic, int use)
 			{
 				if (intrinsic.Selection.Intrinsic is not { } selected
 					|| !intrinsic.Type.Equals(intrinsic.Selection.Signature.ReturnType)
 					|| !ReferenceEquals(intrinsic.Selection.Signature.Callable.Universe, body.Signature.Callable.Universe))
+				{
 					return false;
+				}
 
 				if (MirIntrinsicContract.IsClosedOperation(selected.Operation))
 					return selected.Matches(intrinsic.Selection) && VerifyArguments(intrinsic.Selection, intrinsic.Arguments, use, null);
@@ -3479,7 +4768,9 @@ internal static class MirSemanticVerifier
 				if (!MirIntrinsicContract.IsNonReturning(selected.Operation) || !intrinsic.Type.Equals(TypeSymbol.Void.Identity)
 					|| !intrinsic.Selection.Signature.Parameters.IsEmpty || !intrinsic.Selection.Arguments.IsEmpty
 					|| intrinsic.Selection.WrittenArgumentCount != 0 || !intrinsic.Arguments.IsEmpty)
+				{
 					return false;
+				}
 
 				var trap = body.Blocks[block.Id.Ordinal].Terminator is MirTrap
 					&& !MirControlFlow.Successors(body.Blocks[block.Id.Ordinal].Terminator).Any();
@@ -3502,7 +4793,9 @@ internal static class MirSemanticVerifier
 						|| (actual is MirDefaultConstant) != (argument.Default is not null)
 						|| argument.Default is { } defaultValue && (actual is not MirDefaultConstant literal
 							|| literal.Value != defaultValue || literal.Origin != argument.Origin))
+					{
 						return false;
+					}
 
 					previous = id;
 				}
@@ -3512,6 +4805,9 @@ internal static class MirSemanticVerifier
 
 		}
 
+		// <summary>
+		// Checks whether an integer constant fits its declared bit width.
+		// </summary>
 		bool IsIntegerConstant(MirIntegerConstant constant)
 		{
 			var width = ScalarPrimitiveFacts.IntegerWidth(constant.Type, body.NativeIntegerBits);
@@ -3519,7 +4815,9 @@ internal static class MirSemanticVerifier
 				return false;
 
 			if (ScalarPrimitiveFacts.IsSignedInteger(constant.Type))
+			{
 				width--;
+			}
 
 			return width == 64 || constant.Value <= (1UL << width);
 		}
@@ -3532,7 +4830,10 @@ internal static class MirSemanticVerifier
 	/// </summary>
 	private static bool VerifyReplacementSources(MirBody body, MirControlFlow flow)
 	{
-		foreach (var replacement in body.Blocks.SelectMany(block => block.Instructions).OfType<MirBeginReplacement>())
+		var replacements = body.Blocks
+			.SelectMany(block => block.Instructions)
+			.OfType<MirBeginReplacement>();
+		foreach (var replacement in replacements)
 		{
 			var pending = new Stack<MirValueId>();
 			var visited = new HashSet<MirValueId>();
@@ -3556,7 +4857,9 @@ internal static class MirSemanticVerifier
 							foreach (var edge in MirControlFlow.Successors(body.Blocks[predecessor.Ordinal].Terminator))
 							{
 								if (edge.Target == value.Block)
+								{
 									pending.Push(edge.Arguments[value.Ordinal]);
+								}
 							}
 						}
 
@@ -3567,6 +4870,7 @@ internal static class MirSemanticVerifier
 							return false;
 
 						pending.Push(staged);
+
 						break;
 				}
 			}
@@ -3574,6 +4878,9 @@ internal static class MirSemanticVerifier
 
 		return true;
 
+		// <summary>
+		// Returns the instruction defined at a block identity and ordinal.
+		// </summary>
 		MirInstruction Instruction(MirBlockId block, int ordinal)
 		{
 			return body.Blocks[block.Ordinal].Instructions[ordinal];

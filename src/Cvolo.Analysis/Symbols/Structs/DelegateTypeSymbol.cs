@@ -13,11 +13,16 @@ namespace Cvolo.Analysis.Symbols.Structs;
 /// </summary>
 public sealed class DelegateTypeSymbol : TypeSymbol
 {
-	/// <summary>The ABI size of a safe delegate value: two native words.</summary>
+	/// <summary>
+	/// The ABI size of a safe delegate value: two native words.
+	/// </summary>
 	public const int SafeDelegateWordCount = 2;
 
-	/// <summary>The required uniform thunk signature parameter list (context pointer first).</summary>
+	/// <summary>
+	/// The required uniform thunk signature parameter list (context pointer first).
+	/// </summary>
 	private static readonly string[] ThunkContextPrefix = ["void*"];
+
 	private TypeSymbol _returnType;
 	private IReadOnlyList<ParameterSymbol> _parameters;
 
@@ -26,18 +31,41 @@ public sealed class DelegateTypeSymbol : TypeSymbol
 	/// does not require a concrete signature or runtime representation.
 	/// </summary>
 	internal Func<TypeSymbol>? ProjectOpenReturnType { get; init; }
+
+	/// <summary>
+	/// Dependent parameter list projected from the completed definition for open applications.
+	/// </summary>
 	internal Func<IReadOnlyList<ParameterSymbol>>? ProjectOpenParameters { get; init; }
 
-	public TypeSymbol ReturnType => ProjectOpenReturnType is null ? _returnType : ProjectOpenReturnType();
-	public IReadOnlyList<ParameterSymbol> Parameters => ProjectOpenParameters is null ? _parameters : ProjectOpenParameters();
+	/// <summary>
+	/// Return type of the delegate signature, projected from the definition for open applications.
+	/// </summary>
+	public TypeSymbol ReturnType
+	{
+		get => ProjectOpenReturnType is null ? _returnType : ProjectOpenReturnType();
+	}
 
-	/// <summary>True for the 'unsafe "C"' native function-pointer family.</summary>
+	/// <summary>
+	/// Parameter list of the delegate signature, projected from the definition for open applications.
+	/// </summary>
+	public IReadOnlyList<ParameterSymbol> Parameters
+	{
+		get => ProjectOpenParameters is null ? _parameters : ProjectOpenParameters();
+	}
+
+	/// <summary>
+	/// True for the 'unsafe "C"' native function-pointer family.
+	/// </summary>
 	public bool IsNative { get; }
 
-	/// <summary>Calling convention name for native delegates (e.g. "C"), else null.</summary>
+	/// <summary>
+	/// Calling convention name for native delegates (e.g. "C"), else null.
+	/// </summary>
 	public string? CallingConvention { get; }
 
-	/// <summary>Generic parameter names for template declarations (empty for non-generic).</summary>
+	/// <summary>
+	/// Generic parameter names for template declarations (empty for non-generic).
+	/// </summary>
 	public IReadOnlyList<string> GenericParameters { get; }
 
 	/// <summary>
@@ -45,12 +73,28 @@ public sealed class DelegateTypeSymbol : TypeSymbol
 	/// </summary>
 	public IReadOnlyList<TypeSymbol> GenericTypeArguments { get; }
 
-	/// <summary>True when this symbol is the uninstantiated generic template declaration.</summary>
+	/// <summary>
+	/// True when this symbol is the uninstantiated generic template declaration.
+	/// </summary>
 	public bool IsTemplate => GenericParameters.Count > 0;
 
-	/// <summary>True when this symbol is a fully-applied generic instantiation.</summary>
-	public bool IsInstantiation => GenericTypeArguments.Count > 0 && OpenApplication is null;
+	/// <summary>
+	/// True when this symbol is a fully-applied generic instantiation.
+	/// </summary>
+	public bool IsInstantiation
+	{
+		get
+		{
+			if (GenericTypeArguments.Count == 0)
+				return false;
 
+			return OpenApplication is null;
+		}
+	}
+
+	/// <summary>
+	/// Initializes a delegate signature and its generic application metadata.
+	/// </summary>
 	public DelegateTypeSymbol(
 		string name,
 		TypeSymbol returnType,
@@ -81,9 +125,24 @@ public sealed class DelegateTypeSymbol : TypeSymbol
 		_parameters = parameters;
 	}
 
-	public override string ToString() => $"delegate {ReturnType.Name} {Name}";
+	/// <summary>
+	/// Formats the delegate type as its source-facing declaration spelling.
+	/// </summary>
+	public override string ToString()
+	{
+		return $"delegate {ReturnType.Name} {Name}";
+	}
 
-	/// <summary>Synthetic parameter list of the uniform thunk: (void* context, P...).</summary>
-	public IReadOnlyList<TypeSymbol> ThunkParameterTypes =>
-		[new RawPointerTypeSymbol(TypeSymbol.Void), .. Parameters.Select(p => p.Type)];
+	/// <summary>
+	/// Synthetic parameter list of the uniform thunk: (void* context, P...).
+	/// </summary>
+	public IReadOnlyList<TypeSymbol> ThunkParameterTypes
+	{
+		get
+		{
+			var parameterTypes = Parameters.Select(parameter => parameter.Type);
+
+			return [new RawPointerTypeSymbol(TypeSymbol.Void), .. parameterTypes];
+		}
+	}
 }

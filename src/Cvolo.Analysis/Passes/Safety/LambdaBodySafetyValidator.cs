@@ -19,20 +19,26 @@ internal sealed class LambdaBodySafetyValidator(
 	Action<ExpressionSyntax, SymbolTable> checkExpressionSafety,
 	Action<BlockStatementSyntax, SymbolTable, FunctionDeclarationSyntax> checkBlockSafety)
 {
-	/// <summary>The function whose body is currently being walked for lambda block bodies.</summary>
+	/// <summary>
+	/// The function whose body is currently being walked for lambda block bodies.
+	/// </summary>
 	private FunctionDeclarationSyntax? _enclosingFunc;
 
-	/// <summary>Captured-variable sets of the lambdas currently being checked.</summary>
+	/// <summary>
+	/// Captured-variable sets of the lambdas currently being checked.
+	/// </summary>
 	private readonly Stack<HashSet<string>> _lambdaCaptureSets = [];
 	private readonly Func<ExpressionSyntax, string?> _getBaseIdentifierName = getBaseIdentifierName;
 	private readonly Action<ExpressionSyntax, SymbolTable> _checkExpressionSafety = checkExpressionSafety;
 	private readonly Action<BlockStatementSyntax, SymbolTable, FunctionDeclarationSyntax> _checkBlockSafety = checkBlockSafety;
 
-	/// <summary>Clears per-function lambda-body state and records the function that owns block bodies.</summary>
-	public void Reset(FunctionDeclarationSyntax func)
+	/// <summary>
+	/// Clears per-function lambda-body state and records the function that owns block bodies.
+	/// </summary>
+	public void Reset(FunctionDeclarationSyntax function)
 	{
 		_lambdaCaptureSets.Clear();
-		_enclosingFunc = func;
+		_enclosingFunc = function;
 	}
 
 	/// <summary>
@@ -45,32 +51,57 @@ internal sealed class LambdaBodySafetyValidator(
 		// enclosing tier (§21.3). Check the body inside a child scope holding the
 		// lambda parameters, pushing the capture set for captured-field checks.
 		var lambdaScope = new SymbolTable(scope);
-		if (context.Facts.Lambdas.TryGetValue(lambda, out var lamInfo))
+
+		if (context.Facts.Lambdas.TryGetValue(lambda, out var lambdaInfo))
 		{
-			for (var i = 0; i < lambda.Parameters.Count && i < lamInfo.ParameterTypes.Count; i++)
-				lambdaScope.Declare(new VariableSymbol(lambda.Parameters[i].Name, lamInfo.ParameterTypes[i], false) { IsInitialized = true, Origin = OriginKind.Parameter });
+			for (var i = 0; i < lambda.Parameters.Count && i < lambdaInfo.ParameterTypes.Count; i++)
+			{
+				lambdaScope.Declare(new VariableSymbol(
+					lambda.Parameters[i].Name,
+					lambdaInfo.ParameterTypes[i],
+					false)
+				{
+					IsInitialized = true,
+					Origin = OriginKind.Parameter
+				});
+			}
 		}
 		else
 		{
-			foreach (var p in lambda.Parameters)
-				lambdaScope.Declare(new VariableSymbol(p.Name, TypeSymbol.Int, false) { IsInitialized = true, Origin = OriginKind.Parameter });
+			foreach (var parameter in lambda.Parameters)
+			{
+				lambdaScope.Declare(new VariableSymbol(parameter.Name, TypeSymbol.Int, false)
+				{
+					IsInitialized = true,
+					Origin = OriginKind.Parameter
+				});
+			}
 		}
 
 		_lambdaCaptureSets.Push(capturedNames);
 		var savedTier = unsafeContext.PopOrSafe();
 		unsafeContext.Push(SafetyTier.Safe);
+
 		try
 		{
-			if (lambda.ExpressionBody != null)
+			if (lambda.ExpressionBody is not null)
+			{
 				_checkExpressionSafety(lambda.ExpressionBody, lambdaScope);
-			else if (lambda.BlockBody != null)
+			}
+			else if (lambda.BlockBody is not null)
+			{
 				_checkBlockSafety(lambda.BlockBody, lambdaScope, _enclosingFunc!);
+			}
 		}
 		finally
 		{
 			unsafeContext.Pop();
+
 			if (savedTier != SafetyTier.Safe)
+			{
 				unsafeContext.Push(savedTier);
+			}
+
 			_lambdaCaptureSets.Pop();
 		}
 	}
@@ -81,18 +112,22 @@ internal sealed class LambdaBodySafetyValidator(
 	/// </summary>
 	public void ValidateCapturedAssignment(BinaryExpressionSyntax assignment)
 	{
-		// §8.2 captured variables (immutable snapshots / borrows) may not be assigned
+		// §8.2 Captured variables (immutable snapshots / borrows) may not be assigned
 		// or mutated while the enclosing lambda body is being checked (CVL1312/1313).
 		if (_lambdaCaptureSets.Count > 0)
 		{
-			var lhsBase = _getBaseIdentifierName(assignment.Left);
-			if (lhsBase is not null && _lambdaCaptureSets.Peek().Contains(lhsBase))
+			var leftBase = _getBaseIdentifierName(assignment.Left);
+			if (leftBase is not null && _lambdaCaptureSets.Peek().Contains(leftBase))
 			{
-				context.Diagnostics.Report(context.CurrentUnit!.Context, assignment.Span,
-					$"Cannot assign to captured variable '{lhsBase}': captured variables are immutable within the lambda body.",
-					assignment.Left is MemberAccessExpressionSyntax
-						? DiagnosticIds.CapturedFieldMutation
-						: DiagnosticIds.CapturedFieldAssignment);
+				var message = $"Cannot assign to captured variable '{leftBase}': captured variables are immutable within the lambda body.";
+				var diagnosticId = assignment.Left is MemberAccessExpressionSyntax
+					? DiagnosticIds.CapturedFieldMutation
+					: DiagnosticIds.CapturedFieldAssignment;
+				context.Diagnostics.Report(
+					context.CurrentUnit!.Context,
+					assignment.Span,
+					message,
+					diagnosticId);
 			}
 		}
 	}

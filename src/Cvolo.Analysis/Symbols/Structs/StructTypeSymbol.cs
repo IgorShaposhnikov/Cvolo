@@ -2,6 +2,9 @@ using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.Symbols.Structs;
 
+/// <summary>
+/// A nominal struct type with ordered fields, optional embedding, and layout state.
+/// </summary>
 public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbol> fields, StructTypeSymbol? embeddedType = null, TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
 	private readonly List<StructFieldSymbol> _fields = [.. fields];
@@ -45,9 +48,18 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 	/// Physical input fields in logical storage order, including hidden builtin slots.
 	/// Source member lookup must continue to use Fields.
 	/// </summary>
-	public IReadOnlyList<StructFieldSymbol> StorageFields => IsCanonicalFormatter ? FormatterStorageFields : Fields;
+	public IReadOnlyList<StructFieldSymbol> StorageFields
+	{
+		get => IsCanonicalFormatter ? FormatterStorageFields : Fields;
+	}
 
-	public List<StructFieldSymbol> Fields => ProjectOpenFields is null ? _fields : ProjectOpenFields();
+	/// <summary>
+	/// Effective fields of the struct, projected from the definition for open applications.
+	/// </summary>
+	public List<StructFieldSymbol> Fields
+	{
+		get => ProjectOpenFields is null ? _fields : ProjectOpenFields();
+	}
 
 	/// <summary>
 	/// Increments whenever a mutation can change the authoritative physical layout. Layout caches
@@ -64,7 +76,10 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 	/// <summary>
 	/// Marks a symbol as an unresolved two-phase placeholder. PopulateFields restores completeness.
 	/// </summary>
-	public void MarkLayoutIncomplete() => IsLayoutComplete = false;
+	public void MarkLayoutIncomplete()
+	{
+		IsLayoutComplete = false;
+	}
 
 	/// <summary>
 	/// The resolved, flattened embedded type composition this struct
@@ -82,7 +97,7 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 	}
 
 	/// <summary>
-	/// If true, disables auto-inference for extension methods. 
+	/// If true, disables auto-inference for extension methods.
 	/// Every extension method must explicitly mark 'ref this' or 'refvar this'.
 	/// </summary>
 	public bool IsStrictMutability { get; set; } = false;
@@ -98,13 +113,25 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 		{
 			if (_isSequentialLayout == value)
 				return;
+
 			_isSequentialLayout = value;
 			LayoutGeneration++;
 		}
 	}
 
+	/// <summary>
+	/// True when unused results of this struct type are rejected.
+	/// </summary>
 	public bool IsMustUse { get; set; } = false;
+
+	/// <summary>
+	/// Optional diagnostic message for an unused must-use result.
+	/// </summary>
 	public string? MustUseMessage { get; set; }
+
+	/// <summary>
+	/// True when the struct declares a destructor that participates in resource ownership.
+	/// </summary>
 	public bool HasDestructor { get; set; }
 
 	/// <summary>
@@ -119,5 +146,11 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 		LayoutGeneration++;
 	}
 
-	public StructFieldSymbol? FindField(string name) => Fields.FirstOrDefault(f => f.Name == name);
+	/// <summary>
+	/// Finds the field with the given source name, or returns null when no field matches.
+	/// </summary>
+	public StructFieldSymbol? FindField(string name)
+	{
+		return Fields.FirstOrDefault(field => field.Name == name);
+	}
 }

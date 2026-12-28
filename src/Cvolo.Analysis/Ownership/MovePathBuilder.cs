@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols.Base;
@@ -35,6 +36,7 @@ public static class MovePathBuilder
 				var basePath = TryBuild(index.Left);
 				if (basePath is null)
 					return null;
+
 				return TryGetConstantIndex(index.Index, out var constantIndex)
 					? basePath.Append(ProjectionStep.FixedIndex(constantIndex))
 					: null;
@@ -51,13 +53,18 @@ public static class MovePathBuilder
 	/// physical offset; a dynamic index has no pre-MIR evaluated value and is
 	/// therefore not invented here.
 	/// </summary>
-	internal static PlaceKey? TryBuildPlace(ExpressionSyntax expression,
+	internal static PlaceKey? TryBuildPlace(
+		ExpressionSyntax expression,
 		Func<IdentifierExpressionSyntax, (HirLocalId Id, TypeIdentity Type)?> resolveRoot,
 		IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
 		return Build(expression, resolveRoot, shapes);
 
-		static PlaceKey? Build(ExpressionSyntax expression,
+		// <summary>
+		// Builds the canonical place recipe for one expression form using the supplied root resolver and frozen shapes.
+		// </summary>
+		static PlaceKey? Build(
+			ExpressionSyntax expression,
 			Func<IdentifierExpressionSyntax, (HirLocalId Id, TypeIdentity Type)?> resolveRoot,
 			IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 		{
@@ -85,11 +92,16 @@ public static class MovePathBuilder
 					}
 
 					var fieldType = FieldType(ownerType, ordinal, shapes);
+
 					return receiver.Append(PlaceProjection.Field(new PlaceMemberId(ownerType, ordinal), fieldType));
 
 				case IndexExpressionSyntax index:
-					if (Build(index.Left, resolveRoot, shapes) is not { } array
-						|| !TryGetConstantIndex(index.Index, out var constantIndex))
+					if (Build(index.Left, resolveRoot, shapes) is not { } array)
+					{
+						return null;
+					}
+
+					if (!TryGetConstantIndex(index.Index, out var constantIndex))
 					{
 						return null;
 					}
@@ -99,6 +111,7 @@ public static class MovePathBuilder
 						HirArrayShape arrayShape => arrayShape.Element,
 						_ => array.ResultType
 					};
+
 					return array.Append(PlaceProjection.FixedIndex(constantIndex, elementType));
 
 				default:
@@ -106,6 +119,9 @@ public static class MovePathBuilder
 			}
 		}
 
+		// <summary>
+		// Resolves the declaration ordinal of a named field or union variant from the frozen storage shape.
+		// </summary>
 		static int? FieldOrdinal(TypeIdentity ownerType, string name, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 		{
 			return shapes.GetValueOrDefault(ownerType) switch
@@ -115,7 +131,10 @@ public static class MovePathBuilder
 				_ => null
 			};
 
-			static int? Find(System.Collections.Immutable.ImmutableArray<HirStorageField> fields, string name)
+			// <summary>
+			// Finds the ordinal of a named storage field, returning null for a default or unmatched list.
+			// </summary>
+			static int? Find(ImmutableArray<HirStorageField> fields, string name)
 			{
 				if (fields.IsDefault)
 				{
@@ -134,6 +153,9 @@ public static class MovePathBuilder
 			}
 		}
 
+		// <summary>
+		// Resolves the declared field or variant type at an ordinal, falling back to the owner type when the shape cannot supply one.
+		// </summary>
 		static TypeIdentity FieldType(TypeIdentity ownerType, int ordinal, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 		{
 			return shapes.GetValueOrDefault(ownerType) switch
@@ -173,21 +195,28 @@ public static class MovePathBuilder
 	/// </summary>
 	public static bool TryGetConstantIndex(ExpressionSyntax expression, out int value)
 	{
-		switch (expression)
+		if (expression is IntegerLiteralExpressionSyntax literal)
 		{
-			case IntegerLiteralExpressionSyntax literal when literal.Value <= int.MaxValue:
+			if (literal.Value <= int.MaxValue)
+			{
 				value = (int)literal.Value;
-				return true;
 
-			case UnaryExpressionSyntax { Operator: "-" } negation
-				when negation.Operand is IntegerLiteralExpressionSyntax operand
-					&& operand.Value <= (ulong)int.MaxValue + 1:
-				value = unchecked(-(int)operand.Value);
 				return true;
-
-			default:
-				value = 0;
-				return false;
+			}
 		}
+
+		if (expression is UnaryExpressionSyntax { Operator: "-", Operand: IntegerLiteralExpressionSyntax operand })
+		{
+			if (operand.Value <= (ulong)int.MaxValue + 1)
+			{
+				value = unchecked(-(int)operand.Value);
+
+				return true;
+			}
+		}
+
+		value = 0;
+
+		return false;
 	}
 }

@@ -19,7 +19,11 @@ namespace Cvolo.Analysis.Passes.Validation;
 /// </summary>
 internal sealed class NoAliasAnalyzer
 {
-	private sealed record CallObservation(CompilationContext Context, CallExpressionSyntax Call, FunctionSymbol Function, int First, int Second);
+	/// <summary>
+	/// Query definition for the bounded definition proof over source body identities.
+	/// </summary>
+	private static readonly QueryDefinition<SourceBodyIdentity, IReadOnlyList<int>?> DefinitionProof =
+		new("effect.noalias.definition", EvaluateDefinitionProof, revisionIndependent: true);
 
 	private readonly List<CallObservation> _calls = [];
 
@@ -27,28 +31,40 @@ internal sealed class NoAliasAnalyzer
 	/// Captures exact repeated local storage identities while the caller's bound scope is available.
 	/// Equal addresses alone do not establish a violation; the completed callee effects must agree.
 	/// </summary>
-	public void RecordCall(BindingContext context, CallExpressionSyntax call, FunctionSymbol function, SymbolTable scope, FunctionDeclarationSyntax? caller)
+	public void RecordCall(
+		BindingContext context,
+		CallExpressionSyntax call,
+		FunctionSymbol function,
+		SymbolTable scope,
+		FunctionDeclarationSyntax? caller)
 	{
 		var arguments = context.GetEffectiveCallArguments(call);
 		if (function.DeclaredParameterStart != 0 || arguments.Count != function.Parameters.Count)
 			return;
 
-		if (caller is not null && context.DeclaredFunctionSymbols.TryGetValue(caller, out var callerSymbol)
-			&& callerSymbol.SuppressedWarnings.Contains(DiagnosticIds.NoAliasContractViolation, StringComparer.OrdinalIgnoreCase))
+		if (IsCallerSuppressed(context, caller))
 			return;
 
 		var roots = new VariableSymbol?[arguments.Count];
+
 		for (var index = 0; index < arguments.Count; index++)
 		{
 			if (!IsIntegerReference(function.Parameters[index]))
 				continue;
 
-			if (arguments[index] is BorrowExpressionSyntax { IsMutable: true, Expression: IdentifierExpressionSyntax identifier }
-				&& scope.Lookup(identifier.Name) is VariableSymbol { Origin: OriginKind.Local, IsGlobal: false } variable
-				&& ReferenceEquals(variable.Type, TypeSymbol.Int))
-			{
-				roots[index] = variable;
-			}
+			if (arguments[index] is not BorrowExpressionSyntax { IsMutable: true } borrow)
+				continue;
+
+			if (borrow.Expression is not IdentifierExpressionSyntax identifier)
+				continue;
+
+			if (scope.Lookup(identifier.Name) is not VariableSymbol { Origin: OriginKind.Local, IsGlobal: false } variable)
+				continue;
+
+			if (!ReferenceEquals(variable.Type, TypeSymbol.Int))
+				continue;
+
+			roots[index] = variable;
 		}
 
 		for (var first = 0; first < roots.Length; first++)
@@ -70,12 +86,33 @@ internal sealed class NoAliasAnalyzer
 	}
 
 	/// <summary>
+	/// Returns whether the caller declaration has suppressed the no-alias contract warning.
+	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when the caller is known and its symbol suppresses the warning;
+	/// otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool IsCallerSuppressed(BindingContext context, FunctionDeclarationSyntax? caller)
+	{
+		if (caller is null)
+			return false;
+
+		if (!context.DeclaredFunctionSymbols.TryGetValue(caller, out var callerSymbol))
+			return false;
+
+		return callerSymbol.SuppressedWarnings.Contains(
+			DiagnosticIds.NoAliasContractViolation,
+			StringComparer.OrdinalIgnoreCase);
+	}
+
+	/// <summary>
 	/// Produces definition proofs and warnings only after the semantic assignment bindings are final.
 	/// A body that cannot be proved is neither an error nor a violation.
 	/// </summary>
 	public void Complete(BindingContext context)
 	{
 		var effects = new Dictionary<FunctionSymbol, IReadOnlyList<int>>(ReferenceEqualityComparer.Instance);
+
 		foreach (var (declaration, function) in context.DeclaredFunctionSymbols)
 		{
 			if (!CanProveDefinition(context, declaration, function))
@@ -86,6 +123,7 @@ internal sealed class NoAliasAnalyzer
 				continue;
 
 			effects.Add(function, written);
+
 			if (written.Count == 1)
 			{
 				function.Parameters[written.Single()].HasProvenNoAlias = true;
@@ -93,16 +131,26 @@ internal sealed class NoAliasAnalyzer
 		}
 
 		var warned = new HashSet<CallExpressionSyntax>(ReferenceEqualityComparer.Instance);
+
 		foreach (var observation in _calls)
 		{
 			if (!effects.TryGetValue(observation.Function, out var written))
 				continue;
 
-			if (!written.Contains(observation.First) || !written.Contains(observation.Second) || !warned.Add(observation.Call))
+			if (!written.Contains(observation.First))
 				continue;
 
-			context.Diagnostics.ReportWarning(observation.Context, observation.Call.ArgumentListSpan,
-				$"Call to '{observation.Call.FunctionName}' violates [NoAlias]: both reference parameters write the same storage.",
+			if (!written.Contains(observation.Second))
+				continue;
+
+			if (!warned.Add(observation.Call))
+				continue;
+
+			var message = $"Call to '{observation.Call.FunctionName}' violates [NoAlias]: both reference parameters write the same storage.";
+			context.Diagnostics.ReportWarning(
+				observation.Context,
+				observation.Call.ArgumentListSpan,
+				message,
 				DiagnosticIds.NoAliasContractViolation);
 		}
 	}
@@ -117,22 +165,45 @@ internal sealed class NoAliasAnalyzer
 		if (context.Diagnostics.HasErrors)
 			return;
 
-		MirCallEffects? effects = null;
+		MirCallEffects? mirEffects = null;
+
 		foreach (var (declaration, function) in context.DeclaredFunctionSymbols)
 		{
-			if (!declaration.HasBody || function.IsExtern || function.IsNativeAbi || function.IsExported
-				|| function.IsVariadic || function.CallableKind != CallableKind.Free || function.DeclaredParameterStart != 0
-				|| declaration.GenericParameters.Count != 0 || !ReferenceEquals(function.ReturnType, TypeSymbol.Void)
-				|| !context.HasLocalEffectImplementation(function.DeclaringUnit)
-				|| !function.Parameters.Any(IsIntegerReference)
-				|| context.GetHirBodyResult(declaration) is not HirConcreteBody input)
+			if (!declaration.HasBody)
+				continue;
+
+			if (function.IsExtern || function.IsNativeAbi)
+				continue;
+
+			if (function.IsExported || function.IsVariadic)
+				continue;
+
+			if (function.CallableKind != CallableKind.Free || function.DeclaredParameterStart != 0)
+				continue;
+
+			if (declaration.GenericParameters.Count != 0 || !ReferenceEquals(function.ReturnType, TypeSymbol.Void))
+				continue;
+
+			if (!context.HasLocalEffectImplementation(function.DeclaringUnit))
+				continue;
+
+			if (!function.Parameters.Any(IsIntegerReference))
+				continue;
+
+			if (context.GetHirBodyResult(declaration) is not HirConcreteBody input)
 				continue;
 
 			// Build the closed dependency evidence once for this completed
 			// binding universe, not separately for each definition.
-			effects ??= MirCallEffects.Analyze(context);
-			if (effects.ProveDefinitionNoAlias(input.Body) is { } ordinal && IsIntegerReference(function.Parameters[ordinal]))
-				function.Parameters[ordinal].HasProvenNoAlias = true;
+			mirEffects ??= MirCallEffects.Analyze(context);
+
+			if (mirEffects.ProveDefinitionNoAlias(input.Body) is not { } ordinal)
+				continue;
+
+			if (!IsIntegerReference(function.Parameters[ordinal]))
+				continue;
+
+			function.Parameters[ordinal].HasProvenNoAlias = true;
 		}
 	}
 
@@ -143,11 +214,28 @@ internal sealed class NoAliasAnalyzer
 	/// </summary>
 	private static bool CanProveDefinition(BindingContext context, FunctionDeclarationSyntax declaration, FunctionSymbol function)
 	{
-		return declaration.HasBody && !function.IsExtern && !function.IsNativeAbi && !function.IsExported && !function.IsVariadic
-			&& function.CallableKind == CallableKind.Free && function.DeclaredParameterStart == 0
-			&& declaration.GenericParameters.Count == 0 && ReferenceEquals(function.ReturnType, TypeSymbol.Void)
-			&& context.HasLocalEffectImplementation(function.DeclaringUnit)
-			&& function.Parameters.Count > 0 && function.Parameters.All(IsIntegerReference);
+		if (!declaration.HasBody)
+			return false;
+
+		if (function.IsExtern || function.IsNativeAbi)
+			return false;
+
+		if (function.IsExported || function.IsVariadic)
+			return false;
+
+		if (function.CallableKind != CallableKind.Free || function.DeclaredParameterStart != 0)
+			return false;
+
+		if (declaration.GenericParameters.Count != 0 || !ReferenceEquals(function.ReturnType, TypeSymbol.Void))
+			return false;
+
+		if (!context.HasLocalEffectImplementation(function.DeclaringUnit))
+			return false;
+
+		if (function.Parameters.Count == 0)
+			return false;
+
+		return function.Parameters.All(IsIntegerReference);
 	}
 
 	/// <summary>
@@ -161,43 +249,79 @@ internal sealed class NoAliasAnalyzer
 		var unit = function.DeclaringUnit!;
 		var source = context.FileContexts[unit];
 		var span = declaration.Span;
-		if (!ReferenceEquals(context.Globals.Lookup(function.Name), function)
-			|| span.Start < 0 || span.Length <= 0 || span.End > source.Source.Length)
+		if (!HasCurrentDefinitionSpan(context, function, source.Source, span))
 			return EvaluateStores(stores);
 
 		var identity = new SourceBodyIdentity(source.FilePath, function.Name);
 		var input = new DefinitionInput(source.Source.Substring(span.Start, span.Length), stores);
 		context.SemanticQueries.SetBindingInput(DefinitionInputKey(identity), input);
+
 		return context.SemanticQueries.Get(DefinitionProof, identity);
 	}
 
-	private sealed record DefinitionInput(string Source, StoreSequence? Stores);
+	/// <summary>
+	/// Returns whether the function binding is current and its declaration span lies inside the source.
+	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when the binding matches and the span is valid; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
+	private static bool HasCurrentDefinitionSpan(
+		BindingContext context,
+		FunctionSymbol function,
+		string sourceText,
+		TextSpan span)
+	{
+		if (!ReferenceEquals(context.Globals.Lookup(function.Name), function))
+			return false;
 
+		if (span.Start < 0)
+			return false;
+
+		if (span.Length <= 0)
+			return false;
+
+		return span.End <= sourceText.Length;
+	}
+
+	/// <summary>
+	/// Creates the query input key for one source body's definition input.
+	/// </summary>
 	private static QueryInput<DefinitionInput> DefinitionInputKey(SourceBodyIdentity identity)
 	{
 		return new QueryInput<DefinitionInput>("effect.noalias.definition-input", identity);
 	}
 
 	/// <summary>
-	/// The bounded proof is over exact source and canonical store facts,
-	/// plus the selected target and registered producer contracts. Unknown
-	/// stores (including all calls) publish no inferred guarantee.
+	/// Evaluates the bounded no-alias definition proof from the captured store sequence.
 	/// </summary>
-	private static readonly QueryDefinition<SourceBodyIdentity, IReadOnlyList<int>?> DefinitionProof = new("effect.noalias.definition", (query, identity) =>
+	private static IReadOnlyList<int>? EvaluateDefinitionProof(QueryContext query, SourceBodyIdentity identity)
 	{
 		BodyEnvironmentInputs.Require(query);
 		var input = query.Read(DefinitionInputKey(identity));
 		var written = EvaluateStores(input.Stores);
 		if (written is null)
+		{
 			query.SetStatus(QueryResultStatus.Unsupported);
+		}
 
 		return written;
-	}, revisionIndependent: true);
+	}
 
+	/// <summary>
+	/// Captures the canonical written parameter ordinals when every statement is a provable store.
+	/// </summary>
 	private static IReadOnlyList<int>? EvaluateStores(StoreSequence? stores)
 	{
-		return stores is null || stores.Items.Count == 0
-			? null : Array.AsReadOnly(stores.Items.Distinct().Order().ToArray());
+		if (stores is null || stores.Items.Count == 0)
+			return null;
+
+		var distinctStores = stores.Items
+			.Distinct()
+			.Order()
+			.ToArray();
+
+		return Array.AsReadOnly(distinctStores);
 	}
 
 	/// <summary>
@@ -208,6 +332,7 @@ internal sealed class NoAliasAnalyzer
 	private static StoreSequence? CaptureStores(BindingContext context, FunctionDeclarationSyntax declaration, FunctionSymbol function)
 	{
 		var parameters = new Dictionary<string, int>(StringComparer.Ordinal);
+
 		for (var index = 0; index < function.Parameters.Count; index++)
 		{
 			if (!parameters.TryAdd(function.Parameters[index].Name, index))
@@ -215,6 +340,7 @@ internal sealed class NoAliasAnalyzer
 		}
 
 		var stores = new List<int>();
+
 		foreach (var statement in declaration.Body.Statements)
 		{
 			if (statement is not ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax identifier, Right: IntegerLiteralExpressionSyntax literal } assignment })
@@ -223,9 +349,13 @@ internal sealed class NoAliasAnalyzer
 			if (literal.Value > int.MaxValue || !parameters.TryGetValue(identifier.Name, out var index))
 				return null;
 
-			if (!context.Facts.BinaryExpressions.TryGetValue(assignment, out var binding)
-				|| !binding.IsSuccess || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
-				|| context.Facts.ReferenceRebinds.Contains(assignment))
+			if (!context.Facts.BinaryExpressions.TryGetValue(assignment, out var binding))
+				return null;
+
+			if (!binding.IsSuccess || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment)
+				return null;
+
+			if (context.Facts.ReferenceRebinds.Contains(assignment))
 				return null;
 
 			stores.Add(index);
@@ -234,23 +364,60 @@ internal sealed class NoAliasAnalyzer
 		return new StoreSequence(stores);
 	}
 
+	/// <summary>
+	/// Returns whether a parameter accepts a mutable integer reference through a raw pointer.
+	/// </summary>
+	private static bool IsIntegerReference(ParameterSymbol parameter)
+	{
+		if (parameter.Type is not PointerTypeSymbol { IsMutable: true } pointer)
+			return false;
+
+		return ReferenceEquals(pointer.ReferencedType, TypeSymbol.Int);
+	}
+
+	/// <summary>
+	/// Captures one call site whose reference arguments share local storage and carry a no-alias result.
+	/// </summary>
+	private sealed record CallObservation(CompilationContext Context, CallExpressionSyntax Call, FunctionSymbol Function, int First, int Second);
+
+	/// <summary>
+	/// Cached input pair for one source body's definition proof.
+	/// </summary>
+	private sealed record DefinitionInput(string Source, StoreSequence? Stores);
+
+	/// <summary>
+	/// Immutable sequence of parameter ordinals written by a provable definition body.
+	/// </summary>
 	private sealed class StoreSequence(IEnumerable<int> stores) : IEquatable<StoreSequence>
 	{
+		/// <summary>
+		/// Gets the immutable ordered store ordinals.
+		/// </summary>
 		public IReadOnlyList<int> Items { get; } = Array.AsReadOnly(stores.ToArray());
 
+		/// <summary>
+		/// Compares the store sequences by ordered element equality.
+		/// </summary>
 		public bool Equals(StoreSequence? other)
 		{
 			return other is not null && Items.SequenceEqual(other.Items);
 		}
 
+		/// <summary>
+		/// Compares this sequence with another object by sequence equality.
+		/// </summary>
 		public override bool Equals(object? obj)
 		{
 			return Equals(obj as StoreSequence);
 		}
 
+		/// <summary>
+		/// Computes an order-sensitive hash code over the stored ordinals.
+		/// </summary>
 		public override int GetHashCode()
 		{
 			var hash = new HashCode();
+
 			foreach (var index in Items)
 			{
 				hash.Add(index);
@@ -258,10 +425,5 @@ internal sealed class NoAliasAnalyzer
 
 			return hash.ToHashCode();
 		}
-	}
-
-	private static bool IsIntegerReference(ParameterSymbol parameter)
-	{
-		return parameter.Type is PointerTypeSymbol { IsMutable: true } pointer && ReferenceEquals(pointer.ReferencedType, TypeSymbol.Int);
 	}
 }

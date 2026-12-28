@@ -41,7 +41,9 @@ internal sealed class BorrowLivenessAnalyzer(
 	/// The source-name scanner remains only the compatibility diagnostic adapter
 	/// around this canonical backward domain.
 	/// </summary>
-	internal static BorrowLivenessResult AnalyzeCanonical(BorrowLivenessProgram program, RetentionGraph retention,
+	internal static BorrowLivenessResult AnalyzeCanonical(
+		BorrowLivenessProgram program,
+		RetentionGraph retention,
 		CancellationToken cancellationToken = default)
 	{
 		return BorrowLiveness.Analyze(program, retention, cancellationToken);
@@ -54,35 +56,41 @@ internal sealed class BorrowLivenessAnalyzer(
 	public void ReleaseExpiredBorrows(int currentStatementStart, BlockStatementSyntax block, int startIndex)
 	{
 		_ = currentStatementStart;
-		var stmts = block.Statements;
-		var toRelease = new List<string>();
+		var statements = block.Statements;
+		var namesToRelease = new List<string>();
 
-		foreach (var kv in _activeRefs)
+		foreach (var activeReference in _activeRefs)
 		{
-			var refName = kv.Key;
+			var referenceName = activeReference.Key;
 			// A borrowed name defined in an enclosing block may still be used
 			// after this block, or at the start of another loop iteration.
 			// This local scan cannot prove otherwise: defer its release to
 			// the enclosing block's own NLL scan.
-			if (_isProtectedBorrow(refName))
+			if (_isProtectedBorrow(referenceName))
 				continue;
+
 			var hasUseAfterCurrent = false;
 
-			for (var j = startIndex; j < stmts.Count; j++)
+			for (var j = startIndex; j < statements.Count; j++)
 			{
-				if (NodeContainsRefUse(stmts[j], refName))
+				if (NodeContainsRefUse(statements[j], referenceName))
 				{
 					hasUseAfterCurrent = true;
+
 					break;
 				}
 			}
 
 			if (!hasUseAfterCurrent)
-				toRelease.Add(refName);
+			{
+				namesToRelease.Add(referenceName);
+			}
 		}
 
-		foreach (var refName in toRelease)
-			_removeBorrower(refName);
+		foreach (var referenceName in namesToRelease)
+		{
+			_removeBorrower(referenceName);
+		}
 	}
 
 	/// <summary>
@@ -92,16 +100,21 @@ internal sealed class BorrowLivenessAnalyzer(
 	/// immediately before its final use. For all other expressions, visit the actual AST children
 	/// rather than maintaining an incomplete whitelist as new expression forms are added.
 	/// </summary>
-	internal static bool ExpressionContainsRefUse(ExpressionSyntax expr, string refName)
+	internal static bool ExpressionContainsRefUse(ExpressionSyntax expression, string referenceName)
 	{
-		if (expr is IdentifierExpressionSyntax id && id.Name == refName)
+		if (expression is IdentifierExpressionSyntax identifier && identifier.Name == referenceName)
 			return true;
 
-		if (expr is CallExpressionSyntax call &&
-			(call.FunctionName == refName || call.FunctionName.StartsWith(refName + ".", StringComparison.Ordinal)))
-			return true;
+		if (expression is CallExpressionSyntax callExpression)
+		{
+			if (callExpression.FunctionName == referenceName)
+				return true;
 
-		return expr.GetChildren().Any(child => NodeContainsRefUse(child, refName));
+			if (callExpression.FunctionName.StartsWith(referenceName + ".", StringComparison.Ordinal))
+				return true;
+		}
+
+		return expression.GetChildren().Any(child => NodeContainsRefUse(child, referenceName));
 	}
 
 	/// <summary>
@@ -110,11 +123,11 @@ internal sealed class BorrowLivenessAnalyzer(
 	/// bindings/shadowing remain a separate provenance problem; this scan never uses a missing
 	/// child as evidence that a borrow can safely end.
 	/// </summary>
-	private static bool NodeContainsRefUse(SyntaxNode node, string refName)
+	private static bool NodeContainsRefUse(SyntaxNode node, string referenceName)
 	{
-		if (node is ExpressionSyntax expr)
-			return ExpressionContainsRefUse(expr, refName);
+		if (node is ExpressionSyntax expression)
+			return ExpressionContainsRefUse(expression, referenceName);
 
-		return node.GetChildren().Any(child => NodeContainsRefUse(child, refName));
+		return node.GetChildren().Any(child => NodeContainsRefUse(child, referenceName));
 	}
 }

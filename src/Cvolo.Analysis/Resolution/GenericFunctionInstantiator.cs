@@ -30,7 +30,6 @@ internal sealed class GenericFunctionInstantiator(
 	ProtocolDefaultMaterializer protocolDefaults,
 	Action<BlockStatementSyntax?, SymbolTable, FunctionDeclarationSyntax> validateBlock)
 {
-
 	/// <summary>
 	/// Resolves an explicit generic function template name through the current namespace, active
 	/// using directives, and finally the already-qualified template registry.
@@ -60,6 +59,36 @@ internal sealed class GenericFunctionInstantiator(
 		int WrittenArgumentCount = 0,
 		EffectiveCallable? Effective = null);
 
+	/// <summary>
+	/// Prepares a generic function candidate for concrete type arguments without registering or validating its body.
+	/// </summary>
+	/// <param name="declaration">
+	/// The generic function template declaration being specialized.
+	/// </param>
+	/// <param name="typeArgs">
+	/// The ordered concrete generic arguments applied to the template.
+	/// </param>
+	/// <param name="templateName">
+	/// The callable template name used to build the specialization name.
+	/// </param>
+	/// <param name="call">
+	/// The optional call syntax that supplies forwarded protocol evidence.
+	/// </param>
+	/// <param name="scope">
+	/// The optional lexical scope used when forwarding protocol evidence.
+	/// </param>
+	/// <param name="genericArgumentOrigins">
+	/// The optional origins of each concrete generic argument.
+	/// </param>
+	/// <param name="writtenArgumentCount">
+	/// The number of source-written arguments at the call site.
+	/// </param>
+	/// <param name="policyRevision">
+	/// The active policy revision recorded on the effective callable.
+	/// </param>
+	/// <returns>
+	/// The prepared candidate carrying its signature, obligations, and diagnostics.
+	/// </returns>
 	internal GenericCandidate PrepareGenericFunction(FunctionDeclarationSyntax declaration, IReadOnlyList<TypeSymbol> typeArgs, string templateName,
 		CallExpressionSyntax? call, SymbolTable? scope,
 		IReadOnlyList<GenericArgumentOrigin>? genericArgumentOrigins = null, int writtenArgumentCount = 0, string policyRevision = "")
@@ -74,9 +103,17 @@ internal sealed class GenericFunctionInstantiator(
 			? new Dictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>(StringComparer.Ordinal)
 			: CollectForwardedGenericEvidence(declaration, call, scope);
 		var constraints = context.ProbeGenericConstraints(declaration.GenericParameters, declaration.GenericParameterConstraints, typeArgs, substitution, unit, forwarded);
-		var failure = constraints.Where(result => !result.Passed).Select(result => (BindingContext.GenericConstraintEvaluation?)result).FirstOrDefault();
-		var evidence = constraints.Select(result => result.ConstraintEvidence).OfType<ConstraintEvidence>().ToArray();
-		var key = failure is null ? context.GetFunctionSpecializationKey(declaration, typeArgs, evidence) : initialKey;
+		var failure = constraints
+			.Where(result => !result.Passed)
+			.Select(result => (BindingContext.GenericConstraintEvaluation?)result)
+			.FirstOrDefault();
+		var evidence = constraints
+			.Select(result => result.ConstraintEvidence)
+			.OfType<ConstraintEvidence>()
+			.ToArray();
+		var key = failure is null
+			? context.GetFunctionSpecializationKey(declaration, typeArgs, evidence)
+			: initialKey;
 		var name = context.GetEvidenceSpecializationName(baseName, failure is null ? evidence : []);
 		var parameters = new List<ParameterSyntax>();
 		FunctionSymbol? symbol = null;
@@ -92,6 +129,7 @@ internal sealed class GenericFunctionInstantiator(
 			else if (ResolveRequiredSignatureType(declaration.ReturnType, substitution, unit, declaration.NameSpan) is { } returnType)
 			{
 				var symbols = new List<ParameterSymbol>();
+
 				foreach (var parameter in declaration.Parameters)
 				{
 					var type = ResolveRequiredSignatureType(parameter.Type, substitution, unit, parameter.Span);
@@ -126,8 +164,9 @@ internal sealed class GenericFunctionInstantiator(
 			context.RecordSpecializationDemand(symbol, call);
 		}
 
-		var origins = genericArgumentOrigins ?? Enumerable.Repeat(GenericArgumentOrigin.Explicit, typeArgs.Count).ToArray();
+		var origins = genericArgumentOrigins ?? CreateExplicitOrigins(typeArgs.Count);
 		var effective = BuildEffectiveCallable(declaration, unit, typeArgs, origins, substitution, symbol, constraints, policyRevision);
+
 		return new GenericCandidate(declaration, unit, key, symbol, parameters.AsReadOnly(), arguments, substitution, constraints, failure, diagnostics, cached,
 			origins, writtenArgumentCount, effective);
 	}
@@ -140,9 +179,18 @@ internal sealed class GenericFunctionInstantiator(
 		ResolutionEnvironment selectionEnvironment, string policyRevision)
 	{
 		ArgumentNullException.ThrowIfNull(selectionEnvironment);
+
 		var unit = context.RequireFunctionTemplateUnit(definition);
-		var candidate = PrepareGenericFunction(definition, orderedEffectiveGenericArguments, definition.Name, null, null,
-			Enumerable.Repeat(GenericArgumentOrigin.Explicit, orderedEffectiveGenericArguments.Count).ToArray(), 0, policyRevision ?? string.Empty);
+		var candidate = PrepareGenericFunction(
+			definition,
+			orderedEffectiveGenericArguments,
+			definition.Name,
+			null,
+			null,
+			CreateExplicitOrigins(orderedEffectiveGenericArguments.Count),
+			0,
+			policyRevision ?? string.Empty);
+
 		return candidate.Effective;
 	}
 
@@ -162,6 +210,7 @@ internal sealed class GenericFunctionInstantiator(
 
 		var parameters = symbol?.DeclaredParameters.ToArray() ?? [];
 		var defaults = new List<EffectiveParameterDefault>();
+
 		if (symbol is not null)
 		{
 			for (var ordinal = 0; ordinal < parameters.Length; ordinal++)
@@ -182,7 +231,8 @@ internal sealed class GenericFunctionInstantiator(
 				if (parameter.DefaultValue is null)
 					continue;
 
-				var parameterType = substitution.TryGetArgument(parameter.Type, out var substituted) && substituted is not null
+				var hasSubstituted = substitution.TryGetArgument(parameter.Type, out var substituted);
+				var parameterType = hasSubstituted && substituted is not null
 					? substituted
 					: context.ResolveType(parameter.Type);
 				defaults.Add(new EffectiveParameterDefault(ordinal, parameter.Name, null, parameterType,
@@ -191,6 +241,7 @@ internal sealed class GenericFunctionInstantiator(
 		}
 
 		var requiredArity = symbol?.RequiredParameterCount ?? 0;
+
 		if (symbol is null)
 		{
 			foreach (var parameter in declaration.Parameters)
@@ -207,6 +258,7 @@ internal sealed class GenericFunctionInstantiator(
 			? context.GetSelectedCallableIdentity(symbol).ToDebugString()
 			: context.CreateStableDeclarationToken(declaration) ?? declaration.Name;
 		var selectedBody = symbol is not null && declaration.HasBody ? symbol : null;
+
 		return new EffectiveCallable(declaration, unit, declarationIdentity, definitionEnvironment, typeArgs.ToArray(),
 			origins.ToArray(), substitution, parameters, symbol?.ReturnType, requiredArity, totalArity,
 			defaults, constraints, selectedBody, policyRevision);
@@ -221,6 +273,7 @@ internal sealed class GenericFunctionInstantiator(
 	{
 		var result = new Dictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>(StringComparer.Ordinal);
 		var count = Math.Min(call.WrittenArgumentCount, declaration.Parameters.Count);
+
 		for (var i = 0; i < count; i++)
 		{
 			var evidence = GetArgumentProofs(call.Arguments[i], scope);
@@ -229,9 +282,14 @@ internal sealed class GenericFunctionInstantiator(
 
 			foreach (var parameter in GetReferencedParameters(declaration.Parameters[i].Type, declaration.GenericParameters))
 			{
-				result[parameter] = result.TryGetValue(parameter, out var previous)
-					? [.. previous, .. evidence]
-					: evidence;
+				if (result.TryGetValue(parameter, out var previous))
+				{
+					result[parameter] = [.. previous, .. evidence];
+				}
+				else
+				{
+					result[parameter] = evidence;
+				}
 			}
 		}
 
@@ -245,13 +303,14 @@ internal sealed class GenericFunctionInstantiator(
 	private static IReadOnlyList<string> GetReferencedParameters(string parameterType, IEnumerable<string> candidates)
 	{
 		var result = new List<string>();
+
 		foreach (var candidate in candidates)
 		{
 			if (result.Contains(candidate, StringComparer.Ordinal))
 				continue;
 
-			if (System.Text.RegularExpressions.Regex.IsMatch(parameterType,
-				$@"(?<![A-Za-z0-9_]){System.Text.RegularExpressions.Regex.Escape(candidate)}(?![A-Za-z0-9_])"))
+			var candidatePattern = $@"(?<![A-Za-z0-9_]){System.Text.RegularExpressions.Regex.Escape(candidate)}(?![A-Za-z0-9_])";
+			if (System.Text.RegularExpressions.Regex.IsMatch(parameterType, candidatePattern))
 			{
 				result.Add(candidate);
 			}
@@ -268,13 +327,34 @@ internal sealed class GenericFunctionInstantiator(
 	private static IReadOnlyList<ProtocolConformanceEvidence> GetArgumentProofs(ExpressionSyntax expression, SymbolTable scope)
 	{
 		if (expression is BorrowExpressionSyntax borrow)
+		{
 			expression = borrow.Expression;
+		}
 
-		return expression is IdentifierExpressionSyntax identifier && scope.Lookup(identifier.Name) is VariableSymbol variable
-			? variable.ProtocolProofs
-			: [];
+		if (expression is not IdentifierExpressionSyntax identifier)
+			return [];
+
+		if (scope.Lookup(identifier.Name) is not VariableSymbol variable)
+			return [];
+
+		return variable.ProtocolProofs;
 	}
 
+	/// <summary>
+	/// Reports that an imported generic template cannot be instantiated because its source body is unavailable.
+	/// </summary>
+	/// <param name="span">
+	/// The declaration span reported as the diagnostic location.
+	/// </param>
+	/// <param name="templateUnit">
+	/// The template unit used when no current unit exists.
+	/// </param>
+	/// <param name="kind">
+	/// The generic construct kind named in the message.
+	/// </param>
+	/// <param name="name">
+	/// The callable display name named in the message.
+	/// </param>
 	private void ReportImportedTemplateBodyUnavailable(
 		Cvolo.Core.Diagnostics.TextSpan span,
 		CompilationUnitSyntax templateUnit,
@@ -282,13 +362,30 @@ internal sealed class GenericFunctionInstantiator(
 		string name)
 	{
 		var reportUnit = context.CurrentUnit ?? templateUnit;
-		context.Diagnostics.Report(context.FileContexts[reportUnit], span,
-			$"Imported generic {kind} '{name}' has no source template body. Rebuild the package with its generic template source.",
+		var message = $"Imported generic {kind} '{name}' has no source template body. Rebuild the package with its generic template source.";
+		context.Diagnostics.Report(
+			context.FileContexts[reportUnit],
+			span,
+			message,
 			DiagnosticIds.ImportedGenericTemplateBodyUnavailable);
 	}
 
+	/// <summary>
+	/// Returns the source callable name when present, falling back to the mangled template name.
+	/// </summary>
+	/// <param name="templateDecl">
+	/// The template declaration whose source name is preferred.
+	/// </param>
+	/// <param name="templateMangledName">
+	/// The fallback mangled template name.
+	/// </param>
+	/// <returns>
+	/// The display name used in diagnostics.
+	/// </returns>
 	private static string CallableDisplayName(FunctionDeclarationSyntax templateDecl, string templateMangledName)
-		=> string.IsNullOrWhiteSpace(templateDecl.Name) ? templateMangledName : templateDecl.Name;
+	{
+		return string.IsNullOrWhiteSpace(templateDecl.Name) ? templateMangledName : templateDecl.Name;
+	}
 
 	/// <summary>
 	/// Commits precisely the signature that participated in ranking, then demands its body.
@@ -306,9 +403,13 @@ internal sealed class GenericFunctionInstantiator(
 		if (!candidate.Declaration.HasBody && context.ExternalPackageUnits.Contains(candidate.Unit))
 		{
 			var reportUnit = context.CurrentUnit ?? candidate.Unit;
-			context.Diagnostics.Report(context.FileContexts[reportUnit], candidate.Declaration.NameSpan,
-				$"Imported generic function '{candidate.Declaration.Name}' has no source template body. Rebuild the package with its generic template source.",
+			var message = $"Imported generic function '{candidate.Declaration.Name}' has no source template body. Rebuild the package with its generic template source.";
+			context.Diagnostics.Report(
+				context.FileContexts[reportUnit],
+				candidate.Declaration.NameSpan,
+				message,
 				DiagnosticIds.ImportedGenericTemplateBodyUnavailable);
+
 			return null;
 		}
 
@@ -319,7 +420,8 @@ internal sealed class GenericFunctionInstantiator(
 		var parameters = instSymbol.Parameters;
 		var instParameters = candidate.Parameters;
 		var returnType = instSymbol.ReturnType;
-		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
+		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+
 		if (!TryBindParameterEvidence(templateDecl, instSymbol, candidate.BoundSubstitution, candidate.Constraints, templateUnit))
 			return null;
 
@@ -329,7 +431,16 @@ internal sealed class GenericFunctionInstantiator(
 		context.SetMonomorphizationState(instSymbol, MonomorphizationState.SignatureReady);
 
 		var instBody = new GenericSyntaxCloner().RewriteBlock(templateDecl.Body);
-		var instDecl = new FunctionDeclarationSyntax(templateDecl.Span, returnType.Name, instName, [], instParameters, instBody, modifier: templateDecl.Modifier, visibility: templateDecl.Visibility, bindingKind: templateDecl.BindingKind);
+		var instDecl = new FunctionDeclarationSyntax(
+			templateDecl.Span,
+			returnType.Name,
+			instName,
+			[],
+			instParameters,
+			instBody,
+			modifier: templateDecl.Modifier,
+			visibility: templateDecl.Visibility,
+			bindingKind: templateDecl.BindingKind);
 
 		context.RegisterGeneratedFunction(instDecl, instSymbol);
 		context.RegisterGeneratedGenericSubstitution(instDecl, candidate.BoundSubstitution);
@@ -341,6 +452,7 @@ internal sealed class GenericFunctionInstantiator(
 		// namespace imports are visible even when instantiation is triggered from another file.
 		var instResolutionUnit = context.SymbolUnits.TryGetValue(instName, out var instUnit) ? instUnit : context.CurrentUnit;
 		using var resolution = context.EnterResolutionEnvironment(instResolutionUnit);
+
 		try
 		{
 			// The body may demand further specializations. Bound that demand (§4.5) so an
@@ -348,6 +460,7 @@ internal sealed class GenericFunctionInstantiator(
 			if (!context.TryEnterGenericBodyInstantiation(instName, templateDecl.Span))
 			{
 				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Failed);
+
 				return instSymbol;
 			}
 
@@ -357,22 +470,24 @@ internal sealed class GenericFunctionInstantiator(
 				context.SetMonomorphizationState(instSymbol, MonomorphizationState.BodyComputing);
 				context.SpecializationBodyValidationObserver?.Invoke(instSymbol);
 				var localScope = new SymbolTable(context.Globals);
-				foreach (var p in parameters)
+
+				foreach (var parameter in parameters)
 				{
-					localScope.Declare(new VariableSymbol(p.Name, p.Type, p.Type is PointerTypeSymbol { IsMutable: true })
+					localScope.Declare(new VariableSymbol(parameter.Name, parameter.Type, parameter.Type is PointerTypeSymbol { IsMutable: true })
 					{
 						IsInitialized = true,
 						Origin = OriginKind.Parameter,
-						ProtocolWitnesses = p.ProtocolWitnesses,
-						ProtocolProofs = p.ProtocolProofs
+						ProtocolWitnesses = parameter.ProtocolWitnesses,
+						ProtocolProofs = parameter.ProtocolProofs
 					});
 				}
 
 				validateBlock(instBody, localScope, instDecl);
+
 				// Complete the transaction. A body whose substituted default sites (or
 				// any other rule) produced new errors is rejected; otherwise the body is bound
 				// and dependency closure later promotes it to Verified.
-				var state = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
+				var state = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore
 					? MonomorphizationState.Failed
 					: MonomorphizationState.BodyBound;
 				context.SetMonomorphizationState(instSymbol, state);
@@ -386,12 +501,14 @@ internal sealed class GenericFunctionInstantiator(
 		{
 			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Cancelled);
 			context.DiscardFunctionSpecialization(key, instName, instSymbol);
+
 			throw;
 		}
 		catch (Exception exception) when (exception is not InvalidOperationException)
 		{
 			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Failed);
 			context.DiscardFunctionSpecialization(key, instName, instSymbol);
+
 			throw;
 		}
 		finally
@@ -399,7 +516,9 @@ internal sealed class GenericFunctionInstantiator(
 			var lifecycle = context.GetSpecializationLifecycle(instSymbol);
 			if (lifecycle is MonomorphizationState.DefinitionRegistered or MonomorphizationState.SignatureComputing
 				or MonomorphizationState.SignatureReady or MonomorphizationState.BodyComputing)
+			{
 				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Failed);
+			}
 		}
 
 		return instSymbol;
@@ -420,10 +539,16 @@ internal sealed class GenericFunctionInstantiator(
 
 			var proofs = new List<ProtocolConformanceEvidence>();
 			var members = new List<(string Member, FunctionSymbol Implementation)>();
-			var constraintParameters = constraints.Select(result => result.ParamName).Distinct(StringComparer.Ordinal);
+			var constraintParameters = constraints
+				.Select(result => result.ParamName)
+				.Distinct(StringComparer.Ordinal);
+
 			foreach (var parameterType in GetReferencedParameters(parameter.Type, constraintParameters))
 			{
-				if (!substitution.TryGetArgument(parameterType, out var subject) || subject is null)
+				if (!substitution.TryGetArgument(parameterType, out var subject))
+					continue;
+
+				if (subject is null)
 					continue;
 
 				foreach (var constraint in constraints.Where(result => result.ParamName == parameterType))
@@ -432,13 +557,19 @@ internal sealed class GenericFunctionInstantiator(
 						continue;
 
 					proofs.Add(proof);
+
 					foreach (var witness in proof.Members)
 					{
 						var implementation = protocolDefaults.MaterializeWitness(subject, witness);
 						if (implementation is null)
 						{
-							context.Diagnostics.Report(context.FileContexts[unit], parameter.Span,
-								$"Cannot resolve the selected implementation of '{witness.Requirement.Name}'.", DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
+							var message = $"Cannot resolve the selected implementation of '{witness.Requirement.Name}'.";
+							context.Diagnostics.Report(
+								context.FileContexts[unit],
+								parameter.Span,
+								message,
+								DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
+
 							return false;
 						}
 
@@ -477,6 +608,33 @@ internal sealed class GenericFunctionInstantiator(
 		int WrittenArgumentCount = 0,
 		EffectiveCallable? Effective = null);
 
+	/// <summary>
+	/// Prepares a generic extension method candidate for concrete type arguments without registering its body.
+	/// </summary>
+	/// <param name="template">
+	/// The generic extension method template being specialized.
+	/// </param>
+	/// <param name="typeArgs">
+	/// The ordered concrete generic arguments applied to the method.
+	/// </param>
+	/// <param name="call">
+	/// The optional call syntax that supplies forwarded protocol evidence.
+	/// </param>
+	/// <param name="scope">
+	/// The optional lexical scope used when forwarding protocol evidence.
+	/// </param>
+	/// <param name="genericArgumentOrigins">
+	/// The optional origins of each concrete generic argument.
+	/// </param>
+	/// <param name="writtenArgumentCount">
+	/// The number of source-written arguments at the call site.
+	/// </param>
+	/// <param name="policyRevision">
+	/// The active policy revision recorded on the effective callable.
+	/// </param>
+	/// <returns>
+	/// The prepared extension candidate carrying its signature, obligations, and diagnostics.
+	/// </returns>
 	internal ExtensionCandidate PrepareGenericExtensionMethod(GenericExtensionMethodTemplate template, IReadOnlyList<TypeSymbol> typeArgs, CallExpressionSyntax? call, SymbolTable? scope,
 		IReadOnlyList<GenericArgumentOrigin>? genericArgumentOrigins = null, int writtenArgumentCount = 0, string policyRevision = "")
 	{
@@ -490,16 +648,32 @@ internal sealed class GenericFunctionInstantiator(
 			? new Dictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>(StringComparer.Ordinal)
 			: CollectForwardedGenericEvidence(method, call, scope);
 		var constraints = context.ProbeGenericConstraints(method.GenericParameters, method.GenericParameterConstraints, typeArgs, substitution, unit, forwarded);
-		var failure = constraints.Where(result => !result.Passed).Select(result => (BindingContext.GenericConstraintEvaluation?)result).FirstOrDefault();
-		var evidence = constraints.Where(result => result.Passed).Select(result => result.ConstraintEvidence).OfType<ConstraintEvidence>().ToArray();
+		var failure = constraints
+			.Where(result => !result.Passed)
+			.Select(result => (BindingContext.GenericConstraintEvaluation?)result)
+			.FirstOrDefault();
+		var evidence = constraints
+			.Where(result => result.Passed)
+			.Select(result => result.ConstraintEvidence)
+			.OfType<ConstraintEvidence>()
+			.ToArray();
 		var key = context.GetFunctionSpecializationKey(method, [template.OwnerType, .. typeArgs], evidence);
-		var name = context.NormalizeGenericName(MonomorphizationIdentity.For(template.BaseMangledName, typeArgs.Select(type => type.Name)).CanonicalKey);
+		var name = context.NormalizeGenericName(
+			MonomorphizationIdentity.For(template.BaseMangledName, typeArgs.Select(type => type.Name)).CanonicalKey);
+
 		// A declaration overload is a separate instance even when its generic arguments
 		// coincide. Keep stable source signature discrimination only for overloaded slots.
-		if (context.GenericExtensionMethodTemplates.TryGetValue((template.OwnerType.Identity, template.BaseMangledName), out var siblings) && siblings.Count > 1)
+		if (context.GenericExtensionMethodTemplates.TryGetValue(
+			(template.OwnerType.Identity, template.BaseMangledName),
+			out var siblings))
 		{
-			var signature = $"{method.IsAssociated}:{method.Receiver}:{string.Join(",", method.GenericParameters)}:({string.Join(",", method.Parameters.Select(parameter => parameter.Type))})";
-			name += "$overload$" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(signature)));
+			if (siblings.Count > 1)
+			{
+				var genericParameterList = string.Join(",", method.GenericParameters);
+				var parameterList = string.Join(",", method.Parameters.Select(parameter => parameter.Type));
+				var signature = $"{method.IsAssociated}:{method.Receiver}:{genericParameterList}:({parameterList})";
+				name += "$overload$" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(signature)));
+			}
 		}
 
 		name = context.GetEvidenceSpecializationName(name, evidence);
@@ -517,8 +691,11 @@ internal sealed class GenericFunctionInstantiator(
 			else if (ResolveRequiredSignatureType(method.ReturnType, substitution, unit, method.NameSpan) is { } returnType)
 			{
 				var parameters = new List<ParameterSymbol>();
+
 				if (!method.IsAssociated)
+				{
 					parameters.Add(new ParameterSymbol("this", context.GetReferenceType(template.OwnerType, method.Receiver == ReceiverContract.Refvar)));
+				}
 
 				foreach (var parameter in method.Parameters)
 				{
@@ -548,19 +725,27 @@ internal sealed class GenericFunctionInstantiator(
 					}
 
 					if (method.Attributes.Any(attribute => attribute.Name.Contains("MustUse", StringComparison.Ordinal)))
+					{
 						symbol.IsMustUse = true;
+					}
 				}
 			}
 		}
 
 		var diagnostics = context.Diagnostics.TakeSince(diagnosticStart);
 		if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+		{
 			symbol = null;
-		if (symbol is not null)
-			context.RecordSpecializationDemand(symbol, call);
+		}
 
-		var origins = genericArgumentOrigins ?? Enumerable.Repeat(GenericArgumentOrigin.Explicit, typeArgs.Count).ToArray();
+		if (symbol is not null)
+		{
+			context.RecordSpecializationDemand(symbol, call);
+		}
+
+		var origins = genericArgumentOrigins ?? CreateExplicitOrigins(typeArgs.Count);
 		var effective = BuildEffectiveCallable(method, unit, typeArgs, origins, substitution, symbol, constraints, policyRevision);
+
 		return new ExtensionCandidate(template, key, unit, symbol, syntax.AsReadOnly(), arguments, substitution, constraints, failure, diagnostics, cached,
 			origins, writtenArgumentCount, effective);
 	}
@@ -582,6 +767,7 @@ internal sealed class GenericFunctionInstantiator(
 		if (!method.HasBody && context.ExternalPackageUnits.Contains(candidate.Unit))
 		{
 			ReportImportedTemplateBodyUnavailable(method.NameSpan, candidate.Unit, "extension method", method.Name);
+
 			return null;
 		}
 
@@ -620,6 +806,7 @@ internal sealed class GenericFunctionInstantiator(
 
 		context.RegisterGeneratedExtension(declaration, symbol, template.OwnerType);
 		context.RegisterGeneratedGenericSubstitution(declaration, candidate.BoundSubstitution);
+
 		return symbol;
 	}
 
@@ -629,6 +816,7 @@ internal sealed class GenericFunctionInstantiator(
 	private static int CountRequiredParameters(IReadOnlyList<ParameterSyntax> parameters)
 	{
 		var required = 0;
+
 		foreach (var parameter in parameters)
 		{
 			if (parameter.DefaultValue is not null)
@@ -655,7 +843,6 @@ internal sealed class GenericFunctionInstantiator(
 		return context.ResolveCallableTemplate(name, BindingContext.CallableTemplateKind.Interface);
 	}
 
-
 	/// <summary>
 	/// Resolves a call to an interface-parameterized function by monomorphizing the
 	/// template with the concrete conforming argument types. When the callee is an
@@ -675,8 +862,13 @@ internal sealed class GenericFunctionInstantiator(
 		var requiredCount = CountRequiredParameters(templateDecl.Parameters);
 		if (argTypes.Count < requiredCount || argTypes.Count > templateDecl.Parameters.Count)
 		{
-			context.Diagnostics.Report(currentFileContext, call.Span,
-				$"Function '{call.FunctionName}' expects {templateDecl.Parameters.Count} argument(s) but received {argTypes.Count}", DiagnosticIds.FunctionExpectsArgumentSButReceived);
+			var message = $"Function '{call.FunctionName}' expects {templateDecl.Parameters.Count} argument(s) but received {argTypes.Count}";
+			context.Diagnostics.Report(
+				currentFileContext,
+				call.Span,
+				message,
+				DiagnosticIds.FunctionExpectsArgumentSButReceived);
+
 			return null;
 		}
 
@@ -684,17 +876,13 @@ internal sealed class GenericFunctionInstantiator(
 		// concrete representation; no written annotation spelling is used as a key.
 		var ownerBindings = new List<(TypeIdentity Owner, TypeSymbol Concrete)>();
 		var ownerValues = new Dictionary<TypeIdentity, TypeSymbol>();
+
 		for (var i = 0; i < argTypes.Count; i++)
 		{
 			var param = templateDecl.Parameters[i];
 
 			// Unwrap an optional ref/refvar prefix to discover the underlying interface name.
-			var isRefParam = param.Type.StartsWith("refvar ", StringComparison.Ordinal)
-				|| param.Type.StartsWith("ref ", StringComparison.Ordinal);
-			var interfaceTypeName = isRefParam
-				? (param.Type.StartsWith("refvar ", StringComparison.Ordinal) ? param.Type[7..] : param.Type[4..])
-				: param.Type;
-
+			var interfaceTypeName = UnwrapReferenceTypeName(param.Type);
 			if (ResolveDefinitionType(interfaceTypeName, context.RequireFunctionTemplateUnit(templateDecl)) is not InterfaceTypeSymbol iface)
 				continue;
 
@@ -702,7 +890,7 @@ internal sealed class GenericFunctionInstantiator(
 			// substitute the referent type name so the ref/refvar wrapper is supplied by the
 			// template's own parameter string (e.g. "refvar IShape" -> "refvar Rect").
 			var concreteArg = argTypes[i];
-			var concrete = concreteArg is PointerTypeSymbol cPtr ? cPtr.ReferencedType : concreteArg;
+			var concrete = concreteArg is PointerTypeSymbol pointer ? pointer.ReferencedType : concreteArg;
 
 			// An argument that is itself interface-typed has no concrete representation to
 			// monomorphize against (the interface is an abstract marker, not a value type).
@@ -710,15 +898,25 @@ internal sealed class GenericFunctionInstantiator(
 			// "does not conform" message.
 			if (concrete is InterfaceTypeSymbol)
 			{
-				context.Diagnostics.Report(currentFileContext, call.Span,
-					$"Interface parameter '{param.Name}' of function '{call.FunctionName}' cannot be resolved to a concrete conforming type; argument is abstract interface type '{concrete.Name}'", DiagnosticIds.InterfaceParameterOfFunctionCannotBeResolvedToAConcreteConfo);
+				var message = $"Interface parameter '{param.Name}' of function '{call.FunctionName}' cannot be resolved to a concrete conforming type; argument is abstract interface type '{concrete.Name}'";
+				context.Diagnostics.Report(
+					currentFileContext,
+					call.Span,
+					message,
+					DiagnosticIds.InterfaceParameterOfFunctionCannotBeResolvedToAConcreteConfo);
+
 				return null;
 			}
 
 			if (!interfaces.Conforms(concrete, iface))
 			{
-				context.Diagnostics.Report(currentFileContext, call.Span,
-					$"Type '{concrete.Name}' does not conform to interface '{iface.Name}' for parameter '{param.Name}'", DiagnosticIds.TypeDoesNotConformToInterfaceForParameter);
+				var message = $"Type '{concrete.Name}' does not conform to interface '{iface.Name}' for parameter '{param.Name}'";
+				context.Diagnostics.Report(
+					currentFileContext,
+					call.Span,
+					message,
+					DiagnosticIds.TypeDoesNotConformToInterfaceForParameter);
+
 				return null;
 			}
 
@@ -728,8 +926,13 @@ internal sealed class GenericFunctionInstantiator(
 			var canonicalKey = iface.Identity;
 			if (ownerValues.TryGetValue(canonicalKey, out var existing) && !existing.Equals(concrete))
 			{
-				context.Diagnostics.Report(currentFileContext, call.Span,
-					$"Interface parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed", DiagnosticIds.InterfaceParameterRequiresASingleConcreteTypeButBothAndWereP);
+				var message = $"Interface parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed";
+				context.Diagnostics.Report(
+					currentFileContext,
+					call.Span,
+					message,
+					DiagnosticIds.InterfaceParameterRequiresASingleConcreteTypeButBothAndWereP);
+
 				return null;
 			}
 
@@ -765,16 +968,12 @@ internal sealed class GenericFunctionInstantiator(
 		var scalarSubstitution = context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, scalarTypeArguments);
 		var definingUnit = context.RequireFunctionTemplateUnit(templateDecl);
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
+
 		for (var i = 0; i < templateDecl.Parameters.Count && i < argTypes.Count; i++)
 		{
 			var param = templateDecl.Parameters[i];
 			var annotation = param.Type;
-			var isRefParam = annotation.StartsWith("refvar ", StringComparison.Ordinal)
-				|| annotation.StartsWith("ref ", StringComparison.Ordinal);
-			var interfaceTypeName = isRefParam
-				? (annotation.StartsWith("refvar ", StringComparison.Ordinal) ? annotation[7..] : annotation[4..])
-				: annotation;
-
+			var interfaceTypeName = UnwrapReferenceTypeName(annotation);
 			if (ResolveDefinitionType(interfaceTypeName, definingUnit, scalarSubstitution) is not InterfaceTypeSymbol iface)
 				continue;
 
@@ -782,23 +981,38 @@ internal sealed class GenericFunctionInstantiator(
 			var concrete = concreteArg is PointerTypeSymbol pointer ? pointer.ReferencedType : concreteArg;
 			if (concrete is InterfaceTypeSymbol)
 			{
-				context.Diagnostics.Report(currentFileContext, callSpan,
-					$"Interface parameter '{param.Name}' cannot be resolved to a concrete conforming type; argument is abstract interface type '{concrete.Name}'", DiagnosticIds.InterfaceParameterOfFunctionCannotBeResolvedToAConcreteConfo);
+				var message = $"Interface parameter '{param.Name}' cannot be resolved to a concrete conforming type; argument is abstract interface type '{concrete.Name}'";
+				context.Diagnostics.Report(
+					currentFileContext,
+					callSpan,
+					message,
+					DiagnosticIds.InterfaceParameterOfFunctionCannotBeResolvedToAConcreteConfo);
+
 				return null;
 			}
 
 			if (!interfaces.Conforms(concrete, iface))
 			{
-				context.Diagnostics.Report(currentFileContext, callSpan,
-					$"Type '{concrete.Name}' does not conform to interface '{iface.Name}' for parameter '{param.Name}'", DiagnosticIds.TypeDoesNotConformToInterfaceForParameter);
+				var message = $"Type '{concrete.Name}' does not conform to interface '{iface.Name}' for parameter '{param.Name}'";
+				context.Diagnostics.Report(
+					currentFileContext,
+					callSpan,
+					message,
+					DiagnosticIds.TypeDoesNotConformToInterfaceForParameter);
+
 				return null;
 			}
 
 			var canonicalKey = iface.Identity;
 			if (ownerValues.TryGetValue(canonicalKey, out var existing) && !existing.Equals(concrete))
 			{
-				context.Diagnostics.Report(currentFileContext, callSpan,
-					$"Interface parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed", DiagnosticIds.InterfaceParameterRequiresASingleConcreteTypeButBothAndWereP);
+				var message = $"Interface parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed";
+				context.Diagnostics.Report(
+					currentFileContext,
+					callSpan,
+					message,
+					DiagnosticIds.InterfaceParameterRequiresASingleConcreteTypeButBothAndWereP);
+
 				return null;
 			}
 
@@ -812,9 +1026,16 @@ internal sealed class GenericFunctionInstantiator(
 		// Resolve obligations before publishing the selected signature or demanding a body.
 		// Only the scalar substitution is valid for these declaration-bound requirements.
 		var forwarded = CollectForwardedGenericEvidence(templateDecl, call, scope);
-		var constraints = context.ProbeGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints,
-			scalarTypeArguments, scalarSubstitution, definingUnit, forwarded);
-		var failures = constraints.Where(result => !result.Passed).ToArray();
+		var constraints = context.ProbeGenericConstraints(
+			templateDecl.GenericParameters,
+			templateDecl.GenericParameterConstraints,
+			scalarTypeArguments,
+			scalarSubstitution,
+			definingUnit,
+			forwarded);
+		var failures = constraints
+			.Where(result => !result.Passed)
+			.ToArray();
 		if (failures.Length > 0)
 		{
 			foreach (var failure in failures)
@@ -825,17 +1046,30 @@ internal sealed class GenericFunctionInstantiator(
 			return null;
 		}
 
-		var evidence = constraints.Select(result => result.ConstraintEvidence).OfType<ConstraintEvidence>().ToArray();
-		return InstantiateDispatchFunction(templateDecl, templateMangledName, ownerBindings, scalarTypeArguments,
-			evidence: evidence, scalarConstraints: constraints);
+		var evidence = constraints
+			.Select(result => result.ConstraintEvidence)
+			.OfType<ConstraintEvidence>()
+			.ToArray();
+
+		return InstantiateDispatchFunction(
+			templateDecl,
+			templateMangledName,
+			ownerBindings,
+			scalarTypeArguments,
+			evidence: evidence,
+			scalarConstraints: constraints);
 	}
 
 	/// <summary>
 	/// Registers, substitutes, and validates the shared monomorphized body used by interface and protocol dispatch.
 	/// </summary>
-	private FunctionSymbol? InstantiateDispatchFunction(FunctionDeclarationSyntax templateDecl, string templateMangledName,
-		IReadOnlyList<(TypeIdentity Owner, TypeSymbol Concrete)> ownerBindings, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null,
-		IReadOnlyList<ConstraintEvidence>? evidence = null, IReadOnlyDictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>? parameterWitnesses = null,
+	private FunctionSymbol? InstantiateDispatchFunction(
+		FunctionDeclarationSyntax templateDecl,
+		string templateMangledName,
+		IReadOnlyList<(TypeIdentity Owner, TypeSymbol Concrete)> ownerBindings,
+		IReadOnlyList<TypeSymbol>? scalarTypeArguments = null,
+		IReadOnlyList<ConstraintEvidence>? evidence = null,
+		IReadOnlyDictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>? parameterWitnesses = null,
 		IReadOnlyDictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>? parameterProofs = null,
 		IReadOnlyList<BindingContext.GenericConstraintEvaluation>? scalarConstraints = null)
 	{
@@ -847,7 +1081,8 @@ internal sealed class GenericFunctionInstantiator(
 			.Concat(ownerBindings.Select(entry => entry.Concrete))
 			.ToArray();
 		var key = context.GetFunctionSpecializationKey(templateDecl, orderedIdentityArguments, evidence);
-		var baseName = context.NormalizeGenericName(MonomorphizationIdentity.For(templateMangledName, orderedIdentityArguments.Select(t => t.Name)).CanonicalKey);
+		var baseName = context.NormalizeGenericName(
+			MonomorphizationIdentity.For(templateMangledName, orderedIdentityArguments.Select(typeArgument => typeArgument.Name)).CanonicalKey);
 		var instName = context.GetEvidenceSpecializationName(baseName, evidence);
 		if (context.TryGetFunctionSpecialization(key, instName, templateDecl, out var existing))
 			return existing;
@@ -856,14 +1091,16 @@ internal sealed class GenericFunctionInstantiator(
 		if (!templateDecl.HasBody && context.ExternalPackageUnits.Contains(templateUnit))
 		{
 			ReportImportedTemplateBodyUnavailable(templateDecl.NameSpan, templateUnit, "dispatch function", CallableDisplayName(templateDecl, templateMangledName));
+
 			return null;
 		}
 
 		// Capture the diagnostic baseline before signature/body work so failed dispatch
 		// specializations are never promoted to Ready.
-		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
+		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
 		var boundSubstitution = context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, scalarArguments);
+
 		foreach (var (subject, replacement) in ownerBindings)
 		{
 			boundSubstitution = boundSubstitution.WithBoundType(subject, replacement);
@@ -896,8 +1133,18 @@ internal sealed class GenericFunctionInstantiator(
 		};
 
 		instSymbol.DeclaringUnit = templateUnit;
-		if (scalarConstraints is not null && !TryBindParameterEvidence(templateDecl, instSymbol, boundSubstitution, scalarConstraints, templateUnit))
-			return null;
+
+		if (scalarConstraints is not null)
+		{
+			var evidenceBound = TryBindParameterEvidence(
+				templateDecl,
+				instSymbol,
+				boundSubstitution,
+				scalarConstraints,
+				templateUnit);
+			if (!evidenceBound)
+				return null;
+		}
 
 		context.SetMonomorphizationState(instSymbol, MonomorphizationState.DefinitionRegistered);
 		context.RegisterFunctionSpecialization(key, instSymbol);
@@ -905,7 +1152,16 @@ internal sealed class GenericFunctionInstantiator(
 		context.SetMonomorphizationState(instSymbol, MonomorphizationState.SignatureReady);
 
 		var instBody = new GenericSyntaxCloner().RewriteBlock(templateDecl.Body);
-		var instDecl = new FunctionDeclarationSyntax(templateDecl.Span, returnType.Name, instName, [], instParameters, instBody, modifier: templateDecl.Modifier, visibility: templateDecl.Visibility, bindingKind: templateDecl.BindingKind);
+		var instDecl = new FunctionDeclarationSyntax(
+			templateDecl.Span,
+			returnType.Name,
+			instName,
+			[],
+			instParameters,
+			instBody,
+			modifier: templateDecl.Modifier,
+			visibility: templateDecl.Visibility,
+			bindingKind: templateDecl.BindingKind);
 
 		context.RegisterGeneratedFunction(instDecl, instSymbol);
 		context.RegisterGeneratedGenericSubstitution(instDecl, boundSubstitution);
@@ -914,6 +1170,7 @@ internal sealed class GenericFunctionInstantiator(
 
 		var instResolutionUnit = context.SymbolUnits.TryGetValue(instName, out var instUnit) ? instUnit : context.CurrentUnit;
 		using var resolution = context.EnterResolutionEnvironment(instResolutionUnit);
+
 		try
 		{
 			// The selected signature is ready. Bound further body demands with one
@@ -921,6 +1178,7 @@ internal sealed class GenericFunctionInstantiator(
 			if (!context.TryEnterGenericBodyInstantiation(instName, templateDecl.Span))
 			{
 				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Failed);
+
 				return instSymbol;
 			}
 
@@ -930,20 +1188,22 @@ internal sealed class GenericFunctionInstantiator(
 				context.SetMonomorphizationState(instSymbol, MonomorphizationState.BodyComputing);
 				context.SpecializationBodyValidationObserver?.Invoke(instSymbol);
 				var localScope = new SymbolTable(context.Globals);
-				foreach (var p in parameters)
+
+				foreach (var parameter in parameters)
 				{
-					localScope.Declare(new VariableSymbol(p.Name, p.Type, p.Type is PointerTypeSymbol { IsMutable: true })
+					localScope.Declare(new VariableSymbol(parameter.Name, parameter.Type, parameter.Type is PointerTypeSymbol { IsMutable: true })
 					{
 						IsInitialized = true,
 						Origin = OriginKind.Parameter,
-						ProtocolWitnesses = parameterWitnesses?.GetValueOrDefault(p.Name) ?? p.ProtocolWitnesses,
-						ProtocolProofs = parameterProofs?.GetValueOrDefault(p.Name) ?? p.ProtocolProofs
+						ProtocolWitnesses = parameterWitnesses?.GetValueOrDefault(parameter.Name) ?? parameter.ProtocolWitnesses,
+						ProtocolProofs = parameterProofs?.GetValueOrDefault(parameter.Name) ?? parameter.ProtocolProofs
 					});
 				}
 
 				validateBlock(instBody, localScope, instDecl);
+
 				// Complete the transaction for the dispatch specialization.
-				var state = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
+				var state = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore
 					? MonomorphizationState.Failed
 					: MonomorphizationState.BodyBound;
 				context.SetMonomorphizationState(instSymbol, state);
@@ -957,12 +1217,14 @@ internal sealed class GenericFunctionInstantiator(
 		{
 			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Cancelled);
 			context.DiscardFunctionSpecialization(key, instName, instSymbol);
+
 			throw;
 		}
 		catch (Exception)
 		{
 			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Failed);
 			context.DiscardFunctionSpecialization(key, instName, instSymbol);
+
 			throw;
 		}
 		finally
@@ -970,7 +1232,9 @@ internal sealed class GenericFunctionInstantiator(
 			var lifecycle = context.GetSpecializationLifecycle(instSymbol);
 			if (lifecycle is MonomorphizationState.DefinitionRegistered or MonomorphizationState.SignatureComputing
 				or MonomorphizationState.SignatureReady or MonomorphizationState.BodyComputing)
+			{
 				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Failed);
+			}
 		}
 
 		return instSymbol;
@@ -1011,8 +1275,13 @@ internal sealed class GenericFunctionInstantiator(
 		var requiredCount = CountRequiredParameters(templateDecl.Parameters);
 		if (argTypes.Count < requiredCount || argTypes.Count > templateDecl.Parameters.Count)
 		{
-			context.Diagnostics.Report(currentFileContext, call.Span,
-				$"Function '{call.FunctionName}' expects {templateDecl.Parameters.Count} argument(s) but received {argTypes.Count}", DiagnosticIds.FunctionExpectsArgumentSButReceived);
+			var message = $"Function '{call.FunctionName}' expects {templateDecl.Parameters.Count} argument(s) but received {argTypes.Count}";
+			context.Diagnostics.Report(
+				currentFileContext,
+				call.Span,
+				message,
+				DiagnosticIds.FunctionExpectsArgumentSButReceived);
+
 			return null;
 		}
 
@@ -1029,12 +1298,7 @@ internal sealed class GenericFunctionInstantiator(
 			var param = templateDecl.Parameters[i];
 
 			// Unwrap an optional ref/refvar prefix to discover the underlying protocol name.
-			var isRefParam = param.Type.StartsWith("refvar ", StringComparison.Ordinal)
-				|| param.Type.StartsWith("ref ", StringComparison.Ordinal);
-			var protocolTypeName = isRefParam
-				? (param.Type.StartsWith("refvar ", StringComparison.Ordinal) ? param.Type[7..] : param.Type[4..])
-				: param.Type;
-
+			var protocolTypeName = UnwrapReferenceTypeName(param.Type);
 			if (ResolveDefinitionType(protocolTypeName, definingUnit) is not ProtocolTypeSymbol proto)
 				continue;
 
@@ -1042,12 +1306,16 @@ internal sealed class GenericFunctionInstantiator(
 			// substitute the referent type name so ref/refvar is supplied by the template's
 			// own parameter string (e.g. "refvar IShape" -> "refvar Rect").
 			var concreteArg = argTypes[i];
-			var concrete = concreteArg is PointerTypeSymbol cPtr ? cPtr.ReferencedType : concreteArg;
-
+			var concrete = concreteArg is PointerTypeSymbol pointer ? pointer.ReferencedType : concreteArg;
 			if (concrete is ProtocolTypeSymbol or InterfaceTypeSymbol)
 			{
-				context.Diagnostics.Report(currentFileContext, call.Span,
-					$"Protocol parameter '{param.Name}' of function '{call.FunctionName}' cannot be resolved to a concrete conforming type; argument is abstract protocol type '{concrete.Name}'", DiagnosticIds.ProtocolParameterOfFunctionCannotBeResolvedToAConcreteConfor);
+				var message = $"Protocol parameter '{param.Name}' of function '{call.FunctionName}' cannot be resolved to a concrete conforming type; argument is abstract protocol type '{concrete.Name}'";
+				context.Diagnostics.Report(
+					currentFileContext,
+					call.Span,
+					message,
+					DiagnosticIds.ProtocolParameterOfFunctionCannotBeResolvedToAConcreteConfor);
+
 				return null;
 			}
 
@@ -1055,8 +1323,13 @@ internal sealed class GenericFunctionInstantiator(
 			var hasUniqueEvidence = protocols.TryResolveDispatchEvidence(concrete, proto, forwarded, out var proof);
 			if (proof is null)
 			{
-				context.Diagnostics.Report(currentFileContext, call.Span,
-					$"Type '{concrete.Name}' does not structurally conform to protocol '{proto.Name}' for parameter '{param.Name}'", DiagnosticIds.TypeDoesNotStructurallyConformToProtocolForParameter);
+				var message = $"Type '{concrete.Name}' does not structurally conform to protocol '{proto.Name}' for parameter '{param.Name}'";
+				context.Diagnostics.Report(
+					currentFileContext,
+					call.Span,
+					message,
+					DiagnosticIds.TypeDoesNotStructurallyConformToProtocolForParameter);
+
 				return null;
 			}
 
@@ -1065,23 +1338,38 @@ internal sealed class GenericFunctionInstantiator(
 			// unresolvable constraints are treated conservatively as non-conforming.
 			if (proto.Constraint is not null && !protocols.SatisfiesConstraint(concrete, proto.Constraint, proto))
 			{
-				context.Diagnostics.Report(currentFileContext, call.Span,
-					$"Type '{concrete.Name}' does not satisfy the requires-clause '{proto.Constraint}' of protocol '{proto.Name}'.", DiagnosticIds.TypeDoesNotSatisfyTheRequiresClauseOfProtocol);
+				var message = $"Type '{concrete.Name}' does not satisfy the requires-clause '{proto.Constraint}' of protocol '{proto.Name}'.";
+				context.Diagnostics.Report(
+					currentFileContext,
+					call.Span,
+					message,
+					DiagnosticIds.TypeDoesNotSatisfyTheRequiresClauseOfProtocol);
+
 				return null;
 			}
 
 			if (!hasUniqueEvidence)
 			{
-				var ambiguousMember = proto.Members.FirstOrDefault(member => !proof.Members.Any(witness => ReferenceEquals(witness.Requirement, member)))?.Name;
-				context.Diagnostics.Report(currentFileContext, call.Span,
-					$"Ambiguous implementation of '{ambiguousMember}' for protocol '{proto.Name}' on type '{concrete.Name}': multiple extension methods match the required signature.", DiagnosticIds.AmbiguousImplementationOfForProtocolOnTypeMultipleExtensionM);
+				var ambiguousMember = FindAmbiguousMemberName(proto, proof);
+				var message = $"Ambiguous implementation of '{ambiguousMember}' for protocol '{proto.Name}' on type '{concrete.Name}': multiple extension methods match the required signature.";
+				context.Diagnostics.Report(
+					currentFileContext,
+					call.Span,
+					message,
+					DiagnosticIds.AmbiguousImplementationOfForProtocolOnTypeMultipleExtensionM);
+
 				return null;
 			}
 
 			if (ownerValues.TryGetValue(proto.Identity, out var existing) && !existing.Equals(concrete))
 			{
-				context.Diagnostics.Report(currentFileContext, call.Span,
-					$"Protocol parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed", DiagnosticIds.ProtocolParameterRequiresASingleConcreteTypeButBothAndWerePa);
+				var message = $"Protocol parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed";
+				context.Diagnostics.Report(
+					currentFileContext,
+					call.Span,
+					message,
+					DiagnosticIds.ProtocolParameterRequiresASingleConcreteTypeButBothAndWerePa);
+
 				return null;
 			}
 
@@ -1100,16 +1388,23 @@ internal sealed class GenericFunctionInstantiator(
 		// Materialize only selected defaults. The proof continues to identify the original
 		// default declaration even after the generated callable becomes available.
 		var parameterWitnesses = new Dictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>();
+
 		foreach (var (parameter, subject, proof) in selectedEvidence)
 		{
 			var members = new List<(string Member, FunctionSymbol Implementation)>();
+
 			foreach (var witness in proof.Members)
 			{
 				var implementation = protocolDefaults.MaterializeWitness(subject, witness);
 				if (implementation is null)
 				{
-					context.Diagnostics.Report(currentFileContext, call.Span,
-						$"Cannot resolve the selected implementation of '{witness.Requirement.Name}'.", DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
+					var message = $"Cannot resolve the selected implementation of '{witness.Requirement.Name}'.";
+					context.Diagnostics.Report(
+						currentFileContext,
+						call.Span,
+						message,
+						DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
+
 					return null;
 				}
 
@@ -1119,10 +1414,83 @@ internal sealed class GenericFunctionInstantiator(
 			parameterWitnesses.Add(parameter, members.AsReadOnly());
 		}
 
-		var dispatchEvidence = selectedEvidence.Select(entry => context.CreateProtocolConstraintEvidence(entry.Subject, entry.Proof)).ToArray();
-		return InstantiateDispatchFunction(templateDecl, templateName, ownerBindings,
-			evidence: dispatchEvidence, parameterWitnesses: parameterWitnesses,
-			parameterProofs: selectedEvidence.ToDictionary(entry => entry.Parameter, entry => (IReadOnlyList<ProtocolConformanceEvidence>)[entry.Proof]));
+		var dispatchEvidence = selectedEvidence
+			.Select(entry => context.CreateProtocolConstraintEvidence(entry.Subject, entry.Proof))
+			.ToArray();
+
+		return InstantiateDispatchFunction(
+			templateDecl,
+			templateName,
+			ownerBindings,
+			evidence: dispatchEvidence,
+			parameterWitnesses: parameterWitnesses,
+			parameterProofs: selectedEvidence.ToDictionary(
+				entry => entry.Parameter,
+				entry => (IReadOnlyList<ProtocolConformanceEvidence>)[entry.Proof]));
+	}
+
+	/// <summary>
+	/// Finds the first protocol member that has no matching witness in the selected conformance proof.
+	/// </summary>
+	/// <param name="protocol">
+	/// The protocol whose required members are scanned.
+	/// </param>
+	/// <param name="proof">
+	/// The selected conformance proof whose witness list is checked.
+	/// </param>
+	/// <returns>
+	/// The ambiguous member name, or <see langword="null"/> when every member has a witness.
+	/// </returns>
+	private static string? FindAmbiguousMemberName(ProtocolTypeSymbol protocol, ProtocolConformanceEvidence proof)
+	{
+		foreach (var member in protocol.Members)
+		{
+			if (!proof.Members.Any(witness => ReferenceEquals(witness.Requirement, member)))
+				return member.Name;
+		}
+
+		return null;
+	}
+
+	/// <summary>
+	/// Creates the ordered explicit-origin array used when callers omit generic argument origins.
+	/// </summary>
+	/// <param name="count">
+	/// The number of concrete generic arguments.
+	/// </param>
+	/// <returns>
+	/// An array containing that many explicit argument origins.
+	/// </returns>
+	private static IReadOnlyList<GenericArgumentOrigin> CreateExplicitOrigins(int count)
+	{
+		var origins = new GenericArgumentOrigin[count];
+
+		for (var index = 0; index < origins.Length; index++)
+		{
+			origins[index] = GenericArgumentOrigin.Explicit;
+		}
+
+		return origins;
+	}
+
+	/// <summary>
+	/// Removes an optional <c>ref</c> or <c>refvar</c> prefix from a written parameter type name.
+	/// </summary>
+	/// <param name="annotation">
+	/// The written type annotation to unwrap.
+	/// </param>
+	/// <returns>
+	/// The underlying type name without the reference prefix.
+	/// </returns>
+	private static string UnwrapReferenceTypeName(string annotation)
+	{
+		if (annotation.StartsWith("refvar ", StringComparison.Ordinal))
+			return annotation[7..];
+
+		if (annotation.StartsWith("ref ", StringComparison.Ordinal))
+			return annotation[4..];
+
+		return annotation;
 	}
 
 	/// <summary>
@@ -1147,9 +1515,11 @@ internal sealed class GenericFunctionInstantiator(
 		{
 			ImportedDefault = parameter.ImportedDefault
 		};
+
 		using var resolution = declaringUnit is null ? null : context.EnterResolutionEnvironment(declaringUnit);
 		using var substitutionScope = context.EnterGenericSubstitution(substitution);
 		var boundDefault = DefaultArgumentBinder.Bind(syntax, parameterType, context);
+
 		return (new ParameterSymbol(parameter.Name, parameterType, boundDefault) { DeclarationSpan = parameter.Span }, syntax);
 	}
 
@@ -1162,8 +1532,12 @@ internal sealed class GenericFunctionInstantiator(
 		var type = ResolveDefinitionType(typeName, declaringUnit, substitution);
 		if (type is null)
 		{
-			context.Diagnostics.Report(context.FileContexts[declaringUnit], span,
-				$"Cannot resolve type '{typeName}'.", DiagnosticIds.CannotResolveType);
+			var message = $"Cannot resolve type '{typeName}'.";
+			context.Diagnostics.Report(
+				context.FileContexts[declaringUnit],
+				span,
+				message,
+				DiagnosticIds.CannotResolveType);
 		}
 
 		return type;
@@ -1180,8 +1554,13 @@ internal sealed class GenericFunctionInstantiator(
 		var type = ResolveDefinitionType(typeName, declaringUnit, substitution);
 		if (type is null)
 		{
-			context.Diagnostics.Report(context.FileContexts[declaringUnit], span,
-				$"Cannot resolve type '{typeName}'.", DiagnosticIds.CannotResolveType);
+			var message = $"Cannot resolve type '{typeName}'.";
+			context.Diagnostics.Report(
+				context.FileContexts[declaringUnit],
+				span,
+				message,
+				DiagnosticIds.CannotResolveType);
+
 			return null;
 		}
 
@@ -1195,7 +1574,7 @@ internal sealed class GenericFunctionInstantiator(
 	private TypeSymbol? ResolveDefinitionType(string typeName, CompilationUnitSyntax declaringUnit, BindingContext.GenericSubstitution? substitution = null)
 	{
 		using var resolution = context.EnterResolutionEnvironment(declaringUnit);
+
 		return context.ResolveType(typeName, substitution);
 	}
-
 }

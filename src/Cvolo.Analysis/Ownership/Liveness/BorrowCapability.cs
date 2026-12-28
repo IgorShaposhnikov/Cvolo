@@ -9,49 +9,148 @@ namespace Cvolo.Analysis.Ownership.Liveness;
 /// </summary>
 internal enum AccessCapability
 {
+	/// <summary>
+	/// Reads a value from the place.
+	/// </summary>
 	Read,
+
+	/// <summary>
+	/// Copies a value from the place without transferring ownership.
+	/// </summary>
 	Copy,
+
+	/// <summary>
+	/// Moves the value out of the place.
+	/// </summary>
 	Move,
+
+	/// <summary>
+	/// Writes a new value into the place.
+	/// </summary>
 	Write,
+
+	/// <summary>
+	/// Creates a borrow of the place.
+	/// </summary>
 	Borrow,
+
+	/// <summary>
+	/// Uses an existing borrow of the place.
+	/// </summary>
 	UseBorrow,
+
+	/// <summary>
+	/// Replaces the value stored in the place.
+	/// </summary>
 	Replace,
+
+	/// <summary>
+	/// Destroys the value stored in the place.
+	/// </summary>
 	Destroy,
+
+	/// <summary>
+	/// Deallocates the storage backing the place.
+	/// </summary>
 	Deallocate,
+
+	/// <summary>
+	/// Ends the storage lifetime of the place.
+	/// </summary>
 	StorageEnd
 }
 
-/// <summary>Capability carried by a reference, borrow or owning place.</summary>
+/// <summary>
+/// Capability carried by a reference, borrow or owning place.
+/// </summary>
 internal enum BorrowCapabilityKind
 {
+	/// <summary>
+	/// The value carries no borrow capability.
+	/// </summary>
 	None,
+
+	/// <summary>
+	/// The borrow permits only reads.
+	/// </summary>
 	ReadOnly,
+
+	/// <summary>
+	/// The borrow permits mutation.
+	/// </summary>
 	Mutable
 }
 
-/// <summary>Current borrowing policy modes; Shared remains unactivated.</summary>
+/// <summary>
+/// Current borrowing policy modes; Shared remains unactivated.
+/// </summary>
 internal enum BorrowPolicyMode
 {
+	/// <summary>
+	/// The active policy permits only exclusive conflicts.
+	/// </summary>
 	Exclusive,
+
+	/// <summary>
+	/// The shared policy mode retained for future activation.
+	/// </summary>
 	Shared
 }
 
-/// <summary>Mandatory storage/value validity result independent of policy.</summary>
+/// <summary>
+/// Mandatory storage/value validity result independent of policy.
+/// </summary>
 internal enum MandatoryValidity
 {
+	/// <summary>
+	/// Validity is proven by mandatory facts.
+	/// </summary>
 	Proven,
+
+	/// <summary>
+	/// Validity has not been proven either way.
+	/// </summary>
 	Unproven,
+
+	/// <summary>
+	/// Validity is explicitly invalid.
+	/// </summary>
 	Invalid
 }
 
-/// <summary>Result of capability and conflict evaluation over stable facts.</summary>
+/// <summary>
+/// Result of capability and conflict evaluation over stable facts.
+/// </summary>
 internal enum BorrowCapabilityVerdict
 {
+	/// <summary>
+	/// The operation is allowed by mandatory validity and policy.
+	/// </summary>
 	Allowed,
+
+	/// <summary>
+	/// Mandatory storage or value validity is not proven.
+	/// </summary>
 	RejectedMandatoryValidity,
+
+	/// <summary>
+	/// The place capability does not authorize the operation.
+	/// </summary>
 	RejectedCapability,
+
+	/// <summary>
+	/// An active loan conflicts under the current policy.
+	/// </summary>
 	RejectedPolicyConflict,
+
+	/// <summary>
+	/// Overlap with an active loan is unknown and cannot be allowed.
+	/// </summary>
 	RejectedUnknownOverlap,
+
+	/// <summary>
+	/// A live dependency prevents expiring or mutating through a readonly borrow.
+	/// </summary>
 	RejectedExpiredDependency
 }
 
@@ -75,16 +174,22 @@ internal sealed record ActiveLoan(
 /// </summary>
 internal static class BorrowCapabilityRules
 {
-	/// <summary>Shared policy is not activated by this architecture step.</summary>
+	/// <summary>
+	/// Indicates that shared policy is not activated by this architecture step.
+	/// </summary>
 	internal const bool SharedPolicyActivated = false;
 
-	/// <summary>Effective policy remains Exclusive unless a future increment activates Shared.</summary>
+	/// <summary>
+	/// Resolves the effective borrowing policy, which remains exclusive until shared policy is activated.
+	/// </summary>
 	internal static BorrowPolicyMode EffectivePolicy(BorrowPolicyMode requested)
 	{
 		return SharedPolicyActivated ? requested : BorrowPolicyMode.Exclusive;
 	}
 
-	/// <summary>Returns whether an operation mutates or ends the selected storage.</summary>
+	/// <summary>
+	/// Returns whether an operation mutates or ends the selected storage.
+	/// </summary>
 	internal static bool IsMutating(AccessCapability access)
 	{
 		return access is AccessCapability.Write
@@ -118,13 +223,13 @@ internal static class BorrowCapabilityRules
 		if (capabilityCheck != BorrowCapabilityVerdict.Allowed)
 			return capabilityCheck;
 
-		if (target.Root.Kind == PlaceRootKind.RawUnknown && access is AccessCapability.Destroy
-			or AccessCapability.Deallocate or AccessCapability.StorageEnd
-			&& target.Root.Kind == PlaceRootKind.RawUnknown)
+		if (IsRawUnknownTermination(target, access))
 			return BorrowCapabilityVerdict.RejectedCapability;
 
 		if (hasLiveDependency && capability == BorrowCapabilityKind.ReadOnly && IsMutating(access))
+		{
 			return BorrowCapabilityVerdict.RejectedExpiredDependency;
+		}
 
 		if (activeLoans.IsDefaultOrEmpty)
 			return BorrowCapabilityVerdict.Allowed;
@@ -144,6 +249,7 @@ internal static class BorrowCapabilityRules
 
 				if (relation.Confidence == PlaceOverlapConfidence.Unknown)
 					return BorrowCapabilityVerdict.RejectedUnknownOverlap;
+
 				if (relation.MayOverlap)
 					return BorrowCapabilityVerdict.RejectedPolicyConflict;
 			}
@@ -155,9 +261,11 @@ internal static class BorrowCapabilityRules
 			{
 				if (!loan.IsLive || loan.Expired || !loan.IsProtected)
 					continue;
+
 				var relation = OverlapAnalysis.Relate(target, loan.Place, context ?? PlaceOverlapContext.None);
 				if (relation.Confidence == PlaceOverlapConfidence.Unknown)
 					return BorrowCapabilityVerdict.RejectedUnknownOverlap;
+
 				if (relation.MayOverlap)
 					return BorrowCapabilityVerdict.RejectedPolicyConflict;
 			}
@@ -166,8 +274,12 @@ internal static class BorrowCapabilityRules
 		return BorrowCapabilityVerdict.Allowed;
 	}
 
-	/// <summary>Checks mandatory place capability for one access.</summary>
-	internal static BorrowCapabilityVerdict ValidateCapability(AccessCapability access, PlaceKey target,
+	/// <summary>
+	/// Checks mandatory place capability for one access.
+	/// </summary>
+	internal static BorrowCapabilityVerdict ValidateCapability(
+		AccessCapability access,
+		PlaceKey target,
 		BorrowCapabilityKind capability)
 	{
 		if (capability == BorrowCapabilityKind.ReadOnly && IsMutating(access))
@@ -178,15 +290,23 @@ internal static class BorrowCapabilityRules
 		var hasBorrow = (target.Capability & PlaceCapability.Borrow) != 0;
 		var hasMove = (target.Capability & PlaceCapability.Move) != 0;
 		var hasDestroy = (target.Capability & PlaceCapability.Destroy) != 0;
-		if (access is AccessCapability.Read or AccessCapability.Copy or AccessCapability.UseBorrow && !hasRead)
+
+		if (IsReadAccess(access) && !hasRead)
 			return BorrowCapabilityVerdict.RejectedCapability;
-		if (access is AccessCapability.Write or AccessCapability.Replace && !hasWrite)
+
+		if (IsWriteAccess(access) && !hasWrite)
 			return BorrowCapabilityVerdict.RejectedCapability;
-		if (access == AccessCapability.Borrow && (!hasRead || !hasBorrow))
-			return BorrowCapabilityVerdict.RejectedCapability;
+
+		if (access == AccessCapability.Borrow)
+		{
+			if (!hasRead || !hasBorrow)
+				return BorrowCapabilityVerdict.RejectedCapability;
+		}
+
 		if (access == AccessCapability.Move && !hasMove)
 			return BorrowCapabilityVerdict.RejectedCapability;
-		if (access is AccessCapability.Destroy or AccessCapability.Deallocate or AccessCapability.StorageEnd && !hasDestroy && !hasWrite)
+
+		if (IsDestructionAccess(access) && !hasDestroy && !hasWrite)
 			return BorrowCapabilityVerdict.RejectedCapability;
 
 		return BorrowCapabilityVerdict.Allowed;
@@ -197,14 +317,19 @@ internal static class BorrowCapabilityRules
 	/// exclusive policy: mutation conflicts with any overlapping loan; a readonly
 	/// borrow only conflicts with a mutable loan; readonly borrows coexist.
 	/// </summary>
-	internal static bool ConflictsWith(AccessCapability access, BorrowCapabilityKind capability, BorrowCapabilityKind activeCapability)
+	internal static bool ConflictsWith(
+		AccessCapability access,
+		BorrowCapabilityKind capability,
+		BorrowCapabilityKind activeCapability)
 	{
 		if (IsMutating(access))
 			return true;
+
 		if (access is AccessCapability.Borrow or AccessCapability.UseBorrow)
 		{
 			if (capability == BorrowCapabilityKind.Mutable)
 				return true;
+
 			return activeCapability == BorrowCapabilityKind.Mutable;
 		}
 
@@ -217,11 +342,19 @@ internal static class BorrowCapabilityRules
 	/// </summary>
 	internal static bool CanExpire(ActiveLoan loan, bool hasLiveAlias, bool hasProtectedAlias, bool hasLiveDependency)
 	{
-		return loan.IsLive && !loan.Expired
-			&& !loan.IsProtected
-			&& !hasLiveAlias
-			&& !hasProtectedAlias
-			&& !hasLiveDependency;
+		if (!loan.IsLive || loan.Expired)
+			return false;
+
+		if (loan.IsProtected)
+			return false;
+
+		if (hasLiveAlias)
+			return false;
+
+		if (hasProtectedAlias)
+			return false;
+
+		return !hasLiveDependency;
 	}
 
 	/// <summary>
@@ -231,9 +364,11 @@ internal static class BorrowCapabilityRules
 	internal static bool Conflicts(bool newIsMutable, IEnumerable<bool> activeMutabilities)
 	{
 		var any = false;
+
 		foreach (var active in activeMutabilities)
 		{
 			any = true;
+
 			if (newIsMutable || active)
 				return true;
 		}
@@ -252,16 +387,23 @@ internal static class BorrowCapabilityRules
 		return trackedHandles.Remove(replacedHandle);
 	}
 
-	/// <summary>Returns whether raw pointer origin cannot manufacture ownership or validity.</summary>
+	/// <summary>
+	/// Returns whether raw pointer origin cannot manufacture ownership or validity.
+	/// </summary>
 	internal static bool RawPointerDoesNotManufactureOwnership(PlaceKey place)
 	{
 		return place.Root.Kind == PlaceRootKind.RawUnknown;
 	}
 
-	/// <summary>Returns whether a raw origin forces conservative may-overlap handling.</summary>
+	/// <summary>
+	/// Returns whether a raw origin forces conservative may-overlap handling.
+	/// </summary>
 	internal static bool RawPointerRequiresConservativeOverlap(PlaceKey left, PlaceKey right)
 	{
-		return left.Root.Kind == PlaceRootKind.RawUnknown || right.Root.Kind == PlaceRootKind.RawUnknown;
+		if (left.Root.Kind == PlaceRootKind.RawUnknown)
+			return true;
+
+		return right.Root.Kind == PlaceRootKind.RawUnknown;
 	}
 
 	/// <summary>
@@ -272,24 +414,70 @@ internal static class BorrowCapabilityRules
 	{
 		var invalidated = graph.Invalidate(affectedOrigins);
 		var closure = graph.RequiredClosure(affectedOrigins);
+
 		return closure.Count == 0 ? invalidated : invalidated;
 	}
 
-	/// <summary>Returns whether a borrow fact retains a parameter-derived origin.</summary>
+	/// <summary>
+	/// Returns whether a borrow fact retains a parameter-derived origin.
+	/// </summary>
 	internal static bool RetainsParameterOrigin(RetentionGraph graph, RetentionNode borrowNode)
 	{
 		return graph.RetainsParameterOrigin(borrowNode);
 	}
 
-	/// <summary>Creates a readonly capability for a reference-like borrow.</summary>
+	/// <summary>
+	/// Creates a readonly capability for a reference-like borrow.
+	/// </summary>
 	internal static BorrowCapabilityKind ReadOnlyCapability()
 	{
 		return BorrowCapabilityKind.ReadOnly;
 	}
 
-	/// <summary>Creates a mutable capability for a refvar-like borrow.</summary>
+	/// <summary>
+	/// Creates a mutable capability for a refvar-like borrow.
+	/// </summary>
 	internal static BorrowCapabilityKind MutableCapability()
 	{
 		return BorrowCapabilityKind.Mutable;
+	}
+
+	/// <summary>
+	/// Checks whether an access reads through a readonly capability path.
+	/// </summary>
+	private static bool IsReadAccess(AccessCapability access)
+	{
+		return access is AccessCapability.Read
+			or AccessCapability.Copy
+			or AccessCapability.UseBorrow;
+	}
+
+	/// <summary>
+	/// Checks whether an access writes or replaces the place value.
+	/// </summary>
+	private static bool IsWriteAccess(AccessCapability access)
+	{
+		return access is AccessCapability.Write or AccessCapability.Replace;
+	}
+
+	/// <summary>
+	/// Checks whether an access destroys or ends the storage.
+	/// </summary>
+	private static bool IsDestructionAccess(AccessCapability access)
+	{
+		return access is AccessCapability.Destroy
+			or AccessCapability.Deallocate
+			or AccessCapability.StorageEnd;
+	}
+
+	/// <summary>
+	/// Checks whether a raw unknown place is targeted by a storage-ending access.
+	/// </summary>
+	private static bool IsRawUnknownTermination(PlaceKey target, AccessCapability access)
+	{
+		if (target.Root.Kind != PlaceRootKind.RawUnknown)
+			return false;
+
+		return IsDestructionAccess(access);
 	}
 }

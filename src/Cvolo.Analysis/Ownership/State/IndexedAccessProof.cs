@@ -12,6 +12,9 @@ internal static class IsLiveIntrinsicContract
 {
 	internal const string Identity = "cvolo.ownership.is_live.v1";
 
+	/// <summary>
+	/// Checks whether the supplied intrinsic identity matches the compiler-owned liveness contract.
+	/// </summary>
 	internal static bool IsTrusted(string? identity)
 	{
 		return string.Equals(identity, Identity, StringComparison.Ordinal);
@@ -29,26 +32,52 @@ internal sealed record IndexedSlotIdentity(
 	int DependencyVersion = 0,
 	int Extent = -1)
 {
+	/// <summary>
+	/// Creates an indexed slot identity for a fixed array index.
+	/// </summary>
 	internal static IndexedSlotIdentity Fixed(PlaceKey array, int index, int extent = -1)
 	{
 		var slot = array.Append(PlaceProjection.FixedIndex(index, array.ResultType));
-		return new IndexedSlotIdentity(array, slot, index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+		var indexKey = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+		return new IndexedSlotIdentity(
+			array,
+			slot,
+			indexKey,
 			Extent: extent);
 	}
 
-	internal static IndexedSlotIdentity Dynamic(PlaceKey array, MirValueId evaluatedIndex, string indexKey,
-		int dependencyVersion, int extent, ImmutableArray<PlaceDependency> dependencies = default)
+	/// <summary>
+	/// Creates an indexed slot identity for a dynamic evaluated index.
+	/// </summary>
+	internal static IndexedSlotIdentity Dynamic(
+		PlaceKey array,
+		MirValueId evaluatedIndex,
+		string indexKey,
+		int dependencyVersion,
+		int extent,
+		ImmutableArray<PlaceDependency> dependencies = default)
 	{
 		var slot = array.Append(PlaceProjection.DynamicIndex(evaluatedIndex, array.ResultType, dependencies, extent));
+
 		return new IndexedSlotIdentity(array, slot, indexKey, dependencyVersion, extent);
 	}
 
+	/// <summary>
+	/// Checks whether another slot identity denotes the same array, index key, dependency version, and extent.
+	/// </summary>
 	internal bool Matches(IndexedSlotIdentity other)
 	{
-		return Array.Equals(other.Array)
-			&& string.Equals(IndexKey, other.IndexKey, StringComparison.Ordinal)
-			&& DependencyVersion == other.DependencyVersion
-			&& Extent == other.Extent;
+		if (!Array.Equals(other.Array))
+			return false;
+
+		if (!string.Equals(IndexKey, other.IndexKey, StringComparison.Ordinal))
+			return false;
+
+		if (DependencyVersion != other.DependencyVersion)
+			return false;
+
+		return Extent == other.Extent;
 	}
 }
 
@@ -59,9 +88,24 @@ internal sealed record IndexedSlotIdentity(
 /// </summary>
 internal enum IndexedBoundsResult
 {
+	/// <summary>
+	/// The index lies within the known extent and may be accessed.
+	/// </summary>
 	InBounds,
+
+	/// <summary>
+	/// The index is negative and cannot be accessed.
+	/// </summary>
 	Negative,
+
+	/// <summary>
+	/// The index is at or beyond the known extent.
+	/// </summary>
 	OutOfRange,
+
+	/// <summary>
+	/// The extent is unknown, so bounds cannot be proven.
+	/// </summary>
 	UnknownExtent
 }
 
@@ -75,14 +119,29 @@ internal sealed record IsLiveProofFact(
 	IndexedSlotIdentity Slot,
 	bool IsTrueEdge)
 {
-	internal bool IsTrustedIntrinsic => IsLiveIntrinsicContract.IsTrusted(IntrinsicIdentity);
+	/// <summary>
+	/// Indicates whether the proof carries the trusted compiler intrinsic identity.
+	/// </summary>
+	internal bool IsTrustedIntrinsic
+	{
+		get => IsLiveIntrinsicContract.IsTrusted(IntrinsicIdentity);
+	}
 
+	/// <summary>
+	/// Checks whether this true-edge proof is still valid for the current indexed slot.
+	/// </summary>
 	internal bool IsValidFor(IndexedSlotIdentity currentSlot)
 	{
-		return IsTrustedIntrinsic
-			&& IsTrueEdge
-			&& Receiver.Equals(currentSlot.Array)
-			&& Slot.Matches(currentSlot);
+		if (!IsTrustedIntrinsic)
+			return false;
+
+		if (!IsTrueEdge)
+			return false;
+
+		if (!Receiver.Equals(currentSlot.Array))
+			return false;
+
+		return Slot.Matches(currentSlot);
 	}
 }
 
@@ -91,9 +150,24 @@ internal sealed record IsLiveProofFact(
 /// </summary>
 internal enum IndexedAccessDisposition
 {
+	/// <summary>
+	/// The slot is statically known to be live.
+	/// </summary>
 	KnownLive,
+
+	/// <summary>
+	/// The slot is statically known to be unavailable.
+	/// </summary>
 	KnownUnavailable,
+
+	/// <summary>
+	/// The slot requires an approved runtime liveness check.
+	/// </summary>
 	RuntimeCheck,
+
+	/// <summary>
+	/// Eligibility cannot be proven and the access is unsupported.
+	/// </summary>
 	Unsupported
 }
 
@@ -130,6 +204,9 @@ internal sealed record LogicalArrayTransportState(
 	bool HasRuntimeFlags,
 	int SchemaVersion = 1)
 {
+	/// <summary>
+	/// Checks whether another transport state preserves the same schema and logical slot states.
+	/// </summary>
 	internal bool PreservesLogicalState(LogicalArrayTransportState other)
 	{
 		if (SchemaVersion != other.SchemaVersion || LogicalSlotCount != other.LogicalSlotCount)
@@ -139,32 +216,35 @@ internal sealed record LogicalArrayTransportState(
 
 		for (var index = 0; index < LogicalSlotCount; index++)
 		{
-			if (!Slots.TryGetValue(index, out var left) || !other.Slots.TryGetValue(index, out var right)
-				|| left != right)
-			{
+			if (!Slots.TryGetValue(index, out var left))
 				return false;
-			}
+
+			if (!other.Slots.TryGetValue(index, out var right))
+				return false;
+
+			if (left != right)
+				return false;
 		}
 
 		return true;
 	}
 
+	/// <summary>
+	/// Indicates whether every logical slot shares one static availability state.
+	/// </summary>
 	internal bool HasUniformStaticState
 	{
 		get
 		{
 			if (LogicalSlotCount == 0)
-			{
 				return true;
-			}
 
 			var first = Slots.GetValueOrDefault(0, Availability.Uninitialized);
+
 			for (var index = 1; index < LogicalSlotCount; index++)
 			{
 				if (Slots.GetValueOrDefault(index, Availability.Uninitialized) != first)
-				{
 					return false;
-				}
 			}
 
 			return true;
@@ -194,26 +274,26 @@ internal static class IndexedAccessProofRules
 		"OwnershipAnalyzer, MIR array-state flow, cleanup elaboration, and emitter",
 		"indexed.ownership.proof.v1");
 
+	/// <summary>
+	/// Classifies an arbitrary big integer index against a known logical extent without truncation.
+	/// </summary>
 	internal static IndexedBoundsResult ClassifyIndex(BigInteger value, int extent)
 	{
 		if (extent < 0)
-		{
 			return IndexedBoundsResult.UnknownExtent;
-		}
 
 		if (value < BigInteger.Zero)
-		{
 			return IndexedBoundsResult.Negative;
-		}
 
 		if (value >= new BigInteger(extent))
-		{
 			return IndexedBoundsResult.OutOfRange;
-		}
 
 		return IndexedBoundsResult.InBounds;
 	}
 
+	/// <summary>
+	/// Checks whether an index classification allows payload access.
+	/// </summary>
 	internal static bool CanAccessPayload(IndexedBoundsResult result)
 	{
 		return result == IndexedBoundsResult.InBounds;
@@ -228,42 +308,48 @@ internal static class IndexedAccessProofRules
 	{
 		var bounds = ClassifyIndex(index, extent);
 		if (!CanAccessPayload(bounds))
-		{
 			return false;
-		}
 
 		return slotFlag;
 	}
 
-	internal static IndexedAccessDecision EvaluateSlot(OwnershipDomainState state, IndexedSlotIdentity slot,
-		bool supportsRuntimeCheck, bool candidateSetComplete = true)
+	/// <summary>
+	/// Evaluates one indexed slot against the ownership domain and runtime-check support.
+	/// </summary>
+	internal static IndexedAccessDecision EvaluateSlot(
+		OwnershipDomainState state,
+		IndexedSlotIdentity slot,
+		bool supportsRuntimeCheck,
+		bool candidateSetComplete = true)
 	{
 		if (state.IsUnknown || !candidateSetComplete)
-		{
 			return IndexedAccessDecision.Unsupported;
-		}
 
 		if (state.IsDefinitelyLive(slot.Slot))
-		{
 			return IndexedAccessDecision.KnownLive;
-		}
 
 		if (state.IsDefinitelyUnavailable(slot.Slot))
-		{
 			return IndexedAccessDecision.KnownUnavailable;
-		}
 
-		return supportsRuntimeCheck ? IndexedAccessDecision.RuntimeChecked : IndexedAccessDecision.Unsupported;
+		return supportsRuntimeCheck
+			? IndexedAccessDecision.RuntimeChecked
+			: IndexedAccessDecision.Unsupported;
 	}
 
-	internal static IndexedAccessDecision EvaluateCandidates(OwnershipDomainState state, ImmutableArray<IndexedSlotIdentity> candidates, bool supportsRuntimeCheck)
+	/// <summary>
+	/// Combines candidate slot decisions into one access decision with optional runtime checking.
+	/// </summary>
+	internal static IndexedAccessDecision EvaluateCandidates(
+		OwnershipDomainState state,
+		ImmutableArray<IndexedSlotIdentity> candidates,
+		bool supportsRuntimeCheck)
 	{
 		if (candidates.IsDefaultOrEmpty || state.IsUnknown)
-		{
 			return IndexedAccessDecision.Unsupported;
-		}
 
-		var decisions = candidates.Select(candidate => EvaluateSlot(state, candidate, supportsRuntimeCheck, true)).ToArray();
+		var decisions = candidates
+			.Select(candidate => EvaluateSlot(state, candidate, supportsRuntimeCheck, true))
+			.ToArray();
 		if (decisions.All(decision => decision.Disposition == IndexedAccessDisposition.KnownLive))
 		{
 			return IndexedAccessDecision.KnownLive;
@@ -280,9 +366,7 @@ internal static class IndexedAccessProofRules
 		}
 
 		if (!supportsRuntimeCheck)
-		{
 			return IndexedAccessDecision.Unsupported;
-		}
 
 		return IndexedAccessDecision.RuntimeChecked;
 	}
@@ -294,23 +378,35 @@ internal static class IndexedAccessProofRules
 	internal static bool TryAcceptTrueEdge(IsLiveQuery query, IndexedSlotIdentity currentSlot, out IsLiveProofFact? proof)
 	{
 		proof = null;
-		if (!IsLiveIntrinsicContract.IsTrusted(query.IntrinsicIdentity)
-			|| string.IsNullOrEmpty(query.IndexKey)
-			|| !string.Equals(query.IndexKey, currentSlot.IndexKey, StringComparison.Ordinal)
-			|| query.DependencyVersion != currentSlot.DependencyVersion)
+
+		if (!IsLiveIntrinsicContract.IsTrusted(query.IntrinsicIdentity))
+			return false;
+
+		if (string.IsNullOrEmpty(query.IndexKey))
+			return false;
+
+		if (!string.Equals(query.IndexKey, currentSlot.IndexKey, StringComparison.Ordinal))
 		{
 			return false;
 		}
 
-		if (!query.SlotIdentity.Matches(currentSlot) || !query.ReceiverPlace.Equals(currentSlot.Array))
-		{
+		if (query.DependencyVersion != currentSlot.DependencyVersion)
 			return false;
-		}
+
+		if (!query.SlotIdentity.Matches(currentSlot))
+			return false;
+
+		if (!query.ReceiverPlace.Equals(currentSlot.Array))
+			return false;
 
 		proof = new IsLiveProofFact(query.IntrinsicIdentity, query.ReceiverPlace, currentSlot, true);
+
 		return true;
 	}
 
+	/// <summary>
+	/// Checks whether a proof fact no longer matches the current indexed slot.
+	/// </summary>
 	internal static bool IsProofStale(IsLiveProofFact proof, IndexedSlotIdentity currentSlot)
 	{
 		return !proof.IsValidFor(currentSlot);
@@ -322,14 +418,19 @@ internal static class IndexedAccessProofRules
 	/// it has zero runtime slot flags. Runtime flags are emitted only when the
 	/// logical slots are non-uniform, never for statically uniform arrays.
 	/// </summary>
-	internal static LogicalArrayTransportState BuildTransport(PlaceKey array, IEnumerable<PlaceKey> canonicalChildren, OwnershipDomainState domain)
+	internal static LogicalArrayTransportState BuildTransport(
+		PlaceKey array,
+		IEnumerable<PlaceKey> canonicalChildren,
+		OwnershipDomainState domain)
 	{
 		var slots = ImmutableDictionary.CreateBuilder<int, Availability>();
 		var childArray = canonicalChildren.ToArray();
+
 		for (var index = 0; index < childArray.Length; index++)
 		{
 			var child = childArray[index];
-			Availability availability = Availability.Uninitialized;
+			var availability = Availability.Uninitialized;
+
 			if (!domain.IsUnknown)
 			{
 				if (domain.IsDefinitelyLive(child))
@@ -350,7 +451,11 @@ internal static class IndexedAccessProofRules
 		}
 
 		var state = new LogicalArrayTransportState(array, childArray.Length, slots.ToImmutable(), false);
-		return state with { HasRuntimeFlags = childArray.Length > 0 && !state.HasUniformStaticState };
+
+		return state with
+		{
+			HasRuntimeFlags = childArray.Length > 0 && !state.HasUniformStaticState
+		};
 	}
 
 	/// <summary>
@@ -360,36 +465,39 @@ internal static class IndexedAccessProofRules
 	/// a runtime conflict check with panic on conflict; incomplete/unknown
 	/// origin or projection rejects.
 	/// </summary>
-	internal static PlaceOverlapConfidence ClassifyBoundedConflict(PlaceKey left, PlaceKey right, PlaceOverlapContext? context = null)
+	internal static PlaceOverlapConfidence ClassifyBoundedConflict(
+		PlaceKey left,
+		PlaceKey right,
+		PlaceOverlapContext? context = null)
 	{
 		var relation = OverlapAnalysis.Relate(left, right, context);
-		if (relation.Confidence == PlaceOverlapConfidence.Unknown || context is { UnknownAlias: true } or { UnknownWrite: true })
+		var hasUnknownContext = context is { UnknownAlias: true } or { UnknownWrite: true };
+		if (relation.Confidence == PlaceOverlapConfidence.Unknown || hasUnknownContext)
 		{
 			return PlaceOverlapConfidence.Unknown;
 		}
 
 		if (relation.ProvenDisjoint)
-		{
 			return PlaceOverlapConfidence.ProvenDisjoint;
-		}
 
 		if (relation.SameLogicalPlace || relation.MustAlias)
-		{
 			return PlaceOverlapConfidence.ProvenConflict;
-		}
 
 		if (left.IsInstanceFamily || right.IsInstanceFamily)
-		{
 			return PlaceOverlapConfidence.Unknown;
-		}
 
-		return relation.MayOverlap ? PlaceOverlapConfidence.ExplicitMay : PlaceOverlapConfidence.Unknown;
+		return relation.MayOverlap
+			? PlaceOverlapConfidence.ExplicitMay
+			: PlaceOverlapConfidence.Unknown;
 	}
 
+	/// <summary>
+	/// Checks whether a bounded explicit-may conflict classification requires a runtime panic on failure.
+	/// </summary>
 	internal static bool RequiresRuntimeConflictPanic(PlaceOverlapConfidence confidence)
 	{
 		// Uncertain same-backing candidates are fully checkable and panic on
-		// conflict; unknown origin/projection never reaches a runtime relaxation.
+		// conflict; unknown origin or projection never reaches runtime relaxation.
 		return confidence == PlaceOverlapConfidence.ExplicitMay;
 	}
 }

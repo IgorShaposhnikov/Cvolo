@@ -4,13 +4,19 @@ using Cvolo.Core.Layout;
 
 namespace Cvolo.Analysis.Layout;
 
-/// <summary>Which authoritative layout policy produced a struct plan.</summary>
+/// <summary>
+/// Which authoritative layout policy produced a struct plan.
+/// </summary>
 public enum StructLayoutPolicy
 {
-	/// <summary>Source declaration order with natural alignment (also selected by [SequentialLayout]).</summary>
+	/// <summary>
+	/// Preserves source declaration order with natural alignment (also selected by [SequentialLayout]).
+	/// </summary>
 	Sequential,
 
-	/// <summary>Stable decreasing-alignment sort, kept only when it strictly reduces size.</summary>
+	/// <summary>
+	/// Uses a stable decreasing-alignment sort, kept only when it strictly reduces size.
+	/// </summary>
 	Optimized,
 }
 
@@ -38,6 +44,10 @@ public readonly record struct StructLayoutField(
 /// </summary>
 public sealed class StructLayoutPlan
 {
+	/// <summary>
+	/// Creates an authoritative struct plan with fields normalized into declaration and physical
+	/// order and computes the fingerprint unless the producer supplied one.
+	/// </summary>
 	public StructLayoutPlan(
 		string typeName,
 		string targetDisplay,
@@ -55,35 +65,62 @@ public sealed class StructLayoutPlan
 		TargetDisplay = targetDisplay;
 		PointerBytes = pointerBytes;
 		Policy = policy;
-		Fields = Array.AsReadOnly(fields.OrderBy(field => field.DeclarationIndex).ToArray());
-		PhysicalFields = Array.AsReadOnly(fields.OrderBy(field => field.PhysicalIndex).ToArray());
+		var declarationOrderedFields = fields
+			.OrderBy(field => field.DeclarationIndex)
+			.ToArray();
+		var physicalOrderedFields = fields
+			.OrderBy(field => field.PhysicalIndex)
+			.ToArray();
+		Fields = Array.AsReadOnly(declarationOrderedFields);
+		PhysicalFields = Array.AsReadOnly(physicalOrderedFields);
 		Size = size;
 		Alignment = alignment;
 		PayloadSize = payloadSize;
 		Padding = Array.AsReadOnly(padding.ToArray());
 		CanonicalIdentity = canonicalIdentity;
 		Fingerprint = fingerprint ?? ComputeFingerprint(
-			typeName, targetDisplay, pointerBytes, policy, PhysicalFields, size, alignment, payloadSize, Padding);
+			typeName,
+			targetDisplay,
+			pointerBytes,
+			policy,
+			PhysicalFields,
+			size,
+			alignment,
+			payloadSize,
+			Padding);
 	}
 
 	public string TypeName { get; }
+
 	public string TargetDisplay { get; }
+
 	public int PointerBytes { get; }
+
 	public StructLayoutPolicy Policy { get; }
 
-	/// <summary>Fields in source declaration order (semantic order).</summary>
+	/// <summary>
+	/// Fields in source declaration order (semantic order).
+	/// </summary>
 	public IReadOnlyList<StructLayoutField> Fields { get; }
 
-	/// <summary>Fields in physical order, suitable for LLVM struct body construction and GEP indices.</summary>
+	/// <summary>
+	/// Fields in physical order, suitable for LLVM struct body construction and GEP indices.
+	/// </summary>
 	public IReadOnlyList<StructLayoutField> PhysicalFields { get; }
 
 	public long Size { get; }
+
 	public long Alignment { get; }
+
 	public long PayloadSize { get; }
+
 	public long PaddingSize => Size - PayloadSize;
+
 	public IReadOnlyList<TypeLayoutPaddingInfo> Padding { get; }
 
-	/// <summary>Stable identity of the complete plan, including its target and layout revision.</summary>
+	/// <summary>
+	/// Stable identity of the complete plan, including its target and layout revision.
+	/// </summary>
 	public string Fingerprint { get; }
 
 	/// <summary>
@@ -92,6 +129,9 @@ public sealed class StructLayoutPlan
 	/// </summary>
 	public string? CanonicalIdentity { get; }
 
+	/// <summary>
+	/// Resolves a source-named field from the declaration-ordered field list.
+	/// </summary>
 	public StructLayoutField Field(string name)
 	{
 		foreach (var field in Fields)
@@ -103,6 +143,9 @@ public sealed class StructLayoutPlan
 		throw new KeyNotFoundException($"Field '{name}' not found in struct layout '{TypeName}'.");
 	}
 
+	/// <summary>
+	/// Looks up a source-named field without throwing when the name is absent.
+	/// </summary>
 	public bool TryGetField(string name, out StructLayoutField field)
 	{
 		foreach (var candidate in Fields)
@@ -110,23 +153,42 @@ public sealed class StructLayoutPlan
 			if (string.Equals(candidate.Name, name, StringComparison.Ordinal))
 			{
 				field = candidate;
+
 				return true;
 			}
 		}
 
 		field = default;
+
 		return false;
 	}
 
-	public int PhysicalIndex(string name) => Field(name).PhysicalIndex;
+	/// <summary>
+	/// Resolves the physical position of a field selected by its source name.
+	/// </summary>
+	public int PhysicalIndex(string name)
+	{
+		return Field(name).PhysicalIndex;
+	}
 
-	public long Offset(string name) => Field(name).Offset;
+	/// <summary>
+	/// Resolves the byte offset of a field selected by its source name.
+	/// </summary>
+	public long Offset(string name)
+	{
+		return Field(name).Offset;
+	}
 
+	/// <summary>
+	/// Resolves the field stored at a physical index, rejecting indices outside the layout.
+	/// </summary>
 	public StructLayoutField FieldAtPhysicalIndex(int physicalIndex)
 	{
 		foreach (var field in PhysicalFields)
+		{
 			if (field.PhysicalIndex == physicalIndex)
 				return field;
+		}
 
 		throw new IndexOutOfRangeException($"Physical field index {physicalIndex} is outside struct layout '{TypeName}'.");
 	}
@@ -139,77 +201,84 @@ public sealed class StructLayoutPlan
 	{
 		if (string.IsNullOrWhiteSpace(TypeName))
 			throw Invalid("missing type name");
+
 		if (string.IsNullOrWhiteSpace(TargetDisplay))
 			throw Invalid("missing target triple");
+
 		if (PointerBytes <= 0)
 			throw Invalid("invalid pointer width");
+
 		if (!Enum.IsDefined(Policy))
 			throw Invalid($"unknown layout policy '{Policy}'");
-		if (Alignment <= 0 || !IsPowerOfTwo(Alignment) || Size < 0 || Size % Alignment != 0)
+
+		if (Alignment <= 0 || !IsPowerOfTwo(Alignment))
 			throw Invalid($"invalid size {Size}/alignment {Alignment}");
+
+		if (Size < 0 || Size % Alignment != 0)
+			throw Invalid($"invalid size {Size}/alignment {Alignment}");
+
 		if (string.IsNullOrWhiteSpace(Fingerprint))
 			throw Invalid("missing layout fingerprint");
 
 		if (Fields.Count != PhysicalFields.Count)
-		{
 			throw Invalid("field counts disagree");
-		}
 
 		var declarationIndices = new HashSet<int>();
 		var physicalIndices = new HashSet<int>();
 		var names = new HashSet<string>(StringComparer.Ordinal);
 		long payload = 0;
+
 		foreach (var field in Fields)
 		{
-			if (string.IsNullOrWhiteSpace(field.Name) || !names.Add(field.Name))
-			{
+			if (string.IsNullOrWhiteSpace(field.Name))
 				throw Invalid($"duplicate or empty field name '{field.Name}'");
-			}
 
-			if (field.DeclarationIndex < 0 || field.DeclarationIndex >= Fields.Count || !declarationIndices.Add(field.DeclarationIndex))
-			{
+			if (!names.Add(field.Name))
+				throw Invalid($"duplicate or empty field name '{field.Name}'");
+
+			if (field.DeclarationIndex < 0 || field.DeclarationIndex >= Fields.Count)
 				throw Invalid($"invalid declaration index {field.DeclarationIndex}");
-			}
 
-			if (field.PhysicalIndex < 0 || field.PhysicalIndex >= Fields.Count || !physicalIndices.Add(field.PhysicalIndex))
-			{
+			if (!declarationIndices.Add(field.DeclarationIndex))
+				throw Invalid($"invalid declaration index {field.DeclarationIndex}");
+
+			if (field.PhysicalIndex < 0 || field.PhysicalIndex >= Fields.Count)
 				throw Invalid($"invalid physical index {field.PhysicalIndex}");
-			}
+
+			if (!physicalIndices.Add(field.PhysicalIndex))
+				throw Invalid($"invalid physical index {field.PhysicalIndex}");
 
 			if (Policy == StructLayoutPolicy.Sequential && field.DeclarationIndex != field.PhysicalIndex)
-			{
 				throw Invalid($"sequential layout changes the order of field '{field.Name}'");
-			}
 
-			if (field.Alignment <= 0 || !IsPowerOfTwo(field.Alignment) || field.Size < 0 || field.Offset < 0)
-			{
+			if (field.Alignment <= 0 || !IsPowerOfTwo(field.Alignment))
 				throw Invalid($"invalid field layout for '{field.Name}'");
-			}
+
+			if (field.Size < 0 || field.Offset < 0)
+				throw Invalid($"invalid field layout for '{field.Name}'");
 
 			checked
 			{
 				if (field.Offset + field.Size > Size)
-				{
 					throw Invalid($"field '{field.Name}' is outside the object bounds");
-				}
 
 				payload += field.Size;
 			}
 		}
 
 		if (payload != PayloadSize)
-		{
 			throw Invalid($"payload size {PayloadSize} does not match field sizes {payload}");
-		}
 
-		var expectedAlignment = Fields.Select(field => field.Alignment).DefaultIfEmpty(1).Max();
+		var expectedAlignment = Fields
+			.Select(field => field.Alignment)
+			.DefaultIfEmpty(1)
+			.Max();
 		if (Alignment != expectedAlignment)
-		{
 			throw Invalid($"aggregate alignment {Alignment} does not match field alignment {expectedAlignment}");
-		}
 
 		var expectedPadding = new List<TypeLayoutPaddingInfo>();
 		long offset = 0;
+
 		foreach (var field in PhysicalFields)
 		{
 			var aligned = AlignUp(offset, field.Alignment);
@@ -219,17 +288,13 @@ public sealed class StructLayoutPlan
 			}
 
 			if (aligned != field.Offset)
-			{
 				throw Invalid($"field '{field.Name}' offset does not follow its physical order");
-			}
 
 			offset = checked(aligned + field.Size);
 		}
 
 		if (Size != AlignUp(offset, Alignment))
-		{
 			throw Invalid("object size does not match the naturally aligned physical field map");
-		}
 
 		if (Size > offset)
 		{
@@ -237,25 +302,31 @@ public sealed class StructLayoutPlan
 		}
 
 		if (Padding.Count != expectedPadding.Count)
-		{
 			throw Invalid("padding regions do not match the physical field map");
-		}
 
 		for (var index = 0; index < Padding.Count; index++)
 		{
 			if (Padding[index] != expectedPadding[index])
-			{
 				throw Invalid("padding regions do not match the physical field map");
-			}
 		}
 
-		var actual = ComputeFingerprint(TypeName, TargetDisplay, PointerBytes, Policy, PhysicalFields, Size, Alignment, PayloadSize, Padding);
+		var actual = ComputeFingerprint(
+			TypeName,
+			TargetDisplay,
+			PointerBytes,
+			Policy,
+			PhysicalFields,
+			Size,
+			Alignment,
+			PayloadSize,
+			Padding);
 		if (!string.Equals(actual, Fingerprint, StringComparison.Ordinal))
-		{
 			throw Invalid("layout fingerprint does not match the persisted facts");
-		}
 	}
 
+	/// <summary>
+	/// Rounds a byte value up to the next multiple of the requested alignment using checked arithmetic.
+	/// </summary>
 	private static long AlignUp(long value, long alignment)
 	{
 		checked
@@ -264,9 +335,24 @@ public sealed class StructLayoutPlan
 		}
 	}
 
-	private static bool IsPowerOfTwo(long value) => value > 0 && (value & (value - 1)) == 0;
+	/// <summary>
+	/// Checks whether a positive alignment value is an exact power of two.
+	/// </summary>
+	private static bool IsPowerOfTwo(long value)
+	{
+		if (value <= 0)
+			return false;
 
-	private LayoutPlanConflictException Invalid(string detail) => new(TypeName, detail, Fingerprint);
+		return (value & (value - 1)) == 0;
+	}
+
+	/// <summary>
+	/// Creates the conflict exception that reports a failed self-validation invariant for this plan.
+	/// </summary>
+	private LayoutPlanConflictException Invalid(string detail)
+	{
+		return new LayoutPlanConflictException(TypeName, detail, Fingerprint);
+	}
 
 	/// <summary>
 	/// Deterministic digest of the plan. Includes the layout revision, target identity, policy,
@@ -287,6 +373,7 @@ public sealed class StructLayoutPlan
 		builder.Append("INC06-layout-rev").Append(LayoutCompatibility.CurrentRevision).Append('|');
 		builder.Append(typeName).Append('|').Append(targetDisplay).Append('|').Append(pointerBytes).Append('|');
 		builder.Append(policy).Append('|').Append(size).Append('|').Append(alignment).Append('|').Append(payloadSize).Append('|');
+
 		foreach (var field in physicalFields)
 		{
 			builder.Append(field.DeclarationIndex).Append(':').Append(field.Name).Append(':').Append(field.TypeDisplay)
@@ -295,8 +382,11 @@ public sealed class StructLayoutPlan
 		}
 
 		builder.Append("|padding|");
+
 		foreach (var region in padding)
+		{
 			builder.Append(region.Offset).Append(':').Append(region.Size).Append(':').Append(region.Kind).Append(';');
+		}
 
 		return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
 	}

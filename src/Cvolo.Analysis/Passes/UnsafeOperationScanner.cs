@@ -13,12 +13,16 @@ namespace Cvolo.Analysis.Passes;
 /// </summary>
 internal static class UnsafeOperationScanner
 {
-	private static readonly HashSet<SyntaxKind> UnsafeKinds =
+	private static readonly HashSet<SyntaxKind> _unsafeKinds =
 	[
 		SyntaxKind.HeapAllocationExpression,
 		SyntaxKind.HeapArrayAllocationExpression
 	];
 
+	/// <summary>
+	/// Reports whether the syntax subtree contains a direct unsafe operation,
+	/// stopping at nested callable bodies that own their unsafe usage.
+	/// </summary>
 	public static bool ContainsUnsafeOperations(SyntaxNode root)
 	{
 		foreach (var child in root.GetChildren())
@@ -27,16 +31,18 @@ internal static class UnsafeOperationScanner
 			if (child is LambdaExpressionSyntax)
 				continue;
 
-			if (UnsafeKinds.Contains(child.Kind))
+			if (_unsafeKinds.Contains(child.Kind))
 				return true;
 
-			// Dereference *ptr and address-of &expr are modeled as UnaryExpression with string operators
-			if (child is UnaryExpressionSyntax unary && unary.Operator is "*" or "&")
-				return true;
+			if (child is UnaryExpressionSyntax unary)
+			{
+				// Dereference *ptr and address-of &expr are modeled as UnaryExpression with string operators.
+				if (IsAddressOrDereference(unary))
+					return true;
 
-			// Cast to pointer type: UnaryExpression with operator like "(int*)"
-			if (child is UnaryExpressionSyntax cast && cast.Operator.StartsWith("(") && cast.Operator.EndsWith("*)"))
-				return true;
+				if (IsPointerCast(unary))
+					return true;
+			}
 
 			// The null literal is unsafe-only: in safe/unbound code it is a compile error
 			// (CVL1104), so a body that uses it genuinely requires an unsafe context.
@@ -52,5 +58,26 @@ internal static class UnsafeOperationScanner
 		}
 
 		return false;
+	}
+
+	/// <summary>
+	/// Reports whether a unary expression models a pointer dereference or
+	/// address-of operation using the encoded string operators.
+	/// </summary>
+	private static bool IsAddressOrDereference(UnaryExpressionSyntax unary)
+	{
+		return unary.Operator is "*" or "&";
+	}
+
+	/// <summary>
+	/// Reports whether a unary expression models a cast to a pointer type such
+	/// as "(int*)".
+	/// </summary>
+	private static bool IsPointerCast(UnaryExpressionSyntax unary)
+	{
+		if (!unary.Operator.StartsWith("("))
+			return false;
+
+		return unary.Operator.EndsWith("*)");
 	}
 }

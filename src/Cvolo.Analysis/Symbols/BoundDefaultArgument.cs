@@ -7,16 +7,39 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Symbols;
 
-/// <summary>The canonical value shape stored for a bound ordinary parameter default.</summary>
+/// <summary>
+/// The canonical value shape stored for a bound ordinary parameter default.
+/// </summary>
 public enum BoundDefaultArgumentKind
 {
+	/// <summary>
+	/// An integer value encoded as canonical invariant decimal text.
+	/// </summary>
 	Integer,
+	/// <summary>
+	/// A boolean literal encoded as "true" or "false".
+	/// </summary>
 	Boolean,
+	/// <summary>
+	/// A Unicode scalar character encoded as its integer scalar value.
+	/// </summary>
 	Character,
+	/// <summary>
+	/// An IEEE floating-point value with an optional exact bit payload.
+	/// </summary>
 	Floating,
+	/// <summary>
+	/// A string literal value.
+	/// </summary>
 	String,
+	/// <summary>
+	/// A type-default expression such as default(T).
+	/// </summary>
 	DefaultValue,
-	EnumValue,
+	/// <summary>
+	/// An enum member reference with optional stable enum identity and exact bits.
+	/// </summary>
+	EnumValue
 }
 
 /// <summary>
@@ -41,10 +64,18 @@ public sealed record BoundDefaultArgument(
 	/// Detached and legacy defaults may lack the external key.
 	/// </summary>
 	public string? EnumIdentity { get; init; }
+
+	/// <summary>
+	/// Exact variant storage bits encoded as 16 hexadecimal characters.
+	/// </summary>
 	public string? EnumBits { get; init; }
 
+	/// <summary>
+	/// Materializes a fresh literal expression syntax node with the requested source span.
+	/// </summary>
 	public ExpressionSyntax CreateExpression(TextSpan span)
-		=> Kind switch
+	{
+		return Kind switch
 		{
 			BoundDefaultArgumentKind.Integer => CreateIntegerExpression(span),
 			BoundDefaultArgumentKind.Boolean => new BooleanLiteralExpressionSyntax(span, bool.Parse(Value)),
@@ -59,18 +90,24 @@ public sealed record BoundDefaultArgument(
 				span,
 				new IdentifierExpressionSyntax(span, EnumTypeName ?? TypeName),
 				Value),
-			_ => throw new InvalidOperationException($"Unsupported bound default kind '{Kind}'."),
+			_ => throw new InvalidOperationException($"Unsupported bound default kind '{Kind}'.")
 		};
+	}
 
+	/// <summary>
+	/// Human-readable source spelling of the canonical default value.
+	/// </summary>
 	public string DisplayText
-		=> Kind switch
+	{
+		get => Kind switch
 		{
 			BoundDefaultArgumentKind.String => $"\"{Value}\"",
 			BoundDefaultArgumentKind.Character => $"'{Value}'",
 			BoundDefaultArgumentKind.EnumValue => $"{(EnumTypeName ?? TypeName)}.{Value}",
 			BoundDefaultArgumentKind.DefaultValue => TypeName == "default" ? "default" : $"default({TypeName})",
-			_ => Value,
+			_ => Value
 		};
+	}
 
 	/// <summary>
 	/// Validates the representation without resolving a type in the consumer's
@@ -79,25 +116,84 @@ public sealed record BoundDefaultArgument(
 	/// </summary>
 	public bool HasValidPayload()
 	{
-		if (string.IsNullOrWhiteSpace(TypeName) || Value is null || (Kind != BoundDefaultArgumentKind.Floating && FloatingBits is not null))
+		if (string.IsNullOrWhiteSpace(TypeName))
 			return false;
 
-		if (Kind != BoundDefaultArgumentKind.EnumValue && (EnumTypeName is not null || EnumIdentity is not null || EnumBits is not null))
+		if (Value is null)
 			return false;
+
+		if (Kind != BoundDefaultArgumentKind.Floating && FloatingBits is not null)
+			return false;
+
+		if (Kind != BoundDefaultArgumentKind.EnumValue)
+		{
+			if (EnumTypeName is not null)
+				return false;
+
+			if (EnumIdentity is not null)
+				return false;
+
+			if (EnumBits is not null)
+				return false;
+		}
 
 		return Kind switch
 		{
 			BoundDefaultArgumentKind.Integer => IsValidInteger(),
 			BoundDefaultArgumentKind.Boolean => TypeName == "bool" && Value is ("true" or "false"),
-			BoundDefaultArgumentKind.Character => TypeName == "char" && int.TryParse(Value, NumberStyles.None, CultureInfo.InvariantCulture, out var scalar) && TypeSymbol.IsUnicodeScalar(scalar),
+			BoundDefaultArgumentKind.Character => IsValidCharacter(),
 			BoundDefaultArgumentKind.Floating => TryGetFloatingValue(out _),
 			BoundDefaultArgumentKind.String => TypeName == "string",
 			BoundDefaultArgumentKind.DefaultValue => !string.IsNullOrWhiteSpace(Value),
-			BoundDefaultArgumentKind.EnumValue => EnumTypeName == TypeName && !string.IsNullOrWhiteSpace(Value)
-				&& (EnumIdentity is null || (EnumIdentity.StartsWith("type-key-v1:", StringComparison.Ordinal) && EnumBits is not null))
-				&& (EnumBits is null || (EnumBits.Length == 16 && ulong.TryParse(EnumBits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _))),
+			BoundDefaultArgumentKind.EnumValue => IsValidEnumValue(),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Checks that a character default is a single Unicode scalar encoded as invariant decimal text.
+	/// </summary>
+	private bool IsValidCharacter()
+	{
+		if (TypeName != "char")
+			return false;
+
+		if (!int.TryParse(Value, NumberStyles.None, CultureInfo.InvariantCulture, out var scalar))
+			return false;
+
+		return TypeSymbol.IsUnicodeScalar(scalar);
+	}
+
+	/// <summary>
+	/// Validates the enum type name, variant name, stable identity, and exact storage bits.
+	/// </summary>
+	private bool IsValidEnumValue()
+	{
+		if (EnumTypeName != TypeName)
+			return false;
+
+		if (string.IsNullOrWhiteSpace(Value))
+			return false;
+
+		if (EnumIdentity is not null)
+		{
+			if (!EnumIdentity.StartsWith("type-key-v1:", StringComparison.Ordinal))
+				return false;
+
+			if (EnumBits is null)
+				return false;
+		}
+
+		if (EnumBits is not null)
+		{
+			if (EnumBits.Length != 16)
+				return false;
+
+			if (!ulong.TryParse(EnumBits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _))
+				return false;
+		}
+
+		return true;
 	}
 
 	/// <summary>
@@ -120,14 +216,20 @@ public sealed record BoundDefaultArgument(
 			_ => (0, false)
 		};
 
-		if (width == 0 || !BigInteger.TryParse(Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value)
-			|| value.ToString(CultureInfo.InvariantCulture) != Value)
-		{
+		if (width == 0)
 			return false;
-		}
+
+		if (!BigInteger.TryParse(Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value))
+			return false;
+
+		if (value.ToString(CultureInfo.InvariantCulture) != Value)
+			return false;
 
 		var limit = BigInteger.One << (signed ? width - 1 : width);
-		return value >= (signed ? -limit : BigInteger.Zero) && value < limit;
+		if (value < (signed ? -limit : BigInteger.Zero))
+			return false;
+
+		return value < limit;
 	}
 
 	/// <summary>
@@ -137,30 +239,35 @@ public sealed record BoundDefaultArgument(
 	private bool TryGetFloatingValue(out double value)
 	{
 		value = 0;
-		if (TypeName is not ("float" or "double")
-			|| !double.TryParse(Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var text))
-		{
+		if (TypeName is not ("float" or "double"))
 			return false;
-		}
+
+		if (!double.TryParse(Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var text))
+			return false;
 
 		var single = TypeName == "float";
 		if (FloatingBits is null)
 		{
 			value = single ? (double)(float)text : text;
+
 			return true;
 		}
 
-		if (FloatingBits.Length != (single ? 8 : 16)
-			|| !ulong.TryParse(FloatingBits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var bits))
-		{
+		if (FloatingBits.Length != (single ? 8 : 16))
 			return false;
-		}
+
+		if (!ulong.TryParse(FloatingBits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var bits))
+			return false;
 
 		value = single ? BitConverter.Int32BitsToSingle(unchecked((int)bits)) : BitConverter.Int64BitsToDouble(unchecked((long)bits));
 		var expected = single ? (double)(float)text : text;
+
 		return double.IsNaN(value) ? double.IsNaN(expected) : BitConverter.DoubleToInt64Bits(value) == BitConverter.DoubleToInt64Bits(expected);
 	}
 
+	/// <summary>
+	/// Returns the decoded floating value or throws when the stored payload is not canonical.
+	/// </summary>
 	private double GetFloatingValue()
 	{
 		if (TryGetFloatingValue(out var value))
@@ -169,28 +276,35 @@ public sealed record BoundDefaultArgument(
 		throw new InvalidOperationException("Invalid canonical floating default payload.");
 	}
 
+	/// <summary>
+	/// Materializes an integer literal with the correct signedness and native-width cast.
+	/// </summary>
 	private ExpressionSyntax CreateIntegerExpression(TextSpan span)
 	{
 		var negative = Value.StartsWith('-');
 		var magnitude = ulong.Parse(negative ? Value[1..] : Value, CultureInfo.InvariantCulture);
 		var literal = new IntegerLiteralExpressionSyntax(span, magnitude, NumericLiteralType(TypeName));
 		ExpressionSyntax value = negative ? new UnaryExpressionSyntax(span, "-", literal) : literal;
+
 		if (TypeName is "nint" or "nuint")
-		{
 			return new UnaryExpressionSyntax(span, $"({TypeName})", value);
-		}
 
 		return value;
 	}
 
+	/// <summary>
+	/// Maps a canonical integer type name to the numeric literal suffix type expected by the parser.
+	/// </summary>
 	private static string? NumericLiteralType(string typeName)
-		=> typeName switch
+	{
+		return typeName switch
 		{
 			"uint" => "uint",
 			"long" => "long",
 			"ulong" => "ulong",
 			"nint" => "long",
 			"nuint" => "ulong",
-			_ => null,
+			_ => null
 		};
+	}
 }

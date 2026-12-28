@@ -14,12 +14,26 @@ internal sealed class QueryReadCapture(QuerySnapshot snapshot, int thread, Query
 	internal int Thread { get; } = thread;
 	internal QueryReadCapture? Parent { get; } = parent;
 
+	/// <summary>
+	/// Records a dependency observation once per capture scope.
+	/// </summary>
+	/// <param name="dependency">
+	/// The dependency observation to record in scope order.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the dependency was not seen before in this scope;
+	/// otherwise <see langword="false"/>.
+	/// </returns>
 	internal bool Add(QueryDependency dependency)
 	{
-		if (!_seen.Add(dependency))
+		var isNewDependency = _seen.Add(dependency);
+		if (!isNewDependency)
+		{
 			return false;
+		}
 
 		_reads.Add(dependency);
+
 		return true;
 	}
 
@@ -34,9 +48,14 @@ internal sealed class QueryReadCapture(QuerySnapshot snapshot, int thread, Query
 
 		var result = Array.AsReadOnly(_reads.ToArray());
 		Dispose();
+
 		return result;
 	}
 
+	/// <summary>
+	/// Closes the capture scope, clears its local observations, and releases its
+	/// registration in the owning snapshot.
+	/// </summary>
 	public void Dispose()
 	{
 		if (_closed)

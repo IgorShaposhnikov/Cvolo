@@ -43,56 +43,137 @@ internal sealed class IntrinsicValidator(
 
 		if (GetNameofFoldedName(argument) is not { } foldedName)
 		{
-			context.Diagnostics.Report(currentFileContext, nameofExpression.Span,
-				"Operator `nameof` cannot be applied to an expression with an empty identifier node.",
+			var message = "Operator `nameof` cannot be applied to an expression with an empty identifier node.";
+			context.Diagnostics.Report(
+				currentFileContext,
+				nameofExpression.Span,
+				message,
 				DiagnosticIds.NameofExpressionInvalid);
+
 			return;
 		}
 
-		// Static/type receiver: `nameof(StructName.Field)` must not bind the base as a variable.
-		if (argument is MemberAccessExpressionSyntax member
-			&& getBaseIdentifierName(member.Expression) is { } baseName
-			&& scope.Lookup(baseName) is not VariableSymbol
-			&& context.ResolveType(baseName) is { } staticType)
+		// A static or type receiver such as `nameof(StructName.Field)` must not bind the base as a variable.
+		var handledStaticReceiver = TryHandleStaticNameofReceiver(
+			nameofExpression,
+			argument,
+			foldedName,
+			scope,
+			currentFileContext);
+		if (handledStaticReceiver)
+			return;
+
+		// A bare type name such as `nameof(Point)` needs no instance binding.
+		if (!IsBareTypeName(argument, scope))
 		{
-			if (!TryValidateStaticNameof(staticType, member))
+			validateExpression(argument, scope);
+		}
+
+		if (argument is MemberAccessExpressionSyntax memberAccess)
+		{
+			if (getExpressionType(memberAccess, scope) is null)
 			{
-				context.Diagnostics.Report(currentFileContext, member.Span,
-					$"The name {member.MemberName} does not exist in the current context. Cannot evaluate `nameof`.",
-					DiagnosticIds.NameofInvalidSymbolError);
+				ReportInvalidNameof(currentFileContext, memberAccess.Span, memberAccess.MemberName);
+
 				return;
 			}
-
-			context.FactsWriter.NameofValues[nameofExpression] = foldedName;
-			return;
 		}
-
-		// Bare type name (e.g. `nameof(Point)`): nothing needs instance binding.
-		var isBareTypeName = argument is IdentifierExpressionSyntax bareId
-			&& scope.Lookup(bareId.Name) is not VariableSymbol
-			&& context.ResolveType(bareId.Name) is not null;
-		if (!isBareTypeName)
-			validateExpression(argument, scope);
-
-		if (argument is MemberAccessExpressionSyntax memberAccess
-			&& getExpressionType(memberAccess, scope) is null)
+		else if (argument is IdentifierExpressionSyntax identifier)
 		{
-			context.Diagnostics.Report(currentFileContext, memberAccess.Span,
-				$"The name {memberAccess.MemberName} does not exist in the current context. Cannot evaluate `nameof`.",
-				DiagnosticIds.NameofInvalidSymbolError);
-			return;
-		}
-		else if (argument is IdentifierExpressionSyntax id
-			&& scope.Lookup(id.Name) is not VariableSymbol
-			&& context.ResolveType(id.Name) is null)
-		{
-			context.Diagnostics.Report(currentFileContext, id.Span,
-				$"The name {id.Name} does not exist in the current context. Cannot evaluate `nameof`.",
-				DiagnosticIds.NameofInvalidSymbolError);
-			return;
+			if (IsUnresolvedIdentifier(identifier, scope))
+			{
+				ReportInvalidNameof(currentFileContext, identifier.Span, identifier.Name);
+
+				return;
+			}
 		}
 
 		context.FactsWriter.NameofValues[nameofExpression] = foldedName;
+	}
+
+	/// <summary>
+	/// Handles a <c>nameof</c> argument whose receiver names a static type instead of a variable.
+	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when the argument used a static type receiver and was handled;
+	/// otherwise <see langword="false"/>.
+	/// </returns>
+	private bool TryHandleStaticNameofReceiver(
+		NameofExpressionSyntax nameofExpression,
+		ExpressionSyntax argument,
+		string foldedName,
+		SymbolTable scope,
+		CompilationContext currentFileContext)
+	{
+		if (argument is not MemberAccessExpressionSyntax member)
+			return false;
+
+		var baseName = getBaseIdentifierName(member.Expression);
+		if (baseName is null)
+			return false;
+
+		if (scope.Lookup(baseName) is VariableSymbol)
+			return false;
+
+		if (context.ResolveType(baseName) is not { } staticType)
+			return false;
+
+		if (!TryValidateStaticNameof(staticType, member))
+		{
+			ReportInvalidNameof(currentFileContext, member.Span, member.MemberName);
+
+			return true;
+		}
+
+		context.FactsWriter.NameofValues[nameofExpression] = foldedName;
+
+		return true;
+	}
+
+	/// <summary>
+	/// Returns whether a <c>nameof</c> argument is a bare type name that needs no expression validation.
+	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when the identifier does not name a variable and resolves as a type;
+	/// otherwise <see langword="false"/>.
+	/// </returns>
+	private bool IsBareTypeName(ExpressionSyntax argument, SymbolTable scope)
+	{
+		if (argument is not IdentifierExpressionSyntax identifier)
+			return false;
+
+		if (scope.Lookup(identifier.Name) is VariableSymbol)
+			return false;
+
+		return context.ResolveType(identifier.Name) is not null;
+	}
+
+	/// <summary>
+	/// Returns whether an identifier is neither a variable nor a resolvable type in the nameof scope.
+	/// </summary>
+	/// <returns>
+	/// <see langword="true"/> when the identifier cannot be resolved as a variable or type;
+	/// otherwise <see langword="false"/>.
+	/// </returns>
+	private bool IsUnresolvedIdentifier(IdentifierExpressionSyntax identifier, SymbolTable scope)
+	{
+		if (scope.Lookup(identifier.Name) is VariableSymbol)
+			return false;
+
+		return context.ResolveType(identifier.Name) is null;
+	}
+
+	/// <summary>
+	/// Reports the shared invalid-symbol diagnostic for an unresolved <c>nameof</c> argument.
+	/// </summary>
+	private void ReportInvalidNameof(CompilationContext currentFileContext, TextSpan span, string name)
+	{
+		var message = $"The name {name} does not exist in the current context. Cannot evaluate `nameof`.";
+		context.Diagnostics.Report(
+			currentFileContext,
+			span,
+			message,
+			DiagnosticIds.NameofInvalidSymbolError);
 	}
 
 	/// <summary>
@@ -101,31 +182,43 @@ internal sealed class IntrinsicValidator(
 	public void ValidateTypeof(TypeofExpressionSyntax typeofExpression)
 	{
 		context.FactsWriter.TypeofConstants.Remove(typeofExpression);
+
 		if (context.ResolveType(typeofExpression.TypeName) is not { } subject)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, typeofExpression.Span,
-				$"Type {typeofExpression.TypeName} could not be found. Cannot evaluate `typeof`.",
+			var message = $"Type {typeofExpression.TypeName} could not be found. Cannot evaluate `typeof`.";
+			context.Diagnostics.Report(
+				currentFileContext,
+				typeofExpression.Span,
+				message,
 				DiagnosticIds.TypeofInvalidTypeError);
+
 			return;
 		}
 
 		if (context.ResolveType("Type") is { } descriptor)
 		{
 			var name = typeofExpression.TypeName;
-			context.FactsWriter.TypeofConstants[typeofExpression] = new TypeofConstant(descriptor, subject.Identity, name, TypeofConstant.ComputeId(name));
+			context.FactsWriter.TypeofConstants[typeofExpression] = new TypeofConstant(
+				descriptor,
+				subject.Identity,
+				name,
+				TypeofConstant.ComputeId(name));
 		}
 	}
 
 	/// <summary>
 	/// Returns the statically foldable name represented by a <c>nameof</c> argument.
 	/// </summary>
-	private static string? GetNameofFoldedName(ExpressionSyntax expression) => expression switch
+	private static string? GetNameofFoldedName(ExpressionSyntax expression)
 	{
-		IdentifierExpressionSyntax id => id.Name,
-		MemberAccessExpressionSyntax member => member.MemberName,
-		_ => null,
-	};
+		return expression switch
+		{
+			IdentifierExpressionSyntax identifier => identifier.Name,
+			MemberAccessExpressionSyntax member => member.MemberName,
+			_ => null
+		};
+	}
 
 	/// <summary>
 	/// Validates a static <c>nameof</c> member path against a semantic aggregate or enum type.
@@ -134,6 +227,7 @@ internal sealed class IntrinsicValidator(
 	{
 		var segments = new List<string>();
 		ExpressionSyntax current = member;
+
 		while (current is MemberAccessExpressionSyntax nestedMember)
 		{
 			segments.Insert(0, nestedMember.MemberName);
@@ -144,6 +238,7 @@ internal sealed class IntrinsicValidator(
 			return false;
 
 		var currentType = type;
+
 		foreach (var segment in segments)
 		{
 			currentType = currentType switch
@@ -151,8 +246,9 @@ internal sealed class IntrinsicValidator(
 				StructTypeSymbol structType => structType.FindField(segment)?.Type,
 				UnionTypeSymbol unionType => unionType.FindField(segment)?.Type,
 				EnumTypeSymbol enumType => enumType.FindVariant(segment) is null ? null : TypeSymbol.Int,
-				_ => null,
+				_ => null
 			};
+
 			if (currentType is null)
 				return false;
 		}

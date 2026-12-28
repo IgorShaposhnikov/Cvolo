@@ -10,29 +10,46 @@ namespace Cvolo.Analysis.Semantics;
 /// </summary>
 public enum OptionalChainMemberKind
 {
-	/// <summary>A field or variant read projected through the payload.</summary>
+	/// <summary>
+	/// A field or variant read projected through the payload.
+	/// </summary>
 	Field,
 
-	/// <summary>A method projected through the payload and called with the written arguments.</summary>
+	/// <summary>
+	/// A method projected through the payload and called with the written arguments.
+	/// </summary>
 	Method,
 
-	/// <summary>The compiler-owned synthesized <c>Delegate.Invoke</c> semantic member.</summary>
-	DelegateInvoke,
+	/// <summary>
+	/// The compiler-owned synthesized <c>Delegate.Invoke</c> semantic member.
+	/// </summary>
+	DelegateInvoke
 }
 
+/// <summary>
+/// Classifies why an optional-chain expression could not be bound.
+/// </summary>
 public enum OptionalChainBindingErrorKind
 {
-	/// <summary>The receiver or an operand is not typed yet; binding is incomplete.</summary>
+	/// <summary>
+	/// The receiver or an operand is not typed yet; binding is incomplete.
+	/// </summary>
 	UnresolvedOperand,
 
-	/// <summary>The receiver is not an <c>Option&lt;T&gt;</c>.</summary>
+	/// <summary>
+	/// The receiver is not an <c>Option&lt;T&gt;</c>.
+	/// </summary>
 	ReceiverNotOption,
 
-	/// <summary>The member does not exist on the payload type.</summary>
+	/// <summary>
+	/// The member does not exist on the payload type.
+	/// </summary>
 	MemberNotFound,
 
-	/// <summary>Multiple equal-ranked overloads apply to the member invocation.</summary>
-	AmbiguousMember,
+	/// <summary>
+	/// Multiple equal-ranked overloads apply to the member invocation.
+	/// </summary>
+	AmbiguousMember
 }
 
 /// <summary>
@@ -46,6 +63,9 @@ public enum OptionalChainBindingErrorKind
 /// </remarks>
 public sealed class ResolvedOptionalChainExpression
 {
+	/// <summary>
+	/// Creates a descriptor from the resolved optional-chain binding facts.
+	/// </summary>
 	private ResolvedOptionalChainExpression(
 		OptionalChainExpressionSyntax syntax,
 		UnionTypeSymbol? optionType,
@@ -72,21 +92,49 @@ public sealed class ResolvedOptionalChainExpression
 		ErrorKind = errorKind;
 	}
 
+	/// <summary>
+	/// The optional-chain expression this descriptor was resolved from.
+	/// </summary>
 	public OptionalChainExpressionSyntax Syntax { get; }
+
+	/// <summary>
+	/// The receiver's Option type, or <see langword="null"/> when binding failed.
+	/// </summary>
 	public UnionTypeSymbol? OptionType { get; }
+
+	/// <summary>
+	/// The resolved receiver type before lifting, or <see langword="null"/> when unknown.
+	/// </summary>
 	public TypeSymbol? ReceiverType { get; }
 
-	/// <summary>The Option payload the member is resolved against.</summary>
+	/// <summary>
+	/// The Option payload the member is resolved against.
+	/// </summary>
 	public TypeSymbol? PayloadType { get; }
 
-	/// <summary>The declared result type of the selected member, before lifting.</summary>
+	/// <summary>
+	/// The declared result type of the selected member, before lifting.
+	/// </summary>
 	public TypeSymbol? MemberType { get; }
 
-	/// <summary>The expression result type, after lifting exactly one Option layer.</summary>
+	/// <summary>
+	/// The expression result type, after lifting exactly one Option layer.
+	/// </summary>
 	public TypeSymbol? ResultType { get; }
 
+	/// <summary>
+	/// The kind of member selected on the Option payload.
+	/// </summary>
 	public OptionalChainMemberKind MemberKind { get; }
+
+	/// <summary>
+	/// The selected method symbol when the member is a method call.
+	/// </summary>
 	public FunctionSymbol? Method { get; }
+
+	/// <summary>
+	/// The delegate type when the member is a synthesized delegate invocation.
+	/// </summary>
 	public DelegateTypeSymbol? DelegateType { get; }
 
 	/// <summary>
@@ -113,10 +161,19 @@ public sealed class ResolvedOptionalChainExpression
 	/// </summary>
 	internal IReadOnlyList<BoundDefaultArgument> MethodDefaults { get; init; } = [];
 
+	/// <summary>
+	/// The binding failure classification, or unresolved operand when the binding succeeded.
+	/// </summary>
 	public OptionalChainBindingErrorKind ErrorKind { get; }
+
+	/// <summary>
+	/// True when the member resolved with an operands-unresolved classification and a result type.
+	/// </summary>
 	public bool IsSuccess => ErrorKind == OptionalChainBindingErrorKind.UnresolvedOperand && ResultType is not null;
 
-	/// <summary>True when the receiver uses the flat-pointer (NPO) representation.</summary>
+	/// <summary>
+	/// True when the receiver uses the flat-pointer (NPO) representation.
+	/// </summary>
 	public bool UsesNpoRepresentation => OptionType?.IsNpoEligible == true;
 
 	/// <summary>
@@ -131,14 +188,31 @@ public sealed class ResolvedOptionalChainExpression
 		TypeSymbol? payloadType,
 		OptionalChainMemberKind memberKind,
 		FunctionSymbol? method,
-		DelegateTypeSymbol? delegateType, bool hasExactMethodArguments = false,
+		DelegateTypeSymbol? delegateType,
+		bool hasExactMethodArguments = false,
 		IReadOnlyList<BoundDefaultArgument>? methodDefaults = null)
-		=> new(syntax, optionType, receiverType, payloadType, TypeSymbol.Void, TypeSymbol.Void, memberKind, method, delegateType, lifts: false, OptionalChainBindingErrorKind.UnresolvedOperand)
+	{
+		return new ResolvedOptionalChainExpression(
+			syntax,
+			optionType,
+			receiverType,
+			payloadType,
+			TypeSymbol.Void,
+			TypeSymbol.Void,
+			memberKind,
+			method,
+			delegateType,
+			lifts: false,
+			OptionalChainBindingErrorKind.UnresolvedOperand)
 		{
 			HasExactMethodArguments = hasExactMethodArguments,
 			MethodDefaults = methodDefaults ?? []
 		};
+	}
 
+	/// <summary>
+	/// Creates the descriptor for a successful optional-chain member resolution.
+	/// </summary>
 	public static ResolvedOptionalChainExpression Success(
 		OptionalChainExpressionSyntax syntax,
 		UnionTypeSymbol optionType,
@@ -149,19 +223,50 @@ public sealed class ResolvedOptionalChainExpression
 		OptionalChainMemberKind memberKind,
 		FunctionSymbol? method,
 		DelegateTypeSymbol? delegateType,
-		bool lifts, int? fieldOrdinal = null, bool hasExactMethodArguments = false,
+		bool lifts,
+		int? fieldOrdinal = null,
+		bool hasExactMethodArguments = false,
 		IReadOnlyList<BoundDefaultArgument>? methodDefaults = null)
-		=> new(syntax, optionType, receiverType, payloadType, memberType, resultOptionType, memberKind, method, delegateType, lifts, OptionalChainBindingErrorKind.UnresolvedOperand)
+	{
+		return new ResolvedOptionalChainExpression(
+			syntax,
+			optionType,
+			receiverType,
+			payloadType,
+			memberType,
+			resultOptionType,
+			memberKind,
+			method,
+			delegateType,
+			lifts,
+			OptionalChainBindingErrorKind.UnresolvedOperand)
 		{
 			FieldOrdinal = fieldOrdinal,
 			HasExactMethodArguments = hasExactMethodArguments,
 			MethodDefaults = methodDefaults ?? []
 		};
+	}
 
+	/// <summary>
+	/// Creates the descriptor for an optional-chain expression that could not be bound.
+	/// </summary>
 	public static ResolvedOptionalChainExpression Error(
 		OptionalChainExpressionSyntax syntax,
 		OptionalChainBindingErrorKind errorKind,
 		TypeSymbol? receiverType,
 		TypeSymbol? payloadType)
-		=> new(syntax, null, receiverType, payloadType, null, null, OptionalChainMemberKind.Field, null, null, lifts: false, errorKind);
+	{
+		return new ResolvedOptionalChainExpression(
+			syntax,
+			null,
+			receiverType,
+			payloadType,
+			null,
+			null,
+			OptionalChainMemberKind.Field,
+			null,
+			null,
+			lifts: false,
+			errorKind);
+	}
 }

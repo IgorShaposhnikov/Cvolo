@@ -21,23 +21,32 @@ internal sealed class StructReferenceProvenanceTracker(
 	/// <summary>
 	/// Exposes the shared target map consumed by return-time lifetime validation.
 	/// </summary>
-	internal Dictionary<string, HashSet<string>> Targets => _structRefTargets;
+	internal Dictionary<string, HashSet<string>> Targets
+	{
+		get => _structRefTargets;
+	}
 
 	/// <summary>
 	/// Clears all per-function struct reference-field provenance.
 	/// </summary>
-	public void Reset() => _structRefTargets.Clear();
+	public void Reset()
+	{
+		_structRefTargets.Clear();
+	}
 
 	/// <summary>
 	/// Removes struct reference-field provenance for a variable leaving lexical scope.
 	/// </summary>
-	public void RemoveVariable(string name) => _structRefTargets.Remove(name);
+	public void RemoveVariable(string name)
+	{
+		_structRefTargets.Remove(name);
+	}
 
 	/// <summary>
-	/// When a struct variable is initialized (struct literal or function call),
-	/// scan ref fields and record what each ref field points to in _structRefTargets.
+	/// Scans a struct initializer or call result and records the tracked reference targets
+	/// for each reference-bearing field of the assigned struct variable.
 	/// </summary>
-	public void TrackStructRefTargets(string varName, ExpressionSyntax initializer, SymbolTable scope)
+	public void TrackStructRefTargets(string variableName, ExpressionSyntax initializer, SymbolTable scope)
 	{
 		var type = _resolveExpressionType(initializer, scope);
 		if (type is not StructTypeSymbol structType)
@@ -47,35 +56,55 @@ internal sealed class StructReferenceProvenanceTracker(
 		CollectRefTargets(structType, initializer, scope, refTargets, []);
 
 		if (refTargets.Count > 0)
-			_structRefTargets[varName] = refTargets;
+		{
+			_structRefTargets[variableName] = refTargets;
+		}
 	}
 
 	/// <summary>
 	/// Collects tracked reference targets from a struct initializer or a resolved call result.
 	/// </summary>
-	private void CollectRefTargets(StructTypeSymbol structType, ExpressionSyntax expr, SymbolTable scope, HashSet<string> targets, HashSet<string> visited)
+	private void CollectRefTargets(
+		StructTypeSymbol structType,
+		ExpressionSyntax expression,
+		SymbolTable scope,
+		HashSet<string> targets,
+		HashSet<string> visited)
 	{
+		// Stop recursion when the struct type has already been visited, cutting reference cycles.
 		if (!visited.Add(structType.Name))
-			return; // cycle-cut
+			return;
 
-		if (expr is StructInitializationExpressionSyntax init)
+		if (expression is StructInitializationExpressionSyntax structInitialization)
 		{
-			foreach (var memberInit in init.Initializers)
+			foreach (var memberInitializer in structInitialization.Initializers)
 			{
-				var field = structType.FindField(memberInit.MemberName);
+				var field = structType.FindField(memberInitializer.MemberName);
 				if (field is null)
 					continue;
 
-				if (field.Type is PointerTypeSymbol ptrType)
+				if (field.Type is PointerTypeSymbol pointerType)
 				{
-					var fieldExpr = memberInit.Expression;
-					var borrowedName = _getBaseIdentifierName(fieldExpr);
-					if (borrowedName != null)
+					var fieldExpression = memberInitializer.Expression;
+					var borrowedName = _getBaseIdentifierName(fieldExpression);
+					if (borrowedName is not null)
+					{
 						targets.Add(borrowedName);
+					}
 
-					// Recurse into nested struct fields
-					if (ptrType.ReferencedType is StructTypeSymbol innerStruct && fieldExpr is StructInitializationExpressionSyntax innerInit)
-						CollectRefTargets(innerStruct, innerInit, scope, targets, visited);
+					// Recurses into nested struct fields so their reference targets are tracked too.
+					if (pointerType.ReferencedType is StructTypeSymbol innerStructType)
+					{
+						if (fieldExpression is StructInitializationExpressionSyntax innerInitialization)
+						{
+							CollectRefTargets(
+								innerStructType,
+								innerInitialization,
+								scope,
+								targets,
+								visited);
+						}
+					}
 				}
 				else if (AggregateReturnLifetimeValidator.TypeTransitivelyHasRefs(field.Type))
 				{
@@ -83,22 +112,32 @@ internal sealed class StructReferenceProvenanceTracker(
 					// deep. Track their payload bases too, otherwise returning the holder variable
 					// bypasses the inline-aggregate lifetime check.
 					AggregateReturnLifetimeValidator.CollectReferenceBases(
-						memberInit.Expression, field.Type, _getBaseIdentifierName, targets, visited);
+						memberInitializer.Expression,
+						field.Type,
+						_getBaseIdentifierName,
+						targets,
+						visited);
 				}
 			}
 		}
-		else if (expr is CallExpressionSyntax call && context.Facts.Calls.TryGetValue(call, out var callee))
+		else if (expression is CallExpressionSyntax callExpression)
 		{
-			// Function call returning a struct: we can't track per-field origins without interprocedural analysis.
-			// Record the function parameters as potential ref targets (conservative).
-			var arguments = context.GetEffectiveCallArguments(call);
-			for (var i = 0; i < arguments.Count && i < callee.Parameters.Count; i++)
+			if (context.Facts.Calls.TryGetValue(callExpression, out var callee))
 			{
-				if (callee.Parameters[i].Type is PointerTypeSymbol)
+				// Function calls returning a struct cannot be tracked per field without
+				// interprocedural analysis, so parameters are conservatively recorded as targets.
+				var arguments = context.GetEffectiveCallArguments(callExpression);
+
+				for (var i = 0; i < arguments.Count && i < callee.Parameters.Count; i++)
 				{
-					var argName = _getBaseIdentifierName(arguments[i]);
-					if (argName != null)
-						targets.Add(argName);
+					if (callee.Parameters[i].Type is PointerTypeSymbol)
+					{
+						var argumentName = _getBaseIdentifierName(arguments[i]);
+						if (argumentName is not null)
+						{
+							targets.Add(argumentName);
+						}
+					}
 				}
 			}
 		}

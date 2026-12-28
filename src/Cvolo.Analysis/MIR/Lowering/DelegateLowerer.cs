@@ -59,7 +59,9 @@ internal sealed partial class BodyLowerer
 	private MirValueId LowerLambda(HirLambda lambda)
 	{
 		var implementation = LowerGenerated(lambda.Implementation, lambda);
-		var captures = lambda.Captures.Select(LowerValue).ToImmutableArray();
+		var captures = lambda.Captures
+			.Select(LowerValue)
+			.ToImmutableArray();
 		var plans = ImmutableArray.CreateBuilder<MirDelegateCapturePlan>(implementation.CaptureSlots.Length);
 
 		foreach (var slot in implementation.CaptureSlots)
@@ -68,14 +70,21 @@ internal sealed partial class BodyLowerer
 			var copies = slot.Mode == LambdaCaptureMode.Default;
 			var moves = slot.Mode == LambdaCaptureMode.Move;
 			var borrows = slot.Mode == LambdaCaptureMode.Ref;
-			plans.Add(new MirDelegateCapturePlan(slot.Local, slot.Type, slot.Mode,
+			plans.Add(new MirDelegateCapturePlan(
+				slot.Local,
+				slot.Type,
+				slot.Mode,
 				CopiesSnapshot: copies,
 				MovesOwner: moves,
 				BorrowsReadonly: borrows,
 				OwnsCapture: moves && owned));
 		}
 
-		var environment = new MirDelegateEnvironmentPlan(_builder.CurrentScope, plans.MoveToImmutable(), OwnedByFormation: true, CleanupAtOwnerScope: true);
+		var environment = new MirDelegateEnvironmentPlan(
+			_builder.CurrentScope,
+			plans.MoveToImmutable(),
+			OwnedByFormation: true,
+			CleanupAtOwnerScope: true);
 
 		return _builder.AppendValue(new MirLambda(lambda.Origin, lambda.Type, implementation, captures)
 		{
@@ -91,6 +100,7 @@ internal sealed partial class BodyLowerer
 	private MirValueId LowerNativeFunctionAddress(HirNativeFunctionAddress address)
 	{
 		var descriptor = MirDelegatePlanValidator.NativeDescriptor(address.Target, address.Abi);
+
 		return _builder.AppendValue(new MirNativeFunctionAddress(address.Origin, address.Type, address.Target, address.Abi)
 		{
 			CallableAbi = descriptor
@@ -104,11 +114,19 @@ internal sealed partial class BodyLowerer
 	private MirValueId LowerDelegateInvoke(HirOrigin origin, TypeIdentity type, HirCallSelection selection,
 		MirValueId callable, ImmutableArray<MirValueId> arguments, AbiSignatureIdentity? nativeAbi)
 	{
-		var descriptor = selection.IsNative
-			? nativeAbi is { } abi
-				? MirDelegatePlanValidator.NativeDescriptor(selection.Signature, abi)
-				: throw new UnsupportedOperation(origin, "Native delegate invocation has no selected ABI.")
-			: MirDelegatePlanValidator.SafeInvokeDescriptor(selection.Signature);
+		MirCallableAbiDescriptor descriptor;
+
+		if (selection.IsNative)
+		{
+			if (nativeAbi is not { } abi)
+				throw new UnsupportedOperation(origin, "Native delegate invocation has no selected ABI.");
+
+			descriptor = MirDelegatePlanValidator.NativeDescriptor(selection.Signature, abi);
+		}
+		else
+		{
+			descriptor = MirDelegatePlanValidator.SafeInvokeDescriptor(selection.Signature);
+		}
 
 		return _builder.AppendValue(new MirDelegateInvoke(origin, type, selection, callable, arguments, nativeAbi)
 		{

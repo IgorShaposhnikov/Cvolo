@@ -11,7 +11,7 @@ namespace Cvolo.Analysis.Passes;
 /// </summary>
 public sealed class OwnershipPass
 {
-	private readonly BindingContext context;
+	private readonly BindingContext _context;
 	private readonly OwnershipAnalyzer _analyzer;
 
 	/// <summary>
@@ -20,76 +20,97 @@ public sealed class OwnershipPass
 	/// </summary>
 	internal OwnershipPass(BindingContext context, IMirOwnershipFlowFactsSource graphFacts)
 	{
-		this.context = context;
+		_context = context;
 		_analyzer = new OwnershipAnalyzer(context, graphFacts);
 	}
 
+	/// <summary>
+	/// Analyzes ownership decisions for concrete functions and extensions, then
+	/// for monomorphized generic declarations and heap return plans.
+	/// </summary>
 	public void Process(IEnumerable<CompilationUnitSyntax> units)
 	{
 		foreach (var unit in units)
 		{
-			using var resolution = context.EnterResolutionEnvironment(unit);
-			var members = context.CurrentNamespace != null ? unit.NamespaceDeclaration!.Members : unit.Members;
+			using var resolution = _context.EnterResolutionEnvironment(unit);
+			var members = _context.CurrentNamespace is not null ? unit.NamespaceDeclaration!.Members : unit.Members;
 
 			foreach (var member in members)
 			{
-				if (member is FunctionDeclarationSyntax func && func.GenericParameters.Count == 0 && !func.Name.Contains('<'))
+				if (member is FunctionDeclarationSyntax function && IsConcreteFunction(function))
 				{
-					_analyzer.Analyze(func);
+					_analyzer.Analyze(function);
 				}
 				else if (member is ExposeExternBlockSyntax exportBlock)
 				{
-					foreach (var exportFunc in exportBlock.Functions)
+					foreach (var exportedFunction in exportBlock.Functions)
 					{
-						if (exportFunc.GenericParameters.Count == 0 && !exportFunc.Name.Contains('<'))
-							_analyzer.Analyze(exportFunc);
+						if (IsConcreteFunction(exportedFunction))
+						{
+							_analyzer.Analyze(exportedFunction);
+						}
 					}
 				}
-				else if (member is ExtensionDeclarationSyntax extDecl)
+				else if (member is ExtensionDeclarationSyntax extensionDeclaration)
 				{
-					if (context.GenericStructTemplates.ContainsKey(extDecl.ExtendedTypeName) ||
-						context.GenericUnionTemplates.ContainsKey(extDecl.ExtendedTypeName))
-					{
+					if (_context.GenericStructTemplates.ContainsKey(extensionDeclaration.ExtendedTypeName))
 						continue;
-					}
 
-					foreach (var method in extDecl.Methods)
+					if (_context.GenericUnionTemplates.ContainsKey(extensionDeclaration.ExtendedTypeName))
+						continue;
+
+					foreach (var method in extensionDeclaration.Methods)
 					{
 						_analyzer.Analyze(method);
 					}
 
-					foreach (var destructor in extDecl.Destructors)
+					foreach (var destructor in extensionDeclaration.Destructors)
 					{
-						_analyzer.Analyze(destructor.ToFunctionDeclaration(), context.FindDeclaredDestructor(destructor));
+						_analyzer.Analyze(
+							destructor.ToFunctionDeclaration(),
+							_context.FindDeclaredDestructor(destructor));
 					}
 
-					foreach (var ctor in extDecl.Constructors)
+					foreach (var constructor in extensionDeclaration.Constructors)
 					{
-						_analyzer.Analyze(ctor.ToFunctionDeclaration());
+						_analyzer.Analyze(constructor.ToFunctionDeclaration());
 					}
 				}
 			}
 		}
 
-		foreach (var instDecl in context.MonomorphizedFunctionDecls)
+		foreach (var instantiation in _context.MonomorphizedFunctionDecls)
 		{
-			using var substitutionScope = context.EnterGeneratedGenericSubstitution(instDecl);
-			_analyzer.Analyze(instDecl);
+			using var substitutionScope = _context.EnterGeneratedGenericSubstitution(instantiation);
+			_analyzer.Analyze(instantiation);
 		}
 
-		foreach (var decl in context.MonomorphizedExtensionDecls)
+		foreach (var generatedDeclaration in _context.MonomorphizedExtensionDecls)
 		{
-			using var substitutionScope = context.EnterGeneratedGenericSubstitution(decl);
-			if (decl is FunctionDeclarationSyntax func)
+			using var substitutionScope = _context.EnterGeneratedGenericSubstitution(generatedDeclaration);
+
+			if (generatedDeclaration is FunctionDeclarationSyntax function)
 			{
-				_analyzer.Analyze(func);
+				_analyzer.Analyze(function);
 			}
-			else if (decl is ConstructorDeclarationSyntax ctor)
+			else if (generatedDeclaration is ConstructorDeclarationSyntax constructor)
 			{
-				_analyzer.Analyze(ctor.ToFunctionDeclaration());
+				_analyzer.Analyze(constructor.ToFunctionDeclaration());
 			}
 		}
 
 		_analyzer.CompleteHeapReturnPlans();
+	}
+
+	/// <summary>
+	/// Reports whether a declared function can be analyzed before monomorphization,
+	/// excluding generic templates and generated names carrying type arguments.
+	/// </summary>
+	private static bool IsConcreteFunction(FunctionDeclarationSyntax function)
+	{
+		if (function.GenericParameters.Count > 0)
+			return false;
+
+		return !function.Name.Contains('<');
 	}
 }

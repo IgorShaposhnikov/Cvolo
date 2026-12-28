@@ -16,22 +16,27 @@ internal interface IMirOwnershipFlowFacts
 	/// Exact graph revision that supplied these facts.
 	/// </summary>
 	MirGraphRevision Revision { get; }
+
 	/// <summary>
 	/// Exact body instance that supplied these facts.
 	/// </summary>
 	MirBodyInstanceId Instance { get; }
+
 	/// <summary>
 	/// Policy revision that produced these facts.
 	/// </summary>
 	string PolicyRevision { get; }
+
 	/// <summary>
 	/// Returns whether the graph observed a move of the local.
 	/// </summary>
 	bool IsMoved(HirLocalId local);
+
 	/// <summary>
 	/// Returns whether a source span identifies a moved local origin.
 	/// </summary>
 	bool IsMovedAt(TextSpan span);
+
 	/// <summary>
 	/// Returns the exact exit cleanup obligations for a site.
 	/// </summary>
@@ -57,6 +62,10 @@ internal sealed class MirOwnershipFlowFacts : IMirOwnershipFlowFacts
 	private readonly ImmutableDictionary<string, string> _dependencies;
 	private readonly AnalysisResult<MirBlockId, ImmutableHashSet<HirLocalId>> _flow;
 
+	/// <summary>
+	/// Stores one captured fact view bound to its graph, cleanup receipt
+	/// and converged forward move-flow result.
+	/// </summary>
 	private MirOwnershipFlowFacts(MirBody graph, MirBodyInstanceId instance, ImmutableHashSet<HirLocalId> moved,
 		ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup,
 		AnalysisResult<MirBlockId, ImmutableHashSet<HirLocalId>> flow)
@@ -70,27 +79,52 @@ internal sealed class MirOwnershipFlowFacts : IMirOwnershipFlowFacts
 		Revision = graph.Revision;
 	}
 
+	/// <summary>
+	/// Gets the exact graph revision whose facts were captured.
+	/// </summary>
 	public MirGraphRevision Revision { get; }
 
-	public MirBodyInstanceId Instance => _instance;
+	/// <summary>
+	/// Gets the exact body instance whose facts were captured.
+	/// </summary>
+	public MirBodyInstanceId Instance
+	{
+		get => _instance;
+	}
 
+	/// <summary>
+	/// Gets the policy revision stamped onto these captured facts.
+	/// </summary>
 	public string PolicyRevision { get; } = MirOwnershipFlowFacts.SemanticPolicyRevision;
 
 	/// <summary>
 	/// Exact external dependency revisions captured with these facts.
 	/// </summary>
-	internal ImmutableDictionary<string, string> DependencyVersions => _dependencies;
+	internal ImmutableDictionary<string, string> DependencyVersions
+	{
+		get => _dependencies;
+	}
 
 	/// <summary>
 	/// Canonical forward move-domain result published for this graph.
 	/// </summary>
-	internal AnalysisResult<MirBlockId, ImmutableHashSet<HirLocalId>> FlowFacts => _flow;
+	internal AnalysisResult<MirBlockId, ImmutableHashSet<HirLocalId>> FlowFacts
+	{
+		get => _flow;
+	}
 
+	/// <summary>
+	/// Checks whether the graph observed a move of the local.
+	/// </summary>
 	public bool IsMoved(HirLocalId local)
 	{
 		return _moved.Contains(local);
 	}
 
+	/// <summary>
+	/// Returns the exact exit cleanup obligations recorded for one exit
+	/// site, or an empty set when the site has no obligations.
+	/// </summary>
 	public ImmutableArray<MirLocalCleanup> ExitCleanup(MirExitSite site)
 	{
 		return _exitCleanup.GetValueOrDefault(site, []);
@@ -107,23 +141,65 @@ internal sealed class MirOwnershipFlowFacts : IMirOwnershipFlowFacts
 			return false;
 		}
 
-		if (!ReferenceEquals(graph.Revision, Revision) || !ReferenceEquals(graph.Revision, _flow.GraphRevision)
-			|| graph.BodyInstanceId != Instance || !Equals(graph.BodyInstanceId, _flow.BodyInstance)
-			|| !string.Equals(_flow.PolicyRevision, PolicyRevision, StringComparison.Ordinal))
+		if (!ReferenceEquals(graph.Revision, Revision))
 		{
 			return false;
 		}
 
-		if (graph.CleanupReceipt is not { } cleanup || !ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision)
-			|| !Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId))
+		if (!ReferenceEquals(graph.Revision, _flow.GraphRevision))
 		{
 			return false;
 		}
 
-		return _dependencies.TryGetValue("mir.graph", out var graphDependency)
-			&& string.Equals(graphDependency, graph.Revision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
-			&& _dependencies.TryGetValue("mir.cleanup", out var cleanupDependency)
-			&& string.Equals(cleanupDependency, cleanup.ElaboratedRevision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+		if (graph.BodyInstanceId != Instance)
+		{
+			return false;
+		}
+
+		if (!Equals(graph.BodyInstanceId, _flow.BodyInstance))
+		{
+			return false;
+		}
+
+		if (!string.Equals(_flow.PolicyRevision, PolicyRevision, StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		if (graph.CleanupReceipt is not { } cleanup)
+		{
+			return false;
+		}
+
+		if (!ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision))
+		{
+			return false;
+		}
+
+		if (!Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId))
+		{
+			return false;
+		}
+
+		if (!_dependencies.TryGetValue("mir.graph", out var graphDependency))
+		{
+			return false;
+		}
+
+		var graphIdentity = graph.Revision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture);
+		if (!string.Equals(graphDependency, graphIdentity, StringComparison.Ordinal))
+		{
+			return false;
+		}
+
+		if (!_dependencies.TryGetValue("mir.cleanup", out var cleanupDependency))
+		{
+			return false;
+		}
+
+		var cleanupIdentity = cleanup.ElaboratedRevision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+		return string.Equals(cleanupDependency, cleanupIdentity, StringComparison.Ordinal);
 	}
 
 	/// <summary>
@@ -155,21 +231,53 @@ internal sealed class MirOwnershipFlowFacts : IMirOwnershipFlowFacts
 			return null;
 		}
 
-		if (graph.GraphState != MirGraphState.Verified || graph.BodyInstanceId is not { } instance
-			|| graph.CleanupReceipt is not { } cleanup
-			|| !ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision)
-			|| !Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId)
-			|| !MirStructuralVerifier.IsStructurallyValid(graph)
-			|| !MirSemanticVerifier.IsValid(graph, effects)
-			|| !new MirCleanupElaboration(graph, effects).IsValid())
+		if (graph.GraphState != MirGraphState.Verified)
 		{
 			return null;
 		}
 
-		var universe = graph.Locals.Select(local => local.Id).ToImmutableHashSet();
+		if (graph.BodyInstanceId is not { } instance)
+		{
+			return null;
+		}
+
+		if (graph.CleanupReceipt is not { } cleanup)
+		{
+			return null;
+		}
+
+		if (!ReferenceEquals(cleanup.ElaboratedRevision, graph.Revision))
+		{
+			return null;
+		}
+
+		if (!Equals(cleanup.ElaboratedInstance, graph.BodyInstanceId))
+		{
+			return null;
+		}
+
+		if (!MirStructuralVerifier.IsStructurallyValid(graph))
+		{
+			return null;
+		}
+
+		if (!MirSemanticVerifier.IsValid(graph, effects))
+		{
+			return null;
+		}
+
+		if (!new MirCleanupElaboration(graph, effects).IsValid())
+		{
+			return null;
+		}
+
+		var universe = graph.Locals
+			.Select(local => local.Id)
+			.ToImmutableHashSet();
 		var domain = FlowDomain<ImmutableHashSet<HirLocalId>>.MayUnion(
 			"mir.ownership-flow", FlowDirection.Forward, ImmutableHashSet<HirLocalId>.Empty, universe, limits);
 		var edges = new List<(MirBlockId Source, MirBlockId Target)>();
+
 		foreach (var block in graph.Blocks)
 		{
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
@@ -186,26 +294,7 @@ internal sealed class MirOwnershipFlowFacts : IMirOwnershipFlowFacts
 			{
 				[graph.Entry] = ImmutableHashSet<HirLocalId>.Empty
 			},
-			(blockId, state) =>
-			{
-				var moved = state.ToBuilder();
-				var block = graph.Blocks[blockId.Ordinal];
-				foreach (var instruction in block.Instructions)
-				{
-					if (instruction is not MirStageMove move)
-					{
-						continue;
-					}
-
-					var source = graph.Blocks[move.Source.Block.Ordinal].Instructions[move.Source.Ordinal];
-					if (source is MirLocalAddress address)
-					{
-						moved.Add(address.Local);
-					}
-				}
-
-				return moved.ToImmutable();
-			},
+			(blockId, state) => ApplyBlockTransfer(graph, blockId, state),
 			cancellationToken: cancellationToken,
 			limits: limits);
 		if (!solve.Success)
@@ -217,7 +306,9 @@ internal sealed class MirOwnershipFlowFacts : IMirOwnershipFlowFacts
 		var dependencies = DependencyGraph.Empty
 			.With("mir.graph", graph.Revision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture))
 			.With("mir.cleanup", cleanup.ElaboratedRevision.Identity.ToString(System.Globalization.CultureInfo.InvariantCulture));
-		var movedSet = raw.OutStates.Values.SelectMany(set => set).ToImmutableHashSet();
+		var movedSet = raw.OutStates.Values
+			.SelectMany(set => set)
+			.ToImmutableHashSet();
 		var flow = AnalysisResult<MirBlockId, ImmutableHashSet<HirLocalId>>.Publish(
 			graph.Revision,
 			graph.BodyInstanceId,
@@ -229,6 +320,34 @@ internal sealed class MirOwnershipFlowFacts : IMirOwnershipFlowFacts
 			raw.ProgramPointFacts,
 			[],
 			dependencies.Versions);
+
 		return new MirOwnershipFlowFacts(graph, instance, movedSet, graph.ExitCleanup, flow);
+	}
+
+	/// <summary>
+	/// Transfers the forward move set through one block by adding locals
+	/// whose addresses are staged by move instructions in that block.
+	/// </summary>
+	private static ImmutableHashSet<HirLocalId> ApplyBlockTransfer(MirBody graph, MirBlockId blockId,
+		ImmutableHashSet<HirLocalId> state)
+	{
+		var moved = state.ToBuilder();
+		var block = graph.Blocks[blockId.Ordinal];
+
+		foreach (var instruction in block.Instructions)
+		{
+			if (instruction is not MirStageMove move)
+			{
+				continue;
+			}
+
+			var source = graph.Blocks[move.Source.Block.Ordinal].Instructions[move.Source.Ordinal];
+			if (source is MirLocalAddress address)
+			{
+				moved.Add(address.Local);
+			}
+		}
+
+		return moved.ToImmutable();
 	}
 }

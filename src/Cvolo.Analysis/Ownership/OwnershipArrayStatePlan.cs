@@ -20,8 +20,16 @@ public sealed record OwnershipArrayStatePlan(TypeIdentity Type, TypeIdentity Ele
 		if (shape is not HirArrayShape array)
 			return plan is null;
 
-		return plan is not null && plan.Type.Equals(array.Type)
-			&& plan.Element.Equals(array.Element) && plan.Extent == array.Extent && plan.Extent > 0;
+		if (plan is null)
+			return false;
+
+		if (!plan.Type.Equals(array.Type))
+			return false;
+
+		if (!plan.Element.Equals(array.Element))
+			return false;
+
+		return plan.Extent == array.Extent && plan.Extent > 0;
 	}
 
 	/// <summary>
@@ -40,6 +48,7 @@ public sealed record OwnershipArrayStatePlan(TypeIdentity Type, TypeIdentity Ele
 			StorageOriginKind.RawUnknown => PlaceRootKind.RawUnknown,
 			_ => PlaceRootKind.Local
 		};
+
 		return PlaceKey.FromStorage(storage, Type, rootKind,
 			capability: PlaceCapability.Read | PlaceCapability.Write | PlaceCapability.Move
 				| PlaceCapability.Borrow | PlaceCapability.Own | PlaceCapability.Destroy);
@@ -71,6 +80,7 @@ public sealed record OwnershipArrayStatePlan(TypeIdentity Type, TypeIdentity Ele
 		}
 
 		var builder = ImmutableArray.CreateBuilder<PlaceKey>(Extent);
+
 		for (var slotIndex = 0; slotIndex < Extent; slotIndex++)
 		{
 			builder.Add(SlotPlace(storage, slotIndex));

@@ -7,6 +7,9 @@ namespace Cvolo.Analysis.Symbols.Base;
 /// </summary>
 public sealed record PackageModuleKey
 {
+	/// <summary>
+	/// Normalizes the package identifier to uppercase and stores the module version.
+	/// </summary>
 	public PackageModuleKey(string packageId, string version)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(packageId);
@@ -16,7 +19,14 @@ public sealed record PackageModuleKey
 		Version = version;
 	}
 
+	/// <summary>
+	/// Uppercase identifier of the package module.
+	/// </summary>
 	public string PackageId { get; }
+
+	/// <summary>
+	/// Producer-defined version of the package module.
+	/// </summary>
 	public string Version { get; }
 }
 
@@ -26,12 +36,39 @@ public sealed record PackageModuleKey
 /// </summary>
 public enum NominalDeclarationKind
 {
+	/// <summary>
+	/// A nominal struct declaration.
+	/// </summary>
 	Struct = 1,
+
+	/// <summary>
+	/// A nominal tagged or raw union declaration.
+	/// </summary>
 	Union = 2,
+
+	/// <summary>
+	/// A nominal enum declaration.
+	/// </summary>
 	Enum = 3,
+
+	/// <summary>
+	/// A nominal interface declaration.
+	/// </summary>
 	Interface = 4,
+
+	/// <summary>
+	/// A structural protocol declaration.
+	/// </summary>
 	Protocol = 5,
+
+	/// <summary>
+	/// A safe delegate declaration.
+	/// </summary>
 	SafeDelegate = 6,
+
+	/// <summary>
+	/// A native function-pointer delegate declaration.
+	/// </summary>
 	NativeDelegate = 7
 }
 
