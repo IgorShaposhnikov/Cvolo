@@ -1,0 +1,8 @@
+/// <summary>
+/// Minimal base-only program accepted in freestanding mode without any
+/// compiler-owned hosted allocator, panic or console runtime demand.
+/// </summary>
+int main()
+{
+    return 0;
+}

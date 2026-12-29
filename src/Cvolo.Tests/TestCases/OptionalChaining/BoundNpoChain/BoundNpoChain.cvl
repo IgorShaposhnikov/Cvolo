@@ -1,0 +1,51 @@
+/// <summary>
+/// Feature: Optional chaining through a readonly NPO reference retains
+/// the original loan, and absence skips both the read and lazy call.
+/// </summary>
+using System;
+
+struct NpoChainBox
+{
+    int Value;
+}
+
+extension NpoChainBox
+{
+    int Add(ref this, int amount)
+    {
+        return Value + amount;
+    }
+}
+
+int NpoChainArgument(int divisor)
+{
+    Console.WriteLine("ARG");
+    return 6 / divisor;
+}
+
+Option<int> ReadNpoField(bool present)
+{
+    var NpoChainBox box(Value: 7);
+    Option<ref NpoChainBox> some = Option<ref NpoChainBox> { Some: ref box };
+    Option<ref NpoChainBox> none = Option.None;
+    Option<ref NpoChainBox> value = present ? some : none;
+    return value?.Value;
+}
+
+Option<int> ReadNpoMethod(bool present, int divisor)
+{
+    var NpoChainBox box(Value: 7);
+    Option<ref NpoChainBox> some = Option<ref NpoChainBox> { Some: ref box };
+    Option<ref NpoChainBox> none = Option.None;
+    Option<ref NpoChainBox> value = present ? some : none;
+    return value?.Add(NpoChainArgument(divisor));
+}
+
+int main()
+{
+    Console.WriteLine(ReadNpoField(true) ?? 0);
+    Console.WriteLine(ReadNpoField(false) ?? 0);
+    Console.WriteLine(ReadNpoMethod(true, 2) ?? 0);
+    Console.WriteLine(ReadNpoMethod(false, 0) ?? 0);
+    return 0;
+}

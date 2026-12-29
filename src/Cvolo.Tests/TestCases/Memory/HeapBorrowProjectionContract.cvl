@@ -1,0 +1,79 @@
+/// <summary>
+/// Feature: A bounded stateful allocator instance travels with its owning heap
+/// and exposes read-only Get and mutable Mutate borrow projections with bounds
+/// checks and exact layout-based deallocation detection.
+/// </summary>
+using System;
+
+extern void* malloc(int size);
+extern void free(void* ptr);
+
+struct BoundedAllocator
+{
+    int Id;
+}
+
+struct HeapBox<T>
+{
+    T* Data;
+    int Length;
+    BoundedAllocator AllocatorInstance;
+}
+
+extension HeapBox<T>
+{
+    [UnsafeBody]
+    HeapBox(BoundedAllocator allocator, int length)
+    {
+        AllocatorInstance = allocator;
+        Length = length;
+        Data = (T*)malloc(sizeof<T>() * length);
+    }
+
+    [UnsafeBody]
+    ~HeapBox()
+    {
+        if (AllocatorInstance.Id != 7 || Length <= 0)
+        {
+            Console.WriteLine("Mismatched deallocation");
+            return;
+        }
+
+        Console.WriteLine("Matched deallocation");
+        free((void*)Data);
+    }
+
+    [UnsafeBody]
+    ref T Get(ref this, int index)
+    {
+        if (index < 0 || index >= Length)
+        {
+            return ref *Data;
+        }
+        return ref *(Data + index);
+    }
+
+    [UnsafeBody]
+    refvar T Mutate(refvar this, int index)
+    {
+        if (index < 0 || index >= Length)
+        {
+            return refvar *Data;
+        }
+        return refvar *(Data + index);
+    }
+}
+
+int main()
+{
+    val BoundedAllocator allocator = BoundedAllocator { Id: 7 };
+    var HeapBox<int> box = HeapBox<int>(allocator, 2);
+    box.Mutate(0) = 19;
+    box.Mutate(1) = 23;
+    if (box.Get(0) + box.Get(1) != 42)
+    {
+        return 1;
+    }
+
+    return 0;
+}

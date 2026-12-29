@@ -1,0 +1,27 @@
+/// <summary>
+/// Feature: A call evaluates its receiver before its arguments and their
+/// selected conversions, then invokes once with the evaluated operands.
+/// </summary>
+struct Box
+{
+    int Base;
+}
+
+extension Box
+{
+    int Add(long value)
+    {
+        return Base + value;
+    }
+}
+
+int Calculate()
+{
+    var Box box(Base: 3);
+    return box.Add(4);
+}
+
+int main()
+{
+    return Calculate() - 7;
+}

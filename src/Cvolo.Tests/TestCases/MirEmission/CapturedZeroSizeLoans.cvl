@@ -1,0 +1,23 @@
+/// <summary>
+/// Feature: Captured logical index conflicts distinguish different slots even for zero-sized elements.
+/// </summary>
+struct Token
+{
+}
+
+void Calculate(int firstIndex, int secondIndex)
+{
+	var Token[2] values = { Token {}, Token {} };
+	var i = firstIndex;
+	refvar Token first = refvar values[i];
+	i = 1;
+	refvar Token second = refvar values[secondIndex];
+	first = Token {};
+	second = Token {};
+}
+
+int main()
+{
+	Calculate(0, 1);
+	return 0;
+}

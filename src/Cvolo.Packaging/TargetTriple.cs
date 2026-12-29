@@ -8,7 +8,10 @@ namespace Cvolo.Packaging;
 /// </summary>
 public static class TargetTriple
 {
-	private static readonly Dictionary<string, string> Known = new(StringComparer.OrdinalIgnoreCase)
+	/// <summary>
+	/// Maps portable target names to their canonical LLVM triples using ordinal ignore case.
+	/// </summary>
+	private static readonly Dictionary<string, string> _knownTriples = new(StringComparer.OrdinalIgnoreCase)
 	{
 		["win-x64"] = "x86_64-pc-windows-msvc",
 		["linux-x64"] = "x86_64-pc-linux-gnu",
@@ -21,15 +24,25 @@ public static class TargetTriple
 	/// Resolves a portable or full triple to a canonical LLVM triple.
 	/// Unknown values pass through unchanged (treated as full triples).
 	/// </summary>
+	/// <param name="target">
+	/// The portable target name or full triple to normalize; surrounding whitespace is ignored.
+	/// </param>
+	/// <returns>
+	/// The canonical LLVM triple for a known portable name, or the trimmed input otherwise.
+	/// </returns>
 	public static string Resolve(string target)
 	{
 		var trimmed = target.Trim();
-		return Known.TryGetValue(trimmed, out var triple) ? triple : trimmed;
+
+		return _knownTriples.TryGetValue(trimmed, out var triple) ? triple : trimmed;
 	}
 
 	/// <summary>
 	/// The canonical LLVM triple of the machine this process runs on.
 	/// </summary>
+	/// <returns>
+	/// The canonical LLVM triple built from the current process architecture and operating system.
+	/// </returns>
 	public static string HostTriple()
 	{
 		var arch = RuntimeInformation.ProcessArchitecture switch
@@ -39,9 +52,20 @@ public static class TargetTriple
 			_ => "x86"
 		};
 
-		var os = OperatingSystem.IsWindows() ? "win"
-			: OperatingSystem.IsLinux() ? "linux"
-			: "osx";
+		string os;
+
+		if (OperatingSystem.IsWindows())
+		{
+			os = "win";
+		}
+		else if (OperatingSystem.IsLinux())
+		{
+			os = "linux";
+		}
+		else
+		{
+			os = "osx";
+		}
 
 		return Resolve($"{os}-{arch}");
 	}

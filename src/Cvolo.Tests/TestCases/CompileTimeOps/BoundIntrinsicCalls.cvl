@@ -1,0 +1,27 @@
+/// <summary>
+/// Feature: Selected scalar compiler intrinsics retain their declaration
+/// identity, typed operands and source evaluation order in bound HIR.
+/// </summary>
+int Abs(int value)
+{
+	return value + 1;
+}
+
+int Calculate()
+{
+	val magnitude = System.Math.Int.Abs(-7);
+	val rotated = System.Math.Int.RotateLeft(1, 2u);
+	val ordinary = Abs(2);
+	val root = System.Math.Double.Sqrt(16.0);
+	if (root != 4.0)
+	{
+		return -1;
+	}
+
+	return magnitude + rotated + ordinary;
+}
+
+int main()
+{
+	return Calculate() - 14;
+}

@@ -11,11 +11,17 @@ public static class DiagnosticMapper
 	/// Maps a diagnostic to its serializable entry. Positions are converted
 	/// from the compiler's 1-based (Line, Col) to LSP's 0-based convention.
 	/// </summary>
+	/// <param name="diag">Diagnostic to project.</param>
+	/// <param name="fallbackFile">File path used when the diagnostic has no context.</param>
+	/// <returns>
+	/// The serializable diagnostic entry.
+	/// </returns>
 	public static DiagnosticEntry ToEntry(Diagnostic diag, string fallbackFile)
 	{
 		var ctx = diag.Context;
 
 		int sl = 0, sc = 0, el = 0, ec = 0;
+
 		if (ctx is not null)
 		{
 			var (a, b) = ctx.GetCoordinates(diag.Span.Start);
@@ -44,6 +50,13 @@ public static class DiagnosticMapper
 	/// Builds an entry for failures that have no source-backed <see cref="Diagnostic"/>
 	/// (project load errors, driver-level failures, entry-point missing, etc.).
 	/// </summary>
+	/// <param name="id">Optional diagnostic identifier.</param>
+	/// <param name="severity">Severity label for the entry.</param>
+	/// <param name="message">Human-readable diagnostic message.</param>
+	/// <param name="file">File path associated with the failure.</param>
+	/// <returns>
+	/// The serializable diagnostic entry.
+	/// </returns>
 	public static DiagnosticEntry Simple(string? id, string severity, string message, string file)
 	{
 		return new()
@@ -56,12 +69,22 @@ public static class DiagnosticMapper
 		};
 	}
 
-	private static string MapSeverity(DiagnosticSeverity severity) => severity switch
+	/// <summary>
+	/// Maps a diagnostic severity to its stable lowercase wire label.
+	/// </summary>
+	/// <param name="severity">Severity to map.</param>
+	/// <returns>
+	/// The lowercase wire label for the severity.
+	/// </returns>
+	private static string MapSeverity(DiagnosticSeverity severity)
 	{
-		DiagnosticSeverity.Error => "error",
-		DiagnosticSeverity.Warning => "warning",
-		_ => "error"
-	};
+		return severity switch
+		{
+			DiagnosticSeverity.Error => "error",
+			DiagnosticSeverity.Warning => "warning",
+			_ => "error"
+		};
+	}
 
 	/// <summary>
 	/// Windows filesystem paths use backslashes; LSP clients (notably
@@ -72,6 +95,12 @@ public static class DiagnosticMapper
 	/// Normalizing here keeps every consumer of this envelope (CLI, cvolo lsp,
 	/// editor plugins) on one canonical convention.
 	/// </summary>
+	/// <param name="path">File path to normalize.</param>
+	/// <returns>
+	/// The normalized absolute path, or the original path when empty.
+	/// </returns>
 	private static string NormalizePath(string path)
-		=> string.IsNullOrEmpty(path) ? path : new Uri(path).AbsolutePath;
+	{
+		return string.IsNullOrEmpty(path) ? path : new Uri(path).AbsolutePath;
+	}
 }

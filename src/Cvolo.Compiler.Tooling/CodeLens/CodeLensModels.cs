@@ -9,10 +9,12 @@ public enum ToolingCodeLensKind
 	/// A semantic reference count for one named declaration.
 	/// </summary>
 	References,
+
 	/// <summary>
 	/// A compact object/storage layout summary for one concrete type.
 	/// </summary>
 	Layout,
+
 	/// <summary>
 	/// Already-resolved native linkage identity for one declaration.
 	/// </summary>

@@ -1,0 +1,62 @@
+// Two dynamic moves leave slots 0 and 1 unavailable. Two writes to slot 2
+// cannot restore either moved element, regardless of the number of writes.
+// Expected: CVL4221 on the subsequent read of values[0].
+
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+int main()
+{
+    var Resource[3] values =
+    {
+        Resource
+        {
+            Id: 1
+        },
+        Resource
+        {
+            Id: 2
+        },
+        Resource
+        {
+            Id: 3
+        }
+    };
+    var int i = 0;
+    var int j = 1;
+    var int k = 2;
+
+    if (values.IsLive(i))
+    {
+        var Resource moved = values[i];
+    }
+
+    if (values.IsLive(j))
+    {
+        var Resource second = values[j];
+    }
+
+    values[k] = Resource
+    {
+        Id: 4
+    };
+    values[k] = Resource
+    {
+        Id: 5
+    };
+    Console.WriteLine($"id={values[0].Id}");
+
+    return 0;
+}

@@ -1,0 +1,25 @@
+/// <summary>
+/// Feature: explicit source generic specialization declarations are rejected.
+/// </summary>
+/// <remarks>
+/// Current output: 12:15. The source Read&lt;int&gt; declaration is rejected with CVL4230; the independent
+/// ordinary/generic default behavior is covered by IndependentGenericOverloadDefaults.
+/// </remarks>
+
+using System;
+
+int Read<T>(T value, int offset = 2)
+{
+    return offset;
+}
+
+int Read<int>(int value, int offset = 2)
+{
+    return value + offset;
+}
+
+int main()
+{
+    Console.WriteLine($"{Read<int>(10)}:{Read<int>(10, 5)}");
+    return 0;
+}

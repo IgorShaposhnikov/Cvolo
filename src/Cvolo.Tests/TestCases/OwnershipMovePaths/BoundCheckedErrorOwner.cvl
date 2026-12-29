@@ -1,0 +1,66 @@
+/// <summary>
+/// Feature: A checked owning Err is staged across defer and transferred
+/// to the selected catch binding, whose cleanup precedes finally.
+/// </summary>
+using System;
+
+struct CheckedErrorResource
+{
+	int Id;
+}
+
+extension CheckedErrorResource
+{
+	~CheckedErrorResource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+[Error]
+union CheckedOwnedFailure
+{
+	CheckedErrorResource Item;
+	int Code;
+}
+
+Result<int, CheckedOwnedFailure> ReadCheckedErrorOwner(bool success)
+{
+	Console.WriteLine(10);
+	if (success)
+	{
+		return Result<int, CheckedOwnedFailure> { Ok: 1 };
+	}
+
+	return Result<int, CheckedOwnedFailure> { Err: CheckedOwnedFailure { Item: CheckedErrorResource { Id: 7 } } };
+}
+
+void RecordCheckedErrorOwner(int value)
+{
+	Console.WriteLine(value);
+}
+
+void RunCheckedErrorOwner(bool success)
+{
+	try
+	{
+		defer RecordCheckedErrorOwner(30);
+		_ = ReadCheckedErrorOwner(success);
+		RecordCheckedErrorOwner(20);
+	}
+	catch (CheckedOwnedFailure failure)
+	{
+		RecordCheckedErrorOwner(40);
+	}
+	finally
+	{
+		RecordCheckedErrorOwner(50);
+	}
+}
+
+int main()
+{
+	RunCheckedErrorOwner(true);
+	RunCheckedErrorOwner(false);
+	return 0;
+}

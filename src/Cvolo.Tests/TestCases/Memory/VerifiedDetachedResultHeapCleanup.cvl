@@ -1,0 +1,70 @@
+/// <summary>
+/// Feature: Detached scalar-field values and scalar Result payloads
+/// return independently of the heap backing released by the callee.
+/// Both success and error returns discharge the local resource.
+/// </summary>
+using System;
+
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+struct Snapshot
+{
+	int Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+Snapshot SnapshotValue()
+{
+	var Resource resource = heap Resource { Id: 10 };
+	return Snapshot { Value: resource.Id + 1 };
+}
+
+Result<int, Failure> ResultValue(bool accept)
+{
+	var Resource resource = heap Resource { Id: 20 };
+
+	if (accept)
+	{
+		return Result<int, Failure> { Ok: resource.Id + 1 };
+	}
+
+	return Result<int, Failure> { Err: Failure.Failed };
+}
+
+void PrintResult(bool accept)
+{
+	try
+	{
+		val value = ResultValue(accept);
+		Console.WriteLine(value);
+	}
+	catch (Failure)
+	{
+		Console.WriteLine(30);
+	}
+}
+
+int main()
+{
+	val snapshot = SnapshotValue();
+	Console.WriteLine(snapshot.Value);
+	PrintResult(true);
+	PrintResult(false);
+	return 0;
+}

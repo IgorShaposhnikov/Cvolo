@@ -33,6 +33,7 @@ NUINT: 'nuint';
 BOOL: 'bool';
 STRING: 'string';
 CHAR: 'char';
+NCHAR: 'nchar';
 STRUCT: 'struct';
 UNION: 'union';
 ENUM: 'enum';
@@ -111,6 +112,10 @@ LTE: '<=';
 GTE: '>=';
 AND: '&&';
 OR: '||';
+// Option fallback operator. Its own token keeps it distinct from the optional type
+// suffix `T?` and the ternary `?:`; maximal munch means `T??` in type position
+// lexes as `Identifier COALESCE` and is diagnosed as an optional type chain.
+COALESCE: '??';
 PLUS_ASSIGN: '+=';
 MINUS_ASSIGN: '-=';
 STAR_ASSIGN: '*=';
@@ -129,7 +134,7 @@ OR_ASSIGN: '|=';
 XOR_ASSIGN: '^=';
 
 // Literals
-CharLiteral: '\'' (EscapeSequence | ~['\\\r\n]) '\'';
+CharLiteral: '\'' (EscapeSequence | ~['\\\r\n])+ '\'';
 BadEmptyCharLiteral: '\'' '\'';
 BadCharLiteral: '\'' (~['\r\n])+ '\'';
 fragment RawStringBody: (~["] | '""')*;
@@ -139,7 +144,7 @@ BadRawStringLiteral: '@"' RawStringBody [\r\n];
 BadInterpolatedRawStringLiteral: ('@$"' | '$@"') RawStringBody [\r\n];
 InterpolatedStringLiteral: '$"' (EscapeSequence | ~["\\\r\n])* '"';
 StringLiteral: '"' (EscapeSequence | ~["\\\r\n])* '"';
-fragment EscapeSequence: '\\' [0nrt'"\\] | '\\' 'x' HexDigit+;
+fragment EscapeSequence: '\\' [0nrt'"\\] | '\\' 'x' HexDigit+ | '\\' 'u' '{' HexDigit+ '}';
 fragment Digit: [0-9];
 fragment HexDigit: [0-9a-fA-F];
 fragment BinaryDigit: [01];

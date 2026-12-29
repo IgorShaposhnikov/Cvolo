@@ -1,0 +1,9 @@
+// A bodyless builtin extension method has no executable body and cannot be converted to a delegate.
+delegate void Writer(int value);
+
+int main()
+{
+    Formatter f;
+    Writer writer = f.Write;
+    return 0;
+}

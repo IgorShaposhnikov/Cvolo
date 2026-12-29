@@ -1,6 +1,6 @@
 /// <summary>Verifies declaration-level [SuppressWarning("CVL1011")] suppresses the
 /// auto-inference mutability warning for an unmarked mutating extension method.</summary>
-/// <remarks>Covers Increment 4.5 receiver markers: an unmarked method whose body
+/// <remarks>Covers receiver markers: an unmarked method whose body
 /// mutates a struct field normally triggers CVL1011; the per-declaration attribute
 /// must silence it while preserving behavior (the call still works, returns 100).</remarks>
 using System;

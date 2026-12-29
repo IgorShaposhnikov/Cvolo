@@ -1,0 +1,62 @@
+/// <summary>
+/// Feature: Scalar MIR realizes loop storage, short-circuit block
+/// arguments, local calls, signed arithmetic and explicit integer guards.
+/// The main result independently checks the expected behavior.
+/// </summary>
+int Accumulate(int limit)
+{
+	var int total = 0;
+	var int i = 0;
+	while (i < limit)
+	{
+		total = total + i;
+		i = i + 1;
+	}
+
+	return total;
+}
+
+int Divide(int left, int right)
+{
+	return left / right;
+}
+
+bool Valid(int value)
+{
+	return value != 0 && Divide(12, value) > 2;
+}
+
+int Shift(int value, int count)
+{
+	return value << count;
+}
+
+int main()
+{
+	if (Accumulate(4) != 6)
+	{
+		return 1;
+	}
+
+	if (Valid(0))
+	{
+		return 2;
+	}
+
+	if (!Valid(3))
+	{
+		return 3;
+	}
+
+	if (Divide(-9, 2) != -4)
+	{
+		return 4;
+	}
+
+	if (Shift(5, 2) != 20)
+	{
+		return 5;
+	}
+
+	return 0;
+}

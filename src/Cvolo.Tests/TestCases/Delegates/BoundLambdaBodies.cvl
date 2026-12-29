@@ -1,0 +1,60 @@
+/// <summary>
+/// Feature: Safe lambda formation retains the selected scalar capture
+/// environment, independent generated body and contextual argument type.
+/// </summary>
+delegate int UnaryInt(int value);
+
+int Apply(UnaryInt operation, int value)
+{
+    return operation(value);
+}
+
+int NoCapture()
+{
+    UnaryInt operation = (x) => x + 1;
+    return operation(2);
+}
+
+int Snapshot()
+{
+    var offset = 5;
+    UnaryInt operation = (x) => x + offset;
+    offset = 20;
+    return operation(2);
+}
+
+int MovedScalar()
+{
+    int offset = 5;
+    UnaryInt operation = move (x) => x + offset;
+    return operation(2);
+}
+
+int Borrowed()
+{
+    int offset = 5;
+    UnaryInt operation = ref (x) => x + offset;
+    return operation(2);
+}
+
+int BlockBody()
+{
+    int offset = 5;
+    UnaryInt operation = (x) =>
+    {
+        int value = x + offset;
+        return value;
+    };
+    return operation(2);
+}
+
+int ContextualArgument()
+{
+    int offset = 5;
+    return Apply((x) => x + offset, 2);
+}
+
+int main()
+{
+    return NoCapture() + Snapshot() + MovedScalar() + Borrowed() + BlockBody() + ContextualArgument() - 38;
+}

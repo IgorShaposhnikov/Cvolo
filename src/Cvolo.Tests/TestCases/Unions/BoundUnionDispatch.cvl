@@ -1,0 +1,71 @@
+/// <summary>
+/// Feature: Tagged unions retain declaration variants, by-value payload
+/// promotion, ordered switch dispatch and the switch break target.
+/// </summary>
+union Number
+{
+    int Value;
+    void Empty;
+}
+
+enum State
+{
+    Ready,
+    Done
+}
+
+Number Make(int value)
+{
+    return Number { Value: value };
+}
+
+bool HasNumber(Number value)
+{
+    return value is Value;
+}
+
+int Read(Number value)
+{
+    var result = 0;
+    switch (value)
+    {
+        case Value number:
+            result = number;
+            break;
+        case Empty:
+            result = -1;
+    }
+
+    return result;
+}
+
+int ReadState(State value)
+{
+    var result = 0;
+    switch (value)
+    {
+        case Ready:
+            result = 1;
+        case Done:
+            result = 2;
+    }
+
+    return result;
+}
+
+int main()
+{
+    Number present = Make(7);
+    Number absent = Number { Empty: void };
+    if (!HasNumber(present) || HasNumber(absent))
+    {
+        return 1;
+    }
+
+    if (Read(present) != 7 || Read(absent) != -1)
+    {
+        return 2;
+    }
+
+    return ReadState(State.Done) - 2;
+}

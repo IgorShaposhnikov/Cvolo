@@ -1,0 +1,8 @@
+delegate int Transform(int value);
+
+global Transform Handler = null;
+
+int main()
+{
+    return 0;
+}

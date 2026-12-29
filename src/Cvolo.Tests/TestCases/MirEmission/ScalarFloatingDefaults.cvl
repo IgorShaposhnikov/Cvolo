@@ -1,0 +1,45 @@
+/// <summary>
+/// Feature: Scalar MIR uses the canonical declaration-bound defaults,
+/// exact floating values and selected numeric operations. Dynamic
+/// negation preserves the sign of zero and ordered comparisons reject NaN.
+/// </summary>
+double Negate(double value)
+{
+	return -value;
+}
+
+double Combine(float fraction = 1.5f, int whole = -2, bool enabled = true)
+{
+	if (enabled)
+	{
+		double widened = fraction;
+		return widened + whole;
+	}
+
+	return 0.0;
+}
+
+bool Ordered(double value)
+{
+	return value != value;
+}
+
+int main()
+{
+	if (Combine() != -0.5)
+	{
+		return 1;
+	}
+
+	if (1.0 / Negate(0.0) >= 0.0)
+	{
+		return 2;
+	}
+
+	if (Ordered(0.0 / Negate(0.0)))
+	{
+		return 3;
+	}
+
+	return 0;
+}

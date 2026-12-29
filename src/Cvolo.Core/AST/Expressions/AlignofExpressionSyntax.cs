@@ -9,10 +9,19 @@ namespace Cvolo.Core.AST.Expressions;
 /// </summary>
 public sealed class AlignofExpressionSyntax(TextSpan span, string typeName) : ExpressionSyntax(span)
 {
+	/// <summary>
+	/// The syntax kind of an alignof expression.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.AlignOfExpression;
 
+	/// <summary>
+	/// The type whose alignment is queried.
+	/// </summary>
 	public string TypeName { get; } = typeName;
 
+	/// <summary>
+	/// Alignof expressions have no child nodes.
+	/// </summary>
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
 		yield break;

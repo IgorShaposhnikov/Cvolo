@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: Each concrete generic function body owns its expression nodes.
+/// </summary>
+T Identity<T>(T value)
+{
+    return value;
+}
+
+int main()
+{
+    val first = Identity<int>(7);
+    val second = Identity<long>(9L);
+    return first == 7 && second == 9L ? 0 : 1;
+}

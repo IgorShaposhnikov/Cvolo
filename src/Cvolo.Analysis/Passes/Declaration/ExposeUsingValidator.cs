@@ -23,13 +23,17 @@ internal sealed class ExposeUsingValidator(BindingContext context)
 		ValidateTargets(exposeDirectives);
 	}
 
-	/// <summary>Collects every namespace declared by the current compilation.</summary>
+	/// <summary>
+	/// Collects every namespace declared by the current compilation.
+	/// </summary>
 	private void GatherDeclaredNamespaces(IEnumerable<CompilationUnitSyntax> units)
 	{
 		foreach (var unit in units)
 		{
 			if (unit.NamespaceDeclaration is not null)
+			{
 				context.DeclaredNamespaces.Add(unit.NamespaceDeclaration.Name);
+			}
 		}
 	}
 
@@ -43,7 +47,7 @@ internal sealed class ExposeUsingValidator(BindingContext context)
 
 		foreach (var unit in units)
 		{
-			context.CurrentUnit = unit;
+			using var resolution = context.EnterResolutionEnvironment(unit);
 			var fileContext = context.FileContexts[unit];
 
 			foreach (var directive in unit.Usings)
@@ -51,10 +55,11 @@ internal sealed class ExposeUsingValidator(BindingContext context)
 				if (!directive.IsExposed)
 					continue;
 
+				var message = "'expose using' can only be used inside a namespace.";
 				context.Diagnostics.Report(
 					fileContext,
 					directive.Span,
-					"'expose using' can only be used inside a namespace.",
+					message,
 					DiagnosticIds.ExposeUsingOutsideNamespace);
 			}
 
@@ -62,6 +67,7 @@ internal sealed class ExposeUsingValidator(BindingContext context)
 				continue;
 
 			var currentNamespace = unit.NamespaceDeclaration.Name;
+
 			foreach (var directive in unit.NamespaceDeclaration.Usings)
 			{
 				if (!directive.IsExposed)
@@ -81,7 +87,9 @@ internal sealed class ExposeUsingValidator(BindingContext context)
 		return exposeDirectives;
 	}
 
-	/// <summary>Reports re-export directives whose target namespace does not exist.</summary>
+	/// <summary>
+	/// Reports re-export directives whose target namespace does not exist.
+	/// </summary>
 	private void ValidateTargets(IEnumerable<(CompilationContext FileContext, UsingDirectiveSyntax Directive)> exposeDirectives)
 	{
 		foreach (var (fileContext, directive) in exposeDirectives)
@@ -89,10 +97,11 @@ internal sealed class ExposeUsingValidator(BindingContext context)
 			if (context.DeclaredNamespaces.Contains(directive.NamespaceName))
 				continue;
 
+			var message = $"Target namespace '{directive.NamespaceName}' of 'expose using' does not exist.";
 			context.Diagnostics.Report(
 				fileContext,
 				directive.Span,
-				$"Target namespace '{directive.NamespaceName}' of 'expose using' does not exist.",
+				message,
 				DiagnosticIds.ExposeUsingNamespaceNotFound);
 		}
 	}

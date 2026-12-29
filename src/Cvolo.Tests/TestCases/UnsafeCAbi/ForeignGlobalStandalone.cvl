@@ -6,6 +6,13 @@ extern "C" global int Version;
 [ImportName("native_error")]
 extern "C" global var int Error;
 
+[UnsafeBody]
+int ReadWrite()
+{
+    Error = Version;
+    return Error;
+}
+
 int main()
 {
     return 0;

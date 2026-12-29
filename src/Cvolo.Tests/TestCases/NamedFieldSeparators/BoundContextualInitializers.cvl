@@ -1,0 +1,28 @@
+/// <summary>
+/// Feature: Contextual struct initializers retain written field order,
+/// including a single-field struct and a nested contextual literal.
+/// </summary>
+struct Point
+{
+    int X;
+    int Y;
+}
+
+struct Scalar
+{
+    int Value;
+}
+
+struct Pair
+{
+    Point Position;
+    int Id;
+}
+
+int main()
+{
+    Point first(Y: 2, X: 1);
+    Scalar count(Value: 3);
+    val second = Pair { Position = (Y: 5, X: 4), Id = 6 };
+    return first.X + first.Y + count.Value + second.Position.X + second.Position.Y + second.Id - 21;
+}

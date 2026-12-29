@@ -1,0 +1,45 @@
+/// <summary>
+/// Feature: Constrained calls preserve selected concrete and inherited
+/// default witnesses in the specialized HIR body.
+/// </summary>
+protocol IFallback
+{
+    int Fallback();
+}
+
+protocol IReadable<T> : IFallback
+{
+    T Read();
+}
+
+extension IFallback
+{
+    int Fallback()
+    {
+        return 3;
+    }
+}
+
+struct Counter
+{
+    int Value;
+}
+
+extension Counter
+{
+    int Read(ref this)
+    {
+        return Value;
+    }
+}
+
+int ReadBound<T>(ref T value) where T : IReadable<int>
+{
+    return value.Read() + value.Fallback();
+}
+
+int main()
+{
+    Counter counter(Value: 7);
+    return ReadBound<Counter>(ref counter) - 10;
+}

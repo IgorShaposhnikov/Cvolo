@@ -1,7 +1,4 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using Cvolo.Syntax.Antlr;
+using System.Collections.Frozen;
 
 namespace Cvolo.Compiler.Tooling.Internal;
 
@@ -27,23 +24,42 @@ namespace Cvolo.Compiler.Tooling.Internal;
 /// </remarks>
 internal static class LexerKeywordCatalog
 {
+	/// <summary>
+	/// The first generated keyword token type in the lexer vocabulary.
+	/// </summary>
 	private const int FirstKeywordTokenType = CvoloLexer.VAL;
+
+	/// <summary>
+	/// The last generated keyword token type in the lexer vocabulary.
+	/// </summary>
 	private const int LastKeywordTokenType = CvoloLexer.FINALLY;
 
-	private static readonly Lazy<IReadOnlySet<string>> All = new(() =>
+	/// <summary>
+	/// Lazily materializes the authoritative keyword literal set from the generated vocabulary.
+	/// </summary>
+	private static readonly Lazy<IReadOnlySet<string>> _all = new(() =>
 		Enumerable.Range(FirstKeywordTokenType, LastKeywordTokenType - FirstKeywordTokenType + 1)
 			.Select(tokenType => (CvoloLexer.DefaultVocabulary.GetLiteralName(tokenType) ?? "").Trim('\''))
 			.Where(literal => literal.Length > 0)
-			.ToHashSet(StringComparer.Ordinal));
+			.ToFrozenSet(StringComparer.Ordinal));
 
 	/// <summary>
 	/// The full set of lexer keyword literals.
 	/// </summary>
-	public static IReadOnlySet<string> AllKeywords => All.Value;
+	public static IReadOnlySet<string> AllKeywords
+	{
+		get => _all.Value;
+	}
 
 	/// <summary>
-	/// True when <paramref name="keyword"/> is a Cvolo lexer keyword literal.
+	/// Checks whether <paramref name="keyword"/> is a Cvolo lexer keyword literal.
 	/// </summary>
+	/// <param name="keyword">
+	/// The literal to check against the generated lexer keyword vocabulary.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the keyword is in the catalog; otherwise <see langword="false"/>.
+	/// </returns>
 	public static bool IsKeyword(string keyword)
 	{
 		return AllKeywords.Contains(keyword);

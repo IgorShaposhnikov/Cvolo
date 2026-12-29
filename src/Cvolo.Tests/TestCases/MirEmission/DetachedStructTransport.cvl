@@ -1,0 +1,53 @@
+/// <summary>
+/// Feature: Detached nested struct values use physical field slots
+/// for construction and projection across by-value callable boundaries.
+/// The byte/int/byte layout can be reordered without changing the
+/// logical field values or the order of evaluated initializer operands.
+/// </summary>
+struct Packet
+{
+	byte First;
+	int Value;
+	byte Last;
+}
+
+struct Envelope
+{
+	Packet Inner;
+	int Tag;
+}
+
+Envelope Build(int value)
+{
+	Packet packet = Packet { Last: 3, Value: value, First: 2 };
+	return Envelope { Inner: packet, Tag: 5 };
+}
+
+Envelope Update(Envelope original)
+{
+	var Envelope copy = original;
+	copy.Inner.Value = copy.Inner.Value + 4;
+	return copy;
+}
+
+int Check(Envelope value)
+{
+	return (int)value.Inner.First + value.Inner.Value + (int)value.Inner.Last + value.Tag;
+}
+
+int main()
+{
+	Envelope original = Build(10);
+	Envelope updated = Update(original);
+	if (Check(original) != 20)
+	{
+		return 1;
+	}
+
+	if (Check(updated) != 24)
+	{
+		return 2;
+	}
+
+	return 0;
+}

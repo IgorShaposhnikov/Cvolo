@@ -1,0 +1,103 @@
+/// <summary>
+/// Feature: A bare finite resource struct begins with unavailable
+/// children. Only initialized projections are destroyed on exit,
+/// including conditional replacement, nested initialization, sibling
+/// independence, repeated lexical activation and whole-owner transfer.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine($"drop={Id}");
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+struct Outer
+{
+	Pair Inner;
+	Resource Other;
+}
+
+void Partial()
+{
+	var Pair pair;
+	pair.Second = Resource { Id: 1 };
+}
+
+void Conditional(bool flag)
+{
+	var Pair pair;
+	if (flag)
+	{
+		pair.First = Resource { Id: 2 };
+	}
+
+	pair.First = Resource { Id: 3 };
+}
+
+void Nested()
+{
+	var Outer owner;
+	owner.Inner.Second = Resource { Id: 4 };
+}
+
+void Siblings()
+{
+	var Pair pair;
+	pair.Second = Resource { Id: 5 };
+	pair.First = Resource { Id: 6 };
+}
+
+void Repeated()
+{
+	var Pair outer;
+	var int i = 0;
+	while (i < 2)
+	{
+		var Pair inner;
+		if (i == 0)
+		{
+			inner.First = Resource { Id: 7 };
+		}
+
+		outer.Second = Resource { Id: 8 + i };
+		i = i + 1;
+	}
+
+	outer.First = Resource { Id: 10 };
+}
+
+void TransferAndRestore()
+{
+	var Pair source;
+	source.First = Resource { Id: 11 };
+	source.Second = Resource { Id: 12 };
+	var Pair destination = source;
+	source = Pair { First: Resource { Id: 13 }, Second: Resource { Id: 14 } };
+	destination.First = Resource { Id: 15 };
+}
+
+int main()
+{
+	Partial();
+	Conditional(false);
+	Conditional(true);
+	Nested();
+	Siblings();
+	Repeated();
+	TransferAndRestore();
+	return 0;
+}

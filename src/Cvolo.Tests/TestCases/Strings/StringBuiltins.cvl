@@ -1,0 +1,14 @@
+using System;
+
+[UnsafeBody]
+int main() {
+    string s = "AЯB";
+    string copy = s.Clone();
+    Console.WriteLine(copy);
+    nchar* cstr = s.AsCString();
+    byte* utf8 = copy.AsUtf8Pointer();
+    Console.WriteLine(cstr[0] == (nchar)65);
+    Console.WriteLine(utf8[1] == (byte)208);
+    Console.WriteLine(s.Length);
+    return 0;
+}

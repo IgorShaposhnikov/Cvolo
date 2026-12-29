@@ -1,0 +1,9 @@
+﻿// `(Number: 42)` needs a surrounding struct field, union field or declared type to say
+// which union it belongs to. `var` cannot supply that type, so the initializer is
+// rejected. Expected: CVL4199.
+
+int main()
+{
+    var x = (Number: 42);
+    return 0;
+}

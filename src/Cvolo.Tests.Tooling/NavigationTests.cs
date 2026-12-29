@@ -66,6 +66,46 @@ public sealed class NavigationTests
 		}
 	}
 
+	/// <summary>
+	/// A parameter's type comes from an imported namespace, not the declaring
+	/// file's own namespace. F12 must resolve the type through the same `using`
+	/// lookup the compiler uses when it binds the declaration.
+	/// </summary>
+	[Fact]
+	public void ImportedTypeInRefvarParameter_NavigatesToOtherNamespace()
+	{
+		const string consumer = """
+			using Impetus.Core;
+			
+			namespace Impetus.Game.Reality;
+			
+			public void BuildWorldDrawCommand(refvar DrawBoxCommand command)
+			{
+			    command.X = 2.0f;
+			}
+			""";
+		const string types = """
+			namespace Impetus.Core;
+			
+			public struct DrawBoxCommand
+			{
+			    public float X;
+			}
+			""";
+
+		var x = Open(("Reality.cvl", consumer), ("Types.cvl", types));
+		using (x.Fixture)
+		{
+			var symbol = x.Document.GetSymbolAtPosition(At(consumer, "DrawBoxCommand command"));
+			Assert.NotNull(symbol);
+			Assert.Equal(ToolingSymbolKind.Struct, symbol!.Kind);
+
+			var definition = Assert.Single(x.Snapshot.GetDefinitions(symbol.SymbolId));
+			Assert.Equal(x.Project.GetDocumentId("Types.cvl"), definition.DocumentId);
+			Assert.Equal("DrawBoxCommand", x.Snapshot.GetDocument(definition.DocumentId).Text.GetText(definition.SelectionSpan));
+		}
+	}
+
 	[Fact]
 	public void StructFieldMember_ResolvesToFieldDeclaration()
 	{
@@ -105,7 +145,7 @@ public sealed class NavigationTests
 		{
 			var symbols = x.Document.GetDocumentSymbols();
 			Assert.Equal(3, symbols.Count);
-			var node = Assert.Single(symbols.Where(z => z.Name == "Node" && z.Kind == ToolingSymbolKind.Struct));
+			var node = Assert.Single(symbols, z => z.Name == "Node" && z.Kind == ToolingSymbolKind.Struct);
 			Assert.Contains(node.Children, c => c.Name == "value");
 			Assert.DoesNotContain(symbols.SelectMany(Flatten), z => z.Name == "local");
 		}
@@ -115,8 +155,8 @@ public sealed class NavigationTests
 	{
 		yield return s;
 		foreach (var c in s.Children)
-		foreach (var n in Flatten(c))
-			yield return n;
+			foreach (var n in Flatten(c))
+				yield return n;
 	}
 
 	[Fact]
@@ -159,7 +199,7 @@ public sealed class NavigationTests
 		using (x.Fixture)
 		{
 			var symbols = x.Document.GetDocumentSymbols();
-			var op = Assert.Single(symbols.Where(z => z.Name == "BinaryOp" && z.Kind == ToolingSymbolKind.Delegate));
+			var op = Assert.Single(symbols, z => z.Name == "BinaryOp" && z.Kind == ToolingSymbolKind.Delegate);
 			Assert.Equal("delegate int BinaryOp(int a, int b)", op.Detail);
 			Assert.Empty(op.Children);
 		}
@@ -504,6 +544,44 @@ public sealed class NavigationTests
 			var declaring = x.Snapshot.GetDocument(def.DocumentId);
 			Assert.EndsWith("ErrorAttribute.cvl", declaring.FilePath, StringComparison.OrdinalIgnoreCase);
 			Assert.Equal("ErrorAttribute", declaring.Text.GetText(def.SelectionSpan));
+		}
+	}
+
+	[Fact]
+	public void ExternFunctionHover_OnDeclarationAndCall_ShowsFullSignature()
+	{
+		const string source =
+			"extern void printf(nchar* format, ...);\n"
+			+ "int Main() { printf((nchar*)\"ok\"); return 0; }\n";
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			var declaration = x.Document.GetSymbolAtPosition(source.IndexOf("printf", StringComparison.Ordinal) + 2);
+			var call = x.Document.GetSymbolAtPosition(source.LastIndexOf("printf", StringComparison.Ordinal) + 2);
+			Assert.NotNull(declaration);
+			Assert.NotNull(call);
+			Assert.Equal(ToolingSymbolKind.Function, declaration!.Kind);
+			Assert.Equal(ToolingSymbolKind.Function, call!.Kind);
+			Assert.Contains("printf(", declaration.DisplayText, StringComparison.Ordinal);
+			Assert.Contains("nchar* format", declaration.DisplayText, StringComparison.Ordinal);
+			Assert.Contains("printf(", call.DisplayText, StringComparison.Ordinal);
+			Assert.NotEqual("void", call.DisplayText);
+		}
+	}
+
+	[Fact]
+	public void WrapperCallHover_UsesFunctionSignature_NotReturnTypeAlone()
+	{
+		const string source =
+			"extern void Terminate();\n"
+			+ "void Stop() { Terminate(); }\n";
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			var symbol = x.Document.GetSymbolAtPosition(source.LastIndexOf("Terminate", StringComparison.Ordinal) + 2);
+			Assert.NotNull(symbol);
+			Assert.Contains("Terminate()", symbol!.DisplayText, StringComparison.Ordinal);
+			Assert.NotEqual("void", symbol.DisplayText);
 		}
 	}
 

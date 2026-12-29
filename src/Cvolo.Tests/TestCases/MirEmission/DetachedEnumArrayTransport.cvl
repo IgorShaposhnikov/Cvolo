@@ -1,0 +1,71 @@
+/// <summary>
+/// Feature: Detached enum and fixed-array values retain their logical
+/// slots, checked projections, flags masks and direct value transport.
+/// </summary>
+using System;
+
+enum State : byte
+{
+	Ready = 1,
+	Done = 2
+}
+
+[Flags]
+enum WideFlags : ulong
+{
+	Low = 1,
+	High = 9223372036854775808UL
+}
+
+int Select(State state)
+{
+	var result = 0;
+	switch (state)
+	{
+		case Ready:
+			result = 7;
+		case Done:
+			result = 9;
+	}
+
+	return result;
+}
+
+int Sum(int index)
+{
+	var State[3] values = { State.Ready, State.Done, State.Ready };
+	values[index] = State.Done;
+
+	var total = 0;
+	foreach (val item in values)
+	{
+		total = total + Select(item);
+	}
+
+	return total;
+}
+
+WideFlags Invert(WideFlags value)
+{
+	return ~value;
+}
+
+int main()
+{
+	if (Sum(1) != 23 || Sum(2) != 25)
+	{
+		return 1;
+	}
+
+	if ((ulong)Invert(WideFlags.Low) != 9223372036854775808UL)
+	{
+		return 2;
+	}
+
+	if ((WideFlags.Low | WideFlags.High) != (WideFlags.High ^ WideFlags.Low))
+	{
+		return 3;
+	}
+
+	return 0;
+}

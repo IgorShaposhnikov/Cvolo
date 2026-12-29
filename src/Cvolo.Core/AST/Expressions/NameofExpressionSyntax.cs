@@ -9,10 +9,19 @@ namespace Cvolo.Core.AST.Expressions;
 /// </summary>
 public sealed class NameofExpressionSyntax(TextSpan span, ExpressionSyntax argument) : ExpressionSyntax(span)
 {
+	/// <summary>
+	/// The syntax kind of a nameof expression.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.NameOfExpression;
 
+	/// <summary>
+	/// The expression whose symbol name is returned.
+	/// </summary>
 	public ExpressionSyntax Argument { get; } = argument;
 
+	/// <summary>
+	/// Returns the referenced expression as a child node.
+	/// </summary>
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
 		yield return Argument;

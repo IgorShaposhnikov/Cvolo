@@ -1,4 +1,4 @@
-namespace BankSystem.Core;
+﻿namespace BankSystem.Core;
 
 // ============ GENERIC STRUCTURES ============
 

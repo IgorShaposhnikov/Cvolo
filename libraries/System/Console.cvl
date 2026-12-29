@@ -1,239 +1,282 @@
 namespace System.Console;
 
 // Low-level C runtime bindings
-extern void printf(string format, ...);
+extern void printf(nchar* format, ...);
 extern int getchar();
+extern int putchar(int ch);
 
 /// <summary>
 /// Writes the specified string value, followed by the current line terminator, to stdout.
 /// </summary>
-void WriteLine(string value) {
-    printf("%s\n", value);
+void WriteLine(string value)
+{
+    Write(value);
+    unsafe { putchar(10); }
 }
 
 /// <summary>
 /// Writes the specified 32-bit signed integer, followed by the current line terminator, to stdout.
 /// </summary>
-void WriteLine(int value) {
-    printf("%d\n", value);
+void WriteLine(int value)
+{
+    unsafe { printf((nchar*)"%d\n", value); }
 }
 
 /// <summary>
 /// Writes the specified 32-bit float, followed by the current line terminator, to stdout.
 /// </summary>
 void WriteLine(float value) {
-    printf("%f\n", (double)value);
+    unsafe { printf((nchar*)"%f\n", (double)value); }
 }
 
 /// <summary>
 /// Writes the specified 64-bit double, followed by the current line terminator, to stdout.
 /// </summary>
 void WriteLine(double value) {
-    printf("%f\n", value); 
+    unsafe { printf((nchar*)"%f\n", value); }
 }
 
 /// <summary>
 /// Writes the specified native signed integer, followed by the current line terminator, to stdout.
 /// </summary>
 void WriteLine(nint value) {
-    printf("%lld\n", value);
+    unsafe { printf((nchar*)"%lld\n", value); }
 }
 
 /// <summary>
 /// Writes the specified native unsigned integer, followed by the current line terminator, to stdout.
 /// </summary>
 void WriteLine(nuint value) {
-    printf("%llu\n", value);
+    unsafe { printf((nchar*)"%llu\n", value); }
 }
 
 /// <summary>
 /// Writes the specified boolean value (1 for true, 0 for false), followed by the current line terminator, to stdout.
 /// </summary>
 void WriteLine(bool value) {
-    printf("%d\n", value);
+    unsafe { printf((nchar*)"%d\n", value); }
 }
 
 /// <summary>
 /// Writes the specified character, followed by the current line terminator, to stdout.
 /// </summary>
-void WriteLine(char value) {
-    printf("%c\n", value);
+void WriteLine(char value)
+{
+    Write(value);
+    unsafe { putchar(10); }
 }
 
 /// <summary>
 /// Writes the specified 8-bit unsigned integer, followed by the current line terminator, to stdout.
 /// </summary>
 void WriteLine(byte value) {
-    printf("%hhu\n", (int)value);
+    unsafe { printf((nchar*)"%hhu\n", (int)value); }
 }
 
 /// <summary>
 /// Writes the specified 8-bit signed integer, followed by the current line terminator, to stdout.
 /// </summary>
 void WriteLine(sbyte value) {
-    printf("%hhd\n", (int)value);
+    unsafe { printf((nchar*)"%hhd\n", (int)value); }
 }
 
 /// <summary>
 /// Writes the specified 16-bit signed integer, followed by the current line terminator, to stdout.
 /// </summary>
 void WriteLine(short value) {
-    printf("%hd\n", (int)value);
+    unsafe { printf((nchar*)"%hd\n", (int)value); }
 }
 
 /// <summary>
 /// Writes the specified 16-bit unsigned integer, followed by the current line terminator, to stdout.
 /// </summary>
 void WriteLine(ushort value) {
-    printf("%hu\n", (int)value);
+    unsafe { printf((nchar*)"%hu\n", (int)value); }
 }
 
 /// <summary>
 /// Writes the specified 32-bit unsigned integer, followed by the current line terminator, to stdout.
 /// </summary>
 void WriteLine(uint value) {
-    printf("%u\n", (int)value);
+    unsafe { printf((nchar*)"%u\n", (int)value); }
 }
 
 /// <summary>
 /// Writes the specified 64-bit signed integer, followed by the current line terminator, to stdout.
 /// </summary>
 void WriteLine(long value) {
-    printf("%lld\n", value);
+    unsafe { printf((nchar*)"%lld\n", value); }
 }
 
 /// <summary>
 /// Writes the specified 64-bit unsigned integer, followed by the current line terminator, to stdout.
 /// </summary>
 void WriteLine(ulong value) {
-    printf("%llu\n", value);
+    unsafe { printf((nchar*)"%llu\n", value); }
 }
 
 /// <summary>
 /// Writes the specified string value to stdout without a line terminator.
 /// </summary>
-void Write(string value) {
-    printf("%s", value);
+void Write(string value)
+{
+    for (int index = 0; index < value.Bytes.Length; index = index + 1)
+    {
+        unsafe { putchar((int)value.Bytes[index]); }
+    }
 }
 
 /// <summary>
 /// Writes the specified 32-bit signed integer to stdout without a line terminator.
 /// </summary>
-void Write(int value) {
-    printf("%d", value);
+void Write(int value)
+{
+    unsafe { printf((nchar*)"%d", value); }
 }
 
 /// <summary>
 /// Writes the specified 32-bit float to stdout without a line terminator.
 /// </summary>
 void Write(float value) {
-    printf("%f", (double)value);
+    unsafe { printf((nchar*)"%f", (double)value); }
 }
 
 /// <summary>
 /// Writes the specified 64-bit double to stdout without a line terminator.
 /// </summary>
 void Write(double value) {
-    printf("%f", value);
+    unsafe { printf((nchar*)"%f", value); }
 }
 
 /// <summary>
 /// Writes the specified native signed integer to stdout without a line terminator.
 /// </summary>
 void Write(nint value) {
-    printf("%lld", value);
+    unsafe { printf((nchar*)"%lld", value); }
 }
 
 /// <summary>
 /// Writes the specified native unsigned integer to stdout without a line terminator.
 /// </summary>
 void Write(nuint value) {
-    printf("%llu", value);
+    unsafe { printf((nchar*)"%llu", value); }
 }
 
 /// <summary>
 /// Writes the specified boolean value to stdout without a line terminator.
 /// </summary>
 void Write(bool value) {
-    printf("%d", value);
+    unsafe { printf((nchar*)"%d", value); }
 }
 
 /// <summary>
 /// Writes the specified character to stdout without a line terminator.
 /// </summary>
-void Write(char value) {
-    printf("%c", value);
+void Write(char value)
+{
+    unsafe
+    {
+        int scalar = (int)value;
+        if (scalar < 0x80)
+        {
+            putchar(scalar);
+        }
+        else if (scalar < 0x800)
+        {
+            putchar(0xC0 | (scalar >> 6));
+            putchar(0x80 | (scalar & 0x3F));
+        }
+        else if (scalar < 0x10000)
+        {
+            putchar(0xE0 | (scalar >> 12));
+            putchar(0x80 | ((scalar >> 6) & 0x3F));
+            putchar(0x80 | (scalar & 0x3F));
+        }
+        else
+        {
+            putchar(0xF0 | (scalar >> 18));
+            putchar(0x80 | ((scalar >> 12) & 0x3F));
+            putchar(0x80 | ((scalar >> 6) & 0x3F));
+            putchar(0x80 | (scalar & 0x3F));
+        }
+    }
 }
 
 /// <summary>
 /// Writes the specified 8-bit unsigned integer to stdout without a line terminator.
 /// </summary>
 void Write(byte value) {
-    printf("%hhu", (int)value);
+    unsafe { printf((nchar*)"%hhu", (int)value); }
 }
 
 /// <summary>
 /// Writes the specified 8-bit signed integer to stdout without a line terminator.
 /// </summary>
 void Write(sbyte value) {
-    printf("%hhd", (int)value);
+    unsafe { printf((nchar*)"%hhd", (int)value); }
 }
 
 /// <summary>
 /// Writes the specified 16-bit signed integer to stdout without a line terminator.
 /// </summary>
 void Write(short value) {
-    printf("%hd", (int)value);
+    unsafe { printf((nchar*)"%hd", (int)value); }
 }
 
 /// <summary>
 /// Writes the specified 16-bit unsigned integer to stdout without a line terminator.
 /// </summary>
 void Write(ushort value) {
-    printf("%hu", (int)value);
+    unsafe { printf((nchar*)"%hu", (int)value); }
 }
 
 /// <summary>
 /// Writes the specified 32-bit unsigned integer to stdout without a line terminator.
 /// </summary>
 void Write(uint value) {
-    printf("%u", (int)value);
+    unsafe { printf((nchar*)"%u", (int)value); }
 }
 
 /// <summary>
 /// Writes the specified 64-bit signed integer to stdout without a line terminator.
 /// </summary>
 void Write(long value) {
-    printf("%lld", value);
+    unsafe { printf((nchar*)"%lld", value); }
 }
 
 /// <summary>
 /// Writes the specified 64-bit unsigned integer to stdout without a line terminator.
 /// </summary>
 void Write(ulong value) {
-    printf("%llu", value);
+    unsafe { printf((nchar*)"%llu", value); }
 }
 
 /// <summary>
 /// Reads the next character code from stdin (returns -1 on EOF).
 /// </summary>
 int Read() {
-    return getchar();
+    var int ch = 0;
+    unsafe {
+        ch = getchar();
+    }
+    return ch;
 }
 
 /// <summary>
-/// Reads characters from stdin into the provided buffer until newline or EOF.
+/// Reads raw input bytes from stdin into the provided buffer until newline or EOF.
 /// </summary>
-void ReadLine(char[] buffer) {
-    var int i = 0;
-    var int limit = buffer.Length - 1;
-    var int ch = getchar();
+void ReadLine(byte[] buffer) {
+    unsafe {
+        var int i = 0;
+        var int limit = buffer.Length - 1;
+        var int ch = getchar();
 
-    while (ch != 10 && ch != -1 && i < limit) {
-        buffer[i] = (char)ch;
-        i = i + 1;
-        ch = getchar();
+        while (ch != 10 && ch != -1 && i < limit) {
+            buffer[i] = (byte)ch;
+            i = i + 1;
+            ch = getchar();
+        }
+
+        buffer[i] = (byte)0;
     }
-
-    buffer[i] = (char)0;
 }

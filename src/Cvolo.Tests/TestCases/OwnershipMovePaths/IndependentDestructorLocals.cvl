@@ -1,0 +1,93 @@
+/// <summary>
+/// Feature: Fresh independent local resources in a destructor are
+/// discharged before the receiver's remaining child obligations.
+/// Early return and nested lexical completion retain distinct owners.
+/// </summary>
+using System;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct Parent
+{
+	int Id;
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		Console.WriteLine(Id);
+		Child local = Child { Id = 100 + Id };
+		{
+			Child nested = Child { Id = 200 + Id };
+			if (Id == 20)
+			{
+				return;
+			}
+		}
+
+		Console.WriteLine(99);
+	}
+}
+
+struct OpaqueLocal
+{
+	int Id;
+}
+
+int Observe(int value)
+{
+	Console.WriteLine(value);
+	return value;
+}
+
+extension OpaqueLocal
+{
+	~OpaqueLocal()
+	{
+		val observed = Observe(Id);
+	}
+}
+
+struct OpaqueParent
+{
+	Child First;
+}
+
+extension OpaqueParent
+{
+	~OpaqueParent()
+	{
+		OpaqueLocal local = OpaqueLocal { Id = 70 };
+	}
+}
+
+void Scope()
+{
+	Parent owner = Parent { Id = 10, First = Child { Id = 1 }, Second = Child { Id = 2 } };
+}
+
+void Early()
+{
+	Parent owner = Parent { Id = 20, First = Child { Id = 3 }, Second = Child { Id = 4 } };
+}
+
+int main()
+{
+	Scope();
+	Early();
+	return 0;
+}

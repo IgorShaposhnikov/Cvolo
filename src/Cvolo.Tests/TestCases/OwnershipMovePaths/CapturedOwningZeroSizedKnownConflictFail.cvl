@@ -1,0 +1,40 @@
+/// <summary>
+/// Feature: Identical owning ZST slots conflict statically (CVL4013).
+/// </summary>
+using System;
+
+struct Token
+{
+}
+
+extension Token
+{
+	~Token()
+	{
+		Console.WriteLine("drop-token");
+	}
+}
+
+void Observe(refvar Token item)
+{
+}
+
+void Forward(refvar Token item)
+{
+	Observe(refvar item);
+}
+
+void KnownDistinct()
+{
+	var Token[2] values = { Token {}, Token {} };
+	refvar Token first = refvar values[0];
+	refvar Token second = refvar values[0];
+	Forward(refvar first);
+	Forward(refvar second);
+}
+
+int main()
+{
+	KnownDistinct();
+	return 0;
+}

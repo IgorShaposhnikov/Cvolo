@@ -1,0 +1,50 @@
+/// <summary>
+/// Feature: Verified source call effects are closed over exact direct
+/// callees, including recursive scalar bodies. A caller of an opaque
+/// effect does not inherit a preserving summary.
+/// </summary>
+using System;
+
+int Leaf(int value)
+{
+    var result = value + 1;
+    result = result + 1;
+    return result;
+}
+
+int Relay(int value)
+{
+    return Leaf(value);
+}
+
+int Recurse(int count)
+{
+    if (count == 0)
+    {
+        return 0;
+    }
+
+    return Recurse(count - 1);
+}
+
+int ExternalEffect(int value)
+{
+    Console.WriteLine(value);
+    return value;
+}
+
+int RelayEffect(int value)
+{
+    return ExternalEffect(value);
+}
+
+int Calculate()
+{
+    val start = 1;
+    return Relay(start) + Recurse(2) + RelayEffect(3) - 6;
+}
+
+int main()
+{
+    return Calculate();
+}

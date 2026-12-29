@@ -1,0 +1,66 @@
+/// <summary>
+/// Feature: A direct array retains one bit per complete composite
+/// element, while an extracted element has independent field state.
+/// </summary>
+global var int trace = 0;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+void Consume(Resource value)
+{
+}
+
+Pair[3] Forward(Pair[3] values)
+{
+	return values;
+}
+
+Pair[3] Make(int index)
+{
+	var Pair[3] values =
+	{
+		Pair { First: Resource { Id: 1 }, Second: Resource { Id: 2 } },
+		Pair { First: Resource { Id: 3 }, Second: Resource { Id: 4 } },
+		Pair { First: Resource { Id: 5 }, Second: Resource { Id: 6 } }
+	};
+
+	if (values.IsLive(index))
+	{
+		var Pair removed = values[index];
+		Consume(removed.First);
+	}
+
+	return Forward(values);
+}
+
+int main()
+{
+	{
+		var Pair[3] values = Make(1);
+		if (values.IsLive(1) || !values.IsLive(0) || !values.IsLive(2))
+		{
+			return 1;
+		}
+
+		values[0] = Pair { First: Resource { Id: 7 }, Second: Resource { Id: 8 } };
+	}
+
+	return trace == 34125678 ? 0 : 2;
+}

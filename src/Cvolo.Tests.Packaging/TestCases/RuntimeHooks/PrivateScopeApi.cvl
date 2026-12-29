@@ -1,0 +1,17 @@
+namespace BoundaryApi;
+
+enum HiddenChoice
+{
+    Zero,
+    One
+}
+
+int PrivateHelper()
+{
+    return 7;
+}
+
+public int ReadChoice<T>(T value, HiddenChoice choice = HiddenChoice.One)
+{
+    return choice == HiddenChoice.One ? PrivateHelper() : 0;
+}

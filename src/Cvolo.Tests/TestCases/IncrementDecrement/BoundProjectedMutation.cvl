@@ -1,0 +1,39 @@
+/// <summary>
+/// Feature: Projected increment retains a single evaluated place and
+/// explicit discard preserves the selected call's effects.
+/// </summary>
+using System;
+
+struct Counter
+{
+    int Value;
+}
+
+int Index()
+{
+    Console.WriteLine("index");
+    return 0;
+}
+
+[MustUse]
+int Observe()
+{
+    Console.WriteLine("discard");
+    return 9;
+}
+
+int Calculate()
+{
+    var counter = Counter { Value: 2 };
+    int[2] values;
+    values[0] = 4;
+    int oldValue = counter.Value++;
+    int newValue = ++values[Index()];
+    _ = Observe();
+    return oldValue + counter.Value + newValue + values[0] - 15;
+}
+
+int main()
+{
+    return Calculate();
+}

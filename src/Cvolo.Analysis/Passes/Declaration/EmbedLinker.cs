@@ -1,8 +1,8 @@
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
-
 using Cvolo.Core.Diagnostics;
+
 namespace Cvolo.Analysis.Passes.Declaration;
 
 /// <summary>
@@ -19,93 +19,154 @@ internal sealed class EmbedLinker(BindingContext context)
 	/// Links all <c>struct T embed Base</c> clauses, reporting invalid generic, unknown, cyclic,
 	/// and field-conflict cases while preserving the original struct when linking fails.
 	/// </summary>
-	/// <param name="units">Compilation units whose raw struct symbols were already registered.</param>
+	/// <param name="units">
+	/// Compilation units whose raw struct symbols were already registered.
+	/// </param>
 	public void Link(IEnumerable<CompilationUnitSyntax> units)
 	{
-		var structDecls = new Dictionary<string, StructDeclarationSyntax>();
+		var structDeclarations = new Dictionary<string, (CompilationUnitSyntax Unit, StructDeclarationSyntax Declaration)>();
+
 		foreach (var unit in units)
 		{
 			var members = unit.NamespaceDeclaration is not null ? unit.NamespaceDeclaration.Members : unit.Members;
+
 			foreach (var member in members)
 			{
-				if (member is StructDeclarationSyntax structDecl)
-					structDecls[context.GetMangledName(structDecl.Name, unit.NamespaceDeclaration?.Name)] = structDecl;
+				if (member is StructDeclarationSyntax structDeclaration)
+				{
+					var mangledName = context.GetMangledName(structDeclaration.Name, unit.NamespaceDeclaration?.Name);
+					structDeclarations[mangledName] = (unit, structDeclaration);
+				}
 			}
 		}
 
 		var flattened = new Dictionary<string, List<StructFieldSymbol>>();
-		foreach (var (mangledName, decl) in structDecls)
+
+		foreach (var (mangledName, structEntry) in structDeclarations)
 		{
-			if (decl.EmbeddedType is null)
+			if (structEntry.Declaration.EmbeddedType is null)
 				continue;
 
-			FlattenStructFields(mangledName, decl, structDecls, flattened, new HashSet<string>());
+			FlattenStructFields(
+				mangledName,
+				structEntry.Unit,
+				structEntry.Declaration,
+				structDeclarations,
+				flattened,
+				new HashSet<string>());
 		}
 	}
 
 	/// <summary>
-	/// Recursively materializes the flattened field list for one struct and replaces its cached
-	/// symbol with a linked symbol whose embedded composition points at the resolved base struct.
+	/// Recursively materializes the flattened field list for one struct and completes its published
+	/// symbol with the resolved base struct.
 	/// </summary>
 	private List<StructFieldSymbol> FlattenStructFields(
 		string mangledName,
-		StructDeclarationSyntax decl,
-		Dictionary<string, StructDeclarationSyntax> structDecls,
+		CompilationUnitSyntax unit,
+		StructDeclarationSyntax declaration,
+		Dictionary<string, (CompilationUnitSyntax Unit, StructDeclarationSyntax Declaration)> structDeclarations,
 		Dictionary<string, List<StructFieldSymbol>> flattened,
 		HashSet<string> stack)
 	{
 		if (flattened.TryGetValue(mangledName, out var cached))
 			return cached;
 
+		using var resolution = context.EnterResolutionEnvironment(unit);
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 
 		var ownFields = context.StructTypes[mangledName].Fields.ToList();
-		if (decl.EmbeddedType is null)
+
+		if (declaration.EmbeddedType is null)
 		{
 			flattened[mangledName] = ownFields;
+
 			return ownFields;
 		}
 
 		if (context.GenericStructTemplates.ContainsKey(mangledName))
 		{
-			context.Diagnostics.Report(currentFileContext, decl.Span, $"Cannot use embed in generic struct template '{decl.Name}'.", DiagnosticIds.CannotUseEmbedInGenericStructTemplate);
+			var message = $"Cannot use embed in generic struct template '{declaration.Name}'.";
+			context.Diagnostics.Report(
+				currentFileContext,
+				declaration.Span,
+				message,
+				DiagnosticIds.CannotUseEmbedInGenericStructTemplate);
 			flattened[mangledName] = ownFields;
+
 			return ownFields;
 		}
 
-		var embeddedName = decl.EmbeddedType;
+		var embeddedName = declaration.EmbeddedType;
 		var baseType = context.ResolveType(embeddedName) as StructTypeSymbol;
-		if (baseType is null || !structDecls.ContainsKey(baseType.Name))
+		if (baseType is null || !structDeclarations.ContainsKey(baseType.Name))
 		{
-			context.Diagnostics.Report(currentFileContext, decl.Span, $"Unknown struct '{embeddedName}' in embed clause of struct '{decl.Name}'.", DiagnosticIds.UnknownStructInEmbedClauseOfStruct);
+			var message = $"Unknown struct '{embeddedName}' in embed clause of struct '{declaration.Name}'.";
+			context.Diagnostics.Report(
+				currentFileContext,
+				declaration.Span,
+				message,
+				DiagnosticIds.UnknownStructInEmbedClauseOfStruct);
 			flattened[mangledName] = ownFields;
+
 			return ownFields;
 		}
 
 		if (context.GenericStructTemplates.ContainsKey(baseType.Name))
 		{
-			context.Diagnostics.Report(currentFileContext, decl.Span, $"Cannot embed generic struct template '{embeddedName}' in struct '{decl.Name}'.", DiagnosticIds.CannotEmbedGenericStructTemplateInStruct);
+			var message = $"Cannot embed generic struct template '{embeddedName}' in struct '{declaration.Name}'.";
+			context.Diagnostics.Report(
+				currentFileContext,
+				declaration.Span,
+				message,
+				DiagnosticIds.CannotEmbedGenericStructTemplateInStruct);
 			flattened[mangledName] = ownFields;
+
 			return ownFields;
 		}
 
 		if (!stack.Add(baseType.Name))
 		{
-			context.Diagnostics.Report(currentFileContext, decl.Span, $"Circular embed clause involving struct '{decl.Name}'.", DiagnosticIds.CircularEmbedClauseInvolvingStruct);
+			var message = $"Circular embed clause involving struct '{declaration.Name}'.";
+			context.Diagnostics.Report(
+				currentFileContext,
+				declaration.Span,
+				message,
+				DiagnosticIds.CircularEmbedClauseInvolvingStruct);
 			flattened[mangledName] = ownFields;
+
 			return ownFields;
 		}
 
-		var baseDecl = structDecls[baseType.Name];
-		var baseFields = FlattenStructFields(baseType.Name, baseDecl, structDecls, flattened, stack);
+		var (baseUnit, baseDeclaration) = structDeclarations[baseType.Name];
+		var baseFields = FlattenStructFields(
+			baseType.Name,
+			baseUnit,
+			baseDeclaration,
+			structDeclarations,
+			flattened,
+			stack);
 		stack.Remove(baseType.Name);
 
-		var conflict = ownFields.FirstOrDefault(f => baseFields.Any(b => b.Name == f.Name));
+		// <summary>
+		// Reports whether an embedded base field shares the given name.
+		// </summary>
+		bool HasEmbeddedFieldNamed(string fieldName)
+		{
+			return baseFields.Any(baseField => baseField.Name == fieldName);
+		}
+
+		var conflict = ownFields.FirstOrDefault(ownField => HasEmbeddedFieldNamed(ownField.Name));
 		if (conflict is not null)
 		{
-			context.Diagnostics.Report(currentFileContext, decl.Span,
-				$"Field '{conflict.Name}' of struct '{decl.Name}' conflicts with embedded field from '{embeddedName}'.", DiagnosticIds.FieldOfStructConflictsWithEmbeddedFieldFrom);
+			var message = $"Field '{conflict.Name}' of struct '{declaration.Name}' conflicts with embedded field from '{embeddedName}'.";
+			context.Diagnostics.Report(
+				currentFileContext,
+				declaration.Span,
+				message,
+				DiagnosticIds.FieldOfStructConflictsWithEmbeddedFieldFrom);
 			flattened[mangledName] = ownFields;
+
 			return ownFields;
 		}
 
@@ -113,14 +174,9 @@ internal sealed class EmbedLinker(BindingContext context)
 		combined.AddRange(baseFields);
 		combined.AddRange(ownFields);
 
-		var rebuiltEmbed = baseType; // The embedded composition has already been flattened recursively.
-		var rebuilt = new StructTypeSymbol(mangledName, combined, rebuiltEmbed)
-		{
-			Visibility = decl.Visibility
-		};
-		context.StructTypes[mangledName] = rebuilt;
-		context.ReplaceTypeInCache(mangledName, rebuilt);
+		context.StructTypes[mangledName].CompleteEmbedding(baseType, combined);
 		flattened[mangledName] = combined;
+
 		return combined;
 	}
 }

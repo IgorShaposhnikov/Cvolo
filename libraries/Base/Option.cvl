@@ -32,10 +32,8 @@ extension Option<T> {
 
     /// <summary>
     /// Returns true if the option contains an active value (Some); otherwise, false.
-    /// Note: This is currently a temporary bootstrap stub that will be fully implemented 
-    /// using the pattern-matching switch statement in Phase 5.
     /// </summary>
     bool IsSome() {
-        return true;
+        return this is Some;
     }
 }

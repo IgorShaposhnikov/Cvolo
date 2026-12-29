@@ -7,21 +7,33 @@ namespace Cvolo.Analysis.Symbols.FFI;
 /// </summary>
 public enum NativeAbiPosition
 {
-	/// <summary>Function parameter of a native-ABI function, exposed export, or native delegate.</summary>
+	/// <summary>
+	/// Function parameter of a native-ABI function, exposed export, or native delegate.
+	/// </summary>
 	Parameter,
 
-	/// <summary>Function return type of a native-ABI function, exposed export, or native delegate.</summary>
+	/// <summary>
+	/// Function return type of a native-ABI function, exposed export, or native delegate.
+	/// </summary>
 	Return,
 
-	/// <summary>Storage type of an imported foreign global.</summary>
+	/// <summary>
+	/// Storage type of an imported foreign global.
+	/// </summary>
 	ForeignGlobalStorage,
 
-	/// <summary>Field of a struct that crosses the C ABI</summary>
+	/// <summary>
+	/// Field of a struct that crosses the C ABI.
+	/// </summary>
 	AggregateField,
 
-	/// <summary>Field of an 'unsafe union'.</summary>
+	/// <summary>
+	/// Field of an unsafe raw union.
+	/// </summary>
 	RawUnionField,
 
-	/// <summary>Parameter of an imported extern function inside an extern block (the existing bridge).</summary>
-	ImportedExternParameter,
+	/// <summary>
+	/// Parameter of an imported extern function inside an extern block, the existing bridge.
+	/// </summary>
+	ImportedExternParameter
 }

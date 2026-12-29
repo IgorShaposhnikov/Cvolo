@@ -1,0 +1,10 @@
+/// <summary>
+/// Feature: refvar lambda capture mode is parsed but rejected before executable binding.
+/// </summary>
+delegate int UnaryInt(int value);
+
+int main()
+{
+    UnaryInt operation = refvar (x) => x + 1;
+    return operation(1);
+}

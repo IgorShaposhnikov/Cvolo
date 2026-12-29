@@ -1,0 +1,32 @@
+/// <summary>
+/// Feature: A projected compound update evaluates its destination index
+/// exactly once and stages its right operand before the selected store.
+/// </summary>
+using System;
+
+int NextIndex()
+{
+    Console.WriteLine("index");
+    return 1;
+}
+
+int GetDelta()
+{
+    Console.WriteLine("delta");
+    return 4;
+}
+
+int Calculate()
+{
+    int[3] items;
+    items[0] = 1;
+    items[1] = 2;
+    items[2] = 3;
+    items[NextIndex()] += GetDelta();
+    return items[1];
+}
+
+int main()
+{
+    return Calculate() - 6;
+}

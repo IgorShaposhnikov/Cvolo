@@ -1,0 +1,30 @@
+/// <summary>
+/// Feature: Selected intrinsic transport preserves signed minimum,
+/// zero-count semantics, rotate masking and floating classification.
+/// </summary>
+[Intrinsic("abs")]
+int Abs(int value);
+
+[Intrinsic("ctlz")]
+uint CountLeading(uint value);
+
+[Intrinsic("rotl")]
+int Rotate(int value, uint amount);
+
+[Intrinsic("fpc.negzero")]
+bool NegativeZero(double value);
+
+int Check(int minimum, uint zero, uint shift, double number)
+{
+	if (Abs(minimum) != minimum || CountLeading(zero) != 32u || Rotate(1, shift) != 4 || !NegativeZero(number))
+	{
+		return 1;
+	}
+
+	return 0;
+}
+
+int main()
+{
+	return Check(-2147483647 - 1, 0u, 34u, -0.0);
+}

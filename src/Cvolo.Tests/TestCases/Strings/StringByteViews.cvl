@@ -1,0 +1,16 @@
+using System;
+
+int main() {
+    string text = "AЯB";
+
+    Console.WriteLine(text.Length);
+    Console.WriteLine(text.Bytes.Length);
+    Console.WriteLine(text.NChars.Length);
+    Console.WriteLine(text.Bytes[0]);
+    Console.WriteLine(text.Bytes[1]);
+    Console.WriteLine(text.Bytes[2]);
+    Console.WriteLine(text.Bytes[3]);
+    Console.WriteLine((byte)text.NChars[1]);
+    Console.WriteLine((byte)text.NChars[3]);
+    return 0;
+}

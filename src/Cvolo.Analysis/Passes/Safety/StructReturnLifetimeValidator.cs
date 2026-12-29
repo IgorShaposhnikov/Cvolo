@@ -16,58 +16,78 @@ internal sealed class StructReturnLifetimeValidator(
 	private readonly Func<string, SymbolTable, bool> _isDanglingTarget = isDanglingTarget;
 
 	/// <summary>
-	/// Verify that a struct being returned by value doesn't have ref fields pointing to local-origin variables (§3C).
-	/// Uses cycle detection to handle self-referential structs.
+	/// Verifies that a struct being returned by value does not have reference fields pointing
+	/// to local-origin variables (§3C). Uses cycle detection to handle self-referential structs.
 	/// </summary>
-	public void VerifyStructByValueReturn(StructTypeSymbol structType, string varName, TextSpan span, SymbolTable scope)
+	public void VerifyStructByValueReturn(StructTypeSymbol structType, string variableName, TextSpan span, SymbolTable scope)
 	{
-		VerifyStructByValueReturnCore(structType, varName, span, [], scope);
+		VerifyStructByValueReturnCore(structType, variableName, span, [], scope);
 	}
 
 	/// <summary>
 	/// Recursively checks reference-bearing fields of a returned struct while cutting type cycles.
 	/// </summary>
-	private void VerifyStructByValueReturnCore(StructTypeSymbol structType, string varName, TextSpan span, HashSet<string> visited, SymbolTable scope)
+	private void VerifyStructByValueReturnCore(
+		StructTypeSymbol structType,
+		string variableName,
+		TextSpan span,
+		HashSet<string> visited,
+		SymbolTable scope)
 	{
+		// Stop recursion when this struct type was already visited, cutting reference cycles.
 		if (!visited.Add(structType.Name))
-			return; // cycle-cut: already visited this type, stop recursion
+			return;
+
+		// <summary>
+		// Finds the first tracked reference target of the returned variable that dangles.
+		// </summary>
+		string? FindDanglingTarget()
+		{
+			if (!_structRefTargets.TryGetValue(variableName, out var targets))
+				return null;
+
+			return targets.FirstOrDefault(target => _isDanglingTarget(target, scope));
+		}
 
 		foreach (var field in structType.Fields)
 		{
 			if (field.IsCycleCut)
 				continue;
 
-			if (field.Type is PointerTypeSymbol ptr && ptr.ReferencedType is StructTypeSymbol innerStruct)
-			{
-				// Ref field pointing to a struct: recurse into that struct's fields
-				if (_structRefTargets.TryGetValue(varName, out var targets))
-				{
-					foreach (var target in targets)
-					{
-						if (_isDanglingTarget(target, scope))
-						{
-							context.Diagnostics.Report(context.CurrentUnit!.Context, span,
-								$"Cannot return '{varName}' by value: reference field '{field.Name}' targets local variable '{target}' (dangling reference)", DiagnosticIds.CannotReturnByValueReferenceFieldTargetsLocalVariableDanglin);
-							return;
-						}
-					}
-				}
+			string? danglingTarget = null;
 
-				VerifyStructByValueReturnCore(innerStruct, varName, span, visited, scope);
-			}
-			else if (field.Type is PointerTypeSymbol ptrScalar && ptrScalar.ReferencedType is not StructTypeSymbol)
+			if (AggregateReturnLifetimeValidator.TypeTransitivelyHasRefs(field.Type))
 			{
-				// Ref field pointing to a scalar: check tracked targets
-				if (_structRefTargets.TryGetValue(varName, out var targets))
+				danglingTarget = FindDanglingTarget();
+			}
+
+			if (danglingTarget is not null)
+			{
+				var message = $"Cannot return '{variableName}' by value: reference field '{field.Name}' targets local variable '{danglingTarget}' (dangling reference)";
+				context.Diagnostics.Report(
+					context.CurrentUnit!.Context,
+					span,
+					message,
+					DiagnosticIds.CannotReturnByValueReferenceFieldTargetsLocalVariableDanglin);
+
+				return;
+			}
+
+			if (field.Type is PointerTypeSymbol { ReferencedType: StructTypeSymbol innerStruct })
+			{
+				VerifyStructByValueReturnCore(innerStruct, variableName, span, visited, scope);
+			}
+			else if (field.Type is StructTypeSymbol nestedStruct)
+			{
+				VerifyStructByValueReturnCore(nestedStruct, variableName, span, visited, scope);
+			}
+			else if (field.Type is UnionTypeSymbol union)
+			{
+				foreach (var variant in union.Fields)
 				{
-					foreach (var target in targets)
+					if (variant is { IsVoidVariant: false, Type: StructTypeSymbol variantStruct })
 					{
-						if (_isDanglingTarget(target, scope))
-						{
-							context.Diagnostics.Report(context.CurrentUnit!.Context, span,
-								$"Cannot return '{varName}' by value: reference field '{field.Name}' targets local variable '{target}' (dangling reference)", DiagnosticIds.CannotReturnByValueReferenceFieldTargetsLocalVariableDanglin);
-							return;
-						}
+						VerifyStructByValueReturnCore(variantStruct, variableName, span, visited, scope);
 					}
 				}
 			}

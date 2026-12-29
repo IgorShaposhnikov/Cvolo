@@ -1,0 +1,23 @@
+using System;
+
+int Next(refvar int counter)
+{
+    counter = counter + 1;
+    return counter;
+}
+
+int main()
+{
+    int calls = 0;
+    string name = "Я";
+    string message = $"Value: {name} {40 + 2} {true} {(char)128512}";
+    Console.WriteLine(message);
+    Console.WriteLine(message.Length);
+    Console.WriteLine($"call={Next(refvar calls)}");
+    Console.WriteLine($"call={Next(refvar calls)}");
+    string empty = $"";
+    Console.WriteLine(empty.Length);
+    string prefix = "a" + "b";
+    Console.WriteLine($"{prefix}-{name}");
+    return 0;
+}

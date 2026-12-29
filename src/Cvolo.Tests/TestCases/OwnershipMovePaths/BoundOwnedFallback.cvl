@@ -1,0 +1,109 @@
+/// <summary>
+/// Feature: Fresh resource-bearing Option and Result fallback expressions.
+/// Some/Ok transfers its owner, None/Err evaluates only the selected fallback.
+/// </summary>
+using System;
+
+struct FallbackResource
+{
+    int Id;
+}
+
+extension FallbackResource
+{
+    ~FallbackResource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+[Error]
+enum FallbackFailure : int
+{
+    Failed = 1
+}
+
+Option<FallbackResource> ReadFallbackOption(bool present)
+{
+    Console.WriteLine(10);
+    if (present)
+    {
+        return Option<FallbackResource> { Some: FallbackResource { Id: 1 } };
+    }
+
+    return Option<FallbackResource> { None: void };
+}
+
+FallbackResource MakeFallbackResource()
+{
+    Console.WriteLine(20);
+    FallbackResource value = FallbackResource { Id: 2 };
+    return value;
+}
+
+Option<FallbackResource> MakeFallbackOption()
+{
+    Console.WriteLine(30);
+    return Option<FallbackResource> { Some: FallbackResource { Id: 3 } };
+}
+
+Result<FallbackResource, FallbackFailure> ReadFallbackResult(bool success)
+{
+    Console.WriteLine(40);
+    if (success)
+    {
+        return Result<FallbackResource, FallbackFailure> { Ok: FallbackResource { Id: 4 } };
+    }
+
+    return Result<FallbackResource, FallbackFailure> { Err: FallbackFailure.Failed };
+}
+
+FallbackResource ExtractOwner(bool present)
+{
+    return ReadFallbackOption(present) ?? MakeFallbackResource();
+}
+
+Option<FallbackResource> PreserveOwner(bool present)
+{
+    return ReadFallbackOption(present) ?? MakeFallbackOption();
+}
+
+Option<FallbackResource> WrapOwner(bool present)
+{
+    Option<FallbackResource> value = ReadFallbackOption(present) ?? MakeFallbackResource();
+    return value;
+}
+
+FallbackResource RecoverOwner(bool success)
+{
+    return ReadFallbackResult(success) catch MakeFallbackResource();
+}
+
+int main()
+{
+    {
+        FallbackResource value = ExtractOwner(true);
+    }
+    {
+        FallbackResource value = ExtractOwner(false);
+    }
+    {
+        Option<FallbackResource> value = PreserveOwner(true);
+    }
+    {
+        Option<FallbackResource> value = PreserveOwner(false);
+    }
+    {
+        Option<FallbackResource> value = WrapOwner(true);
+    }
+    {
+        Option<FallbackResource> value = WrapOwner(false);
+    }
+    {
+        FallbackResource value = RecoverOwner(true);
+    }
+    {
+        FallbackResource value = RecoverOwner(false);
+    }
+    return 0;
+}

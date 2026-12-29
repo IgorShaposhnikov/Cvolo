@@ -1,0 +1,66 @@
+/// <summary>
+/// Feature: In-place constructor replacement evaluates explicit arguments
+/// once, left-to-right, before destroying the old owner. The constructor
+/// runs only after that destruction, and final cleanup drops the new owner.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	Resource(int id, int extra)
+	{
+		Id = id + extra;
+		Console.WriteLine(1000 + Id);
+	}
+
+	~Resource()
+	{
+		Console.WriteLine(2000 + Id);
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+int Argument(int value)
+{
+	Console.WriteLine(100 + value);
+	return value + 1;
+}
+
+void ReplaceLocal()
+{
+	var Resource item = Resource(1, 0);
+	item = Resource(Argument(item.Id), Argument(3));
+}
+
+void ReplaceField()
+{
+	var Pair pair = Pair { First: Resource { Id: 10 }, Second: Resource { Id: 11 } };
+	pair.First = Resource(Argument(10), Argument(2));
+}
+
+void ReplaceArray(int index)
+{
+	var Resource[2] values;
+	values[0] = Resource { Id: 20 };
+	values[1] = Resource { Id: 30 };
+	values[0] = Resource(Argument(20), Argument(1));
+	values[index] = Resource(Argument(30), Argument(2));
+}
+
+int main()
+{
+	ReplaceLocal();
+	ReplaceField();
+	ReplaceArray(1);
+	return 0;
+}

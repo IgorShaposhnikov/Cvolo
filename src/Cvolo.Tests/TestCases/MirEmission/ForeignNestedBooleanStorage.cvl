@@ -1,0 +1,18 @@
+/// <summary>
+/// Feature: The current verified foreign aggregate adapter rejects a
+/// nested C boolean until its byte representation has an explicit plan.
+/// </summary>
+[SequentialLayout]
+struct NativeFlags
+{
+	bool Enabled;
+	int Count;
+}
+
+[LibraryImport("native", win: "native.lib", linux: "./libnative.so", mac: "./libnative.dylib")]
+extern "C" global NativeFlags Flags;
+
+int main()
+{
+	return 0;
+}

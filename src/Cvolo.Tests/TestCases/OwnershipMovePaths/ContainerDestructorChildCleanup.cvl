@@ -1,0 +1,71 @@
+/// <summary>
+/// Feature: Whole-live fixed arrays and tagged unions in a user
+/// destructor retain automatic child cleanup on each normal exit.
+/// </summary>
+using System;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+union Choice
+{
+	Child Item;
+	int Code;
+}
+
+struct Parent
+{
+	int Id;
+	Child[2] Items;
+	Choice Selected;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		Console.WriteLine(Id);
+		if (Id == 20)
+		{
+			return;
+		}
+
+		Console.WriteLine(99);
+	}
+}
+
+void Consume(Parent value)
+{
+}
+
+int main()
+{
+	{
+		Parent first = Parent
+		{
+			Id = 10,
+			Items = { Child { Id = 1 }, Child { Id = 2 } },
+			Selected = Choice { Item = Child { Id = 3 } }
+		};
+		Consume(first);
+	}
+
+	Parent second = Parent
+	{
+		Id = 20,
+		Items = { Child { Id = 4 }, Child { Id = 5 } },
+		Selected = Choice { Code = 7 }
+	};
+	Consume(second);
+	return 0;
+}

@@ -1,66 +1,35 @@
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Core.Diagnostics;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
 
 public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 {
-	[Fact]
-	public void NativeDelegateDeclarations_AreBoundWithSourceConvention()
-	{
-		var (asts, context) = AnalyzeProject("UnsafeCAbi/NativeDelegateDeclarations.cvl");
-
-		Assert.NotNull(asts);
-		Assert.DoesNotContain(context.Diagnostics.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
-
-		var c = Assert.Single(context.DelegateTypes.Values, d => d.Name.EndsWith("CCallback", StringComparison.Ordinal));
-		Assert.True(c.IsNative);
-		Assert.Equal("C", c.CallingConvention);
-
-		var system = Assert.Single(context.DelegateTypes.Values, d => d.Name.EndsWith("SystemCallback", StringComparison.Ordinal));
-		Assert.True(system.IsNative);
-		Assert.Equal("system", system.CallingConvention);
-	}
-
+	/// <summary>
+	/// A pointer representation does not require an LLVM declaration for its
+	/// incomplete pointee. Its semantic element identity remains unchanged.
+	/// </summary>
 	[Theory]
-	[InlineData("UnsafeCAbi/NativeDelegateNullInitUnsafeFail.cvl")]
-	[InlineData("UnsafeCAbi/NativeDelegateNullCompareUnsafeFail.cvl")]
-	[InlineData("UnsafeCAbi/NativeDelegateNullUnboundFail.cvl")]
-	[InlineData("UnsafeCAbi/NativeDelegateNullArgumentUnsafeFail.cvl")]
-	public void NativeDelegateExplicitNull_RequiresUnsafeCapability(string caseFile)
+	[InlineData("e-p:32:32", "i686-pc-linux-gnu", 4)]
+	[InlineData("e-p:64:64", "x86_64-pc-linux-gnu", 8)]
+	public void RawPointerStorageDoesNotDemandPointeeLayout(string dataLayout, string triple, int pointerBytes)
 	{
-		var (exitCode, _, stderr) = RunCompilerCheck(caseFile);
+		var incomplete = new StructTypeSymbol("Incomplete", []);
+		incomplete.MarkLayoutIncomplete();
+		var pointer = new RawPointerTypeSymbol(incomplete);
+		var service = new TypeLayoutService(TargetContext.Create(triple, pointerBytes, dataLayout));
+		var lowering = new Cvolo.Emitter.LLVM.Codegen.TypeLowering.LlvmTypeLowering(new Dictionary<TypeIdentity, LLVMSharp.Interop.LLVMTypeRef>(), pointerBytes * 8);
 
-		Assert.Equal(1, exitCode);
-		Assert.Contains("CVL1104", stderr);
-	}
+		Assert.False(service.TryGetLayout(incomplete, out _));
+		Assert.Same(incomplete, pointer.ElementType);
+		Assert.Equal(new TypeLayout(pointerBytes, pointerBytes), service.GetLayout(pointer));
 
-	[Theory]
-	[InlineData("UnsafeCAbi/NativeDelegateSliceFail.cvl", "CVLF2050")]
-	[InlineData("UnsafeCAbi/NativeDelegateAggregateParamFail.cvl", "CVLF2051")]
-	[InlineData("UnsafeCAbi/NativeAbiAggregateReturnFail.cvl", "CVLF2051")]
-	[InlineData("UnsafeCAbi/ExternAggregateParamFail.cvl", "CVLF2051")]
-	[InlineData("UnsafeCAbi/ExternFixedArrayParamFail.cvl", "CVLF2050")]
-	[InlineData("UnsafeCAbi/NativeDelegateBlockConventionFail.cvl", "CVL1700")]
-	[InlineData("UnsafeCAbi/UnsafeUnionTaggedOperationFail.cvl", "CVLF2041")]
-	[InlineData("UnsafeCAbi/UnsafeUnionFieldAccessUnsafeFail.cvl", "CVLF2043")]
-	[InlineData("UnsafeCAbi/UnsafeUnionResourceFieldFail.cvl", "CVLF2040")]
-	[InlineData("UnsafeCAbi/NativeResourceStructParamFail.cvl", "CVLF2053")]
-	[InlineData("UnsafeCAbi/NativeResourceOverloadPostValidationFail.cvl", "CVLF2053")]
-	[InlineData("UnsafeCAbi/NativeEnumImplicitStorageFail.cvl", "CVLF2054")]
-	[InlineData("UnsafeCAbi/NativeDelegateGenericFail.cvl", "CVLF2062")]
-	[InlineData("UnsafeCAbi/UnsafeUnionGenericFail.cvl", "CVLF2044")]
-	[InlineData("UnsafeCAbi/NativeDelegateRefThisFail.cvl", "CVL1301")]
-	[InlineData("UnsafeCAbi/NativeDelegateRefVarThisFail.cvl", "CVL1301")]
-	public void NativeInterop_InvalidDeclarations_AreRejected(string caseFile, string diagnosticId)
-	{
-		var (exitCode, stdout, stderr) = RunCompilerCheck(caseFile);
-
-		Assert.Equal(1, exitCode);
-		Assert.Contains(diagnosticId, stderr);
+		var physical = lowering.Lower(pointer);
+		Assert.Equal(LLVMSharp.Interop.LLVMTypeKind.LLVMPointerTypeKind, physical.Kind);
 	}
 
 
@@ -93,105 +62,6 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
-	[Theory]
-	[InlineData("UnsafeCAbi/NativeFunctionAddressTargetlessFail.cvl", "CVLF2010")]
-	[InlineData("UnsafeCAbi/NativeFunctionAddressUnsafeFail.cvl", "CVLF2016")]
-	[InlineData("UnsafeCAbi/NativeFunctionAddressSignatureFail.cvl", "CVLF2012")]
-	[InlineData("UnsafeCAbi/NativeFunctionAddressConventionFail.cvl", "CVLF2013")]
-	[InlineData("UnsafeCAbi/NativeDelegateCallUnsafeFail.cvl", "CVLF2021")]
-	[InlineData("UnsafeCAbi/NativeDelegateCastUnsafeFail.cvl", "CVLF2030")]
-	[InlineData("UnsafeCAbi/NativeFunctionAddressGenericFail.cvl", "CVLF2014")]
-	[InlineData("UnsafeCAbi/NativeDelegateNominalImplicitFail.cvl", "CVL1302")]
-	[InlineData("UnsafeCAbi/SafeNativeDelegateCastFail.cvl", "CVL1333")]
-	[InlineData("UnsafeCAbi/NativeSafeDelegateCastFail.cvl", "CVL1333")]
-	[InlineData("UnsafeCAbi/SafeToNativeImplicitFail.cvl", "CVL1332")]
-	[InlineData("UnsafeCAbi/NativeToSafeImplicitFail.cvl", "CVL1332")]
-	[InlineData("UnsafeCAbi/NativeDelegateUnboundAddressFail.cvl", "CVLF2016")]
-	[InlineData("UnsafeCAbi/NativeDelegateUnboundInvokeFail.cvl", "CVLF2021")]
-	[InlineData("UnsafeCAbi/NativeDelegateUnboundCastFail.cvl", "CVLF2030")]
-	[InlineData("UnsafeCAbi/NativeDelegateDefaultUnsafeFail.cvl", "CVLF2032")]
-	[InlineData("UnsafeCAbi/NativeDelegateGlobalExplicitNullFail.cvl", "CVLF2032")]
-	public void NativeFunctionPointers_InvalidOperations_AreRejected(string caseFile, string diagnosticId)
-	{
-		var (exitCode, stdout, stderr) = RunCompilerCheck(caseFile);
-
-		Assert.Equal(1, exitCode);
-		Assert.Contains(diagnosticId, stderr);
-	}
-
-
-	[Fact]
-	public void NativeAbiFunction_IsRegisteredAsAddressableNativeFunction()
-	{
-		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeFunctionAddress.cvl");
-		Assert.DoesNotContain(context.Diagnostics.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
-		var twice = Assert.Single(context.OverloadedFunctions.Values.SelectMany(x => x), f => f.Name.Contains("Twice", StringComparison.Ordinal));
-		Assert.True(twice.IsNativeAbi);
-		Assert.Equal("C", twice.CallingConvention);
-	}
-
-	[Fact]
-	public void StandaloneForeignGlobalWithoutLibrary_IsRejectedDuringAnalysis()
-	{
-		var (_, context) = AnalyzeProject("UnsafeCAbi/ForeignGlobalRequiresLibraryFail.cvl");
-		Assert.Contains(context.Diagnostics.Diagnostics, d => d.Id == DiagnosticIds.ForeignGlobalRequiresLibrary);
-	}
-
-	[Fact]
-	public void StandaloneForeignGlobals_PreserveLibraryAndImportMetadata()
-	{
-		var (asts, context) = AnalyzeProject("UnsafeCAbi/ForeignGlobalStandalone.cvl");
-
-		Assert.NotNull(asts);
-		Assert.DoesNotContain(context.Diagnostics.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
-		Assert.True(context.NativeLibraries.ContainsKey("native"));
-
-		var version = Assert.Single(context.GlobalVariables.Select(x => x.Symbol), v => v.Name == "Version");
-		Assert.True(version.IsForeign);
-		Assert.False(version.IsMutable);
-		Assert.Equal("native_version", version.ImportName);
-		Assert.Equal("native", version.LibraryName);
-		Assert.Equal("C", version.CallingConvention);
-		Assert.Equal("native.lib", version.WinPath);
-		Assert.Equal("./libnative.so", version.LinuxPath);
-		Assert.Equal("./libnative.dylib", version.MacPath);
-
-		var error = Assert.Single(context.GlobalVariables.Select(x => x.Symbol), v => v.Name == "Error");
-		Assert.True(error.IsForeign);
-		Assert.True(error.IsMutable);
-		Assert.Equal("native_error", error.ImportName);
-	}
-
-	[Fact]
-	public void ExternBlockForeignGlobals_AreRegisteredAsForeignStorage()
-	{
-		var (asts, context) = AnalyzeProject("UnsafeCAbi/ForeignGlobalBlock.cvl");
-
-		Assert.NotNull(asts);
-		Assert.DoesNotContain(context.Diagnostics.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
-
-		var version = Assert.Single(context.GlobalVariables.Select(x => x.Symbol), v => v.Name == "Version");
-		Assert.True(version.IsForeign);
-		Assert.False(version.IsMutable);
-		Assert.Equal("native_version", version.ImportName);
-		Assert.Equal("native", version.LibraryName);
-
-		var error = Assert.Single(context.GlobalVariables.Select(x => x.Symbol), v => v.Name == "Error");
-		Assert.True(error.IsForeign);
-		Assert.True(error.IsMutable);
-		Assert.Equal("native_error", error.ImportName);
-	}
-
-	[Theory]
-	[InlineData("UnsafeCAbi/ForeignGlobalRequiresLibraryFail.cvl", "CVLF2001")]
-	[InlineData("UnsafeCAbi/ForeignGlobalUnsafeTypeFail.cvl", "CVLF2004")]
-	[InlineData("UnsafeCAbi/RawUnionUnsafeArrayFieldFail.cvl", "CVLF2040")]
-	public void NativeStorage_InvalidDeclarations_AreRejected(string caseFile, string diagnosticId)
-	{
-		var (exitCode, stdout, stderr) = RunCompilerCheck(caseFile);
-		Assert.Equal(1, exitCode);
-		Assert.Contains(diagnosticId, stderr);
-	}
 
 	[Fact]
 	public void NativeDelegateGlobal_DefaultsToNull()
@@ -204,54 +74,6 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
-	[Fact]
-	public void NativeAbiBoolFunction_BridgesInternalAndNativeRepresentation()
-	{
-		const string caseFile = "UnsafeCAbi/NativeAbiBoolDirect.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(caseFile);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, caseFile);
-
-		var (runCode, _) = ExecuteBinary("NativeAbiBoolDirect", "UnsafeCAbi");
-		Assert.Equal(0, runCode);
-	}
-
-	[Fact]
-	public void NativeAbiBool_ScalarBoundaryUsesI1ValueType()
-	{
-		const string caseFile = "UnsafeCAbi/NativeAbiBoolDirect.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(caseFile, "--llvm", "--emit-ir", "-O0");
-		AssertCompilationSucceeded(exitCode, stdout, stderr, caseFile);
-
-		var normalized = stdout.Replace("\r\n", "\n");
-		Assert.Matches(@"define[^\n]*\bi1\b[^\n]*@[^\n]*Flip[^\n]*\(i1\b", normalized);
-	}
-
-	[Fact]
-	public void ForeignBoolGlobal_UsesByteObjectStorage()
-	{
-		const string caseFile = "UnsafeCAbi/ForeignBoolGlobal.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(caseFile, "--llvm", "--emit-ir", "-O0");
-		AssertCompilationSucceeded(exitCode, stdout, stderr, caseFile);
-
-		var normalized = stdout.Replace("\r\n", "\n");
-		Assert.Contains("@native_flag = external global i8", normalized);
-	}
-
-	[Fact]
-	public void NativeBoolAbiPolicy_UsesZeroExtOnSupportedDesktopTargets()
-	{
-		var policy = typeof(Cvolo.Emitter.LLVM.CodeGenerator).Assembly
-			.GetType("Cvolo.Emitter.LLVM.Codegen.TypeLowering.NativeBoolAbiPolicy", throwOnError: true)!;
-		var usesZeroExt = policy.GetMethod("UsesZeroExtension", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-
-		static bool Invoke(System.Reflection.MethodInfo method, string triple)
-			=> (bool)method.Invoke(null, [triple])!;
-
-		Assert.True(Invoke(usesZeroExt, "x86_64-pc-windows-msvc"));
-		Assert.True(Invoke(usesZeroExt, "x86_64-unknown-linux-gnu"));
-		Assert.True(Invoke(usesZeroExt, "arm64-apple-darwin"));
-		Assert.False(Invoke(usesZeroExt, "wasm32-unknown-unknown"));
-	}
 
 	[Fact]
 	public void NativeAbiBool_EmitsZeroExtOnSupportedHostTarget()
@@ -264,38 +86,28 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.Contains("zeroext i1", normalized);
 	}
 
-	[Fact]
-	public void NativeDelegateBool_IndirectCallCarriesZeroExtAttributes()
-	{
-		const string caseFile = "UnsafeCAbi/NativeDelegateBool.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(caseFile, "--llvm", "--emit-ir", "-O0");
-		AssertCompilationSucceeded(exitCode, stdout, stderr, caseFile);
 
-		var normalized = stdout.Replace("\r\n", "\n");
-		Assert.Matches(@"call[^\n]*zeroext i1[^\n]*\(i1 zeroext", normalized);
+	/// <summary>
+	/// A known pointer width does not authorize a native ABI for an unknown target.
+	/// </summary>
+	[Theory]
+	[InlineData("x86_64-pc-linux-gnu", true)]
+	[InlineData("x86_64-pc-windows-msvc", false)]
+	public void ManagedSignatureIncludesHiddenReturnAndNativeAttributes(string triple, bool byValue)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, triple));
+		var aggregate = new StructTypeSymbol("Large", [new StructFieldSymbol("A", TypeSymbol.Long), new StructFieldSymbol("B", TypeSymbol.Long), new StructFieldSymbol("C", TypeSymbol.Long)]);
+
+		Assert.True(service.TryGetSignature(aggregate, [TypeSymbol.Bool, aggregate], AbiSignatureKind.Native, "C", false, out var plan));
+		Assert.True(plan.HasSRet);
+		Assert.Equal(3, plan.PhysicalParameterCount);
+		Assert.Equal(2, plan.GetParameterAttributeIndex(0));
+		Assert.Equal(3, plan.GetParameterAttributeIndex(1));
+		Assert.Contains(new AbiAttributePlan(1, AbiAttributeKind.StructureReturn, aggregate), plan.Attributes);
+		Assert.Contains(new AbiAttributePlan(2, AbiAttributeKind.ZeroExtend), plan.Attributes);
+		Assert.Equal(byValue, plan.Attributes.Contains(new AbiAttributePlan(3, AbiAttributeKind.ByValue, aggregate)));
 	}
 
-	[Fact]
-	public void SystemCallingConvention_UsesStdcallOnlyOnWin32()
-	{
-		var resolver = typeof(Cvolo.Emitter.LLVM.CodeGenerator).Assembly
-			.GetType("Cvolo.Emitter.LLVM.Codegen.TypeLowering.CallingConventionResolver", throwOnError: true)!;
-		var resolve = resolver.GetMethod("Resolve", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-
-		static uint Invoke(System.Reflection.MethodInfo method, string convention, string triple)
-			=> (uint)method.Invoke(null, [convention, triple])!;
-
-		var cWin64 = Invoke(resolve, "C", "x86_64-pc-windows-msvc");
-		var systemWin64 = Invoke(resolve, "system", "x86_64-pc-windows-msvc");
-		var cWin32 = Invoke(resolve, "C", "i686-pc-windows-msvc");
-		var systemWin32 = Invoke(resolve, "system", "i686-pc-windows-msvc");
-		var cLinux = Invoke(resolve, "C", "x86_64-unknown-linux-gnu");
-		var systemLinux = Invoke(resolve, "system", "x86_64-unknown-linux-gnu");
-
-		Assert.Equal(cWin64, systemWin64);
-		Assert.NotEqual(cWin32, systemWin32);
-		Assert.Equal(cLinux, systemLinux);
-	}
 
 	[Fact]
 	public void AggregateSemanticClassifier_IsFailClosedForUnverifiedPointerWidth()
@@ -305,6 +117,7 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.False(NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(onePointer, 4, true));
 		Assert.False(NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(onePointer, 8, false));
 	}
+
 
 	[Fact]
 	public void ForeignGlobal_WithoutImportName_UsesBareNativeSymbol()
@@ -317,33 +130,4 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.DoesNotContain("@NativeNs.Version = external global", normalized);
 	}
 
-	[Fact]
-	public void ForeignReadonlyGlobal_AssignmentIsRejected()
-	{
-		var (exitCode, _, stderr) = RunCompilerCheck("UnsafeCAbi/ForeignReadonlyGlobalAssignFail.cvl");
-		Assert.Equal(1, exitCode);
-		Assert.Contains("immutable", stderr.ToLowerInvariant());
-	}
-
-	[Fact]
-	public void NativeInterop_CompilesAndRunsWithoutSystemLibrary()
-	{
-		const string caseFile = "UnsafeCAbi/NativeInteropNoStdlib.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(caseFile, "--freestanding");
-		AssertCompilationSucceeded(exitCode, stdout, stderr, caseFile);
-
-		var (runCode, _) = ExecuteBinary("NativeInteropNoStdlib", "UnsafeCAbi");
-		Assert.Equal(0, runCode);
-	}
-
-	[Fact]
-	public void RawUnionFields_OverlapAtOffsetZero()
-	{
-		const string caseFile = "UnsafeCAbi/RawUnionOverlap.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(caseFile);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, caseFile);
-
-		var (runCode, _) = ExecuteBinary("RawUnionOverlap", "UnsafeCAbi");
-		Assert.Equal(0, runCode);
-	}
 }

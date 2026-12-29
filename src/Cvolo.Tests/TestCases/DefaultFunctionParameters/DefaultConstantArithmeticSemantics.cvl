@@ -1,0 +1,47 @@
+// Integer defaults must use the same width, signedness and wrapping semantics as explicit arguments.
+// Full-width unsigned division and int overflow followed by widening must yield identical values.
+
+ulong Maximum(ulong value = 18446744073709551615UL)
+{
+    return value;
+}
+
+ulong Half(ulong value = 18446744073709551615UL / 2UL)
+{
+    return value;
+}
+
+long Widen(long value = 2147483647 + 1)
+{
+    return value;
+}
+
+byte Narrow(byte value = 200 + 100)
+{
+    return value;
+}
+
+int main()
+{
+    if (Maximum() != Maximum(18446744073709551615UL))
+    {
+        return 1;
+    }
+
+    if (Half() != Half(18446744073709551615UL / 2UL))
+    {
+        return 2;
+    }
+
+    if (Widen() != Widen(2147483647 + 1))
+    {
+        return 3;
+    }
+
+    if (Narrow() != Narrow(200 + 100))
+    {
+        return 4;
+    }
+
+    return 0;
+}

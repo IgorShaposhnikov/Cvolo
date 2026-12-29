@@ -1,0 +1,12 @@
+namespace Producer;
+
+public enum Choice : int
+{
+    Off = 2,
+    On = 5
+}
+
+public int Pick<T>(T value, Choice choice = Choice.On)
+{
+    return choice == Choice.On ? 5 : 2;
+}

@@ -1,0 +1,24 @@
+/// <summary>
+/// Feature: proven competing writes through explicit noalias parameters produce a warning.
+/// </summary>
+/// <remarks>
+/// Compile and inspect IR only. The call intentionally violates the optimizer contract.
+/// </remarks>
+using System;
+
+[NoAlias]
+unbound void SetValues(refvar int first, refvar int second)
+{
+    first = 20;
+    second = 22;
+}
+
+int main()
+{
+    var int value = 0;
+    unsafe
+    {
+        SetValues(refvar value, refvar value);
+    }
+    return 0;
+}

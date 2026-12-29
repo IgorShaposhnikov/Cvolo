@@ -1,0 +1,60 @@
+/// <summary>
+/// Feature: An optional safe delegate invokes only the active callable
+/// and evaluates its arguments in order only on the Some branch.
+/// </summary>
+delegate int Handler(int left, int right);
+delegate void Observer(int value);
+
+global var int trace = 0;
+
+int Argument(int value)
+{
+	trace = trace * 10 + value;
+	return value;
+}
+
+int Add(int left, int right)
+{
+	return left + right;
+}
+
+void Observe(int value)
+{
+	trace = trace * 10 + value;
+}
+
+int Read(bool present)
+{
+	var Option<Handler> handler = Option.None;
+	if (present)
+	{
+		Handler callable = Add;
+		handler = Option<Handler> { Some: callable };
+	}
+
+	return handler?.Invoke(Argument(1), Argument(2)) ?? 0;
+}
+
+void Notify(bool present)
+{
+	var Option<Observer> observer = Option.None;
+	if (present)
+	{
+		Observer callable = Observe;
+		observer = Option<Observer> { Some: callable };
+	}
+
+	observer?.Invoke(Argument(3));
+}
+
+int main()
+{
+	if (Read(false) != 0 || Read(true) != 3)
+	{
+		return 1;
+	}
+
+	Notify(false);
+	Notify(true);
+	return trace == 1233 ? 0 : 2;
+}

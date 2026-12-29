@@ -9,45 +9,89 @@ namespace Cvolo.Analysis.Passes.Declaration;
 /// </summary>
 internal sealed class GenericDefaultCopyValidator(BindingContext context)
 {
-	private readonly ClassificationAnalyzer _classification = new(context);
-
 	/// <summary>
-	/// Validates default generic arguments declared by a generic struct template.
+	/// Checks defaults only after storage, embedded fields and destructor declarations have
+	/// been registered. A declaration shell is not evidence of a trivial copy.
 	/// </summary>
-	public void Validate(StructDeclarationSyntax declaration)
-		=> ValidateDefaults(declaration.GenericParameterDefaults, declaration);
+	public void Validate(IEnumerable<CompilationUnitSyntax> units)
+	{
+		foreach (var unit in units)
+		{
+			using var resolution = context.EnterResolutionEnvironment(unit);
+			var members = unit.NamespaceDeclaration is null ? unit.Members : unit.NamespaceDeclaration.Members;
 
-	/// <summary>
-	/// Validates default generic arguments declared by a generic union template.
-	/// </summary>
-	public void Validate(UnionDeclarationSyntax declaration)
-		=> ValidateDefaults(declaration.GenericParameterDefaults, declaration);
+			foreach (var member in members)
+			{
+				IReadOnlyDictionary<string, string> defaults;
+				IReadOnlyList<string> genericParameters;
+				SyntaxNode declaration;
+				switch (member)
+				{
+					case StructDeclarationSyntax structDeclaration:
+						defaults = structDeclaration.GenericParameterDefaults;
+						genericParameters = structDeclaration.GenericParameters;
+						declaration = structDeclaration;
 
-	/// <summary>
-	/// Validates default generic arguments declared by a generic extension template.
-	/// </summary>
-	public void Validate(ExtensionDeclarationSyntax declaration)
-		=> ValidateDefaults(declaration.GenericParameterDefaults, declaration);
+						break;
+
+					case UnionDeclarationSyntax unionDeclaration:
+						defaults = unionDeclaration.GenericParameterDefaults;
+						genericParameters = unionDeclaration.GenericParameters;
+						declaration = unionDeclaration;
+
+						break;
+
+					case ExtensionDeclarationSyntax extensionDeclaration:
+						defaults = extensionDeclaration.GenericParameterDefaults;
+						genericParameters = extensionDeclaration.GenericParameters;
+						declaration = extensionDeclaration;
+
+						break;
+
+					case FunctionDeclarationSyntax functionDeclaration:
+						defaults = functionDeclaration.GenericParameterDefaults;
+						genericParameters = functionDeclaration.GenericParameters;
+						declaration = functionDeclaration;
+
+						break;
+
+					default:
+						continue;
+				}
+
+				ValidateDefaults(defaults, declaration, unit, genericParameters);
+			}
+		}
+	}
 
 	/// <summary>
 	/// Reports CVL1040 for each known default type whose copy classification is not
 	/// <see cref="CopyKind.TrivialCopy"/>. Unknown types are left to the existing
 	/// type-resolution diagnostics, preserving the previous declaration behavior.
 	/// </summary>
-	private void ValidateDefaults(IReadOnlyDictionary<string, string> defaults, SyntaxNode declaration)
+	private void ValidateDefaults(
+		IReadOnlyDictionary<string, string> defaults,
+		SyntaxNode declaration,
+		CompilationUnitSyntax unit,
+		IReadOnlyList<string> genericParameters)
 	{
+		var substitution = context.CreateDeclarationSubstitution(declaration, genericParameters);
+
 		foreach (var (parameterName, defaultTypeName) in defaults)
 		{
-			var defaultType = context.ResolveType(defaultTypeName);
-			if (defaultType is null || _classification.Classify(defaultType) == CopyKind.TrivialCopy)
+			var defaultType = context.ResolveType(defaultTypeName, substitution);
+			if (defaultType is null)
 				continue;
 
-			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(
-				currentFileContext,
-				declaration.Span,
-				$"Default value for generic parameter '{parameterName}' must be a Trivial Copy Type",
-				DiagnosticIds.DefaultMustBeTrivialCopy);
+			if (defaultType.Identity.IsDependent)
+				continue;
+
+			if (context.Classification.Classify(defaultType) is CopyKind.TrivialCopy or CopyKind.Unavailable)
+				continue;
+
+			var currentFileContext = context.FileContexts[unit];
+			var message = $"Default value for generic parameter '{parameterName}' must be a Trivial Copy Type";
+			context.Diagnostics.Report(currentFileContext, declaration.Span, message, DiagnosticIds.DefaultMustBeTrivialCopy);
 		}
 	}
 }

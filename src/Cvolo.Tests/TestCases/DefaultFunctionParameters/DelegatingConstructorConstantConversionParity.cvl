@@ -1,0 +1,32 @@
+/// <summary>
+/// Feature: A direct constructor call and a delegating initializer use the
+/// same expression-dependent constant conversion and declaration-bound default.
+/// </summary>
+struct ValueBox
+{
+    int Marker;
+}
+
+extension ValueBox
+{
+    ValueBox(float value, int marker = 7)
+    {
+        Marker = marker;
+    }
+
+    ValueBox() : this(5)
+    {
+    }
+}
+
+int main()
+{
+    var ValueBox delegated = ValueBox();
+    var ValueBox direct = ValueBox(5);
+    if (delegated.Marker != 7 || direct.Marker != 7)
+    {
+        return 1;
+    }
+
+    return 0;
+}

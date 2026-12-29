@@ -4,13 +4,16 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Core.AST.Declarations;
 
+/// <summary>
+/// A function or extension method declaration with its signature, body, and binding metadata.
+/// </summary>
 public sealed class FunctionDeclarationSyntax(
 	TextSpan span,
 	string returnType,
 	string name,
 	IReadOnlyList<string> genericParameters,
 	IReadOnlyList<ParameterSyntax> parameters,
-	BlockStatementSyntax body,
+	BlockStatementSyntax? body,
 	IReadOnlyList<AttributeSyntax>? attributes = null,
 	SafetyTier? modifier = null,
 	ReceiverContract receiver = ReceiverContract.None,
@@ -18,11 +21,23 @@ public sealed class FunctionDeclarationSyntax(
 	TextSpan? nameSpan = null,
 	TextSpan? returnTypeSpan = null,
 	string? callingConvention = null,
-	FunctionBindingKind bindingKind = FunctionBindingKind.Default) : SyntaxNode(span)
+	FunctionBindingKind bindingKind = FunctionBindingKind.Default,
+	IReadOnlyDictionary<string, List<string>>? genericParameterConstraints = null,
+	IReadOnlyDictionary<string, string>? genericParameterDefaults = null) : SyntaxNode(span)
 {
+	/// <summary>
+	/// The syntax kind of a function declaration.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.FunctionDeclaration;
 
+	/// <summary>
+	/// The declared return type as written in source.
+	/// </summary>
 	public string ReturnType { get; } = returnType;
+
+	/// <summary>
+	/// The declared function name.
+	/// </summary>
 	public string Name { get; } = name;
 
 	/// <summary>
@@ -36,14 +51,60 @@ public sealed class FunctionDeclarationSyntax(
 	/// rather than the whole declaration (falls back to <see cref="SyntaxNode.Span"/>).
 	/// </summary>
 	public TextSpan ReturnTypeSpan { get; } = returnTypeSpan ?? span;
+
+	/// <summary>
+	/// The generic parameter names declared by the function.
+	/// </summary>
 	public IReadOnlyList<string> GenericParameters { get; } = genericParameters;
+
+	/// <summary>
+	/// Per-parameter constraint bounds, e.g. <c>T</c> : <c>IFoo</c> (retained from <c>where</c> clauses).
+	/// </summary>
+	public IReadOnlyDictionary<string, List<string>> GenericParameterConstraints { get; } = genericParameterConstraints ?? new Dictionary<string, List<string>>();
+
+	/// <summary>
+	/// Per-parameter default type arguments, e.g. <c>where DEFAULT T : int</c>.
+	/// </summary>
+	public IReadOnlyDictionary<string, string> GenericParameterDefaults { get; } = genericParameterDefaults ?? new Dictionary<string, string>();
+
+	/// <summary>
+	/// The function parameters in declaration order.
+	/// </summary>
 	public IReadOnlyList<ParameterSyntax> Parameters { get; } = parameters;
-	public BlockStatementSyntax Body { get; } = body;
+
+	/// <summary>
+	/// The function body block.
+	/// </summary>
+	public BlockStatementSyntax? Body { get; } = body;
+
+	/// <summary>
+	/// True when the declaration carries a body.
+	/// </summary>
 	public bool HasBody => Body is not null;
+
+	/// <summary>
+	/// Attributes applied to the function declaration.
+	/// </summary>
 	public IReadOnlyList<AttributeSyntax> Attributes { get; } = attributes ?? [];
+
+	/// <summary>
+	/// The optional safety modifier written on the function.
+	/// </summary>
 	public SafetyTier? Modifier { get; } = modifier;
+
+	/// <summary>
+	/// The receiver contract declared by this extension function.
+	/// </summary>
 	public ReceiverContract Receiver { get; } = receiver;
+
+	/// <summary>
+	/// The effective visibility used by binding and emission.
+	/// </summary>
 	public Visibility Visibility { get; } = visibility ?? Visibility.Internal;
+
+	/// <summary>
+	/// The visibility explicitly written in source, or null when implied.
+	/// </summary>
 	public Visibility? SyntacticVisibility { get; } = visibility;
 
 	/// <summary>
@@ -65,14 +126,29 @@ public sealed class FunctionDeclarationSyntax(
 	/// </summary>
 	public bool IsAssociated => BindingKind == FunctionBindingKind.Associated;
 
+	/// <summary>
+	/// True when the function was generated as a builtin declaration.
+	/// </summary>
 	public bool IsBuiltin { get; set; }
+
+	/// <summary>
+	/// The source span of the builtin declaration when this node is synthetic.
+	/// </summary>
 	public TextSpan? BuiltinSpan { get; set; }
 
+	/// <summary>
+	/// Returns the parameters and optional body as child nodes.
+	/// </summary>
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
-		foreach (var p in Parameters)
-			yield return p;
+		foreach (var parameter in Parameters)
+		{
+			yield return parameter;
+		}
+
 		if (Body is not null)
+		{
 			yield return Body;
+		}
 	}
 }

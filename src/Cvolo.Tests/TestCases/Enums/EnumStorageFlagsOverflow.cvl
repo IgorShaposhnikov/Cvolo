@@ -1,0 +1,15 @@
+/// <summary>
+/// Feature: Enum storage overflow or an invalid unsigned value is rejected (CVL4143).
+/// </summary>
+
+[Flags]
+enum Invalid : ulong
+{
+    High = 9223372036854775808UL,
+    Overflow
+}
+
+int main()
+{
+    return 0;
+}

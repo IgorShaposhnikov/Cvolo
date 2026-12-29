@@ -1,0 +1,52 @@
+/// <summary>
+/// Feature: Direct by-value owning fixed-array calls and returns preserve
+/// unavailable slots and exactly-once destruction with a uniform ABI.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+Resource[3] RoundTrip(Resource[3] items)
+{
+    Console.WriteLine($"state={items.IsLive(0)},{items.IsLive(1)},{items.IsLive(2)}");
+    return items;
+}
+
+void Consume(Resource[3] items)
+{
+}
+
+int main()
+{
+    var Resource[3] partial =
+    {
+        Resource { Id: 1 },
+        Resource { Id: 2 },
+        Resource { Id: 3 }
+    };
+    {
+        var Resource taken = partial[1];
+    }
+
+    var Resource[3] received = RoundTrip(partial);
+    var Resource[3] full =
+    {
+        Resource { Id: 4 },
+        Resource { Id: 5 },
+        Resource { Id: 6 }
+    };
+    Consume(RoundTrip(full));
+    Consume(received);
+    return 0;
+}

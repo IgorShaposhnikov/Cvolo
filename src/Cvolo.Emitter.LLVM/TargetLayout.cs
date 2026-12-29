@@ -10,25 +10,39 @@ namespace Cvolo.Emitter.LLVM;
 /// </summary>
 public sealed class TargetLayout
 {
+	/// <summary>
+	/// Target triple and ABI data layout.
+	/// </summary>
+	/// <param name="Triple">LLVM target triple.</param>
+	/// <param name="DataLayout">LLVM ABI data-layout string.</param>
 	public sealed record Info(string Triple, string DataLayout);
 
 	/// <summary>
 	/// Returns the host triple, or <paramref name="explicitTriple"/> when supplied.
 	/// Throws if LLVM was not initialized or returned an empty triple.
 	/// </summary>
+	/// <param name="explicitTriple">Optional explicit target triple overriding the host triple.</param>
+	/// <returns>
+	/// The selected target triple.
+	/// </returns>
 	public unsafe string ResolveTriple(string? explicitTriple = null)
 	{
 		if (!string.IsNullOrEmpty(explicitTriple))
+		{
 			return explicitTriple!;
+		}
 
 		var nativeTriple = LLVMSharp.Interop.LLVM.GetDefaultTargetTriple();
 		if (nativeTriple == null)
+		{
 			throw new InvalidOperationException(
 				"LLVM GetDefaultTargetTriple returned null. " +
 				"Ensure LLVM.InitializeAllTargets()/InitializeAllTargetInfos()/InitializeAllTargetMCs() " +
 				"ran before creating any module.");
+		}
 
 		string triple;
+
 		try
 		{
 			triple = Marshal.PtrToStringAnsi((IntPtr)nativeTriple) ?? string.Empty;
@@ -39,8 +53,10 @@ public sealed class TargetLayout
 		}
 
 		if (string.IsNullOrEmpty(triple))
+		{
 			throw new InvalidOperationException(
 				"LLVM returned an empty default triple. The target registry was not initialized.");
+		}
 
 		return triple;
 	}
@@ -50,6 +66,11 @@ public sealed class TargetLayout
 	/// data-layout string. The machine is disposed before returning; only the
 	/// managed string survives.
 	/// </summary>
+	/// <param name="triple">Target triple whose data layout is resolved.</param>
+	/// <param name="optLevel">Code-generation optimization level for the temporary target machine.</param>
+	/// <returns>
+	/// The resolved ABI data-layout string.
+	/// </returns>
 	public unsafe string ResolveDataLayout(
 		string triple,
 		LLVMCodeGenOptLevel optLevel = LLVMCodeGenOptLevel.LLVMCodeGenLevelDefault)
@@ -57,9 +78,10 @@ public sealed class TargetLayout
 		var target = LLVMTargetRef.GetTargetFromTriple(triple);
 		if (target.Handle == IntPtr.Zero)
 		{
-			throw new InvalidOperationException(
-				$"LLVM target registry lookup failed for '{triple}'. " +
-				"Ensure native target registries are initialized and not pruned by IL trimming.");
+			var lookupFailureMessage = $"LLVM target registry lookup failed for '{triple}'. " +
+				"Ensure native target registries are initialized and not pruned by IL trimming.";
+
+			throw new InvalidOperationException(lookupFailureMessage);
 		}
 
 		var machine = target.CreateTargetMachine(
@@ -72,21 +94,31 @@ public sealed class TargetLayout
 
 		if (machine.Handle == IntPtr.Zero)
 		{
-			throw new InvalidOperationException(
-				$"Failed to create target machine for '{triple}'.");
+			var machineFailureMessage = $"Failed to create target machine for '{triple}'.";
+
+			throw new InvalidOperationException(machineFailureMessage);
 		}
 
 		try
 		{
-			var dl = machine.CreateTargetDataLayout();
-			var dlNative = LLVMSharp.Interop.LLVM.CopyStringRepOfTargetData(dl);
+			var dataLayout = machine.CreateTargetDataLayout();
+
 			try
 			{
-				return Marshal.PtrToStringAnsi((IntPtr)dlNative) ?? string.Empty;
+				var dataLayoutNative = LLVMSharp.Interop.LLVM.CopyStringRepOfTargetData(dataLayout);
+
+				try
+				{
+					return Marshal.PtrToStringAnsi((IntPtr)dataLayoutNative) ?? string.Empty;
+				}
+				finally
+				{
+					LLVMSharp.Interop.LLVM.DisposeMessage(dataLayoutNative);
+				}
 			}
 			finally
 			{
-				LLVMSharp.Interop.LLVM.DisposeMessage(dlNative);
+				LLVMSharp.Interop.LLVM.DisposeTargetData(dataLayout);
 			}
 		}
 		finally
@@ -98,12 +130,51 @@ public sealed class TargetLayout
 	/// <summary>
 	/// Shorthand: resolves triple + data layout and applies them to a module.
 	/// </summary>
+	/// <param name="module">Module receiving the target triple and data layout.</param>
+	/// <param name="explicitTriple">Optional explicit target triple overriding the host triple.</param>
+	/// <returns>
+	/// The resolved target triple and data layout applied to the module.
+	/// </returns>
 	public Info Apply(LLVMModuleRef module, string? explicitTriple = null)
 	{
 		var triple = ResolveTriple(explicitTriple);
-		var dl = ResolveDataLayout(triple);
+		var dataLayout = ResolveDataLayout(triple);
 		module.Target = triple;
-		module.DataLayout = dl;
-		return new Info(triple, dl);
+		module.DataLayout = dataLayout;
+
+		return new Info(triple, dataLayout);
+	}
+
+	/// <summary>
+	/// Reads the default address space pointer width from the actual LLVM target data.
+	/// Non-default address spaces do not affect native Cvolo pointer representation.
+	/// </summary>
+	/// <param name="dataLayout">LLVM data-layout string to inspect.</param>
+	/// <returns>
+	/// Default address-space pointer width in bits.
+	/// </returns>
+	public static unsafe int ResolvePointerBits(string? dataLayout)
+	{
+		if (string.IsNullOrWhiteSpace(dataLayout))
+		{
+			throw new InvalidOperationException("A resolved LLVM data layout is required.");
+		}
+
+		var targetData = LLVMTargetDataRef.FromStringRepresentation(dataLayout);
+
+		try
+		{
+			var pointerBytes = LLVMSharp.Interop.LLVM.PointerSize(targetData);
+			if (pointerBytes == 0)
+			{
+				throw new InvalidOperationException("LLVM returned an invalid native pointer width.");
+			}
+
+			return checked((int)pointerBytes * 8);
+		}
+		finally
+		{
+			LLVMSharp.Interop.LLVM.DisposeTargetData(targetData);
+		}
 	}
 }

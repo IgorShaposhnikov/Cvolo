@@ -1,0 +1,27 @@
+using System;
+
+[UnsafeBody]
+int main()
+{
+    string okText = "AЯ";
+    Result<nchar*, CStringError> okResult = okText.TryAsCString();
+    if (!(okResult is Ok okPointer))
+	{
+        return 1;
+    }
+
+    Console.WriteLine((char)okPointer[0]);
+    Console.WriteLine((byte)okPointer[1]);
+
+    string withNul = "a" + "\0" + "b";
+    Result<nchar*, CStringError> errorResult = withNul.TryAsCString();
+    if (!(errorResult is Err error))
+	{
+        return 2;
+    }
+
+    Console.WriteLine(error == CStringError.InteriorNul);
+    Console.WriteLine(withNul.Length);
+
+    return 0;
+}

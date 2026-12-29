@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: A wide runtime slice index must trap before narrowing to
+/// the physical GEP index, even when its low bits select a valid slot.
+/// </summary>
+int Read(int[] values, long index)
+{
+	return values[index];
+}
+
+int main()
+{
+	int[3] values = { 10, 20, 30 };
+	return Read(values, 4294967296L);
+}

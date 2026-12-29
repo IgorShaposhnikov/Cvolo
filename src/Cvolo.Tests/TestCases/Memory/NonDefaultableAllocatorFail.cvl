@@ -1,0 +1,27 @@
+/// <summary>
+/// Feature: A resource-bearing allocator type is not defaultable, so a
+/// generic creation path that reconstructs default(A) rejects it without an
+/// explicit allocator instance.
+/// </summary>
+struct ResourceAllocator
+{
+    int Id;
+}
+
+extension ResourceAllocator
+{
+    ~ResourceAllocator()
+    {
+    }
+}
+
+T CreateDefault<T>()
+{
+    return default(T);
+}
+
+int main()
+{
+    val allocator = CreateDefault<ResourceAllocator>();
+    return allocator.Id;
+}

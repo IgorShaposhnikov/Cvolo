@@ -1,0 +1,58 @@
+using System;
+
+int main()
+{
+    var outerNone = Option<Option<int>> { None: void };
+    if (outerNone.IsSome())
+    {
+        return 1;
+    }
+
+    var outerSomeInnerNone = Option<Option<int>> { Some: Option<int> { None: void } };
+    if (!outerSomeInnerNone.IsSome())
+    {
+        return 2;
+    }
+
+    if (!(outerSomeInnerNone is Some innerNone))
+    {
+        return 3;
+    }
+
+    if (innerNone.IsSome())
+    {
+        return 4;
+    }
+
+    var outerSomeInnerSome = Option<Option<int>> { Some: Option<int> { Some: 0 } };
+    if (!outerSomeInnerSome.IsSome())
+    {
+        return 5;
+    }
+
+    if (!(outerSomeInnerSome is Some innerSome))
+    {
+        return 6;
+    }
+
+    if (!innerSome.IsSome())
+    {
+        return 7;
+    }
+
+    if (!(innerSome is Some value))
+    {
+        return 8;
+    }
+
+    if (value != 0)
+    {
+        return 9;
+    }
+
+    Console.WriteLine($"outerNone={outerNone.IsSome()} innerNoneSome={outerSomeInnerNone.IsSome()} innerSome={outerSomeInnerSome.IsSome()}");
+    Console.WriteLine($"innerNone={innerNone.IsSome()}");
+    Console.WriteLine($"innerSome={innerSome.IsSome()}");
+    Console.WriteLine($"value={value}");
+    return 0;
+}

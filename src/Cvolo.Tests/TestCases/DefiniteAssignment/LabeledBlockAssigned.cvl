@@ -1,0 +1,22 @@
+/// <summary>
+/// Feature: An initialized value survives a named block's early exit.
+/// </summary>
+using System;
+
+int ReadAssignedBlockValue()
+{
+    var int value;
+    exit:
+    {
+        value = 7;
+        break exit;
+    }
+
+    return value;
+}
+
+int main()
+{
+    Console.WriteLine(ReadAssignedBlockValue());
+    return 0;
+}

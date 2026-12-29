@@ -10,6 +10,7 @@ public readonly record struct LinePosition
 	/// The zero-based line number.
 	/// </summary>
 	public int Line { get; }
+
 	/// <summary>
 	/// The zero-based character index within <see cref="Line"/>.
 	/// </summary>

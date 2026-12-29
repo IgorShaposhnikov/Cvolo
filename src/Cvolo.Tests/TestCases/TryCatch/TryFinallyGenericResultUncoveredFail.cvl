@@ -1,0 +1,49 @@
+/// <summary>
+/// Feature: Try coverage for a generic Result specialization follows the
+/// selected concrete error type produced after inserting ordinary defaults.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL1057 - the GenericFailure specialization is caught only by OtherFailure.
+/// </remarks>
+using System;
+
+[Error]
+enum GenericFailure : int
+{
+    Failed = 1
+}
+
+[Error]
+enum OtherFailure : int
+{
+    Failed = 2
+}
+
+Result<int, TError> ReadGeneric<TError>(int value, TError error, int mode = 5)
+{
+    if (value < 0)
+    {
+        return Result<int, TError> { Err: error };
+    }
+
+    return Result<int, TError> { Ok: value + mode };
+}
+
+int main()
+{
+    try
+    {
+        var int result = ReadGeneric<GenericFailure>(-1, GenericFailure.Failed);
+        Console.WriteLine(result);
+    }
+    catch (OtherFailure error)
+    {
+        Console.WriteLine("O");
+    }
+    finally
+    {
+        Console.WriteLine("F");
+    }
+
+    return 0;
+}

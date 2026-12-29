@@ -1,288 +1,263 @@
-using Cvolo.Analysis;
+﻿using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Expressions;
+using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 
 /// <summary>
-/// Emits module-level Cvolo data-segment globals and their compile-time LLVM initializers.
+/// Emits module-level Cvolo data-segment globals from verified storage
+/// and initializer plans.
 /// </summary>
-/// <remarks>
-/// This emitter intentionally handles only global storage definitions/declarations. Function and
-/// type predeclarations remain in <see cref="DeclarationEmitter"/>, while runtime expression
-/// lowering remains in <see cref="ExpressionEmitter"/>.
-/// </remarks>
-internal sealed class GlobalEmitter
+internal sealed class GlobalEmitter(CodegenContext codegen)
 {
-	private readonly CodegenContext _codegen;
-	private readonly IReadOnlySet<string>? _definedGlobalNames;
+	private readonly CodegenContext _codegen = codegen;
 
 	/// <summary>
-	/// Creates a global emitter using the existing package-definition filter that decides whether a
-	/// global receives storage in the current module or remains an external declaration.
+	/// Emits every admitted module global exactly once from the verified
+	/// storage and initializer schedule.
 	/// </summary>
-	public GlobalEmitter(CodegenContext codegen, IReadOnlySet<string>? definedGlobalNames)
+	/// <param name="storage">Prepared global storage entries to emit.</param>
+	/// <param name="staticDelegate">Callback producing static function relocation values.</param>
+	public void EmitGlobals(IReadOnlyList<PreparedGlobalStorage> storage, Func<PreparedGlobalStorage, LLVMValueRef> staticDelegate)
 	{
-		_codegen = codegen;
-		_definedGlobalNames = definedGlobalNames;
-	}
-
-	private BindingContext BindingContext => _codegen.BindingContext
-		?? throw new InvalidOperationException("Global emission requires an active binding context.");
-
-	/// <summary>
-	/// Emits every bound module global exactly once, preserving package/public linkage rules and the
-	/// short-name candidate registry used by later expression and function emission.
-	/// </summary>
-	public void EmitGlobals()
-	{
-		foreach (var (globalNode, globalSymbol) in BindingContext.GlobalVariables)
+		foreach (var selected in storage)
 		{
-			var qualifiedName = globalSymbol.QualifiedGlobalName;
+			var qualifiedName = selected.QualifiedName;
 			if (_codegen.GlobalVariables.ContainsKey(qualifiedName))
 				continue;
 
 			// C _Bool has one-byte object storage even though the compiler keeps ordinary
 			// Cvolo bool values in the internal i1 representation. Imported foreign bool
 			// globals therefore use i8 storage and are bridged on loads/stores.
-			var llvmType = globalSymbol.IsForeign && globalSymbol.Type.Equals(TypeSymbol.Bool)
-				? LLVMTypeRef.Int8
-				: _codegen.Types.Lower(globalSymbol.Type);
-			var nativeName = globalSymbol.IsForeign ? globalSymbol.ImportName ?? globalSymbol.Name : qualifiedName;
-			var global = _codegen.Module.AddGlobal(llvmType, nativeName);
+			var llvmType = selected.IsForeign && selected.Type.Equals(TypeSymbol.Bool)
+				? _codegen.Int8Type
+				: _codegen.Types.Lower(selected.Type);
 
-			// Imported foreign globals are externally defined mutable C data: never const, never
-			// defined or initialized here.
-			if (globalSymbol.IsForeign)
-			{
-				global.IsGlobalConstant = false;
-				global.Linkage = LLVMLinkage.LLVMExternalLinkage;
-				_codegen.ForeignGlobalNames.Add(qualifiedName);
-			}
-			else
-			{
-				var importedPackageGlobal = globalSymbol.DeclaringUnit is not null
-					&& BindingContext.ExternalPackageUnits.Contains(globalSymbol.DeclaringUnit);
-				var defineHere = !importedPackageGlobal
-					&& (_definedGlobalNames is null || _definedGlobalNames.Contains(qualifiedName));
+			if (!_codegen.PhysicalContracts.TryGetLayout(selected.Type, out var layout))
+				throw new InvalidOperationException($"Verified global '{qualifiedName}' has no physical storage receipt.");
 
-				global.IsGlobalConstant = !globalSymbol.IsMutable;
-				if (defineHere)
+			AbiStorageVerifier.Verify(_codegen, qualifiedName, llvmType, layout.Size, layout.Alignment);
+
+			var global = _codegen.Module.AddGlobal(llvmType, selected.NativeName);
+			global.IsGlobalConstant = selected.IsConstant;
+			global.Linkage = selected.ExternalLinkage ? LLVMLinkage.LLVMExternalLinkage : LLVMLinkage.LLVMInternalLinkage;
+
+			if (selected.DefinesStorage)
+			{
+				if (selected.Initializer is not { } plan)
+					throw new InvalidOperationException($"Global '{qualifiedName}' reached emission without a static initializer plan.");
+
+				if (plan is StaticFunctionInitializer)
 				{
-					global.Linkage = _definedGlobalNames is not null && globalSymbol.Visibility == Visibility.Public
-						? LLVMLinkage.LLVMExternalLinkage
-						: LLVMLinkage.LLVMInternalLinkage;
-					global.Initializer = BuildInitializer(globalSymbol.Type, globalNode.Initializer, llvmType);
+					global.Initializer = staticDelegate(selected);
 				}
 				else
 				{
-					global.Linkage = LLVMLinkage.LLVMExternalLinkage;
+					global.Initializer = EncodeInitializer(selected.Type, plan, llvmType);
 				}
 			}
 
 			_codegen.GlobalVariables[qualifiedName] = global;
-			_codegen.GlobalVariableTypes[qualifiedName] = globalSymbol.Type;
-
-			if (!_codegen.GlobalShortNames.TryGetValue(globalSymbol.Name, out var candidates))
-				_codegen.GlobalShortNames[globalSymbol.Name] = candidates = [];
-			candidates.Add(qualifiedName);
+			_codegen.GlobalVariableTypes[qualifiedName] = selected.Type;
 		}
 	}
 
 	/// <summary>
-	/// Builds the existing restricted LLVM constant initializer for literals, unary negatives,
-	/// constant arithmetic, and struct initializers whose explicitly supplied fields are constants.
-	/// Unsupported nodes intentionally continue to lower to the zero/null constant.
+	/// Encodes an immutable semantic formation plan into the chosen storage.
+	/// Missing or mismatched plans are compiler invariants, never zero values.
 	/// </summary>
-	private LLVMValueRef BuildInitializer(TypeSymbol typeSymbol, ExpressionSyntax? initializer, LLVMTypeRef llvmType)
+	private LLVMValueRef EncodeInitializer(TypeSymbol type, StaticInitializerPlan plan, LLVMTypeRef llvmType)
 	{
-		if (initializer is null)
-			return LLVMValueRef.CreateConstNull(llvmType);
-
-		switch (initializer)
+		return plan switch
 		{
-			case IntegerLiteralExpressionSyntax integerLiteral:
-				return LLVMValueRef.CreateConstInt(llvmType, unchecked((ulong)integerLiteral.Value));
-			case DoubleLiteralExpressionSyntax doubleLiteral:
-				return LLVMValueRef.CreateConstReal(llvmType, doubleLiteral.Value);
-			case BooleanLiteralExpressionSyntax booleanLiteral:
-				return LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, booleanLiteral.Value ? 1UL : 0UL);
-			case CharacterLiteralExpressionSyntax characterLiteral:
-				return LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, characterLiteral.Value);
-			case UnaryExpressionSyntax { Operator: "-" } unary:
-				switch (unary.Operand)
-				{
-					case IntegerLiteralExpressionSyntax negativeInteger:
-						return LLVMValueRef.CreateConstInt(llvmType, 0UL - negativeInteger.Value);
-					case DoubleLiteralExpressionSyntax negativeDouble:
-						return LLVMValueRef.CreateConstReal(llvmType, -negativeDouble.Value);
-					default:
-						return LLVMValueRef.CreateConstNull(llvmType);
-				}
-			case StructInitializationExpressionSyntax structInitializer when typeSymbol is StructTypeSymbol structType
-				&& _codegen.LlvmStructTypes.TryGetValue(structType.Name, out var namedStruct):
-				{
-					var fieldValues = new List<LLVMValueRef>();
-					foreach (var field in structType.Fields)
-					{
-						var memberInitializer = structInitializer.Initializers.FirstOrDefault(member => member.MemberName == field.Name);
-						var fieldType = _codegen.Types.Lower(field.Type);
-						fieldValues.Add(memberInitializer is not null && IsSimpleConstant(memberInitializer.Expression)
-							? BuildInitializer(field.Type, memberInitializer.Expression, fieldType)
-							: LLVMValueRef.CreateConstNull(fieldType));
-					}
-
-					return LLVMValueRef.CreateConstNamedStruct(namedStruct, [.. fieldValues]);
-				}
-			case BinaryExpressionSyntax binary when binary.Operator is "+" or "-" or "*" or "/":
-				if (TryEvaluateConstant(binary, out var isDoubleResult, out var doubleResult, out var integerResult))
-				{
-					var isFloatType = llvmType.Kind is LLVMTypeKind.LLVMDoubleTypeKind or LLVMTypeKind.LLVMFloatTypeKind;
-					return isFloatType
-						? LLVMValueRef.CreateConstReal(llvmType, isDoubleResult ? doubleResult : integerResult)
-						: LLVMValueRef.CreateConstInt(llvmType, unchecked((ulong)integerResult));
-				}
-
-				return LLVMValueRef.CreateConstNull(llvmType);
-			case SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax:
-				return LLVMValueRef.CreateConstInt(llvmType, unchecked((ulong)LayoutConstantOf(initializer)));
-			default:
-				return LLVMValueRef.CreateConstNull(llvmType);
-		}
+			StaticZeroInitializer when SupportsZeroStorage(type) => LLVMValueRef.CreateConstNull(llvmType),
+			StaticIntegerInitializer integer when SupportsIntegerStorage(type) => LLVMValueRef.CreateConstInt(llvmType, integer.Bits),
+			StaticFloatingInitializer floating when SupportsFloatingStorage(type, floating) => LLVMValueRef.CreateConstReal(llvmType, floating.Value),
+			StaticAggregateInitializer aggregate when type is StructTypeSymbol structure && structure.Identity.Equals(aggregate.Type)
+				=> EncodeAggregate(structure, aggregate),
+			StaticFunctionInitializer relocation when type is DelegateTypeSymbol delegateType && delegateType.Identity.Equals(relocation.DelegateType)
+				=> EncodeFunctionRelocation(delegateType, relocation, null),
+			StaticArrayInitializer repeated when type is ArrayTypeSymbol array && array.Identity.Equals(repeated.Type)
+				=> EncodeArrayDefault(array, repeated),
+			StaticTaggedInitializer tagged when type is UnionTypeSymbol union && union.Identity.Equals(tagged.Type)
+				=> EncodeTaggedDefault(union, tagged, llvmType),
+			_ => throw new InvalidOperationException("Static initializer plan does not match the selected storage.")
+		};
 	}
 
-	private long LayoutConstantOf(ExpressionSyntax expression)
-		=> BindingContext.ResolvedLayoutConstants.TryGetValue(expression, out var value) ? value : BindingContext.EvaluateLayoutConstant(expression);
-
 	/// <summary>
-	/// Returns whether an initializer node is one of the literal forms accepted directly inside a
-	/// compile-time struct initializer.
+	/// Checks whether the storage type supports a zero initializer.
 	/// </summary>
-	private static bool IsSimpleConstant(ExpressionSyntax expression)
-		=> expression is IntegerLiteralExpressionSyntax
-			or DoubleLiteralExpressionSyntax
-			or BooleanLiteralExpressionSyntax
-			or CharacterLiteralExpressionSyntax
-			or SizeofExpressionSyntax
-			or AlignofExpressionSyntax
-			or OffsetofExpressionSyntax;
-
-	/// <summary>
-	/// Recursively evaluates the existing global-constant arithmetic subset, preserving integer
-	/// division-by-zero rejection and IEEE floating-point division behavior.
-	/// </summary>
-	private bool TryEvaluateConstant(
-		ExpressionSyntax expression,
-		out bool isDouble,
-		out double doubleValue,
-		out long integerValue)
+	/// <param name="type">Semantic type stored by the global.</param>
+	/// <returns>
+	/// Whether zero storage is valid for the type.
+	/// </returns>
+	private static bool SupportsZeroStorage(TypeSymbol type)
 	{
-		switch (expression)
-		{
-			case SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax:
-				isDouble = false;
-				integerValue = LayoutConstantOf(expression);
-				doubleValue = integerValue;
-				return true;
-			case IntegerLiteralExpressionSyntax integerLiteral:
-				isDouble = false;
-				doubleValue = integerLiteral.Value;
-				integerValue = unchecked((long)integerLiteral.Value);
-				return true;
-			case DoubleLiteralExpressionSyntax doubleLiteral:
-				isDouble = true;
-				doubleValue = doubleLiteral.Value;
-				integerValue = 0;
-				return true;
-			case BooleanLiteralExpressionSyntax booleanLiteral:
-				isDouble = false;
-				doubleValue = booleanLiteral.Value ? 1.0 : 0.0;
-				integerValue = booleanLiteral.Value ? 1 : 0;
-				return true;
-			case CharacterLiteralExpressionSyntax characterLiteral:
-				isDouble = false;
-				doubleValue = characterLiteral.Value;
-				integerValue = characterLiteral.Value;
-				return true;
-			case UnaryExpressionSyntax { Operator: "-" } unary:
-				if (!TryEvaluateConstant(unary.Operand, out isDouble, out doubleValue, out integerValue))
-					return false;
-				doubleValue = -doubleValue;
-				integerValue = -integerValue;
-				return true;
-			case BinaryExpressionSyntax binary:
-				if (!TryEvaluateConstant(binary.Left, out var leftIsDouble, out var leftDouble, out var leftInteger)
-					|| !TryEvaluateConstant(binary.Right, out var rightIsDouble, out var rightDouble, out var rightInteger))
-				{
-					isDouble = false;
-					doubleValue = 0;
-					integerValue = 0;
-					return false;
-				}
+		if (type.Equals(TypeSymbol.Void))
+			return false;
 
-				isDouble = leftIsDouble || rightIsDouble;
-				if (isDouble)
+		if (type is DelegateTypeSymbol { IsNative: false })
+			return false;
+
+		return type is not UnionTypeSymbol { IsCanonicalOption: true };
+	}
+
+	/// <summary>
+	/// Checks whether the storage type supports an integer initializer.
+	/// </summary>
+	/// <param name="type">Semantic type stored by the global.</param>
+	/// <returns>
+	/// Whether integer storage is valid for the type.
+	/// </returns>
+	private static bool SupportsIntegerStorage(TypeSymbol type)
+	{
+		return type.Equals(TypeSymbol.Bool) || TypeSymbol.IsIntegerType(type) || type is EnumTypeSymbol;
+	}
+
+	/// <summary>
+	/// Checks whether the storage type matches a floating-point initializer.
+	/// </summary>
+	/// <param name="type">Semantic type stored by the global.</param>
+	/// <param name="floating">Floating-point initializer to validate.</param>
+	/// <returns>
+	/// Whether the initializer matches the storage type.
+	/// </returns>
+	private static bool SupportsFloatingStorage(TypeSymbol type, StaticFloatingInitializer floating)
+	{
+		return floating.IsSingle ? type.Equals(TypeSymbol.Float) : type.Equals(TypeSymbol.Double);
+	}
+
+	/// <summary>
+	/// Maps logical field values to the authoritative physical struct order.
+	/// </summary>
+	private LLVMValueRef EncodeAggregate(StructTypeSymbol structure, StaticAggregateInitializer aggregate)
+	{
+		var physicalFields = _codegen.AggregateLayout.GetPhysicalFields(structure).ToArray();
+		var physicalNames = physicalFields.Select(field => field.Name).ToHashSet(StringComparer.Ordinal);
+
+		foreach (var key in aggregate.Fields.Keys)
+		{
+			if (!physicalNames.Contains(key))
+				throw new InvalidOperationException($"Unexpected static field plan for '{structure.Name}.{key}'.");
+		}
+
+		var fields = new List<LLVMValueRef>();
+
+		foreach (var field in physicalFields)
+		{
+			if (!aggregate.Fields.TryGetValue(field.Name, out var plan))
+				throw new InvalidOperationException($"Missing static field plan for '{structure.Name}.{field.Name}'.");
+
+			fields.Add(EncodeInitializer(field.Type, plan, _codegen.Types.Lower(field.Type)));
+		}
+
+		return LLVMValueRef.CreateConstNamedStruct(_codegen.LlvmStructTypes[structure.Identity], [.. fields]);
+	}
+
+	/// <summary>
+	/// Encodes the one repeated element recipe into the fixed array storage.
+	/// </summary>
+	private LLVMValueRef EncodeArrayDefault(ArrayTypeSymbol array, StaticArrayInitializer repeated)
+	{
+		var elementType = _codegen.Types.Lower(array.ElementType);
+		var element = EncodeInitializer(array.ElementType, repeated.Element, elementType);
+
+		return LLVMValueRef.CreateConstArray(elementType, Enumerable.Repeat(element, array.Size).ToArray());
+	}
+
+	/// <summary>
+	/// Encodes the selected empty variant in the authoritative tagged-union
+	/// representation. The inactive payload and alignment carrier stay zero.
+	/// </summary>
+	private LLVMValueRef EncodeTaggedDefault(UnionTypeSymbol union, StaticTaggedInitializer tagged, LLVMTypeRef llvmType)
+	{
+		if (!union.IsCanonicalOption || union.IsNpoEligible || union.NoneVariant is not { } none || tagged.Variant != none.Name)
+			throw new InvalidOperationException("Static tagged initializer requires the canonical Option None variant.");
+
+		var layout = _codegen.AggregateLayout.RequireUnionPlan(union);
+		var payload = LLVMTypeRef.CreateArray(_codegen.Int8Type, checked((uint)layout.PayloadExtent));
+		var discriminator = _codegen.AggregateLayout.GetFieldIndex(union, tagged.Variant);
+		var fields = new List<LLVMValueRef>
+		{
+			LLVMValueRef.CreateConstNull(payload),
+			LLVMValueRef.CreateConstInt(_codegen.Int8Type, checked((ulong)discriminator))
+		};
+
+		if (layout.AlignmentCarrier is { } carrier)
+		{
+			fields.Add(LLVMValueRef.CreateConstNull(LLVMTypeRef.CreateArray(_codegen.Types.Lower(carrier), 0)));
+		}
+
+		return LLVMValueRef.CreateConstNamedStruct(llvmType, fields.ToArray());
+	}
+
+	/// <summary>
+	/// Creates an internal, context-free adapter to the already declared
+	/// callable and encodes its address in the two-word delegate constant.
+	/// A separate builder avoids changing the enclosing emission state.
+	/// </summary>
+	private LLVMValueRef EncodeFunctionRelocation(DelegateTypeSymbol type, StaticFunctionInitializer relocation, AbiSignaturePlan? forwardingAbi)
+	{
+		if (type.IsNative || !_codegen.Globals.TryGetValue(relocation.FunctionName, out var target)
+			|| !_codegen.FunctionTypes.TryGetValue(relocation.FunctionName, out var targetType))
+		{
+			var missingTargetMessage = $"Static delegate target '{relocation.FunctionName}' has no compatible declaration.";
+
+			throw new InvalidOperationException(missingTargetMessage);
+		}
+
+		if (forwardingAbi is not null && (!forwardingAbi.HasHiddenContext || !forwardingAbi.Return.SemanticType.Identity.Equals(type.ReturnType.Identity)
+			|| !forwardingAbi.Parameters.Select(parameter => parameter.SemanticType.Identity).SequenceEqual(type.Parameters.Select(parameter => parameter.Type.Identity))))
+		{
+			var forwardingFailureMessage = "Prepared static forwarding ABI disagrees with its delegate storage.";
+
+			throw new InvalidOperationException(forwardingFailureMessage);
+		}
+
+		var thunkType = forwardingAbi is null
+			? InternalAbiLowering.Build(_codegen, type.ReturnType, type.Parameters.Select(parameter => parameter.Type).ToArray(), isThunk: true)
+			: InternalAbiLowering.Build(_codegen, forwardingAbi);
+		var parameterCount = forwardingAbi?.Parameters.Count ?? type.Parameters.Count;
+		var returnType = forwardingAbi?.Return.SemanticType ?? type.ReturnType;
+		var thunkName = $"$static.group.{relocation.FunctionName}";
+		var thunk = _codegen.Module.GetNamedFunction(thunkName);
+		if (thunk.Handle == IntPtr.Zero)
+		{
+			thunk = _codegen.Module.AddFunction(thunkName, thunkType);
+			thunk.Linkage = LLVMLinkage.LLVMInternalLinkage;
+			var builder = _codegen.LLVMContext.CreateBuilder();
+
+			try
+			{
+				builder.PositionAtEnd(_codegen.LLVMContext.AppendBasicBlock(thunk, "entry"));
+				var arguments = Enumerable.Range(1, parameterCount).Select(index => thunk.GetParam((uint)index)).ToArray();
+				var isVoid = returnType.Equals(TypeSymbol.Void);
+				var result = builder.BuildCall2(targetType, target, arguments, isVoid ? "" : "static_group_call");
+
+				if (isVoid)
 				{
-					var left = leftIsDouble ? leftDouble : leftInteger;
-					var right = rightIsDouble ? rightDouble : rightInteger;
-					doubleValue = binary.Operator switch
-					{
-						"+" => left + right,
-						"-" => left - right,
-						"*" => left * right,
-						"/" => left / right,
-						_ => 0,
-					};
-					integerValue = 0;
+					builder.BuildRetVoid();
 				}
 				else
 				{
-					switch (binary.Operator)
-					{
-						case "+": integerValue = leftInteger + rightInteger; break;
-						case "-": integerValue = leftInteger - rightInteger; break;
-						case "*": integerValue = leftInteger * rightInteger; break;
-						case "/":
-							if (rightInteger == 0)
-							{
-								isDouble = false;
-								doubleValue = 0;
-								integerValue = 0;
-								return false;
-							}
-
-							integerValue = leftInteger / rightInteger;
-							break;
-						case "%":
-							if (rightInteger == 0)
-							{
-								isDouble = false;
-								doubleValue = 0;
-								integerValue = 0;
-								return false;
-							}
-
-							integerValue = leftInteger % rightInteger;
-							break;
-						default:
-							isDouble = false;
-							doubleValue = 0;
-							integerValue = 0;
-							return false;
-					}
-
-					doubleValue = integerValue;
+					builder.BuildRet(result);
 				}
-
-				return true;
-			default:
-				isDouble = false;
-				doubleValue = 0;
-				integerValue = 0;
-				return false;
+			}
+			finally
+			{
+				builder.Dispose();
+			}
 		}
+
+		var pointerType = LLVMTypeRef.CreatePointer(_codegen.Int8Type, 0);
+
+		return LlvmContextTypes.ConstStruct(_codegen.LLVMContext, [thunk, LLVMValueRef.CreateConstPointerNull(pointerType)], false);
 	}
+
 }

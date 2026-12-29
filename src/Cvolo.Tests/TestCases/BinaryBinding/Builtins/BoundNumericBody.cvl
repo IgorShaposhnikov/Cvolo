@@ -1,0 +1,31 @@
+/// <summary>
+/// Feature: Numeric HIR preserves selected integer signs and widths,
+/// floating promotions and defaults, and target-dependent layout values.
+/// </summary>
+double Add(double value, float offset = 1.5f)
+{
+    return value + offset;
+}
+
+int Calculate()
+{
+    byte narrow = (byte)16;
+    int shift = narrow >> 2;
+    uint quotient = 10u / 2u;
+    float fraction = 1.5f;
+    double total = Add(fraction) + (2 + 0.5);
+    int integral = (int)total;
+    char letter = 'A';
+    nuint size = sizeof<nint>();
+    if (shift != 4 || quotient != 5u || integral != 5 || letter != 'A' || size == (nuint)0)
+    {
+        return 1;
+    }
+
+    return 0;
+}
+
+int main()
+{
+    return Calculate();
+}

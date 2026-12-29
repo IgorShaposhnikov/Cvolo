@@ -1,0 +1,97 @@
+/// <summary>
+/// Feature: Opaque local loans do not block independent private backing
+/// cleanup when a nonowning descriptor carries local or incoming references.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Pair
+{
+	ref Point Local;
+	ref Point External;
+}
+
+struct Descriptor
+{
+	ref Point Value;
+	int Code;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound Pair Mixed(ref Point incoming)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref localAlias = ref selected;
+	ref externalAlias = incoming;
+	return Pair { Local: localAlias, External: externalAlias };
+}
+
+unbound Option<Descriptor> Tagged(bool present)
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	if (present)
+	{
+		return Option<Descriptor> { Some: Descriptor { Value: selectedAlias, Code: 7 } };
+	}
+
+	return Option<Descriptor> { None: void };
+}
+
+unbound Descriptor OnlyExposed()
+{
+	var Point selected = heap Point { X: 30 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	return Descriptor { Value: selectedAlias, Code: 9 };
+}
+
+int main()
+{
+	Point incoming = Point { X: 30 };
+	var pair = Mixed(ref incoming);
+	Console.WriteLine(pair.Local.X + pair.External.X);
+	var some = Tagged(true);
+	if (some is Some value)
+	{
+		Console.WriteLine(value.Value.X);
+		Console.WriteLine(value.Code);
+	}
+
+	var none = Tagged(false);
+	if (none is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	return 0;
+}

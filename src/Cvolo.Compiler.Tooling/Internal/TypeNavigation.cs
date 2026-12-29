@@ -6,14 +6,14 @@ namespace Cvolo.Compiler.Tooling.Internal;
 
 /// <summary>
 /// Resolves the source declaration that defines the semantic type of the value or type named at a
-/// position - the target of Go to Type Definition (§2-5).
+/// position - the target of Go to Type Definition (Â§2-5).
 /// <para>
 /// Ordinary go-to-definition answers "where was this symbol declared". This answers the different
 /// question "what semantic type does this value have": a local <c>layout</c> still navigates to its own
 /// declaration with F12, while Go to Type Definition sends the reader to <c>struct Layout</c>. The type
 /// is the compiler's own resolved type of the position, mapped back to the declaration it was named
 /// after; when the compiler has no such type - a primitive, an unresolved name, or a value whose type
-/// is not named by any source declaration - there is no target rather than a guessed one (§5, §54).
+/// is not named by any source declaration - there is no target rather than a guessed one (Â§5, Â§54).
 /// </para>
 /// </summary>
 internal static class TypeNavigation
@@ -57,10 +57,22 @@ internal static class TypeNavigation
 			: [];
 	}
 
-	private static bool IsTypeKind(ToolingSymbolKind kind) => kind is
-		ToolingSymbolKind.Struct or ToolingSymbolKind.Union or ToolingSymbolKind.Enum
-		or ToolingSymbolKind.Interface or ToolingSymbolKind.Protocol or ToolingSymbolKind.Delegate
-		or ToolingSymbolKind.TypeAlias or ToolingSymbolKind.OtherType;
+	/// <summary>
+	/// Checks whether a tooling symbol kind denotes a declared type rather than a value.
+	/// </summary>
+	/// <param name="kind">
+	/// The tooling symbol kind to classify.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the kind is a declared type; otherwise <see langword="false"/>.
+	/// </returns>
+	private static bool IsTypeKind(ToolingSymbolKind kind)
+	{
+		return kind is
+			ToolingSymbolKind.Struct or ToolingSymbolKind.Union or ToolingSymbolKind.Enum
+			or ToolingSymbolKind.Interface or ToolingSymbolKind.Protocol or ToolingSymbolKind.Delegate
+			or ToolingSymbolKind.TypeAlias or ToolingSymbolKind.OtherType;
+	}
 
 	/// <summary>
 	/// The named type a value's type refers to through a wrapper: a <c>ref</c>/<c>refvar</c> reference,
@@ -75,16 +87,24 @@ internal static class TypeNavigation
 			{
 				case PointerTypeSymbol pointer:
 					type = pointer.ReferencedType;
+
 					continue;
+
 				case RawPointerTypeSymbol rawPointer:
 					type = rawPointer.ElementType;
+
 					continue;
+
 				case ArrayTypeSymbol array:
 					type = array.ElementType;
+
 					continue;
+
 				case SliceTypeSymbol slice:
 					type = slice.ElementType;
+
 					continue;
+
 				default:
 					return type;
 			}

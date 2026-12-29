@@ -1,0 +1,38 @@
+/// <summary>
+/// Feature: Explicit generic extension candidate ranking uses concrete parameter
+/// conversions and declaration defaults; only the winner demands a body.
+/// </summary>
+using System;
+
+struct Box
+{
+    int Value;
+}
+
+extension Box
+{
+    int Read<T>(long value, T extra = default(T))
+    {
+        return 11;
+    }
+
+    int Read<T>(int value, T extra = default(T))
+    {
+        return 42;
+    }
+
+    int Read(int value)
+    {
+        return 7;
+    }
+}
+
+int main()
+{
+    Box box = Box { Value: 0 };
+    val first = box.Read<int>(1);
+    val second = box.Read<int>(2, 3);
+    val third = box.Read(1);
+    Console.WriteLine($"{first}:{second}:{third}");
+    return 0;
+}

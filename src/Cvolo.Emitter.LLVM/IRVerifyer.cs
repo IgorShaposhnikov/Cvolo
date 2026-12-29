@@ -3,8 +3,16 @@ using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM;
 
+/// <summary>
+/// Verifies emitted LLVM modules and dumps both failed and original IR on verification errors.
+/// </summary>
 public sealed class IRVerifier(string diagnosticsDirectory)
 {
+	/// <summary>
+	/// Verifies an LLVM module, writing a diagnostic dump when verification fails.
+	/// </summary>
+	/// <param name="module">Module to verify.</param>
+	/// <param name="noOptimizedModule">Original unoptimized module for the diagnostic dump.</param>
 	public void VerifyModule(LLVMModuleRef module, LLVMModuleRef noOptimizedModule)
 	{
 		try
@@ -12,9 +20,9 @@ public sealed class IRVerifier(string diagnosticsDirectory)
 			// 1. Trigger the verification on the active module
 			module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 		}
-		catch (ExternalException ex)
+		catch (ExternalException exception)
 		{
-			var error = ex.Message;
+			var error = exception.Message;
 			var finalLogPath = diagnosticsDirectory;
 
 			try
@@ -23,8 +31,8 @@ public sealed class IRVerifier(string diagnosticsDirectory)
 				Directory.CreateDirectory(diagnosticsDirectory);
 
 				// Use a safe, OS-compliant timestamp format (e.g., "llvm_error_20260903_192215.ll")
-				string safeTimestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-				string fileName = $"llvm_error_{safeTimestamp}.ll";
+				var safeTimestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+				var fileName = $"llvm_error_{safeTimestamp}.ll";
 
 				finalLogPath = Path.Combine(diagnosticsDirectory, fileName);
 
@@ -47,21 +55,21 @@ public sealed class IRVerifier(string diagnosticsDirectory)
 					writer.WriteLine(noOptimizedModule.PrintToString());
 				}
 			}
-			catch (Exception dumpEx)
+			catch (Exception dumpException)
 			{
 				// Fallback inside the message string if writing fails completely
-				finalLogPath = $"{diagnosticsDirectory} (Failed to write dump: {dumpEx.Message})";
+				finalLogPath = $"{diagnosticsDirectory} (Failed to write dump: {dumpException.Message})";
 			}
 
 			// 3. Report a high-level error to the user
-			var msg = $"Internal Compiler Error: The compiler generated invalid LLVM IR.\n" +
-					  $"Error details: {error}\n" +
-					  $"A diagnostic dump of the generated IR has been saved to '{finalLogPath}'.\n" +
-					  $"Please report this issue to the Cvolo maintainers.";
+			var message = $"Internal Compiler Error: The compiler generated invalid LLVM IR.\n" +
+				$"Error details: {error}\n" +
+				$"A diagnostic dump of the generated IR has been saved to '{finalLogPath}'.\n" +
+				$"Please report this issue to the Cvolo maintainers.";
 
-			Console.WriteLine(msg);
+			Console.WriteLine(message);
 
-			throw new InvalidOperationException(msg, ex);
+			throw new InvalidOperationException(message, exception);
 		}
 	}
 }

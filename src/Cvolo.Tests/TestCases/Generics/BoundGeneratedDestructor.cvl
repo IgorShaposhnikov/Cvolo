@@ -1,0 +1,21 @@
+/// <summary>
+/// Feature: A concrete generic destructor retains its lifecycle identity.
+/// </summary>
+struct Resource<T>
+{
+    T Id;
+}
+
+extension Resource<T>
+{
+    ~Resource()
+    {
+        val observed = Id;
+    }
+}
+
+int main()
+{
+    Resource<int> item = Resource<int> { Id = 7 };
+    return item.Id - 7;
+}

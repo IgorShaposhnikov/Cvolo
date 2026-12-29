@@ -2,220 +2,8 @@ using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
 
-public sealed class AttributesTests : CompilerTestBase
+public abstract class AttributesTestBase : CompilerTestBase
 {
-	[Theory]
-	[InlineData("UnsafeBodyOnFunction", "Answer: 42")]
-	[InlineData("UnsafeBodyOnConstructor", "Level: 9")]
-	[InlineData("UnsafeBodyOnDestructor", "Closing session 7")]
-	[InlineData("UnsafeBodyOnHeapAlloc", "First: 42")]
-	public void Execution(string caseName, string expected)
-	{
-		var fileName = $"Attributes/{caseName}.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-
-		var (runCode, runStdout) = ExecuteBinary(caseName, "Attributes");
-		Assert.Equal(0, runCode);
-		Assert.Contains(expected.Replace("\r\n", "\n").Trim(), runStdout.Replace("\r\n", "\n").Trim());
-	}
-
-	[Fact]
-	public void UnsafeBody_NoEffect_Should_Warn_But_Still_Compile_And_Run()
-	{
-		var fileName = "Attributes/UnsafeBodyNoEffectWarn.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-
-		Assert.Equal(0, exitCode);
-		Assert.Contains("Analysis Warning CVL1001", stderr);
-		Assert.Contains("'[UnsafeBody]' attribute has no effect because function contains no unsafe operations.", stderr);
-
-		var (runCode, runStdout) = ExecuteBinary("UnsafeBodyNoEffectWarn", "Attributes");
-		Assert.Equal(0, runCode);
-		Assert.Contains("Answer: 42", runStdout);
-	}
-
-	[Fact]
-	public void Nowarn_Flag_Suppresses_Warning()
-	{
-		var fileName = "Attributes/UnsafeBodyNoEffectWarn.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName, "--nowarn", "CVL1001");
-
-		Assert.Equal(0, exitCode);
-		Assert.DoesNotContain("has no effect", stderr);
-
-		var (runCode, runStdout) = ExecuteBinary("UnsafeBodyNoEffectWarn", "Attributes");
-		Assert.Equal(0, runCode);
-		Assert.Contains("Answer: 42", runStdout);
-	}
-
-	[Fact]
-	public void Nowarn_List_With_Unknown_Ids_Still_Suppresses_Match()
-	{
-		var fileName = "Attributes/UnsafeBodyNoEffectWarn.cvl";
-		var (exitCode, _, stderr) = RunCompiler(fileName, "--nowarn", "CVL9999,cvl1001");
-
-		Assert.Equal(0, exitCode);
-		Assert.DoesNotContain("has no effect", stderr);
-	}
-
-	[Fact]
-	public void Nowarn_Wrong_Id_Keeps_Warning()
-	{
-		var fileName = "Attributes/UnsafeBodyNoEffectWarn.cvl";
-		var (exitCode, _, stderr) = RunCompiler(fileName, "--nowarn", "CVL9999");
-
-		Assert.Equal(0, exitCode);
-		Assert.Contains("'[UnsafeBody]' attribute has no effect because function contains no unsafe operations.", stderr);
-	}
-
-	[Fact]
-	public void Unknown_Attribute_Warns_But_Still_Compiles_And_Runs()
-	{
-		var fileName = "Attributes/UnknownAttrWarn.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-
-		Assert.Equal(0, exitCode);
-		Assert.Contains("Analysis Warning CVL1002", stderr);
-		Assert.Contains("Unknown attribute 'Bogus'; it will be ignored.", stderr);
-
-		var (runCode, runStdout) = ExecuteBinary("UnknownAttrWarn", "Attributes");
-		Assert.Equal(0, runCode);
-		Assert.Contains("Answer: 5", runStdout);
-	}
-
-	[Fact]
-	public void Unknown_Attribute_Suppressed_Per_Declaration_Regardless_Of_Order()
-	{
-		var fileName = "Attributes/UnknownAttrSuppressed.cvl";
-		var (exitCode, _, stderr) = RunCompiler(fileName);
-
-		Assert.Equal(0, exitCode);
-		Assert.DoesNotContain("Unknown attribute", stderr);
-
-		var (runCode, runStdout) = ExecuteBinary("UnknownAttrSuppressed", "Attributes");
-		Assert.Equal(0, runCode);
-		Assert.Contains("Answer: 5", runStdout);
-	}
-
-	[Theory]
-	[InlineData("InlineOnFunction", "Answer: 42")]
-	[InlineData("NeverInlineOnFunction", "Answer: 12")]
-	[InlineData("InlineOnMethod", "Answer: 42")]
-	public void InlineAttributes_Compile_And_Run(string caseName, string expected)
-	{
-		var fileName = $"Attributes/Inlines/{caseName}.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-
-		var (runCode, runStdout) = ExecuteBinary(caseName, "Attributes/Inlines");
-		Assert.Equal(0, runCode);
-		Assert.Contains(expected.Replace("\r\n", "\n").Trim(), runStdout.Replace("\r\n", "\n").Trim());
-	}
-
-	[Fact]
-	public void Inline_Emits_AlwaysInline_Attribute_In_IR()
-	{
-		var fileName = "Attributes/Inlines/InlineOnFunction.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-		Assert.Contains("""{ "alwaysinline" }""", stdout.Replace("\r\n", "\n"));
-	}
-
-	[Fact]
-	public void NeverInline_Emits_NoInline_Attribute_In_IR()
-	{
-		var fileName = "Attributes/Inlines/NeverInlineOnFunction.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-		Assert.Contains("""{ "noinline" }""", stdout.Replace("\r\n", "\n"));
-	}
-
-	[Fact]
-	public void Inline_On_Recursive_Function_Warns_But_Still_Runs()
-	{
-		var fileName = "Attributes/Inlines/InlineOnRecursiveWarn.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-
-		Assert.Equal(0, exitCode);
-		Assert.Contains("Analysis Warning CVL1401", stderr);
-		Assert.Contains("Function 'Fib' is recursive; LLVM may ignore the '[Inline]' hint.", stderr);
-
-		var (runCode, runStdout) = ExecuteBinary("InlineOnRecursiveWarn", "Attributes/Inlines");
-		Assert.Equal(0, runCode);
-		Assert.Contains("Answer: 5", runStdout);
-	}
-
-	[Fact]
-	public void Inline_And_NeverInline_Conflict_Fails()
-	{
-		var fileName = "Attributes/Inlines/InlineConflictFail.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-
-		Assert.Equal(1, exitCode);
-		Assert.Contains("Attribute '[Inline]' cannot be combined with the other inlining attribute on the same declaration.", stderr);
-	}
-
-	[Fact]
-	public void Tbaa_Scalar_Field_Access_Emits_Tags_In_IR()
-	{
-		var fileName = "Attributes/Tbaa/TbaaScalarField.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-		Assert.Contains("!tbaa", stdout.Replace("\r\n", "\n"));
-
-		(exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-		var (runCode, runStdout) = ExecuteBinary("TbaaScalarField", "Attributes/Tbaa");
-		Assert.Equal(0, runCode);
-		Assert.Contains("Answer: 9", runStdout);
-	}
-
-	[Fact]
-	public void Tbaa_Refvar_Access_Is_Tagged_In_IR()
-	{
-		var fileName = "Attributes/Tbaa/TbaaRefvarTagged.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-		Assert.Contains("!tbaa", stdout.Replace("\r\n", "\n"));
-
-		(exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-		var (runCode, runStdout) = ExecuteBinary("TbaaRefvarTagged", "Attributes/Tbaa");
-		Assert.Equal(0, runCode);
-		Assert.Contains("Answer: 43", runStdout);
-	}
-
-	[Fact]
-	public void Tbaa_UnsafeBody_Is_Suppressed_In_IR()
-	{
-		var fileName = "Attributes/Tbaa/TbaaUnsafeSuppressed.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-		AssertNoTbaaInFunction(stdout, "Poke");
-
-		(exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-		var (runCode, runStdout) = ExecuteBinary("TbaaUnsafeSuppressed", "Attributes/Tbaa");
-		Assert.Equal(0, runCode);
-		Assert.Contains("Answer: 1", runStdout);
-	}
-
-	[Fact]
-	public void Tbaa_Struct_With_Ref_Field_Is_Suppressed_In_IR()
-	{
-		var fileName = "Attributes/Tbaa/TbaaRefFieldSuppressed.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-		AssertNoTbaaInFunction(stdout, "ReadId");
-
-		(exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-		var (runCode, runStdout) = ExecuteBinary("TbaaRefFieldSuppressed", "Attributes/Tbaa");
-		Assert.Equal(0, runCode);
-		Assert.Contains("Answer: 3", runStdout);
-	}
-
 	/// <summary>
 	/// Asserts that no emitted LLVM function whose mangled symbol begins with
 	/// <paramref name="symbolPrefix"/> carries '!tbaa' metadata. The module always
@@ -224,7 +12,7 @@ public sealed class AttributesTests : CompilerTestBase
 	/// suppression rules must be checked against the fixture's own functions rather
 	/// than the whole module.
 	/// </summary>
-	private static void AssertNoTbaaInFunction(string ir, string symbolPrefix)
+	protected static void AssertNoTbaaInFunction(string ir, string symbolPrefix)
 	{
 		var prefix = "@" + symbolPrefix;
 		string? current = null;
@@ -248,14 +36,161 @@ public sealed class AttributesTests : CompilerTestBase
 		Assert.True(sawFunction, $"Expected the emitted IR to define a function beginning with '{prefix}'.");
 	}
 
-	[Fact]
-	public void Tbaa_NoTbaa_Flag_Suppresses_Tags_In_IR()
+	/// <summary>
+	/// Extracts top-level LLVM function parameters while preserving attribute
+	/// argument commas inside nested parentheses.
+	/// </summary>
+	protected static IReadOnlyList<string> SplitAbiFunctionParameters(string definition)
 	{
-		var fileName = "Attributes/Tbaa/TbaaScalarField.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0", "--no-tbaa");
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-		Assert.DoesNotContain("!tbaa", stdout.Replace("\r\n", "\n"));
+		var parameters = new List<string>();
+		var open = definition.IndexOf('(');
+		if (open < 0)
+			throw new InvalidOperationException("Function definition has no parameter list: " + definition);
+
+		var depth = 1;
+		var start = open + 1;
+		for (var index = open + 1; index < definition.Length; index++)
+		{
+			var character = definition[index];
+			if (character == '(')
+			{
+				depth++;
+			}
+			else if (character == ')')
+			{
+				depth--;
+				if (depth == 0)
+				{
+					parameters.Add(definition.Substring(start, index - start).Trim());
+					return parameters;
+				}
+			}
+			else if (character == ',' && depth == 1)
+			{
+				parameters.Add(definition.Substring(start, index - start).Trim());
+				start = index + 1;
+			}
+		}
+
+		throw new InvalidOperationException("Function definition has an unterminated parameter list: " + definition);
 	}
+
+}
+
+
+public sealed class AttributesTests : AttributesTestBase
+{
+	[Fact]
+	public void Unknown_Attribute_Warns_But_Still_Compiles_And_Runs()
+	{
+		var fileName = "Attributes/UnknownAttrWarn.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName);
+
+		Assert.Equal(0, exitCode);
+		Assert.Contains("Analysis Warning CVL1002", stderr);
+		Assert.Contains("Unknown attribute 'Bogus'; it will be ignored.", stderr);
+
+		var (runCode, runStdout) = ExecuteBinary("UnknownAttrWarn", "Attributes");
+		Assert.Equal(0, runCode);
+		Assert.Contains("Answer: 5", runStdout);
+	}
+
+
+	[Fact]
+	public void Inline_On_Recursive_Function_Warns_But_Still_Runs()
+	{
+		var fileName = "Attributes/Inlines/InlineOnRecursiveWarn.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName);
+
+		Assert.Equal(0, exitCode);
+		Assert.Contains("Analysis Warning CVL1401", stderr);
+		Assert.Contains("Function 'Fib' is recursive; LLVM may ignore the '[Inline]' hint.", stderr);
+
+		var (runCode, runStdout) = ExecuteBinary("InlineOnRecursiveWarn", "Attributes/Inlines");
+		Assert.Equal(0, runCode);
+		Assert.Contains("Answer: 5", runStdout);
+	}
+
+
+	[Fact]
+	public void Tbaa_Refvar_Access_Is_Tagged_In_IR()
+	{
+		var fileName = "Attributes/Tbaa/TbaaRefvarTagged.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+		Assert.Contains("!tbaa", stdout.Replace("\r\n", "\n"));
+
+		(exitCode, stdout, stderr) = RunCompiler(fileName);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+		var (runCode, runStdout) = ExecuteBinary("TbaaRefvarTagged", "Attributes/Tbaa");
+		Assert.Equal(0, runCode);
+		Assert.Contains("Answer: 43", runStdout);
+	}
+
+
+	/// <summary>
+	/// Valid disjoint local references are a deliberate unsafe assertion. Compare
+	/// output at different optimization levels so LLVM's noalias promise cannot
+	/// silently change observable writes.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NoAlias_Unsafe_Disjoint_Pointers_Run_At_All_Optimization_Levels(string optimization)
+	{
+		const string fileName = "Attributes/NoAliasUnsafeDisjointArgs.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		var (runCode, runStdout) = ExecuteBinary("NoAliasUnsafeDisjointArgs", "Attributes");
+		Assert.Equal(0, runCode);
+		Assert.Contains("42", runStdout);
+	}
+
+
+	/// <summary>
+	/// A proven violation is diagnosed, but the explicit unsafe assertion remains in the IR.
+	/// Never execute the undefined call.
+	/// </summary>
+	[Theory]
+	[InlineData("NoAliasProvenViolation", true)]
+	[InlineData("NoAliasUnusedOverlap", false)]
+	public void NoAlias_WarnsOnlyForProvenCompetingAccesses(string caseName, bool warns)
+	{
+		var fileName = $"Attributes/{caseName}.cvl";
+		var (exitCode, ir, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(exitCode, ir, stderr, fileName);
+		Assert.Equal(warns, stderr.Contains("CVL1016", StringComparison.Ordinal));
+		var definition = Assert.Single(ir.Split('\n'), line => line.TrimStart().StartsWith("define ", StringComparison.Ordinal) && line.Contains("@SetValues", StringComparison.Ordinal));
+		Assert.Contains(" noalias ", definition);
+	}
+
+
+	/// <summary>
+	/// The MIR proof covers branches and actual reads, not merely the
+	/// source-level mutable reference capability or number of writes.
+	/// Imported declarations retain only their explicit assertions.
+	/// </summary>
+	[Fact]
+	public void NoAlias_MirProofRequiresExclusiveAccessPath()
+	{
+		var (_, context) = AnalyzeProject("Attributes/NoAliasMirAccessPaths.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var selected = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "SetConditional").Value;
+		var competing = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "ReadCompeting").Value;
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "CallOpaque").Value;
+		var known = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "CallKnown").Value;
+		var relayCompeting = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "RelayCompeting").Value;
+		Assert.False(selected.RequiresNoAliasPrecondition);
+		Assert.Equal(1, Assert.Single(context.AbiPlans.GetDefinitionNoAlias(selected, null)).Index);
+		Assert.Empty(context.AbiPlans.GetDefinitionNoAlias(selected, null, isDefinition: false));
+		Assert.Empty(context.AbiPlans.GetDefinitionNoAlias(competing, null));
+		Assert.Empty(context.AbiPlans.GetDefinitionNoAlias(opaque, null));
+		Assert.Equal(2, Assert.Single(context.AbiPlans.GetDefinitionNoAlias(known, null)).Index);
+		Assert.False(known.RequiresNoAliasPrecondition);
+		Assert.Empty(context.AbiPlans.GetDefinitionNoAlias(relayCompeting, null));
+	}
+
 
 	[Theory]
 	[InlineData("NoAliasOnFunctionFail", "Attribute '[NoAlias]' cannot be applied in Safe context.")]

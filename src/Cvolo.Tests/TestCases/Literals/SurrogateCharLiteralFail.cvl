@@ -1,0 +1,5 @@
+int main()
+{
+    char value = '\u{D800}';
+    return 0;
+}

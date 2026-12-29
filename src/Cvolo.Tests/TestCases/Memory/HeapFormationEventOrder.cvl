@@ -1,0 +1,33 @@
+/// <summary>
+/// Feature: Heap object acquisition precedes field evaluation, while
+/// array length evaluation precedes acquisition. Complete values are
+/// destroyed before their backing is released in reverse lexical order.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Mark(int value)
+{
+	Console.WriteLine(value);
+	return value;
+}
+
+int main()
+{
+	var Resource resource = heap Resource { Id: Mark(42) };
+	var int[] values = heap int[Mark(2)];
+	Console.WriteLine(values.Length);
+	return 0;
+}

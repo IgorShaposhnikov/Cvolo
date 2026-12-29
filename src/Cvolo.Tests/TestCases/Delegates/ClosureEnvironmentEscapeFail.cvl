@@ -1,0 +1,15 @@
+/// <summary>
+/// Feature: A capturing lambda environment may not escape through a long-lived store.
+/// </summary>
+delegate int UnaryInt(int value);
+
+void Install(ref UnaryInt target)
+{
+    int offset = 5;
+    target = (x) => x + offset;
+}
+
+int main()
+{
+    return 0;
+}

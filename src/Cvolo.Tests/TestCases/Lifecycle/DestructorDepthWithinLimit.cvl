@@ -72,7 +72,9 @@ struct T_0 { T_1 N; int X; }
 int main() {
     Console.WriteLine("main start");
     {
-        T_0 v;
+        // Reserving storage alone must not create a destructor obligation.
+        var T_0 v;
+        v.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N.N = Leaf { Handle: 1 };
         Console.WriteLine("in block");
     }
     Console.WriteLine("main end");

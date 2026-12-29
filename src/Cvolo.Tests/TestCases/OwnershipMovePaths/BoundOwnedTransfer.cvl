@@ -1,0 +1,43 @@
+/// <summary>
+/// Feature: Whole resource transfers through declarations, replacement,
+/// by-value calls and returns destroy each owner exactly once.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+Resource MakeOwner()
+{
+    Resource result = Resource { Id: 1 };
+    return result;
+}
+
+void ConsumeOwner(Resource value)
+{
+}
+
+void Calculate()
+{
+    Resource first = MakeOwner();
+    Resource moved = first;
+    var Resource target = Resource { Id: 2 };
+    target = moved;
+    ConsumeOwner(target);
+}
+
+int main()
+{
+    Calculate();
+    return 0;
+}

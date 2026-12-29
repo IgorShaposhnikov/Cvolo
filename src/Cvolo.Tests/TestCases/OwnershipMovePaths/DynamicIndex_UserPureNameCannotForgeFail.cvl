@@ -1,0 +1,36 @@
+struct Convert { int value; }
+
+extension Convert
+{
+    void .Touch(int value)
+    {
+    }
+}
+
+struct Resource { int Id; }
+
+extension Resource
+{
+    ~Resource()
+    {
+        System.Console.WriteLine($"drop={Id}");
+    }
+}
+
+void Consume(Resource r)
+{
+    System.Console.WriteLine($"consume={r.Id}");
+}
+
+int main()
+{
+    var Resource[2] values;
+    int i = 0;
+    values[i] = Resource { Id: 7 };
+    if (values.IsLive(i))
+    {
+        Convert.Touch(i);
+        Consume(values[i]);
+    }
+    return 0;
+}

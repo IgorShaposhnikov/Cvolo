@@ -1,0 +1,6 @@
+namespace EffectIdentityChangedApi;
+
+public int Echo(int value)
+{
+    return value + 1;
+}

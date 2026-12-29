@@ -1,0 +1,152 @@
+/// <summary>
+/// Feature: Fresh resource factory chains preserve independent ownership
+/// through alternative directly returned producers and a shared leaf.
+/// Transitive opaque effects and recursive producer cycles remain unproved.
+/// </summary>
+using System;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Adjust(int value)
+{
+	return value + 1;
+}
+
+int Normalize(int value)
+{
+	return Adjust(value) - 1;
+}
+
+Child MakeLeaf(int id)
+{
+	return Child { Id = Normalize(id) };
+}
+
+Child MakeLeft(int id)
+{
+	return MakeLeaf(id);
+}
+
+Child MakeRight(int id)
+{
+	return MakeLeaf(id);
+}
+
+Child Make(int id)
+{
+	if (id == 120)
+	{
+		return MakeLeft(id);
+	}
+
+	return MakeRight(id);
+}
+
+int Observe(int value)
+{
+	Console.WriteLine(value);
+	return value;
+}
+
+int ObserveIndirectly(int value)
+{
+	return Observe(value);
+}
+
+Child MakeOpaqueLeaf(int id)
+{
+	return Child { Id = ObserveIndirectly(id) };
+}
+
+Child MakeOpaque(int id)
+{
+	return MakeOpaqueLeaf(id);
+}
+
+Child MakeRecursive(int id)
+{
+	if (id == 0)
+	{
+		return Child { Id = id };
+	}
+
+	return MakeRecursive(id - 1);
+}
+
+struct Parent
+{
+	int Id;
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		Console.WriteLine(Id);
+		Child local = Make(300 + Id);
+		_ = Make(100 + Id);
+		if (Id == 20)
+		{
+			return;
+		}
+
+		Make(200 + Id);
+		Console.WriteLine(99);
+	}
+}
+
+struct OpaqueParent
+{
+	Child First;
+}
+
+extension OpaqueParent
+{
+	~OpaqueParent()
+	{
+		_ = MakeOpaque(70);
+	}
+}
+
+struct RecursiveParent
+{
+	Child First;
+}
+
+extension RecursiveParent
+{
+	~RecursiveParent()
+	{
+		_ = MakeRecursive(1);
+	}
+}
+
+void Normal()
+{
+	Parent owner = Parent { Id = 10, First = Child { Id = 1 }, Second = Child { Id = 2 } };
+}
+
+void Early()
+{
+	Parent owner = Parent { Id = 20, First = Child { Id = 3 }, Second = Child { Id = 4 } };
+}
+
+int main()
+{
+	Normal();
+	Early();
+	return 0;
+}

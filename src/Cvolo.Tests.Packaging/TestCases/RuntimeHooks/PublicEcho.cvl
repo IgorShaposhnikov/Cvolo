@@ -1,0 +1,6 @@
+namespace BoundaryApi;
+
+public int Echo(int value)
+{
+    return value;
+}

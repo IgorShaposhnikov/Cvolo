@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: An UnsafeBody implementation callable remains a safe function group
+/// and can be stored in a safe delegate without exposing unsafe capabilities.
+/// </summary>
+delegate int Handler(int value);
+
+[UnsafeBody]
+int Compute(int value)
+{
+    return value + 1;
+}
+
+int main()
+{
+    Handler handler = Compute;
+    return handler(4) == 5 ? 0 : 1;
+}

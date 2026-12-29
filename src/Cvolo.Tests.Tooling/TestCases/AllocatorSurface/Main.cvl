@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: Canonical System.Memory Heap and HeapArray owners expose
+/// allocation, borrow and mutation operations for tooling inspection.
+/// </summary>
+using System.Memory;
+
+namespace Application;
+
+int main()
+{
+    val Heap<int, SystemAllocator> item = Heap<int, SystemAllocator>.Create(41);
+    val int current = item.Get();
+    item.Mutate() = current + 1;
+    val HeapArray<int, SystemAllocator> values = HeapArray<int, SystemAllocator>.Create(3);
+    values.Mutate(1) = 7;
+    return values.Get(1) - 7;
+}

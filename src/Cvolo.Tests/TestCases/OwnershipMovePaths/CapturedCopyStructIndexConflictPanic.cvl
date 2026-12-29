@@ -1,0 +1,32 @@
+/// <summary>
+/// Feature: Overlapping incompatible Copy-struct loans trap using the
+/// originally captured logical index, not the changed index variable.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+int Calculate(int firstIndex, int secondIndex)
+{
+	var Point[3] values =
+	{
+		Point { X: 10 },
+		Point { X: 20 },
+		Point { X: 30 }
+	};
+	var i = firstIndex;
+	refvar Point first = refvar values[i];
+	i = 1;
+	ref Point second = ref values[secondIndex];
+	return first.X + second.X;
+}
+
+int main()
+{
+	int result = Calculate(0, 0);
+	Console.WriteLine("after-loan");
+	return result;
+}

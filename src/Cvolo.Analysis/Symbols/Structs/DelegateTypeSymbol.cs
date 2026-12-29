@@ -7,70 +7,129 @@ namespace Cvolo.Analysis.Symbols.Structs;
 /// { invoke thunk pointer, context pointer }; a native delegate is a
 /// single C function pointer. Only the safe family gets the uniform
 /// thunk ABI (see the ''Safe Delegates &amp; Borrowed Closures'' increment).
-/// Nominal identity is the fully-qualified mangled name plus generic arity;
+/// Nominal identity is the defining declaration plus canonical type arguments;
 /// two distinct declarations remain distinct types even with identical
 /// signatures, so identity must never reduce to signature shape.
 /// </summary>
-public sealed class DelegateTypeSymbol : TypeSymbol
+public sealed class DelegateTypeSymbol(
+	string name,
+	TypeSymbol returnType,
+	IReadOnlyList<ParameterSymbol> parameters,
+	IReadOnlyList<string> genericParameters,
+	IReadOnlyList<TypeSymbol> genericTypeArguments,
+	bool isNative,
+	string? callingConvention,
+	TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
-	/// <summary>The ABI size of a safe delegate value: two native words.</summary>
+	/// <summary>
+	/// The ABI size of a safe delegate value: two native words.
+	/// </summary>
 	public const int SafeDelegateWordCount = 2;
 
-	/// <summary>The required uniform thunk signature parameter list (context pointer first).</summary>
+	/// <summary>
+	/// The required uniform thunk signature parameter list (context pointer first).
+	/// </summary>
 	private static readonly string[] ThunkContextPrefix = ["void*"];
 
-	public TypeSymbol ReturnType { get; }
-	public IReadOnlyList<ParameterSymbol> Parameters { get; }
+	private TypeSymbol _returnType = returnType;
+	private IReadOnlyList<ParameterSymbol> _parameters = parameters;
 
-	/// <summary>True for the 'unsafe "C"' native function-pointer family.</summary>
-	public bool IsNative { get; }
+	/// <summary>
+	/// Dependent signatures read completed definition facts on demand. Publishing the type key
+	/// does not require a concrete signature or runtime representation.
+	/// </summary>
+	internal Func<TypeSymbol>? ProjectOpenReturnType { get; init; }
 
-	/// <summary>Calling convention name for native delegates (e.g. "C"), else null.</summary>
-	public string? CallingConvention { get; }
+	/// <summary>
+	/// Dependent parameter list projected from the completed definition for open applications.
+	/// </summary>
+	internal Func<IReadOnlyList<ParameterSymbol>>? ProjectOpenParameters { get; init; }
 
-	/// <summary>Generic parameter names for template declarations (empty for non-generic).</summary>
-	public IReadOnlyList<string> GenericParameters { get; }
-
-	/// <summary>Concrete type arguments for an instantiated generic delegate (empty otherwise).</summary>
-	public IReadOnlyList<TypeSymbol> GenericTypeArguments { get; }
-
-	/// <summary>True when this symbol is the uninstantiated generic template declaration.</summary>
-	public bool IsTemplate => GenericParameters.Count > 0;
-
-	/// <summary>True when this symbol is a fully-applied generic instantiation.</summary>
-	public bool IsInstantiation => GenericTypeArguments.Count > 0;
-
-	public DelegateTypeSymbol(
-		string name,
-		TypeSymbol returnType,
-		IReadOnlyList<ParameterSymbol> parameters,
-		IReadOnlyList<string> genericParameters,
-		IReadOnlyList<TypeSymbol> genericTypeArguments,
-		bool isNative,
-		string? callingConvention)
-		: base(name)
+	/// <summary>
+	/// Return type of the delegate signature, projected from the definition for open applications.
+	/// </summary>
+	public TypeSymbol ReturnType
 	{
-		ReturnType = returnType;
-		Parameters = parameters;
-		GenericParameters = genericParameters;
-		GenericTypeArguments = genericTypeArguments;
-		IsNative = isNative;
-		CallingConvention = callingConvention;
+		get => ProjectOpenReturnType is null ? _returnType : ProjectOpenReturnType();
 	}
 
 	/// <summary>
-	/// Stable nominal identity: fully-qualified mangled name + generic arity.
-	/// Independent of signature shape and of the name-only base equality.
+	/// Parameter list of the delegate signature, projected from the definition for open applications.
 	/// </summary>
-	private string NominalIdentity => $"{Name}|arity:{GenericParameters.Count}";
+	public IReadOnlyList<ParameterSymbol> Parameters
+	{
+		get => ProjectOpenParameters is null ? _parameters : ProjectOpenParameters();
+	}
 
-	public override bool Equals(object? obj) => obj is DelegateTypeSymbol other && NominalIdentity == other.NominalIdentity;
+	/// <summary>
+	/// True for the 'unsafe "C"' native function-pointer family.
+	/// </summary>
+	public bool IsNative { get; } = isNative;
 
-	public override int GetHashCode() => NominalIdentity.GetHashCode();
+	/// <summary>
+	/// Calling convention name for native delegates (e.g. "C"), else null.
+	/// </summary>
+	public string? CallingConvention { get; } = callingConvention;
 
-	public override string ToString() => $"delegate {ReturnType.Name} {Name}";
+	/// <summary>
+	/// Generic parameter names for template declarations (empty for non-generic).
+	/// </summary>
+	public IReadOnlyList<string> GenericParameters { get; } = genericParameters;
 
-	/// <summary>Synthetic parameter list of the uniform thunk: (void* context, P...).</summary>
-	public IReadOnlyList<TypeSymbol> ThunkParameterTypes =>
-		[new RawPointerTypeSymbol(TypeSymbol.Void), .. Parameters.Select(p => p.Type)];
+	/// <summary>
+	/// Ordered bound arguments for a generic application; empty for a declaration.
+	/// </summary>
+	public IReadOnlyList<TypeSymbol> GenericTypeArguments { get; } = Array.AsReadOnly(genericTypeArguments.ToArray());
+
+	/// <summary>
+	/// True when this symbol is the uninstantiated generic template declaration.
+	/// </summary>
+	public bool IsTemplate => GenericParameters.Count > 0;
+
+	/// <summary>
+	/// True when this symbol is a fully-applied generic instantiation.
+	/// </summary>
+	public bool IsInstantiation
+	{
+		get
+		{
+			if (GenericTypeArguments.Count == 0)
+				return false;
+
+			return OpenApplication is null;
+		}
+	}
+
+	/// <summary>
+	/// Completes the signature of a placeholder registered by the declaration-order-independent
+	/// type predeclaration pass. The instance keeps its nominal identity and the exact object
+	/// references captured by forward resolution, so a mutually recursive delegate pair resolves
+	/// without ever swapping the symbol out from under an existing reference.
+	/// </summary>
+	public void CompleteSignature(TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters)
+	{
+		_returnType = returnType;
+		_parameters = parameters;
+	}
+
+	/// <summary>
+	/// Formats the delegate type as its source-facing declaration spelling.
+	/// </summary>
+	public override string ToString()
+	{
+		return $"delegate {ReturnType.Name} {Name}";
+	}
+
+	/// <summary>
+	/// Synthetic parameter list of the uniform thunk: (void* context, P...).
+	/// </summary>
+	public IReadOnlyList<TypeSymbol> ThunkParameterTypes
+	{
+		get
+		{
+			var parameterTypes = Parameters.Select(parameter => parameter.Type);
+
+			return [new RawPointerTypeSymbol(TypeSymbol.Void), .. parameterTypes];
+		}
+	}
 }

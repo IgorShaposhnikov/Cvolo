@@ -1,0 +1,21 @@
+struct Movable
+{
+    public int Data;
+}
+
+extension Movable
+{
+    ~Movable()
+    {
+    }
+}
+
+int Read<T, A>(T value) where default A : Movable
+{
+    return 0;
+}
+
+int main()
+{
+    return 0;
+}

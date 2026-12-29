@@ -1,0 +1,17 @@
+struct Pair
+{
+    int X;
+    int Y;
+}
+
+global Pair Value = Pair { X: 1, Y: RuntimeValue() };
+
+int RuntimeValue()
+{
+    return 7;
+}
+
+int main()
+{
+    return 0;
+}

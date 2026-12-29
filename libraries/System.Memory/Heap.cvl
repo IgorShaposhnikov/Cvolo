@@ -1,0 +1,395 @@
+﻿namespace System.Memory;
+
+extern void abort();
+
+/// <summary>
+/// Owns one constructed T element in provider storage. The allocator
+/// instance and the exact allocation layout are retained by value so
+/// deallocation uses the same provider configuration and layout.
+/// </summary>
+public struct Heap<T, A>
+    where A : Allocator
+    where default A : DefaultAllocator
+{
+    T* Ptr;
+    A AllocatorInstance;
+}
+
+/// <summary>
+/// Owns a dynamically sized sequence of in-place constructed T elements.
+/// Zero-count and zero-byte storage retain logical length with no provider
+/// call and only deallocate non-empty physical backing.
+/// </summary>
+public struct HeapArray<T, A>
+    where A : Allocator
+    where default A : DefaultAllocator
+{
+    T* Data;
+    int Length;
+    A AllocatorInstance;
+}
+
+public extension Heap<T, A>
+{
+    /// <summary>
+    /// Constructs one heap element directly in newly acquired storage.
+    /// </summary>
+    [UnsafeBody]
+    Heap(A allocator, Layout layout, void* storage, T value)
+    {
+        AllocatorInstance = allocator;
+        Ptr = (T*)storage;
+        if (layout.Size != 0)
+        {
+            *Ptr = value;
+        }
+    }
+
+    [UnsafeBody]
+    Heap(T value)
+    {
+        AllocatorInstance = default(A);
+        Layout layout = Layout.FromType<T>();
+        if (layout.Size == 0)
+        {
+            Ptr = (T*)1;
+            return;
+        }
+
+        val storage = AllocatorInstance.Alloc(layout);
+        if (storage == null)
+        {
+            abort();
+        }
+        Ptr = (T*)storage;
+        *Ptr = value;
+    }
+
+    /// <summary>
+    /// Returns a read-only borrow of the live element owned by this heap.
+    /// </summary>
+    [UnsafeBody]
+    unsafe ref T Get(ref this)
+    {
+        return ref *Ptr;
+    }
+
+    /// <summary>
+    /// Returns a mutable borrow of the live element owned by this heap.
+    /// </summary>
+    [UnsafeBody]
+    unsafe refvar T Mutate(refvar this)
+    {
+        return refvar *Ptr;
+    }
+
+    [UnsafeBody]
+    ~Heap()
+    {
+        Layout layout = Layout.FromType<T>();
+        if (Ptr != null && layout.Size != 0)
+        {
+            AllocatorInstance.Dealloc((void*)Ptr, layout);
+            Ptr = default(T*);
+        }
+    }
+
+    [UnsafeBody]
+    public unsafe Heap<T, A> .Create(T value)
+    {
+        val allocator = default(A);
+        Layout layout = Layout.FromType<T>();
+        if (layout.Size == 0)
+        {
+            return Heap<T, A>(allocator, layout, (void*)1, value);
+        }
+
+        val storage = allocator.Alloc(layout);
+        if (storage == (void*)0)
+        {
+            abort();
+        }
+        return Heap<T, A>(allocator, layout, storage, value);
+    }
+
+    [UnsafeBody]
+    public unsafe Heap<T, A> .Create(A allocator, T value)
+    {
+        Layout layout = Layout.FromType<T>();
+        if (layout.Size == 0)
+        {
+            return Heap<T, A>(allocator, layout, (void*)1, value);
+        }
+
+        val storage = allocator.Alloc(layout);
+        if (storage == (void*)0)
+        {
+            abort();
+        }
+        return Heap<T, A>(allocator, layout, storage, value);
+    }
+
+    [UnsafeBody]
+    public unsafe Result<Heap<T, A>, AllocationError> .TryCreate(A allocator, T value)
+    {
+        Layout layout = Layout.FromType<T>();
+        if (layout.Size == 0)
+            return Result<Heap<T, A>, AllocationError> { Ok: Heap<T, A>(allocator, layout, (void*)1, value) };
+
+        val storage = allocator.Alloc(layout);
+        if (storage == (void*)0)
+            return Result<Heap<T, A>, AllocationError> { Err: AllocationError.OutOfMemory };
+
+        return Result<Heap<T, A>, AllocationError> { Ok: Heap<T, A>(allocator, layout, storage, value) };
+    }
+
+    [UnsafeBody]
+    public unsafe Result<Heap<T, A>, AllocationError> .TryCreate(T value)
+    {
+        val allocator = default(A);
+        Layout layout = Layout.FromType<T>();
+        if (layout.Size == 0)
+        {
+            val sentinel = (void*)1;
+            return Result<Heap<T, A>, AllocationError> { Ok: Heap<T, A>(allocator, layout, sentinel, value) };
+        }
+
+        val storage = allocator.Alloc(layout);
+        if (storage == (void*)0)
+            return Result<Heap<T, A>, AllocationError> { Err: AllocationError.OutOfMemory };
+
+        return Result<Heap<T, A>, AllocationError> { Ok: Heap<T, A>(allocator, layout, storage, value) };
+    }
+}
+
+public extension HeapArray<T, A>
+{
+    [UnsafeBody]
+    HeapArray(int length, Layout layout)
+    {
+        AllocatorInstance = default(A);
+        if (length <= 0 || layout.Size == 0)
+        {
+            Length = length <= 0 ? 0 : length;
+            Data = (T*)1;
+            return;
+        }
+
+        var nuint bytes = layout.Size * (nuint)length;
+        if (bytes / (nuint)length != layout.Size)
+        {
+            Length = 0;
+            Data = (T*)1;
+            return;
+        }
+
+        var nuint* raw = (nuint*)AllocatorInstance.Alloc(Layout(bytes, layout.Alignment));
+        if (raw == null)
+        {
+            Length = 0;
+            Data = (T*)1;
+            return;
+        }
+
+        Data = (T*)raw;
+        Length = length;
+    }
+
+    [UnsafeBody]
+    HeapArray(int length, Layout layout, A allocator)
+    {
+        AllocatorInstance = allocator;
+        if (length <= 0 || layout.Size == 0)
+        {
+            Length = length <= 0 ? 0 : length;
+            Data = (T*)1;
+            return;
+        }
+
+        var nuint bytes = layout.Size * (nuint)length;
+        if (bytes / (nuint)length != layout.Size)
+        {
+            Length = 0;
+            Data = (T*)1;
+            return;
+        }
+
+        var nuint* raw = (nuint*)AllocatorInstance.Alloc(Layout(bytes, layout.Alignment));
+        if (raw == null)
+        {
+            Length = 0;
+            Data = (T*)1;
+            return;
+        }
+
+        Data = (T*)raw;
+        Length = length;
+    }
+
+    [UnsafeBody]
+    HeapArray(int length, Layout layout, A allocator, void* storage)
+    {
+        AllocatorInstance = allocator;
+        Length = length;
+        Data = (T*)storage;
+    }
+
+    /// <summary>
+    /// Returns a read-only borrow of one live element after checking its
+    /// logical bounds against this owner's initialized length.
+    /// </summary>
+    [UnsafeBody]
+    unsafe ref T Get(ref this, int index)
+    {
+        if (index < 0 || index >= Length)
+        {
+            abort();
+        }
+        return ref *(Data + index);
+    }
+
+    /// <summary>
+    /// Returns a mutable borrow of one live element after checking its
+    /// logical bounds against this owner's initialized length.
+    /// </summary>
+    [UnsafeBody]
+    unsafe refvar T Mutate(refvar this, int index)
+    {
+        if (index < 0 || index >= Length)
+        {
+            abort();
+        }
+        return refvar *(Data + index);
+    }
+
+    [UnsafeBody]
+    ~HeapArray()
+    {
+        Layout layout = Layout.FromType<T>();
+        if (Length > 0 && layout.Size != 0 && Data != (T*)1)
+        {
+            val bytes = layout.Size * (nuint)Length;
+            AllocatorInstance.Dealloc((void*)Data, Layout(bytes, layout.Alignment));
+            Data = default(T*);
+            Length = 0;
+        }
+    }
+
+    [UnsafeBody]
+    public unsafe HeapArray<T, A> .Create(A allocator, int length)
+    {
+        if (length < 0)
+        {
+            abort();
+        }
+
+        Layout elementLayout = Layout.FromType<T>();
+        val bytes = elementLayout.Size * (nuint)length;
+        if (length > 0 && bytes / (nuint)length != elementLayout.Size)
+        {
+            abort();
+        }
+
+        if (elementLayout.Alignment == 0 || elementLayout.Alignment > 268435456
+            || (elementLayout.Alignment & (elementLayout.Alignment - 1)) != 0)
+        {
+            abort();
+        }
+
+        if (length == 0 || elementLayout.Size == 0)
+        {
+            return HeapArray<T, A>(length, elementLayout, allocator, (void*)1);
+        }
+
+        val storage = allocator.Alloc(Layout(bytes, elementLayout.Alignment));
+        if (storage == null)
+        {
+            abort();
+        }
+        return HeapArray<T, A>(length, elementLayout, allocator, storage);
+    }
+
+    [UnsafeBody]
+    public unsafe Result<HeapArray<T, A>, AllocationError> .TryCreate(A allocator, int length)
+    {
+        if (length < 0)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.InvalidSize };
+
+        Layout elementLayout = Layout.FromType<T>();
+        val bytes = elementLayout.Size * (nuint)length;
+        if (length > 0 && bytes / (nuint)length != elementLayout.Size)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.SizeOverflow };
+
+        if (elementLayout.Alignment == 0 || elementLayout.Alignment > 268435456
+            || (elementLayout.Alignment & (elementLayout.Alignment - 1)) != 0)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.UnsupportedAlignment };
+
+        if (length == 0 || elementLayout.Size == 0)
+            return Result<HeapArray<T, A>, AllocationError> { Ok: HeapArray<T, A>(length, elementLayout, allocator, (void*)1) };
+
+        val storage = allocator.Alloc(Layout(bytes, elementLayout.Alignment));
+        if (storage == null)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.OutOfMemory };
+        return Result<HeapArray<T, A>, AllocationError> { Ok: HeapArray<T, A>(length, elementLayout, allocator, storage) };
+    }
+
+    [UnsafeBody]
+    public unsafe HeapArray<T, A> .Create(int length)
+    {
+        if (length < 0)
+        {
+            abort();
+        }
+
+        val allocator = default(A);
+        Layout elementLayout = Layout.FromType<T>();
+        val bytes = elementLayout.Size * (nuint)length;
+        if (length > 0 && bytes / (nuint)length != elementLayout.Size)
+        {
+            abort();
+        }
+
+        if (elementLayout.Alignment == 0 || elementLayout.Alignment > 268435456
+            || (elementLayout.Alignment & (elementLayout.Alignment - 1)) != 0)
+        {
+            abort();
+        }
+
+        if (length == 0 || elementLayout.Size == 0)
+        {
+            return HeapArray<T, A>(length, elementLayout, allocator, (void*)1);
+        }
+
+        val storage = allocator.Alloc(Layout(bytes, elementLayout.Alignment));
+        if (storage == null)
+        {
+            abort();
+        }
+        return HeapArray<T, A>(length, elementLayout, allocator, storage);
+    }
+
+    [UnsafeBody]
+    public unsafe Result<HeapArray<T, A>, AllocationError> .TryCreate(int length)
+    {
+        if (length < 0)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.InvalidSize };
+
+        val allocator = default(A);
+        Layout elementLayout = Layout.FromType<T>();
+        val bytes = elementLayout.Size * (nuint)length;
+        if (length > 0 && bytes / (nuint)length != elementLayout.Size)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.SizeOverflow };
+
+        if (elementLayout.Alignment == 0 || elementLayout.Alignment > 268435456
+            || (elementLayout.Alignment & (elementLayout.Alignment - 1)) != 0)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.UnsupportedAlignment };
+
+        if (length == 0 || elementLayout.Size == 0)
+            return Result<HeapArray<T, A>, AllocationError> { Ok: HeapArray<T, A>(length, elementLayout, allocator, (void*)1) };
+
+        val storage = allocator.Alloc(Layout(bytes, elementLayout.Alignment));
+        if (storage == null)
+            return Result<HeapArray<T, A>, AllocationError> { Err: AllocationError.OutOfMemory };
+        return Result<HeapArray<T, A>, AllocationError> { Ok: HeapArray<T, A>(length, elementLayout, allocator, storage) };
+    }
+}

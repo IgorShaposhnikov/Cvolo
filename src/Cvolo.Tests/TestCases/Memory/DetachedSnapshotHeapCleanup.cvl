@@ -1,0 +1,72 @@
+/// <summary>
+/// Feature: Detached aggregate snapshots and results cannot expose
+/// unrelated heap backing through a selected opaque local call.
+/// Actual heap loans still prevent a complete transfer proof.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Snapshot
+{
+	int Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+Snapshot Observe(Snapshot input)
+{
+	Console.WriteLine(input.Value);
+	return Snapshot { Value: input.Value + 1 };
+}
+
+void ObserveLoan(refvar Point point)
+{
+	Console.WriteLine(point.X);
+	point.X = point.X + 1;
+}
+
+unbound ref Point Exact(Snapshot input)
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	val observed = Observe(input);
+	selected.X = observed.Value;
+	return ref selected;
+}
+
+unbound ref Point Partial(Snapshot input)
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 91 };
+	refvar retained = refvar selected;
+	ObserveLoan(refvar retained);
+	val observed = Observe(input);
+	retained.X = observed.Value;
+	return ref retained;
+}
+
+int main()
+{
+	Snapshot firstInput(Value: 10);
+	ref first = Exact(firstInput);
+	Console.WriteLine(first.X);
+	Snapshot secondInput(Value: 30);
+	ref second = Partial(secondInput);
+	Console.WriteLine(second.X);
+	return 0;
+}

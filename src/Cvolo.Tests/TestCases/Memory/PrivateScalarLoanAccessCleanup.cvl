@@ -1,0 +1,67 @@
+/// <summary>
+/// Feature: Scalar reads and writes through a confined local loan do
+/// not publish the backing. An opaque use of that loan still excludes
+/// the owner from independent releases.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound refvar Point Confined()
+{
+	var Point selected = heap Point { X: 10 };
+	var Point independent = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar independentLoan = refvar independent;
+	independentLoan.X = independentLoan.X + 1;
+	unrelated.Id = unrelated.Id + independentLoan.X;
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Mixed()
+{
+	var Point selected = heap Point { X: 30 };
+	var Point exposed = heap Point { X: 40 };
+	var Resource independent = heap Resource { Id: 80 };
+	refvar exposedLoan = refvar exposed;
+	exposedLoan.X = exposedLoan.X + 1;
+	Observe(refvar exposedLoan);
+	refvar fieldLoan = refvar independent.Id;
+	fieldLoan = fieldLoan + 1;
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar confined = Confined();
+	Console.WriteLine(confined.X);
+	refvar mixed = Mixed();
+	Console.WriteLine(mixed.X);
+	return 0;
+}

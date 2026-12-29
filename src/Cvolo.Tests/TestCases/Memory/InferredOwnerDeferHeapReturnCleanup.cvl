@@ -1,0 +1,55 @@
+/// <summary>
+/// Feature: An independent whole-resource snapshot moves into each
+/// targeted defer activation without retaining the returned heap backing.
+/// The action releases its allocation and captured resource once.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound ref Point Build(int count, long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref selectedAlias = ref selected;
+	val offset = 10;
+	outer:
+	{
+		for (var int i = 0; i < count; i++)
+		{
+			Resource value = Resource { Id: i + 1 };
+			defer outer
+			{
+				var Resource temporary = heap Resource { Id: value.Id + offset };
+			}
+		}
+
+		return selectedAlias;
+	}
+}
+
+int main()
+{
+	long marker = 0;
+	ref empty = Build(0, marker);
+	Console.WriteLine(empty.X);
+	ref repeated = Build(2, marker);
+	Console.WriteLine(repeated.X);
+	return 0;
+}

@@ -5,22 +5,34 @@ namespace Cvolo.Compiler.Tooling;
 /// </summary>
 public enum ToolingInlayHintKind
 {
-	/// <summary>The inferred type of a declaration whose source omits it.</summary>
+	/// <summary>
+	/// The inferred type of a declaration whose source omits it.
+	/// </summary>
 	Type,
 
-	/// <summary>The name of the parameter an argument position binds to.</summary>
+	/// <summary>
+	/// The name of the parameter an argument position binds to.
+	/// </summary>
 	Parameter,
 
-	/// <summary>The receiver mutability of an extension function whose source omits it.</summary>
+	/// <summary>
+	/// The receiver mutability of an extension function whose source omits it.
+	/// </summary>
 	ReceiverMutability,
 
-	/// <summary>Offset and size of a field, from the compiler's layout service.</summary>
+	/// <summary>
+	/// Offset and size of a field, from the compiler's layout service.
+	/// </summary>
 	Layout,
 
-	/// <summary>The compiler-selected value of an enum variant.</summary>
+	/// <summary>
+	/// The compiler-selected value of an enum variant.
+	/// </summary>
 	EnumValue,
 
-	/// <summary>An inferred generic type argument.</summary>
+	/// <summary>
+	/// An inferred generic type argument.
+	/// </summary>
 	GenericArgument,
 }
 
@@ -28,12 +40,24 @@ public enum ToolingInlayHintKind
 /// One presentation-only inlay hint. The label is compiler-owned text; the hint never implies a
 /// rewrite of the source and never means the equivalent syntax is valid Cvolo.
 /// </summary>
-/// <param name="Position">Zero-based UTF-16 offset the label is anchored at.</param>
-/// <param name="Kind">What the label describes.</param>
-/// <param name="Label">The text to render.</param>
-/// <param name="PaddingLeft">Whether the client should pad the label on its left.</param>
-/// <param name="PaddingRight">Whether the client should pad the label on its right.</param>
-/// <param name="RelatedSymbol">The symbol the label was derived from, when there is exactly one.</param>
+/// <param name="Position">
+/// Zero-based UTF-16 offset the label is anchored at.
+/// </param>
+/// <param name="Kind">
+/// What the label describes.
+/// </param>
+/// <param name="Label">
+/// The text to render.
+/// </param>
+/// <param name="PaddingLeft">
+/// Whether the client should pad the label on its left.
+/// </param>
+/// <param name="PaddingRight">
+/// Whether the client should pad the label on its right.
+/// </param>
+/// <param name="RelatedSymbol">
+/// The symbol the label was derived from, when there is exactly one.
+/// </param>
 /// <param name="FieldLayout">
 /// The compiler-computed storage facts behind a <see cref="ToolingInlayHintKind.Layout"/> label, so a
 /// client can render the same numbers in a different notation instead of parsing the label text.

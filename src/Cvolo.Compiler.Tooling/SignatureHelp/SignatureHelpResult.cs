@@ -12,7 +12,11 @@ public readonly record struct SignatureLabelSpan(int Start, int Length);
 /// One parameter of a callable signature: where its name appears in the signature label, plus
 /// optional compiler-owned plain-text documentation.
 /// </summary>
-public sealed record SignatureParameterInfo(SignatureLabelSpan LabelSpan, string? Documentation = null);
+public sealed record SignatureParameterInfo(
+	SignatureLabelSpan LabelSpan,
+	string? Documentation = null,
+	bool IsOptional = false,
+	string? DefaultDisplay = null);
 
 /// <summary>
 /// One callable signature candidate: a compiler-owned display label suitable for direct signature-help
@@ -23,7 +27,8 @@ public sealed record SignatureCandidateInfo(
 	string Label,
 	string? Documentation,
 	IReadOnlyList<SignatureParameterInfo> Parameters,
-	int? ActiveParameter);
+	int? ActiveParameter,
+	string? EvidenceDisplay = null);
 
 /// <summary>
 /// Signature-help response for a call at the cursor position. When the resolved callable belongs to an

@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: A dynamic negative value whose truncated result is negative cannot convert to uint.
+/// </summary>
+
+uint Convert(double value)
+{
+    return (uint)value;
+}
+
+int main()
+{
+    val uint result = Convert(-1.0);
+    return 0;
+}

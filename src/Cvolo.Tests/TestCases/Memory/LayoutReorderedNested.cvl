@@ -1,0 +1,33 @@
+/// <summary>
+/// Feature: Layout.FromType agrees with compile-time layout operators for
+/// nested aggregates whose fields may be reordered by the selected layout policy.
+/// </summary>
+struct Inner
+{
+    byte Tag;
+    long Value;
+    byte Tail;
+}
+
+struct Outer
+{
+    Inner First;
+    int Marker;
+    Inner Second;
+}
+
+int main()
+{
+    Layout outer = Layout.FromType<Outer>();
+    if (outer.Size != sizeof<Outer>())
+    {
+        return 1;
+    }
+
+    if (outer.Alignment != alignof<Outer>())
+    {
+        return 2;
+    }
+
+    return 0;
+}

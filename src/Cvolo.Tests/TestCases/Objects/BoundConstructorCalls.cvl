@@ -1,0 +1,44 @@
+/// <summary>
+/// Feature: Bound constructor calls initialize fresh logical destinations
+/// and retain selected default arguments and nominal result types.
+/// </summary>
+struct Counter
+{
+    int Value;
+}
+
+extension Counter
+{
+    Counter(int value, int offset = 2)
+    {
+        Value = value + offset;
+    }
+
+    Counter() : this(5)
+    {
+        Value = 8;
+    }
+
+    int Read(ref this)
+    {
+        return Value;
+    }
+}
+
+int Calculate()
+{
+    Counter counter = Counter(5);
+    Option<int> optional = Option<int>(9);
+    return counter.Read() + (optional ?? 0) - 16;
+}
+
+int main()
+{
+    Counter counter = Counter();
+    if (counter.Read() != 8)
+    {
+        return 1;
+    }
+
+    return Calculate();
+}

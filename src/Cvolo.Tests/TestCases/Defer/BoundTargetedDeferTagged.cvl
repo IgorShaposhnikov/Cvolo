@@ -1,0 +1,96 @@
+/// <summary>
+/// Feature: Targeted defer retains the selected tagged owner of each
+/// registration. Only the active resource payload is destroyed, including
+/// ordinary unions, Option and Result with non-resource alternatives.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+union Choice
+{
+    Resource Item;
+    int Code;
+}
+
+[Error]
+enum Failure : int
+{
+    Failed = 1
+}
+
+void ConsumeChoice(Choice value)
+{
+    Console.WriteLine(100);
+}
+
+void ConsumeOption(Option<Resource> value)
+{
+    Console.WriteLine(200);
+}
+
+void ConsumeResult(Result<Resource, Failure> value)
+{
+    Console.WriteLine(300);
+}
+
+int Run(int count)
+{
+    outer:
+    {
+        for (var int i = 0; i < count; i++)
+        {
+            if (i == 2)
+            {
+                return 9;
+            }
+
+            var Choice choice = Choice { Item: Resource { Id: i * 10 + 1 } };
+            var Option<Resource> option = Option<Resource> { Some: Resource { Id: i * 10 + 2 } };
+            var Result<Resource, Failure> result = Result<Resource, Failure> { Ok: Resource { Id: i * 10 + 3 } };
+
+            if (i == 1)
+            {
+                choice.Code = 7;
+                option = Option<Resource> { None: void };
+                result = Result<Resource, Failure> { Err: Failure.Failed };
+            }
+
+            defer outer
+            {
+                ConsumeChoice(choice);
+            }
+
+            defer outer
+            {
+                ConsumeOption(option);
+            }
+
+            defer outer
+            {
+                ConsumeResult(result);
+            }
+        }
+    }
+
+    return 8;
+}
+
+int main()
+{
+    Console.WriteLine(Run(0));
+    Console.WriteLine(Run(1));
+    Console.WriteLine(Run(3));
+    return 0;
+}

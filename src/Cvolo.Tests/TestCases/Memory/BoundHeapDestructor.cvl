@@ -1,0 +1,30 @@
+/// <summary>
+/// Feature: A heap object with a scalar-field destructor acquires its
+/// allocation before formation and destroys the live value before release.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Calculate()
+{
+	var Resource resource = heap Resource { Id: 42 };
+	return resource.Id;
+}
+
+int main()
+{
+	Console.WriteLine(Calculate());
+	return 0;
+}

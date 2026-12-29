@@ -1,0 +1,36 @@
+/// <summary>
+/// Feature: Type descriptors retain their logical field mapping and
+/// character-backed string views preserve the original storage address.
+/// </summary>
+struct Point
+{
+	int X;
+}
+
+bool Different(string value)
+{
+	return value != "other";
+}
+
+bool SliceView(char[] text)
+{
+	return Different(text);
+}
+
+int main()
+{
+	Type point = typeof(Point);
+	Type number = typeof(int);
+	if ((point.id ^ number.id) != (3936939825u ^ 2515107422u))
+	{
+		return 1;
+	}
+
+	char[2] text = { 'a', '\0' };
+	if (!Different(text) || !SliceView(text))
+	{
+		return 2;
+	}
+
+	return 0;
+}

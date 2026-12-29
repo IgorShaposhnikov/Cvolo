@@ -1,0 +1,99 @@
+/// <summary>
+/// Feature: Independently verified fresh factory results replace whole-live
+/// destructor children. Repeated replacement drops only the installed owner;
+/// early return retains the other child. Opaque factory effects remain unproved.
+/// </summary>
+using System;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Adjust(int value)
+{
+	return value + 1;
+}
+
+int Normalize(int value)
+{
+	return Adjust(value) - 1;
+}
+
+Child Make(int id)
+{
+	return Child { Id = Normalize(id) };
+}
+
+int Observe(int value)
+{
+	Console.WriteLine(value);
+	return value;
+}
+
+int ObserveIndirectly(int value)
+{
+	return Observe(value);
+}
+
+Child MakeOpaque(int id)
+{
+	return Child { Id = ObserveIndirectly(id) };
+}
+
+struct Parent
+{
+	int Id;
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		Console.WriteLine(Id);
+		First = Make(11);
+		if (Id == 20)
+		{
+			return;
+		}
+
+		this.First = Make(12);
+		this.Second = Make(22);
+		Console.WriteLine(99);
+	}
+}
+
+struct OpaqueParent
+{
+	Child First;
+}
+
+extension OpaqueParent
+{
+	~OpaqueParent()
+	{
+		First = MakeOpaque(70);
+	}
+}
+
+void Scope()
+{
+	Parent owner = Parent { Id = 10, First = Child { Id = 1 }, Second = Child { Id = 2 } };
+}
+
+int main()
+{
+	Scope();
+	Parent owner = Parent { Id = 20, First = Child { Id = 3 }, Second = Child { Id = 4 } };
+	return 0;
+}

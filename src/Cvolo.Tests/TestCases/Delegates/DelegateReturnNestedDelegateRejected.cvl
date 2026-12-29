@@ -1,0 +1,19 @@
+/// <summary>
+/// Feature: a safe delegate return may not transitively contain a delegate.
+/// <remarks>
+/// The aggregate carries a provenance-bearing safe delegate capture.
+/// </remarks>
+/// </summary>
+delegate int Inner();
+
+struct Holder
+{
+    Inner Callback;
+}
+
+delegate Holder Outer();
+
+int main()
+{
+    return 0;
+}

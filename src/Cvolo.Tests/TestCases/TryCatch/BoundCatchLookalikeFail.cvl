@@ -1,0 +1,20 @@
+/// <summary>
+/// Feature: A tagged union with Ok and Err fields but no Result attribute
+/// is not a valid operand of a checked catch expression.
+/// </summary>
+union Lookalike
+{
+    int Ok;
+    int Err;
+}
+
+Lookalike Read()
+{
+    return Lookalike { Ok: 5 };
+}
+
+int main()
+{
+    var int value = Read() catch 0;
+    return value;
+}

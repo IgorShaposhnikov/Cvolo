@@ -1,0 +1,45 @@
+/// <summary>
+/// Feature: Generic extension specialization identity includes the selected
+/// declaration, concrete owner and canonical type arguments. A transparent alias
+/// reuses the original specialization, while distinct owners retain distinct bodies.
+/// </summary>
+using System;
+
+alias Number = int;
+
+struct ScaleBox
+{
+    int Size;
+}
+
+struct OtherBox
+{
+    int Size;
+}
+
+extension ScaleBox
+{
+    int Scale<T>(T factor)
+    {
+        return Size + 10;
+    }
+}
+
+extension OtherBox
+{
+    int Scale<T>(T factor)
+    {
+        return Size + 20;
+    }
+}
+
+int main()
+{
+    var ScaleBox first(Size: 4);
+    var OtherBox second(Size: 7);
+    val a = first.Scale<int>(2);
+    val b = first.Scale<Number>(3);
+    val c = second.Scale<int>(2);
+    Console.WriteLine($"{a}:{b}:{c}");
+    return 0;
+}

@@ -1,0 +1,29 @@
+/// <summary>
+/// Feature: Ordinary right shift uses operand signedness and explicit logical
+/// shift does not sign-extend, with independent constant and runtime results.
+/// </summary>
+
+uint Unsigned(uint value, int count)
+{
+    return value >> count;
+}
+
+int Signed(int value, int count)
+{
+    return value >> count;
+}
+
+int Logical(int value, int count)
+{
+    return value >>> count;
+}
+
+int main()
+{
+    val uint high = 2147483648U;
+    val int minimum = (int)high;
+    return Unsigned(high, 1) == 1073741824U
+        && Signed(minimum, 1) == -1073741824
+        && Logical(minimum, 1) == 1073741824
+        && (2147483648U >> 1) == 1073741824U ? 0 : 1;
+}

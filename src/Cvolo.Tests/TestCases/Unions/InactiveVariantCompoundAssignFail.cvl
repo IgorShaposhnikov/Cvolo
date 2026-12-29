@@ -1,0 +1,18 @@
+﻿// c is initialized with A active. `c.B += 2` reads B before adding, so the write cannot
+// make that read legal. Expected: CVL1607.
+
+union Choice
+{
+    int A;
+    int B;
+}
+
+int main()
+{
+    var c = Choice
+    {
+        A = 1
+    };
+    c.B += 2;
+    return 0;
+}

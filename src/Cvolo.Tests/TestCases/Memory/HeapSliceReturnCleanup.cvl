@@ -1,0 +1,53 @@
+/// <summary>
+/// Feature: Local heap slices are released on legal object and external
+/// reference returns, even when their elements were accessed.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound ref Point Object()
+{
+	var Point selected = heap Point { X: 50 };
+	var int[] unrelatedArray = heap int[3];
+	var Resource unrelated = heap Resource { Id: 70 };
+	unrelatedArray[0] = 60;
+	return ref selected;
+}
+
+unbound ref Point Incoming(ref Point incoming)
+{
+	var int[] first = heap int[3];
+	var int[] second = heap int[3];
+	var Resource unrelated = heap Resource { Id: 80 };
+	first[0] = 10;
+	second[0] = 20;
+	return incoming;
+}
+
+int main()
+{
+	ref point = Object();
+	if (point.X != 50)
+		return 1;
+
+	Point input = Point { X: 30 };
+	ref existing = Incoming(ref input);
+	return existing.X == 30 ? 0 : 2;
+}

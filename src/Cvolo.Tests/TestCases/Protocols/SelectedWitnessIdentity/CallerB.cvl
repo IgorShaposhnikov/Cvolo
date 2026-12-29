@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: Only Beta's implementation is selected in this use-site environment.
+/// </summary>
+using Beta;
+
+namespace CallerB
+{
+    int Run()
+    {
+        Point point = Point { X: 1 };
+        return Use(point);
+    }
+}

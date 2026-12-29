@@ -4,275 +4,435 @@ using Cvolo.Core.AST.Statements;
 
 namespace Cvolo.Core.AST.Base;
 
+/// <summary>
+/// Provides the default recursive rewrite traversal for every concrete syntax node.
+/// </summary>
 public abstract class AstRewriterBase
 {
+	/// <summary>
+	/// Rewrites a syntax node and rebuilds its changed children while preserving source facts.
+	/// </summary>
 	public virtual SyntaxNode Rewrite(SyntaxNode node)
 	{
 		if (node is CompilationUnitSyntax compilationUnit)
 		{
-			var rewrittenMembers = compilationUnit.Members.Select(Rewrite).ToList();
+			var rewrittenMembers = compilationUnit.Members
+				.Select(Rewrite)
+				.ToList();
+			var rewrittenNamespace = compilationUnit.NamespaceDeclaration != null
+				? (NamespaceDeclarationSyntax)Rewrite(compilationUnit.NamespaceDeclaration)
+				: null;
+
 			return new CompilationUnitSyntax(
 				compilationUnit.Span,
 				compilationUnit.Context,
 				compilationUnit.Usings,
-				compilationUnit.NamespaceDeclaration != null ? (NamespaceDeclarationSyntax)Rewrite(compilationUnit.NamespaceDeclaration) : null,
-				rewrittenMembers
-			);
+				rewrittenNamespace,
+				rewrittenMembers);
 		}
 
-		if (node is NamespaceDeclarationSyntax ns)
+		if (node is NamespaceDeclarationSyntax namespaceDeclaration)
 		{
-			var rewrittenMembers = ns.Members.Select(Rewrite).ToList();
-			return new NamespaceDeclarationSyntax(ns.Span, ns.Name, ns.Usings, rewrittenMembers);
+			var rewrittenMembers = namespaceDeclaration.Members
+				.Select(Rewrite)
+				.ToList();
+
+			return new NamespaceDeclarationSyntax(namespaceDeclaration.Span, namespaceDeclaration.Name, namespaceDeclaration.Usings, rewrittenMembers);
 		}
 
-		if (node is ExtensionDeclarationSyntax extDecl)
+		if (node is ExtensionDeclarationSyntax extensionDeclaration)
 		{
-			var rewrittenMethods = extDecl.Methods.Select(Rewrite).Cast<FunctionDeclarationSyntax>().ToList();
-			var rewrittenDestructors = extDecl.Destructors.Select(Rewrite).Cast<DestructorDeclarationSyntax>().ToList();
-			var rewrittenConstructors = extDecl.Constructors.Select(Rewrite).Cast<ConstructorDeclarationSyntax>().ToList();
-			var rewrittenOperators = extDecl.Operators.Select(Rewrite).Cast<OperatorDeclarationSyntax>().ToList();
-			return new ExtensionDeclarationSyntax(extDecl.Span, extDecl.ExtendedTypeName, rewrittenMethods, rewrittenDestructors, rewrittenConstructors, extDecl.GenericParameters, extDecl.ConformsTo, extDecl.Visibility, nameSpan: extDecl.NameSpan, conformsToSpan: extDecl.ConformsToSpan, operators: rewrittenOperators);
+			var rewrittenMethods = extensionDeclaration.Methods
+				.Select(Rewrite)
+				.Cast<FunctionDeclarationSyntax>()
+				.ToList();
+			var rewrittenDestructors = extensionDeclaration.Destructors
+				.Select(Rewrite)
+				.Cast<DestructorDeclarationSyntax>()
+				.ToList();
+			var rewrittenConstructors = extensionDeclaration.Constructors
+				.Select(Rewrite)
+				.Cast<ConstructorDeclarationSyntax>()
+				.ToList();
+			var rewrittenOperators = extensionDeclaration.Operators
+				.Select(Rewrite)
+				.Cast<OperatorDeclarationSyntax>()
+				.ToList();
+
+			return new ExtensionDeclarationSyntax(extensionDeclaration.Span, extensionDeclaration.ExtendedTypeName, rewrittenMethods, rewrittenDestructors, rewrittenConstructors, extensionDeclaration.GenericParameters, extensionDeclaration.ConformsTo, extensionDeclaration.Visibility, extensionDeclaration.GenericParameterDefaults, nameSpan: extensionDeclaration.NameSpan, conformsToSpan: extensionDeclaration.ConformsToSpan, operators: rewrittenOperators, genericParameterConstraints: extensionDeclaration.GenericParameterConstraints);
 		}
 
-		if (node is OperatorDeclarationSyntax op)
+		if (node is OperatorDeclarationSyntax operatorDeclaration)
 		{
-			var rewrittenBody = op.Body is not null ? (BlockStatementSyntax)Rewrite(op.Body) : null;
-			return new OperatorDeclarationSyntax(op.Span, op.ReturnType, op.Operator, op.OperatorToken, op.IsUnary, op.Parameters, rewrittenBody!, op.Attributes, op.SyntacticVisibility, op.OperatorSpan, op.ReturnTypeSpan)
+			var rewrittenBody = operatorDeclaration.Body is not null
+				? (BlockStatementSyntax)Rewrite(operatorDeclaration.Body)
+				: null;
+
+			return new OperatorDeclarationSyntax(operatorDeclaration.Span, operatorDeclaration.ReturnType, operatorDeclaration.Operator, operatorDeclaration.OperatorToken, operatorDeclaration.IsUnary, operatorDeclaration.Parameters, rewrittenBody!, operatorDeclaration.Attributes, operatorDeclaration.SyntacticVisibility, operatorDeclaration.OperatorSpan, operatorDeclaration.ReturnTypeSpan)
 			{
-				HasSyntaxError = op.HasSyntaxError
+				HasSyntaxError = operatorDeclaration.HasSyntaxError
 			};
 		}
 
-		if (node is InterfaceDeclarationSyntax interfaceDecl)
+		if (node is InterfaceDeclarationSyntax interfaceDeclaration)
 		{
-			var rewrittenMembers = interfaceDecl.Members.Select(Rewrite).Cast<InterfaceMethodDeclarationSyntax>().ToList();
-			return new InterfaceDeclarationSyntax(interfaceDecl.Span, interfaceDecl.Name, interfaceDecl.GenericParameters, rewrittenMembers, interfaceDecl.Bases, interfaceDecl.Constraint, interfaceDecl.Attributes, interfaceDecl.Visibility);
+			var rewrittenMembers = interfaceDeclaration.Members
+				.Select(Rewrite)
+				.Cast<InterfaceMethodDeclarationSyntax>()
+				.ToList();
+
+			return new InterfaceDeclarationSyntax(interfaceDeclaration.Span, interfaceDeclaration.Name, interfaceDeclaration.GenericParameters, rewrittenMembers, interfaceDeclaration.Bases, interfaceDeclaration.Constraint, interfaceDeclaration.Attributes, interfaceDeclaration.Visibility);
 		}
 
 		if (node is InterfaceMethodDeclarationSyntax interfaceMember)
 		{
-			var rewrittenParams = interfaceMember.Parameters.Select(p => new ParameterSyntax(p.Span, p.Type, p.Name, p.Attributes)).ToList();
-			return new InterfaceMethodDeclarationSyntax(interfaceMember.Span, interfaceMember.ReturnType, interfaceMember.Name, rewrittenParams);
+			var rewrittenParameters = interfaceMember.Parameters
+				.Select(RewriteParameter)
+				.ToList();
+
+			return new InterfaceMethodDeclarationSyntax(interfaceMember.Span, interfaceMember.ReturnType, interfaceMember.Name, rewrittenParameters);
 		}
 
-		if (node is ProtocolDeclarationSyntax protocolDecl)
+		if (node is ProtocolDeclarationSyntax protocolDeclaration)
 		{
-			var rewrittenMembers = protocolDecl.Members.Select(Rewrite).Cast<ProtocolMethodDeclarationSyntax>().ToList();
-			return new ProtocolDeclarationSyntax(protocolDecl.Span, protocolDecl.Name, protocolDecl.GenericParameters, rewrittenMembers, protocolDecl.Bases, protocolDecl.Constraint, protocolDecl.Attributes, protocolDecl.Visibility);
+			var rewrittenMembers = protocolDeclaration.Members
+				.Select(Rewrite)
+				.Cast<ProtocolMethodDeclarationSyntax>()
+				.ToList();
+
+			return new ProtocolDeclarationSyntax(protocolDeclaration.Span, protocolDeclaration.Name, protocolDeclaration.GenericParameters, rewrittenMembers, protocolDeclaration.Bases, protocolDeclaration.Constraint, protocolDeclaration.Attributes, protocolDeclaration.Visibility);
 		}
 
 		if (node is ProtocolMethodDeclarationSyntax protocolMember)
 		{
-			var rewrittenParams = protocolMember.Parameters.Select(p => new ParameterSyntax(p.Span, p.Type, p.Name, p.Attributes)).ToList();
-			return new ProtocolMethodDeclarationSyntax(protocolMember.Span, protocolMember.ReturnType, protocolMember.Name, rewrittenParams);
+			var rewrittenParameters = protocolMember.Parameters
+				.Select(RewriteParameter)
+				.ToList();
+
+			return new ProtocolMethodDeclarationSyntax(protocolMember.Span, protocolMember.ReturnType, protocolMember.Name, rewrittenParameters);
 		}
 
-		if (node is FunctionDeclarationSyntax func)
+		if (node is FunctionDeclarationSyntax functionDeclaration)
 		{
-			var rewrittenBody = func.Body != null ? (BlockStatementSyntax)Rewrite(func.Body) : null;
-			return new FunctionDeclarationSyntax(func.Span, func.ReturnType, func.Name, func.GenericParameters, func.Parameters, rewrittenBody, func.Attributes, func.Modifier, func.Receiver, func.Visibility, callingConvention: func.CallingConvention, bindingKind: func.BindingKind)
+			var rewrittenBody = functionDeclaration.Body != null
+				? (BlockStatementSyntax)Rewrite(functionDeclaration.Body)
+				: null;
+			var rewrittenParameters = functionDeclaration.Parameters
+				.Select(RewriteParameter)
+				.ToList();
+
+			return new FunctionDeclarationSyntax(functionDeclaration.Span, functionDeclaration.ReturnType, functionDeclaration.Name, functionDeclaration.GenericParameters, rewrittenParameters, rewrittenBody, functionDeclaration.Attributes, functionDeclaration.Modifier, functionDeclaration.Receiver, functionDeclaration.Visibility, callingConvention: functionDeclaration.CallingConvention, bindingKind: functionDeclaration.BindingKind, genericParameterConstraints: functionDeclaration.GenericParameterConstraints, genericParameterDefaults: functionDeclaration.GenericParameterDefaults)
 			{
-				IsBuiltin = func.IsBuiltin,
-				BuiltinSpan = func.BuiltinSpan
+				IsBuiltin = functionDeclaration.IsBuiltin,
+				BuiltinSpan = functionDeclaration.BuiltinSpan
 			};
 		}
 
 		if (node is DelegateBlockDeclarationSyntax delegateBlock)
 		{
-			var rewrittenDelegates = delegateBlock.Delegates.Select(Rewrite).Cast<DelegateDeclarationSyntax>().ToList();
+			var rewrittenDelegates = delegateBlock.Delegates
+				.Select(Rewrite)
+				.Cast<DelegateDeclarationSyntax>()
+				.ToList();
+
 			return new DelegateBlockDeclarationSyntax(delegateBlock.Span, delegateBlock.CallingConvention, rewrittenDelegates);
 		}
 
-		if (node is DelegateDeclarationSyntax delegateDecl)
+		if (node is DelegateDeclarationSyntax delegateDeclaration)
 		{
-			var rewrittenParams = delegateDecl.Parameters.Select(p => new ParameterSyntax(p.Span, p.Type, p.Name, p.Attributes)).ToList();
-			return new DelegateDeclarationSyntax(delegateDecl.Span, delegateDecl.ReturnType, delegateDecl.Name, delegateDecl.GenericParameters, rewrittenParams, delegateDecl.SyntacticVisibility, delegateDecl.IsNative, delegateDecl.CallingConvention);
+			var rewrittenParameters = delegateDeclaration.Parameters
+				.Select(RewriteParameter)
+				.ToList();
+
+			return new DelegateDeclarationSyntax(delegateDeclaration.Span, delegateDeclaration.ReturnType, delegateDeclaration.Name, delegateDeclaration.GenericParameters, rewrittenParameters, delegateDeclaration.SyntacticVisibility, delegateDeclaration.IsNative, delegateDeclaration.CallingConvention);
 		}
 
-		if (node is LambdaExpressionSyntax lam)
+		if (node is LambdaExpressionSyntax lambdaExpression)
 		{
-			var rewrittenParams = lam.Parameters.Select(p => new LambdaParameterSyntax(p.Span, p.Name, p.ExplicitType)).ToList();
-			var rewrittenExprBody = lam.ExpressionBody != null ? (ExpressionSyntax)Rewrite(lam.ExpressionBody) : null;
-			var rewrittenBlockBody = lam.BlockBody != null ? (BlockStatementSyntax)Rewrite(lam.BlockBody) : null;
-			return new LambdaExpressionSyntax(lam.Span, lam.CaptureMode, rewrittenParams, lam.BodyKind, rewrittenExprBody, rewrittenBlockBody);
+			var rewrittenParameters = lambdaExpression.Parameters
+				.Select(parameter => new LambdaParameterSyntax(parameter.Span, parameter.Name, parameter.ExplicitType))
+				.ToList();
+			var rewrittenExpressionBody = lambdaExpression.ExpressionBody != null
+				? (ExpressionSyntax)Rewrite(lambdaExpression.ExpressionBody)
+				: null;
+			var rewrittenBlockBody = lambdaExpression.BlockBody != null
+				? (BlockStatementSyntax)Rewrite(lambdaExpression.BlockBody)
+				: null;
+
+			return new LambdaExpressionSyntax(lambdaExpression.Span, lambdaExpression.CaptureMode, rewrittenParameters, lambdaExpression.BodyKind, rewrittenExpressionBody, rewrittenBlockBody);
 		}
 
-		if (node is DestructorDeclarationSyntax dtor)
+		if (node is DestructorDeclarationSyntax destructorDeclaration)
 		{
-			var rewrittenDtorBody = (BlockStatementSyntax)Rewrite(dtor.Body);
-			return new DestructorDeclarationSyntax(dtor.Span, dtor.StructName, rewrittenDtorBody, dtor.Attributes, dtor.Visibility)
+			var rewrittenDestructorBody = (BlockStatementSyntax)Rewrite(destructorDeclaration.Body);
+
+			return new DestructorDeclarationSyntax(destructorDeclaration.Span, destructorDeclaration.StructName, rewrittenDestructorBody, destructorDeclaration.Attributes, destructorDeclaration.Visibility)
 			{
-				IsBuiltin = dtor.IsBuiltin,
-				IsDeclarationOnly = dtor.IsDeclarationOnly,
-				BuiltinSpan = dtor.BuiltinSpan
+				IsBuiltin = destructorDeclaration.IsBuiltin,
+				IsDeclarationOnly = destructorDeclaration.IsDeclarationOnly,
+				BuiltinSpan = destructorDeclaration.BuiltinSpan
 			};
 		}
 
-		if (node is GlobalVariableDeclarationSyntax globalDecl)
+		if (node is GlobalVariableDeclarationSyntax globalDeclaration)
 		{
-			var rewrittenInit = globalDecl.Initializer != null ? (ExpressionSyntax)Rewrite(globalDecl.Initializer) : null;
-			return new GlobalVariableDeclarationSyntax(globalDecl.Span, globalDecl.Type, globalDecl.Name, rewrittenInit, globalDecl.IsMutable, globalDecl.Visibility, globalDecl.Attributes, globalDecl.IsForeign, globalDecl.CallingConvention);
+			var rewrittenInitializer = globalDeclaration.Initializer != null
+				? (ExpressionSyntax)Rewrite(globalDeclaration.Initializer)
+				: null;
+
+			return new GlobalVariableDeclarationSyntax(globalDeclaration.Span, globalDeclaration.Type, globalDeclaration.Name, rewrittenInitializer, globalDeclaration.IsMutable, globalDeclaration.Visibility, globalDeclaration.Attributes, globalDeclaration.IsForeign, globalDeclaration.CallingConvention);
 		}
 
-		if (node is ConstructorDeclarationSyntax ctor)
+		if (node is ConstructorDeclarationSyntax constructorDeclaration)
 		{
-			var rewrittenCtorParams = ctor.Parameters.Select(p => new ParameterSyntax(p.Span, p.Type, p.Name, p.Attributes)).ToList();
-			var rewrittenCtorBody = (BlockStatementSyntax)Rewrite(ctor.Body);
+			var rewrittenParameters = constructorDeclaration.Parameters
+				.Select(RewriteParameter)
+				.ToList();
+			var rewrittenConstructorBody = (BlockStatementSyntax)Rewrite(constructorDeclaration.Body);
 
-			IReadOnlyList<ExpressionSyntax>? rewrittenCtorArgs = null;
-			if (ctor.ConstructorArguments is not null)
+			IReadOnlyList<ExpressionSyntax>? rewrittenArguments = null;
+
+			if (constructorDeclaration.ConstructorArguments is not null)
 			{
-				rewrittenCtorArgs = ctor.ConstructorArguments.Select(a => (ExpressionSyntax)Rewrite(a)).ToList();
+				rewrittenArguments = constructorDeclaration.ConstructorArguments
+					.Select(argument => (ExpressionSyntax)Rewrite(argument))
+					.ToList();
 			}
 
 			return new ConstructorDeclarationSyntax(
-				ctor.Span,
-				ctor.StructName,
-				rewrittenCtorParams,
-				rewrittenCtorBody,
-				constructorArguments: rewrittenCtorArgs,
-				constructorInitializerSpan: ctor.ConstructorInitializerSpan,
-				attributes: ctor.Attributes,
-				visibility: ctor.SyntacticVisibility)
+				constructorDeclaration.Span,
+				constructorDeclaration.StructName,
+				rewrittenParameters,
+				rewrittenConstructorBody,
+				constructorArguments: rewrittenArguments,
+				constructorInitializerSpan: constructorDeclaration.ConstructorInitializerSpan,
+				attributes: constructorDeclaration.Attributes,
+				visibility: constructorDeclaration.SyntacticVisibility,
+				writtenConstructorArgumentCount: constructorDeclaration.WrittenConstructorArgumentCount)
 			{
-				IsBuiltin = ctor.IsBuiltin,
-				IsDeclarationOnly = ctor.IsDeclarationOnly,
-				BuiltinSpan = ctor.BuiltinSpan
+				IsBuiltin = constructorDeclaration.IsBuiltin,
+				IsDeclarationOnly = constructorDeclaration.IsDeclarationOnly,
+				BuiltinSpan = constructorDeclaration.BuiltinSpan
 			};
 		}
 
 		if (node is BlockStatementSyntax block)
 		{
-			var rewrittenStatements = block.Statements.Select(Rewrite).ToList();
-			return new BlockStatementSyntax(block.Span, rewrittenStatements);
+			var rewrittenStatements = block.Statements
+				.Select(Rewrite)
+				.ToList();
+
+			return new BlockStatementSyntax(block.Span, rewrittenStatements)
+			{
+				DeferredAction = block.DeferredAction,
+				IsDeferRegistration = block.IsDeferRegistration,
+				IsFinallyExitCopy = block.IsFinallyExitCopy,
+				CleanupExit = block.CleanupExit,
+				StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
+			};
 		}
 
 		if (node is LabeledBlockStatementSyntax labeledBlock)
 		{
 			var rewrittenBody = (BlockStatementSyntax)Rewrite(labeledBlock.Body);
+
 			return new LabeledBlockStatementSyntax(labeledBlock.Span, labeledBlock.Label, rewrittenBody);
 		}
 
-		if (node is TryStatementSyntax tryStmt)
+		if (node is TryStatementSyntax tryStatement)
 		{
-			var rewrittenBody = (BlockStatementSyntax)Rewrite(tryStmt.Body);
-			var rewrittenClauses = tryStmt.CatchClauses.Select(c => new CatchClauseSyntax(c.Span, c.ErrorTypeName, c.VariantName, c.BindingName, c.IsBare, (BlockStatementSyntax)Rewrite(c.Body))).ToList();
-			var rewrittenFinally = tryStmt.FinallyBody is { } finallyBody ? (BlockStatementSyntax)Rewrite(finallyBody) : null;
-			return new TryStatementSyntax(tryStmt.Span, rewrittenBody, rewrittenClauses, rewrittenFinally);
-		}
-
-		if (node is CatchExpressionSyntax catchExpr)
-		{
-			var operand = (ExpressionSyntax)Rewrite(catchExpr.Operand);
-			var fallback = catchExpr.Fallback != null ? (ExpressionSyntax)Rewrite(catchExpr.Fallback) : null;
-			var lambda = catchExpr.Lambda != null
-				? new CatchLambdaExpressionSyntax(catchExpr.Lambda.Span, catchExpr.Lambda.ErrorName, (BlockStatementSyntax)Rewrite(catchExpr.Lambda.Body))
+			var rewrittenBody = (BlockStatementSyntax)Rewrite(tryStatement.Body);
+			var rewrittenClauses = tryStatement.CatchClauses
+				.Select(catchClause => new CatchClauseSyntax(catchClause.Span, catchClause.ErrorTypeName, catchClause.VariantName, catchClause.BindingName, catchClause.IsBare, (BlockStatementSyntax)Rewrite(catchClause.Body)))
+				.ToList();
+			var rewrittenFinally = tryStatement.FinallyBody is { } finallyBody
+				? (BlockStatementSyntax)Rewrite(finallyBody)
 				: null;
-			return new CatchExpressionSyntax(catchExpr.Span, operand, fallback, lambda);
+			var exitCleanups = tryStatement.ErrorExitCleanups.ToDictionary(pair => pair.Key, pair => (BlockStatementSyntax)Rewrite(pair.Value));
+
+			return new TryStatementSyntax(tryStatement.Span, rewrittenBody, rewrittenClauses, rewrittenFinally, exitCleanups);
 		}
 
-		if (node is ExpressionStatementSyntax exprStmt)
+		if (node is CatchExpressionSyntax catchExpression)
 		{
-			var rewrittenExpr = (ExpressionSyntax)Rewrite(exprStmt.Expression);
-			return new ExpressionStatementSyntax(exprStmt.Span, rewrittenExpr);
+			var operand = (ExpressionSyntax)Rewrite(catchExpression.Operand);
+			var fallback = catchExpression.Fallback != null
+				? (ExpressionSyntax)Rewrite(catchExpression.Fallback)
+				: null;
+			var lambda = catchExpression.Lambda != null
+				? new CatchLambdaExpressionSyntax(catchExpression.Lambda.Span, catchExpression.Lambda.ErrorName, (BlockStatementSyntax)Rewrite(catchExpression.Lambda.Body))
+				: null;
+
+			return new CatchExpressionSyntax(catchExpression.Span, operand, fallback, lambda);
 		}
 
-		if (node is ReturnStatementSyntax ret)
+		if (node is ExpressionStatementSyntax expressionStatement)
 		{
-			var rewrittenExpr = ret.Expression != null ? (ExpressionSyntax)Rewrite(ret.Expression) : null;
-			return new ReturnStatementSyntax(ret.Span, rewrittenExpr);
+			var rewrittenExpression = (ExpressionSyntax)Rewrite(expressionStatement.Expression);
+
+			return new ExpressionStatementSyntax(expressionStatement.Span, rewrittenExpression);
 		}
 
-		if (node is BreakStatementSyntax brk)
-			return brk;
-
-		if (node is ContinueStatementSyntax cont)
-			return cont;
-
-		if (node is IfStatementSyntax ifStmt)
+		if (node is ReturnStatementSyntax returnStatement)
 		{
-			var cond = (ExpressionSyntax)Rewrite(ifStmt.Condition);
-			var then = Rewrite(ifStmt.ThenStatement);
-			var elseClause = ifStmt.ElseClause != null ? new ElseClauseSyntax(ifStmt.ElseClause.Span, (BlockStatementSyntax)Rewrite(ifStmt.ElseClause.Body)) : null;
-			return new IfStatementSyntax(ifStmt.Span, cond, then, elseClause);
+			var rewrittenExpression = returnStatement.Expression != null
+				? (ExpressionSyntax)Rewrite(returnStatement.Expression)
+				: null;
+
+			return new ReturnStatementSyntax(returnStatement.Span, rewrittenExpression) { CleanupOrigin = returnStatement.CleanupOrigin };
 		}
 
-		if (node is WhileStatementSyntax whileStmt)
+		if (node is BreakStatementSyntax breakStatement)
 		{
-			var cond = (ExpressionSyntax)Rewrite(whileStmt.Condition);
-			var body = Rewrite(whileStmt.Body);
-			return new WhileStatementSyntax(whileStmt.Span, cond, body, whileStmt.Label);
+			return breakStatement;
 		}
 
-		if (node is ForStatementSyntax forStmt)
+		if (node is ContinueStatementSyntax continueStatement)
 		{
-			var init = (VariableDeclarationSyntax)Rewrite(forStmt.Initializer);
-			var cond = (ExpressionSyntax)Rewrite(forStmt.Condition);
-			var inc = (ExpressionSyntax)Rewrite(forStmt.Increment);
-			var body = Rewrite(forStmt.Body);
-			return new ForStatementSyntax(forStmt.Span, init, cond, inc, body, forStmt.Label);
+			return continueStatement;
 		}
 
-		if (node is ForEachStatementSyntax forEach)
+		if (node is IfStatementSyntax ifStatement)
 		{
-			var collection = (ExpressionSyntax)Rewrite(forEach.Collection);
-			var body = (BlockStatementSyntax)Rewrite(forEach.Body);
-			return new ForEachStatementSyntax(forEach.Span, forEach.BindingKind, forEach.ExplicitItemType, forEach.ItemName, collection, body, forEach.Label);
+			var condition = (ExpressionSyntax)Rewrite(ifStatement.Condition);
+			var thenStatement = Rewrite(ifStatement.ThenStatement);
+			var elseClause = ifStatement.ElseClause != null
+				? new ElseClauseSyntax(ifStatement.ElseClause.Span, (BlockStatementSyntax)Rewrite(ifStatement.ElseClause.Body))
+				: null;
+
+			return new IfStatementSyntax(ifStatement.Span, condition, thenStatement, elseClause);
 		}
 
-		if (node is VariableDeclarationSyntax varDecl)
+		if (node is WhileStatementSyntax whileStatement)
 		{
-			var init = varDecl.Initializer != null ? (ExpressionSyntax)Rewrite(varDecl.Initializer) : null;
-			return new VariableDeclarationSyntax(varDecl.Span, varDecl.IsMutable, varDecl.Type, varDecl.Name, init);
+			var condition = (ExpressionSyntax)Rewrite(whileStatement.Condition);
+			var body = Rewrite(whileStatement.Body);
+
+			return new WhileStatementSyntax(whileStatement.Span, condition, body, whileStatement.Label);
 		}
 
-		if (node is CallExpressionSyntax call)
+		if (node is ForStatementSyntax forStatement)
 		{
-			var rewrittenArgs = call.Arguments.Select(Rewrite).Cast<ExpressionSyntax>().ToList();
-			return new CallExpressionSyntax(call.Span, call.FunctionName, call.TypeArguments, rewrittenArgs);
+			var initializer = (VariableDeclarationSyntax)Rewrite(forStatement.Initializer);
+			var condition = (ExpressionSyntax)Rewrite(forStatement.Condition);
+			var increment = (ExpressionSyntax)Rewrite(forStatement.Increment);
+			var body = Rewrite(forStatement.Body);
+
+			return new ForStatementSyntax(forStatement.Span, initializer, condition, increment, body, forStatement.Label);
 		}
 
-		if (node is BinaryExpressionSyntax bin)
+		if (node is ForEachStatementSyntax forEachStatement)
 		{
-			var left = (ExpressionSyntax)Rewrite(bin.Left);
-			var right = (ExpressionSyntax)Rewrite(bin.Right);
-			return new BinaryExpressionSyntax(bin.Span, left, bin.Operator, right);
+			var collection = (ExpressionSyntax)Rewrite(forEachStatement.Collection);
+			var body = (BlockStatementSyntax)Rewrite(forEachStatement.Body);
+
+			return new ForEachStatementSyntax(forEachStatement.Span, forEachStatement.BindingKind, forEachStatement.ExplicitItemType, forEachStatement.ItemName, collection, body, forEachStatement.Label);
 		}
 
-		if (node is UnaryExpressionSyntax unary)
+		if (node is VariableDeclarationSyntax variableDeclaration)
 		{
-			var operand = (ExpressionSyntax)Rewrite(unary.Operand);
-			return new UnaryExpressionSyntax(unary.Span, unary.Operator, operand);
+			var initializer = variableDeclaration.Initializer != null
+				? (ExpressionSyntax)Rewrite(variableDeclaration.Initializer)
+				: null;
+
+			// Preserve the source-level `val` qualifier across every AST rewrite.
+			// Dropping it makes nested-field writes through `val` invisible to validation.
+			return new VariableDeclarationSyntax(variableDeclaration.Span, variableDeclaration.IsMutable, variableDeclaration.Type,
+				variableDeclaration.Name, initializer, variableDeclaration.IsExplicitVal)
+			{
+				CleanupOrigin = variableDeclaration.CleanupOrigin,
+				IsBareTyped = variableDeclaration.IsBareTyped
+			};
 		}
 
-		if (node is IsPatternExpressionSyntax isPat)
+		if (node is CallExpressionSyntax callExpression)
 		{
-			var operand = (ExpressionSyntax)Rewrite(isPat.Operand);
-			return new IsPatternExpressionSyntax(isPat.Span, operand, isPat.VariantName, isPat.BoundName);
+			var rewrittenArguments = callExpression.Arguments
+				.Select(Rewrite)
+				.Cast<ExpressionSyntax>()
+				.ToList();
+
+			return new CallExpressionSyntax(
+				callExpression.Span,
+				callExpression.FunctionName,
+				callExpression.TypeArguments,
+				rewrittenArguments,
+				callExpression.ArgumentListSpan,
+				callExpression.WrittenArgumentCount);
 		}
 
-		if (node is TernaryExpressionSyntax ternary)
+		if (node is BinaryExpressionSyntax binaryExpression)
 		{
-			var cond = (ExpressionSyntax)Rewrite(ternary.Condition);
-			var then = (ExpressionSyntax)Rewrite(ternary.ThenExpression);
-			var elseExpr = (ExpressionSyntax)Rewrite(ternary.ElseExpression);
-			return new TernaryExpressionSyntax(ternary.Span, cond, then, elseExpr);
+			var left = (ExpressionSyntax)Rewrite(binaryExpression.Left);
+			var right = (ExpressionSyntax)Rewrite(binaryExpression.Right);
+
+			return new BinaryExpressionSyntax(binaryExpression.Span, left, binaryExpression.Operator, right);
+		}
+
+		if (node is UnaryExpressionSyntax unaryExpression)
+		{
+			var operand = (ExpressionSyntax)Rewrite(unaryExpression.Operand);
+
+			return new UnaryExpressionSyntax(unaryExpression.Span, unaryExpression.Operator, operand);
+		}
+
+		if (node is IsPatternExpressionSyntax isPattern)
+		{
+			var operand = (ExpressionSyntax)Rewrite(isPattern.Operand);
+
+			return new IsPatternExpressionSyntax(isPattern.Span, operand, isPattern.VariantName, isPattern.BoundName);
+		}
+
+		if (node is TernaryExpressionSyntax ternaryExpression)
+		{
+			var condition = (ExpressionSyntax)Rewrite(ternaryExpression.Condition);
+			var thenExpression = (ExpressionSyntax)Rewrite(ternaryExpression.ThenExpression);
+			var elseExpression = (ExpressionSyntax)Rewrite(ternaryExpression.ElseExpression);
+
+			return new TernaryExpressionSyntax(ternaryExpression.Span, condition, thenExpression, elseExpression);
+		}
+
+		if (node is CoalesceExpressionSyntax coalesceExpression)
+		{
+			var left = (ExpressionSyntax)Rewrite(coalesceExpression.Left);
+			var right = (ExpressionSyntax)Rewrite(coalesceExpression.Right);
+
+			return new CoalesceExpressionSyntax(coalesceExpression.Span, left, right);
+		}
+
+		if (node is OptionalChainExpressionSyntax optionalChain)
+		{
+			var receiver = (ExpressionSyntax)Rewrite(optionalChain.Receiver);
+			IReadOnlyList<ExpressionSyntax>? arguments = null;
+
+			if (optionalChain.Arguments is not null)
+			{
+				arguments = optionalChain.Arguments
+					.Select(argument => (ExpressionSyntax)Rewrite(argument))
+					.ToArray();
+			}
+
+			return new OptionalChainExpressionSyntax(optionalChain.Span, receiver, optionalChain.MemberName, arguments);
 		}
 
 		if (node is UnsafeBlockStatementSyntax unsafeBlock)
 		{
 			var rewrittenBody = (BlockStatementSyntax)Rewrite(unsafeBlock.Body);
+
 			return new UnsafeBlockStatementSyntax(unsafeBlock.Span, rewrittenBody);
 		}
 
-		if (node is UnionDeclarationSyntax unionDecl)
+		if (node is UnionDeclarationSyntax unionDeclaration)
 		{
-			var rewrittenFields = unionDecl.Fields.Select(Rewrite).Cast<UnionFieldSyntax>().ToList();
-			return new UnionDeclarationSyntax(unionDecl.Span, unionDecl.Name, unionDecl.GenericParameters, rewrittenFields, unionDecl.Attributes, unionDecl.Visibility, isUnsafe: unionDecl.IsUnsafe)
+			var rewrittenFields = unionDeclaration.Fields
+				.Select(Rewrite)
+				.Cast<UnionFieldSyntax>()
+				.ToList();
+
+			return new UnionDeclarationSyntax(unionDeclaration.Span, unionDeclaration.Name, unionDeclaration.GenericParameters, rewrittenFields, unionDeclaration.Attributes, unionDeclaration.Visibility, unionDeclaration.GenericParameterDefaults, isUnsafe: unionDeclaration.IsUnsafe, genericParameterConstraints: unionDeclaration.GenericParameterConstraints)
 			{
-				IsBuiltin = unionDecl.IsBuiltin,
-				BuiltinSpan = unionDecl.BuiltinSpan
+				IsBuiltin = unionDeclaration.IsBuiltin,
+				BuiltinSpan = unionDeclaration.BuiltinSpan
 			};
 		}
 
@@ -281,29 +441,61 @@ public abstract class AstRewriterBase
 			return new UnionFieldSyntax(unionField.Span, unionField.Type, unionField.Name, unionField.SyntacticVisibility);
 		}
 
-		if (node is EnumDeclarationSyntax enumDecl)
+		if (node is EnumDeclarationSyntax enumDeclaration)
 		{
-			var rewrittenVariants = enumDecl.Variants.Select(Rewrite).Cast<EnumVariantDeclarationSyntax>().ToList();
-			return new EnumDeclarationSyntax(enumDecl.Span, enumDecl.Name, enumDecl.StorageType, rewrittenVariants, enumDecl.Attributes, enumDecl.Visibility)
+			var rewrittenVariants = enumDeclaration.Variants
+				.Select(Rewrite)
+				.Cast<EnumVariantDeclarationSyntax>()
+				.ToList();
+
+			return new EnumDeclarationSyntax(enumDeclaration.Span, enumDeclaration.Name, enumDeclaration.StorageType, rewrittenVariants, enumDeclaration.Attributes, enumDeclaration.Visibility)
 			{
-				IsBuiltin = enumDecl.IsBuiltin,
-				BuiltinSpan = enumDecl.BuiltinSpan
+				IsBuiltin = enumDeclaration.IsBuiltin,
+				BuiltinSpan = enumDeclaration.BuiltinSpan
 			};
 		}
 
 		if (node is EnumVariantDeclarationSyntax enumVariant)
 		{
-			var rewrittenValue = enumVariant.Value != null ? (ExpressionSyntax)Rewrite(enumVariant.Value) : null;
+			var rewrittenValue = enumVariant.Value != null
+				? (ExpressionSyntax)Rewrite(enumVariant.Value)
+				: null;
+
 			return new EnumVariantDeclarationSyntax(enumVariant.Span, enumVariant.Name, rewrittenValue);
 		}
 
-		if (node is SwitchStatementSyntax sw)
+		if (node is SwitchStatementSyntax switchStatement)
 		{
-			var cond = (ExpressionSyntax)Rewrite(sw.Expression);
-			var rewrittenCases = sw.Cases.Select(c => new SwitchCaseSyntax(c.Span, c.VariantName, c.VariableName, c.IsDefault, c.Body.Select(Rewrite).ToList())).ToList();
-			return new SwitchStatementSyntax(sw.Span, cond, rewrittenCases);
+			var condition = (ExpressionSyntax)Rewrite(switchStatement.Expression);
+			var rewrittenCases = switchStatement.Cases
+				.Select(switchCase => new SwitchCaseSyntax(
+					switchCase.Span,
+					switchCase.VariantName,
+					switchCase.VariableName,
+					switchCase.IsDefault,
+					switchCase.Body
+						.Select(Rewrite)
+						.ToList()))
+				.ToList();
+
+			return new SwitchStatementSyntax(switchStatement.Span, condition, rewrittenCases);
 		}
 
 		return node;
+	}
+
+	/// <summary>
+	/// Rewrites a parameter declaration while preserving its imported default contract.
+	/// </summary>
+	private ParameterSyntax RewriteParameter(ParameterSyntax parameter)
+	{
+		var rewrittenDefault = parameter.DefaultValue is { } defaultValue
+			? (ExpressionSyntax)Rewrite(defaultValue)
+			: null;
+
+		return new ParameterSyntax(parameter.Span, parameter.Type, parameter.Name, parameter.Attributes, rewrittenDefault)
+		{
+			ImportedDefault = parameter.ImportedDefault
+		};
 	}
 }

@@ -10,6 +10,9 @@ namespace Cvolo.Core.AST.Declarations;
 /// </summary>
 public sealed class DelegateBlockDeclarationSyntax(TextSpan span, string? callingConvention, IReadOnlyList<DelegateDeclarationSyntax> delegates) : SyntaxNode(span)
 {
+	/// <summary>
+	/// The syntax kind of a delegate block declaration.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.DelegateBlockDeclaration;
 
 	/// <summary>
@@ -17,8 +20,14 @@ public sealed class DelegateBlockDeclarationSyntax(TextSpan span, string? callin
 	/// </summary>
 	public string? CallingConvention { get; } = callingConvention;
 
+	/// <summary>
+	/// The delegate declarations contained in this block.
+	/// </summary>
 	public IReadOnlyList<DelegateDeclarationSyntax> Delegates { get; } = delegates;
 
+	/// <summary>
+	/// Returns the contained delegate declarations as child nodes.
+	/// </summary>
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
 		return Delegates;

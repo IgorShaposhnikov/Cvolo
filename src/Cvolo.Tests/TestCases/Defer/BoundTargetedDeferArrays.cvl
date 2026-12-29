@@ -1,0 +1,71 @@
+/// <summary>
+/// Feature: Repeated targeted defer registrations preserve the actual
+/// holes in each owning array, including across early return and
+/// by-value consumption by the deferred action.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+void Consume(Resource[3] items)
+{
+    if (items.IsLive(1))
+    {
+        Console.WriteLine(100);
+    }
+    else
+    {
+        Console.WriteLine(101);
+    }
+}
+
+int Run(int count)
+{
+    outer:
+    {
+        for (var int i = 0; i < count; i++)
+        {
+            if (i == 2)
+            {
+                return 9;
+            }
+
+            var Resource[3] items =
+            {
+                Resource { Id: i * 10 + 1 },
+                Resource { Id: i * 10 + 2 },
+                Resource { Id: i * 10 + 3 }
+            };
+            if (i == 0)
+            {
+                var Resource removed = items[1];
+            }
+
+            defer outer
+            {
+                Consume(items);
+            }
+        }
+    }
+
+    return 8;
+}
+
+int main()
+{
+    Console.WriteLine(Run(0));
+    Console.WriteLine(Run(1));
+    Console.WriteLine(Run(3));
+    return 0;
+}

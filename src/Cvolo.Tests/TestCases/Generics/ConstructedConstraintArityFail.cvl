@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: Declaration-phase constraint validation resolves the complete constructed bound and reports malformed arity.
+/// </summary>
+protocol IReadable<T>
+{
+    T Read();
+}
+
+struct Holder<T> where T : IReadable<int, int>
+{
+    public T Value;
+}
+
+int main()
+{
+    return 0;
+}

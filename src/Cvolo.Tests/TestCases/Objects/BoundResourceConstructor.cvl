@@ -1,0 +1,26 @@
+/// <summary>
+/// Feature: A constructor initializes owned storage before local cleanup registration.
+/// </summary>
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    Resource(int id)
+    {
+        Id = id;
+    }
+
+    ~Resource()
+    {
+        val observed = Id;
+    }
+}
+
+int main()
+{
+    Resource item = Resource(7);
+    return item.Id - 7;
+}

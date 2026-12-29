@@ -1,0 +1,7 @@
+using System;
+
+int main()
+{
+	Console.WriteLine("A" + "\0" + "B");
+	return 0;
+}

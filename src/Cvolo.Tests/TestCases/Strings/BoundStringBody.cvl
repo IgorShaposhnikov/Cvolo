@@ -1,0 +1,51 @@
+/// <summary>
+/// Feature: Bound string operations retain static text, nameof results,
+/// comparison semantics and character-backed argument views.
+/// </summary>
+using System;
+
+string Label()
+{
+    return "cv" + "o" + "lo";
+}
+
+string Name(int value)
+{
+    return nameof(value);
+}
+
+bool Different(string left, string right)
+{
+    return left != right;
+}
+
+bool Compare(string value)
+{
+    return value != "other";
+}
+
+bool ArrayView()
+{
+    char[2] text = { 'a', '\0' };
+    return Compare(text);
+}
+
+bool SliceView(char[] text)
+{
+    return Compare(text);
+}
+
+int main()
+{
+    if (!Different(Label(), Name(0)))
+        return 1;
+
+    if (!ArrayView())
+        return 2;
+
+    char[2] text = { 'b', '\0' };
+    if (!SliceView(text))
+        return 3;
+
+    return 0;
+}

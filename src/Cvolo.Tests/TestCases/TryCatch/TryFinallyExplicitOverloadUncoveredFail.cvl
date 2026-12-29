@@ -1,0 +1,49 @@
+/// <summary>
+/// Feature: An explicit second argument selects the default-bearing ErrorB
+/// overload, so catching only ErrorA remains an uncovered-error diagnostic.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL1057 - the explicit call selects the ErrorB overload, but the catch names ErrorA.
+/// </remarks>
+using System;
+
+[Error]
+enum ErrorA : int
+{
+    Failed = 1
+}
+
+[Error]
+enum ErrorB : int
+{
+    Failed = 2
+}
+
+Result<int, ErrorA> Read(int value)
+{
+    return Result<int, ErrorA> { Err: ErrorA.Failed };
+}
+
+Result<int, ErrorB> Read(int value, int mode = 5)
+{
+    return Result<int, ErrorB> { Err: ErrorB.Failed };
+}
+
+int main()
+{
+    try
+    {
+        var int result = Read(1, 5);
+        Console.WriteLine(result);
+    }
+    catch (ErrorA error)
+    {
+        Console.WriteLine("A");
+    }
+    finally
+    {
+        Console.WriteLine("F");
+    }
+
+    return 0;
+}

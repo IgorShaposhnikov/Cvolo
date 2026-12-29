@@ -3,10 +3,26 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Core.AST.Expressions;
 
-public sealed class CharacterLiteralExpressionSyntax(TextSpan span, char value) : ExpressionSyntax(span)
+/// <summary>
+/// A character literal expression holding its Unicode scalar value.
+/// </summary>
+public sealed class CharacterLiteralExpressionSyntax(TextSpan span, int value) : ExpressionSyntax(span)
 {
+	/// <summary>
+	/// The syntax kind of a character literal expression.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.CharLiteralExpression;
-	public char Value { get; } = value;
 
-	public override IEnumerable<SyntaxNode> GetChildren() => [];
+	/// <summary>
+	/// Unicode scalar value denoted by the literal, or zero for a recovered malformed literal.
+	/// </summary>
+	public int Value { get; } = value;
+
+	/// <summary>
+	/// Character literals have no child nodes.
+	/// </summary>
+	public override IEnumerable<SyntaxNode> GetChildren()
+	{
+		return [];
+	}
 }

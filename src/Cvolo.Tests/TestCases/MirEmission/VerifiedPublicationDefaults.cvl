@@ -1,0 +1,16 @@
+/// <summary>
+/// Feature: Package metadata retains canonical parameter defaults and
+/// structural defaultability without independently resolving types.
+/// </summary>
+namespace Publication;
+
+public struct Pair
+{
+	public int X;
+	public int Y;
+}
+
+public int Advance(int required, int value = 40 + 2, int other = 1)
+{
+	return required + value + other;
+}

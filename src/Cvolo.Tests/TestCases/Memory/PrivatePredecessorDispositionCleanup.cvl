@@ -1,0 +1,60 @@
+/// <summary>
+/// Feature: Original predecessor replay preserves private release
+/// obligations across reference rebindings and copied return descriptors.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound refvar Point Build(bool choose, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar firstLoan = refvar first;
+	refvar secondLoan = refvar second;
+	Observe(refvar firstLoan);
+	Observe(refvar secondLoan);
+	refvar cursor = refvar first;
+	if (choose)
+	{
+		cursor = refvar second;
+	}
+
+	refvar copied = cursor;
+	refvar snapshot = copied;
+	return snapshot;
+}
+
+int main()
+{
+	long marker = 0;
+	refvar left = Build(true, marker);
+	Console.WriteLine(left.X);
+	refvar right = Build(false, marker);
+	Console.WriteLine(right.X);
+
+	return 0;
+}

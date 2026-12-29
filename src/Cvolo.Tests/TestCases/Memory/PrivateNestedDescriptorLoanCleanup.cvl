@@ -1,0 +1,90 @@
+/// <summary>
+/// Feature: Nested single-reference descriptors retain the original
+/// heap loan through formation, whole-value copies and projected reads.
+/// An opaque call through an extracted inner descriptor prevents release.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Descriptor
+{
+	ref Point Value;
+	int Code;
+}
+
+struct Envelope
+{
+	Descriptor Inner;
+	int Stamp;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveReadOnly(ref Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+unbound refvar Point Confined()
+{
+	var Point selected = heap Point { X: 10 };
+	var Point independent = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref independentLoan = ref independent;
+	Descriptor descriptor = Descriptor { Value: independentLoan, Code: 7 };
+	Envelope envelope = Envelope { Inner: descriptor, Stamp: 0 };
+	Envelope copied = envelope;
+	Descriptor extracted = copied.Inner;
+	unrelated.Id = unrelated.Id + extracted.Value.X + copied.Inner.Code + copied.Stamp;
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Mixed()
+{
+	var Point selected = heap Point { X: 30 };
+	var Point exposed = heap Point { X: 40 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	ref exposedLoan = ref exposed;
+	Descriptor descriptor = Descriptor { Value: exposedLoan, Code: 9 };
+	Envelope envelope = Envelope { Inner: descriptor, Stamp: 0 };
+	Envelope copied = envelope;
+	Descriptor extracted = copied.Inner;
+	unrelated.Id = unrelated.Id + extracted.Value.X + copied.Inner.Code + copied.Stamp;
+	ref Point view = extracted.Value;
+	ObserveReadOnly(ref view);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar confined = Confined();
+	Console.WriteLine(confined.X);
+	refvar mixed = Mixed();
+	Console.WriteLine(mixed.X);
+	return 0;
+}

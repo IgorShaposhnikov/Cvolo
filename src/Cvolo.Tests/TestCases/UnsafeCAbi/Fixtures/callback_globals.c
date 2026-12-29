@@ -20,6 +20,10 @@ void native_bump_counter(void) {
 	native_counter += 5;
 }
 
+int32_t* native_counter_address(void) {
+	return &native_counter;
+}
+
 int32_t call_stored_callback(int32_t v) {
 	return native_callback ? native_callback(v) : -1000;
 }
@@ -51,6 +55,10 @@ struct large_triple {
 	int64_t c;
 };
 
+struct small_pair native_pair = { 10, 20 };
+int32_t native_values[2] = { 0, 12 };
+int32_t native_state = 1;
+
 struct small_pair native_small_pair(struct small_pair v) {
 	v.a += 1;
 	v.b += 2;
@@ -68,6 +76,24 @@ union native_number {
 	int64_t i;
 	double d;
 };
+
+union native_number native_number_slot = { .i = 37 };
+
+struct native_payload {
+	int32_t count;
+	int32_t* data;
+};
+
+union native_mixed {
+	struct native_payload payload;
+	int32_t* pointer;
+	cvolo_callback proc;
+	int32_t values[2];
+	int32_t state;
+	union native_number number;
+};
+
+union native_mixed native_mixed = { .payload = { 21, &native_counter } };
 
 union native_number native_union_add(union native_number v) {
 	v.i += 5;

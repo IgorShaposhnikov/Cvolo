@@ -4,7 +4,8 @@
 /// and handling raw, ambiguous error codes.
 /// </summary>
 [Result]
-public union Result<T, E> {
+public union Result<T, E>
+{
     /// <summary>
     /// Contains the successful, active value of type T.
     /// </summary>
@@ -16,35 +17,38 @@ public union Result<T, E> {
     E Err;
 }
 
-extension Result<T, E> {
+public extension Result<T, E>
+{
     /// <summary>
     /// Static factory or constructor layout to safely initialize the Result in an Ok state.
     /// Note: Depending on your compiler's constructor overloading semantics for unions,
     /// this targets the 'Ok' active field.
     /// </summary>
-    Result(T successValue) {
+    Result(T successValue)
+    {
         Ok = successValue;
     }
 
-    Result(E errorValue) {
+    Result(E errorValue)
+    {
         Err = errorValue;
     }
 
     /// <summary>
-    /// Returns true if the result is an Ok variant; otherwise, false.
-    /// Note: This is currently a temporary bootstrap stub that will be fully implemented 
-    /// using the pattern-matching switch statement in Phase 5.
+    /// Returns true when the active variant is Ok; otherwise, false.
+    /// Evaluates the union's active variant through an is-pattern predicate.
     /// </summary>
-    bool IsOk() {
-        return true;
+    bool IsOk()
+    {
+        return this is Ok;
     }
 
     /// <summary>
-    /// Returns true if the result is an Err variant; otherwise, false.
-    /// Note: This is currently a temporary bootstrap stub that will be fully implemented 
-    /// using the pattern-matching switch statement in Phase 5.
+    /// Returns true when the active variant is Err; otherwise, false.
+    /// Evaluates the union's active variant through an is-pattern predicate.
     /// </summary>
-    bool IsErr() {
-        return !IsOk();
+    bool IsErr()
+    {
+        return this is Err;
     }
 }

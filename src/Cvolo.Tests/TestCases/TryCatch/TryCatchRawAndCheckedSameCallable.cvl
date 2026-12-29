@@ -1,0 +1,42 @@
+using System;
+
+global var int calls = 0;
+
+[Error]
+enum PairError : int
+{
+	Failed = 1
+}
+
+Result<int, PairError> Read(int value)
+{
+	calls = calls + 1;
+	if (value < 0)
+		return Result<int, PairError> { Err: PairError.Failed };
+
+	return Result<int, PairError> { Ok: value + 1 };
+}
+
+int main()
+{
+	var Result<int, PairError> raw = Read(-1);
+	var int rawErr = 0;
+	if (raw is Err)
+		rawErr = 7;
+
+	var int checkedValue = 0;
+	try
+	{
+		var int value = Read(-1);
+		checkedValue = value;
+	}
+	catch (PairError.Failed)
+	{
+		checkedValue = 9;
+	}
+
+	Console.WriteLine(rawErr);
+	Console.WriteLine(checkedValue);
+	Console.WriteLine(calls);
+	return rawErr == 7 && checkedValue == 9 && calls == 2 ? 0 : 1;
+}

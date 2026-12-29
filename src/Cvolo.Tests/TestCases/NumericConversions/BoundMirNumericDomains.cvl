@@ -1,0 +1,31 @@
+/// <summary>
+/// Feature: MIR retains integer-domain and floating-cast guards and
+/// only evaluates the right operand of logical AND on the true edge.
+/// </summary>
+int Calculate(uint divisor, int shift, double value, float fraction)
+{
+    uint quotient = 10u / divisor;
+    int shifted = 16 >> shift;
+    int integral = (int)(value + fraction);
+    return (int)quotient + shifted + integral;
+}
+
+bool Right()
+{
+    return true;
+}
+
+bool Logical(bool left)
+{
+    return left && Right();
+}
+
+int main()
+{
+    if (Calculate(2u, 2, 2.0, 1.0f) == 12 && Logical(true) && !Logical(false))
+    {
+        return 0;
+    }
+
+    return 1;
+}

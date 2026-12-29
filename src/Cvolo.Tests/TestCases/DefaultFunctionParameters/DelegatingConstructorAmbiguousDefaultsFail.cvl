@@ -1,0 +1,29 @@
+// Equal explicit conversions and equal omitted default counts are ambiguous.
+// A delegating initializer must report CVL1303 rather than selecting the first constructor.
+
+struct Point
+{
+    int X;
+}
+
+extension Point
+{
+    Point(int x, int y = 10)
+    {
+        X = x + y;
+    }
+
+    Point(int x, bool enabled = true)
+    {
+        X = enabled ? x : 0;
+    }
+
+    Point() : this(5)
+    {
+    }
+}
+
+int main()
+{
+    return 0;
+}

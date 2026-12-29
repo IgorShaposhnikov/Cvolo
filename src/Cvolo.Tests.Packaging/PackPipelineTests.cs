@@ -1,8 +1,8 @@
 using System.Text;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Packages;
-using Cvolo.Core.Diagnostics;
 using Cvolo.Packaging;
+using Cvolo.Tests.Shared;
 
 namespace Cvolo.Tests.Packaging;
 
@@ -48,38 +48,10 @@ public sealed class PackPipelineTests : IDisposable
 
 	private static void RequireClang()
 	{
-		if (FindClang() is null)
+		if (NativeToolchain.FindClang() is null)
 			Assert.Skip("clang not available; cvolo pack requires clang for object/bitcode emission.");
 	}
 
-	private static string? FindClang()
-	{
-		var names = OperatingSystem.IsWindows() ? new[] { "clang.exe", "clang" } : new[] { "clang" };
-		foreach (var baseDir in new[] { AppContext.BaseDirectory })
-		{
-			foreach (var name in names)
-			{
-				var candidate = Path.Combine(baseDir, name);
-				if (File.Exists(candidate))
-					return candidate;
-			}
-		}
-
-		foreach (var directory in Environment.GetEnvironmentVariable("PATH")?.Split(Path.PathSeparator) ?? [])
-		{
-			if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
-				continue;
-
-			foreach (var name in names)
-			{
-				var candidate = Path.Combine(directory, name);
-				if (File.Exists(candidate))
-					return candidate;
-			}
-		}
-
-		return null;
-	}
 
 	private static PackOptions DefaultOptions(string outputPath, string[] targets, bool stripSource = false, string? signingKeyPath = null, bool noSign = false) => new()
 	{
@@ -91,6 +63,152 @@ public sealed class PackPipelineTests : IDisposable
 		NoSign = noSign,
 		Verbose = false
 	};
+
+	/// <summary>
+	/// The strict package producer must publish its own admitted physical
+	/// implementation, not a compatibility body from the same source.
+	/// A known unsupported aggregate interface must fail before an archive
+	/// with unverified implementation bytes can be written.
+	/// </summary>
+	[Theory]
+	[InlineData("VerifiedPackage/ScalarControlFlow.cvl", true)]
+	[InlineData("VerifiedPackage/ForeignNestedBooleanStorage.cvl", false)]
+	public void PackVerifiedSelectionNeverFallsBackToLegacy(string fixture, bool accepted)
+	{
+		if (accepted)
+			RequireClang();
+
+		var projectDir = CreateProject(Fixture("verified-" + Path.GetFileNameWithoutExtension(fixture)));
+		File.Copy(TestCases.PathOf(fixture), Path.Combine(projectDir, "Main.cvl"));
+		var outputPath = Fixture(Path.Combine("out", "verified-" + Path.GetFileNameWithoutExtension(fixture) + ".cvlib"));
+		var options = new PackOptions
+		{
+			Targets = [TargetTriple.HostTriple()],
+			OutputPath = outputPath,
+			NoSign = true
+		};
+
+		if (accepted)
+		{
+			var result = PackPipeline.Execute(projectDir, options);
+			Assert.True(File.Exists(result.OutputPath));
+			using var archive = CvlArchiveReader.Read(result.OutputPath, verifySignature: false);
+			Assert.Single(archive.Manifest.Slices);
+		}
+		else
+		{
+			var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
+			Assert.Equal("ANALYSIS", error.Code);
+			Assert.False(File.Exists(outputPath));
+		}
+	}
+
+	/// <summary>
+	/// Verified selection rejects an executable whose admitted MIR coverage
+	/// cannot be closed, before any legacy path can emit or publish it.
+	/// </summary>
+	[Fact]
+	public void PackVerifiedSelectionRejectsUnsupportedMirCoverage()
+	{
+		RequireClang();
+		var projectDir = CreateProject(Fixture("verified-unsupported-coverage"));
+		File.Copy(TestCases.PathOf("VerifiedPackage/ForeignNestedBooleanStorage.cvl"), Path.Combine(projectDir, "Main.cvl"));
+		var outputPath = Fixture(Path.Combine("out", "verified-unsupported-coverage.cvlib"));
+		var options = new PackOptions
+		{
+			Targets = [TargetTriple.HostTriple()],
+			OutputPath = outputPath,
+			NoSign = true,
+		};
+
+		var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
+
+		Assert.Equal("ANALYSIS", error.Code);
+		Assert.Contains("verification", error.Detail, StringComparison.OrdinalIgnoreCase);
+		Assert.False(File.Exists(outputPath));
+	}
+
+	/// <summary>
+	/// Verified selection rejects unsupported ownership coverage before any
+	/// legacy source fallback can publish verified effect or package facts.
+	/// </summary>
+	[Fact]
+	public void PackVerifiedSelectionRejectsUnsupportedOwnershipCoverage()
+	{
+		RequireClang();
+		var projectDir = CreateProject(Fixture("verified-unsupported-ownership"));
+		File.Copy(TestCases.PathOf("VerifiedPackage/ForeignNestedBooleanStorage.cvl"), Path.Combine(projectDir, "Main.cvl"));
+		var outputPath = Fixture(Path.Combine("out", "verified-unsupported-ownership.cvlib"));
+		var options = new PackOptions
+		{
+			Targets = [TargetTriple.HostTriple()],
+			OutputPath = outputPath,
+			NoSign = true,
+		};
+
+		var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
+
+		Assert.Equal("ANALYSIS", error.Code);
+		Assert.Contains("verification", error.Detail, StringComparison.OrdinalIgnoreCase);
+		Assert.False(File.Exists(outputPath));
+	}
+
+	/// <summary>
+	/// Verified package admission rejects a MIR body whose contract is not
+	/// verified and must not fall back to the legacy source emitter.
+	/// </summary>
+	[Fact]
+	public void PackRejectsUnverifiedMirBodyWithoutLegacyFallback()
+	{
+		var projectDir = CreateProject(Fixture("verified-unverified-mir"));
+		File.Copy(TestCases.PathOf("VerifiedPackage/ForeignNestedBooleanStorage.cvl"), Path.Combine(projectDir, "Main.cvl"));
+		var outputPath = Fixture(Path.Combine("out", "verified-unverified-mir.cvlib"));
+		var options = new PackOptions
+		{
+			Targets = [TargetTriple.HostTriple()],
+			OutputPath = outputPath,
+			NoSign = true
+		};
+
+		var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
+		Assert.Equal("ANALYSIS", error.Code);
+		Assert.False(File.Exists(outputPath));
+	}
+
+	[Fact]
+	public void PackDefaultSelectionRunsSharedSemanticVerification()
+	{
+		RequireClang();
+		var projectDir = CreateProject(Fixture("default-parity"));
+		File.WriteAllText(Path.Combine(projectDir, "Main.cvl"), "int main() { return 0; }");
+		var outputPath = Fixture(Path.Combine("out", "default-parity.cvlib"));
+		var result = PackPipeline.Execute(projectDir, new PackOptions
+		{
+			OutputPath = outputPath,
+			Targets = [TargetTriple.HostTriple()],
+			NoSign = true
+		});
+		Assert.True(File.Exists(result.OutputPath));
+		using var archive = CvlArchiveReader.Read(result.OutputPath, verifySignature: false);
+		Assert.Single(archive.Manifest.Slices);
+	}
+
+	[Fact]
+	public void PackDefaultSelectionRejectsUnsupportedVerificationCoverage()
+	{
+		var projectDir = CreateProject(Fixture("default-parity-reject"));
+		File.Copy(TestCases.PathOf("VerifiedPackage/ForeignNestedBooleanStorage.cvl"), Path.Combine(projectDir, "Main.cvl"));
+		var outputPath = Fixture(Path.Combine("out", "default-parity-reject.cvlib"));
+		var options = new PackOptions
+		{
+			OutputPath = outputPath,
+			Targets = [TargetTriple.HostTriple()],
+			NoSign = true
+		};
+		var error = Assert.Throws<PackageException>(() => PackPipeline.Execute(projectDir, options));
+		Assert.Equal("ANALYSIS", error.Code);
+		Assert.False(File.Exists(outputPath));
+	}
 
 	[Fact]
 	public void Pack_ExecutableProject_WritesValidArchiveToDefaultBinPath()
@@ -364,6 +482,26 @@ int Hidden(int value) { return value; }
 	}
 
 	[Fact]
+	public void Pack_ExecutableFindsNestedNamespacedMain()
+	{
+		RequireClang();
+		var projectDir = CreateProject(Fixture("nestedmain"));
+		var appDir = Path.Combine(projectDir, "App");
+		Directory.CreateDirectory(appDir);
+		File.WriteAllText(Path.Combine(appDir, "Main.cvl"), """
+namespace NestedMain.App;
+
+int Main() {
+    return 0;
+}
+""");
+
+		var result = PackPipeline.Execute(projectDir, DefaultOptions(Fixture(Path.Combine("out", "nestedmain.cvlib")), [TargetTriple.HostTriple()]));
+
+		Assert.True(File.Exists(result.OutputPath));
+	}
+
+	[Fact]
 	public void Pack_ProjectWithoutSources_Throws()
 	{
 		RequireClang();
@@ -401,11 +539,11 @@ int Hidden(int value) { return value; }
 	}
 
 	[Fact]
-	public void PackageSourceBundle_UnframedLegacySource_RemainsReadable()
+	public void PackageSourceBundle_UnframedLegacySource_IsRejectedUnderD12()
 	{
-		var files = PackageSourceBundle.Parse("public int Add(int a, int b) { return a + b; }");
-		var file = Assert.Single(files);
-		Assert.Equal("package.cvl", file.RelativePath);
-		Assert.Contains("Add", file.Source);
+		var error = Assert.Throws<PackageException>(() =>
+			PackageSourceBundle.Parse("public int Add(int a, int b) { return a + b; }"));
+		Assert.Equal(PackageDiagnosticIds.InvalidSourceBundle, error.Code);
+		Assert.Contains("obsolete unframed format", error.Message, StringComparison.OrdinalIgnoreCase);
 	}
 }

@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: A dynamic NaN cannot be converted to an integer.
+/// </summary>
+
+int Convert(double value)
+{
+    return (int)(value / value);
+}
+
+int main()
+{
+    val int result = Convert(0.0);
+    return 0;
+}

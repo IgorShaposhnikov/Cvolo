@@ -16,12 +16,20 @@ internal sealed class LoopCodegenFrame(string? label, LLVMBasicBlockRef breakBlo
 	/// Optional source-level label attached to the loop.
 	/// </summary>
 	public string? Label { get; } = label;
+
 	/// <summary>
 	/// LLVM block targeted by <c>break</c> for this loop.
 	/// </summary>
 	public LLVMBasicBlockRef BreakBlock { get; } = breakBlock;
+
 	/// <summary>
 	/// LLVM block targeted by <c>continue</c> for this loop.
 	/// </summary>
 	public LLVMBasicBlockRef ContinueBlock { get; } = continueBlock;
+
+	/// <summary>
+	/// Lexical depth retained at both targets. A loop-lifetime initializer
+	/// or iterator remains active here and is discharged at the exit block.
+	/// </summary>
+	public int EnclosingBlockDepth { get; init; }
 }

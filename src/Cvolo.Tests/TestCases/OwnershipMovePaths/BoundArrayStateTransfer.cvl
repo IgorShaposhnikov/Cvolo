@@ -1,0 +1,45 @@
+/// <summary>
+/// Feature: A whole fixed-array transfer moves the original owner,
+/// and later slot moves consume the destination's logical state.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+int Calculate()
+{
+    var Resource[3] partial =
+    {
+        Resource { Id: 1 },
+        Resource { Id: 2 },
+        Resource { Id: 3 }
+    };
+    var Resource removed = partial[1];
+
+    var Resource[3] full =
+    {
+        Resource { Id: 4 },
+        Resource { Id: 5 },
+        Resource { Id: 6 }
+    };
+    var Resource[3] destination = full;
+    var Resource kept = destination[0];
+    var Resource also = destination[1];
+    return 0;
+}
+
+int main()
+{
+    return Calculate();
+}

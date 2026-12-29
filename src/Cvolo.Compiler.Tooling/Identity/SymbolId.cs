@@ -7,15 +7,30 @@ namespace Cvolo.Compiler.Tooling;
 /// </summary>
 public readonly record struct SymbolId
 {
+	/// <summary>
+	/// The token of the snapshot that produced this identifier.
+	/// </summary>
 	internal Guid SnapshotToken { get; }
+
+	/// <summary>
+	/// The snapshot-local numeric identity of the symbol.
+	/// </summary>
 	internal int Value { get; }
 
+	/// <summary>
+	/// Creates an identifier scoped to one snapshot.
+	/// </summary>
 	internal SymbolId(Guid snapshotToken, int value)
 	{
 		SnapshotToken = snapshotToken;
 		Value = value;
 	}
 
-	/// <inheritdoc />
-	public override string ToString() => $"symbol:{Value}";
+	/// <summary>
+	/// Formats the identifier for diagnostics without exposing the snapshot token.
+	/// </summary>
+	public override string ToString()
+	{
+		return $"symbol:{Value}";
+	}
 }

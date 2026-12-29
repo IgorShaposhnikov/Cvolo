@@ -1,0 +1,49 @@
+/// <summary>
+/// Feature: Raw Result construction and transport retain the complete
+/// tagged value; catch consumes only Ok or evaluates the Err fallback.
+/// </summary>
+[Error]
+enum BoundBodyFailure : int
+{
+    Failed = 3
+}
+
+Result<int, BoundBodyFailure> ProduceBoundResult(int value, int extra = 5)
+{
+    if (value < 0)
+    {
+        return Result<int, BoundBodyFailure> { Err: BoundBodyFailure.Failed };
+    }
+
+    return Result<int, BoundBodyFailure> { Ok: value + extra };
+}
+
+Result<int, BoundBodyFailure> ForwardBoundResult(int value)
+{
+    return ProduceBoundResult(value);
+}
+
+int BoundResultFallback(int divisor)
+{
+    return 12 / divisor;
+}
+
+int RecoverBoundResult(int value, int divisor)
+{
+    return ProduceBoundResult(value) catch BoundResultFallback(divisor);
+}
+
+int main()
+{
+    if (RecoverBoundResult(1, 0) != 6)
+    {
+        return 1;
+    }
+
+    if (RecoverBoundResult(-1, 3) != 4)
+    {
+        return 2;
+    }
+
+    return 0;
+}

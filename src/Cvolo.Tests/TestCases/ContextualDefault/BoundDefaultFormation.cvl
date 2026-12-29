@@ -1,0 +1,35 @@
+/// <summary>
+/// Feature: Explicit defaults retain the selected formation context and
+/// logical aggregate recipe rather than an omitted argument origin.
+/// </summary>
+using System;
+
+struct Value
+{
+    int Number;
+}
+
+struct Container
+{
+    Value Item;
+    int? Maybe;
+}
+
+int Calculate()
+{
+    int zero = default(int);
+    Value explicitValue(Number: default);
+    val aggregate = default(Container);
+    val array = default(int[2]);
+    if (aggregate.Maybe is None)
+    {
+        return zero + explicitValue.Number + aggregate.Item.Number + array[0];
+    }
+
+    return 1;
+}
+
+int main()
+{
+    return Calculate();
+}

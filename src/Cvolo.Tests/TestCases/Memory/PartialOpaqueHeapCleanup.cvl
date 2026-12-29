@@ -1,0 +1,80 @@
+/// <summary>
+/// Feature: An opaque heap loan leaves independent never-addressed
+/// root owners eligible for cleanup without claiming exact transfer.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveResource(ref Resource item)
+{
+	Console.WriteLine(item.Id);
+}
+
+unbound refvar Point Build()
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Choose(bool early)
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource first = heap Resource { Id: 91 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	if (early)
+	{
+		return retained;
+	}
+
+	var Resource last = heap Resource { Id: 81 };
+	return retained;
+}
+
+unbound refvar Point Exposed()
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar retained = refvar selected;
+	ref resourceRef = ref unrelated;
+	Observe(refvar retained);
+	ObserveResource(ref resourceRef);
+	return retained;
+}
+
+int main()
+{
+	refvar result = Build();
+	Console.WriteLine(result.X);
+	refvar early = Choose(true);
+	Console.WriteLine(early.X);
+	refvar late = Choose(false);
+	Console.WriteLine(late.X);
+	return 0;
+}

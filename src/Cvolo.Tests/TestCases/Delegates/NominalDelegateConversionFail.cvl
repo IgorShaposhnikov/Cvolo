@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: Native conversion between distinct safe delegates is not allowed.
+/// </summary>
+delegate int First(int value);
+delegate int Second(int value);
+
+int Increment(int value)
+{
+    return value + 1;
+}
+
+int main()
+{
+    First first = Increment;
+    Second second = first;
+    return second(1);
+}

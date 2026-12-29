@@ -1,0 +1,35 @@
+/// <summary>
+/// Feature: Raw pointer operations retain their original operand order,
+/// backing address and representation conversion through direct calls.
+/// </summary>
+[UnsafeBody]
+int* Advance(int* source, long offset)
+{
+	return offset + source;
+}
+
+[UnsafeBody]
+int Calculate()
+{
+	var int[3] values = { 1, 2, 3 };
+	int* start = (int*)&values;
+	int* last = Advance(start, (long)2);
+	nuint bits = (nuint)last;
+	int* recovered = (int*)bits;
+	if (recovered == null)
+	{
+		return 1;
+	}
+
+	*recovered = 9;
+	int* second = last - 1;
+	return *second + values[2] - 11;
+}
+
+int main()
+{
+	unsafe
+	{
+		return Calculate();
+	}
+}

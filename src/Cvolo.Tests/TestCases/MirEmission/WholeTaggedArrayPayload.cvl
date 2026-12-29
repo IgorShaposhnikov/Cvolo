@@ -1,0 +1,35 @@
+/// <summary>
+/// Feature: A complete inline owning array in a tagged value is
+/// destroyed in reverse logical index order on variant replacement.
+/// </summary>
+global var int trace = 0;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+union Batch
+{
+	Resource[2] Items;
+	int Code;
+}
+
+int main()
+{
+	{
+		var Batch batch = Batch { Items = { Resource { Id: 1 }, Resource { Id: 2 } } };
+		batch.Code = 0;
+		batch = Batch { Items = { Resource { Id: 3 }, Resource { Id: 4 } } };
+	}
+
+	return trace == 2143 ? 0 : 1;
+}

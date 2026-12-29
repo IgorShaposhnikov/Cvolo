@@ -1,0 +1,68 @@
+/// <summary>
+/// Feature: P03 raw owning Result and checked discarded Result.
+/// Raw active payloads remain lexical owners; checked discard drops at
+/// the statement boundary, and Err skips the remaining success region.
+/// </summary>
+using System;
+
+struct CheckedOwnerResource
+{
+    int Id;
+}
+
+extension CheckedOwnerResource
+{
+    ~CheckedOwnerResource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+[Error]
+enum CheckedOwnerFailure : int
+{
+    Failed = 1
+}
+
+Result<CheckedOwnerResource, CheckedOwnerFailure> ReadCheckedOwner(bool success)
+{
+    Console.WriteLine(10);
+    if (success)
+    {
+        return Result<CheckedOwnerResource, CheckedOwnerFailure> { Ok: CheckedOwnerResource { Id: 7 } };
+    }
+
+    return Result<CheckedOwnerResource, CheckedOwnerFailure> { Err: CheckedOwnerFailure.Failed };
+}
+
+void RecordCheckedOwner(int value)
+{
+    Console.WriteLine(value);
+}
+
+void RunCheckedOwner(bool success)
+{
+    try
+    {
+        Result<CheckedOwnerResource, CheckedOwnerFailure> rawOwner = ReadCheckedOwner(true);
+        Result<CheckedOwnerResource, CheckedOwnerFailure> rawError = ReadCheckedOwner(false);
+        defer RecordCheckedOwner(30);
+        _ = ReadCheckedOwner(success);
+        RecordCheckedOwner(20);
+    }
+    catch (CheckedOwnerFailure)
+    {
+        RecordCheckedOwner(40);
+    }
+    finally
+    {
+        RecordCheckedOwner(50);
+    }
+}
+
+int main()
+{
+    RunCheckedOwner(true);
+    RunCheckedOwner(false);
+    return 0;
+}

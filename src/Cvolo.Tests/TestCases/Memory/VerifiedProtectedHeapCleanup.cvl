@@ -1,0 +1,98 @@
+/// <summary>
+/// Feature: Ordinary scalar and void functions retain checked heap
+/// cleanup across nested defer actions and Result error/finally routes.
+/// Cleanup runs in lexical order before control leaves each region.
+/// </summary>
+using System;
+
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+Result<int, Failure> Check(bool accept)
+{
+	if (accept)
+	{
+		return Result<int, Failure> { Ok: 1 };
+	}
+
+	return Result<int, Failure> { Err: Failure.Failed };
+}
+
+int WithDefer(bool early)
+{
+	var Resource root = heap Resource { Id: 10 };
+	defer
+	{
+		var Resource outerAction = heap Resource { Id: 40 };
+	}
+
+	{
+		var Resource nested = heap Resource { Id: 20 };
+		defer
+		{
+			var Resource innerAction = heap Resource { Id: 30 };
+		}
+
+		if (early)
+		{
+			return 1;
+		}
+	}
+
+	return 2;
+}
+
+int WithTry(bool accept)
+{
+	var Resource root = heap Resource { Id: 50 };
+	try
+	{
+		var Resource temporary = heap Resource { Id: 60 };
+		val value = Check(accept);
+	}
+	catch (Failure)
+	{
+		return 3;
+	}
+	finally
+	{
+		var Resource final = heap Resource { Id: 70 };
+	}
+
+	return 4;
+}
+
+void WithImplicitDefer()
+{
+	var Resource root = heap Resource { Id: 80 };
+	defer
+	{
+		var Resource action = heap Resource { Id: 90 };
+	}
+}
+
+int main()
+{
+	Console.WriteLine(WithDefer(true));
+	Console.WriteLine(WithDefer(false));
+	Console.WriteLine(WithTry(true));
+	Console.WriteLine(WithTry(false));
+	WithImplicitDefer();
+	return 0;
+}

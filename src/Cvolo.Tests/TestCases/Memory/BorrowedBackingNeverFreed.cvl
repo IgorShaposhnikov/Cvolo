@@ -1,0 +1,23 @@
+/// <summary>
+/// Feature: A borrowed loan over heap storage observes and mutates the
+/// referent without acquiring ownership of or releasing the backing storage.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+int main()
+{
+	var Point p = heap Point { X: 42 };
+	refvar loan = refvar p;
+	Observe(refvar loan);
+	return 0;
+}

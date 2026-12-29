@@ -11,9 +11,12 @@
     <File Path="../README.md" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="Cvolo.Tests.Observability/Cvolo.Tests.Observability.csproj" />
     <Project Path="Cvolo.Tests.Packages/Cvolo.Tests.Packages.csproj" />
     <Project Path="Cvolo.Tests.Packaging/Cvolo.Tests.Packaging.csproj" />
     <Project Path="Cvolo.Tests.Std/Cvolo.Tests.Std.csproj" />
+    <Project Path="Cvolo.Tests.Base/Cvolo.Tests.Base.csproj" />
+    <Project Path="Cvolo.Tests.Shared/Cvolo.Tests.Shared.csproj" />
     <Project Path="Cvolo.Tests/Cvolo.Tests.csproj" Id="40873693-d69b-43fe-8615-aa2341c4fd06" />
     <Project Path="Cvolo.Tests.Tooling/Cvolo.Tests.Tooling.csproj" />
   </Folder>
@@ -26,6 +29,8 @@
   <Project Path="Cvolo.Emitter.LLVM/Cvolo.Emitter.LLVM.csproj" />
   <Project Path="Cvolo.Packaging/Cvolo.Packaging.csproj" />
   <Project Path="Cvolo.Projects/Cvolo.Projects.csproj" />
+  <Project Path="Cvolo.Observability.Abstractions/Cvolo.Observability.Abstractions.csproj" />
+  <Project Path="Cvolo.Observability/Cvolo.Observability.csproj" />
   <Project Path="Cvolo.Syntax.Antlr/Cvolo.Syntax.Antlr.csproj" />
   <Project Path="Cvolo.Syntax/Cvolo.Syntax.csproj" />
   <Project Path="Cvolo/Cvolo.csproj" />

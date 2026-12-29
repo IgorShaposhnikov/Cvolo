@@ -1,0 +1,43 @@
+/// <summary>
+/// Feature: P04 must detect a conflict with the second of two
+/// simultaneously live readonly loans, even after index mutation.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine($"drop={Id}");
+	}
+}
+
+int Calculate(int firstIndex, int secondIndex, int thirdIndex)
+{
+	var Resource[3] values =
+	{
+		Resource { Id: 1 },
+		Resource { Id: 2 },
+		Resource { Id: 3 }
+	};
+	var i = firstIndex;
+	var j = secondIndex;
+	ref Resource first = ref values[i];
+	ref Resource second = ref values[j];
+	i = 2;
+	j = 2;
+	refvar Resource third = refvar values[thirdIndex];
+	return first.Id + second.Id + third.Id;
+}
+
+int main()
+{
+	int result = Calculate(0, 1, 1);
+	Console.WriteLine("after-loan");
+	return result;
+}

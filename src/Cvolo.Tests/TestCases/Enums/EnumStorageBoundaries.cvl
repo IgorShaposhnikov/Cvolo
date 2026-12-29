@@ -1,0 +1,20 @@
+/// <summary>
+/// Feature: Enum discriminants retain valid signed and unsigned storage boundaries.
+/// </summary>
+
+enum SignedBoundary : long
+{
+    Minimum = -9223372036854775808L
+}
+
+[Flags]
+enum WideFlags : ulong
+{
+    High = 9223372036854775808UL,
+    All = High | 9223372036854775807UL
+}
+
+int main()
+{
+    return 0;
+}

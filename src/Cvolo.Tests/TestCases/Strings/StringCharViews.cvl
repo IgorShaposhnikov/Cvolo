@@ -1,0 +1,12 @@
+using System;
+
+int main() {
+    string text = "AЯ😀";
+    Console.WriteLine(text.Length);
+    Console.WriteLine(text.Chars.Length);
+    Console.WriteLine((int)text.Chars[0]);
+    Console.WriteLine((int)text.Chars[1]);
+    Console.WriteLine((int)text.Chars[2]);
+    Console.WriteLine(text.Chars[1]);
+    return 0;
+}

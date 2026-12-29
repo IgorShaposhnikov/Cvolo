@@ -25,10 +25,17 @@ internal sealed class TypeAliasValidator(BindingContext context)
 	public void Declare(TypeAliasDeclarationSyntax aliasDeclaration)
 	{
 		var mangledName = context.GetMangledName(aliasDeclaration.Name, context.CurrentNamespace);
-
 		if (!context.TypeAliases.TryAdd(mangledName, aliasDeclaration))
 		{
-			Report(aliasDeclaration, $"Duplicate type alias '{aliasDeclaration.Name}'", DiagnosticIds.DuplicateTypeAlias);
+			var message = $"Duplicate type alias '{aliasDeclaration.Name}'";
+			var conflict = context.DescribeProducerConflict(context.SymbolUnits.GetValueOrDefault(mangledName), context.CurrentUnit);
+			if (conflict is not null)
+			{
+				message += $". Declarations from {conflict} cannot be distinguished by current lookup.";
+			}
+
+			Report(aliasDeclaration, message, DiagnosticIds.DuplicateTypeAlias);
+
 			return;
 		}
 
@@ -47,8 +54,7 @@ internal sealed class TypeAliasValidator(BindingContext context)
 	{
 		foreach (var unit in units)
 		{
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			using var resolution = context.EnterResolutionEnvironment(unit);
 
 			var members = context.CurrentNamespace != null ? unit.NamespaceDeclaration!.Members : unit.Members;
 
@@ -61,22 +67,33 @@ internal sealed class TypeAliasValidator(BindingContext context)
 
 				var mangledName = context.GetMangledName(aliasDeclaration.Name, context.CurrentNamespace);
 
-				if (ResolvesToRealType(aliasDeclaration.Name))
+				if (ResolvesToRealType(aliasDeclaration.Name, out var existingTypeUnit))
 				{
-					Report(aliasDeclaration, $"Type alias '{aliasDeclaration.Name}' conflicts with an existing type name.", DiagnosticIds.TypeAliasConflictsWithAnExistingTypeName);
+					var message = $"Type alias '{aliasDeclaration.Name}' conflicts with an existing type name.";
+					var conflict = context.DescribeProducerConflict(existingTypeUnit, context.CurrentUnit);
+					if (conflict is not null)
+					{
+						message += $" Declarations from {conflict} cannot be distinguished by current lookup.";
+					}
+
+					Report(
+						aliasDeclaration,
+						message,
+						DiagnosticIds.TypeAliasConflictsWithAnExistingTypeName);
+
 					continue;
 				}
 
-				// Generic aliases are validated with bare generic parameters substituted to a concrete
-				// placeholder so validation does not instantiate templates with TypeParameterSymbol values.
-				if (context.ResolveAliasForValidation(mangledName, aliasDeclaration) is null
-					&& !context.ReportedAliasCycles.Contains(mangledName))
-				{
-					Report(
-						aliasDeclaration,
-						$"Cannot resolve type alias '{aliasDeclaration.Name}'. Referenced type does not exist.",
-						DiagnosticIds.UnknownTypeAlias);
-				}
+				// Generic aliases are validated using dependent arguments, not invented concrete instances.
+				var resolvedAlias = context.ResolveAliasForValidation(mangledName, aliasDeclaration);
+				if (resolvedAlias is not null)
+					continue;
+
+				if (context.ReportedAliasCycles.Contains(mangledName))
+					continue;
+
+				var unresolvedMessage = $"Cannot resolve type alias '{aliasDeclaration.Name}'. Referenced type does not exist.";
+				Report(aliasDeclaration, unresolvedMessage, DiagnosticIds.UnknownTypeAlias);
 			}
 		}
 	}
@@ -86,54 +103,80 @@ internal sealed class TypeAliasValidator(BindingContext context)
 	/// </summary>
 	private void ValidateConstraintAliases(IReadOnlyList<SyntaxNode> members)
 	{
-		// Only structs retain constraint types in the AST today; preserve the existing declaration
-		// pass behavior until other declaration forms expose equivalent constraint data.
+		// Structs, unions, and extensions all retain generic-parameter constraints after the
+		// generic-constraint parity rework, so alias bounds are rejected uniformly across them.
 		foreach (var member in members)
 		{
-			if (member is not StructDeclarationSyntax structDeclaration)
+			IReadOnlyDictionary<string, List<string>>? constraints = member switch
+			{
+				StructDeclarationSyntax structDeclaration => structDeclaration.GenericParameterConstraints,
+				UnionDeclarationSyntax unionDeclaration => unionDeclaration.GenericParameterConstraints,
+				ExtensionDeclarationSyntax extensionDeclaration => extensionDeclaration.GenericParameterConstraints,
+				_ => null,
+			};
+
+			if (constraints is null)
 				continue;
 
-			foreach (var constraint in structDeclaration.GenericParameterConstraints.Values.SelectMany(list => list))
+			foreach (var constraint in constraints.Values.SelectMany(constraintNames => constraintNames))
 			{
 				if (!context.IsAliasReference(constraint))
 					continue;
 
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
+				var message = $"Type alias '{constraint}' cannot be used as a generic parameter constraint.";
 				context.Diagnostics.Report(
 					currentFileContext,
-					structDeclaration.Span,
-					$"Type alias '{constraint}' cannot be used as a generic parameter constraint.",
+					member.Span,
+					message,
 					DiagnosticIds.AliasAsConstraint);
 			}
 		}
 	}
 
 	/// <summary>
-	/// Returns whether a primitive or registered real type already claims the alias's source name.
+	/// Returns whether a primitive or registered real type already claims the alias's source name,
+	/// retaining the competing declaration unit when one exists so producer collisions can be named.
 	/// </summary>
-	private bool ResolvesToRealType(string name)
+	private bool ResolvesToRealType(string name, out CompilationUnitSyntax? existingUnit)
 	{
+		existingUnit = null;
+
 		if (TypeSymbol.FromName(name) is not null)
 			return true;
 
 		var currentUnit = context.CurrentUnit;
+
 		if (context.CurrentNamespace is not null)
 		{
 			var localMangled = context.GetMangledName(name, context.CurrentNamespace);
 			if (IsRegisteredTypeName(localMangled))
+			{
+				existingUnit = context.SymbolUnits.GetValueOrDefault(localMangled);
+
 				return true;
+			}
 		}
 
 		if (IsRegisteredTypeName(name))
+		{
+			existingUnit = context.SymbolUnits.GetValueOrDefault(name);
+
 			return true;
+		}
 
 		if (currentUnit is null)
 			return false;
 
 		foreach (var namespaceName in context.GetActiveUsings(currentUnit))
 		{
-			if (IsRegisteredTypeName(context.GetMangledName(name, namespaceName)))
+			var importedMangled = context.GetMangledName(name, namespaceName);
+			if (IsRegisteredTypeName(importedMangled))
+			{
+				existingUnit = context.SymbolUnits.GetValueOrDefault(importedMangled);
+
 				return true;
+			}
 		}
 
 		return false;
@@ -142,13 +185,25 @@ internal sealed class TypeAliasValidator(BindingContext context)
 	/// <summary>
 	/// Returns whether a fully resolved name belongs to a non-alias semantic type registry.
 	/// </summary>
-	private bool IsRegisteredTypeName(string name) =>
-		context.StructTypes.ContainsKey(name)
-		|| context.UnionTypes.ContainsKey(name)
-		|| context.EnumTypes.ContainsKey(name)
-		|| context.InterfaceTypes.ContainsKey(name)
-		|| context.ProtocolTypes.ContainsKey(name)
-		|| context.DelegateTypes.ContainsKey(name);
+	private bool IsRegisteredTypeName(string name)
+	{
+		if (context.StructTypes.ContainsKey(name))
+			return true;
+
+		if (context.UnionTypes.ContainsKey(name))
+			return true;
+
+		if (context.EnumTypes.ContainsKey(name))
+			return true;
+
+		if (context.InterfaceTypes.ContainsKey(name))
+			return true;
+
+		if (context.ProtocolTypes.ContainsKey(name))
+			return true;
+
+		return context.DelegateTypes.ContainsKey(name);
+	}
 
 	/// <summary>
 	/// Reports an alias diagnostic with its stable diagnostic identifier.

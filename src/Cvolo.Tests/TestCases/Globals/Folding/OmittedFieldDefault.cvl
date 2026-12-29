@@ -1,0 +1,15 @@
+using System;
+
+struct Entry
+{
+    int Count;
+    int? Maybe;
+}
+
+global Entry Value = Entry { Count: 9 };
+
+int main()
+{
+    Console.WriteLine(Value.Count);
+    return Value.Count == 9 ? 0 : 1;
+}

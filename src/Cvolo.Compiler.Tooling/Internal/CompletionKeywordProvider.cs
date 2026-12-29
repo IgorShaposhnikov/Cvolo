@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis.Completion;
 
 namespace Cvolo.Compiler.Tooling.Internal;
@@ -12,71 +13,141 @@ namespace Cvolo.Compiler.Tooling.Internal;
 /// </summary>
 internal static class CompletionKeywordProvider
 {
+	/// <summary>
+	/// Verifies that every curated completion keyword exists in the generated lexer vocabulary.
+	/// </summary>
 	static CompletionKeywordProvider()
 	{
-		foreach (var keyword in TypeKeywords
-			.Concat(ExpressionKeywords)
-			.Concat(DeclarationKeywords)
-			.Concat(StatementKeywords)
+		foreach (var keyword in _typeKeywords
+			.Concat(_expressionKeywords)
+			.Concat(_declarationKeywords)
+			.Concat(_statementKeywords)
 			.Distinct())
 		{
 			if (!LexerKeywordCatalog.IsKeyword(keyword))
+			{
 				throw new InvalidOperationException($"CompletionKeywordProvider references '{keyword}', which is not a Cvolo lexer keyword.");
+			}
 		}
 	}
 
-	private static readonly string[] TypeKeywords =
+	/// <summary>
+	/// Type keyword spellings offered in type-name positions.
+	/// </summary>
+	private static readonly ImmutableArray<string> _typeKeywords =
 	[
 		"int", "uint", "long", "ulong", "short", "ushort",
 		"byte", "sbyte", "nint", "nuint", "float", "double",
-		"bool", "string", "char", "void", "ref", "refvar"
+		"bool", "string", "char", "nchar", "void", "ref", "refvar"
 	];
 
-	private static readonly string[] ExpressionKeywords =
+	/// <summary>
+	/// Type names that can begin a value/argument type. <c>void</c> is excluded because it never
+	/// names a value, so it must not be offered as a variable or generic-argument type.
+	/// </summary>
+	private static readonly ImmutableArray<string> _valueTypeKeywords =
+	[
+		"int", "uint", "long", "ulong", "short", "ushort",
+		"byte", "sbyte", "nint", "nuint", "float", "double",
+		"bool", "string", "char", "nchar", "ref", "refvar"
+	];
+
+	/// <summary>
+	/// Expression-context keyword spellings offered by the provider.
+	/// </summary>
+	private static readonly ImmutableArray<string> _expressionKeywords =
 	[
 		"asm", "nameof", "typeof", "sizeof", "alignof", "offsetof", "heap", "true", "false",
 		"null", "void", "default", "ref", "refvar", "panic"
 	];
 
-	private static readonly string[] DeclarationKeywords =
+	/// <summary>
+	/// Declaration-context keyword spellings offered by the provider.
+	/// </summary>
+	private static readonly ImmutableArray<string> _declarationKeywords =
 	[
 		"alias", "global", "val", "var", "private", "internal", "public",
 		"extern", "expose", "struct", "union", "enum", "extension",
 		"interface", "protocol", "delegate", "unsafe", "unbound", "builtin", "namespace", "using",
-		.. TypeKeywords
+		.. _typeKeywords
 	];
 
-	private static readonly string[] StatementKeywords =
+	/// <summary>
+	/// Statement-context keyword spellings offered by the provider.
+	/// </summary>
+	private static readonly ImmutableArray<string> _statementKeywords =
 	[
 		"return", "val", "var", "ref", "refvar", "if", "while",
 		"for", "foreach", "switch", "defer", "try", "break",
 		"continue", "unsafe",
-		.. ExpressionKeywords
+		.. _expressionKeywords,
+		.. _valueTypeKeywords
 	];
 
 	/// <summary>
 	/// Returns the keyword literals offered in the given completion context, in deterministic order.
 	/// Member and None contexts offer no keywords.
 	/// </summary>
-	public static IReadOnlyList<string> For(CompletionQueryContext context) => context switch
+	/// <param name="context">
+	/// The completion context whose keyword subset is requested.
+	/// </param>
+	/// <returns>
+	/// The curated keywords for <paramref name="context"/>.
+	/// </returns>
+	public static IReadOnlyList<string> For(CompletionQueryContext context)
 	{
-		CompletionQueryContext.Declaration => DeclarationKeywords,
-		CompletionQueryContext.Statement => StatementKeywords,
-		CompletionQueryContext.Expression => ExpressionKeywords,
-		_ => []
-	};
+		return context switch
+		{
+			CompletionQueryContext.Declaration => _declarationKeywords,
+			CompletionQueryContext.Statement => _statementKeywords,
+			CompletionQueryContext.Expression => _expressionKeywords,
+			_ => []
+		};
+	}
 
 	/// <summary>
 	/// Returns the type keywords retained when the token context indicates a type-only position.
 	/// </summary>
-	public static IReadOnlyList<string> TypeKeywordList => TypeKeywords;
+	public static IReadOnlyList<string> TypeKeywordList
+	{
+		get => _typeKeywords;
+	}
 
 	/// <summary>
-	/// True when <paramref name="label"/> is a type keyword.
+	/// Checks whether <paramref name="label"/> is a type keyword.
 	/// </summary>
+	/// <param name="label">
+	/// The keyword spelling to check.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when <paramref name="label"/> is a type keyword; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
 	public static bool IsTypeKeyword(string label)
 	{
-		foreach (var keyword in TypeKeywords)
+		foreach (var keyword in _typeKeywords)
+		{
+			if (keyword == label)
+				return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Checks whether <paramref name="label"/> names a value/argument type (a type keyword other
+	/// than <c>void</c>). Used to narrow a generic-argument slot, where <c>void</c> is never legal.
+	/// </summary>
+	/// <param name="label">
+	/// The keyword spelling to check.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when <paramref name="label"/> is a value or argument type keyword;
+	/// otherwise <see langword="false"/>.
+	/// </returns>
+	public static bool IsValueTypeKeyword(string label)
+	{
+		foreach (var keyword in _valueTypeKeywords)
 		{
 			if (keyword == label)
 				return true;

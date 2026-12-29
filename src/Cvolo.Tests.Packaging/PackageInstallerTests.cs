@@ -144,15 +144,12 @@ public sealed class PackageInstallerTests : IDisposable
 	}
 
 	[Fact]
-	public void MissingHost_WithSector5_InstallsForSourceFallback()
+	public void MissingHost_WithSector5_IsRejectedWithoutSourceFallback()
 	{
-		var installed = _installer.InstallFromFile(CreateArchive(missingHost: true));
+		var error = Assert.Throws<PackageException>(() => _installer.InstallFromFile(CreateArchive(missingHost: true)));
 
-		Assert.False(installed.AlreadyInstalled);
-		using var archive = CvlArchiveReader.Read(installed.OutputPath);
-		Assert.Equal("source", archive.ReadSourceBuffer());
-		Assert.Empty(archive.GetSectorPayload(2).ToArray());
-		Assert.Empty(archive.GetSectorPayload(3).ToArray());
+		Assert.Equal(PackageDiagnosticIds.MissingHostSlice, error.Code);
+		Assert.False(Directory.Exists(_cache.GetPackageDirectory("Foo", "1.0.0")));
 	}
 
 	[Fact]
@@ -161,6 +158,34 @@ public sealed class PackageInstallerTests : IDisposable
 		var error = Assert.Throws<PackageException>(() => _installer.InstallFromFile(CreateArchive(missingHost: true, includeSource: false)));
 		Assert.Equal(PackageDiagnosticIds.MissingHostSlice, error.Code);
 		Assert.False(Directory.Exists(_cache.GetPackageDirectory("Foo", "1.0.0")));
+	}
+
+	[Fact]
+	public void IncompatibleBackendVersion_IsRejectedBeforeInstall()
+	{
+		var error = Assert.Throws<PackageException>(() => _installer.InstallFromFile(CreateArchive(backendVersion: 999)));
+
+		Assert.Equal(PackageDiagnosticIds.IncompatibleBackendVersion, error.Code);
+		Assert.Contains("Rebuild the package", error.Message);
+		Assert.False(Directory.Exists(_cache.GetPackageDirectory("Foo", "1.0.0")));
+	}
+
+	[Fact]
+	public void IncompatibleBackendVersion_CachedArchive_IsRejectedOnOpen()
+	{
+		var source = CreateArchive(backendVersion: 999);
+		using var archive = CvlArchiveReader.Read(source);
+		var metadata = PackageMetadata.Read(archive);
+		var directory = _cache.GetPackageDirectory(metadata.PackageId, metadata.Version);
+		Directory.CreateDirectory(directory);
+		File.Copy(source, Path.Combine(directory, metadata.PackageId + ".cvlib"));
+		File.WriteAllText(Path.Combine(directory, ".metadata.json"), JsonSerializer.Serialize(
+			new InstalledPackageMetadata(metadata.PackageId, metadata.Version, source, LocalFeed.ComputeHash(source), DateTimeOffset.UtcNow)));
+
+		var error = Assert.Throws<PackageException>(() => _installer.InstallFromCache(metadata.PackageId, metadata.Version));
+
+		Assert.Equal(PackageDiagnosticIds.IncompatibleBackendVersion, error.Code);
+		Assert.Contains("Rebuild the package", error.Message);
 	}
 
 	[Fact]
@@ -200,7 +225,7 @@ public sealed class PackageInstallerTests : IDisposable
 		Assert.Throws<PackageException>(() => _installer.InstallFromFile(CreateArchive(id: id)));
 	}
 
-	private string CreateArchive(bool fat = false, bool signed = true, bool missingHost = false, string id = "Foo", Key? signingKey = null, bool includeSource = true)
+	private string CreateArchive(bool fat = false, bool signed = true, bool missingHost = false, string id = "Foo", Key? signingKey = null, bool includeSource = true, ushort backendVersion = 210)
 	{
 		var path = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".cvlib");
 		var slices = new List<CvlSliceEntry>();
@@ -209,16 +234,28 @@ public sealed class PackageInstallerTests : IDisposable
 		var json = JsonSerializer.SerializeToUtf8Bytes(new
 		{
 			Format = "cvlib.slice-manifest.v1",
+			MetadataSchemaVersion = PackageMetadata.CurrentSchemaVersion,
 			PackageId = id,
 			Version = "1.0.0",
 			Dependencies = new[] { new PackageReference("Bar", "^1.0.0") },
 			Slices = slices
 		});
-		var sector = new byte[json.Length + 6];
+		var layoutJson = new Cvolo.Packaging.PackageApiMetadata
+		{
+			TargetLayouts = slices
+				.Select(slice => new Cvolo.Packaging.PackageApiTargetLayout
+				{
+					Target = slice.Triple,
+					PointerBytes = IntPtr.Size,
+					LayoutRevision = Cvolo.Core.Layout.LayoutCompatibility.CurrentRevision,
+				})
+				.ToArray(),
+		}.Serialize();
+		var sector = new byte[4 + json.Length + layoutJson.Length];
 		BinaryPrimitives.WriteUInt32LittleEndian(sector, (uint)json.Length);
 		json.CopyTo(sector, 4);
-		"{}"u8.CopyTo(sector.AsSpan(4 + json.Length));
-		var writer = new CvlArchiveWriter();
+		layoutJson.CopyTo(sector, 4 + json.Length);
+		var writer = new CvlArchiveWriter { IntendedLlvmBackendVersion = backendVersion };
 		writer.SetSector(1, sector);
 		writer.SetSector(2, fat ? new byte[] { 1, 2, 3, 4 } : new byte[] { 3, 4 });
 		writer.SetSector(3, fat ? new byte[] { 5, 6, 7, 8 } : new byte[] { 7, 8 });

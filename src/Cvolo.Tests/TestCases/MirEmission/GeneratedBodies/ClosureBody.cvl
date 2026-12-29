@@ -1,0 +1,8 @@
+delegate int Unary(int value);
+
+int main()
+{
+	var int offset = 5;
+	Unary operation = (x) => x + offset;
+	return operation(2) - 7;
+}

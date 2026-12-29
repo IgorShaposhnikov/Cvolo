@@ -1,0 +1,37 @@
+/// <summary>
+/// Feature: Scalar defer captures retain registration-time values for each
+/// lexical loop activation, including continue and early return. The action
+/// does not reread the mutable locals after registration.
+/// </summary>
+using System;
+
+int Run(int count)
+{
+    var int value = 10;
+    loop:
+    for (var int i = 0; i < count; i++)
+    {
+        defer Console.WriteLine(value + i);
+        value += 10;
+
+        if (i == 0)
+        {
+            continue loop;
+        }
+
+        if (i == 2)
+        {
+            return value;
+        }
+    }
+
+    return value;
+}
+
+int main()
+{
+    Console.WriteLine(Run(0));
+    Console.WriteLine(Run(2));
+    Console.WriteLine(Run(4));
+    return 0;
+}

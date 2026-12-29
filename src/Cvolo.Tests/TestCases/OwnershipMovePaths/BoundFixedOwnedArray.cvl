@@ -1,0 +1,40 @@
+/// <summary>
+/// Feature: A fully initialized fixed resource array supports consuming
+/// individual constant-index elements without duplicating cleanup.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+void Consume(Resource resource)
+{
+}
+
+int Calculate()
+{
+    var Resource[2] values =
+    {
+        Resource { Id: 1 },
+        Resource { Id: 2 }
+    };
+
+    var Resource taken = values[0];
+    Consume(values[1]);
+    return taken.Id - 1;
+}
+
+int main()
+{
+    return Calculate();
+}

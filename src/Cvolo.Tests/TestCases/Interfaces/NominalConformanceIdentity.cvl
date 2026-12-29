@@ -1,0 +1,21 @@
+/// <summary>
+/// Feature: Nominal conformance identity.
+/// Declares an explicit interface implementation for semantic identity isolation tests.
+/// </summary>
+interface IValue
+{
+	int Get();
+}
+
+struct Value
+{
+	int Data;
+}
+
+extension Value : IValue
+{
+	int Get()
+	{
+		return 1;
+	}
+}

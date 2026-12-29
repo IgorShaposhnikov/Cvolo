@@ -1,0 +1,66 @@
+/// <summary>
+/// Feature: Interleaved targeted defer registrations retain independent
+/// scalar snapshots, partial nested owner state and LIFO invocation order.
+/// </summary>
+global var long trace = 0;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+void Consume(Resource value)
+{
+}
+
+int Run(int count)
+{
+	outer:
+	{
+		for (var int i = 0; i < count; i++)
+		{
+			var Pair pair = Pair { First: Resource { Id: i + 1 }, Second: Resource { Id: i + 3 } };
+			if (i == 0)
+			{
+				Consume(pair.First);
+			}
+
+			int marker = i + 5;
+			defer outer
+			{
+				trace = trace * 10 + marker;
+			}
+
+			defer outer
+			{
+				trace = trace * 10 + pair.Second.Id + 4;
+			}
+		}
+
+		return 9;
+	}
+}
+
+int main()
+{
+	if (Run(2) != 9)
+	{
+		return 1;
+	}
+
+	return trace == 18246735 ? 0 : 2;
+}

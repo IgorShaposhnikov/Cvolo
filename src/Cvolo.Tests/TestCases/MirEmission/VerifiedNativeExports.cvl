@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: Native exports retain their exact checked MIR and C ABI.
+/// </summary>
+expose extern "C"
+{
+	[ExposeName("verified_add")]
+	public int Add(int left, int right)
+	{
+		return left + right;
+	}
+
+	[ExposeName("verified_check")]
+	public bool Check(bool flag, int value)
+	{
+		return flag && value > 0;
+	}
+}

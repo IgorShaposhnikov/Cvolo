@@ -1,0 +1,12 @@
+/// <summary>
+/// Feature: The optional checked native entry policy traps on either
+/// null pointer before executing an otherwise pointer-independent body.
+/// </summary>
+expose extern "C"
+{
+	[ExposeName("checked_entry")]
+	public int Check(int* first, int value, int* last)
+	{
+		return value;
+	}
+}

@@ -1,0 +1,63 @@
+/// <summary>
+/// Feature: Each for iteration registers its own defer; finally runs
+/// before that defer on both continue and break. Continue preserves the
+/// initializer and reaches the increment, while break skips it.
+/// </summary>
+[Error]
+enum Failure : int
+{
+    Failed = 1
+}
+
+global var int trace = 0;
+
+void Record(int digit)
+{
+    trace = trace * 10 + digit;
+}
+
+Result<int, Failure> Read(int value)
+{
+    return Result<int, Failure> { Ok: value };
+}
+
+int Iterate()
+{
+    var int count = 0;
+    for (var i = 0; i < 3; i = i + 1)
+    {
+        defer Record(3);
+        count = count + 1;
+
+        try
+        {
+            _ = Read(i);
+            if (i == 0)
+            {
+                continue;
+            }
+
+            break;
+        }
+        catch (Failure)
+        {
+            break;
+        }
+        finally
+        {
+            Record(2);
+        }
+    }
+
+    return count;
+}
+
+int main()
+{
+    if (Iterate() != 2 || trace != 2323)
+    {
+        return 1;
+    }
+
+    return 0;
+}

@@ -1,0 +1,18 @@
+﻿// ReadA takes Choice by value; callers could pass either variant. With no active-variant
+// proof at entry, c.A is rejected. Expected: CVL1607.
+
+union Choice
+{
+    int A;
+    int B;
+}
+
+int ReadA(Choice c)
+{
+    return c.A;
+}
+
+int main()
+{
+    return 0;
+}

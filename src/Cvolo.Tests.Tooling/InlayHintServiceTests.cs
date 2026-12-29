@@ -1,4 +1,5 @@
 using Cvolo.Compiler.Tooling;
+using Cvolo.Compiler.Tooling.Internal;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -166,6 +167,36 @@ public sealed class InlayHintServiceTests
 		}
 	}
 
+	/// <summary>
+	/// Constructor hints use selected source parameter ordinals and never
+	/// annotate the destination receiver or an omitted default argument.
+	/// </summary>
+	[Theory]
+	[InlineData("Counter(5)", 1)]
+	[InlineData("Counter(5, 3)", 2)]
+	public void ConstructorCall_AnnotatesOnlyWrittenArguments(string invocation, int expectedCount)
+	{
+		var source = "struct Counter { int Value; }\n"
+			+ "extension Counter { Counter(int value, int offset = 2) { Value = value + offset; } }\n"
+			+ $"int main() {{ Counter counter = {invocation}; return counter.Value; }}\n";
+
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			var start = At(source, invocation);
+			var hints = OfKind(x.Document.GetInlayHints(start, invocation.Length), ToolingInlayHintKind.Parameter);
+
+			Assert.Equal(expectedCount, hints.Count);
+			Assert.Equal("value: ", hints[0].Label);
+			Assert.Equal(start + "Counter(".Length, hints[0].Position);
+			if (expectedCount == 2)
+			{
+				Assert.Equal("offset: ", hints[1].Label);
+				Assert.Equal(start + "Counter(5, ".Length, hints[1].Position);
+			}
+		}
+	}
+
 	[Fact]
 	public void ReceiverMutability_UsesTheFinalCompilerClassification()
 	{
@@ -277,20 +308,21 @@ public sealed class InlayHintServiceTests
 				.ToArray();
 
 			Assert.Equal(2, hints.Length);
-			Assert.Equal("offset 0 | size 1 | align 1", hints[0].Label);
+			Assert.Equal("offset 0, size 1, align 1", hints[0].Label);
 			Assert.Equal(At(Source, "public byte Kind;") + "public byte Kind;".Length, hints[0].Position);
 
 			// The three padding bytes sit *before* `Length`; the trailing padding after the last
 			// field belongs to the layout lens, not to every field.
-			Assert.Equal("offset 4 | size 4 | align 4 | pad 3 before", hints[1].Label);
+			Assert.Equal("offset 4, size 4, align 4, pad 3 before", hints[1].Label);
 			Assert.Equal(At(Source, "public int Length;") + "public int Length;".Length, hints[1].Position);
 
 			// The label is text, but the numbers behind it are also carried structurally so a client
 			// can render them in another notation without parsing the label.
 			Assert.NotNull(hints[1].FieldLayout);
-			Assert.Equal("Header", hints[1].FieldLayout!.ContainingTypeDisplay);
-			Assert.Equal("Length", hints[1].FieldLayout.FieldName);
-			Assert.Equal((4L, 4L, 4L, 3L), (hints[1].FieldLayout.Offset, hints[1].FieldLayout.Size, hints[1].FieldLayout.Alignment, hints[1].FieldLayout.PaddingBefore));
+			var fieldLayout = hints[1].FieldLayout!;
+			Assert.Equal("Header", fieldLayout.ContainingTypeDisplay);
+			Assert.Equal("Length", fieldLayout.FieldName);
+			Assert.Equal((4L, 4L, 4L, 3L), (fieldLayout.Offset, fieldLayout.Size, fieldLayout.Alignment, fieldLayout.PaddingBefore));
 
 			// The first field starts the type, so it has no padding before it and its label says so
 			// by omission.
@@ -383,4 +415,134 @@ public sealed class InlayHintServiceTests
 			Assert.Equal([.. positions.OrderBy(position => position)], positions);
 		}
 	}
+
+	[Fact]
+	public void InferredTypeHint_IsNotFabricatedForARecoveredExplicitDeclaration()
+	{
+		const string source =
+			"struct Window { void* Ptr; int Width; }\n" +
+			"int main()\n" +
+			"{\n" +
+			"    Window windo = Window\n" +
+			"    {\n" +
+			"        Ptr = default\n" +
+			"    };\n" +
+			"    Window windo\n" +
+			"    return 0;\n" +
+			"}\n";
+
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			// The incomplete trailing declaration is recovered as a type-less node whose name is
+			// the type-looking token; it must never be presented as an inferred type.
+			Assert.Empty(OfKind(x.Document.GetInlayHints(0, source.Length), ToolingInlayHintKind.Type));
+		}
+	}
+
+	[Fact]
+	public void InferredTypeHint_IsStillEmittedForAGenuineVarDeclaration()
+	{
+		const string source =
+			"struct Window { int Width; }\n" +
+			"int main()\n" +
+			"{\n" +
+			"    var windo = Window { Width = 1 };\n" +
+			"    return 0;\n" +
+			"}\n";
+
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			var hint = SingleOfKind(x.Document.GetInlayHints(0, source.Length), ToolingInlayHintKind.Type);
+			Assert.Equal(": Window", hint.Label);
+		}
+	}
+
+	/// <summary>
+	/// Concurrent requests must resolve same-spelled types in the requested
+	/// document, without leaking lexical state into another consumer.
+	/// </summary>
+	[Fact]
+	public async Task ConcurrentLayoutHintsUseTheirOwnDocumentNamespace()
+	{
+		const string First = "namespace First; public struct QueryPayload { public byte Value; }";
+		const string Second = "namespace Second; public struct QueryPayload { public int Value; }";
+		var x = Open(("A.cvl", First), ("Z.cvl", Second));
+		using (x.Fixture)
+		{
+			var other = x.Snapshot.GetDocument(x.Project.GetDocumentId("Z.cvl"));
+			var context = x.Snapshot.GetAnalysis().BinderContext!;
+			var originalUnit = context.CurrentUnit;
+			var originalNamespace = context.CurrentNamespace;
+			var options = ToolingInlayHintOptions.Default with { Layout = true };
+
+			async Task Verify(DocumentSnapshot document, string source, long size)
+			{
+				await Task.Run(() =>
+				{
+					for (var index = 0; index < 8; index++)
+					{
+						var hint = SingleOfKind(document.GetInlayHints(0, source.Length, options), ToolingInlayHintKind.Layout);
+						Assert.Equal(size, hint.FieldLayout!.Size);
+						var layout = x.Snapshot.GetTypeLayoutAtPosition(document.Id, At(source, "QueryPayload"));
+						Assert.NotNull(layout);
+						Assert.Equal(size, layout!.Size);
+					}
+				});
+			}
+
+			await Task.WhenAll(Verify(x.Document, First, 1), Verify(other, Second, 4));
+			Assert.Same(originalUnit, context.CurrentUnit);
+			Assert.Equal(originalNamespace, context.CurrentNamespace);
+		}
+	}
+
+	/// <summary>
+	/// Concurrent layout hints on snapshots with different explicit targets must use each
+	/// snapshot's target facts without leaking resolution state between them.
+	/// </summary>
+	[Fact]
+	public async Task ConcurrentSnapshotsWithDifferentTargetsKeepLayoutStateIsolated()
+	{
+		const string source = "namespace Layout;\npublic struct TargetWide { public nint Value; }\nint main() { return 0; }\n";
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			var original = x.Snapshot;
+			var document = x.Document;
+			DocumentSnapshot Copy(DocumentSnapshot sourceDocument)
+			{
+				return new DocumentSnapshot(sourceDocument.Id, sourceDocument.FilePath, sourceDocument.Text, null);
+			}
+
+			var documents = new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = Copy(document) };
+			var wide = ProjectSnapshot.CreateOwned(original.ProjectId, documents,
+				target: new WorkspaceSemanticInputs.TargetInput("x86_64-pc-linux-gnu", 8));
+			var narrowDocuments = new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = Copy(document) };
+			var narrow = ProjectSnapshot.CreateOwned(original.ProjectId, narrowDocuments,
+				previous: wide, target: new WorkspaceSemanticInputs.TargetInput("i686-pc-linux-gnu", 4));
+			var wideDocument = wide.GetDocument(document.Id);
+			var narrowDocument = narrow.GetDocument(document.Id);
+			var options = ToolingInlayHintOptions.Default with { Layout = true };
+
+			async Task Verify(DocumentSnapshot snapshotDocument, long expectedSize)
+			{
+				await Task.Run(() =>
+				{
+					for (var index = 0; index < 8; index++)
+					{
+						var hint = SingleOfKind(snapshotDocument.GetInlayHints(0, source.Length, options), ToolingInlayHintKind.Layout);
+						Assert.Equal(expectedSize, hint.FieldLayout!.Size);
+					}
+				});
+			}
+
+			await Task.WhenAll(Verify(wideDocument, 8), Verify(narrowDocument, 4));
+			Assert.Equal(8L, wide.GetTypeLayoutBySubject(document.Id, "TargetWide")!.Size);
+			Assert.Equal(4L, narrow.GetTypeLayoutBySubject(document.Id, "TargetWide")!.Size);
+			GC.KeepAlive(original);
+		}
+	}
+
 }

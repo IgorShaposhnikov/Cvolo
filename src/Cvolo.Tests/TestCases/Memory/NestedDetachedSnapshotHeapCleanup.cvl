@@ -1,0 +1,89 @@
+/// <summary>
+/// Feature: Nested tagged snapshots carry no heap backing through a
+/// selected opaque call. A genuine loan still prevents exact transfer
+/// inference while independent resource release remains provable.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Reading
+{
+	int Value;
+}
+
+struct Snapshot
+{
+	Reading Data;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+Option<Snapshot> Observe(Option<Snapshot> input)
+{
+	if (input is Some value)
+	{
+		Console.WriteLine(value.Data.Value);
+	}
+
+	return input;
+}
+
+void ObserveLoan(refvar Point point)
+{
+	Console.WriteLine(point.X);
+	point.X = point.X + 1;
+}
+
+unbound ref Point Exact(Option<Snapshot> input)
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	val observed = Observe(input);
+	if (observed is Some value)
+	{
+		selected.X = value.Data.Value + 1;
+	}
+
+	return ref selected;
+}
+
+unbound ref Point Partial(Option<Snapshot> input)
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 91 };
+	refvar retained = refvar selected;
+	ObserveLoan(refvar retained);
+	val observed = Observe(input);
+	if (observed is Some value)
+	{
+		retained.X = value.Data.Value + 1;
+	}
+
+	return ref retained;
+}
+
+int main()
+{
+	Option<Snapshot> firstInput = Option<Snapshot> { Some: Snapshot { Data: Reading { Value: 10 } } };
+	ref first = Exact(firstInput);
+	Console.WriteLine(first.X);
+	Option<Snapshot> secondInput = Option<Snapshot> { Some: Snapshot { Data: Reading { Value: 30 } } };
+	ref second = Partial(secondInput);
+	Console.WriteLine(second.X);
+	return 0;
+}

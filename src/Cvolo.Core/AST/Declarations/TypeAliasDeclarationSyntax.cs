@@ -18,13 +18,41 @@ public sealed class TypeAliasDeclarationSyntax(
 	IReadOnlyList<AttributeSyntax>? attributes = null,
 	Visibility? visibility = null) : SyntaxNode(span)
 {
+	/// <summary>
+	/// The syntax kind of a type alias declaration.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.TypeAliasDeclaration;
 
+	/// <summary>
+	/// The declared alias name.
+	/// </summary>
 	public string Name { get; } = name;
+
+	/// <summary>
+	/// The underlying type the alias resolves to.
+	/// </summary>
 	public string Type { get; } = type;
+
+	/// <summary>
+	/// The generic parameter names declared by the alias.
+	/// </summary>
 	public IReadOnlyList<string> GenericParameters { get; } = genericParameters;
+
+	/// <summary>
+	/// Attributes applied to the alias declaration.
+	/// </summary>
 	public IReadOnlyList<AttributeSyntax> Attributes { get; } = attributes ?? [];
+
+	/// <summary>
+	/// The effective visibility used by binding and emission.
+	/// </summary>
 	public Visibility Visibility { get; } = visibility ?? Visibility.Internal;
 
-	public override IEnumerable<SyntaxNode> GetChildren() => [];
+	/// <summary>
+	/// Type alias declarations have no child nodes.
+	/// </summary>
+	public override IEnumerable<SyntaxNode> GetChildren()
+	{
+		return [];
+	}
 }

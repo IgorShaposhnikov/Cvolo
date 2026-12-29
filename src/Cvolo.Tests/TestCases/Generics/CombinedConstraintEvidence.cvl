@@ -1,0 +1,54 @@
+/// <summary>
+/// Feature: Combined scalar, protocol and interface constraints aggregate into one typed proof.
+/// </summary>
+protocol IReadable
+{
+    int Read();
+}
+
+extension IReadable
+{
+    int Read()
+    {
+        return 5;
+    }
+}
+
+interface IValue
+{
+    int Get();
+}
+
+struct Counter
+{
+    public int Value;
+}
+
+extension Counter
+{
+    int Read()
+    {
+        return Value;
+    }
+}
+
+extension Counter : IValue
+{
+    int Get()
+    {
+        return Value;
+    }
+}
+
+struct Combined<T>
+    where T : Counter
+    where T : IReadable
+    where T : IValue
+{
+    public T Value;
+}
+
+int main()
+{
+    return 0;
+}

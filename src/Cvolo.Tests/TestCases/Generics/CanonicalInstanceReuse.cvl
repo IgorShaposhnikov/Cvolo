@@ -1,0 +1,40 @@
+/// <summary>
+/// Feature: Alias-equivalent, explicit and defaulted generic arguments reuse one canonical
+/// identity for generic types and callable specializations.
+/// </summary>
+/// <remarks>
+/// Compiler Target: ValidationPass and LLVM emission.
+/// Memory Layout: IntBox has the same canonical identity as Box&lt;int&gt; and no second layout.
+/// Ownership: Value-only aggregates copy trivially.
+/// </remarks>
+using System;
+
+struct MallocAllocator
+{
+}
+
+alias Alloc = MallocAllocator;
+
+struct Box<T>
+{
+    public T Value;
+}
+
+alias IntBox = Box<int>;
+
+int Identity<T, A>(T value)
+    where default A : MallocAllocator
+{
+    return value;
+}
+
+int main()
+{
+    IntBox first = IntBox { Value = 42 };
+    Box<int> second = Box<int> { Value = 7 };
+    val explicitCall = Identity<int, MallocAllocator>(42);
+    val aliasCall = Identity<int, Alloc>(42);
+    val defaultCall = Identity<int>(42);
+    Console.WriteLine($"{first.Value}:{second.Value}:{explicitCall}:{aliasCall}:{defaultCall}");
+    return 0;
+}

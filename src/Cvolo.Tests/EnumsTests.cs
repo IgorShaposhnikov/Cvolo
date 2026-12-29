@@ -1,5 +1,8 @@
+using System.Numerics;
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
 using Cvolo.Syntax.Antlr;
@@ -201,6 +204,18 @@ public sealed class EnumsTests : CompilerTestBase
 		Assert.Contains(expectedError, stderr);
 	}
 
+	[Fact]
+	public void EnumNativeStorage_IsRejectedExplicitly()
+	{
+		var fileName = $"{Category}/EnumNativeStorageFail.cvl";
+		var (exitCode, _, stderr) = RunCompiler(fileName);
+
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains(DiagnosticIds.InvalidUnderlyingStorageTypeForEnumAllowedStorageTypesIntUin, stderr, StringComparison.Ordinal);
+		Assert.Contains("Invalid underlying storage type 'nint' for enum", stderr, StringComparison.Ordinal);
+		Assert.Contains("Invalid underlying storage type 'nuint' for enum", stderr, StringComparison.Ordinal);
+	}
+
 	[Theory]
 	[InlineData("EnumEmptyFail.cvl", "missing Identifier at '}'")]
 	[InlineData("EnumDuplicateVariantFail.cvl", "Duplicate variant 'A' in enum 'Dupe'")]
@@ -272,4 +287,121 @@ public sealed class EnumsTests : CompilerTestBase
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains("must terminate with a 'return' but ends in non-terminating statement(s).", stderr);
 	}
+	/// <summary>
+	/// The enum policy permits previous variant references and bitwise masks,
+	/// but must not expand to general numeric expressions or forward references.
+	/// </summary>
+	[Fact]
+	public void EnumInitializerUsesSharedKernelWithRestrictedPolicy()
+	{
+		var previous = new IdentifierExpressionSyntax(default, "Read");
+		var mask = new IntegerLiteralExpressionSyntax(default, 4);
+		var combined = new BinaryExpressionSyntax(default, previous, "|", mask);
+		BigInteger? Lookup(string name)
+		{
+			return name == "Read" ? 2L : null;
+		}
+
+		var result = ConstantExpressionEvaluator.EvaluateEnumInitializer(combined, TypeSymbol.Byte, Lookup, cancellation: TestContext.Current.CancellationToken);
+		Assert.Equal(6L, (long)Assert.IsType<IntegerConstant>(result.Value).Value);
+
+		var arithmetic = new BinaryExpressionSyntax(default, previous, "+", mask);
+		Assert.IsType<ConstantUnsupported>(ConstantExpressionEvaluator.EvaluateEnumInitializer(arithmetic, TypeSymbol.Byte, Lookup, cancellation: TestContext.Current.CancellationToken).Value);
+
+		var forward = new IdentifierExpressionSyntax(default, "Later");
+		Assert.IsType<ConstantNotConstant>(ConstantExpressionEvaluator.EvaluateEnumInitializer(forward, TypeSymbol.Byte, Lookup, cancellation: TestContext.Current.CancellationToken).Value);
+	}
+
+	/// <summary>
+	/// Explicit values, auto increments and automatic flag shifts cannot
+	/// silently wrap into the enum's declared storage range.
+	/// </summary>
+	[Theory]
+	[InlineData("EnumStorageExplicitOverflow")]
+	[InlineData("EnumStorageAutoOverflow")]
+	[InlineData("EnumStorageFlagsOverflow")]
+	[InlineData("EnumStorageNegativeUnsigned")]
+	public void EnumStorageRangeFailures(string caseName)
+	{
+		var (exitCode, _, stderr) = RunCompiler($"{Category}/{caseName}.cvl");
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains("CVL4143", stderr);
+	}
+
+	/// <summary>
+	/// The signed minimum and the unsigned high bit are valid discriminants.
+	/// The latter remains valid when referenced by a composite flag.
+	/// </summary>
+	[Fact]
+	public void EnumStorageBoundaryValues()
+	{
+		var (_, context) = AnalyzeProject($"{Category}/EnumStorageBoundaries.cvl");
+		Assert.False(context.Diagnostics.HasErrors);
+
+		var signed = Assert.IsType<EnumTypeSymbol>(context.ResolveType("SignedBoundary"));
+		Assert.Equal(long.MinValue, signed.FindVariant("Minimum")!.Value);
+
+		var flags = Assert.IsType<EnumTypeSymbol>(context.ResolveType("WideFlags"));
+		Assert.Equal(1UL << 63, unchecked((ulong)flags.FindVariant("High")!.Value));
+		Assert.Equal(ulong.MaxValue, unchecked((ulong)flags.FindVariant("All")!.Value));
+	}
+
+	/// <summary>
+	/// Atomic flags use the unsigned storage interpretation both when forming
+	/// an extent and when reading the ordinary enum metadata surface.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void WideFlagMetadataMatchesExtent(string optimization)
+	{
+		const string caseName = "WideFlagMetadata";
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		var (runCode, _) = ExecuteBinary(caseName, Category);
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Distinct enum identities retain equal underlying bit patterns without
+	/// nominal collapse, and enum defaults reject a variant from another enum.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void EnumUnderlyingIdentityDistinguishesEqualBits(string optimization)
+	{
+		const string fileName = $"{Category}/EnumUnderlyingIdentity.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+		var (runCode, _) = ExecuteBinary("EnumUnderlyingIdentity", Category);
+		Assert.Equal(0, runCode);
+
+		var (_, context) = AnalyzeProject(fileName);
+		Assert.False(context.Diagnostics.HasErrors);
+		var alpha = Assert.IsType<EnumTypeSymbol>(context.ResolveType("Alpha"));
+		var beta = Assert.IsType<EnumTypeSymbol>(context.ResolveType("Beta"));
+		Assert.NotEqual(alpha.Identity, beta.Identity);
+		Assert.Equal(1L, alpha.FindVariant("One")!.Value);
+		Assert.Equal(2L, alpha.FindVariant("Two")!.Value);
+		Assert.Equal(alpha.FindVariant("One")!.Value, beta.FindVariant("One")!.Value);
+		Assert.Equal(alpha.FindVariant("Two")!.Value, beta.FindVariant("Two")!.Value);
+
+		var alphaOne = new MemberAccessExpressionSyntax(
+			default,
+			new IdentifierExpressionSyntax(default, "Alpha"),
+			"One");
+		var alphaResult = ConstantExpressionEvaluator.EvaluateDefaultArgument(alphaOne, alpha, context, cancellation: TestContext.Current.CancellationToken);
+		var alphaConstant = Assert.IsType<EnumConstant>(alphaResult.Value);
+		Assert.Equal(alpha.Identity, alphaConstant.Type);
+		Assert.Equal("One", alphaConstant.Variant);
+		Assert.Equal(1L, alphaConstant.Value);
+
+		var betaResult = ConstantExpressionEvaluator.EvaluateDefaultArgument(alphaOne, beta, context, cancellation: TestContext.Current.CancellationToken);
+		var invalid = Assert.IsType<ConstantInvalid>(betaResult.Value);
+		Assert.Equal(DiagnosticIds.DefaultParameterConversionInvalid, invalid.DiagnosticId);
+	}
+
 }

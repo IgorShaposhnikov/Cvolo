@@ -1,0 +1,74 @@
+/// <summary>
+/// Feature: Computed scalar heap formation and verified scalar-result
+/// calls preserve exact backing transfer without retaining other owners.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Update(refvar Point item, int value)
+{
+	item.X = value;
+	return value;
+}
+
+int Forward(refvar Point item, int value)
+{
+	return Update(refvar item, value);
+}
+
+int Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	return item.X;
+}
+
+unbound refvar Point Choose(bool firstSelected, int seed)
+{
+	var Point first = heap Point { X: seed + 1 };
+	var Point second = heap Point { X: seed + 2 };
+	refvar firstRef = refvar first;
+	refvar secondRef = refvar second;
+	val firstValue = Forward(refvar firstRef, 10);
+	var Resource unrelated = heap Resource { Id: Forward(refvar secondRef, 20) + 70 };
+
+	if (firstSelected && firstValue == 10)
+	{
+		return firstRef;
+	}
+
+	return secondRef;
+}
+
+unbound refvar Point Opaque()
+{
+	var Point item = heap Point { X: 10 };
+	refvar retained = refvar item;
+	val observed = Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar first = Choose(true, 1);
+	Console.WriteLine(first.X);
+	refvar second = Choose(false, 1);
+	Console.WriteLine(second.X);
+	return 0;
+}

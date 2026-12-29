@@ -1,0 +1,8 @@
+namespace RuntimeHeapApi;
+
+public int Compute(int count)
+{
+    var int[] values = heap int[count];
+    values[0] = 7;
+    return values[0];
+}

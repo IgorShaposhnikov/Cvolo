@@ -1,0 +1,12 @@
+struct Pair
+{
+    int X;
+    int Y;
+}
+
+global Pair Value = Pair { X: 1, X: 2, Y: 3 };
+
+int main()
+{
+    return 0;
+}

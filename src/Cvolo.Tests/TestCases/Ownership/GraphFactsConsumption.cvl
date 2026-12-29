@@ -1,0 +1,11 @@
+int Probe(int input)
+{
+    var first = input;
+    val second = first + 1;
+    return second - 1;
+}
+
+int main()
+{
+    return Probe(3) - 3;
+}

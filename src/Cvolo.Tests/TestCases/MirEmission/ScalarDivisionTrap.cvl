@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: A runtime zero divisor reaches the checked fatal MIR
+/// successor before the signed division can execute.
+/// </summary>
+int Divide(int left, int right)
+{
+	return left / right;
+}
+
+int main()
+{
+	return Divide(10, 0);
+}

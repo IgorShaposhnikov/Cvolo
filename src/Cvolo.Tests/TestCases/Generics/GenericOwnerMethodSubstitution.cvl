@@ -1,0 +1,27 @@
+/// <summary>
+/// Feature: A generic method on a concrete generic owner combines the owner's
+/// type arguments with its independently declared method parameters.
+/// </summary>
+using System;
+
+struct Box<T>
+{
+    public T Value;
+}
+
+extension Box<T>
+{
+    public T Read<U>(U other)
+    {
+        return Value;
+    }
+}
+
+int main()
+{
+    val box = Box<int> { Value = 42 };
+    val first = box.Read<int>(1);
+    val second = box.Read<long>(2);
+    Console.WriteLine($"{first}:{second}");
+    return 0;
+}

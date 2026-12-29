@@ -1,0 +1,32 @@
+/// <summary>
+/// Feature: Generic substitution preserves the actual nominal argument when its
+/// name is also the name of another parameter in the selected declaration.
+/// </summary>
+using System;
+
+struct U
+{
+    public int Value;
+}
+
+struct Pair<T, U>
+{
+    public T First;
+    public U Second;
+}
+
+int Read<T, U>(ref Pair<T, U> pair)
+{
+    return 42;
+}
+
+int main()
+{
+    val pair = Pair<U, int>
+    {
+        First = U { Value = 42 },
+        Second = 7
+    };
+    Console.WriteLine(Read<U, int>(ref pair));
+    return 0;
+}

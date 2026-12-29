@@ -1,0 +1,40 @@
+/// <summary>
+/// Feature: A trailing default scalar joins the full effective argument list of
+/// a NoAlias unbound call without bypassing its unsafe caller contract.
+/// </summary>
+/// <remarks>
+/// Compiler Target: Full-arity call lowering with NoAlias reference parameters.
+/// Memory Layout: Two scalar local reference cells plus a scalar bias.
+/// Ownership: Disjoint mutable borrows inside the explicit unsafe assertion.
+/// </remarks>
+using System;
+
+[NoAlias]
+[NeverInline]
+unbound void SetBoth(refvar int first, refvar int second, int bias = 2)
+{
+    first = 20 + bias;
+    second = 22 + bias;
+}
+
+int main()
+{
+    var int left = 0;
+    var int right = 0;
+    unsafe
+    {
+        SetBoth(refvar left, refvar right);
+    }
+
+    Console.WriteLine(left + right);
+
+    var int explicitLeft = 0;
+    var int explicitRight = 0;
+    unsafe
+    {
+        SetBoth(refvar explicitLeft, refvar explicitRight, 0);
+    }
+
+    Console.WriteLine(explicitLeft + explicitRight);
+    return 0;
+}

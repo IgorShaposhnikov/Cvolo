@@ -7,7 +7,14 @@ namespace Cvolo.Compiler.Tooling;
 /// </summary>
 public enum ToolingImplementationKind
 {
+	/// <summary>
+	/// The type nominally implements the contract as an interface.
+	/// </summary>
 	Implements,
+
+	/// <summary>
+	/// The type structurally conforms to the contract as a protocol.
+	/// </summary>
 	ConformsTo,
 }
 

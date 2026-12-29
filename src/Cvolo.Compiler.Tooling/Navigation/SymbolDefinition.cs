@@ -6,6 +6,9 @@ namespace Cvolo.Compiler.Tooling;
 /// </summary>
 public sealed record SymbolDefinition(DocumentId DocumentId, TextSpan Range, TextSpan SelectionSpan);
 
+/// <summary>
+/// One source document extracted from a package version.
+/// </summary>
 public sealed record PackageSourceDocument(
 	string PackageId,
 	string Version,
@@ -13,6 +16,9 @@ public sealed record PackageSourceDocument(
 	string FilePath,
 	string Source);
 
+/// <summary>
+/// One source declaration inside a package document.
+/// </summary>
 public sealed record PackageSourceDefinition(
 	string FilePath,
 	string Source,

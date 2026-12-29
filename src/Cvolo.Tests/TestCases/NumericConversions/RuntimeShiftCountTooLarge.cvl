@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: Dynamic shift counts outside the operand bit width trap at runtime.
+/// </summary>
+
+int Shift(int value, int count)
+{
+    return value << count;
+}
+
+int main()
+{
+    val int result = Shift(1, 32);
+    return result;
+}

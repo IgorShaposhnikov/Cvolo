@@ -1,0 +1,12 @@
+/// <summary>
+/// Feature: a safe delegate return may not be a slice view.
+/// <remarks>
+/// A slice exposes backing storage regardless of its scalar element type.
+/// </remarks>
+/// </summary>
+delegate int[] Values();
+
+int main()
+{
+    return 0;
+}

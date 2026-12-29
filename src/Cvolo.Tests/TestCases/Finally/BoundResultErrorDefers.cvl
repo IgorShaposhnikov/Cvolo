@@ -1,0 +1,89 @@
+/// <summary>
+/// Feature: Selected Result error exits run only registered lexical defers.
+/// Capture values, LIFO order, raw Result storage and finally order survive
+/// both early failure and normal completion.
+/// </summary>
+[Error]
+enum Failure : int
+{
+    Failed = 1
+}
+
+[Error]
+enum WrongFailure : int
+{
+    Failed = 2
+}
+
+alias Whole = Result<int, Failure>;
+
+global var int trace = 0;
+
+void Record(int digit)
+{
+    trace = trace * 10 + digit;
+}
+
+Result<long, WrongFailure> Read(long value)
+{
+    return Result<long, WrongFailure> { Err: WrongFailure.Failed };
+}
+
+Result<int, Failure> Read(int value, int extra = 5)
+{
+    if (value < 0)
+    {
+        return Result<int, Failure> { Err: Failure.Failed };
+    }
+
+    return Result<int, Failure> { Ok: value + extra };
+}
+
+void Run(int first, int second)
+{
+    var int digit = 1;
+    try
+    {
+        defer Record(digit);
+        digit = 2;
+        _ = Read(first);
+        defer Record(digit);
+        digit = 9;
+        var Whole raw = Read(-1);
+        _ = Read(second);
+        defer Record(3);
+    }
+    catch (Failure)
+    {
+        Record(4);
+    }
+    finally
+    {
+        Record(5);
+    }
+}
+
+int main()
+{
+    Run(-1, 0);
+    if (trace != 145)
+    {
+        return 1;
+    }
+
+    trace = 0;
+    Run(0, -1);
+    if (trace != 2145)
+    {
+        return 2;
+    }
+
+    trace = 0;
+    Run(0, 0);
+    if (trace != 3215)
+    {
+        return 3;
+    }
+
+    return 0;
+}

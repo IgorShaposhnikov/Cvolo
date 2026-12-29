@@ -1,0 +1,39 @@
+/// <summary>
+/// Feature: Constructor replacement captures the destination and evaluates
+/// the new constructor's argument while the old owner is still live.
+/// The selected constructor must execute after destruction of the old owner.
+/// </summary>
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    Resource(int id)
+    {
+        Id = id;
+    }
+
+    ~Resource()
+    {
+        val observed = Id;
+    }
+}
+
+int Argument(int id)
+{
+    return id + 1;
+}
+
+int Calculate()
+{
+    var Resource item = Resource(1);
+    item = Resource(Argument(item.Id));
+    return item.Id - 2;
+}
+
+int main()
+{
+    return Calculate();
+}

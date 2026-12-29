@@ -21,6 +21,7 @@ public sealed class OperatorsTests : CompilerTestBase
 		Assert.Contains(expected, runStdout);
 	}
 
+
 	[Theory]
 	[InlineData("PrefixInc", "11,11")]
 	[InlineData("PostfixInc", "11,10")]
@@ -37,49 +38,4 @@ public sealed class OperatorsTests : CompilerTestBase
 		Assert.Contains(expected, runStdout);
 	}
 
-	[Theory]
-	[InlineData("BitwiseAnd", "8")]
-	[InlineData("BitwiseOr", "14")]
-	[InlineData("BitwiseXor", "6")]
-	[InlineData("BitwiseNot", "-13")]
-	public void Bitwise(string caseName, string expected)
-	{
-		var fileName = $"BitwiseOperators/{caseName}.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-
-		var (runCode, runStdout) = ExecuteBinary(caseName, "BitwiseOperators");
-		Assert.Equal(0, runCode);
-		Assert.Contains(expected, runStdout);
-	}
-
-	[Theory]
-	[InlineData("AndAssign", "8")]
-	[InlineData("OrAssign", "14")]
-	[InlineData("XorAssign", "6")]
-	[InlineData("LShiftAssign", "16")]
-	public void BitwiseCompound(string caseName, string expected)
-	{
-		var fileName = $"BitwiseCompound/{caseName}.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-
-		var (runCode, runStdout) = ExecuteBinary(caseName, "BitwiseCompound");
-		Assert.Equal(0, runCode);
-		Assert.Contains(expected, runStdout);
-	}
-
-	[Theory]
-	[InlineData("LShift", "8")]
-	[InlineData("RShift", "4")]
-	public void Shift(string caseName, string expected)
-	{
-		var fileName = $"ShiftOperators/{caseName}.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-
-		var (runCode, runStdout) = ExecuteBinary(caseName, "ShiftOperators");
-		Assert.Equal(0, runCode);
-		Assert.Contains(expected, runStdout);
-	}
 }

@@ -1,0 +1,61 @@
+/// <summary>
+/// Feature: Direct partial array transport preserves live tagged elements,
+/// including non-owning variants, and drops only the active resource.
+/// </summary>
+global var int trace = 0;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+union Choice
+{
+	Resource Item;
+	int Code;
+}
+
+Choice[4] Forward(Choice[4] items)
+{
+	return items;
+}
+
+Choice[4] Make()
+{
+	var Choice[4] items =
+	{
+		Choice { Item: Resource { Id: 1 } },
+		Choice { Item: Resource { Id: 2 } },
+		Choice { Code: 0 },
+		Choice { Item: Resource { Id: 3 } }
+	};
+
+	{
+		Choice removed = items[1];
+	}
+
+	return Forward(items);
+}
+
+int main()
+{
+	{
+		var Choice[4] items = Make();
+		if (items.IsLive(1) || !items.IsLive(2))
+		{
+			return 1;
+		}
+
+		items[0] = Choice { Item: Resource { Id: 4 } };
+	}
+
+	return trace == 2134 ? 0 : 2;
+}

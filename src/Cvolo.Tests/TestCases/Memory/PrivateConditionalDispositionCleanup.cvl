@@ -1,0 +1,61 @@
+/// <summary>
+/// Feature: Conditional return alternatives preserve identical private
+/// release obligations without transferring opaque backing reservations.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound Option<ref Point> Build(bool choose, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar firstLoan = refvar first;
+	refvar secondLoan = refvar second;
+	Observe(refvar firstLoan);
+	Observe(refvar secondLoan);
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	return choose ? Option<ref Point> { Some: firstAlias } : Option<ref Point> { Some: secondAlias };
+}
+
+int main()
+{
+	long marker = 0;
+	var left = Build(true, marker);
+	if (left is Some first)
+	{
+		Console.WriteLine(first.X);
+	}
+
+	var right = Build(false, marker);
+	if (right is Some second)
+	{
+		Console.WriteLine(second.X);
+	}
+
+	return 0;
+}

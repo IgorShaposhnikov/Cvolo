@@ -1,0 +1,11 @@
+/// <summary>
+/// Feature: Safe delegates are non-defaultable values; Option&lt;Handler&gt; may still be formed from None.
+/// </summary>
+delegate int Handler(int value);
+
+int main()
+{
+    Option<Handler> slot = Option.None;
+    Handler missing = default(Handler);
+    return 0;
+}

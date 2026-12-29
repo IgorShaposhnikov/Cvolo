@@ -1,0 +1,26 @@
+/// <summary>
+/// Feature: A returned safe reference preserves the caller's backing
+/// and permits a verified field projection through the returned handle.
+/// </summary>
+struct Pair
+{
+	int X;
+	int Y;
+}
+
+ref Pair Select(ref Pair source)
+{
+	return source;
+}
+
+int Read(ref Pair source)
+{
+	ref Pair selected = Select(source);
+	return selected.X + selected.Y;
+}
+
+int main()
+{
+	Pair value(X: 3, Y: 4);
+	return Read(ref value) - 7;
+}

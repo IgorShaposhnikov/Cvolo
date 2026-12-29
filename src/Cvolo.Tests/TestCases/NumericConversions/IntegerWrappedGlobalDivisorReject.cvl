@@ -1,0 +1,10 @@
+/// <summary>
+/// Feature: A global integer divisor that wraps to zero is rejected (CVL2404).
+/// </summary>
+
+public global int Invalid = 1 / (2147483647 + 1 + 2147483647 + 1);
+
+int main()
+{
+    return 0;
+}

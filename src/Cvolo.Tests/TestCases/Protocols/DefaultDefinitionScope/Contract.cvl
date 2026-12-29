@@ -1,0 +1,29 @@
+/// <summary>
+/// Feature: Closed generic protocol defaults use the signature of their declaration.
+/// </summary>
+namespace Contracts;
+
+alias Payload = int;
+
+protocol IReader<T>
+{
+    int Read(Payload value);
+}
+
+extension IReader<T>
+{
+    int Read(int value)
+    {
+        return value;
+    }
+}
+
+struct Reader<T>
+{
+    public T Value;
+}
+
+int Use(IReader<int> reader)
+{
+    return reader.Read(42);
+}

@@ -1,0 +1,61 @@
+/// <summary>
+/// Feature: Conditional expressions join finite aggregate values
+/// without evaluating the unselected arm or forming a default value.
+/// </summary>
+using System;
+
+struct Point
+{
+    int Value;
+}
+
+enum Color
+{
+    Red,
+    Blue
+}
+
+Point MakePoint(int value)
+{
+    Console.WriteLine(value);
+    return Point { Value: value };
+}
+
+Color MakeColor(int value)
+{
+    Console.WriteLine(value);
+    return Color.Blue;
+}
+
+Option<int> MakeOption(int value)
+{
+    Console.WriteLine(value);
+    return Option<int> { Some: value };
+}
+
+Point ChoosePoint(bool flag)
+{
+    return flag ? MakePoint(1) : MakePoint(2);
+}
+
+Color ChooseColor(bool flag)
+{
+    return flag ? MakeColor(3) : MakeColor(4);
+}
+
+Option<int> ChooseOption(bool flag)
+{
+    return flag ? MakeOption(5) : MakeOption(6);
+}
+
+int main()
+{
+    Point first = ChoosePoint(true);
+    Console.WriteLine(first.Value);
+    Point second = ChoosePoint(false);
+    Console.WriteLine(second.Value);
+    Color color = ChooseColor(false);
+    Console.WriteLine(color == Color.Blue ? 1 : 0);
+    Console.WriteLine(ChooseOption(true) ?? 0);
+    return 0;
+}

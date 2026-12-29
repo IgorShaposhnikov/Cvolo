@@ -1,0 +1,136 @@
+/// <summary>
+/// Feature: A private rebound reference slot confines every possible
+/// written loan only when all reads feed verified non-retaining calls.
+/// A preceding write selects the evaluated version, including across
+/// ordinary CFG predecessors. Distinct branch paths preserve their own
+/// reaching writes without admitting opaque retention.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void UpdatePoint(refvar Point item, int value)
+{
+	item.X = value;
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound refvar Point Confined(int count)
+{
+	var Point selected = heap Point { X: 10 };
+	var Point first = heap Point { X: 20 };
+	var Point second = heap Point { X: 30 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar cursor = refvar first;
+	UpdatePoint(refvar cursor, 21);
+	var i = 0;
+	while (i < count)
+	{
+		cursor = refvar second;
+		UpdatePoint(refvar cursor, 31);
+		i = i + 1;
+	}
+
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Opaque()
+{
+	var Point selected = heap Point { X: 40 };
+	var Point first = heap Point { X: 50 };
+	var Point second = heap Point { X: 60 };
+	var Point independent = heap Point { X: 70 };
+	var Resource unrelated = heap Resource { Id: 100 };
+	refvar cursor = refvar first;
+	UpdatePoint(refvar cursor, 51);
+	cursor = refvar second;
+	Observe(refvar cursor);
+	UpdatePoint(refvar independent, 71);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point CrossBlockOpaque(bool choose)
+{
+	var Point selected = heap Point { X: 110 };
+	var Point first = heap Point { X: 120 };
+	var Point second = heap Point { X: 130 };
+	var Point independent = heap Point { X: 140 };
+	var Resource unrelated = heap Resource { Id: 150 };
+	refvar cursor = refvar first;
+	UpdatePoint(refvar cursor, 121);
+	cursor = refvar second;
+	if (choose)
+	{
+		Observe(refvar cursor);
+	}
+
+	UpdatePoint(refvar independent, 141);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point BranchOpaque(bool choose)
+{
+	var Point selected = heap Point { X: 160 };
+	var Point first = heap Point { X: 170 };
+	var Point second = heap Point { X: 180 };
+	var Point independent = heap Point { X: 190 };
+	var Resource unrelated = heap Resource { Id: 200 };
+	refvar cursor = refvar first;
+	UpdatePoint(refvar cursor, 171);
+	if (choose)
+	{
+		cursor = refvar second;
+		Observe(refvar cursor);
+	}
+	else
+	{
+		Observe(refvar cursor);
+	}
+
+	UpdatePoint(refvar independent, 191);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar zero = Confined(0);
+	Console.WriteLine(zero.X);
+	refvar repeated = Confined(2);
+	Console.WriteLine(repeated.X);
+	refvar opaque = Opaque();
+	Console.WriteLine(opaque.X);
+	refvar crossBlock = CrossBlockOpaque(true);
+	Console.WriteLine(crossBlock.X);
+	refvar branch = BranchOpaque(false);
+	Console.WriteLine(branch.X);
+	return 0;
+}

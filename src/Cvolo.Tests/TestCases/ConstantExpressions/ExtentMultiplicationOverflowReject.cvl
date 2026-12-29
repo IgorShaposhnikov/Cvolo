@@ -1,0 +1,10 @@
+/// <summary>
+/// Feature: A product beyond the extent domain cannot wrap to a small
+/// positive array length (CVL4023).
+/// </summary>
+
+int main()
+{
+    var byte[4611686018427387905L * 4] values = {};
+    return 0;
+}

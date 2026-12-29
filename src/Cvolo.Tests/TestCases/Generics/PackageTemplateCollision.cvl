@@ -1,0 +1,11 @@
+/// <summary>
+/// Feature: Independently resolved packages must not overwrite a generic callable
+/// with an identical qualified name. The declaration is individually valid; the
+/// collision test binds the same source in two distinct producer modules.
+/// </summary>
+namespace Shared;
+
+public int Read<T>(T value)
+{
+    return 42;
+}

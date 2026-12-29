@@ -1,0 +1,70 @@
+/// <summary>
+/// Feature: Ordinary defaults combine with generic interface dispatch while
+/// preserving concrete owner specializations, constraints, and direct extension calls.
+/// </summary>
+/// <remarks>
+/// Compiler Target: Interface dispatch monomorphization and executable emission.
+/// Memory Layout: Scalar owners and scalar offset parameters only.
+/// Ownership: By-value scalar parameters; no references or heap storage.
+/// </remarks>
+using System;
+
+interface IValue<T>
+{
+    T Get();
+}
+
+struct First
+{
+    int Value;
+}
+
+struct Second
+{
+    int Value;
+}
+
+extension First : IValue<int>
+{
+    int Get()
+    {
+        return 7 + Value;
+    }
+
+    int Direct(int offset = 4)
+    {
+        return offset;
+    }
+}
+
+extension Second : IValue<int>
+{
+    int Get()
+    {
+        return 100 + Value;
+    }
+}
+
+int Read(IValue<int> source, int offset = 10)
+{
+    return source.Get() + offset;
+}
+
+int ReadOffset<T, B>(IValue<T> source, B evidence, int offset = 10) where B : IValue<T>
+{
+    return offset;
+}
+
+int main()
+{
+    var first = First { Value = 0 };
+    var second = Second { Value = 1 };
+    Console.WriteLine(Read(first));
+    Console.WriteLine(Read(second));
+    Console.WriteLine(Read(first, 1));
+    Console.WriteLine(ReadOffset<int, First>(first, first));
+    Console.WriteLine(ReadOffset<int, Second>(second, second, 2));
+    Console.WriteLine(first.Direct());
+    Console.WriteLine(first.Direct(9));
+    return 0;
+}

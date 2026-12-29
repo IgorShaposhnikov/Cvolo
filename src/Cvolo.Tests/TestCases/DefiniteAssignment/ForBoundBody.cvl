@@ -1,0 +1,35 @@
+/// <summary>
+/// Feature: Scalar HIR retains uninitialized local storage, named block
+/// exits and the distinct initializer, condition, body and increment of a for loop.
+/// </summary>
+int Calculate(int limit)
+{
+    var int total;
+    exit:
+    {
+        total = 0;
+        break exit;
+    }
+
+    for (var i = 0; i < limit; i = i + 1)
+    {
+        if (i == 1)
+        {
+            continue;
+        }
+
+        if (i == 4)
+        {
+            break;
+        }
+
+        total = total + i;
+    }
+
+    return total;
+}
+
+int main()
+{
+    return Calculate(6) - 5;
+}

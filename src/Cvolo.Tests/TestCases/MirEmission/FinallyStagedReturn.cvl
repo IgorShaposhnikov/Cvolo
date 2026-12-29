@@ -1,0 +1,49 @@
+/// <summary>
+/// Feature: Finally observes the actual checked Result exit and does not
+/// replace a return operand evaluated before entering its cleanup route.
+/// </summary>
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+Result<int, Failure> Read(int value)
+{
+	if (value < 0)
+	{
+		return Result<int, Failure> { Err: Failure.Failed };
+	}
+
+	return Result<int, Failure> { Ok: value + 5 };
+}
+
+int Compute(int input)
+{
+	var int result = 0;
+	try
+	{
+		result = Read(input);
+		return result;
+	}
+	catch (Failure.Failed)
+	{
+		result = 9;
+	}
+	finally
+	{
+		result = 100;
+	}
+
+	return result;
+}
+
+int main()
+{
+	if (Compute(1) != 6 || Compute(-1) != 100)
+	{
+		return 1;
+	}
+
+	return 0;
+}

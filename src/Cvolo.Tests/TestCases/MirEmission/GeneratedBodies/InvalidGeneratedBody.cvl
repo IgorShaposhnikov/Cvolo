@@ -1,0 +1,10 @@
+int main()
+{
+	int[2] values = { 1, 2 };
+	foreach (val item in values)
+	{
+		item = 3;
+	}
+
+	return 0;
+}

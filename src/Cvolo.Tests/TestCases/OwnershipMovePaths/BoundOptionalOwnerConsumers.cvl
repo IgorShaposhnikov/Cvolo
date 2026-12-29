@@ -1,0 +1,64 @@
+/// <summary>
+/// Feature: Optional method owner results are consumed by discard or
+/// replacement at the actual full-expression boundary.
+/// </summary>
+using System;
+
+struct OptionalOwner
+{
+    int Id;
+}
+
+extension OptionalOwner
+{
+    ~OptionalOwner()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+struct OptionalOwnerFactory
+{
+    int Id;
+}
+
+extension OptionalOwnerFactory
+{
+    OptionalOwner MakeOwner(ref this)
+    {
+        Console.WriteLine(50);
+        return OptionalOwner { Id: Id };
+    }
+}
+
+void DiscardOptional(Option<OptionalOwnerFactory> factory)
+{
+    _ = factory?.MakeOwner();
+    Console.WriteLine(60);
+}
+
+void IgnoreOptional(Option<OptionalOwnerFactory> factory)
+{
+    factory?.MakeOwner();
+    Console.WriteLine(70);
+}
+
+void ReplaceOptional(Option<OptionalOwnerFactory> factory)
+{
+    var Option<OptionalOwner> value = Option<OptionalOwner> { Some: OptionalOwner { Id: 1 } };
+    value = factory?.MakeOwner();
+    Console.WriteLine(80);
+}
+
+int main()
+{
+    Option<OptionalOwnerFactory> present = Option<OptionalOwnerFactory> { Some: OptionalOwnerFactory { Id: 5 } };
+    Option<OptionalOwnerFactory> absent = Option.None;
+    DiscardOptional(present);
+    DiscardOptional(absent);
+    IgnoreOptional(present);
+    IgnoreOptional(absent);
+    ReplaceOptional(present);
+    ReplaceOptional(absent);
+    return 0;
+}

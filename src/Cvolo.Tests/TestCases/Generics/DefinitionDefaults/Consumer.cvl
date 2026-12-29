@@ -1,0 +1,21 @@
+/// <summary>
+/// Feature: A consumer's same-spelled type does not change the defaulted argument.
+/// </summary>
+using System;
+using Producer;
+
+namespace Consumer;
+
+struct Choice
+{
+    public int Other;
+}
+
+int main()
+{
+    Box<int> box = default(Box<int>);
+    val first = Producer.Read<int>(box.Value);
+    val second = Producer.Read<int, Producer.Choice>(2);
+    Console.WriteLine($"{first}:{second}");
+    return 0;
+}

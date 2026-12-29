@@ -1,0 +1,41 @@
+/// <summary>
+/// Feature: P02 discharges the selected custom destructor and its
+/// verified remaining child obligations exactly once in logical order.
+/// </summary>
+global var int trace = 0;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+struct Parent
+{
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		trace = trace * 10 + 9;
+	}
+}
+
+int main()
+{
+	{
+		Parent owner = Parent { First: Child { Id: 1 }, Second: Child { Id: 2 } };
+	}
+
+	return trace == 912 ? 0 : 1;
+}

@@ -1,0 +1,98 @@
+/// <summary>
+/// Feature: Empty backing transfer still requires closed call evidence.
+/// Computed scalar descriptor fields add no backing obligation.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Descriptor
+{
+	ref Point Value;
+	int Code;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Update(refvar Point item, int value)
+{
+	item.X = value;
+}
+
+void Forward(refvar Point item, int value)
+{
+	Update(refvar item, value);
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+unbound Option<Descriptor> Build(bool present, int code)
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	Forward(refvar selected, 10);
+	ref selectedAlias = ref selected;
+
+	if (present)
+	{
+		return Option<Descriptor> { Some: Descriptor { Value: selectedAlias, Code: code + 1 } };
+	}
+
+	return Option<Descriptor> { None: void };
+}
+
+unbound Option<Descriptor> Absent()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 70 };
+	Forward(refvar selected, 10);
+	return Option<Descriptor> { None: void };
+}
+
+unbound Option<Descriptor> Opaque()
+{
+	var Point selected = heap Point { X: 0 };
+	Observe(refvar selected);
+	return Option<Descriptor> { None: void };
+}
+
+int main()
+{
+	var some = Build(true, 7);
+	if (some is Some value)
+	{
+		Console.WriteLine(value.Value.X);
+		Console.WriteLine(value.Code);
+	}
+
+	var none = Build(false, 7);
+	if (none is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	var absent = Absent();
+	if (absent is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	return 0;
+}

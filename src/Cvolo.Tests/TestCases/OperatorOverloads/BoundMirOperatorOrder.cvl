@@ -1,0 +1,70 @@
+/// <summary>
+/// Feature: Selected unary and binary operator calls evaluate operands
+/// once, in source order, including a stable local compound assignment.
+/// </summary>
+using System;
+
+struct Counter
+{
+    int Value;
+}
+
+public extension Counter
+{
+    Counter(int value)
+    {
+        Value = value;
+    }
+
+    public Counter operator +(Counter left, Counter right)
+    {
+        Console.WriteLine(3);
+        return Counter(left.Value + right.Value);
+    }
+
+    public Counter operator *(Counter value, float scale)
+    {
+        Console.WriteLine(4);
+        return Counter((int)(value.Value * scale));
+    }
+
+    public Counter operator -(Counter value)
+    {
+        Console.WriteLine(5);
+        return Counter(-value.Value);
+    }
+}
+
+Counter Left()
+{
+    Console.WriteLine(1);
+    return Counter(2);
+}
+
+Counter Right()
+{
+    Console.WriteLine(2);
+    return Counter(3);
+}
+
+int Calculate()
+{
+    Counter sum = Left() + Right();
+    Counter scaled = sum * 2;
+    Counter negated = -scaled;
+    return negated.Value;
+}
+
+int Compound()
+{
+    var Counter value = Left();
+    value += Right();
+    return value.Value;
+}
+
+int main()
+{
+    Console.WriteLine(Calculate());
+    Console.WriteLine(Compound());
+    return 0;
+}

@@ -11,6 +11,9 @@ public sealed class SourceText
 	private readonly string _text;
 	private readonly int[] _lineStarts;
 
+	/// <summary>
+	/// Captures the text and precomputes its line starts for position mapping.
+	/// </summary>
 	private SourceText(string text)
 	{
 		_text = text;
@@ -24,18 +27,25 @@ public sealed class SourceText
 	public static SourceText From(string text)
 	{
 		ArgumentNullException.ThrowIfNull(text);
+
 		return new SourceText(text);
 	}
 
 	/// <summary>
 	/// The number of UTF-16 characters in the text.
 	/// </summary>
-	public int Length => _text.Length;
+	public int Length
+	{
+		get => _text.Length;
+	}
 
 	/// <summary>
 	/// Returns the UTF-16 character at the given zero-based index.
 	/// </summary>
-	public char this[int index] => _text[index];
+	public char this[int index]
+	{
+		get => _text[index];
+	}
 
 	/// <summary>
 	/// Returns a substring covering <paramref name="span"/>.
@@ -84,17 +94,26 @@ public sealed class SourceText
 
 		var line = Array.BinarySearch(_lineStarts, offset);
 		if (line < 0)
+		{
 			line = ~line - 1;
+		}
 
 		var character = offset - _lineStarts[line];
+
 		return new LinePosition(line, character);
 	}
 
 	/// <summary>
 	/// Returns the underlying text.
 	/// </summary>
-	public override string ToString() => _text;
+	public override string ToString()
+	{
+		return _text;
+	}
 
+	/// <summary>
+	/// Collects the character offset of every line start, treating only <c>\n</c> as a terminator.
+	/// </summary>
 	private static int[] BuildLineStarts(string text)
 	{
 		var starts = new List<int> { 0 };
@@ -102,7 +121,9 @@ public sealed class SourceText
 		for (var i = 0; i < text.Length; i++)
 		{
 			if (text[i] == '\n')
+			{
 				starts.Add(i + 1);
+			}
 		}
 
 		return starts.ToArray();

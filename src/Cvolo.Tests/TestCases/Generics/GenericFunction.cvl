@@ -11,7 +11,7 @@ int main()
 {
     var x = 100;
     var y = 200;
-    Swap<int>(ref x, ref y);
+    Swap<int>(refvar x, refvar y);
     
     Console.WriteLine($"X: {x}, Y: {y}");
     return 0;

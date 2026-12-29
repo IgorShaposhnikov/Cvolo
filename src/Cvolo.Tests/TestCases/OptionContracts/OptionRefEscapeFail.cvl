@@ -1,0 +1,15 @@
+struct Node
+{
+    int Value;
+}
+
+Option<ref Node> MakeBad()
+{
+    var Node local = Node { Value = 7 };
+    return Option<ref Node> { Some: ref local };
+}
+
+int main()
+{
+    return 0;
+}

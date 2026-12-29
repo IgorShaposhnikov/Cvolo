@@ -23,15 +23,21 @@ internal sealed class VisibilityValidator(BindingContext context)
 	/// comma-separated type argument tokens embedded in <see cref="TypeSymbol.Name"/> rather than
 	/// introducing a new generic-type parser during this refactoring step.
 	/// </remarks>
-	/// <param name="span">Source location associated with the exposed declaration.</param>
-	/// <param name="type">Resolved semantic type being exposed by the public API.</param>
+	/// <param name="span">
+	/// Source location associated with the exposed declaration.
+	/// </param>
+	/// <param name="type">
+	/// Resolved semantic type being exposed by the public API.
+	/// </param>
 	public void CheckGenericVisibilityLeak(TextSpan span, TypeSymbol? type)
 	{
 		if (type is null)
 			return;
 
 		if (type is PointerTypeSymbol pointer)
+		{
 			type = pointer.ReferencedType;
+		}
 
 		if (!type.Name.Contains('<'))
 			return;
@@ -42,7 +48,10 @@ internal sealed class VisibilityValidator(BindingContext context)
 			return;
 
 		var arguments = type.Name.Substring(openBracket + 1, closeBracket - openBracket - 1);
-		foreach (var rawArgument in arguments.Split(','))
+		if (!BindingContext.TrySplitTypeArguments(arguments, out var nestedArguments))
+			return;
+
+		foreach (var rawArgument in nestedArguments)
 		{
 			var argumentType = context.ResolveType(rawArgument.Trim());
 			if (argumentType is null)
@@ -69,10 +78,7 @@ internal sealed class VisibilityValidator(BindingContext context)
 	private void ReportLeak(TextSpan span, TypeSymbol exposedType, string argumentName)
 	{
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
-		context.Diagnostics.Report(
-			currentFileContext,
-			span,
-			$"The visibility of generic type instantiation '{exposedType.Name}' exceeds the visibility of its type argument '{argumentName}'. Upgrade the argument visibility or restrict the parent declaration.",
-			DiagnosticIds.GenericVisibilityLeak);
+		var message = $"The visibility of generic type instantiation '{exposedType.Name}' exceeds the visibility of its type argument '{argumentName}'. Upgrade the argument visibility or restrict the parent declaration.";
+		context.Diagnostics.Report(currentFileContext, span, message, DiagnosticIds.GenericVisibilityLeak);
 	}
 }

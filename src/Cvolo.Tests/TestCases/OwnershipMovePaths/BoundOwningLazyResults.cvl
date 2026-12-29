@@ -1,0 +1,111 @@
+/// <summary>
+/// Feature: Unbound owning catch errors are destroyed before fallback,
+/// and optional method results transfer a whole owner into Option.
+/// </summary>
+using System;
+
+struct LazyResource
+{
+    int Id;
+}
+
+extension LazyResource
+{
+    ~LazyResource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+[Error]
+union LazyFailure
+{
+    LazyResource Item;
+    int Code;
+}
+
+Result<int, LazyFailure> ReadScalar(bool success)
+{
+    Console.WriteLine(10);
+    if (success)
+    {
+        return Result<int, LazyFailure> { Ok: 1 };
+    }
+
+    return Result<int, LazyFailure> { Err: LazyFailure { Item: LazyResource { Id: 7 } } };
+}
+
+int MakeScalar()
+{
+    Console.WriteLine(20);
+    return 2;
+}
+
+Result<LazyResource, LazyFailure> ReadOwner(bool success)
+{
+    Console.WriteLine(30);
+    if (success)
+    {
+        return Result<LazyResource, LazyFailure> { Ok: LazyResource { Id: 3 } };
+    }
+
+    return Result<LazyResource, LazyFailure> { Err: LazyFailure { Item: LazyResource { Id: 8 } } };
+}
+
+LazyResource MakeOwner()
+{
+    Console.WriteLine(40);
+    return LazyResource { Id: 4 };
+}
+
+int RecoverErrorScalar(bool success)
+{
+    return ReadScalar(success) catch MakeScalar();
+}
+
+LazyResource RecoverErrorOwner(bool success)
+{
+    return ReadOwner(success) catch MakeOwner();
+}
+
+struct LazyBox
+{
+    int Id;
+}
+
+extension LazyBox
+{
+    LazyResource MakeResource(ref this)
+    {
+        Console.WriteLine(50);
+        return LazyResource { Id: Id };
+    }
+}
+
+Option<LazyResource> ChainOwner(Option<LazyBox> box)
+{
+    return box?.MakeResource();
+}
+
+int main()
+{
+    Console.WriteLine(RecoverErrorScalar(true));
+    Console.WriteLine(RecoverErrorScalar(false));
+    {
+        LazyResource value = RecoverErrorOwner(true);
+    }
+    {
+        LazyResource value = RecoverErrorOwner(false);
+    }
+    {
+        Option<LazyBox> box = Option<LazyBox> { Some: LazyBox { Id: 5 } };
+        Option<LazyResource> value = ChainOwner(box);
+    }
+    {
+        Option<LazyBox> box = Option.None;
+        Option<LazyResource> value = ChainOwner(box);
+    }
+
+    Console.WriteLine(60);
+    return 0;
+}

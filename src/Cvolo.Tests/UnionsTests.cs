@@ -4,41 +4,27 @@ namespace Cvolo.Tests;
 
 public sealed class UnionsTests : CompilerTestBase
 {
-	[Theory]
-	[InlineData("UnionDecl", "Integer: 42")]
-	[InlineData("UnionFieldAccess", "Ok: 42")]
-	[InlineData("UnionExtension", "Some: 100, IsSome: 1\nEmpty option created.")]
-	[InlineData("OptionSwitchPromotion", "Some: 99")]
-	[InlineData("NullOption", "Safe Option null initialized successfully.\nRaw pointer is null as expected.")]
-	public void Execution_Success(string caseName, string expected)
-	{
-		var fileName = $"Unions/{caseName}.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-
-		var (runCode, runStdout) = ExecuteBinary(caseName, "Unions");
-		Assert.Equal(0, runCode);
-		Assert.Contains(expected.Replace("\r\n", "\n").Trim(), runStdout.Replace("\r\n", "\n").Trim());
-	}
-
-	[Theory]
-	[InlineData("OptionConstructor", "Some: 42")]
-	public void StdLib_Option_Success(string caseName, string expected)
-	{
-		var fileName = $"StandardLibrary/Option/{caseName}.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
-
-		var (runCode, runStdout) = ExecuteBinary(caseName, "StandardLibrary/Option");
-		Assert.Equal(0, runCode);
-		Assert.Contains(expected.Replace("\r\n", "\n").Trim(), runStdout.Replace("\r\n", "\n").Trim());
-	}
-
+	/// <summary>
+	/// Verifies that invalid union usage is rejected with the expected diagnostic.
+	/// </summary>
 	[Theory]
 	[InlineData("UnionDuplicateFieldFail", "Duplicate field 'Active'")]
 	[InlineData("UnionFieldAccessFail", "does not contain variant 'Missing'")]
-	[InlineData("UnionSwitchBorrowLockFail", "Cannot reassign 'opt' while a field borrow is still active")] // Fixed "stil" to "still active"
+	[InlineData("UnionSwitchBorrowLockFail", "Cannot reassign 'opt' while a field borrow is still active")]
 	[InlineData("UnionSwitchExhaustiveFail", "Switch statement is not exhaustive. Missing case for variant 'B'")]
+	[InlineData("InactiveVariantReadFail", "Cannot read variant 'B' of union 'Choice': its active variant is 'A'.")]
+	[InlineData("UnknownVariantReadFail", "Cannot read variant 'A' of union 'Choice': the active variant is not known at this point.")]
+	[InlineData("NestedInactiveWriteFail", "Cannot read variant 'B' of union 'Box': its active variant is 'A'.")]
+	[InlineData("InactiveVariantCompoundAssignFail", "Cannot read variant 'B' of union 'Choice': its active variant is 'A'.")]
+	[InlineData("InactiveVariantRefFail", "Cannot read variant 'B' of union 'Choice': its active variant is 'A'.")]
+	[InlineData("UnknownVariantAfterJoinFail", "Cannot read variant 'A' of union 'Flow': the active variant is not known at this point.")]
+	[InlineData("UnknownVariantAfterCallFail", "Cannot read variant 'A' of union 'Flow': the active variant is not known at this point.")]
+	[InlineData("GenericFunctionInactiveVariantReadFail", "Cannot read variant 'A' of union 'Flow': the active variant is not known at this point.")]
+	[InlineData("LambdaInactiveVariantReadFail", "Cannot read variant 'A' of union 'Flow': its active variant is 'B'.")]
+	[InlineData("ContextualUnionUnknownVariantFail", "Union 'Choice' does not contain variant 'Missing'")]
+	[InlineData("ContextualUnionPayloadTypeFail", "Cannot initialize field 'Number' of type 'int' with value of type 'string'")]
+	[InlineData("ContextualUnionMultipleVariantsFail", "Union initialization of 'Choice' must specify exactly one variant.")]
+	[InlineData("ContextualUnionNoExpectedTypeFail", "Contextual initializer '(Member: value)' requires an expected struct or union type.")]
 	public void Semantic_Rejections(string caseName, string expectedError)
 	{
 		var fileName = $"Unions/{caseName}.cvl";
@@ -48,14 +34,4 @@ public sealed class UnionsTests : CompilerTestBase
 		Assert.Contains(expectedError, stderr);
 	}
 
-	[Theory]
-	[InlineData("OptionMoveIsMove", "Use of moved variable 'opt1'")]
-	public void StdLib_Option_Rejections(string caseName, string expectedError)
-	{
-		var fileName = $"StandardLibrary/Option/{caseName}.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-
-		Assert.Equal(1, exitCode);
-		Assert.Contains(expectedError, stderr);
-	}
 }

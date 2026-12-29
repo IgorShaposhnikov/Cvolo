@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: Unsupported default expressions that depend on a generic parameter
+/// require a concrete specialization and are rejected with the dedicated diagnostic.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL4228 - the expression combines a concrete default with a
+/// generic-dependent default instead of using an admitted supported form.
+/// </remarks>
+int Read<T>(T value, int offset = default(T) + 1)
+{
+    return offset;
+}
+
+int main()
+{
+    return Read<int>(1);
+}

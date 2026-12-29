@@ -1,0 +1,65 @@
+global bool FoldSignedLeftLess = -5 < 1U;
+global bool FoldUnsignedLeftGreater = 4000000000U > -1;
+global int FoldSignedLeftDivide = -5 / 2U;
+global int FoldSignedLeftRemainder = -5 % 5U;
+
+int main()
+{
+    int fails = 0;
+
+    val int signedFive = -5;
+    val uint unsignedOne = 1U;
+    val uint high = 4000000000U;
+    val uint three = 3U;
+
+    if (!(signedFive < unsignedOne)) fails++;
+    if (!(signedFive <= unsignedOne)) fails++;
+    if (signedFive > unsignedOne) fails++;
+    if (signedFive >= unsignedOne) fails++;
+    if (signedFive == unsignedOne) fails++;
+    if (!(signedFive != unsignedOne)) fails++;
+
+    if (!(high > unsignedOne)) fails++;
+    if (high < unsignedOne) fails++;
+    if (!(high >= unsignedOne)) fails++;
+    if (!(high <= high)) fails++;
+    if (!(high == 4000000000U)) fails++;
+    if (high != 4000000000U) fails++;
+
+    if (!(signedFive + unsignedOne == -4)) fails++;
+    if (!(signedFive - unsignedOne == -6)) fails++;
+    if (!(signedFive * unsignedOne == -5)) fails++;
+    if (!(signedFive / 2U == 2147483645)) fails++;
+    if (!(signedFive % 5U == 1)) fails++;
+    if (!((signedFive & 7U) == 3)) fails++;
+    if (!((signedFive | 2U) == -5)) fails++;
+    if (!((signedFive ^ 3U) == -8)) fails++;
+    if (!(signedFive << 2U == -20)) fails++;
+    if (!(signedFive >> 1U == -3)) fails++;
+    if (!(signedFive >>> 1U == 2147483645)) fails++;
+
+    if (!(high / three == 1333333333U)) fails++;
+    if (!(high % three == 1U)) fails++;
+    if (!(high + three == 4000000003U)) fails++;
+    if (!(high - three == 3999999997U)) fails++;
+    if (!(signedFive == -5)) fails++;
+
+    val long widened = 10;
+    val uint divisor = 3U;
+    if (!(widened / divisor == 3)) fails++;
+    if (!(widened % divisor == 1)) fails++;
+    val long negativeWidened = -10;
+    if (!(negativeWidened / divisor == 6148914691236517202)) fails++;
+    if (!(negativeWidened % divisor == 0)) fails++;
+
+    val byte small = 250;
+    val ushort low = 10;
+    if (!(small - low == 240)) fails++;
+    if (!(small > low)) fails++;
+
+    if (!FoldSignedLeftLess || FoldUnsignedLeftGreater) fails++;
+    if (!(FoldSignedLeftDivide == (signedFive / 2U))) fails++;
+    if (!(FoldSignedLeftRemainder == (signedFive % 5U))) fails++;
+
+    return fails;
+}

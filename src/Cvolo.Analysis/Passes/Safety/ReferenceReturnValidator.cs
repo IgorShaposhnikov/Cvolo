@@ -5,8 +5,8 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
-
 using Cvolo.Core.Diagnostics;
+
 namespace Cvolo.Analysis.Passes.Safety;
 
 /// <summary>
@@ -36,63 +36,93 @@ internal sealed class ReferenceReturnValidator(
 	/// <summary>
 	/// Lazily creates the validator for inline pointer-bearing aggregate return values.
 	/// </summary>
-	private AggregateReturnLifetimeValidator AggregateReturns => _aggregateReturns ??= new AggregateReturnLifetimeValidator(
-		context,
-		_getBaseIdentifierName,
-		IsDanglingTarget,
-		ResolveUltimateTarget);
+	private AggregateReturnLifetimeValidator AggregateReturns
+	{
+		get => _aggregateReturns ??= new AggregateReturnLifetimeValidator(
+			context,
+			_getBaseIdentifierName,
+			IsDanglingTarget,
+			ResolveUltimateTarget);
+	}
 
 	/// <summary>
 	/// Lazily creates the validator for tracked struct values returned by value.
 	/// </summary>
-	private StructReturnLifetimeValidator StructReturns => _structReturns ??= new StructReturnLifetimeValidator(
-		context,
-		_structRefTargets,
-		IsDanglingTarget);
+	private StructReturnLifetimeValidator StructReturns
+	{
+		get => _structReturns ??= new StructReturnLifetimeValidator(
+			context,
+			_structRefTargets,
+			IsDanglingTarget);
+	}
 
 	/// <summary>
 	/// Validates reference lifetimes for a return statement, including direct references,
 	/// reference-bearing structs, and inline pointer-bearing aggregate values.
 	/// </summary>
-	public void VerifyReturnLifetime(ReturnStatementSyntax ret, FunctionDeclarationSyntax func, SymbolTable scope)
+	public void VerifyReturnLifetime(
+		ReturnStatementSyntax returnStatement,
+		FunctionDeclarationSyntax function,
+		SymbolTable scope)
 	{
-		if (ret.Expression == null)
+		if (returnStatement.Expression is null)
 			return;
 
-		// Lifetime checks are disabled in unsafe tier
+		// Lifetime checks are disabled in the unsafe tier.
 		if (_getCurrentTier() == SafetyTier.Unsafe)
 			return;
 
-		// Case 1: return ref expr; — BorrowExpressionSyntax wrapping an identifier
-		if (ret.Expression is BorrowExpressionSyntax borrow && borrow.Expression is IdentifierExpressionSyntax bid)
+		// Case 1: return ref expr; — BorrowExpressionSyntax wrapping an identifier.
+		if (returnStatement.Expression is BorrowExpressionSyntax { Expression: IdentifierExpressionSyntax borrowIdentifier })
 		{
-			if (IsDanglingTarget(bid.Name, scope))
+			if (IsDanglingTarget(borrowIdentifier.Name, scope))
 			{
-				context.Diagnostics.Report(context.CurrentUnit!.Context, ret.Expression.Span, $"Cannot return reference to local variable '{bid.Name}' (dangling reference)", DiagnosticIds.CannotReturnReferenceToLocalVariableDanglingReference);
+				var message = $"Cannot return reference to local variable '{borrowIdentifier.Name}' (dangling reference)";
+				context.Diagnostics.Report(
+					context.CurrentUnit!.Context,
+					returnStatement.Expression.Span,
+					message,
+					DiagnosticIds.CannotReturnReferenceToLocalVariableDanglingReference);
 			}
 
 			return;
 		}
 
-		// Case 2: return r; where r is a ref/refvar variable (PointerTypeSymbol)
-		if (ret.Expression is IdentifierExpressionSyntax id)
+		// Case 2: return r; where r is a ref/refvar variable (PointerTypeSymbol).
+		if (returnStatement.Expression is IdentifierExpressionSyntax identifier)
 		{
-			if (scope.Lookup(id.Name) is VariableSymbol idSym && idSym.Type is PointerTypeSymbol && IsDanglingTarget(id.Name, scope))
+			if (scope.Lookup(identifier.Name) is VariableSymbol { Type: PointerTypeSymbol })
 			{
-				context.Diagnostics.Report(context.CurrentUnit!.Context, ret.Expression.Span, $"Cannot return reference to local variable '{id.Name}' (dangling reference)", DiagnosticIds.CannotReturnReferenceToLocalVariableDanglingReference);
+				if (IsDanglingTarget(identifier.Name, scope))
+				{
+					var message = $"Cannot return reference to local variable '{identifier.Name}' (dangling reference)";
+					context.Diagnostics.Report(
+						context.CurrentUnit!.Context,
+						returnStatement.Expression.Span,
+						message,
+						DiagnosticIds.CannotReturnReferenceToLocalVariableDanglingReference);
+				}
 			}
 
-			// Case 3: return by value of a variable whose fields are currently borrowed
-			if (_hasParentLock(id.Name))
+			// Case 3: return by value of a variable whose fields are currently borrowed.
+			if (_hasParentLock(identifier.Name))
 			{
-				context.Diagnostics.Report(context.CurrentUnit!.Context, ret.Expression.Span,
-					$"Cannot return '{id.Name}' by value while a field borrow is still active", DiagnosticIds.CannotReturnByValueWhileAFieldBorrowIsStillActive);
+				var message = $"Cannot return '{identifier.Name}' by value while a field borrow is still active";
+				context.Diagnostics.Report(
+					context.CurrentUnit!.Context,
+					returnStatement.Expression.Span,
+					message,
+					DiagnosticIds.CannotReturnByValueWhileAFieldBorrowIsStillActive);
 			}
 
-			// Case 4: return by value of a struct whose ref fields point to locals (§3C)
-			if (scope.Lookup(id.Name) is VariableSymbol retSym && retSym.Type is StructTypeSymbol retStruct)
+			// Case 4: return by value of a struct whose ref fields point to locals (§3C).
+			if (scope.Lookup(identifier.Name) is VariableSymbol { Type: StructTypeSymbol returnedStruct })
 			{
-				StructReturns.VerifyStructByValueReturn(retStruct, id.Name, ret.Expression.Span, scope);
+				StructReturns.VerifyStructByValueReturn(
+					returnedStruct,
+					identifier.Name,
+					returnStatement.Expression.Span,
+					scope);
 			}
 
 			return;
@@ -102,35 +132,56 @@ internal sealed class ReferenceReturnValidator(
 		// reference option literal, or a reference-field member access). Every reachable reference
 		// payload must ultimately point at heap, global, or parameter storage; a non-heap stack local
 		// would dangle once the caller takes ownership of the returned graph (heap-relative provenance).
-		if (_resolveExpressionType(ret.Expression, scope) is { } returnType && AggregateReturnLifetimeValidator.TypeTransitivelyHasRefs(returnType))
-			AggregateReturns.VerifyHeapRelativeReturn(ret.Expression, returnType, ret.Expression.Span, scope);
+		if (_resolveExpressionType(returnStatement.Expression, scope) is not { } returnType)
+			return;
+
+		if (!AggregateReturnLifetimeValidator.TypeTransitivelyHasRefs(returnType))
+			return;
+
+		AggregateReturns.VerifyHeapRelativeReturn(
+			returnStatement.Expression,
+			returnType,
+			returnStatement.Expression.Span,
+			scope);
 	}
 
 	/// <summary>
-	/// Resolve a variable name through reference chains to the concrete variable whose storage the
-	/// reference ultimately points at (heap-relative provenance). Cycle-safe.
+	/// Resolves a variable name through reference chains to the concrete variable whose storage the
+	/// reference ultimately points at (heap-relative provenance). The search is cycle-safe.
 	/// </summary>
 	private string? ResolveUltimateTarget(string name, SymbolTable scope)
 	{
-		var visited = new HashSet<string>();
-		var current = name;
-		while (current != null && visited.Add(current) && _refVarTargets.TryGetValue(current, out var next))
-			current = next;
-		return current;
+		var visitedNames = new HashSet<string>();
+		string? currentName = name;
+
+		while (currentName is not null)
+		{
+			if (!visitedNames.Add(currentName))
+				break;
+
+			if (!_refVarTargets.TryGetValue(currentName, out var nextName))
+				break;
+
+			currentName = nextName;
+		}
+
+		return currentName;
 	}
 
 	/// <summary>
-	/// True when a reference target points at a non-heap stack-local variable that would dangle once
-	/// ownership of the returned graph transfers to a caller. Heap allocations, globals, and parameters
-	/// all outlive the function and are therefore safe escape targets.
+	/// Returns whether a reference target points at a non-heap stack-local variable that would dangle
+	/// once ownership of the returned graph transfers to a caller. Heap allocations, globals, and
+	/// parameters all outlive the function and are therefore safe escape targets.
 	/// </summary>
 	private bool IsDanglingTarget(string targetName, SymbolTable scope)
 	{
 		var ultimate = ResolveUltimateTarget(targetName, scope) ?? targetName;
 		if (_heapVariables.Contains(ultimate))
 			return false;
+
 		if (scope.Lookup(ultimate) is not VariableSymbol symbol)
 			return false;
+
 		return symbol.Origin == OriginKind.Local;
 	}
 }

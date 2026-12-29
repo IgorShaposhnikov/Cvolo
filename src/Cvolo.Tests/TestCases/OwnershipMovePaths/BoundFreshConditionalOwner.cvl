@@ -1,0 +1,63 @@
+/// <summary>
+/// Feature: Fresh whole owners join only the selected conditional arm.
+/// Return, initialization, replacement and call boundaries consume the owner once.
+/// </summary>
+using System;
+
+struct ConditionalResource
+{
+    int Id;
+}
+
+extension ConditionalResource
+{
+    ~ConditionalResource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+ConditionalResource MakeConditionalOwner(int id)
+{
+    Console.WriteLine(100 + id);
+    ConditionalResource result = ConditionalResource { Id: id };
+    return result;
+}
+
+void ConsumeConditionalOwner(ConditionalResource value)
+{
+}
+
+ConditionalResource SelectConditionalOwner(bool flag)
+{
+    return flag ? MakeConditionalOwner(1) : MakeConditionalOwner(2);
+}
+
+void InitializeConditionalOwner(bool flag)
+{
+    ConditionalResource value = flag ? MakeConditionalOwner(3) : MakeConditionalOwner(4);
+}
+
+void ReplaceConditionalOwner(bool flag)
+{
+    var ConditionalResource value = ConditionalResource { Id: 9 };
+    value = flag ? MakeConditionalOwner(5) : MakeConditionalOwner(6);
+}
+
+void PassConditionalOwner(bool flag)
+{
+    ConsumeConditionalOwner(flag ? MakeConditionalOwner(7) : MakeConditionalOwner(8));
+}
+
+int main()
+{
+    ConsumeConditionalOwner(SelectConditionalOwner(true));
+    ConsumeConditionalOwner(SelectConditionalOwner(false));
+    InitializeConditionalOwner(true);
+    InitializeConditionalOwner(false);
+    ReplaceConditionalOwner(true);
+    ReplaceConditionalOwner(false);
+    PassConditionalOwner(true);
+    PassConditionalOwner(false);
+    return 0;
+}

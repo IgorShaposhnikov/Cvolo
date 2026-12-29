@@ -1,0 +1,18 @@
+/// <summary>
+/// Feature: Imported raw pointer storage preserves native linkage and the
+/// selected pointee type when dereferenced in an unsafe body.
+/// </summary>
+[LibraryImport("native", win: "native.lib", linux: "./libnative.so", mac: "./libnative.dylib")]
+[ImportName("native_pointer")]
+extern "C" global int* NativePointer;
+
+[UnsafeBody]
+int Read()
+{
+    return *NativePointer;
+}
+
+int main()
+{
+    return 0;
+}

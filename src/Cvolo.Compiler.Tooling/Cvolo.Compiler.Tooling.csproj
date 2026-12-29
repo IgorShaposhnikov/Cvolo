@@ -11,11 +11,14 @@
 		<ProjectReference Include="..\Cvolo.Syntax.Antlr\Cvolo.Syntax.Antlr.csproj" />
 		<ProjectReference Include="..\Cvolo.Analysis\Cvolo.Analysis.csproj" />
 		<ProjectReference Include="..\Cvolo.Projects\Cvolo.Projects.csproj" />
+		<ProjectReference Include="..\Cvolo.Observability.Abstractions\Cvolo.Observability.Abstractions.csproj" />
+		<ProjectReference Include="..\Cvolo.Observability\Cvolo.Observability.csproj" />
 		<PackageReference Include="Antlr4.Runtime.Standard" />
 	</ItemGroup>
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="Cvolo.Tests.Tooling" />
+		<InternalsVisibleTo Include="Cvolo.Tests.Packaging" />
 	</ItemGroup>
 
 	<!-- Ship the standard library beside the tooling so the loader can resolve stdlib APIs,

@@ -133,6 +133,22 @@ int main()
 	}
 
 	[Fact]
+	public void CanonicalAllocatorCallGrowsFromOwnerTypeToStatement()
+	{
+		using var fixture = TempProject.FromFixtureDirectory("AllocatorSurface");
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+		var source = document.Text.ToString();
+		var position = source.IndexOf("Heap<int, SystemAllocator>.Create", StringComparison.Ordinal) + 1;
+		var chain = LevelsOf(document, position);
+		Assert.Equal("Heap", chain[0]);
+		Assert.Contains(chain, text => text.StartsWith("Heap<int, SystemAllocator>.Create(41)", StringComparison.Ordinal));
+		Assert.Contains(chain, text => text.StartsWith("val Heap<int, SystemAllocator> item =", StringComparison.Ordinal));
+		Assert.Contains(chain, text => text.StartsWith("int main()", StringComparison.Ordinal));
+		Assert.Contains("namespace Application;", chain[^1], StringComparison.Ordinal);
+	}
+
+	[Fact]
 	public void ANegativeRequestedPositionIsRejected()
 	{
 		var (_, document) = Open(("Main.cvl", Source));

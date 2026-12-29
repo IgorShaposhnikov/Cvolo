@@ -1,0 +1,70 @@
+/// <summary>
+/// Feature: Whole-live destructor child replacement executes the old
+/// destructor, installs a fresh resource and retains final child cleanup.
+/// Compiler Target: Verified MIR and source LLVM.
+/// </summary>
+using System;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Normalize(int id)
+{
+	return id + 0;
+}
+
+Child MakeLeaf(int id)
+{
+	return Child { Id: Normalize(id) };
+}
+
+Child Make(int id)
+{
+	return MakeLeaf(id);
+}
+
+struct Parent
+{
+	int Id;
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		Console.WriteLine(Id);
+		First = Child { Id: 11 };
+		if (Id == 20)
+		{
+			return;
+		}
+
+		this.First = Make(12);
+		this.Second = Make(22);
+		Console.WriteLine(99);
+	}
+}
+
+void Scope()
+{
+	Parent owner = Parent { Id: 10, First: Child { Id: 1 }, Second: Child { Id: 2 } };
+}
+
+int main()
+{
+	Scope();
+	Parent owner = Parent { Id: 20, First: Child { Id: 3 }, Second: Child { Id: 4 } };
+	return 0;
+}

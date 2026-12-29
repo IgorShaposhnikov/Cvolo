@@ -1,0 +1,47 @@
+/// <summary>
+/// Feature: Dependent generic defaults and constructed bounds resolve through structured parameter identities.
+/// </summary>
+protocol IReadable<T>
+{
+    T Read();
+}
+
+struct Counter
+{
+    public int Value;
+}
+
+extension Counter
+{
+    int Read()
+    {
+        return Value;
+    }
+}
+
+struct Box<T, A>
+    where T : IReadable<int>
+    where default A : T
+{
+    public T First;
+    public A Second;
+}
+
+struct OpenLink<T>
+    where T : IReadable<T>
+{
+    public T Value;
+}
+
+int ReadDefault<T, A>(T value)
+    where default A : T
+{
+    return value.Read();
+}
+
+int main()
+{
+    Counter counter(Value: 7);
+    Box<Counter> box(First: counter, Second: counter);
+    return ReadDefault<Counter>(box.Second) - 7;
+}

@@ -1,0 +1,12 @@
+/// <summary>
+/// Feature: A missing global function group is rejected (CVL1302).
+/// </summary>
+
+delegate int Transform(int value);
+
+global Transform Slot = Missing;
+
+int main()
+{
+    return 0;
+}

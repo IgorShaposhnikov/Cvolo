@@ -1,0 +1,24 @@
+/// <summary>
+/// Feature: Dependent layout defaults are formed independently for each
+/// concrete generic signature and match explicitly supplied arguments.
+/// </summary>
+
+nuint LayoutSize<T>(T value, nuint size = sizeof<T>())
+{
+    return size;
+}
+
+int main()
+{
+    if (LayoutSize<int>(1) != (nuint)4)
+    {
+        return 1;
+    }
+
+    if (LayoutSize<long>(1L) != (nuint)8)
+    {
+        return 2;
+    }
+
+    return LayoutSize<long>(1L) == LayoutSize<long>(1L, sizeof<long>()) ? 0 : 3;
+}

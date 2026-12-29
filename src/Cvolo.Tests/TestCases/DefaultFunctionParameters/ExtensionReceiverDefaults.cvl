@@ -1,0 +1,41 @@
+/// <summary>
+/// Feature: Trailing defaults apply to constructor parameters and to
+/// refvar-receiver extension methods while preserving receiver capability.
+/// </summary>
+/// <remarks>
+/// Compiler Target: Constructor delegation and mutable receiver extension calls.
+/// Memory Layout: Scalar integer struct fields only.
+/// Ownership: By-value struct locals with mutable refvar receivers.
+/// </remarks>
+using System;
+
+struct Player
+{
+    int Health;
+    int Damage;
+}
+
+extension Player
+{
+    Player(int health = 100, int damage = 10)
+    {
+        Health = health;
+        Damage = damage;
+    }
+
+    void Heal(refvar this, int amount = 5)
+    {
+        Health += amount;
+    }
+}
+
+int main()
+{
+    var a = Player();
+    var b = Player(50);
+    var c = Player(50, 20);
+    a.Heal();
+    b.Heal(7);
+    Console.WriteLine($"{a.Health}:{a.Damage}:{b.Health}:{b.Damage}:{c.Health}:{c.Damage}");
+    return 0;
+}

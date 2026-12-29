@@ -1,0 +1,7 @@
+/// <summary>
+/// Feature: The selected default implementation executes with its declared parameter type.
+/// </summary>
+int main()
+{
+    return Consumer.Run() - 42;
+}

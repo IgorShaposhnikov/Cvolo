@@ -15,17 +15,25 @@ public sealed class DocumentSnapshot
 	/// The workspace-session-local identifier of this document.
 	/// </summary>
 	public DocumentId Id { get; }
+
 	/// <summary>
 	/// The canonical absolute path of the document on disk.
 	/// </summary>
 	public string FilePath { get; }
+
 	/// <summary>
 	/// The immutable source text of the document.
 	/// </summary>
 	public SourceText Text { get; }
 
+	/// <summary>
+	/// The snapshot that owns and analyzes this document, or null for a standalone document.
+	/// </summary>
 	internal ProjectSnapshot? OwningSnapshot { get; set; }
 
+	/// <summary>
+	/// Creates a document view attached to its owning snapshot when one is supplied.
+	/// </summary>
 	internal DocumentSnapshot(DocumentId id, string filePath, SourceText text, ProjectSnapshot? owningSnapshot)
 	{
 		Id = id;
@@ -48,10 +56,23 @@ public sealed class DocumentSnapshot
 		var all = OwningSnapshot.GetAnalysis().ResultDiagnostics;
 		var result = new List<Diagnostic>();
 
+		// Two validation paths can reach the same syntax (for example a member access whose
+		// receiver is also visited as an identifier expression) and produce two byte-identical
+		// findings. The editor shows one marker per (code, range, message), so collapse exact
+		// repeats here rather than publishing a redundant duplicate squiggle.
+		var seen = new HashSet<(string Id, DiagnosticLocation Location, string Message)>();
+
 		foreach (var diagnostic in all)
 		{
-			if (diagnostic.Location.DocumentId == Id)
+			if (diagnostic.Location.DocumentId != Id)
+			{
+				continue;
+			}
+
+			if (seen.Add((diagnostic.Id, diagnostic.Location, diagnostic.Message)))
+			{
 				result.Add(diagnostic);
+			}
 		}
 
 		return result;
@@ -81,9 +102,12 @@ public sealed class DocumentSnapshot
 	/// </summary>
 	public CodeFixResolution ResolveCodeFix(CodeFixId fix)
 	{
-		return OwningSnapshot is null
-			? new CodeFixFailure("The document is not attached to a project snapshot.")
-			: OwningSnapshot.ResolveCodeFix(fix);
+		if (OwningSnapshot is null)
+		{
+			return new CodeFixFailure("The document is not attached to a project snapshot.");
+		}
+
+		return OwningSnapshot.ResolveCodeFix(fix);
 	}
 
 	/// <summary>
@@ -97,7 +121,6 @@ public sealed class DocumentSnapshot
 	public CompletionResult GetCompletions(int position)
 	{
 		ArgumentOutOfRangeException.ThrowIfNegative(position);
-
 		ArgumentOutOfRangeException.ThrowIfGreaterThan(position, Text.Length);
 
 		if (OwningSnapshot is null)
@@ -115,7 +138,6 @@ public sealed class DocumentSnapshot
 	public SignatureHelpInfo? GetSignatureHelp(int position)
 	{
 		ArgumentOutOfRangeException.ThrowIfNegative(position);
-
 		ArgumentOutOfRangeException.ThrowIfGreaterThan(position, Text.Length);
 
 		if (OwningSnapshot is null)
@@ -134,7 +156,6 @@ public sealed class DocumentSnapshot
 	public SymbolLookupResult? GetSymbolAtPosition(int position)
 	{
 		ArgumentOutOfRangeException.ThrowIfNegative(position);
-
 		ArgumentOutOfRangeException.ThrowIfGreaterThan(position, Text.Length);
 
 		if (OwningSnapshot is null)
@@ -150,7 +171,13 @@ public sealed class DocumentSnapshot
 	{
 		ArgumentOutOfRangeException.ThrowIfNegative(position);
 		ArgumentOutOfRangeException.ThrowIfGreaterThan(position, Text.Length);
-		return OwningSnapshot is null ? null : ReferenceRenameService.PrepareRename(OwningSnapshot, this, position);
+
+		if (OwningSnapshot is null)
+		{
+			return null;
+		}
+
+		return ReferenceRenameService.PrepareRename(OwningSnapshot, this, position);
 	}
 
 	/// <summary>
@@ -323,7 +350,9 @@ public sealed class DocumentSnapshot
 		ArgumentNullException.ThrowIfNull(positions);
 
 		foreach (var position in positions)
+		{
 			ArgumentOutOfRangeException.ThrowIfNegative(position);
+		}
 
 		if (OwningSnapshot is null)
 			return new ToolingSelectionRange?[positions.Count];

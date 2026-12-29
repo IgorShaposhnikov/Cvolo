@@ -1,0 +1,19 @@
+/// <summary>
+/// Feature: Implicit global storage must not form a null safe delegate,
+/// even if a preceding reference field is permitted as reserved storage (CVL4196).
+/// </summary>
+
+delegate int Transform(int value);
+
+struct Node
+{
+    refvar Node Next;
+    Transform Handler;
+}
+
+global var Node Root;
+
+int main()
+{
+    return 0;
+}

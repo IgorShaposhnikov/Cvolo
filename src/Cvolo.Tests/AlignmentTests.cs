@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;

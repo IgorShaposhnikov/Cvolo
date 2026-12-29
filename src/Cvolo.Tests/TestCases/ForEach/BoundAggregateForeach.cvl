@@ -1,0 +1,38 @@
+/// <summary>
+/// Feature: Foreach refvar forms a mutable loan of a non-owning
+/// aggregate array element and the later value iteration sees its update.
+/// </summary>
+using System;
+
+struct IterationItem
+{
+    int Value;
+}
+
+int UpdateAggregateItems()
+{
+    var IterationItem[2] values =
+    {
+        IterationItem { Value: 1 },
+        IterationItem { Value: 2 }
+    };
+
+    foreach (refvar item in values)
+    {
+        item.Value = item.Value + 1;
+    }
+
+    var total = 0;
+    foreach (val item in values)
+    {
+        total = total + item.Value;
+    }
+
+    return total;
+}
+
+int main()
+{
+    Console.Write(UpdateAggregateItems());
+    return 0;
+}

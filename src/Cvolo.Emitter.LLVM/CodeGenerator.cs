@@ -1,41 +1,89 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis;
-using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Link;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.Structs;
-using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Declarations;
-using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM.Codegen;
 using Cvolo.Emitter.LLVM.Codegen.Emitters;
-using Cvolo.Emitter.LLVM.Codegen.Values;
 using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM;
 
+/// <summary>
+/// Lowers an admitted verified MIR module into LLVM IR. Only the opaque
+/// verified capability can enter production emission.
+/// </summary>
 public sealed class CodeGenerator : IEmitter, IDisposable
 {
+	/// <summary>
+	/// Shared code-generation state for the current LLVM module.
+	/// </summary>
 	private readonly CodegenContext _codegen;
+
+	/// <summary>
+	/// LLVM context owning the emitted module.
+	/// </summary>
+	private readonly LLVMContextRef _llvmContext;
+
+	/// <summary>
+	/// Declarations emitter for runtime, aggregate, and prepared signatures.
+	/// </summary>
 	private readonly DeclarationEmitter _declarations;
+
+	/// <summary>
+	/// Emitter for prepared global storage definitions.
+	/// </summary>
 	private readonly GlobalEmitter _globalEmitter;
-	private readonly CleanupEmitter _cleanup;
-	private readonly MemoryEmitter _memory;
-	private readonly AggregateEmitter _aggregates;
+
+	/// <summary>
+	/// Global names already defined by the caller.
+	/// </summary>
+	private readonly IReadOnlySet<string>? _definedGlobalNames;
+
+	/// <summary>
+	/// Emitter for call instructions.
+	/// </summary>
 	private readonly CallEmitter _calls;
-	private readonly DelegateEmitter _delegates;
-	private readonly ValueCoercion _coercion;
-	private readonly ValueLoader _values;
-	private readonly ExpressionTypeResolver _expressionTypes;
-	private readonly StatementEmitter _statements;
-	private readonly FunctionEmitter _functions;
-	private readonly ExpressionEmitter _expressions;
+
+	/// <summary>
+	/// Optional LLVM module optimizer.
+	/// </summary>
 	private readonly ILLVMOptimizer? _optimizer;
+
+	/// <summary>
+	/// Optional LLVM IR verifier.
+	/// </summary>
 	private readonly IRVerifier? _irVerifier;
 
+	/// <summary>
+	/// Optional debug metadata builder enabled for debug information emission.
+	/// </summary>
+	private readonly DebugMetadata? _debug;
 
-	private FunctionCodegenContext _function = new();
+	/// <summary>
+	/// Optional TBAA metadata builder.
+	/// </summary>
+	private readonly TbaaMetadata? _tbaa;
+
+	/// <summary>
+	/// Whether the verified module expects checked FFI bounds.
+	/// </summary>
+	private readonly bool _checkedFfiBounds;
+
+	/// <summary>
+	/// Whether verified emission completed through the detached semantic map route.
+	/// </summary>
+	private bool _verifiedEmissionCompleted;
+
+	/// <summary>
+	/// Cached LLVM trap function type and value for must-not-continue paths.
+	/// </summary>
 	private (LLVMTypeRef Type, LLVMValueRef Func)? _llvmTrap;
 
+	/// <summary>
+	/// Initializes all LLVM target registries and assembly parsers/printers.
+	/// </summary>
 	static CodeGenerator()
 	{
 		LLVMSharp.Interop.LLVM.InitializeAllTargetInfos();
@@ -45,87 +93,50 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		LLVMSharp.Interop.LLVM.InitializeAllAsmPrinters();
 	}
 
-	public CodeGenerator(string moduleName, TargetLayout targetLayout, ILLVMOptimizer? optimizer = null, IRVerifier? irVerifier = null, bool enableTbaa = true, bool checkedFfiBounds = false, IReadOnlySet<string>? definedGlobalNames = null)
+	/// <summary>
+	/// Forces target registration for callers that need to resolve an ABI data layout before
+	/// constructing a generator.
+	/// </summary>
+	public static void EnsureTargetsInitialized()
 	{
-		var llvmContext = LLVMContextRef.Global;
+	}
+
+	/// <summary>
+	/// Creates a code generator with its own LLVM context, builder, and module.
+	/// </summary>
+	/// <param name="moduleName">Name assigned to the newly created LLVM module.</param>
+	/// <param name="targetLayout">Target layout applied to the module.</param>
+	/// <param name="optimizer">Optional optimizer run after emission.</param>
+	/// <param name="irVerifier">Optional verifier run after emission.</param>
+	/// <param name="enableTbaa">Whether TBAA metadata is emitted.</param>
+	/// <param name="checkedFfiBounds">Whether checked FFI bounds are required.</param>
+	/// <param name="definedGlobalNames">Global names already defined by the caller.</param>
+	/// <param name="debugInfo">Optional debug information options.</param>
+	/// <param name="targetTriple">Optional explicit target triple.</param>
+	public CodeGenerator(string moduleName, TargetLayout targetLayout, ILLVMOptimizer? optimizer = null, IRVerifier? irVerifier = null,
+		bool enableTbaa = true, bool checkedFfiBounds = false, IReadOnlySet<string>? definedGlobalNames = null,
+		DebugInfoOptions? debugInfo = null, string? targetTriple = null)
+	{
+		var llvmContext = LLVMContextRef.Create();
+		_llvmContext = llvmContext;
 		var module = llvmContext.CreateModuleWithName(moduleName);
 		var builder = llvmContext.CreateBuilder();
-		targetLayout.Apply(module, LLVMTargetRef.DefaultTriple);
-		_codegen = new CodegenContext(llvmContext, module, builder, targetLayout);
-		_declarations = new DeclarationEmitter(_codegen, GetFFIType, definedGlobalNames);
-		_globalEmitter = new GlobalEmitter(_codegen, definedGlobalNames);
-		_cleanup = new CleanupEmitter(_codegen);
-		_memory = new MemoryEmitter(_codegen);
-		_coercion = new ValueCoercion(_codegen);
-		_expressionTypes = new ExpressionTypeResolver(_codegen, () => _function);
-		_aggregates = new AggregateEmitter(
-			_codegen,
-			_memory,
-			_coercion,
-			() => _function,
-			EmitExpression,
-			EmitStringLiteral,
-			_expressionTypes,
-			EmitCallForAggregateAddress,
-			enableTbaa);
-		_values = new ValueLoader(_codegen, _aggregates, () => _function);
-		_calls = new CallEmitter(
-			_codegen,
-			_cleanup,
-			_aggregates,
-			() => _function,
-			EmitExpression,
-			_expressionTypes,
-			GetFFIType,
-			_coercion,
-			_values,
-			_declarations.ExternDeclarations,
-			_declarations.ExternBlockFunctions);
-		_statements = new StatementEmitter(
-			_codegen,
-			_cleanup,
-			_memory,
-			_aggregates,
-			_calls,
-			_coercion,
-			() => _function,
-			EmitExpression,
-			_expressionTypes,
-			EmitEnumSwitchTrapDefault);
-		_functions = new FunctionEmitter(
-			_codegen,
-			_cleanup,
-			_memory,
-			() => _function,
-			function => _function = function,
-			GetFFIType,
-			_values,
-			(call, thisPointer) => _calls.Emit(call, thisPointer),
-			_statements.EmitBlock,
-			EmitEnumSwitchTrapDefault,
-			_declarations.ConstructorInitializers,
-			checkedFfiBounds);
-		_delegates = new DelegateEmitter(
-			_codegen,
-			() => _function,
-			function => _function = function,
-			EmitExpression,
-			_statements.EmitBlock,
-			_expressionTypes,
-			_coercion,
-			_values);
-		_expressions = new ExpressionEmitter(
-			_codegen,
-			_cleanup,
-			_memory,
-			_aggregates,
-			_calls,
-			_delegates,
-			_coercion,
-			() => _function,
-			_expressionTypes,
-			_values);
+		targetLayout.Apply(module, targetTriple ?? LLVMTargetRef.DefaultTriple);
 
+		// Debug metadata sizes types against the active data layout, so its builder may only be
+		// created once TargetLayout.Apply has stamped the module. Nothing is allocated when the
+		// caller did not ask for debug information.
+		_debug = debugInfo is { Enabled: true }
+			? new DebugMetadata(llvmContext, module, debugInfo, TargetLayout.ResolvePointerBits(module.DataLayout))
+			: null;
+
+		_codegen = new CodegenContext(llvmContext, module, builder, targetLayout, _debug);
+		_tbaa = enableTbaa ? new TbaaMetadata(llvmContext, _codegen.AggregateLayout) : null;
+		_declarations = new DeclarationEmitter(_codegen, GetFFIType);
+		_globalEmitter = new GlobalEmitter(_codegen);
+		_definedGlobalNames = definedGlobalNames;
+		_calls = new CallEmitter(_codegen);
+		_checkedFfiBounds = checkedFfiBounds;
 		_optimizer = optimizer;
 		_irVerifier = irVerifier;
 	}
@@ -133,255 +144,218 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	/// <summary>
 	/// Gets the LLVM module owned by this code-generation run.
 	/// </summary>
-	public LLVMModuleRef Module => _codegen.Module;
+	public LLVMModuleRef Module
+	{
+		get => _codegen.Module;
+	}
 
 	/// <summary>
-	/// Emits all declarations, globals, and function bodies for a bound compilation, then runs the
-	/// configured optimization and verification pipeline and returns the final LLVM IR text.
+	/// Indicates that emission completed through the verified physical route
+	/// without attaching source binding maps or prepared source wrappers.
 	/// </summary>
-	public string Emit(IReadOnlyList<CompilationUnitSyntax> units, CompilationContext context, BindingContext bindingContext)
+	internal bool VerifiedSemanticMapsDetached
 	{
-		_codegen.BindingContext = bindingContext;
+		get => _verifiedEmissionCompleted;
+	}
+
+	/// <summary>
+	/// Emits all declarations, globals, and verified function bodies, then
+	/// runs the configured optimization and verification pipeline and
+	/// returns the final LLVM IR text.
+	/// </summary>
+	/// <param name="module">Verified module to lower into LLVM IR.</param>
+	/// <param name="context">Compilation context supplying diagnostics and policy.</param>
+	/// <param name="cancellationToken">Token that cancels emission.</param>
+	/// <returns>
+	/// The final textual LLVM module.
+	/// </returns>
+	public string Emit(VerifiedModule module, CompilationContext context, CancellationToken cancellationToken = default)
+	{
+		return Emit(module, context, runtimePlan: null, runtimeInputs: null, cancellationToken);
+	}
+
+	/// <summary>
+	/// Registers an externally supplied native provider declaration with the
+	/// current emission so final-link adapter binding can validate its ABI.
+	/// </summary>
+	/// <param name="name">Native provider declaration name.</param>
+	/// <param name="type">LLVM function type of the native provider declaration.</param>
+	/// <returns>
+	/// The declared LLVM function value.
+	/// </returns>
+	internal LLVMValueRef RegisterNativeProvider(string name, LLVMTypeRef type)
+	{
+		var function = Module.AddFunction(name, type);
+		_codegen.Globals[name] = function;
+		_codegen.FunctionTypes[name] = type;
+
+		return function;
+	}
+
+	/// <summary>
+	/// Emits the verified module against already resolved final runtime
+	/// inputs. The panic binding selects hosted diagnostics, a target trap
+	/// or an explicit provider and controls which hosted declarations enter
+	/// the final module.
+	/// </summary>
+	/// <param name="module">Verified module to emit.</param>
+	/// <param name="context">Compilation context supplying diagnostics and policy.</param>
+	/// <param name="runtimePlan">Optional resolved runtime plan overriding direct resolution.</param>
+	/// <param name="runtimeInputs">Optional final runtime inputs overriding hosted defaults.</param>
+	/// <param name="cancellationToken">Token that cancels emission.</param>
+	/// <returns>
+	/// The final textual LLVM module.
+	/// </returns>
+	internal string Emit(VerifiedModule module, CompilationContext context, RuntimePlanResolution? runtimePlan,
+		FinalRuntimeInputs? runtimeInputs, CancellationToken cancellationToken = default)
+	{
+		ArgumentNullException.ThrowIfNull(module);
+		ArgumentNullException.ThrowIfNull(context);
+		cancellationToken.ThrowIfCancellationRequested();
+
+		if (_checkedFfiBounds != module.CheckedFfiBounds)
+		{
+			throw new InvalidOperationException("Verified module checked-FFI policy differs from the emitter policy.");
+		}
+
+		module.ValidateForEmission(_codegen.Module.Target, _codegen.NativePointerBytes,
+			_codegen.Module.DataLayout, _definedGlobalNames, cancellationToken);
+		var resolvedInputs = runtimeInputs ?? ResolveDefaultRuntimeInputs(module);
+		var resolvedPlan = runtimePlan ?? RuntimePlanResolver.Resolve(module.RuntimeRequirements, resolvedInputs);
+		resolvedPlan.RequireValid();
+		_codegen.AttachVerified(module.PhysicalContracts);
 		_codegen.CompilationContext = context;
 
-		// Preserve the existing declaration order while delegating module-level work to
-		// dedicated emitters. Function definitions are still orchestrated below.
-		_declarations.DeclareRuntimeSupport();
-		_declarations.DeclareAggregateTypes();
-		_globalEmitter.EmitGlobals();
-		_declarations.DeclareSourceSignatures(units);
-		_declarations.DeclareGenericSpecializations(units);
+		var runtime = FilterRuntimeDeclarations(module.Boundaries.Runtime, resolvedInputs, resolvedPlan);
+		_declarations.DeclareRuntimeSupport(runtime);
+		_declarations.DeclareAggregateTypes(module.PhysicalContracts);
+		_declarations.DeclarePreparedSignatures(module.Demand.Signatures, module.Boundaries);
+		var mirEmitter = new MirScalarBodyEmitter(_codegen, module.Plan, EmitEnumSwitchTrapDefault, _calls,
+			module.CheckedFfiEntries, _tbaa, resolvedPlan, module.PackageDependencies.Length > 0);
+		mirEmitter.DeclareGenerated();
+		_globalEmitter.EmitGlobals(module.Demand.Globals, mirEmitter.StaticDelegate);
+		mirEmitter.Emit();
+		_verifiedEmissionCompleted = true;
 
-		// Pass E: Generate bodies of Regular and Monomorphized functions
-		var emittedFunctionNames = new HashSet<string>();
+		return CompleteModule();
+	}
 
-		foreach (var unit in units)
+	/// <summary>
+	/// Resolves hosted absent defaults for direct emitter callers that do not
+	/// supply final-link runtime inputs. Compile paths pass the resolved
+	/// final plan and inputs from the verified link plan.
+	/// </summary>
+	/// <param name="module">Verified module whose target facts are resolved.</param>
+	/// <returns>
+	/// Default hosted runtime inputs for direct emission.
+	/// </returns>
+	private static FinalRuntimeInputs ResolveDefaultRuntimeInputs(VerifiedModule module)
+	{
+		if (!RuntimeTargetFacts.TryCreate(module.Target, module.Target.PointerBytes is 4 or 8, out var facts))
 		{
-			// Package API units are declarations only. Their implementations live in
-			// Sector 3 bitcode and are linked after this module is emitted.
-			if (bindingContext.ExternalPackageUnits.Contains(unit))
-				continue;
-
-			var ns = unit.NamespaceDeclaration?.Name;
-			bindingContext.CurrentUnit = unit;
-			bindingContext.CurrentNamespace = ns;
-			_codegen.CurrentUnit = unit;
-
-			var members = ns != null ? unit.NamespaceDeclaration!.Members : unit.Members;
-			foreach (var member in members)
-			{
-				if (member is FunctionDeclarationSyntax func && func.GenericParameters.Count == 0 && !func.Name.Contains('<'))
-				{
-					// Interface-parameterized functions are implicit templates (no value representation);
-					// their monomorphized instances are emitted separately in Pass E.
-					var ifaceTemplateName = bindingContext.GetMangledName(func.Name, ns);
-					if (bindingContext.InterfaceFunctionTemplates.ContainsKey(ifaceTemplateName))
-						continue;
-
-					// Protocol-parameterized functions are implicit templates too (no value representation);
-					// their monomorphized instances are emitted separately in Pass E.
-					if (bindingContext.ProtocolFunctionTemplates.ContainsKey(ifaceTemplateName))
-						continue;
-
-					// Keep 'main' / 'Main' global and unmangled
-					var mangledName = (func.Name == "main" || func.Name == "Main")
-						? "main"
-						: bindingContext.GetMangledName(func.Name, ns);
-
-					// --- FIX: Generate function bodies using their overloaded mangled names ---
-					var paramTypes = func.Parameters.Select(p => bindingContext.ResolveType(p.Type)!).ToList();
-					var overloadedMangledName = bindingContext.GetOverloadedMangledName(mangledName, paramTypes);
-
-					if (emittedFunctionNames.Add(overloadedMangledName))
-					{
-						_functions.EmitBody(func, overloadedMangledName);
-					}
-				}
-				else if (member is ExposeExternBlockSyntax exportBlock)
-				{
-					foreach (var exportFunc in exportBlock.Functions)
-					{
-						if (exportFunc.GenericParameters.Count > 0 || exportFunc.Name.Contains('<'))
-							continue;
-
-						var exportIfaceTemplateName = bindingContext.GetMangledName(exportFunc.Name, ns);
-						if (bindingContext.InterfaceFunctionTemplates.ContainsKey(exportIfaceTemplateName)
-							|| bindingContext.ProtocolFunctionTemplates.ContainsKey(exportIfaceTemplateName))
-							continue;
-
-						var exportedMangledName = (exportFunc.Name == "main" || exportFunc.Name == "Main")
-							? "main"
-							: bindingContext.GetMangledName(exportFunc.Name, ns);
-
-						var exportedParamTypes = exportFunc.Parameters.Select(p => bindingContext.ResolveType(p.Type)!).ToList();
-						var exportedOverloadedName = bindingContext.GetOverloadedMangledName(exportedMangledName, exportedParamTypes);
-
-						if (emittedFunctionNames.Add(exportedOverloadedName))
-						{
-							_functions.EmitBody(exportFunc, exportedOverloadedName);
-						}
-					}
-				}
-				else if (member is ExtensionDeclarationSyntax extDecl)
-				{
-					// Default implementations written on a protocol definition are
-					// never emitted standalone (their receiver is abstract); a
-					// substituted copy is materialized onto each conforming type.
-					if (bindingContext.ResolveType(extDecl.ExtendedTypeName) is ProtocolTypeSymbol)
-						continue;
-
-					foreach (var method in extDecl.Methods
-						.Concat(extDecl.Destructors.Select(static d => d.ToFunctionDeclaration()))
-						.Concat(extDecl.Operators.Select(static o => o.ToFunctionDeclaration()))
-						.Where(m => m.GenericParameters.Count == 0 || m.GenericParameters.All(p => bindingContext.ResolveType(p) is not null)))
-					{
-						// Instance and associated overload sets are disjoint, but they can share a source
-						// name, so the candidate table is chosen by the declared callable form. Consulting
-						// both tables would emit this method's body under a candidate belonging to the
-						// other form (and skip the candidate that actually belongs to this one).
-						var baseMangledName = bindingContext.GetMangledName($"{extDecl.ExtendedTypeName}.{method.Name}", ns);
-						var candidatesByForm = method.IsAssociated
-							? bindingContext.AssociatedFunctions
-							: bindingContext.OverloadedFunctions;
-
-						if (candidatesByForm.TryGetValue(baseMangledName, out var candidates))
-						{
-							foreach (var candidate in candidates)
-							{
-								if (method.IsAssociated != (candidate.CallableKind == CallableKind.Associated))
-									continue;
-
-								if (emittedFunctionNames.Add(candidate.Name))
-								{
-									_functions.EmitBody(method, candidate.Name);
-								}
-							}
-						}
-					}
-
-					var ctorBaseMangledName = bindingContext.GetMangledName(extDecl.ExtendedTypeName, ns);
-					if (bindingContext.OverloadedFunctions.TryGetValue(ctorBaseMangledName, out var ctorCandidates))
-					{
-						foreach (var candidate in ctorCandidates)
-						{
-							if (emittedFunctionNames.Add(candidate.Name))
-							{
-								var ctorDecl = _declarations.FindConstructorDeclaration(extDecl.Constructors, candidate);
-								if (ctorDecl is not null)
-									_functions.EmitBody(ctorDecl.ToFunctionDeclaration(), candidate.Name);
-							}
-						}
-					}
-				}
-			}
+			throw new InvalidOperationException("Verified module target facts are unavailable for final emission.");
 		}
 
-		foreach (var instDecl in bindingContext.MonomorphizedFunctionDecls)
-		{
-			var canonicalName = bindingContext.NormalizeGenericName(instDecl.Name);
-			if (emittedFunctionNames.Add(canonicalName))
-			{
-				var baseMangledName = instDecl.Name.Split('<')[0];
-				var originalUnit = (bindingContext.SymbolUnits.TryGetValue(baseMangledName, out var u) ? u : null) ?? units[0];
-				bindingContext.CurrentUnit = originalUnit;
-				bindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
-				_codegen.CurrentUnit = originalUnit;
+		return new FinalRuntimeInputs(RuntimeArtifactKind.Executable, RuntimeEnvironmentKind.Hosted,
+			AllocatorSelection.Absent, PanicSelection.Absent, facts);
+	}
 
-				_functions.EmitBody(instDecl, instDecl.Name);
-			}
+	/// <summary>
+	/// Keeps only runtime declarations compatible with the selected panic
+	/// and allocator policy. Freestanding and non-hosted panic selections
+	/// never declare hosted diagnostic or allocation fallbacks.
+	/// </summary>
+	/// <param name="runtime">Prepared runtime declarations.</param>
+	/// <param name="inputs">Final runtime inputs.</param>
+	/// <param name="plan">Runtime plan selecting panic and allocator bindings.</param>
+	/// <returns>
+	/// The filtered runtime declaration map.
+	/// </returns>
+	private static ImmutableDictionary<string, AbiSignaturePlan> FilterRuntimeDeclarations(
+		ImmutableDictionary<string, AbiSignaturePlan> runtime, FinalRuntimeInputs inputs, RuntimePlanResolution plan)
+	{
+		var panic = plan.Bindings.FirstOrDefault(binding => binding.Family == RuntimeHookFamily.PanicHandler);
+		var hostedPanic = panic is null || (panic.IsDefault && panic.Provider.HostedRuntime);
+		var runtimeView = runtime;
+
+		if (!hostedPanic)
+		{
+			runtimeView = runtimeView.RemoveRange(["puts", "exit"]);
 		}
 
-		// Emit monomorphized extension methods and constructors
-		foreach (var decl in bindingContext.MonomorphizedExtensionDecls)
+		var producerDeferred = plan.HasDeferredFinalLinkDemands && plan.Bindings.Length == 0;
+		if (inputs.Environment == RuntimeEnvironmentKind.Freestanding || producerDeferred)
 		{
-			var emitName = bindingContext.MonomorphizedExtensionNames[decl];
-			if (emittedFunctionNames.Add(emitName))
-			{
-				var originalUnit = (bindingContext.SymbolUnits.TryGetValue(emitName, out var u) ? u : null) ?? units[0];
-				bindingContext.CurrentUnit = originalUnit;
-				bindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
-				_codegen.CurrentUnit = originalUnit;
-
-				if (decl is FunctionDeclarationSyntax func)
-				{
-					_functions.EmitBody(func, emitName);
-				}
-				else if (decl is ConstructorDeclarationSyntax ctor)
-				{
-					_functions.EmitBody(ctor.ToFunctionDeclaration(), emitName);
-				}
-			}
+			runtimeView = runtimeView.RemoveRange(["puts", "exit", "malloc", "free", "memset"]);
 		}
 
-		// 1. Create a deep clone of the unoptimized module state for diagnostic fallback
+		return runtimeView;
+	}
+
+	/// <summary>
+	/// Finalizes debug metadata and runs optimization and verification before
+	/// returning the printed module text.
+	/// </summary>
+	/// <returns>
+	/// The textual LLVM module.
+	/// </returns>
+	private string CompleteModule()
+	{
+		// Finalize debug metadata before cloning, optimizing, or verifying the module.
+		_debug?.Complete();
+
 		var noOptimizedModule = _codegen.Module.Clone();
-
-		// 2. Run the optimization pipeline
 		_optimizer?.Optimize(_codegen.Module);
-
-		// 3. Verify the resulting module, providing the unoptimized fallback
 		_irVerifier?.VerifyModule(_codegen.Module, noOptimizedModule);
-
-		// 4. Dispose of the unoptimized clone if verification passes to prevent native leaks
 		noOptimizedModule.Dispose();
 
 		return _codegen.Module.PrintToString();
 	}
 
-
 	/// <summary>
-	/// Routes expression lowering through the extracted expression emitter.
-	/// </summary>
-	private LLVMValueRef EmitExpression(ExpressionSyntax expr) => _expressions.Emit(expr);
-
-	/// <summary>
-	/// Emits calls requested by aggregate address materialization after the call emitter has been wired.
-	/// </summary>
-	private LLVMValueRef EmitCallForAggregateAddress(CallExpressionSyntax call) => _calls.Emit(call);
-
-	/// <summary>
-	/// Emits a global string literal through the expression emitter for runtime diagnostics.
-	/// </summary>
-	private LLVMValueRef EmitStringLiteral(string value) => _expressions.EmitStringLiteral(value);
-
-
-	/// <summary>
-	/// Emits the shared <c>llvm.trap</c> call followed by <c>unreachable</c> for code paths that must
-	/// terminate immediately after a failed runtime guard.
+	/// Emits the shared <c>llvm.trap</c> call followed by <c>unreachable</c> for must-not-continue paths.
 	/// </summary>
 	private void EmitEnumSwitchTrapDefault()
 	{
 		if (_llvmTrap is null)
 		{
-			var trapFnType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, []);
-			_llvmTrap = (trapFnType, _codegen.Module.AddFunction("llvm.trap", trapFnType));
+			var trapFnType = LLVMTypeRef.CreateFunction(_llvmContext.VoidType, []);
+			var existing = _codegen.Module.GetNamedFunction("llvm.trap");
+			var trapFunction = existing.Handle == IntPtr.Zero
+				? _codegen.Module.AddFunction("llvm.trap", trapFnType)
+				: existing;
+			_llvmTrap = (trapFnType, trapFunction);
 		}
 
 		_codegen.Builder.BuildCall2(_llvmTrap.Value.Type, _llvmTrap.Value.Func, Array.Empty<LLVMValueRef>(), "");
 		_codegen.Builder.BuildUnreachable();
 	}
 
-
 	/// <summary>
 	/// Returns the LLVM value type used for scalar native function parameters/returns.
-	/// C <c>_Bool</c> has one-byte object storage, but Clang/LLVM C ABIs model the scalar
-	/// value as <c>i1</c> (with target extension attributes where required). Object-storage
-	/// positions are handled separately by the storage emitters.
 	/// </summary>
-	private LLVMTypeRef GetFFIType(TypeSymbol t)
+	/// <param name="type">Cvolo semantic type to lower for FFI.</param>
+	/// <returns>
+	/// The LLVM value type used for the FFI parameter or return.
+	/// </returns>
+	private LLVMTypeRef GetFFIType(TypeSymbol type)
 	{
-		if (t is not null && t.Equals(TypeSymbol.Bool))
-			return LLVMTypeRef.Int1;
-		return _codegen.Types.Lower(t);
+		if (type.Equals(TypeSymbol.Bool))
+		{
+			return _llvmContext.Int1Type;
+		}
+
+		return _codegen.Types.Lower(type);
 	}
 
-
 	/// <summary>
-	/// Releases the LLVM builder and module owned by this code generator.
+	/// Releases the debug builder, LLVM builder, and module owned by this generator.
 	/// </summary>
 	public void Dispose()
 	{
+		_debug?.Dispose();
 		_codegen.Builder.Dispose();
 		_codegen.Module.Dispose();
+		_llvmContext.Dispose();
 	}
 }

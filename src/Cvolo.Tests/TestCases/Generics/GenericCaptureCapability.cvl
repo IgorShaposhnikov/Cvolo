@@ -1,0 +1,25 @@
+/// <summary>
+/// Feature: A dependent generic value may be captured until substitution proves a mutable-borrow capability.
+/// </summary>
+delegate void Action();
+
+struct ReadOnlyCell
+{
+    public int Value;
+}
+
+int Capture<T>(T value)
+{
+    Action act = () => { var copy = value; };
+    return 0;
+}
+
+int UseReadOnly(ReadOnlyCell cell)
+{
+    return Capture<ReadOnlyCell>(cell);
+}
+
+int main()
+{
+    return 0;
+}

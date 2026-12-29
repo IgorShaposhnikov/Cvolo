@@ -11,12 +11,33 @@ namespace Cvolo.Packaging;
 /// </summary>
 public sealed class TrustedKeyPolicy
 {
+	/// <summary>
+	/// Holds the deduplicated 32-byte Ed25519 public keys loaded from the policy file.
+	/// </summary>
 	private readonly byte[][] _trustedKeys;
 
-	private TrustedKeyPolicy(byte[][] trustedKeys) => _trustedKeys = trustedKeys;
+	/// <summary>
+	/// Creates a policy from the already validated trusted public keys.
+	/// </summary>
+	private TrustedKeyPolicy(byte[][] trustedKeys)
+	{
+		_trustedKeys = trustedKeys;
+	}
 
+	/// <summary>
+	/// Gets a value indicating whether at least one trusted key is configured.
+	/// </summary>
 	public bool IsConfigured => _trustedKeys.Length != 0;
 
+	/// <summary>
+	/// Loads the trusted-key allow-list from the package cache.
+	/// </summary>
+	/// <param name="cache">
+	/// The package cache whose root contains keys/trusted.json.
+	/// </param>
+	/// <returns>
+	/// The loaded policy; an absent policy file yields an unconfigured policy.
+	/// </returns>
 	public static TrustedKeyPolicy Load(PackageCache cache)
 	{
 		ArgumentNullException.ThrowIfNull(cache);
@@ -25,6 +46,7 @@ public sealed class TrustedKeyPolicy
 			return new TrustedKeyPolicy([]);
 
 		string[] entries;
+
 		try
 		{
 			entries = JsonSerializer.Deserialize<string[]>(File.ReadAllText(path))
@@ -32,67 +54,80 @@ public sealed class TrustedKeyPolicy
 		}
 		catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException)
 		{
-			throw new PackageException(
-				PackageDiagnosticIds.InvalidTrustedKeysPolicy,
-				$"Trusted-key policy '{path}' is invalid.",
-				ex.Message);
+			var invalidPolicyMessage = $"Trusted-key policy '{path}' is invalid.";
+
+			throw new PackageException(PackageDiagnosticIds.InvalidTrustedKeysPolicy, invalidPolicyMessage, ex.Message);
 		}
 
 		var keys = new List<byte[]>();
+
 		foreach (var entry in entries)
 		{
 			if (string.IsNullOrWhiteSpace(entry))
 				continue;
 
 			byte[] key;
+
 			try
 			{
 				key = Convert.FromHexString(entry.Trim());
 			}
 			catch (FormatException ex)
 			{
-				throw new PackageException(
-					PackageDiagnosticIds.InvalidTrustedKeysPolicy,
-					$"Trusted-key policy '{path}' contains a non-hexadecimal public key.",
-					ex.Message);
+				var nonHexMessage = $"Trusted-key policy '{path}' contains a non-hexadecimal public key.";
+
+				throw new PackageException(PackageDiagnosticIds.InvalidTrustedKeysPolicy, nonHexMessage, ex.Message);
 			}
 
 			if (key.Length != 32)
 			{
-				throw new PackageException(
-					PackageDiagnosticIds.InvalidTrustedKeysPolicy,
-					$"Trusted-key policy '{path}' contains a {key.Length}-byte key; Ed25519 public keys must be 32 bytes.");
+				var invalidLengthMessage = $"Trusted-key policy '{path}' contains a {key.Length}-byte key; Ed25519 public keys must be 32 bytes.";
+
+				throw new PackageException(PackageDiagnosticIds.InvalidTrustedKeysPolicy, invalidLengthMessage);
 			}
 
 			if (!keys.Any(existing => CryptographicOperations.FixedTimeEquals(existing, key)))
+			{
 				keys.Add(key);
+			}
 		}
 
 		return new TrustedKeyPolicy(keys.ToArray());
 	}
 
+	/// <summary>
+	/// Rejects an archive when trusted keys are configured and the archive is unsigned or signed by an untrusted key.
+	/// </summary>
+	/// <param name="archive">
+	/// The archive to validate.
+	/// </param>
+	/// <param name="packageDisplayName">
+	/// The package display name included in rejection messages.
+	/// </param>
 	public void Validate(CvlArchive archive, string packageDisplayName)
 	{
 		ArgumentNullException.ThrowIfNull(archive);
+
 		if (!IsConfigured)
 			return;
 
 		if (archive.IsUnsigned)
 		{
-			throw new PackageException(
-				PackageDiagnosticIds.UnsignedRejected,
-				$"Package '{packageDisplayName}' is unsigned and trusted keys are configured.");
+			var unsignedMessage = $"Package '{packageDisplayName}' is unsigned and trusted keys are configured.";
+
+			throw new PackageException(PackageDiagnosticIds.UnsignedRejected, unsignedMessage);
 		}
 
 		var signer = archive.SigningPublicKey;
+
 		foreach (var key in _trustedKeys)
 		{
 			if (CryptographicOperations.FixedTimeEquals(key, signer))
 				return;
 		}
 
-		throw new PackageException(
-			PackageDiagnosticIds.UntrustedSigner,
-			$"Package '{packageDisplayName}' is signed by a key that is not listed in keys/trusted.json.");
+		var untrustedMessage = $"Package '{packageDisplayName}' is signed by a key that is not listed in keys/trusted.json.";
+
+		throw new PackageException(PackageDiagnosticIds.UntrustedSigner, untrustedMessage);
 	}
 }

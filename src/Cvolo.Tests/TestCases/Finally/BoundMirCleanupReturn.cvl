@@ -1,0 +1,67 @@
+/// <summary>
+/// Feature: MIR return staging preserves the selected value across shared
+/// finally and ordinary defer actions, with no return payload on normal paths.
+/// </summary>
+[Error]
+enum Failure : int
+{
+    Failed = 1,
+    Other = 2
+}
+
+global var int trace = 0;
+
+void Record(int digit)
+{
+    trace = trace * 10 + digit;
+}
+
+Result<int, Failure> Read(int value)
+{
+    if (value < 0)
+    {
+        return Result<int, Failure> { Err: Failure.Failed };
+    }
+
+    return Result<int, Failure> { Ok: value + 5 };
+}
+
+int Compute(int input)
+{
+    var int result = 0;
+    defer Record(4);
+    try
+    {
+        result = Read(input);
+        return result;
+    }
+    catch (Failure.Failed)
+    {
+        result = 9;
+    }
+    finally
+    {
+        Record(2);
+        result = 100;
+    }
+
+    return result;
+}
+
+int main()
+{
+    var int success = Compute(1);
+    if (success != 6 || trace != 24)
+    {
+        return 1;
+    }
+
+    trace = 0;
+    var int failed = Compute(-1);
+    if (failed != 100 || trace != 24)
+    {
+        return 2;
+    }
+
+    return 0;
+}

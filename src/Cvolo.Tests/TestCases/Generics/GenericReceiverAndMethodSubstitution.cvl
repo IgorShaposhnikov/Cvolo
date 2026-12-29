@@ -1,0 +1,33 @@
+/// <summary>
+/// Feature: Generic extension receiver arguments and same-spelled method type parameters
+/// compose in signatures, default expressions and bodies without capture.
+/// </summary>
+/// <remarks>
+/// Compiler Target: ValidationPass and LLVM emission.
+/// Memory Layout: The owner field keeps its concrete width and the method local keeps its own.
+/// Ownership: Value parameters copy trivially; no reference or heap storage is involved.
+/// </remarks>
+using System;
+
+struct Outer<T>
+{
+    public T Value;
+}
+
+extension Outer<T>
+{
+    public T Map<T>(T input = default(T))
+    {
+        T copy = input;
+        return copy;
+    }
+}
+
+int main()
+{
+    val box = Outer<int> { Value = 42 };
+    val explicitArgument = box.Map<long>(7);
+    val defaultValue = box.Map<long>();
+    Console.WriteLine($"{box.Value}:{explicitArgument}:{defaultValue}");
+    return 0;
+}

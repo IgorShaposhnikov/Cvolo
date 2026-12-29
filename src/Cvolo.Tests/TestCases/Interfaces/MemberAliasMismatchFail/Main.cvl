@@ -1,0 +1,15 @@
+/// <summary>
+/// Feature: An incompatible declared conformance is rejected even when unused.
+/// </summary>
+using Contracts;
+using Implementation;
+
+int Read(IReader reader)
+{
+    return reader.Read();
+}
+
+int main()
+{
+    return 0;
+}

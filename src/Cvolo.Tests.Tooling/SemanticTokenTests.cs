@@ -20,6 +20,74 @@ public sealed class SemanticTokenTests
 		=> [.. tokens.Where(t => document.Text.GetText(t.Span) == text)];
 
 	[Fact]
+	public void NamespaceHeaders_ClassifyIndividualIdentifiersAndSkipComments()
+	{
+		const string source = "using M = Sample /* comment */ . Tools;\nnamespace Sample.Tools;\nint main() { return 0; }\n";
+		var x = Open(source);
+		using (x.Fixture)
+		{
+			var tokens = x.Document.GetSemanticTokens();
+			foreach (var name in new[] { "Sample", "Tools" })
+			{
+				var matches = WithText(x.Document, tokens, name);
+				Assert.Equal(2, matches.Count);
+				Assert.All(matches, token => Assert.Equal(ToolingSymbolKind.Namespace, token.Kind));
+			}
+			Assert.Single(WithText(x.Document, tokens, "M"));
+			Assert.DoesNotContain(tokens, token => x.Document.Text.GetText(token.Span).Contains('.'));
+		}
+	}
+
+	[Fact]
+	public void QualifiedSdkCall_ClassifiesEveryNamespaceSegment()
+	{
+		const string source =
+			"using System.Math.Float;\n" +
+			"float CosF(float value) { return System.Math.Float.Cos(value); }\n";
+		var x = Open(source);
+		using (x.Fixture)
+		{
+			var tokens = x.Document.GetSemanticTokens();
+			var callStart = source.LastIndexOf("System.Math.Float.Cos", StringComparison.Ordinal);
+			foreach (var (name, relative) in new[] { ("System", 0), ("Math", 7), ("Float", 12) })
+			{
+				Assert.Contains(tokens, token =>
+					token.Kind == ToolingSymbolKind.Namespace
+					&& token.Span.Start == callStart + relative
+					&& x.Document.Text.GetText(token.Span) == name);
+			}
+		}
+	}
+
+	[Fact]
+	public void QualifiedNamespaceAlias_ClassifiesAliasAndLeavesDotsUntouched()
+	{
+		const string source =
+			"using M = Sample.Tools.Math;\n" +
+			"float CosF(float value) { return Sample.Tools.Math.Cos(value) + M.Cos(value); }\n";
+		using var fixture = TempProject.Create(
+			("Main.cvl", source),
+			("Math.cvl", "namespace Sample.Tools.Math;\nfloat Cos(float x) { return x; }\n"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+		var tokens = document.GetSemanticTokens();
+		var callStart = source.IndexOf("Sample.Tools.Math.Cos", StringComparison.Ordinal);
+		foreach (var (name, relative) in new[] { ("Sample", 0), ("Tools", 7), ("Math", 13) })
+		{
+			Assert.Contains(tokens, token =>
+				token.Kind == ToolingSymbolKind.Namespace
+				&& token.Span.Start == callStart + relative
+				&& document.Text.GetText(token.Span) == name);
+		}
+		var aliasCallStart = source.LastIndexOf("M.Cos", StringComparison.Ordinal);
+		Assert.Contains(tokens, token =>
+			token.Kind == ToolingSymbolKind.NamespaceAlias
+			&& token.Span.Start == aliasCallStart
+			&& document.Text.GetText(token.Span) == "M");
+		Assert.DoesNotContain(tokens, token => document.Text.GetText(token.Span).Contains('.'));
+	}
+
+	[Fact]
 	public void LocalDeclarationAndUse_AreClassified()
 	{
 		const string s = "int main() {\n    val int count = 1;\n    return count;\n}\n";
@@ -66,6 +134,73 @@ public sealed class SemanticTokenTests
 	}
 
 	[Fact]
+	public void TypedLocalDeclaration_ClassifiesNameAsLocalAndTypeSeparately()
+	{
+		const string s = "struct Window { int Width; }\nint main() { Window window = Window { Width = 1 }; return window.Width; }\n";
+		var x = Open(s);
+		using (x.Fixture)
+		{
+			var tokens = x.Document.GetSemanticTokens();
+
+			// The declared local name 'window' is a Local, never a Parameter, even though it sits
+			// next to a type name in a declaration.
+			var windowTokens = WithText(x.Document, tokens, "window");
+			Assert.NotEmpty(windowTokens);
+			Assert.All(windowTokens, t => Assert.Equal(ToolingSymbolKind.Local, t.Kind));
+
+			// 'Window' is a type occurrence, distinct from the local that shares its spelling.
+			var typeTokens = WithText(x.Document, tokens, "Window");
+			Assert.NotEmpty(typeTokens);
+			Assert.Contains(typeTokens, t => t.Kind == ToolingSymbolKind.Struct);
+		}
+	}
+
+	[Theory]
+	[InlineData("Window x =", true)]
+	[InlineData("Window* x =", true)]
+	[InlineData("Window? x =", true)]
+	[InlineData("Window[] x =", true)]
+	[InlineData("MissingType x =", false)]
+	[InlineData("Window x", true)]
+	[InlineData("Window", true)]
+	public void RecoveredDeclarationPrefix_ResolvesTypesWithOrWithoutInitializer(
+		string fragment, bool expected)
+	{
+		var source = "struct Window { int Value; }\nvoid Go() {\n    " + fragment
+			+ "\n    while (false) {}\n}\n";
+		var x = Open(source);
+		using (x.Fixture)
+		{
+			var start = source.IndexOf("    " + fragment, StringComparison.Ordinal) + 4;
+			var found = x.Document.GetSemanticTokens().Any(t =>
+				t.Span.Start == start
+				&& x.Document.Text.GetText(t.Span) == fragment.Split([' ', '*', '?', '['])[0]
+				&& t.Kind is ToolingSymbolKind.Struct or ToolingSymbolKind.OtherType);
+			Assert.Equal(expected, found);
+		}
+	}
+
+	[Theory]
+	[InlineData("Window", true)]
+	[InlineData("MissingType", false)]
+	[InlineData("Window x", true)]
+	public void RecoveredIncompleteDeclaration_ColoursOnlyResolvedType(string head, bool known)
+	{
+		var source = "struct Window { int Value; }\nint main() {\n    " + head
+			+ "\n    while (false) {}\n    return 0;\n}\n";
+		var x = Open(source);
+		using (x.Fixture)
+		{
+			var name = head.Split(' ')[0];
+			var at = source.IndexOf("    " + head, StringComparison.Ordinal) + 4;
+			var found = x.Document.GetSemanticTokens().Any(t =>
+				t.Span.Start == at && x.Document.Text.GetText(t.Span) == name
+				&& t.Kind is ToolingSymbolKind.Struct or ToolingSymbolKind.OtherType);
+			Assert.Equal(known, found);
+		}
+	}
+
+	[Fact]
 	public void UnresolvedIdentifier_IsOmitted()
 	{
 		const string s = "int main() { return Missing; }\n";
@@ -103,7 +238,7 @@ public sealed class SemanticTokenTests
 		using (x.Fixture)
 		{
 			var declarations = x.Document.GetSemanticTokens().Where(t => t.Modifiers.HasFlag(SemanticTokenModifiers.Declaration)).ToList();
-			ToolingSymbolKind KindOf(string text) => Assert.Single(declarations.Where(t => x.Document.Text.GetText(t.Span) == text)).Kind;
+			ToolingSymbolKind KindOf(string text) => Assert.Single(declarations, t => x.Document.Text.GetText(t.Span) == text).Kind;
 
 			Assert.Equal(ToolingSymbolKind.Struct, KindOf("PointX"));
 			Assert.Equal(ToolingSymbolKind.Field, KindOf("fieldY"));
@@ -303,9 +438,29 @@ public sealed class SemanticTokenTests
 			var all = string.Join(", ", tokens.Select(t => $"{x.Document.Text.GetText(t.Span)}:{t.Kind}"));
 			var size = WithText(x.Document, tokens, "size");
 			var alignment = WithText(x.Document, tokens, "alignment");
-		Assert.True(size.Any(t => t.Kind == ToolingSymbolKind.Parameter), $"size=[{string.Join(",", size.Select(t => t.Kind))}] all=[{all}]");
-		Assert.True(alignment.Any(t => t.Kind == ToolingSymbolKind.Parameter), $"alignment=[{string.Join(",", alignment.Select(t => t.Kind))}] all=[{all}]");
+			Assert.True(size.Any(t => t.Kind == ToolingSymbolKind.Parameter), $"size=[{string.Join(",", size.Select(t => t.Kind))}] all=[{all}]");
+			Assert.True(alignment.Any(t => t.Kind == ToolingSymbolKind.Parameter), $"alignment=[{string.Join(",", alignment.Select(t => t.Kind))}] all=[{all}]");
 		}
+	}
+
+	[Fact]
+	public void CanonicalAllocatorLibrary_ClassifiesOwnerTypesAndBorrowMethods()
+	{
+		using var fixture = TempProject.FromFixtureDirectory("AllocatorSurface");
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+		var tokens = document.GetSemanticTokens();
+		var rendered = string.Join(" | ", tokens.Select(token => document.Text.GetText(token.Span) + ":" + token.Kind));
+		Assert.True(tokens.Any(token => document.Text.GetText(token.Span) == "Heap"
+			&& token.Kind == ToolingSymbolKind.Struct), rendered);
+		Assert.True(tokens.Any(token => document.Text.GetText(token.Span) == "HeapArray"
+			&& token.Kind == ToolingSymbolKind.Struct), rendered);
+		Assert.True(tokens.Any(token => document.Text.GetText(token.Span) == "Create"
+			&& token.Kind == ToolingSymbolKind.AssociatedFunction), rendered);
+		Assert.True(tokens.Any(token => document.Text.GetText(token.Span) == "Get"
+			&& token.Kind == ToolingSymbolKind.ExtensionMethod), rendered);
+		Assert.True(tokens.Any(token => document.Text.GetText(token.Span) == "Mutate"
+			&& token.Kind == ToolingSymbolKind.ExtensionMethod), rendered);
 	}
 
 	[Fact]

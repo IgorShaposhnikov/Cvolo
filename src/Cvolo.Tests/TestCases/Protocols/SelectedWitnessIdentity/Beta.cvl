@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: Second independently visible witness for the same structural requirement.
+/// </summary>
+namespace Beta
+{
+    extension Point
+    {
+        int Work()
+        {
+            return 22;
+        }
+    }
+}

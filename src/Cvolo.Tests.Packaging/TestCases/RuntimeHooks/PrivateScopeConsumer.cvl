@@ -1,0 +1,3 @@
+using BoundaryApi;
+enum HiddenChoice { CallerOnly }
+int main() { return ReadChoice(1); }

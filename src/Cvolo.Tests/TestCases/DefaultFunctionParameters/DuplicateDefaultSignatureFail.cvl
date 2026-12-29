@@ -1,0 +1,21 @@
+/// <summary>
+/// Feature: Declarations with the same parameter signature differ only by their
+/// default values are duplicate definitions, not overloads.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL4045 - the second declaration repeats the parameter signature.
+/// </remarks>
+int Pick(int value, int mode = 1)
+{
+    return mode;
+}
+
+int Pick(int value, int mode = 2)
+{
+    return mode;
+}
+
+int main()
+{
+    return Pick(1);
+}

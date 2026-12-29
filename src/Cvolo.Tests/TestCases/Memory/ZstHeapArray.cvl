@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: A zero-length heap array keeps its logical length and bounds while
+/// using defined empty backup without a provider allocation for zero bytes.
+/// </summary>
+int main()
+{
+    var int[] items = heap int[0];
+    if (items.Length != 0)
+    {
+        return 1;
+    }
+
+    return items.Length == 0 ? 0 : 2;
+}

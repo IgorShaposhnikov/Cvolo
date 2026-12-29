@@ -1,85 +1,82 @@
-namespace BankSystem.IO;
+﻿namespace BankSystem.IO;
+
+using System;
+using BankSystem.Core;
 
 extern int SetConsoleOutputCP(int codePage);
-extern void printf(string format, ...);
 
 // ============ GENERIC PRINT FUNCTIONS ============
 
-// Generic print helper - compiler will monomorphize
-void PrintValue<T>(T value) {
-    printf("(printing generic value)");
+// Ordinary overload for int
+void PrintValue(int value) {
+    Console.Write(value);
 }
 
-// Specialization for int
-void PrintValue<int>(int value) {
-    printf("%d", value);
+// Ordinary overload for double
+void PrintValue(double value) {
+    Console.Write(value);
 }
 
-// Specialization for double
-void PrintValue<double>(double value) {
-    printf("%.2f", value);
-}
-
-// Specialization for string
-void PrintValue<string>(string value) {
-    printf("%s", value);
+// Ordinary overload for string
+void PrintValue(string value) {
+    Console.Write(value);
 }
 
 void PrintAccountInfo<T>(ref Account<T> account) {
-    printf("=== ACCOUNT INFORMATION ===\n");
-    printf("Owner: %s\n", account.Owner);
-    printf("Currency: %s\n", account.Currency);
-    printf("Balance: ");
-    PrintValue<T>(account.Balance);
-    printf("\n");
-    printf("Transactions: %d\n", account.TransactionCount);
-    printf("============================\n\n");
+    Console.WriteLine("=== ACCOUNT INFORMATION ===");
+    Console.WriteLine($"Owner: {account.Owner}");
+    Console.WriteLine($"Currency: {account.Currency}");
+    Console.Write("Balance: ");
+    PrintValue(account.Balance);
+    Console.WriteLine("");
+    Console.WriteLine($"Transactions: {account.TransactionCount}");
+    Console.WriteLine("============================\n");
 }
 
 void PrintTransactionHistory<T>(ref Account<T> account) {
-    printf("\n=== TRANSACTION HISTORY ===\n");
+    Console.WriteLine("\n=== TRANSACTION HISTORY ===");
     if (account.TransactionCount == 0) {
-        printf("No transactions yet.\n");
+        Console.WriteLine("No transactions yet.");
         return;
     }
 
     var i = 0;
     while (i < account.TransactionCount) {
-        printf("[%d] ", i + 1);
+        Console.Write($"[{i + 1}] ");
         
         // Determine if deposit or withdrawal by comparing amount
         // For simplicity, we'll use a heuristic
         if (account.History[i].Amount >= 0) {
-            printf("DEPOSIT:  ");
+            Console.Write("DEPOSIT:  ");
         } else {
-            printf("WITHDRAW: ");
+            Console.Write("WITHDRAW: ");
         }
         
-        PrintValue<T>(account.History[i].Amount);
-        printf(" %s - %s ", account.History[i].Currency, account.History[i].Description);
+        PrintValue(account.History[i].Amount);
+        Console.Write($" {account.History[i].Currency} - {account.History[i].Description} ");
         
         if (account.History[i].IsCompleted) {
-            printf("[COMPLETED]");
+            Console.Write("[COMPLETED]");
         } else {
-            printf("[PENDING]");
+            Console.Write("[PENDING]");
         }
-        printf("\n");
+        Console.WriteLine("");
         
         i = i + 1;
     }
-    printf("==========================\n");
+    Console.WriteLine("==========================");
 }
 
 void PrintHeader(string title) {
-    printf("╔══════════════════════════════════════╗\n");
-    printf("║  %-36s║\n", title);
-    printf("╚══════════════════════════════════════╝\n");
+    Console.WriteLine("╔══════════════════════════════════════╗");
+    Console.WriteLine($"║  {title}║");
+    Console.WriteLine("╚══════════════════════════════════════╝");
 }
 
 void PrintSuccess(string message) {
-    printf("✓ %s\n", message);
+    Console.WriteLine($"✓ {message}");
 }
 
 void PrintError(string message) {
-    printf("✗ ERROR: %s\n", message);
+    Console.WriteLine($"✗ ERROR: {message}");
 }

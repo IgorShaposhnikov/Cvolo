@@ -1,0 +1,44 @@
+using System;
+
+[Error]
+enum FirstError : int
+{
+	Failed = 1
+}
+
+[Error]
+enum SecondError : int
+{
+	Failed = 2
+}
+
+Result<int, SecondError> Read(long value)
+{
+	return Result<int, SecondError> { Err: SecondError.Failed };
+}
+
+Result<int, FirstError> Read(int value, int mode = 5)
+{
+	return Result<int, FirstError> { Err: FirstError.Failed };
+}
+
+int main()
+{
+	var int result = 0;
+	try
+	{
+		var int selected = Read(1);
+		result = selected;
+	}
+	catch (FirstError.Failed)
+	{
+		result = 10;
+	}
+	catch (SecondError.Failed)
+	{
+		result = 20;
+	}
+
+	Console.WriteLine(result);
+	return result == 10 ? 0 : 1;
+}

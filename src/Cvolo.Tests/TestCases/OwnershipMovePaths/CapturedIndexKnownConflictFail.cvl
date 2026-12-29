@@ -1,0 +1,30 @@
+/// <summary>
+/// Feature: Two incompatible constant-index loans of the same owning
+/// slot are rejected statically (CVL4013), not lowered to a runtime guard.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+int main()
+{
+    var Resource[2] values =
+    {
+        Resource { Id: 1 },
+        Resource { Id: 2 }
+    };
+    refvar Resource first = refvar values[0];
+    refvar Resource second = refvar values[0];
+    return first.Id + second.Id;
+}

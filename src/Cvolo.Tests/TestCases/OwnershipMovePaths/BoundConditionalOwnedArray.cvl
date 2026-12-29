@@ -1,0 +1,36 @@
+/// <summary>
+/// Feature: Fixed resource-array slots remain unavailable until initialized.
+/// Replacement destroys the previous resource only on the initialized path.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+int Calculate(bool initialize)
+{
+    var Resource[2] values;
+    if (initialize)
+    {
+        values[0] = Resource { Id: 1 };
+    }
+
+    values[0] = Resource { Id: 2 };
+    values[1] = Resource { Id: 3 };
+    return 0;
+}
+
+int main()
+{
+    return Calculate(true) + Calculate(false);
+}

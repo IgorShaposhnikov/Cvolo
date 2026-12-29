@@ -1,0 +1,27 @@
+/// <summary>
+/// Feature: Defaults resolve identifiers in the declaration scope; a caller
+/// local with the same spelling cannot change the canonical value.
+/// </summary>
+
+int Total(int seed, int offset = 2, int bias = 3)
+{
+    return seed + offset + bias;
+}
+
+int main()
+{
+    int offset = 50;
+    int bias = 60;
+
+    if (Total(1) != 6)
+    {
+        return 1;
+    }
+
+    if (Total(1, 2, 3) != 6)
+    {
+        return 2;
+    }
+
+    return offset + bias == 110 ? 0 : 3;
+}

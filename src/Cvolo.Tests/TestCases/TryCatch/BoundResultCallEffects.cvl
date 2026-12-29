@@ -1,0 +1,41 @@
+/// <summary>
+/// Feature: A verified Result call retains distinct ordinary Ok and
+/// Err may-write alternatives until its actual immediate discriminator.
+/// Common writes remain on both paths; opaque tags retain joined facts.
+/// </summary>
+[Error]
+enum Failure : int
+{
+    Failed = 1
+}
+
+struct Cell
+{
+    int Value;
+}
+
+Result<int, Failure> Update(refvar Cell common, refvar Cell success, refvar Cell failed, bool accept)
+{
+    common.Value = 1;
+    if (accept)
+    {
+        success.Value = 2;
+        return Result<int, Failure> { Ok: 7 };
+    }
+
+    failed.Value = 3;
+    return Result<int, Failure> { Err: Failure.Failed };
+}
+
+int Calculate(bool accept)
+{
+    var Cell common(Value: 0);
+    var Cell success(Value: 0);
+    var Cell failed(Value: 0);
+    return Update(refvar common, refvar success, refvar failed, accept) catch 0;
+}
+
+int main()
+{
+    return Calculate(true) + Calculate(false) - 7;
+}

@@ -3,6 +3,9 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Core.AST.Declarations;
 
+/// <summary>
+/// An extension block that declares methods, constructors, destructors, and operators for a type.
+/// </summary>
 public sealed class ExtensionDeclarationSyntax(
 	TextSpan span,
 	string extendedTypeName,
@@ -15,10 +18,17 @@ public sealed class ExtensionDeclarationSyntax(
 	IReadOnlyDictionary<string, string>? genericParameterDefaults = null,
 	TextSpan? nameSpan = null,
 	TextSpan? conformsToSpan = null,
-	IReadOnlyList<OperatorDeclarationSyntax>? operators = null) : SyntaxNode(span)
+	IReadOnlyList<OperatorDeclarationSyntax>? operators = null,
+	IReadOnlyDictionary<string, List<string>>? genericParameterConstraints = null) : SyntaxNode(span)
 {
+	/// <summary>
+	/// The syntax kind of an extension declaration.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.ExtensionDeclaration;
 
+	/// <summary>
+	/// The name of the extended type as written in source.
+	/// </summary>
 	public string ExtendedTypeName { get; } = extendedTypeName;
 
 	/// <summary>
@@ -26,8 +36,20 @@ public sealed class ExtensionDeclarationSyntax(
 	/// rather than the whole extension block (falls back to <see cref="SyntaxNode.Span"/>).
 	/// </summary>
 	public TextSpan NameSpan { get; } = nameSpan ?? span;
+
+	/// <summary>
+	/// The extension methods declared in this block.
+	/// </summary>
 	public IReadOnlyList<FunctionDeclarationSyntax> Methods { get; } = methods;
+
+	/// <summary>
+	/// The destructor declarations contained in this block.
+	/// </summary>
 	public IReadOnlyList<DestructorDeclarationSyntax> Destructors { get; } = destructors ?? [];
+
+	/// <summary>
+	/// The constructor declarations contained in this block.
+	/// </summary>
 	public IReadOnlyList<ConstructorDeclarationSyntax> Constructors { get; } = constructors ?? [];
 
 	/// <summary>
@@ -35,9 +57,15 @@ public sealed class ExtensionDeclarationSyntax(
 	/// register through the same path as a leading-dot function.
 	/// </summary>
 	public IReadOnlyList<OperatorDeclarationSyntax> Operators { get; } = operators ?? [];
+
+	/// <summary>
+	/// The generic parameter names declared by this extension block.
+	/// </summary>
 	public IReadOnlyList<string> GenericParameters { get; } = genericParameters ?? [];
 
-	/// <summary>The nominal interface this extension makes its type conform to, if any.</summary>
+	/// <summary>
+	/// The nominal interface this extension makes its type conform to, if any.
+	/// </summary>
 	public string? ConformsTo { get; } = conformsTo;
 
 	/// <summary>
@@ -46,10 +74,26 @@ public sealed class ExtensionDeclarationSyntax(
 	/// </summary>
 	public TextSpan ConformsToSpan { get; } = conformsToSpan ?? span;
 
-	/// <summary>Baseline visibility inherited by all members of this block; null means unspecified (defaults to internal).</summary>
+	/// <summary>
+	/// Baseline visibility inherited by all members of this block; null means unspecified (defaults to internal).
+	/// </summary>
 	public Visibility Visibility { get; } = visibility ?? Visibility.Internal;
 
+	/// <summary>
+	/// Per-parameter default type arguments declared by this extension.
+	/// </summary>
 	public IReadOnlyDictionary<string, string> GenericParameterDefaults { get; } = genericParameterDefaults ?? new Dictionary<string, string>();
 
-	public override IEnumerable<SyntaxNode> GetChildren() => [.. Methods, .. Destructors, .. Constructors, .. Operators];
+	/// <summary>
+	/// Per-parameter constraint bounds retained from owner <c>where</c> clauses, used to filter extension applicability.
+	/// </summary>
+	public IReadOnlyDictionary<string, List<string>> GenericParameterConstraints { get; } = genericParameterConstraints ?? new Dictionary<string, List<string>>();
+
+	/// <summary>
+	/// Returns the declared methods, destructors, constructors, and operators as child nodes.
+	/// </summary>
+	public override IEnumerable<SyntaxNode> GetChildren()
+	{
+		return [.. Methods, .. Destructors, .. Constructors, .. Operators];
+	}
 }

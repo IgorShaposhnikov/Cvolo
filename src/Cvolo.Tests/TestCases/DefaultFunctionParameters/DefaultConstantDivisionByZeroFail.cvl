@@ -1,0 +1,12 @@
+// An integer default cannot evaluate a division by zero.
+// The declaration must be rejected with CVL4224 even if the callable is never invoked.
+
+int Read(int value = 1 / 0)
+{
+    return value;
+}
+
+int main()
+{
+    return 0;
+}

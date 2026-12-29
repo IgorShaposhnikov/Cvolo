@@ -1,0 +1,70 @@
+/// <summary>
+/// Feature: Nested selected Result steps execute their own catches and finally
+/// in lexical order, with raw storage and unmatched continuation preserved.
+/// </summary>
+[Error]
+enum Failure : int
+{
+    First = 1,
+    Second = 2
+}
+
+alias Whole = Result<int, Failure>;
+
+global var int trace = 0;
+
+Result<int, Failure> Read(int value, int extra = 2)
+{
+    if (value < 0)
+    {
+        return Result<int, Failure> { Err: Failure.Second };
+    }
+
+    return Result<int, Failure> { Ok: value + extra };
+}
+
+int main()
+{
+    var int total = 0;
+    if (true)
+    {
+        try
+        {
+            var Whole raw = Read(-1);
+            val first = Read(1);
+            total = first;
+            try
+            {
+                _ = Read(-1);
+                total = 100;
+            }
+            catch (Failure.Second)
+            {
+                trace = trace * 10 + 1;
+            }
+            finally
+            {
+                trace = trace * 10 + 2;
+            }
+
+            _ = Read(-1);
+            total = 200;
+        }
+        catch (Failure.First)
+        {
+            total = 300;
+        }
+        finally
+        {
+            trace = trace * 10 + 3;
+            total = total + 1;
+        }
+    }
+
+    if (total != 4 || trace != 123)
+    {
+        return 1;
+    }
+
+    return 0;
+}

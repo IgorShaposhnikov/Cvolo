@@ -1,0 +1,48 @@
+/// <summary>
+/// Feature: Nominal interface constraints preserve ordered constructed arguments and selected member evidence.
+/// </summary>
+interface IParser<T, E>
+{
+    int Accept(T value, E environment);
+}
+
+struct IntParser
+{
+    public int Value;
+}
+
+extension IntParser : IParser<int, bool>
+{
+    int Accept(int value, bool environment)
+    {
+        return value + Value;
+    }
+}
+
+struct TextParser
+{
+    public int Value;
+}
+
+extension TextParser : IParser<string, bool>
+{
+    int Accept(string value, bool environment)
+    {
+        return Value;
+    }
+}
+
+int ReadInt<T>(T parser) where T : IParser<int, bool>
+{
+    return 0;
+}
+
+int ReadText<T>(T parser) where T : IParser<string, bool>
+{
+    return 0;
+}
+
+int main()
+{
+    return 0;
+}

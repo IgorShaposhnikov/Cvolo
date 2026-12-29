@@ -1,0 +1,20 @@
+using System;
+
+struct Cell
+{
+    int Value;
+}
+
+extension Cell
+{
+    // Operators are declaration-identity constrained and do not participate in defaults.
+    Cell operator +(Cell left, Cell right = default(Cell))
+    {
+        return left;
+    }
+}
+
+int main()
+{
+    return 0;
+}

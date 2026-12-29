@@ -1,5 +1,7 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using CoreTextSpan = Cvolo.Core.Diagnostics.TextSpan;
@@ -39,6 +41,7 @@ internal static class TypeLayoutView
 		var roots = navigation.DocumentSymbols(document.Id);
 
 		DocumentSymbolInfo? type;
+
 		if (resolved.Kind is ToolingSymbolKind.Field or ToolingSymbolKind.EnumMember)
 		{
 			// The owner comes from the outline rather than from a name match, so a field and a
@@ -46,7 +49,9 @@ internal static class TypeLayoutView
 			// resolves to the storing type; a field *use* falls through to the value path below.
 			if (OwningSymbol(roots, position) is not { } owner)
 				return ValueLayout(snapshot, navigation, document, context, roots, position);
+
 			type = owner;
+
 			if (!TryInspect(snapshot, navigation.Declaration(owner.SymbolId), context, out var ownerLayout))
 				return null;
 
@@ -58,8 +63,8 @@ internal static class TypeLayoutView
 			return Enrich(snapshot, navigation, document, Find(roots, resolved.SymbolId), inspection, resolved);
 
 		// Otherwise the position names a value - a variable, parameter, global or field - whose
-		// compiler-resolved type can be laid out (§25). A type the compiler cannot resolve yields
-		// nothing rather than a guessed layout (§54).
+		// compiler-resolved type can be laid out (Â§25). A type the compiler cannot resolve yields
+		// nothing rather than a guessed layout (Â§54).
 		return ValueLayout(snapshot, navigation, document, context, roots, position);
 	}
 
@@ -98,6 +103,7 @@ internal static class TypeLayoutView
 	{
 		ArgumentNullException.ThrowIfNull(snapshot);
 		ArgumentNullException.ThrowIfNull(document);
+
 		if (string.IsNullOrWhiteSpace(typeName))
 			return null;
 
@@ -112,17 +118,22 @@ internal static class TypeLayoutView
 			: null;
 
 		TypeSymbol? type;
+
 		if (anchor is not null)
+		{
 			type = UnderUnit(context, anchor, () => context.ResolveType(typeName));
+		}
 		else
-			lock (context)
-				type = context.ResolveType(typeName);
+		{
+			type = context.ResolveType(typeName);
+		}
 
 		if (type is null || !TryInspect(type, context, out var inspection))
 			return null;
 
 		var navigation = snapshot.GetNavigationIndex();
 		var roots = navigation.DocumentSymbols(document.Id);
+
 		return Enrich(snapshot, navigation, document, FindType(roots, inspection.TypeDisplay), inspection, resolved: null);
 	}
 
@@ -134,13 +145,14 @@ internal static class TypeLayoutView
 	internal static bool TryInspect(ProjectSnapshot snapshot, SyntaxNode? declaration, BindingContext? context, out TypeLayoutInspection inspection)
 	{
 		inspection = null!;
+
 		if (context is null || declaration is null)
 			return false;
 
 		string? name = declaration switch
 		{
-			StructDeclarationSyntax { GenericParameters.Count: 0 } structDeclaration => structDeclaration.Name,
-			UnionDeclarationSyntax { GenericParameters.Count: 0 } unionDeclaration => unionDeclaration.Name,
+			StructDeclarationSyntax structDeclaration => structDeclaration.Name,
+			UnionDeclarationSyntax unionDeclaration => unionDeclaration.Name,
 			EnumDeclarationSyntax enumDeclaration => enumDeclaration.Name,
 			DelegateDeclarationSyntax delegateDeclaration => delegateDeclaration.Name,
 			_ => null,
@@ -151,38 +163,91 @@ internal static class TypeLayoutView
 
 		// Resolve the name inside the declaration's own unit and namespace. The binding context keeps a
 		// single CurrentNamespace/CurrentUnit that by now points at whatever unit was bound last, so a
-		// namespaced type would otherwise be looked up under the wrong namespace and vanish.
+		// namespaced type would otherwise be looked up under the wrong namespace and vanish. A generic
+		// template is registered under its mangled (namespaced) name, so the mangled form is resolved
+		// first; whether that open template has a layout is then the layout service's decision.
 		TypeSymbol? type;
+
 		if (FindUnit(snapshot.GetAnalysis(), declaration) is { } unit)
-			type = UnderUnit(context, unit, () => context.ResolveType(name));
+		{
+			type = UnderUnit(
+				context,
+				unit,
+				() => context.ResolveType(context.GetMangledName(name, unit.NamespaceDeclaration?.Name))
+					?? context.ResolveType(name));
+		}
 		else
-			lock (context)
-				type = context.ResolveType(name);
+		{
+			type = context.ResolveType(name);
+		}
 
 		if (type is null)
 			return false;
 
-		inspection = TypeLayoutAdapter.ToTooling(context.LayoutService.Inspect(type));
-		return true;
+		return TryInspect(type, context, out inspection);
 	}
 
 	/// <summary>
 	/// Produces the authoritative layout of an already-resolved type, or false when there is no concrete
 	/// storage type to describe. The caller resolved the type through the compiler's own binding, so this
-	/// never guesses one.
+	/// never guesses one. A type parameter is the one resolved type with no concrete storage: its size
+	/// is whatever the eventual instantiation supplies, so it is reported as unavailable rather than
+	/// as a default-sized guess (Â§54).
 	/// </summary>
 	internal static bool TryInspect(TypeSymbol? type, BindingContext? context, out TypeLayoutInspection inspection)
 	{
 		inspection = null!;
-		if (context is null || type is null)
+
+		if (context is null || type is null || type is TypeParameterSymbol)
 			return false;
 
-		var layout = context.LayoutService.Inspect(type);
-		if (layout is null)
+		// A template that stores a type parameter by value has no size until the argument is
+		// supplied, so the layout service would fall back to a default width that is a guess. A
+		// template that stores only pointers, slices or delegates to its parameters has a real,
+		// target-independent layout, so that case is allowed through and laid out normally.
+		// Open field projections and layout capture may consult the mutable
+		// current type universe before the immutable layout query is demanded.
+		// Protect that whole operation, not just the preceding name lookup.
+		if (DependsOnOpenTypeParameter(type, []))
+			return false;
+
+		if (!context.LayoutService.TryInspect(type, out var layout))
 			return false;
 
 		inspection = TypeLayoutAdapter.ToTooling(layout);
+
 		return true;
+	}
+
+	/// <summary>
+	/// True when <paramref name="type"/> contains a type parameter stored by value - directly, or
+	/// inside an array or an aggregate field - so its byte size is unknown until the template is
+	/// instantiated. Pointers, slices and delegates carry their size independently of what they
+	/// refer to, so a template whose only generic fields are those does not depend on the parameter
+	/// for its layout.
+	/// </summary>
+	private static bool DependsOnOpenTypeParameter(TypeSymbol type, HashSet<TypeSymbol> active)
+	{
+		var isNewType = active.Add(type);
+		if (!isNewType)
+			return false;
+
+		try
+		{
+			return type switch
+			{
+				TypeParameterSymbol => true,
+				PointerTypeSymbol or RawPointerTypeSymbol or SliceTypeSymbol or DelegateTypeSymbol => false,
+				ArrayTypeSymbol array => DependsOnOpenTypeParameter(array.ElementType, active),
+				StructTypeSymbol structure => structure.Fields.Any(field => DependsOnOpenTypeParameter(field.Type, active)),
+				UnionTypeSymbol union => union.Fields.Any(field => !field.IsVoidVariant && DependsOnOpenTypeParameter(field.Type, active)),
+				_ => false,
+			};
+		}
+		finally
+		{
+			active.Remove(type);
+		}
 	}
 
 	/// <summary>
@@ -198,7 +263,9 @@ internal static class TypeLayoutView
 			yield return (root, null);
 
 			foreach (var nested in Flatten(root.Children))
+			{
 				yield return (nested.Symbol, nested.Owner ?? root);
+			}
 		}
 	}
 
@@ -222,6 +289,18 @@ internal static class TypeLayoutView
 		return null;
 	}
 
+	/// <summary>
+	/// Finds the outline entry with the requested symbol identity within a document's declarations.
+	/// </summary>
+	/// <param name="roots">
+	/// The root outline declarations to flatten and search.
+	/// </param>
+	/// <param name="symbol">
+	/// The symbol identity to find.
+	/// </param>
+	/// <returns>
+	/// The matching outline entry, or <see langword="null"/> when it is not present.
+	/// </returns>
 	private static DocumentSymbolInfo? Find(IReadOnlyList<DocumentSymbolInfo> roots, SymbolId symbol)
 	{
 		foreach (var (candidate, _) in Flatten(roots))
@@ -242,10 +321,15 @@ internal static class TypeLayoutView
 	private static DocumentSymbolInfo? FindType(IReadOnlyList<DocumentSymbolInfo> roots, string display)
 	{
 		var leaf = LeafType(display);
+
 		foreach (var (candidate, _) in Flatten(roots))
 		{
-			if (candidate.Kind is ToolingSymbolKind.Struct or ToolingSymbolKind.Union or ToolingSymbolKind.Enum
-				&& string.Equals(candidate.Name, leaf, StringComparison.Ordinal))
+			if (candidate.Kind is not (ToolingSymbolKind.Struct or ToolingSymbolKind.Union or ToolingSymbolKind.Enum))
+			{
+				continue;
+			}
+
+			if (string.Equals(candidate.Name, leaf, StringComparison.Ordinal))
 			{
 				return candidate;
 			}
@@ -323,9 +407,9 @@ internal static class TypeLayoutView
 		// The documentation comes from the compiler's own resolution of the field's name span, accepted
 		// only when it resolves to this very field, so a field that shadows nothing is never described by
 		// another declaration's comment.
-		var documentation = navigation.Lookup(document, field.SelectionSpan.Start) is { } name
-			&& name.SymbolId == field.SymbolId
-			? name.Documentation
+		var lookup = navigation.Lookup(document, field.SelectionSpan.Start);
+		string? documentation = lookup is { } resolvedName && resolvedName.SymbolId == field.SymbolId
+			? resolvedName.Documentation
 			: null;
 
 		var typeTarget = TypeTarget(navigation, document, source, field);
@@ -355,6 +439,9 @@ internal static class TypeLayoutView
 		DocumentSymbolInfo symbol)
 	{
 		var declaration = navigation.Declaration(symbol.SymbolId);
+		if (declaration is null)
+			return null;
+
 		var typeText = FieldTypeText(declaration);
 		if (typeText is null)
 			return null;
@@ -395,22 +482,45 @@ internal static class TypeLayoutView
 
 		// A type declared in this project is laid out only when it is not a generic template; a type
 		// that comes from package metadata has no template parameters to reject.
-		if (navigation.Declaration(type.SymbolId) is { } declaration
-			&& declaration is not (StructDeclarationSyntax { GenericParameters.Count: 0 } or UnionDeclarationSyntax { GenericParameters.Count: 0 }))
+		var declaration = navigation.Declaration(type.SymbolId);
+		if (declaration is not null)
 		{
-			return null;
+			if (declaration is not (StructDeclarationSyntax { GenericParameters.Count: 0 } or UnionDeclarationSyntax { GenericParameters.Count: 0 }))
+			{
+				return null;
+			}
 		}
 
-		TypeSymbol? resolved;
-		lock (context)
+		// Resolve the nested declaration in its own unit whenever available,
+		// and keep the concrete-layout demand inside the same context gate.
+		var unit = declaration is null ? null : FindUnit(snapshot.GetAnalysis(), declaration);
+		bool available;
+
+		if (unit is not null)
 		{
-			resolved = context.ResolveType(type.Name);
+			available = UnderUnit(context, unit, () => CanLayoutInUnit(unit));
+		}
+		else
+		{
+			var resolved = context.ResolveType(type.Name);
+			available = resolved is not null && context.LayoutService.TryGetLayout(resolved, out _);
 		}
 
-		if (resolved is null || context.LayoutService.Inspect(resolved) is null)
+		if (!available)
 			return null;
 
 		return Definition(navigation, document, type.SymbolId);
+
+		// <summary>
+		// Checks whether the nested type resolves and has a concrete layout inside one unit's
+		// resolution environment.
+		// </summary>
+		bool CanLayoutInUnit(CompilationUnitSyntax resolutionUnit)
+		{
+			var resolved = context.ResolveType(context.GetMangledName(type.Name, resolutionUnit.NamespaceDeclaration?.Name));
+
+			return resolved is not null && context.LayoutService.TryGetLayout(resolved, out _);
+		}
 	}
 
 	/// <summary>
@@ -420,6 +530,7 @@ internal static class TypeLayoutView
 	private static SymbolDefinition? Definition(NavigationIndex navigation, DocumentId document, SymbolId symbol)
 	{
 		SymbolDefinition? fallback = null;
+
 		foreach (var definition in navigation.Definitions(symbol))
 		{
 			if (definition.DocumentId == document)
@@ -434,12 +545,15 @@ internal static class TypeLayoutView
 	/// <summary>
 	/// The declared type text of a stored field, or null when the declaration is not a field at all.
 	/// </summary>
-	private static string? FieldTypeText(SyntaxNode? declaration) => declaration switch
+	private static string? FieldTypeText(SyntaxNode? declaration)
 	{
-		StructFieldSyntax field => field.Type,
-		UnionFieldSyntax field => field.Type,
-		_ => null,
-	};
+		return declaration switch
+		{
+			StructFieldSyntax field => field.Type,
+			UnionFieldSyntax field => field.Type,
+			_ => null,
+		};
+	}
 
 	/// <summary>
 	/// The type leaf of a type reference as the compiler's own resolver reads it: the last segment
@@ -449,15 +563,22 @@ internal static class TypeLayoutView
 	{
 		var text = typeName.Trim();
 		if (text.StartsWith("refvar ", StringComparison.Ordinal))
+		{
 			text = text[7..];
+		}
 		else if (text.StartsWith("ref ", StringComparison.Ordinal))
+		{
 			text = text[4..];
+		}
 
 		var generic = text.IndexOf('<');
 		if (generic >= 0)
+		{
 			text = text[..generic];
+		}
 
 		var dot = text.LastIndexOf('.');
+
 		return dot >= 0 ? text[(dot + 1)..] : text;
 	}
 
@@ -474,14 +595,21 @@ internal static class TypeLayoutView
 			return new TextSpan(start, 0);
 
 		var limit = Math.Min(end, source.Length);
+
 		for (var index = source.IndexOf(name, start, StringComparison.Ordinal);
 			index >= start && index + name.Length <= limit;
 			index = source.IndexOf(name, index + 1, StringComparison.Ordinal))
 		{
 			var before = index > 0 ? source[index - 1] : ' ';
 			var after = index + name.Length < source.Length ? source[index + name.Length] : ' ';
-			if (!char.IsLetterOrDigit(before) && before != '_' && !char.IsLetterOrDigit(after) && after != '_')
-				return new TextSpan(index, name.Length);
+
+			if (char.IsLetterOrDigit(before) || before == '_')
+				continue;
+
+			if (char.IsLetterOrDigit(after) || after == '_')
+				continue;
+
+			return new TextSpan(index, name.Length);
 		}
 
 		return new TextSpan(start, Math.Min(name.Length, end - start));
@@ -502,6 +630,19 @@ internal static class TypeLayoutView
 		return null;
 	}
 
+	/// <summary>
+	/// Checks whether a syntax root contains a specific node by reference identity.
+	/// </summary>
+	/// <param name="root">
+	/// The root node whose subtree is searched.
+	/// </param>
+	/// <param name="node">
+	/// The node to find.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the node is the root or one of its descendants; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
 	private static bool Contains(SyntaxNode root, SyntaxNode node)
 	{
 		if (ReferenceEquals(root, node))
@@ -516,14 +657,29 @@ internal static class TypeLayoutView
 		return false;
 	}
 
+	/// <summary>
+	/// Enumerates a syntax node and all descendants in parent-first order while skipping recovered
+	/// null children.
+	/// </summary>
+	/// <param name="node">
+	/// The node whose descendants are enumerated.
+	/// </param>
+	/// <returns>
+	/// The descendant nodes in traversal order.
+	/// </returns>
 	private static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
 	{
 		foreach (SyntaxNode child in node.GetChildren())
 		{
+			if (child is null)
+				continue;
+
 			yield return child;
 
 			foreach (SyntaxNode nested in Descendants(child))
+			{
 				yield return nested;
+			}
 		}
 	}
 
@@ -534,21 +690,8 @@ internal static class TypeLayoutView
 	/// </summary>
 	private static T UnderUnit<T>(BindingContext context, CompilationUnitSyntax unit, Func<T> action)
 	{
-		lock (context)
-		{
-			CompilationUnitSyntax? previousUnit = context.CurrentUnit;
-			string? previousNamespace = context.CurrentNamespace;
-			context.CurrentUnit = unit;
-			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
-			try
-			{
-				return action();
-			}
-			finally
-			{
-				context.CurrentUnit = previousUnit;
-				context.CurrentNamespace = previousNamespace;
-			}
-		}
+		using var resolution = context.EnterResolutionEnvironment(unit);
+
+		return action();
 	}
 }

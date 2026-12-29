@@ -1,0 +1,27 @@
+/// <summary>
+/// Feature: A checked destructor body retains its registered resource
+/// receiver and logical field slot without treating the owner as copyable.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Handle;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Handle);
+    }
+}
+
+int main()
+{
+    {
+        var Resource resource(Handle: 7);
+    }
+
+    return 0;
+}

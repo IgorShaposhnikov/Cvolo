@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: Discarded scalar calls preserve effective default arguments
+/// and evaluate observable effects exactly once.
+/// </summary>
+using System;
+
+int Report(int value = 7)
+{
+    Console.WriteLine(value);
+    return value;
+}
+
+int main()
+{
+    Report();
+    return 0;
+}

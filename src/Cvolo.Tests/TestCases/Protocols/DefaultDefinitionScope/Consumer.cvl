@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: A same-spelled consumer alias does not change a protocol default's signature.
+/// </summary>
+using Contracts;
+
+namespace Consumer;
+
+alias Payload = long;
+
+int Run()
+{
+    Reader<int> reader = Reader<int> { Value: 7 };
+    return Use(reader);
+}

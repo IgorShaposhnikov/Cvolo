@@ -5,13 +5,19 @@ namespace Cvolo.Compiler.Tooling;
 /// </summary>
 public enum ToolingFoldingKind
 {
-	/// <summary>A syntactic region such as a body, block or declaration list.</summary>
+	/// <summary>
+	/// A syntactic region such as a body, block or declaration list.
+	/// </summary>
 	None,
 
-	/// <summary>A multi-line comment region.</summary>
+	/// <summary>
+	/// A multi-line comment region.
+	/// </summary>
 	Comment,
 
-	/// <summary>A contiguous run of <c>///</c> documentation lines.</summary>
+	/// <summary>
+	/// A contiguous run of <c>///</c> documentation lines.
+	/// </summary>
 	Documentation,
 }
 

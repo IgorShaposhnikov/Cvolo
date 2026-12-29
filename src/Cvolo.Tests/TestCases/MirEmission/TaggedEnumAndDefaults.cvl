@@ -1,0 +1,59 @@
+/// <summary>
+/// Feature: Checked enum formation, tagged field replacement and
+/// nested Option defaults retain the active logical alternatives.
+/// </summary>
+enum Status : byte
+{
+	Ready = 1,
+	Done = 2
+}
+
+union Number
+{
+	int Value;
+	void Empty;
+}
+
+struct Slot
+{
+	Option<int> Maybe;
+	int Id;
+}
+
+int ReadStatus(int value)
+{
+	var result = 0;
+	switch ((Status)value)
+	{
+		case Some state:
+			result = (int)state;
+		case None:
+			result = -1;
+	}
+
+	return result;
+}
+
+int main()
+{
+	var Number number = Number { Empty: void };
+	number.Value = 4;
+	number.Value += 3;
+	if (number.Value != 7)
+	{
+		return 1;
+	}
+
+	var Slot[2] slots = default(Slot[2]);
+	if (!(slots[0].Maybe is None) || !(slots[1].Maybe is None))
+	{
+		return 2;
+	}
+
+	if (ReadStatus(1) != 1 || ReadStatus(7) != -1)
+	{
+		return 3;
+	}
+
+	return 0;
+}

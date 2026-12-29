@@ -1,0 +1,9 @@
+/// <summary>
+/// Feature: Negating the minimum extent intermediate is invalid (CVL4023).
+/// </summary>
+
+int main()
+{
+    var byte[-(-9223372036854775807L - 1) - 9223372036854775807L] values = {};
+    return 0;
+}

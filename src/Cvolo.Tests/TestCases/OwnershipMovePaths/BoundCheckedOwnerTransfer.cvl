@@ -1,0 +1,86 @@
+/// <summary>
+/// Feature: Checked Result success transfers a whole resource.
+/// Err leaves the captured destination untouched and exits the success scope.
+/// </summary>
+using System;
+
+struct CheckedTransferResource
+{
+	int Id;
+}
+
+extension CheckedTransferResource
+{
+	~CheckedTransferResource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+[Error]
+enum CheckedTransferFailure : int
+{
+	Failed = 1
+}
+
+Result<CheckedTransferResource, CheckedTransferFailure> ReadCheckedTransfer(int id, bool success)
+{
+	Console.WriteLine(10);
+	if (success)
+	{
+		return Result<CheckedTransferResource, CheckedTransferFailure> { Ok: CheckedTransferResource { Id: id } };
+	}
+
+	return Result<CheckedTransferResource, CheckedTransferFailure> { Err: CheckedTransferFailure.Failed };
+}
+
+void RecordCheckedTransfer(int value)
+{
+	Console.WriteLine(value);
+}
+
+void RunCheckedDeclaration(bool success)
+{
+	try
+	{
+		defer RecordCheckedTransfer(30);
+		CheckedTransferResource value = ReadCheckedTransfer(7, success);
+		RecordCheckedTransfer(20);
+	}
+	catch (CheckedTransferFailure)
+	{
+		RecordCheckedTransfer(40);
+	}
+	finally
+	{
+		RecordCheckedTransfer(50);
+	}
+}
+
+void RunCheckedReplacement(bool success)
+{
+	var CheckedTransferResource target = CheckedTransferResource { Id: 1 };
+	try
+	{
+		defer RecordCheckedTransfer(30);
+		target = ReadCheckedTransfer(8, success);
+		RecordCheckedTransfer(20);
+	}
+	catch (CheckedTransferFailure)
+	{
+		RecordCheckedTransfer(40);
+	}
+	finally
+	{
+		RecordCheckedTransfer(50);
+	}
+}
+
+int main()
+{
+	RunCheckedDeclaration(true);
+	RunCheckedDeclaration(false);
+	RunCheckedReplacement(true);
+	RunCheckedReplacement(false);
+	return 0;
+}

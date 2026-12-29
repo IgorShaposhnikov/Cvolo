@@ -1,0 +1,21 @@
+using System;
+
+int main()
+{
+    var ok = Result<int, int> { Ok = 7 };
+    var err = Result<int, int> { Err = 7 };
+
+    Console.WriteLine($"okTag={ok.IsOk()} okErr={ok.IsErr()} errTag={err.IsErr()} errOk={err.IsOk()}");
+
+    if (ok is Ok okValue)
+    {
+        Console.WriteLine($"ok={okValue}");
+    }
+
+    if (err is Err errValue)
+    {
+        Console.WriteLine($"err={errValue}");
+    }
+
+    return 0;
+}

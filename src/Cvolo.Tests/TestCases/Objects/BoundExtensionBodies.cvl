@@ -1,0 +1,100 @@
+/// <summary>
+/// Feature: Concrete extension bodies retain the registered signature and
+/// implicit receiver for sibling calls, including mutable reference access.
+/// </summary>
+struct Counter
+{
+    int Value;
+}
+
+extension Counter
+{
+    int Read(ref this, int offset)
+    {
+        return Value + offset;
+    }
+
+    int ReadViaSibling(ref this, int offset)
+    {
+        return Read(offset);
+    }
+
+    void Update(refvar this, int value)
+    {
+        Value = value;
+    }
+
+    void UpdateViaSibling(refvar this, int value)
+    {
+        Update(value);
+    }
+
+    int ReadExplicit(ref this)
+    {
+        return this.Value;
+    }
+
+    void UpdateExplicit(refvar this, int value)
+    {
+        this.Value = value;
+    }
+
+    int .Twice(int value)
+    {
+        return value * 2;
+    }
+}
+
+struct Holder
+{
+    Counter Item;
+}
+
+extension Holder
+{
+    int ReadNested(ref this)
+    {
+        return this.Item.Value;
+    }
+
+    void UpdateNested(refvar this, int value)
+    {
+        Item.Value = value;
+    }
+
+    int ReadItem(ref this)
+    {
+        return Item.ReadExplicit();
+    }
+
+    void UpdateItem(refvar this, int value)
+    {
+        Item.UpdateExplicit(value);
+    }
+}
+
+int main()
+{
+    var Counter counter(Value: 3);
+    counter.UpdateViaSibling(7);
+    if (counter.ReadViaSibling(Counter.Twice(2)) != 11)
+    {
+        return 1;
+    }
+
+    counter.UpdateExplicit(9);
+    if (counter.ReadExplicit() != 9)
+    {
+        return 2;
+    }
+
+    var Holder holder(Item: Counter { Value: 3 });
+    holder.UpdateNested(5);
+    if (holder.ReadNested() != 5)
+    {
+        return 3;
+    }
+
+    holder.UpdateItem(8);
+    return holder.ReadItem() - 8;
+}

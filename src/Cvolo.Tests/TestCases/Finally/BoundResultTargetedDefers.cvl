@@ -1,0 +1,123 @@
+/// <summary>
+/// Feature: Checked Result exits discharge local defers without draining
+/// the enclosing targeted activation. Counted and stacked registrations
+/// survive catch and finally with their original LIFO order and snapshots.
+/// </summary>
+[Error]
+enum Failure : int
+{
+    Failed = 1
+}
+
+global var int trace = 0;
+
+void Record(int digit)
+{
+    trace = trace * 10 + digit;
+}
+
+Result<int, Failure> Read(int input)
+{
+    if (input < 0)
+    {
+        return Result<int, Failure> { Err: Failure.Failed };
+    }
+
+    return Result<int, Failure> { Ok: input };
+}
+
+void Counted(int input)
+{
+    outer:
+    {
+        try
+        {
+            defer Record(2);
+            _ = Read(input);
+            defer outer
+            {
+                Record(3);
+            }
+        }
+        catch (Failure)
+        {
+            Record(6);
+        }
+        finally
+        {
+            Record(8);
+        }
+
+        Record(9);
+    }
+}
+
+void Stacked(int input)
+{
+    outer:
+    {
+        defer Record(1);
+        try
+        {
+            defer Record(2);
+            var int digit = 3;
+            defer outer
+            {
+                Record(digit);
+            }
+
+            digit = 4;
+            _ = Read(input);
+            defer outer
+            {
+                Record(digit);
+            }
+        }
+        catch (Failure)
+        {
+            Record(6);
+            defer outer
+            {
+                Record(7);
+            }
+        }
+        finally
+        {
+            Record(8);
+        }
+
+        Record(9);
+    }
+}
+
+int main()
+{
+    Counted(-1);
+    if (trace != 2689)
+    {
+        return 1;
+    }
+
+    trace = 0;
+    Counted(0);
+    if (trace != 2893)
+    {
+        return 2;
+    }
+
+    trace = 0;
+    Stacked(-1);
+    if (trace != 2689731)
+    {
+        return 3;
+    }
+
+    trace = 0;
+    Stacked(0);
+    if (trace != 289431)
+    {
+        return 4;
+    }
+
+    return 0;
+}

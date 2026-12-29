@@ -8,6 +8,7 @@ compilationUnit
 
 usingDirective
 	: EXPOSE? USING qualifiedName SEMI
+	| USING Identifier ASSIGN qualifiedName SEMI
 	;
 
 namespaceDeclaration
@@ -16,6 +17,13 @@ namespaceDeclaration
 
 qualifiedName
 	: Identifier (DOT Identifier)*
+	;
+
+// A nominal contract target (interface conformance, contract bases, requires clauses).
+// This is deliberately separate from qualifiedName: namespaces, member paths, using and
+// call names must not acquire generic type syntax.
+contractReference
+	: qualifiedName (LT typeList GT)?
 	;
 
 declaration
@@ -52,7 +60,7 @@ delegateParameterList
 delegateParameter
 	: receiverVarParameter
 	| receiverRefParameter
-	| type Identifier
+	| type Identifier (ASSIGN expression)?
 	;
 
 delegateBlockDeclaration
@@ -91,8 +99,10 @@ functionModifier
 	| UNBOUND
 	;
 
+// typeList in callable declaration headers is a recovery superset. The AST builder
+// accepts only identifier binders and diagnoses removed source specialization syntax.
 functionDeclaration
-	: attributeList* visibilityModifier? BUILTIN? ((UNSAFE callingConvention) | functionModifier)? returnType builtinCapableIdentifier (LT typeList GT)? LPAREN parameterList? RPAREN (blockStatement | SEMI)
+	: attributeList* visibilityModifier? BUILTIN? ((UNSAFE callingConvention) | functionModifier)? returnType builtinCapableIdentifier (LT typeList GT)? LPAREN parameterList? RPAREN whereClause* (blockStatement | SEMI)
 	;
 
 builtinCapableIdentifier
@@ -151,7 +161,7 @@ structDeclaration
 	;
 
 unionDeclaration
-	: attributeList* visibilityModifier? BUILTIN? UNSAFE? UNION Identifier (LT genericParameterList GT)? whereClause? LBRACE unionField* RBRACE SEMI?
+	: attributeList* visibilityModifier? BUILTIN? UNSAFE? UNION Identifier (LT genericParameterList GT)? whereClause* LBRACE unionField* RBRACE SEMI?
 	;
 
 unionField
@@ -167,7 +177,7 @@ enumVariant
 	;
 
 extensionDeclaration
-	: visibilityModifier? EXTENSION Identifier (LT genericParameterList GT)? (COLON qualifiedName)? whereClause* LBRACE extensionMember* RBRACE SEMI?
+	: visibilityModifier? EXTENSION Identifier (LT genericParameterList GT)? (COLON contractReference)? whereClause* LBRACE extensionMember* RBRACE SEMI?
 	;
 
 extensionMember
@@ -209,7 +219,7 @@ extensionFunctionDeclaration
 	;
 
 interfaceDeclaration
-	: attributeList* visibilityModifier? INTERFACE Identifier (LT genericParameterList GT)? (COLON qualifiedName (COMMA qualifiedName)*)? (FOR type)? LBRACE interfaceMember* RBRACE SEMI?
+	: attributeList* visibilityModifier? INTERFACE Identifier (LT genericParameterList GT)? (COLON contractReference (COMMA contractReference)*)? (FOR type)? LBRACE interfaceMember* RBRACE SEMI?
 	;
 
 interfaceMember
@@ -217,7 +227,7 @@ interfaceMember
 	;
 
 protocolDeclaration
-	: attributeList* visibilityModifier? PROTOCOL Identifier (LT genericParameterList GT)? (COLON qualifiedName (COMMA qualifiedName)*)? (FOR type)? LBRACE protocolMember* RBRACE SEMI?
+	: attributeList* visibilityModifier? PROTOCOL Identifier (LT genericParameterList GT)? (COLON contractReference (COMMA contractReference)*)? (FOR type)? LBRACE protocolMember* RBRACE SEMI?
 	;
 
 protocolMember
@@ -249,7 +259,8 @@ type
 	| type LBRACK expression RBRACK                     # arrayType
 	| type LT typeList GT                               # genericInstantiationType
 	| type STAR                                         # pointerType
-	| type QMARK                                       # optionalType
+	| type QMARK										# optionalType
+	| type COALESCE										# optionalTypeChain
 	| REFVAR type                                       # refVarType
 	| REF type                                          # readOnlyRefType
 	;
@@ -270,6 +281,7 @@ primitiveType
 	| BOOL
 	| STRING
 	| CHAR
+	| NCHAR
 	| VOID
 	;
 
@@ -280,7 +292,7 @@ parameterList
 parameter
 	: receiverVarParameter
 	| receiverRefParameter
-	| attributeList* type Identifier
+	| attributeList* type Identifier (ASSIGN expression)?
 	;
 
 receiverVarParameter
@@ -338,9 +350,9 @@ finallyClause
 	;
 
 catchClause
-	: CATCH LPAREN qualifiedName RPAREN blockStatement                # catchValueOrTypeClause
-	| CATCH LPAREN qualifiedName Identifier RPAREN blockStatement     # catchTypedClause
-	| CATCH blockStatement                                           # catchBareClause
+	: CATCH LPAREN qualifiedName RPAREN blockStatement					# catchValueOrTypeClause
+	| CATCH LPAREN qualifiedName Identifier RPAREN blockStatement		# catchTypedClause
+	| CATCH blockStatement												# catchBareClause
 	;
 
 unsafeBlockStatement
@@ -360,8 +372,8 @@ variableDeclaration
 	| type Identifier (ASSIGN expression)? SEMI
 	| REFVAR Identifier ASSIGN expression SEMI
 	| REF Identifier ASSIGN expression SEMI
-	| (VAL | VAR) type Identifier LPAREN structInitializerList RPAREN SEMI
-	| type Identifier LPAREN structInitializerList RPAREN SEMI
+	| (VAL | VAR) type Identifier LPAREN parenFieldInitializerList RPAREN SEMI
+	| type Identifier LPAREN parenFieldInitializerList RPAREN SEMI
 	| (VAL | VAR) type Identifier LPAREN expression RPAREN SEMI
 	| type Identifier LPAREN expression RPAREN SEMI
 	;
@@ -394,75 +406,78 @@ controlExitStatement
 	;
 
 expression
-	: expression DOT Identifier                             							# memberAccessExpression
-	| expression ARROW Identifier                          							# arrowMemberAccessExpression
-	| expression LBRACK expression RBRACK												# indexExpression
+	: expression QMARK DOT Identifier (LPAREN argumentList? RPAREN)?								# optionalChainExpression
+	| expression DOT Identifier                             										# memberAccessExpression
+	| expression ARROW Identifier                          											# arrowMemberAccessExpression
+	| expression LBRACK expression RBRACK															# indexExpression
 	| lambdaCaptureMode? LPAREN lambdaParameterList? RPAREN FAT_ARROW (expression | blockStatement)	# lambdaExpression
-	| (REF | REFVAR) expression                                        					# borrowExpression
-	| expression INC                                        							# postfixIncrementExpression
-	| expression DEC                                        							# postfixDecrementExpression
-	| LPAREN type RPAREN expression                         							# castExpression
-	| STAR expression                                       							# dereferenceExpression
-	| AMPERSAND expression                                  							# addressOfExpression
-	| MINUS expression                                      							# unaryMinusExpression
-	| EXCLAMATION expression                                							# logicalNotExpression
-	| TILDE expression																	# bitwiseNotExpression
-	| INC expression                                        							# prefixIncrementExpression
-	| DEC expression                                        							# prefixDecrementExpression
-	| expression (STAR | DIV | PERCENT) expression          							# multiplicativeExpression
-	| expression (PLUS | MINUS) expression                  							# additiveExpression
-	| expression LSHIFT expression														# leftShiftExpression
-	| expression GT GT GT expression													# arithmeticRightShiftExpression
-	| expression GT GT expression														# rightShiftExpression
-	| expression (LT | GT | LTE | GTE) expression										# relationalExpression
-	| expression (EQ | NEQ) expression													# equalityExpression
-	| expression IS Identifier (Identifier)?											# isPatternExpression
-	| expression AMPERSAND expression													# bitwiseAndExpression
-	| expression CARET expression														# bitwiseXorExpression
-	| expression PIPE expression														# bitwiseOrExpression
-	| expression AND expression															# logicalAndExpression
-	| expression OR expression															# logicalOrExpression
-	| expression CATCH expression # catchExpression
-	| expression CATCH LPAREN Identifier RPAREN FAT_ARROW blockStatement # catchLambdaExpression
+	| (REF | REFVAR) expression                                        								# borrowExpression
+	| expression INC                                        										# postfixIncrementExpression
+	| expression DEC                                        										# postfixDecrementExpression
+	| LPAREN type RPAREN expression                         										# castExpression
+	| STAR expression                                       										# dereferenceExpression
+	| AMPERSAND expression                                  										# addressOfExpression
+	| MINUS expression                                      										# unaryMinusExpression
+	| PLUS expression                                       										# unaryPlusExpression
+	| EXCLAMATION expression																		# logicalNotExpression
+	| TILDE expression																				# bitwiseNotExpression
+	| INC expression                                        										# prefixIncrementExpression
+	| DEC expression                                        										# prefixDecrementExpression
+	| expression (STAR | DIV | PERCENT) expression          										# multiplicativeExpression
+	| expression (PLUS | MINUS) expression                  										# additiveExpression
+	| expression LSHIFT expression																	# leftShiftExpression
+	| expression GT GT GT expression																# arithmeticRightShiftExpression
+	| expression GT GT expression																	# rightShiftExpression
+	| expression (LT | GT | LTE | GTE) expression													# relationalExpression
+	| expression (EQ | NEQ) expression																# equalityExpression
+	| expression IS Identifier (Identifier)?														# isPatternExpression
+	| expression AMPERSAND expression																# bitwiseAndExpression
+	| expression CARET expression																	# bitwiseXorExpression
+	| expression PIPE expression																	# bitwiseOrExpression
+	| expression AND expression																		# logicalAndExpression
+	| expression OR expression																		# logicalOrExpression
+	| expression COALESCE expression																# optionCoalescingExpression
+	| expression CATCH expression																	# catchExpression
+	| expression CATCH LPAREN Identifier RPAREN FAT_ARROW blockStatement							# catchLambdaExpression
 	| expression QMARK expression COLON expression										# ternaryExpression
 	| expression ASSIGN expression														# assignmentExpression
 	| expression (PLUS_ASSIGN | MINUS_ASSIGN | STAR_ASSIGN | DIV_ASSIGN | AND_ASSIGN | OR_ASSIGN | XOR_ASSIGN | LSHIFT_ASSIGN | RSHIFT_ASSIGN | URSHIFT_ASSIGN) expression		# compoundAssignmentExpression
-	| qualifiedName (LT typeList GT)? LPAREN argumentList? RPAREN						# callExpression
+	| qualifiedName (LT typeList GT)? LPAREN argumentList? RPAREN									# callExpression
 	| qualifiedName LT typeList GT DOT builtinCapableIdentifier (LT typeList GT)? LPAREN argumentList? RPAREN	# genericTypeQualifiedCallExpression
-	| ASM asmOption* (LT type GT)? LPAREN StringLiteral (COMMA asmArgument)* RPAREN	# asmExpression
-	| NAMEOF LPAREN expression RPAREN												# nameofExpression
-	| TYPEOF LPAREN type RPAREN														# typeofExpression
-	| SIZEOF LT type GT LPAREN RPAREN												# sizeofExpression
-	| ALIGNOF LT type GT LPAREN RPAREN												# alignofExpression
-	| OFFSETOF LT type GT LPAREN memberDesignator RPAREN							# offsetofExpression
-	| HEAP expression                                       							# heapAllocationExpression
-	| HEAP type LBRACK expression RBRACK                                                # heapArrayAllocationExpression
-	| LBRACE (expression (COMMA expression)*)? RBRACE									# arrayInitializationExpression
-	| Identifier (LT typeList GT)? LBRACE structInitializerList? RBRACE					# structInitializationExpression
-	| LPAREN structInitializerList RPAREN												# parenthesizedStructInitializer
-	| Identifier                                            							# identifierExpression
-	| IntegerLiteral                                        							# integerLiteralExpression
-	| DoubleLiteral                                         							# doubleLiteralExpression
-	| StringLiteral                                         							# stringLiteralExpression
-	| RawStringLiteral										# rawStringExpression
-	| BadRawStringLiteral									# badRawStringExpression
-	| BadInterpolatedRawStringLiteral						# badRawStringExpression
-	| InterpolatedStringLiteral															# interpolatedStringExpression
-	| InterpolatedRawStringLiteral							# interpolatedRawStringExpression
-	| CharLiteral																		# charLiteralExpression
-	| BadEmptyCharLiteral																# badEmptyCharLiteralExpression
-	| BadCharLiteral																	# badCharLiteralExpression
-	| BadIntegerSuffix																	# badIntegerSuffixExpression
-	| BadLeadingUnderscoreNumber															# badLeadingUnderscoreExpression
-	| TrailingUnderInteger																# badIntegerSeparatorExpression
-	| BadDoubleLiteral																	# badDoubleLiteralExpression
-	| TRUE																				# booleanLiteralExpression
-	| FALSE																				# booleanLiteralExpression
-	| NULL																				# nullLiteralExpression
-	| VOID																				# voidLiteralExpression
-	| DEFAULT LPAREN type RPAREN															# defaultExpression
-	| DEFAULT																				# defaultExpression
-	| LPAREN expression RPAREN															# parenthesizedExpression
+	| ASM asmOption* (LT type GT)? LPAREN StringLiteral (COMMA asmArgument)* RPAREN					# asmExpression
+	| NAMEOF LPAREN expression RPAREN																# nameofExpression
+	| TYPEOF LPAREN type RPAREN																		# typeofExpression
+	| SIZEOF LT type GT LPAREN RPAREN																# sizeofExpression
+	| ALIGNOF LT type GT LPAREN RPAREN																# alignofExpression
+	| OFFSETOF LT type GT LPAREN memberDesignator RPAREN											# offsetofExpression
+	| HEAP expression                                       										# heapAllocationExpression
+	| HEAP type LBRACK expression RBRACK															# heapArrayAllocationExpression
+	| LBRACE (expression (COMMA expression)*)? RBRACE												# arrayInitializationExpression
+	| Identifier (LT typeList GT)? LBRACE bracedFieldInitializerList? RBRACE								# structInitializationExpression
+	| LPAREN parenFieldInitializerList RPAREN															# parenthesizedStructInitializer
+	| Identifier                                            										# identifierExpression
+	| IntegerLiteral                                        										# integerLiteralExpression
+	| DoubleLiteral                                         										# doubleLiteralExpression
+	| StringLiteral                                         										# stringLiteralExpression
+	| RawStringLiteral																				# rawStringExpression
+	| BadRawStringLiteral																			# badRawStringExpression
+	| BadInterpolatedRawStringLiteral																# badRawStringExpression
+	| InterpolatedStringLiteral																		# interpolatedStringExpression
+	| InterpolatedRawStringLiteral																	# interpolatedRawStringExpression
+	| CharLiteral																					# charLiteralExpression
+	| BadEmptyCharLiteral																			# badEmptyCharLiteralExpression
+	| BadCharLiteral																				# badCharLiteralExpression
+	| BadIntegerSuffix																				# badIntegerSuffixExpression
+	| BadLeadingUnderscoreNumber																	# badLeadingUnderscoreExpression
+	| TrailingUnderInteger																			# badIntegerSeparatorExpression
+	| BadDoubleLiteral																				# badDoubleLiteralExpression
+	| TRUE																							# booleanLiteralExpression
+	| FALSE																							# booleanLiteralExpression
+	| NULL																							# nullLiteralExpression
+	| VOID																							# voidLiteralExpression
+	| DEFAULT LPAREN type RPAREN																	# defaultExpression
+	| DEFAULT																						# defaultExpression
+	| LPAREN expression RPAREN																		# parenthesizedExpression
 	;
 
 lambdaCaptureMode
@@ -500,11 +515,21 @@ asmArgument
 	| asmOption														# asmOptionArgument
 	;
 
-structInitializerList
-	: structMemberInitializer (COMMA structMemberInitializer)*
+// Only braced aggregate literals permit the assignment-style field separator.
+// Distinct productions keep contextual parentheses unambiguously label-based.
+bracedFieldInitializerList
+	: bracedFieldInitializer (COMMA bracedFieldInitializer)*
 	;
 
-structMemberInitializer
+bracedFieldInitializer
+	: Identifier (COLON | ASSIGN) expression
+	;
+
+parenFieldInitializerList
+	: parenFieldInitializer (COMMA parenFieldInitializer)*
+	;
+
+parenFieldInitializer
 	: Identifier COLON expression
 	;
 
@@ -518,7 +543,7 @@ whereClause
 
 whereConstraint
     : DEFAULT Identifier COLON type                # defaultWhereConstraint
-    | Identifier COLON qualifiedName               # interfaceWhereConstraint
+    | Identifier COLON type                        # interfaceWhereConstraint
     ;
 
 typeList

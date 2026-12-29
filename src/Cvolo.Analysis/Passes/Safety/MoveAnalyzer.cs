@@ -1,8 +1,10 @@
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 
@@ -18,25 +20,93 @@ internal sealed class MoveAnalyzer(
 	BorrowTracker borrows,
 	Func<ExpressionSyntax, SymbolTable, TypeSymbol?> resolveExpressionType)
 {
-	private ClassificationAnalyzer? _classification;
 	private readonly Func<ExpressionSyntax, SymbolTable, TypeSymbol?> _resolveExpressionType = resolveExpressionType;
-	private ClassificationAnalyzer Classification => _classification ??= new ClassificationAnalyzer(context);
+	private readonly Dictionary<VariableSymbol, bool> _declarationMoved = new(ReferenceEqualityComparer.Instance);
+	private IMirOwnershipFlowFacts? _graphFacts;
 
-	/// <summary>Reports a read of a local or global value that has already been moved.</summary>
-	public void VerifyReadable(IdentifierExpressionSyntax identifier, SymbolTable scope)
+	private ClassificationAnalyzer Classification
 	{
-		if ((scope.Lookup(identifier.Name) as VariableSymbol ?? context.ResolveGlobalReference(identifier.Name, out _)) is { IsMoved: true })
-			context.Diagnostics.Report(context.CurrentUnit!.Context, identifier.Span, $"Use of moved variable '{identifier.Name}'", DiagnosticIds.UseOfMovedVariable);
+		get => context.Classification;
 	}
 
-	/// <summary>Returns whether the type uses move-only resource semantics.</summary>
-	public bool IsMoveOnly(TypeSymbol type) => Classification.Classify(type) == CopyKind.ResourceMove;
+	/// <summary>
+	/// Binds the verified ownership-flow facts for the function currently
+	/// being checked and clears declaration provenance from the prior body.
+	/// </summary>
+	internal void SetGraphFacts(IMirOwnershipFlowFacts? graphFacts)
+	{
+		_graphFacts = graphFacts;
+		_declarationMoved.Clear();
+	}
 
-	/// <summary>Marks a value as moved without adding any additional policy checks.</summary>
-	public void MarkMoved(VariableSymbol symbol) => symbol.IsMoved = true;
+	/// <summary>
+	/// Records whether the verified graph observes a move of the storage
+	/// declared by one local so later moved-state reads consult graph facts.
+	/// </summary>
+	internal void TrackDeclaration(VariableDeclarationSyntax declaration, VariableSymbol symbol)
+	{
+		_declarationMoved[symbol] = _graphFacts is not null && _graphFacts.IsMovedAt(declaration.Span);
+	}
 
-	/// <summary>Marks a value initialized again after direct assignment.</summary>
-	public void ResetMoved(VariableSymbol symbol) => symbol.IsMoved = false;
+	/// <summary>
+	/// Reports a read of a local or global value that has already been moved.
+	/// </summary>
+	public void VerifyReadable(IdentifierExpressionSyntax identifier, SymbolTable scope)
+	{
+		var symbol = scope.Lookup(identifier.Name) as VariableSymbol ?? context.ResolveGlobalReference(identifier.Name, out _);
+		if (symbol is { IsMoved: true })
+		{
+			var moved = true;
+
+			if (_graphFacts is not null)
+			{
+				if (_declarationMoved.TryGetValue(symbol, out var graphMoved))
+				{
+					moved = graphMoved;
+				}
+			}
+
+			if (!moved)
+				return;
+
+			context.Diagnostics.Report(
+				context.CurrentUnit!.Context,
+				identifier.Span,
+				$"Use of moved variable '{identifier.Name}'",
+				DiagnosticIds.UseOfMovedVariable);
+
+			// Diagnostic precedence (§22.1): when the same read is primarily a use-after-move
+			// failure, the definite-assignment 'possibly uninitialized' diagnostic for that exact
+			// read is suppressed so ownership is reported as the single cause.
+			context.Diagnostics.Suppress(
+				DiagnosticIds.UseOfPossiblyUninitializedVariable,
+				identifier.Span);
+		}
+	}
+
+	/// <summary>
+	/// Returns whether the type uses move-only resource semantics.
+	/// </summary>
+	public bool IsMoveOnly(TypeSymbol type)
+	{
+		return Classification.IsResourceMove(type);
+	}
+
+	/// <summary>
+	/// Marks a value as moved without adding any additional policy checks.
+	/// </summary>
+	public void MarkMoved(VariableSymbol symbol)
+	{
+		symbol.IsMoved = true;
+	}
+
+	/// <summary>
+	/// Marks a value initialized again after direct assignment.
+	/// </summary>
+	public void ResetMoved(VariableSymbol symbol)
+	{
+		symbol.IsMoved = false;
+	}
 
 	/// <summary>
 	/// Applies by-value argument transfer semantics. Move-only aggregates and slices consume an
@@ -49,36 +119,56 @@ internal sealed class MoveAnalyzer(
 			return;
 
 		var type = _resolveExpressionType(argument, scope);
-
 		if (type is StructTypeSymbol or UnionTypeSymbol)
 		{
-			var kind = Classification.Classify(type);
+			var kind = Classification.Classify(type, out var size);
+
 			switch (kind)
 			{
 				case CopyKind.ResourceMove:
-					if (argument is IdentifierExpressionSyntax identifier && scope.Lookup(identifier.Name) is VariableSymbol variable)
-					{
-						borrows.VerifyUnlocked(argument, "move");
-						variable.IsMoved = true;
-					}
+					MoveIdentifierArgument(argument, scope);
+
 					break;
+
 				case CopyKind.LargeCopy:
-					var size = Classification.CalculateByteSize(type);
-					context.Diagnostics.ReportWarning(
-						context.CurrentUnit!.Context, argument.Span,
-						$"'{type.Name}' is {size} bytes. Copying by value duplicates the payload. Consider passing by 'ref'.",
-						DiagnosticIds.LargeCopyWarning);
+					ReportLargeCopyWarning(argument.Span, type.Name, size);
+
 					break;
 			}
 		}
 		else if (type is SliceTypeSymbol)
 		{
-			if (argument is IdentifierExpressionSyntax identifier && scope.Lookup(identifier.Name) is VariableSymbol variable)
-			{
-				borrows.VerifyUnlocked(argument, "move");
-				variable.IsMoved = true;
-			}
+			MoveIdentifierArgument(argument, scope);
 		}
+	}
+
+	/// <summary>
+	/// Transfers ownership of an identifier argument after verifying that no active field
+	/// borrow locks the source variable.
+	/// </summary>
+	private void MoveIdentifierArgument(ExpressionSyntax argument, SymbolTable scope)
+	{
+		if (argument is not IdentifierExpressionSyntax identifier)
+			return;
+
+		if (scope.Lookup(identifier.Name) is not VariableSymbol variable)
+			return;
+
+		borrows.VerifyUnlocked(argument, "move");
+		variable.IsMoved = true;
+	}
+
+	/// <summary>
+	/// Reports the shared large-copy warning for a value name and its byte size.
+	/// </summary>
+	private void ReportLargeCopyWarning(TextSpan span, string valueName, long? size)
+	{
+		var message = $"'{valueName}' is {size} bytes. Copying by value duplicates the payload. Consider passing by 'ref'.";
+		context.Diagnostics.ReportWarning(
+			context.CurrentUnit!.Context,
+			span,
+			message,
+			DiagnosticIds.LargeCopyWarning);
 	}
 
 	/// <summary>
@@ -93,36 +183,29 @@ internal sealed class MoveAnalyzer(
 		var type = _resolveExpressionType(expression, scope);
 		if (type is StructTypeSymbol structType)
 		{
-			var kind = Classification.Classify(structType);
+			var kind = Classification.Classify(structType, out var size);
 			if (kind == CopyKind.LargeCopy)
 			{
-				var size = Classification.CalculateByteSize(structType);
-				context.Diagnostics.ReportWarning(
-					context.CurrentUnit!.Context, expression.Span,
-					$"'{structType.Name}' is {size} bytes. Copying by value duplicates the payload. Consider passing by 'ref'.",
-					DiagnosticIds.LargeCopyWarning);
+				ReportLargeCopyWarning(expression.Span, structType.Name, size);
 			}
 		}
 	}
 
-	/// <summary>Emits the existing large-copy warning for an identifier used on the right of assignment.</summary>
+	/// <summary>
+	/// Emits the existing large-copy warning for an identifier used on the right of assignment.
+	/// </summary>
 	public void HandleCopyAssignment(ExpressionSyntax rightExpression, SymbolTable scope)
 	{
 		if (rightExpression is not IdentifierExpressionSyntax identifier)
 			return;
 
-		var rightSymbol = scope.Lookup(identifier.Name) as VariableSymbol;
-		if (rightSymbol == null || rightSymbol.Type is not StructTypeSymbol rightStruct)
+		if (scope.Lookup(identifier.Name) is not VariableSymbol { Type: StructTypeSymbol rightStruct })
 			return;
 
-		var kind = Classification.Classify(rightStruct);
+		var kind = Classification.Classify(rightStruct, out var size);
 		if (kind == CopyKind.LargeCopy)
 		{
-			var size = Classification.CalculateByteSize(rightStruct);
-			context.Diagnostics.ReportWarning(
-				context.CurrentUnit!.Context, identifier.Span,
-				$"'{identifier.Name}' is {size} bytes. Copying by value duplicates the payload. Consider passing by 'ref'.",
-				DiagnosticIds.LargeCopyWarning);
+			ReportLargeCopyWarning(identifier.Span, identifier.Name, size);
 		}
 	}
 }

@@ -1,0 +1,34 @@
+using System;
+
+struct ValueBox
+{
+	int Marker;
+}
+
+extension ValueBox
+{
+	ValueBox(long value, int marker = 5)
+	{
+		Marker = marker + 100;
+	}
+
+	ValueBox(int value, int marker = 7)
+	{
+		Marker = marker;
+	}
+
+	ValueBox() : this(5)
+	{
+	}
+}
+
+int main()
+{
+	ValueBox delegated = ValueBox();
+	ValueBox direct = ValueBox(5);
+	ValueBox explicitMarker = ValueBox(5, 9);
+	if (delegated.Marker != 7 || direct.Marker != 7 || explicitMarker.Marker != 9)
+		return 1;
+
+	return 0;
+}

@@ -1,0 +1,25 @@
+using System;
+
+delegate int Handler(int value);
+
+protocol Marker
+{
+    int Read();
+}
+
+int Apply<T>(Handler h, T extra) where T : Marker
+{
+    return h(5);
+}
+
+int Apply(Handler h, int extra = 0)
+{
+    return h(extra);
+}
+
+int main()
+{
+    var result = Apply((int x) => x + 1, 5);
+    Console.WriteLine(result);
+    return result == 6 ? 0 : 1;
+}

@@ -85,30 +85,30 @@ public sealed class UnboundSandboxTests : CompilerTestBase
 	[InlineData("TreeWithParent", "30")]
 	[InlineData("CyclicGraph", "1")]
 	[InlineData("UnboundFactory", "100")]
-	public void Increment6_PositiveCorpus_Runs(string caseName, string expected)
+	public void RefFieldCorpus_Runs(string caseName, string expected)
 	{
-		var fileName = $"Sandbox/Increment6/{caseName}.cvl";
+		var fileName = $"Sandbox/RefFields/{caseName}.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(fileName);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
 
-		var (runCode, runStdout) = ExecuteBinary(caseName, "Sandbox/Increment6");
+		var (runCode, runStdout) = ExecuteBinary(caseName, "Sandbox/RefFields");
 		Assert.Equal(0, runCode);
 		Assert.Contains(expected, runStdout);
 	}
 
 	[Fact]
-	public void Increment6_UnboundFactory_DoesNotWarnUnboundNoRefParams()
+	public void UnboundFactory_DoesNotWarnUnboundNoRefParams()
 	{
-		var fileName = "Sandbox/Increment6/UnboundFactory.cvl";
+		var fileName = "Sandbox/RefFields/UnboundFactory.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(fileName);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
 		Assert.DoesNotContain("'unbound' modifier has no effect", stderr);
 	}
 
 	[Fact]
-	public void Increment6_ReturnLocalRefStruct_Rejected()
+	public void ReturnLocalRefStruct_Rejected()
 	{
-		var fileName = "Sandbox/Increment6/ReturnLocalRefStructFail.cvl";
+		var fileName = "Sandbox/RefFields/ReturnLocalRefStructFail.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(fileName);
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains("Cannot return 'h' by value", stderr);
@@ -116,33 +116,33 @@ public sealed class UnboundSandboxTests : CompilerTestBase
 	}
 
 	[Fact]
-	public void Increment6_GlobalAssignRefFieldInSafe_Rejected()
+	public void GlobalAssignRefFieldInSafe_Rejected()
 	{
-		var fileName = "Sandbox/Increment6/GlobalAssignRefFieldSafeFail.cvl";
+		var fileName = "Sandbox/RefFields/GlobalAssignRefFieldSafeFail.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(fileName);
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains("Cannot assign to reference field", stderr);
 	}
 
-	// ---- Increment 7: unmanaged constructors & self-referential factories ----
+	// ---- Unmanaged constructors & self-referential factories ----
 
 	[Fact]
-	public void Increment7_RingBufferFactory_Runs()
+	public void RingBufferFactory_Runs()
 	{
-		var fileName = "Sandbox/Increment7/RingBuffer.cvl";
+		var fileName = "Sandbox/SelfReferentialFactories/RingBuffer.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(fileName);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
 
-		var (runCode, runStdout) = ExecuteBinary("RingBuffer", "Sandbox/Increment7");
+		var (runCode, runStdout) = ExecuteBinary("RingBuffer", "Sandbox/SelfReferentialFactories");
 		Assert.Equal(0, runCode);
 		Assert.Contains("Node value: 0", runStdout);
 		Assert.Contains("Node value: 4", runStdout);
 	}
 
 	[Fact]
-	public void Increment7_ReturnStackLocalRefOption_Rejected()
+	public void ReturnStackLocalRefOption_Rejected()
 	{
-		var fileName = "Sandbox/Increment7/ReturnStackLocalRefOptionFail.cvl";
+		var fileName = "Sandbox/SelfReferentialFactories/ReturnStackLocalRefOptionFail.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(fileName);
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains("Cannot return value", stderr);

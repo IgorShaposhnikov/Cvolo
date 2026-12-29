@@ -1,0 +1,49 @@
+/// <summary>
+/// Feature: D09 direct partial-array parameter and return transport
+/// preserves slot liveness and exact reverse destruction after moves.
+/// </summary>
+global var int trace = 0;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+Resource[3] Forward(Resource[3] values)
+{
+	return values;
+}
+
+Resource[3] Make(int index)
+{
+	var Resource[3] values = { Resource { Id: 1 }, Resource { Id: 2 }, Resource { Id: 3 } };
+	if (values.IsLive(index))
+	{
+		var Resource removed = values[index];
+	}
+
+	return Forward(values);
+}
+
+int main()
+{
+	{
+		var Resource[3] values = Make(1);
+		if (values.IsLive(1) || values.IsLive(-1) || values.IsLive(4294967296UL))
+		{
+			return 1;
+		}
+
+		values[0] = Resource { Id: 4 };
+	}
+
+	return trace == 2134 ? 0 : 2;
+}

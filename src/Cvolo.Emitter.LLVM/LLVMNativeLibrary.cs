@@ -13,6 +13,9 @@ namespace Cvolo.Emitter.LLVM;
 /// </summary>
 internal static class LLVMNativeLibrary
 {
+	/// <summary>
+	/// Subscribes the resolver to LLVMSharp's native library resolution event.
+	/// </summary>
 	[ModuleInitializer]
 	[System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2255:The 'ModuleInitializer' attribute is only intended to be used in application code or advanced source generator scenarios", Justification = "The emitter owns LLVMSharp native resolution and must configure it before any LLVM type is initialized.")]
 	internal static void Initialize()
@@ -20,6 +23,15 @@ internal static class LLVMNativeLibrary
 		LLVMSharp.Interop.LLVM.ResolveLibrary += Resolve;
 	}
 
+	/// <summary>
+	/// Resolves the bundled LLVM native library for the current platform.
+	/// </summary>
+	/// <param name="libraryName">Native library name requested by LLVMSharp.</param>
+	/// <param name="assembly">Assembly requesting the native library.</param>
+	/// <param name="searchPath">Optional native library search path requested by the runtime.</param>
+	/// <returns>
+	/// A handle to the loaded native library, or zero when no bundled library matches.
+	/// </returns>
 	private static IntPtr Resolve(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
 	{
 		if (!string.Equals(libraryName, "libLLVM", StringComparison.Ordinal))
@@ -29,8 +41,8 @@ internal static class LLVMNativeLibrary
 
 		foreach (var candidate in CandidateFileNames())
 		{
-			var path = Path.Combine(AppContext.BaseDirectory, candidate);
-			if (File.Exists(path) && NativeLibrary.TryLoad(path, out var handle))
+			var filePath = Path.Combine(AppContext.BaseDirectory, candidate);
+			if (File.Exists(filePath) && NativeLibrary.TryLoad(filePath, out var handle))
 			{
 				return handle;
 			}
@@ -39,6 +51,12 @@ internal static class LLVMNativeLibrary
 		return IntPtr.Zero;
 	}
 
+	/// <summary>
+	/// Enumerates candidate LLVM native library file names for the current platform.
+	/// </summary>
+	/// <returns>
+	/// Candidate file names in load order.
+	/// </returns>
 	private static IEnumerable<string> CandidateFileNames()
 	{
 		if (OperatingSystem.IsWindows())

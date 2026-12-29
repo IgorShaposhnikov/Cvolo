@@ -1,0 +1,39 @@
+/// <summary>
+/// Feature: A fixed-array result is staged before a lexical defer and
+/// returned with the original ownership state, including an unavailable slot.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+Resource[2] Make()
+{
+    var Resource[2] items = { Resource { Id: 1 }, Resource { Id: 2 } };
+    {
+        Resource removed = items[1];
+    }
+
+    defer
+    {
+        Console.WriteLine(9);
+    }
+
+    return items;
+}
+
+int main()
+{
+    var Resource[2] result = Make();
+    return 0;
+}

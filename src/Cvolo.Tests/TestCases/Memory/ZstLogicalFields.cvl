@@ -1,0 +1,44 @@
+/// <summary>
+/// Feature: Zero-sized aggregate fields keep logical declaration order and
+/// cleanup even though their physical extents are zero.
+/// </summary>
+global var int trace = 0;
+
+struct First
+{
+}
+
+struct Second
+{
+}
+
+extension First
+{
+    ~First()
+    {
+        trace = trace * 10 + 1;
+    }
+}
+
+extension Second
+{
+    ~Second()
+    {
+        trace = trace * 10 + 2;
+    }
+}
+
+struct Holder
+{
+    First A;
+    Second B;
+}
+
+int main()
+{
+    {
+        var Holder holder = Holder { A: First { }, B: Second { } };
+    }
+
+    return trace == 12 ? 0 : 1;
+}

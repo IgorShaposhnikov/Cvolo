@@ -1,0 +1,43 @@
+/// <summary>
+/// Feature: Optional member calls retain finite aggregate argument
+/// identities and evaluate arguments once in order on Some only.
+/// </summary>
+using System;
+
+struct Amount
+{
+    int Value;
+}
+
+struct Box
+{
+    int Value;
+}
+
+extension Box
+{
+    int Sum(ref this, Amount left, Amount right)
+    {
+        return Value + left.Value + right.Value;
+    }
+}
+
+Amount Make(int value)
+{
+    Console.WriteLine(value);
+    return Amount { Value: value };
+}
+
+Option<int> ReadOptionalBox(Option<Box> box)
+{
+    return box?.Sum(Make(1), Make(2));
+}
+
+int main()
+{
+    Option<Box> present = Option<Box> { Some: Box { Value: 12 } };
+    Option<Box> absent = Option.None;
+    Console.WriteLine(ReadOptionalBox(present) ?? 0);
+    Console.WriteLine(ReadOptionalBox(absent) ?? 0);
+    return 0;
+}

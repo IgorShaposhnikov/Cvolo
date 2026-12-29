@@ -1,0 +1,97 @@
+/// <summary>
+/// Feature: Independently verified private heap cleanup follows array
+/// and slice foreach exits without certifying an opaque return owner.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound ref Point Array(bool early)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource root = heap Resource { Id: 90 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	int[4] values = { 1, 2, 3, 4 };
+	foreach (val item in values)
+	{
+		var Resource iteration = heap Resource { Id: 60 + item };
+		if (item == 1)
+		{
+			continue;
+		}
+
+		if (item == 3)
+		{
+			break;
+		}
+
+		if (early)
+		{
+			return selectedAlias;
+		}
+	}
+
+	return selectedAlias;
+}
+
+unbound ref Point Slice(int[] values, bool early)
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource root = heap Resource { Id: 91 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	foreach (val item in values)
+	{
+		var Resource iteration = heap Resource { Id: 70 + item };
+		if (item == 1)
+		{
+			continue;
+		}
+
+		if (early)
+		{
+			return selectedAlias;
+		}
+	}
+
+	return selectedAlias;
+}
+
+int main()
+{
+	ref array = Array(false);
+	Console.WriteLine(array.X);
+	ref earlyArray = Array(true);
+	Console.WriteLine(earlyArray.X);
+	int[3] values = { 1, 2, 3 };
+	ref slice = Slice(values, false);
+	Console.WriteLine(slice.X);
+	ref earlySlice = Slice(values, true);
+	Console.WriteLine(earlySlice.X);
+	return 0;
+}

@@ -1,0 +1,133 @@
+/// <summary>
+/// Feature: Classic for increments retain selected owner replacements,
+/// tagged stores and temporary destruction. Continue executes the step;
+/// break skips it, and each completed step cleans its own old value.
+/// </summary>
+using System;
+
+struct StepResource
+{
+    int Id;
+}
+
+extension StepResource
+{
+    ~StepResource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+union StepChoice
+{
+    StepResource Resource;
+    int Code;
+}
+
+StepResource MakeStepOwner(int id)
+{
+    return StepResource { Id: id };
+}
+
+void ReplaceInStep(int mode)
+{
+    var StepResource value = StepResource { Id: 10 };
+    for (var i = 0; i < 2; value = StepResource { Id: i + 10 })
+    {
+        i = i + 1;
+        if (mode == 1)
+        {
+            continue;
+        }
+
+        if (mode == 2)
+        {
+            break;
+        }
+
+        Console.WriteLine(100 + i);
+    }
+
+    Console.WriteLine(200);
+}
+
+void ChangeVariantInStep(int mode)
+{
+    var StepChoice value = StepChoice { Resource: StepResource { Id: 20 } };
+    for (var i = 0; i < 2; value.Code = i)
+    {
+        i = i + 1;
+        if (mode == 1)
+        {
+            continue;
+        }
+
+        if (mode == 2)
+        {
+            break;
+        }
+
+        Console.WriteLine(100 + i);
+    }
+
+    Console.WriteLine(200);
+}
+
+void CallInStep(int mode)
+{
+    for (var i = 0; i < 2; MakeStepOwner(i + 30))
+    {
+        i = i + 1;
+        if (mode == 1)
+        {
+            continue;
+        }
+
+        if (mode == 2)
+        {
+            break;
+        }
+
+        Console.WriteLine(100 + i);
+    }
+
+    Console.WriteLine(200);
+}
+
+void DiscardInStep(int mode)
+{
+    for (var i = 0; i < 2; _ = MakeStepOwner(i + 40))
+    {
+        i = i + 1;
+        if (mode == 1)
+        {
+            continue;
+        }
+
+        if (mode == 2)
+        {
+            break;
+        }
+
+        Console.WriteLine(100 + i);
+    }
+
+    Console.WriteLine(200);
+}
+
+int main()
+{
+    ReplaceInStep(0);
+    ReplaceInStep(1);
+    ReplaceInStep(2);
+    ChangeVariantInStep(0);
+    ChangeVariantInStep(1);
+    ChangeVariantInStep(2);
+    CallInStep(0);
+    CallInStep(1);
+    CallInStep(2);
+    DiscardInStep(0);
+    DiscardInStep(1);
+    DiscardInStep(2);
+    return 0;
+}

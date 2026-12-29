@@ -1,0 +1,40 @@
+/// <summary>
+/// Feature: Mixed interface dispatch binds nested scalar signature arguments
+/// without capturing qualified names.
+/// </summary>
+interface IReader<A>
+{
+    int Get();
+}
+
+struct Pair<A, B>
+{
+    A First;
+    B Second;
+}
+
+struct Reader
+{
+    int Value;
+}
+
+extension Reader : IReader<Types.T>
+{
+    int Get()
+    {
+        return Value;
+    }
+}
+
+int Read<T>(IReader<Types.T> reader, Pair<Types.T, T> pair)
+{
+    return reader.Get();
+}
+
+int main()
+{
+    Reader reader(Value: 42);
+    Types.T first(Value: 7);
+    Pair<Types.T, int> pair(First: first, Second: 11);
+    return Read<int>(reader, pair) - 42;
+}

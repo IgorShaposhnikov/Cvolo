@@ -1,0 +1,101 @@
+/// <summary>
+/// Feature: Transitive closed scalar calls in a user destructor preserve
+/// automatic child cleanup authority on each normal exit. Opaque calls
+/// remain outside the checked child epilogue contract.
+/// </summary>
+using System;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Increment(refvar int value)
+{
+	value = value + 1;
+}
+
+void Forward(refvar int value)
+{
+	Increment(refvar value);
+}
+
+void Observe(refvar int value)
+{
+	Console.WriteLine(value);
+}
+
+void ForwardOpaque(refvar int value)
+{
+	Observe(refvar value);
+}
+
+struct Parent
+{
+	int Id;
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		var observed = Id;
+		Forward(refvar observed);
+		Console.WriteLine(observed);
+		if (Id == 20)
+		{
+			return;
+		}
+
+		Console.WriteLine(99);
+	}
+}
+
+struct OpaqueParent
+{
+	int Id;
+	Child First;
+}
+
+extension OpaqueParent
+{
+	~OpaqueParent()
+	{
+		var observed = Id;
+		ForwardOpaque(refvar observed);
+	}
+}
+
+void Scope()
+{
+	Parent owner = Parent { Id = 10, First = Child { Id = 1 }, Second = Child { Id = 2 } };
+}
+
+void Replace()
+{
+	var Parent owner = Parent { Id = 20, First = Child { Id = 3 }, Second = Child { Id = 4 } };
+	owner = Parent { Id = 30, First = Child { Id = 5 }, Second = Child { Id = 6 } };
+}
+
+void Consume(Parent value)
+{
+}
+
+int main()
+{
+	Scope();
+	Replace();
+	Parent owner = Parent { Id = 40, First = Child { Id = 7 }, Second = Child { Id = 8 } };
+	Consume(owner);
+	return 0;
+}

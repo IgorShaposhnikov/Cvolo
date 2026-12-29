@@ -16,21 +16,41 @@ public sealed class CatchClauseSyntax(
 	bool isBare,
 	BlockStatementSyntax body) : SyntaxNode(span)
 {
+	/// <summary>
+	/// The syntax kind of a catch clause.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.CatchClause;
 
-	/// <summary>The error type named by the pattern (e.g. "ErrorCodes", "FileError"); null for a bare clause.</summary>
+	/// <summary>
+	/// The error type named by the pattern (e.g. "ErrorCodes", "FileError"); null for a bare clause.
+	/// </summary>
 	public string? ErrorTypeName { get; } = errorTypeName;
 
-	/// <summary>The enum variant for a value-pattern (e.g. "NotFound"); null otherwise.</summary>
+	/// <summary>
+	/// The enum variant for a value-pattern (e.g. "NotFound"); null otherwise.
+	/// </summary>
 	public string? VariantName { get; } = variantName;
 
-	/// <summary>The binding variable name for a type-pattern with binding (e.g. "fe"); null otherwise.</summary>
+	/// <summary>
+	/// The binding variable name for a type-pattern with binding (e.g. "fe"); null otherwise.
+	/// </summary>
 	public string? BindingName { get; } = bindingName;
 
-	/// <summary>True for the bare <c>catch { }</c> clause matching any unmatched error.</summary>
+	/// <summary>
+	/// True for the bare <c>catch { }</c> clause matching any unmatched error.
+	/// </summary>
 	public bool IsBare { get; } = isBare;
 
+	/// <summary>
+	/// The executable catch body.
+	/// </summary>
 	public BlockStatementSyntax Body { get; } = body;
 
-	public override IEnumerable<SyntaxNode> GetChildren() => [Body];
+	/// <summary>
+	/// Returns the catch body as a child node.
+	/// </summary>
+	public override IEnumerable<SyntaxNode> GetChildren()
+	{
+		return [Body];
+	}
 }

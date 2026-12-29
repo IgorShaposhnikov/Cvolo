@@ -1,0 +1,46 @@
+/// <summary>
+/// Feature: Raw pointer HIR distinguishes addresses, unchecked dereferences,
+/// original-width stepping, null comparison and representation conversions.
+/// </summary>
+using System;
+
+global var int GlobalValue;
+global var int* GlobalPointer;
+
+[UnsafeBody]
+int Calculate()
+{
+    var int[3] values = { 1, 2, 3 };
+    int* start = (int*)&values;
+    int* second = start + 1;
+    long offset = (long)1;
+    int* third = offset + second;
+    int* first = second - 1;
+    nuint bits = (nuint)third;
+    int* recovered = (int*)bits;
+    if (recovered == null)
+        return 1;
+
+    *recovered = 9;
+    if (first < recovered && *first == 1 && *second == 2 && values[2] == 9)
+        return 0;
+
+    return 2;
+}
+
+[UnsafeBody]
+int CalculateGlobal()
+{
+    GlobalValue = 17;
+    GlobalPointer = &GlobalValue;
+    GlobalPointer[0] = 42;
+    return *GlobalPointer;
+}
+
+int main()
+{
+    if (CalculateGlobal() != 42)
+        return 3;
+
+    return Calculate();
+}

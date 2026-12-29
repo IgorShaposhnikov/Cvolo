@@ -1,0 +1,49 @@
+/// <summary>
+/// Feature: Closed interface inheritance and requires clauses bind qualified
+/// arguments independently of an identically spelled generic parameter.
+/// </summary>
+interface IBase<A>
+{
+    int Read();
+}
+
+interface IRequired<A>
+{
+    int Tag();
+}
+
+interface IChild<T> : IBase<Types.T> for IRequired<Types.T>
+{
+}
+
+struct Reader
+{
+    int Value;
+}
+
+extension Reader : IRequired<Types.T>
+{
+    int Tag()
+    {
+        return 7;
+    }
+}
+
+extension Reader : IChild<int>
+{
+    int Read()
+    {
+        return 42;
+    }
+}
+
+int Read(IBase<Types.T> reader)
+{
+    return reader.Read();
+}
+
+int main()
+{
+    Reader reader(Value: 0);
+    return Read(reader) - 42;
+}

@@ -3,8 +3,14 @@ using Cvolo.CLI.Packages;
 
 namespace Cvolo.Commands;
 
+/// <summary>
+/// Root CLI command that registers the build, run, check, clean, and package subcommands.
+/// </summary>
 internal sealed class CvoloRootCommand : RootCommand
 {
+	/// <summary>
+	/// Creates the root command and attaches all subcommands exposed by the CLI.
+	/// </summary>
 	public CvoloRootCommand(
 		BuildCommand buildCommand,
 		NewCommand newCommand,

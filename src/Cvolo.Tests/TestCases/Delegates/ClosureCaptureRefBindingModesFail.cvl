@@ -1,0 +1,33 @@
+/// <summary>
+/// Feature: A direct ref lexical binding is never a lambda capture source in any mode.
+/// </summary>
+delegate int UnaryInt(int value);
+
+int DefaultMode()
+{
+    int value = 5;
+    ref borrowed = ref value;
+    UnaryInt operation = (x) => x + borrowed;
+    return operation(2);
+}
+
+int MoveMode()
+{
+    int value = 5;
+    ref borrowed = ref value;
+    UnaryInt operation = move (x) => x + borrowed;
+    return operation(2);
+}
+
+int RefMode()
+{
+    int value = 5;
+    ref borrowed = ref value;
+    UnaryInt operation = ref (x) => x + borrowed;
+    return operation(2);
+}
+
+int main()
+{
+    return 0;
+}

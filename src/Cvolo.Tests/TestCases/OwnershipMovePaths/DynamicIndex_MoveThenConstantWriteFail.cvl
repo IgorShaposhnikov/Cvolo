@@ -1,0 +1,46 @@
+// A dynamic move may overlap a later constant-index replacement.
+// Reject the replacement with CVL4221 because its previous ownership state is not proven.
+
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+int main()
+{
+    var Resource[2] values =
+    {
+        Resource
+        {
+            Id: 1
+        },
+        Resource
+        {
+            Id: 2
+        }
+    };
+    var int i = 1;
+
+    if (values.IsLive(i))
+    {
+        var Resource r = values[i];
+    }
+
+    values[0] = Resource
+    {
+        Id: 9
+    };
+    Console.WriteLine("end");
+
+    return 0;
+}

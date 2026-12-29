@@ -12,22 +12,55 @@ namespace Cvolo.Core.Diagnostics.Reporters;
 /// </summary>
 public sealed class MachineDiagnosticReporter : IDiagnosticReporter
 {
+	/// <summary>
+	/// Claims stdout exclusively for machine-readable lines.
+	/// </summary>
 	public bool Exclusive => true;
 
+	/// <summary>
+	/// Writes all diagnostics as machine-readable lines.
+	/// </summary>
+	/// <param name="diagnostics">Diagnostics to report as errors.</param>
+	/// <param name="headerWhenNoId">Fallback header label ignored by the machine format.</param>
 	public void ReportErrors(IReadOnlyList<Diagnostic> diagnostics, string headerWhenNoId)
-		=> WriteLines(diagnostics);
+	{
+		WriteLines(diagnostics);
+	}
 
+	/// <summary>
+	/// Writes unsuppressed warnings as machine-readable lines.
+	/// </summary>
+	/// <param name="diagnostics">Warnings to filter and report.</param>
+	/// <param name="suppressedIds">Identifiers excluded from the output.</param>
 	public void ReportWarnings(IReadOnlyList<Diagnostic> diagnostics, HashSet<string>? suppressedIds)
-		=> WriteLines(diagnostics.Where(d => d.Id is null || suppressedIds?.Contains(d.Id) != true));
+	{
+		WriteLines(diagnostics.Where(d => d.Id is null || suppressedIds?.Contains(d.Id) != true));
+	}
 
+	/// <summary>
+	/// Writes one synthetic diagnostic on the first source position.
+	/// </summary>
+	/// <param name="id">Optional diagnostic identifier.</param>
+	/// <param name="severity">Severity label for the synthetic diagnostic.</param>
+	/// <param name="message">Human-readable diagnostic message.</param>
+	/// <param name="file">File path associated with the failure.</param>
 	public void ReportSynthetic(string? id, string severity, string message, string file)
 	{
 		var prefix = id is null ? "" : id + ": ";
 		Console.Out.WriteLine($"{Normalize(file)}:1:1: {prefix}{message}");
 	}
 
-	public void ReportCheckSuccess() { /* no news is good news */ }
+	/// <summary>
+	/// Emits nothing when a check completes successfully.
+	/// </summary>
+	public void ReportCheckSuccess()
+	{
+	}
 
+	/// <summary>
+	/// Formats and writes each diagnostic as a single output line.
+	/// </summary>
+	/// <param name="diagnostics">Diagnostics to write in enumeration order.</param>
 	private static void WriteLines(IEnumerable<Diagnostic> diagnostics)
 	{
 		foreach (var diag in diagnostics)
@@ -39,5 +72,15 @@ public sealed class MachineDiagnosticReporter : IDiagnosticReporter
 		}
 	}
 
-	private static string Normalize(string path) => path.Replace('\\', '/');
+	/// <summary>
+	/// Normalizes a file path to forward slashes.
+	/// </summary>
+	/// <param name="path">File path to normalize.</param>
+	/// <returns>
+	/// The path with backslashes replaced by forward slashes.
+	/// </returns>
+	private static string Normalize(string path)
+	{
+		return path.Replace('\\', '/');
+	}
 }

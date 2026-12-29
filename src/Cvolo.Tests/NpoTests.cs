@@ -41,6 +41,24 @@ public sealed class NpoTests : CompilerTestBase
 		Assert.Contains(expectedError, stderr);
 	}
 
+	/// <summary>
+	/// Nullable descriptor formation, matched extraction through a loan,
+	/// and default absence must agree at both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void BoundNullablePatternsPreserveReferent(string optimization)
+	{
+		const string name = "BoundNullablePatterns";
+		var file = $"NPO/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "NPO");
+		Assert.Equal(0, runCode);
+		Assert.Equal(string.Empty, output.Trim());
+	}
+
 	[Fact]
 	public void FlatOption_Emits_FlatPointerLayout()
 	{

@@ -1,0 +1,91 @@
+/// <summary>
+/// Feature: A nested scalar field reborrow through a detached heap object
+/// retains its backing dependency. An opaque use of that field prevents
+/// independent release; an exclusively confined scalar read does not.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Inner
+{
+	int X;
+}
+
+struct Middle
+{
+	Inner Data;
+}
+
+struct Nested
+{
+	Middle Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int ReadField(ref int value)
+{
+	return value;
+}
+
+void ObserveField(ref int value)
+{
+	Console.WriteLine(value);
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound refvar Point Confined()
+{
+	var Point selected = heap Point { X: 10 };
+	var Nested independent = heap Nested { Value: Middle { Data: Inner { X: 20 } } };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref wholeLoan = ref independent;
+	ref fieldLoan = ref wholeLoan.Value.Data.X;
+	unrelated.Id = unrelated.Id + ReadField(ref fieldLoan);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Mixed()
+{
+	var Point selected = heap Point { X: 30 };
+	var Nested exposed = heap Nested { Value: Middle { Data: Inner { X: 40 } } };
+	var Resource unrelated = heap Resource { Id: 80 };
+	ref wholeLoan = ref exposed;
+	ref fieldLoan = ref wholeLoan.Value.Data.X;
+	unrelated.Id = unrelated.Id + ReadField(ref fieldLoan);
+	ObserveField(ref fieldLoan);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar confined = Confined();
+	Console.WriteLine(confined.X);
+	refvar mixed = Mixed();
+	Console.WriteLine(mixed.X);
+	return 0;
+}

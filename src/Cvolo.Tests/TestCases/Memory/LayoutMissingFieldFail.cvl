@@ -1,0 +1,10 @@
+struct Header
+{
+    int First;
+}
+
+int main()
+{
+    val int offset = offsetof<Header>(Missing);
+    return offset;
+}

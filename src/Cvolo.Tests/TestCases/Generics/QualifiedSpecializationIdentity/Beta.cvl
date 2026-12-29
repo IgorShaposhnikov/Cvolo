@@ -1,0 +1,10 @@
+/// <summary>
+/// Feature: Independently declared generic functions retain their own declaration
+/// identity and body even when the short name and concrete signature match.
+/// </summary>
+namespace Beta;
+
+public int Read<T>(T value)
+{
+    return 22;
+}

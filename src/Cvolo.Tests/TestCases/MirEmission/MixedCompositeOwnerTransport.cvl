@@ -1,0 +1,60 @@
+/// <summary>
+/// Feature: Detached aggregate metadata and opaque tagged owner fields
+/// retain distinct storage and cleanup responsibilities on local moves.
+/// </summary>
+global var int trace = 0;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+struct Payload
+{
+	int Marker;
+	int Extra;
+}
+
+union Choice
+{
+	Resource Item;
+	int Code;
+}
+
+struct Envelope
+{
+	Payload Data;
+	Choice Selected;
+	Resource Extra;
+}
+
+int main()
+{
+	{
+		var Envelope source = Envelope
+		{
+			Data: Payload { Marker: 7, Extra: 8 },
+			Selected: Choice { Item: Resource { Id: 1 } },
+			Extra: Resource { Id: 2 }
+		};
+		Choice selected = source.Selected;
+		source.Selected = Choice { Code: 0 };
+		var Envelope destination = source;
+		destination.Selected = Choice { Item: Resource { Id: 3 } };
+
+		if (destination.Data.Marker != 7 || destination.Data.Extra != 8)
+		{
+			return 1;
+		}
+	}
+
+	return trace == 321 ? 0 : 2;
+}

@@ -1,0 +1,29 @@
+using System;
+
+// The omitted ordinary argument is not used to infer T. Type inference still comes only from
+// the written value argument, and explicit versus omitted labels share one specialization per T.
+void Describe<T>(T value, string label = "omitted")
+{
+    Console.WriteLine($"{value}:{label}");
+}
+
+// Both candidates are applicable to one written argument. Conversion ranks tie, so the candidate
+// with fewer omitted defaults wins.
+int Choose(int value, int second = 2, int third = 3)
+{
+    return 1;
+}
+
+int Choose(int value, int second = 2)
+{
+    return 2;
+}
+
+int main()
+{
+    Describe<int>(5);
+    Describe<int>(6, "explicit");
+    Describe(7);
+    Console.WriteLine($"choose:{Choose(1)}");
+    return 0;
+}

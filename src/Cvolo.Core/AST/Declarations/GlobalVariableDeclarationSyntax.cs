@@ -1,9 +1,11 @@
 using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Core.AST.Declarations;
 
+/// <summary>
+/// A global variable declaration with its type, mutability, and optional initializer.
+/// </summary>
 public sealed class GlobalVariableDeclarationSyntax(
 	TextSpan span,
 	string type,
@@ -15,13 +17,39 @@ public sealed class GlobalVariableDeclarationSyntax(
 	bool isForeign = false,
 	string? callingConvention = null) : SyntaxNode(span)
 {
+	/// <summary>
+	/// The syntax kind of a global variable declaration.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.GlobalVariableDeclaration;
 
+	/// <summary>
+	/// The declared variable type as written in source.
+	/// </summary>
 	public string Type { get; } = type;
+
+	/// <summary>
+	/// The declared global variable name.
+	/// </summary>
 	public string Name { get; } = name;
+
+	/// <summary>
+	/// The optional initializer expression.
+	/// </summary>
 	public ExpressionSyntax? Initializer { get; } = initializer;
+
+	/// <summary>
+	/// True when the global is declared mutable.
+	/// </summary>
 	public bool IsMutable { get; } = isMutable;
+
+	/// <summary>
+	/// The effective visibility used by binding and emission.
+	/// </summary>
 	public Visibility Visibility { get; } = visibility ?? Visibility.Internal;
+
+	/// <summary>
+	/// Attributes applied to the global declaration.
+	/// </summary>
 	public IReadOnlyList<AttributeSyntax> Attributes { get; } = attributes ?? [];
 
 	/// <summary>
@@ -38,9 +66,14 @@ public sealed class GlobalVariableDeclarationSyntax(
 	/// </summary>
 	public string? CallingConvention { get; } = callingConvention;
 
+	/// <summary>
+	/// Returns the initializer expression when present.
+	/// </summary>
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
 		if (Initializer is not null)
+		{
 			yield return Initializer;
+		}
 	}
 }

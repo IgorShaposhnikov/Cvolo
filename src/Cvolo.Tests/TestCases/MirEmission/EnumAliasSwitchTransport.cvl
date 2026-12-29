@@ -1,0 +1,64 @@
+/// <summary>
+/// Feature: Enum switches preserve the first matching source arm for
+/// numeric aliases and observe borrowed enum storage without copying a loan.
+/// </summary>
+enum State : byte
+{
+	First = 1,
+	Alias = 1,
+	Other = 2
+}
+
+int Classify(State value)
+{
+	var result = 0;
+	switch (value)
+	{
+		case Alias:
+			result = 11;
+		case First:
+			result = 99;
+		case Other:
+			result = 22;
+	}
+
+	return result;
+}
+
+int ClassifyBorrowed(ref State value)
+{
+	var result = 0;
+	switch (value)
+	{
+		case First:
+			result = 33;
+		case Alias:
+			result = 99;
+		default:
+			result = 44;
+	}
+
+	return result;
+}
+
+int main()
+{
+	if (Classify(State.First) != 11 || Classify(State.Alias) != 11 || Classify(State.Other) != 22)
+	{
+		return 1;
+	}
+
+	var State state = State.Alias;
+	if (ClassifyBorrowed(ref state) != 33)
+	{
+		return 2;
+	}
+
+	state = State.Other;
+	if (ClassifyBorrowed(ref state) != 44)
+	{
+		return 3;
+	}
+
+	return 0;
+}

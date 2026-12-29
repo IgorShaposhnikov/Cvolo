@@ -1,186 +1,239 @@
+using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 
 /// <summary>
-/// Provides shared aggregate layout helpers used by LLVM emission without changing the compiler's
-/// existing layout semantics.
+/// LLVM-facing view of admitted physical layout plans. No physical fact
+/// can be recovered from a missing receipt or source fallback.
 /// </summary>
 /// <remarks>
-/// This class centralizes field/variant indexing plus target-pointer-aware natural object layout.
-/// It is used for sizeof/raw-union storage decisions only; function argument/return ABI
-/// classification remains a separate target-specific concern.
+/// Prepared physical contracts are the only layout authority. Every
+/// missing struct, union or field receipt is rejected before emission.
+/// The legacy layout-service callbacks remain only for isolated tests.
 /// </remarks>
-internal sealed class AggregateLayout(int nativePointerBits = 64)
+internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProvider, Func<PreparedPhysicalContracts?>? physicalProvider = null, Func<bool>? verifiedProvider = null)
 {
-	private readonly int _nativePointerBytes = Math.Max(1, nativePointerBits / 8);
-
 	/// <summary>
-	/// Returns the declaration-order index of a field in a Cvolo struct.
+	/// Legacy layout service used only by isolated adapters.
 	/// </summary>
-	/// <exception cref="KeyNotFoundException">Thrown when the requested field is not declared.</exception>
-	public int GetFieldIndex(StructTypeSymbol type, string name)
+	private TypeLayoutService Service
 	{
-		for (var i = 0; i < type.Fields.Count; i++)
+		get
 		{
-			if (type.Fields[i].Name == name)
-				return i;
-		}
+			var service = layoutServiceProvider();
+			if (service is not null)
+				return service;
 
-		throw new KeyNotFoundException($"Field {name} not found in struct {type.Name}");
+			throw new InvalidOperationException("Aggregate emission requires a physical layout receipt.");
+		}
 	}
 
 	/// <summary>
-	/// Returns the declaration-order index of a variant in a Cvolo union.
+	/// Indicates whether verified layout receipts are required.
 	/// </summary>
-	/// <exception cref="KeyNotFoundException">Thrown when the requested variant is not declared.</exception>
+	private bool VerifiedLayout
+	{
+		get
+		{
+			return verifiedProvider?.Invoke() ?? true;
+		}
+	}
+
+	/// <summary>
+	/// Returns the physical plan only for a completed concrete struct.
+	/// Missing receipts are rejected.
+	/// </summary>
+	/// <param name="type">Concrete struct type whose plan is requested.</param>
+	/// <returns>
+	/// Prepared physical struct layout plan.
+	/// </returns>
+	public StructLayoutPlan RequireStructPlan(StructTypeSymbol type)
+	{
+		if (physicalProvider?.Invoke() is { } physical && physical.TryGetStructPlan(type, out var plan))
+			return plan;
+
+		throw new InvalidOperationException($"Verified module has no struct layout receipt for '{type.Name}'.");
+	}
+
+	/// <summary>
+	/// Uses the prepared union representation. Missing receipts are rejected.
+	/// </summary>
+	/// <param name="type">Union type whose plan is requested.</param>
+	/// <returns>
+	/// Prepared physical union layout plan.
+	/// </returns>
+	public UnionLayoutPlan RequireUnionPlan(UnionTypeSymbol type)
+	{
+		if (physicalProvider?.Invoke() is { } physical && physical.TryGetUnionPlan(type, out var plan))
+			return plan;
+
+		throw new InvalidOperationException($"Verified module has no union layout receipt for '{type.Name}'.");
+	}
+
+	/// <summary>
+	/// Returns the authoritative physical slot of a semantic field.
+	/// </summary>
+	/// <param name="type">Struct type declaring the field.</param>
+	/// <param name="name">Semantic field name.</param>
+	/// <returns>
+	/// Physical slot assigned to the field.
+	/// </returns>
+	public int GetFieldIndex(StructTypeSymbol type, string name)
+	{
+		return RequireStructPlan(type).PhysicalIndex(name);
+	}
+
+	/// <summary>
+	/// Returns semantic fields in physical order, without changing the declaration's logical order.
+	/// </summary>
+	/// <param name="type">Struct type whose fields are requested.</param>
+	/// <returns>
+	/// Semantic fields ordered by physical slot.
+	/// </returns>
+	public IReadOnlyList<StructFieldSymbol> GetPhysicalFields(StructTypeSymbol type)
+	{
+		var fields = RequireStructFields(type);
+		var plan = RequireStructPlan(type);
+
+		return [.. plan.PhysicalFields.Select(field => fields[field.DeclarationIndex])];
+	}
+
+	/// <summary>
+	/// Resolves a physical slot back to its semantic field.
+	/// </summary>
+	/// <param name="type">Struct type declaring the field.</param>
+	/// <param name="physicalIndex">Physical field slot index.</param>
+	/// <returns>
+	/// Semantic field stored in the physical slot.
+	/// </returns>
+	public StructFieldSymbol GetFieldAtPhysicalIndex(StructTypeSymbol type, int physicalIndex)
+	{
+		var field = RequireStructPlan(type).FieldAtPhysicalIndex(physicalIndex);
+
+		return RequireStructFields(type)[field.DeclarationIndex];
+	}
+
+	/// <summary>
+	/// Strict emission cannot reread a mutable declaration field schedule.
+	/// </summary>
+	/// <param name="type">Struct type whose field schedule is requested.</param>
+	/// <returns>
+	/// Semantic fields in declaration order.
+	/// </returns>
+	private IReadOnlyList<StructFieldSymbol> RequireStructFields(StructTypeSymbol type)
+	{
+		if (physicalProvider?.Invoke() is { } physical && physical.TryGetStructFields(type, out var fields))
+			return fields;
+
+		throw new InvalidOperationException($"Verified module has no field schedule for '{type.Name}'.");
+	}
+
+	/// <summary>
+	/// Reads the field offset for physical access metadata from the same selected struct plan.
+	/// </summary>
+	/// <param name="type">Struct type declaring the field.</param>
+	/// <param name="physicalIndex">Physical field slot index.</param>
+	/// <returns>
+	/// Byte offset of the physical field.</returns>
+	public long GetFieldOffset(StructTypeSymbol type, int physicalIndex)
+	{
+		return RequireStructPlan(type).FieldAtPhysicalIndex(physicalIndex).Offset;
+	}
+
+	/// <summary>
+	/// Returns the semantic tag value of a union variant, not a physical slot.
+	/// </summary>
+	/// <param name="type">Union type declaring the variant.</param>
+	/// <param name="name">Variant name.</param>
+	/// <returns>
+	/// Semantic tag ordinal of the variant.
+	/// </returns>
+	/// <remarks>
+	/// Linear name lookup over mutable declaration fields is retained only for the transitional
+	/// source adapter and retires at the 11.8 verified-module final cutover.
+	/// </remarks>
 	public int GetFieldIndex(UnionTypeSymbol type, string name)
 	{
-		for (var i = 0; i < type.Fields.Count; i++)
+		if (physicalProvider?.Invoke() is { } physical && physical.TryGetUnionVariantOrdinal(type, name, out var ordinal))
+			return ordinal;
+
+		if (verifiedProvider?.Invoke() == true)
+			throw new InvalidOperationException($"Verified module has no variant receipt for '{type.Name}.{name}'.");
+
+		for (var index = 0; index < type.Fields.Count; index++)
 		{
-			if (type.Fields[i].Name == name)
-				return i;
+			if (type.Fields[index].Name == name)
+				return index;
 		}
 
 		throw new KeyNotFoundException($"Variant {name} not found in union {type.Name}");
 	}
 
 	/// <summary>
-	/// Returns the compiler's current byte-size estimate for a semantic Cvolo type.
+	/// Reads the complete physical size. Missing or invalid layouts cannot reach code generation.
 	/// </summary>
-	/// <remarks>
-	/// Structs and raw unions use natural padding/alignment and pointer-sized forms follow the
-	/// active target width. Function-call ABI classification is intentionally not inferred here.
-	/// </remarks>
+	/// <param name="type">Type whose byte size is requested.</param>
+	/// <returns>
+	/// Storage size in bytes.
+	/// </returns>
 	public int GetByteSize(TypeSymbol type)
 	{
-		if (type is null) return 0;
-		if (type.Equals(TypeSymbol.String) || type is PointerTypeSymbol or RawPointerTypeSymbol) return _nativePointerBytes;
-		if (type is SliceTypeSymbol) return AlignUp(_nativePointerBytes + 4, Math.Max(_nativePointerBytes, 4));
-		if (type is DelegateTypeSymbol delegateType)
-			return delegateType.IsNative
-				? _nativePointerBytes
-				: DelegateTypeSymbol.SafeDelegateWordCount * _nativePointerBytes;
-		if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt) || type.Equals(TypeSymbol.Float)) return 4;
-		if (type.Equals(TypeSymbol.Long) || type.Equals(TypeSymbol.ULong) || type.Equals(TypeSymbol.Double)) return 8;
-		if (type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt)) return _nativePointerBytes;
-		if (type.Equals(TypeSymbol.Short) || type.Equals(TypeSymbol.UShort)) return 2;
-		if (type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Byte) || type.Equals(TypeSymbol.Bool) || type.Equals(TypeSymbol.Char)) return 1;
-		if (type is ArrayTypeSymbol arrayType) return GetByteSize(arrayType.ElementType) * arrayType.Size;
-
-		if (type is StructTypeSymbol structType)
-			return GetNativeAggregateLayout(structType).Size;
-
-		if (type is UnionTypeSymbol unionType)
-		{
-			if (unionType.IsNpoEligible)
-				return _nativePointerBytes;
-
-			if (unionType.IsUnsafe)
-				return GetRawUnionLayout(unionType).ByteSize;
-
-			var maxPayload = unionType.Fields
-				.Where(field => !field.IsVoidVariant)
-				.Select(field => GetByteSize(field.Type))
-				.DefaultIfEmpty(0)
-				.Max();
-			return 1 + maxPayload;
-		}
-
-		if (type is EnumTypeSymbol enumType)
-			return GetByteSize(enumType.StorageType);
-
-		return 4;
+		return checked((int)RequireLayout(type).Size);
 	}
 
 	/// <summary>
-	/// Returns the C-ABI layout of a raw 'unsafe union': its store size is the largest field size
-	/// rounded up to the largest field alignment, and its alignment is that largest field alignment.
+	/// Reads the selected raw-union representation.
 	/// </summary>
-	/// <remarks>
-	/// Uses the C natural-alignment rules (each field starts at offset 0; the union's size is
-	/// rounded up to its alignment). Arrays and nested structs/raw unions are computed recursively
-	/// with C padding so the backing type matches what a C compiler would emit for the union.
-	/// </remarks>
+	/// <param name="type">Union type whose raw layout is requested.</param>
+	/// <returns>
+	/// Raw union byte size and alignment.
+	/// </returns>
 	public (int ByteSize, int Alignment) GetRawUnionLayout(UnionTypeSymbol type)
 	{
-		var maxFieldSize = 0;
-		var maxFieldAlignment = 1;
-		foreach (var field in type.Fields)
-		{
-			if (field.IsVoidVariant)
-				continue;
-
-			var (size, alignment) = GetNativeAggregateLayout(field.Type);
-			maxFieldSize = Math.Max(maxFieldSize, size);
-			maxFieldAlignment = Math.Max(maxFieldAlignment, alignment);
-		}
-
-		var roundedSize = AlignUp(maxFieldSize, maxFieldAlignment);
-		return (roundedSize, maxFieldAlignment);
+		return GetNativeLayout(type);
 	}
 
-	public (int Size, int Alignment) GetNativeLayout(TypeSymbol type) => GetNativeAggregateLayout(type);
-
-	private (int Size, int Alignment) GetNativeAggregateLayout(TypeSymbol type)
+	/// <summary>
+	/// Reads the native storage size and alignment for a type.
+	/// </summary>
+	/// <param name="type">Type whose native layout is requested.</param>
+	/// <returns>
+	/// Native size and alignment in bytes.
+	/// </returns>
+	public (int Size, int Alignment) GetNativeLayout(TypeSymbol type)
 	{
-		if (type.Equals(TypeSymbol.String) || type is PointerTypeSymbol or RawPointerTypeSymbol)
-		{
-			return (_nativePointerBytes, _nativePointerBytes);
-		}
+		var layout = RequireLayout(type);
 
-		if (type is SliceTypeSymbol)
-		{
-			var alignment = Math.Max(_nativePointerBytes, 4);
-			return (AlignUp(_nativePointerBytes + 4, alignment), alignment);
-		}
-
-		if (type is DelegateTypeSymbol delegateType)
-		{
-			var words = delegateType.IsNative ? 1 : DelegateTypeSymbol.SafeDelegateWordCount;
-			return (words * _nativePointerBytes, _nativePointerBytes);
-		}
-
-		if (type is EnumTypeSymbol enumType)
-		{
-			return GetNativeAggregateLayout(enumType.StorageType);
-		}
-
-		if (type is ArrayTypeSymbol arrayType)
-		{
-			var (elementSize, elementAlignment) = GetNativeAggregateLayout(arrayType.ElementType);
-			return (elementSize * arrayType.Size, elementAlignment);
-		}
-
-		if (type is StructTypeSymbol structType)
-		{
-			var offset = 0;
-			var alignment = 1;
-			foreach (var field in structType.Fields)
-			{
-				var (fieldSize, fieldAlignment) = GetNativeAggregateLayout(field.Type);
-				offset = AlignUp(offset, fieldAlignment) + fieldSize;
-				alignment = Math.Max(alignment, fieldAlignment);
-			}
-
-			return (AlignUp(offset, alignment), alignment);
-		}
-
-		if (type is UnionTypeSymbol nestedUnion && nestedUnion.IsUnsafe)
-			return GetRawUnionLayout(nestedUnion);
-
-		if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt) || type.Equals(TypeSymbol.Float)) return (4, 4);
-		if (type.Equals(TypeSymbol.Long) || type.Equals(TypeSymbol.ULong) || type.Equals(TypeSymbol.Double)) return (8, 8);
-		if (type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt)) return (_nativePointerBytes, _nativePointerBytes);
-		if (type.Equals(TypeSymbol.Short) || type.Equals(TypeSymbol.UShort)) return (2, 2);
-		if (type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Byte) || type.Equals(TypeSymbol.Bool) || type.Equals(TypeSymbol.Char)) return (1, 1);
-		return (8, 8);
+		return (checked((int)layout.Size), checked((int)layout.Alignment));
 	}
 
-	private static int AlignUp(int value, int alignment)
+	/// <summary>
+	/// Reads the concrete layout receipt, rejecting missing receipts in verified emission.
+	/// </summary>
+	/// <param name="type">Type whose layout receipt is requested.</param>
+	/// <returns>
+	/// Concrete layout for the type.
+	/// </returns>
+	/// <remarks>
+	/// The mutable layout-service fallback belongs only to transitional source-adapter emission
+	/// and the isolated syntax test adapter; it retires at the 11.8 verified-module final cutover.
+	/// </remarks>
+	private TypeLayout RequireLayout(TypeSymbol type)
 	{
-		return (value + alignment - 1) / Math.Max(1, alignment) * Math.Max(1, alignment);
+		if (physicalProvider?.Invoke() is { } physical && physical.TryGetLayout(type, out var prepared))
+			return prepared;
+
+		if (verifiedProvider?.Invoke() == true)
+			throw new InvalidOperationException($"Verified module has no storage layout receipt for '{type.Name}'.");
+
+		if (!Service.TryGetLayout(type, out var layout))
+		{
+			throw new InvalidOperationException($"No concrete layout for '{type.Name}' is available for emission.");
+		}
+
+		return layout;
 	}
 }

@@ -1,0 +1,46 @@
+/// <summary>
+/// Feature: Shared cleanup routes preserve staged return values and
+/// registration-time scalar snapshots across conditional and loop exits.
+/// </summary>
+int Snapshot(int value)
+{
+	var copy = value;
+	defer
+	{
+		var ignored = 12 / copy;
+	}
+
+	copy = 0;
+	return copy;
+}
+
+int Counted(int count)
+{
+	outer:
+	{
+		for (var int i = 0; i < count; i++)
+		{
+			defer outer
+			{
+				var ignored = 1;
+			}
+
+			if (i == 2)
+			{
+				return 9;
+			}
+		}
+
+		return 7;
+	}
+}
+
+int main()
+{
+	if (Snapshot(3) != 0 || Counted(0) != 7 || Counted(2) != 7 || Counted(4) != 9)
+	{
+		return 1;
+	}
+
+	return 0;
+}

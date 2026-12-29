@@ -1,0 +1,18 @@
+/// <summary>
+/// Feature: Bare default cannot form a non-null safe delegate field (CVL4196).
+/// </summary>
+
+delegate int Transform(int value);
+
+struct Slot
+{
+    Transform Handler;
+    int Id;
+}
+
+global Slot Value = Slot { Handler = default, Id = 1 };
+
+int main()
+{
+    return 0;
+}

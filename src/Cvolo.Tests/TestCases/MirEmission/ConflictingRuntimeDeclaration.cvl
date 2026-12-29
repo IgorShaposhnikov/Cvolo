@@ -1,0 +1,10 @@
+/// <summary>
+/// Feature: A native declaration with a conflicting compiler runtime
+/// signature cannot obtain a verified executable capability.
+/// </summary>
+extern int malloc(int size);
+
+int main()
+{
+	return 0;
+}

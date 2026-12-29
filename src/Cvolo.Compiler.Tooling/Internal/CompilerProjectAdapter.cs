@@ -1,4 +1,3 @@
-using Cvolo.Packaging;
 using Cvolo.Projects;
 
 namespace Cvolo.Compiler.Tooling.Internal;
@@ -24,10 +23,11 @@ internal static class CompilerProjectAdapter
 		string projectPath,
 		Func<DocumentId> allocateDocumentId,
 		IReadOnlyList<string>? libraryPaths = null,
-		PackageCache? packageCache = null,
+		object? packageCache = null,
 		IReadOnlyDictionary<string, string>? sourceOverrides = null,
 		IReadOnlyDictionary<string, DocumentId>? existingDocumentIds = null,
-		bool allowRestore = true)
+		bool allowRestore = true,
+		Func<string, string>? readText = null)
 	{
 		var semanticRoot = Directory.Exists(projectPath)
 			? Path.GetFullPath(projectPath)
@@ -43,15 +43,15 @@ internal static class CompilerProjectAdapter
 					: Path.GetFullPath(path, semanticRoot))
 				.ToArray();
 
-		var universe = ProjectUniverseLoader.Load(new ProjectUniverseRequest(
+		var universe = ProjectUniverseLoader.LoadWorkspace(
 			projectPath,
-			CompilerBaseDir: AppContext.BaseDirectory,
-			LoadPackages: true,
-			PackageCache: packageCache,
-			LibraryPaths: resolvedLibraryPaths,
-			RestorePackages: manifestBacked && allowRestore,
-			IgnoreAncestorProject: !manifestBacked,
-			SourceOverrides: sourceOverrides));
+			compilerBaseDir: AppContext.BaseDirectory,
+			loadPackages: true,
+			packageCache: packageCache,
+			libraryPaths: resolvedLibraryPaths,
+			restorePackages: manifestBacked && allowRestore,
+			ignoreAncestorProject: !manifestBacked,
+			sourceOverrides: sourceOverrides);
 
 		var documents = new Dictionary<DocumentId, DocumentSnapshot>();
 
@@ -60,7 +60,7 @@ internal static class CompilerProjectAdapter
 			var fullPath = Path.GetFullPath(file);
 			var text = sourceOverrides is not null && sourceOverrides.TryGetValue(fullPath, out var overrideText)
 				? overrideText
-				: File.ReadAllText(fullPath);
+				: (readText ?? File.ReadAllText)(fullPath);
 			var sourceText = SourceText.From(text);
 			var docId = existingDocumentIds is not null && existingDocumentIds.TryGetValue(fullPath, out var existing)
 				? existing
@@ -68,8 +68,7 @@ internal static class CompilerProjectAdapter
 			documents[docId] = new DocumentSnapshot(docId, fullPath, sourceText, null);
 		}
 
-		var packageSources = universe.PackageArtifacts
-			.SelectMany(artifact => artifact.SourceFiles ?? [])
+		var packageSources = universe.PackageSources
 			.Select(source => new PackageSourceDocument(
 				source.PackageId,
 				source.Version,
@@ -80,6 +79,18 @@ internal static class CompilerProjectAdapter
 
 		return (documents, universe.ExternalUnits, packageSources, universe.Project.BaseSourceFiles);
 	}
+
+	/// <summary>
+	/// Checks whether the project input is a manifest file or a directory containing exactly one
+	/// project manifest.
+	/// </summary>
+	/// <param name="projectPath">
+	/// The project file or directory path to classify.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the input is backed by a single project manifest; otherwise
+	/// <see langword="false"/>.
+	/// </returns>
 	private static bool IsManifestBackedInput(string projectPath)
 	{
 		if (File.Exists(projectPath))
@@ -90,5 +101,4 @@ internal static class CompilerProjectAdapter
 
 		return Directory.GetFiles(projectPath, "*.cvlproj", SearchOption.TopDirectoryOnly).Length == 1;
 	}
-
 }

@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: The selected byte-width shift guard rejects a count
+/// equal to the original width even though operands are widened.
+/// </summary>
+int Shift(byte value, int count)
+{
+	return value << count;
+}
+
+int main()
+{
+	byte value = 5;
+	return Shift(value, 8);
+}

@@ -1,0 +1,67 @@
+/// <summary>
+/// Feature: Explicit default formation of a nullable reference retains
+/// no heap backing, including when returned through a readonly descriptor.
+/// Other return edges retain only the allocation referenced by Some.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound Option<ref Point> Build(bool some)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref selectedAlias = ref selected;
+	if (some)
+	{
+		return Option<ref Point> { Some: selectedAlias };
+	}
+
+	return default(Option<ref Point>);
+}
+
+unbound Option<ref Point> Absent()
+{
+	var Resource unrelated = heap Resource { Id: 70 };
+	Option<ref Point> descriptor = default(Option<ref Point>);
+	return descriptor;
+}
+
+int main()
+{
+	var some = Build(true);
+	if (some is Some value)
+	{
+		Console.WriteLine(value.X);
+	}
+
+	var none = Build(false);
+	if (none is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	var absent = Absent();
+	if (absent is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	return 0;
+}

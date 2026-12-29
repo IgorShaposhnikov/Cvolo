@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
@@ -22,92 +23,127 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 {
 	private readonly AttributeValidator _attributes = new(context);
 
+	// Template lookup and specialization storage still share a base-name slot. Keep
+	// its actual declaration origin during registration, independently of SymbolUnits,
+	// which ordinary overloads can also update.
+	private readonly Dictionary<string, CompilationUnitSyntax> _templateOwners = new(StringComparer.Ordinal);
+
 	/// <summary>
 	/// Export symbol names already claimed by an <c>expose extern</c> function in this module.
 	/// </summary>
 	private readonly HashSet<string> _exportSymbolNames = [];
 
+	private GlobalVariableRegistrar? _globals;
+
+	/// <summary>
+	/// Protects the currently shared template slot from replacement by an independent
+	/// package declaration. Ordinary overloads remain independent of the template slot.
+	/// </summary>
+	private bool TryRegisterTemplateOwner(FunctionDeclarationSyntax declaration, string name)
+	{
+		if (_templateOwners.TryGetValue(name, out var existing))
+		{
+			var hasCollision = ReportProducerCollision(declaration, name, existing);
+			if (hasCollision)
+				return false;
+		}
+
+		_templateOwners[name] = context.CurrentUnit!;
+		context.RegisterFunctionTemplateUnit(declaration, context.CurrentUnit!);
+
+		return true;
+	}
+
+	/// <summary>
+	/// Diagnoses a producer collision before publication into a name-keyed callable table.
+	/// The existing source language has no producer-qualified selection for this slot.
+	/// </summary>
+	private bool ReportProducerCollision(FunctionDeclarationSyntax declaration, string name, CompilationUnitSyntax? existing)
+	{
+		var conflict = context.DescribeProducerConflict(existing, context.CurrentUnit);
+		if (conflict is null)
+			return false;
+
+		var message = $"Callable '{name}' is ambiguous between {conflict}; current lookup cannot distinguish the declarations.";
+		context.Diagnostics.Report(
+			context.FileContexts[context.CurrentUnit!],
+			declaration.NameSpan,
+			message,
+			DiagnosticIds.DuplicateDefinitionOf);
+
+		return true;
+	}
+
 	/// <summary>
 	/// Registers an ordinary free-function declaration, including generic/interface/protocol templates,
-	/// overload identity, attributes, safety metadata, and explicit generic specializations.
+	/// overload identity, attributes, and safety metadata.
 	/// </summary>
 	public void DeclareFunction(FunctionDeclarationSyntax func)
 	{
 		// Receiver markers ('ref this' / 'refvar this') are only valid on extension methods.
 		if (func.Receiver != ReceiverContract.None)
 		{
-			context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], func.NameSpan,
-				"Receiver parameter ('refvar this' / 'ref this') is only allowed on extension methods.", DiagnosticIds.ReceiverParameterRefvarThisRefThisIsOnlyAllowedOnExtensionMe);
+			var message = "Receiver parameter ('refvar this' / 'ref this') is only allowed on extension methods.";
+			context.Diagnostics.Report(
+				context.FileContexts[context.CurrentUnit!],
+				func.NameSpan,
+				message,
+				DiagnosticIds.ReceiverParameterRefvarThisRefThisIsOnlyAllowedOnExtensionMe);
+
 			return;
 		}
 
-		// Entry point (main / Main) is always global, lowercase, and unmangled
+		// Entry point (main / Main) is always global, lowercase, and unmangled.
 		var mangledName = func.Name == "main" || func.Name == "Main"
 			? "main"
 			: context.GetMangledName(func.Name, context.CurrentNamespace);
 
-		// If this is a generic function template, register it as a template
+		DefaultArgumentBinder.ValidateTrailingRun(func.Parameters, context);
+
+		// If this is a generic function template, register it as a template.
 		if (func.GenericParameters.Count > 0)
 		{
-			// Check if all generic parameters are concrete types (explicit specialization)
-			var isSpecialization = func.GenericParameters.All(p => context.ResolveType(p) != null);
-
-			if (isSpecialization)
-			{
-				var rawName = $"{mangledName}<{string.Join(",", func.GenericParameters)}>";
-				// Canonical Name
-				var instName = context.NormalizeGenericName(rawName);
-
-				var returnType = context.ResolveType(func.ReturnType);
-				context.SymbolUnits[mangledName] = context.CurrentUnit!;
-				if (returnType is null)
-				{
-					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, func.ReturnTypeSpan, $"Unknown return type '{func.ReturnType}'", DiagnosticIds.UnknownReturnType);
-					return;
-				}
-
-				var specParameters = new List<ParameterSymbol>();
-				foreach (var param in func.Parameters)
-				{
-					var paramType = context.ResolveType(param.Type);
-					if (paramType is null)
-					{
-						var currentFileContext = context.FileContexts[context.CurrentUnit!];
-						context.Diagnostics.Report(currentFileContext, param.Span, $"Unknown parameter type '{param.Type}'", DiagnosticIds.UnknownParameterType);
-						continue;
-					}
-
-					specParameters.Add(new ParameterSymbol(param.Name, paramType));
-				}
-
-				var instSymbol = new FunctionSymbol(instName, returnType!, specParameters)
-				{
-					Visibility = func.Visibility,
-					SafetyTier = func.Modifier ?? SafetyTier.Safe,
-					DeclaringUnit = context.CurrentUnit
-				};
-				context.MonomorphizedFunctions[instName] = instSymbol;
-
-				var instDecl = new FunctionDeclarationSyntax(func.Span, func.ReturnType, instName, [], func.Parameters, func.Body, modifier: func.Modifier, visibility: func.Visibility, callingConvention: func.CallingConvention, bindingKind: func.BindingKind);
-				context.MonomorphizedFunctionDecls.Add(instDecl);
+			if (!TryRegisterTemplateOwner(func, mangledName))
 				return;
-			}
 
-			// Record the original template file unit
+			// Record the original template file unit.
 			context.SymbolUnits[mangledName] = context.CurrentUnit!;
 
 			context.GenericFunctionTemplates[mangledName] = func;
+
+			// A generic template whose annotation is a specialized interface is also an interface
+			// dispatch template; it needs a concrete owner binding at each call before the scalar
+			// specialization can be cached or validated.
+			var hasInterfaceParameter = false;
+			context.PushGenericScope("function", func.Name, func.GenericParameters, func);
+			try
+			{
+				hasInterfaceParameter = func.Parameters.Any(IsInterfaceTypedParameter);
+			}
+			finally
+			{
+				context.PopGenericScope();
+			}
+
+			if (hasInterfaceParameter)
+			{
+				context.InterfaceFunctionTemplates[mangledName] = func;
+			}
+
 			return;
 		}
 
 		// A function with any nominal-interface-typed parameter is an implicit generic template:
 		// the interface name has no value representation, so it is monomorphized at each call site
 		// with the concrete conforming argument type (static-only dispatch, no vtable).
-		if (func.Parameters.Any(p => IsInterfaceTypedParameter(p)))
+		if (func.Parameters.Any(IsInterfaceTypedParameter))
 		{
+			if (!TryRegisterTemplateOwner(func, mangledName))
+				return;
+
 			context.SymbolUnits[mangledName] = context.CurrentUnit!;
 			context.InterfaceFunctionTemplates[mangledName] = func;
+
 			return;
 		}
 
@@ -115,86 +151,133 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		// generic template: a protocol name has no value representation, so it is
 		// monomorphized at each call site with the structurally conforming
 		// concrete argument type (static-only dispatch, no vtable).
-		if (func.Parameters.Any(p => IsProtocolTypedParameter(p)))
+		if (func.Parameters.Any(IsProtocolTypedParameter))
 		{
+			if (!TryRegisterTemplateOwner(func, mangledName))
+				return;
+
 			context.SymbolUnits[mangledName] = context.CurrentUnit!;
 			context.ProtocolFunctionTemplates[mangledName] = func;
+
 			return;
 		}
 
-		context.SymbolUnits[mangledName] = context.CurrentUnit!;
 		var type = context.ResolveType(func.ReturnType);
 		if (type is null)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, func.ReturnTypeSpan, $"Unknown return type '{func.ReturnType}'", DiagnosticIds.UnknownReturnType);
+			var message = $"Unknown return type '{func.ReturnType}'";
+			context.Diagnostics.Report(currentFileContext, func.ReturnTypeSpan, message, DiagnosticIds.UnknownReturnType);
+
 			return;
 		}
 
+		// Attribute validation must use the callable's effective safety tier, including
+		// native ABI and [UnsafeBody]. Previously CreateParameter defaulted to Safe,
+		// incorrectly rejecting [NoAlias] on unbound/unsafe parameters.
+		var parameterTier = HasUnsafeParameterContext(func)
+			? SafetyTier.Unsafe
+			: func.Modifier ?? SafetyTier.Safe;
 		var parameters = new List<ParameterSymbol>();
+
 		foreach (var param in func.Parameters)
 		{
-			var paramSymbol = CreateParameter(param);
+			var paramSymbol = CreateParameter(param, parameterTier, allowDefault: true);
 			if (paramSymbol is null)
 			{
-				ReportDeclarationDiagnostic(param, $"Unknown parameter type '{param.Type}'", DiagnosticIds.UnknownParameterType);
+				var message = $"Unknown parameter type '{param.Type}'";
+				ReportDeclarationDiagnostic(param, message, DiagnosticIds.UnknownParameterType);
+
 				continue;
 			}
 
 			parameters.Add(paramSymbol);
 		}
 
-		var overloadedMangledName = context.GetOverloadedMangledName(mangledName, parameters.Select(p => p.Type).ToList());
+		var overloadedMangledName = context.GetOverloadedMangledName(
+			mangledName,
+			parameters
+				.Select(parameter => parameter.Type)
+				.ToList());
 
 		var existing = context.Globals.Lookup(overloadedMangledName);
 		if (existing is not null)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, func.NameSpan, $"Duplicate definition of function '{func.Name}' with a matching parameter signature.", DiagnosticIds.DuplicateDefinitionOfFunctionWithAMatchingParameterSignature);
+			var conflict = context.DescribeProducerConflict(existing.DeclaringUnit, context.CurrentUnit);
+			var message = $"Duplicate definition of function '{func.Name}' with a matching parameter signature.";
+
+			if (conflict is not null)
+			{
+				message += $" Declarations from {conflict} cannot be distinguished by current lookup.";
+			}
+
+			context.Diagnostics.Report(
+				currentFileContext,
+				func.NameSpan,
+				message,
+				DiagnosticIds.DuplicateDefinitionOfFunctionWithAMatchingParameterSignature);
+
 			return;
 		}
 
-		// Determine safety tier from function modifier
+		context.SymbolUnits[mangledName] = context.CurrentUnit!;
+
+		// Determine the safety tier from the function modifier.
 		var safetyTier = func.Modifier ?? SafetyTier.Safe;
 
 		// Native-ABI Cvolo functions ('unsafe "C" R F(...) { body }'): the implementation is
 		// ordinary Cvolo but the signature is lowered across the C ABI and the function's address is
 		// usable as a callback. They are implicitly 'unsafe' (bodies may touch pointers directly).
 		string? nativeConvention = null;
+
 		if (func.CallingConvention is { } declaredConvention)
 		{
 			if (declaredConvention is not ("C" or "system"))
 			{
-				ReportDeclarationDiagnostic(func,
-					$"Unknown calling convention '{declaredConvention}'. Supported calling conventions are \"C\" and \"system\".",
-					DiagnosticIds.UnknownCallingConvention);
+				var message = $"Unknown calling convention '{declaredConvention}'. Supported calling conventions are \"C\" and \"system\".";
+				ReportDeclarationDiagnostic(func, message, DiagnosticIds.UnknownCallingConvention);
+
 				return;
 			}
 
 			if (!func.HasBody)
 			{
-				ReportDeclarationDiagnostic(func,
-					$"Native-ABI function '{func.Name}' requires a body; extern imports must use 'extern' declaration syntax instead.",
-					DiagnosticIds.NativeAbiFunctionSignatureInvalid);
+				var message = $"Native-ABI function '{func.Name}' requires a body; extern imports must use 'extern' declaration syntax instead.";
+				ReportDeclarationDiagnostic(func, message, DiagnosticIds.NativeAbiFunctionSignatureInvalid);
+
 				return;
 			}
 
-			if (NativeAbiSemanticSafety.ContainsResourceBearingValue(context, type) || parameters.Any(p => NativeAbiSemanticSafety.ContainsResourceBearingValue(context, p.Type)))
+			if (HasResourceBearingValueInSignature(type, parameters))
 			{
-				ReportDeclarationDiagnostic(func, $"Signature of native-ABI function '{func.Name}' contains a resource-bearing type.", DiagnosticIds.NativeAbiResourceBearing);
+				var message = $"Signature of native-ABI function '{func.Name}' contains a resource-bearing type.";
+				ReportDeclarationDiagnostic(func, message, DiagnosticIds.NativeAbiResourceBearing);
+
 				return;
 			}
-			if (NativeAbiRepresentability.ContainsEnumWithoutExplicitStorage(type) || parameters.Any(p => NativeAbiRepresentability.ContainsEnumWithoutExplicitStorage(p.Type)))
+
+			if (HasEnumWithoutExplicitStorageInSignature(type, parameters))
 			{
-				ReportDeclarationDiagnostic(func, $"Signature of native-ABI function '{func.Name}' contains an enum without explicit ABI storage.", DiagnosticIds.NativeEnumRequiresExplicitStorage);
+				var message = $"Signature of native-ABI function '{func.Name}' contains an enum without explicit ABI storage.";
+				ReportDeclarationDiagnostic(func, message, DiagnosticIds.NativeEnumRequiresExplicitStorage);
+
 				return;
 			}
-			if (!NativeAbiRepresentability.IsNativeAbiRepresentable(type, NativeAbiPosition.Return)
-				|| parameters.Any(p => !NativeAbiRepresentability.IsNativeAbiRepresentable(p.Type, NativeAbiPosition.Parameter)))
+
+			if (HasUnrepresentableNativeSignature(type, parameters))
 			{
-				ReportDeclarationDiagnostic(func,
-					$"Signature of native-ABI function '{func.Name}' is not representable across the C ABI boundary.",
-					DiagnosticIds.NativeAbiFunctionSignatureInvalid);
+				var hint = NativeAbiRepresentability.SequentialLayoutHint(type, NativeAbiPosition.Return);
+				if (hint.Length == 0)
+				{
+					hint = parameters
+						.Select(parameter => NativeAbiRepresentability.SequentialLayoutHint(parameter.Type, NativeAbiPosition.Parameter))
+						.FirstOrDefault(candidateHint => candidateHint.Length > 0) ?? string.Empty;
+				}
+
+				var message = $"Signature of native-ABI function '{func.Name}' is not representable across the C ABI boundary.{hint}";
+				ReportDeclarationDiagnostic(func, message, DiagnosticIds.NativeAbiFunctionSignatureInvalid);
+
 				return;
 			}
 
@@ -211,24 +294,29 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 			Visibility = func.Visibility,
 			DeclaringUnit = context.CurrentUnit
 		};
+		context.DeclaredFunctionSymbols[func] = newSymbol;
+
 		if (nativeConvention is not null)
 		{
 			newSymbol.IsNativeAbi = true;
 			newSymbol.CallingConvention = nativeConvention;
 		}
+
 		var suppressedWarnings = new List<string>();
 
 		_attributes.ApplyFunctionAttributes(
-			_attributes.Verify(func.Attributes, "Function", suppressedWarnings, safetyTier),
+			_attributes.Verify(func.Attributes, "Function", suppressedWarnings, parameterTier),
 			newSymbol,
 			suppressedWarnings,
 			func.Attributes);
 
-		// [UnsafeBody] promotes to Unsafe tier even without the unsafe modifier
+		// [UnsafeBody] promotes to Unsafe tier even without the unsafe modifier.
 		if (newSymbol.IsUnsafeBody)
+		{
 			newSymbol.SafetyTier = SafetyTier.Unsafe;
+		}
 
-		_attributes.WarnIfUnsafeBodyUnused(func.NameSpan, func.Body, newSymbol, suppressedWarnings);
+		// CVL1001 is emitted by the validation pass after the body's unsafe usages are known.
 
 		// [Inline] on a directly recursive function is advisory only; attribute diagnostics own the warning.
 		_attributes.WarnIfInlineRecursive(func, newSymbol, suppressedWarnings);
@@ -238,12 +326,13 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		// (spec §5 Rule 9 heap-relative escape), so the warning is suppressed in that case.
 		if (safetyTier == SafetyTier.Unbound && !suppressedWarnings.Contains(DiagnosticIds.UnboundNoRefParams))
 		{
-			var hasRefParams = parameters.Any(p => p.Type is PointerTypeSymbol);
-			var returnsRefStruct = type is StructTypeSymbol st && st.Fields.Any(f => f.Type is PointerTypeSymbol);
+			var hasRefParams = parameters.Any(parameter => parameter.Type is PointerTypeSymbol);
+			var returnsRefStruct = ReturnsStructWithPointerField(type);
 			var hasUnboundBody = func.HasBody && HasUnboundConstructs(func.Body!);
 			if (!hasRefParams && !returnsRefStruct && !hasUnboundBody)
 			{
-				ReportDeclarationWarning(func, "'unbound' modifier has no effect because function has no ref/refvar parameters.", DiagnosticIds.UnboundNoRefParams);
+				var message = "'unbound' modifier has no effect because function has no ref/refvar parameters.";
+				ReportDeclarationWarning(func, message, DiagnosticIds.UnboundNoRefParams);
 			}
 		}
 
@@ -261,42 +350,53 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 	/// <summary>
 	/// Returns whether a parameter resolves to a nominal interface after removing a ref/refvar wrapper.
 	/// </summary>
-	private bool IsInterfaceTypedParameter(ParameterSyntax p)
+	private bool IsInterfaceTypedParameter(ParameterSyntax parameter)
 	{
-		var type = p.Type;
-		if (type.StartsWith("refvar ", StringComparison.Ordinal))
-			type = type[7..];
-		else if (type.StartsWith("ref ", StringComparison.Ordinal))
-			type = type[4..];
+		var type = StripReceiverMarker(parameter.Type);
+
 		return context.ResolveType(type) is InterfaceTypeSymbol;
 	}
 
 	/// <summary>
 	/// Returns whether a parameter resolves to a structural protocol after removing a ref/refvar wrapper.
 	/// </summary>
-	private bool IsProtocolTypedParameter(ParameterSyntax p)
+	private bool IsProtocolTypedParameter(ParameterSyntax parameter)
 	{
-		var type = p.Type;
-		if (type.StartsWith("refvar ", StringComparison.Ordinal))
-			type = type[7..];
-		else if (type.StartsWith("ref ", StringComparison.Ordinal))
-			type = type[4..];
+		var type = StripReceiverMarker(parameter.Type);
+
 		return context.ResolveType(type) is ProtocolTypeSymbol;
+	}
+
+	/// <summary>
+	/// Removes a leading <c>ref</c> or <c>refvar</c> marker from a parameter type spelling.
+	/// </summary>
+	private static string StripReceiverMarker(string type)
+	{
+		if (type.StartsWith("refvar ", StringComparison.Ordinal))
+			return type[7..];
+
+		if (type.StartsWith("ref ", StringComparison.Ordinal))
+			return type[4..];
+
+		return type;
 	}
 
 	/// <summary>
 	/// Resolves a callable parameter type, validates its declaration attributes, and constructs its symbol.
 	/// </summary>
-	public ParameterSymbol? CreateParameter(ParameterSyntax param)
+	public ParameterSymbol? CreateParameter(ParameterSyntax param, SafetyTier safetyTier = SafetyTier.Safe, bool allowDefault = false)
 	{
 		var paramType = context.ResolveType(param.Type);
 		if (paramType is null)
 			return null;
 
-		var symbol = new ParameterSymbol(param.Name, paramType);
-		var paramSuppressedWarnings = new List<string>();
-		if (_attributes.Verify(param.Attributes, "Parameter", paramSuppressedWarnings).Contains("NoAlias"))
+		var defaultArgument = allowDefault ? DefaultArgumentBinder.Bind(param, paramType, context) : null;
+		var symbol = new ParameterSymbol(param.Name, paramType, defaultArgument) { DeclarationSpan = param.Span };
+		var parameterSuppressedWarnings = new List<string>();
+		if (_attributes.Verify(param.Attributes, "Parameter", parameterSuppressedWarnings, safetyTier).Contains("NoAlias"))
+		{
 			symbol.IsNoAlias = true;
+		}
 
 		return symbol;
 	}
@@ -311,18 +411,23 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		if (returnType is null)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, ext.Span, $"Unknown return type '{ext.ReturnType}'", DiagnosticIds.UnknownReturnType);
+			var message = $"Unknown return type '{ext.ReturnType}'";
+			context.Diagnostics.Report(currentFileContext, ext.Span, message, DiagnosticIds.UnknownReturnType);
+
 			return;
 		}
 
 		var parameters = new List<ParameterSymbol>();
+
 		foreach (var param in ext.Parameters)
 		{
 			var paramType = context.ResolveType(param.Type);
 			if (paramType is null)
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
-				context.Diagnostics.Report(currentFileContext, param.Span, $"Unknown parameter type '{param.Type}'", DiagnosticIds.UnknownParameterType);
+				var message = $"Unknown parameter type '{param.Type}'";
+				context.Diagnostics.Report(currentFileContext, param.Span, message, DiagnosticIds.UnknownParameterType);
+
 				continue;
 			}
 
@@ -335,14 +440,26 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		var existing = context.Globals.Lookup(ext.Name);
 		if (existing is not null)
 		{
-			// If the existing symbol is also an extern, we can safely ignore the duplicate declaration
-			if (existing is FunctionSymbol existingFunc && existingFunc.IsExtern)
+			var conflict = context.DescribeProducerConflict(existing.DeclaringUnit, context.CurrentUnit);
+
+			// Repeated extern declarations from the same producer retain the existing suppression.
+			// An independent producer cannot silently reuse the foreign symbol binding.
+			if (existing is FunctionSymbol existingFunction)
 			{
-				return;
+				if (existingFunction.IsExtern && conflict is null)
+					return;
+			}
+
+			var message = $"Duplicate definition of '{ext.Name}'";
+
+			if (conflict is not null)
+			{
+				message += $" Declarations from {conflict} cannot be distinguished by current lookup.";
 			}
 
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, ext.Span, $"Duplicate definition of '{ext.Name}'", DiagnosticIds.DuplicateDefinitionOf);
+			context.Diagnostics.Report(currentFileContext, ext.Span, message, DiagnosticIds.DuplicateDefinitionOf);
+
 			return;
 		}
 
@@ -352,12 +469,11 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		if (!context.LegacyVisibility && ext.Visibility == Visibility.Public)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, ext.Span,
-				"Global 'extern' declarations cannot be marked public. Wrap foreign symbols in a safe, standard public Cvolo routine to expose them across package boundaries.",
-				DiagnosticIds.PublicExtern);
+			var message = "Global 'extern' declarations cannot be marked public. Wrap foreign symbols in a safe, standard public Cvolo routine to expose them across package boundaries.";
+			context.Diagnostics.Report(currentFileContext, ext.Span, message, DiagnosticIds.PublicExtern);
 		}
 
-		// Declare the extern symbol with its unmangled base name
+		// Declare the extern symbol with its unmangled base name.
 		var newSymbol = new FunctionSymbol(ext.Name, returnType, parameters, isExtern: true, isVariadic: ext.IsVariadic)
 		{
 			Visibility = ext.Visibility,
@@ -367,7 +483,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		};
 		context.Globals.Declare(newSymbol);
 
-		// Keep candidates registered for lookup under the unmangled name
+		// Keep candidates registered for lookup under the unmangled name.
 		if (!context.OverloadedFunctions.TryGetValue(ext.Name, out var candidates))
 		{
 			candidates = [];
@@ -385,9 +501,9 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		var convention = block.CallingConvention ?? "C";
 		if (convention is not ("C" or "system"))
 		{
-			ReportDeclarationDiagnostic(block,
-				$"Unknown calling convention '{convention}'. Supported calling conventions are \"C\" and \"system\".",
-				DiagnosticIds.UnknownCallingConvention);
+			var message = $"Unknown calling convention '{convention}'. Supported calling conventions are \"C\" and \"system\".";
+			ReportDeclarationDiagnostic(block, message, DiagnosticIds.UnknownCallingConvention);
+
 			return;
 		}
 
@@ -397,29 +513,46 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		string? macPath = null;
 		var sawLibraryImport = false;
 
-		foreach (var attr in block.Attributes)
+		foreach (var attribute in block.Attributes)
 		{
-			var key = _attributes.NormalizeName(attr.Name);
+			var key = _attributes.NormalizeName(attribute.Name);
 			switch (key)
 			{
 				case "LibraryImport":
 					if (sawLibraryImport)
 					{
-						ReportDeclarationDiagnostic(attr, "Duplicate attribute '[LibraryImport]'.", DiagnosticIds.DuplicateAttributeLibraryImport);
+						var duplicateMessage = "Duplicate attribute '[LibraryImport]'.";
+						ReportDeclarationDiagnostic(attribute, duplicateMessage, DiagnosticIds.DuplicateAttributeLibraryImport);
+
 						continue;
 					}
 
 					sawLibraryImport = true;
-					(libraryName, winPath, linuxPath, macPath) = _attributes.ExtractLibraryImport(attr, libraryName, winPath, linuxPath, macPath);
+					(libraryName, winPath, linuxPath, macPath) = _attributes.ExtractLibraryImport(
+						attribute,
+						libraryName,
+						winPath,
+						linuxPath,
+						macPath);
+
 					break;
+
 				case "ImportName":
-					ReportDeclarationDiagnostic(attr, "Attribute '[ImportName]' can only be applied to a function declaration inside an extern block.", DiagnosticIds.ImportNameOutsideBlock);
+					var importNameMessage = "Attribute '[ImportName]' can only be applied to a function declaration inside an extern block.";
+					ReportDeclarationDiagnostic(attribute, importNameMessage, DiagnosticIds.ImportNameOutsideBlock);
+
 					break;
+
 				case null:
-					ReportDeclarationWarning(attr, $"Unknown attribute '{attr.Name}'; it will be ignored.", DiagnosticIds.UnknownAttribute);
+					var unknownMessage = $"Unknown attribute '{attribute.Name}'; it will be ignored.";
+					ReportDeclarationWarning(attribute, unknownMessage, DiagnosticIds.UnknownAttribute);
+
 					break;
+
 				default:
-					ReportDeclarationDiagnostic(attr, $"Attribute '[{key}]' cannot be applied to extern block declarations.", DiagnosticIds.AttributeCannotBeAppliedToExternBlockDeclarations);
+					var attributeMessage = $"Attribute '[{key}]' cannot be applied to extern block declarations.";
+					ReportDeclarationDiagnostic(attribute, attributeMessage, DiagnosticIds.AttributeCannotBeAppliedToExternBlockDeclarations);
+
 					break;
 			}
 		}
@@ -428,60 +561,73 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		// resolves the path for the current compilation target OS (see LinkStrategy). There is no
 		// frontend file-existence check: cross-compilation must not probe the host disk.
 		if (libraryName is not null)
+		{
 			context.NativeLibraries[libraryName] = new NativeLibraryInfo(libraryName, winPath, linuxPath, macPath);
+			context.RecordNativeLibraryUsage(libraryName);
+		}
 
 		// Legacy block-level public externs are still rejected; function declarations inside
 		// the block use their own visibility, defaulting to internal.
 		if (!context.LegacyVisibility && block.Visibility == Visibility.Public)
 		{
-			ReportDeclarationDiagnostic(block,
-				"Global 'extern' declarations cannot be marked public. Wrap foreign symbols in a safe, standard public Cvolo routine to expose them across package boundaries.",
-				DiagnosticIds.PublicExtern);
+			var message = "Global 'extern' declarations cannot be marked public. Wrap foreign symbols in a safe, standard public Cvolo routine to expose them across package boundaries.";
+			ReportDeclarationDiagnostic(block, message, DiagnosticIds.PublicExtern);
 		}
 
 		foreach (var fn in block.Functions)
+		{
 			DeclareExternBlockFunction(block, fn, convention, libraryName, winPath, linuxPath, macPath);
+		}
 
 		// Foreign globals inside the block share the block's [LibraryImport] library and calling
 		// convention; they bind external mutable data symbols and never allocate or initialize storage.
-		foreach (var globalDecl in block.Globals)
+		foreach (var globalDeclaration in block.Globals)
 		{
 			_globals ??= new GlobalVariableRegistrar(context);
-			_globals.DeclareExternBlockGlobal(globalDecl, convention, libraryName, winPath, linuxPath, macPath);
+			_globals.DeclareExternBlockGlobal(globalDeclaration, convention, libraryName, winPath, linuxPath, macPath);
 		}
 	}
-
-	private GlobalVariableRegistrar? _globals;
 
 	/// <summary>
 	/// Registers one function declared inside an extern block with its import-name and library metadata.
 	/// </summary>
-	private void DeclareExternBlockFunction(ExternBlockSyntax block, ExternBlockFunctionSyntax fn, string convention, string? libraryName, string? winPath, string? linuxPath, string? macPath)
+	private void DeclareExternBlockFunction(
+		ExternBlockSyntax block,
+		ExternBlockFunctionSyntax fn,
+		string convention,
+		string? libraryName,
+		string? winPath,
+		string? linuxPath,
+		string? macPath)
 	{
 		var mangledName = context.GetMangledName(fn.Name, context.CurrentNamespace);
 
 		if (!context.LegacyVisibility && fn.SyntacticVisibility == Visibility.Public)
 		{
-			ReportDeclarationDiagnostic(fn,
-				"Extern block function declarations cannot be marked public. Wrap foreign symbols in a safe, standard public Cvolo routine to expose them across package boundaries.",
-				DiagnosticIds.PublicExtern);
+			var message = "Extern block function declarations cannot be marked public. Wrap foreign symbols in a safe, standard public Cvolo routine to expose them across package boundaries.";
+			ReportDeclarationDiagnostic(fn, message, DiagnosticIds.PublicExtern);
 		}
 
 		context.SymbolUnits[mangledName] = context.CurrentUnit!;
 		var returnType = context.ResolveType(fn.ReturnType);
 		if (returnType is null)
 		{
-			ReportDeclarationDiagnostic(fn, $"Unknown return type '{fn.ReturnType}'", DiagnosticIds.UnknownReturnType);
+			var message = $"Unknown return type '{fn.ReturnType}'";
+			ReportDeclarationDiagnostic(fn, message, DiagnosticIds.UnknownReturnType);
+
 			return;
 		}
 
 		var parameters = new List<ParameterSymbol>();
+
 		foreach (var param in fn.Parameters)
 		{
 			var paramType = context.ResolveType(param.Type);
 			if (paramType is null)
 			{
-				ReportDeclarationDiagnostic(param, $"Unknown parameter type '{param.Type}'", DiagnosticIds.UnknownParameterType);
+				var message = $"Unknown parameter type '{param.Type}'";
+				ReportDeclarationDiagnostic(param, message, DiagnosticIds.UnknownParameterType);
+
 				continue;
 			}
 
@@ -494,41 +640,66 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		var existing = context.Globals.Lookup(mangledName);
 		if (existing is not null)
 		{
-			// If the existing symbol is also an extern, we can safely ignore the duplicate declaration
-			if (existing is FunctionSymbol existingFunc && existingFunc.IsExtern)
-				return;
+			var conflict = context.DescribeProducerConflict(existing.DeclaringUnit, context.CurrentUnit);
 
-			ReportDeclarationDiagnostic(fn, $"Duplicate definition of '{fn.Name}'", DiagnosticIds.DuplicateDefinitionOf);
+			// Repeated extern declarations from the same producer retain the existing suppression.
+			// An independent producer cannot silently reuse the foreign symbol binding.
+			if (existing is FunctionSymbol existingFunction)
+			{
+				if (existingFunction.IsExtern && conflict is null)
+					return;
+			}
+
+			var message = $"Duplicate definition of '{fn.Name}'";
+
+			if (conflict is not null)
+			{
+				message += $" Declarations from {conflict} cannot be distinguished by current lookup.";
+			}
+
+			ReportDeclarationDiagnostic(fn, message, DiagnosticIds.DuplicateDefinitionOf);
+
 			return;
 		}
 
 		string? importName = null;
 		var sawImportName = false;
-		foreach (var attr in fn.Attributes)
+
+		foreach (var attribute in fn.Attributes)
 		{
-			var key = _attributes.NormalizeName(attr.Name);
+			var key = _attributes.NormalizeName(attribute.Name);
 			switch (key)
 			{
 				case "ImportName":
 					if (sawImportName)
 					{
-						ReportDeclarationDiagnostic(attr, "Duplicate attribute '[ImportName]'.", DiagnosticIds.DuplicateAttributeImportName);
+						var duplicateMessage = "Duplicate attribute '[ImportName]'.";
+						ReportDeclarationDiagnostic(attribute, duplicateMessage, DiagnosticIds.DuplicateAttributeImportName);
+
 						continue;
 					}
 
 					sawImportName = true;
-					importName = _attributes.ExtractImportName(attr);
+					importName = _attributes.ExtractImportName(attribute);
+
 					break;
+
 				case "LibraryImport":
-					ReportDeclarationDiagnostic(attr,
-						"Attribute '[LibraryImport]' attaches a library to an extern block, not to an individual function inside it. Move it to the enclosing extern block.",
-						DiagnosticIds.LibraryImportInsideBlock);
+					var libraryMessage = "Attribute '[LibraryImport]' attaches a library to an extern block, not to an individual function inside it. Move it to the enclosing extern block.";
+					ReportDeclarationDiagnostic(attribute, libraryMessage, DiagnosticIds.LibraryImportInsideBlock);
+
 					break;
+
 				case null:
-					ReportDeclarationWarning(attr, $"Unknown attribute '{attr.Name}'; it will be ignored.", DiagnosticIds.UnknownAttribute);
+					var unknownMessage = $"Unknown attribute '{attribute.Name}'; it will be ignored.";
+					ReportDeclarationWarning(attribute, unknownMessage, DiagnosticIds.UnknownAttribute);
+
 					break;
+
 				default:
-					ReportDeclarationDiagnostic(attr, $"Attribute '[{key}]' cannot be applied to extern block function declarations.", DiagnosticIds.AttributeCannotBeAppliedToExternBlockFunctionDeclarations);
+					var attributeMessage = $"Attribute '[{key}]' cannot be applied to extern block function declarations.";
+					ReportDeclarationDiagnostic(attribute, attributeMessage, DiagnosticIds.AttributeCannotBeAppliedToExternBlockFunctionDeclarations);
+
 					break;
 			}
 		}
@@ -548,7 +719,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		};
 		context.Globals.Declare(newSymbol);
 
-		// Keep candidates registered for lookup under the unmangled name
+		// Keep candidates registered for lookup under the unmangled name.
 		if (!context.OverloadedFunctions.TryGetValue(mangledName, out var candidates))
 		{
 			candidates = [];
@@ -566,33 +737,37 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		var convention = block.CallingConvention ?? "C";
 		if (convention is not ("C" or "system"))
 		{
-			ReportDeclarationDiagnostic(block,
-				$"Unknown calling convention '{convention}'. Supported calling conventions are \"C\" and \"system\".",
-				DiagnosticIds.UnknownCallingConvention);
+			var message = $"Unknown calling convention '{convention}'. Supported calling conventions are \"C\" and \"system\".";
+			ReportDeclarationDiagnostic(block, message, DiagnosticIds.UnknownCallingConvention);
+
 			return;
 		}
 
 		if (!context.LegacyVisibility && block.Visibility == Visibility.Public)
 		{
-			ReportDeclarationDiagnostic(block,
-				"An expose extern block cannot be marked public. Mark the individual functions inside it public to promote them across the binary ABI.",
-				DiagnosticIds.PublicExtern);
+			var message = "An expose extern block cannot be marked public. Mark the individual functions inside it public to promote them across the binary ABI.";
+			ReportDeclarationDiagnostic(block, message, DiagnosticIds.PublicExtern);
 		}
 
-		foreach (var attr in block.Attributes)
+		foreach (var attribute in block.Attributes)
 		{
-			var key = _attributes.NormalizeName(attr.Name);
+			var key = _attributes.NormalizeName(attribute.Name);
 			if (key is null)
 			{
-				ReportDeclarationWarning(attr, $"Unknown attribute '{attr.Name}'; it will be ignored.", DiagnosticIds.UnknownAttribute);
+				var unknownMessage = $"Unknown attribute '{attribute.Name}'; it will be ignored.";
+				ReportDeclarationWarning(attribute, unknownMessage, DiagnosticIds.UnknownAttribute);
+
 				continue;
 			}
 
-			ReportDeclarationDiagnostic(attr, $"Attribute '[{key}]' cannot be applied to expose extern block declarations.", DiagnosticIds.AttributeCannotBeAppliedToExposeExternBlockDeclarations);
+			var unsupportedMessage = $"Attribute '[{key}]' cannot be applied to expose extern block declarations.";
+			ReportDeclarationDiagnostic(attribute, unsupportedMessage, DiagnosticIds.AttributeCannotBeAppliedToExposeExternBlockDeclarations);
 		}
 
 		foreach (var func in block.Functions)
+		{
 			DeclareExposeExternFunction(block, func, convention);
+		}
 	}
 
 	/// <summary>
@@ -608,9 +783,9 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		{
 			if (context.ResolveType(param.Type) is InterfaceTypeSymbol or ProtocolTypeSymbol)
 			{
-				ReportDeclarationDiagnostic(func,
-					$"Exported function '{func.Name}' cannot contain value interface parameter '{param.Name}' across binary ABI boundaries. Use explicit pointers or 'ref' dynamic dispatch.",
-					DiagnosticIds.ExposedInterfaceParameter);
+				var message = $"Exported function '{func.Name}' cannot contain value interface parameter '{param.Name}' across binary ABI boundaries. Use explicit pointers or 'ref' dynamic dispatch.";
+				ReportDeclarationDiagnostic(func, message, DiagnosticIds.ExposedInterfaceParameter);
+
 				return;
 			}
 
@@ -618,7 +793,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 			// a fixed sequential layout. In Cvolo all structs are inherently sequential
 			// (LayoutKind.Sequential), but this defensive check guards against future layout
 			// optimizations (e.g., field reordering) that would corrupt interop semantics.
-			if (context.ResolveType(param.Type) is StructTypeSymbol structType)
+			if (context.ResolveType(param.Type) is StructTypeSymbol)
 			{
 				// All Cvolo structs are sequential by default — verify no managed layout
 				// optimizations have been applied that would break C-ABI compatibility.
@@ -629,55 +804,69 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		string? exposeName = null;
 		var sawExposeName = false;
 		var filteredAttributes = new List<AttributeSyntax>();
-		foreach (var attr in func.Attributes)
+
+		foreach (var attribute in func.Attributes)
 		{
-			var key = _attributes.NormalizeName(attr.Name);
+			var key = _attributes.NormalizeName(attribute.Name);
 			if (key == "ExposeName")
 			{
 				if (sawExposeName)
 				{
-					ReportDeclarationDiagnostic(attr, "Duplicate attribute '[ExposeName]'.", DiagnosticIds.DuplicateAttributeExposeName);
+					var duplicateMessage = "Duplicate attribute '[ExposeName]'.";
+					ReportDeclarationDiagnostic(attribute, duplicateMessage, DiagnosticIds.DuplicateAttributeExposeName);
+
 					continue;
 				}
 
 				sawExposeName = true;
-				exposeName = _attributes.ExtractExposeName(attr);
+				exposeName = _attributes.ExtractExposeName(attribute);
+
 				continue;
 			}
 
 			// Everything except [ExposeName] is forwarded to the normal function
 			// declaration path for target/context verification.
-			filteredAttributes.Add(attr);
+			filteredAttributes.Add(attribute);
 		}
 
 		var exportName = exposeName ?? func.Name;
 		if (!_exportSymbolNames.Add(exportName))
 		{
-			ReportDeclarationDiagnostic(func, $"Duplicate export symbol name `{exportName}` detected in module scope.", DiagnosticIds.DuplicateExportSymbol);
+			var message = $"Duplicate export symbol name `{exportName}` detected in module scope.";
+			ReportDeclarationDiagnostic(func, message, DiagnosticIds.DuplicateExportSymbol);
+
 			return;
 		}
 
 		// Declare the function through the normal path (with [ExposeName] stripped) so it is
 		// registered, attribute-verified, and validatable exactly like any other function.
-		var clone = new FunctionDeclarationSyntax(func.Span, func.ReturnType, func.Name, func.GenericParameters, func.Parameters, func.Body!, filteredAttributes, func.Modifier, func.Receiver, func.Visibility, callingConvention: func.CallingConvention, bindingKind: func.BindingKind);
+		var clone = new FunctionDeclarationSyntax(
+			func.Span,
+			func.ReturnType,
+			func.Name,
+			func.GenericParameters,
+			func.Parameters,
+			func.Body!,
+			filteredAttributes,
+			func.Modifier,
+			func.Receiver,
+			func.Visibility,
+			callingConvention: func.CallingConvention,
+			bindingKind: func.BindingKind,
+			genericParameterConstraints: func.GenericParameterConstraints,
+			genericParameterDefaults: func.GenericParameterDefaults);
 		DeclareFunction(clone);
 
-		// Locate the symbol the normal path just registered to tag it for export.
-		var mangledName = func.Name is "main" or "Main" ? "main" : context.GetMangledName(func.Name, context.CurrentNamespace);
-		var paramTypes = new List<TypeSymbol>();
-		foreach (var p in func.Parameters)
-		{
-			if (CreateParameter(p) is { } paramSymbol)
-				paramTypes.Add(paramSymbol.Type);
-		}
-
-		var overloadedMangledName = context.GetOverloadedMangledName(mangledName, paramTypes);
-		if (context.Globals.Lookup(overloadedMangledName) is not FunctionSymbol fnSym)
+		// The filtered declaration is an attribute-validation adapter, not a
+		// second callable. Publish the selected symbol under the written
+		// declaration used by body binding, HIR and source navigation.
+		if (!context.DeclaredFunctionSymbols.Remove(clone, out var functionSymbol))
 			return;
 
-		fnSym.IsExported = true;
-		fnSym.ExposeName = exportName;
-		fnSym.CallingConvention = convention;
+		context.DeclaredFunctionSymbols.Add(func, functionSymbol);
+		functionSymbol.IsExported = true;
+		functionSymbol.ExposeName = exportName;
+		functionSymbol.CallingConvention = convention;
 	}
 
 	/// <summary>
@@ -687,10 +876,18 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 	{
 		foreach (var child in node.GetChildren())
 		{
-			if (child is VariableDeclarationSyntax v && (v.Type is "refvar" or "ref" || (v.Type != null && v.Type.StartsWith("ref"))))
-				return true;
+			if (child is VariableDeclarationSyntax variableDeclaration)
+			{
+				if (variableDeclaration.Type is "refvar" or "ref")
+					return true;
+
+				if (variableDeclaration.Type is not null && variableDeclaration.Type.StartsWith("ref"))
+					return true;
+			}
+
 			if (child is BorrowExpressionSyntax)
 				return true;
+
 			if (HasUnboundConstructs(child))
 				return true;
 		}
@@ -699,58 +896,136 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 	}
 
 	/// <summary>
-	/// Reports a declaration diagnostic with a stable diagnostic identifier in the current compilation unit.
+	/// Reports whether the function has a native calling convention or an [UnsafeBody] attribute that requires the unsafe safety tier for parameters.
+	/// </summary>
+	private bool HasUnsafeParameterContext(FunctionDeclarationSyntax function)
+	{
+		if (function.CallingConvention is not null)
+			return true;
+
+		return function.Attributes.Any(attribute => _attributes.NormalizeName(attribute.Name) == "UnsafeBody");
+	}
+
+	/// <summary>
+	/// Reports whether the type is a struct containing a pointer-typed field, which gives 'unbound' escape-relaxation value.
+	/// </summary>
+	private static bool ReturnsStructWithPointerField(TypeSymbol type)
+	{
+		if (type is not StructTypeSymbol structType)
+			return false;
+
+		return structType.Fields.Any(field => field.Type is PointerTypeSymbol);
+	}
+
+	/// <summary>
+	/// Reports whether the return type or any parameter carries a resource-bearing value across a native ABI boundary.
+	/// </summary>
+	private bool HasResourceBearingValueInSignature(TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters)
+	{
+		if (NativeAbiSemanticSafety.ContainsResourceBearingValue(context, returnType))
+			return true;
+
+		return parameters.Any(parameter => NativeAbiSemanticSafety.ContainsResourceBearingValue(context, parameter.Type));
+	}
+
+	/// <summary>
+	/// Reports whether the return type or any parameter contains an enum without explicit ABI storage.
+	/// </summary>
+	private bool HasEnumWithoutExplicitStorageInSignature(TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters)
+	{
+		if (NativeAbiRepresentability.ContainsEnumWithoutExplicitStorage(returnType))
+			return true;
+
+		return parameters.Any(parameter => NativeAbiRepresentability.ContainsEnumWithoutExplicitStorage(parameter.Type));
+	}
+
+	/// <summary>
+	/// Reports whether the return type or any parameter is not representable across the C ABI boundary.
+	/// </summary>
+	private bool HasUnrepresentableNativeSignature(TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters)
+	{
+		if (!NativeAbiRepresentability.IsNativeAbiRepresentable(returnType, NativeAbiPosition.Return))
+			return true;
+
+		return parameters.Any(parameter =>
+			!NativeAbiRepresentability.IsNativeAbiRepresentable(parameter.Type, NativeAbiPosition.Parameter));
+	}
+
+	/// <summary>
+	/// Validates an imported extern-style boundary signature for resource-bearing types, enum storage, and C ABI representability.
 	/// </summary>
 	private bool ValidateExternBoundaryTypes(TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters, SyntaxNode node, string owner)
 	{
-		if (NativeAbiSemanticSafety.ContainsResourceBearingValue(context, returnType) || parameters.Any(p => NativeAbiSemanticSafety.ContainsResourceBearingValue(context, p.Type)))
+		if (HasResourceBearingValueInSignature(returnType, parameters))
 		{
-			ReportDeclarationDiagnostic(node, $"Signature of {owner} contains a resource-bearing type.", DiagnosticIds.NativeAbiResourceBearing);
+			var message = $"Signature of {owner} contains a resource-bearing type.";
+			ReportDeclarationDiagnostic(node, message, DiagnosticIds.NativeAbiResourceBearing);
+
 			return false;
 		}
-		if (NativeAbiRepresentability.ContainsEnumWithoutExplicitStorage(returnType) || parameters.Any(p => NativeAbiRepresentability.ContainsEnumWithoutExplicitStorage(p.Type)))
+
+		if (HasEnumWithoutExplicitStorageInSignature(returnType, parameters))
 		{
-			ReportDeclarationDiagnostic(node, $"Signature of {owner} contains an enum without explicit ABI storage.", DiagnosticIds.NativeEnumRequiresExplicitStorage);
+			var message = $"Signature of {owner} contains an enum without explicit ABI storage.";
+			ReportDeclarationDiagnostic(node, message, DiagnosticIds.NativeEnumRequiresExplicitStorage);
+
 			return false;
 		}
+
 		if (!NativeAbiRepresentability.IsNativeAbiRepresentable(returnType, NativeAbiPosition.Return))
 		{
-			ReportDeclarationDiagnostic(node, $"Return type '{returnType.Name}' of {owner} is not representable across the C ABI boundary.", DiagnosticIds.NativeAbiTypeNotRepresentable);
+			var hint = NativeAbiRepresentability.SequentialLayoutHint(returnType, NativeAbiPosition.Return);
+			var message = $"Return type '{returnType.Name}' of {owner} is not representable across the C ABI boundary.{hint}";
+			ReportDeclarationDiagnostic(node, message, DiagnosticIds.NativeAbiTypeNotRepresentable);
+
 			return false;
 		}
 
 		foreach (var parameter in parameters)
 		{
-			if (!NativeAbiRepresentability.IsNativeAbiRepresentable(parameter.Type, NativeAbiPosition.ImportedExternParameter))
-			{
-				ReportDeclarationDiagnostic(node, $"Parameter '{parameter.Name}' of type '{parameter.Type.Name}' in {owner} is not representable across the imported C ABI boundary.", DiagnosticIds.NativeAbiTypeNotRepresentable);
-				return false;
-			}
+			if (NativeAbiRepresentability.IsNativeAbiRepresentable(parameter.Type, NativeAbiPosition.ImportedExternParameter))
+				continue;
+
+			var hint = NativeAbiRepresentability.SequentialLayoutHint(parameter.Type, NativeAbiPosition.ImportedExternParameter);
+			var message = $"Parameter '{parameter.Name}' of type '{parameter.Type.Name}' in {owner} is not representable across the imported C ABI boundary.{hint}";
+			ReportDeclarationDiagnostic(node, message, DiagnosticIds.NativeAbiTypeNotRepresentable);
+
+			return false;
 		}
 
 		return ValidateAggregateBoundaryClassification(returnType, parameters, node, owner);
 	}
 
+	/// <summary>
+	/// Validates that the return type and every parameter have a verified direct native ABI aggregate classification.
+	/// </summary>
 	private bool ValidateAggregateBoundaryClassification(TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters, SyntaxNode node, string owner)
 	{
-		if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(returnType, context.NativePointerBytes, context.NativeAggregateAbiSupported))
+		if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(returnType, context.LayoutService, context.NativeAggregateAbiSupported))
 		{
-			ReportDeclarationDiagnostic(node, $"Return aggregate '{returnType.Name}' of {owner} has no verified target ABI classification.", DiagnosticIds.NativeAbiAggregateUnclassified);
+			var message = $"Return aggregate '{returnType.Name}' of {owner} has no verified target ABI classification.";
+			ReportDeclarationDiagnostic(node, message, DiagnosticIds.NativeAbiAggregateUnclassified);
+
 			return false;
 		}
 
 		foreach (var parameter in parameters)
 		{
-			if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(parameter.Type, context.NativePointerBytes, context.NativeAggregateAbiSupported))
-			{
-				ReportDeclarationDiagnostic(node, $"Parameter aggregate '{parameter.Type.Name}' in {owner} has no verified target ABI classification.", DiagnosticIds.NativeAbiAggregateUnclassified);
-				return false;
-			}
+			if (NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(parameter.Type, context.LayoutService, context.NativeAggregateAbiSupported))
+				continue;
+
+			var message = $"Parameter aggregate '{parameter.Type.Name}' in {owner} has no verified target ABI classification.";
+			ReportDeclarationDiagnostic(node, message, DiagnosticIds.NativeAbiAggregateUnclassified);
+
+			return false;
 		}
 
 		return true;
 	}
 
+	/// <summary>
+	/// Reports a declaration diagnostic with a stable diagnostic identifier in the current compilation unit.
+	/// </summary>
 	private void ReportDeclarationDiagnostic(SyntaxNode node, string message, string diagnosticId)
 	{
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];

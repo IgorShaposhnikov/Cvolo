@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory = $true)][ValidateSet('win-x64','linux-x64','linux-arm64','osx-arm64')][string]$Rid,
     [Parameter(Mandatory = $true)][string]$SourceRevision,
     [Parameter(Mandatory = $true)][string]$CompilerCompatibilityLine,
-    [string]$TargetFramework = 'net10.0'
+    [string]$TargetFramework = 'net11.0'
 )
 
 $ErrorActionPreference = 'Stop'

@@ -1,0 +1,14 @@
+int Read(Option<int> value)
+{
+    if (value.IsSome())
+    {
+        return value.Some;
+    }
+
+    return 0;
+}
+
+int main()
+{
+    return Read(Option<int>(7));
+}

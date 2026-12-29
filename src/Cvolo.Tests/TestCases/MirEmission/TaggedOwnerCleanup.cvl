@@ -1,0 +1,47 @@
+/// <summary>
+/// Feature: Owning Option and Result distinguish a live empty or
+/// non-owning variant from an unavailable owner during replacement.
+/// </summary>
+global var int trace = 0;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+int main()
+{
+	{
+		var Option<Resource> option = Option<Resource> { Some: Resource { Id: 1 } };
+		option = Option<Resource> { None: void };
+		option = Option<Resource> { Some: Resource { Id: 2 } };
+	}
+
+	if (trace != 12)
+	{
+		return 1;
+	}
+
+	trace = 0;
+	{
+		var Result<Resource, Failure> result = Result<Resource, Failure> { Ok: Resource { Id: 3 } };
+		result = Result<Resource, Failure> { Err: Failure.Failed };
+		result = Result<Resource, Failure> { Ok: Resource { Id: 4 } };
+	}
+
+	return trace == 34 ? 0 : 2;
+}

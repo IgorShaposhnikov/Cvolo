@@ -1,0 +1,55 @@
+/// <summary>
+/// Feature: Delegates, direct Invoke, optional Invoke, and full-arity method
+/// groups use the delegate signature only; declaration defaults stay with direct calls.
+/// </summary>
+/// <remarks>
+/// Compiler Target: Scalar delegate formation, method-group forwarding, and optional invoke.
+/// Memory Layout: Scalar integers and safe delegate descriptors only.
+/// Ownership: By-value scalars; no references or resource moves.
+/// </remarks>
+using System;
+
+int Add(int a, int b = 10)
+{
+    return a + b;
+}
+
+delegate int Handler(int a, int b);
+
+int SideEffect()
+{
+    Console.WriteLine("ARG-EVALUATED");
+    return 9;
+}
+
+int main()
+{
+    Handler h = (int a, int b) => { return Add(a, b); };
+    Handler g = Add;
+    Console.WriteLine(h(2, 3));
+    Console.WriteLine(h.Invoke(2, 3));
+    Console.WriteLine(g(2, 3));
+    Console.WriteLine(Add(2));
+
+    Handler? present = Option<Handler>(h);
+    Handler? absent = Option.None;
+    var some = present?.Invoke(2, 3);
+    if (some is Some value)
+    {
+        Console.WriteLine($"some={value}");
+    }
+
+    var skipped = absent?.Invoke(SideEffect(), 0);
+    if (skipped is Some value)
+    {
+        Console.WriteLine($"unexpected={value}");
+    }
+
+    var evaluated = present?.Invoke(SideEffect(), 0);
+    if (evaluated is Some value)
+    {
+        Console.WriteLine($"side={value}");
+    }
+
+    return 0;
+}

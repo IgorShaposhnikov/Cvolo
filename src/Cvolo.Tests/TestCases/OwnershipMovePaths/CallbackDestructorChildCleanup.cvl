@@ -1,0 +1,97 @@
+/// <summary>
+/// Feature: Selected closed function callbacks and scalar-return calls
+/// preserve P02 child cleanup authority without receiving the pending owner.
+/// Opaque callback targets do not authorize the automatic epilogue.
+/// </summary>
+using System;
+
+delegate int Transform(int value);
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Increment(int value)
+{
+	return value + 1;
+}
+
+int Observe(int value)
+{
+	Console.WriteLine(value);
+	return value + 1;
+}
+
+struct Parent
+{
+	int Id;
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		Transform operation = Increment;
+		val observed = operation(Id);
+		val updated = Increment(observed);
+		Console.WriteLine(updated);
+		if (Id == 20)
+		{
+			return;
+		}
+
+		Console.WriteLine(99);
+	}
+}
+
+struct OpaqueParent
+{
+	int Id;
+	Child First;
+	Child Second;
+}
+
+extension OpaqueParent
+{
+	~OpaqueParent()
+	{
+		Transform operation = Observe;
+		val observed = operation(Id);
+		Console.WriteLine(observed);
+	}
+}
+
+void Scope()
+{
+	Parent owner = Parent { Id = 10, First = Child { Id = 1 }, Second = Child { Id = 2 } };
+}
+
+void Replace()
+{
+	var Parent owner = Parent { Id = 20, First = Child { Id = 3 }, Second = Child { Id = 4 } };
+	owner = Parent { Id = 30, First = Child { Id = 5 }, Second = Child { Id = 6 } };
+}
+
+void Consume(Parent value)
+{
+}
+
+int main()
+{
+	Scope();
+	Replace();
+	Parent owner = Parent { Id = 40, First = Child { Id = 7 }, Second = Child { Id = 8 } };
+	Consume(owner);
+	return 0;
+}

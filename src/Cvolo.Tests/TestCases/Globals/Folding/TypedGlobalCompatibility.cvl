@@ -1,0 +1,25 @@
+/// <summary>
+/// Feature: Global declaration compatibility uses the selected typed constant
+/// result for characters, comparisons, layout queries, casts and native
+/// integer arithmetic before encoding storage.
+/// </summary>
+/// <remarks>
+/// Target: x86_64-pc-windows-msvc.
+/// Ownership: plain value globals; no references or shared containers.
+/// </remarks>
+
+global char Character = 'A';
+global bool Compared = 1 < 2;
+global nuint Size = sizeof<long>();
+global float Cast = (float)(nint)42;
+global long NativeSum = (nint)40 + (nint)2;
+
+int main()
+{
+    if (Character != 'A' || !Compared || Size != (nuint)8 || Cast != 42.0f || NativeSum != 42L)
+    {
+        return 1;
+    }
+
+    return 0;
+}

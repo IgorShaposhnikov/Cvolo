@@ -1,0 +1,19 @@
+/// <summary>
+/// Feature: A for increment sees initialization on an explicit continue edge.
+/// </summary>
+using System;
+
+int main()
+{
+    var int next;
+    var count = 0;
+    for (var i = 0; i < 3; i = next)
+    {
+        count = count + 1;
+        next = i + 1;
+        continue;
+    }
+
+    Console.WriteLine(count);
+    return 0;
+}

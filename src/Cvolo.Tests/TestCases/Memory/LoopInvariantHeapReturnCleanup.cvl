@@ -1,0 +1,163 @@
+/// <summary>
+/// Feature: Exact backing invariants across while-loop edges preserve
+/// outer owners and discharge each iteration-local allocation.
+/// Non-invariant edges cannot select a static backing transfer.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Holder
+{
+	ref Point Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound refvar Point Run(int limit)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar cursor = refvar first;
+	var i = 0;
+	while (i < limit)
+	{
+		var Resource iteration = heap Resource { Id: 70 };
+		cursor = refvar second;
+		cursor = refvar first;
+		i = i + 1;
+		if (i == 1)
+		{
+			continue;
+		}
+
+		if (i == 3)
+		{
+			break;
+		}
+	}
+
+	return cursor;
+}
+
+unbound Holder RunDescriptor(int limit)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Holder descriptor = Holder { Value: firstAlias };
+	var i = 0;
+	while (i < limit)
+	{
+		var Resource iteration = heap Resource { Id: 80 };
+		descriptor = Holder { Value: secondAlias };
+		descriptor = Holder { Value: firstAlias };
+		i = i + 1;
+	}
+
+	return descriptor;
+}
+
+unbound ref Point ReturnInside(int limit, bool early)
+{
+	var Point fallback = heap Point { X: 10 };
+	var i = 0;
+	while (i < limit)
+	{
+		var Point selected = heap Point { X: 20 };
+		var Resource iteration = heap Resource { Id: 60 };
+		if (early)
+		{
+			return ref selected;
+		}
+
+		i = i + 1;
+	}
+
+	return ref fallback;
+}
+
+unbound refvar Point ChangedBackedge(bool run)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	refvar cursor = refvar first;
+	while (run)
+	{
+		cursor = refvar second;
+	}
+
+	return cursor;
+}
+
+unbound refvar Point ChangedBreak(bool run, bool stop)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	refvar cursor = refvar first;
+	while (run)
+	{
+		cursor = refvar second;
+		if (stop)
+		{
+			break;
+		}
+
+		cursor = refvar first;
+	}
+
+	return cursor;
+}
+
+unbound refvar Point ChangedContinue(bool run, bool repeat)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	refvar cursor = refvar first;
+	while (run)
+	{
+		cursor = refvar second;
+		if (repeat)
+		{
+			continue;
+		}
+
+		cursor = refvar first;
+	}
+
+	return cursor;
+}
+
+int main()
+{
+	refvar zero = Run(0);
+	Console.WriteLine(zero.X);
+	refvar repeated = Run(5);
+	Console.WriteLine(repeated.X);
+	var descriptor = RunDescriptor(2);
+	Console.WriteLine(descriptor.Value.X);
+	ref exhausted = ReturnInside(2, false);
+	Console.WriteLine(exhausted.X);
+	ref early = ReturnInside(2, true);
+	Console.WriteLine(early.X);
+	ref noIteration = ReturnInside(0, true);
+	Console.WriteLine(noIteration.X);
+	return 0;
+}

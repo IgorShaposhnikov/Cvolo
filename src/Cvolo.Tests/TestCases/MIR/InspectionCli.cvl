@@ -1,0 +1,23 @@
+/// <summary>
+/// Feature: Managed CLI inspection dumps report selected HIR/MIR/CFG facts,
+/// defaults, effects, cleanup and target/policy/revision identity.
+/// </summary>
+/// <remarks>
+/// Compiler Target: managed tooling and check pipeline without LLVM.
+/// Memory Layout: scalar stack locals and structured branch scopes.
+/// </remarks>
+int Compute(int value, int extra = 5)
+{
+    return value + extra;
+}
+
+int main()
+{
+    int result = Compute(1);
+    if (result > 0)
+    {
+        return result;
+    }
+
+    return 0;
+}

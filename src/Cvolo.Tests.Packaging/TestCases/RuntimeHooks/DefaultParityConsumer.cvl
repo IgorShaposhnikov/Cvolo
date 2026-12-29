@@ -1,0 +1,2 @@
+using BoundaryApi;
+int main() { return Echo(); }

@@ -1,0 +1,32 @@
+/// <summary>
+/// Feature: Direct native calls retain C ABI transport and unsafe authority.
+/// </summary>
+extern int abs(int value);
+
+unsafe "C" bool Flip(bool value)
+{
+    return !value;
+}
+
+int Calculate()
+{
+    unsafe
+    {
+        if (Flip(false))
+        {
+            return abs(-7);
+        }
+    }
+
+    return 0;
+}
+
+int main()
+{
+    if (Calculate() != 7)
+    {
+        return 1;
+    }
+
+    return 0;
+}

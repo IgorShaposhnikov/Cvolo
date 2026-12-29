@@ -1,0 +1,42 @@
+/// <summary>
+/// Feature: Fixed arrays of finite ordinary structs and enums preserve
+/// their logical element identity through formation and projection.
+/// </summary>
+using System;
+
+struct Slot
+{
+    int? Maybe;
+    int Id;
+}
+
+enum Color
+{
+    Red,
+    Blue
+}
+
+int Calculate()
+{
+    var Slot[3] slots = default(Slot[3]);
+    slots[1].Id = 7;
+    if (slots[0].Maybe is None)
+    {
+        return slots[1].Id + slots[2].Id;
+    }
+
+    return -1;
+}
+
+int SelectEnum()
+{
+    Color[2] colors = { Color.Red, Color.Blue };
+    return colors[1] == Color.Blue ? 1 : 0;
+}
+
+int main()
+{
+    Console.WriteLine(Calculate());
+    Console.WriteLine(SelectEnum());
+    return 0;
+}

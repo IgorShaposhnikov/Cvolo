@@ -11,12 +11,18 @@ namespace Cvolo.Core.Diagnostics.Serialization;
 /// </summary>
 public static class DiagnosticSerializer
 {
+	/// <summary>
+	/// Compact JSON serializer options for line-oriented consumers.
+	/// </summary>
 	private static readonly JsonSerializerOptions _compact = new()
 	{
 		WriteIndented = false,
 		Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
 	};
 
+	/// <summary>
+	/// Indented JSON serializer options for human-readable output.
+	/// </summary>
 	private static readonly JsonSerializerOptions _pretty = new()
 	{
 		WriteIndented = true,
@@ -26,14 +32,29 @@ public static class DiagnosticSerializer
 	/// <summary>
 	/// Serializes a report from already-projected entries.
 	/// </summary>
+	/// <param name="entries">Projected diagnostic entries to include.</param>
+	/// <param name="success">Whether the report represents a successful run.</param>
+	/// <param name="indented">Whether to emit indented JSON.</param>
+	/// <returns>
+	/// The serialized JSON report.
+	/// </returns>
 	public static string ToJson(IReadOnlyList<DiagnosticEntry> entries, bool success, bool indented = false)
-		=> JsonSerializer.Serialize(
+	{
+		return JsonSerializer.Serialize(
 			new DiagnosticReport { Success = success, Diagnostics = entries },
 			indented ? _pretty : _compact);
+	}
 
 	/// <summary>
 	/// Convenience overload: projects the diagnostics and serializes them in one call.
 	/// </summary>
+	/// <param name="diagnostics">Diagnostics to project and serialize.</param>
+	/// <param name="fallbackFile">File path used when a diagnostic has no context.</param>
+	/// <param name="success">Whether the report represents a successful run.</param>
+	/// <param name="indented">Whether to emit indented JSON.</param>
+	/// <returns>
+	/// The serialized JSON report.
+	/// </returns>
 	public static string ToJson(IEnumerable<Diagnostic> diagnostics, string fallbackFile, bool success, bool indented = false)
 	{
 		var entries = diagnostics
@@ -46,6 +67,14 @@ public static class DiagnosticSerializer
 	/// <summary>
 	/// Convenience overload for the common <see cref="DiagnosticBag"/> case.
 	/// </summary>
+	/// <param name="bag">Diagnostic bag to serialize.</param>
+	/// <param name="fallbackFile">File path used when a diagnostic has no context.</param>
+	/// <param name="indented">Whether to emit indented JSON.</param>
+	/// <returns>
+	/// The serialized JSON report.
+	/// </returns>
 	public static string ToJson(DiagnosticBag bag, string fallbackFile, bool indented = false)
-		=> ToJson(bag.Diagnostics, fallbackFile, success: !bag.HasErrors, indented: indented);
+	{
+		return ToJson(bag.Diagnostics, fallbackFile, success: !bag.HasErrors, indented: indented);
+	}
 }

@@ -1,0 +1,44 @@
+/// <summary>
+/// Feature: P04 rejects an opaque transitive reborrow call (CVL4001).
+/// A reference parameter and void result do not prove non-retention.
+/// </summary>
+using System;
+
+struct Token
+{
+}
+
+extension Token
+{
+	~Token()
+	{
+		Console.WriteLine("drop-token");
+	}
+}
+
+void Observe(refvar Token item)
+{
+	Console.WriteLine("opaque");
+}
+
+void Forward(refvar Token item)
+{
+	Observe(refvar item);
+}
+
+void Calculate(int firstIndex, int secondIndex)
+{
+	var Token[2] values = { Token {}, Token {} };
+	var i = firstIndex;
+	refvar Token first = refvar values[i];
+	i = 1;
+	refvar Token second = refvar values[secondIndex];
+	Forward(refvar first);
+	Forward(refvar second);
+}
+
+int main()
+{
+	Calculate(0, 1);
+	return 0;
+}

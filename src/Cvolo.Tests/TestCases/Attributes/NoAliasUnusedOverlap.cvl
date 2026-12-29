@@ -1,0 +1,20 @@
+/// <summary>
+/// Feature: equal reference arguments alone do not violate noalias when only one is accessed.
+/// </summary>
+using System;
+
+[NoAlias]
+unbound void SetValues(refvar int first, refvar int second)
+{
+    first = 42;
+}
+
+int main()
+{
+    var int value = 0;
+    unsafe
+    {
+        SetValues(refvar value, refvar value);
+    }
+    return 0;
+}

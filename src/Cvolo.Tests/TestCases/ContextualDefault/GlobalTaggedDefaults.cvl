@@ -1,0 +1,25 @@
+/// <summary>
+/// Feature: Static default formation preserves the active None tag through
+/// nested aggregate and fixed array storage.
+/// </summary>
+
+using System;
+
+struct Slot
+{
+    int? Maybe;
+    int Id;
+}
+
+global Slot[3] Slots = default(Slot[3]);
+
+string Status(int? value)
+{
+    return value is None ? "N" : "S";
+}
+
+int main()
+{
+    Console.WriteLine($"{Status(Slots[0].Maybe)}{Status(Slots[1].Maybe)}{Status(Slots[2].Maybe)} {Slots[0].Id}");
+    return 0;
+}

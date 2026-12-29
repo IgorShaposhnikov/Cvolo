@@ -1,0 +1,91 @@
+/// <summary>
+/// Feature: An opaque invocation receiving an incoming reference or
+/// receiver does not acquire an unexposed callable-local allocation.
+/// Mixed external and local loan boundaries still require individual
+/// release evidence rather than a complete transfer selection.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+extension Point
+{
+	void Observe(ref this)
+	{
+		Console.WriteLine(X);
+	}
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Read(ref Point value)
+{
+	Console.WriteLine(value.X);
+}
+
+void Update(refvar Point value)
+{
+	Console.WriteLine(value.X);
+	value.X = value.X + 1;
+}
+
+unbound ref Point Local(ref Point incoming)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	Read(ref incoming);
+	return ref selected;
+}
+
+unbound refvar Point Incoming(refvar Point incoming)
+{
+	var Resource unrelated = heap Resource { Id: 80 };
+	Update(refvar incoming);
+	return incoming;
+}
+
+unbound ref Point Receiver(ref Point incoming)
+{
+	var Point selected = heap Point { X: 30 };
+	var Resource unrelated = heap Resource { Id: 70 };
+	incoming.Observe();
+	return ref selected;
+}
+
+unbound refvar Point Mixed(ref Point incoming)
+{
+	var Point selected = heap Point { X: 40 };
+	var Resource unrelated = heap Resource { Id: 60 };
+	refvar retained = refvar selected;
+	Update(refvar retained);
+	Read(ref incoming);
+	return retained;
+}
+
+int main()
+{
+	var Point incoming = Point { X: 20 };
+	ref local = Local(ref incoming);
+	Console.WriteLine(local.X);
+	refvar updated = Incoming(refvar incoming);
+	Console.WriteLine(updated.X);
+	ref receiver = Receiver(ref incoming);
+	Console.WriteLine(receiver.X);
+	refvar mixed = Mixed(ref incoming);
+	Console.WriteLine(mixed.X);
+	return 0;
+}

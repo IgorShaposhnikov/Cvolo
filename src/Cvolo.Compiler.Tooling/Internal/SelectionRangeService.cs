@@ -1,6 +1,5 @@
 using Antlr4.Runtime;
 using Cvolo.Core.AST.Base;
-using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Compiler.Tooling.Internal;
 
@@ -26,7 +25,9 @@ internal static class SelectionRangeService
 		SyntaxNode? root = null;
 
 		if (snapshot.TryGetParsedUnit(document.Id, out var unit))
+		{
 			root = unit;
+		}
 
 		var chains = new ToolingSelectionRange?[positions.Count];
 
@@ -43,6 +44,24 @@ internal static class SelectionRangeService
 		return chains;
 	}
 
+	/// <summary>
+	/// Builds the enclosing selection chain for one position from the syntax tree and its tokens.
+	/// </summary>
+	/// <param name="root">
+	/// The parsed root node, or <see langword="null"/> when no parsed unit is available.
+	/// </param>
+	/// <param name="tokens">
+	/// The token stream for the document.
+	/// </param>
+	/// <param name="length">
+	/// The captured document length used to clamp recovered spans.
+	/// </param>
+	/// <param name="position">
+	/// The caret position whose enclosing regions are selected.
+	/// </param>
+	/// <returns>
+	/// The ordered selection chain, or <see langword="null"/> when no region encloses the position.
+	/// </returns>
 	private static ToolingSelectionRange? BuildChain(SyntaxNode? root, IReadOnlyList<IToken> tokens, int length, int position)
 	{
 		// The walk descends from the unit, so the regions it produces run outermost first; they are
@@ -63,7 +82,9 @@ internal static class SelectionRangeService
 		chain.Reverse();
 
 		if (FindTokenAt(tokens, position) is { } token)
+		{
 			chain.Insert(0, new TextSpan(token.StartIndex, (token.StopIndex - token.StartIndex) + 1));
+		}
 
 		return chain.Count == 0 ? null : ToolingSelectionRange.CreateChain(chain);
 	}
@@ -120,11 +141,32 @@ internal static class SelectionRangeService
 		return best;
 	}
 
+	/// <summary>
+	/// Captures the lexer token stream for the supplied source text.
+	/// </summary>
+	/// <param name="source">
+	/// The document text to tokenize.
+	/// </param>
+	/// <returns>
+	/// The captured tokens in lexer order.
+	/// </returns>
 	private static IReadOnlyList<IToken> SnapshotTokens(string source)
 	{
 		return [.. new CvoloLexer(new AntlrInputStream(source)).GetAllTokens()];
 	}
 
+	/// <summary>
+	/// Checks whether a span contains the requested position, including its end boundary.
+	/// </summary>
+	/// <param name="span">
+	/// The span to test.
+	/// </param>
+	/// <param name="position">
+	/// The position to test for containment.
+	/// </param>
+	/// <returns>
+	/// <see langword="true"/> when the position lies within the span; otherwise <see langword="false"/>.
+	/// </returns>
 	private static bool Contains(TextSpan span, int position)
 	{
 		return position >= span.Start && position <= span.Start + span.Length;

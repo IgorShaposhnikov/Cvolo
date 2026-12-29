@@ -1,0 +1,67 @@
+/// <summary>
+/// Feature: P04 compares captured indices of incompatible direct owning
+/// array loans; distinct constants and shared read-only loans need no check.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+int Calculate(int firstIndex, int secondIndex)
+{
+    var Resource[2] values =
+    {
+        Resource { Id: 1 },
+        Resource { Id: 2 }
+    };
+    var int i = firstIndex;
+    refvar Resource first = refvar values[i];
+    i = 1;
+    refvar Resource second = refvar values[secondIndex];
+    return first.Id + second.Id;
+}
+
+int KnownDistinct()
+{
+    var Resource[2] values =
+    {
+        Resource { Id: 1 },
+        Resource { Id: 2 }
+    };
+    refvar Resource first = refvar values[0];
+    refvar Resource second = refvar values[1];
+    return first.Id + second.Id;
+}
+
+int ReadOnly()
+{
+    var Resource[2] values =
+    {
+        Resource { Id: 1 },
+        Resource { Id: 2 }
+    };
+    ref Resource first = ref values[0];
+    ref Resource second = ref values[0];
+    return first.Id + second.Id;
+}
+
+int main()
+{
+    int sum = Calculate(0, 1);
+    Console.WriteLine($"sum={sum}");
+    int known = KnownDistinct();
+    Console.WriteLine($"known={known}");
+    int shared = ReadOnly();
+    Console.WriteLine($"readonly={shared}");
+    return 0;
+}

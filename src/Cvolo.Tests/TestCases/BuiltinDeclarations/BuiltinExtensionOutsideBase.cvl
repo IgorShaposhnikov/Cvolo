@@ -1,0 +1,13 @@
+struct Widget
+{
+}
+
+extension Widget
+{
+    public builtin void Write(int value);
+}
+
+int main()
+{
+    return 0;
+}

@@ -55,6 +55,52 @@ public sealed class CompletionTests
 	}
 
 	[Fact]
+	public void StandaloneI_DoesNotBecomeACompletionCandidate()
+	{
+		const string source =
+			"int Main() {\n" +
+			"    var window = 1;\n" +
+			"    i|\n" +
+			"    if (true) { return window; }\n" +
+			"    return window;\n" +
+			"}\n";
+		var result = Complete(source);
+		Assert.DoesNotContain(result.Candidates, candidate => candidate.Label == "i");
+		Assert.Contains(result.Candidates, candidate => candidate.Label == "if"
+			&& candidate.Kind == CompletionKind.Keyword);
+		Assert.Contains(result.Candidates, candidate => candidate.Label == "int"
+			&& candidate.Kind == CompletionKind.Keyword);
+	}
+
+	[Fact]
+	public void PrefixMatch_IsCaseInsensitive_OverKeywordsAndSymbols()
+	{
+		const string source =
+			"struct ITest { int Value; }\n" +
+			"int Init()\n" +
+			"{\n" +
+			"	return 0;\n" +
+			"}\n" +
+			"int Main()\n" +
+			"{\n" +
+			"	i|\n" +
+			"	return 0;\n" +
+			"}\n";
+
+		var result = Complete(source);
+		var labels = result.Candidates.Select(c => c.Label).ToList();
+
+		// A lowercase "i" matches every name starting with i/I, not just the case-exact keyword forms.
+		Assert.Contains("ITest", labels);
+		Assert.Contains("Init", labels);
+		Assert.Contains("int", labels);
+		Assert.Contains("if", labels);
+
+		// A prefix that matches nothing keeps the list free of invented bare names.
+		Assert.DoesNotContain("zzzz", labels);
+	}
+
+	[Fact]
 	public void Parameters_AreOfferedInFunctionBody()
 	{
 		var result = Complete("void foo(int a, int b) { | }\n");
@@ -105,6 +151,40 @@ public sealed class CompletionTests
 		var result = Complete("int main() {\n    val int[] items;\n    foreach (val item in items) {\n        |\n    }\n    return 0;\n}\n");
 
 		Assert.True(Contains(result, "item", CompletionKind.Local));
+	}
+
+	[Theory]
+	[InlineData("struct Window { d| }")]
+	[InlineData("struct Window { int width; d| }")]
+	[InlineData("union Window { d| }")]
+	public void IncompleteAggregateField_OffersDoubleTypeKeyword(string source)
+	{
+		var result = Complete(source);
+		Assert.True(Contains(result, "double", CompletionKind.Keyword),
+			"Even an incomplete aggregate field must offer primitive type keywords.");
+	}
+
+	[Fact]
+	public void IncompleteFunctionStatementAfterSemicolon_DoesNotBecomeStructFieldType()
+	{
+		var result = Complete("int Main() { int width = 1; d| }");
+		Assert.DoesNotContain(result.Candidates, candidate => candidate.Label == "double"
+			&& candidate.Kind != CompletionKind.Keyword);
+		Assert.True(Contains(result, "double", CompletionKind.Keyword));
+	}
+
+	[Fact]
+	public void IncompleteNestedBlock_DoesNotInheritStructFieldContext()
+	{
+		var result = Complete("struct Window { int width; } int Main() { if (true) { d| } return 0; }");
+		Assert.True(Contains(result, "double", CompletionKind.Keyword),
+			"Inside a control block, a primitive type can begin a local declaration.");
+		Assert.False(result.Candidates.Any(c => c.Label == "if"),
+			"The typed prefix 'd' must filter out unrelated keywords.");
+
+		var emptyPrefix = Complete("struct Window { int width; } int Main() { if (true) { | } return 0; }");
+		Assert.True(Contains(emptyPrefix, "if", CompletionKind.Keyword),
+			"With an empty prefix, the same nested block must offer control-flow keywords.");
 	}
 
 	[Fact]
@@ -1223,5 +1303,33 @@ public sealed class CompletionTests
 		Assert.Null(keyword.Detail);
 		Assert.Null(keyword.InsertionPlan);
 		Assert.Equal(CompletionResolvableFields.None, keyword.ResolvableFields);
+	}
+
+	/// <summary>
+	/// The same incomplete source resolves against each document's own explicit imports and
+	/// namespace. Editing the imported visibility removes the stale candidate from new snapshots
+	/// without mutating the previous revision.
+	/// </summary>
+	[Fact]
+	public void CompletionTracksImportedVisibilityAcrossSnapshots()
+	{
+		const string sourceWithMarker = "namespace App;\nusing Lib;\nint Run() { return Shared|; }\n";
+		var (source, position) = SplitCursor(sourceWithMarker);
+		const string visible = "namespace Lib;\npublic int Shared() { return 1; }\n";
+		const string hidden = "namespace Other;\npublic int Shared() { return 1; }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source), ("Lib.cvl", visible));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var mainId = project.GetDocumentId("Main.cvl");
+		var libraryId = project.GetDocumentId("Lib.cvl");
+		var original = project.InitialSnapshot;
+		var originalResult = original.GetDocument(mainId).GetCompletions(position);
+		Assert.Contains(originalResult.Candidates, candidate => candidate.Label == "Shared" && candidate.Kind == CompletionKind.Function);
+
+		var edited = original.WithDocument(libraryId, SourceText.From(hidden));
+		var editedResult = edited.GetDocument(mainId).GetCompletions(position);
+		Assert.DoesNotContain(editedResult.Candidates, candidate => candidate.Label == "Shared");
+		Assert.Contains(original.GetDocument(mainId).GetCompletions(position).Candidates,
+			candidate => candidate.Label == "Shared" && candidate.Kind == CompletionKind.Function);
+		GC.KeepAlive(original);
 	}
 }

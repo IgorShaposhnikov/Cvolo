@@ -1,0 +1,7 @@
+namespace BoundaryApi;
+public delegate int First(int value);
+public delegate int Second(int value);
+public int Echo(int value)
+{
+    return value;
+}

@@ -1,0 +1,32 @@
+/// <summary>
+/// Feature: Protocol dispatch binds declarations in the definition environment,
+/// and structural implementations through the permitted use-site evidence.
+/// </summary>
+struct Point
+{
+    public int X;
+}
+
+protocol IWorker
+{
+    int Work();
+}
+
+int ForwardGeneric<T>(T worker)
+    where T : IWorker
+{
+    val localWorker = worker;
+    return localWorker.Work();
+}
+
+int Forward(IWorker worker)
+{
+    val localForward = worker;
+    return ForwardGeneric(localForward);
+}
+
+int Use(IWorker worker)
+{
+    val localDispatch = worker;
+    return Forward(localDispatch);
+}

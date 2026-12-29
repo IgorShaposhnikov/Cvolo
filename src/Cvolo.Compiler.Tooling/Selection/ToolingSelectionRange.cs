@@ -5,8 +5,12 @@ namespace Cvolo.Compiler.Tooling;
 /// requested position, plus the next larger meaningful range around it. Equivalent duplicate
 /// parents are omitted, so the chain contains distinct regions only.
 /// </summary>
-/// <param name="Range">The source range of this level.</param>
-/// <param name="Parent">The next larger range, or null for the outermost level.</param>
+/// <param name="Range">
+/// The source range of this level.
+/// </param>
+/// <param name="Parent">
+/// The next larger range, or null for the outermost level.
+/// </param>
 public sealed record ToolingSelectionRange(TextSpan Range, ToolingSelectionRange? Parent)
 {
 	/// <summary>

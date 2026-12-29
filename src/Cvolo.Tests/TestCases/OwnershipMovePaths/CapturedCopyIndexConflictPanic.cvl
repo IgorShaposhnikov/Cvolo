@@ -1,0 +1,22 @@
+/// <summary>
+/// Feature: Equal captured Copy-element indices cause panic even
+/// after mutation of the original index variable.
+/// </summary>
+using System;
+
+int Calculate(int firstIndex, int secondIndex)
+{
+	var int[3] values = { 10, 20, 30 };
+	var i = firstIndex;
+	refvar first = refvar values[i];
+	i = 1;
+	ref second = ref values[secondIndex];
+	return first + second;
+}
+
+int main()
+{
+	int result = Calculate(0, 0);
+	Console.WriteLine("after-loan");
+	return result;
+}

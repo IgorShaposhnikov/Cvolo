@@ -1,0 +1,24 @@
+/// <summary>
+/// Feature: A named break crossing a loop exits its actual enclosing block.
+/// The exit bypasses initialization and must produce CVL4139.
+/// </summary>
+int Read(bool stop)
+{
+    var int value;
+    exit:
+    {
+        while (stop)
+        {
+            break exit;
+        }
+
+        value = 7;
+    }
+
+    return value;
+}
+
+int main()
+{
+    return Read(true);
+}

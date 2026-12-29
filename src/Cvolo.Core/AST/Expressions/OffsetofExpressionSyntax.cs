@@ -18,12 +18,24 @@ public sealed class OffsetofExpressionSyntax(
 	string typeName,
 	IReadOnlyList<OffsetofMemberSyntax> members) : ExpressionSyntax(span)
 {
+	/// <summary>
+	/// The syntax kind of an offsetof expression.
+	/// </summary>
 	public override SyntaxKind Kind => SyntaxKind.OffsetOfExpression;
 
+	/// <summary>
+	/// The type whose member offset is queried.
+	/// </summary>
 	public string TypeName { get; } = typeName;
 
+	/// <summary>
+	/// The member designator segments in source order.
+	/// </summary>
 	public IReadOnlyList<OffsetofMemberSyntax> Members { get; } = members;
 
+	/// <summary>
+	/// Offsetof expressions have no child nodes.
+	/// </summary>
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
 		yield break;

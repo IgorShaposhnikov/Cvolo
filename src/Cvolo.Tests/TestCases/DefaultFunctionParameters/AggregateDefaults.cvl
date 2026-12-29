@@ -1,0 +1,55 @@
+using System;
+
+// Struct fields are defaultable, so a canonical default(Box) can be stored with the declaration
+// and baked into callers that omit the argument.
+struct Box
+{
+    int Value;
+}
+
+enum Mode
+{
+    Fast,
+    Slow
+}
+
+extension Box
+{
+    // Constructors participate in the same trailing-default contract as free functions.
+    Box(int value, int marker = 0)
+    {
+        Value = value;
+    }
+
+    // A delegating constructor may omit the defaulted tail of its target.
+    Box() : this(7)
+    {
+    }
+
+    int Read(int fallback = 3)
+    {
+        return Value + fallback;
+    }
+}
+
+// Enum constants are canonical declaration-scope values and may be used as defaults.
+int SelectMode(Mode mode = Mode.Slow)
+{
+    return mode == Mode.Slow ? 1 : 0;
+}
+
+int ReadBox(Box box = default(Box))
+{
+    return box.Value;
+}
+
+int main()
+{
+    var Box implicitBox = Box();
+    var Box explicitBox = Box(10);
+
+    Console.WriteLine($"ctor:{implicitBox.Read()}:{explicitBox.Read(2)}");
+    Console.WriteLine($"mode:{SelectMode()}:{SelectMode(Mode.Fast)}");
+    Console.WriteLine($"box:{ReadBox()}:{ReadBox(implicitBox)}");
+    return 0;
+}

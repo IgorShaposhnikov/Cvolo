@@ -1,0 +1,88 @@
+/// <summary>
+/// Feature: Whole-live replacement through exact mutable loans preserves
+/// the original owner and destructor ordering for local and field storage.
+/// Compiler Target: Verified MIR and source LLVM.
+/// </summary>
+global var int trace = 0;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	Resource(int id)
+	{
+		Id = id;
+		trace = trace * 10 + 9;
+	}
+
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+void ReplaceLocal()
+{
+	var Resource item = Resource { Id: 1 };
+	refvar Resource loan = refvar item;
+	loan = Resource { Id: 2 };
+}
+
+void ConstructLocal()
+{
+	var Resource item = Resource { Id: 2 };
+	refvar Resource loan = refvar item;
+	loan = Resource(loan.Id + 1);
+}
+
+void ReplaceReboundField()
+{
+	var Pair pair = Pair { First: Resource { Id: 4 }, Second: Resource { Id: 5 } };
+	refvar Resource loan = refvar pair.First;
+	refvar Resource other = refvar pair.Second;
+	loan = other;
+	loan = Resource { Id: 6 };
+}
+
+void ConstructField()
+{
+	var Pair pair = Pair { First: Resource { Id: 7 }, Second: Resource { Id: 8 } };
+	refvar Resource loan = refvar pair.First;
+	loan = Resource(loan.Id + 1);
+}
+
+int main()
+{
+	ReplaceLocal();
+	if (trace != 12)
+	{
+		return 1;
+	}
+
+	trace = 0;
+	ConstructLocal();
+	if (trace != 293)
+	{
+		return 2;
+	}
+
+	trace = 0;
+	ReplaceReboundField();
+	if (trace != 546)
+	{
+		return 3;
+	}
+
+	trace = 0;
+	ConstructField();
+	return trace == 7988 ? 0 : 4;
+}

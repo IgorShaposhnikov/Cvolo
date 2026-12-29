@@ -1,0 +1,35 @@
+/// <summary>
+/// Feature: Finite mutually recursive generic extension methods reuse their concrete
+/// signatures and remain ready after the deferred body queue completes.
+/// </summary>
+struct Box
+{
+}
+
+extension Box
+{
+    bool .Even<T>(int value)
+    {
+        if (value == 0)
+        {
+            return true;
+        }
+
+        return Box.Odd<T>(value - 1);
+    }
+
+    bool .Odd<T>(int value)
+    {
+        if (value == 0)
+        {
+            return false;
+        }
+
+        return Box.Even<T>(value - 1);
+    }
+}
+
+int main()
+{
+    return Box.Even<int>(8) && Box.Odd<int>(7) ? 0 : 1;
+}

@@ -1,0 +1,93 @@
+/// <summary>
+/// Feature: A checked non-retaining instance call through a stored
+/// receiver loan confines both the receiver and its explicit arguments.
+/// An opaque receiver call excludes the backing of the same loan.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Point
+{
+	void CopyX(refvar this, ref Point source)
+	{
+		X = source.X;
+	}
+
+	void SetX(refvar this, int value)
+	{
+		X = value;
+	}
+
+	int ReadX(ref this)
+	{
+		return X;
+	}
+
+	void ObserveOpaque(ref this)
+	{
+		Console.WriteLine(X);
+	}
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound refvar Point Confined()
+{
+	var Point selected = heap Point { X: 10 };
+	var Point independent = heap Point { X: 20 };
+	var Point source = heap Point { X: 30 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar independentLoan = refvar independent;
+	independentLoan.CopyX(ref source);
+	unrelated.Id = unrelated.Id + independentLoan.ReadX();
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+unbound refvar Point Mixed()
+{
+	var Point selected = heap Point { X: 40 };
+	var Point exposed = heap Point { X: 50 };
+	var Point independent = heap Point { X: 60 };
+	var Resource unrelated = heap Resource { Id: 100 };
+	refvar exposedLoan = refvar exposed;
+	exposedLoan.SetX(51);
+	exposedLoan.ObserveOpaque();
+	refvar independentLoan = refvar independent;
+	independentLoan.SetX(61);
+	unrelated.Id = unrelated.Id + independentLoan.ReadX();
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar confined = Confined();
+	Console.WriteLine(confined.X);
+	refvar mixed = Mixed();
+	Console.WriteLine(mixed.X);
+	return 0;
+}

@@ -1,0 +1,15 @@
+/// <summary>
+/// Feature: Optional Invoke binds the delegate arity unconditionally, even when
+/// the runtime receiver is known to be None.
+/// </summary>
+/// <remarks>
+/// Failure reason: CVL4040 - the optional Invoke call omits a declared delegate parameter.
+/// </remarks>
+delegate int Handler(int a, int b);
+
+int main()
+{
+    Handler? optional = Option.None;
+    var result = optional?.Invoke(2);
+    return 0;
+}

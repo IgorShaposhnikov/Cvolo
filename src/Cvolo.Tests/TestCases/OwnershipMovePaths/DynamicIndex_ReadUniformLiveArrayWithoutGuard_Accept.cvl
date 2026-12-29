@@ -1,0 +1,37 @@
+// A fully initialized owning array permits a dynamic read without an IsLive guard.
+// Reading a field must not consume the element; both resources are destroyed at scope exit.
+
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+int main()
+{
+    var Resource[2] values =
+    {
+        Resource
+        {
+            Id: 1
+        },
+        Resource
+        {
+            Id: 2
+        }
+    };
+    var int i = 1;
+    Console.WriteLine($"id={values[i].Id}");
+    Console.WriteLine("end");
+
+    return 0;
+}

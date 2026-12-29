@@ -1,0 +1,100 @@
+/// <summary>
+/// Feature: Unary overloads, enum casts, masked complement and compound
+/// assignments retain their selected semantics and evaluation order.
+/// </summary>
+using System;
+
+struct Counter
+{
+    int Value;
+}
+
+public extension Counter
+{
+    Counter(int value)
+    {
+        Value = value;
+    }
+
+    public Counter operator -(Counter value)
+    {
+        return Counter(-value.Value);
+    }
+}
+
+enum State : byte
+{
+    Ready = 1,
+    Done = 2
+}
+
+[Flags]
+enum WideFlags : ulong
+{
+    Low = 1,
+    High = 9223372036854775808UL
+}
+
+global var int Hits = 0;
+
+int NextIndex()
+{
+    Hits = Hits + 1;
+    return 1;
+}
+
+int Negate()
+{
+    Counter value = Counter(3);
+    Counter negative = -value;
+    return negative.Value;
+}
+
+Option<State> Checked(int value)
+{
+    return (State)value;
+}
+
+unsafe State Unchecked(int value)
+{
+    return (State)value;
+}
+
+WideFlags Invert(WideFlags value)
+{
+    return ~value;
+}
+
+int Compound(int count)
+{
+    var int[3] values = { 1, 2, 3 };
+    values[NextIndex()] <<= count;
+    return values[1];
+}
+
+int main()
+{
+    if (Negate() != -3 || Compound(2) != 8 || Hits != 1)
+        return 1;
+
+    if ((ulong)Invert(WideFlags.Low) != 9223372036854775808UL)
+        return 2;
+
+    Option<State> checkedValue = Checked(1);
+    switch (checkedValue)
+    {
+        case Some state:
+            if (state != State.Ready)
+                return 3;
+        case None:
+            return 4;
+    }
+
+    unsafe
+    {
+        if ((int)Unchecked(7) != 7)
+            return 5;
+    }
+
+    return 0;
+}

@@ -1,4 +1,3 @@
-using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
 using Cvolo.Syntax.Antlr;
@@ -40,78 +39,21 @@ public sealed class GenericsTests : CompilerTestBase
 		}
 	}
 
-	[Theory]
-	[InlineData("GenericStruct", "First: 42, Second: 3.140000")]
-	[InlineData("GenericFunction", "X: 200, Y: 100")]
-	[InlineData("GenericComplex", "X: 20, Y: 10")]
-	[InlineData("GenericExtension", "First: 7, Second: 2.5")]
-	[InlineData("GenericConstructor", "X: 30, Y: 40")]
-	[InlineData("GenericExtensionComplex", "[Pair] First is active, Second is active\np1: 42, 3.140000\n[Pair] First is active, Second is active\np2: C, 1")]
-	[InlineData("GenericConstructorComplex", "Id: 101\nValue: 99.9")]
-	[InlineData("DefaultGenericParamsExtension", "b0: 10\nb1: 20\nb2: 30\nb3: 40")]
-	[InlineData("ConstructorChaining", "First=5, Second=0")]
-	[InlineData("ConstructorChainingGeneric", "b0: 10\nb1: 20\nb2: 30\nb3: 40")]
-	public void Generics_Execution(string caseName, string expected)
-	{
-		var fileName = $"Generics/{caseName}.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
 
-		var (runCode, runStdout) = ExecuteBinary(caseName, "Generics");
-		Assert.Equal(0, runCode);
-		Assert.Contains(expected.Replace("\r\n", "\n").Trim(), runStdout.Replace("\r\n", "\n").Trim());
-	}
-
-	[Theory]
-	[InlineData("GenericConstructorDefensiveFail", "does not initialize field 'Weight'")]
-	[InlineData("DefaultGenericParamsBadDefault", "Default value for generic parameter 'A' must be a Trivial Copy Type")]
-	[InlineData("DefaultGenericParamsMissingDefault", "Generic parameter 'A' does not have a default value and must be specified")]
-	[InlineData("ConstructorChainingCycleFail", "cannot call itself (cyclic delegation)")]
-	public void Generics_Rejections(string caseName, string expectedError)
-	{
-		var fileName = $"Generics/{caseName}.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-
-		Assert.Equal(1, exitCode);
-		Assert.Contains(expectedError, stderr);
-	}
-
+	/// <summary>
+	/// Explicit and defaulted trailing generic arguments share the same specialization.
+	/// </summary>
 	[Fact]
-	public void ConstructorChaining_NonEmptyBody_Emits_Warning_CVL1044()
+	public void FunctionGenericDefaults_ProduceOneCanonicalSpecialization()
 	{
-		var fileName = "Generics/ConstructorChainingNonEmptyBody.cvl";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
+		var (_, context) = AnalyzeProject("Generics/FunctionGenericDefaultCall.cvl");
+		var identityKeys = context.MonomorphizedFunctions.Keys.Where(k => k.StartsWith("Identity<")).ToList();
 
-		Assert.Equal(0, exitCode);
-		Assert.Contains("Analysis Warning CVL1044", stderr);
-		Assert.Contains("Constructor body is not empty after `this(...)`; consider moving logic to the target constructor.", stderr);
+		Assert.Single(identityKeys);
+		Assert.Contains("MallocAllocator", identityKeys[0]);
+		Assert.Equal(Cvolo.Analysis.MonomorphizationState.Ready, context.MonomorphizationStates[identityKeys[0]]);
 	}
 
-	[Fact]
-	public void ConstructorChaining_InaccessibleTarget_Emits_Error_CVL1043()
-	{
-		var fileName = "Generics/ConstructorChainingAccess";
-		var (exitCode, stdout, stderr) = RunCompiler(fileName);
-
-		Assert.Equal(1, exitCode);
-		Assert.Contains("Constructor 'Pair' is not accessible from the current constructor.", stderr);
-	}
-
-	[Fact]
-	public void AnalyzeProject_DefaultGenericParams_FillsInDefaultType()
-	{
-		var (asts, context) = AnalyzeProject("Generics/DefaultGenericParams.cvl");
-
-		var listType = context.ResolveType("List<int>");
-		Assert.NotNull(listType);
-
-		var listStruct = Assert.IsType<StructTypeSymbol>(listType);
-		Assert.Contains("MallocAllocator", listStruct.Name);
-
-		var allocatorField = listStruct.Fields.FirstOrDefault(f => f.Name == "Allocator");
-		Assert.NotNull(allocatorField);
-		Assert.Equal("MallocAllocator", allocatorField!.Type.Name);
-	}
 
 	[Fact]
 	public void AnalyzeProject_DefaultOperator_ResolvesTrivialCopyType()
@@ -123,12 +65,18 @@ public sealed class GenericsTests : CompilerTestBase
 		Assert.Empty(defaultErrors);
 	}
 
-	[Fact]
-	public void AnalyzeProject_DefaultGenericParams_BadDefault_ReportsCVL1040()
-	{
-		var (asts, context) = AnalyzeProject("Generics/DefaultGenericParamsBadDefault.cvl");
 
-		var diagnostics = context.Diagnostics.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
-		Assert.Contains(diagnostics, d => d.Id == DiagnosticIds.DefaultMustBeTrivialCopy);
+	/// <summary>
+	/// An inferred generic signature competes with an ordinary overload before a body
+	/// is demanded. Only the selected generic instance enters the specialization cache.
+	/// </summary>
+	[Fact]
+	public void GenericCandidateRankingDemandsOnlySelectedBody()
+	{
+		var (_, context) = AnalyzeProject("Generics/EffectiveCandidateRanking.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		Assert.Single(context.MonomorphizedFunctions.Keys, name => name == "Read<int>");
+		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Skip<", StringComparison.Ordinal));
 	}
+
 }

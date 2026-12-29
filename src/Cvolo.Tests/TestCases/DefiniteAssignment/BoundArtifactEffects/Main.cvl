@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: Imported implementation identity cannot authorize a local
+/// preservation proof from a matching signature or artifact fingerprint.
+/// </summary>
+int Calculate()
+{
+    return ArtifactLeaf(4) - 5;
+}
+
+int main()
+{
+    return Calculate();
+}

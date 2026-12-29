@@ -1,0 +1,8 @@
+/// <summary>
+/// Feature: A constant floating-to-integer conversion outside the truncated range is rejected (CVL4229).
+/// </summary>
+
+int main()
+{
+    return (int)2147483648.0;
+}

@@ -9,12 +9,22 @@ namespace Cvolo.Syntax;
 /// </summary>
 public interface ISyntaxParser
 {
+	/// <summary>
+	/// Diagnostics produced by the most recent parse.
+	/// </summary>
 	DiagnosticBag Diagnostics { get; }
 
 	/// <summary>
-	/// Parses <paramref name="context"/>.Source into a CompilationUnitSyntax.
-	/// Returns null when parsing produced diagnostics; all diagnostics are available via <see cref="Diagnostics"/>.
-	/// Spans are absolute character offsets into context.Source.
+	/// Parses source text into a compilation unit.
 	/// </summary>
+	/// <param name="context">
+	/// The source unit to parse. Spans in the returned tree are absolute character offsets into its source.
+	/// </param>
+	/// <returns>
+	/// The parsed compilation unit, or <see langword="null"/> when parsing produced diagnostics.
+	/// </returns>
+	/// <remarks>
+	/// All diagnostics from the parse are available through <see cref="Diagnostics"/>.
+	/// </remarks>
 	CompilationUnitSyntax? Parse(CompilationContext context);
 }

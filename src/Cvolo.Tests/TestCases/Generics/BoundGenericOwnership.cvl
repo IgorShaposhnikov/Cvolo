@@ -1,0 +1,34 @@
+/// <summary>
+/// Feature: Ready generic bodies retain local resource moves and cleanup.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+int Read<T>(T value)
+{
+    Resource first = Resource { Id: 7 };
+    Resource moved = first;
+    return moved.Id;
+}
+
+int Calculate()
+{
+    return Read<int>(1) + Read<long>(2L) - 14;
+}
+
+int main()
+{
+    return Calculate();
+}

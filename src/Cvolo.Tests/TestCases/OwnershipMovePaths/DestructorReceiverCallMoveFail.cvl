@@ -1,0 +1,43 @@
+/// <summary>
+/// Feature: Nested receiver child cannot be consumed by a by-value argument.
+/// Rejected: CVL4215, partial move from an aggregate with a user-defined destructor.
+/// </summary>
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+	}
+}
+
+struct Branch
+{
+	Child Item;
+}
+
+struct Parent
+{
+	Child First;
+	Branch Nested;
+}
+
+void Consume(Child value)
+{
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		Consume(this.Nested.Item);
+	}
+}
+
+int main()
+{
+	return 0;
+}

@@ -9,9 +9,25 @@ namespace Cvolo.Tests;
 
 public sealed class OperatorOverloadTests : CompilerTestBase
 {
+	/// <summary>
+	/// The default native executable target follows the host pointer width.
+	/// Complement must preserve all bits of nuint, not just the low 32.
+	/// </summary>
+	public static TheoryData<string, string> NativeBitwiseCases
+	{
+		get
+		{
+			var complement = UIntPtr.Size == 8 ? ulong.MaxValue - 12 : uint.MaxValue - 12;
+			return new TheoryData<string, string>
+			{
+				{ "Bitwise", $"and=8\nor=14\nxor=6\nleft=48\nright=3\ncomplement={complement}\nfixedComplement=4294967283\nempty=0" }
+			};
+		}
+	}
+
 	[Theory]
 	[InlineData("BinaryArithmetic", "sum=4,7\ndiff=2,3\nscaled=10,20\nnegated=-1,-2\neq=0\nneq=1\nlt=1")]
-	[InlineData("Bitwise", "and=8\nor=14\nxor=6\nleft=48\nright=3\ncomplement=4294967283\nempty=0")]
+	[MemberData(nameof(NativeBitwiseCases))]
 	[InlineData("CompoundAssignment", "afterAdd=10\nafterSub=5")]
 	public void Operator_Overloads_Succeed(string caseName, string expected)
 	{
@@ -22,6 +38,24 @@ public sealed class OperatorOverloadTests : CompilerTestBase
 		var (runCode, runStdout) = ExecuteBinary(caseName, "OperatorOverloads");
 		Assert.Equal(0, runCode);
 		Assert.Contains(expected.Replace("\r\n", "\n").Trim(), runStdout.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Eager operator operands execute once in source order, including
+	/// the right operand of a stable local compound assignment.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void BoundOperatorsPreserveEvaluationOrder(string optimization)
+	{
+		const string name = "BoundMirOperatorOrder";
+		var file = $"OperatorOverloads/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "OperatorOverloads");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n2\n3\n4\n5\n-10\n1\n2\n3\n5", output.Replace("\r\n", "\n").Trim());
 	}
 
 	[Theory]
@@ -82,7 +116,7 @@ public sealed class OperatorOverloadTests : CompilerTestBase
 		// style tokens apart in a way that changes the declared spelling.
 		Assert.Equal("op_neg", extension.Operators[1].OperatorToken);
 		Assert.True(extension.Operators[1].IsUnary);
-		Assert.Equal(1, extension.Operators[1].Parameters.Count);
+		Assert.Single(extension.Operators[1].Parameters);
 	}
 
 	[Fact]

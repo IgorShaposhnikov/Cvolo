@@ -1,0 +1,59 @@
+using System;
+
+// Two Result-producing overloads differ only by a trailing default. The try/catch rewriter must
+// select the actual overload so each call is checked against that overload's error type.
+[Error]
+enum FirstError : int
+{
+	Failed = 1
+}
+
+[Error]
+enum SecondError : int
+{
+	Failed = 2
+}
+
+Result<int, FirstError> Read(int value)
+{
+	return Result<int, FirstError> { Err: FirstError.Failed };
+}
+
+Result<int, SecondError> Read(int value, int mode = 5)
+{
+	if (mode == 5)
+	{
+		return Result<int, SecondError> { Ok: value };
+	}
+	return Result<int, SecondError> { Err: SecondError.Failed };
+}
+
+int main()
+{
+	var int result;
+
+	try
+	{
+		var int value = Read(1);
+		result = value;
+	}
+	catch (FirstError.Failed)
+	{
+		result = 100;
+	}
+
+	Console.WriteLine(result);
+
+	try
+	{
+		var int value = Read(1, 5);
+		result = value;
+	}
+	catch (SecondError.Failed)
+	{
+		result = 200;
+	}
+
+	Console.WriteLine(result);
+	return 0;
+}

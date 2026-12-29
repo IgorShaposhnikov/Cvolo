@@ -33,6 +33,24 @@ public sealed class FlowTests : CompilerTestBase
 		Assert.Contains(expected, runStdout);
 	}
 
+	/// <summary>
+	/// Only the selected arm executes for each finite aggregate result.
+	/// Both optimization levels preserve the observable call sequence.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConditionalAggregateValuesExecuteSelectedArm(string optimization)
+	{
+		const string name = "BoundConditionalValues";
+		var file = $"Flow/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Flow");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n1\n2\n2\n4\n1\n5\n5", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Fact]
 	public void LocalDeclarationInsideLoop_AllocatesStorageInEntryBlock()
 	{
